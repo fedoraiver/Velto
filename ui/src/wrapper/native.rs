@@ -3,7 +3,7 @@ use super::{
     frame::NativeFit,
     geometry::{Geometry, pixel_position},
 };
-use egui::{ScrollArea, Sense, Ui, scroll_area};
+use egui::{Rect, ScrollArea, Sense, Ui, Vec2, scroll_area};
 use serde::Deserialize;
 use serde_json::Value;
 use velto_protocol::editor_surface::{EditorMetrics, ScaleStatus};
@@ -28,13 +28,30 @@ pub(super) fn hint(metrics: Option<EditorMetrics>, scale: f32) -> Option<&'stati
     }
 }
 
+// Keep one pixel-aligned rectangle for native placement and input regardless
+// of the destination rectangle used to display a retained texture.
+fn client_rect(slot: Rect, size: Vec2, pixels: f32, anchor: Vec2) -> Rect {
+    let min = pixel_position(slot.min, pixels).to_vec2().ceil();
+    let extent = (size * pixels).round();
+    let origin = if anchor == Vec2::ZERO {
+        min
+    } else {
+        let max = pixel_position(slot.max, pixels).to_vec2().floor();
+        min + (max - min - extent).max(Vec2::ZERO) * anchor
+    };
+    Rect::from_min_max(
+        (origin / pixels).to_pos2(),
+        ((origin + extent) / pixels).to_pos2(),
+    )
+}
+
 pub(super) fn show(
     ui: &mut Ui,
     geometry: &mut Geometry,
     id: &str,
     scale: f32,
     fit: NativeFit,
-    mut paint: impl FnMut(&mut Ui, egui::Rect, &egui::Response),
+    mut paint: impl FnMut(&mut Ui, Rect, &egui::Response),
 ) {
     let available = ui.available_rect_before_wrap();
     if !available.is_positive() {
@@ -42,21 +59,34 @@ pub(super) fn show(
     }
     let size = fit.client();
     let widget = ui.make_persistent_id(("native-client", id));
-    let mut register = |ui: &mut Ui| {
-        let (_, slot) = ui.allocate_space(size);
-        // The frame reserves room for rounding. Snap the origin just once and
-        // keep the full client pixel count for both the texture and its hits.
-        let pixels = ui.ctx().pixels_per_point();
-        let origin = pixel_position(slot.min, pixels).to_vec2().ceil();
-        let end = origin + (size * pixels).round();
-        let point = |v: egui::Vec2| egui::pos2(v.x / pixels, v.y / pixels);
-        let rect = egui::Rect::from_min_max(point(origin), point(end));
+    let pixels = ui.ctx().pixels_per_point();
+    let body = available.intersect(ui.clip_rect());
+    if fit.previewing() && !body.is_positive() {
+        return;
+    }
+    if let Some(rect) = fit.preview_rect(ui, body) {
+        // The preview never allocates the old client's full size. In particular
+        // no ScrollArea may reserve space or intercept the corner drag here.
+        ui.shrink_clip_rect(body);
+        ui.allocate_space(available.size());
+        let response = ui.interact(rect, widget, Sense::hover());
+        response.surrender_focus();
+        paint(ui, rect, &response);
+        geometry.register(ui, id, client_rect(body, size, pixels, fit.anchor()), scale);
+        return;
+    }
+    let mut register = |ui: &mut Ui, anchor: Vec2| {
+        let (_, mut slot) = ui.allocate_space(size);
+        if anchor != Vec2::ZERO {
+            slot.max = available.max;
+        }
+        let rect = client_rect(slot, size, pixels, anchor);
         let response = ui.interact(rect, widget, Sense::click_and_drag());
         paint(ui, rect, &response);
         geometry.register(ui, id, rect, scale);
     };
     if size.x <= available.width() && size.y <= available.height() {
-        register(ui);
+        register(ui, fit.anchor());
     } else {
         // Drags on the image belong to the editor. Reserve the bars for scrolling.
         ui.spacing_mut().scroll.floating = false;
@@ -71,7 +101,7 @@ pub(super) fn show(
             .auto_shrink(false)
             .show_viewport(ui, |ui, viewport| {
                 ui.shrink_clip_rect(viewport.translate(ui.max_rect().min.to_vec2()));
-                register(ui);
+                register(ui, Vec2::ZERO);
             });
     }
 }

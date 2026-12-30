@@ -3,6 +3,11 @@ use super::*;
 use egui::{Context, Pos2};
 use velto_protocol::editor_surface::ScaleStatus;
 
+mod preview;
+use preview::{Corner, Preview};
+#[cfg(test)]
+mod live_resize;
+
 const EXPAND_SECONDS: f64 = 0.2;
 // Leave room for inward rounding of both viewport edges at a fractional origin.
 const ROUNDING: Vec2 = Vec2::new(1.5, 1.5);
@@ -14,13 +19,14 @@ pub(in crate::wrapper) struct NativeFit {
     display_scale: f32,
     zoom: f32,
     chrome: Vec2,
+    preview: Option<Preview>,
 }
 
 impl NativeFit {
     pub(in crate::wrapper) fn measure(ui: &Ui, metrics: EditorMetrics, zoom: f32) -> Self {
         let controls = ui.available_rect_before_wrap().top() - ui.max_rect().top();
         let header = chrome::header_height(ui) + chrome::BODY_GAP + controls.max(0.);
-        Self {
+        let mut fit = Self {
             metrics,
             pixels_per_point: ui.ctx().pixels_per_point(),
             display_scale: ui.input(|i| {
@@ -30,7 +36,10 @@ impl NativeFit {
             }),
             zoom,
             chrome: window_frame(ui.ctx()).total_margin().sum() + vec2(0., header),
-        }
+            preview: None,
+        };
+        fit.preview = Preview::measure(ui, fit);
+        fit
     }
 
     fn pixels(self) -> Vec2 {
@@ -70,9 +79,15 @@ impl NativeFit {
     }
 
     fn percent(self, outer: Vec2, reference: Vec2) -> u16 {
-        let available = (outer - self.chrome) * self.pixels_per_point - ROUNDING;
+        self.viewport_percent(outer - self.chrome, reference)
+    }
+
+    fn viewport_percent(self, viewport: Vec2, reference: Vec2) -> u16 {
+        let available = viewport * self.pixels_per_point - ROUNDING;
         let ratio = (available / (reference * self.display_scale)).min_elem();
-        (ratio * 100.).round().clamp(50., 200.) as u16
+        // A rounded-up client can exceed one edge by a few pixels and bring
+        // back both scrollbars just as the first native frame takes over.
+        (ratio * 100.).floor().clamp(50., 200.) as u16
     }
 }
 
@@ -82,17 +97,13 @@ struct Opening {
     started: Option<f64>,
 }
 
-struct Corner {
-    reference: Vec2,
-    percent: u16,
-}
-
 #[derive(Default)]
 pub(super) struct Sizing {
     opening: Option<Opening>,
     last: Option<NativeFit>,
     reference: Option<Vec2>,
     corner: Option<Corner>,
+    released: Option<Preview>,
     manual: Option<u16>,
     center: Option<Pos2>,
 }
@@ -173,16 +184,35 @@ impl Sizing {
             .unwrap_or_else(|| measured.pixels() * (96. / measured.metrics.dpi as f32))
     }
 
+    fn start_corner(&self, ctx: &Context, before: Rect, outer: Vec2) -> Option<Corner> {
+        let measured = self.last?;
+        if !resized(ctx, before, outer) {
+            return None;
+        }
+        let at = ctx.input(|i| {
+            i.pointer
+                .press_origin()
+                .filter(|_| i.pointer.primary_down())
+        })?;
+        Corner::start(ctx, before, at, self.reference_pixels(measured))
+    }
+
     pub(super) fn preview(&self, ui: &Ui, before: Rect) -> Option<u16> {
         let measured = self.last?;
         let outer =
             ui.available_rect_before_wrap().size() + window_frame(ui.ctx()).total_margin().sum();
-        if let Some(drag) = &self.corner {
-            return Some(measured.percent(outer, drag.reference));
+        let corner = self
+            .corner
+            .or_else(|| self.start_corner(ui.ctx(), before, outer));
+        if let Some(corner) = corner {
+            let percent = measured.percent(outer, corner.reference);
+            Preview::drag(corner, percent).publish(ui);
+            return Some(percent);
         }
-        let at = ui.input(|i| i.pointer.press_origin())?;
-        (at_corner(ui.ctx(), before, at) && resized(ui.ctx(), before, outer))
-            .then(|| measured.percent(outer, self.reference_pixels(measured)))
+        if let Some(release) = self.released {
+            release.publish(ui);
+        }
+        None
     }
 
     pub(super) fn update(
@@ -192,50 +222,65 @@ impl Sizing {
         changed_from: Option<Rect>,
         fit: Option<NativeFit>,
     ) {
-        let (origin, down, released) = ctx.input(|i| {
-            (
-                i.pointer.press_origin(),
-                i.pointer.primary_down(),
-                i.pointer.primary_released(),
-            )
-        });
-        if changed_from.is_some() {
-            self.center = None;
-        }
-        if let Some(before) = changed_from.filter(|before| resized(ctx, *before, p.rect.size())) {
-            self.manual = Some(p.zoom);
-            if self.corner.is_none()
-                && let Some(at) = origin
-                && at_corner(ctx, before, at)
-                && let Some(measured) = self.last.or(fit)
-            {
-                self.corner = Some(Corner {
-                    reference: self.reference_pixels(measured),
-                    percent: p.zoom,
-                });
-            }
-        }
-        if let Some(drag) = &mut self.corner {
-            if let Some(measured) = fit.or(self.last) {
-                drag.percent = measured.percent(p.rect.size(), drag.reference);
-                self.last = Some(measured);
-            }
-            if released {
-                p.zoom = drag.percent;
-                self.manual = Some(p.zoom);
-            }
-            if !down {
+        let drag = fit.and_then(|f| f.preview).filter(Preview::dragging);
+        if let Some(corner) = self.corner.or(drag.map(|d| d.corner)) {
+            let (down, released, cancelled) = ctx.input(|i| {
+                (
+                    i.pointer.primary_down(),
+                    i.pointer.primary_released(),
+                    crate::widgets::pointer_cancelled(i),
+                )
+            });
+            if let Some(drag) = drag.filter(|_| !cancelled && (down || released)) {
+                self.last = fit;
+                self.corner = (!released).then_some(corner);
+                if released {
+                    self.center = None;
+                    p.zoom = drag.percent;
+                    self.released = Some(drag.release(ctx));
+                    self.manual = Some(p.zoom);
+                }
+            } else {
+                p.rect = corner.origin;
                 self.corner = None;
+                if down {
+                    ctx.stop_dragging();
+                }
             }
             ctx.request_repaint();
             return;
+        }
+        if let Some(before) = changed_from {
+            // The window can report a size change after its body was laid out.
+            // Capture the original corner before the next pass moves it away.
+            if fit.is_some()
+                && let Some(corner) = self.start_corner(ctx, before, p.rect.size())
+                && !ctx.input(crate::widgets::pointer_cancelled)
+            {
+                self.corner = Some(corner);
+                ctx.request_repaint();
+                return;
+            }
+            self.center = None;
+            if resized(ctx, before, p.rect.size()) {
+                if !fit.is_some_and(NativeFit::previewing) {
+                    self.released = None;
+                }
+                self.manual = Some(p.zoom);
+            }
         }
         if let Some(next) = fit {
             self.fit_native(ctx, p, next);
         }
     }
 
-    fn fit_native(&mut self, ctx: &Context, p: &mut Placement, next: NativeFit) {
+    fn fit_native(&mut self, ctx: &Context, p: &mut Placement, mut next: NativeFit) {
+        // Do not discard the target on an old-DPI observation while moving
+        // between displays. Wait for both the negotiated client and its image.
+        if next.previewing() {
+            return;
+        }
+        next.preview = None;
         if self.manual.is_some_and(|zoom| zoom != p.zoom)
             || self.last.is_some_and(|old| {
                 old.pixels_per_point != next.pixels_per_point
@@ -243,6 +288,7 @@ impl Sizing {
             })
         {
             self.manual = None;
+            self.released = None;
         }
         // A delayed reply for another zoom cannot resize the window or become
         // the reference for the next drag. Keep the user's viewport on refusal.
@@ -271,18 +317,6 @@ fn resized(ctx: &Context, before: Rect, size: Vec2) -> bool {
     (size - before.size()).abs().max_elem() > 1. / ctx.pixels_per_point()
 }
 
-fn at_corner(ctx: &Context, rect: Rect, at: Pos2) -> bool {
-    let radius = ctx.global_style().interaction.resize_grab_radius_corner;
-    [
-        rect.left_top(),
-        rect.right_top(),
-        rect.left_bottom(),
-        rect.right_bottom(),
-    ]
-    .iter()
-    .any(|corner| (at - *corner).abs().max_elem() <= radius)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,6 +335,7 @@ mod tests {
             display_scale: 1.5,
             zoom: 1.25,
             chrome: vec2(10., 73.),
+            preview: None,
         };
         let reference = fit.reference().unwrap();
         assert!((reference - vec2(800., 480.)).length() < 0.001);
