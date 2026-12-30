@@ -101,16 +101,15 @@ pub struct Canvas {
 }
 
 pub(crate) fn selected<'a>(doc: &'a Document, status: &Status) -> Option<(&'a Track, &'a Clip)> {
+    let track_id = status.track.as_ref()?;
+    let clip_id = status.clip.as_ref()?;
     let track = doc
         .project
         .as_ref()?
         .tracks
         .iter()
-        .find(|t| Some(&t.id) == status.track.as_ref())?;
-    let clip = track
-        .clips
-        .iter()
-        .find(|c| Some(&c.id) == status.clip.as_ref())?;
+        .find(|t| &t.id == track_id)?;
+    let clip = track.clips.iter().find(|c| &c.id == clip_id)?;
     Some((track, clip))
 }
 
@@ -417,7 +416,7 @@ impl Canvas {
             self.mouse = json!({"beat":t.beat(pos.x),"track":track.map(|v|&v.id),"clip":clip.map(|v|&v.id),
                 "clip_uid":clip.map(|v|&v.uid),"x":pos.x,"y":pos.y});
         }
-        let mut result = self.arrangement_transport(&t, doc.revision, status, theme);
+        let mut result = self.arrangement_transport(&t, doc, status, theme);
         if let Some(command) = headers::show(ui, &mut t, order, status, theme, zh, &mut routes) {
             self.clear_note_selection();
             result = Some(command);
@@ -617,7 +616,7 @@ impl Canvas {
             if dispatch != Dispatch::Unbound {
                 match (dispatch, target) {
                     (Dispatch::Local, Hit::None) if t.on_ruler(pos) => {
-                        result = self.deselect_clip(status);
+                        result = self.deselect_clip(doc, status);
                     }
                     (Dispatch::LegacyErase, Hit::Clip(track, clip, _)) => {
                         result = Some(clip_request(doc.revision, "delete", track, clip));
@@ -687,14 +686,10 @@ impl Canvas {
                             }
                         }
                         Hit::None => {
-                            if t.on_ruler(pos) {
-                                let enabled = status.clip.is_some() || self.marquee.is_some();
-                                let keys = mouse::ruler_hint(ui.ctx(), hints.action(Action::Deselect));
-                                let item = Button::new(tr(zh, "Deselect clip")).shortcut_text(keys);
-                                if ui.add_enabled(enabled, item).clicked() {
-                                    ui.close();
-                                    result = self.deselect_clip(status);
-                                }
+                            if t.on_ruler(pos)
+                                && let Some(request) = self.ruler_menu(ui, doc, status, zh, hints)
+                            {
+                                result = Some(request);
                             }
                             if menu_item(ui,zh,"Add track", hints.action(Action::AddTrack)) {
                                 result = Some(json!({"op":"edit_track","revision":doc.revision,"action":"add"}));

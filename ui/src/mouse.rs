@@ -34,7 +34,7 @@ struct Window {
     previous: Option<(Id, bool)>,
     click: Option<Click>,
     queued: Option<Invocation>,
-    ruler_hint: String,
+    ruler_hints: std::collections::BTreeMap<Action, String>,
 }
 
 #[derive(Clone)]
@@ -70,6 +70,20 @@ fn available(ext: &Extensions, binding: &Binding, view: &Value) -> bool {
     }
 }
 
+fn eligible(
+    ext: &Extensions,
+    binding: &Binding,
+    target: Target,
+    view: &Value,
+    context: &Value,
+) -> bool {
+    // The resolver passes only "when" keys in context. The full view also
+    // knows whether a local marquee or the session clip can be cleared.
+    let can_deselect = view["canDeselectClip"] == true;
+    (target != Target::ArrangementRuler || !target.owns(&binding.command) || can_deselect)
+        && available(ext, binding, context)
+}
+
 // An embedded viewport shares the main window's input pass. The ruler still
 // belongs to Arrangement even if a docked editor has keyboard focus.
 fn ruler_view<'a>(desktop: &Desktop, view: &'a Value) -> std::borrow::Cow<'a, Value> {
@@ -90,9 +104,15 @@ fn ruler_view<'a>(desktop: &Desktop, view: &'a Value) -> std::borrow::Cow<'a, Va
     std::borrow::Cow::Borrowed(view)
 }
 
-pub(crate) fn ruler_hint(ctx: &Context, keys: String) -> String {
+pub(crate) fn ruler_hint(ctx: &Context, action: Action, keys: String) -> String {
     let id = state(ctx);
-    let mouse = ctx.data_mut(|d| d.get_temp_mut_or_default::<Window>(id).ruler_hint.clone());
+    let mouse = ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Window>(id)
+            .ruler_hints
+            .get(&action)
+            .cloned()
+            .unwrap_or_default()
+    });
     [mouse, keys]
         .into_iter()
         .filter(|s| !s.is_empty())
@@ -107,10 +127,20 @@ pub(crate) fn local_hint(
     view: &Value,
     target: Target,
 ) -> String {
+    mouse_hint(desktop, ext, view, target, |command| target.owns(command))
+}
+
+fn mouse_hint(
+    desktop: &Desktop,
+    ext: &Extensions,
+    view: &Value,
+    target: Target,
+    matches: impl Fn(&str) -> bool,
+) -> String {
     desktop
         .mouse_bindings
         .iter()
-        .filter(|b| target.owns(&b.command))
+        .filter(|b| matches(&b.command))
         .filter_map(|binding| {
             let gesture = mouse::parse(&binding.key)?;
             let (winner, _) = mouse::resolve_button(
@@ -119,7 +149,7 @@ pub(crate) fn local_hint(
                 target,
                 gesture.button,
                 gesture.modifiers,
-                |b, context| available(ext, b, context),
+                |b, context| eligible(ext, b, target, view, context),
             )?;
             std::ptr::eq(winner, binding).then_some(binding.key.as_str())
         })
@@ -169,6 +199,24 @@ pub(crate) fn prepare(
         || ctx.text_edit_focused()
         || (view["textInputFocus"] == true && !ctx.egui_wants_keyboard_input());
     let revision = view["revision"].as_u64().unwrap_or_default();
+    // The selection or the bindings can change while a menu is open.
+    if !blocked && (clicked == Some(PointerButton::Secondary) || egui::Popup::is_any_open(ctx)) {
+        let mut ruler = ruler_view(desktop, view);
+        if ruler["textInputFocus"] != false {
+            ruler.to_mut()["textInputFocus"] = json!(false);
+        }
+        let hints = [Action::Deselect, Action::ResetLoopRange]
+            .into_iter()
+            .filter_map(|action| {
+                let command = action.id();
+                let hint = mouse_hint(desktop, ext, &ruler, Target::ArrangementRuler, |id| {
+                    id == command
+                });
+                (!hint.is_empty()).then_some((action, hint))
+            })
+            .collect();
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Window>(id).ruler_hints = hints);
+    }
     let identity = |button: PointerButton| {
         Id::new((
             button as u8,
@@ -201,10 +249,6 @@ pub(crate) fn prepare(
     // Knobs and other focusable controls can own keyboard focus without editing text.
     view["textInputFocus"] = json!(false);
     let ruler = ruler_view(desktop, &view);
-    if button == PointerButton::Secondary {
-        let hint = local_hint(desktop, ext, &ruler, Target::ArrangementRuler);
-        ctx.data_mut(|d| d.get_temp_mut_or_default::<Window>(id).ruler_hint = hint);
-    }
     let winners = mouse::CATALOG
         .iter()
         .filter_map(|&(target, ..)| {
@@ -223,7 +267,7 @@ pub(crate) fn prepare(
                     Button::Right
                 },
                 modifiers,
-                |binding, context| available(ext, binding, context),
+                |binding, keys| eligible(ext, binding, target, context, keys),
             )?;
             Some((target, b.clone(), gesture))
         })

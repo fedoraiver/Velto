@@ -144,6 +144,12 @@ impl Extensions {
     }
 
     pub(crate) fn available(&self, command: &str, context: &Value) -> bool {
+        if context["arrangementFocus"] == true
+            && context["canDeselectClip"] == false
+            && command == Action::Deselect.id()
+        {
+            return false;
+        }
         if let Some(a) = self.registry.iter().find(|a| text(a, "id") == command) {
             // A binding may narrow an installed command's condition, never replace it.
             registered(a)

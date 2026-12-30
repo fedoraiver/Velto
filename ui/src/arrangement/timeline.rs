@@ -2,8 +2,8 @@
 use super::{Canvas, Dispatch, Gestures, Theme, mouse};
 use egui::*;
 use serde_json::{Value, json};
-use velto_protocol::Status;
 use velto_protocol::time_snap::{SnapMode, TimeSnap};
+use velto_protocol::{Document, Status};
 
 #[derive(Clone)]
 struct PendingSeek {
@@ -350,7 +350,7 @@ impl Canvas {
     pub(super) fn arrangement_transport(
         &mut self,
         t: &Timeline,
-        revision: u64,
+        doc: &Document,
         status: &Status,
         theme: &Theme,
     ) -> Option<Value> {
@@ -366,11 +366,11 @@ impl Canvas {
         let surface =
             t.response
                 .id
-                .with((ctx.viewport_id(), revision, &status.track, &status.clip));
+                .with((ctx.viewport_id(), doc.revision, &status.track, &status.clip));
         if let Some(g) = click {
             match t.ruler_click(g.origin, status) {
                 Dispatch::Unbound => return transport,
-                Dispatch::Local => return self.deselect_clip(status),
+                Dispatch::Local => return self.deselect_clip(doc, status),
                 Dispatch::Pending => {
                     // The first release can still be a seek. Wait only when
                     // an eligible double-click binding owns this button.

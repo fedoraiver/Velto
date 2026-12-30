@@ -14,6 +14,11 @@ pub use velto_protocol::keyboard::actions::{
 #[cfg(test)]
 use velto_protocol::keyboard::keys as defaults;
 pub use velto_protocol::keyboard::normalize;
+
+pub(crate) fn reset_loop_range() -> Value {
+    json!({"op":"set_transport","loop_start":0,"loop_end":0})
+}
+
 pub fn toggle_panel(action: Action) -> Option<Panel> {
     Some(match action {
         ToggleArrangement => Panel::Arrangement,
@@ -239,11 +244,13 @@ pub fn context(
     };
     let bypass = desktop.gestures.bypass_snap(ctx.input(|i| i.modifiers));
     let mode = desktop.snap_mode;
+    let selection = canvas.clip_selection(doc, s);
     let snap = mode.effective(bypass) != velto_protocol::time_snap::SnapMode::Continuous
         && (panel != "curves" || desktop.curves.time_snapping());
     json!({"windowFocus":focused,"window":window,"panel":panel,"textInputFocus":text,
         "terminalFocus":false,"mouseTarget":"","pianoRollFocus":panel=="piano","arrangementFocus":panel=="arrangement",
-        "notesSelected":canvas.selected_note(doc,s).is_some(),"clipSelected":s.clip.is_some(),
+        "notesSelected":canvas.selected_note(doc,s).is_some(),"clipSelected":selection.focused_track.is_some(),
+        "canDeselectClip":selection.can_deselect(),
         "trackSelected":s.track.is_some(),"playing":s.playing,"hasProject":doc.project.is_some(),"tool":tool,
         "grid":desktop.grid,"snap_mode":mode,"snap":snap,"snap_bypassed":bypass})
 }

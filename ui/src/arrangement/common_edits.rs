@@ -1,6 +1,17 @@
 use super::*;
 use velto_protocol::BeatRange;
 
+pub(crate) struct ClipSelection<'a> {
+    pub focused_track: Option<&'a Track>,
+    marquee: bool,
+}
+
+impl ClipSelection<'_> {
+    pub(crate) fn can_deselect(&self) -> bool {
+        self.focused_track.is_some() || self.marquee
+    }
+}
+
 impl Canvas {
     fn piano_target(&self, panel: &str) -> bool {
         match panel {
@@ -18,10 +29,63 @@ impl Canvas {
         self.piano_focus = piano;
     }
 
-    pub(crate) fn deselect_clip(&mut self, status: &Status) -> Option<Value> {
+    pub(crate) fn clip_selection<'a>(
+        &self,
+        doc: &'a Document,
+        status: &Status,
+    ) -> ClipSelection<'a> {
+        ClipSelection {
+            focused_track: selected(doc, status).map(|(track, _)| track),
+            marquee: self.marquee.as_ref().is_some_and(|m| {
+                m.revision == doc.revision
+                    && doc
+                        .project
+                        .as_ref()
+                        .is_some_and(|p| m.range.within(p.beats()))
+            }),
+        }
+    }
+
+    pub(crate) fn deselect_clip(&mut self, doc: &Document, status: &Status) -> Option<Value> {
+        let selection = self.clip_selection(doc, status);
+        if !selection.can_deselect() {
+            return None;
+        }
         self.deselect("arrangement");
-        status.clip.as_ref()?;
-        Some(json!({"op":"select","track":status.track.as_ref()?}))
+        // A marquee can exist without an engine selection.
+        let track = selection.focused_track?;
+        Some(json!({"op":"select","track":track.id}))
+    }
+
+    pub(super) fn ruler_menu(
+        &mut self,
+        ui: &mut Ui,
+        doc: &Document,
+        status: &Status,
+        zh: bool,
+        hints: &Hints,
+    ) -> Option<Value> {
+        let enabled = self.clip_selection(doc, status).can_deselect();
+        let mut item = Button::new(tr(zh, "Deselect clip"));
+        if enabled {
+            let action = Action::Deselect;
+            item = item.shortcut_text(mouse::ruler_hint(ui.ctx(), action, hints.action(action)));
+        }
+        if ui.add_enabled(enabled, item).clicked() {
+            ui.close();
+            return self.deselect_clip(doc, status);
+        }
+        if status.loop_start > 0. || status.loop_end > 0. {
+            if !enabled {
+                ui.weak(tr(zh, "Only a loop range is set. No clip is selected."));
+            }
+            let reset = Action::ResetLoopRange;
+            let keys = mouse::ruler_hint(ui.ctx(), reset, hints.action(reset));
+            if menu_item(ui, zh, reset.name(), keys) {
+                return Some(crate::actions::reset_loop_range());
+            }
+        }
+        None
     }
 
     pub(crate) fn zoom_selection(&mut self, doc: &Document, s: &Status, panel: &str) {

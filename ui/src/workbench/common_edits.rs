@@ -72,7 +72,7 @@ impl Studio {
             );
         }
         if action == Deselect && panel == "arrangement" {
-            return self.canvas.deselect_clip(&self.state);
+            return self.canvas.deselect_clip(doc, &self.state);
         }
         self.apply_workspace_action(action, &panel, Some(doc));
         None

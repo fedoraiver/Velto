@@ -10,6 +10,187 @@ fn ruler(h: &Harness, beat: f32) -> Pos2 {
     )
 }
 
+fn menu_point(h: &mut Harness, label: &str) -> Pos2 {
+    for _ in 0..2 {
+        assert_eq!(h.frame(vec![]), None);
+    }
+    h.labels.iter().find(|(text, _)| text == label).unwrap().1
+}
+
+#[test]
+fn ruler_loop_only_explains_disabled_deselect_and_resets_only_on_request() {
+    for detached in [false, true] {
+        let mut h = Harness::in_window(false, detached);
+        h.doc
+            .project
+            .as_mut()
+            .unwrap()
+            .sections
+            .push((2, "Pulse".into()));
+        h.status.clip = None;
+        h.status.looping = true;
+        h.status.loop_start = 3.;
+        h.status.loop_end = 8.;
+        h.desktop.mouse_bindings.push(crate::actions::Binding {
+            key: "shift+left".into(),
+            command: Action::ResetLoopRange.id().into(),
+            when: "mouseTarget == arrangement_ruler".into(),
+            ..Default::default()
+        });
+        h.frame(vec![]);
+        // The section strip sits above the beat ruler in this layout.
+        let at = ruler(&h, 5.) + vec2(0., 22.);
+        for _ in 0..2 {
+            assert_eq!(h.click(at, Primary, Modifiers::NONE).unwrap()["op"], "seek");
+        }
+        assert_eq!(h.click(at, Secondary, Modifiers::NONE), None);
+        let disabled = menu_point(&mut h, "Deselect clip");
+        assert!(
+            h.labels
+                .iter()
+                .any(|(s, _)| s == "Only a loop range is set. No clip is selected.")
+        );
+        assert!(mouse::ruler_hint(&h.ctx, Action::Deselect, String::new()).is_empty());
+        assert!(h.labels.iter().any(|(s, _)| s == "shift+left"));
+        assert_eq!(h.frame(vec![Event::PointerMoved(disabled)]), None);
+        assert_eq!(h.click(disabled, Primary, Modifiers::NONE), None);
+        if !h.menu_open {
+            assert_eq!(h.click(at, Secondary, Modifiers::NONE), None);
+        }
+        assert_eq!(
+            h.choose("Reset loop range"),
+            json!({"op":"set_transport","loop_start":0,"loop_end":0})
+        );
+        assert_eq!(h.frame(vec![]), None);
+    }
+}
+
+#[test]
+fn ruler_reset_and_deselect_resolve_independent_user_bindings() {
+    let (doc, state) = document();
+    let mut studio = crate::Studio {
+        state,
+        ..Default::default()
+    };
+    let ctx = Context::default();
+    let reset = Action::ResetLoopRange;
+    let deselect = Action::Deselect;
+    assert_eq!(
+        crate::actions::resolve("velto.reset_loop_range"),
+        Some(reset)
+    );
+    assert!(
+        !studio
+            .desktop
+            .keys
+            .iter()
+            .chain(&studio.desktop.mouse_bindings)
+            .any(|b| b.command == reset.id())
+    );
+    studio.desktop.keys = serde_json::from_value(json!([
+        {"key":"ctrl+k j","command":reset.id(),"when":"arrangementFocus"},
+        {"key":"shift+y","command":deselect.id(),"when":"arrangementFocus"}
+    ]))
+    .unwrap();
+    studio.desktop = crate::Desktop::load(json!(studio.desktop)).unwrap();
+    let hints = |s: &crate::Studio| {
+        let view = crate::actions::context(
+            &ctx,
+            &doc,
+            &s.state,
+            "arrangement",
+            "main",
+            &s.canvas,
+            &s.desktop,
+        );
+        s.extensions.shortcuts(&s.desktop, &view, &vec![]).0.hints()
+    };
+    assert_eq!(hints(&studio).action(deselect), "shift+y");
+    studio.state.clip = None;
+    studio.state.loop_end = 5.;
+    assert!(hints(&studio).action(deselect).is_empty());
+    assert_eq!(hints(&studio).action(reset), "ctrl+k j");
+    assert_eq!(
+        studio.execute(reset, &doc, &ctx),
+        Some(json!({"op":"set_transport","loop_start":0,"loop_end":0}))
+    );
+    studio.desktop.keys.clear();
+    studio.desktop = crate::Desktop::load(json!(studio.desktop)).unwrap();
+    assert!(hints(&studio).action(reset).is_empty());
+}
+
+#[test]
+fn ruler_checks_the_live_clip_including_remote_changes_while_the_menu_is_open() {
+    let mut h = Harness::new(false);
+    let at = ruler(&h, 5.);
+    h.status.clip = None;
+    assert_eq!(h.click(at, Secondary, Modifiers::NONE), None);
+    menu_point(&mut h, "Deselect clip");
+    assert!(mouse::ruler_hint(&h.ctx, Action::Deselect, String::new()).is_empty());
+    assert!(!h.labels.iter().any(|(s, _)| s == "Reset loop range"));
+    h.status.clip = Some("missing".into());
+    assert!(!h.canvas.clip_selection(&h.doc, &h.status).can_deselect());
+    assert_eq!(h.canvas.deselect_clip(&h.doc, &h.status), None);
+    h.status.clip = Some("a".into());
+    h.status.loop_start = 1.;
+    menu_point(&mut h, "Deselect clip");
+    assert_eq!(
+        mouse::ruler_hint(&h.ctx, Action::Deselect, String::new()),
+        "double_left"
+    );
+    h.desktop.mouse_bindings.clear();
+    menu_point(&mut h, "Deselect clip");
+    assert!(mouse::ruler_hint(&h.ctx, Action::Deselect, String::new()).is_empty());
+    assert_eq!(
+        h.choose("Deselect clip"),
+        json!({"op":"select","track":"keys"})
+    );
+    h.status.clip = None;
+    assert_eq!(h.frame(vec![]), None);
+    assert!(!h.canvas.clip_selection(&h.doc, &h.status).can_deselect());
+}
+
+#[test]
+fn ruler_clears_a_current_multi_track_marquee_locally_once() {
+    for menu in [false, true] {
+        let mut h = Harness::new(false);
+        h.status.clip = None;
+        let tracks = &mut h.doc.project.as_mut().unwrap().tracks;
+        let mut other = tracks[0].clips[0].clone();
+        other.uid = "other:a".into();
+        tracks[1].clips.push(other);
+        let from = h.point(3.75, 50.);
+        let to = h.point(5., 113.);
+        assert_eq!(h.button(from, true), None);
+        assert_eq!(h.frame(vec![Event::PointerMoved(to)]), None);
+        assert_eq!(h.button(to, false), None);
+        assert_eq!(
+            h.canvas.context(&h.doc, &h.status)["clip_uids"],
+            json!(["test-clip", "other:a"])
+        );
+        let at = ruler(&h, 4.);
+        assert!(h.canvas.clip_selection(&h.doc, &h.status).can_deselect());
+        let mut newer = h.doc.clone();
+        newer.revision += 1;
+        assert!(!h.canvas.clip_selection(&newer, &h.status).can_deselect());
+        if menu {
+            assert_eq!(h.click(at, Secondary, Modifiers::NONE), None);
+            let item = menu_point(&mut h, "Deselect clip");
+            assert_eq!(h.frame(vec![Event::PointerMoved(item)]), None);
+            assert_eq!(h.click(item, Primary, Modifiers::NONE), None);
+        } else {
+            assert_eq!(h.click(at, Primary, Modifiers::NONE), None);
+            assert!(h.canvas.marquee.is_some());
+            assert_eq!(h.click(at, Primary, Modifiers::NONE), None);
+        }
+        assert!(h.canvas.marquee.is_none());
+        assert!(!h.canvas.clip_selection(&h.doc, &h.status).can_deselect());
+        for _ in 0..30 {
+            assert_eq!(h.frame(vec![]), None);
+        }
+    }
+}
+
 #[test]
 fn ruler_single_click_seeks_drag_loops_and_double_click_only_deselects() {
     let mut h = Harness::new(false);
@@ -66,7 +247,7 @@ fn ruler_menu_survives_clearing_and_a_rebound_button_owns_its_release() {
         h.canvas.select_all(&h.doc, &h.status);
         assert_eq!(h.click(at, Secondary, Modifiers::NONE), None);
         assert!(h.canvas.selected_note(&h.doc, &h.status).is_some());
-        assert!(mouse::ruler_hint(&h.ctx, String::new()).is_empty());
+        assert!(mouse::ruler_hint(&h.ctx, Action::Deselect, String::new()).is_empty());
         assert_eq!(
             h.choose("Deselect clip"),
             json!({"op":"select","track":"keys"})
@@ -165,7 +346,10 @@ fn ruler_actions_follow_the_embedded_window_even_with_piano_focus() {
             None
         );
     }
-    assert_eq!(mouse::ruler_hint(&ctx, String::new()), "double_left");
+    assert_eq!(
+        mouse::ruler_hint(&ctx, Action::Deselect, String::new()),
+        "double_left"
+    );
     frame(&mut studio, vec![]);
     let item = frame(&mut studio, vec![]).2.unwrap();
     frame(&mut studio, vec![Event::PointerMoved(item)]);

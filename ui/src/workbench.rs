@@ -235,6 +235,7 @@ impl Studio {
             Play => return Some(json!({"op":if s.playing{"pause"}else{"play"}})),
             Stop => return Some(json!({"op":"stop"})),
             Loop => return Some(json!({"op":"loop","enabled":!s.looping})),
+            ResetLoopRange => return doc.project.as_ref().map(|_| actions::reset_loop_range()),
             Click => return Some(json!({"op":"set_transport","metronome":!s.metronome})),
             Undo | Redo => {
                 return Some(json!({"op":if action==Undo{"undo"}else{"redo"},"revision":rev}));
