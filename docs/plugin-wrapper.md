@@ -73,6 +73,8 @@ A changed, verified save or preset recall enters project history. Assignments di
 - **CPU and latency** shows device latency in frames. Hover for group and pipeline latency. CPU reads **Unknown** because the host supplies no CPU meter.
 - **Bypass** edits the project. **Reload** offers group controls. Save first, then **Stop group** and explicitly start the device again. Stopping affects every instance in that group. **Restart group…** requires a failed generation with a verified checkpoint. See [host recovery](plugin-host.md) for fallback behavior.
 
+If a group is still running after a desktop disconnect, explicitly reopen the instance from the original desktop. The engine verifies the desktop process, project, working copy, uninterrupted permissions, instance, fingerprint and host generation. This check permits one open request. Old callbacks, shortcuts and automatic save permissions stay expired. If verification fails, try **Save plug-in state** for each instance, then save the project. Keep the group running if saving fails. Stopping or restarting can lose unsaved sounds. For a failed host, check [individual instance diagnostics](plugin-host.md).
+
 ## Bind workspace actions
 
 Use the [action catalog](../engine/src/automation/common_edits/wrapper.rs) in bindings or custom buttons. Keep the effective `key`, `command` and `when` together. For `execute_action`, pass only the instance ID in `arguments` or omit it when exactly one running plug-in is on the selected track. Mouse bindings can use the hit instance. The engine supplies the generation. A stopped instance is unavailable. An ambiguous selection requires an explicit ID. For example, replace `fx` with a running instance ID.

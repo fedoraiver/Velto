@@ -1,5 +1,6 @@
 //! Window-local controls. The engine verifies the desktop and each scan target.
 mod devices;
+pub(crate) mod diagnostic;
 pub(crate) mod editor_keys;
 mod folders;
 mod hosts;

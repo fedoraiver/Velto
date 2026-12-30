@@ -946,6 +946,11 @@ export interface PluginHosts {
   revision: number; available: boolean; busy: boolean; error: string | null;
   formats: PluginFormatMap<boolean>;
   format_diagnostics: PluginFormatMap<string | null>;
+  diagnostics: Array<{
+    instance: string; generation: number; retry_of: number | null; track: string; class_id: string; fingerprint: string;
+    stage: "create" | "inspect" | "process" | "capture" | "restore";
+    reason: string; flags: number; message: string;
+  }>;
   error_kind: "approval_denied" | "startup_failed" | "host" | null;
   retired_misses: number;
   inactive: { instance: string; format: PluginFormat; track: string; diagnostic: string }[];

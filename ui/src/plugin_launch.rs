@@ -231,7 +231,10 @@ impl Studio {
                 && reply["result"]["revision"] == revision
             {
                 self.settings.plugins.observe_wrapper_hosts(reply);
-                if let Some(problem) = self.plugin_launches.new_failures(doc, reply) {
+                if let Some(problem) =
+                    self.plugin_launches
+                        .new_failures(doc, reply, self.settings.zh)
+                {
                     self.fail(format!("{problem} · {}", tr(self.settings.zh, FAILED)));
                 }
             }
@@ -352,7 +355,7 @@ impl Launches {
         Some(self.serial)
     }
 
-    fn new_failures(&mut self, doc: &Document, reply: &Value) -> Option<String> {
+    fn new_failures(&mut self, doc: &Document, reply: &Value, zh: bool) -> Option<String> {
         let result = &reply["result"];
         if reply["ok"] != true || result["revision"] != doc.revision {
             return None;
@@ -368,10 +371,20 @@ impl Launches {
                 .iter()
                 .filter_map(Value::as_str)
             {
-                if device(doc, id).is_some() {
+                if let Some(d) = device(doc, id) {
                     let key = (generation, id.to_owned());
                     if !self.reported.contains(&key) {
-                        names.push(id);
+                        names.push(
+                            crate::plugins::diagnostic::detail(
+                                &result["diagnostics"],
+                                id,
+                                Some(generation),
+                                &d.class_id,
+                                d.fingerprint.as_deref(),
+                                zh,
+                            )
+                            .unwrap_or_else(|| id.to_owned()),
+                        );
                     }
                     current.insert(key);
                 }
@@ -716,7 +729,7 @@ impl Job {
         let error = |key: &str, detail: &Value| {
             let mut message = format!("{id} · {}", tr(zh, key));
             if let Some(reason) = detail.as_str() {
-                message.push_str(&format!(" {reason}"));
+                message.push_str(&format!(" {}", tr(zh, reason)));
             }
             message
         };
@@ -875,16 +888,32 @@ impl Job {
         if result["busy"] != false || !result["hosts"].is_array() || !result["failed"].is_array() {
             return Err(error(FAILED, &result["error"]));
         }
-        if self.generation.is_some()
-            || !matches!(self.step, Step::Inspect)
-            || result["failed"].as_array().into_iter().flatten().any(|g| {
+        let failed_generation = result["failed"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|g| {
                 g["instances"]
                     .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|i| i == id)
+                    .is_some_and(|ids| ids.iter().any(|i| i == id))
             })
+            .and_then(|g| g["generation"].as_u64());
+        if self.generation.is_some()
+            || !matches!(self.step, Step::Inspect)
+            || failed_generation.is_some()
         {
+            if self.device.format.key() == "vst3"
+                && let Some(detail) = crate::plugins::diagnostic::detail(
+                    &result["diagnostics"],
+                    id,
+                    self.generation.or(failed_generation),
+                    &self.device.class_id,
+                    self.device.fingerprint.as_deref(),
+                    zh,
+                )
+            {
+                return Err(detail);
+            }
             return Err(error(FAILED, &result["error"]));
         }
         let format = self.device.format.key();

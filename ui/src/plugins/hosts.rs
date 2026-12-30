@@ -142,6 +142,7 @@ pub(super) struct Hosts {
     available: Option<bool>,
     formats: Value,
     diagnostics: Value,
+    failures: Value,
     busy: bool,
     error: Option<String>,
     startup_failed: bool,
@@ -187,6 +188,7 @@ impl Hosts {
         self.available = result["available"].as_bool();
         self.formats = result["formats"].clone();
         self.diagnostics = result["format_diagnostics"].clone();
+        self.failures = result["diagnostics"].clone();
         self.busy = result["busy"] != false;
         self.error = result["error"].as_str().map(str::to_owned);
         self.startup_failed = result["error_kind"] == "startup_failed";
@@ -267,6 +269,23 @@ impl Hosts {
                 Some(PluginFormat::Clap) => "Native plug-in hosting requires Windows x64.",
                 None => "Enable the device and wait for an available host.",
             });
+        let group = self.groups.get(instance);
+        let failure_detail =
+            if format == Some(PluginFormat::Vst3) && group.is_none_or(|g| g.failure.is_some()) {
+                super::diagnostic::detail(
+                    &self.failures,
+                    instance,
+                    group.map(|g| g.generation),
+                    row["class_id"].as_str().unwrap_or_default(),
+                    row["fingerprint"].as_str(),
+                    zh,
+                )
+            } else {
+                None
+            };
+        if let Some(detail) = &failure_detail {
+            ui.colored_label(ui.visuals().warn_fg_color, detail);
+        }
         if let Some(&Group {
             generation,
             failure,
@@ -333,6 +352,7 @@ impl Hosts {
             ui.weak(t("Turn off bypass to start this plug-in."));
         } else if available == Some(true)
             && !self.busy
+            && failure_detail.is_none()
             && self.error.is_none()
             && self.request_error.is_none()
         {

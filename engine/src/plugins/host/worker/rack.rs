@@ -41,6 +41,13 @@ pub(in super::super) enum Processor {
     Clap(clap::Processor),
 }
 impl Processor {
+    pub(in super::super) fn ready(&mut self) -> bool {
+        match self {
+            Self::Vst3(p) => p.ready(),
+            _ => true,
+        }
+    }
+
     pub(in super::super) fn process(&mut self, packet: &mut Packet) -> bool {
         match self {
             Self::Vst2(p) => p.process(packet),
@@ -61,6 +68,7 @@ impl Processor {
 pub(in super::super) struct Rack {
     // Drop instances before unloading their DLLs and releasing file locks.
     instances: Vec<Instance>,
+    ids: Vec<String>,
     placements: Vec<placement::Placement>,
     modules: HashMap<PathBuf, Module>,
     bridge: Option<native::Bridge>,
@@ -99,6 +107,7 @@ impl Rack {
             .transpose()?;
         let mut rack = Self {
             instances: vec![],
+            ids: devices.iter().map(|d| d.instance.clone()).collect(),
             placements: devices
                 .iter()
                 .map(|_| placement::Placement::default())
@@ -114,14 +123,13 @@ impl Rack {
                     vst2::Instance::create(&file, device, rate, stage, offline, state.as_ref())
                         .map_err(|e| format!("{}: {e}", device.instance))?,
                 ),
-                PluginFormat::Vst3 => Instance::Vst3(rack.bridge.as_ref().unwrap().create(
-                    &file,
-                    device,
-                    rate,
-                    stage,
-                    offline,
-                    state.as_ref(),
-                )?),
+                PluginFormat::Vst3 => Instance::Vst3(
+                    rack.bridge
+                        .as_ref()
+                        .unwrap()
+                        .create(&file, device, rate, stage, offline, state.as_ref())
+                        .map_err(|e| format!("{}: {e}", device.instance))?,
+                ),
                 PluginFormat::Clap => {
                     use std::collections::hash_map::Entry;
                     let module = match rack.modules.entry(file) {
@@ -149,14 +157,26 @@ impl Rack {
         Ok(rack)
     }
 
+    // Only called on the control thread while the processor gate is held.
+    pub(in super::super) fn service(&mut self) {
+        for instance in &mut self.instances {
+            if let Instance::Vst3(v) = instance {
+                v.service();
+            }
+        }
+    }
+
     pub(in super::super) fn inspect(&mut self) -> Result<Vec<Info>, String> {
         self.instances
             .iter_mut()
             .zip(&self.placements)
-            .map(|(instance, placement)| {
+            .enumerate()
+            .map(|(index, (instance, placement))| {
                 let mut info = match instance {
                     Instance::Vst2(v) => v.inspect(),
-                    Instance::Vst3(v) => v.inspect(),
+                    Instance::Vst3(v) => {
+                        v.inspect().map_err(|e| format!("{}: {e}", self.ids[index]))
+                    }
                     Instance::Clap(v) => v.inspect(),
                 }?;
                 if info.editor_open {
@@ -257,7 +277,9 @@ impl Rack {
     pub(super) fn capture(&self, index: usize, mode: u32) -> Result<Option<Snapshot>, String> {
         match &self.instances[index] {
             Instance::Vst2(v) => v.capture(mode),
-            Instance::Vst3(v) => v.capture(mode),
+            Instance::Vst3(v) => v
+                .capture(mode)
+                .map_err(|e| format!("{}: {e}", self.ids[index])),
             Instance::Clap(v) => v.capture(mode),
         }
     }
@@ -265,7 +287,9 @@ impl Rack {
     pub(super) fn restore(&self, index: usize, state: &Snapshot) -> Result<(), String> {
         match &self.instances[index] {
             Instance::Vst2(v) => v.restore(state),
-            Instance::Vst3(v) => v.restore(state),
+            Instance::Vst3(v) => v
+                .restore(state)
+                .map_err(|e| format!("{}: {e}", self.ids[index])),
             Instance::Clap(v) => v.restore(state),
         }
     }

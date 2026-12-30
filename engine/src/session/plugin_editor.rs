@@ -12,6 +12,10 @@ use std::thread;
 use velto_protocol::editor_surface::EditorSurface;
 #[path = "plugin_editor/bindings.rs"]
 mod bindings;
+#[path = "plugin_editor/reconnect.rs"]
+mod reconnect;
+pub(super) use reconnect::EditorOrigin;
+use reconnect::Reopen;
 
 #[cfg(test)]
 #[path = "plugin_editor/tests.rs"]
@@ -98,7 +102,15 @@ struct Approval {
 #[derive(Debug, PartialEq)]
 enum Grant {
     Open { shortcuts: bool },
+    Reopen(Reopen),
     AutoSave,
+}
+
+#[derive(Clone, Copy)]
+enum Requester {
+    Local,
+    Desktop,
+    Reconnected(Reopen),
 }
 
 // Approval has been consumed and the native worker now owns the open.
@@ -106,7 +118,7 @@ enum Grant {
 // The instance and host generation still identify the exact same window.
 struct Opening {
     target: Target,
-    shortcuts: bool,
+    grant: Grant,
     cancelled: bool,
 }
 
@@ -238,10 +250,16 @@ impl Editors {
         // Cancel even while the dialog or the native constructor is busy.
         // The eventual reply must still be drained, never applied later.
         if let Some(p) = &mut self.pending {
-            p.cancelled |= !self.grants.allows(p.target.generation, epoch);
+            p.cancelled |= match &p.result {
+                LocalDecision::TrustedDesktop(Some(Grant::Reopen(r))) => Some(r.epoch) != epoch,
+                _ => !self.grants.allows(p.target.generation, epoch),
+            };
         }
         if let Some(o) = &mut self.opening {
-            o.cancelled |= !self.grants.allows(o.target.generation, epoch);
+            o.cancelled |= match o.grant {
+                Grant::Reopen(r) => Some(r.epoch) != epoch,
+                _ => !self.grants.allows(o.target.generation, epoch),
+            };
         }
         self.approved
             .retain(|t| self.grants.allows(t.generation, epoch));
@@ -259,13 +277,18 @@ impl Editors {
         target: Target,
         action: PluginEditorAction,
         lang: Lang,
-        trusted_desktop: bool,
+        requester: Requester,
     ) -> Outcome<()> {
         if self.pending.is_some() || self.opening.is_some() {
             return Err(("busy", "An editor request is already pending.".into()));
         }
         let desktop = self.desktop.is_some();
-        let result = if trusted_desktop && action == PluginEditorAction::Open {
+        let result = if let Requester::Reconnected(request) = requester {
+            if action != PluginEditorAction::Open {
+                return Err(denied());
+            }
+            LocalDecision::TrustedDesktop(Some(Grant::Reopen(request)))
+        } else if matches!(requester, Requester::Desktop) && action == PluginEditorAction::Open {
             LocalDecision::TrustedDesktop(Some(Grant::Open {
                 shortcuts: desktop && target.format == PluginFormat::Vst3,
             }))
@@ -296,20 +319,20 @@ impl Editors {
         open: bool,
         action: PluginEditorAction,
         lang: Lang,
-        trusted_desktop: bool,
+        requester: Requester,
         ticket: Option<Ticket>,
     ) -> Outcome<Option<&'static str>> {
         use PluginEditorAction::*;
         match action {
             Open if !open => {
-                self.begin(identity.clone(), action, lang, trusted_desktop)?;
+                self.begin(identity.clone(), action, lang, requester)?;
                 self.release(&identity.instance, identity.generation);
                 if let Some(ticket) = ticket {
                     self.launches.push(Launch {
                         instance: identity.instance.clone(),
                         generation: identity.generation,
                         ticket,
-                        embedded: trusted_desktop,
+                        embedded: !matches!(requester, Requester::Local),
                         cancelled: false,
                     });
                 }
@@ -325,7 +348,7 @@ impl Editors {
                 return Ok(None);
             }
             EnableAutoSave | Focus if !open => return Err(invalid("The plugin editor is closed.")),
-            EnableAutoSave => self.begin(identity.clone(), action, lang, trusted_desktop)?,
+            EnableAutoSave => self.begin(identity.clone(), action, lang, requester)?,
             Close | DisableAutoSave => {
                 if let Some(p) = &mut self.pending
                     && p.target == *identity
@@ -459,15 +482,13 @@ impl Session {
         }
         let trusted_desktop = client == "gui" && self.trusted_desktop();
         let ticket = Ticket::parse(action, self.connection, embed_ticket)?;
-        let (identity, open) = self.editor_target(revision, instance, generation)?;
-        if action == Open
-            && !open
-            && ticket.is_some()
-            && trusted_desktop
-            && (self.connection != self.desktop_connection || self.editor_desktop()?.is_none())
-        {
-            return Err(denied());
-        }
+        let reconnect = trusted_desktop
+            && action == Open
+            && !self.editors.grants.allows(generation, self.draft_epoch());
+        let (identity, open) = match self.editor_target(revision, instance, generation) {
+            Err(("denied", _)) if reconnect => return Err(reconnect::denied()),
+            result => result?,
+        };
         if !matches!(action, Close | DisableAutoSave) {
             self.verify_source()?;
         }
@@ -478,7 +499,22 @@ impl Session {
                     .into(),
             ));
         }
-        if (action == Open && !open) || action == EnableAutoSave {
+        let requester = if reconnect {
+            Requester::Reconnected(self.request_reopen(&identity)?)
+        } else if trusted_desktop {
+            Requester::Desktop
+        } else {
+            Requester::Local
+        };
+        if action == Open && !open && !reconnect {
+            self.check_native_save(instance, generation)?;
+            if ticket.is_some()
+                && trusted_desktop
+                && (self.connection != self.desktop_connection || self.editor_desktop()?.is_none())
+            {
+                return Err(denied());
+            }
+        } else if action == EnableAutoSave {
             self.check_native_save(instance, generation)?;
         }
         if action == DisableAutoSave {
@@ -491,7 +527,7 @@ impl Session {
             open,
             action,
             self.settings.language(),
-            trusted_desktop,
+            requester,
             ticket,
         )? {
             if action == Close && self.hosts.auto_save_enabled(instance, generation) {
@@ -552,13 +588,9 @@ impl Session {
             }
             let Opening {
                 mut target,
-                shortcuts,
-                cancelled,
+                grant,
+                mut cancelled,
             } = self.editors.opening.take().unwrap();
-            let cancelled = cancelled
-                || self
-                    .check_native_save(&target.instance, target.generation)
-                    .is_err();
             target.revision = self.doc.revision;
             if !self.hosts.contains(&target.instance, target.generation) {
                 return;
@@ -567,6 +599,10 @@ impl Session {
                 .hosts
                 .editor_info(&target.instance, target.generation)
                 .is_some();
+            if !cancelled && let Err((_, error)) = self.check_editor_grant(&target, &grant) {
+                self.editors.failure = Some((target.clone(), error));
+                cancelled = true;
+            }
             if cancelled && open {
                 if let Err(e) = self
                     .hosts
@@ -576,7 +612,7 @@ impl Session {
                 }
             } else if !cancelled && !open {
                 self.editors.failure = Some((target, "Plugin editor unavailable".into()));
-            } else if !cancelled && shortcuts {
+            } else if !cancelled && matches!(grant, Grant::Open { shortcuts: true }) {
                 self.editors.approved.push(target);
             }
             return;
@@ -611,18 +647,20 @@ impl Session {
             return;
         };
         let mut request = || -> Outcome<()> {
-            self.check_native_save(&t.instance, t.generation)?;
+            self.check_editor_grant(&t, &grant)?;
             let (current, open) = self.editor_target(t.revision, &t.instance, t.generation)?;
             if current != t {
                 return Err(denied());
             }
-            self.verify_source()?;
+            if !matches!(grant, Grant::Reopen(_)) {
+                self.verify_source()?;
+            }
             match grant {
                 Grant::AutoSave if open => self
                     .hosts
                     .set_auto_save(&t.instance, t.generation, true)
                     .map_err(invalid),
-                Grant::Open { .. } if !open => self
+                Grant::Open { .. } | Grant::Reopen(_) if !open => self
                     .hosts
                     .begin_open_editor(&t.instance, t.generation, self.editors.deferred(&t))
                     .map_err(invalid),
@@ -631,10 +669,10 @@ impl Session {
         };
         if let Err((_, error)) = request() {
             self.editors.failure = Some((t, error));
-        } else if let Grant::Open { shortcuts } = grant {
+        } else if grant != Grant::AutoSave {
             self.editors.opening = Some(Opening {
                 target: t,
-                shortcuts,
+                grant,
                 cancelled: false,
             });
         }

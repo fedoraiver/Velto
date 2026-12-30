@@ -19,6 +19,26 @@ pub(super) struct Binding {
 }
 
 impl Binding {
+    // A new device may have no state support. The first inspection still
+    // checks sticky native faults. A saved device must prove the exact state.
+    pub(super) fn startup_state(
+        device: &Device,
+        capture: Result<Option<Snapshot>, String>,
+    ) -> Result<Option<Snapshot>, String> {
+        let Some(saved) = &device.state else {
+            return Ok(capture.unwrap_or_default());
+        };
+        let initial = capture?;
+        if !device.state_matches(saved)
+            || !initial
+                .as_ref()
+                .is_some_and(|s| StateRef::capture(&device.plugin_id(), 1, s).as_ref() == Ok(saved))
+        {
+            return Err("Plugin startup state readback mismatch".into());
+        }
+        Ok(initial)
+    }
+
     pub(super) fn probe(rack: &mut Rack, devices: &[Device]) -> Result<Vec<Self>, String> {
         let mut bytes = 0;
         devices
@@ -26,16 +46,7 @@ impl Binding {
             .enumerate()
             .map(|(index, device)| {
                 let plugin = device.plugin_id();
-                let initial = rack.capture(index, 0).ok().flatten();
-                if let Some(saved) = &device.state {
-                    if !device.state_matches(saved)
-                        || !initial
-                            .as_ref()
-                            .is_some_and(|s| StateRef::capture(&plugin, 1, s).as_ref() == Ok(saved))
-                    {
-                        return Err("Plugin startup state readback mismatch".into());
-                    }
-                }
+                let initial = Self::startup_state(device, rack.capture(index, 0))?;
                 let enabled = initial.is_some();
                 let initial = initial.filter(|_| device.state.is_none());
                 if let Some(s) = &initial {

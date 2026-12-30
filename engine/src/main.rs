@@ -19,7 +19,7 @@ mod resource_pool;
 mod scripts;
 mod session;
 mod settings;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(not(test), windows, target_arch = "x86_64"))]
 use velto_local::user_data;
 
 use model::{DEFAULT_PORT, ENDPOINT};

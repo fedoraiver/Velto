@@ -2,6 +2,7 @@
 //! thread borrows handles until it joins, then the owner detaches the views.
 use super::{Bindings, Device, Info, Key, Param, bridge, shared::Block};
 use crate::plugin_state::Snapshot;
+use bridge::status::{self, Query, Runtime, Source, Status};
 use std::{
     ffi::{CString, c_char, c_void},
     os::windows::ffi::OsStrExt,
@@ -9,29 +10,6 @@ use std::{
     ptr::null_mut,
 };
 use windows_sys::Win32::System::LibraryLoader::*;
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct KeyData {
-    epoch_low: u32,
-    epoch_high: u32,
-    index: u32,
-}
-
-#[repr(C)]
-#[derive(Default)]
-struct Status {
-    latency: u32,
-    tail: u32,
-    instrument: u32,
-    open: u32,
-    focused: u32,
-    text: u32,
-    count: u32,
-    keys: [KeyData; 32],
-    audio_inputs: u32,
-    audio_outputs: u32,
-}
 
 #[repr(C)]
 struct Parameter {
@@ -77,7 +55,7 @@ struct Api {
         *mut Handle,
     ) -> i32,
     parameter: unsafe extern "C" fn(Handle, i32, *mut Parameter) -> i32,
-    inspect: unsafe extern "C" fn(Handle, *mut Status) -> i32,
+    inspect: unsafe extern "C" fn(Handle, Query, *mut Status) -> i32,
     editor: unsafe extern "C" fn(Handle, u32) -> i32,
     process: unsafe extern "C" fn(Handle, *mut Block) -> i32,
     release: unsafe extern "C" fn(Handle),
@@ -85,6 +63,7 @@ struct Api {
     capture: unsafe extern "C" fn(Handle, u32, Handle, Sink) -> i32,
     restore: unsafe extern "C" fn(Handle, State, State) -> i32,
     bindings: unsafe extern "C" fn(Handle, u64, *const [u32; 8], u32),
+    ready: unsafe extern "C" fn(Handle) -> i32,
 }
 
 unsafe extern "C" fn copy_state(context: Handle, component: State, controller: State) -> i32 {
@@ -106,8 +85,7 @@ unsafe extern "C" fn copy_state(context: Handle, component: State, controller: S
     }
     0
 }
-const _: () =
-    assert!(size_of::<Status>() == 420 && size_of::<Api>() == 96 && size_of::<Parameter>() == 280);
+const _: () = assert!(size_of::<Api>() == 104 && size_of::<Parameter>() == 280);
 
 #[repr(C)]
 struct MappedParameter {
@@ -221,6 +199,9 @@ impl Bridge {
             )
         };
         if code != 0 || ptr.is_null() {
+            if code == -1 {
+                return Err(status::fault("create", 5, 0));
+            }
             let step = match code {
                 1 => "module load",
                 2 => "processor creation",
@@ -252,7 +233,7 @@ impl Bridge {
             ptr,
             offline,
             api: self.0,
-            parameters: vec![],
+            runtime: Runtime::default(),
             range: self.2,
             window: self.3,
             scale: self.4,
@@ -263,13 +244,30 @@ impl Bridge {
                 let version = std::str::from_utf8(bytes.get(..len as usize)?).ok()?;
                 Some((version.to_owned(), stage))
             }),
-            indices: Default::default(),
         };
-        // SAFETY: query on the owning UI thread before publishing processors.
-        let count = unsafe { (self.0.parameter)(ptr, -1, null_mut()) };
+        instance.runtime.initialize(&mut Native(ptr, self.0))?;
+        Ok(instance)
+    }
+}
+
+struct Native(Handle, &'static Api);
+
+impl Source for Native {
+    fn query(&mut self, query: Query) -> (i32, Status) {
+        let mut status = Status::default();
+        // SAFETY: all queries run on the controller owner under the worker
+        // gate, or before any processor has been published.
+        let code = unsafe { (self.1.inspect)(self.0, query, &mut status) };
+        (code, status)
+    }
+
+    fn parameters(&mut self) -> Result<Vec<Param>, i32> {
+        // SAFETY: the caller owns the controller and excludes processing.
+        let count = unsafe { (self.1.parameter)(self.0, -1, null_mut()) };
         if !(0..=4096).contains(&count) {
-            return Err("Invalid VST3 parameter count (maximum 4096)".into());
+            return Err(if count == -2 { 5 } else { 12 });
         }
+        let mut parameters = Vec::with_capacity(count as usize);
         for index in 0..count {
             let mut p = Parameter {
                 value: 0.,
@@ -279,15 +277,16 @@ impl Bridge {
                 title: [0; 128],
             };
             // SAFETY: the output location lives for the duration of this call.
-            if unsafe { (self.0.parameter)(ptr, index, &mut p) } != 0 {
-                return Err(format!("VST3 parameter {index} unavailable"));
+            let code = unsafe { (self.1.parameter)(self.0, index, &mut p) };
+            if code != 0 || p.automatable > 1 {
+                return Err(if code == -2 { 5 } else { 12 });
             }
             let len = p
                 .title
                 .iter()
                 .position(|&c| c == 0)
                 .unwrap_or(p.title.len());
-            instance.parameters.push(Param {
+            parameters.push(Param {
                 id: p.id,
                 value: p.value,
                 steps: p.steps,
@@ -295,9 +294,8 @@ impl Bridge {
                 declared_automatable: p.automatable != 0,
                 title: String::from_utf16_lossy(&p.title[..len]),
             });
-            instance.indices.insert(p.id, index);
         }
-        Ok(instance)
+        Ok(parameters)
     }
 }
 
@@ -305,12 +303,11 @@ pub(super) struct Instance {
     ptr: Handle,
     offline: bool,
     api: &'static Api,
-    parameters: Vec<Param>,
+    runtime: Runtime,
     mapping: Option<(String, Stage)>,
     range: Option<ReadRange>,
     window: EditorWindow,
     scale: EditorScale,
-    indices: std::collections::BTreeMap<u32, i32>,
 }
 impl Instance {
     pub(super) fn editor_window(
@@ -358,7 +355,11 @@ impl Instance {
         Ok(value)
     }
     pub(super) fn mapped_value(&self, version: &str, id: u32) -> Result<f64, String> {
-        let index = *self.indices.get(&id).ok_or("Unknown VST3 ParamID")?;
+        let index = *self
+            .runtime
+            .indices
+            .get(&id)
+            .ok_or("Unknown VST3 ParamID")?;
         let mut p = Parameter {
             value: 0.,
             id: 0,
@@ -384,7 +385,11 @@ impl Instance {
         let points = edits
             .iter()
             .map(|&(id, value)| {
-                let index = *self.indices.get(&id).ok_or("Unknown VST3 ParamID")? as u32;
+                let index = *self
+                    .runtime
+                    .indices
+                    .get(&id)
+                    .ok_or("Unknown VST3 ParamID")? as u32;
                 Ok::<_, String>(MappedParameter { id, index, value })
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -415,7 +420,7 @@ impl Instance {
         match result {
             0 if state.is_some() => Ok(state),
             1 if mode == 0 || mode == 1 => Ok(None),
-            _ => Err("VST3 state capture or detached readback failed".into()),
+            _ => Err(self.state_error("capture", "State capture or detached readback failed")),
         }
     }
     pub(super) fn restore(&self, state: &Snapshot) -> Result<(), String> {
@@ -428,16 +433,21 @@ impl Instance {
             )
         } != 0
         {
-            return Err("VST3 state restoration failed".into());
+            return Err(self.state_error("restore", "State restoration or readback failed"));
         }
         Ok(())
     }
+    fn state_error(&self, stage: &str, detail: &str) -> String {
+        self.runtime
+            .state_error(&mut Native(self.ptr, self.api), stage, detail)
+    }
+
+    pub(super) fn service(&mut self) {
+        self.runtime.service(&mut Native(self.ptr, self.api));
+    }
+
     pub(super) fn inspect(&mut self) -> Result<Info, String> {
-        let mut s = Status::default();
-        // SAFETY: this UI-thread handle remains owned by self.
-        if unsafe { (self.api.inspect)(self.ptr, &mut s) } != 0 || s.count > 1 {
-            return Err("VST3 configuration changed or status failed. Restart the chain.".into());
-        }
+        let (s, parameters) = self.runtime.inspect(&mut Native(self.ptr, self.api))?;
         Ok(Info {
             plugin_version: self.mapping.as_ref().map(|m| m.0.clone()),
             declared_io: None,
@@ -446,7 +456,7 @@ impl Instance {
             audio_outputs: s.audio_outputs,
             latency_frames: s.latency as usize,
             tail_frames: s.tail,
-            parameters: std::mem::take(&mut self.parameters),
+            parameters,
             instrument: s.instrument != 0,
             editor_supported: !self.offline,
             editor_open: s.open != 0,
@@ -495,6 +505,12 @@ pub(super) struct Processor(Handle, &'static Api);
 // The owner does not release the component until the thread has joined.
 unsafe impl Send for Processor {}
 impl Processor {
+    pub(super) fn ready(&mut self) -> bool {
+        // SAFETY: this runs on the same gated processing thread as process
+        // and stop. A pending change leaves the next packet in the ring.
+        unsafe { (self.1.ready)(self.0) == 0 }
+    }
+
     pub(super) fn stop(&mut self) {
         // SAFETY: the null-block sentinel ends processing on its owning
         // thread. Main-thread release follows the join.

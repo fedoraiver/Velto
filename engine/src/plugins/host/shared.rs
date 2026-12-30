@@ -105,7 +105,7 @@ pub(crate) struct Packet {
     generation: u64,
     plan: u64,
     // Rust-only timing for VST2 automation splits. The native bridge still
-    // receives just the ABI 6 Block, including the original stage contexts.
+    // receives just the ABI 7 Block, including the original stage contexts.
     pub(crate) ramps: [Ramp; STAGES],
     pub(crate) block: Block,
 }
@@ -311,7 +311,23 @@ impl Mapping {
     }
 
     pub(super) fn fail(&self) {
-        self.data().fault.store(1, Release)
+        // Preserve an earlier processor failure until the control thread has
+        // collected its reason. All nonzero codes immediately stop exchange.
+        let _ = self.data().fault.compare_exchange(0, 1, Release, Relaxed);
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64", not(test)))]
+    pub(super) fn processor_failed(&self, index: usize) {
+        let _ = self
+            .data()
+            .fault
+            .compare_exchange(0, 2 + index as u32, Release, Relaxed);
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(super) fn failed_processor(&self) -> Option<usize> {
+        let index = self.data().fault.load(Acquire).checked_sub(2)? as usize;
+        (index < STAGES).then_some(index)
     }
 
     pub(super) fn endpoint(self: &Arc<Self>, generation: u64, instrument: bool) -> Endpoint {

@@ -310,7 +310,17 @@ impl Hosts {
     }
 
     pub(crate) fn retire_states(&mut self, touched: &[u64], original: &Index, error: String) {
-        self.error = Some(super::HostError::Other(error));
+        // A rollback can involve several groups. Only the matching slot
+        // owns the diagnostic, even when all touched workers must retire.
+        if let Some(detail) = super::Diagnostic::for_state_change(
+            self.groups.iter().map(|g| (g.generation, &g.chain)),
+            touched,
+            &error,
+        ) {
+            detail.remember(&mut self.diagnostics);
+        } else {
+            self.error = Some(super::HostError::Other(error));
+        }
         self.groups.retain_mut(|g| {
             if !touched.contains(&g.generation) {
                 return true;

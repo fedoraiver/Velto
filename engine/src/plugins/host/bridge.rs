@@ -6,10 +6,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) const ABI: u32 = 6;
+#[path = "native/status.rs"]
+pub(super) mod status;
+
+pub(super) const ABI: u32 = 7;
 // The worker resolves the same NUL-terminated names after loading the DLL.
 pub(super) const API: &[u8] = b"velto_vst3_api\0";
-pub(super) const MARKER: &[u8] = b"velto_vst3_abi_6\0";
+pub(super) const MARKER: &[u8] = b"velto_vst3_abi_7\0";
 pub(super) const EDITOR_SCALE: &[u8] = b"velto_vst3_editor_scale_v1\0";
 pub(super) const EDITOR_WINDOW: &[u8] = b"velto_vst3_editor_window_v2\0";
 
@@ -36,7 +39,7 @@ impl Problem {
                 "Wrong architecture for velto_vst3.dll. Install the Windows x64 bridge."
             }
             Incompatible => {
-                "Incompatible velto_vst3.dll. Install the matching ABI 6 bridge beside the engine."
+                "Incompatible velto_vst3.dll. Install the matching ABI 7 bridge beside the engine."
             }
         }
     }
@@ -233,9 +236,9 @@ pub(super) mod tests {
         assert_eq!(MARKER, format!("velto_vst3_abi_{ABI}\0").as_bytes());
         let mut bytes = fixture();
         assert_eq!(probe(&bytes), Ok(()));
-        bytes[0x48f] = b'5';
-        assert_eq!(probe(&bytes), Err(Incompatible));
         bytes[0x48f] = b'6';
+        assert_eq!(probe(&bytes), Err(Incompatible));
+        bytes[0x48f] = b'7';
         bytes[0x490] = b'0';
         assert_eq!(probe(&bytes), Err(Incompatible));
         // The marker string is still in the file but has no export.
@@ -248,9 +251,9 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn abi_6_requires_the_exact_editor_window_export() {
+    fn abi_7_requires_the_exact_editor_window_export() {
         let mut bytes = fixture();
-        // The original ABI 6 table and marker alone cannot provide a frame.
+        // The ABI 7 table and marker alone cannot provide a frame.
         put(&mut bytes, 0x414, 2);
         put(&mut bytes, 0x418, 2);
         assert_eq!(probe(&bytes), Err(Incompatible));
@@ -265,7 +268,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn abi_6_requires_the_exact_editor_scale_export() {
+    fn abi_7_requires_the_exact_editor_scale_export() {
         let mut bytes = fixture();
         // The former three exports plus an unrelated string are insufficient.
         put(&mut bytes, 0x414, 3);

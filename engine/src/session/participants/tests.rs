@@ -46,6 +46,63 @@ fn grant(doc: &Document, role: &str, capabilities: &[&str]) -> Outcome<Grant> {
     Grant::new(doc, role, &[], Some(&caps))
 }
 
+impl EditorScope {
+    pub(in crate::session) fn simulated(session: &str) -> Self {
+        let doc = document();
+        let mut clients = Participants::default();
+        clients
+            .register(1, session, identity(actors::DESKTOP_ID, "owner", &[]), &doc)
+            .unwrap();
+        clients.editor_scope(1, session, &doc).unwrap()
+    }
+}
+
+#[test]
+fn editor_reconnect_distinguishes_a_new_socket_from_an_offline_regrant() {
+    let doc = document();
+    let mut clients = Participants::default();
+    let desktop = || identity(actors::DESKTOP_ID, "owner", &[]);
+    let scope = |clients: &Participants, connection| clients.editor_scope(connection, "test", &doc);
+    clients.register(1, "test", desktop(), &doc).unwrap();
+    let original = scope(&clients, 1).unwrap();
+    clients.connections.remove(&1);
+    clients.register(2, "test", desktop(), &doc).unwrap();
+    assert!(scope(&clients, 2).as_ref() == Some(&original));
+    assert!(clients.editor_scope(2, "other", &doc).is_none());
+    clients.independent.insert(2);
+    assert!(scope(&clients, 2).is_none());
+    clients.independent.remove(&2);
+    clients
+        .register(3, "test", identity("gui", "owner", &[]), &doc)
+        .unwrap();
+    assert!(scope(&clients, 3).is_none());
+    let mut replacement = doc.clone();
+    replacement
+        .project
+        .as_mut()
+        .unwrap()
+        .id
+        .push_str("_changed");
+    assert!(clients.editor_scope(2, "test", &replacement).is_none());
+
+    clients.connections.remove(&2);
+    clients.update(
+        actors::DESKTOP_ID,
+        &Grant::new(&doc, "revoked", &[], None).unwrap(),
+    );
+    clients.update(
+        actors::DESKTOP_ID,
+        &Grant::new(&doc, "owner", &[], None).unwrap(),
+    );
+    clients.register(4, "test", desktop(), &doc).unwrap();
+    assert!(scope(&clients, 4).unwrap() != original);
+    clients.update(
+        actors::DESKTOP_ID,
+        &grant(&doc, "owner", &["plugins"]).unwrap(),
+    );
+    assert!(scope(&clients, 4).is_none());
+}
+
 #[test]
 fn display_names_and_reused_sockets_cannot_reclaim_grants() {
     let doc = document();

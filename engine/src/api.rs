@@ -487,7 +487,7 @@ pub enum Command {
         parts: Vec<velto_protocol::plugins::InstrumentPart>,
     },
     #[schemars(
-        description = "Read VST3, VST2 and CLAP formats, audio_inputs and audio_outputs in buses (including main), declared_io in channels for VST2, editor_supported, state_history, can_save_state, state_version, can_auto_save, auto_save and auto_save_error, native and pipeline latency, tail_frames (4294967295 means infinite), parameter IDs and startup values, misses and failed generations. Each running instrument's signal shows selected_track routing, transport, nominal note spans in project beats, mixer paths and peaks. Compare queued_arrangement_note_ons, queued_live_note_ons, misses and late_output_frames within one host generation. Queue totals do not confirm plug-in output. No loading, file scan or editor access."
+        description = "Read VST3, VST2 and CLAP formats, audio_inputs and audio_outputs in buses (including main), declared_io in channels for VST2, editor_supported, state_history, can_save_state, state_version, can_auto_save, auto_save and auto_save_error, native and pipeline latency, tail_frames (4294967295 means infinite), parameter IDs and startup values, misses and failed generations. VST3 diagnostics include instance, track, generation, class_id, fingerprint, stage, reason, raw flags and message. A diagnostic does not authorize a restart. Each running instrument's signal shows selected_track routing, transport, nominal note spans in project beats, mixer paths and peaks. Compare queued_arrangement_note_ons, queued_live_note_ons, misses and late_output_frames within one host generation. Queue totals do not confirm plug-in output. No loading, file scan or editor access."
     )]
     ListPluginHosts {},
     #[schemars(

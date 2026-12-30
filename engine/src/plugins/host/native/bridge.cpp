@@ -21,25 +21,42 @@ namespace {
 // must never overwrite the first before the control thread can inspect it.
 thread_local uint32_t pendingGestures{};
 
+// ABI 7 passes the SDK bit set verbatim, including unsupported high bits.
+static_assert(kReloadComponent == 1 && kIoChanged == 2 && kParamValuesChanged == 4 &&
+              kLatencyChanged == 8 && kParamTitlesChanged == 16 && kIoTitlesChanged == 128 &&
+              kRoutingInfoChanged == 512 && kParamIDMappingChanged == 2048);
+constexpr uint32_t knownFlags = (1u << 12) - 1;
+constexpr uint32_t fatalFlags = kReloadComponent | kParamIDMappingChanged | ~knownFlags;
+constexpr uint32_t stopFlags = fatalFlags | kLatencyChanged | kIoChanged | kRoutingInfoChanged;
+static_assert(std::atomic<uint32_t>::is_always_lock_free && std::atomic<int32_t>::is_always_lock_free);
+
 // The UI producer can only publish bounded normalized values. State streams
 // never enter the parameter queue or the shared processing buffers.
 struct Handler final : U::Implements<U::Directly<IComponentHandler>> {
     struct Point { ParamID id; ParamValue value; };
     Point queue[128]{};
     std::atomic<uint32_t> head{}, tail{};
-    std::atomic<bool> invalid{};
+    std::atomic<uint32_t> flags{};
+    std::atomic<int32_t> fault{};
     ParameterChanges changes{160};
     const std::thread::id owner = std::this_thread::get_id();
     bool muted{true}, tracking{}, editing{}, changed{}, pending{};
     Point latest{};
 
+    void fail(Fault reason) {
+        int32_t expected = Healthy;
+        fault.compare_exchange_strong(expected, reason);
+    }
+    bool blocked() const {
+        return fault.load() != Healthy || (flags.load() & stopFlags);
+    }
     bool onOwner() {
         if (std::this_thread::get_id() == owner) return true;
-        invalid = true;
+        fail(WrongThread);
         return false;
     }
-    tresult reject() {
-        invalid = true;
+    tresult reject(Fault reason) {
+        fail(reason);
         return kResultFalse;
     }
 
@@ -56,7 +73,8 @@ struct Handler final : U::Implements<U::Directly<IComponentHandler>> {
     tresult PLUGIN_API beginEdit(ParamID id) override {
         if (!onOwner()) return kResultFalse;
         if (muted || !tracking) return kResultOk;
-        if (editing || pending) return reject();
+        if (id == kNoParamId) return reject(InvalidValue);
+        if (editing || pending) return reject(InvalidGesture);
         latest.id = id;
         editing = true;
         changed = false;
@@ -65,7 +83,7 @@ struct Handler final : U::Implements<U::Directly<IComponentHandler>> {
     tresult PLUGIN_API endEdit(ParamID id) override {
         if (!onOwner()) return kResultFalse;
         if (muted || !tracking) return kResultOk;
-        if (!editing || latest.id != id) return reject();
+        if (!editing || latest.id != id) return reject(InvalidGesture);
         editing = false;
         pending = changed;
         if (pending) ++pendingGestures;
@@ -75,19 +93,30 @@ struct Handler final : U::Implements<U::Directly<IComponentHandler>> {
         if (!onOwner()) return kResultFalse;
         if (muted) return kResultOk;
         auto pos = head.load();
-        if ((tracking && (!editing || latest.id != id)) || !(value >= 0 && value <= 1) || pos - tail.load() >= 128)
-            return reject();
+        if (id == kNoParamId || !(value >= 0 && value <= 1)) return reject(InvalidValue);
+        if (tracking && (!editing || latest.id != id)) return reject(InvalidGesture);
+        if (pos - tail.load() >= 128) return reject(QueueOverflow);
         latest.value = value;
         changed = true;
         queue[pos % 128] = {id, value};
         head.store(pos + 1);
         return kResultOk;
     }
-    tresult PLUGIN_API restartComponent(int32 flags) override {
-        if (flags & (kLatencyChanged | kIoChanged | kReloadComponent | kIoTitlesChanged |
-                     kParamTitlesChanged | kParamIDMappingChanged | kRoutingInfoChanged))
-            invalid.store(true);
-        return kResultOk;
+    tresult PLUGIN_API restartComponent(int32 requested) override {
+        // Never enter the plug-in or touch the live configuration here.
+        flags.fetch_or(static_cast<uint32_t>(requested));
+        return onOwner() ? kResultOk : kResultFalse;
+    }
+    IParamValueQueue* queueFor(ParamID id, int32& index) {
+        if (changes.getParameterCount() < 160) return changes.addParameterData(id, index);
+        // The SDK can grow its vector for a new ID. At capacity only
+        // existing queues may receive more points in this fragment.
+        for (int32 i = 0; i < 160; ++i) {
+            auto* q = changes.getParameterData(i);
+            if (q && q->getParameterId() == id) return q;
+        }
+        fail(QueueOverflow);
+        return nullptr;
     }
     IParameterChanges* drain(const Block& b, uint32_t stage) {
         changes.clearQueue();
@@ -96,7 +125,7 @@ struct Handler final : U::Implements<U::Directly<IComponentHandler>> {
         for (; pos != end; ++pos) {
             const auto point = queue[pos % 128];
             int32 index{};
-            auto q = changes.addParameterData(point.id, index);
+            auto q = queueFor(point.id, index);
             if (!q || q->addPoint(0, point.value, index) != kResultOk) return nullptr;
         }
         tail.store(pos);
@@ -107,7 +136,7 @@ struct Handler final : U::Implements<U::Directly<IComponentHandler>> {
             if (point.stage != stage) continue;
             int32 index{};
             if (point.offset >= b.frames || !(point.value >= 0 && point.value <= 1)) return nullptr;
-            auto q = changes.addParameterData(point.id, index);
+            auto q = queueFor(point.id, index);
             if (!q || q->addPoint(point.offset, point.value, index) != kResultOk) return nullptr;
         }
         return &changes;
@@ -156,24 +185,101 @@ struct Device {
     bool instrument{}, midi{}, active{}, processing{}, attached{};
     uint32_t rate{}, latency{}, tail{}, stage{};
     int32 mode{kRealtime};
-    int32 inputs{}, outputs{};
+    int32 inputs{}, outputs{}, eventInputs{}, eventOutputs{};
     uint32_t inputMask{}, outputMask{};
+    int32 inputTypes[kMaxAudioInputs]{}, outputTypes[kMaxAudioOutputs]{};
+    struct Route {
+        tresult result{};
+        RoutingInfo target{};
+    };
+    Route routes[2 * kMaxAudioInputs + 16]{};
     float in[kMaxAudioInputs][2][128]{}, out[kMaxAudioOutputs][2][128]{};
 
-    bool configureBuses(BusDirection direction, int32 count, uint32_t mask) {
+    bool checkBuses(BusDirection direction, int32 count, uint32_t mask, bool activate, bool initial) {
         if (component->getBusCount(kAudio, direction) != count || (mask >> count)) return false;
+        auto* types = direction == kInput ? inputTypes : outputTypes;
         for (int32 i = 0; i < count; ++i) {
             BusInfo info{};
             SpeakerArrangement layout{};
             if (component->getBusInfo(kAudio, direction, i, info) != kResultOk ||
                 info.mediaType != kAudio || info.direction != direction || info.channelCount != 2 ||
-                (i == 0 && info.busType != kMain) ||
+                (i == 0 && info.busType != kMain) || (!initial && info.busType != types[i]) ||
                 processor->getBusArrangement(direction, i, layout) != kResultOk ||
-                layout != SpeakerArr::kStereo ||
-                component->activateBus(kAudio, direction, i, (mask & (1u << i)) != 0) != kResultOk)
+                layout != SpeakerArr::kStereo)
+                return false;
+            if (initial) types[i] = info.busType;
+            if (activate && component->activateBus(kAudio, direction, i, (mask & (1u << i)) != 0) != kResultOk)
                 return false;
         }
         return true;
+    }
+
+    bool sameCounts() {
+        return component->getBusCount(kAudio, kInput) == inputs &&
+            component->getBusCount(kAudio, kOutput) == outputs &&
+            component->getBusCount(kEvent, kInput) == eventInputs &&
+            component->getBusCount(kEvent, kOutput) == eventOutputs;
+    }
+
+    bool layout(bool activate, bool initial = false) {
+        return sameCounts() && checkBuses(kInput, inputs, inputMask, activate, initial) &&
+            checkBuses(kOutput, outputs, outputMask, activate, initial) &&
+            (!activate || !midi || component->activateBus(kEvent, kInput, 0, true) == kResultOk);
+    }
+
+    // Compare reported destinations for the channels the worker can feed.
+    // Unsupported routing cannot certify an explicit routing-change request.
+    bool routing(bool initial, bool requireEvidence) {
+        size_t index = 0;
+        auto check = [&](MediaType type, int32 bus, int32 channel) {
+            RoutingInfo source{};
+            source.mediaType = type;
+            source.busIndex = bus;
+            source.channel = channel;
+            Route actual{};
+            actual.result = component->getRoutingInfo(source, actual.target);
+            auto& old = routes[index++];
+            if (initial) {
+                old = actual;
+                return true;
+            }
+            if (actual.result != old.result) return false;
+            if (actual.result != kResultOk)
+                return !requireEvidence && (actual.result == kNotImplemented || actual.result == kResultFalse);
+            return actual.target.mediaType == old.target.mediaType &&
+                actual.target.busIndex == old.target.busIndex && actual.target.channel == old.target.channel;
+        };
+        for (int32 bus = 0; bus < inputs; ++bus) {
+            if (!(inputMask & (1u << bus))) continue;
+            for (int32 channel = 0; channel < 2; ++channel)
+                if (!check(kAudio, bus, channel)) return false;
+        }
+        if (midi) {
+            for (int32 channel = 0; channel < 16; ++channel)
+                if (!check(kEvent, 0, channel)) return false;
+        }
+        return true;
+    }
+
+    // Called only on the controller owner, before publication or after the
+    // processing thread has confirmed setProcessing(false) under the gate.
+    Fault negotiate(bool initial) {
+        if (processing) return RecheckFailed;
+        if (active) {
+            if (component->setActive(false) != kResultOk) return RecheckFailed;
+            active = false;
+        }
+        if (!sameCounts()) return IoChanged;
+        SpeakerArrangement ins[kMaxAudioInputs], outs[kMaxAudioOutputs];
+        for (auto& arrangement : ins) arrangement = SpeakerArr::kStereo;
+        for (auto& arrangement : outs) arrangement = SpeakerArr::kStereo;
+        if (processor->setBusArrangements(inputs ? ins : nullptr, inputs, outs, outputs) != kResultOk ||
+            !layout(true, initial)) return IoChanged;
+        ProcessSetup setup{mode, kSample32, 128, double(rate)};
+        if (processor->setupProcessing(setup) != kResultOk || component->setActive(true) != kResultOk)
+            return RecheckFailed;
+        active = true;
+        return layout(false) ? Healthy : IoChanged;
     }
 
     ~Device() {
@@ -222,7 +328,8 @@ struct Device {
     int32_t capture(uint32_t mode, void* context, StateSink sink,
                     const Handler::Point* points = nullptr, uint32_t count = 0,
                     const Device* live = nullptr) {
-        if (handler->invalid) return -1;
+        if (handler->fault || (handler->flags & fatalFlags)) return -1;
+        if (mode == 1 && handler->blocked()) return 1;
         if (mode == 1 && !handler->pending) return 1;
         if (mode == 0 && (handler->editing || handler->pending)) return 1;
         if (handler->editing || (mode != 1 && handler->pending)) return -1;
@@ -254,7 +361,7 @@ struct Device {
             }
             if (!matches(points, count) || !probe.restore(a, b, points, count)) return -1;
         }
-        if (handler->invalid || sink(context, a, b) != 0) return -1;
+        if (handler->fault || (handler->flags & fatalFlags) || sink(context, a, b) != 0) return -1;
         handler->tracking = true;
         if (handler->pending) --pendingGestures;
         handler->pending = false;
@@ -291,7 +398,10 @@ struct Device {
         inputs = component->getBusCount(kAudio, kInput);
         outputs = component->getBusCount(kAudio, kOutput);
         instrument = inputs == 0;
-        midi = component->getBusCount(kEvent, kInput) > 0;
+        eventInputs = component->getBusCount(kEvent, kInput);
+        eventOutputs = component->getBusCount(kEvent, kOutput);
+        if (eventInputs < 0 || eventOutputs < 0) return 6;
+        midi = eventInputs > 0;
         if (inputs < 0 || inputs > kMaxAudioInputs || outputs < 1 || outputs > kMaxAudioOutputs)
             return 11;
         if (inputMask >> inputs) return 12;
@@ -299,26 +409,19 @@ struct Device {
         if (instrument && !midi) return 6;
         if (inputs) inputMask |= 1;
         outputMask |= 1;
-        SpeakerArrangement ins[kMaxAudioInputs], outs[kMaxAudioOutputs];
-        for (auto& arrangement : ins) arrangement = SpeakerArr::kStereo;
-        for (auto& arrangement : outs) arrangement = SpeakerArr::kStereo;
-        if (processor->setBusArrangements(inputs ? ins : nullptr, inputs, outs, outputs) != kResultOk ||
-            !configureBuses(kInput, inputs, inputMask) || !configureBuses(kOutput, outputs, outputMask) ||
-            (midi && component->activateBus(kEvent, kInput, 0, true) != kResultOk)) return 6;
         rate = hz;
-        // From here on a reported layout change invalidates the negotiated buses.
-        handler->invalid = false;
-        ProcessSetup setup{mode, kSample32, 128, double(rate)};
-        if (processor->setupProcessing(setup) != kResultOk || component->setActive(true) != kResultOk)
-            return 7;
-        active = true;
+        const auto result = negotiate(true);
+        if (result != Healthy) return result == IoChanged ? 6 : 7;
         latency = processor->getLatencySamples();
         tail = processor->getTailSamples();
-        return handler->invalid ? 6 : 0;
+        routing(true, false);
+        // Startup already negotiated the requested buses. Keep every flag
+        // for the owner's first inspection, including any activation fault.
+        return 0;
     }
 
     int32_t process(Block& b) {
-        if (!b.frames || b.frames > 128 || b.count > 256 || b.points > 256 || handler->invalid) return 8;
+        if (!b.frames || b.frames > 128 || b.count > 256 || b.points > 256 || handler->blocked()) return 8;
         if (!processing) {
             if (processor->setProcessing(true) != kResultOk) return 8;
             processing = true;
@@ -414,7 +517,7 @@ struct Device {
         data.inputParameterChanges = handler->drain(b, stage);
         if (!data.inputParameterChanges) return 8;
         data.processContext = &ctx;
-        if (processor->process(data) != kResultOk || handler->invalid) return 8;
+        if (processor->process(data) != kResultOk || handler->blocked()) return 8;
         // Never echo a sidechain to a missing or inactive output.
         for (int bus = 0; bus < kMaxAudioOutputs; ++bus) {
             auto dst = bus ? b.aux[bus - 1] : b.samples;
@@ -448,7 +551,10 @@ int32_t create(const char* path, const char* cid, uint32_t rate, uint32_t stage,
 } catch (...) { return -1; }
 int32_t parameter(void* ptr, int32_t index, Parameter* out) try {
     auto& d = *static_cast<Device*>(ptr);
-    if (index == -1) return d.controller ? d.controller->getParameterCount() : 0;
+    if (index == -1) {
+        const auto count = d.controller ? d.controller->getParameterCount() : 0;
+        return count < 0 ? -1 : count;
+    }
     ParameterInfo info{};
     if (!d.controller || d.controller->getParameterInfo(index, info) != kResultOk ||
         info.stepCount < 0 || info.id == kNoParamId) return -1;
@@ -459,22 +565,56 @@ int32_t parameter(void* ptr, int32_t index, Parameter* out) try {
     out->value = d.controller->getParamNormalized(info.id);
     std::memcpy(out->title, info.title, sizeof(out->title));
     return 0;
-} catch (...) { return -1; }
-int32_t inspect(void* ptr, Status* status) try {
+} catch (...) {
+    static_cast<Device*>(ptr)->handler->fail(Exception);
+    return -2;
+}
+int32_t inspect(void* ptr, Query query, Status* status) try {
     auto& d = *static_cast<Device*>(ptr);
-    if (d.handler->invalid) return 9;
+    auto& h = *d.handler;
+    if (!h.onOwner()) return WrongThread;
+    if (query == Query::Reject) h.fail(InvalidStatus);
+    status->flags = h.flags.load();
+    if (const auto fault = h.fault.load()) return fault;
     status->latency = d.latency;
     status->tail = d.tail;
     status->instrument = d.instrument;
     status->audio_inputs = d.inputs;
     status->audio_outputs = d.outputs;
-    d.editor->inspect(*status);
-    if (!status->open) {
-        d.handler->muted = true;
-        if (d.handler->editing) return 9;
+    status->processing = d.processing;
+    if (query == Query::Poll) return Healthy;
+    if (query == Query::View) {
+        d.editor->inspect(*status);
+        if (!status->open) {
+            h.muted = true;
+            if (h.editing) h.fail(InvalidGesture);
+        }
+        return h.fault.load();
     }
-    return 0;
-} catch (...) { return -1; }
+    if (query != Query::Refresh && query != Query::Recheck && query != Query::Negotiate)
+        return InvalidStatus;
+    // Claim only this batch. Notifications raised by the following SDK
+    // calls stay pending for a bounded follow-up on the control thread.
+    status->flags = h.flags.exchange(0);
+    if (query == Query::Refresh) {
+        if ((status->flags & kIoTitlesChanged) && !d.layout(false)) return IoChanged;
+    } else {
+        if (d.processing) return RecheckFailed;
+        if (query == Query::Negotiate) {
+            if (auto fault = d.negotiate(false)) return fault;
+        } else if (!d.layout(false)) {
+            return IoChanged;
+        }
+        if ((status->flags & (kRoutingInfoChanged | kIoChanged)) &&
+            !d.routing(false, (status->flags & kRoutingInfoChanged) != 0)) return RoutingChanged;
+        status->latency = d.processor->getLatencySamples();
+        status->tail = d.processor->getTailSamples();
+    }
+    return h.fault.load();
+} catch (...) {
+    static_cast<Device*>(ptr)->handler->fail(Exception);
+    return Exception;
+}
 int32_t editor(void* ptr, uint32_t op) try {
     auto& d = *static_cast<Device*>(ptr);
     if (op == 1) {
@@ -485,53 +625,80 @@ int32_t editor(void* ptr, uint32_t op) try {
     if (op == 2) {
         d.editor->close();
         d.handler->muted = true;
-        if (d.handler->editing) d.handler->invalid = true;
+        if (d.handler->editing) d.handler->fail(InvalidGesture);
         return 0;
     }
     return op == 3 && d.editor->focus() ? 0 : 10;
-} catch (...) { return -1; }
+} catch (...) {
+    static_cast<Device*>(ptr)->handler->fail(Exception);
+    return -1;
+}
 int32_t process(void* ptr, Block* block) try {
     auto& device = *static_cast<Device*>(ptr);
-    if (block) return device.process(*block);
+    if (block) {
+        const auto code = device.process(*block);
+        if (code != 0) device.handler->fail(ProcessingFailed);
+        return code;
+    }
     if (device.processing) {
         device.processing = false;
-        device.processor->setProcessing(false);
+        if (device.processor->setProcessing(false) != kResultOk) {
+            device.handler->fail(ProcessingFailed);
+            return ProcessingFailed;
+        }
     }
     return 0;
-} catch (...) { return -1; }
+} catch (...) {
+    static_cast<Device*>(ptr)->handler->fail(ProcessingException);
+    return ProcessingException;
+}
+int32_t ready(void* ptr) {
+    auto& d = *static_cast<Device*>(ptr);
+    if (!d.handler->blocked()) return 0;
+    // The worker leaves the packet queued and lets other instances stop too.
+    // No retries, waits, metadata requests or allocations on this path.
+    if (d.processing) process(ptr, nullptr);
+    return 1;
+}
 void release(void* ptr) { delete static_cast<Device*>(ptr); }
 void pump() noexcept { Editor::pump(pendingGestures); }
 int32_t capture(void* ptr, uint32_t mode, void* context, StateSink sink) try {
     return static_cast<Device*>(ptr)->capture(mode, context, sink);
-} catch (...) { return -1; }
+} catch (...) {
+    static_cast<Device*>(ptr)->handler->fail(Exception);
+    return -1;
+}
 int32_t restore(void* ptr, State main, State ui) try {
     auto& d = *static_cast<Device*>(ptr);
     auto& h = *d.handler;
-    if (h.invalid || h.editing || h.pending) return -1;
+    if (h.blocked() || h.editing || h.pending) return -1;
     const bool muted = h.muted;
     h.muted = true;
     // The worker has exclusive access. Discard points from the old revision.
     h.tail.store(h.head.load());
-    if (!d.restore(main, ui) || h.invalid) return -1;
+    const bool restored = d.restore(main, ui);
     h.muted = muted;
-    return 0;
-} catch (...) { return -1; }
+    return restored && !h.fault && !(h.flags & fatalFlags) ? 0 : -1;
+} catch (...) {
+    static_cast<Device*>(ptr)->handler->fail(Exception);
+    return -1;
+}
 void bindings(void* ptr, uint64_t epoch, const Shortcut* map, uint32_t count) noexcept {
     static_cast<Device*>(ptr)->editor->bindings(epoch, map, count);
 }
 }
 
 // The launcher and engine inspect this export without loading the bridge.
-extern "C" __declspec(dllexport) void velto_vst3_abi_6() {}
+extern "C" __declspec(dllexport) void velto_vst3_abi_7() {}
 
 extern "C" __declspec(dllexport) const Api* velto_vst3_api() {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    static const Api api{6, sizeof(Api), sizeof(Block), sizeof(Status), create, parameter, inspect, editor,
-                         process, release, pump, capture, restore, bindings};
+    static const Api api{7, sizeof(Api), sizeof(Block), sizeof(Status), create, parameter, inspect, editor,
+                         process, release, pump, capture, restore, bindings, ready};
     return &api;
 }
 
-// Required alongside the ABI 6 table. Report the view's content-scale
+// Required alongside the ABI 7 table. Report the view's content-scale
 // capability separately from whether its worker-owned frame can be placed.
 extern "C" __declspec(dllexport) int32_t velto_vst3_editor_scale_v1(
     void* ptr, uint32_t dpi, float zoom) try {
@@ -541,14 +708,14 @@ extern "C" __declspec(dllexport) int32_t velto_vst3_editor_scale_v1(
     return editor->scale(dpi, zoom);
 } catch (...) { return -1; }
 
-// Required alongside the unchanged ABI 6 table.
+// Required alongside the ABI 7 table.
 // Borrow only our own frame on its UI thread. Zero dimensions query without resizing.
 extern "C" __declspec(dllexport) HWND velto_vst3_editor_window_v2(
     void* ptr, uint32_t width, uint32_t height) try {
     return ptr ? static_cast<Device*>(ptr)->editor->window(width, height) : nullptr;
 } catch (...) { return nullptr; }
 
-// Optional exports alongside ABI 6.
+// Optional exports alongside ABI 7.
 extern "C" __declspec(dllexport) int32_t velto_vst3_version_v1(void* ptr, char* out, uint32_t size) try {
     const auto& version = static_cast<Device*>(ptr)->provider->getClassInfo().version();
     if (version.empty() || version.size() > size) return -1;
@@ -575,7 +742,7 @@ extern "C" __declspec(dllexport) int32_t velto_vst3_stage_v1(
     void* ptr, State main, State ui, const MappedParameter* edits, uint32_t count,
     void* context, StateSink sink) try {
     auto& live = *static_cast<Device*>(ptr);
-    if (!count || count > 64 || !main.data || !live.controller || live.handler->invalid ||
+    if (!count || count > 64 || !main.data || !live.controller || live.handler->blocked() ||
         live.handler->editing || live.handler->pending || !live.handler->tracking) return -1;
     auto storage = std::make_unique<Device>();
     auto& staged = *storage;
@@ -583,7 +750,7 @@ extern "C" __declspec(dllexport) int32_t velto_vst3_stage_v1(
     staged.provider = std::make_unique<PlugProvider>(live.module->getFactory(), live.provider->getClassInfo());
     staged.inputMask = live.inputMask;
     staged.outputMask = live.outputMask;
-    if (staged.prepare(live.rate, main, ui, &live)) return -1;
+    if (staged.prepare(live.rate, main, ui, &live) || staged.handler->blocked()) return -1;
     Handler::Point points[64]{};
     ParameterChanges changes{64};
     for (uint32_t i = 0; i < count; ++i) {
@@ -621,6 +788,6 @@ extern "C" __declspec(dllexport) int32_t velto_vst3_stage_v1(
         } catch (...) { flushed = false; }
     });
     flush.join();
-    if (!flushed || live.handler->invalid) return -1;
+    if (!flushed || live.handler->blocked() || staged.handler->blocked()) return -1;
     return staged.capture(0, context, sink, points, count, &live);
 } catch (...) { return -1; }

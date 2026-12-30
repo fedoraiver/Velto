@@ -80,6 +80,17 @@ struct Response {
 type Reply = Result<Response, String>;
 type Wire = (Token, Reply);
 
+fn processing_error(devices: &[Device], index: usize) -> String {
+    match devices.get(index) {
+        Some(d) if d.format == PluginFormat::Vst3 => format!(
+            "{}: VST3 [stage=process reason=processing_failed flags=0x00000000] Processing failed before status could be read. Check the instance before restarting.",
+            d.instance
+        ),
+        Some(d) => format!("{}: Plugin processing failed", d.instance),
+        None => "Invalid plugin processor index".into(),
+    }
+}
+
 fn valid_placements(updates: &[Update], count: usize) -> bool {
     !updates.is_empty()
         && updates.len() <= count
@@ -165,6 +176,39 @@ impl Info {
             .check(&device.instance, self.audio_inputs, self.audio_outputs)
     }
 
+    // A metadata notification can refresh display names, never stable IDs,
+    // automation permissions, granularity or the initial parameter values.
+    fn check_titles(&self, format: PluginFormat, next: &mut Self) -> Result<(), String> {
+        if next.parameters.is_empty() {
+            return Ok(());
+        }
+        if format != PluginFormat::Vst3 || next.parameters.len() != self.parameters.len() {
+            return Err("Unexpected plugin parameter refresh".into());
+        }
+        next.parameters.sort_unstable_by_key(|p| p.id);
+        if !self
+            .parameters
+            .iter()
+            .zip(&next.parameters)
+            .all(|(old, new)| {
+                old.id == new.id
+                    && old.steps == new.steps
+                    && old.declared_automatable == new.declared_automatable
+                    && old.automatable == new.automatable
+                    && (0.0..=1.0).contains(&new.value)
+                    && new.title.len() <= 512
+            })
+        {
+            return Err(
+                "VST3 parameter mapping changed. Check the instance before restarting.".into(),
+            );
+        }
+        for (old, new) in self.parameters.iter().zip(&mut next.parameters) {
+            new.value = old.value;
+        }
+        Ok(())
+    }
+
     fn accepts_update(&self, next: &Self) -> bool {
         self.plugin_version == next.plugin_version
             && self.editor_supported == next.editor_supported
@@ -174,7 +218,6 @@ impl Info {
             && self.instrument == next.instrument
             && self.tail_frames == next.tail_frames
             && next.initial.is_none()
-            && next.parameters.is_empty()
     }
 }
 
@@ -340,6 +383,7 @@ pub(super) struct Worker {
     devices: Vec<Device>,
     offline: bool,
     deadline: Option<Instant>,
+    fault_requested: bool,
     pub(super) opening: Option<usize>,
     next: Instant,
 }
@@ -407,6 +451,7 @@ impl Worker {
             devices: devices.to_vec(),
             offline,
             deadline: None,
+            fault_requested: false,
             opening: None,
             next: Instant::now(),
         };
@@ -476,8 +521,17 @@ impl Worker {
         {
             return Err("Unexpected plugin editor placement reply".into());
         }
-        for (info, device) in infos.iter().zip(&self.devices) {
+        for (index, (info, device)) in infos.iter_mut().zip(&self.devices).enumerate() {
             info.check_layout(device)?;
+            if let Some(previous) = self.infos.get(index) {
+                previous.check_titles(device.format, info).map_err(|e| {
+                    if device.format == PluginFormat::Vst3 {
+                        format!("{}: VST3 [stage=inspect reason=parameter_mapping_changed flags=0x00000000] {e}", device.instance)
+                    } else {
+                        e
+                    }
+                })?;
+            }
         }
         if mapped.is_some()
             || infos.len() != self.devices.len()
@@ -554,7 +608,9 @@ impl Worker {
         for (index, (old, new)) in self.infos.iter_mut().zip(&mut infos).enumerate() {
             self.auto_save[index].observe(old, new);
             new.initial = old.initial.take();
-            new.parameters = std::mem::take(&mut old.parameters);
+            if new.parameters.is_empty() {
+                new.parameters = std::mem::take(&mut old.parameters);
+            }
             if !new.editor_open || !new.editor_focused || new.text_input {
                 new.keys.clear();
             } else if new.keys.is_empty() {
@@ -670,6 +726,31 @@ impl Worker {
     }
 
     pub(super) fn poll(&mut self) -> Result<(), String> {
+        if let Some(index) = self.map.failed_processor() {
+            // Never wait on the engine thread. A response queued before the
+            // fault cannot publish gestures, editor keys or approval changes.
+            let fallback = || processing_error(&self.devices, index);
+            if let Some(end) = self.deadline {
+                let end = end.min(Instant::now() + Duration::from_millis(250));
+                self.deadline = Some(end);
+                match self.rx.try_recv() {
+                    Ok((token, result)) if token == self.token && Instant::now() < end => {
+                        result?;
+                        if self.fault_requested {
+                            return Err(fallback());
+                        }
+                        self.token.seq += 1;
+                        self.deadline = None;
+                    }
+                    Err(mpsc::TryRecvError::Empty) if Instant::now() < end => return Ok(()),
+                    _ => return Err(fallback()),
+                }
+            }
+            self.fault_requested = true;
+            return self
+                .send(Call::Idle(None), Duration::from_millis(250))
+                .map_err(|_| processing_error(&self.devices, index));
+        }
         if !self.map.healthy() {
             return Err("Plugin worker stopped or lost synchronization".into());
         }
@@ -714,7 +795,7 @@ impl Worker {
     }
 
     pub(super) fn can_open(&self) -> bool {
-        self.deadline.is_none() && self.gesture.is_none()
+        self.map.healthy() && self.deadline.is_none() && self.gesture.is_none()
     }
 
     pub(super) fn can_place_editors(&self) -> bool {
@@ -960,13 +1041,26 @@ fn serve() -> io::Result<()> {
             scope.spawn(move || {
                 while running.healthy() {
                     if !gate.try_lock().is_ok_and(|_guard| {
-                        running.consume(generation, &mut packet, |packet| {
-                            let b = &packet.block;
-                            b.changes[..b.points as usize]
-                                .iter()
-                                .all(|p| usize::from(p.stage) < processors.len())
-                                && processors.iter_mut().all(|p| p.process(packet))
-                        })
+                        // Every pending change must reach its processing-thread
+                        // stop, even while another slot is still waiting.
+                        let mut ready = true;
+                        for p in &mut processors {
+                            ready &= p.ready();
+                        }
+                        ready
+                            && running.consume(generation, &mut packet, |packet| {
+                                let b = &packet.block;
+                                b.changes[..b.points as usize]
+                                    .iter()
+                                    .all(|p| usize::from(p.stage) < processors.len())
+                                    && processors.iter_mut().enumerate().all(|(i, p)| {
+                                        let ok = p.process(packet);
+                                        if !ok {
+                                            running.processor_failed(i);
+                                        }
+                                        ok
+                                    })
+                            })
                     }) {
                         thread::sleep(Duration::from_micros(150));
                     }
@@ -989,7 +1083,15 @@ fn serve() -> io::Result<()> {
             let mut capture: Option<(usize, SaveMode)> = None;
             let mut mapping: Option<super::mapped::Request> = None;
             loop {
-                let reply = rack.inspect().and_then(|mut infos| {
+                let inspected = exclusive
+                    .lock()
+                    .map_err(|_| "Plugin processor failed".to_string())
+                    .and_then(|_guard| {
+                        #[cfg(not(test))]
+                        rack.service();
+                        rack.inspect()
+                    });
+                let reply = inspected.and_then(|mut infos| {
                     for (info, binding) in infos.iter_mut().zip(&bindings) {
                         info.history = binding.enabled;
                         if token.seq == 0 && !offline {
@@ -1075,6 +1177,10 @@ fn serve() -> io::Result<()> {
                     });
                     rack.pump(&mut placement_failures);
                     #[cfg(not(test))]
+                    if let Ok(_guard) = exclusive.try_lock() {
+                        rack.service();
+                    }
+                    #[cfg(not(test))]
                     if instrument_open {
                         map.editor_signal().publish(mouse.poll());
                     }
@@ -1082,7 +1188,7 @@ fn serve() -> io::Result<()> {
                         Ok(pair) => break pair,
                         Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
                         Err(_) => {
-                            if !map.healthy() {
+                            if !map.healthy() && map.failed_processor().is_none() {
                                 return Ok(());
                             }
                         }
@@ -1090,6 +1196,18 @@ fn serve() -> io::Result<()> {
                 };
                 if request != token {
                     return Err(io::Error::other("Invalid plugin control sequence"));
+                }
+                if let Some(index) = map.failed_processor() {
+                    // A faulted mapping is silent. Never execute a queued edit
+                    // after the failure, only return a scoped diagnostic.
+                    let _guard = exclusive
+                        .lock()
+                        .map_err(|_| io::Error::other("Plugin processor failed"))?;
+                    let error = rack
+                        .inspect()
+                        .err()
+                        .unwrap_or_else(|| processing_error(&devices, index));
+                    return write_frame(&mut output, &(token, Reply::Err(error)));
                 }
                 observe = !offline && !matches!(call, Call::Restore { .. } | Call::PlaceEditors(_));
                 accepted = match call {

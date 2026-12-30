@@ -1,6 +1,6 @@
 //! Session control only. Client labels can suppress prompts but cannot
 //! approve code. No host command participates in a transaction or preview.
-use super::{Outcome, Session, Value, actors::DESKTOP_ID, invalid};
+use super::{Outcome, Session, Value, actors::DESKTOP_ID, invalid, plugin_editor::EditorOrigin};
 use crate::{
     api::{Command, PluginHostAction},
     plugin_state::resources::Store,
@@ -25,21 +25,27 @@ fn denied() -> (&'static str, String) {
 // the grant that started it, including the interval before its first reply.
 #[derive(Default)]
 pub(super) struct NativeGrants {
-    starting: Option<(String, u64)>,
-    running: Vec<(String, u64, u64)>,
+    starting: Option<HostGrant>,
+    running: Vec<(u64, HostGrant)>,
+}
+
+struct HostGrant {
+    instance: String,
+    epoch: u64,
+    editor: Option<EditorOrigin>,
 }
 
 impl NativeGrants {
     fn start_allowed(&self, current: Option<u64>) -> bool {
-        current == Some(self.starting.as_ref().map_or(0, |(_, epoch)| *epoch))
+        current == Some(self.starting.as_ref().map_or(0, |grant| grant.epoch))
     }
 
     fn ready(&mut self, generation: u64, current: Option<u64>) -> Outcome<()> {
-        let (instance, epoch) = self.starting.take().ok_or_else(denied)?;
-        if Some(epoch) != current {
+        let grant = self.starting.take().ok_or_else(denied)?;
+        if Some(grant.epoch) != current {
             return Err(denied());
         }
-        self.running.push((instance, generation, epoch));
+        self.running.push((generation, grant));
         Ok(())
     }
 
@@ -48,7 +54,17 @@ impl NativeGrants {
             || self
                 .running
                 .iter()
-                .any(|(_, id, grant)| *id == generation && Some(*grant) == epoch)
+                .any(|(id, grant)| *id == generation && Some(grant.epoch) == epoch)
+    }
+
+    fn launched(&self, instance: &str, generation: u64) -> Option<&HostGrant> {
+        self.running.iter().find_map(|(id, grant)| {
+            (*id == generation && grant.instance == instance).then_some(grant)
+        })
+    }
+
+    pub(super) fn editor_origin(&self, instance: &str, generation: u64) -> Option<&EditorOrigin> {
+        self.launched(instance, generation)?.editor.as_ref()
     }
 }
 
@@ -69,7 +85,11 @@ impl Session {
 
     // Use the same global plugins + edit requirement as an explicit save.
     // No client label or ambient dispatch connection can authorize a callback.
-    fn native_write_epoch(&self, instance: &str, generation: Option<u64>) -> Outcome<u64> {
+    pub(super) fn native_write_epoch(
+        &self,
+        instance: &str,
+        generation: Option<u64>,
+    ) -> Outcome<u64> {
         let epoch = self.draft_epoch().ok_or_else(denied)?;
         if epoch != 0 {
             self.check_native_desktop(&Command::ControlPluginHost {
@@ -153,6 +173,14 @@ impl Session {
                 }
                 let epoch = self.native_write_epoch(instance, generation)?;
                 self.verify_source()?;
+                let editor = if trusted_desktop
+                    && self.connection == self.desktop_connection
+                    && epoch != 0
+                {
+                    self.editor_origin(instance)?
+                } else {
+                    None
+                };
                 let project = self
                     .doc
                     .project
@@ -172,7 +200,11 @@ impl Session {
                         trusted_desktop,
                     )
                     .map_err(|e| ("denied", e))?;
-                self.editors.grants.starting = (epoch != 0).then(|| (instance.into(), epoch));
+                self.editors.grants.starting = (epoch != 0).then(|| HostGrant {
+                    instance: instance.into(),
+                    epoch,
+                    editor,
+                });
             }
         }
         Ok(self.host_status())
@@ -241,7 +273,7 @@ impl Session {
         };
         if self.hosts.decided() {
             let current = match &self.editors.grants.starting {
-                Some((instance, _)) => self.native_write_epoch(instance, None).ok(),
+                Some(grant) => self.native_write_epoch(&grant.instance, None).ok(),
                 None => self.draft_epoch(),
             };
             let valid = self.editors.grants.start_allowed(current)
@@ -266,12 +298,14 @@ impl Session {
         self.editors
             .grants
             .running
-            .retain(|(instance, generation, _)| self.hosts.contains(instance, *generation));
-        if let Some((instance, _)) = &self.editors.grants.starting
+            .retain(|(generation, grant)| self.hosts.contains(&grant.instance, *generation));
+        if let Some(grant) = &self.editors.grants.starting
             && !self.hosts.busy()
         {
-            if let Some(generation) = self.hosts.running_generation(instance) {
-                let current = self.native_write_epoch(instance, Some(generation)).ok();
+            if let Some(generation) = self.hosts.running_generation(&grant.instance) {
+                let current = self
+                    .native_write_epoch(&grant.instance, Some(generation))
+                    .ok();
                 if let Err((_, reason)) = self.editors.grants.ready(generation, current) {
                     self.hosts
                         .retire_states(&[generation], &self.plugins.index, reason);
@@ -313,6 +347,32 @@ mod tests {
     use crate::{api::Command, session::Session};
     use serde_json::{Value, json};
 
+    fn starting(instance: &str, epoch: u64) -> super::HostGrant {
+        super::HostGrant {
+            instance: instance.into(),
+            epoch,
+            editor: None,
+        }
+    }
+
+    #[test]
+    fn editor_reconnect_never_borrows_a_group_or_parallel_instance_grant() {
+        let mut grants = super::NativeGrants::default();
+        grants.starting = Some(starting("fx", 7));
+        grants.ready(12, Some(7)).unwrap();
+        assert!(grants.launched("fx", 12).is_some());
+        assert!(grants.launched("second", 12).is_none());
+        assert!(grants.launched("fx", 13).is_none());
+        assert!(grants.editor_origin("fx", 12).is_none(), "No child proof");
+        grants.starting = Some(starting("other", 8));
+        grants.ready(13, Some(8)).unwrap();
+        assert!(grants.launched("other", 13).is_some());
+        assert!(grants.launched("other", 12).is_none());
+        assert!(grants.launched("fx", 13).is_none());
+        assert!(!grants.allows(12, Some(8)));
+        assert!(grants.allows(13, Some(8)));
+    }
+
     #[test]
     fn native_callback_requires_the_registered_desktop_socket() {
         let lookup = |id| match id {
@@ -333,7 +393,7 @@ mod tests {
     fn native_callback_rejects_expired_launch_and_late_ready_messages() {
         for current in [None, Some(9)] {
             let mut grants = super::NativeGrants {
-                starting: Some(("fx".into(), 7)),
+                starting: Some(starting("fx", 7)),
                 ..Default::default()
             };
             assert!(grants.start_allowed(Some(7)));
@@ -351,11 +411,11 @@ mod tests {
         assert!(grants.start_allowed(Some(0)));
         assert!(grants.allows(12, Some(0)));
         assert!(!grants.start_allowed(Some(7)));
-        grants.starting = Some(("fx".into(), 7));
+        grants.starting = Some(starting("fx", 7));
         grants.ready(12, Some(7)).unwrap();
         assert!(grants.allows(12, Some(7)));
         assert!(!grants.allows(12, None));
-        grants.starting = Some(("other".into(), 9));
+        grants.starting = Some(starting("other", 9));
         grants.ready(13, Some(9)).unwrap();
         assert!(grants.allows(13, Some(9)));
         assert!(!grants.allows(12, Some(9)));

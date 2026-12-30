@@ -2,8 +2,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Version 6. Every pointer is borrowed for one call in the worker process.
-// The main thread owns instances and UI. Only process runs on the DSP thread.
+// Version 7. Every pointer is borrowed for one call in the worker process.
+// The main thread owns instances and UI. Only ready and process run on the
+// processing thread. The worker serializes both against all status queries.
 constexpr int32_t kMaxAudioInputs = 4;
 constexpr int32_t kMaxAudioOutputs = 16;
 static_assert(kMaxAudioInputs <= kMaxAudioOutputs && kMaxAudioOutputs < 32);
@@ -47,6 +48,14 @@ struct Status {
     uint32_t latency, tail, instrument, open, focused, text, count;
     Key keys[32];
     uint32_t audio_inputs, audio_outputs;
+    uint32_t flags, processing;
+};
+// Keep in sync with native/status.rs. A poll never consumes editor keys.
+enum class Query : uint32_t { Poll, View, Refresh, Recheck, Negotiate, Reject };
+enum Fault : int32_t {
+    Healthy, WrongThread, InvalidGesture, InvalidValue, QueueOverflow, Exception,
+    ProcessingFailed, ProcessingException, IoChanged, RoutingChanged, RecheckFailed,
+    InvalidStatus, ParameterMetadata
 };
 struct Parameter {
     double value;
@@ -62,7 +71,7 @@ struct Api {
     uint32_t version, size, block_size, status_size;
     int32_t (*create)(const char*, const char*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, State, State, void**);
     int32_t (*parameter)(void*, int32_t, Parameter*);
-    int32_t (*inspect)(void*, Status*);
+    int32_t (*inspect)(void*, Query, Status*);
     int32_t (*editor)(void*, uint32_t);
     // A null block ends processing on the processing thread before release.
     int32_t (*process)(void*, Block*);
@@ -73,8 +82,10 @@ struct Api {
     int32_t (*capture)(void*, uint32_t, void*, StateSink);
     int32_t (*restore)(void*, State, State);
     void (*bindings)(void*, uint64_t, const Shortcut*, uint32_t);
+    // Return zero only when the caller can consume a packet.
+    int32_t (*ready)(void*);
 };
 static_assert(sizeof(Context)==48 && offsetof(Context, bar_number)==44 && sizeof(Change)==16);
 static_assert(sizeof(Block)==27432 && offsetof(Block, samples)==11048 && offsetof(Block, aux)==12072);
-static_assert(sizeof(Note)==24 && sizeof(Status)==420 &&
-              sizeof(Parameter)==280 && sizeof(Api)==96 && sizeof(Shortcut)==32);
+static_assert(sizeof(Note)==24 && sizeof(Status)==428 && offsetof(Status, flags)==420 &&
+              sizeof(Parameter)==280 && sizeof(Api)==104 && sizeof(Shortcut)==32);

@@ -17,6 +17,8 @@ use velto_protocol::plugins::DeclaredIo;
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
 mod bridge;
 mod buses;
+mod diagnostic;
+use diagnostic::Diagnostic;
 mod mapped;
 #[cfg(all(windows, target_arch = "x86_64", not(test)))]
 #[path = "worker/mouse.rs"]
@@ -521,6 +523,7 @@ pub(crate) struct Hosts {
     failed: Vec<Fallback>,
     approval: Option<Approval>,
     error: Option<HostError>,
+    diagnostics: Vec<Diagnostic>,
     missed: u64,
     offline: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
@@ -653,7 +656,7 @@ impl Hosts {
         json!({"revision":revision,"available":!hosts.is_empty() || vst3.is_none() || clap.is_none() || vst2.is_none(),
             "formats":{"vst3":vst3.is_none(), "clap":clap.is_none(), "vst2":vst2.is_none()},
             "format_diagnostics":{"vst3":vst3, "clap":clap, "vst2":vst2},
-            "hosts":hosts,"error":error,"error_kind":error_kind,"failed":failed,
+            "hosts":hosts,"diagnostics":self.diagnostics,"error":error,"error_kind":error_kind,"failed":failed,
             "retired_misses":self.missed,"busy":self.busy()})
     }
     pub(crate) fn busy(&self) -> bool {
@@ -683,6 +686,7 @@ impl Hosts {
             g.chain.current(p, index)
                 || (g.ready() && g.chain.shift_effects(p, index, manager, &g.worker.infos))
         });
+        self.diagnostics.retain(|d| d.matches(p));
         self.reconcile_buses(p);
         self.failed.retain_mut(|g| {
             g.chain.follow(index);
@@ -1015,7 +1019,10 @@ impl Hosts {
             })
         };
         match start() {
-            Ok(g) => self.groups.push(g),
+            Ok(g) => {
+                self.diagnostics.retain(|d| !d.belongs_to(&g.chain));
+                self.groups.push(g);
+            }
             Err(e) => self.error = Some(HostError::Startup(e)),
         }
     }
@@ -1048,11 +1055,24 @@ impl Hosts {
                     if let Some(fallback) = g.fallback() {
                         self.failed.push(fallback);
                     }
-                    self.error = Some(if starting {
-                        HostError::Startup(e)
+                    if let Some(mut detail) = Diagnostic::parse(&g.chain, g.generation, &e) {
+                        // A rejected restart keeps its earlier checkpoint. Report the
+                        // new attempt without turning its generation into a retry key.
+                        if starting {
+                            detail.retry_of = self
+                                .failed
+                                .iter()
+                                .find(|f| f.chain == g.chain)
+                                .map(|f| f.generation);
+                        }
+                        detail.remember(&mut self.diagnostics);
                     } else {
-                        HostError::Other(e)
-                    });
+                        self.error = Some(if starting {
+                            HostError::Startup(e)
+                        } else {
+                            HostError::Other(e)
+                        });
+                    }
                     self.missed = self
                         .missed
                         .saturating_add(g.worker.map.misses.load(Ordering::Relaxed));
@@ -1086,6 +1106,8 @@ impl Hosts {
                 self.approval = None;
             }
             self.groups.retain(|g| !g.chain.contains(id));
+            self.diagnostics
+                .retain(|d| !d.belongs_to(&self.failed[index].chain));
             self.failed.remove(index);
             return Ok(());
         }

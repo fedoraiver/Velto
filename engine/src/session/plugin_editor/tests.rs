@@ -10,7 +10,7 @@ impl Session {
             .editor_target(self.doc.revision, id, generation)
             .unwrap();
         self.editors
-            .request(&target, open, Open, Lang::En, true, None)
+            .request(&target, open, Open, Lang::En, Requester::Desktop, None)
             .unwrap();
         self.poll_plugin_editor();
     }
@@ -60,7 +60,7 @@ fn native_callback_expired_editor_decisions_cannot_rearm_shortcuts_or_saving() {
         }
         editors.opening = Some(Opening {
             target: target.clone(),
-            shortcuts: true,
+            grant: Grant::Open { shortcuts: true },
             cancelled: false,
         });
         editors.approved.push(target.clone());
@@ -123,18 +123,18 @@ fn local_grants_are_one_shot_and_scoped_to_the_running_identity() {
     editors.prompt = Some(yes);
     assert!(
         editors
-            .request(&t, open, Focus, Lang::En, false, None)
+            .request(&t, open, Focus, Lang::En, Requester::Local, None)
             .is_err()
     );
     assert_eq!(
         editors
-            .request(&t, open, Open, Lang::En, false, None)
+            .request(&t, open, Open, Lang::En, Requester::Local, None)
             .unwrap(),
         None
     );
     assert_eq!(
         editors
-            .request(&t, open, Open, Lang::En, false, None)
+            .request(&t, open, Open, Lang::En, Requester::Local, None)
             .unwrap_err()
             .0,
         "busy"
@@ -146,28 +146,28 @@ fn local_grants_are_one_shot_and_scoped_to_the_running_identity() {
     assert_eq!(wait(&mut editors), None);
     assert_eq!(
         editors
-            .request(&t, true, Focus, Lang::En, false, None)
+            .request(&t, true, Focus, Lang::En, Requester::Local, None)
             .unwrap(),
         Some("focus")
     );
     assert_eq!(
         editors
-            .request(&t, true, Close, Lang::En, false, None)
+            .request(&t, true, Close, Lang::En, Requester::Local, None)
             .unwrap(),
         Some("close")
     );
     editors.prompt = Some(|_, _, _, _| None);
     editors
-        .request(&t, false, Open, Lang::En, false, None)
+        .request(&t, false, Open, Lang::En, Requester::Local, None)
         .unwrap();
     assert_eq!(wait(&mut editors), None);
     assert!(editors.failure.is_some());
     editors.prompt = Some(yes);
     editors
-        .request(&t, false, Open, Lang::En, false, None)
+        .request(&t, false, Open, Lang::En, Requester::Local, None)
         .unwrap();
     editors
-        .request(&t, false, Close, Lang::En, false, None)
+        .request(&t, false, Close, Lang::En, Requester::Local, None)
         .unwrap();
     assert_eq!(wait(&mut editors), None);
     assert!(!editors.pending(&t));
@@ -189,7 +189,7 @@ fn trusted_desktop_opens_once_per_request_and_never_enables_auto_save() {
         for generation in [3, 4] {
             t.generation = generation;
             editors
-                .request(&t, false, Open, Lang::En, true, None)
+                .request(&t, false, Open, Lang::En, Requester::Desktop, None)
                 .unwrap();
             assert_eq!(
                 editors.finish(),
@@ -200,7 +200,7 @@ fn trusted_desktop_opens_once_per_request_and_never_enables_auto_save() {
 
             // A second client still needs its own local decision.
             editors
-                .request(&t, false, Open, Lang::En, false, None)
+                .request(&t, false, Open, Lang::En, Requester::Local, None)
                 .unwrap();
             assert_eq!(wait(&mut editors), None);
             assert!(editors.failure.is_some());
@@ -208,14 +208,14 @@ fn trusted_desktop_opens_once_per_request_and_never_enables_auto_save() {
     }
     t.format = PluginFormat::Vst3;
     editors
-        .request(&t, false, Open, Lang::En, true, None)
+        .request(&t, false, Open, Lang::En, Requester::Desktop, None)
         .unwrap();
     editors
-        .request(&t, false, Close, Lang::En, true, None)
+        .request(&t, false, Close, Lang::En, Requester::Desktop, None)
         .unwrap();
     assert_eq!(editors.finish(), None);
     editors
-        .request(&t, true, EnableAutoSave, Lang::En, true, None)
+        .request(&t, true, EnableAutoSave, Lang::En, Requester::Desktop, None)
         .unwrap();
     assert!(matches!(
         editors.pending.as_ref().map(|p| &p.result),
@@ -235,7 +235,7 @@ fn embedded_editor_close_is_scoped_to_one_launch_even_after_a_revision_change() 
     let mut editors = Editors::default();
     let request = |editors: &mut Editors, t: &Target, open, action, ticket| {
         editors
-            .request(t, open, action, Lang::En, true, ticket)
+            .request(t, open, action, Lang::En, Requester::Desktop, ticket)
             .unwrap()
     };
     request(&mut editors, &t, false, Open, Some(ticket));
@@ -253,7 +253,7 @@ fn embedded_editor_close_is_scoped_to_one_launch_even_after_a_revision_change() 
     assert!(matches!(editors.finish(), Some((_, Grant::Open { .. }))));
     editors.opening = Some(Opening {
         target: t.clone(),
-        shortcuts: true,
+        grant: Grant::Open { shortcuts: true },
         cancelled: false,
     });
     for wrong in [
@@ -319,7 +319,7 @@ fn embedded_editor_ticket_never_grants_approval_or_owns_a_delivered_view() {
         ..Default::default()
     };
     editors
-        .request(&t, false, Open, Lang::En, false, Some(ticket))
+        .request(&t, false, Open, Lang::En, Requester::Local, Some(ticket))
         .unwrap();
     assert!(!editors.deferred(&t));
     assert!(matches!(
@@ -329,21 +329,21 @@ fn embedded_editor_ticket_never_grants_approval_or_owns_a_delivered_view() {
     assert_eq!(wait(&mut editors), None);
     assert!(editors.failure.is_some());
     editors
-        .request(&t, false, Open, Lang::En, true, Some(ticket))
+        .request(&t, false, Open, Lang::En, Requester::Desktop, Some(ticket))
         .unwrap();
     editors
-        .request(&t, false, Close, Lang::En, true, Some(ticket))
+        .request(&t, false, Close, Lang::En, Requester::Desktop, Some(ticket))
         .unwrap();
     assert!(editors.finish().is_none());
     editors
-        .request(&t, false, Open, Lang::En, true, Some(ticket))
+        .request(&t, false, Open, Lang::En, Requester::Desktop, Some(ticket))
         .unwrap();
     assert!(editors.finish().is_some());
     editors.release(&t.instance, t.generation);
     assert!(!editors.deferred(&t));
     assert_eq!(
         editors
-            .request(&t, true, Close, Lang::En, true, Some(ticket))
+            .request(&t, true, Close, Lang::En, Requester::Desktop, Some(ticket))
             .unwrap(),
         None
     );
@@ -361,19 +361,19 @@ fn embedded_editor_rejects_unscoped_tickets_and_aborts_on_disconnect() {
     let mut editors = Editors::default();
     let mut hosts = Hosts::default();
     editors
-        .request(&t, false, Open, Lang::En, true, ticket)
+        .request(&t, false, Open, Lang::En, Requester::Desktop, ticket)
         .unwrap();
     editors.poll_launches(Some(1), &mut hosts);
     assert!(editors.pending(&t));
     editors.poll_launches(None, &mut hosts);
     assert!(editors.finish().is_none());
     editors
-        .request(&t, false, Open, Lang::En, true, ticket)
+        .request(&t, false, Open, Lang::En, Requester::Desktop, ticket)
         .unwrap();
     assert!(editors.finish().is_some());
     editors.opening = Some(Opening {
         target: t.clone(),
-        shortcuts: true,
+        grant: Grant::Open { shortcuts: true },
         cancelled: false,
     });
     editors.poll_launches(Some(2), &mut hosts);
@@ -387,7 +387,7 @@ fn embedded_editor_waiting_for_a_busy_sibling_cannot_be_placed_after_cancel() {
     let (t, _) = target(&fixture(), "fx", 3).unwrap();
     let mut editors = Editors::default();
     editors
-        .request(&t, false, Open, Lang::En, true, ticket)
+        .request(&t, false, Open, Lang::En, Requester::Desktop, ticket)
         .unwrap();
     assert!(editors.finish().is_some());
     assert!(!editors.pending(&t));

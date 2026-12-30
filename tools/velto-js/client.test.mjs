@@ -1252,7 +1252,10 @@ test("host status is read-only and needs no desktop identity", async t => {
   const result = { revision: 42, available: true, busy: false, hosts: [], retired_misses: 3,
     formats: { vst3: false, clap: true, vst2: true },
     format_diagnostics: { vst3: "Bridge missing", clap: null, vst2: null },
-    error: "Worker stopped", failed: [{ generation: 7, track: "keys", instances: ["fx"],
+    diagnostics: [{ instance: "fx", generation: 11, retry_of: 7, track: "keys",
+      class_id: "A".repeat(32), fingerprint: "b".repeat(64), stage: "create",
+      reason: "io_changed", flags: 10, message: "Check bus layouts and connections." }],
+    error: null, error_kind: null, failed: [{ generation: 7, track: "keys", instances: ["fx"],
       latency_frames: 1024, fallback: "dry" }] };
   socket.reply(JSON.stringify({ ok: true, result }));
   assert.deepEqual(await page, result);

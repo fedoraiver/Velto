@@ -1,0 +1,317 @@
+//! Owner-thread policy for ABI 7. Tests provide only metadata, with no DLL,
+//! editor, state stream or processing buffers.
+use super::super::Param;
+use std::collections::BTreeMap;
+
+const RELOAD: u32 = 1;
+const IO: u32 = 1 << 1;
+const VALUES: u32 = 1 << 2;
+const LATENCY: u32 = 1 << 3;
+const PARAM_TITLES: u32 = 1 << 4;
+const ROUTING: u32 = 1 << 9;
+const MAPPING: u32 = 1 << 11;
+// MIDI CC, note expression, prefetch and keyswitch notifications invalidate
+// no host cache. Acknowledge them without changing the processing contract.
+const KNOWN: u32 = (1 << 12) - 1;
+const CONFIG: u32 = IO | LATENCY | ROUTING;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct KeyData {
+    pub epoch_low: u32,
+    pub epoch_high: u32,
+    pub index: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Status {
+    pub latency: u32,
+    pub tail: u32,
+    pub instrument: u32,
+    pub open: u32,
+    pub focused: u32,
+    pub text: u32,
+    pub count: u32,
+    pub keys: [KeyData; 32],
+    pub audio_inputs: u32,
+    pub audio_outputs: u32,
+    pub flags: u32,
+    pub processing: u32,
+}
+
+const _: () = assert!(size_of::<Status>() == 428 && std::mem::offset_of!(Status, flags) == 420);
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Query {
+    Poll,
+    View,
+    Refresh,
+    Recheck,
+    Negotiate,
+    Reject,
+}
+
+pub trait Source {
+    fn query(&mut self, query: Query) -> (i32, Status);
+    fn parameters(&mut self) -> Result<Vec<Param>, i32>;
+}
+
+pub fn diagnostic(stage: &str, reason: &str, flags: u32, detail: &str) -> String {
+    let advice = match reason {
+        "io_changed" | "routing_changed" => "Check bus layouts and connections before restarting.",
+        "latency_changed" | "tail_changed" => "Stop and start the group to rebuild timing.",
+        "parameter_mapping_changed" | "parameter_metadata" => {
+            "Check parameter mappings before restarting."
+        }
+        "invalid_gesture" | "invalid_value" | "queue_overflow" => {
+            "Check the last saved edit before restarting."
+        }
+        _ => "Check the plug-in and saved state before restarting the group.",
+    };
+    format!("VST3 [stage={stage} reason={reason} flags=0x{flags:08X}] {detail}. {advice}")
+}
+
+pub fn fault(stage: &str, code: i32, flags: u32) -> String {
+    let (reason, detail) = match code {
+        1 => (
+            "wrong_thread",
+            "A callback ran outside the controller thread",
+        ),
+        2 => (
+            "invalid_gesture",
+            "An edit was interrupted, unmatched or overlapping",
+        ),
+        3 => (
+            "invalid_value",
+            "An edit had an invalid parameter ID or normalized value",
+        ),
+        4 => (
+            "queue_overflow",
+            "The parameter queue exceeded its capacity",
+        ),
+        5 | 7 => ("exception", "A native call raised an exception"),
+        6 => (
+            "processing_failed",
+            "The processor rejected a block or processing transition",
+        ),
+        8 => (
+            "io_changed",
+            "The negotiated buses or stereo arrangements are incompatible",
+        ),
+        9 => (
+            "routing_changed",
+            "The original bus routing could not be verified",
+        ),
+        10 => (
+            "recheck_failed",
+            "Runtime configuration could not be confirmed",
+        ),
+        12 => (
+            "parameter_metadata",
+            "Parameter identity, capabilities or values failed validation",
+        ),
+        _ => ("invalid_status", "The bridge returned invalid status data"),
+    };
+    let stage = if matches!(code, 6 | 7) {
+        "process"
+    } else {
+        stage
+    };
+    diagnostic(stage, reason, flags, detail)
+}
+
+fn checked(stage: &str, result: (i32, Status), previous: u32) -> Result<Status, String> {
+    let (code, s) = result;
+    let flags = previous | s.flags;
+    if code != 0 {
+        return Err(fault(stage, code, flags));
+    }
+    let fail = |reason, detail| Err(diagnostic(stage, reason, flags, detail));
+    if flags & RELOAD != 0 {
+        return fail(
+            "reload_requested",
+            "The plug-in requested a component reload",
+        );
+    }
+    if flags & MAPPING != 0 {
+        return fail(
+            "parameter_mapping_changed",
+            "The plug-in changed its parameter ID mapping",
+        );
+    }
+    if flags & !KNOWN != 0 {
+        return fail(
+            "unknown_flags",
+            "The plug-in requested an unsupported restart action",
+        );
+    }
+    if s.latency > 16_384 {
+        return fail("latency_changed", "Latency exceeds the 16384-frame limit");
+    }
+    if s.audio_inputs > 4 || !(1..=16).contains(&s.audio_outputs) {
+        return Err(fault(stage, 8, flags));
+    }
+    if s.count > 1
+        || s.processing > 1
+        || s.open > 1
+        || s.focused > s.open
+        || s.text > s.focused
+        || s.instrument != u32::from(s.audio_inputs == 0)
+        || (s.count != 0
+            && (s.keys[0].index >= 64 || s.keys[0].epoch_low | s.keys[0].epoch_high == 0))
+    {
+        return Err(fault(stage, 11, flags));
+    }
+    Ok(s)
+}
+
+#[derive(Default)]
+pub struct Runtime {
+    pub indices: BTreeMap<u32, i32>,
+    parameters: Vec<Param>,
+    publish: bool,
+    failure: Option<String>,
+}
+
+impl Runtime {
+    pub fn initialize(&mut self, source: &mut impl Source) -> Result<(), String> {
+        let s = checked("create", source.query(Query::Poll), 0)?;
+        self.refresh(source, "create", s.flags, true)?;
+        self.review(source, "create")
+    }
+
+    fn refresh(
+        &mut self,
+        source: &mut impl Source,
+        stage: &str,
+        flags: u32,
+        initial: bool,
+    ) -> Result<(), String> {
+        let invalid = || fault(stage, 12, flags);
+        let mut params = source
+            .parameters()
+            .map_err(|code| fault(stage, code, flags))?;
+        if params.len() > 4096 || (!initial && self.parameters.len() != params.len()) {
+            return Err(invalid());
+        }
+        let mut indices = BTreeMap::new();
+        let mut publish = initial;
+        for (index, item) in params.iter_mut().enumerate() {
+            if item.id == u32::MAX
+                || !(0.0..=1.0).contains(&item.value)
+                || indices.insert(item.id, index as i32).is_some()
+            {
+                return Err(invalid());
+            }
+            if !initial {
+                let old =
+                    &self.parameters[*self.indices.get(&item.id).ok_or_else(invalid)? as usize];
+                if item.steps != old.steps
+                    || item.automatable != old.automatable
+                    || item.declared_automatable != old.declared_automatable
+                {
+                    return Err(invalid());
+                }
+                item.value = old.value;
+                publish |= item.title != old.title;
+            }
+        }
+        self.parameters = params;
+        self.indices = indices;
+        self.publish |= publish;
+        Ok(())
+    }
+
+    // The processing thread stops itself before packet consumption. Never
+    // wait for it while holding the worker gate. The next pump resumes here.
+    fn review(&mut self, source: &mut impl Source, stage: &str) -> Result<(), String> {
+        let mut flags = 0;
+        let mut before = checked(stage, source.query(Query::Poll), flags)?;
+        // A negotiation may synchronously request another change. Allow one
+        // more readback, without looping on a controller that never settles.
+        for _ in 0..2 {
+            if before.flags == 0 || (before.processing != 0 && before.flags & CONFIG != 0) {
+                return Ok(());
+            }
+            let action = if before.flags & IO != 0 && flags & IO == 0 {
+                Query::Negotiate
+            } else if before.flags & CONFIG != 0 {
+                Query::Recheck
+            } else {
+                Query::Refresh
+            };
+            flags |= before.flags;
+            let actual = checked(stage, source.query(action), flags)?;
+            flags |= actual.flags;
+            if before.audio_inputs != actual.audio_inputs
+                || before.audio_outputs != actual.audio_outputs
+                || before.instrument != actual.instrument
+            {
+                return Err(fault(stage, 8, flags));
+            }
+            for (reason, name, old, new) in [
+                ("latency_changed", "Latency", before.latency, actual.latency),
+                ("tail_changed", "Tail length", before.tail, actual.tail),
+            ] {
+                if old != new {
+                    return Err(diagnostic(
+                        stage,
+                        reason,
+                        flags,
+                        &format!("{name} changed from {old} to {new} frames"),
+                    ));
+                }
+            }
+            if actual.flags & (PARAM_TITLES | VALUES) != 0 {
+                self.refresh(source, stage, flags, false)?;
+            }
+            before = checked(stage, source.query(Query::Poll), flags)?;
+        }
+        if before.flags != 0 {
+            return Err(fault(stage, 10, flags | before.flags));
+        }
+        Ok(())
+    }
+
+    pub fn service(&mut self, source: &mut impl Source) {
+        if self.failure.is_none()
+            && let Err(error) = self.review(source, "inspect")
+        {
+            source.query(Query::Reject);
+            self.failure = Some(error);
+        }
+    }
+
+    pub fn state_error(&self, source: &mut impl Source, stage: &str, detail: &str) -> String {
+        if let Some(error) = &self.failure {
+            return error.clone();
+        }
+        match checked(stage, source.query(Query::Poll), 0) {
+            Err(error) => error,
+            Ok(status) => diagnostic(stage, "recheck_failed", status.flags, detail),
+        }
+    }
+
+    pub fn inspect(&mut self, source: &mut impl Source) -> Result<(Status, Vec<Param>), String> {
+        self.service(source);
+        if let Some(error) = &self.failure {
+            return Err(error.clone());
+        }
+        let s = checked("inspect", source.query(Query::View), 0).inspect_err(|error| {
+            source.query(Query::Reject);
+            self.failure = Some(error.clone());
+        })?;
+        let params = if std::mem::take(&mut self.publish) {
+            self.parameters.clone()
+        } else {
+            Vec::new()
+        };
+        Ok((s, params))
+    }
+}
+
+#[cfg(test)]
+#[path = "status_tests.rs"]
+mod tests;

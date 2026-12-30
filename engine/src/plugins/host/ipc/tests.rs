@@ -804,3 +804,107 @@ fn binary_gesture_round_trips_beyond_the_control_frame_limit() {
         StateRef::capture(&edit.after.plugin, 1, &original).unwrap()
     );
 }
+
+#[test]
+fn scoped_status_diagnostics_retain_the_affected_instance_and_clear_on_retry() {
+    use crate::plugins::host::Diagnostic;
+    let a = Chain {
+        track: "six".into(),
+        devices: vec![device("first")],
+    };
+    let b = Chain {
+        track: "seven".into(),
+        devices: vec![device("second")],
+    };
+    let mut hosts = Hosts::default();
+    let first = "first: VST3 [stage=inspect reason=io_changed flags=0x0000000A] Check the layout.";
+    assert!(Diagnostic::parse(&b, 17, first).is_none());
+    assert!(Diagnostic::parse(&a, 17, &first.replace("0000000A", "bad")).is_none());
+    Diagnostic::parse(&a, 17, first)
+        .unwrap()
+        .remember(&mut hosts.diagnostics);
+    Diagnostic::parse(&b, 19, &processing_error(&b.devices, 0))
+        .unwrap()
+        .remember(&mut hosts.diagnostics);
+    let list = hosts.list_with_formats(9, |_| Ok(()));
+    assert!(list["error"].is_null());
+    let rows = &list["diagnostics"];
+    assert_eq!(rows[0]["flags"], 10);
+    assert_eq!(rows[0]["instance"], "first");
+    assert_eq!(rows[0]["generation"], 17);
+    assert_eq!(rows[1]["track"], "seven");
+    assert_eq!(rows[1]["stage"], "process");
+    let restore = "second: VST3 [stage=restore reason=exception flags=0x00000000] Restore failed.";
+    let groups = [(17, &a), (19, &b)];
+    assert!(Diagnostic::for_state_change(groups.into_iter(), &[17], restore).is_none());
+    let own = Diagnostic::for_state_change(groups.into_iter(), &[17, 19], restore).unwrap();
+    let value = serde_json::to_value(own).unwrap();
+    assert_eq!(value["track"], "seven");
+    assert_eq!(value["generation"], 19);
+    assert_eq!(value["stage"], "restore");
+    hosts.diagnostics.retain(|d| !d.belongs_to(&a));
+    let list = hosts.list_with_formats(9, |_| Ok(()));
+    assert_eq!(list["diagnostics"], serde_json::json!([rows[1]]));
+}
+
+#[test]
+fn scoped_status_titles_refresh_without_changing_ids_or_startup_values() {
+    use crate::plugins::host::Param;
+    let parameter = |id| Param {
+        id,
+        value: 0.35,
+        steps: 12,
+        automatable: true,
+        declared_automatable: true,
+        title: "First".into(),
+    };
+    let mut original = Info::default();
+    original.parameters = vec![parameter(4), parameter(42)];
+    let mut changed = original.clone();
+    changed.parameters.reverse();
+    changed.parameters[0].title = "New label".into();
+    changed.parameters[0].value = 0.9;
+    original
+        .check_titles(PluginFormat::Vst3, &mut changed)
+        .unwrap();
+    assert_eq!(changed.parameters[1].value, 0.35);
+    assert_eq!(changed.parameters[1].title, "New label");
+    for field in 0..5 {
+        let mut bad = changed.clone();
+        match field {
+            0 => bad.parameters[0].id = 42,
+            1 => bad.parameters[0].steps = 0,
+            2 => bad.parameters[0].automatable = false,
+            3 => bad.parameters[0].value = f64::NAN,
+            _ => bad.parameters.truncate(1),
+        }
+        assert!(original.check_titles(PluginFormat::Vst3, &mut bad).is_err());
+    }
+    assert!(
+        original
+            .check_titles(PluginFormat::Clap, &mut changed)
+            .is_err()
+    );
+}
+
+#[test]
+fn scoped_status_optional_probe_never_weakens_saved_state_verification() {
+    let mut d = device("fx");
+    let failure =
+        "fx: VST3 [stage=capture reason=recheck_failed flags=0x00000000] State unavailable.";
+    assert!(
+        Binding::startup_state(&d, Err(failure.into()))
+            .unwrap()
+            .is_none()
+    );
+    let mut state = Snapshot {
+        component: vec![12],
+        controller: None,
+    };
+    d.state = Some(StateRef::capture(&d.plugin_id(), 1, &state).unwrap());
+    assert!(matches!(Binding::startup_state(&d, Err(failure.into())),Err(e) if e==failure));
+    assert!(Binding::startup_state(&d, Ok(None)).is_err());
+    assert!(Binding::startup_state(&d, Ok(Some(state.clone()))).is_ok());
+    state.component[0] = 13;
+    assert!(Binding::startup_state(&d, Ok(Some(state))).is_err());
+}

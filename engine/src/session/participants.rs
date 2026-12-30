@@ -23,6 +23,9 @@ pub(super) struct Participants {
     independent: BTreeSet<u64>,
     reconciliation_failed: bool,
     desktop_epoch: u64,
+    // A socket replacement changes desktop_epoch. A grant edit also invalidates
+    // window ownership, even if the desktop was offline for the entire edit.
+    desktop_policy: u64,
     pending_tracks: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -34,7 +37,14 @@ struct Participant {
     grant: Grant,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct EditorScope {
+    session: String,
+    policy: u64,
+    grant: Grant,
+}
+
+#[derive(Clone, PartialEq, Eq)]
 struct Grant {
     role: &'static str,
     capabilities: BTreeSet<&'static str>,
@@ -215,6 +225,23 @@ impl Participant {
 }
 
 impl Participants {
+    fn editor_scope(&self, connection: u64, session: &str, doc: &Document) -> Option<EditorScope> {
+        let desktop = self.connections.get(&connection)?;
+        desktop.grant.project(doc).ok()?;
+        (desktop.desktop()
+            && desktop.session_id == session
+            && !self.reconciliation_failed
+            && !self.independent.contains(&connection)
+            && desktop.grant.global()
+            && desktop.grant.has("plugins")
+            && desktop.grant.has("edit"))
+        .then(|| EditorScope {
+            session: session.to_owned(),
+            policy: self.desktop_policy,
+            grant: desktop.grant.clone(),
+        })
+    }
+
     // On a failed store write, keep the intersection until the removal is
     // durable. A later save may already have reused a missing textual ID.
     fn reconciliation_scope<'a>(&self, project: &'a Project) -> Cow<'a, Project> {
@@ -295,6 +322,10 @@ impl Participants {
     }
 
     fn update(&mut self, actor_id: &str, grant: &Grant) -> Vec<u64> {
+        if actor_id == actors::DESKTOP_ID {
+            self.desktop_epoch = self.desktop_epoch.wrapping_add(1);
+            self.desktop_policy = self.desktop_policy.wrapping_add(1);
+        }
         let mut revoked = Vec::new();
         for (&connection, participant) in &mut self.connections {
             if participant.actor_id == actor_id {
@@ -324,6 +355,14 @@ impl Session {
     pub(super) fn reconcile_participants(&mut self, project: &Project) {
         if self.managed_id().is_none() {
             return;
+        }
+        if self
+            .doc
+            .project
+            .as_ref()
+            .is_some_and(|old| old.id != project.id)
+        {
+            self.participants.desktop_policy = self.participants.desktop_policy.wrapping_add(1);
         }
         // An ordinary edit with identical track IDs cannot invalidate a scope.
         // Avoid opening the credential store for every note or mixer change.
@@ -400,6 +439,14 @@ impl Session {
             return None;
         }
         Some(self.participants.desktop_epoch)
+    }
+
+    pub(super) fn editor_scope(&self) -> Option<EditorScope> {
+        if self.draft_epoch()? == 0 || !self.private_view() {
+            return None;
+        }
+        self.participants
+            .editor_scope(self.desktop_connection?, self.managed_id()?, &self.doc)
     }
 
     pub(crate) fn draft_authority(&self) -> Option<u64> {
@@ -517,7 +564,9 @@ impl Session {
         // Save first. A failed store update must leave every live grant unchanged.
         self.actor_save(actor_id, grant.role, tracks, capabilities)?;
         if actor_id == actors::DESKTOP_ID {
-            self.participants.desktop_epoch = self.participants.desktop_epoch.wrapping_add(1);
+            // Grant updates run against the published document. The running
+            // windows belong to the working copy, including unpublished devices.
+            self.with_published_document(Self::expire_desktop_editors);
         }
         for connection in self.participants.update(actor_id, &grant) {
             // Keep the connection visible to managers, but release its selection
@@ -539,6 +588,11 @@ impl Session {
     }
 
     pub(super) fn drop_participant(&mut self, connection: u64) {
+        if self.desktop_connection == Some(connection)
+            && self.participants.connections.contains_key(&connection)
+        {
+            self.expire_desktop_editors();
+        }
         self.participants.independent.remove(&connection);
         self.participants.connections.remove(&connection);
     }

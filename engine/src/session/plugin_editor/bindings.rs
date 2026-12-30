@@ -78,6 +78,55 @@ fn native_callback_authorizes_the_exact_history_command_before_dispatch() {
 #[path = "binding_tests.rs"]
 mod tests;
 
+#[test]
+fn editor_reconnect_discards_stale_binding_replies() {
+    let (tx, requests) = mpsc::sync_channel(1);
+    let (replies, rx) = mpsc::sync_channel(1);
+    let mut pipe = Desktop {
+        tx,
+        rx,
+        challenge: Some(1),
+        midi_challenge: None,
+        active: None,
+        pending: None,
+    };
+    let query = Query {
+        instance: "fx".into(),
+        generation: 7,
+        revision: 5,
+        desktop: 3,
+        track: None,
+        clip: None,
+        playing: false,
+        can_undo: true,
+        can_redo: false,
+    };
+    let mut hosts = Hosts::default();
+    let now = Instant::now();
+    let mut poll = |pipe: &mut Desktop| {
+        assert_eq!(pipe.poll(&mut hosts, Some(query.clone()), now), Ok(None));
+        assert_eq!(requests.try_recv().unwrap(), query);
+    };
+    let reply = || {
+        replies
+            .try_send(Ok(DesktopReply::Bindings(vec![Shortcut {
+                action: History::Undo,
+                steps: [1, 0, 0, 0, 0, 0, 0, 0],
+            }])))
+            .unwrap();
+    };
+    poll(&mut pipe);
+    reply();
+    poll(&mut pipe);
+    assert!(pipe.active.is_some());
+    pipe.expire_bindings(&mut hosts);
+    assert!(pipe.active.is_none());
+    reply();
+    // Even an identical query from the next socket needs a new reply.
+    assert_eq!(pipe.poll(&mut hosts, Some(query), now), Ok(None));
+    assert!(pipe.active.is_none());
+}
+
 struct Active {
     query: Query,
     epoch: u64,
@@ -465,6 +514,13 @@ impl Session {
 }
 
 impl Desktop {
+    pub(super) fn expire_bindings(&mut self, hosts: &mut Hosts) {
+        if let Some(pending) = &mut self.pending {
+            pending.cancelled = true;
+        }
+        self.revoke(hosts);
+    }
+
     fn revoke(&mut self, hosts: &mut Hosts) {
         if let Some(a) = self.active.take() {
             hosts.bind_editor(&a.query.instance, a.query.generation, 0, vec![]);

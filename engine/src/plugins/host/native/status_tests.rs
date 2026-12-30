@@ -1,0 +1,274 @@
+use super::*;
+
+const IO_TITLES: u32 = 1 << 7;
+
+struct Fake {
+    current: Status,
+    actual: Status,
+    fault: i32,
+    during: u32,
+    echo_once: bool,
+    params: Vec<Param>,
+    operations: Vec<Query>,
+}
+
+fn parameter(id: u32) -> Param {
+    Param {
+        id,
+        value: 0.25,
+        steps: 0,
+        automatable: true,
+        declared_automatable: true,
+        title: format!("Parameter {id}"),
+    }
+}
+
+impl Default for Fake {
+    fn default() -> Self {
+        let current = Status {
+            audio_inputs: 2,
+            audio_outputs: 3,
+            latency: 10,
+            tail: 37,
+            ..Status::default()
+        };
+        Self {
+            current,
+            actual: current,
+            fault: 0,
+            during: 0,
+            echo_once: false,
+            params: vec![parameter(11), parameter(12)],
+            operations: vec![],
+        }
+    }
+}
+
+impl Source for Fake {
+    fn query(&mut self, query: Query) -> (i32, Status) {
+        self.operations.push(query);
+        let mut status = self.current;
+        let mut code = 0;
+        match query {
+            Query::Poll | Query::View => {}
+            Query::Refresh | Query::Recheck | Query::Negotiate => {
+                if query != Query::Refresh {
+                    assert_eq!(status.processing, 0);
+                    status = self.actual;
+                    status.flags = self.current.flags;
+                }
+                self.current.flags = self.during;
+                if self.echo_once {
+                    self.during = 0;
+                }
+                code = self.fault;
+            }
+            Query::Reject => {}
+        }
+        (code, status)
+    }
+
+    fn parameters(&mut self) -> Result<Vec<Param>, i32> {
+        Ok(self.params.clone())
+    }
+}
+
+fn started() -> (Runtime, Fake) {
+    let mut source = Fake::default();
+    let mut runtime = Runtime::default();
+    runtime.initialize(&mut source).unwrap();
+    let (_, table) = runtime.inspect(&mut source).unwrap();
+    assert_eq!(table.len(), 2);
+    source.operations.clear();
+    (runtime, source)
+}
+
+#[test]
+fn vst3_status_titles_preserve_startup_values_and_reindex_by_id() {
+    let (mut runtime, mut source) = started();
+    source.current.flags = PARAM_TITLES | IO_TITLES | VALUES;
+    source.current.processing = 1;
+    source.params.reverse();
+    source.params[1].title = "New".into();
+    source.params[1].value = 0.75;
+    runtime.service(&mut source);
+    assert!(!source.operations.contains(&Query::View));
+    let (_, table) = runtime.inspect(&mut source).unwrap();
+    assert_eq!(runtime.indices[&11], 1);
+    assert_eq!(table[1].title, "New");
+    assert_eq!(table[1].value, 0.25);
+    assert!(runtime.inspect(&mut source).unwrap().1.is_empty());
+    for flags in [VALUES, IO_TITLES, 1 << 5, 1 << 6, 1 << 8, 1 << 10] {
+        source.current.flags = flags;
+        assert!(runtime.inspect(&mut source).unwrap().1.is_empty());
+        assert_eq!(source.current.flags, 0);
+    }
+    assert!(!source.operations.contains(&Query::Negotiate));
+}
+
+#[test]
+fn vst3_status_defers_until_stopped_and_checks_combined_flags() {
+    for flags in [LATENCY, ROUTING, IO, LATENCY | IO | ROUTING | PARAM_TITLES] {
+        let (mut runtime, mut source) = started();
+        source.current.flags = flags;
+        source.current.processing = 1;
+        runtime.service(&mut source);
+        assert_eq!(source.operations, [Query::Poll]);
+        assert_eq!(source.current.flags, flags);
+        source.current.processing = 0;
+        runtime.service(&mut source);
+        assert_eq!(source.current.flags, 0);
+        assert_eq!(
+            source.operations.contains(&Query::Negotiate),
+            flags & IO != 0
+        );
+        assert_eq!(source.operations.contains(&Query::Recheck), flags & IO == 0);
+        assert_eq!(runtime.inspect(&mut source).unwrap().0.latency, 10);
+    }
+}
+
+#[test]
+fn vst3_status_rejects_incompatible_readback_and_sticky_faults_per_instance() {
+    for (flags, reason) in [
+        (IO | LATENCY | PARAM_TITLES, "latency_changed"),
+        (ROUTING, "routing_changed"),
+        (IO, "io_changed"),
+        (LATENCY, "tail_changed"),
+        (IO | RELOAD, "reload_requested"),
+        (PARAM_TITLES | MAPPING, "parameter_mapping_changed"),
+        (IO_TITLES | (1 << 31), "unknown_flags"),
+    ] {
+        let (mut runtime, mut source) = started();
+        source.current.flags = flags;
+        match reason {
+            "latency_changed" => source.actual.latency += 1,
+            "tail_changed" => source.actual.tail += 1,
+            "io_changed" => source.actual.audio_outputs -= 1,
+            "routing_changed" => source.fault = 9,
+            _ => {}
+        }
+        runtime.service(&mut source);
+        let message = runtime.inspect(&mut source).err().unwrap();
+        assert!(message.contains(&format!(
+            "stage=inspect reason={reason} flags=0x{flags:08X}"
+        )));
+        assert!(source.operations.contains(&Query::Reject));
+        let calls = source.operations.len();
+        source.current.flags = 0;
+        assert_eq!(runtime.inspect(&mut source).err().unwrap(), message);
+        assert_eq!(source.operations.len(), calls);
+        let (mut other, mut independent) = started();
+        assert!(other.inspect(&mut independent).is_ok());
+        let mut replacement = Runtime::default();
+        replacement.initialize(&mut Fake::default()).unwrap();
+    }
+}
+
+#[test]
+fn vst3_status_exceptions_gestures_queue_and_corrupt_replies_are_distinct() {
+    for (code, reason) in [
+        (1, "wrong_thread"),
+        (2, "invalid_gesture"),
+        (3, "invalid_value"),
+        (4, "queue_overflow"),
+        (5, "exception"),
+        (6, "processing_failed"),
+        (7, "exception"),
+        (8, "io_changed"),
+        (9, "routing_changed"),
+        (10, "recheck_failed"),
+        (-99, "invalid_status"),
+    ] {
+        let (mut runtime, mut source) = started();
+        source.current.flags = IO | PARAM_TITLES;
+        source.fault = code;
+        let err = runtime.inspect(&mut source).err().unwrap();
+        assert!(err.contains(&format!("reason={reason} flags=0x00000012")));
+        assert_eq!(err.contains("stage=process"), matches!(code, 6 | 7));
+    }
+    let (mut runtime, mut source) = started();
+    source.current.count = 2;
+    let err = runtime.inspect(&mut source).err().unwrap();
+    assert!(err.contains("reason=invalid_status"));
+}
+
+#[test]
+fn vst3_status_rejects_parameter_drift_and_bounds_reentrant_callbacks() {
+    for case in 0..6 {
+        let (mut runtime, mut source) = started();
+        source.current.flags = PARAM_TITLES;
+        match case {
+            0 => source.params[0].steps = 3,
+            1 => source.params[0].id = 12,
+            2 => source.params[0].id = 13,
+            3 => source.params[0].automatable = false,
+            4 => source.params[0].value = f64::NAN,
+            _ => source.params.clear(),
+        }
+        let err = runtime.inspect(&mut source).err().unwrap();
+        assert!(err.contains("reason=parameter_metadata"));
+        assert_eq!(runtime.indices[&11], 0);
+    }
+    let (mut runtime, mut source) = started();
+    source.current.flags = LATENCY;
+    source.during = IO;
+    let err = runtime.inspect(&mut source).err().unwrap();
+    assert!(err.contains("reason=recheck_failed flags=0x0000000A"));
+    assert!(source.operations.len() <= 7);
+}
+
+#[test]
+fn vst3_status_activation_echo_is_checked_without_repeated_negotiation() {
+    let (mut runtime, mut source) = started();
+    source.current.flags = IO;
+    source.during = IO | LATENCY;
+    source.echo_once = true;
+    runtime.service(&mut source);
+    assert_eq!(
+        source.operations,
+        [
+            Query::Poll,
+            Query::Negotiate,
+            Query::Poll,
+            Query::Recheck,
+            Query::Poll
+        ]
+    );
+    assert!(runtime.inspect(&mut source).is_ok());
+}
+
+#[test]
+fn vst3_status_preserves_startup_and_state_failure_context() {
+    let mut runtime = Runtime::default();
+    let mut source = Fake::default();
+    source.current.flags = RELOAD | IO;
+    let err = runtime.initialize(&mut source).unwrap_err();
+    assert!(err.contains("stage=create reason=reload_requested flags=0x00000003"));
+    let err = runtime.state_error(&mut source, "restore", "Readback failed");
+    assert!(err.contains("stage=restore reason=reload_requested flags=0x00000003"));
+    source.current.flags = VALUES;
+    let err = runtime.state_error(&mut source, "capture", "Readback failed");
+    assert!(err.contains("stage=capture reason=recheck_failed flags=0x00000004"));
+    assert!(err.contains("Readback failed."));
+}
+
+#[test]
+fn vst3_status_checks_every_known_combination_before_renegotiating() {
+    for flags in 0..4096 {
+        let (mut runtime, mut source) = started();
+        source.current.flags = flags;
+        let result = runtime.inspect(&mut source);
+        let fatal = flags & (RELOAD | MAPPING) != 0;
+        assert_eq!(result.is_err(), fatal, "flags {flags:#x}");
+        assert_eq!(
+            source.operations.contains(&Query::Negotiate),
+            !fatal && flags & IO != 0
+        );
+        if let Err(error) = result {
+            assert!(error.contains(&format!("flags=0x{flags:08X}]")));
+            assert!(!source.operations.contains(&Query::View));
+        } else {
+            assert_eq!(source.current.flags, 0);
+        }
+    }
+}

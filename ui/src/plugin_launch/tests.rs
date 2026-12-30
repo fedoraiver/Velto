@@ -634,10 +634,10 @@ fn worker_failures_are_reported_once_per_generation_without_the_inspector() {
     );
     let mut reply = hosts(false);
     reply["result"]["failed"] = json!([{"generation":4,"instances":["unknown","fx"]}]);
-    assert_eq!(q.new_failures(&doc, &reply).as_deref(), Some("fx"));
-    assert!(q.new_failures(&doc, &reply).is_none());
+    assert_eq!(q.new_failures(&doc, &reply, false).as_deref(), Some("fx"));
+    assert!(q.new_failures(&doc, &reply, false).is_none());
     reply["result"]["failed"][0]["generation"] = json!(5);
-    assert_eq!(q.new_failures(&doc, &reply).as_deref(), Some("fx"));
+    assert_eq!(q.new_failures(&doc, &reply, false).as_deref(), Some("fx"));
     assert!(q.jobs.is_empty());
 }
 
@@ -832,4 +832,63 @@ fn two_local_adds_each_start_and_open_once_across_a_revision_change() {
         ));
     }
     assert!(q.jobs.is_empty());
+}
+
+#[test]
+fn scoped_status_reports_only_the_matching_worker_and_device_in_both_languages() {
+    let (mut q, doc) = placed(&Desktop::default());
+    let mut reply = hosts(false);
+    let row = json!({"instance":"fx","generation":9,"class_id":CID,"fingerprint":"a".repeat(64),"stage":"inspect","reason":"latency_changed","flags":8});
+    let mut other = row.clone();
+    other["instance"] = json!("other");
+    other["reason"] = json!("exception");
+    reply["result"]["diagnostics"] = json!([other, row]);
+    reply["result"]["failed"] = json!([{"generation":9,"instances":["other","fx"]}]);
+    let job = q.jobs.front().unwrap();
+    for zh in [false, true] {
+        let message = job.advance(&reply, zh).err().unwrap();
+        assert!(message.contains(&tr(
+            zh,
+            "Latency changed. Check delay compensation before restarting the group."
+        )));
+        assert!(
+            message.contains("0x00000008") && message.contains("fx") && !message.contains("other")
+        );
+    }
+    let notice = q.new_failures(&doc, &reply, false).unwrap();
+    assert!(notice.contains("0x00000008"));
+    assert!(q.new_failures(&doc, &reply, false).is_none());
+    for (field, value) in [
+        ("fingerprint", json!("b".repeat(64))),
+        ("generation", json!(8)),
+        ("instance", json!("different")),
+        ("class_id", json!("other")),
+    ] {
+        let mut stale = reply.clone();
+        stale["result"]["diagnostics"][1][field] = value;
+        assert!(
+            !q.jobs
+                .front()
+                .unwrap()
+                .advance(&stale, false)
+                .err()
+                .unwrap()
+                .contains("0x")
+        );
+    }
+    let mut retry = reply.clone();
+    retry["result"]["diagnostics"][1]["generation"] = json!(12);
+    retry["result"]["diagnostics"][1]["retry_of"] = json!(9);
+    assert!(
+        q.jobs
+            .front()
+            .unwrap()
+            .advance(&retry, false)
+            .err()
+            .unwrap()
+            .contains("Host generation 12")
+    );
+    let mut recovery = running(false);
+    recovery["result"]["diagnostics"] = reply["result"]["diagnostics"].clone();
+    assert!(q.jobs.front().unwrap().advance(&recovery, false).is_ok());
 }
