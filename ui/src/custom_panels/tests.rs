@@ -238,6 +238,7 @@ fn cursor_covers_every_panel_docked_maximized_and_detached() {
     ctx.set_embed_viewports(false);
     for panel in panels {
         s.desktop.workspace.root = Some(crate::layout::Node::Group {
+            id: None,
             tabs: vec![panel],
             active: panel,
         });
@@ -892,8 +893,10 @@ fn ids_disabling_reset_and_deletion_keep_saved_layouts_consistent() {
     let restored = Desktop::load(serde_json::to_value(&*d).unwrap()).unwrap();
     assert_eq!(restored.panels.title(2, false), "Second");
     assert_eq!(restored.workspace.disabled, vec![copy]);
+    assert!(!d.workspace.toggle(p));
     d.delete_panel(2);
-    assert_eq!(d.layouts["Mix"].windows[0].previous_tab, None);
+    // The deleted neighbor was saved in both a hidden and a visible window.
+    assert!(d.workspace.valid(&d.panels));
     assert!(d.layouts["Mix"].valid(&d.panels));
     d.workspace = Workspace::default();
     assert!(d.panels.contains(p));

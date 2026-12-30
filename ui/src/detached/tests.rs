@@ -367,6 +367,8 @@ fn dock_handle_previews_and_commits_in_root_coordinates_once() {
 #[test]
 fn closing_the_floating_window_returns_the_panel_to_its_tab_group() {
     let mut r = Rig::new();
+    let mut expected = r.studio.desktop.workspace.clone();
+    expected.apply(Op::Move(Panel::Source, Some(Panel::Steps), Side::Tab(3)));
     let close = r.rect().right_top() + vec2(-15., 15.);
     r.button(close, true);
     r.button(close, false);
@@ -374,4 +376,5 @@ fn closing_the_floating_window_returns_the_panel_to_its_tab_group() {
     assert!(r.studio.desktop.workspace.windows.is_empty());
     assert!(r.studio.desktop.workspace.active(Panel::Source));
     assert_eq!(r.studio.focus, Some(Panel::Source));
+    assert!(r.studio.desktop.workspace == expected);
 }

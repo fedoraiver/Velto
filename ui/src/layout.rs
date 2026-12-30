@@ -8,11 +8,14 @@ use crate::{
 use egui::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::num::NonZeroU64 as GroupId;
 
 mod preview;
 #[cfg(test)]
 mod preview_tests;
+mod return_tabs;
 use preview::{Motion, Preview, tab_id};
+use return_tabs::TabOrigin;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub enum Panel {
@@ -85,6 +88,8 @@ pub enum Side {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub enum Node {
     Group {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<GroupId>,
         tabs: Vec<Panel>,
         active: Panel,
     },
@@ -98,6 +103,7 @@ pub enum Node {
 impl Node {
     fn tabs(tabs: &[Panel]) -> Self {
         Self::Group {
+            id: None,
             tabs: tabs.to_vec(),
             active: tabs[0],
         }
@@ -110,17 +116,23 @@ impl Node {
             second: Box::new(b),
         }
     }
-    fn valid(&self, seen: &mut HashSet<Panel>) -> bool {
+    fn valid(&self, seen: &mut HashSet<Panel>, groups: &mut HashSet<GroupId>) -> bool {
         match self {
-            Self::Group { tabs, active } => {
-                tabs.contains(active) && tabs.iter().all(|p| seen.insert(*p))
+            Self::Group { id, tabs, active } => {
+                id.is_none_or(|id| groups.insert(id))
+                    && tabs.contains(active)
+                    && tabs.iter().all(|p| seen.insert(*p))
             }
             Self::Split {
                 ratio,
                 first,
                 second,
                 ..
-            } => (0.01..=0.99).contains(ratio) && first.valid(seen) && second.valid(seen),
+            } => {
+                (0.01..=0.99).contains(ratio)
+                    && first.valid(seen, groups)
+                    && second.valid(seen, groups)
+            }
         }
     }
     fn containing(&mut self, p: Panel) -> Option<&mut Self> {
@@ -140,7 +152,7 @@ impl Node {
     }
     fn remove(&mut self, p: Panel) -> bool {
         match self {
-            Self::Group { tabs, active } => {
+            Self::Group { tabs, active, .. } => {
                 tabs.retain(|i| *i != p);
                 if tabs.is_empty() {
                     return true;
@@ -252,7 +264,7 @@ impl Node {
                 first.paint(ui, a, id.with(0), state);
                 second.paint(ui, b, id.with(1), state);
             }
-            Self::Group { tabs, active } => {
+            Self::Group { tabs, active, .. } => {
                 let t = &state.theme.for_panel(*active);
                 let rect = if let Some(motion) = state.motion {
                     let current = motion.group(tabs, rect);
@@ -442,8 +454,11 @@ pub struct Detached {
     pub pinned: bool,
     pub size: Vec2,
     pub pos: Option<Pos2>,
-    #[serde(default)]
+    // Older desktop layouts only recorded one arbitrary member of the group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_tab: Option<Panel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<TabOrigin>,
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Workspace {
@@ -496,6 +511,7 @@ pub struct Interaction {
 impl Workspace {
     pub fn preset(focus: Panel) -> Self {
         let lower = Node::Group {
+            id: None,
             tabs: vec![Piano, Mixer, Steps, Source, Api, Curves],
             active: focus,
         };
@@ -523,14 +539,17 @@ impl Workspace {
         let mut seen = HashSet::new();
         self.track_header_width
             .is_none_or(|width| width.is_finite() && width > 0.)
-            && self.root.as_ref().is_none_or(|n| n.valid(&mut seen))
+            && self
+                .root
+                .as_ref()
+                .is_none_or(|n| n.valid(&mut seen, &mut HashSet::new()))
             && self.windows.iter().chain(&self.hidden_windows).all(|w| {
                 seen.insert(w.panel)
                     && w.size.is_finite()
                     && w.size.x > 0.
                     && w.size.y > 0.
                     && w.pos.is_none_or(|p| p.is_finite())
-                    && w.previous_tab.is_none_or(|p| library.contains(p))
+                    && w.valid_origin(library)
             })
             && self.disabled.iter().all(|p| seen.insert(*p))
             && seen.iter().all(|p| library.contains(*p))
@@ -549,9 +568,7 @@ impl Workspace {
         self.disabled.retain(|other| *other != p);
         self.hidden_windows.retain(|w| w.panel != p);
         for w in self.windows.iter_mut().chain(&mut self.hidden_windows) {
-            if w.previous_tab == Some(p) {
-                w.previous_tab = None;
-            }
+            w.forget_neighbor(p);
         }
     }
     pub fn active(&mut self, p: Panel) -> bool {
@@ -588,6 +605,10 @@ impl Workspace {
         if self.disabled.contains(&panel) {
             return;
         }
+        if let Op::Return(p) = action {
+            self.return_window(p);
+            return;
+        }
         if let Some(i) = self.hidden_windows.iter().position(|w| w.panel == panel) {
             let window = self.hidden_windows.remove(i);
             if matches!(action, Op::Show(_) | Op::Detach(_)) {
@@ -620,43 +641,6 @@ impl Workspace {
         if matches!(action, Op::Detach(_)) && self.windows.iter().any(|w| w.panel == panel) {
             return;
         }
-        if let Op::Return(p) = action {
-            let previous = self
-                .windows
-                .iter()
-                .find(|w| w.panel == p)
-                .and_then(|w| w.previous_tab);
-            let (target, side) = if let Some(id) = previous
-                && self
-                    .root
-                    .as_mut()
-                    .is_some_and(|n| n.containing(id).is_some())
-            {
-                (Some(id), Side::Center)
-            } else {
-                (
-                    None,
-                    match p {
-                        Transport | Arrangement => Side::Above,
-                        Inspector | Browser => Side::Left,
-                        _ => Side::Below,
-                    },
-                )
-            };
-            self.apply(Op::Move(p, target, side));
-            return;
-        }
-        let previous_tab = self
-            .root
-            .as_mut()
-            .and_then(|n| n.containing(panel))
-            .and_then(|n| {
-                if let Node::Group { tabs, .. } = n {
-                    tabs.iter().copied().find(|v| *v != panel)
-                } else {
-                    None
-                }
-            });
         if let Op::Show(_) = action {
             if let Some(Node::Group { active, .. }) =
                 self.root.as_mut().and_then(|n| n.containing(panel))
@@ -673,6 +657,11 @@ impl Workspace {
         {
             return;
         }
+        let origin = if matches!(action, Op::Detach(_)) {
+            self.tab_origin(panel)
+        } else {
+            None
+        };
         if self.root.as_mut().is_some_and(|n| n.remove(panel)) {
             self.root = None;
         }
@@ -691,7 +680,8 @@ impl Workspace {
                     pinned: false,
                     size,
                     pos: None,
-                    previous_tab,
+                    previous_tab: None,
+                    origin,
                 });
                 return;
             }
@@ -717,7 +707,7 @@ impl Workspace {
             root
         };
         if matches!(side, Side::Center | Side::Tab(_))
-            && let Node::Group { tabs, active } = dest
+            && let Node::Group { tabs, active, .. } = dest
         {
             let index = match side {
                 Side::Tab(index) => index.min(tabs.len()),
