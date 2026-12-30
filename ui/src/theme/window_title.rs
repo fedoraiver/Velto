@@ -1,5 +1,5 @@
-//! Add pointer feedback to the foreground-only icons in egui's native window titles.
-use super::{State, close_colors, pointer_state};
+//! Add pointer feedback behind egui's native rotating collapse triangle.
+use super::{State, pointer_state};
 use egui::{Plugin, Response, Sense, Shape, Style, Ui, layers::ShapeIdx};
 
 pub(super) struct TitleButtons;
@@ -14,8 +14,8 @@ impl Plugin for TitleButtons {
         let Some(layer) = ctx.pointer_hover_pos().and_then(|pos| ctx.layer_id_at(pos)) else {
             return;
         };
-        // egui 0.36 title_ui trims the drag rectangle exactly at the two
-        // buttons. Use the actual hit response, including clipping and capture.
+        // egui 0.36 title_ui starts the drag rectangle at the triangle's
+        // right edge. The close button handles its own painting and input.
         let Some(title) = ctx.read_response(layer.id.with("__title_click")) else {
             return;
         };
@@ -25,12 +25,9 @@ impl Plugin for TitleButtons {
             };
             if button.layer_id != layer
                 || button.sense != Sense::click()
+                || button.rect.right() != title.rect.left()
                 || !title.rect.y_range().contains(button.rect.center().y)
             {
-                continue;
-            }
-            let close = button.rect.left() == title.rect.right();
-            if !close && button.rect.right() != title.rect.left() {
                 continue;
             }
             let state = if button.enabled()
@@ -45,24 +42,19 @@ impl Plugin for TitleButtons {
                 pointer_state(&button)
             };
             if let Some(state) = state {
-                highlight(&button, close, state, &ctx.global_style());
+                highlight(&button, state, &ctx.global_style());
                 break;
             }
         }
     }
 }
 
-fn highlight(button: &Response, close: bool, state: State, style: &Style) {
+fn highlight(button: &Response, state: State, style: &Style) {
     let widgets = &style.visuals.widgets;
     let visuals = if state == State::Pressed {
         &widgets.active
     } else {
         &widgets.hovered
-    };
-    let (fill, ink) = if close {
-        close_colors(Some(state), style.visuals.text_color())
-    } else {
-        (visuals.bg_fill, visuals.fg_stroke.color)
     };
     let rect = button.rect;
     let original_alpha = style.interact(button).fg_stroke.color.a().max(1);
@@ -72,45 +64,24 @@ fn highlight(button: &Response, close: bool, state: State, style: &Style) {
         };
         // Preserve egui's triangle rotation, clipping, window fades and layer
         // order. Never add a second interactive widget or redraw the title.
-        let count = if close { 2 } else { 1 };
-        let glyphs: Vec<_> = list
-            .all_entries()
-            .enumerate()
-            .filter_map(|(i, s)| match &s.shape {
-                Shape::LineSegment { points, .. }
-                    if close && points.iter().all(|p| rect.contains(*p)) =>
-                {
-                    Some(ShapeIdx(i))
-                }
-                Shape::Path(p) if !close && p.points.len() == 3 && rect.contains(p.points[2]) => {
-                    Some(ShapeIdx(i))
-                }
-                _ => None,
-            })
-            .take(count)
-            .collect();
-        if glyphs.len() != count {
+        let Some(index) = list.all_entries().position(|s| {
+            matches!(&s.shape, Shape::Path(p) if p.points.len() == 3 && rect.contains(p.points[2]))
+        }) else {
             return;
-        }
-        for (i, index) in glyphs.into_iter().enumerate() {
-            list.mutate_shape(index, |s| {
-                let color = match &mut s.shape {
-                    Shape::Path(p) => &mut p.fill,
-                    Shape::LineSegment { stroke, .. } => &mut stroke.color,
-                    _ => return,
-                };
-                let opacity = f32::from(color.a()) / f32::from(original_alpha);
-                *color = ink.gamma_multiply(opacity);
-                if i == 0 {
-                    let bg = Shape::rect_filled(
-                        rect,
-                        visuals.corner_radius,
-                        fill.gamma_multiply(opacity),
-                    );
-                    let icon = std::mem::replace(&mut s.shape, Shape::Noop);
-                    s.shape = Shape::Vec(vec![bg, icon]);
-                }
-            });
-        }
+        };
+        list.mutate_shape(ShapeIdx(index), |s| {
+            let Shape::Path(path) = &mut s.shape else {
+                return;
+            };
+            let opacity = f32::from(path.fill.a()) / f32::from(original_alpha);
+            path.fill = visuals.fg_stroke.color.gamma_multiply(opacity);
+            let bg = Shape::rect_filled(
+                rect,
+                visuals.corner_radius,
+                visuals.bg_fill.gamma_multiply(opacity),
+            );
+            let icon = std::mem::replace(&mut s.shape, Shape::Noop);
+            s.shape = Shape::Vec(vec![bg, icon]);
+        });
     });
 }

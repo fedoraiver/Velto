@@ -173,13 +173,15 @@ impl Notifications {
         if ui.small_button(label).clicked() {
             self.open = !self.open;
         }
-        Window::new(title)
-            .drag_area(WindowDrag::TitleBar)
-            .id(Id::new("notification-history"))
-            .open(&mut self.open)
-            .default_width(420.)
-            .vscroll(true)
-            .show(ui.ctx(), |ui| {
+        crate::detached::show_window(
+            ui.ctx(),
+            Window::new(title)
+                .id(Id::new("notification-history"))
+                .default_width(420.)
+                .vscroll(true),
+            Frame::window(&ui.ctx().global_style()),
+            &mut self.open,
+            |ui| {
                 if !self.current.is_empty() {
                     ui.strong(tr(zh, "Current diagnostics"));
                     for text in self.current.values() {
@@ -195,7 +197,8 @@ impl Notifications {
                     let color = if message.warning { t.warning } else { t.text };
                     ui.colored_label(color, &message.text);
                 }
-            });
+            },
+        );
     }
 
     // Immediate children run first. The root collects unclaimed events, including

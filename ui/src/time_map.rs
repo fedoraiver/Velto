@@ -310,12 +310,14 @@ impl Studio {
         let mut open = true;
         let mut request = None;
         let quick = editor.quick.is_some();
-        Window::new(tr(zh, if quick { "Time signature" } else { "Time map" }))
-            .drag_area(WindowDrag::TitleBar)
-            .id(Id::new("time_map"))
-            .open(&mut open)
-            .default_width(if quick { 480. } else { 720. })
-            .show(ctx, |ui| {
+        crate::detached::show_window(
+            ctx,
+            Window::new(tr(zh, if quick { "Time signature" } else { "Time map" }))
+                .id(Id::new("time_map"))
+                .default_width(if quick { 480. } else { 720. }),
+            Frame::window(&ctx.global_style()),
+            &mut open,
+            |ui| {
                 if !quick {
                     curve(ui, p, self.state.beat, zh);
                 }
@@ -336,7 +338,8 @@ impl Studio {
                         ui.colored_label(self.desktop.theme.warning, &self.notice);
                     }
                 }
-            });
+            },
+        );
         if !open {
             self.time_map = None;
         }

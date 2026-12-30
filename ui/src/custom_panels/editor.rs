@@ -24,14 +24,15 @@ impl Studio {
         }
         let zh = self.settings.zh;
         let mut open = true;
-        Window::new(tr(zh, "Manage panels"))
-            .drag_area(WindowDrag::TitleBar)
-            .id(Id::new("panel-editor"))
-            .open(&mut open)
-            .default_size([675., 420.])
-            .min_width(500.)
-            .collapsible(false)
-            .show(ctx, |ui| {
+        crate::detached::show_window(
+            ctx,
+            Window::new(tr(zh, "Manage panels"))
+                .id(Id::new("panel-editor"))
+                .default_size([675., 420.])
+                .min_width(500.),
+            Frame::window(&ctx.global_style()),
+            &mut open,
+            |ui| {
                 self.panel_editor.draw(
                     ui,
                     &mut self.desktop,
@@ -40,7 +41,8 @@ impl Studio {
                     project,
                     &mut self.settings.plugins.parameters,
                 );
-            });
+            },
+        );
         self.panel_editor.open = open;
         if !open {
             self.panel_editor.remove = false;

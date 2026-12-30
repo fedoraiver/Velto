@@ -541,9 +541,7 @@ impl Preferences {
             .min(bounds.size());
         let initial = Rect::from_center_size(bounds.center(), vec2(610., 600.).min(available));
         let window = egui::Window::new(t("Settings"))
-            .drag_area(egui::WindowDrag::TitleBar)
             .id(Id::new("preferences"))
-            .collapsible(false)
             .default_rect(initial)
             .min_size(vec2(420., 280.).min(available))
             .max_size(available)

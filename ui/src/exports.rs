@@ -465,14 +465,15 @@ impl Studio {
         let t = |key: &str| tr(zh, key);
         let mut open = true;
         let mut request = None;
-        egui::Window::new(t("Export audio"))
-            .drag_area(egui::WindowDrag::TitleBar)
-            .id(Id::new("exports"))
-            .open(&mut open)
-            .collapsible(false)
-            .default_width(560.)
-            .vscroll(true)
-            .show(ctx, |ui| {
+        crate::detached::show_window(
+            ctx,
+            egui::Window::new(t("Export audio"))
+                .id(Id::new("exports"))
+                .default_width(560.)
+                .vscroll(true),
+            egui::Frame::window(&ctx.global_style()),
+            &mut open,
+            |ui| {
                 if let Some(p) = &doc.project
                     && doc.error.is_none()
                 {
@@ -503,7 +504,8 @@ impl Studio {
                 {
                     request = Some(cmd);
                 }
-            });
+            },
+        );
         if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.file_action = None;
         }

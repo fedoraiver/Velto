@@ -266,6 +266,51 @@ fn native_title_double_click_and_popup_hit_testing_survive_the_close_control() {
 }
 
 #[test]
+fn window_title_buttons_keep_expanded_layout_during_collapsed_panel_drags() {
+    let id = layer(Panel::Source).id;
+    for animate in [false, true] {
+        let mut r = Rig::new();
+        r.studio.desktop.theme.base.interface_animations = animate;
+        r.studio.desktop.theme.base.apply(&r.ctx);
+        r.settle();
+        let actual = |r: &Rig| r.ctx.memory(|m| m.area_rect(id)).unwrap();
+        let toggle = |r: &mut Rig| {
+            let title = r.ctx.read_response(id.with("__title_click")).unwrap().rect;
+            let pos =
+                title.left_center() - Vec2::X * (r.ctx.global_style().spacing.icon_width / 2.);
+            r.button(pos, true);
+            r.button(pos, false);
+        };
+        let before = r.rect();
+        toggle(&mut r);
+        let mut heights = Vec::new();
+        for _ in 0..12 {
+            r.frame(vec![]);
+            heights.push(actual(&r).height());
+            assert_eq!(r.rect(), before);
+        }
+        let folded = actual(&r);
+        assert!(folded.height() < before.height() / 2.);
+        assert_eq!(
+            heights
+                .iter()
+                .any(|&h| h > folded.height() && h < before.height()),
+            animate
+        );
+        let delta = vec2(63., 41.);
+        r.drag(folded.center(), delta);
+        assert_eq!(actual(&r), folded.translate(delta));
+        assert_eq!(r.rect(), before.translate(delta));
+        toggle(&mut r);
+        for _ in 0..12 {
+            r.frame(vec![]);
+            assert_eq!(r.rect(), before.translate(delta));
+        }
+        assert_eq!(actual(&r), r.rect());
+    }
+}
+
+#[test]
 fn offscreen_panel_is_clamped_and_stays_inside_the_workspace() {
     let mut r = Rig::new();
     let window = &mut r.studio.desktop.workspace.windows[0];

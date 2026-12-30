@@ -148,7 +148,7 @@ impl Windows {
         ctx: &Context,
         window: &Detached,
         work: Rect,
-        index: usize,
+        rect: Rect,
         title: String,
     ) -> Window<'a> {
         let id = layer(window.panel);
@@ -157,12 +157,9 @@ impl Windows {
         if !window.pinned {
             ctx.set_sublayer(LayerId::background(), id);
         }
-        let rect = placement(window, work, index);
         let mut frame = Window::new(title)
             .id(id.id)
             .order(id.order)
-            .drag_area(WindowDrag::TitleBar)
-            .collapsible(false)
             .fade_in(false)
             .fade_out(false)
             .constrain_to(work)
@@ -282,7 +279,8 @@ impl Studio {
         let title = panel.title(self.settings.zh, &self.desktop.panels);
         let mut open = true;
         let mut command = None;
-        let window = self.detached.prepare(ctx, window, work, index, title);
+        let expanded = placement(window, work, index);
+        let window = self.detached.prepare(ctx, window, work, expanded, title);
         let frame = Frame::window(&ctx.global_style())
             .inner_margin(4)
             .fill(theme.bg);
@@ -313,7 +311,17 @@ impl Studio {
             self.dock.op = Some(Op::Return(panel));
         }
         if let Some(frame) = frame {
-            let rect = frame.response.rect;
+            let mut rect = frame.response.rect;
+            // egui still runs the body while clipping it during the transition.
+            // Keep the expanded size in the layout and only track title drags.
+            let collapse = layer(panel).id.with("collapsing");
+            if frame.inner.is_none()
+                || collapsing_header::CollapsingState::load(ctx, collapse)
+                    .is_some_and(|state| !state.is_open() || state.openness(ctx) < 1.)
+            {
+                let pos = rect.min.max(work.min).min(work.max - expanded.size());
+                rect = Rect::from_min_size(pos, expanded.size());
+            }
             if rect.is_positive() && rect.is_finite() {
                 self.detached.frames.insert(panel, rect);
             }

@@ -198,15 +198,16 @@ impl Studio {
         if std::mem::take(&mut self.tap.raise) {
             ctx.move_to_top(LayerId::new(Order::Middle, id));
         }
-        Window::new(tr(zh, "Tap tempo"))
-            .drag_area(WindowDrag::TitleBar)
-            .id(id)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_pos(ctx.viewport_rect().center() - vec2(140., 90.))
-            .default_width(280.)
-            .show(ctx, |ui| {
+        crate::detached::show_window(
+            ctx,
+            Window::new(tr(zh, "Tap tempo"))
+                .id(id)
+                .resizable(false)
+                .default_pos(ctx.viewport_rect().center() - vec2(140., 90.))
+                .default_width(280.),
+            egui::Frame::window(&ctx.global_style()),
+            &mut open,
+            |ui| {
                 ui.label(format!(
                     "{}   {:.2} BPM",
                     tr(zh, "Initial tempo"),
@@ -241,7 +242,8 @@ impl Studio {
                         }
                     }
                 });
-            });
+            },
+        );
         if !open {
             self.tap.close();
         }

@@ -1,7 +1,7 @@
 use egui::*;
 
-/// Show a titled egui window with Velto's close control. Leave `Window::open`
-/// unset so egui never creates a second close target.
+/// Leave `Window::open` unset so egui never creates a second close target.
+/// A collapsed window is still open. Its body and return value are absent.
 pub(crate) fn show_window<R>(
     ctx: &Context,
     window: Window<'_>,
@@ -19,13 +19,20 @@ pub(crate) fn show_window<R>(
     let corner = style.interaction.resize_grab_radius_corner;
     let edge = style.interaction.resize_grab_radius_side;
     let width = style.spacing.interact_size.y.max(24.);
-    let mut title = frame;
+    // A panel may use tighter content padding. Its title still uses the
+    // same margins and button height as Settings.
+    let mut title = frame.inner_margin(style.spacing.window_margin);
     title.inner_margin.right = (corner + width + style.spacing.item_spacing.x).ceil() as i8;
     let mut opacity = 1.;
-    let shown = window.frame(frame).title_frame(title).show(ctx, |ui| {
-        opacity = if ui.is_visible() { ui.opacity() } else { 0. };
-        contents(ui)
-    })?;
+    let shown = window
+        .drag_area(WindowDrag::TitleBar)
+        .collapsible(true)
+        .frame(frame)
+        .title_frame(title)
+        .show(ctx, |ui| {
+            opacity = if ui.is_visible() { ui.opacity() } else { 0. };
+            contents(ui)
+        })?;
     let window = &shown.response;
     if window.should_close() {
         *open = false;
@@ -54,8 +61,12 @@ pub(crate) fn show_window<R>(
         if !window.enabled() {
             ui.disable();
         }
-        // The shared response captures drags and rejects releases outside the slot.
-        if crate::widgets::close_button_at(&mut ui, slot).clicked() {
+        let close = crate::widgets::close_button_at(&mut ui, slot);
+        // A popup can cover a captured press before its release. Keyboard
+        // activation does not depend on the pointer's layer.
+        if close.clicked()
+            && (!close.clicked_by(PointerButton::Primary) || close.contains_pointer())
+        {
             *open = false;
         }
     }

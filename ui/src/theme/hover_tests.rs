@@ -253,6 +253,38 @@ fn title_fill(out: &FullOutput, pos: Pos2, side: f32) -> Option<Color32> {
         .find_map(|s| find(&s.shape, pos, side))
 }
 
+fn title(ctx: &Context, id: Id) -> Rect {
+    ctx.read_response(id.with("__title_click")).unwrap().rect
+}
+
+fn triangle(ctx: &Context, id: Id) -> Pos2 {
+    title(ctx, id).left_center() - Vec2::X * (ctx.global_style().spacing.icon_width / 2.)
+}
+
+fn close_slot(ctx: &Context, id: Id, out: &FullOutput) -> Rect {
+    let window = ctx.memory(|m| m.area_rect(id)).unwrap();
+    let inside = window.right_top() + vec2(-22., 16.);
+    out.shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Rect(r) if r.rect.contains(inside) && r.rect == s.clip_rect => Some(r.rect),
+            _ => None,
+        })
+        .expect("Missing close button with its own clip rectangle")
+}
+
+fn labels(out: &FullOutput, label: &str) -> Vec<Pos2> {
+    out.shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn window_title_buttons_in_messages_highlight_toggle_close_and_allow_dragging() {
     let ctx = Context::default();
@@ -270,46 +302,34 @@ fn window_title_buttons_in_messages_highlight_toggle_close_and_allow_dragging() 
         })
         .1
     };
-    let labels = |out: &FullOutput, label: &str| {
-        out.shapes
-            .iter()
-            .filter_map(|s| match &s.shape {
-                Shape::Text(t) if t.galley.text() == label => {
-                    Some(t.pos + t.galley.rect.center().to_vec2())
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
     let launcher = labels(&draw(vec![]), "Messages")[0];
     draw(vec![Event::PointerMoved(launcher), button(launcher, true)]);
     draw(vec![button(launcher, false)]);
     draw(vec![]);
     let idle = draw(vec![]);
     let id = Id::new("notification-history");
-    let title = || ctx.read_response(id.with("__title_click")).unwrap().rect;
     let side = ctx.global_style().spacing.icon_width;
-    let expanded = title();
-    let collapse = expanded.left_center() - Vec2::X * (side / 2.);
-    let close = expanded.right_center() + Vec2::X * (side / 2.);
+    let expanded = title(&ctx, id);
+    let collapse = triangle(&ctx, id);
+    let slot = close_slot(&ctx, id, &idle);
     let body_visible = |out: &FullOutput| !labels(out, "Recent messages").is_empty();
     assert!(body_visible(&idle));
-    for (pos, other, color) in [
-        (collapse, close, theme.color(State::Hover)),
-        (close, collapse, Color32::from_rgb(209, 25, 43)),
-    ] {
-        assert_eq!(title_fill(&idle, pos, side), None);
-        let hover = draw(vec![Event::PointerMoved(pos)]);
-        assert_eq!(title_fill(&hover, pos, side), Some(color));
-        assert_eq!(title_fill(&hover, other, side), None);
-        let left = draw(vec![Event::PointerMoved(expanded.center())]);
-        assert_eq!(title_fill(&left, pos, side), None);
-        assert_eq!(title(), expanded);
-        assert!(body_visible(&hover) && body_visible(&left));
-    }
+    assert_eq!(title_fill(&idle, collapse, side), None);
+    assert_eq!(surface(&idle, slot).fill, Color32::TRANSPARENT);
+    let hover = draw(vec![Event::PointerMoved(slot.center())]);
+    assert_eq!(surface(&hover, slot).fill, Color32::from_rgb(209, 25, 43));
+    assert_eq!(title_fill(&hover, collapse, side), None);
+    let left = draw(vec![Event::PointerMoved(expanded.center())]);
+    assert_eq!(surface(&left, slot).fill, Color32::TRANSPARENT);
+    assert_eq!(title(&ctx, id), expanded);
+    assert!(body_visible(&hover) && body_visible(&left));
     for was_open in [true, false] {
-        let pos = title().left_center() - Vec2::X * (side / 2.);
+        let pos = triangle(&ctx, id);
         let hover = draw(vec![Event::PointerMoved(pos)]);
+        assert_eq!(
+            surface(&hover, close_slot(&ctx, id, &hover)).fill,
+            Color32::TRANSPARENT
+        );
         assert_eq!(
             title_fill(&hover, pos, side),
             Some(theme.color(State::Hover))
@@ -320,34 +340,53 @@ fn window_title_buttons_in_messages_highlight_toggle_close_and_allow_dragging() 
             Some(theme.color(State::Pressed))
         );
         assert_eq!(body_visible(&down), was_open);
-        draw(vec![button(pos, false)]);
+        assert_eq!(body_visible(&draw(vec![button(pos, false)])), !was_open);
         for _ in 0..2 {
             assert_eq!(body_visible(&draw(vec![])), !was_open);
         }
+        let before = title(&ctx, id);
+        let start = before.center();
+        let end = start + vec2(48., 32.);
+        draw(vec![Event::PointerMoved(start), button(start, true)]);
+        draw(vec![Event::PointerMoved(end)]);
+        draw(vec![button(end, false)]);
+        let after = title(&ctx, id);
+        assert!(after.left() > before.left() && after.top() > before.top());
+        let moved = draw(vec![]);
+        assert_eq!(body_visible(&moved), !was_open);
+        assert_eq!(labels(&moved, "Messages").len(), 2);
+        let direction = moved
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Path(p)
+                    if p.points.len() == 3 && p.points[2].distance(triangle(&ctx, id)) < side =>
+                {
+                    Some(p.points[2] - p.points[0].lerp(p.points[1], 0.5))
+                }
+                _ => None,
+            })
+            .expect("Missing collapse triangle")
+            .normalized();
+        let expected = if was_open { Vec2::X } else { Vec2::Y };
+        assert!((direction - expected).length() < 0.01);
     }
-    let before = title();
-    let start = before.center();
-    let end = start + vec2(48., 32.);
-    draw(vec![Event::PointerMoved(start), button(start, true)]);
-    draw(vec![Event::PointerMoved(end)]);
-    draw(vec![button(end, false)]);
-    let after = title();
-    assert!(after.left() > before.left() && after.top() > before.top());
-    assert!(body_visible(&draw(vec![])));
-
-    let close = title().right_center() + Vec2::X * (side / 2.);
+    let slot = close_slot(&ctx, id, &draw(vec![]));
+    let close = slot.center();
     let down = draw(vec![Event::PointerMoved(close), button(close, true)]);
     assert!(body_visible(&down));
-    assert_eq!(
-        title_fill(&down, close, side),
-        Some(Color32::from_rgb(165, 14, 30))
-    );
+    assert_eq!(surface(&down, slot).fill, Color32::from_rgb(165, 14, 30));
     draw(vec![button(close, false)]);
     for _ in 0..2 {
         let closed = draw(vec![]);
         assert_eq!(labels(&closed, "Messages").len(), 1);
         assert!(!body_visible(&closed));
-        assert_eq!(title_fill(&closed, close, side), None);
+        assert!(
+            !closed
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, Shape::Rect(r) if r.rect == slot))
+        );
     }
 }
 
@@ -359,21 +398,23 @@ fn window_title_buttons_ignore_focus_loss_and_covered_or_disabled_close() {
     let mut open = true;
     let mut draw = |events, enabled, cover: Option<Pos2>| {
         frame(&ctx, events, |ui| {
-            let shown = Window::new("Dialog")
-                .id(id)
-                .open(&mut open)
-                .enabled(enabled)
-                .drag_area(WindowDrag::TitleBar)
-                .collapsible(false)
-                .fade_in(false)
-                .default_pos(pos2(80., 80.))
-                .show(ui.ctx(), |ui| {
+            let shown = crate::detached::show_window(
+                ui.ctx(),
+                Window::new("Dialog")
+                    .id(id)
+                    .enabled(enabled)
+                    .fade_in(false)
+                    .default_pos(pos2(80., 80.)),
+                Frame::window(ui.style()),
+                &mut open,
+                |ui| {
                     if let Some(pos) = cover {
                         Popup::new(Id::new("popup"), ctx.clone(), pos, ui.layer_id())
                             .show(|ui| ui.set_min_size(vec2(80., 50.)));
                     }
                     ui.label("Content");
-                });
+                },
+            );
             shown.unwrap().response
         })
         .1
@@ -381,40 +422,246 @@ fn window_title_buttons_ignore_focus_loss_and_covered_or_disabled_close() {
     for _ in 0..3 {
         draw(vec![], true, None);
     }
-    let title = ctx.read_response(id.with("__title_click")).unwrap().rect;
-    let side = ctx.global_style().spacing.icon_width;
-    let pos = title.right_center() + Vec2::X * (side / 2.);
-    let hover = |out: &FullOutput| title_fill(out, pos, side);
-    assert!(hover(&draw(vec![Event::PointerMoved(pos)], true, None)).is_some());
+    let title = title(&ctx, id);
+    let slot = close_slot(&ctx, id, &draw(vec![], true, None));
+    let pos = slot.center();
+    let hover = |out: &FullOutput| surface(out, slot).fill != Color32::TRANSPARENT;
+    assert!(hover(&draw(vec![Event::PointerMoved(pos)], true, None)));
     let close = ctx
         .interaction_snapshot(|s| s.hovered.clone())
         .into_iter()
         .filter_map(|id| ctx.read_response(id))
-        .find(|r| r.sense == Sense::click() && r.rect.contains(pos))
+        .find(|r| r.sense == Sense::click_and_drag() && r.rect == slot)
         .unwrap();
     ctx.memory_mut(|m| m.request_focus(close.id));
+    let focused = draw(vec![Event::PointerMoved(title.center())], true, None);
+    assert!(!hover(&focused));
     assert_eq!(
-        hover(&draw(vec![Event::PointerMoved(title.center())], true, None)),
-        None
+        surface(&focused, slot).stroke.color,
+        Theme::default().color(State::Focus)
     );
     assert!(close.has_focus());
-    assert!(hover(&draw(vec![Event::PointerMoved(pos)], true, None)).is_some());
+    assert!(hover(&draw(vec![Event::PointerMoved(pos)], true, None)));
     assert!(close.has_focus());
-    assert_eq!(
-        hover(&draw(vec![Event::WindowFocused(false)], true, None)),
-        None
-    );
-    assert_eq!(
-        hover(&draw(vec![Event::PointerMoved(pos)], false, None)),
-        None
-    );
+    for target in [pos, triangle(&ctx, id)] {
+        draw(
+            vec![Event::PointerMoved(target), button(target, true)],
+            true,
+            None,
+        );
+        assert!(!hover(&draw(vec![Event::WindowFocused(false)], true, None)));
+        let released = draw(vec![button(target, false)], true, None);
+        assert_eq!(labels(&released, "Content").len(), 1);
+    }
+    assert!(!hover(&draw(vec![Event::PointerMoved(pos)], false, None)));
+    draw(vec![button(pos, true)], false, None);
+    draw(vec![button(pos, false)], false, None);
+    draw(vec![], true, None);
+    draw(vec![button(pos, true)], true, None);
     let cover = Some(pos - vec2(20., 18.));
     draw(vec![], true, cover);
     draw(vec![], true, cover);
-    assert_eq!(
-        hover(&draw(vec![Event::PointerMoved(pos)], true, cover)),
-        None
-    );
     assert_eq!(ctx.layer_id_at(pos).unwrap().order, Order::Foreground);
+    draw(vec![button(pos, false)], true, cover);
+    assert!(!hover(&draw(vec![Event::PointerMoved(pos)], true, cover)));
+    draw(vec![button(pos, true)], true, cover);
+    draw(vec![button(pos, false)], true, cover);
+    assert!(open);
+}
+
+#[test]
+fn window_title_buttons_match_settings_at_multiple_scales() {
+    #[derive(Debug, PartialEq)]
+    struct Sample {
+        offset: [i32; 2],
+        size: [i32; 2],
+        radius: CornerRadius,
+        fill: Color32,
+        cross: Vec<([[i32; 2]; 2], Stroke)>,
+    }
+
+    let samples = |pixels: f32, settings: bool| {
+        let ctx = Context::default();
+        let theme = Theme {
+            interface_animations: false,
+            ..Theme::default()
+        };
+        theme.apply(&ctx);
+        let mut preferences = crate::preferences::Preferences::default();
+        preferences.open = settings;
+        let mut desktop = crate::Desktop::default();
+        let mut extensions = crate::extensions::Extensions::default();
+        let mut messages = crate::notifications::Notifications::default();
+        let mut draw = |events| {
+            let mut input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100., 820.))),
+                events,
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(pixels);
+            let mut out = ctx.run_ui(input, |ui| {
+                if settings {
+                    assert!(
+                        preferences
+                            .draw(
+                                ui.ctx(),
+                                &mut desktop,
+                                &mut extensions,
+                                &Default::default(),
+                                None,
+                                false
+                            )
+                            .is_none()
+                    );
+                } else {
+                    messages.history(ui, &theme, false);
+                }
+            });
+            out.textures_delta.clear();
+            out
+        };
+        let id = if settings {
+            Id::new("preferences")
+        } else {
+            let launcher = labels(&draw(vec![]), "Messages")[0];
+            draw(vec![Event::PointerMoved(launcher), button(launcher, true)]);
+            draw(vec![button(launcher, false)]);
+            Id::new("notification-history")
+        };
+        draw(vec![]);
+        draw(vec![]);
+        let idle = draw(vec![]);
+        assert_eq!(ctx.pixels_per_point(), pixels);
+        let window = ctx.memory(|m| m.area_rect(id)).unwrap();
+        let slot = close_slot(&ctx, id, &idle);
+        assert!(slot.width() >= 24. && slot.height() > ctx.global_style().spacing.icon_width);
+        assert!(triangle(&ctx, id).x < slot.left());
+        // One point inside the padding, well outside the cross itself.
+        let pos = slot.left_center() + Vec2::X;
+        let hover = draw(vec![Event::PointerMoved(pos)]);
+        let response = ctx
+            .interaction_snapshot(|s| s.hovered.clone())
+            .into_iter()
+            .filter_map(|id| ctx.read_response(id))
+            .find(|r| r.rect == slot && r.sense == Sense::click_and_drag())
+            .unwrap();
+        assert_eq!(response.interact_rect, slot);
+        let down = draw(vec![button(pos, true)]);
+        assert_eq!(surface(&hover, slot).fill, Color32::from_rgb(209, 25, 43));
+        assert_eq!(surface(&down, slot).fill, Color32::from_rgb(165, 14, 30));
+        let outside = slot.left_center() - Vec2::X;
+        draw(vec![button(outside, false)]);
+        assert_eq!(close_slot(&ctx, id, &draw(vec![])), slot);
+        assert_eq!(ctx.memory(|m| m.area_rect(id)), Some(window));
+        // Compare at a fraction of a physical pixel to tolerate translation
+        // rounding at the two different window origins.
+        let units = |v: Vec2| [v.x, v.y].map(|x| (x * pixels * 16.).round() as i32);
+        [idle, hover, down].map(|out| {
+            let rect = surface(&out, slot);
+            let cross: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::LineSegment { points, stroke } if s.clip_rect == slot => {
+                        Some((points.map(|p| units(p - slot.center())), *stroke))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(cross.len(), 2);
+            Sample {
+                offset: units(slot.min - window.right_top()),
+                size: units(slot.size()),
+                radius: rect.corner_radius,
+                fill: rect.fill,
+                cross,
+            }
+        })
+    };
+    for pixels in [1., 1.25, 1.5, 2.] {
+        assert_eq!(
+            samples(pixels, true),
+            samples(pixels, false),
+            "scale {pixels}"
+        );
+    }
+}
+
+#[test]
+fn window_title_buttons_truncate_a_narrow_title_and_keep_the_draft() {
+    let ctx = Context::default();
+    Theme {
+        interface_animations: false,
+        ..Theme::default()
+    }
+    .apply(&ctx);
+    let id = Id::new("narrow-dialog");
+    let mut open = true;
+    let mut draft = String::new();
+    let mut draw = |events| {
+        let mut body = None;
+        let (window, out) = frame(&ctx, events, |ui| {
+            let shown = crate::detached::show_window(
+                ui.ctx(),
+                Window::new("Long title ".repeat(12))
+                    .id(id)
+                    .default_pos(pos2(80., 80.))
+                    .fixed_size(vec2(176., 120.)),
+                Frame::window(ui.style()),
+                &mut open,
+                |ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut draft)
+                            .id(id.with("draft"))
+                            .desired_width(112.),
+                    );
+                    draft.clone()
+                },
+            )
+            .unwrap();
+            body = shown.inner;
+            shown.response
+        });
+        (window.rect, body, out)
+    };
+    draw(vec![]);
+    draw(vec![]);
+    ctx.memory_mut(|m| m.request_focus(id.with("draft")));
+    let (expanded, value, out) = draw(vec![Event::Text("Unsaved".into())]);
+    assert_eq!(value.as_deref(), Some("Unsaved"));
+    let slot = close_slot(&ctx, id, &out);
+    let text = out
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text().starts_with("Long") => Some(
+                t.galley
+                    .rect
+                    .translate(t.pos.to_vec2())
+                    .intersect(s.clip_rect),
+            ),
+            _ => None,
+        })
+        .unwrap();
+    assert!(text.is_positive() && text.left() >= title(&ctx, id).left());
+    assert!(text.right() <= slot.left());
+    for was_open in [true, false] {
+        let pos = triangle(&ctx, id);
+        draw(vec![Event::PointerMoved(pos), button(pos, true)]);
+        draw(vec![button(pos, false)]);
+        let (rect, value, out) = draw(vec![]);
+        if was_open {
+            assert!(rect.height() < expanded.height());
+            assert!(value.is_none());
+            assert_eq!(close_slot(&ctx, id, &out).size(), slot.size());
+        } else {
+            assert_eq!(rect, expanded);
+            assert_eq!(value.as_deref(), Some("Unsaved"));
+        }
+    }
     assert!(open);
 }

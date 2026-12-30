@@ -641,15 +641,16 @@ impl Studio {
         };
         let bounds = ctx.content_rect();
         let initial = Rect::from_center_size(bounds.center(), vec2(512., 420.).min(bounds.size()));
-        egui::Window::new(t(title))
-            .id(Id::new("files"))
-            .open(&mut open)
-            .default_rect(initial)
-            .drag_area(WindowDrag::TitleBar)
-            .collapsible(false)
-            .resizable(true)
-            .vscroll(matches!(a, Collect | Open | New))
-            .show(ctx, |ui| {
+        crate::detached::show_window(
+            ctx,
+            egui::Window::new(t(title))
+                .id(Id::new("files"))
+                .default_rect(initial)
+                .resizable(true)
+                .vscroll(matches!(a, Collect | Open | New)),
+            egui::Frame::window(&ctx.global_style()),
+            &mut open,
+            |ui| {
                 if a == Collect {
                     request = self.collection_fields(ui, doc);
                     return;
@@ -684,14 +685,18 @@ impl Studio {
                                         entry.revision
                                     );
                                     ui.selectable_value(&mut self.file_id, entry.id.clone(), label)
-                                        .on_hover_text(widgets::display_path(&entry.file.to_string_lossy()));
+                                        .on_hover_text(widgets::display_path(
+                                            &entry.file.to_string_lossy(),
+                                        ));
                                 }
                             });
                         }
                     }
                 }
                 if a == NewFromTemplate {
-                    ui.label(t("Create the project in a separate window. This project stays open."));
+                    ui.label(t(
+                        "Create the project in a separate window. This project stays open.",
+                    ));
                     match &self.template_ids {
                         None => {
                             ui.spinner();
@@ -786,9 +791,10 @@ impl Studio {
                             )
                             .clicked()
                         {
-                            request =
-                                Some(json!({"op":"import_midi_controls","revision":doc.revision,
-                                "path":self.collection.destination(&self.file_path),"track":track,"beat":beat}));
+                            request = Some(
+                                json!({"op":"import_midi_controls","revision":doc.revision,
+                                "path":self.collection.destination(&self.file_path),"track":track,"beat":beat}),
+                            );
                             submitted = true;
                         }
                         ui.separator();
@@ -826,7 +832,9 @@ impl Studio {
                 };
                 if ui.add_enabled(ready, Button::new(t(submit))).clicked() {
                     let mut value = json!({"op":op});
-                    if a != SaveTemplate && let Some(path) = destination {
+                    if a != SaveTemplate
+                        && let Some(path) = destination
+                    {
                         value["path"] = json!(path);
                     }
                     if needs_id {
@@ -838,7 +846,8 @@ impl Studio {
                     request = Some(value);
                     submitted = a != Collect;
                 }
-            });
+            },
+        );
         if !open || submitted || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.file_action = None;
             if a == Collect {

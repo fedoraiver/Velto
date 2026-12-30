@@ -324,13 +324,15 @@ impl Editor {
         let draft = self.0.as_mut()?;
         let mut open = true;
         let mut result = None;
-        Window::new(tr(zh, "Piano key map"))
-            .drag_area(egui::WindowDrag::TitleBar)
-            .id(Id::new("piano_key_map"))
-            .open(&mut open)
-            .default_width(360.)
-            .vscroll(true)
-            .show(ui.ctx(), |ui| {
+        crate::detached::show_window(
+            ui.ctx(),
+            Window::new(tr(zh, "Piano key map"))
+                .id(Id::new("piano_key_map"))
+                .default_width(360.)
+                .vscroll(true),
+            egui::Frame::window(&ui.ctx().global_style()),
+            &mut open,
+            |ui| {
                 if let Some(track) = doc
                     .project
                     .as_ref()
@@ -345,7 +347,8 @@ impl Editor {
                         "Project changed. Reopen the key map to edit this revision.",
                     ));
                 }
-            });
+            },
+        );
         if !open || result.is_some() {
             self.0 = None;
         }

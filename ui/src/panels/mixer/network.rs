@@ -114,23 +114,22 @@ pub(super) fn editor(
         .unwrap_or_default();
     let mut request = None;
     let enabled = ui.is_enabled();
-    Window::new(tr(zh, "Module network"))
-        .drag_area(WindowDrag::TitleBar)
-        .id(id.with("window"))
-        .open(&mut open)
-        .default_size(vec2(820., 456.))
-        .min_size(vec2(288., 250.))
-        .show(ui.ctx(), |ui| {
-            if !enabled {
-                ui.disable();
+    crate::detached::show_window(
+        ui.ctx(),
+        Window::new(tr(zh, "Module network"))
+            .id(id.with("window"))
+            .enabled(enabled)
+            .default_size(vec2(820., 456.))
+            .min_size(vec2(288., 250.)),
+        Frame::window(&ui.ctx().global_style()),
+        &mut open,
+        |ui| match state.show(ui, doc, project, status, view) {
+            Ok(value) => request = value,
+            Err(error) => {
+                ui.colored_label(ui.visuals().error_fg_color, tr(zh, &error));
             }
-            match state.show(ui, doc, project, status, view) {
-                Ok(value) => request = value,
-                Err(error) => {
-                    ui.colored_label(ui.visuals().error_fg_color, tr(zh, &error));
-                }
-            }
-        });
+        },
+    );
     let frame = ui.ctx().cumulative_frame_nr();
     ui.data_mut(|d| {
         if let Some(layer) = d.remove_temp::<Option<LayerId>>(key).flatten()
