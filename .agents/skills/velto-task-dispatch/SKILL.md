@@ -1,0 +1,88 @@
+---
+name: velto-task-dispatch
+description: Coordinate Velto's main-thread task pool. Use for registration, dependency planning, user-requested T3 worktree assignments, handoff recovery, integration, or status reports. Plans and status checks are read-only. Ordinary feature work and worker replies do not authorize new threads.
+---
+
+# Dispatch Velto tasks
+
+English | [中文](SKILL.zh.md)
+
+The main thread owns the pool, shared interfaces, integration, and acceptance. Workers deliver assigned results. Side chats stay within their requests. Follow the latest user decisions and [Velto development rules](../../../AGENTS.md).
+
+## 1. Identify the requested action
+
+- **Discuss or report.** Read only. Distinguish user decisions from suggestions relayed by another thread. For a status question, reconcile the relevant records below and answer without dispatching.
+- **Register.** Deduplicate, record, and report the IDs. Stop there for registration-only requests. Preserve pending decisions and unaffected work.
+- **Execute.** Respect the authorized scope and current testing, data access, and publication limits. Launch top-level threads only when requested by the user for this work. Before code, dependency, or build changes, follow the domain reading order and search open and closed Issues. Share the actual findings.
+
+When a decision changes, update the affected acceptance criteria and inform the responsible workers within the authorized coordination scope. Keep superseded instructions out of later merges.
+
+## 2. Reconcile the pool with actual work
+
+Run `git rev-parse --path-format=absolute --git-common-dir` and read `velto-task-pool.json` in the returned directory. All worktrees share this local file. Check for an existing coordinator before initializing a missing pool with authorization. Never overwrite an unreadable pool.
+
+Use the [read-only checker](scripts/check_pool.py) from the project root. Substitute the current batch or IDs from the request, launch receipts, and worker reports.
+
+```powershell
+python -B .agents/skills/velto-task-dispatch/scripts/check_pool.py
+python -B .agents/skills/velto-task-dispatch/scripts/check_pool.py --batch desktop-feedback-18
+python -B .agents/skills/velto-task-dispatch/scripts/check_pool.py --expect RT07 RT08
+```
+
+The summary counts all tasks and lists unfinished rows. Filters include completed rows. Exit 1 flags missing requested IDs, an unmatched batch, or a dependency cycle. Exit 2 signals invalid input. Inspect `unresolved` even on exit 0. An external condition such as `user` can mean a deliberate pause. Investigate unknown references before scheduling affected work.
+
+The checker sees only the pool. After interruption or missing records, compare T3 launch receipts, `t3_thread_list` for this project, and Git. Use `t3_thread_read` for matching IDs. If the work already has an owner, reconcile the existing assignment when authorized. A missing row alone never justifies another launch.
+
+## 3. Record and schedule
+
+- Use `tasks[].code` as the sole stable string ID. Preserve case and leading zeros. Match by goal too. Record `title`, `scope`, `needs`, `owner`, `status`, and acceptance criteria. Keep original request numbers in `feedbackNumber` and group related items with `batch`.
+- Give independent results separate assignments. Closely coupled items sharing the same edits may use one assignment with multiple codes. Track acceptance for each. Reserve shared entry points for the lead or assign one editor per overlapping section.
+- Parallelize against agreed signatures. Distinguish a required code dependency in `needs` from an integration dependency in `integrationNeeds`. For required code, confirm the base contains the prerequisite integration commit. Uncommitted edits do not transfer.
+- Use one writer. Record assignments and their request IDs before launch and persist each receipt as it arrives. Recheck the latest file, reconcile concurrent edits, preserve unrelated rows, `workflow`, top-level `scope`, and unknown fields, then replace atomically. Use `--expect` to read back the affected codes before reporting registration.
+
+## 4. Choose the model and worktree
+
+Honor explicit settings. Under Velto's standing selection use `gpt-6.2-sol` or `gpt-6.3-astra` by difficulty, with supported effort from `high` through `ultra`. Favor higher effort for concurrency, persistence, permissions, and integration. Follow [review-docs](../review-docs/SKILL.md) for documentation reviews. Report unavailable settings without changing models unasked.
+
+Honor an explicit base. Otherwise use the remote default branch with `startFromOrigin: true` for independent work. Use the local default without a remote, or the required local integration branch for unpublished dependencies, with `startFromOrigin: false`. Check [T3 repository exclusions](../../../t3.json) before large batches. Keep the shared VST3 SDK outside worktrees and build outputs isolated.
+
+## 5. Launch and confirm
+
+Use `t3_thread_launch` once per independent assignment with `workspaceStrategy.type = "worktree"`, the selected `baseRef` and `startFromOrigin`, and `notifyOnCompletion: true`. Set `modelSelection` if inherited settings differ. Use a stable `clientRequestId` per assignment attempt. Reuse it when the reply is lost. Never substitute `delegate_task`, nested agents, or shell-created worktrees.
+
+Include this rule in every implementation worker's first message.
+
+> **Breaking changes are welcome during Velto's early rapid iteration.** Design the interface that best fits the current requirements. Within scope, change or remove existing commands, fields, signatures, and formats as needed. Unless the user explicitly requires backward compatibility, remove obsolete paths and avoid aliases, wrappers, or fallback branches that serve only older versions. Tell the lead and affected workers promptly what changed and how callers should adapt.
+
+Make each assignment self-contained.
+
+1. Give codes, goals, acceptance examples, and exclusions.
+2. Name writable paths, shared files reserved for integration, and dependencies.
+3. Agree on inputs, outputs, errors, permissions, and undo semantics where relevant. Identify who needs early notice of interface changes.
+4. Specify permitted checks, prohibited actions, and lead-owned verification. Forbid further delegation and unrequested pushes.
+5. Request ordered local commit SHAs, exact wiring, test filters, checks actually run, risks, and outstanding verification. Read-only workers return findings and evidence.
+
+Save the returned link as `owner` with `threadId`, `runId`, and `clientRequestId`. Follow with `t3_thread_read` or `t3_thread_wait`. Verify and record the actual model, effort, branch, worktree, and base commit as they become available. Use the exact thread link when reporting a thread to the user.
+
+## 6. Handle delayed and conflicting reports
+
+| Signal | Action |
+| --- | --- |
+| Several threads remain in preparation | Check T3 activity and Git worktree progress for repeated SDK checkouts. Check Cargo output locks separately. Preserve running processes and worktrees. |
+| A failure notice arrives | Compare the reported run with the current run, latest report, and branch commits. A newer run may have resumed. Resolve uncertain ownership before retrying. |
+| A completion arrives twice or after integration | Read the report. Compare the run and ordered SHAs with recorded work. Process only new evidence or follow-up commits. Check later runs separately because completion notification covers the first run. |
+| Workers give incompatible signatures or replacement commits | Resolve the contract with the affected owners. Record the final signatures, callers, commit order, and withdrawn SHAs before integration. |
+
+## 7. Integrate and verify
+
+Read every completion report with `t3_thread_read`. Check each delivery against its base, assigned files, and current mainline. Compare patches when cherry-picks changed SHAs. Integrate in dependency order, protecting unrelated local edits. Check public command registration, permissions, response fields, client types, UI forwarding, and locale registration wherever a change crosses those boundaries.
+
+For breaking changes, the lead coordinates updates to all affected callers, tests, examples, and bilingual documentation in the same integration. Search for obsolete names and verify that parallel branches have not reintroduced the old interface.
+
+Build after source changes. Run permitted regressions on the integrated result. Confirm filters selected the intended cases and distinguish skipped assertions from executed checks. For silent-only work use static checks, compilation, isolated fixtures, and approved simulations. Exclude playback, DSP, devices, real plug-ins, scanning, and rendering. Update applicable bilingual guides and postmortems, then verify section hashes.
+
+## 8. Report and resume
+
+Keep ordered `workerCommits`, `integrationCommit`, `validatedAtCommit`, `verification`, and `pending` separate. Mark `validated` only after agreed checks pass on the integrated result. If later changes affect the same contract, rerun those checks. Mark replaced work `superseded` with its replacement.
+
+Reassess dependencies after each result. Report by original request number. Distinguish task count from distinct threads, delivered changes from integrated changes, and verified behavior from deferred checks. Group unchanged notifications instead of repeating earlier progress reports.

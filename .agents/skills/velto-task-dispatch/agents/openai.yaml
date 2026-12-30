@@ -1,0 +1,4 @@
+interface:
+  display_name: "Velto 主线程任务分派"
+  short_description: "核对任务池和在途线程，按依赖分派独立工作树，逐项跟踪合入与验收"
+  default_prompt: "使用 $velto-task-dispatch 核对任务池、已有线程和提交，列出这批需求的编号、依赖、负责人和未验项。仅在我已要求新开线程并授权实施的范围内分派，保留在途工作。"

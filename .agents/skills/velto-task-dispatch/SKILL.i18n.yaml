@@ -1,0 +1,27 @@
+/dispatch-velto-tasks:
+  en: 6936f20fa87db8b2
+  zh: 1f60d16b26fb514f
+/dispatch-velto-tasks/1-identify-the-requested-action:
+  en: 88d9c55bcd458653
+  zh: 16e76bd7113200f6
+/dispatch-velto-tasks/2-reconcile-the-pool-with-actual-work:
+  en: 2ca688053e262612
+  zh: 909f40ee4c245bbc
+/dispatch-velto-tasks/3-record-and-schedule:
+  en: 02c52f408514c244
+  zh: 51453650f1126f65
+/dispatch-velto-tasks/4-choose-the-model-and-worktree:
+  en: eba00486acded5b9
+  zh: db2350dd0647353d
+/dispatch-velto-tasks/5-launch-and-confirm:
+  en: 3f2699e62973fc43
+  zh: 0a1cbb2b35807609
+/dispatch-velto-tasks/6-handle-delayed-and-conflicting-reports:
+  en: cb73085b940c68f3
+  zh: 2147b26e4086f31c
+/dispatch-velto-tasks/7-integrate-and-verify:
+  en: 8b988e6d5a6cfe8a
+  zh: 4480c264306c0009
+/dispatch-velto-tasks/8-report-and-resume:
+  en: 47d2b15007e79315
+  zh: cc833e62159b52d0
