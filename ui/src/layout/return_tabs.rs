@@ -17,19 +17,15 @@ impl Detached {
         let neighbor = |p| p != self.panel && library.contains(p);
         match self.origin {
             Some(origin) => {
-                self.previous_tab.is_none()
-                    && origin.previous.is_none_or(neighbor)
+                origin.previous.is_none_or(neighbor)
                     && origin.next.is_none_or(neighbor)
                     && (origin.previous.is_none() || origin.previous != origin.next)
             }
-            None => self.previous_tab.is_none_or(neighbor),
+            None => true,
         }
     }
 
     pub(super) fn forget_neighbor(&mut self, panel: Panel) {
-        if self.previous_tab == Some(panel) {
-            self.previous_tab = None;
-        }
         if let Some(origin) = &mut self.origin {
             if origin.previous == Some(panel) {
                 origin.previous = None;
@@ -135,12 +131,6 @@ impl Workspace {
                 .filter(|p| tabs.contains(p))
                 .count();
             self.apply(Op::Move(panel, Some(tabs[0]), Side::Tab(index)));
-            return;
-        }
-        if let Some(anchor) = window.previous_tab
-            && self.root.as_ref().is_some_and(|n| n.contains(anchor))
-        {
-            self.apply(Op::Move(panel, Some(anchor), Side::Center));
             return;
         }
         let side = match panel {

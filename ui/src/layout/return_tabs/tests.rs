@@ -213,16 +213,3 @@ fn duplicate_group_ids_and_invalid_neighbors_fail_layout_validation() {
     *id = Some(origin.group);
     assert!(!d.valid(&library));
 }
-
-#[test]
-fn older_layouts_with_one_anchor_still_return_to_the_saved_group() {
-    let mut d: Workspace = serde_json::from_value(json!({
-        "root": {"Group": {"tabs": ["Inspector", "Browser"], "active": "Browser"}},
-        "windows": [{"panel": "Mixer", "pinned": false, "size": vec2(420., 320.),
-            "pos": null, "previous_tab": "Inspector"}]
-    }))
-    .unwrap();
-    assert!(d.valid(&Library::default()));
-    d.apply(Op::Return(Mixer));
-    assert_eq!(tabs(&mut d, Mixer), [Inspector, Browser, Mixer]);
-}

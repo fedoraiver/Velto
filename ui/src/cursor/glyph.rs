@@ -16,7 +16,7 @@ const OUTLINE_ALPHA: f32 = 0.72;
 
 pub(super) type Line = [u8; 4];
 
-#[derive(Clone, Copy, Hash)]
+#[derive(Clone, Copy, Debug, Hash)]
 pub(super) enum Orientation {
     Original,
     NwSe,

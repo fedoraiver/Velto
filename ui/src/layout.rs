@@ -454,9 +454,6 @@ pub struct Detached {
     pub pinned: bool,
     pub size: Vec2,
     pub pos: Option<Pos2>,
-    // Older desktop layouts only recorded one arbitrary member of the group.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub previous_tab: Option<Panel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     origin: Option<TabOrigin>,
 }
@@ -680,7 +677,6 @@ impl Workspace {
                     pinned: false,
                     size,
                     pos: None,
-                    previous_tab: None,
                     origin,
                 });
                 return;

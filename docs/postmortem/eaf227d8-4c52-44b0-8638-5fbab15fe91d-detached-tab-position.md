@@ -13,7 +13,7 @@ The [workspace](../../ui/src/layout.rs) saved the first other tab as `previous_t
 The [return logic](../../ui/src/layout/return_tabs.rs) assigns a group ID on first detach and stores it with the adjacent panel IDs and zero-based index in the window's `origin`. Each layout validates group ID uniqueness and reserves IDs referenced by open or hidden windows. Deleting a custom panel clears its neighbor references in the active and named layouts.
 
 1. Find the original group by ID. Reconstruct its tab order including floating siblings. Place adjacent floating tabs together after the surviving left neighbor, then try before the right neighbor. If neither remains in the group, clamp the saved index to the current length.
-2. Count only docked tabs before the returning panel and insert it with `Side::Tab`. If the group disappeared, the first return creates a group on the panel's default side. Siblings can then rejoin it. Older layouts with only `previous_tab` retain the previous append behavior because the index was never saved.
+2. Count only docked tabs before the returning panel and insert it with `Side::Tab`. If the group disappeared, the first return creates a group on the panel's default side. Siblings can then rejoin it.
 3. Closing the [floating window](../../ui/src/detached.rs) or clicking **Dock** returns an open window. An explicit drop or menu destination takes precedence. Hiding a window preserves its placement. A late return cannot reopen a hidden or disabled panel.
 
 ## Verification and limits
