@@ -28,8 +28,8 @@ impl Default for Preferences {
             background: None,
             text: None,
             wordmark: true,
-            compact_menu: false,
-            settings_left: false,
+            compact_menu: true,
+            settings_left: true,
         }
     }
 }

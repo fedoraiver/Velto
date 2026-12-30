@@ -72,7 +72,8 @@ fn frame_at(
     viewport.maximized = Some(maximized);
     viewport.native_pixels_per_point = Some(dpi);
     let mut out = ctx.run_ui(input, |ui| {
-        let rect = Rect::from_min_size(Pos2::ZERO, vec2(size.x, 32.));
+        let height = studio.desktop.titlebar.height(&studio.desktop.theme);
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(size.x, height));
         let mut bar = ui.new_child(
             UiBuilder::new()
                 .id(Id::new("header"))
@@ -111,18 +112,102 @@ fn has_text(out: &FullOutput, label: &str) -> bool {
         .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == label))
 }
 
+fn text_rect(out: &FullOutput, label: &str) -> Rect {
+    let mut rects = out.shapes.iter().filter_map(|s| match &s.shape {
+        Shape::Text(t) if t.galley.text() == label => {
+            Some(t.galley.rect.translate(t.pos.to_vec2()))
+        }
+        _ => None,
+    });
+    let rect = rects.next().unwrap_or_else(|| panic!("Missing {label}"));
+    assert!(rects.next().is_none());
+    rect
+}
+
 fn has_command(out: &FullOutput, cmd: ViewportCommand) -> bool {
     out.viewport_output[&ViewportId::ROOT]
         .commands
         .contains(&cmd)
 }
 
+fn assert_wide_header(prefs: Preferences, compact: bool, settings_left: bool) {
+    let ctx = Context::default();
+    let mut studio = custom_window();
+    studio.desktop.titlebar = prefs;
+    let out = frame(&ctx, &mut studio, vec![], true);
+    assert_eq!(has_text(&out, "Velto"), prefs.wordmark);
+    assert_eq!(has_text(&out, "Menu"), compact);
+    assert_eq!(has_text(&out, "File"), !compact);
+    let settings = control(&ctx, "settings").unwrap().rect;
+    let caption = control(&ctx, "caption").unwrap().rect;
+    if settings_left {
+        assert_eq!(settings.right(), caption.left());
+    } else {
+        assert_eq!(caption.right(), settings.left());
+    }
+}
+
+#[test]
+fn titlebar_defaults_collapse_menus_and_place_settings_on_the_left() {
+    let prefs = crate::Desktop::default().titlebar;
+    let theme = Theme {
+        panel: Color32::from_rgb(24, 35, 46),
+        text: Color32::from_rgb(210, 220, 230),
+        ..Default::default()
+    };
+    assert_eq!(prefs.height(&theme), 32.);
+    assert_eq!(prefs.button_width(), 36.);
+    assert_eq!(prefs.theme(theme), theme);
+    assert!(prefs.wordmark && prefs.compact_menu && prefs.settings_left);
+    assert_wide_header(prefs, true, true);
+    for value in [json!(null), json!({}), json!({"titlebar": {}})] {
+        assert_eq!(crate::Desktop::load(value).unwrap().titlebar, prefs);
+    }
+    for (fields, compact, left) in [
+        (json!({"compact_menu": false}), false, true),
+        (json!({"settings_left": false}), true, false),
+    ] {
+        let desktop = crate::Desktop::load(json!({"titlebar": fields})).unwrap();
+        assert_wide_header(desktop.titlebar, compact, left);
+    }
+}
+
+#[test]
+fn reset_title_bar_restores_the_default_layout() {
+    let mut prefs: Preferences = serde_json::from_value(json!({
+        "height": 40, "button_width": 42, "wordmark": false,
+        "compact_menu": false, "settings_left": false,
+        "background": [3, 4, 5, 255], "text": [80, 90, 100, 255]
+    }))
+    .unwrap();
+    let ctx = Context::default();
+    ctx.global_style_mut(|style| style.animation_time = 0.);
+    let mut draw = |events| {
+        let mut out = ctx.run_ui(
+            RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| prefs.ui(ui, false),
+        );
+        out.textures_delta.clear();
+        out
+    };
+    for label in ["Title bar", "Reset title bar"] {
+        let pos = text_rect(&draw(vec![]), label).center();
+        draw(pointer(pos, true));
+        draw(pointer(pos, false));
+    }
+    assert_eq!(prefs, Preferences::default());
+    assert_wide_header(prefs, true, true);
+}
+
 #[test]
 fn titlebar_preferences_round_trip_without_restoring_empty_bindings() {
     let desktop = crate::Desktop::load(json!({
         "titlebar": {
-            "height": 44, "button_width": 48, "wordmark": false, "settings_left": true,
-            "compact_menu": true, "background": [3, 4, 5, 255], "text": [80, 90, 100, 255]
+            "height": 44, "button_width": 48, "wordmark": false, "settings_left": false,
+            "compact_menu": false, "background": [3, 4, 5, 255], "text": [80, 90, 100, 255]
         },
         "keys": [], "mouse_bindings": []
     }))
@@ -136,7 +221,8 @@ fn titlebar_preferences_round_trip_without_restoring_empty_bindings() {
     assert_eq!(prefs.button_width(), 48.);
     assert_eq!(themed.panel, Color32::from_rgb(3, 4, 5));
     assert_eq!(themed.text, Color32::from_rgb(80, 90, 100));
-    assert!(prefs.compact_menu && prefs.settings_left && !prefs.wordmark);
+    assert!(!prefs.compact_menu && !prefs.settings_left && !prefs.wordmark);
+    assert_wide_header(restored.titlebar, false, false);
 }
 
 #[test]
@@ -147,6 +233,7 @@ fn narrow_and_wide_layouts_reserve_the_caption_and_resize_edges() {
             for zh in [false, true] {
                 for left in [false, true] {
                     let mut prefs = Preferences::default();
+                    prefs.compact_menu = false;
                     prefs.settings_left = left;
                     let theme = Theme::default();
                     let rect = Rect::from_min_size(Pos2::ZERO, vec2(width, prefs.height(&theme)));
@@ -248,19 +335,8 @@ fn project_package_and_dot_share_a_centered_drag_target() {
         .set_package(json!({"path": path, "dirty": false}));
     let mut run = |events| frame_at(&ctx, &mut studio, events, false, vec2(1360., 800.), 2.);
     let out = run(vec![]);
-    let text_rect = |label: &str| {
-        let mut rects = out.shapes.iter().filter_map(|s| match &s.shape {
-            Shape::Text(t) if t.galley.text() == label => {
-                Some(t.galley.rect.translate(t.pos.to_vec2()))
-            }
-            _ => None,
-        });
-        let rect = rects.next().unwrap();
-        assert!(rects.next().is_none());
-        rect
-    };
-    let name = text_rect("First take");
-    let file = text_rect("Sketch.veltopack");
+    let name = text_rect(&out, "First take");
+    let file = text_rect(&out, "Sketch.veltopack");
     let dot = control(&ctx, "unsaved").unwrap().rect;
     let project = control(&ctx, "project").unwrap().rect;
     assert!(has_unsaved_dot(&out, false));
@@ -582,7 +658,8 @@ fn drag_double_click_and_window_buttons_have_separate_targets() {
         run(pointer(maximize.left_center() + vec2(1., 0.), true));
         let outside = run(pointer(maximize.left_center() - vec2(1., 0.), false));
         assert!(window_actions(&outside).is_empty());
-        for start in [pos2(18., 16.), drag.right_center() + vec2(10., 0.), max] {
+        let settings = control(&ctx, "settings").unwrap().rect.center();
+        for start in [pos2(18., 16.), settings, max] {
             run(pointer(start, true));
             let out = run(vec![Event::PointerMoved(center)]);
             assert!(!has_command(&out, ViewportCommand::StartDrag));
@@ -688,6 +765,7 @@ fn native_frame_keeps_settings_and_title_without_duplicate_caption_controls() {
         ctx.enable_accesskit();
         let mut studio = custom_window();
         studio.window_frame = Mode::Native;
+        studio.desktop.titlebar.settings_left = false;
         studio.settings.open = true;
         frame(&ctx, &mut studio, vec![], maximized);
         let out = frame(&ctx, &mut studio, vec![], maximized);
