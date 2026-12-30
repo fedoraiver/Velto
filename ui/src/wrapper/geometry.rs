@@ -1,8 +1,12 @@
 //! Resolve native editor slots after the workspace, floating panels and menus have drawn.
-use egui::{Context, LayerId, Order, Rect, Ui, ViewportId};
+use egui::{
+    Context, LayerId, Order, Pos2, Rect, Ui, UiKind, ViewportId, containers::menu::MenuState,
+};
 use std::collections::HashMap;
 use velto_protocol::editor_surface::EditorSurface;
 
+#[cfg(test)]
+mod delivery_tests;
 #[cfg(test)]
 mod tests;
 
@@ -11,6 +15,8 @@ const HIDDEN: EditorSurface = EditorSurface {
     y: 0,
     width: 0,
     height: 0,
+    scroll_x: 0,
+    scroll_y: 0,
     visible: false,
     scale: 1.,
 };
@@ -23,6 +29,8 @@ pub(crate) struct Geometry {
 struct Slot {
     instance: String,
     layer: LayerId,
+    dock: Option<Rect>,
+    origin: Pos2,
     rect: Rect,
     scale: f32,
 }
@@ -33,6 +41,7 @@ impl Geometry {
     }
 
     pub(crate) fn register(&mut self, ui: &Ui, instance: &str, rect: Rect, scale: f32) {
+        let origin = rect.min;
         let rect = if ui.is_visible()
             && ui.is_enabled()
             && !ui.is_sizing_pass()
@@ -47,6 +56,12 @@ impl Geometry {
         self.slots.push(Slot {
             instance: instance.to_owned(),
             layer: ui.layer_id(),
+            dock: ui
+                .stack()
+                .iter()
+                .find(|node| node.is_panel_ui() && node.kind() != Some(UiKind::CentralPanel))
+                .map(|node| node.max_rect),
+            origin,
             rect,
             scale,
         });
@@ -56,16 +71,25 @@ impl Geometry {
         if self.slots.is_empty() {
             return HashMap::new();
         }
-        // The worker and its native menus can legitimately own focus and pointer capture.
-        // Only a desktop interaction or an unavailable viewport suspends all slots.
+        // A floating Wrapper owns its layer. Docked controls share the root
+        // layer with the workspace, so also check the containing panel.
+        let other_drag = ctx.dragged_id().is_some_and(|id| {
+            ctx.read_response(id).is_none_or(|r| {
+                !self.slots.iter().any(|s| {
+                    s.layer == r.layer_id
+                        && (s.layer != LayerId::background()
+                            || s.dock
+                                .is_some_and(|rect| rect.contains_rect(r.interact_rect)))
+                })
+            })
+        });
         let blocked = ctx.viewport_id() != ViewportId::ROOT
             || ctx
                 .input(|i| i.viewport().visible() == Some(false) || i.viewport().close_requested())
-            || ctx.dragged_id().is_some()
+            || other_drag
             || egui::DragAndDrop::has_any_payload(ctx)
-            || egui::Popup::is_any_open(ctx)
-            || ctx.any_popup_open()
-            || ctx.memory(|m| m.top_modal_layer().is_some());
+            // A popup requested before layout has no safe bounds yet.
+            || (egui::Popup::is_any_open(ctx) && !ctx.any_popup_open());
         let areas = if blocked { Vec::new() } else { layers(ctx) };
         let client = ctx.content_rect();
         let pixels = ctx.pixels_per_point();
@@ -79,11 +103,22 @@ impl Geometry {
     }
 }
 
+#[derive(Clone, Copy)]
+struct RaisedAt(u64);
+
+/// Include programmatic raises in this pass, before egui commits the new order.
+pub(crate) fn raise(ctx: &Context, layer: LayerId) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| data.insert_temp(layer.id, RaisedAt(pass)));
+    ctx.move_to_top(layer);
+}
+
 struct Area {
     layer: LayerId,
     rect: Rect,
     transform: egui::emath::TSTransform,
     raised: bool,
+    opening: bool,
 }
 
 fn layers(ctx: &Context) -> Vec<Area> {
@@ -92,16 +127,23 @@ fn layers(ctx: &Context) -> Vec<Area> {
     let pressed = ctx
         .input(|i| i.pointer.interact_pos().filter(|_| i.pointer.any_pressed()))
         .and_then(|pos| ctx.layer_id_at(pos));
+    let pass = ctx.cumulative_pass_nr();
     let mut areas = ctx.memory(|m| {
         let mut areas = m
             .layer_ids()
             .filter(|layer| m.areas().is_visible(layer))
             .filter_map(|layer| {
+                let opening = !m.areas().visible_last_frame(&layer);
                 Some(Area {
                     layer,
                     rect: m.area_rect(layer.id)?,
                     transform: Default::default(),
-                    raised: Some(layer) == pressed || !m.areas().visible_last_frame(&layer),
+                    raised: opening
+                        || Some(layer) == pressed
+                        || m.data
+                            .get_temp::<RaisedAt>(layer.id)
+                            .is_some_and(|r| r.0 == pass),
+                    opening,
                 })
             })
             .collect::<Vec<_>>();
@@ -117,6 +159,29 @@ fn layers(ctx: &Context) -> Vec<Area> {
         });
         areas
     });
+    // is_visible also includes last pass's input rectangles. Keep opening
+    // sizing passes, but discard old menus and windows as soon as they stop painting.
+    ctx.graphics(|graphics| {
+        areas.retain(|a| {
+            a.layer == LayerId::background()
+                || a.opening
+                || graphics.get(a.layer).is_some_and(|list| !list.is_empty())
+        });
+    });
+    // top_modal_layer lags one pass. Popup::show marks its own area with
+    // MenuState, so a measured menu cannot mask a simultaneous modal backdrop.
+    if ctx.memory(|m| {
+        areas.iter().any(|a| {
+            Some(a.layer) == m.top_modal_layer()
+                || (a.opening
+                    && a.layer.order == Order::Foreground
+                    && m.data
+                        .get_temp::<MenuState>(a.layer.id.with(MenuState::ID))
+                        .is_none())
+        })
+    }) {
+        return Vec::new();
+    }
     for area in &mut areas {
         area.transform = ctx
             .layer_transform_to_global(area.layer)
@@ -135,26 +200,28 @@ impl Slot {
         }
         let rect = rect.intersect(client).intersect(areas[owner].rect);
         for area in &areas[owner + 1..] {
-            // Modal backdrops fill the viewport, but top_modal_layer lags one pass.
-            if area.layer.order == Order::Foreground && area.raised {
-                return None;
-            }
             // A single native rectangle cannot represent a hole in its interior.
             if rect.intersect(area.rect).is_positive() {
                 return None;
             }
         }
-        physical(rect, pixels, self.scale)
+        physical(
+            rect,
+            areas[owner].transform * self.origin,
+            pixels,
+            self.scale,
+        )
     }
 }
 
-fn physical(rect: Rect, pixels: f32, scale: f32) -> Option<EditorSurface> {
+fn physical(rect: Rect, origin: Pos2, pixels: f32, scale: f32) -> Option<EditorSurface> {
     // Round each edge inward so a fractional DPI never puts a native pixel on a control.
     let x = (rect.left() * pixels).ceil();
     let y = (rect.top() * pixels).ceil();
     let right = (rect.right() * pixels).floor();
     let bottom = (rect.bottom() * pixels).floor();
-    if !pixels.is_finite() || pixels <= 0. || right <= x || bottom <= y {
+    let scroll = (rect.min - origin) * pixels;
+    if !pixels.is_finite() || pixels <= 0. || right <= x || bottom <= y || !scroll.is_finite() {
         return None;
     }
     let surface = EditorSurface {
@@ -162,6 +229,8 @@ fn physical(rect: Rect, pixels: f32, scale: f32) -> Option<EditorSurface> {
         y: y as i32,
         width: (right - x) as u32,
         height: (bottom - y) as u32,
+        scroll_x: scroll.x.max(0.).round() as u32,
+        scroll_y: scroll.y.max(0.).round() as u32,
         visible: true,
         scale,
     };

@@ -136,7 +136,7 @@ impl Windows {
                 r.surrender_focus();
             }
             if let Some(p) = active {
-                ctx.move_to_top(layer(p));
+                crate::wrapper::geometry::raise(ctx, layer(p));
             }
             self.focused = active;
         }

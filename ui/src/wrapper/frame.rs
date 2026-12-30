@@ -352,7 +352,7 @@ fn floating(
         ctx.set_sublayer(LayerId::background(), layer);
     }
     if raise {
-        ctx.move_to_top(layer);
+        super::geometry::raise(ctx, layer);
     }
     let rect = p.fit(work);
     let mut window = egui::Window::new(w.title.as_str())

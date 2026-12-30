@@ -88,7 +88,10 @@ struct View {
     mode: Mode,
     open: bool,
     failure: Option<String>,
+    // One request awaiting a reply, the latest accepted target and the last
+    // target confirmed by a subsequent worker status are distinct.
     pending: Option<(u64, Placement)>,
+    queued: Option<Placement>,
     applied: Option<Placement>,
     confirmed: bool,
     request: Option<Request>,
@@ -97,6 +100,14 @@ struct View {
 }
 
 impl View {
+    fn forget_placement(&mut self) {
+        self.pending = None;
+        self.queued = None;
+        self.applied = None;
+        self.confirmed = false;
+        self.retry = None;
+    }
+
     fn set_mode(&mut self, mode: Mode) {
         if !self.dismissing() {
             self.request = None;
@@ -132,8 +143,7 @@ impl View {
             .is_some_and(|r| r.operation == Operation::Detach)
         {
             // The worker may already have restored the independent window.
-            self.applied = None;
-            self.confirmed = false;
+            self.forget_placement();
         }
         self.request_error = Some(error.unwrap_or_default().to_owned());
     }
@@ -144,6 +154,7 @@ impl View {
             && self.mode != Mode::Parameters
             && target.surface.is_none_or(|s| s.visible)
             && self.pending.is_none()
+            && self.queued.is_none()
             && self.confirmed
             && self.applied == Some(target)
     }
@@ -170,6 +181,9 @@ impl View {
                 };
                 match send(cmd) {
                     Ok(ticket) => {
+                        if r.operation == Operation::Detach {
+                            self.forget_placement();
+                        }
                         self.request = Some(Request {
                             phase: Phase::Sent(ticket),
                             ..r
@@ -248,18 +262,36 @@ impl View {
         if closed {
             self.open = false;
             self.fit = None;
-            self.applied = None;
-            self.confirmed = false;
+            self.forget_placement();
             self.mode = Mode::Parameters;
             if !self.dismissing() {
                 self.request = None;
             }
         } else if self.pending.is_none() && status["placement_pending"] == false {
             if let Some(error) = status["placement_error"].as_str() {
+                let restore_failed = self.queued.take().is_some_and(|p| p.surface.is_none());
+                if restore_failed {
+                    // A failed restore invalidates the last embedded position.
+                    // Do not retry the same restore on every status poll.
+                    self.forget_placement();
+                    if self
+                        .request
+                        .is_some_and(|r| r.operation == Operation::Focus)
+                    {
+                        self.reject(Some(error));
+                    }
+                }
                 self.fallback(error);
                 self.confirmed = false;
+            } else if status["editor_open"] == true
+                && status.get("placement_error") == Some(&Value::Null)
+            {
+                if let Some(placed) = self.queued.take() {
+                    self.applied = Some(placed);
+                }
+                self.confirmed = self.applied.is_some();
             } else {
-                self.confirmed = status["editor_open"] == true && self.applied.is_some();
+                self.confirmed = false;
             }
         } else {
             self.confirmed = false;
@@ -292,7 +324,17 @@ impl View {
             return None;
         }
         let placement = self.target(revision, surface);
-        (self.applied != Some(placement)).then_some(placement)
+        let latest = self.queued.or(self.applied);
+        // A rejected request is not evidence of a restored separate window.
+        // Only an explicit retry should send that same request again.
+        if placement.surface.is_none()
+            && self.failure.is_some()
+            && self.request.is_none()
+            && latest.is_none()
+        {
+            return None;
+        }
+        (latest != Some(placement)).then_some(placement)
     }
 
     fn fallback(&mut self, error: &str) {
@@ -312,25 +354,28 @@ impl View {
         self.pending = None;
         self.confirmed = false;
         let result = &reply["result"];
-        if reply["ok"] == true
-            && result["instance"] == id
-            && result["generation"] == self.generation
-            && result["revision"] == placement.revision
-        {
-            self.applied = Some(placement);
-            self.retry = None;
+        if reply["ok"] == true {
+            if result["instance"] == id
+                && result["generation"] == self.generation
+                && result["revision"] == placement.revision
+                && result["pending"].is_boolean()
+            {
+                self.queued = Some(placement);
+                self.retry = None;
+            } else {
+                // An unrelated acknowledgement cannot establish a placement
+                // or prove that this editor refused embedding.
+                self.forget_placement();
+            }
         } else if matches!(reply["code"].as_str(), Some("busy" | "conflict")) {
             self.retry = Some(Instant::now() + Duration::from_millis(120));
         } else {
             // Do not repeatedly send a placement the worker cannot support.
+            self.forget_placement();
             self.fallback(reply["error"].as_str().unwrap_or("Editor placement failed"));
             if !self.dismissing() {
                 self.request = None;
             }
-            self.applied = Some(Placement {
-                revision: placement.revision,
-                surface: None,
-            });
         }
     }
 }
@@ -379,7 +424,7 @@ impl Wrapper {
                 v.mode = Mode::Native;
             }
             v.fit = None;
-            v.applied = None;
+            v.forget_placement();
             v.failure = None;
         }
         v.open = native;
@@ -403,8 +448,7 @@ impl Wrapper {
                 }
                 if v.failure.is_some() {
                     // A refused move does not prove that a hidden window was restored.
-                    v.applied = None;
-                    v.confirmed = false;
+                    v.forget_placement();
                 }
                 v.begin(Operation::Focus, revision);
             } else {
@@ -516,9 +560,22 @@ impl Wrapper {
                 .and_then(|d| d.project.as_ref())
                 .is_some_and(|p| result["project_id"] == p.id)
             {
-                manager.observe_wrapper_editors(reply);
+                // A poll can arrive before the acknowledgement that would
+                // otherwise invalidate it. Keep stale rows out of the host
+                // cache while still allowing other views to settle.
+                let superseded = |v: &View| {
+                    v.pending.is_some_and(|(sent, _)| sent > ticket)
+                        || v.request
+                            .is_some_and(|r| matches!(r.phase, Phase::Sent(sent) if sent > ticket))
+                };
+                if !self.views.values().any(superseded) {
+                    manager.observe_wrapper_editors(reply);
+                }
                 self.views.retain(|id, v| {
                     v.controls.devices(result);
+                    if superseded(v) {
+                        return true;
+                    }
                     if v.request.is_some_and(|r| r.revision != revision) {
                         v.reject(None);
                     }
@@ -542,8 +599,12 @@ impl Wrapper {
                     self.views.remove(&id);
                     return;
                 }
-            } else if view.pending.is_some_and(|(t, _)| t == ticket) {
-                view.acknowledge(id, ticket, reply);
+            } else if let Some((_, placement)) = view.pending.filter(|(t, _)| *t == ticket) {
+                if doc.is_some_and(|d| d.revision != placement.revision) {
+                    view.forget_placement();
+                } else {
+                    view.acknowledge(id, ticket, reply);
+                }
             } else {
                 continue;
             }
@@ -761,7 +822,7 @@ impl Studio {
                         view.set_mode(mode);
                         if mode == Mode::Native {
                             view.failure = None;
-                            view.applied = None;
+                            view.forget_placement();
                         }
                     }
                     None => {}
