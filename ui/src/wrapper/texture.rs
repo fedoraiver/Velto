@@ -97,10 +97,35 @@ impl Client {
         *self = Self::default();
     }
 
+    pub(super) fn presented(&self, size: [u32; 2], scale: f32) -> bool {
+        self.live.as_ref().is_some_and(|live| {
+            live.presented && live.channel.size() == size && live.scale == scale
+        })
+    }
+
+    pub(super) fn image_size(&self) -> Option<[u32; 2]> {
+        self.image.as_ref().map(|tex| tex.size().map(|n| n as u32))
+    }
+
+    /// Only the destination rectangle changes during a preview. Keep the
+    /// real client stream advancing. Without an input pass, finish cancels
+    /// any gesture on that stream after layout is final.
+    pub(super) fn preview(&mut self, ui: &mut Ui, rect: Rect, size: [u32; 2]) {
+        self.draw(ui, rect, size, None);
+    }
+
     pub(super) fn paint(&mut self, ui: &mut Ui, rect: Rect, r: &Response, size: [u32; 2]) {
+        self.draw(ui, rect, size, Some(r));
+    }
+
+    fn draw(&mut self, ui: &mut Ui, rect: Rect, size: [u32; 2], response: Option<&Response>) {
         self.pass = None;
         self.requested = None;
-        if ui.is_sizing_pass() || !ui.is_rect_visible(rect) {
+        if ui.is_sizing_pass() {
+            return;
+        }
+        let visible = rect.is_finite() && rect.is_positive() && ui.is_rect_visible(rect);
+        if response.is_some() && !visible {
             return;
         }
         let limit = ui.ctx().input(|i| i.max_texture_side);
@@ -108,6 +133,11 @@ impl Client {
             return;
         }
         self.requested = Some(size);
+        // Clipping a preview must not retire its real placement or mark an
+        // unseen first frame as presented.
+        if !visible {
+            return;
+        }
         let mut live = self
             .live
             .as_mut()
@@ -115,10 +145,21 @@ impl Client {
         if let Some(live) = live.as_deref_mut() {
             live.update(ui.ctx(), &mut self.image);
         }
+        ui.ctx().request_repaint_after(Duration::from_millis(16));
         if let Some(tex) = &self.image {
+            // During a handoff the retained image can have a different
+            // aspect ratio from both the preview and the requested stream.
+            let retained = live.as_ref().is_none_or(|live| live.sequence == 0);
+            let destination = if response.is_none() || retained {
+                let [w, h] = tex.size();
+                let image = egui::vec2(w as f32, h as f32);
+                Rect::from_center_size(rect.center(), image * (rect.size() / image).min_elem())
+            } else {
+                rect
+            };
             ui.painter().image(
                 tex.id(),
-                rect,
+                destination,
                 Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
                 Color32::WHITE,
             );
@@ -128,9 +169,8 @@ impl Client {
                 egui::Spinner::new(),
             );
         }
-        ui.ctx().request_repaint_after(Duration::from_millis(16));
         // Events in the first upload pass were aimed at the previous image.
-        let Some(live) = live.filter(|live| live.presented) else {
+        let (Some(r), Some(live)) = (response, live.filter(|live| live.presented)) else {
             return;
         };
         let hover = r.contains_pointer();

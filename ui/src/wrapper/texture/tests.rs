@@ -3,6 +3,8 @@ use crate::wrapper::{Mode, View, Wrapper, frame::NativeFit, geometry::Geometry, 
 use egui::{RawInput, TextureId, ViewportId, pos2, vec2};
 use velto_protocol::editor_surface::{EditorMetrics, Occlusion, Occlusions, ScaleStatus};
 
+mod interaction;
+
 fn surface() -> EditorSurface {
     EditorSurface {
         x: 10,
@@ -588,6 +590,91 @@ fn inputs(worker: &Mailbox) -> Vec<Input> {
     let mut events = vec![];
     worker.drain(|event| events.extend(event));
     events
+}
+
+#[test]
+fn texture_preview_tracks_real_frames_and_cancels_input_without_resizing_the_stream() {
+    let mut h = Harness::new();
+    let mut s = surface();
+    let p = rect().center();
+    assert_eq!(h.client.image_size(), None);
+    assert!(!h.client.presented([200, 100], 1.));
+    for events in [vec![], vec![Event::PointerMoved(p), button(p, true)]] {
+        h.ctx
+            .run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400., 300.))),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let r = ui.interact(rect(), h.id, egui::Sense::click_and_drag());
+                    h.client.paint(ui, rect(), &r, [200, 100]);
+                    assert!(h.client.finish(ui.ctx(), Some(&mut s), true));
+                },
+            )
+            .drop_without_applying_deltas();
+    }
+    assert!(inputs(&h.worker).iter().any(|e| e.kind == Input::DOWN));
+    let original = s.stream;
+    let preview = |client: &mut Client, s: &mut EditorSurface, width: f32, size| {
+        let destination = Rect::from_min_size(rect().min, vec2(width, width * 0.5));
+        let out = h.ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400., 300.))),
+                focused: true,
+                events: vec![Event::PointerMoved(p), button(p, true), button(p, false)],
+                ..Default::default()
+            },
+            |ui| {
+                client.preview(ui, destination, size);
+                assert!(client.pass.is_none());
+                assert!(client.finish(ui.ctx(), Some(s), true));
+            },
+        );
+        let tex = client.image.as_ref().unwrap().id();
+        let expected = match client.image_size().unwrap() {
+            [200, 100] => destination,
+            [300, 200] => destination.shrink2(vec2(width / 8., 0.)),
+            other => panic!("Unexpected image size {other:?}"),
+        };
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+            egui::Shape::Mesh(m) if m.texture_id == tex && m.calc_bounds() == expected
+        )));
+        out.drop_without_applying_deltas();
+    };
+    preview(&mut h.client, &mut s, 155., [200, 100]);
+    assert_eq!(s.stream, original);
+    assert_eq!(h.client.image_size(), Some([200, 100]));
+    assert!(h.client.presented([200, 100], 1.));
+    assert!(!h.client.presented([200, 100], 1.5));
+    let mut cancelled = vec![];
+    h.worker.drain(|e| cancelled.push(e));
+    assert_eq!(cancelled, [None]);
+    publish(&h.worker, 25);
+    preview(&mut h.client, &mut s, 230., [200, 100]);
+    assert_eq!(s.stream, original);
+    assert_eq!(h.client.live.as_ref().unwrap().sequence, 2);
+    h.worker
+        .drain(|_| panic!("A preview sent input or repeated the reset"));
+
+    s.scale = 1.5;
+    let size = [300, 200];
+    preview(&mut h.client, &mut s, 250., size);
+    assert!(h.worker.closed());
+    assert_ne!(s.stream, original);
+    assert!(!h.client.presented(size, s.scale));
+    assert_eq!(h.client.image_size(), Some([200, 100]));
+    let key = s.stream.unwrap();
+    let worker = Mailbox::connect(key.nonce, size, std::process::id()).unwrap();
+    publish(&worker, 50);
+    preview(&mut h.client, &mut s, 280., size);
+    assert_eq!(s.stream, Some(key));
+    assert!(h.client.presented(size, s.scale));
+    assert!(!h.client.presented([200, 100], s.scale));
+    assert_eq!(h.client.image_size(), Some(size));
+    worker.drain(|_| panic!("The first image cannot authorize a preview click"));
 }
 
 #[test]
