@@ -1,9 +1,85 @@
-use crate::{Studio, tr};
-use egui::{Context, Id, Modal, ViewportCommand};
+use crate::{Remote, Studio, remote::DRAFT_CHANGED, tr};
+use egui::{Button, Context, Id, Modal, ViewportCommand};
+use serde_json::{Value, json};
+
+#[cfg(test)]
+mod tests;
+
+const OFFLINE: &str = "Reconnect to the engine before closing. Your local edits are still here.";
+const INTERRUPTED: &str = "The connection was lost. Check your draft before trying again.";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Choice {
+    Apply,
+    Commit,
+    Keep,
+    Discard,
+}
+
+impl Choice {
+    fn request(self, revision: u64, dirty: bool, local: Option<(u64, &str)>) -> Option<Value> {
+        Some(match (self, local) {
+            (Self::Apply, Some((base, source))) if base == revision => {
+                json!({"op":"apply","revision":base,"source":source})
+            }
+            (Self::Commit, None) if dirty => json!({"op":"save_package","revision":revision}),
+            (Self::Keep, None) if dirty => json!({"op":"keep_draft","revision":revision}),
+            (Self::Discard, _) if dirty || local.is_some() => {
+                json!({"op":"discard_draft","revision":revision})
+            }
+            _ => return None,
+        })
+    }
+}
+
+struct Pending {
+    choice: Choice,
+    path: String,
+    source: Option<(u64, Id)>,
+    reply: Option<Value>,
+}
+
+fn source_id(local: Option<(u64, &str)>) -> Option<(u64, Id)> {
+    local.map(|(base, text)| (base, Id::new(text)))
+}
+
+#[derive(Default)]
+pub(crate) struct DraftClose {
+    ticket: u64,
+    pending: Option<Pending>,
+    error: Option<String>,
+    offline_dirty: bool,
+}
+
+impl DraftClose {
+    pub(crate) fn disconnect(&mut self, package: &Value) {
+        // Collection clears the package on disconnect. Repeated failures must
+        // preserve the last known dirty state until the next online snapshot.
+        self.offline_dirty |= package["dirty"] == true;
+        if self.pending.take().is_some() {
+            self.error = Some(INTERRUPTED.into());
+        }
+    }
+
+    pub(crate) fn reply(&mut self, ticket: u64, reply: Value) {
+        if ticket == self.ticket
+            && let Some(pending) = &mut self.pending
+            && pending.reply.is_none()
+        {
+            pending.reply = Some(reply);
+        }
+    }
+
+    fn fail(&mut self, error: impl Into<String>) {
+        self.pending = None;
+        self.error = Some(error.into());
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Decision {
     Asking,
+    Send { choice: Choice, project: Id },
     Approved { project: Id, frame: u64 },
 }
 
@@ -16,8 +92,17 @@ pub(super) fn pending(ctx: &Context) -> bool {
 }
 
 impl Studio {
+    fn close_view(&self, path: &str, revision: u64) -> Id {
+        Id::new((
+            path,
+            revision,
+            self.collection.package["dirty"].as_bool(),
+            self.draft.local_source(),
+        ))
+    }
+
     /// A custom button and the system close gesture both reach the root viewport.
-    /// Return true only when the user asks to go back to the existing save UI.
+    /// Return true only when the user asks to review the local Source editor.
     pub(crate) fn close_prompt(&self, ctx: &Context, path: &str, revision: u64) -> bool {
         let id = prompt_id();
         let requested = ctx.input(|i| i.viewport().close_requested());
@@ -25,17 +110,18 @@ impl Studio {
         if !requested && decision.is_none() {
             return false;
         }
-        let draft = self.draft.dirty;
+        let local = self.draft.local_source();
+        let offline = self.offline.is_some();
         let package = self.collection.package["dirty"] == true;
-        if !draft && !package {
-            ctx.data_mut(|d| d.remove::<Decision>(id));
+        let state = &self.draft_close;
+        if decision.is_none() && local.is_none() && !package && !(offline && state.offline_dirty) {
             return false;
         }
-        let current = Id::new((path, revision, draft, package));
+        let current = self.close_view(path, revision);
         let now = ctx.cumulative_frame_nr();
         if let Some(Decision::Approved { project, frame }) = decision {
             // Egui can run more than one pass before sending the new close event.
-            if project == current && (frame == now || (requested && frame + 1 == now)) {
+            if !offline && project == current && (frame == now || (requested && frame + 1 == now)) {
                 return false;
             }
         }
@@ -43,44 +129,200 @@ impl Studio {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
         let t = |key| tr(self.settings.zh, key);
-        let modal = Modal::new(id).show(ctx, |ui| {
-            ui.set_max_width(400.);
-            ui.heading(t("Close without saving?"));
+        let waiting = state.pending.is_some();
+        let enabled =
+            !offline && !waiting && !self.collection.pending && self.collection.has_package();
+        let mut choice = None;
+        let mut review = false;
+        let mut cancel = false;
+        // A press on one draft must not become a click on a newer draft.
+        let modal = Modal::new(id.with(current)).show(ctx, |ui| {
+            ui.set_max_width(440.);
+            ui.heading(t("Close project?"));
             ui.label(path);
-            if draft {
-                ui.label(t(
-                    "Choose Raw source in Source and save your draft before closing.",
-                ));
+            if offline {
+                ui.label(t(OFFLINE));
+            } else if waiting {
+                ui.label(t("Waiting for the engine. Staying open will not undo the request."));
+            } else if let Some(error) = &state.error {
+                ui.colored_label(ui.visuals().warn_fg_color, t(error));
             }
-            if package {
+            if let Some((base, _)) = local {
                 ui.label(t(
-                    "Use File > Save current package before closing to keep package changes.",
+                    "Apply your local Source edits to your draft before committing or keeping it.",
                 ));
+                if base != revision {
+                    ui.label(t("Project changed. Copy your edits before reloading and merging."));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    let apply = Button::new(t("Apply to my draft"));
+                    if ui.add_enabled(enabled && base == revision, apply).clicked() {
+                        choice = Some(Choice::Apply);
+                    }
+                    let source = Button::new(t("Review source"));
+                    review = ui.add_enabled(!waiting, source).clicked();
+                });
             }
+            ui.label(t(
+                "Commit writes to the shared project. Keeping or discarding affects only your draft, across all your connections.",
+            ));
             ui.horizontal_wrapped(|ui| {
-                let back = ui.button(t("Return to save")).clicked();
-                let close = ui.button(t("Close without saving")).clicked();
-                (back, close)
-            })
-            .inner
-        });
-        let (back, close) = modal.inner;
-        if back || modal.should_close() {
-            ctx.data_mut(|d| d.remove::<Decision>(id));
-        } else if close {
-            ctx.data_mut(|d| {
-                d.insert_temp(
-                    id,
-                    Decision::Approved {
-                        project: current,
-                        frame: now,
-                    },
-                )
+                let ready = enabled && package && local.is_none();
+                if ui.add_enabled(ready, Button::new(t("Commit to project"))).clicked() {
+                    choice = Some(Choice::Commit);
+                }
+                if ui.add_enabled(ready, Button::new(t("Keep my draft"))).clicked() {
+                    choice = Some(Choice::Keep);
+                }
+                let discard = if local.is_some() {
+                    "Discard my draft and local Source edits"
+                } else {
+                    "Discard my draft"
+                };
+                let can_discard = enabled && (package || local.is_some());
+                if ui.add_enabled(can_discard, Button::new(t(discard))).clicked() {
+                    choice = Some(Choice::Discard);
+                }
+                cancel = ui.button(t(if waiting { "Stay open" } else { "Cancel" })).clicked();
             });
-            ctx.send_viewport_cmd(ViewportCommand::Close);
+        });
+        if review || cancel || modal.should_close() {
+            ctx.data_mut(|d| d.remove::<Decision>(id));
         } else {
-            ctx.data_mut(|d| d.insert_temp(id, Decision::Asking));
+            let next = choice.map_or(Decision::Asking, |choice| Decision::Send {
+                choice,
+                project: current,
+            });
+            ctx.data_mut(|d| d.insert_temp(id, next));
         }
-        back
+        review
+    }
+
+    pub(crate) fn poll_draft_close(&mut self, ctx: &Context, remote: &Remote, other_command: bool) {
+        self.process_draft_close(ctx, other_command, |ticket, path, dirty, request| {
+            remote.draft_close(ticket, path, dirty, request)
+        });
+    }
+
+    // Run after docked and detached panels so edits later in this pass also
+    // invalidate a click, a successful response or the final viewport close.
+    fn process_draft_close(
+        &mut self,
+        ctx: &Context,
+        other_command: bool,
+        send: impl FnOnce(u64, &str, bool, Value) -> Result<(), String>,
+    ) {
+        let id = prompt_id();
+        if self.offline.is_none() {
+            self.draft_close.offline_dirty = false;
+        }
+        let Some(decision) = ctx.data(|d| d.get_temp::<Decision>(id)) else {
+            self.draft_close.pending = None;
+            self.draft_close.error = None;
+            // The header may have seen a clean view just before the final edit.
+            if (self.draft.dirty || other_command || self.collection.pending)
+                && ctx.input(|i| i.viewport().close_requested())
+            {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            }
+            return;
+        };
+        let Some(doc) = self.doc.as_deref() else {
+            return;
+        };
+        let path = self.collection.package["path"].as_str().unwrap_or_default();
+        if let Decision::Approved { project, .. } = decision {
+            if self.offline.is_none()
+                && !other_command
+                && project == self.close_view(path, doc.revision)
+            {
+                return;
+            }
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
+        ctx.data_mut(|d| d.insert_temp(id, Decision::Asking));
+        if self.offline.is_some() {
+            return;
+        }
+        if self.collection.pending || other_command {
+            self.draft_close.fail(DRAFT_CHANGED);
+            return;
+        }
+        let local = self.draft.local_source();
+        let dirty = self.collection.package["dirty"] == true;
+        if let Decision::Send { choice, project } = decision {
+            if project != self.close_view(path, doc.revision) || !self.collection.has_package() {
+                self.draft_close.fail(DRAFT_CHANGED);
+                return;
+            }
+            let Some(request) = choice.request(doc.revision, dirty, local) else {
+                self.draft_close.fail(DRAFT_CHANGED);
+                return;
+            };
+            let state = &mut self.draft_close;
+            state.ticket += 1;
+            match send(state.ticket, path, dirty, request) {
+                Ok(()) => {
+                    state.error = None;
+                    state.pending = Some(Pending {
+                        choice,
+                        path: path.to_owned(),
+                        source: source_id(local),
+                        reply: None,
+                    });
+                }
+                Err(error) => state.fail(error),
+            }
+            return;
+        }
+        let Some(pending) = self.draft_close.pending.take_if(|p| p.reply.is_some()) else {
+            return;
+        };
+        let reply = pending.reply.unwrap();
+        if reply["ok"] != true {
+            self.draft_close
+                .fail(reply["error"].as_str().unwrap_or("Operation failed"));
+            return;
+        }
+        let result = &reply["result"];
+        let source_matches = if pending.choice == Choice::Apply {
+            local.is_none()
+                && pending
+                    .source
+                    .is_some_and(|(_, text)| text == Id::new(doc.source.as_str()))
+        } else {
+            pending.source == source_id(local)
+        };
+        if pending.path != path
+            || !source_matches
+            || [result.get("path"), result["package"].get("path")]
+                .into_iter()
+                .flatten()
+                .any(|p| p.as_str() != Some(path))
+            || result["revision"].as_u64() != Some(doc.revision)
+            || [result["draft"].get("dirty"), result["package"].get("dirty")]
+                .into_iter()
+                .flatten()
+                .any(|d| d.as_bool() != Some(dirty))
+            || (pending.choice == Choice::Commit && result["saved"] != true)
+            || (pending.choice != Choice::Apply
+                && self.collection.package["dirty"] != (pending.choice == Choice::Keep))
+        {
+            self.draft_close.fail(DRAFT_CHANGED);
+            return;
+        }
+        if pending.choice == Choice::Apply {
+            // Applying the original shared text may have resolved the last change.
+            if !dirty {
+                ctx.data_mut(|d| d.remove::<Decision>(id));
+            }
+            return;
+        }
+        let approved = Decision::Approved {
+            project: self.close_view(path, doc.revision),
+            frame: ctx.cumulative_frame_nr(),
+        };
+        ctx.data_mut(|d| d.insert_temp(id, approved));
+        ctx.send_viewport_cmd(ViewportCommand::Close);
     }
 }

@@ -1,0 +1,17 @@
+{
+  "Close project?": "关闭工程？",
+  "Commit writes to the shared project. Keeping or discarding affects only your draft, across all your connections.": "提交会更新共享工程。保留或丢弃只影响你自己的草稿，对你的所有连接生效。",
+  "Commit to project": "提交到工程",
+  "Keep my draft": "保留我的草稿",
+  "Discard my draft": "仅丢弃我的草稿",
+  "Discard my draft and local Source edits": "丢弃我的草稿和本地源码修改",
+  "Apply your local Source edits to your draft before committing or keeping it.": "请先将本地源码修改应用到你的草稿，再选择提交或保留。",
+  "Apply to my draft": "应用到我的草稿",
+  "Review source": "查看源码",
+  "Waiting for the engine. Staying open will not undo the request.": "正在等待引擎回复。保持窗口打开不会撤回已发送的请求。",
+  "Stay open": "保持窗口打开",
+  "The project or your draft changed. Review it before closing.": "工程或你的草稿已更改。请检查后再关闭。",
+  "The connection was lost. Check your draft before trying again.": "连接曾中断，请检查你的草稿后再试。",
+  "Reconnect to the engine before closing. Your local edits are still here.": "请重新连接引擎后再关闭。本地修改仍保留在此窗口中。",
+  "Operation failed": "操作失败"
+}

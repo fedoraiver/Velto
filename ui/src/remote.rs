@@ -12,6 +12,9 @@ use std::{
 };
 use velto_protocol::{Client, Document, Status, media::PeakPage, midi_ports::MidiPorts};
 
+pub(crate) const DRAFT_CHANGED: &str =
+    "The project or your draft changed. Review it before closing.";
+
 pub enum Event {
     Preferences {
         tools: Option<Vec<Value>>,
@@ -33,6 +36,7 @@ pub enum Event {
     ProjectSession(Option<String>, Value),
     Snapshot(Instant, Option<Box<Document>>, Box<Status>, Option<u64>),
     Response(String, Value, Option<Origin>, Option<u64>),
+    DraftClose(u64, Value),
     CurveTransfer(Instant, Value),
     MediaPreview(u64, Value),
     MediaQuery(Value),
@@ -52,6 +56,11 @@ enum Destination {
     Command {
         origin: Option<Origin>,
         placement: Option<u64>,
+    },
+    DraftClose {
+        ticket: u64,
+        path: String,
+        dirty: bool,
     },
     Desktop,
     MediaPreview(u64),
@@ -125,6 +134,22 @@ impl Remote {
         self.tx
             .try_send((request, Destination::Resources(ticket)))
             .map_err(|_| "Request queue unavailable".to_string())
+    }
+    pub fn draft_close(
+        &self,
+        ticket: u64,
+        path: &str,
+        dirty: bool,
+        request: Value,
+    ) -> Result<(), String> {
+        let destination = Destination::DraftClose {
+            ticket,
+            path: path.to_owned(),
+            dirty,
+        };
+        self.tx
+            .try_send((request, destination))
+            .map_err(|_| "Request queue unavailable".to_owned())
     }
     pub fn source_language(&self, version: u64, request: Value) -> Result<(), String> {
         self.tx
@@ -228,6 +253,7 @@ fn run_connection(
 ) -> Result<(), String> {
     let mut revision = None;
     let mut workspace = None;
+    let mut close_reply: Option<(u64, String, Value)> = None;
     let mut first_sync = true;
     let mut retries = if challenged { IDENTIFY_RETRIES } else { 0 };
     let mut last_preferences = None;
@@ -375,8 +401,42 @@ fn run_connection(
         if (initial || changed) && events.send(Event::Automation(meta)).is_err() {
             return Ok(());
         }
+        let matches_view = |path: &str, expected: &Value| {
+            revision.is_some()
+                && expected["revision"].as_u64() == revision
+                && workspace.as_ref().is_some_and(|(_, package)| {
+                    package["path"] == path
+                        && package["dirty"].is_boolean()
+                        && package["dirty"] == result["draft"]["dirty"]
+                })
+        };
+        let stale = |ticket| Event::DraftClose(ticket, json!({"ok":false,"error":DRAFT_CHANGED}));
+        // A successful close operation may change the caller's revision and draft.
+        // Deliver the next sync first, even when the UI drains events mid-update.
+        if let Some((ticket, path, reply)) = close_reply.take() {
+            let event = if matches_view(&path, &reply["result"]) {
+                Event::DraftClose(ticket, reply)
+            } else {
+                stale(ticket)
+            };
+            if events.send(event).is_err() {
+                return Ok(());
+            }
+        }
         match requests.recv_timeout(Duration::from_millis(delay)) {
             Ok((request, destination)) => {
+                if let Destination::DraftClose {
+                    ticket,
+                    path,
+                    dirty,
+                } = &destination
+                    && (!matches_view(path, &request) || result["draft"]["dirty"] != *dirty)
+                {
+                    if events.send(stale(*ticket)).is_err() {
+                        return Ok(());
+                    }
+                    continue;
+                }
                 let op = request["op"].as_str().unwrap_or_default().to_owned();
                 let mut response = exchange(request)?;
                 // Report even an unchanged empty catalog after discovery. Only
@@ -396,6 +456,13 @@ fn run_connection(
                     Destination::CurveTransfer(ticket) => Event::CurveTransfer(ticket, response),
                     Destination::Command { origin, placement } => {
                         Event::Response(op, response, origin, placement)
+                    }
+                    Destination::DraftClose { ticket, path, .. } => {
+                        if response["ok"] == true {
+                            close_reply = Some((ticket, path, response));
+                            continue;
+                        }
+                        Event::DraftClose(ticket, response)
                     }
                     Destination::MediaPreview(ticket) => Event::MediaPreview(ticket, response),
                     Destination::MediaQuery => Event::MediaQuery(response),
@@ -447,6 +514,102 @@ mod tests {
 
     fn snapshot() -> Value {
         json!({"ok":true,"result":{"revision":7,"status":Status::default()}})
+    }
+
+    #[test]
+    fn draft_close_checks_the_view_before_sending_and_delivers_success_after_sync() {
+        for case in [
+            "match",
+            "path",
+            "revision",
+            "dirty",
+            "new edit",
+            "lost sync",
+        ] {
+            let (tx, requests) = mpsc::sync_channel(2);
+            let packet = json!({"op":"keep_draft","revision":7});
+            tx.try_send((
+                packet.clone(),
+                Destination::Command {
+                    origin: None,
+                    placement: None,
+                },
+            ))
+            .unwrap();
+            tx.try_send((
+                packet.clone(),
+                Destination::DraftClose {
+                    ticket: 41,
+                    path: "A.veltopack".into(),
+                    dirty: true,
+                },
+            ))
+            .unwrap();
+            drop(tx);
+            let (events, rx) = mpsc::sync_channel(24);
+            let mut sent = 0;
+            let result = run_connection(
+                |request| match request["op"].as_str().unwrap() {
+                    "sync" => {
+                        if sent == 2 && case == "lost sync" {
+                            return Err("Disconnected".into());
+                        }
+                        let mut sync = snapshot();
+                        let path = if case == "path" {
+                            "B.veltopack"
+                        } else {
+                            "A.veltopack"
+                        };
+                        let dirty = case != "dirty";
+                        sync["result"]["package"] = json!({"path":path,"dirty":dirty});
+                        sync["result"]["draft"] = json!({"dirty":dirty});
+                        if case == "revision" || (sent == 2 && case == "new edit") {
+                            sync["result"]["revision"] = json!(8);
+                        }
+                        Ok(sync)
+                    }
+                    "describe" => Ok(json!({"ok":true,"result":{"tools":[]}})),
+                    "keep_draft" => {
+                        assert_eq!(request, packet);
+                        sent += 1;
+                        Ok(json!({"ok":true,"result":{"revision":7}}))
+                    }
+                    op => panic!("Unexpected operation {op}"),
+                },
+                false,
+                &requests,
+                &events,
+                &Mutex::new(json!({})),
+            );
+            assert_eq!(result.is_err(), case == "lost sync");
+            assert_eq!(
+                sent,
+                if matches!(case, "path" | "revision" | "dirty") {
+                    1
+                } else {
+                    2
+                }
+            );
+            let sequence: Vec<_> = rx
+                .try_iter()
+                .filter_map(|event| match event {
+                    Event::Snapshot(..) => Some("sync"),
+                    Event::Response(op, ..) if op == "keep_draft" => Some("command"),
+                    Event::DraftClose(41, reply) => {
+                        assert_eq!(reply["ok"], case == "match");
+                        Some("close")
+                    }
+                    _ => None,
+                })
+                .collect();
+            match case {
+                "lost sync" => assert_eq!(sequence, ["sync", "command", "sync"]),
+                "match" | "new edit" => {
+                    assert_eq!(sequence, ["sync", "command", "sync", "sync", "close"])
+                }
+                _ => assert_eq!(sequence, ["sync", "command", "sync", "close", "sync"]),
+            }
+        }
     }
 
     #[test]

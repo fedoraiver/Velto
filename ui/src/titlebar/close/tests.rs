@@ -1,0 +1,325 @@
+use super::*;
+use crate::{Document, actions::Action, layout, remote::Event, window_frame::Mode};
+use egui::{
+    Align, FullOutput, Layout, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape,
+    ViewportCommand::{CancelClose, Close},
+    ViewportEvent, ViewportId, vec2,
+};
+
+const PATH: &str = "Test.veltopack";
+const DISCARD_BOTH: &str = "Discard my draft and local Source edits";
+
+fn document(revision: u64, source: &str) -> Document {
+    Document {
+        file: PATH.into(),
+        revision,
+        source: source.into(),
+        error: None,
+        project: None,
+    }
+}
+
+fn has(out: &FullOutput, command: ViewportCommand) -> bool {
+    out.viewport_output[&ViewportId::ROOT]
+        .commands
+        .contains(&command)
+}
+
+#[derive(Default)]
+struct Window {
+    ctx: Context,
+    studio: Studio,
+    requests: Vec<(u64, Value)>,
+    action: Option<Action>,
+    queue_full: bool,
+    other_command: bool,
+}
+
+impl Window {
+    fn open(dirty: bool, local: bool) -> Self {
+        let mut window = Self::default();
+        window.studio.window_frame = Mode::Client;
+        window.sync(7, dirty, "original");
+        if local {
+            window.edit(7, "local");
+        }
+        assert!(has(&window.frame(true, vec![]), CancelClose));
+        window
+    }
+
+    fn sync(&mut self, revision: u64, dirty: bool, source: &str) {
+        let doc = document(revision, source);
+        self.studio.collection.package = json!({"path":PATH,"dirty":dirty});
+        self.studio.draft.update(&doc);
+        self.studio.doc = Some(Box::new(doc));
+    }
+
+    fn edit(&mut self, base: u64, source: &str) {
+        self.studio.draft.dirty = false;
+        self.studio.draft.update(&document(base, source));
+        self.studio.draft.dirty = true;
+    }
+
+    fn frame(&mut self, close: bool, events: Vec<egui::Event>) -> FullOutput {
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900., 600.))),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        if close {
+            input
+                .viewports
+                .entry(ViewportId::ROOT)
+                .or_default()
+                .events
+                .push(ViewportEvent::Close);
+        }
+        let mut out = self.ctx.run_ui(input, |ui| {
+            let mut bar = layout::child(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, vec2(900., 32.)),
+                Id::new("header"),
+                Layout::left_to_right(Align::Center),
+            );
+            let doc = self.studio.doc.take().unwrap();
+            self.action = self.studio.header(&mut bar, &doc).or(self.action);
+            self.studio.doc = Some(doc);
+            self.studio.process_draft_close(
+                ui.ctx(),
+                self.other_command,
+                |ticket, path, _, request| {
+                    assert_eq!(path, PATH);
+                    if self.queue_full {
+                        return Err("Request queue unavailable".into());
+                    }
+                    self.requests.push((ticket, request));
+                    Ok(())
+                },
+            );
+        });
+        out.textures_delta.clear();
+        out
+    }
+
+    fn click(&mut self, label: &str) {
+        self.frame(false, vec![]);
+        let out = self.frame(false, vec![]);
+        let pos = out
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Missing close prompt button {label}"));
+        for pressed in [true, false] {
+            let events = vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                },
+            ];
+            assert!(!has(&self.frame(false, events), Close));
+        }
+    }
+
+    fn reply(&mut self, reply: Value) {
+        let ticket = self.requests.last().unwrap().0;
+        self.studio
+            .receive_events([Event::DraftClose(ticket, reply)]);
+    }
+}
+
+#[test]
+fn final_source_input_after_a_clean_header_still_cancels_system_close() {
+    let ctx = Context::default();
+    let mut input = RawInput::default();
+    input
+        .viewports
+        .entry(ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(ViewportEvent::Close);
+    let mut studio = Studio::default();
+    studio.doc = Some(Box::new(document(7, "original")));
+    studio.collection.package = json!({"path":PATH,"dirty":false});
+    let out = ctx.run_ui(input, |ui| {
+        studio.close_prompt(ui.ctx(), PATH, 7);
+        studio.draft.dirty = true;
+        studio.process_draft_close(ui.ctx(), false, |_, _, _, _| panic!("Unexpected request"));
+    });
+    assert!(has(&out, CancelClose) && !has(&out, Close));
+    assert!(studio.draft.dirty);
+}
+
+#[test]
+fn cancel_and_review_preserve_both_drafts_without_sending_a_request() {
+    for (label, action) in [("Cancel", None), ("Review source", Some(Action::Source))] {
+        let mut window = Window::open(true, true);
+        window.click(label);
+        assert!(!pending(&window.ctx));
+        assert_eq!(window.action, action);
+        assert!(window.requests.is_empty());
+        assert_eq!(window.studio.draft.local_source(), Some((7, "local")));
+        assert_eq!(window.studio.collection.package["dirty"], true);
+        assert_eq!(window.studio.file_action, None);
+    }
+}
+
+#[test]
+fn only_the_matching_request_and_synced_view_can_approve_a_close() {
+    for (button, op, revision, dirty) in [
+        ("Commit to project", "save_package", 9, false),
+        ("Keep my draft", "keep_draft", 7, true),
+        ("Discard my draft", "discard_draft", 8, false),
+    ] {
+        let mut window = Window::open(true, false);
+        window.click(button);
+        assert_eq!(window.requests.len(), 1);
+        let ticket = window.requests[0].0;
+        assert_eq!(window.requests[0].1, json!({"op":op,"revision":7}));
+        let reply = json!({"ok":true,"result":{"revision":revision,"saved":true,"path":PATH}});
+        window.studio.receive_events([
+            Event::Response(op.into(), reply.clone(), None, None),
+            Event::DraftClose(ticket + 1, reply.clone()),
+        ]);
+        let repeated = window.frame(true, vec![]);
+        assert!(has(&repeated, CancelClose) && !has(&repeated, Close));
+        window.sync(revision, dirty, if dirty { "original" } else { "after" });
+        assert!(!has(&window.frame(false, vec![]), Close));
+        window.reply(reply);
+        assert!(has(&window.frame(false, vec![]), Close));
+        assert!(!has(&window.frame(true, vec![]), CancelClose));
+        assert_eq!(window.requests.len(), 1);
+    }
+}
+
+#[test]
+fn a_commit_requires_explicit_save_confirmation_for_the_current_package() {
+    for result in [
+        json!({"revision":8}),
+        json!({"revision":8,"saved":false}),
+        json!({"revision":8,"saved":true,"path":"Another.veltopack"}),
+        json!({"revision":8,"saved":true,"draft":{"dirty":true}}),
+    ] {
+        let mut window = Window::open(true, false);
+        window.click("Commit to project");
+        window.sync(8, false, "committed");
+        window.reply(json!({"ok":true,"result":result}));
+        assert!(!has(&window.frame(false, vec![]), Close));
+        assert!(pending(&window.ctx));
+    }
+}
+
+#[test]
+fn applying_source_requires_a_second_explicit_choice_even_after_success() {
+    let mut window = Window::open(false, true);
+    window.click("Commit to project");
+    window.click("Keep my draft");
+    assert!(window.requests.is_empty());
+    window.click("Apply to my draft");
+    assert_eq!(
+        window.requests[0].1,
+        json!({"op":"apply","revision":7,"source":"local"})
+    );
+    window.reply(json!({"ok":false,"error":"Denied"}));
+    window.reply(json!({"ok":true,"result":{"revision":7}}));
+    assert!(!has(&window.frame(false, vec![]), Close));
+    assert_eq!(window.studio.draft_close.error.as_deref(), Some("Denied"));
+    assert_eq!(window.studio.draft.local_source(), Some((7, "local")));
+    window.click("Apply to my draft");
+    window.sync(8, true, "local");
+    window.reply(json!({"ok":true,"result":{"revision":8}}));
+    assert!(!has(&window.frame(false, vec![]), Close));
+    assert!(pending(&window.ctx) && !window.studio.draft.dirty);
+    assert_eq!(window.requests.len(), 2);
+    window.click("Commit to project");
+    assert_eq!(
+        window.requests[2].1,
+        json!({"op":"save_package","revision":8})
+    );
+}
+
+#[test]
+fn stale_source_can_only_be_discarded_explicitly_and_a_new_edit_revokes_approval() {
+    for dirty in [false, true] {
+        let mut window = Window::open(dirty, true);
+        window.sync(8, dirty, "changed elsewhere");
+        window.click("Apply to my draft");
+        assert!(window.requests.is_empty());
+        window.click(DISCARD_BOTH);
+        assert_eq!(
+            window.requests[0].1,
+            json!({"op":"discard_draft","revision":8})
+        );
+        window.sync(9, false, "shared");
+        window.reply(json!({"ok":true,"result":{"revision":9}}));
+        assert!(has(&window.frame(false, vec![]), Close));
+        window.edit(7, "more local changes");
+        assert!(has(&window.frame(true, vec![]), CancelClose));
+        assert_eq!(
+            window.studio.draft.local_source(),
+            Some((7, "more local changes"))
+        );
+    }
+}
+
+#[test]
+fn changes_during_discard_or_a_rejected_request_keep_local_source() {
+    for change in ["path", "revision", "dirty", "text", "command", "denied"] {
+        let mut window = Window::open(true, true);
+        window.click(DISCARD_BOTH);
+        window.sync(8, false, "shared");
+        match change {
+            "path" => window.studio.collection.package["path"] = json!("Other.veltopack"),
+            "revision" => window.sync(9, false, "newer"),
+            "dirty" => window.sync(8, true, "new draft"),
+            "text" => window.edit(7, "changed"),
+            "command" => window.other_command = true,
+            "denied" => window.reply(json!({"ok":false,"error":"Denied"})),
+            _ => unreachable!(),
+        }
+        window.reply(json!({"ok":true,"result":{"revision":8}}));
+        assert!(!has(&window.frame(false, vec![]), Close), "{change}");
+        assert!(pending(&window.ctx) && window.studio.draft.dirty);
+        assert!(window.studio.draft_close.error.is_some());
+    }
+}
+
+#[test]
+fn failed_send_cancelled_wait_and_disconnect_never_reuse_a_ticket() {
+    let mut window = Window::open(true, false);
+    window.queue_full = true;
+    window.click("Keep my draft");
+    assert!(window.requests.is_empty());
+    assert!(window.studio.draft_close.pending.is_none());
+    window.queue_full = false;
+    window.click("Keep my draft");
+    let old = window.requests[0].0;
+    window.click("Stay open");
+    assert!(!pending(&window.ctx));
+    assert!(has(&window.frame(true, vec![]), CancelClose));
+    window.click("Keep my draft");
+    assert_ne!(window.requests[1].0, old);
+    let success = json!({"ok":true,"result":{"revision":7}});
+    window
+        .studio
+        .receive_events([Event::DraftClose(old, success.clone())]);
+    assert!(!has(&window.frame(false, vec![]), Close));
+    window.studio.receive_events([
+        Event::Offline("Disconnected".into()),
+        Event::Offline("Still offline".into()),
+    ]);
+    window.reply(success);
+    assert!(!has(&window.frame(false, vec![]), Close));
+    window.click("Cancel");
+    assert!(has(&window.frame(true, vec![]), CancelClose));
+    window.click("Discard my draft");
+    assert_eq!(window.requests.len(), 2);
+}
