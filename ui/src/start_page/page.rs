@@ -185,13 +185,14 @@ mod tests {
                 reveal_status: false,
             };
             page.local.theme.apply(&ctx);
-            let out = ctx.run_ui(
+            let mut out = ctx.run_ui(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(640., 480.))),
                     ..Default::default()
                 },
                 |ui| assert!(page.draw(ui).is_none()),
             );
+            out.textures_delta.clear();
             for key in [
                 "New project",
                 "Open project",
