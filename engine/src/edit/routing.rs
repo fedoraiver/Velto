@@ -4,7 +4,7 @@ use crate::{
     format::identifier,
     model::{
         Project,
-        routing::{MAX_INSERT_FRAMES, Tap},
+        routing::{MAX_INSERT_FRAMES, Tap, input_bus_index},
     },
 };
 
@@ -69,9 +69,13 @@ pub fn routing(project: &Project, source: &str, e: RoutingEdit) -> Result<Edit, 
                 .or_else(|| original.map(|s| s.target.as_str()))
                 .ok_or("Specify a send destination.")?;
             let mut parts = target.split(':');
-            if !parts.next().is_some_and(identifier)
-                || parts.next().is_some_and(|s| !identifier(s))
-                || parts.next().is_some_and(|s| !matches!(s, "1" | "2" | "3"))
+            let track_id = parts.next().unwrap();
+            let insert = parts.next();
+            if let Some(bus) = parts.next() {
+                input_bus_index(bus)?;
+            }
+            if !identifier(track_id)
+                || insert.is_some_and(|s| !identifier(s))
                 || parts.next().is_some()
             {
                 return Err(

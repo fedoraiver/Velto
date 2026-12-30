@@ -1,7 +1,7 @@
 //! Two single-producer/single-consumer rings. Only the device callback and
 //! its worker exchange frames. Control threads allocate and retire the mapping.
 use crate::model::{
-    routing::{AUX_INPUT_BUSES, AUX_OUTPUT_BUSES},
+    routing::{AUX_INPUT_BUSES, AUX_OUTPUT_BUSES, VST3_AUX_OUTPUT_BUSES},
     time_map::Ramp,
 };
 use std::{
@@ -81,9 +81,9 @@ pub(crate) struct Block {
     pub changes: [Point; POINTS],
     pub notes: [Note; NOTES],
     pub samples: [[f32; 2]; FRAMES],
-    // The first three buses can carry sidechains on submission. The bridge
-    // replaces them with outputs or silence before returning this block.
-    pub aux: [Bus; AUX_OUTPUT_BUSES],
+    // Shared storage for sidechains on submission and returns on response.
+    // The length and offsets here are part of the native VST3 ABI.
+    pub aux: [Bus; VST3_AUX_OUTPUT_BUSES],
 }
 const _: () = assert!(
     size_of::<Note>() == 24
@@ -108,6 +108,8 @@ pub(crate) struct Packet {
     // receives just the ABI 7 Block, including the original stage contexts.
     pub(crate) ramps: [Ramp; STAGES],
     pub(crate) block: Block,
+    // Extra VST2 returns travel in the private packet, outside the VST3 ABI.
+    pub(crate) extra_outputs: [Bus; AUX_OUTPUT_BUSES - VST3_AUX_OUTPUT_BUSES],
 }
 
 impl Packet {
@@ -143,15 +145,28 @@ impl Packet {
 }
 
 // The request ends after the last possible sidechain. Only the response
-// needs all fifteen returns. Both sizes are local constants, never wire data.
+// needs all returns. Both sizes are local constants, never wire data.
 const INPUT_BYTES: usize = offset_of!(Packet, block.aux) + AUX_INPUT_BUSES * size_of::<Bus>();
 const OUTPUT_BYTES: usize = size_of::<Packet>();
 const _: () = assert!(
     size_of::<Ramp>() == 32
         && offset_of!(Packet, block) == 528
-        && INPUT_BYTES == 15672
-        && OUTPUT_BYTES == 27960
+        && AUX_INPUT_BUSES <= VST3_AUX_OUTPUT_BUSES
+        && INPUT_BYTES == 19768
+        && OUTPUT_BYTES == 28984
 );
+
+#[test]
+fn stereo_bus_metadata_keeps_the_last_sidechain_and_return_in_their_packets() {
+    // Check only storage and offsets, without submitting a block to a worker.
+    let p = Packet::allocate();
+    let base = std::ptr::from_ref(&*p).addr();
+    let end = |bus: &Bus| std::ptr::from_ref(bus).addr() - base + size_of::<Bus>();
+    assert_eq!(end(&p.block.aux[6]), INPUT_BYTES);
+    assert_eq!(end(&p.block.aux[14]), offset_of!(Packet, extra_outputs));
+    assert_eq!(end(&p.extra_outputs[0]), OUTPUT_BYTES);
+    assert_eq!(p.block.aux.len() + p.extra_outputs.len(), AUX_OUTPUT_BUSES);
+}
 
 #[repr(C, align(64))]
 struct Ring<const BYTES: usize> {
@@ -471,7 +486,7 @@ impl Endpoint {
                         && p.plan == self.plan
                         && p.block.continuous == start
                         && p.block.frames as usize == out.len()
-                        && p.block.copy_outputs(0, out, aux, offset)
+                        && p.copy_outputs(0, out, aux, offset)
                     {
                         return;
                     }
@@ -515,7 +530,7 @@ impl Endpoint {
             let until = stop.min(end);
             let at = (cursor - start) as usize;
             if !self.map.healthy()
-                || !p.block.copy_outputs(
+                || !p.copy_outputs(
                     (cursor - begin) as usize,
                     &mut out[at..(until - start) as usize],
                     aux,
@@ -546,7 +561,7 @@ impl Endpoint {
     }
 }
 
-impl Block {
+impl Packet {
     fn copy_outputs(
         &self,
         start: usize,
@@ -556,18 +571,24 @@ impl Block {
     ) -> bool {
         // Ordinary chains and CLAP return only the main bus. Inspect only
         // the ranges this graph will consume, including gaps in sparse taps.
-        let Some(returns) = self.aux.get(..aux.len()) else {
+        if aux.len() > AUX_OUTPUT_BUSES {
             return false;
-        };
+        }
+        let returns = self
+            .block
+            .aux
+            .iter()
+            .chain(&self.extra_outputs)
+            .take(aux.len());
         let range = start..start + main.len();
-        if std::iter::once(&self.samples)
-            .chain(returns)
+        if std::iter::once(&self.block.samples)
+            .chain(returns.clone())
             .any(|bus| bus[range.clone()].iter().flatten().any(|s| !s.is_finite()))
         {
             return false;
         }
-        main.copy_from_slice(&self.samples[range.clone()]);
-        for (from, to) in returns.iter().zip(aux) {
+        main.copy_from_slice(&self.block.samples[range.clone()]);
+        for (from, to) in returns.zip(aux) {
             to[offset..offset + main.len()].copy_from_slice(&from[range.clone()]);
         }
         true

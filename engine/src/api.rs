@@ -250,7 +250,7 @@ pub enum Command {
     )]
     EditTrack(TrackEdit),
     #[schemars(
-        description = "Add, update or delete a send or insert. Tap pre, post or insert:bus at -90 to +12 dB. Target a track or track:insert[:bus] sidechain. Auxiliary stereo inputs 1 to 3 and outputs 1 to 15 require host support. VST2 pairs adjacent pins into buses, with a mono final bus for odd pin counts. No loading. Use stable IDs and zero-based insert positions. One undo step, also available in transactions."
+        description = "Add, update or delete a send or insert. Tap pre, post or insert:bus at -90 to +12 dB. Target a track or track:insert[:bus] sidechain. Auxiliary stereo buses require host support. VST2 allows inputs 1 to 7 and outputs 1 to 16. VST3 allows inputs 1 to 3 and outputs 1 to 15. VST2 pairs adjacent pins into buses, with a mono final bus for odd pin counts. No loading. Use stable IDs and zero-based insert positions. One undo step, also available in transactions."
     )]
     EditRouting(RoutingEdit),
     #[schemars(
@@ -479,7 +479,7 @@ pub enum Command {
     )]
     ListPluginDevices {},
     #[schemars(
-        description = "Replace the complete logical instrument track map for one first-slot VST3 or VST2 instance. Specify the owner on output 1 and distinct tracks, MIDI channels and stereo outputs (1..16). Each secondary output creates a managed send. An empty list detaches all parts. Mixer insert is a manual routing annotation. No plugin is loaded or reconfigured."
+        description = "Replace the complete logical instrument track map for one first-slot VST3 or VST2 instance. Specify the owner on output 1 and distinct tracks, MIDI channels (1..16) and stereo outputs (VST2 1..17, VST3 1..16). Each secondary output creates a managed send. An empty list detaches all parts. Mixer insert is a manual routing annotation. No plugin is loaded or reconfigured."
     )]
     SetInstrumentParts {
         revision: u64,
@@ -1004,7 +1004,7 @@ pub struct RoutingEdit {
     )]
     pub target: Option<String>,
     #[schemars(
-        description = "Send tap, pre, post (default) or insert:bus for an additional stereo output (1 to 15)."
+        description = "Send tap, pre, post (default) or insert:bus for an additional stereo output (VST2 1 to 16, VST3 1 to 15)."
     )]
     pub tap: Option<String>,
     #[schemars(description = "Send level in dB, -90 to +12. Default 0.")]

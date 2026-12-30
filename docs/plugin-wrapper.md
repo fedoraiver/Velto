@@ -68,7 +68,7 @@ A changed, verified save or preset recall enters project history. Assignments di
 
 ## Check routing and recover a group
 
-- **MIDI / I/O** shows the device track, reported stereo inputs and outputs and available source routes. For a first-slot VST2 or VST3 instrument, expand **Instrument parts**. Name each part and assign distinct MIDI channels (1–16) and output pairs (1–16) supported by the device. OUT 1 stays on the device track. **Apply parts** submits `set_instrument_parts` and creates sends for additional outputs. Configure the corresponding channels inside the instrument.
+- **MIDI / I/O** shows the device track, reported stereo inputs and outputs and available source routes. For a first-slot VST2 or VST3 instrument, expand **Instrument parts**. Name each part and assign distinct MIDI channels (1–16) and output pairs (VST2 1–17, VST3 1–16) supported by the device. OUT 1 stays on the device track. **Apply parts** submits `set_instrument_parts` and creates sends for additional outputs. Configure the corresponding channels inside the instrument.
 - For sends and VST3 sidechains, open **Sends and inserts** on the source channel in **Mixer**. Use **Inspector → Plug-in devices** for host controls and the running instrument's signal report.
 - **CPU and latency** shows device latency in frames. Hover for group and pipeline latency. CPU reads **Unknown** because the host supplies no CPU meter.
 - **Bypass** edits the project. **Reload** offers group controls. Save first, then **Stop group** and explicitly start the device again. Stopping affects every instance in that group. **Restart group…** requires a failed generation with a verified checkpoint. See [host recovery](plugin-host.md) for fallback behavior.
@@ -98,6 +98,6 @@ These session actions require a current desktop context and queue a UI event for
 
 - For a new embedded view, the verified desktop sends `control_plugin_editor` with `action: open` and a nonzero `embed_ticket`. This optional field is valid only for `open` and `close`. To cancel before the first accepted placement, send `close` on the same connection with the same instance, generation and ticket. A ticket grants no permissions.
 - In `place_plugin_editor`, a visible [surface](../protocol/src/editor_surface.rs) requires `surface.stream` for the current editor and client size. The desktop excludes up to eight regions in `surface.occlusions` from new pointer hits. Coordinates are physical pixels from the main client origin, left and top inclusive, right and bottom exclusive. Use `visible: false` to suspend the view or `surface: null` for a separate window.
-- Use matching engine and worker builds with private IPC version 16. The VST3 bridge must export `velto_vst3_editor_window_v2`.
+- Use matching engine and worker builds with private IPC version 17. The VST3 bridge must export `velto_vst3_editor_window_v2`.
 
 This guide describes the [desktop implementation](../ui/src/wrapper.rs) and [worker placement rules](../engine/src/plugins/host/worker/surface.rs). Real plug-ins, display scaling, focus behavior, audio and MIDI remain unverified.

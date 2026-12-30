@@ -3,19 +3,16 @@ use egui::*;
 use serde_json::{Value, json};
 use velto_protocol::{
     Document, Project, Track,
-    plugins::{PluginDevice, PluginFormat},
-    routing::{AUX_INPUT_BUSES, AUX_OUTPUT_BUSES, MAX_INSERT_FRAMES, MAX_INSERTS, MAX_SENDS, Tap},
+    plugins::PluginDevice,
+    routing::{MAX_INSERT_FRAMES, MAX_INSERTS, MAX_SENDS, Tap},
 };
 
 type Layout<'a> = &'a dyn Fn(&str) -> Option<(usize, usize)>;
 
 fn bus_counts(device: &PluginDevice, layout: Layout<'_>) -> (usize, usize) {
-    match device.format {
-        PluginFormat::Clap => (1, 1),
-        PluginFormat::Vst2 | PluginFormat::Vst3 => {
-            layout(&device.instance_id).unwrap_or((1 + AUX_INPUT_BUSES, 1 + AUX_OUTPUT_BUSES))
-        }
-    }
+    let (inputs, outputs) = device.format.auxiliary_buses();
+    let limit = (1 + inputs, 1 + outputs);
+    layout(&device.instance_id).map_or(limit, |(i, o)| (i.min(limit.0), o.min(limit.1)))
 }
 
 fn target(
@@ -51,7 +48,7 @@ fn target(
                         .flat_map(|slot| {
                             let inputs =
                                 slot.device.as_ref().map_or(2, |d| bus_counts(d, layout).0);
-                            (1..inputs.min(1 + AUX_INPUT_BUSES)).map(move |bus| {
+                            (1..inputs).map(move |bus| {
                                 let mut id = format!("{}:{}", t.id, slot.id);
                                 if bus > 1 {
                                     id.push_str(&format!(":{bus}"));
@@ -92,12 +89,10 @@ fn source(ui: &mut Ui, track: &Track, current: &Tap, zh: bool, layout: Layout<'_
                 .filter_map(|slot| {
                     let d = slot.device.as_ref()?;
                     let (_, n) = bus_counts(d, layout);
-                    Some(
-                        (1..n.min(1 + AUX_OUTPUT_BUSES)).map(move |bus| Tap::Output {
-                            insert: slot.id.clone(),
-                            bus,
-                        }),
-                    )
+                    Some((1..n).map(move |bus| Tap::Output {
+                        insert: slot.id.clone(),
+                        bus,
+                    }))
                 })
                 .flatten();
             for tap in [Tap::Pre, Tap::Post].into_iter().chain(outputs) {
@@ -366,12 +361,20 @@ mod tests {
 
     #[test]
     fn vst2_routing_offers_all_offline_buses_and_only_reported_live_buses() {
-        let device =
+        use velto_protocol::plugins::PluginFormat;
+        let mut device =
             PluginDevice::new(PluginFormat::Vst2, "fx".into(), "1234ABCD", None, false).unwrap();
-        assert_eq!(bus_counts(&device, &|_| None), (4, 16));
+        assert_eq!(bus_counts(&device, &|_| None), (8, 17));
+        assert_eq!(bus_counts(&device, &|_| Some((8, 4))), (8, 4));
+        assert_eq!(bus_counts(&device, &|_| Some((0, 17))), (0, 17));
         assert_eq!(bus_counts(&device, &|_| Some((0, 16))), (0, 16));
         assert_eq!(bus_counts(&device, &|_| Some((1, 3))), (1, 3));
         assert_eq!(bus_counts(&device, &|_| Some((4, 16))), (4, 16));
+        device.format = PluginFormat::Vst3;
+        assert_eq!(bus_counts(&device, &|_| None), (4, 16));
+        assert_eq!(bus_counts(&device, &|_| Some((8, 17))), (4, 16));
+        device.format = PluginFormat::Clap;
+        assert_eq!(bus_counts(&device, &|_| None), (1, 1));
     }
 
     fn document() -> Document {

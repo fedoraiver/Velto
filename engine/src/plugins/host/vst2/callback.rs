@@ -217,8 +217,8 @@ mod tests {
     #[test]
     fn vst2_pin_connected_checks_each_direction_mask_and_declared_pin() {
         let host = Host {
-            inputs: 1 | 1 << 3,
-            outputs: 1 | 1 << 15,
+            inputs: 1 | 1 << 7,
+            outputs: 1 | 1 << 16,
             ..Default::default()
         };
         // SAFETY: only a simulated header is lent to the host's pin query.
@@ -228,13 +228,26 @@ mod tests {
             callback(raw, 4, pin, direction, std::ptr::null_mut(), 0.)
         };
         assert_eq!(query(std::ptr::null_mut(), 0, 1), 1);
-        for (inputs, outputs) in [(0, 1), (1, 2), (7, 31), (8, 32), (9, 33), (-1, -1)] {
+        for (inputs, outputs) in [
+            (0, 1),
+            (1, 2),
+            (7, 31),
+            (8, 32),
+            (9, 33),
+            (16, 8),
+            (0, 34),
+            (15, 33),
+            (16, 34),
+            (17, 34),
+            (16, 35),
+            (-1, -1),
+        ] {
             effect.inputs = inputs;
             effect.outputs = outputs;
-            for pin in (-1..=32).chain([i32::MIN, i32::MAX]) {
-                let valid = (0..=8).contains(&inputs) && (1..=32).contains(&outputs);
-                let input = valid && pin < inputs && matches!(pin, 0 | 1 | 6 | 7);
-                let output = valid && pin < outputs && matches!(pin, 0 | 1 | 30 | 31);
+            for pin in (-1..=34).chain([i32::MIN, i32::MAX]) {
+                let valid = (0..=16).contains(&inputs) && (1..=34).contains(&outputs);
+                let input = valid && pin < inputs && matches!(pin, 0 | 1 | 14 | 15);
+                let output = valid && pin < outputs && matches!(pin, 0 | 1 | 32 | 33);
                 assert_eq!(query(&mut effect, pin, 0), isize::from(!input));
                 assert_eq!(query(&mut effect, pin, 1), isize::from(!output));
             }

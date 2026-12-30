@@ -981,7 +981,7 @@ export interface InstrumentPart {
   name: string;
   /** One-based, independent of the stereo output. */
   midi_channel: number;
-  /** One-based. The track with the device owns output 1. */
+  /** VST2 uses 1..17 and VST3 uses 1..16. The device track owns output 1. */
   output: number;
   /** Optional manual mixer assignment. */
   mixer_insert?: number;

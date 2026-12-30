@@ -37,3 +37,11 @@ Static review traced the channel mapping, role checks, worker status, routing an
 No new scan, native launch, audio processing or export was performed. The two DLLs’ declarations and compatibility remain unknown.
 
 See also [Missing scan stages on timeout](4a4aa743-7c35-410b-953a-637a0525d361-native-scan-deadlines.md).
+
+## Wider VST2 layouts
+
+The reported bx_glue declaration (16 inputs, 8 outputs) and UVI Player declaration (0 inputs, 34 outputs) exceeded opposite ends of the old 8/32 channel limit. The requirement now covers 0–16 input and 1–34 output pins. The last output pair is auxiliary bus 16 or part output 17. The maximum of 16 distinct MIDI channels still applies.
+
+The [routing rules](../../protocol/src/routing.rs) and [send editor](../../engine/src/edit/routing.rs) share input parsing. Previously the latter accepted only three literal suffixes. The [worker](../../engine/src/plugins/host/vst2/process.rs) preallocates independent planes and zeros disconnected inputs. [Private IPC 17](../../engine/src/plugins/host/shared.rs) carries seven sidechains and sixteen auxiliary returns. The last return follows the unchanged VST3 ABI 7 block. The VST3 and CLAP limits remain separate. [Old rejection records](../../engine/src/plugins/diagnostics.rs) retain the processor identity and error until the user explicitly requests [revalidation](../../ui/src/plugins/scan.rs).
+
+The previous code rejected output pin 33 and tap 16 in the new tests. After the protocol change, a command test exposed the separate sidechain suffix check. The integrated run passed 4 protocol, 31 engine and 63 desktop checks, including unrelated mute and solo regressions. [Simulated declarations](../../engine/src/plugins/host/vst2/layout.rs), [IPC metadata](../../engine/src/plugins/host/ipc/tests.rs), [routing edits](../../engine/src/edit/routing_tests.rs) and [simulated settings input](../../ui/src/plugins/scan/tests.rs) covered both reported layouts, invalid and odd counts, sparse masks, undo and explicit retries. No real plug-in, scan, audio processing, device or rendering was tested. The two installed products still need independent verification.

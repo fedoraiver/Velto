@@ -688,7 +688,11 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
                     instance: r.id()?,
                     track: r.id()?,
                     midi_channel: r.number("MIDI channel", 1, 16)?,
-                    output: r.number("Stereo output", 1, 16)?,
+                    output: r.number(
+                        "Stereo output",
+                        1,
+                        1 + crate::model::routing::AUX_OUTPUT_BUSES as u8,
+                    )?,
                     name: r.text()?,
                     mixer_insert: if r.more() {
                         Some(r.number("Mixer insert", 1, 500)?)

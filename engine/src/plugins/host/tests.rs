@@ -280,24 +280,24 @@ fn diagnostic_vst2_identity_cannot_resolve_a_host_pin() {
 }
 
 #[test]
-fn vst2_sidechains_and_output_sixteen_are_isolated_and_reject_foreign_state() {
+fn vst2_sidechains_and_output_seventeen_are_isolated_and_reject_foreign_state() {
     let mut p = routed_project();
     let (_, mut manager) = fixture();
     place_vst2(&mut p, &mut manager, 1);
     let hosts = Hosts::default();
     let resolve =
         |project: &Project, states: &Index| hosts.resolve(project, states, &manager, "two", false);
-    p.tracks[1].sends[1].target = "keys:b:3".into();
-    p.tracks[0].sends[0].tap = crate::model::routing::Tap::parse("b:15").unwrap();
+    p.tracks[1].sends[1].target = "keys:b:7".into();
+    p.tracks[0].sends[0].tap = crate::model::routing::Tap::parse("b:16").unwrap();
     let chain = resolve(&p, &Index::new()).unwrap();
     assert_eq!(chain.devices.len(), 1);
     let device = &chain.devices[0];
-    assert_eq!(device.buses.outputs, 1 << 15);
-    assert_eq!(device.buses.inputs, 0b1010);
+    assert_eq!(device.buses.outputs, 1 << 16);
+    assert_eq!(device.buses.inputs, 0b10000010);
     assert!(device.buses.valid(1) && !device.buses.valid(2));
-    assert!(device.buses.check("two", 4, 16).is_ok());
-    assert!(device.buses.check("two", 3, 16).is_err());
-    assert!(device.buses.check("two", 4, 15).is_err());
+    assert!(device.buses.check("two", 8, 17).is_ok());
+    assert!(device.buses.check("two", 7, 17).is_err());
+    assert!(device.buses.check("two", 8, 16).is_err());
     assert_eq!(device.plugin_id(), "vst2_FEED0042");
     assert_eq!(device.module_id, "vst2-module");
     let state = |id: &str, controller| {

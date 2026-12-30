@@ -328,6 +328,20 @@ fn stereo_bus_metadata_validates_each_direction_and_format() {
         inputs: 0b1110,
         outputs: 0xfffe,
     };
+    for masks in [
+        Buses {
+            inputs: 1 << 4,
+            outputs: 0,
+        },
+        Buses {
+            inputs: 0,
+            outputs: 1 << 16,
+        },
+    ] {
+        assert!(masks.valid(1));
+        assert!(masks.check_format(PluginFormat::Vst3).is_err());
+        assert!(masks.check_format(PluginFormat::Vst2).is_ok());
+    }
     assert!(vst.buses.valid(1));
     assert!(!vst.buses.valid(2));
     assert!(layout.check_layout(&vst).is_ok());
@@ -336,7 +350,7 @@ fn stereo_bus_metadata_validates_each_direction_and_format() {
     layout.audio_outputs = 16;
     layout.audio_inputs = 3;
     assert!(layout.check_layout(&vst).unwrap_err().contains("input 3"));
-    for (inputs, outputs) in [(1, 0), (0, 1), (16, 0), (0, 1 << 16), (0, u32::MAX)] {
+    for (inputs, outputs) in [(1, 0), (0, 1), (1 << 8, 0), (0, 1 << 17), (0, u32::MAX)] {
         let invalid = Buses { inputs, outputs };
         assert!(!invalid.valid(1));
         assert!(invalid.check("fx", 4, 16).is_err());
@@ -413,7 +427,7 @@ fn vst2_ipc_requires_raw_channels_matching_buses_and_active_masks() {
         ..Default::default()
     };
     assert!(info.check_layout(&d).is_err());
-    for (inputs, outputs) in [(-1, 2), (9, 2), (2, 0), (2, 33), (3, 2), (2, 3)] {
+    for (inputs, outputs) in [(-1, 2), (17, 2), (2, 0), (2, 35), (3, 2), (2, 3)] {
         info.declared_io = Some(DeclaredIo { inputs, outputs });
         assert!(info.check_layout(&d).is_err());
     }
@@ -424,6 +438,10 @@ fn vst2_ipc_requires_raw_channels_matching_buses_and_active_masks() {
         (3, 5, false, (2, 3)),
         (7, 31, true, (4, 16)),
         (8, 32, false, (4, 16)),
+        (16, 8, false, (8, 4)),
+        (0, 34, true, (0, 17)),
+        (15, 33, true, (8, 17)),
+        (16, 34, false, (8, 17)),
     ] {
         info.declared_io = Some(DeclaredIo { inputs, outputs });
         info.instrument = instrument;
@@ -432,7 +450,10 @@ fn vst2_ipc_requires_raw_channels_matching_buses_and_active_masks() {
         for (inputs, outputs, valid) in [
             (2, 0, buses.0 > 1),
             (0, 2, buses.1 > 1),
-            (1 << 3, 1 << 15, buses == (4, 16)),
+            (1 << 3, 1 << 15, buses.0 > 3 && buses.1 > 15),
+            (1 << 7, 0, buses.0 > 7),
+            (0, 1 << 16, buses.1 > 16),
+            (1 << 7, 1 << 16, buses == (8, 17)),
         ] {
             d.buses = super::super::Buses { inputs, outputs };
             assert!(d.buses.check_format(d.format).is_ok());
@@ -440,7 +461,7 @@ fn vst2_ipc_requires_raw_channels_matching_buses_and_active_masks() {
         }
         d.buses = Default::default();
     }
-    for (inputs, outputs) in [(1, 0), (0, 1), (16, 0), (0, 1 << 16)] {
+    for (inputs, outputs) in [(1, 0), (0, 1), (1 << 8, 0), (0, 1 << 17)] {
         d.buses.inputs = inputs;
         d.buses.outputs = outputs;
         assert!(info.check_layout(&d).is_err());

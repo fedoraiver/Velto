@@ -155,7 +155,21 @@ fn revalidation_keeps_historical_reasons_separate_from_current_channel_limits() 
             .unwrap()
             .contains("Discover plug-ins")
     );
-    let current = "VST2 supports 0 to 8 input channels and 1 to 32 output channels.";
+    for (inputs, outputs) in [(16, 8), (0, 34)] {
+        let prior = "VST2 supports 0 to 8 input channels and 1 to 32 output channels.";
+        entry.error = Some(prior.into());
+        entry.scan = Some(
+            serde_json::from_value(json!({
+                "outcome":"unsupported_layout","declared_io":{"inputs":inputs,"outputs":outputs}
+            }))
+            .unwrap(),
+        );
+        assert_eq!(action(&entry), "Revalidate");
+        assert!(reason(&entry, prior, false).contains("old VST2 limits"));
+        assert!(channels(entry.scan, false).ends_with(&format!("{inputs} / {outputs}")));
+        assert!(problem(&entry) && !pending(&entry) && !timed_out(&entry));
+    }
+    let current = "VST2 supports 0 to 16 input channels and 1 to 34 output channels.";
     entry.error = Some(current.into());
     entry.scan = Some(
         serde_json::from_value(json!({
@@ -187,8 +201,9 @@ fn revalidation_of_a_cached_layout_requires_one_explicit_pinned_request() {
     studio.settings.open = true;
     let mut target = module(0);
     target["source"] = json!("cache");
-    target["error"] = json!("VST2 needs zero or one stereo input and 1 to 16 stereo outputs");
-    target["scan"] = json!({"outcome":"unsupported_layout"});
+    target["error"] = json!("VST2 supports 0 to 8 input channels and 1 to 32 output channels.");
+    target["scan"] =
+        json!({"outcome":"unsupported_layout","declared_io":{"inputs":16,"outputs":8}});
     let mut catalog = page(vec![target]);
     catalog["result"]["can_discover"] = json!(false);
     studio.settings.plugins.receive("list_plugins", &catalog);
@@ -199,7 +214,7 @@ fn revalidation_of_a_cached_layout_requires_one_explicit_pinned_request() {
     let manager = &mut studio.settings.plugins;
     let entry = &manager.catalog.modules[0];
     assert!(problem(entry) && !pending(entry) && !timed_out(entry));
-    assert!(entry.scan.unwrap().declared_io.is_none());
+    assert_eq!(entry.scan.unwrap().declared_io.unwrap().inputs, 16);
     assert!(manager.take_scan_request().is_none());
     assert_eq!(
         click(&ctx, &mut studio, 0, "Revalidate"),

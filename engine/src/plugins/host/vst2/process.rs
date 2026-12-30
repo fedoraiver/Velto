@@ -202,6 +202,7 @@ impl Processor {
         let block = &mut packet.block;
         for (bus, dest) in std::iter::once(&mut block.samples)
             .chain(&mut block.aux)
+            .chain(&mut packet.extra_outputs)
             .enumerate()
         {
             let Some([left, right]) = pair(self.outputs.len(), self.host.outputs, bus) else {

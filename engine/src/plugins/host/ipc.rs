@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u32 = 16;
+const VERSION: u32 = 17;
 const LIMIT: usize = 1024 * 1024;
 // Module initialization and construction of the native view can each start
 // an entire sampler. Keep the normal control deadline for a responsive rack.
@@ -172,9 +172,15 @@ impl Info {
                 device.instance
             ));
         }
-        if device.format == PluginFormat::Clap && (self.audio_inputs > 1 || self.audio_outputs != 1)
-        {
-            return Err("CLAP requires a single stereo output and no auxiliary inputs".into());
+        let (inputs, outputs) = device.format.auxiliary_buses();
+        if self.audio_inputs > 1 + inputs as u32 || self.audio_outputs > 1 + outputs as u32 {
+            return Err(format!(
+                "Plugin '{}' exceeds the {} bus limits of {} inputs and {} outputs including main",
+                device.instance,
+                device.format.key(),
+                inputs + 1,
+                outputs + 1
+            ));
         }
         device
             .buses

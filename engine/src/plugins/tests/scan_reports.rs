@@ -53,22 +53,35 @@ fn vst2_module() -> PluginModule {
 
 #[test]
 fn obsolete_vst2_failures_remain_failures_until_fresh_evidence() {
-    for (inputs, reason) in [
+    let old = "VST2 supports 0 to 8 input channels and 1 to 32 output channels.";
+    for (inputs, outputs, synth, reason) in [
+        (16, 8, false, old),
+        (0, 34, true, old),
         (
             1,
+            2,
+            true,
             "VST2 needs zero or one stereo input and 1 to 16 stereo outputs",
         ),
-        (2, "VST2 instruments with audio inputs are unsupported"),
+        (
+            2,
+            2,
+            true,
+            "VST2 instruments with audio inputs are unsupported",
+        ),
     ] {
         let mut module = vst2_module();
-        let mut previous = vst2_report(inputs, 2, true);
+        let mut previous = vst2_report(inputs, outputs, synth);
+        previous.identity = Some(previous.result.as_ref().unwrap().classes[0].clone());
         previous.result = Err(reason.into());
         previous.scan.as_mut().unwrap().outcome = ScanOutcome::UnsupportedLayout;
         assert!(previous.valid(PluginFormat::Vst2));
         install(&mut module, previous, PluginSource::Cache);
         assert_eq!(module.error.as_deref(), Some(reason));
         assert_eq!(module.scan.unwrap().declared_io.unwrap().inputs, inputs);
-        let fresh = vst2_report(inputs, 2, true);
+        assert_eq!(module.scan.unwrap().declared_io.unwrap().outputs, outputs);
+        assert_eq!(module.classes[0].cid, VST2_ID);
+        let fresh = vst2_report(inputs, outputs, synth);
         assert!(fresh.valid(PluginFormat::Vst2));
         assert_eq!(
             fresh.diagnostic(PluginFormat::Vst2).outcome,
@@ -226,7 +239,7 @@ fn a_failed_factory_keeps_static_package_identity_for_display_only() {
 }
 
 #[test]
-fn rejected_layout_keeps_identity_without_claiming_a_usable_duplicate() {
+fn vst2_reports_keep_declared_counts_for_valid_and_invalid_layouts() {
     for (inputs, outputs, synth) in [
         (0, 1, true),
         (2, 32, false),
@@ -235,6 +248,8 @@ fn rejected_layout_keeps_identity_without_claiming_a_usable_duplicate() {
         (2, 3, false),
         (2, 2, true),
         (8, 32, true),
+        (16, 8, false),
+        (0, 34, true),
     ] {
         let report = vst2_report(inputs, outputs, synth);
         assert_eq!(report.scan.unwrap().outcome, ScanOutcome::Success);
@@ -242,12 +257,12 @@ fn rejected_layout_keeps_identity_without_claiming_a_usable_duplicate() {
     }
     for (inputs, outputs, synth) in [
         (-1, 2, false),
-        (9, 2, false),
+        (17, 2, false),
         (i32::MAX, 2, false),
         (2, 0, false),
-        (2, 33, false),
-        (2, 34, false),
-        (9, 2, true),
+        (2, 35, false),
+        (2, 36, false),
+        (17, 2, true),
     ] {
         let report = vst2_report(inputs, outputs, synth);
         let scan = report.scan.unwrap();
@@ -257,6 +272,10 @@ fn rejected_layout_keeps_identity_without_claiming_a_usable_duplicate() {
         assert_eq!(report.identity.unwrap().cid, VST2_ID);
         assert!(report.result.is_err());
     }
+}
+
+#[test]
+fn rejected_layout_keeps_identity_without_claiming_a_usable_duplicate() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("modules");
     fs::create_dir_all(&root).unwrap();
@@ -270,7 +289,7 @@ fn rejected_layout_keeps_identity_without_claiming_a_usable_duplicate() {
         &cache,
         hash.clone(),
         &Cancellation::default(),
-        |_, _| vst2_report(9, 2, true),
+        |_, _| vst2_report(17, 2, true),
     )
     .unwrap();
     let mut manager = Manager {
@@ -367,7 +386,7 @@ fn pinned_unsupported_layout_is_rejected_before_a_project_edit() {
     fs::write(&path, source).unwrap();
     let mut session = crate::session::Session::open(path.clone(), dir.path().join("settings.json"));
     let mut module = vst2_module();
-    install(&mut module, vst2_report(9, 2, true), PluginSource::Cache);
+    install(&mut module, vst2_report(17, 2, true), PluginSource::Cache);
     session.discovery.catalog.discovered = true;
     session.discovery.catalog.modules.push(module);
     let mut send = |request: Value| -> Value {

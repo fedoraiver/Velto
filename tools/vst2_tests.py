@@ -66,10 +66,10 @@ def inspect_clients(cli, mcp):
         assert set(capabilities[capability]["formats"]) == {"vst2", "vst3", "clap"}
     hosts = capabilities["plugin_hosts"]
     v2 = hosts["formats"]["vst2"]
-    assert not v2["requires_bridge"] and v2["auxiliary_inputs"] == 3, v2
-    assert v2["auxiliary_outputs"] == 15 and "save_state" in hosts["actions"], hosts
+    assert not v2["requires_bridge"] and v2["auxiliary_inputs"] == 7, v2
+    assert v2["auxiliary_outputs"] == 16 and "save_state" in hosts["actions"], hosts
     assert capabilities["plugin_editor"]["auto_save"]["formats"] == ["vst3"]
-    assert capabilities["plugin_devices"]["instrument_parts"]["outputs"] == 16
+    assert capabilities["plugin_devices"]["instrument_parts"]["outputs"] == 17
     catalog = cli("list_plugins")
     assert mcp("list_plugins") == catalog
     assert not catalog["busy"] and not catalog["discovered"] and not catalog["modules"], catalog
@@ -163,10 +163,10 @@ def verify(root):
         assert row["preset_version"] == unplaced["preset_version"], row
         revision = placed["revision"]
         rejected = mcp("edit_routing", success=False, revision=revision, track="legacy", kind="send",
-                       action="add", target=f"keys:{INSTANCE}", tap="pre")
+                       action="add", target=f"keys:{INSTANCE}:8", tap="pre")
         assert rejected["code"] == "invalid", rejected
         rejected = cli("set_instrument_parts", success=False, revision=revision, instance=INSTANCE,
-                       parts=[*PARTS[:-1], dict(PARTS[-1], output=17)])
+                       parts=[*PARTS[:-1], dict(PARTS[-1], output=18)])
         assert rejected["code"] == "invalid", rejected
         rejected = mcp("set_instrument_parts", success=False, revision=revision - 1,
                        instance=INSTANCE, parts=PARTS)
@@ -209,7 +209,7 @@ def verify(root):
         inspect_clients(cli, mcp)
         for blob, data in blobs.items():
             assert (path.parent / blob).read_bytes() == data, blob
-    print("PASS: offline VST2 placement, all 16 outputs, CLI/MCP history, and VST3/CLAP compatibility")
+    print("PASS: offline VST2 placement, 16 shared parts, CLI/MCP history, and VST3/CLAP compatibility")
 
 
 if __name__ == "__main__":

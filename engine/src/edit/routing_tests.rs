@@ -15,7 +15,7 @@ fn example() -> Vec<Value> {
 }
 
 #[test]
-fn vst2_shared_instrument_uses_the_first_slot_and_output_sixteen() {
+fn vst2_shared_instrument_uses_the_first_slot_and_output_seventeen() {
     let (mut s, _dir) = session();
     let original = s.doc.source.clone();
     let add = json!({"op":"edit_plugin_device","action":"add","track":"keys",
@@ -35,19 +35,19 @@ fn vst2_shared_instrument_uses_the_first_slot_and_output_sixteen() {
     )));
     let parts = json!([
         {"id":"main","instance":"rack","track":"keys","name":"Keys","midi_channel":1,"output":1},
-        {"id":"aux","instance":"rack","track":"master","name":"Return","midi_channel":16,"output":16}
+        {"id":"aux","instance":"rack","track":"master","name":"Return","midi_channel":16,"output":17}
     ]);
     let edit = json!({"op":"set_instrument_parts","instance":"rack","parts":parts});
     save(&mut s, edit.clone());
     let shared = s.doc.source.clone();
-    assert!(shared.contains("send part_aux rack:15 master 0\r\n"));
+    assert!(shared.contains("send part_aux rack:16 master 0\r\n"));
     let rows = query(&mut s, json!({"op":"list_plugin_devices"}));
     assert_eq!(rows["parts"], parts);
     assert_eq!(rows["devices"][0]["plugin_id"], "vst2_DA7AABCD");
     assert_eq!(rows["devices"][0]["load_authorized"], false);
     let revision = s.doc.revision;
     let mut invalid_output = edit;
-    invalid_output["parts"][1]["output"] = json!(17);
+    invalid_output["parts"][1]["output"] = json!(18);
     for request in [
         invalid_output,
         json!({"op":"edit_plugin_device","action":"delete","instance":"rack"}),
@@ -60,13 +60,19 @@ fn vst2_shared_instrument_uses_the_first_slot_and_output_sixteen() {
     save(&mut s, json!({"op":"undo"}));
     assert_eq!(s.doc.source, placed);
     let sidechain = json!({"op":"edit_routing","action":"add","kind":"send",
-        "track":"master","target":"keys:rack","id":"side"});
+        "track":"master","target":"keys:rack:8","id":"side"});
     let response = send(&mut s, sidechain);
     assert_eq!(response["code"], "invalid");
-    assert!(response["error"].as_str().unwrap().contains("VST2"));
+    assert!(response["error"].as_str().unwrap().contains("input index"));
     save(&mut s, json!({"op":"redo"}));
     assert_eq!(s.doc.source, shared);
     save(&mut s, json!({"op":"undo"}));
+    let send_key = json!({"op":"edit_routing","action":"add","kind":"send",
+        "track":"master","target":"keys:rack:7","id":"side"});
+    save(&mut s, send_key);
+    assert!(s.doc.source.contains("send side post keys:rack:7 0"));
+    save(&mut s, json!({"op":"undo"}));
+    assert_eq!(s.doc.source, placed);
     save(&mut s, json!({"op":"undo"}));
     assert_eq!(s.doc.source, original);
 }

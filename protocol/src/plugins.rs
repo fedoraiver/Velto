@@ -3,6 +3,10 @@ mod comments;
 pub use comments::{is_plugin_device_comment, plugin_device_names};
 use serde::{Deserialize, Serialize};
 
+/// Cached admission failures must remain failures until explicit revalidation.
+pub const PREVIOUS_VST2_LIMITS: &str =
+    "VST2 supports 0 to 8 input channels and 1 to 32 output channels.";
+
 /// Independent budgets for loading a host and opening a native editor.
 pub const PLUGIN_LOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
@@ -18,6 +22,16 @@ pub enum PluginFormat {
 }
 
 impl PluginFormat {
+    /// Maximum routable stereo buses after the main pair, by direction.
+    pub const fn auxiliary_buses(self) -> (usize, usize) {
+        use crate::routing::*;
+        match self {
+            Self::Vst2 => (AUX_INPUT_BUSES, AUX_OUTPUT_BUSES),
+            Self::Vst3 => (VST3_AUX_INPUT_BUSES, VST3_AUX_OUTPUT_BUSES),
+            Self::Clap => (0, 0),
+        }
+    }
+
     pub const fn key(self) -> &'static str {
         match self {
             Self::Vst3 => "vst3",
@@ -166,12 +180,13 @@ impl InstrumentPart {
         {
             return Err("Supply a single-line part name up to 256 bytes.".into());
         }
-        if !(1..=16).contains(&self.output)
+        if !(1..=1 + crate::routing::AUX_OUTPUT_BUSES as u8).contains(&self.output)
             || !(1..=16).contains(&self.midi_channel)
             || self.mixer_insert.is_some_and(|i| !(1..=500).contains(&i))
         {
             return Err(
-                "Use MIDI channel and stereo output 1..16 and optional mixer insert 1..500.".into(),
+                "Use MIDI channel 1..16, stereo output 1..17 and optional mixer insert 1..500."
+                    .into(),
             );
         }
         Ok(())
@@ -309,10 +324,10 @@ pub struct PluginClass {
 mod tests {
     #[test]
     fn vst2_pin_limits_include_partial_pairs_and_exclude_invalid_counts() {
-        for inputs in -1..=9 {
-            for outputs in -1..=33 {
+        for inputs in -1..=17 {
+            for outputs in -1..=35 {
                 let io = super::DeclaredIo { inputs, outputs };
-                let expected = ((0..=8).contains(&inputs) && (1..=32).contains(&outputs))
+                let expected = ((0..=16).contains(&inputs) && (1..=34).contains(&outputs))
                     .then(|| (((inputs + 1) / 2) as u32, ((outputs + 1) / 2) as u32));
                 assert_eq!(io.vst2_buses(), expected, "{io:?}");
             }

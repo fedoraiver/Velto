@@ -257,8 +257,10 @@ def verify_example(root):
         assert device["bypassed"] and not device["load_authorized"]
         assert not cli("list_plugin_hosts")["hosts"]
         hosts = mcp("list_capabilities")["plugin_hosts"]
-        for layout in [hosts["formats"]["vst3"], hosts["routing"]]:
-            assert (layout["auxiliary_inputs"], layout["auxiliary_outputs"]) == (3, 15)
+        vst3 = hosts["formats"]["vst3"]
+        assert (vst3["auxiliary_inputs"], vst3["auxiliary_outputs"]) == (3, 15)
+        for layout in [hosts["formats"]["vst2"], hosts["routing"]]:
+            assert (layout["auxiliary_inputs"], layout["auxiliary_outputs"]) == (7, 16)
 
         cleared = cli("set_instrument_parts", revision=devices["revision"],
                       instance=device["instance_id"], parts=[])

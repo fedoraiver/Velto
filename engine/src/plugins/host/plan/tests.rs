@@ -18,7 +18,7 @@ track keys "Keys"
   clip notes 1:1 melody
   media_clip take 1:1 sample 0 1
   insert slot 0
-  send return16 slot:15 separate 0
+  send return17 slot:16 separate 0
 end
 track main "Main"
   output keys
@@ -26,7 +26,7 @@ track main "Main"
 end
 track key "Key"
   insert late 17
-  send side post keys:slot:3 0
+  send side post keys:slot:7 0
 end
 track separate "Return"
 end
@@ -59,11 +59,11 @@ fn device(p: &Project) -> Device {
 fn vst2_only_an_input_instrument_can_share_media_and_main_routes() {
     let mut p = project();
     let mut first = device(&p);
-    assert_eq!((first.buses.inputs, first.buses.outputs), (1 << 3, 1 << 15));
-    assert!(check_instrument_track(&p, 0, &first, 4).is_ok());
+    assert_eq!((first.buses.inputs, first.buses.outputs), (1 << 7, 1 << 16));
+    assert!(check_instrument_track(&p, 0, &first, 8).is_ok());
     first.position = 1;
     assert!(
-        check_instrument_track(&p, 0, &first, 4)
+        check_instrument_track(&p, 0, &first, 8)
             .unwrap_err()
             .contains("first insert")
     );
@@ -98,8 +98,8 @@ fn vst2_failed_input_instrument_keeps_silence_latency_and_auxiliary_routes() {
     let p = project();
     let mut hosts = Hosts::default();
     let io = DeclaredIo {
-        inputs: 7,
-        outputs: 31,
+        inputs: 15,
+        outputs: 33,
     };
     let (inputs, outputs) = io.vst2_buses().unwrap();
     hosts.failed.push(Fallback {
@@ -129,8 +129,8 @@ fn vst2_failed_input_instrument_keeps_silence_latency_and_auxiliary_routes() {
     assert_eq!(route.timing[0].inserts[0].main_delay, 12);
     assert_eq!(route.timing[3].source_delay, 1048);
     assert_eq!(route.latency_frames, 1048);
-    assert_eq!(route.edges[0][1].output_bus, Some((0, 15)));
-    assert_eq!(route.edges[2][1].input_bus, 3);
+    assert_eq!(route.edges[0][1].output_bus, Some((0, 16)));
+    assert_eq!(route.edges[2][1].input_bus, 7);
     hosts.failed[0].layouts[0] = BusLayout {
         inputs: 0,
         outputs,

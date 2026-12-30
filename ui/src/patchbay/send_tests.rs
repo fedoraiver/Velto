@@ -327,6 +327,15 @@ fn sidechain_targets_only_the_requested_supported_inlet() {
     let live = sidechains::Inputs::collect(project, &PluginCatalog::default(), &extended);
     assert_eq!(live.resolve("room:legacy:3"), Some("room"));
     assert_eq!(live.resolve("room:legacy:4"), None);
+    extended.insert("dev_legacy".into(), 8);
+    extended.insert("dev_fx".into(), 8);
+    let wide = sidechains::Inputs::collect(project, &PluginCatalog::default(), &extended);
+    assert_eq!(wide.resolve("room:legacy:7"), Some("room"));
+    assert_eq!(wide.resolve("room:legacy:8"), None);
+    assert_eq!(wide.resolve("room:fx:4"), None);
+    let offline = sidechains::Inputs::collect(project, &PluginCatalog::default(), &HashMap::new());
+    assert_eq!(offline.resolve("room:legacy:7"), Some("room"));
+    assert_eq!(offline.resolve("room:fx:4"), None);
     assert!(inputs.on("keys").is_empty());
     assert_eq!(inputs.on("room").len(), 3);
     let project = doc.project.as_ref().unwrap();

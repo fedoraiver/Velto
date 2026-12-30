@@ -10,10 +10,18 @@ const MAX_PATH_FRAMES: usize = 65_536;
 const MAX_BUFFER_FRAMES: usize = 2_097_152;
 
 /// Bus zero is the main stereo path. Public auxiliary addresses are one-based.
-pub const AUX_INPUT_BUSES: usize = 3;
-pub const AUX_OUTPUT_BUSES: usize = 15;
+pub const AUX_INPUT_BUSES: usize = 7;
+pub const AUX_OUTPUT_BUSES: usize = 16;
+pub const VST3_AUX_INPUT_BUSES: usize = 3;
+pub const VST3_AUX_OUTPUT_BUSES: usize = 15;
 /// Common range supported in both directions by the original routing API.
 pub const AUX_BUSES: usize = AUX_INPUT_BUSES;
+
+/// Validate an explicit sidechain suffix before writing it into project text.
+/// Routing also checks the actual slot's format once the target is resolved.
+pub fn input_bus_index(value: &str) -> Result<usize, String> {
+    bus_index(value, "input", AUX_INPUT_BUSES)
+}
 
 fn bus_index(value: &str, direction: &str, limit: usize) -> Result<usize, String> {
     value
@@ -76,16 +84,16 @@ mod vst2;
 
 #[test]
 fn stereo_bus_metadata_round_trips_only_canonical_output_indices() {
-    for index in 1..=15 {
+    for index in 1..=AUX_OUTPUT_BUSES {
         let key = format!("drums:{index}");
         let tap = Tap::parse(&key).unwrap();
         assert_eq!(tap.key(), key);
         assert_eq!(serde_json::to_value(&tap).unwrap(), key);
         assert_eq!(serde_json::from_value::<Tap>(key.into()).unwrap(), tap);
     }
-    for index in ["", "0", "01", "+1", "-1", "15:1", "16", "4294967296"] {
+    for index in ["", "0", "01", "+1", "-1", "15:1", "17", "4294967296"] {
         let error = Tap::parse(&format!("drums:{index}")).unwrap_err();
-        assert!(error.contains("output index from 1 to 15"));
+        assert!(error.contains("output index from 1 to 16"));
     }
 }
 
@@ -257,8 +265,6 @@ impl Project {
                     dependencies[j] += 1;
                     if let Some(id) = slot {
                         let (id, bus) = id.split_once(':').unwrap_or((id, "1"));
-                        input_bus =
-                            bus_index(bus, "input", AUX_INPUT_BUSES).map_err(|msg| error(&msg))?;
                         let position = tracks[j]
                             .inserts
                             .iter()
@@ -269,7 +275,16 @@ impl Project {
                                     tracks[j].id
                                 ))
                             })?;
-                        if input_bus > 1 && tracks[j].inserts[position].device.is_none() {
+                        let device = tracks[j].inserts[position].device.as_ref();
+                        input_bus = input_bus_index(bus).map_err(|msg| error(&msg))?;
+                        if let Some(d) = device
+                            && input_bus > d.format.auxiliary_buses().0
+                        {
+                            return Err(error(
+                                "Unsupported auxiliary input index for this plugin format.",
+                            ));
+                        }
+                        if input_bus > 1 && device.is_none() {
                             return Err(error("Additional inputs require a placed plugin."));
                         }
                         sidechain = Some(position);
@@ -314,7 +329,8 @@ impl Project {
                         .ok_or_else(|| {
                             error("Auxiliary outputs require a placed plugin on this track.")
                         })?;
-                    if !(1..=AUX_OUTPUT_BUSES).contains(bus) {
+                    let device = t.inserts[position].device.as_ref().unwrap();
+                    if !(1..=device.format.auxiliary_buses().1).contains(bus) {
                         return Err(error("Unsupported auxiliary output index."));
                     }
                     Some((position, *bus))

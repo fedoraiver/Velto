@@ -114,9 +114,29 @@ mod tests {
     }
 
     #[test]
+    fn vst2_wide_declarations_reach_the_same_role_and_layout_checks() {
+        for (inputs, outputs, synth, role, buses) in [
+            (16, 8, false, PluginRole::Effect, (8, 4)),
+            (0, 34, true, PluginRole::Instrument, (0, 17)),
+            (16, 34, true, PluginRole::Instrument, (8, 17)),
+        ] {
+            let mut declared = None;
+            let found = declaration(inputs, outputs, synth).role(
+                || 1,
+                || (1, false),
+                |io, role| declared = Some((io, role)),
+            );
+            assert_eq!(found, Ok(role));
+            let io = DeclaredIo { inputs, outputs };
+            assert_eq!(declared, Some((io, role)));
+            assert_eq!(io.vst2_buses(), Some(buses));
+        }
+    }
+
+    #[test]
     fn vst2_midi_capability_and_audio_inputs_are_independent() {
         use PluginRole::{Effect, Instrument};
-        for inputs in 0..=8 {
+        for inputs in 0..=16 {
             for (flag, category) in [(true, 1), (false, 2)] {
                 let config = declaration(inputs, 1, flag);
                 for midi in [0, 1] {
@@ -150,11 +170,11 @@ mod tests {
         for (inputs, outputs) in [
             (-1, 2),
             (i32::MIN, 1),
-            (9, 32),
+            (17, 32),
             (i32::MAX, 1),
             (0, -1),
             (2, 0),
-            (3, 33),
+            (3, 35),
             (8, i32::MAX),
         ] {
             let mut reported = None;
@@ -168,7 +188,7 @@ mod tests {
             assert!(result.is_err());
             assert_eq!(result.err(), layout_error(io));
         }
-        let mut config = declaration(8, 32, false);
+        let mut config = declaration(16, 34, false);
         assert!(config.role(|| 10, || panic!(), |_, _| {}).is_err());
         for count in [-1, 1, 4097] {
             // A positive count requires a parameter reader.
@@ -186,9 +206,9 @@ mod tests {
     #[test]
     fn vst2_sparse_bus_indices_never_cross_an_odd_tail() {
         assert_eq!(pair(32, u32::MAX, usize::MAX), None);
-        for channels in 0..=32 {
-            for mask in [1_u32, 0b1001, 1 | 1 << 15, u32::MAX] {
-                for bus in 0..=16 {
+        for channels in 0..=34 {
+            for mask in [1_u32, 0b1001, 1 | 1 << 16, u32::MAX] {
+                for bus in 0..=17 {
                     let left = 2 * bus;
                     let indices = pair(channels, mask, bus);
                     if left >= channels || mask & (1 << bus) == 0 {
@@ -206,18 +226,18 @@ mod tests {
     #[test]
     fn vst2_split_pointer_indices_cover_only_declared_planes() {
         // Compare addresses only. No replacing callback or sample processing.
-        let mut planes = vec![[0.; FRAMES]; 32];
-        for count in [0, 1, 3, 8, 31, 32] {
+        let mut planes = vec![[0.; FRAMES]; 34];
+        for count in [0, 1, 3, 8, 15, 16, 31, 32, 33, 34] {
             for (first, end) in [(0, 17), (17, FRAMES), (FRAMES - 1, FRAMES)] {
-                let table = pointers::<32>(&mut planes[..count], first, end).unwrap();
+                let table = pointers::<34>(&mut planes[..count], first, end).unwrap();
                 for (pin, pointer) in table[..count].iter().enumerate() {
                     assert_eq!(*pointer, std::ptr::addr_of_mut!(planes[pin][first]));
                 }
                 assert!(table[count..].iter().all(|p| p.is_null()));
             }
         }
-        assert!(pointers::<8>(&mut planes[..9], 0, 1).is_none());
+        assert!(pointers::<16>(&mut planes[..17], 0, 1).is_none());
         assert!(pointers::<8>(&mut planes[..8], 3, 3).is_none());
-        assert!(pointers::<32>(&mut planes, 1, FRAMES + 1).is_none());
+        assert!(pointers::<34>(&mut planes, 1, FRAMES + 1).is_none());
     }
 }

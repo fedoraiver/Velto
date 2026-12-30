@@ -2,7 +2,7 @@
 
 [English](plugin-host.md) | 中文
 
-Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。可选的 VST3 桥接库使用 C ABI 7，须[按名称导出四个函数](../engine/src/plugins/host/bridge.rs)。[工作进程私有 IPC 协议第 16 版](../engine/src/plugins/host/ipc.rs)传递 VST2 声道声明、编辑器定位更新、客户区测量结果和乐器唤醒请求，在打开映射前核对共享内存大小，并支持[映射参数读取与暂存编辑](adapters.zh.md)。内置 [CLAP 宿主](../engine/src/plugins/host/clap/mod.rs)直接使用 [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。只有包含 VST3 的插件组需要桥接库。Windows x64 工作进程通过 Rust 直接托管 VST2。真实插件、音频与实际导出尚未验证。
+Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。可选的 VST3 桥接库使用 C ABI 7，须[按名称导出四个函数](../engine/src/plugins/host/bridge.rs)。[工作进程私有 IPC 协议第 17 版](../engine/src/plugins/host/ipc.rs)传递 VST2 声道声明、编辑器定位更新、客户区测量结果和乐器唤醒请求，在打开映射前核对共享内存大小，并支持[映射参数读取与暂存编辑](adapters.zh.md)。内置 [CLAP 宿主](../engine/src/plugins/host/clap/mod.rs)直接使用 [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。只有包含 VST3 的插件组需要桥接库。Windows x64 工作进程通过 Rust 直接托管 VST2。真实插件、音频与实际导出尚未验证。
 
 ## 启动和停止原生插件链
 
@@ -85,7 +85,7 @@ Velto 最多等待 120 秒让工作进程加载插件，打开原生编辑器另
 
 [工作进程](../engine/src/plugins/host/vst2/mod.rs)会核对已获准加载的路径和指纹，打开 `VSTPluginMain` 或旧版 `main` 入口，再核对实例的 `uniqueID` 与所选类是否一致。不匹配时整组启动失败。请使用单个非 shell 处理器，插件须声明支持 32 位浮点替换处理并提供相应的回调函数。
 
-- **声道。** Velto 支持 VST2 插件提供 0 至 8 个输入声道和 1 至 32 个输出声道。输入和输出各自按顺序两两配对。各方向如有总线，编号 0 为主通路。输入总线 1 至 3 用于侧链，输出总线 1 至 15 用于辅助输出。若输入只有一个声道，或末尾剩下一个未配对的声道，该声道接收所在总线的 `(L + R) / 2`。未连接的输入为零。单声道输出和末尾未配对的输出声道都会复制到左右两侧。
+- **声道。** Velto 支持 VST2 插件提供 0 至 16 个输入声道和 1 至 34 个输出声道。输入和输出各自按顺序两两配对。各方向如有总线，编号 0 为主通路。输入总线 1 至 7 用于侧链，输出总线 1 至 16 用于辅助输出。若输入只有一个声道，或末尾剩下一个未配对的声道，该声道接收所在总线的 `(L + R) / 2`。未连接的输入为零。单声道输出和末尾未配对的输出声道都会复制到左右两侧。
 - **示例。** 假设某个处理器声明了 3 个输入声道和 5 个输出声道，则有 2 条输入总线和 3 条输出总线。第 3 个输入声道接收侧链 1 的左右声道均值。第 5 个输出声道同时送到辅助输出 2 的左右两侧。在 `list_plugin_hosts` 的 `hosts[].instances[]` 中，可将运行时的 `declared_io` 与总线数 `audio_inputs` 和 `audio_outputs` 对照。各方向的总线数均为对应声道数除以二后向上取整。
 - **角色。** 请单独核对 `instrument`。即使有音频输入，带合成器标志或归入合成器类别的插件仍按乐器处理。没有音频输入的处理器也须符合乐器要求。所有乐器都必须能接收 MIDI，且占据轨道的首个插入位。先将乐器放到没有媒体片段和传入音频的源轨道上。若运行中的 VST2 乐器报告了输入总线，再添加媒体或向它路由音频。没有音频输入的乐器必须留在源轨道上。Velto 会将编排音符和实时音符与到达首个插入位的音频对齐，并跳过轨道内置的合成器。三声部示例见 [FL Studio VSTi Multi 配置](fl-studio.zh.md)。
 
@@ -113,7 +113,7 @@ Velto 最多等待 120 秒让工作进程加载插件，打开原生编辑器另
 
 在**混音台**中，找到发送轨道的通道，打开**发送与插入**。路由端口始终显示在底部。混音台较矮时，滚动通道即可找到输出选择器。每条发送都有一个来源和一个目标。选择**辅助输出**可从已放置插件的插入位取出信号，跳过后续插入位和推子。可选一条轨道接收返回信号，也可以选择另一个插入位的侧链。送到同一输入的多条发送会在该处相加。使用[路由命令](guide.zh.md)预览、提交或撤销这些编辑。
 
-- `list_plugin_hosts.hosts[].instances[]` 中的 `audio_inputs` 和 `audio_outputs` 表示总线数，包括该方向上存在的主总线。VST2 和 VST3 的侧链输入索引为 1 至 3，辅助输出索引为 1 至 15。编号必须小于对应方向报告的总线数。例如，若插入位 `drums` 的 `audio_outputs` 为 16，将发送的 `tap` 设为 `drums:15` 即可使用其输出总线 15，无需连接编号 1 至 14 的输出。
+- `list_plugin_hosts.hosts[].instances[]` 中的 `audio_inputs` 和 `audio_outputs` 表示总线数，包括该方向上存在的主总线。VST2 支持侧链输入 1–7 和辅助输出 1–16。VST3 支持侧链输入 1–3 和辅助输出 1–15。编号必须小于对应方向报告的总线数。例如，16 入 8 出的 VST2 设备通过侧链 7 接收第 15、16 声道，最后一路辅助输出的编号为 3。0 入 34 出的 VST2 乐器有 17 对输出。使用 `drums:16` 即可接出 `drums` 插入位的第 33、34 声道，或在声部编辑器中选择 OUT 17。中间各路发送可以不接。
 - [侧链选择器](../ui/src/patchbay/sidechains.rs)排除共享乐器。**离线输入**表示拟议的连接。建立该连接不会加载插件，实际总线留到启动时验证。
 - VST3 宿主为每条已报告的音频总线协商立体声，检查协商结果，只启用主通路和已连接的总线。若不支持总线数量、编号、布局或启用操作，宿主会明确报错。
 - 更改已连接的总线集合会停止受影响的插件组。编辑或撤销后需重新申请启动。调整增益、为同一已启用输入更换信号源时可继续使用原进程。设备旁通、缺失或故障时，辅助返回保持静音。故障时主通路上的效果器保留对齐的干声，乐器保持静音。其他组保留各自的授权。
@@ -130,7 +130,7 @@ Velto 最多等待 120 秒让工作进程加载插件，打开原生编辑器另
 
 [启动脚本](../tools/Velto-Bridge.ps1)和 [x64 桥接库检查](../engine/src/plugins/host/bridge.rs)都要求 ABI 7 按名称导出四个函数，即使不显示编辑器也一样。DLL 必须导出 `velto_vst3_api`、`velto_vst3_abi_7`、`velto_vst3_editor_window_v2` 和 `velto_vst3_editor_scale_v1`。[工作进程](../engine/src/plugins/host/native.rs)还会验证加载后的 API 表。桥接库必须提供缩放入口。厂商编辑器即使不支持缩放，也可以内嵌。
 
-**旧桥接库只要缺少任一必需导出，就须重新编译并部署**，即使它已标明 ABI 7。请使用当前桥接库源码，配套部署引擎和工作进程。IPC 版本不是 16 或共享内存大小不匹配时，启动握手会被拒绝。
+**旧桥接库只要缺少任一必需导出，就须重新编译并部署**，即使它已标明 ABI 7。请使用当前桥接库源码，配套部署引擎和工作进程。IPC 版本不是 17 或共享内存大小不匹配时，启动握手会被拒绝。
 
 常规 Cargo 构建无需 SDK。`Start-Velto.ps1` 默认在 Cargo 构建的引擎旁查找配套的 `velto_vst3.dll` 和 `VST3-SDK-LICENSE.txt`。脚本会检查 DLL 的 x64 格式和必需的导出函数，只有工作进程会加载 DLL。两份文件通过检查后，即使没有 SDK 也能复用。构建桥接库时，启动脚本优先使用显式设置的 `$env:VST3_SDK`。未设置时，共享 SDK 的默认位置为 `$env:LOCALAPPDATA\Velto\SDKs\vst3sdk-3.8.1-build-84`。
 

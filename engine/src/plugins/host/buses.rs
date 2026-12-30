@@ -18,12 +18,15 @@ pub(super) struct Buses {
 
 impl Buses {
     pub(super) fn check_format(self, format: PluginFormat) -> Result<(), &'static str> {
-        match format {
-            PluginFormat::Clap if self != Self::default() => {
-                Err("CLAP auxiliary buses are unsupported")
-            }
-            _ => Ok(()),
+        let (inputs, outputs) = format.auxiliary_buses();
+        if self.inputs >> (inputs + 1) != 0 || self.outputs >> (outputs + 1) != 0 {
+            return Err(match format {
+                PluginFormat::Clap => "CLAP auxiliary buses are unsupported",
+                PluginFormat::Vst3 => "Unsupported VST3 auxiliary bus",
+                PluginFormat::Vst2 => "Unsupported VST2 auxiliary bus",
+            });
         }
+        Ok(())
     }
 
     pub(super) fn resolve(p: &Project) -> Result<BTreeMap<&str, Self>, String> {

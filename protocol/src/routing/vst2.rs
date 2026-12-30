@@ -20,7 +20,7 @@ fn project() -> Project {
     p.tracks[0].sends.push(SendRoute {
         id: "side".into(),
         tap: Tap::Pre,
-        target: "keys:slot:3".into(),
+        target: "keys:slot:7".into(),
         gain_db: 0.,
     });
     p.tracks[1].inserts = vec![slot("slot", 7), slot("later", 11)];
@@ -36,7 +36,7 @@ fn project() -> Project {
     );
     p.tracks[1].sends.push(SendRoute {
         id: "out".into(),
-        tap: Tap::parse("slot:15").unwrap(),
+        tap: Tap::parse("slot:16").unwrap(),
         target: "bus".into(),
         gain_db: 0.,
     });
@@ -51,13 +51,13 @@ fn vst2_sidechains_and_outputs_share_the_insert_clock() {
     let mut route = p.routing().unwrap();
     let timing = &route.timing[1];
     let slot = &timing.inserts[0];
-    assert_eq!((slot.input_mask, slot.output_mask), (1 << 3, 1 << 15));
+    assert_eq!((slot.input_mask, slot.output_mask), (1 << 7, 1 << 16));
     assert_eq!(
         (timing.source_delay, slot.main_delay, slot.arrival),
         (3, 10, 13)
     );
-    assert_eq!(route.edges[0][1].input_bus, 3);
-    assert_eq!(route.edges[1][1].output_bus, Some((0, 15)));
+    assert_eq!(route.edges[0][1].input_bus, 7);
+    assert_eq!(route.edges[1][1].output_bus, Some((0, 16)));
     assert_eq!(route.timing[2].source_delay, 20);
     assert_eq!(route.edges[2][0].delay_frames, 11);
     assert_eq!(route.latency_frames, 31);
@@ -69,7 +69,7 @@ fn vst2_sidechains_and_outputs_share_the_insert_clock() {
     p.tracks[0].mute = true;
     let muted = p.routing().unwrap();
     assert!(!muted.edges[0][1].enabled);
-    assert_eq!(muted.timing[1].inserts[0].input_mask, 1 << 3);
+    assert_eq!(muted.timing[1].inserts[0].input_mask, 1 << 7);
     assert_eq!(muted.latency_frames, 31);
     p.tracks[0].mute = false;
     p.tracks[1].inserts[0].device.as_mut().unwrap().bypassed = true;
@@ -104,13 +104,15 @@ fn vst2_routes_keep_canonical_bus_limits_and_cycle_checks() {
         ("keys:slot:1", 1),
         ("keys:slot:2", 2),
         ("keys:slot:3", 3),
+        ("keys:slot:4", 4),
+        ("keys:slot:7", 7),
     ] {
         p.tracks[0].sends[0].target = target.into();
         let route = p.routing().unwrap();
         assert_eq!(route.timing[1].inserts[0].input_mask, 1 << bus);
-        assert_eq!(route.timing[1].inserts[0].output_mask, 0xfffe);
+        assert_eq!(route.timing[1].inserts[0].output_mask, 0x1fffe);
     }
-    for bus in ["", "0", "01", "+1", "-1", "4", "1:2"] {
+    for bus in ["", "0", "01", "+1", "-1", "8", "1:2"] {
         p.tracks[0].sends[0].target = format!("keys:slot:{bus}");
         assert!(p.routing().unwrap_err().1.contains("input index"));
     }

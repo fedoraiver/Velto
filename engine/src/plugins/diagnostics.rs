@@ -7,11 +7,13 @@ use std::{
     },
     time::Duration,
 };
-use velto_protocol::plugins::{DeclaredIo, PluginRole, PluginScan, ScanOutcome, ScanStage};
+use velto_protocol::plugins::{
+    DeclaredIo, PREVIOUS_VST2_LIMITS, PluginRole, PluginScan, ScanOutcome, ScanStage,
+};
 
 pub(super) const TIMEOUT: &str = "Plug-in scanner timed out";
 pub(super) const EXIT: &str = "Plug-in scanner exited unexpectedly";
-const LAYOUT: &str = "VST2 supports 0 to 8 input channels and 1 to 32 output channels.";
+const LAYOUT: &str = "VST2 supports 0 to 16 input channels and 1 to 34 output channels.";
 // Historical evidence remains a failure until an explicitly requested scan.
 const PREVIOUS_LAYOUT: &str = "VST2 needs zero or one stereo input and 1 to 16 stereo outputs";
 const PREVIOUS_SYNTH: &str = "VST2 instruments with audio inputs are unsupported";
@@ -158,7 +160,9 @@ impl Report {
             outcome: match self.result.as_ref().map_err(String::as_str) {
                 Ok(_) => ScanOutcome::Success,
                 Err(TIMEOUT) => ScanOutcome::Timeout,
-                Err(LAYOUT | PREVIOUS_LAYOUT | PREVIOUS_SYNTH) if format == PluginFormat::Vst2 => {
+                Err(LAYOUT | PREVIOUS_VST2_LIMITS | PREVIOUS_LAYOUT | PREVIOUS_SYNTH)
+                    if format == PluginFormat::Vst2 =>
+                {
                     ScanOutcome::UnsupportedLayout
                 }
                 Err(e) if e.starts_with(&format!("{EXIT} (")) && e.ends_with(')') => {
@@ -205,7 +209,10 @@ impl Report {
                     && (diagnostic.outcome != ScanOutcome::Timeout || error == TIMEOUT)
                     && (diagnostic.outcome != ScanOutcome::UnsupportedLayout
                         || (format == PluginFormat::Vst2
-                            && matches!(error.as_str(), LAYOUT | PREVIOUS_LAYOUT | PREVIOUS_SYNTH)))
+                            && matches!(
+                                error.as_str(),
+                                LAYOUT | PREVIOUS_VST2_LIMITS | PREVIOUS_LAYOUT | PREVIOUS_SYNTH
+                            )))
             }
         }
     }

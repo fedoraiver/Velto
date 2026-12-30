@@ -4,7 +4,6 @@ use std::{collections::BTreeMap, sync::Arc};
 use velto_protocol::{
     Project,
     plugins::{PluginCatalog, PluginFormat, PluginRole},
-    routing::AUX_INPUT_BUSES,
 };
 
 type Reported = (Id, Arc<HashMap<String, usize>>);
@@ -88,13 +87,11 @@ impl Inputs {
                     }
                     Some(_) => continue,
                 };
-                // Bus zero is the main input. Match the send editor's offline limits:
-                // one auxiliary input on an empty slot, up to three on VST2 or VST3.
-                let limit = if instance.is_some() {
-                    1 + AUX_INPUT_BUSES
-                } else {
-                    2
-                };
+                // Bus zero is main. Empty slots expose only the first sidechain.
+                let limit = slot
+                    .device
+                    .as_ref()
+                    .map_or(2, |d| 1 + d.format.auxiliary_buses().0);
                 for bus in 1..count.unwrap_or(limit).min(limit) {
                     let mut address = format!("{}:{}", track.id, slot.id);
                     if bus > 1 {

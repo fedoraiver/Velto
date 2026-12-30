@@ -37,3 +37,11 @@
 本次未执行新的扫描、原生启动、音频处理或导出。两个 DLL 的实际声道声明和兼容性仍然未知。
 
 另见[扫描超时后缺少阶段信息](4a4aa743-7c35-410b-953a-637a0525d361-native-scan-deadlines.zh.md)。
+
+## 扩大 VST2 布局范围
+
+反馈中的 bx_glue 声明为 16 入 8 出，UVI Player 声明为 0 入 34 出，分别超过旧版 8 入和 32 出的声道上限。新需求覆盖 0–16 个输入引脚和 1–34 个输出引脚。最后一对输出对应辅助总线 16 或声部输出 17。互不重复的 MIDI 通道仍然最多 16 个。
+
+[路由规则](../../protocol/src/routing.rs)和[发送编辑命令](../../engine/src/edit/routing.rs)共用输入编号解析。原先后者单独限定了三个后缀。[工作进程](../../engine/src/plugins/host/vst2/process.rs)预分配独立缓冲区，未连接的输入清零。[私有 IPC 17](../../engine/src/plugins/host/shared.rs)传递七路侧链和十六路辅助返回。最后一路返回放在原有 VST3 ABI 7 数据块之后。VST3 和 CLAP 仍各自遵循独立限制。[旧拒绝记录](../../engine/src/plugins/diagnostics.rs)保留处理器身份和错误，直至用户主动请求[重新验证](../../ui/src/plugins/scan.rs)。
+
+新测试在旧代码上发现第 33 个输出引脚和辅助输出 16 被拒绝。修改协议后，命令测试又发现了单独限制侧链后缀的问题。联验通过 4 项协议、31 项引擎和 63 项桌面检查，其中包括静音和独奏的独立回归。[模拟声明](../../engine/src/plugins/host/vst2/layout.rs)、[IPC 元数据](../../engine/src/plugins/host/ipc/tests.rs)、[路由编辑](../../engine/src/edit/routing_tests.rs)及[设置页输入模拟](../../ui/src/plugins/scan/tests.rs)覆盖两组反馈布局、无效及奇数声道、稀疏掩码、撤销及显式重试。未测试真实插件、扫描、音频处理、设备或渲染。两款已安装产品的实际表现仍需单独验证。

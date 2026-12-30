@@ -112,7 +112,12 @@ fn row(ui: &mut Ui, part: &mut Part, owner: &Track, targets: &[&Track], zh: bool
         if main {
             ui.label("1");
         } else {
-            ui.add(DragValue::new(&mut part.output).range(2..=16));
+            let last = owner
+                .inserts
+                .first()
+                .and_then(|slot| slot.device.as_ref())
+                .map_or(16, |d| 1 + d.format.auxiliary_buses().1);
+            ui.add(DragValue::new(&mut part.output).range(2..=last));
         }
     });
     ui.horizontal_wrapped(|ui| {
