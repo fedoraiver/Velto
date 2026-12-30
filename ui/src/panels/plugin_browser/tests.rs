@@ -228,7 +228,7 @@ fn same_name_same_format_shows_the_vendor_and_exact_class_for_each_choice() {
 }
 
 #[test]
-fn linked_browser_defaults_to_vst3_and_expands_to_the_original_clap_drag() {
+fn linked_browser_has_one_row_and_uses_the_configured_format_for_drag() {
     let browser = linked_browser();
     let (output, request) = browser.frame(vec![]);
     assert!(request.is_none());
@@ -239,13 +239,18 @@ fn linked_browser_defaults_to_vst3_and_expands_to_the_original_clap_drag() {
     assert_eq!(command["format"], "vst3");
     assert_eq!(command["class_id"], "1".repeat(32));
     assert_eq!(command["fingerprint"], "cd".repeat(32));
-    let browser = linked_browser();
-    assert!(browser.click(browser.locate("▸ 2")).1.is_none());
+    assert!(locate(&output, "▸ 2").is_none());
+    let mut browser = linked_browser();
+    browser.desktop.extra.insert(
+        "plugin_format_order".into(),
+        json!(["clap", "vst3", "vst2"]),
+    );
+    assert!(locate(&browser.frame(vec![]).0, "Fixture Organ · VST3").is_none());
     check_drag(browser, INSTRUMENT, PluginFormat::Clap, "org.fixture.organ");
 }
 
 #[test]
-fn revalidation_hint_survives_a_format_filter_without_placing_the_other_version() {
+fn revalidation_filter_finds_the_verified_product_without_showing_a_failed_variant() {
     let mut browser = Browser::default();
     let mut legacy = browser.catalog.modules.remove(0);
     legacy.classes.truncate(1);
@@ -272,15 +277,15 @@ fn revalidation_hint_survives_a_format_filter_without_placing_the_other_version(
     assert!(browser.click(search).1.is_none());
     let (output, request) = browser.frame(vec![Event::Text("vst2".into())]);
     assert!(request.is_none());
-    assert!(locate(&output, "Fixture Organ · VST3").is_none());
-    browser.locate("Declared channels (in / out) 1 / 3");
-    let hint = "Choose in Browser · VST3 · Fixture Organ · 5653544142434466697874757265206F";
-    let pos = browser.locate(hint);
+    assert!(locate(&output, "Declared channels (in / out) 1 / 3").is_none());
+    let pos = browser.locate("Fixture Organ · VST3");
     assert!(browser.click(pos).1.is_none());
-    assert!(browser.click(pos).1.is_none());
-    assert!(!DragAndDrop::has_payload_of_type::<Payload>(&browser.ctx));
+    let command = browser.click(pos).1.unwrap();
+    assert_eq!(command["format"], "vst3");
+    assert_eq!(command["class_id"], "5653544142434466697874757265206F");
     browser.catalog.modules[1].classes[0].cid = "A".repeat(32);
-    assert!(locate(&browser.frame(vec![]).0, hint).is_none());
+    assert!(locate(&browser.frame(vec![]).0, "Fixture Organ · VST3").is_none());
+    browser.locate("Declared channels (in / out) 1 / 3");
 }
 
 #[test]
@@ -298,7 +303,14 @@ fn failed_variants_and_unidentified_modules_remain_visible_but_never_place() {
     failed.error = Some("Scan timed out".into());
     browser.catalog.modules.push(failed);
     browser.locate(INSTRUMENT);
-    assert!(browser.click(browser.locate("▸ 2")).1.is_none());
+    assert!(
+        locate(
+            &browser.frame(vec![]).0,
+            "! Fixture Organ · VST3 · Unsupported layout"
+        )
+        .is_none()
+    );
+    browser.catalog.modules[0].error = Some("Scan failed".into());
     let pos = browser.locate("! Fixture Organ · VST3 · Unsupported layout");
     assert!(browser.click(pos).1.is_none());
     assert!(browser.click(pos).1.is_none());

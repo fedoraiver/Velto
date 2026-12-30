@@ -65,6 +65,7 @@ impl Manager {
             online.then_some(&self.catalog),
             desktop.extra.get("plugin_products"),
             &self.formats,
+            placement::format_order(desktop),
         );
     }
 

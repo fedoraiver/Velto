@@ -21,7 +21,7 @@ use velto_protocol::{
 pub(in crate::plugins) use picker::choose;
 pub(crate) use picker::slot;
 pub(crate) use products::Version;
-pub(super) use products::{Formats, settings};
+pub(super) use products::{Formats, format_order, settings};
 
 pub(crate) fn open_editor(
     response: &egui::Response,
@@ -70,18 +70,20 @@ pub(crate) struct Index {
     products: products::Products,
     mappings: Option<Value>,
     formats: Formats,
+    priority: [PluginFormat; 3],
 }
 
 impl Index {
     #[cfg(test)]
     fn new(catalog: Arc<PluginCatalog>) -> Self {
-        Self::with_options(catalog, None, &Formats::default())
+        Self::with_options(catalog, None, &Formats::default(), products::PRIORITY)
     }
 
     fn with_options(
         catalog: Arc<PluginCatalog>,
         mappings: Option<&Value>,
         formats: &Formats,
+        priority: [PluginFormat; 3],
     ) -> Self {
         let mut classes = HashMap::new();
         for (i, module) in catalog.modules.iter().enumerate() {
@@ -104,6 +106,7 @@ impl Index {
             classes,
             mappings: mappings.cloned(),
             formats: formats.clone(),
+            priority,
             products: Default::default(),
         };
         index.products = products::Products::build(&index);
@@ -136,7 +139,7 @@ pub(crate) fn index(ctx: &Context) -> Option<Arc<Index>> {
 
 #[cfg(test)]
 fn publish(ctx: &Context, catalog: Option<&Arc<PluginCatalog>>) {
-    publish_with_options(ctx, catalog, None, &Formats::default());
+    publish_with_options(ctx, catalog, None, &Formats::default(), products::PRIORITY);
 }
 
 pub(super) fn publish_with_options(
@@ -144,18 +147,25 @@ pub(super) fn publish_with_options(
     catalog: Option<&Arc<PluginCatalog>>,
     mappings: Option<&Value>,
     formats: &Formats,
+    priority: [PluginFormat; 3],
 ) {
     let id = Id::new("plugin-catalog");
     match (index(ctx), catalog) {
         (Some(current), Some(next))
             if Arc::ptr_eq(&current.catalog, next)
                 && current.mappings.as_ref() == mappings
+                && current.priority == priority
                 && &current.formats == formats =>
         {
             return;
         }
         (_, Some(next)) => {
-            let next = Arc::new(Index::with_options(next.clone(), mappings, formats));
+            let next = Arc::new(Index::with_options(
+                next.clone(),
+                mappings,
+                formats,
+                priority,
+            ));
             ctx.data_mut(|d| d.insert_temp(id, next));
         }
         (Some(_), None) => ctx.data_mut(|d| d.remove::<Arc<Index>>(id)),

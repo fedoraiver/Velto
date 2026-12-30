@@ -30,7 +30,7 @@ struct Click {
 
 #[derive(Clone, Default)]
 struct Window {
-    press: Option<Id>,
+    press: Option<(Id, bool)>,
     previous: Option<(Id, bool)>,
     click: Option<Click>,
     queued: Option<Invocation>,
@@ -157,6 +157,20 @@ fn mouse_hint(
         .join(" / ")
 }
 
+// A press on a search result also ends text editing. Remember which field
+// owned focus so the first click of a double click can reach that list only.
+pub(crate) fn catalog_search(response: &Response) {
+    if response.has_focus() {
+        response
+            .ctx
+            .data_mut(|d| d.insert_temp(state_id(response.id), true));
+    }
+}
+
+fn state_id(field: Id) -> Id {
+    field.with("plugin-catalog-search")
+}
+
 pub(crate) fn prepare(
     ctx: &Context,
     desktop: &Desktop,
@@ -193,11 +207,16 @@ pub(crate) fn prepare(
         )
     });
     let id = state(ctx);
+    let editing = ctx.text_edit_focused();
+    let from_search = editing
+        && ctx
+            .memory(|m| m.focused())
+            .is_some_and(|field| ctx.data(|d| d.get_temp::<bool>(state_id(field))) == Some(true));
     let blocked = blocked
         || cancelled
         || view["windowFocus"] != true
         || view["terminalFocus"] != false
-        || ctx.text_edit_focused()
+        || (editing && !from_search)
         || (view["textInputFocus"] == true && !ctx.egui_wants_keyboard_input());
     let revision = view["revision"].as_u64().unwrap_or_default();
     // The selection or the bindings can change while a menu is open.
@@ -229,7 +248,7 @@ pub(crate) fn prepare(
             view["clip"].as_str(),
         ))
     };
-    let Some((button, previous)) = ctx.data_mut(|d| {
+    let Some((button, previous, catalog_only)) = ctx.data_mut(|d| {
         let state = d.get_temp_mut_or_default::<Window>(id);
         state.click = None;
         state.queued = None;
@@ -238,11 +257,12 @@ pub(crate) fn prepare(
             return None;
         }
         if let Some(button) = pressed {
-            state.press = Some(identity(button));
+            state.press = Some((identity(button), from_search));
         }
         let button = clicked?;
         let previous = state.previous.take();
-        (state.press.take() == Some(identity(button))).then_some((button, previous))
+        let (press, catalog_only) = state.press.take()?;
+        (press == identity(button)).then_some((button, previous, catalog_only || from_search))
     }) else {
         return;
     };
@@ -253,6 +273,9 @@ pub(crate) fn prepare(
     let winners = mouse::CATALOG
         .iter()
         .filter_map(|&(target, ..)| {
+            if catalog_only && target != Target::PluginCatalog {
+                return None;
+            }
             let context = if target == Target::ArrangementRuler {
                 ruler.as_ref()
             } else {

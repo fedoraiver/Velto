@@ -103,10 +103,9 @@ pub(super) fn check(ui: &Ui, base: &Network, graph: &Network) -> Result<(), Stri
     let blocked = ambiguous(&index.catalog);
     for (kind, device) in added {
         if !index
-            .rows(ui, &device.class_id.to_lowercase())
-            .iter()
-            .any(|row| {
-                choice(row, &blocked, &device.instance_id).is_some_and(|(role, mut candidate)| {
+            .exact(device.format, &device.class_id)
+            .is_some_and(|row| {
+                choice(&row, &blocked, &device.instance_id).is_some_and(|(role, mut candidate)| {
                     candidate.bypassed = device.bypassed;
                     role == kind && candidate == *device
                 })
@@ -140,14 +139,9 @@ pub(super) fn picker(
     let blocked = ambiguous(&index.catalog);
     let instrument = !matches!(how, Insert::Parallel(_))
         && !draft.graph.nodes.iter().any(|n| n.kind == Kind::Instrument);
-    let rows: Vec<_> = index
-        .rows(ui, &query.trim().to_lowercase())
-        .into_iter()
-        .filter(|row| {
-            choice(row, &blocked, "choice")
-                .is_some_and(|(kind, _)| kind == Kind::Effect || instrument)
-        })
-        .collect();
+    let rows: Vec<_> = index.rows_matching(&query.trim().to_lowercase(), |row| {
+        choice(row, &blocked, "choice").is_some_and(|(kind, _)| kind == Kind::Effect || instrument)
+    });
     if rows.is_empty() {
         ui.weak(tr(zh, "No available pinned plug-ins."));
     }
@@ -172,19 +166,17 @@ pub(super) fn picker(
                 );
                 let clicked = ui
                     .push_id((m.format, &c.cid, &m.fingerprint), |ui| {
-                        row.show(ui, zh, |ui| {
-                            ui.add(
-                                Button::new(label.as_str())
-                                    .truncate()
-                                    .min_size(vec2(ui.available_width(), height)),
-                            )
-                            .on_hover_text(format!(
-                                "{label}\n{}\n{}",
-                                c.cid,
-                                m.fingerprint.as_deref().unwrap_or_default()
-                            ))
-                            .clicked()
-                        })
+                        ui.add(
+                            Button::new(label.as_str())
+                                .truncate()
+                                .min_size(vec2(ui.available_width(), height)),
+                        )
+                        .on_hover_text(format!(
+                            "{label}\n{}\n{}",
+                            c.cid,
+                            m.fingerprint.as_deref().unwrap_or_default()
+                        ))
+                        .clicked()
                     })
                     .inner;
                 if clicked

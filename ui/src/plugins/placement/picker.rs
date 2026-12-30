@@ -190,7 +190,7 @@ pub(in crate::plugins) fn choose<'a>(
     let needle = query.trim().to_lowercase();
     ui.data_mut(|d| d.insert_temp(id, query));
     let mut rows = Vec::new();
-    for version in index.rows(ui, &needle) {
+    for version in index.rows(&needle) {
         for &target in targets {
             if accepts(target, &version.class.role) {
                 rows.push((target, version));
@@ -199,12 +199,14 @@ pub(in crate::plugins) fn choose<'a>(
     }
     // Size the popup from the unfiltered inventory so typing cannot shrink
     // its viewport permanently when the anchor is close to the screen edge.
-    let eligible = catalog
-        .modules
-        .iter()
-        .flat_map(|m| &m.classes)
-        .map(|class| targets.iter().filter(|&&t| accepts(t, &class.role)).count())
-        .sum::<usize>();
+    let eligible = if needle.is_empty() {
+        rows.len()
+    } else {
+        index
+            .roles()
+            .map(|role| targets.iter().filter(|&&t| accepts(t, &role)).count())
+            .sum::<usize>()
+    };
     let height = ui.spacing().interact_size.y;
     let gap = ui.spacing().item_spacing.y;
     let limit = if inspector { 170. } else { 240. };
@@ -257,15 +259,13 @@ pub(in crate::plugins) fn choose<'a>(
                 );
                 let clicked = ui
                     .push_id(key, |ui| {
-                        version.show(ui, zh, |ui| {
-                            let button = Button::new(label)
-                                .min_size(vec2(ui.available_width(), height))
-                                .truncate();
-                            ui.add_enabled(version.problem.is_none(), button)
-                                .on_hover_text(&hint)
-                                .on_disabled_hover_text(hint)
-                                .clicked()
-                        })
+                        let button = Button::new(label)
+                            .min_size(vec2(ui.available_width(), height))
+                            .truncate();
+                        ui.add_enabled(version.problem.is_none(), button)
+                            .on_hover_text(&hint)
+                            .on_disabled_hover_text(hint)
+                            .clicked()
                     })
                     .inner;
                 if clicked && let Some(payload) = version.payload(doc.revision, &project.id) {

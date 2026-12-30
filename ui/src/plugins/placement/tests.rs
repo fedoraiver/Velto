@@ -690,14 +690,25 @@ fn linked() -> (Arc<PluginCatalog>, Value) {
 }
 
 #[test]
-fn grouped_slot_and_inspector_choose_exact_versions_including_filtered_alternatives() {
+fn grouped_slot_and_inspector_choose_only_the_preferred_available_format() {
     let (catalog, mapping) = linked();
     let (doc, _) = document();
     let track = &doc.project.as_ref().unwrap().tracks[0];
     for inspector in [true, false] {
-        for mode in ["default", "expand", "filter"] {
+        for mode in ["default", "prefer_clap", "filter"] {
             let ctx = Context::default();
-            publish_with_options(&ctx, Some(&catalog), Some(&mapping), &Formats::default());
+            let order = if mode == "prefer_clap" {
+                [PluginFormat::Clap, PluginFormat::Vst3, PluginFormat::Vst2]
+            } else {
+                products::PRIORITY
+            };
+            publish_with_options(
+                &ctx,
+                Some(&catalog),
+                Some(&mapping),
+                &Formats::default(),
+                order,
+            );
             let draw = |events| {
                 frame(&ctx, events, |ui| {
                     let targets = [Target::Instrument, Target::Effect(None)];
@@ -717,14 +728,24 @@ fn grouped_slot_and_inspector_choose_exact_versions_including_filtered_alternati
                 assert_eq!(draw(pointer(pos, true)).1, None);
                 draw(pointer(pos, false)).1
             };
-            locate(&draw(vec![]).0, "VST3 · Synth · Test");
-            if mode == "expand" {
-                assert!(click("▸ 2").is_none());
-            } else if mode == "filter" {
+            let hidden = if mode == "prefer_clap" {
+                "VST3 · Synth · Test"
+            } else {
+                "CLAP · Synth · Test"
+            };
+            assert!(
+                !draw(vec![])
+                    .0
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, Shape::Text(t)
+                if matches!(t.galley.text(),"▸ 2" | "▾ 2") || t.galley.text() == hidden))
+            );
+            if mode == "filter" {
                 assert!(click("Find name, path or class ID").is_none());
                 assert!(draw(vec![Event::Text("Fixture.clap".into())]).1.is_none());
             }
-            if mode == "default" {
+            if mode != "prefer_clap" {
                 let cmd = click("VST3 · Synth · Test").unwrap();
                 assert_eq!(cmd["format"], "vst3");
                 assert_eq!(cmd["class_id"], "1".repeat(32));

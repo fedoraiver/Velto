@@ -69,14 +69,13 @@ fn draw_catalog(
 
     let query_id = ui.id().with("plugin_search");
     let mut query = ui.data_mut(|data| data.get_temp::<String>(query_id).unwrap_or_default());
-    if ui
-        .add(
-            TextEdit::singleline(&mut query)
-                .desired_width(ui.available_width())
-                .hint_text(tr(zh, "Find name, path or class ID")),
-        )
-        .changed()
-    {
+    let search = ui.add(
+        TextEdit::singleline(&mut query)
+            .desired_width(ui.available_width())
+            .hint_text(tr(zh, "Find name, path or class ID")),
+    );
+    crate::mouse::catalog_search(&search);
+    if search.changed() {
         ui.data_mut(|data| data.insert_temp(query_id, query.clone()));
     }
     let filter = query.trim().to_lowercase();
@@ -84,7 +83,7 @@ fn draw_catalog(
         valid_project.and_then(|project| project.tracks.iter().find(|track| track.id == id))
     });
     let can_place = ready && catalog.discovered && !catalog.busy && catalog.error.is_none();
-    let class_rows = index.rows(ui, &filter);
+    let class_rows = index.rows(&filter);
     let mut labels = HashMap::new();
     for version in &class_rows {
         let key = (
@@ -115,9 +114,7 @@ fn draw_catalog(
             let enabled =
                 can_place && version.problem.is_none() && (draggable || selected_track.is_some());
             let duplicate_label = labels[&(role, &class.name, module.format)] > 1;
-            let row = version.show(ui, zh, |ui| {
-                row(ui, theme, version, doc, zh, enabled, duplicate_label)
-            });
+            let row = row(ui, theme, version, doc, zh, enabled, duplicate_label);
             version.show_guidance(ui, zh);
             let Some(project) = valid_project.filter(|_| enabled) else {
                 continue;

@@ -31,7 +31,12 @@ fn mappings_json() -> Value {
 }
 
 fn mapped(catalog: PluginCatalog, links: &Value) -> Index {
-    Index::with_options(Arc::new(catalog), Some(links), &Formats::default())
+    Index::with_options(
+        Arc::new(catalog),
+        Some(links),
+        &Formats::default(),
+        PRIORITY,
+    )
 }
 
 #[test]
@@ -170,7 +175,7 @@ fn revalidation_suggests_only_an_identified_version_with_current_host_preflight(
     modern.scan = Some(serde_json::from_value(json!({"outcome":"success"})).unwrap());
     let mut formats = Formats::default();
     let build = |catalog: &PluginCatalog, formats: &Formats| {
-        Index::with_options(Arc::new(catalog.clone()), None, formats)
+        Index::with_options(Arc::new(catalog.clone()), None, formats, PRIORITY)
     };
     let no_choice = |catalog: &PluginCatalog, formats: &Formats| {
         let index = build(catalog, formats);
@@ -313,4 +318,54 @@ fn host_preflight_reorders_new_choices_and_rejects_stale_drags_only() {
     assert!(before.device(&moved).is_none());
     manager.publish_for_desktop(&ctx, true, &crate::Desktop::default());
     assert_eq!(index(&ctx).unwrap().products.groups.len(), 3);
+}
+
+#[test]
+fn verified_pairs_have_one_row_and_unverified_names_require_explicit_links() {
+    for name in ["Ample Ethno U", "Ample Guitar M", "Ample Guitar SC"] {
+        let mut c = catalog();
+        c.modules.remove(1);
+        for m in &mut c.modules {
+            m.classes[0].name = name.into();
+            m.classes[0].vendor = "Ample Sound".into();
+        }
+        let links = json!([{"vendor":"Ample Sound", "name":name, "role":"instrument","ids":{"vst2":V2,"vst3":V3}}]);
+        assert_eq!(Index::new(Arc::new(c.clone())).rows("").len(), 2);
+        assert_eq!(mapped(c.clone(), &links).rows("").len(), 1);
+        c.modules[1].classes[0].cid = replacement_uid(&c.modules[0].classes[0]).unwrap();
+        let verified = Index::new(Arc::new(c));
+        let rows = verified.rows("vst2");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].module.format, PluginFormat::Vst3);
+        assert_eq!(rows[0].class.name, name);
+    }
+}
+
+#[test]
+fn reprioritizing_a_published_catalog_updates_new_choices_only() {
+    let ctx = egui::Context::default();
+    let catalog = Arc::new(catalog());
+    let links = mappings_json();
+    let publish = |priority| {
+        super::super::publish_with_options(
+            &ctx,
+            Some(&catalog),
+            Some(&links),
+            &Formats::default(),
+            priority,
+        );
+        index(&ctx).unwrap()
+    };
+    let before = publish(PRIORITY);
+    let after = publish([PluginFormat::Vst2, PluginFormat::Clap, PluginFormat::Vst3]);
+    assert_eq!(before.rows("")[0].module.format, PluginFormat::Vst3);
+    assert_eq!(after.rows("")[0].module.format, PluginFormat::Vst2);
+    assert_eq!(
+        after
+            .exact(PluginFormat::Vst3, V3)
+            .unwrap()
+            .module
+            .fingerprint,
+        Some("c".repeat(64))
+    );
 }

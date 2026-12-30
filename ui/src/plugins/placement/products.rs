@@ -2,7 +2,7 @@
 //! the original class, format and module fingerprint through placement.
 use super::{Index, Payload, PluginCatalog, PluginClass, PluginFormat, PluginRole, Value, tr};
 use crate::plugins::scan;
-use egui::{Id, Ui};
+use egui::Ui;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use velto_protocol::plugins::PluginModule;
@@ -12,7 +12,32 @@ mod editor;
 mod tests;
 pub(in crate::plugins) use editor::settings;
 
-const PRIORITY: [PluginFormat; 3] = [PluginFormat::Vst3, PluginFormat::Clap, PluginFormat::Vst2];
+pub(super) const PRIORITY: [PluginFormat; 3] =
+    [PluginFormat::Vst3, PluginFormat::Clap, PluginFormat::Vst2];
+pub(in crate::plugins) fn format_order(desktop: &crate::Desktop) -> [PluginFormat; 3] {
+    let Some(order) = desktop
+        .extra
+        .get("plugin_format_order")
+        .and_then(Value::as_array)
+    else {
+        return PRIORITY;
+    };
+    let mut result = PRIORITY;
+    if order.len() != result.len() {
+        return PRIORITY;
+    }
+    for (i, entry) in order.iter().enumerate() {
+        let Some(format) = entry.as_str().and_then(PluginFormat::from_key) else {
+            return PRIORITY;
+        };
+        if result[..i].contains(&format) {
+            return PRIORITY;
+        }
+        result[i] = format;
+    }
+    result
+}
+
 type Key = (PluginFormat, String);
 type Position = (usize, usize);
 
@@ -247,7 +272,7 @@ impl Products {
                 let row = index.version(pos);
                 (
                     row.problem.is_some(),
-                    PRIORITY.iter().position(|&f| f == row.module.format),
+                    index.priority.iter().position(|&f| f == row.module.format),
                 )
             });
             // Resolve against the complete, verified group before filtering
@@ -290,8 +315,6 @@ pub(crate) struct Version<'a> {
     pub(crate) problem: Option<&'a str>,
     preflight_passed: bool,
     alternative: Option<(&'a PluginModule, &'a PluginClass)>,
-    toggle: Option<(Id, bool, usize)>,
-    alternate: bool,
 }
 
 impl Version<'_> {
@@ -369,32 +392,6 @@ impl Version<'_> {
             project_id: project_id.to_owned(),
         })
     }
-
-    pub(crate) fn show<R>(&self, ui: &mut Ui, zh: bool, draw: impl FnOnce(&mut Ui) -> R) -> R {
-        if let Some((id, expanded, count)) = self.toggle {
-            ui.horizontal(|ui| {
-                let icon = if expanded { "▾" } else { "▸" };
-                if ui
-                    .push_id(id, |ui| ui.small_button(format!("{icon} {count}")))
-                    .inner
-                    .on_hover_text(tr(zh, "Show or hide other plug-in formats"))
-                    .clicked()
-                {
-                    ui.data_mut(|data| data.insert_temp(id, !expanded));
-                }
-                draw(ui)
-            })
-            .inner
-        } else if self.alternate {
-            ui.horizontal(|ui| {
-                ui.add_space(ui.spacing().indent);
-                draw(ui)
-            })
-            .inner
-        } else {
-            draw(ui)
-        }
-    }
 }
 
 impl Index {
@@ -428,44 +425,51 @@ impl Index {
             problem,
             preflight_passed,
             alternative,
-            toggle: None,
-            alternate: false,
         }
     }
 
-    pub(crate) fn rows(&self, ui: &Ui, needle: &str) -> Vec<Version<'_>> {
-        let mut rows = Vec::with_capacity(self.products.groups.len());
-        for members in &self.products.groups {
-            let mut matched = members.iter().map(|&pos| self.version(pos)).filter(|v| {
-                needle.is_empty()
-                    || [&v.module.path, &v.class.name, &v.class.vendor, &v.class.cid]
-                        .iter()
-                        .any(|text| text.to_lowercase().contains(needle))
-                    || v.module.format.key().contains(needle)
-            });
-            let Some(mut first) = matched.next() else {
-                continue;
-            };
-            let Some(second) = matched.next() else {
-                rows.push(first);
-                continue;
-            };
-            let id = ui
-                .id()
-                .with(("plugin-versions", first.module.format, &first.class.cid));
-            let expanded = ui
-                .data(|data| data.get_temp::<bool>(id))
-                .unwrap_or_default();
-            first.toggle = Some((id, expanded, 2 + matched.clone().count()));
-            rows.push(first);
-            if expanded {
-                for mut alternate in std::iter::once(second).chain(matched) {
-                    alternate.alternate = true;
-                    rows.push(alternate);
+    // A search matches a product, including paths or IDs of its other formats.
+    // The user's order and eligibility at this destination decide what is placed.
+    pub(crate) fn rows_matching(
+        &self,
+        needle: &str,
+        accepts: impl Fn(&Version<'_>) -> bool,
+    ) -> Vec<Version<'_>> {
+        self.products
+            .groups
+            .iter()
+            .filter_map(|members| {
+                if !needle.is_empty()
+                    && !members.iter().any(|&(i, j)| {
+                        let m = &self.catalog.modules[i];
+                        let c = &m.classes[j];
+                        m.format.key().contains(needle)
+                            || [&m.path, &c.name, &c.vendor, &c.cid]
+                                .iter()
+                                .any(|text| text.to_lowercase().contains(needle))
+                    })
+                {
+                    return None;
                 }
-            }
-        }
-        rows
+                members.iter().map(|&pos| self.version(pos)).find(&accepts)
+            })
+            .collect()
+    }
+
+    pub(super) fn roles(&self) -> impl Iterator<Item = PluginRole> + '_ {
+        self.products.groups.iter().map(|members| {
+            let (i, j) = members[0];
+            self.catalog.modules[i].classes[j].role
+        })
+    }
+
+    pub(crate) fn rows(&self, needle: &str) -> Vec<Version<'_>> {
+        self.rows_matching(needle, |_| true)
+    }
+
+    // An already chosen device is pinned independently of subsequent preference changes.
+    pub(crate) fn exact(&self, format: PluginFormat, cid: &str) -> Option<Version<'_>> {
+        Some(self.version(*self.classes.get(&format)?.get(cid)?))
     }
 
     // A failed scan may have no processor ID at all. Keep its error searchable
