@@ -1,4 +1,4 @@
-"""Exercise project templates in isolated sessions after building velto and velto-engine."""
+"""Exercise project templates in isolated sessions after building velto-cli and velto-engine."""
 import hashlib
 import json
 import os

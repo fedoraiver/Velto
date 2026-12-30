@@ -390,7 +390,7 @@ def main():
         port = ["--port", str(probe.getsockname()[1])]
     with tempfile.TemporaryDirectory() as temp:
         path = package_fixture(Path(temp).resolve() / "test.veltopack", SOURCE.encode())
-        args = [BIN / ("velto" + EXE), *port]
+        args = [BIN / ("velto-cli" + EXE), *port]
         actions = prepare_manifest(path.parent)
         with subprocess.Popen([BIN / ("velto-engine" + EXE), path, *port,
                                "--settings", path.with_name("settings.json"),

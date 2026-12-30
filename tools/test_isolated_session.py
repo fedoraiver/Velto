@@ -3,14 +3,36 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import MagicMock, patch
 
 # Importing the integration helpers must not run cargo metadata in this suite.
 with patch.dict(os.environ, CARGO_TARGET_DIR=os.environ.get("CARGO_TARGET_DIR") or "target"):
+    import isolated_session
     import managed_session_tests as managed
     from isolated_session import ROOT, package_fixture, package_members, session, working_source
+
+
+class TestPrograms(unittest.TestCase):
+    @patch("isolated_session.subprocess.run")
+    def test_cargo_selects_packages_and_reports_binary_targets(self, run):
+        expected = {"velto-ui": "velto-gui", "velto": "velto-cli",
+                    "velto-engine": "velto-engine", "velto-manager": "velto-manager"}
+        artifacts = [
+            {"reason": "compiler-artifact", "profile": {"test": True},
+             "target": {"kind": ["bin"], "name": name}, "executable": name + "-hash"}
+            for name in expected.values()
+        ]
+        run.return_value.stdout = "\n".join(map(json.dumps, artifacts))
+        programs = isolated_session.test_programs.__wrapped__()
+        args = run.call_args.args[0]
+        self.assertCountEqual([arg for flag, arg in zip(args, args[1:]) if flag == "-p"], expected)
+        self.assertEqual(programs, {pkg: name + "-hash" for pkg, name in expected.items()})
+        run.return_value.stdout = json.dumps(artifacts[1])
+        with self.assertRaisesRegex(RuntimeError, "velto-ui"):
+            isolated_session.test_programs.__wrapped__(("velto-ui",))
 
 
 class PackageFixtures(unittest.TestCase):
@@ -53,6 +75,32 @@ class PackageFixtures(unittest.TestCase):
 
 
 class ManagedStdio(unittest.TestCase):
+    @patch("managed_session_tests.subprocess.run")
+    def test_manager_request_uses_one_json_line(self, run):
+        run.return_value.stdout = '{"ok":true,"result":{"sessions":[]}}\n'
+        self.assertEqual(managed.sessions(), [])
+        self.assertEqual(run.call_args.args[0],
+                         [managed.BIN / ("velto-manager" + managed.EXE), "--request"])
+        options = run.call_args.kwargs
+        line, = options["input"].splitlines()
+        self.assertEqual(json.loads(line), {"op": "list_sessions"})
+        self.assertTrue(options["input"].endswith("\n"))
+        if os.name == "nt":
+            self.assertEqual(options["creationflags"], subprocess.CREATE_NO_WINDOW)
+        run.return_value.stdout = '{"ok":true,\n"result":{"sessions":[]}}\n'
+        with self.assertRaisesRegex(AssertionError, "one Manager response line"):
+            managed.sessions()
+
+    @patch("managed_session_tests.subprocess.Popen")
+    def test_session_uses_managed_cli(self, launch):
+        child = MagicMock(stdin=StringIO(), stdout=StringIO('{"ok":true,"result":{}}\n'))
+        child.wait.return_value = 0
+        launch.return_value.__enter__.return_value = child
+        with managed.client("session") as call:
+            self.assertEqual(launch.call_args.args[0],
+                             [managed.BIN / ("velto-cli" + managed.EXE), "session", "--manager"])
+            self.assertEqual(call("list_sessions"), {})
+
     def test_headless_claim_uses_a_new_absolute_package(self):
         case = managed.ManagedSessions()
         with TemporaryDirectory() as tmp:
@@ -122,6 +170,8 @@ class ManagedStdio(unittest.TestCase):
         with patch("managed_session_tests.subprocess.Popen") as launch:
             launch.return_value.__enter__.return_value = child
             with managed.client("mcp") as call:
+                self.assertEqual(launch.call_args.args[0],
+                                 [managed.BIN / ("velto-cli" + managed.EXE), "mcp", "--manager"])
                 for sid in ("a", "b"):
                     self.assertEqual(call("bind_session", session_id=sid, actor="Same")["session_id"], sid)
                 call("unbind_session", session_id="b")

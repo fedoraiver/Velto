@@ -21,7 +21,7 @@ from isolated_session import BIN, EXE
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "tools" / "packages.py"
-CLI = BIN / ("velto" + EXE)
+CLI = BIN / ("velto-cli" + EXE)
 ENGINE = BIN / ("velto-engine" + EXE)
 GRANTS = ("--allow", "selection.read", "--allow", "project.write", "--allow-mcp")
 
@@ -333,7 +333,7 @@ class PackageTests(unittest.TestCase):
             packages.publish(self.store, old, new)
         self.assertEqual(self.snapshot(), changed)
 
-    @unittest.skipUnless(ENGINE.is_file() and CLI.is_file(), "Build velto-engine and velto first")
+    @unittest.skipUnless(ENGINE.is_file() and CLI.is_file(), "Build velto-engine and velto-cli first")
     def test_engine_discovery_and_revocation_without_execution(self):
         def command(*args):
             call = subprocess.run([sys.executable, "-I", "-S", TOOL, "--root", self.store.name, *args],

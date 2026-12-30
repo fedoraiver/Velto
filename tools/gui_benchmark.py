@@ -26,17 +26,17 @@ def build():
     # Keep both final and intermediate artifacts local even with a shared Cargo build-dir.
     result = subprocess.run(
         ["cargo", "test", "--offline", "--locked", "-j", "1", "-p", "velto-ui",
-         "--bin", "velto-ui", "--no-run", "--target-dir", str(BUILD),
+         "--bin", "velto-gui", "--no-run", "--target-dir", str(BUILD),
          "--message-format=json-render-diagnostics"],
         cwd=ROOT, env=dict(os.environ, CARGO_BUILD_BUILD_DIR=str(BUILD)),
         stdout=subprocess.PIPE, encoding="utf-8", check=True,
     )
     artifacts = [item for item in map(json.loads, result.stdout.splitlines())
                  if item["reason"] == "compiler-artifact" and item["profile"]["test"]
-                 and item["executable"] and item["target"]["name"] == "velto-ui"
+                 and item["executable"] and item["target"]["name"] == "velto-gui"
                  and Path(item["target"]["src_path"]) == ROOT / "ui/src/main.rs"]
     if len(artifacts) != 1:
-        raise ValueError("Expected exactly one velto-ui test artifact from Cargo")
+        raise ValueError("Expected exactly one velto-gui test artifact from Cargo")
     item = artifacts[0]
     return item["executable"], item["profile"]
 

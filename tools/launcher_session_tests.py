@@ -19,17 +19,23 @@ class ReopenTests(WindowsFixture):
         from isolated_session import BIN
 
         engine = self.selected / "velto-engine.exe"
-        cli = self.selected / "velto.exe"
-        for exe in (engine, cli):
+        cli = self.selected / "velto-cli.exe"
+        manager = self.selected / "velto-manager.exe"
+        for exe in (engine, cli, manager):
             shutil.copy2(BIN / exe.name, exe)
-        metadata = json.loads(subprocess.check_output([engine, "--build-info"], timeout=10))
-        self.assertEqual(metadata, json.loads(subprocess.check_output([cli, "--build-info"], timeout=10)))
-        gui = BIN / "velto-ui.exe"
-        self.assertEqual(metadata, json.loads(subprocess.check_output([gui, "--build-info"], timeout=10)))
+
+        def build_info(exe):
+            return json.loads(subprocess.check_output(
+                [exe, "--build-info"], timeout=10, creationflags=subprocess.CREATE_NO_WINDOW))
+
+        metadata = build_info(engine)
+        gui = BIN / "velto-gui.exe"
+        for exe in (gui, cli, manager):
+            self.assertEqual(metadata, build_info(exe), exe)
         with gui.open("rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as contents:
             for marker in (b"Velto cursors", b"Edit cursor shape"):
                 self.assertGreaterEqual(contents.find(marker), 0, f"Missing cursor editor text {marker!r}")
-        write_json(self.root / "build-info" / CURSOR_BUILD["id"] / "velto-ui.exe.json", metadata)
+        write_json(self.root / "build-info" / CURSOR_BUILD["id"] / (gui.name + ".json"), metadata)
         # Both ends of the private pipe must run the same deployed engine image.
         self.resolve("deploy", metadata)
         engine = self.use / engine.name

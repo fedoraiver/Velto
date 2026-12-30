@@ -57,12 +57,16 @@ def take_credential(row):
 
 def manage(op, **fields):
     process = subprocess.run(
-        [BIN / ("velto-engine" + EXE), "--manage"], cwd=ROOT, env=ENV,
+        [BIN / ("velto-manager" + EXE), "--request"], cwd=ROOT, env=ENV,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         input=json.dumps(dict(op=op, **fields)) + "\n", capture_output=True,
         # A cold list must finish well before the manager's 30-second idle exit.
         encoding="utf-8", timeout=15 if op == "list_sessions" else TIMEOUT, check=True,
     )
-    return json.loads(process.stdout)
+    line = process.stdout.removesuffix("\n")
+    if "\n" in line:
+        raise AssertionError("Expected one Manager response line")
+    return json.loads(line)
 
 
 def sessions():
@@ -79,7 +83,8 @@ def local_path(value):
 def client(mode):
     """Keep one stdio process alive across discovery, binding and business calls."""
     with subprocess.Popen(
-        [BIN / ("velto" + EXE), mode, "--manager"], cwd=ROOT, env=ENV,
+        [BIN / ("velto-cli" + EXE), mode, "--manager"], cwd=ROOT, env=ENV,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8",
     ) as process:
         lines = queue.Queue()

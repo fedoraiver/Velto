@@ -13,7 +13,7 @@ import unittest
 TOOLS = Path(__file__).resolve().parent
 SKETCH = Path("assets/templates/Sketch.veltopack")
 BUILD = {"id": "mock-build", "commit": "mock-commit", "built_at": "2026-12-29T00:00:00Z"}
-PROGRAMS = ("velto-engine", "velto-ui", "velto")
+PROGRAMS = ("velto-engine", "velto-gui", "velto-cli", "velto-manager")
 
 NATIVE_STUB = r"""
 using System;
@@ -30,10 +30,10 @@ class Stub
         string exe = Assembly.GetExecutingAssembly().Location;
         string name = Path.GetFileNameWithoutExtension(exe);
         var utf8 = new UTF8Encoding(false, true);
-        Console.OutputEncoding = utf8;
-        bool manage = name == "velto-engine" && args.Length == 1 && args[0] == "--manage";
+        var output = new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true };
+        bool request = name == "velto-manager" && args.Length == 1 && args[0] == "--request";
         string input = null;
-        if (manage)
+        if (request)
         {
             using (var reader = new StreamReader(Console.OpenStandardInput(), utf8, false))
                 input = reader.ReadToEnd();
@@ -43,17 +43,17 @@ class Stub
 
         if (name == "cargo")
         {
-            Console.Write(File.ReadAllText(Path.Combine(root, "cargo.jsonl")));
+            output.Write(File.ReadAllText(Path.Combine(root, "cargo.jsonl")));
             return 0;
         }
         if (args.Length == 1 && args[0] == "--build-info")
         {
-            Console.WriteLine(File.ReadAllText(Path.Combine(root, name + ".json")));
+            output.WriteLine(File.ReadAllText(Path.Combine(root, name + ".json")));
             return 0;
         }
-        if (manage)
+        if (request)
         {
-            Console.Write(File.ReadAllText(Path.Combine(root, "reply"), utf8));
+            output.Write(File.ReadAllText(Path.Combine(root, "reply"), utf8));
             return int.Parse(File.ReadAllText(Path.Combine(root, "exit-code")));
         }
         Console.Error.WriteLine("Unexpected simulated Velto command.");
@@ -150,7 +150,7 @@ class ManagedLauncherTests(unittest.TestCase):
         self.caller = self.root / "caller with spaces"
         self.commands = self.root / "mock commands"
         self.artifacts = self.root / "target" / "debug"
-        self.deployed = self.root / "target" / "use" / "velto-engine.exe"
+        self.deployed = self.root / "target" / "use"
         scripts = self.root / "tools"
         for path in (self.caller, self.commands, self.artifacts, scripts):
             path.mkdir(parents=True)
@@ -213,14 +213,18 @@ class ManagedLauncherTests(unittest.TestCase):
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
     def assert_open(self, calls, request):
-        opens = [call for call in calls if call["args"] == ["--manage"]]
+        opens = [call for call in calls if call["args"] == ["--request"]]
         self.assertEqual(len(opens), 1, calls)
         self.assertEqual(opens[0], calls[-1])
-        self.assertEqual(Path(opens[0]["exe"]), self.deployed)
+        self.assertEqual(Path(opens[0]["exe"]), self.deployed / "velto-manager.exe")
         lines = opens[0]["input"].splitlines()
         self.assertEqual(len(lines), 1, lines)
         self.assertEqual(json.loads(lines[0]), {"op": "open_session", "desktop": True, **request})
         self.assertFalse((self.root / "reopen.json").exists())
+
+    def assert_reuse_checks(self, calls):
+        self.assertEqual([(Path(call["exe"]), call["args"]) for call in calls[:-1]],
+                         [(self.deployed / f"{name}.exe", ["--build-info"]) for name in PROGRAMS])
 
     def test_default_launch_installs_only_the_bundled_sketch(self):
         template = self.install_template()
@@ -261,7 +265,7 @@ class ManagedLauncherTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("Sketch.veltopack.workspace", result.stderr)
         self.assertIn("recovery", result.stderr)
-        self.assertNotIn(["--manage"], [call["args"] for call in self.calls()])
+        self.assertNotIn(["--request"], [call["args"] for call in self.calls()])
         self.assertCountEqual(self.sketch.parent.iterdir(), [self.workspace])
         self.assertEqual(recovery.read_bytes(), b"recover me")
         self.assertFalse(self.legacy.parent.exists())
@@ -275,7 +279,7 @@ class ManagedLauncherTests(unittest.TestCase):
                 result = self.launch(local_data=path)
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("LOCALAPPDATA", result.stderr)
-                self.assertNotIn(["--manage"], [call["args"] for call in self.calls()])
+                self.assertNotIn(["--request"], [call["args"] for call in self.calls()])
                 self.assertFalse(self.legacy.parent.exists())
                 self.assertFalse(self.sketch.exists())
                 self.assertFalse(any(self.root.rglob("Projects")))
@@ -289,7 +293,7 @@ class ManagedLauncherTests(unittest.TestCase):
         result = self.launch()
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("reparse point", result.stderr)
-        self.assertNotIn(["--manage"], [call["args"] for call in self.calls()])
+        self.assertNotIn(["--request"], [call["args"] for call in self.calls()])
         self.assertFalse((self.root / "Projects").exists())
 
     def test_default_launch_preserves_local_package_without_template(self):
@@ -303,7 +307,7 @@ class ManagedLauncherTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("open_failed", result.stderr)
         calls = self.calls()
-        self.assertEqual([call["args"] for call in calls[:-1]], [["--build-info"]] * 3)
+        self.assert_reuse_checks(calls)
         self.assert_open(calls, {"project": str(self.sketch)})
         self.assertEqual(self.sketch.read_bytes(), b"local package")
 
@@ -317,7 +321,7 @@ class ManagedLauncherTests(unittest.TestCase):
         result = self.launch()
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("bundled Sketch package is damaged", result.stderr)
-        self.assertNotIn(["--manage"], [call["args"] for call in self.calls()])
+        self.assertNotIn(["--request"], [call["args"] for call in self.calls()])
         self.assertFalse(self.sketch.parent.exists())
         shutil.copyfile(TOOLS.parent / SKETCH, template)
         result = self.launch(UseExisting=True)
@@ -384,7 +388,7 @@ class ManagedLauncherTests(unittest.TestCase):
         result = self.launch(Project=self.package.name, UseExisting=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = self.calls()
-        self.assertEqual([call["args"] for call in calls[:-1]], [["--build-info"]] * 3)
+        self.assert_reuse_checks(calls)
         self.assert_open(calls, {"project": str(self.package)})
         self.assertFalse(self.sketch.parent.exists())
         self.assertFalse(self.legacy.parent.exists())
@@ -400,11 +404,14 @@ class ManagedLauncherTests(unittest.TestCase):
         self.assertEqual(self.calls(), [])
 
     def test_failed_build_verification_never_calls_manager(self):
-        self.write_json("velto-ui.json", dict(BUILD, id="wrong-build"))
-        result = self.launch(Project=self.package.name)
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn("Velto build mismatch", result.stderr)
-        self.assertNotIn(["--manage"], [call["args"] for call in self.calls()])
+        for name in ("velto-gui", "velto-manager"):
+            with self.subTest(name=name):
+                self.write_json(f"{name}.json", dict(BUILD, id="wrong-build"))
+                result = self.launch(Project=self.package.name)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("Velto build mismatch", result.stderr)
+                self.assertNotIn(["--request"], [call["args"] for call in self.calls()])
+                self.write_json(f"{name}.json", BUILD)
 
     def test_manager_failure_is_reported_without_desktop_fallback(self):
         self.reply({"ok": False, "code": "permissions_mismatch", "error": "Media directories differ."}, 1)
@@ -420,9 +427,10 @@ class ManagedLauncherTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(self.sketch.parent.exists())
         self.assertFalse(self.legacy.parent.exists())
-        self.assertNotIn(["--manage"], [call["args"] for call in self.calls()])
+        self.assertNotIn(["--request"], [call["args"] for call in self.calls()])
         reopen = json.loads((self.root / "reopen.json").read_text(encoding="utf-8"))
-        self.assertEqual(reopen, {"engine": str(self.deployed), "engine_id": 123, "port": 48216,
+        self.assertEqual(reopen, {"engine": str(self.deployed / "velto-engine.exe"),
+                                  "engine_id": 123, "port": 48216,
                                   "args": [f'"{self.package}"', "--port", "48216", "--desktop"]})
 
     def test_desktop_option_alone_uses_the_bundled_sketch(self):
@@ -430,7 +438,7 @@ class ManagedLauncherTests(unittest.TestCase):
         (self.caller / "actions.json").touch()
         result = self.launch(Actions="actions.json")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn(["--manage"], [call["args"] for call in self.calls()])
+        self.assertNotIn(["--request"], [call["args"] for call in self.calls()])
         self.assertEqual(self.sketch.read_bytes(), template.read_bytes())
         self.assertFalse(self.legacy.parent.exists())
         reopen = json.loads((self.root / "reopen.json").read_text(encoding="utf-8"))

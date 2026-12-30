@@ -17,9 +17,10 @@ import unittest
 
 
 TOOLS = Path(__file__).resolve().parent
-PROGRAMS = {"Engine": "velto-engine", "Gui": "velto-ui", "Cli": "velto"}
+PROGRAMS = {"Engine": "velto-engine", "Gui": "velto-gui", "Cli": "velto-cli",
+            "Manager": "velto-manager"}
 CARGO_PACKAGES = {"Engine": ("engine", "velto-engine"), "Gui": ("ui", "velto-ui"),
-                  "Cli": ("cli", "velto-cli")}
+                  "Cli": ("cli", "velto"), "Manager": ("manager", "velto-manager")}
 BRIDGE_FILES = ("velto_vst3.dll", "VST3-SDK-LICENSE.txt")
 MIDI_INPUT = "midi:in:" + "a" * 64
 MIDI_OTHER_INPUT = "midi:in:" + "b" * 64
@@ -74,7 +75,7 @@ class LauncherStub
             Console.WriteLine(File.ReadAllText(ports));
             return 0;
         }
-        if (name == "velto-ui" && Array.IndexOf(args, "--editor-bindings") >= 0)
+        if (name == "velto-gui" && Array.IndexOf(args, "--editor-bindings") >= 0)
         {
             // A private-pipe desktop stand-in without an actual window or graphics context.
             string pending = Path.Combine(fixture, "desktop-" + Process.GetCurrentProcess().Id);
@@ -120,7 +121,7 @@ function Install-VeltoBridge {
     }
     # Simulate another build replacing a verified artifact before staging.
     if (Test-Path -LiteralPath (Join-Path $Root 'replace-ui')) {
-        Copy-Item -LiteralPath (Join-Path $Root 'target\debug\velto-ui.exe') -Destination $Destination
+        Copy-Item -LiteralPath (Join-Path $Root 'target\debug\velto-gui.exe') -Destination $Destination
     }
     [pscustomobject]@{ Available = $true; Files = [string[]]$files; Reason = '' }
 }
@@ -225,12 +226,13 @@ class WindowsFixture(unittest.TestCase):
                 shutil.copy2(helper, self.root / "tools")
         (self.root / "tools/Velto-Bridge.ps1").write_text(BRIDGE, encoding="ascii")
         (self.root / "Cargo.toml").write_text("[workspace]\n", encoding="ascii")
-        for member, package in CARGO_PACKAGES.values():
+        for field, (member, package) in CARGO_PACKAGES.items():
             source = self.root / member
             (source / "src").mkdir(parents=True)
             (source / "src/main.rs").touch()
             (source / "Cargo.toml").write_text(
-                f'[package]\nname = "{package}"\nversion = "0.1.0"\n', encoding="ascii",
+                f'[package]\nname = "{package}"\nversion = "0.1.0"\n'
+                f'[[bin]]\nname = "{PROGRAMS[field]}"\npath = "src/main.rs"\n', encoding="ascii",
             )
         (self.root / "driver.ps1").write_text(DRIVER, encoding="ascii")
         shutil.copy2(self.stubs[CURSOR_BUILD["id"]], self.cargo)
@@ -285,7 +287,7 @@ class WindowsFixture(unittest.TestCase):
             [str(self.powershell), "-NoLogo", "-NoProfile", "-NonInteractive",
              "-ExecutionPolicy", "Bypass", "-File", str(self.root / "driver.ps1"), mode],
             cwd=self.caller, env=env, capture_output=True, text=True, errors="replace",
-            # Deployment checks all three binaries both before and after copying.
+            # Deployment checks all four binaries both before and after copying.
             timeout=90, creationflags=subprocess.CREATE_NO_WINDOW,
         )
 
@@ -432,8 +434,8 @@ class LauncherTests(WindowsFixture):
                 result = self.run_powershell("deploy")
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 if failure == "mixed staging":
-                    self.assertEqual((self.selected / "velto-ui.exe").read_bytes(),
-                                     (self.stale / "velto-ui.exe").read_bytes())
+                    self.assertEqual((self.selected / "velto-gui.exe").read_bytes(),
+                                     (self.stale / "velto-gui.exe").read_bytes())
                 self.assertEqual(self.deployment(), files)
                 self.assertEqual(self.resolve("reuse", STALE_BUILD), previous)
         self.cargo_calls(3)
@@ -442,7 +444,7 @@ class LauncherTests(WindowsFixture):
         self.resolve("deploy")
         for failure in ("mixed", "missing"):
             with self.subTest(failure=failure):
-                gui = self.use / "velto-ui.exe"
+                gui = self.use / "velto-gui.exe"
                 if failure == "mixed":
                     shutil.copy2(self.stale / gui.name, gui)
                 else:
@@ -503,7 +505,7 @@ function Assert-VeltoPortState { param($State, $Port, $BuildId) }
         self.assertFalse((self.root / "readiness-receipt").exists())
 
     def test_launcher_refuses_mixed_binary_identities(self):
-        shutil.copy2(self.stale / "velto-ui.exe", self.selected)
+        shutil.copy2(self.stale / "velto-gui.exe", self.selected)
         self.assert_launcher_refused(
             r"(?i)mismatch|different build|same build|inconsistent|does not match",
         )

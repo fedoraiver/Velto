@@ -28,11 +28,14 @@ class GuiBenchmarkTests(unittest.TestCase):
     @patch("gui_benchmark.subprocess.run")
     def test_only_the_current_ui_artifact_is_used(self, run):
         artifact = {"reason": "compiler-artifact", "profile": {"test": True},
-                    "target": {"name": "velto-ui", "src_path": str(gui.ROOT / "ui/src/main.rs")},
+                    "target": {"name": "velto-gui", "src_path": str(gui.ROOT / "ui/src/main.rs")},
                     "executable": "current"}
-        other = dict(artifact, target={"name": "velto-ui", "src_path": str(Path("other.rs"))})
+        other = dict(artifact, target={"name": "velto-gui", "src_path": str(Path("other.rs"))})
         run.return_value.stdout = "\n".join(map(json.dumps, [other, artifact]))
         self.assertEqual(gui.build()[0], "current")
+        args = run.call_args.args[0]
+        self.assertEqual(args[args.index("-p") + 1], "velto-ui")
+        self.assertEqual(args[args.index("--bin") + 1], "velto-gui")
         self.assertEqual(run.call_args.kwargs["env"]["CARGO_BUILD_BUILD_DIR"], str(gui.BUILD))
         run.return_value.stdout = json.dumps(other)
         with self.assertRaises(ValueError):

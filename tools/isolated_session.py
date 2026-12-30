@@ -92,11 +92,18 @@ def debug_directory():
 
 BIN = debug_directory()
 EXE = ".exe" if os.name == "nt" else ""
+PACKAGE_BINS = {
+    "velto-ui": "velto-gui",
+    "velto-engine": "velto-engine",
+    "velto": "velto-cli",
+    "velto-manager": "velto-manager",
+}
 
 
 @cache
-def test_programs(packages=("velto-ui", "velto-engine", "velto")):
-    """Compile once, then use only test binaries reported by this Cargo invocation."""
+def test_programs(packages=tuple(PACKAGE_BINS)):
+    """Return test executables by package, using this invocation's binary targets."""
+    targets = {PACKAGE_BINS[package]: package for package in packages}
     result = subprocess.run(
         ["cargo", "test", "--locked", "--no-run", "--bins", "-j", "1",
          *(arg for package in packages for arg in ("-p", package)),
@@ -107,7 +114,9 @@ def test_programs(packages=("velto-ui", "velto-engine", "velto")):
     for line in result.stdout.splitlines():
         item = json.loads(line)
         if item["reason"] == "compiler-artifact" and item["profile"]["test"] and item["executable"]:
-            programs[item["target"]["name"]] = item["executable"]
+            target = item["target"]
+            if "bin" in target["kind"] and target["name"] in targets:
+                programs[targets[target["name"]]] = item["executable"]
     if missing := set(packages) - programs.keys():
         raise RuntimeError(f"Missing test programs: {sorted(missing)}")
     return programs
@@ -134,7 +143,7 @@ def session(path, *, actions=None, vst3_dirs=(), clap_dirs=(), vst2_dirs=(), med
         probe.bind(("127.0.0.1", 0))
         port = str(probe.getsockname()[1])
     args = ["--port", port]
-    client = [BIN / ("velto" + EXE), *args]
+    client = [BIN / ("velto-cli" + EXE), *args]
 
     def cli(op, *, success=True, **fields):
         call = subprocess.run([*client, op, "-"], input=json.dumps(fields),
