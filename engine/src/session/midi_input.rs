@@ -31,6 +31,10 @@ impl Session {
     }
 
     pub(super) fn ensure_input(&mut self) -> Outcome<()> {
+        self.ensure_live_output(true)
+    }
+
+    pub(super) fn ensure_live_output(&mut self, reconcile_hosts: bool) -> Outcome<()> {
         if self.audio.is_none() {
             let project = self
                 .doc
@@ -42,7 +46,11 @@ impl Session {
                 self.provider
                     .output(&self.state.devices.settings)
                     .and_then(|mut audio| {
-                        self.hosts.reconcile_rate(audio.sample_rate());
+                        // Editor activity may only use the existing generation.
+                        // Let prepare reject a rate mismatch without retiring it.
+                        if reconcile_hosts {
+                            self.hosts.reconcile_rate(audio.sample_rate());
+                        }
                         self.state.audio_error = audio.update_hosted(
                             project,
                             &self.state,

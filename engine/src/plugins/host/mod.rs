@@ -17,11 +17,17 @@ use std::{sync::atomic::Ordering, thread::JoinHandle};
 mod bridge;
 mod buses;
 mod mapped;
+#[cfg(all(windows, target_arch = "x86_64", not(test)))]
+#[path = "worker/mouse.rs"]
+mod mouse;
 pub(crate) use mapped::{MappingTarget, WindowField, same_normalized};
 pub(crate) mod offline;
 mod placement;
 pub(crate) use placement::{EditorDesktop, EditorPlacement};
 mod plan;
+#[path = "worker/pointer.rs"]
+mod pointer;
+pub(crate) use pointer::EditorActivity;
 mod recovery;
 use buses::Buses;
 mod schedule;
@@ -234,6 +240,12 @@ struct Info {
     history: bool,
 }
 
+impl Info {
+    fn open_instrument(&self) -> bool {
+        self.instrument && self.editor_supported && self.editor_open
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Gesture {
@@ -252,6 +264,16 @@ struct Chain {
 }
 
 impl Chain {
+    fn accepts_editor_preview(
+        &self,
+        info: &Info,
+        approved: bool,
+        p: &Project,
+        states: &Index,
+    ) -> bool {
+        approved && info.open_instrument() && self.current(p, states)
+    }
+
     fn check_available(&self) -> Result<(), String> {
         for format in [PluginFormat::Vst3, PluginFormat::Clap, PluginFormat::Vst2] {
             if self.devices.iter().any(|d| d.format == format) {
@@ -338,6 +360,29 @@ struct Fallback {
 }
 
 impl Group {
+    fn editor_activity(&self, project: &Project, states: &Index) -> EditorActivity {
+        // The mapping belongs to this generation only. Wait for the open
+        // reply, then require its actual approval and the current placement.
+        let worker = &self.worker;
+        if worker.opening == Some(0) {
+            return EditorActivity::Idle;
+        }
+        let activity = worker.map.editor_signal().take();
+        if activity != EditorActivity::Idle
+            && self.ready()
+            && self.chain.accepts_editor_preview(
+                &worker.infos[0],
+                worker.approved_views.first() == Some(&true),
+                project,
+                states,
+            )
+        {
+            activity
+        } else {
+            EditorActivity::Idle
+        }
+    }
+
     fn fallback(&self) -> Option<Fallback> {
         Some(Fallback {
             generation: self.generation,
@@ -938,6 +983,17 @@ impl Hosts {
             Ok(g) => self.groups.push(g),
             Err(e) => self.error = Some(HostError::Startup(e)),
         }
+    }
+
+    pub(crate) fn take_editor_activity(&self, project: &Project, states: &Index) -> EditorActivity {
+        if self.offline.is_some() {
+            return EditorActivity::Idle;
+        }
+        self.groups
+            .iter()
+            .map(|group| group.editor_activity(project, states))
+            .max()
+            .unwrap_or_default()
     }
 
     pub(crate) fn poll(&mut self, p: &Project) -> bool {

@@ -193,6 +193,15 @@ impl Rack {
             .map_err(str::to_owned)
     }
 
+    pub(in super::super) fn instrument_frame(
+        &self,
+    ) -> Option<windows_sys::Win32::Foundation::HWND> {
+        if self.placements.first()?.hidden() {
+            return None;
+        }
+        placement::frame(self.instances.first()?)
+    }
+
     pub(in super::super) fn pump(&mut self, placement_failures: &mut [bool]) {
         if let Some(bridge) = &self.bridge {
             bridge.pump();

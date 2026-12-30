@@ -5,7 +5,7 @@ use crate::model::plugins::PluginFormat;
 use crate::{
     api::PluginEditorAction,
     i18n::Lang,
-    plugins::host::{EditorPlacement, LocalDecision, SaveMode},
+    plugins::host::{EditorActivity, EditorPlacement, LocalDecision, SaveMode},
 };
 use serde_json::{Value, json};
 use std::thread;
@@ -341,7 +341,36 @@ impl Session {
         )
     }
 
+    fn poll_editor_preview(&mut self) {
+        let Some(project) = &self.doc.project else {
+            return;
+        };
+        let activity = self
+            .hosts
+            .take_editor_activity(project, &self.plugins.index);
+        if activity == EditorActivity::Idle
+            || self.state.playing
+            || self.doc.error.is_some()
+            || (activity == EditorActivity::Renew && self.audio.is_none())
+            || !self.realtime.can_auto_connect()
+        {
+            return;
+        }
+        // A press may acquire the normal output lease. A captured hold or
+        // release must never retry a failed open or undo an explicit handoff.
+        if self.ensure_live_output(false).is_ok()
+            && let Some(audio) = self.audio.as_ref()
+        {
+            audio.wake_editor();
+        }
+    }
+
     pub(super) fn poll_plugin_editor(&mut self) {
+        self.poll_editor_requests();
+        self.poll_editor_preview();
+    }
+
+    fn poll_editor_requests(&mut self) {
         if let Some(opening) = self.editors.opening.as_ref() {
             let t = &opening.target;
             if self.hosts.opening_editor(&t.instance, t.generation) {

@@ -33,6 +33,18 @@ impl Clock {
         }
     }
 
+    fn span(
+        &self,
+        clock: Option<StripClock>,
+        offset: usize,
+        latency: usize,
+        frames: usize,
+    ) -> (u64, bool, usize) {
+        clock.map_or((self.stopped, false, frames), |c| {
+            c.span(offset, latency, frames)
+        })
+    }
+
     fn fragment(
         &self,
         packet: &mut Packet,
@@ -49,9 +61,7 @@ impl Clock {
             b.cycle_end = end;
         }
         for (stage, delay) in schedule.delays().enumerate() {
-            let (frame, playing, n) = clock.map_or((self.stopped, false, frames), |c| {
-                c.span(offset, arrival + delay, frames)
-            });
+            let (frame, playing, n) = self.span(clock, offset, arrival + delay, frames);
             frames = n;
             if playing {
                 // Frame zero always starts a segment. Each delayed input can
@@ -214,6 +224,29 @@ const VOICES: usize = MAX_VOICES + live::POLYPHONY;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_preview_holds_the_project_clock_across_delayed_stages() {
+        let project = crate::format::parse(
+            "velto 1\ntitle \"Stopped\"\ntempo 120\nmeter 4/4\nbars 3\ntrack a \"A\"\nend\nfinish",
+        )
+        .unwrap();
+        let host = Clock::new(
+            project,
+            &Status {
+                beat: 3.,
+                ..Default::default()
+            },
+            48_000.,
+        );
+        for (offset, latency, frames) in [(0, 0, 128), (64, 1024, 64), (0, 2048, 7)] {
+            let (frame, playing, n) = host.span(None, offset, latency, frames);
+            let context = host.context(frame, playing);
+            assert_eq!(n, frames);
+            assert_eq!((context.project, context.playing), (72_000, 0));
+            assert_eq!(context.quarter, 3.);
+        }
+    }
 
     #[test]
     fn host_note_metadata_distinguishes_live_and_arranged_attacks_across_fragments() {

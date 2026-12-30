@@ -76,7 +76,7 @@ fn find_studio(pid: u32) -> Option<HWND> {
     (ok != 0 && !search.window.is_null()).then_some(search.window)
 }
 
-fn frame(instance: &Instance) -> Option<HWND> {
+pub(super) fn frame(instance: &Instance) -> Option<HWND> {
     let (window, expected) = match instance {
         Instance::Vst2(i) => (i.editor_window(), "Velto.VST2.Frame"),
         Instance::Vst3(i) => (i.editor_window(0, 0), "Velto.VST3.Frame"),

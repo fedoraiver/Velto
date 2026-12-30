@@ -2,6 +2,7 @@
 pub(crate) mod capture;
 mod controls;
 pub(crate) mod devices;
+mod drain;
 pub(crate) mod export_format;
 mod graph;
 #[cfg(test)]
@@ -16,7 +17,10 @@ use crate::model::devices::StreamInfo;
 use crate::model::{Project, Routing, Sound, Status};
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use triple_buffer::{Input, Output, TripleBuffer, triple_buffer};
 
 const MAX_VOICES: usize = 64;
@@ -122,7 +126,7 @@ struct Playback {
     media_warning: Option<String>,
     input_frame: u64,
     latency: usize,
-    live_tail: usize,
+    drain: drain::Drain,
     host_tail: usize,
     frame: u64,
     length: u64,
@@ -209,7 +213,7 @@ impl Playback {
             media_warning: media.warning,
             input_frame: frame,
             latency,
-            live_tail: 0,
+            drain: drain::Drain::default(),
             host_tail: 0,
             frame,
             length,
@@ -276,11 +280,11 @@ impl Playback {
         while self.playing && !out.is_empty() {
             let frames = (self.loop_end - self.frame).min(BLOCK as u64) as usize;
             let (part, rest) = out.split_at_mut(frames.min(out.len()));
-            if live.as_ref().is_some_and(|v| v.active()) {
-                self.live_tail = self.latency + self.host_tail;
-            } else {
-                self.live_tail = self.live_tail.saturating_sub(part.len());
-            }
+            self.drain.schedule(
+                part.len(),
+                live.as_ref().is_some_and(|v| v.active()),
+                self.latency + self.host_tail,
+            );
             self.feed(rate, part, live.as_deref_mut());
             self.frame += part.len() as u64;
             if self.frame == self.loop_end {
@@ -289,22 +293,16 @@ impl Playback {
                     self.wraps = self.wraps.saturating_add(1);
                 } else {
                     self.playing = false;
-                    self.live_tail = self.live_tail.max(self.host_tail);
+                    self.drain.remaining = self.drain.remaining.max(self.host_tail);
                 }
             }
             out = rest;
         }
-        if let Some(voices) = live.filter(|v| v.active() || self.live_tail > 0) {
+        if let Some(voices) = live {
             for part in out.chunks_mut(BLOCK) {
-                let active = voices.active();
-                let frames = if active {
-                    self.live_tail = self.latency + self.host_tail;
-                    part.len()
-                } else {
-                    let remaining = self.live_tail.min(part.len());
-                    self.live_tail -= remaining;
-                    remaining
-                };
+                let frames =
+                    self.drain
+                        .schedule(part.len(), voices.active(), self.latency + self.host_tail);
                 if frames != 0 {
                     self.graph
                         .render(None, rate, &mut part[..frames], Some(voices));
@@ -334,13 +332,14 @@ struct Report {
     playing: bool,
     active: bool,
     live_events: u64,
+    editor_events: u64,
     peaks: Stereo,
     tracks: Vec<Stereo>,
 }
 
 impl Report {
-    fn draining(&self, published: u64) -> bool {
-        self.live_events != published || self.active
+    fn draining(&self, published: u64, editor_events: u64) -> bool {
+        self.live_events != published || self.editor_events != editor_events || self.active
     }
 }
 
@@ -352,22 +351,27 @@ fn idle_output_waits_for_the_last_live_event_and_its_tail() {
         playing: false,
         active: false,
         live_events: 0,
+        editor_events: 0,
         peaks: [0.; 2],
         tracks: vec![],
     };
-    assert!(!report.draining(0));
+    assert!(!report.draining(0, 0));
+    assert!(report.draining(0, 1));
+    report.editor_events = 1;
+    assert!(!report.draining(0, 1));
     // A press and release were published between successive reports.
-    assert!(report.draining(2));
+    assert!(report.draining(2, 1));
     report.live_events = 2;
     report.active = true;
-    assert!(report.draining(2));
+    assert!(report.draining(2, 1));
     report.active = false;
-    assert!(!report.draining(2));
+    assert!(!report.draining(2, 1));
 }
 
 struct Plan {
     playback: Playback,
     reports: Input<Report>,
+    editor_events: Option<Arc<AtomicU64>>,
 }
 
 /// The device swaps plans only before a block. Crossfade hot edits and seeks
@@ -395,7 +399,12 @@ impl Device {
             let release = (-6. * count as f32 / rate as f32).exp();
             self.peaks = self.peaks.map(|x| x * release);
             let changed = self.plans.update();
-            let Some(Plan { playback, reports }) = self.plans.output_buffer_mut() else {
+            let Some(Plan {
+                playback,
+                reports,
+                editor_events,
+            }) = self.plans.output_buffer_mut()
+            else {
                 block.fill(T::EQUILIBRIUM);
                 continue;
             };
@@ -404,6 +413,14 @@ impl Device {
                 self.fade = if self.last == [0.; 2] { 0. } else { 1. };
             }
             self.live.begin_block(&playback.graph, changed, rate);
+            if let Some(issued) = editor_events {
+                playback.drain.observe(
+                    issued.load(Ordering::Acquire),
+                    rate as usize,
+                    playback.latency,
+                    playback.host_tail,
+                );
+            }
             playback.mix(rate, &mut self.buffer[..count], Some(&mut self.live));
             for (frame, &new) in block.chunks_exact_mut(channels).zip(&self.buffer) {
                 self.fade = (self.fade - 1. / (rate as f32 * 0.004)).max(0.);
@@ -425,7 +442,8 @@ impl Device {
             report.wraps = playback.wraps;
             report.playing = playback.playing;
             report.live_events = self.live.received;
-            report.active = playback.playing || playback.live_tail > 0 || self.live.active();
+            report.editor_events = playback.drain.editor_events;
+            report.active = playback.playing || playback.drain.remaining > 0 || self.live.active();
             report.peaks = if report.active { self.peaks } else { [0.; 2] };
             report.tracks.copy_from_slice(playback.graph.peaks());
             reports.publish();
@@ -437,6 +455,7 @@ pub struct Audio {
     _stream: Option<cpal::Stream>,
     plans: Input<Option<Plan>>,
     reports: Option<Output<Report>>,
+    editor_events: Option<Arc<AtomicU64>>,
     wraps: u64,
     pub(crate) live: live::Input,
     stats: Arc<devices::Stats>,
@@ -454,6 +473,7 @@ impl Audio {
             _stream: None,
             plans,
             reports: None,
+            editor_events: None,
             wraps: 0,
             live,
             stats: Arc::default(),
@@ -554,6 +574,12 @@ impl Audio {
             media::Input::Preview(pool),
             plan.as_ref(),
         )?;
+        // Scope the notification and its acknowledgement to this published
+        // plan. An old worker cannot keep a replacement graph awake.
+        self.editor_events = plan
+            .as_ref()
+            .filter(|plan| plan.endpoints.values().any(|e| e.instrument))
+            .map(|_| Arc::new(AtomicU64::new(0)));
         if let Some(plan) = plan {
             playback.host_tail = plan.tail_frames.min(30 * self.sample_rate() as usize);
             playback.graph.attach(plan, state, self.rate);
@@ -569,18 +595,33 @@ impl Audio {
             playing: playback.playing,
             active: playback.playing,
             live_events: 0,
+            editor_events: 0,
             peaks: [0.; 2],
             tracks: vec![[0.; 2]; p.tracks.len()],
         });
         self.reports = Some(reader);
-        self.plans.write(Some(Plan { playback, reports }));
+        self.plans.write(Some(Plan {
+            playback,
+            reports,
+            editor_events: self.editor_events.clone(),
+        }));
         Ok(warning)
     }
 
+    pub(crate) fn wake_editor(&self) {
+        if let Some(issued) = &self.editor_events {
+            issued.fetch_add(1, Ordering::Release);
+        }
+    }
+
     pub(crate) fn draining(&mut self) -> bool {
+        let editor_events = self
+            .editor_events
+            .as_ref()
+            .map_or(0, |v| v.load(Ordering::Relaxed));
         self.reports
             .as_mut()
-            .is_some_and(|reader| reader.read().draining(self.live.published))
+            .is_some_and(|reader| reader.read().draining(self.live.published, editor_events))
     }
 
     pub fn refresh(&mut self, status: &mut Status, project: &Project) -> u64 {

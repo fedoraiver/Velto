@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u32 = 12;
+const VERSION: u32 = 13;
 const LIMIT: usize = 1024 * 1024;
 // Module initialization and construction of the native view can each start
 // an entire sampler. Keep the normal control deadline for a responsive rack.
@@ -712,6 +712,10 @@ impl Worker {
         if !self.can_open() || !self.infos.get(index).is_some_and(|v| !v.editor_open) {
             return Err("The plugin is busy or its editor is already open".into());
         }
+        if index == 0 {
+            // A close and reopen can share the same worker generation.
+            self.map.editor_signal().take();
+        }
         self.send(
             Call::Editor {
                 index,
@@ -959,6 +963,8 @@ fn serve() -> io::Result<()> {
         }
         let result = (|| {
             let mut accepted = true;
+            #[cfg(not(test))]
+            let mut mouse = super::mouse::Observer::default();
             let mut placement_failures = vec![false; devices.len()];
             let mut observe = false;
             let mut capture: Option<(usize, SaveMode)> = None;
@@ -1016,6 +1022,11 @@ fn serve() -> io::Result<()> {
                         gesture,
                     })
                 });
+                #[cfg(not(test))]
+                let instrument_open = !offline
+                    && reply
+                        .as_ref()
+                        .is_ok_and(|r| r.infos.first().is_some_and(Info::open_instrument));
                 write_frame(&mut output, &(&token, &reply))?;
                 if token.seq == 0
                     && !offline
@@ -1037,7 +1048,17 @@ fn serve() -> io::Result<()> {
                 }
                 token.seq += 1;
                 let ((request, call), state) = loop {
+                    #[cfg(not(test))]
+                    mouse.target(if instrument_open {
+                        rack.instrument_frame()
+                    } else {
+                        None
+                    });
                     rack.pump(&mut placement_failures);
+                    #[cfg(not(test))]
+                    if instrument_open {
+                        map.editor_signal().publish(mouse.poll());
+                    }
                     match rx.recv_timeout(Duration::from_millis(5)) {
                         Ok(pair) => break pair,
                         Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),

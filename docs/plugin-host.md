@@ -2,7 +2,7 @@
 
 English | [中文](plugin-host.zh.md)
 
-Velto uses [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html) behind a small C ABI inside a Windows x64 Rust worker. The optional VST3 bridge uses C ABI 6 and requires the additional `velto_vst3_editor_window_v1` export. [Private worker IPC version 12](../engine/src/plugins/host/ipc.rs) carries editor placement updates, checks the shared memory size before opening the mapping and supports [mapped parameter reads and staged edits](adapters.md). The built-in [CLAP host](../engine/src/plugins/host/clap/mod.rs) uses the [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h) directly. Only groups that include VST3 need the bridge. The Windows x64 worker hosts VST2 directly in Rust. Real plugins, audio and exports remain unverified.
+Velto uses [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html) behind a small C ABI inside a Windows x64 Rust worker. The optional VST3 bridge uses C ABI 6 and requires the additional `velto_vst3_editor_window_v1` export. [Private worker IPC version 13](../engine/src/plugins/host/ipc.rs) carries editor placement updates and instrument preview requests, checks the shared memory size before opening the mapping and supports [mapped parameter reads and staged edits](adapters.md). The built-in [CLAP host](../engine/src/plugins/host/clap/mod.rs) uses the [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h) directly. Only groups that include VST3 need the bridge. The Windows x64 worker hosts VST2 directly in Rust. Real plugins, audio and exports remain unverified.
 
 ## Start and stop a native chain
 
@@ -56,6 +56,10 @@ Compare the following totals on the same `hosts[]` group across two reports with
 | `late_output_frames` | These output frames were unavailable at their deadline. The graph substitutes silence for missing instrument output. The group's `latency_frames` is the sum of native delays plus `pipeline_frames` (1,024 frames). Late frames do not add to that delay. |
 
 For a short live tap released normally before its first processing fragment, Velto keeps the note-on for that fragment and schedules the release in the next one, even with transport stopped. Explicit cancellation can discard a pending attack. After the last key release, an idle foreground stream waits for the callback to consume pending events and drain the tail before closing. An explicit device handoff still releases the stream.
+
+A click inside a running instrument’s native editor can wake the output while transport is stopped. This applies to embedded and separate windows in a foreground or realtime session. The worker observes left mouse presses on its own window thread. Any control can trigger a short processing window, including controls that make no sound. Opening or hovering over the editor alone leaves the output idle.
+
+The plug-in decides whether to audition a note. Velto keeps the playhead still and sends no MIDI for the click, so `queued_live_note_ons` can stay unchanged. The preview follows the existing output routes. Allow for device startup, path latency and at least two seconds of processing, or the reported tail up to 30 seconds if longer. A captured press can renew the window for up to 30 seconds. Check the plug-in’s own preview settings and output bus if the on-screen keys remain silent.
 
 ## Use a VST2 device
 

@@ -2,7 +2,7 @@
 
 [English](plugin-host.md) | 中文
 
-Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。可选的 VST3 桥接库使用 C ABI 6，另须导出 `velto_vst3_editor_window_v1`。[工作进程私有 IPC 协议第 12 版](../engine/src/plugins/host/ipc.rs)传递编辑器定位更新，在打开映射前核对共享内存大小，并支持[映射参数读取与暂存编辑](adapters.zh.md)。内置 [CLAP 宿主](../engine/src/plugins/host/clap/mod.rs)直接使用 [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。只有包含 VST3 的插件组需要桥接库。Windows x64 工作进程通过 Rust 直接托管 VST2。真实插件、音频与实际导出尚未验证。
+Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。可选的 VST3 桥接库使用 C ABI 6，另须导出 `velto_vst3_editor_window_v1`。[工作进程私有 IPC 协议第 13 版](../engine/src/plugins/host/ipc.rs)传递编辑器定位更新和乐器试听请求，在打开映射前核对共享内存大小，并支持[映射参数读取与暂存编辑](adapters.zh.md)。内置 [CLAP 宿主](../engine/src/plugins/host/clap/mod.rs)直接使用 [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。只有包含 VST3 的插件组需要桥接库。Windows x64 工作进程通过 Rust 直接托管 VST2。真实插件、音频与实际导出尚未验证。
 
 ## 启动和停止原生插件链
 
@@ -56,6 +56,10 @@ Velto 最多等待 120 秒让工作进程加载插件，打开原生编辑器另
 | `late_output_frames` | 这些输出帧在截止时仍不可用。处理图会用静音补齐缺失的乐器输出。宿主组的 `latency_frames` 等于各插件原生延迟之和加上 `pipeline_frames`（1,024 帧）。迟到的帧数不会计入该延迟。 |
 
 实时输入短音时，若在首个处理片段前已正常松键，Velto 会在该片段保留起音，在下一片段安排释放，停播时也一样。显式取消可能丢弃尚未处理的起音。松开最后一个键后，空闲的前台输出流会等回调处理完剩余事件和尾音再关闭。显式移交设备时仍会释放输出流。
+
+停播时，点击运行中乐器的原生编辑器内部可以唤醒输出。此功能适用于前台或实时会话中的内嵌窗口和独立窗口。工作进程只在自己的窗口线程上观察鼠标左键按下事件。点击任何控件都可能触发短时处理，包括本身不会发声的控件。仅打开编辑器或将鼠标悬停在上面不会唤醒输出。
+
+是否试听音符由插件决定。Velto 保持播放头不动，不会因点击而发送 MIDI，因此 `queued_live_note_ons` 可能保持不变。试听沿用现有输出路由。除设备启动时间和路径延迟外，处理时长至少为两秒。若插件报告的尾音更长，则按尾音时长处理，最长 30 秒。按住鼠标且编辑器保持鼠标捕获时，可在 30 秒内持续延长处理时间。若屏幕琴键仍然无声，请核对插件自身的试听设置和输出总线。
 
 ## 使用 VST2 设备
 

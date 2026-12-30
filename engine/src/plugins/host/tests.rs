@@ -277,6 +277,35 @@ fn vst2_output_sixteen_is_isolated_and_rejects_sidechains_and_foreign_state() {
 }
 
 #[test]
+fn editor_preview_requires_an_approved_current_instrument() {
+    let (mut p, catalog) = fixture();
+    let states = Index::new();
+    let chain = Hosts::default()
+        .resolve(&p, &states, &catalog, "one", true)
+        .unwrap();
+    let mut info = Info {
+        instrument: true,
+        editor_supported: true,
+        editor_open: true,
+        ..Default::default()
+    };
+    assert!(chain.accepts_editor_preview(&info, true, &p, &states));
+    assert!(!chain.accepts_editor_preview(&info, false, &p, &states));
+    info.editor_open = false;
+    assert!(!chain.accepts_editor_preview(&info, true, &p, &states));
+    info.editor_open = true;
+    info.instrument = false;
+    assert!(!chain.accepts_editor_preview(&info, true, &p, &states));
+    info.instrument = true;
+    p.tracks[0].inserts[0].device.as_mut().unwrap().bypassed = true;
+    assert!(!chain.accepts_editor_preview(&info, true, &p, &states));
+    let device = p.tracks[0].inserts[0].device.as_mut().unwrap();
+    device.bypassed = false;
+    device.instance_id = "replacement".into();
+    assert!(!chain.accepts_editor_preview(&info, true, &p, &states));
+}
+
+#[test]
 fn catalog_and_layout_cannot_approve_a_chain_or_replace_an_instance() {
     let (mut p, catalog) = fixture();
     let index = Index::new();

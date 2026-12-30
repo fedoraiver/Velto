@@ -210,6 +210,7 @@ struct Shared {
     outputs: Ring<OUTPUT_BYTES>,
     plan: AtomicU64,
     fault: AtomicU32,
+    editor: super::pointer::Signal,
 }
 
 pub(super) struct Mapping {
@@ -303,6 +304,10 @@ impl Mapping {
 
     pub(super) fn healthy(&self) -> bool {
         self.active.load(Acquire) && self.data().fault.load(Acquire) == 0
+    }
+
+    pub(super) fn editor_signal(&self) -> &super::pointer::Signal {
+        &self.data().editor
     }
 
     pub(super) fn fail(&self) {
