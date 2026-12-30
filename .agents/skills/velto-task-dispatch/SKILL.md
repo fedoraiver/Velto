@@ -79,6 +79,8 @@ Read every completion report with `t3_thread_read`. Check each delivery against 
 
 For breaking changes, the lead coordinates updates to all affected callers, tests, examples, and bilingual documentation in the same integration. Search for obsolete names and verify that parallel branches have not reintroduced the old interface.
 
+For parallel development, schedule one build and test pass for the whole batch. Workers add regression cases and run scoped static and formatting checks as they work. Once all development tasks in the batch have delivered, the lead integrates their changes, connects shared interfaces and callers, then builds and runs the permitted tests together. Avoid repeating the workspace build for each delivery. After a failure, rerun the affected checks and rebuild any changed targets. Follow any explicit user request for earlier verification.
+
 Build after source changes. Run permitted regressions on the integrated result. Confirm filters selected the intended cases and distinguish skipped assertions from executed checks. For silent-only work use static checks, compilation, isolated fixtures, and approved simulations. Exclude playback, DSP, devices, real plug-ins, scanning, and rendering. Update applicable bilingual guides and postmortems, then verify section hashes.
 
 ## 8. Report and resume
