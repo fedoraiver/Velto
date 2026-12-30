@@ -56,13 +56,13 @@ function Assert-VeltoBridgeImage {
         $stream.Position = (Get-VeltoBridgeOffset $exports $length) + 20
         $functions = $reader.ReadUInt32()
         $names = $reader.ReadUInt32()
-        if (!$functions -or $functions -gt 65536 -or $names -lt 3 -or $names -gt 4096) {
+        if (!$functions -or $functions -gt 65536 -or $names -lt 4 -or $names -gt 4096) {
             throw 'Invalid bridge export counts.'
         }
         $addresses = Get-VeltoBridgeOffset $reader.ReadUInt32() (4 * $functions)
         $pointers = Get-VeltoBridgeOffset $reader.ReadUInt32() (4 * $names)
         $ordinals = Get-VeltoBridgeOffset $reader.ReadUInt32() (2 * $names)
-        $required = @('velto_vst3_api', 'velto_vst3_abi_6', 'velto_vst3_editor_window_v1')
+        $required = @('velto_vst3_api', 'velto_vst3_abi_6', 'velto_vst3_editor_window_v1', 'velto_vst3_editor_scale_v1')
         $nameLimit = ($required | Measure-Object -Property Length -Maximum).Maximum + 1
         for ($i = 0; $i -lt $names; $i++) {
             $stream.Position = $pointers + 4 * $i

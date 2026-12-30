@@ -35,22 +35,26 @@ function New-BridgeFixture([string] $Path, [int] $Version = 1) {
         Set-FixtureDword ($section + 20) (0x200 * ($i + 1))
     }
     Set-FixtureDword 0x1d4 0x60000020
-    Set-FixtureDword 0x214 3
-    Set-FixtureDword 0x218 3
+    Set-FixtureDword 0x214 4
+    Set-FixtureDword 0x218 4
     Set-FixtureDword 0x21c 0x1040
-    Set-FixtureDword 0x220 0x104c
-    Set-FixtureDword 0x224 0x1058
+    Set-FixtureDword 0x220 0x1050
+    Set-FixtureDword 0x224 0x1100
     Set-FixtureDword 0x240 0x2000
     Set-FixtureDword 0x244 0x2010
     Set-FixtureDword 0x248 0x2020
-    Set-FixtureDword 0x24c 0x1060
-    Set-FixtureDword 0x250 0x1080
-    Set-FixtureDword 0x254 0x10a0
-    Set-FixtureWord 0x25a 1
-    Set-FixtureWord 0x25c 2
+    Set-FixtureDword 0x24c 0x2030
+    Set-FixtureDword 0x250 0x1060
+    Set-FixtureDword 0x254 0x1080
+    Set-FixtureDword 0x258 0x10a0
+    Set-FixtureDword 0x25c 0x10c0
+    Set-FixtureWord 0x302 1
+    Set-FixtureWord 0x304 2
+    Set-FixtureWord 0x306 3
     [Text.Encoding]::ASCII.GetBytes('velto_vst3_abi_6').CopyTo($bytes, 0x260)
     [Text.Encoding]::ASCII.GetBytes('velto_vst3_api').CopyTo($bytes, 0x280)
     [Text.Encoding]::ASCII.GetBytes('velto_vst3_editor_window_v1').CopyTo($bytes, 0x2a0)
+    [Text.Encoding]::ASCII.GetBytes('velto_vst3_editor_scale_v1').CopyTo($bytes, 0x2c0)
     $bytes[0x500] = $Version
     [IO.File]::WriteAllBytes($Path, $bytes)
 }
@@ -153,7 +157,8 @@ try {
     # forwarder, data instead of code, old ABI, suffixed name and missing API.
     foreach ($change in @(
         @(0x84, 0x4c), @(0x99, 1), @(0x97, 0), @(0x10b, 255), @(0x21b, 255),
-        @(0x25c, 3), @(0x2a0, 88), @(0x241, 0x10), @(0x1d7, 0x40), @(0x26f, 53), @(0x270, 65), @(0x280, 86)
+        @(0x218, 3), @(0x304, 4), @(0x306, 4), @(0x2a0, 88), @(0x2c0, 88), @(0x24d, 0x10),
+        @(0x241, 0x10), @(0x1d7, 0x40), @(0x26f, 53), @(0x270, 65), @(0x280, 86)
     )) {
         $bad = $original.Clone()
         $bad[$change[0]] = $change[1]
