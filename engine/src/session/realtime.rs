@@ -264,6 +264,11 @@ impl Session {
         {
             return;
         }
+        self.release_idle_output();
+        self.realtime.lease = None;
+    }
+
+    pub(super) fn release_idle_output(&mut self) {
         // Only a negotiated output owns a stream. A standalone live input
         // queue without an endpoint has no device to close.
         if self.state.devices.output.is_some()
@@ -274,7 +279,6 @@ impl Session {
             self.state.peaks = [0.; 2];
             self.state.track_peaks.clear();
         }
-        self.realtime.lease = None;
     }
 
     pub(super) fn check_realtime_command(&self, command: &Command) -> Outcome<()> {

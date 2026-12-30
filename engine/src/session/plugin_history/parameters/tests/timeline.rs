@@ -33,7 +33,7 @@ impl Peer {
         stream.set_nodelay(true).unwrap();
         let (tx, calls) = mpsc::sync_channel(1);
         let server = listener.accept().unwrap().0;
-        let worker = thread::spawn(move || client(server, &tx, id));
+        let worker = thread::spawn(move || client(server, &tx, id, &Default::default()));
         let mut request = format!("ws://{addr}{ENDPOINT}")
             .into_client_request()
             .unwrap();

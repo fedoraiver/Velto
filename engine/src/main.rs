@@ -1,3 +1,4 @@
+mod admission;
 mod api;
 mod audio;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -87,7 +88,12 @@ impl Drop for Connection<'_> {
     }
 }
 
-fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>, id: u64) {
+fn client(
+    stream: TcpStream,
+    tx: &mpsc::SyncSender<Call>,
+    id: u64,
+    admission: &admission::Admission,
+) {
     let timeout = Some(Duration::from_secs(30));
     let _ = stream.set_read_timeout(timeout);
     let _ = stream.set_write_timeout(timeout);
@@ -131,6 +137,9 @@ fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>, id: u64) {
     let _connection = Connection { id, tx };
     let mut live = false;
     while let Ok(message) = ws.read() {
+        let Some(_request) = admission.request() else {
+            break;
+        };
         let body = match message {
             Message::Text(text) => match serde_json::from_str(&text) {
                 Ok(request) => {
@@ -440,6 +449,8 @@ fn run() -> Result<(), String> {
             .launch_desktop(port)
             .map_err(|e| format!("Could not launch the desktop: {e}"))?;
     }
+    let admission = Arc::new(admission::Admission::default());
+    let incoming = admission.clone();
     thread::spawn(move || {
         let tx = Arc::new(tx);
         for (id, stream) in (1u64..).zip(listener.incoming().flatten()) {
@@ -447,7 +458,8 @@ fn run() -> Result<(), String> {
                 continue;
             }
             let tx = tx.clone();
-            thread::spawn(move || client(stream, &tx, id));
+            let gate = incoming.clone();
+            thread::spawn(move || client(stream, &tx, id, &gate));
         }
     });
 
@@ -463,7 +475,12 @@ fn run() -> Result<(), String> {
     // One owner serializes every read and mutation. Audio consumes prepared plans independently.
     loop {
         session.poll();
-        if session.managed_exit() {
+        // Drain disconnects before deciding who still owns the project.
+        if let Ok(call) = rx.try_recv() {
+            call.handle(&mut session);
+            continue;
+        }
+        if admission.close_if_idle(|| session.managed_exit()) {
             return Ok(());
         }
         match rx.recv_timeout(session.control_timeout()) {

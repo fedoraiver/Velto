@@ -93,6 +93,8 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 - 要请他人审核，请用 `submit_draft`。贡献者通过这种方式发布。每个提案版本固定一份文本差异。作者可更新或撤回待审草稿提案。接受前请核对具体版本。接受时不会一并发布作者后续的编辑或审核者待保存的修改。审核和关闭选项见[界面导览](studio.zh.md)。
 - 要重新开始，请查看 `can_discard_own`，再调用 `discard_draft` 并传入 `only_mine: true`。引擎会在重新载入已保存版本前再次检查。共享工作区要求调用者具备管理权限，且没有其他编辑者在线，也没有其他人的修改或保留的历史步骤。省略这项保护时，管理者可以丢弃该工作区内所有人的修改。其他工作区保留各自的草稿。
 
+受管桌面正常关闭且最后一位参与者断开后，Velto 会[检查会话](collaboration.zh.md)，确认安全便释放该工程的插件宿主和引擎。其他工程和 Manager 仍可使用。独立引擎的直连方式沿用原有生命周期。
+
 ## 本机设置
 
 在**设置 → 音频设备**中选择输入、输出、采样率、缓冲大小和通道。引擎启动的桌面可以直接准备输入、监听和[录音或切入录音](devices.zh.md)，无需启动参数。准备输入和录音均由你手动发起，系统的麦克风权限仍然生效。要向其他本机客户端开放输入，请用 `-AllowAudioInput` 或 `--allow-audio-input`。如还要开放录音，请改用 `-AllowAudioRecording` 或 `--allow-audio-recording`。

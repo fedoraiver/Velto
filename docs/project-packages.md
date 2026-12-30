@@ -75,6 +75,8 @@ If **Close project?** shows unapplied Source edits, choose **Apply to my draft**
 | **Discard my draft** | Reloads the saved version. In a shared workspace, this choice requires management rights, exclusive use and only your own edits and history. Otherwise choose **Keep shared workspace and close**. **Discard my draft and local Source edits** also drops the text in this window. Other workspaces keep their drafts. |
 | **Stay open** | Leaves the window open. This cannot retract a request already sent. |
 
+After a successful close, the engine can exit with a locally retained draft. A cancelled close, a failed save or an incomplete draft retention cannot authorize that exit. Other connected participants can keep working. See [session lifetime](collaboration.md).
+
 For a package with a temporary project ID, such as the starter Sketch, you can keep the shared workspace locally. Reopen the unchanged original file at the same path under the same Windows account. A replacement file, even a byte-for-byte copy, cannot claim that draft. Each open still gets a fresh temporary project ID and separate grants.
 
 An independent workspace requires a saved project ID to resume across sessions. Applying `persist_project_id` to the working text alone does not meet this requirement. If you want a separate project without publishing to the original, use **File → Save a copy…**. In an independent workspace, **My draft** also lets you keep your draft without closing or choose **Discard my draft… → Confirm discard**.

@@ -267,6 +267,43 @@ impl Session {
         Ok(())
     }
 
+    /// Called only after the managed owner has ruled out users, unshelved
+    /// work and pending jobs. Never grant a state write on behalf of a departed
+    /// desktop. A failed check leaves normal host polling and recovery available.
+    pub(super) fn release_idle_hosts(&mut self) -> bool {
+        if self.hosts.busy()
+            || self.editor_request_pending()
+            || self.realtime_active()
+            || self.audio.as_mut().is_some_and(|audio| audio.draining())
+        {
+            return false;
+        }
+        if self.hosts.has_live_groups() {
+            if self.doc.error.is_some()
+                || self.doc.project.is_none()
+                || self.verify_source().is_err()
+                || self
+                    .shared_workspace()
+                    .is_some_and(|w| w.verify_original().is_err())
+            {
+                return false;
+            }
+            let store = Store::beside(&self.path);
+            if self
+                .plugins
+                .index
+                .values()
+                .any(|state| state.load(&store).is_err())
+            {
+                return false;
+            }
+            // Explicit realtime mode can retain an idle output stream. Detach
+            // it before checking workers so no callback can start another block.
+            self.release_idle_output();
+        }
+        self.hosts.release_idle()
+    }
+
     pub(super) fn poll_hosts(&mut self) {
         let Some(project) = &self.doc.project else {
             return;

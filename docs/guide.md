@@ -93,6 +93,8 @@ Read `shared_snapshot` to compare the saved document without switching views. If
 - To request review, use `submit_draft`. Contributors publish this way. Each proposal version freezes one text diff. The author can update or withdraw a pending draft proposal. Review the exact version before accepting it. Acceptance excludes later edits and the reviewer's pending changes. See the [studio tour](studio.md) for review and close options.
 - To start over, check `can_discard_own` and send `discard_draft` with `only_mine: true`. The engine checks again before reloading the saved version. In a shared workspace, it requires a manager with no other connected editor and no edits or retained steps by anyone else. Omitting the guard lets a manager discard everyone's changes in that workspace. Other workspaces keep their drafts.
 
+After the managed desktop closes normally and the last participant disconnects, Velto [checks the session](collaboration.md) and releases the project's plug-in hosts and engine as soon as it is safe. Other projects and the Manager stay available. A direct connection to a standalone engine keeps its existing lifetime.
+
 ## Local settings
 
 In **Settings → Audio devices**, choose the input, output, sample rate, buffer and channels. The engine-launched desktop can arm, monitor and [record or punch in](devices.md) without startup flags. You decide when to arm and record. System microphone permissions still apply. To share input access with other local clients, use `-AllowAudioInput` or `--allow-audio-input`. To share input and recording, use `-AllowAudioRecording` or `--allow-audio-recording` instead.

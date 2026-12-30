@@ -98,6 +98,6 @@ These session actions require a current desktop context and queue a UI event for
 
 - For a new embedded view, the verified desktop sends `control_plugin_editor` with `action: open` and a nonzero `embed_ticket`. This optional field is valid only for `open` and `close`. To cancel before the first accepted placement, send `close` on the same connection with the same instance, generation and ticket. A ticket grants no permissions.
 - In `place_plugin_editor`, a visible [surface](../protocol/src/editor_surface.rs) requires `surface.stream` for the current editor and client size. The desktop excludes up to eight regions in `surface.occlusions` from new pointer hits. Coordinates are physical pixels from the main client origin, left and top inclusive, right and bottom exclusive. Use `visible: false` to suspend the view or `surface: null` for a separate window.
-- Use matching engine and worker builds with private IPC version 15. The VST3 bridge must export `velto_vst3_editor_window_v2`.
+- Use matching engine and worker builds with private IPC version 16. The VST3 bridge must export `velto_vst3_editor_window_v2`.
 
 This guide describes the [desktop implementation](../ui/src/wrapper.rs) and [worker placement rules](../engine/src/plugins/host/worker/surface.rs). Real plug-ins, display scaling, focus behavior, audio and MIDI remain unverified.

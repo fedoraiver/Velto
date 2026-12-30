@@ -67,6 +67,8 @@ In an independent workspace, if **Close project?** reports local Source edits, c
 
 Choose **Commit to project** to publish the workspace changes, **Keep my draft** to resume later or **Discard my draft** to abandon the changes. **Stay open** returns to the editor and cannot cancel a request already sent to the engine. After a conflict, check your draft before retrying. If disconnected, reconnect first.
 
+Once you close the managed desktop and the last collaborator disconnects, a clean project releases its plug-in hosts and engine without a five-minute wait. If it still appears in **Settings → Sessions**, reopen the existing session to check pending work and [save any plug-in changes](plugin-history.md) before closing again.
+
 ### Review workspace history and Git snapshots
 
 Open **Settings → Collaboration**. Choose **Workspace history** for a single transaction or **Git snapshots** for a saved version. Check the actor and transaction name or the commit message, author and committer. A saved version can include several people's work.

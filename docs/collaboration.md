@@ -175,7 +175,8 @@ To reverse an earlier edit while keeping later work, preview `revert_transaction
 
 - **[Close the project](project-packages.md).** Apply local Source edits first. Use `keep_draft` to resume locally. A package without a saved ID can resume the shared workspace only on the unchanged original file. For `discard_draft`, set `only_mine: true` to protect other editors' work. Both operations take the current workspace `revision`.
 - **Reconnect.** Use `unbind_session` with `session_id` to release one bridge connection. Other projects stay bound. After a disconnect, find the current session with `list_sessions` and verify the path. Bind with the saved credential, choose the same workspace and use the new `client_id`. Grants are local to the project path and identity. A temporary project ID cannot carry them across restarts. Check the project and history before retrying a write with an unknown outcome.
-- **Close for everyone.** Finish active work, close the desktop, release the clients and call `close_session` with `session_id`. On `busy` check `desktop`, `participants` and `active` in the session list. There is no force-close option.
+- **Close for everyone.** Close the managed desktop normally and release the remaining clients. After the last participant leaves, the engine checks for outstanding work, unsaved drafts and plug-in changes. When safe, it shuts down that project's plug-in hosts and exits immediately. A connection interruption alone does not trigger this shortcut.
+- **Manage a headless session.** Sessions started without a desktop retain the idle timeout between short CLI calls. To close an idle session explicitly, call `close_session` with `session_id`. On `busy`, check `desktop`, `participants` and `active` in the session list. There is no force-close option.
 
 ## Other ways to connect
 

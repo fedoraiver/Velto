@@ -594,6 +594,8 @@ impl Session {
             self.expire_desktop_editors();
         }
         self.participants.independent.remove(&connection);
-        self.participants.connections.remove(&connection);
+        if self.participants.connections.remove(&connection).is_some() {
+            self.managed_participant_left();
+        }
     }
 }

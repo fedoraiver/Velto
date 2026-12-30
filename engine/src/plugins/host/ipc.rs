@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u32 = 15;
+const VERSION: u32 = 16;
 const LIMIT: usize = 1024 * 1024;
 // Module initialization and construction of the native view can each start
 // an entire sampler. Keep the normal control deadline for a responsive rack.
@@ -346,6 +346,14 @@ fn transfer(
             write_snapshot(&mut w, &reference.load(&store)?)?;
         }
         if matches!(call, Call::Stop) {
+            // There is no wire reply. The silent child still writes the Rust
+            // harness summary after serve() returns. Closing its reader now
+            // would turn a successful shutdown into a broken-pipe panic.
+            #[cfg(test)]
+            {
+                drop(w);
+                io::copy(&mut r, &mut io::sink())?;
+            }
             break;
         }
         let mut response: Wire = read_frame(&mut r)?;

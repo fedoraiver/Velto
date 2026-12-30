@@ -15,7 +15,8 @@ type Socket = WebSocket<TcpStream>;
 fn connect(tx: mpsc::SyncSender<Call>, id: u64) -> (Socket, thread::JoinHandle<()>) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let addr = listener.local_addr().unwrap();
-    let worker = thread::spawn(move || client(listener.accept().unwrap().0, &tx, id));
+    let worker =
+        thread::spawn(move || client(listener.accept().unwrap().0, &tx, id, &Default::default()));
     let stream = TcpStream::connect(addr).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
