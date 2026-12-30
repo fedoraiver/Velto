@@ -194,6 +194,8 @@ pub(crate) struct Manager {
     catalog: PluginCatalog,
     default_folders_approved: bool,
     job: Option<JoinHandle<(PluginCatalog, bool)>>,
+    #[cfg(test)]
+    mock_probe: Option<fn(&Path, &str) -> Result<Scan, String>>,
 }
 
 impl Manager {
@@ -393,6 +395,9 @@ impl Manager {
         };
         let cache = Cache::for_settings(settings);
         let lang = settings.language();
+        let probe = windows::probe;
+        #[cfg(test)]
+        let probe = self.mock_probe.unwrap_or(probe);
         self.job = Some(
             thread::Builder::new()
                 .name("plugin-discovery".into())
@@ -417,7 +422,7 @@ impl Manager {
                             &cache,
                             fingerprint,
                             |path, hash| {
-                                let scan = windows::probe(path, hash)?;
+                                let scan = probe(path, hash)?;
                                 if scan.classes.len() > remaining {
                                     return Err("Plug-in catalog class limit reached".into());
                                 }

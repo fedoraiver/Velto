@@ -46,6 +46,11 @@ fn only_the_socket_identified_by_the_child_can_request_plugin_access() {
     let page: Value =
         serde_json::from_str(&session.dispatch_socket(1, list, "gui", Some(1))).unwrap();
     let version = page["result"]["paths_version"].as_str().unwrap();
+    assert_eq!(
+        page["result"]["can_discover"],
+        cfg!(all(windows, target_arch = "x86_64"))
+    );
+    assert!(!session.discovery.busy());
     let write = json!({"op":"set_plugin_paths","paths_version":version,"paths":[]});
     for (client, nonce) in [
         ("mcp", Some(1)),
@@ -69,6 +74,7 @@ fn only_the_socket_identified_by_the_child_can_request_plugin_access() {
         ))
         .unwrap();
         assert!(page["result"].get("search_paths").is_none());
+        assert!(page["result"].get("can_discover").is_none());
     }
     #[cfg(all(windows, target_arch = "x86_64"))]
     {

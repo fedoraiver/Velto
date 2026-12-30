@@ -18,10 +18,19 @@ use std::{
 };
 use velto_protocol::plugins::{PluginCatalog, PluginModule, PluginSource};
 
+#[derive(Default, PartialEq)]
+enum Startup {
+    #[default]
+    Initial,
+    WaitingForList,
+    Restore,
+    Done,
+}
+
 #[derive(Default)]
 pub struct Manager {
     catalog: Arc<PluginCatalog>,
-    requested_catalog: bool,
+    startup: Startup,
     folders: folders::Folders,
     pub(crate) saving_paths: bool,
     devices: devices::Devices,
@@ -43,10 +52,19 @@ impl Manager {
         if self.batch.active() {
             return None;
         }
-        if (!self.requested_catalog || self.next_poll.is_some_and(|at| at <= Instant::now()))
+        if self.startup == Startup::Restore {
+            self.startup = Startup::Done;
+            if !self.saving_paths && tools.iter().any(|t| t["name"] == "discover_plugins") {
+                return self.folders.startup_discovery();
+            }
+        }
+        if (self.startup == Startup::Initial
+            || self.next_poll.is_some_and(|at| at <= Instant::now()))
             && tools.iter().any(|t| t["name"] == "list_plugins")
         {
-            self.requested_catalog = true;
+            if self.startup == Startup::Initial {
+                self.startup = Startup::WaitingForList;
+            }
             self.next_poll = self
                 .catalog
                 .busy
@@ -84,10 +102,22 @@ impl Manager {
             self.saving_paths = false;
         }
         self.folders.receive(op, reply);
-        self.requested_catalog = true;
+        // Only the initial desktop list can initiate discovery. Polls, explicit
+        // refreshes and failed scans must never restart it.
+        let first = std::mem::replace(&mut self.startup, Startup::Done) == Startup::WaitingForList;
         if reply["ok"] == true {
             if let Ok(catalog) = serde_json::from_value::<PluginCatalog>(reply["result"].clone()) {
-                if catalog.busy {
+                if first
+                    && op == "list_plugins"
+                    && reply["result"]["can_discover"] == true
+                    && !catalog.busy
+                    && !catalog.discovered
+                    && catalog.error.is_none()
+                    && catalog.modules.is_empty()
+                {
+                    self.startup = Startup::Restore;
+                }
+                if catalog.busy && op != "set_plugin_paths" {
                     if !self.catalog.busy || self.catalog.error.is_some() {
                         let current = Arc::make_mut(&mut self.catalog);
                         current.busy = true;

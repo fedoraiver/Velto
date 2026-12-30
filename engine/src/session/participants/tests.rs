@@ -527,6 +527,10 @@ fn private_commands_require_both_the_desktop_and_the_effective_capability() {
         ),
         (json!({"op":"list_plugins"}), vec!["plugins"]),
         (
+            json!({"op":"discover_plugins","paths_version":"v"}),
+            vec!["plugins", "files"],
+        ),
+        (
             json!({"op":"place_plugin_editor","revision":1,"instance":"i","generation":1,"surface":null}),
             vec!["plugins"],
         ),

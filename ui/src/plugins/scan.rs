@@ -254,7 +254,7 @@ impl Manager {
     pub(crate) fn scan_send_failed(&mut self, ticket: u64, error: String) {
         if matches!(self.batch.phase, Phase::Waiting(id, _) if id == ticket) {
             self.batch.phase = Phase::Stopped(error);
-            self.requested_catalog = false;
+            self.next_poll = Some(Instant::now());
         }
     }
 

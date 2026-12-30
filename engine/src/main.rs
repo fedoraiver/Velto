@@ -423,6 +423,9 @@ fn run() -> Result<(), String> {
         session.verify_creation(created, claim_owner)?;
     }
     session.discovery.set_roots(plugin_dirs);
+    if !desktop {
+        session.restore_launch_folders();
+    }
     session.allow_audio_input(allow_audio_input || allow_audio_recording);
     session.allow_audio_recording(allow_audio_recording);
     for (store, result) in adapter_fixtures {

@@ -128,7 +128,7 @@ impl Folders {
 
     fn save(&self, reset: bool) -> Option<Value> {
         let saved = self.saved.as_ref().filter(|_| !self.stale)?;
-        let mut command = json!({"op": "set_plugin_paths", "paths_version": saved.paths_version});
+        let mut command = json!({"op": "set_plugin_paths", "paths_version": saved.paths_version, "discover":true});
         if reset {
             command["paths"] = json!([]);
             command["reset"] = true.into();
@@ -138,14 +138,24 @@ impl Folders {
         Some(command)
     }
 
+    pub(super) fn startup_discovery(&self) -> Option<Value> {
+        let saved = self.saved.as_ref()?;
+        if self.stale
+            || self.changed()
+            || saved.paths_version.is_empty()
+            || !saved.search_paths.iter().any(|row| row.enabled)
+        {
+            return None;
+        }
+        Some(json!({"op":"discover_plugins", "paths_version":saved.paths_version}))
+    }
+
     pub(super) fn discover(&self) -> Option<Value> {
         if self.stale {
             return None;
         }
         if self.changed() {
-            let mut request = self.save(false)?;
-            request["discover"] = true.into();
-            Some(request)
+            self.save(false)
         } else {
             let mut request = json!({"op":"discover_plugins"});
             if let Some(saved) = &self.saved {
@@ -235,6 +245,105 @@ mod tests {
         }})
     }
 
+    fn startup_page() -> Value {
+        let mut page = catalog(
+            "v1",
+            json!([
+                {"format":"clap","path":"D:/Extra","enabled":true,"source":"custom"}
+            ]),
+        );
+        page["result"]["can_discover"] = true.into();
+        page
+    }
+
+    fn startup_manager(page: &Value) -> Manager {
+        let mut manager = Manager::default();
+        let tools = [json!({"name":"list_plugins"})];
+        assert_eq!(
+            manager.take_status_request(&tools),
+            Some(json!({"op":"list_plugins"}))
+        );
+        assert_eq!(manager.take_status_request(&tools), None);
+        manager.receive("list_plugins", page);
+        manager
+    }
+
+    #[test]
+    fn startup_restores_the_verified_catalog_once_without_a_native_request() {
+        let tools = [
+            json!({"name":"list_plugins"}),
+            json!({"name":"discover_plugins"}),
+        ];
+        let mut manager = startup_manager(&startup_page());
+        assert_eq!(
+            manager.take_status_request(&tools),
+            Some(json!({"op":"discover_plugins","paths_version":"v1"}))
+        );
+        assert_eq!(manager.take_status_request(&tools), None);
+        let mut busy = startup_page();
+        busy["result"]["busy"] = true.into();
+        manager.receive("discover_plugins", &busy);
+        manager.next_poll = Some(std::time::Instant::now());
+        assert_eq!(
+            manager.take_status_request(&tools),
+            Some(json!({"op":"list_plugins"}))
+        );
+        let mut restored = startup_page();
+        restored["result"]["discovered"] = true.into();
+        restored["result"]["modules"] = json!([{
+            "id":"mock","path":"D:/Extra/mock.clap","format":"clap","source":"cache",
+            "fingerprint":"ab".repeat(32),"error":null,"duplicates":[],
+            "classes":[{"cid":"fixture","name":"Fixture","vendor":"Test","role":"unknown"}]
+        }]);
+        manager.receive("list_plugins", &restored);
+        assert_eq!(manager.catalog.modules[0].classes[0].name, "Fixture");
+        assert_eq!(manager.take_scan_request(), None);
+        assert_eq!(manager.take_status_request(&tools), None);
+        manager.receive("list_plugins", &startup_page());
+        assert_eq!(manager.take_status_request(&tools), None);
+        assert_eq!(startup_manager(&restored).take_status_request(&tools), None);
+        manager.receive("set_plugin_paths", &busy);
+        assert!(manager.catalog.modules.is_empty());
+    }
+
+    #[test]
+    fn startup_never_saves_drafts_or_discovers_without_current_folder_access() {
+        let tools = [
+            json!({"name":"list_plugins"}),
+            json!({"name":"discover_plugins"}),
+        ];
+        for (key, value) in [
+            ("can_discover", json!(false)),
+            ("can_discover", Value::Null),
+            ("paths_version", json!("")),
+            ("search_paths", Value::Null),
+            ("search_paths", json!([])),
+            (
+                "search_paths",
+                json!([{"format":"vst3","path":"D:/VST","enabled":false,"source":"default"}]),
+            ),
+            ("discovered", json!(true)),
+            ("error", json!("Previous failure")),
+            ("busy", json!(true)),
+        ] {
+            let mut page = startup_page();
+            page["result"][key] = value;
+            let mut manager = startup_manager(&page);
+            assert_eq!(manager.take_status_request(&tools), None, "{page}");
+            assert_eq!(manager.take_scan_request(), None);
+        }
+        let mut manager = startup_manager(&startup_page());
+        manager.folders.add(Format::Vst2, "D:/Draft".into());
+        assert_eq!(manager.take_status_request(&tools), None);
+        assert!(manager.folders.changed());
+        let mut manager = startup_manager(&startup_page());
+        assert_eq!(manager.take_status_request(&tools[..1]), None);
+        assert_eq!(manager.take_status_request(&tools), None);
+        let mut manager = startup_manager(&startup_page());
+        manager.saving_paths = true;
+        assert_eq!(manager.take_status_request(&tools), None);
+    }
+
     #[test]
     fn discovery_saves_checked_formats_and_respects_the_returned_catalog() {
         let ctx = Context::default();
@@ -289,7 +398,9 @@ mod tests {
         );
         assert_eq!(
             click(&ctx, &mut studio, 0, "Restore defaults"),
-            Some(json!({"op":"set_plugin_paths","paths_version":"v2","paths":[],"reset":true}))
+            Some(
+                json!({"op":"set_plugin_paths","paths_version":"v2","paths":[],"reset":true,"discover":true})
+            )
         );
         studio
             .settings
@@ -299,7 +410,7 @@ mod tests {
         assert_eq!(
             click(&ctx, &mut studio, 0, "Save folders"),
             Some(
-                json!({"op":"set_plugin_paths","paths_version":"v2","paths":[
+                json!({"op":"set_plugin_paths","paths_version":"v2","discover":true,"paths":[
                     {"format":"clap","path":"D:/Extra","enabled":true}
                 ]})
             )
@@ -330,7 +441,7 @@ mod tests {
         folders.draft.clear();
         assert_eq!(
             folders.save(false),
-            Some(json!({"op":"set_plugin_paths","paths_version":"v1","paths":[]}))
+            Some(json!({"op":"set_plugin_paths","paths_version":"v1","paths":[],"discover":true}))
         );
         folders.add(Format::Vst2, "D:/Shared".into());
         folders.add(Format::Vst2, "d:/shared".into());

@@ -580,6 +580,42 @@ mod tests {
     }
 
     #[test]
+    fn startup_discovery_rechecks_files_after_a_desktop_catalog_read() {
+        let (dir, mut s) = fixture();
+        s.discovery.set_roots(vec![(
+            dir.path().to_owned(),
+            crate::model::plugins::PluginFormat::Clap,
+        )]);
+        let pipe = s.simulated_desktop();
+        pipe.send(Ok(DesktopReply::Connected(1))).unwrap();
+        s.poll_editor_bindings();
+        let list = json!({"op":"list_plugins"});
+        let page = request(&mut s, 1, list.clone());
+        assert_eq!(
+            page["result"]["can_discover"],
+            cfg!(all(windows, target_arch = "x86_64"))
+        );
+        let version = page["result"]["paths_version"].as_str().unwrap();
+        let bound = request(
+            &mut s,
+            2,
+            json!({"op":"bind_session","session_id":"test","actor":"Producer"}),
+        );
+        let actor = bound["result"]["actor_id"].as_str().unwrap();
+        let grant = json!({"op":"set_participant","actor_id":actor,"role":"owner"});
+        assert_eq!(request(&mut s, 1, grant)["ok"], true);
+        assert_eq!(request(&mut s, 2, list.clone())["code"], "denied");
+        let restrict = json!({"op":"set_participant","actor_id":"desktop","role":"owner","capabilities":["plugins"]});
+        assert_eq!(request(&mut s, 2, restrict)["ok"], true);
+        let current = request(&mut s, 1, list);
+        assert_eq!(current["result"]["paths_version"], version);
+        assert_eq!(current["result"]["can_discover"], false);
+        let refresh = json!({"op":"discover_plugins","paths_version":version});
+        assert_eq!(request(&mut s, 1, refresh)["code"], "denied");
+        assert!(!s.discovery.busy());
+    }
+
+    #[test]
     fn direct_verified_grants_and_author_review_preserve_scope_and_history() {
         let (_dir, mut s) = fixture();
         let pipe = s.simulated_desktop();

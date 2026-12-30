@@ -233,6 +233,9 @@ impl Session {
     fn read(&self) -> Result<String, String> {
         reload::read_text(&self.path, String::new())
     }
+    pub(crate) fn restore_launch_folders(&mut self) {
+        self.discovery.restore_launch_folders(&self.settings);
+    }
     pub fn poll(&mut self) {
         self.discovery.poll();
         self.poll_hosts();
@@ -986,7 +989,22 @@ impl Session {
             }
             ListPlugins {} => {
                 return Ok(if self.trusted_desktop() {
-                    self.discovery.desktop_list(&self.settings)
+                    let mut page = self.discovery.desktop_list(&self.settings);
+                    // Reading the catalog requires fewer capabilities than refreshing it.
+                    // The subsequent command still checks the live grant and folder version.
+                    let allowed = self.managed.is_none()
+                        || self.connection.is_some_and(|id| {
+                            self.check_participant(
+                                id,
+                                &Command::DiscoverPlugins {
+                                    paths_version: None,
+                                },
+                            )
+                            .is_ok()
+                        });
+                    page["can_discover"] =
+                        json!(cfg!(all(windows, target_arch = "x86_64")) && allowed);
+                    page
                 } else {
                     self.discovery.list()
                 });

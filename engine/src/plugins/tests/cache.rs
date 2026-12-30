@@ -188,6 +188,12 @@ fn invalid_records_and_cached_failures_are_isolated_by_module() {
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[test]
 fn launch_restore_requires_an_existing_profile_cache_and_never_adds_desktop_roots() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static PROBES: AtomicUsize = AtomicUsize::new(0);
+    let probe = |_: &Path, _: &str| {
+        PROBES.fetch_add(1, Ordering::Relaxed);
+        Err("Simulated rescan failure".into())
+    };
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("profile.json");
     let mut settings = SettingsStore::open(config.clone());
@@ -197,6 +203,7 @@ fn launch_restore_requires_an_existing_profile_cache_and_never_adds_desktop_root
         stub(&path.join("Cached.clap"));
     }
     let mut manager = Manager::default();
+    manager.mock_probe = Some(probe);
     manager.set_roots(roots[..2].to_vec());
     manager.restore_launch_folders(&settings);
     assert!(!manager.busy());
@@ -230,6 +237,7 @@ fn launch_restore_requires_an_existing_profile_cache_and_never_adds_desktop_root
 
     let mut settings = SettingsStore::open(config);
     let mut reopened = Manager::default();
+    reopened.mock_probe = Some(probe);
     reopened.restore_launch_folders(&settings);
     assert!(!reopened.busy());
     assert!(reopened.catalog.error.is_none());
@@ -286,5 +294,19 @@ fn launch_restore_requires_an_existing_profile_cache_and_never_adds_desktop_root
         reopened.catalog.modules[2]
             .path
             .ends_with("disabled\\Cached.clap")
+    );
+    assert_eq!(PROBES.load(Ordering::Relaxed), 0);
+
+    // A manual rescan of an already cached module must still reach the probe.
+    let module = &reopened.catalog.modules[2];
+    let request = (module.id.clone(), module.fingerprint.clone().unwrap());
+    reopened
+        .start(Some(request), Requester::Desktop, &settings)
+        .unwrap();
+    finish(&mut reopened);
+    assert_eq!(PROBES.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        reopened.catalog.modules[2].error.as_deref(),
+        Some("Simulated rescan failure")
     );
 }

@@ -423,7 +423,7 @@ pub enum Command {
         limit: Option<usize>,
     },
     #[schemars(
-        description = "Read the local VST3, VST2 and CLAP discovery job and processor catalog without accessing plug-in files. The verified desktop also receives search_paths and paths_version. Poll until busy is false."
+        description = "Read the local VST3, VST2 and CLAP discovery job and processor catalog without accessing plug-in files. The verified desktop also receives search_paths, paths_version and can_discover. Poll until busy is false."
     )]
     ListPlugins {},
     #[schemars(
