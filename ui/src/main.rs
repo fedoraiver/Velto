@@ -86,6 +86,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/panels.zh-CN.json"),
             include_str!("../../assets/locales/music-controls.zh-CN.json"),
             include_str!("../../assets/locales/time-map.zh-CN.json"),
+            include_str!("../../assets/locales/transport.zh-CN.json"),
             include_str!("../../assets/locales/media.zh-CN.json"),
             include_str!("../../assets/locales/resources.zh-CN.json"),
             include_str!("../../assets/locales/midi-ports.zh-CN.json"),
@@ -440,7 +441,7 @@ impl Studio {
                     self.controller = Default::default();
                     self.settings.learn.cancel();
                     self.resources = Default::default();
-                    self.tap = Default::default();
+                    self.tap.project_changed(&mut self.extensions.pending);
                     self.settings.ports = Default::default();
                     self.extensions.clear_pending();
                     self.extensions.keyboard.reload();
@@ -464,6 +465,7 @@ impl Studio {
                                 || old.project.as_ref().map(|p| &p.id)
                                     != doc.project.as_ref().map(|p| &p.id)
                         }) {
+                            self.tap.project_changed(&mut self.extensions.pending);
                             self.settings.plugins = Default::default();
                             self.wrapper.clear();
                         }
@@ -850,6 +852,7 @@ impl Studio {
         if let Some(cmd) = self.time_map_dialog(ui.ctx(), &doc) {
             out = Some((cmd, main_origin));
         }
+        self.tap_tempo_dialog(ui.ctx(), &doc);
         if self.settings.open
             && let Some(cmd) = self.settings.draw(
                 ui.ctx(),
@@ -863,7 +866,9 @@ impl Studio {
             out = Some((cmd, main_origin));
         }
         self.stamp_pending(ui.ctx(), "main");
-        if let Some(run) = self.extension_request() {
+        if (out.is_none() || self.extensions.pending.is_some())
+            && let Some(run) = self.extension_request()
+        {
             out = Some((run, main_origin));
         }
         let piano = self.canvas.piano_input.take().filter(|_| {

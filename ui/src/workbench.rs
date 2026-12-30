@@ -112,6 +112,7 @@ impl Studio {
             result = None;
         }
         if result == Some(TapTempo) {
+            self.tap.open();
             let mut cmd = tap_tempo::tap();
             tap_tempo::stamp(ctx, &view, &mut cmd, true);
             self.extensions.pending = Some(cmd);
@@ -133,7 +134,11 @@ impl Studio {
         }
     }
     pub(super) fn extension_request(&mut self) -> Option<Value> {
-        let mut cmd = self.extensions.pending.take()?;
+        let mut cmd = self
+            .tap
+            .next_reset(self.extensions.pending.as_ref())
+            .or_else(|| self.extensions.pending.take())?;
+        self.tap.track(&cmd);
         cmd["op"] = json!("execute_action");
         cmd["origin"] = json!("gui");
         Some(cmd)

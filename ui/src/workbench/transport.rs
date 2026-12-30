@@ -26,7 +26,6 @@ enum Item {
     Action(Action, String),
     Tap,
     Tempo,
-    Estimate,
     Clock(String),
     Grid(String),
     Meter(String),
@@ -59,12 +58,6 @@ impl Item {
                     + 2. * spacing.button_padding.x
                     + 4.
             }
-            Self::Estimate => {
-                text("888.88 BPM", TextRole::Value).max(text(&tr(zh, "Tap again"), TextRole::Value))
-                    + button(&tr(zh, "Apply"))
-                    + button(&tr(zh, "Restart tapping"))
-                    + 2. * spacing.item_spacing.x
-            }
             Self::Clock(at) => {
                 text(at, TextRole::Timecode)
                     + 18.
@@ -92,7 +85,6 @@ impl Studio {
             Item::Action(Stop, tr(zh, Stop.name())),
         ];
         if let Some(p) = &doc.project {
-            // The tap target must stay put when the estimate arrives.
             items.push(Item::Tap);
             items.push(Item::Tempo);
             let (n, d) = p.meter_at(s.beat);
@@ -101,9 +93,6 @@ impl Studio {
                 label.push_str(&format!("   {:.2} BPM", p.tempo_at(s.beat)));
             }
             items.push(Item::Meter(label));
-            if self.tap.current(doc.revision).is_some() {
-                items.push(Item::Estimate);
-            }
             let (bar, beat) = p.bar_position(s.beat);
             items.push(Item::Clock(format!(
                 "{bar:03}.{:02}.{:02}",
@@ -158,6 +147,7 @@ impl Studio {
         ui.painter()
             .rect_filled(ui.available_rect_before_wrap(), 0, t.panel);
         let mut command = None;
+        let mut open_range = false;
         ui.horizontal_centered(|ui| {
             let gap = (t.padding * 0.75).max(2.);
             ui.spacing_mut().item_spacing.x = gap;
@@ -193,38 +183,93 @@ impl Studio {
                 }
                 room -= widths[i];
                 command = self
-                    .strip_item(ui, doc, &t, item, slot(i), false, action)
+                    .strip_item(ui, doc, &t, item, slot(i), false, action, &mut open_range)
                     .or(command.take());
             }
             if !hidden.is_empty() {
-                let has_estimate = hidden
-                    .iter()
-                    .any(|(_, item)| matches!(item, Item::Estimate));
-                let menu = widgets::menu(
-                    ui,
-                    if has_estimate {
-                        more.selected(true)
-                    } else {
-                        more
-                    },
-                    |ui| {
-                        let size = ui.ctx().viewport_rect().size();
-                        ui.set_width((size.x - 32.).clamp(100., 280.));
-                        widgets::scroll(ui.id().with("overflow"), false)
-                            .max_height((size.y - 40.).max(40.))
-                            .show(ui, |ui| {
-                                for (index, item) in hidden {
-                                    if index == toolbar_start {
-                                        ui.separator();
-                                    }
-                                    command = self
-                                        .strip_item(ui, doc, &t, item, slot(index), true, action)
-                                        .or(command.take());
+                let menu = widgets::menu(ui, more, |ui| {
+                    let size = ui.ctx().viewport_rect().size();
+                    ui.set_width((size.x - 32.).clamp(100., 280.));
+                    widgets::scroll(ui.id().with("overflow"), false)
+                        .max_height((size.y - 40.).max(40.))
+                        .show(ui, |ui| {
+                            for (index, item) in hidden {
+                                if index == toolbar_start {
+                                    ui.separator();
                                 }
-                            });
-                    },
-                );
+                                command = self
+                                    .strip_item(
+                                        ui,
+                                        doc,
+                                        &t,
+                                        item,
+                                        slot(index),
+                                        true,
+                                        action,
+                                        &mut open_range,
+                                    )
+                                    .or(command.take());
+                            }
+                        });
+                });
                 widgets::hint(menu, more_label);
+            }
+        });
+        // A context menu replaces the overflow popup in egui's popup memory.
+        // Keep drawing it here after the overflow menu closes.
+        if self.offline.is_none() && doc.project.is_some() && ui.is_enabled() {
+            let id = ui.id().with(("loop_range", &doc.file, doc.revision));
+            if let Some(menu) = Popup::new(
+                id,
+                ui.ctx().clone(),
+                PopupAnchor::PointerFixed,
+                ui.layer_id(),
+            )
+            .open_memory(open_range.then_some(SetOpenCommand::Bool(true)))
+            .kind(PopupKind::Menu)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| self.loop_range(ui, doc))
+            {
+                command = menu.inner.or(command);
+            }
+        }
+        command
+    }
+
+    fn loop_range(&self, ui: &mut Ui, doc: &Document) -> Option<Value> {
+        let text = |key| tr(self.settings.zh, key);
+        let beats = doc.project.as_ref()?.beats();
+        let start = self.state.loop_start;
+        let end = if self.state.loop_end == 0. {
+            beats
+        } else {
+            self.state.loop_end
+        };
+        let mut command = None;
+        ui.strong(text("Loop range"));
+        for (key, label, value, range) in [
+            ("loop_start", "From", start, 0.0..=(end - 0.001).max(start)),
+            ("loop_end", "To", end, (start + 0.001).min(end)..=beats),
+        ] {
+            ui.horizontal(|ui| {
+                let speed = 0.125 * f64::from(self.desktop.sensitivity);
+                if let Some(value) = widgets::number(ui, value, range, speed, 3, "") {
+                    command = Some(json!({"op":"set_transport",(key):value}));
+                }
+                ui.label(text(label));
+            });
+        }
+        ui.horizontal_wrapped(|ui| {
+            let reset = ui.button(text("Entire song"));
+            if widgets::hint(reset, self.extensions.hints.action(Action::ResetLoopRange)).clicked() {
+                command = Some(crate::actions::reset_loop_range());
+                ui.close();
+            }
+            if let Some((_, clip)) = arrangement::selected(doc, &self.state)
+                && ui.button(text("Use clip")).clicked()
+            {
+                command = Some(json!({"op":"set_transport","loop_start":clip.start,"loop_end":clip.start+clip.length}));
+                ui.close();
             }
         });
         command
@@ -240,6 +285,7 @@ impl Studio {
         toolbar_slot: Option<usize>,
         popup: bool,
         action: &mut Option<Action>,
+        open_range: &mut bool,
     ) -> Option<Value> {
         let zh = self.settings.zh;
         let t = |s: &str| tr(zh, s);
@@ -284,8 +330,14 @@ impl Studio {
                     _ => true,
                 };
                 let r = ui.add_enabled(enabled, button);
-                if widgets::hint(r, self.extensions.hints.tooltip(a.id(), name)).clicked() {
+                let mut hint = self.extensions.hints.tooltip(a.id(), name);
+                if *a == Loop {
+                    *open_range |= r.secondary_clicked();
+                    hint.push_str(&format!("\n{}", t("Right-click to set the loop range")));
+                }
+                if widgets::hint(r, hint).clicked() {
                     if *a == TapTempo {
+                        self.tap.open();
                         self.extensions.pending = Some(tap_tempo::tap());
                     } else {
                         *action = Some(*a);
@@ -298,15 +350,17 @@ impl Studio {
             Item::Tap => {
                 let enabled = editable && self.extensions.available(TapTempo.id(), view);
                 let label = t("TAP");
-                let title = t(TapTempo.name());
+                let title = t("Open Tap Tempo");
                 let r = ui.add_enabled(
                     enabled,
                     Control::new(theme, &label).id(id.with("tap")).name(&title),
                 );
-                tap_tempo::Preview::press(
-                    widgets::hint(r, self.extensions.hints.tooltip(TapTempo.id(), title)),
-                    &mut self.extensions.pending,
-                );
+                if widgets::hint(r, title).clicked() {
+                    self.tap.open();
+                    if popup {
+                        ui.close();
+                    }
+                }
             }
             Item::Tempo => {
                 let p = doc.project.as_ref()?;
@@ -328,20 +382,6 @@ impl Studio {
                 if editable && let Some(tempo) = edit {
                     return Some(json!({"op":"set_tempo","tempo":tempo,"revision":doc.revision}));
                 }
-            }
-            Item::Estimate => {
-                ui.add_enabled_ui(
-                    editable && self.extensions.available(TapTempo.id(), view),
-                    |ui| {
-                        self.tap.show_confirmation(
-                            ui,
-                            zh,
-                            doc.revision,
-                            &mut self.extensions.pending,
-                            Some(theme),
-                        );
-                    },
-                );
             }
             Item::Clock(at) => theme.timecode(ui, at),
             Item::Grid(label) => {

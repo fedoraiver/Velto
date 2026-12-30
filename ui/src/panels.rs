@@ -175,19 +175,6 @@ pub fn inspector(
                 }
             }
         }
-        ui.separator();
-        ui.strong(text("Loop range"));
-        let end=if s.loop_end==0.{project.beats()}else{s.loop_end};
-        for (key,name,value,min,max) in [("loop_start","From",s.loop_start,0.,(end-0.001).max(0.)),("loop_end","To",end,s.loop_start+0.001,project.beats())]{
-            ui.horizontal(|ui|{
-                if let Some(v)=number(ui,value,min..=max,0.125*sp,3,""){out=Some(json!({"op":"set_transport",(key):v}));}
-                ui.label(text(name));
-            });
-        }
-        ui.horizontal_wrapped(|ui|{
-            if ui.small_button(text("Entire song")).clicked(){out=Some(json!({"op":"set_transport","loop_start":0,"loop_end":0}));}
-            if let Some(c)=clip&&ui.small_button(text("Use clip")).clicked(){out=Some(json!({"op":"set_transport","loop_start":c.start,"loop_end":c.start+c.length}));}
-        });
     });
     out
 }
