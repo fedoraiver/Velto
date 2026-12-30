@@ -148,6 +148,8 @@ def run(ctx):
 
 ## 记录操作输入和点拍测速
 
+播放控制栏的**点拍**按钮只打开浮窗或将浮窗置于前台，不记录样本。每按一次浮窗内的大号**点拍**按钮、绑定的快捷键或工具栏上的点拍动作，都会调用 `velto.tap_tempo` 计一次拍。关闭浮窗会清空桌面端预览，并为仍在点拍的各个窗口排队发送重置请求。客户端可以直接通过 `execute_action` 测速，无需打开浮窗。
+
 桌面端在收到输入的那一帧，使用同一个单调时钟记录鼠标按下和快捷键按下的时刻。每次 `execute_action` 都可以携带 `input`，其中 `time_us` 是以微秒为单位的整数，`source` 为 `pointer`、`keyboard` 或 `client`。不同输入时钟应使用不同的 `window` ID，无界面客户端也一样。提供桌面快照时，快照里的窗口必须与之相符。
 
 获准使用 `ui.read` 的脚本可以读取 `ctx.trigger.id`、`origin`、`window` 和 `panel`。带时间戳的调用还会提供 `source`、`time_us` 和只读的 `history`。记录从早到晚排列，包含本次输入。每条记录都有来源、输入时刻和引擎用自身时钟记录的 `received_us`。计算间隔只使用输入时刻。两个时钟的起点不同，无法通过相减测量网络延迟。未获 `ui.read` 权限时，触发信息只包含操作 ID 和调用来源。
@@ -164,6 +166,20 @@ def run(ctx):
 
 拥有 `ui.read` 和 `actions.invoke` 权限的脚本可以单独调用 `ctx.actions.invoke("velto.tap_tempo")`。即使工作进程稍后才完成，引擎也会使用原始触发信息。确认应用时传入 `mode="apply"`，还需要 `project.write` 权限。延迟执行的结果可从任务的 `tap_tempo` 字段读取。
 
+## 自动设置循环范围
+
+要实现桌面端**重置循环范围**绑定（`velto.reset_loop_range`）的效果，可通过 CLI 或 MCP 直接调用 `set_transport`，传入 `{"loop_start":0,"loop_end":0}`。这会将范围恢复为整个工程，保留循环开关和选区。要单独切换循环开关，请调用 `loop`，传入 `{"enabled":true}` 或 `{"enabled":false}`。这些操作改变会话状态，不增加工程撤销记录。
+
 ## 通过 MCP 调用
 
 运行示例时，在桌面端选中音符，调用已开放的 `user.humanize_notes` 工具，传入 `amount` 和 `seed`。需要显式指定选区时，使用上述 PowerShell 请求中的字段调用 `execute_action`。随后用 `get_actions_status` 查看进度。MCP 客户端可以调用已批准且对其开放的操作。安装新脚本仍需使用本机清单。
+
+要检查编辑器草稿，可直接调用内置工具 `source_language`，无需脚本清单。在直连会话中，将以下参数传给 `tools/call`，即可复现[指南中的补全示例](guide.zh.md)。每次都要发送完整草稿，在本地应用建议时应使用相同的 UTF-8 字节序列。
+
+```json
+{"name":"source_language","arguments":{"method":"completion","source":"velto 1\nbar","version":7,"offset":11}}
+```
+
+解析第一个文本内容项中的 JSON。先检查 `ok`，确认 `result.version` 与当前草稿版本一致，再使用 `result.items`。本例中的建议为 `{"start":8,"end":11,"text":"bars"}`。补全建议不会改变工程。
+
+对工程调用 `undo` 或 `redo` 时，传入最新的 `revision`，从 `result.history` 查看实际撤销或重做的编辑。`result.status.undo_id` 和 `result.status.redo_id` 分别指向接下来可撤销或重做的工程编辑。桌面端调整网格和吸附的操作只进入本地历史。`ctx.trigger.history` 中的输入样本独立于这两种历史。

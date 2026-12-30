@@ -2,20 +2,23 @@
   en: f8335a8105394dbc
   zh: 4e2ffd93edde0f93
 /velto/start-velto-in-powershell:
-  en: 6636c8df18eba20b
-  zh: 3923cfaf1f55fb1f
+  en: dc937f620cf230b3
+  zh: 749f14127f163fed
 /velto/local-settings:
-  en: a53f1ecac145061d
-  zh: 1c6e42d439ebc281
+  en: a04dcacf1bd32954
+  zh: de5ed514defea8ea
 /velto/a-complete-velto-1-project:
-  en: 68c28368a76ad94b
-  zh: 8eda2cc88edb52b4
+  en: b1ad77339171b12e
+  zh: 000861f6d592a80e
 /velto/one-operation-across-three-clients:
   en: 0d1342f6683cbc22
   zh: dcf9ecbebd08fa7f
 /velto/one-operation-across-three-clients/operation-reference:
-  en: ad54321dd4c5bea5
-  zh: 37eb6ded8c1d6146
+  en: 9d73750f01ac2951
+  zh: 8f2ca42757ba9ec0
+/velto/one-operation-across-three-clients/check-a-source-draft:
+  en: 35b2eae6a107475a
+  zh: 56c5bac4c53ea032
 /velto/one-operation-across-three-clients/project-identity:
   en: 7c90301a7860c916
   zh: 978d729813fe8193
@@ -32,17 +35,20 @@
   en: fc1cc2bb653d7eff
   zh: 548bb262b52ae802
 /velto/one-operation-across-three-clients/tap-tempo:
-  en: f98dedc568c44d17
-  zh: 30935392b97a934c
+  en: 2564cea871724be4
+  zh: 3942ebaacf77995d
 /velto/one-operation-across-three-clients/piano-key-maps:
   en: fa8f99d1c1956cd4
   zh: b90e71c9a986c678
 /velto/one-operation-across-three-clients/track-parameters-and-automation:
-  en: fc5cfb86c8bb7856
-  zh: d3d021dab303212c
+  en: 1271e412c2e79506
+  zh: e09d6c3ff6c1325b
 /velto/one-operation-across-three-clients/shared-curves:
   en: 646c1f5346c2ca26
   zh: f4a771b0034670ae
+/velto/one-operation-across-three-clients/find-and-open-a-plug-in:
+  en: e45bd9e8a45fb06c
+  zh: d182bf43a61441ed
 /velto/one-operation-across-three-clients/share-one-instrument-across-tracks:
   en: 3a162d7f9fb3679e
   zh: 32d0dd1d22ed54fd
@@ -53,8 +59,8 @@
   en: 818873908fac1247
   zh: 089f2dcd3a18f658
 /velto/one-operation-across-three-clients/editing-the-arrangement-and-routing-audio:
-  en: 35018c370920a418
-  zh: f01594dbb7f6d6fd
+  en: 18748a0877751c55
+  zh: 444f2f71b2a1c796
 /velto/one-operation-across-three-clients/sends-sidechains-and-insert-order:
   en: 751896961f511d60
   zh: b46c40b485f41da4
@@ -77,8 +83,8 @@
   en: 135fbd7cda396388
   zh: 118c2d9eb333fd5d
 /velto/one-operation-across-three-clients/playing-live-notes:
-  en: 0d805548dac5266d
-  zh: 836902f9c6926b8c
+  en: a16b3c5868457275
+  zh: 39d8ad21c8a9a952
 /velto/one-operation-across-three-clients/copy-cut-and-paste-midi-notes:
   en: d1ed3e39d0f9c89f
   zh: 9fad65c4f04ad280
@@ -106,6 +112,9 @@
 /velto/one-operation-across-three-clients/saving-conflicts-and-hot-reload:
   en: c218817ba3feec82
   zh: be9042f32e0e82f2
+/velto/one-operation-across-three-clients/read-an-undo-or-redo-result:
+  en: ba4576351d2dc2c2
+  zh: 8fa50403c6468983
 /velto/one-operation-across-three-clients/websocket-and-mcp:
   en: c63267fb80be2f12
   zh: f04a311542ee9c0d

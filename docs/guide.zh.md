@@ -63,7 +63,7 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 & $velto stop
 ```
 
-要修改速度，请在**源码**中编辑 `tempo` 并应用草稿。重新调用 `get` 核对 `result.document.project.tempo`，再选择**文件 → 保存当前工程包**，或用最新修订号调用 `save_package`。`result.document.file` 指向二进制工程包，切勿向该路径写入纯文本。
+在**源码**布局中打开**工程源码 → 原始源码**，编辑 `tempo`，点击**保存到工程**将草稿应用到工作副本。重新调用 `get` 核对 `result.document.project.tempo`，再选择**文件 → 保存当前工程包**，或用最新修订号调用 `save_package`。`result.document.file` 指向二进制工程包，切勿向该路径写入纯文本。
 
 ## 本机设置
 
@@ -88,7 +88,11 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 将 `desktop.snap_mode` 设为 `grid`、`relative`、`magnetic` 或 `continuous`。网格间距 `desktop.grid` 以拍为单位，即使自由编辑也保持为正数。旧设置中的零间距会按 `continuous` 加载，显示间距为 0.25 拍。手势用法见[时间吸附](studio.zh.md)。直接调用 API 时，传入的拍位按原值使用。
 
+桌面端按操作顺序**撤销**和**重做**工程编辑以及本地的网格间距和吸附模式调整，包括 `velto.toggle_snap`。例如，先改速度，再改网格，撤销一次会还原网格，再撤销一次才会还原速度。桌面端最多保留 20 步本地记录。临时绕过吸附和同步设置都不增加记录。切换会话或载入其他客户端改过的网格设置会清空本地记录。撤销工程编辑后若调整网格，本桌面端会舍弃之前的重做记录，其他客户端仍可重做该工程编辑。
+
 可在 `capabilities.time_snap` 中查看模式和上下文字段。具有 `ui.read` 权限的脚本可读取 `ctx.ui.grid`、`ctx.ui.snap_mode`、`ctx.ui.snap`（当前面板的时间吸附是否生效）和 `ctx.ui.snap_bypassed`（是否临时绕过吸附）。这些字段也能用于 `when` 条件，例如 `snap && snap_mode == relative`。客户端可调用 `get_context` 并传入 `fields: ["ui"]`。没有可用窗口时，界面上下文可能为 null。
+
+在**设置 → 输入 → 鼠标**中分别配置**拖动音符**和**拖动片段**。对应字段是 `desktop.gestures.note_drag` 和 `desktop.gestures.clip_drag`。**显示起始位置**（`show_start`，默认 `true`）勾勒原位轮廓并显示起始拍位。**显示辅助线**（`show_guides`，默认 `false`）标出目标起点和终点，并显示两个拍位。音符的拍位从片段开头算起，片段的拍位从工程开头算起。这些设置只影响拖动预览。
 
 有序列表 `desktop.mouse_bindings` 与键盘绑定共用 `key`、`command`、`when`、`enabled`、`priority` 和可选的 `args` 字段。例如，`{"key":"alt+double_left","command":"clip.open_piano","when":"mouseTarget == midi_clip && tool == select"}` 要求使用选择工具，按住 Alt 双击 MIDI 片段。冲突规则见[鼠标动作](studio.zh.md)，目标名称见[出厂绑定](../assets/mouse.json)。缺少列表时，Velto 会解析当前鼠标预设。只有没有保存过配置时才使用默认值。显式写入 `[]` 后，重启仍为空。
 
@@ -104,7 +108,7 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 ## 一份完整的 Velto 1 文件
 
-新建工程包。在**源码**中保留原有的 `velto 1 id …` 首行，用下例 `velto 1` 之后的各行替换其余内容并应用草稿。片段从第 1 小节开始，将单音符音型重复两遍。编辑 `pattern test` 中的音符会同时改变两次重复。
+新建工程包。在**工程源码 → 原始源码**中保留原有的 `velto 1 id …` 首行，用下例 `velto 1` 之后的各行替换其余内容并应用草稿。片段从第 1 小节开始，将单音符音型重复两遍。编辑 `pattern test` 中的音符会同时改变两次重复。
 
 ```text
 velto 1
@@ -226,7 +230,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `list_proposals` | — | 查看待审提案及是否过期。 |
 | `resolve_proposal` | `revision, proposal_id, accept` | 审核者可以驳回提案，也可在核验双方授权范围、版本和预演结果后批准提案。 |
 | `list_changes` | — | 查看作者、事务、受影响对象、依赖关系及阻止撤销的原因。 |
-| `undo_change` | `revision, transaction_id?, actor?` | 撤销一项符合条件的事务，保留其他无关编辑。默认选择当前 Actor。 |
+| `undo_change` | `revision, transaction_id?, actor?` | 撤销一项符合条件的事务，保留其他无关编辑。默认选择当前 Actor。`undone` 返回被撤销的事务 ID，`history` 描述原编辑。 |
 | `realtime_status` | — | 查看设备占用及阻止休眠的原因。 |
 | `set_realtime_mode` | `mode` | 选择 `foreground`、`background`、`realtime` 或 `sleeping`。 |
 | `list_backups` | 无 | 按从新到旧的顺序列出本机各工程的快照。`backups` 中每项包含 `id`、`file`、`project_id`、`id_persisted`、`revision` 和 `created_ms`（Unix 毫秒时间戳） |
@@ -239,6 +243,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `status` | 无 | `revision` 和 `status` |
 | `sync` | `since?, view?, cursor?, catalog?` | 返回与 `get` 相同的字段。`since` 与当前版本号相同时，`document` 为 `null`，仍返回 `revision`、`cursor`、`status`、`midi_ports`、`media_generation`、`backup_error`、`settings`、`settings_version`、`settings_file` 和 `settings_error`。传入 `view` 时还会返回 `automation`。省略 `since` 或传入不同的版本号时返回完整文档 |
 | `validate` | `source` | 校验文本，成功返回 `valid: true`、轨道数 `tracks` 和小节数 `bars`，不写盘 |
+| `source_language` | `method, source?, version?, offset?` | 只读分析草稿。用 `initialize` 查询限制和方法，其余方法都要提供全文和客户端版本号。 |
 | `apply` | `revision, source` | 校验并写入完整源码，也可用于修复首次加载时解析失败的文件 |
 | `replace` | `revision, from, to` | 按字面替换一处文本。`from` 必须非空且恰好出现一次 |
 | `set_tempo` | `revision, tempo` | 将工程初始速度设为 20–400 BPM 范围内的值 |
@@ -268,7 +273,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?, range?` | 在片段实例或共享音型中新增、修改、复制、删除或量化音符。切分所选音符实例。 |
 | `preview_transaction` | `revision, edits` | 校验整批修改，返回拟写入的 `source` 和 `project`，不保存 |
 | `transaction` | `revision, edits` | 整批保存，支持一次撤销 |
-| `undo`、`redo` | `revision` | 撤销、重做 |
+| `undo`、`redo` | `revision` | 撤销或重做一步工程编辑，返回 `revision`、`status` 和 `history`。 |
 | `select` | `track, clip?` | 按 ID 选择轨道，也可同时选中该轨道上的片段。省略 `clip` 会清空片段选区 |
 | `play`、`pause`、`stop` | 无 | `play` 从当前位置播放，已到工程末尾时从头播放。`pause` 暂停并保留位置。`stop` 停止并回到开头 |
 | `seek` | `beat` | 移动到从工程起点算起的绝对拍位。范围从 0 到工程总拍数，含两端，支持分数拍 |
@@ -291,9 +296,27 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 
 在 `get`、`sync`、`get_settings` 和 `set_settings` 的返回值中，`result.settings.language` 给出当前语言，设置文件加载成功时 `result.settings_error` 为 `null`。
 
-工程编辑、选择和播放控制成功时返回与 `status` 相同的结果。`status` 对象包含 `beat`、`playing`、`looping`、`loop_start`、`loop_end`、`metronome`、`master_gain`、`track`、`clip`、`can_undo`、`can_redo` 和 `audio_error`。`peaks` 表示主总线的左右声道电平，`track_peaks` 按工程中的轨道顺序列出各轨左右声道电平。`document` 含文件路径 `file`、版本 `revision`、文本 `source`、最近一次有效的解析结果 `project` 和诊断 `error`。
+工程编辑、选择和播放控制会在 `result.status` 中返回会话状态。除了 `beat`、`playing`、`looping`、`loop_start`、`loop_end`、`metronome`、`master_gain`、`track`、`clip` 和 `audio_error`，还可查看 `can_undo` 和 `can_redo` 判断工程历史中是否有可撤销或重做的操作。`undo_id` 和 `redo_id` 分别表示本会话中下一步可撤销或重做的编辑创建时的修订号，栈为空时对应值为 `null`。`peaks` 表示主总线的左右声道电平，`track_peaks` 按工程中的轨道顺序列出各轨左右声道电平。`document` 含文件路径 `file`、版本 `revision`、文本 `source`、最近一次有效的解析结果 `project` 和诊断 `error`。
 
 在启动命令中添加 `-Actions <清单路径>`，或直接给引擎传入 `--actions <清单路径>`。请先审查代码。`describe` 的 `extensions` 列出允许 MCP 使用的扩展。桌面端通过 `sync.view` 发布各窗口的焦点和选区，`cursor` 与 `catalog` 用于获取增量。MCP 桥接程序固定来源为 `mcp`，禁止提交桌面快照。完整流程和限制见[脚本与自动化](automation.zh.md)。
+
+### 检查源码草稿
+
+在**工程源码 → 原始源码**中，将指针悬停在高亮文本上，可查看语法提示或引用对象的声明行。未选中文字时，将光标放在尚未输完的命令或 ID 后，选择**补全**。接受建议只修改草稿。点击第一条诊断可选中对应行。草稿超过 256 KiB 时会暂停实时分析，可用**校验**检查文本。
+
+只读操作 `source_language` 分析调用方提交的快照。托管会话中只有读取权限的参与者也能调用。它不接受路径，不打开引用的文件，不保留缓冲区，也不改变工作副本、修订号、播放状态、选区或撤销历史。内置动作 `velto.source_language` 标明权限为 `project.read`，撤销方式为 `undo: "none"`。
+
+- 只发送 `{"method":"initialize"}` 即可查询 `protocol`（1）、`sync`（`full`）、`methods`、`offset_encoding`（`utf-8`）、`line_base`（1）、`max_bytes`（4 MiB）和 `max_line_bytes`（16 KiB）。
+- 其余方法每次都要发送完整的 `source` 和客户端指定的 64 位无符号整数 `version`。响应会原样返回 `version`，若与当前草稿不符，请丢弃该响应。草稿版本独立于工程修订号 `revision`。`open`、`change` 和 `diagnostics` 返回的 `diagnostics` 数组为空，或仅包含第一条解析错误，字段为 `line`、`start`、`end` 和 `message`。
+- 调用 `completion` 和 `hover` 时必须提供 `offset`，其余方法请省略此字段。从 0 起按 UTF-8 字节计数，计入 BOM（如有）和原始换行符，偏移量须落在字符边界上。所有范围都含 `start`、不含 `end`。行号从 1 开始。缺少草稿或版本号、偏移量无效或草稿超过 4 MiB 会返回 `invalid`。
+- `completion` 返回的 `items` 各项包含 `start`、`end` 和替换文本 `text`。`hover` 返回的 `hover` 对象包含 `start`、`end`、`signature` 和可为 `null` 的 `declaration_line`。无匹配时，补全列表为空或 `hover` 为 `null`。
+
+在直连会话中试试以下命令。第二次调用会建议用 `bars` 替换字节区间 [8, 11) 中的文本。通过 MCP 发送同一请求的方法见[脚本与自动化](automation.zh.md)。
+
+```powershell
+'{"method":"initialize"}' | & $velto source_language -
+'{"method":"completion","source":"velto 1\nbar","version":7,"offset":11}' | & $velto source_language -
+```
 
 ### 工程身份
 
@@ -378,7 +401,9 @@ $revision = (& $velto get | ConvertFrom-Json).result.revision
 
 ### 点拍测速
 
-每个四分音符点一下 BPM 数值旁的**点拍**，或按一下 **T**。点两次就能看到估算值。以 500 毫秒的间隔连续点五次，结果为 120 BPM。点击**重新点拍**清空估算值，或点击**应用**设置速度。只有工程发生变化时才会增加一步撤销记录。可在**设置 → 快捷键**中重新绑定 `velto.tap_tempo`，也可以在**工具栏**中添加它。
+点击播放控制栏的**点拍**可打开**点拍测速**浮窗或将它置于前台，这次点击不计拍。在浮窗内，每个四分音符按一次大号**点拍**按钮。按默认快捷键 **T** 或点击自行添加到工具栏的**点拍测速**动作，都会打开浮窗并立即计一次拍。可在**设置 → 输入 → 键盘与层**中重新绑定 `velto.tap_tempo`。
+
+点两次即可看到估算值。以 500 毫秒的间隔连续点五次，结果为 120 BPM。**重新点拍**可清空估算值。关闭浮窗会丢弃尚未应用的点拍记录。点击**应用**设置初始速度，只有速度改变时才会增加一步工程撤销记录。
 
 CLI 和 MCP 都通过 `execute_action` 调用同一 ID。每次点拍都要指定窗口 ID，并使用同一单调时钟记录输入时间戳。请求、预览、脚本权限和确认步骤见[脚本与自动化](automation.zh.md)。
 
@@ -397,6 +422,10 @@ CLI 和 MCP 都通过 `execute_action` 调用同一 ID。每次点拍都要指�
 在工程文本中，轨道内可写 `key 24 name "Short" color #8BBFF4 comment "Low key" keyswitch`，顶层可写 `instrument_key synth 24 name "Short" keyswitch`。实例映射随实例移动，复制后可独立修改，删除或替换实例会移除原映射。[受信脚本](automation.zh.md)在事务中调用 `tx.set_key_map("keys", mapping, instance="synth")`。读写分别需要 `project.read` 和 `project.write`，实例范围还分别需要 `plugins.read` 和 `plugins.write`。[适配器](adapters.zh.md)可提供映射数据。
 
 ### 轨道参数与自动化
+
+选中轨道并打开**混音台**。在通道条上调节增益和声像、管理效果器或打开**发送与插入**。混音台始终显示路由端口。面板较矮时，滚动通道条即可找到输出选择器。编排中的**路由**开关只控制编排视图。轨道头上仍可控制静音、独奏、乐器和输出。
+
+在混音台工具栏核对所选轨道的名称和 ID，再从**自动化**中选择**增益曲线**或**声像曲线**，跳转到**曲线 → 轨道点**。若曲线面板已禁用，请先启用。混音台较窄时，打开 **…** 即可找到这些入口和**添加总线**。
 
 用 `query` 查询 `{"entity":"parameters","filter":{"track":"keys"}}`。每一行都有稳定地址、类型、单位、范围、基础值和写入与自动化能力。`track:keys:gain` 随轨道 ID 绑定，重命名或重排轨道后依然有效。`gain` 用 dB，`pan` 从 −1（左）到 1（右），`mute` 和 `solo` 接受布尔值。多个 `set_parameter` 和 `edit_automation` 可放在一个 `transaction` 中，一次撤销。将当前值写回参数或已有点时，原文、修订号和重做历史均保持不变。
 
@@ -448,6 +477,10 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 
 用 `brush` 将笔画与输入合并。用 `set_link` 让两栏共享时间位置或归一化数值。用 `bind_note` 按音符实例 ID 跟随其起点和时长。在工程文本中，用 `note OCCURRENCE_ID` 代替起始拍和时长，在各变换前写入 `link time DRIVER` 或 `link value DRIVER`。
 
+### 查找和打开插件
+
+在 Windows x64 上，通过**设置 → 插件**检查[搜索目录和扫描结果](plugin-discovery.zh.md)。在轨道头选择乐器，或在混音台对应的通道条上选择效果器。只启动可信的插件。使用默认绑定时，双击已放置插件的槽位即可打开[插件容器](plugin-wrapper.zh.md)。若启动失败，请在**检查器 → 插件设备**中核对实例，并参阅[宿主分组与诊断](plugin-host.zh.md)。
+
 ### 多条轨道共用一个乐器
 
 可使用提供兼容 Windows x64 VST2 或 VST3 接口的 [FL Studio Multi](fl-studio.zh.md) 或其他多音色乐器。将乐器放在主轨道的第一个插入位，每个额外声部各建一条 MIDI 轨道。在乐器内部给各声部分配不同的 MIDI 通道和立体声输出，确认外层插件实际提供了这些输出对。放置占位设备、载入工程或给声部命名都不会授予插件运行权限。
@@ -494,6 +527,8 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 
 从最新的 `get` 结果中读取 ID 和版本号。每个片段都有轨道内唯一的 `id` 和工程内唯一的 `uid`。跨轨移动时，即使目标轨道内有同名片段而必须更换局部 ID，UID 仍保持不变。调用 `edit_note` 或 `edit_clip` 时，传入当前轨道 ID 和任意一种片段标识符。
 
+**重排轨道。** 在编排中拖动轨道头，预览轨道头、片段和路由端口的新顺序。单击会选中轨道，拖动时选区仍跟随原来的轨道。在轨道区域内松开会提交一个 `transaction`，其中只含一条 `edit_track` 更新。例如，在 `edits` 中放入 `{"op":"edit_track","action":"update","track":"keys","position":0}` 可将 `keys` 移到首位。请在事务上提供当前 `revision`。撤销一次即可还原顺序。取消拖动、拖到区域外松开、放回原位或拖动期间收到新修订号，都不会提交重排。修订号变化会使框选范围失效。
+
 - **轨道。** 使用 `action: add` 时省略 `track`。使用 `update`、`duplicate` 或 `delete` 时提供已有轨道的 ID。创建、修改或复制时可以设置名称、音色、颜色、位置和输出。删除总线前，先把接入它的轨道改接到其他输出。工程中至少要保留一条轨道。
 - **片段。** 使用 `add` 并省略 `clip` 来新建空片段，默认从第 0 拍开始，长度为一小节。`update` 或 `duplicate` 需要提供已有片段的 ID。`start` 从工程起点按拍计算。长度可用 `length` 指定拍数，或用 `bars` 指定整小节数，二选一。副本默认紧接原片段末尾。缩短片段会裁去新终点之后的音符。使用 `delete` 时，除操作类型和版本号外只需指定轨道与片段 ID。
 - **切分与裁剪。** 使用 `split` 时，`at` 从工程第 0 拍算起，必须严格位于片段内部。4/4 拍下，`at: 6` 对应第 2 小节第 3 拍。也可以用 `length` 或 `bars` 指定左侧长度。裁剪 MIDI 片段时，使用 `trim` 和工程拍位 `start`、`end` 指定要保留的片段内非空区间。每段只保留区间内的音符部分。恰好在切点结束的音符留在左侧，在切点开始的留在右侧，跨越切点的音符一分为二。左侧片段或裁剪后保留的片段沿用原 UID 和留存音符的实例 ID。右侧片段获得新的 UID 和音符实例 ID。其他片段的音乐内容不变。
@@ -509,6 +544,10 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 将同一个对象作为 `selection` 传给 `get_context` 或 `execute_action`。可用 `clip_uids` 限定片段实例。省略 `note_ids` 可选择所有与区间重叠的音符，也可传入不重复的音符实例 ID 精确指定子集。空数组表示不选任何音符。单独传入 ID 时可以跨越整个工程。未知或重复的 ID、超出指定范围的实例都会令请求失败。提供 `tracks` 或 `clip_uids` 时，单数形式的 `track` 和 `clip` 只描述焦点，否则用于限定选区。显式选区不会继承桌面焦点。快照按轨道、片段和音符顺序列出音符。使用各音符的轨道、片段 UID 和实例 ID，在一个 `transaction` 中修改整个选区，即可一次撤销。
 
 加载工程文本时，引擎会自动推算缺失的 ID。手工编辑时请保留已有的 `uid` 和 `id` 标记。例如，`note 1:1 A4 1 80 id lead` 将局部标识符固定为 `lead`。同一音型内各个源音符的标识符必须唯一。对于和弦和步进序列，Velto 会为展开的每个音符分配标识符。通过接口移动音符、改变音高或力度时，其 ID 不变。直接修改文本可能改变推算出的 ID，请始终从引擎获取当前值。
+
+**循环范围。** 单击**循环**切换循环播放。右击同一控件可按工程拍位编辑**起点**和**终点**，在**更多控件**中也可这样操作。有焦点片段时，可点击**选中片段**使用它的起止位置。点击**整曲**可恢复完整范围。设过自定义边界后，也可在编排标尺的右键菜单中选择**重置循环范围**（`velto.reset_loop_range`）。两种重置方式都会调用 `set_transport` 并传入 `{"loop_start":0,"loop_end":0}`，终点随工程长度变化。设置边界不会改变循环开关、选区或工程历史。
+
+**取消选择片段。** 右击编排标尺，选择**取消选择片段**，可清除当前框选范围，或取消片段选择并保留轨道选择。只有框选范围时，在本地清除即可。通过 API 取消片段选择时，调用 `select` 并只传入该片段所在的 `track`。标尺上的色带表示循环范围，取消选择后仍然保留。只有循环范围时，**取消选择片段**不可用。详见[标尺绑定](keymaps.zh.md)。
 
 在示例副本上试试下面的命令。它会新增一条总线，把 `keys` 接入这条总线，打开节拍器，并将循环区间设为第 2 小节开头至第 4 小节开头。
 
@@ -687,7 +726,7 @@ $preview.result.source
 
 以下内置动作均无参数。可将它们绑定到快捷键或自定义按钮，通过 `execute_action` 执行，或在受信脚本中用 `ctx.actions.invoke` 调用。脚本需要 `actions.invoke` 和下列相应权限。
 
-- **工作区** — `velto.toggle_arrangement`、`velto.toggle_piano`、`velto.toggle_mixer`、`velto.toggle_steps`、`velto.toggle_browser` 和 `velto.toggle_inspector` 会把后台标签页切到前台，或隐藏已显示的面板，包括分离窗口。已禁用的面板保持禁用。`velto.toggle_draw` 在绘制和选择工具之间切换。`velto.toggle_snap` 重新开启吸附时恢复之前的网格。`velto.zoom_selection` 缩放至所选范围、音符或片段。这些动作需要桌面窗口和 `ui.write`。`velto.deselect` 清除选区，在钢琴卷帘中保持片段打开，在编曲中取消片段选择，还需要 `transport.write`。这些动作均不改变工程历史。
+- **工作区** — `velto.toggle_arrangement`、`velto.toggle_piano`、`velto.toggle_mixer`、`velto.toggle_steps`、`velto.toggle_browser` 和 `velto.toggle_inspector` 会把后台标签页切到前台，或隐藏已显示的面板，包括分离窗口。已禁用的面板保持禁用。`velto.toggle_draw` 在绘制和选择工具之间切换。`velto.toggle_snap` 重新开启吸附时恢复之前的吸附模式。`velto.zoom_selection` 缩放至所选范围、音符或片段。这些动作需要桌面窗口和 `ui.write`。`velto.deselect` 清除选区，在钢琴卷帘中保持片段打开，在编排中取消片段选择，还需要 `transport.write`。这些动作均不改变工程历史。
 - **工程** — `velto.toggle_mute` 和 `velto.toggle_solo` 分别反转每条选中音轨的静音或独奏状态。`velto.octave_up` 和 `velto.octave_down` 将所选音符或 MIDI 片段升降 12 个半音。音符选区为空时不会改动整个片段。每批编辑只需撤销一次，任一音高超出 0–127 时整批失败。脚本需要 `selection.read` 和 `project.write`。未打开桌面时，在 `execute_action` 顶层提供 `revision` 和 `selection`，例如 `{"op":"execute_action","id":"velto.toggle_mute","revision":3,"selection":{"tracks":["keys","pad"]}}`。
 
 ### 复制、剪切和粘贴 MIDI 音符
@@ -820,6 +859,16 @@ if ($read.result.error) { throw $read.result.error }
 - **热重载。** 引擎约每 100 毫秒检查一次私有工作副本内的源码，连续两次读取结果一致后还会复核文件。这样可以识别等长修改和文件替换。读取时去除开头的 UTF-8 BOM，写回修改后的文本时也不带 BOM。外层 `.veltopack` 是二进制归档，切勿向其中写入纯文本。
 - **出错后恢复**时，先查看 `document.error`。语法错误会更新 `source`，但 `project` 保留最近一次有效的解析结果，从未成功加载时为 `null`。可以在**源码**中修复草稿，也可以通过 `apply` 或 `replace` 将其改为有效文本。修复前，`set_tempo` 和 `set_track` 会失败。读取失败时，引擎会保留上一次读到的原文，并阻止通过接口写入工程。请先让文件恢复可读，待引擎重新加载后再获取 `source`。
 - **会话状态**保存在内存里。所有客户端共享撤销历史，最多保留 20 个先前的有效版本。保存相同文本不会改变版本号和历史。引擎接受外部变更（包括读取或语法错误）后，会递增版本号并清空撤销和重做历史。重启引擎后，播放位置、选区和历史都会重置，已保存的工程改动仍在磁盘上。
+
+### 读取撤销或重做结果
+
+调用 `undo`、`redo` 或 `undo_change` 时，传入当前工程修订号 `revision`。这些操作会更新工作副本，保留桌面端的网格设置。成功后，下次编辑请使用 `result.revision`。桌面通知会说明已确认的编辑。CLI 和 MCP 客户端可在 `result.history` 中读取相同的详情。
+
+- `id` 是创建原编辑时的修订号，撤销和重做时保持不变。只有重做时 `redo` 才为真。例如，撤销在修订号 8 设置的速度，可能返回 `{"id":8,"redo":false,"edit":{"operation":"set_tempo","targets":[],"tempo":132.0}}`。其中的速度描述原编辑，要了解还原后的值，请读取工程。
+- `edit.operation` 标识编辑类型。`edit.targets` 最多列举四个对象或参数地址。可选字段 `count` 表示批次中的命令数。混合批次可在 `operations` 中按请求顺序列出最多四种不同的操作。可选字段 `start` 和 `end` 表示位置或左闭右开区间，按从 0 开始的工程拍位计。`tempo` 表示每分钟的四分音符数。
+- `undo_change` 以 `redo: false` 描述原事务，并将反向操作记为新的工程编辑。用 `list_changes` 查看依赖关系。在[托管会话](collaboration.zh.md)中，选择性撤销需要 `undo` 和 `edit` 权限，授权范围须覆盖受影响的内容。撤销其他参与者的编辑还需要 `manage`。全局撤销和重做需要不受轨道范围限制的 `undo`、`edit` 和 `structure` 权限。
+
+如果清理时移除了中间快照，一步操作可能跨越多项编辑，此时 `edit.operation` 可能为 `restore_snapshot`。历史栈为空时会返回 `No history available.`。在同一修订号下，桌面端会隐藏重复提示，直到撤销或重做成功。遇到修订冲突时，请先刷新工程，核对下一步操作再重试。
 
 ### WebSocket 与 MCP
 

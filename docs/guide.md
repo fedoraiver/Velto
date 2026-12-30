@@ -63,7 +63,7 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 & $velto stop
 ```
 
-To change the tempo, edit `tempo` in **Source** and apply the draft. Check `result.document.project.tempo` in a fresh `get`, then choose **File → Save current package** or send `save_package` with the latest revision. `result.document.file` identifies the binary package. Never save plain text to that path.
+In the **Code** layout, open **Source → Raw source**. Edit `tempo` and choose **Save project** to apply the draft to the working copy. Check `result.document.project.tempo` in a fresh `get`, then choose **File → Save current package** or send `save_package` with the latest revision. `result.document.file` identifies the binary package. Never save plain text to that path.
 
 ## Local settings
 
@@ -88,7 +88,11 @@ The [lane dividers](studio.md) save heights in logical points. In `desktop.theme
 
 Set `desktop.snap_mode` to `grid`, `relative`, `magnetic` or `continuous`. The grid interval in `desktop.grid` stays positive in beats, even for free editing. An older zero interval loads as `continuous` with a 0.25-beat display interval. See [time snapping](studio.md) for gesture behavior. Explicit API beat arguments are used as supplied.
 
+Desktop **Undo** and **Redo** follow the order of project edits and local changes to grid spacing or snap mode, including `velto.toggle_snap`. For example, change the tempo, then change the grid. Undo once to restore the grid and again to restore the tempo. The desktop keeps up to 20 local steps. Temporary snap bypass and settings synchronization add none. Switching sessions or loading a different grid from another client clears the local steps. If you change the grid after undoing an edit, this desktop drops its previous redo steps. Other clients can still redo the project edit.
+
 Discover the modes and context keys in `capabilities.time_snap`. With `ui.read`, scripts can read `ctx.ui.grid`, `ctx.ui.snap_mode`, `ctx.ui.snap` (time snapping active in this panel) and `ctx.ui.snap_bypassed` (temporary bypass). The same keys work in `when` conditions such as `snap && snap_mode == relative`. Clients can request `get_context` with `fields: ["ui"]`. The UI context can be null when no window is available.
+
+Under **Settings → Input → Mouse**, configure **Dragging notes** and **Dragging clips** independently. In `desktop.gestures.note_drag` and `desktop.gestures.clip_drag`, **Show starting position** (`show_start`, default `true`) outlines the original placement and shows its start beat. **Show guides** (`show_guides`, default `false`) marks the proposed start and end and shows both beats. Notes use clip beats and clips use project beats. These settings change the preview only.
 
 The ordered list `desktop.mouse_bindings` uses the same `key`, `command`, `when`, `enabled`, `priority` and optional `args` fields as keyboard bindings. For example, `{"key":"alt+double_left","command":"clip.open_piano","when":"mouseTarget == midi_clip && tool == select"}` requires Alt and a double-click on a MIDI clip with Select. See [Mouse actions](studio.md) for the conflict rules and [factory bindings](../assets/mouse.json) for target names. If the list is missing, Velto resolves the active mouse preset. Defaults apply only when there is no saved configuration. An explicit `[]` stays empty across restarts.
 
@@ -104,7 +108,7 @@ To reuse a settings file across sessions, you can specify a fixed path with `--s
 
 ## A complete Velto 1 project
 
-Create a package. In **Source**, keep its first `velto 1 id …` line and replace everything below it with the lines after `velto 1` in this example. Apply the draft. The clip starts at bar 1 and plays the one-note pattern twice. Editing the note in `pattern test` changes both repetitions.
+Create a package. In **Source → Raw source**, keep its first `velto 1 id …` line and replace everything below it with the lines after `velto 1` in this example. Apply the draft. The clip starts at bar 1 and plays the one-note pattern twice. Editing the note in `pattern test` changes both repetitions.
 
 ```text
 velto 1
@@ -226,7 +230,7 @@ Read `result.tools` from `describe` for the current catalog, English description
 | `list_proposals` | — | Inspect pending proposals and freshness. |
 | `resolve_proposal` | `revision, proposal_id, accept` | A reviewer may reject a proposal or approve it after checking both scopes, the version and the preview. |
 | `list_changes` | — | Inspect authors, transactions, affected objects, dependencies and reasons that prevent undo. |
-| `undo_change` | `revision, transaction_id?, actor?` | Reverse one eligible transaction while preserving unrelated edits. Defaults to the current Actor. |
+| `undo_change` | `revision, transaction_id?, actor?` | Reverse one eligible transaction while preserving unrelated edits. Defaults to the current Actor. Returns its transaction ID in `undone` and the original edit in `history`. |
 | `realtime_status` | — | Inspect device ownership and sleep blockers. |
 | `set_realtime_mode` | `mode` | Select `foreground`, `background`, `realtime` or `sleeping`. |
 | `list_backups` | None | List local snapshots across projects, newest first. Each entry in `backups` has `id`, `file`, `project_id`, `id_persisted`, `revision` and `created_ms` (Unix milliseconds). |
@@ -239,6 +243,7 @@ Read `result.tools` from `describe` for the current catalog, English description
 | `status` | None | Returns `revision` and `status`. |
 | `sync` | `since?, view?, cursor?, catalog?` | Returns the same fields as `get`. When `since` matches the current revision, `document` is `null`. The response still includes `revision`, `cursor`, `status`, `midi_ports`, `media_generation`, `backup_error`, `settings`, `settings_version`, `settings_file`, and `settings_error`. Passing `view` adds `automation`. Omit `since` or supply a different revision to get the full document. |
 | `validate` | `source` | Checks the text without writing it. Returns `valid: true`, the track count in `tracks`, and the bar count in `bars`. |
+| `source_language` | `method, source?, version?, offset?` | Inspect a draft. Call `initialize` for limits and methods. All other methods require the complete text and its client version. |
 | `apply` | `revision, source` | Validates and saves the complete source. Use it to repair a file that failed to parse on first load. |
 | `replace` | `revision, from, to` | Replaces a literal string. `from` must be nonempty and occur exactly once. |
 | `set_tempo` | `revision, tempo` | Sets the initial tempo to 20–400 BPM. |
@@ -268,7 +273,7 @@ Read `result.tools` from `describe` for the current catalog, English description
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?, range?` | Add, update, duplicate, delete or quantize notes in a placement or shared pattern. Split selected note instances. |
 | `preview_transaction` | `revision, edits` | Validate a batch and return its proposed `source` and `project` without saving. |
 | `transaction` | `revision, edits` | Apply the whole batch as one undoable edit. |
-| `undo`, `redo` | `revision` | Reverses or reapplies an edit. |
+| `undo`, `redo` | `revision` | Reverse or reapply one project edit. Return `revision`, `status` and `history`. |
 | `select` | `track, clip?` | Selects a track and optionally a clip on it by ID. Omitting `clip` clears the clip selection. |
 | `play`, `pause`, `stop` | None | `play` starts at the current position or restarts from the beginning if the playhead is at the end. `pause` holds the position. `stop` stops playback and returns to the start. |
 | `seek` | `beat` | Moves to an absolute beat offset from 0 through the project length in beats, inclusive. Fractional beats are allowed. |
@@ -291,9 +296,27 @@ Read `result.tools` from `describe` for the current catalog, English description
 
 In `get`, `sync`, `get_settings`, and `set_settings`, `result.settings.language` is the current language and `result.settings_error` is `null` when the settings file loaded successfully.
 
-Successful project edits, selections, and playback commands return the same fields as `status`. The `status` object reports `beat`, `playing`, `looping`, `loop_start`, `loop_end`, `metronome`, `master_gain`, `track`, `clip`, `can_undo`, `can_redo`, and `audio_error`. Stereo levels appear in `peaks` for the master and `track_peaks` in project track order. The `document` object contains the file path in `file`, the `revision`, the text in `source`, the last valid project in `project`, and any diagnostic in `error`.
+Project edits, selections and playback commands include session state in `result.status`. Alongside `beat`, `playing`, `looping`, `loop_start`, `loop_end`, `metronome`, `master_gain`, `track`, `clip` and `audio_error`, check `can_undo` and `can_redo` for project history. `undo_id` and `redo_id` give the creation revision of the next step on each stack in this session, or `null` for an empty stack. Stereo levels appear in `peaks` for the master and `track_peaks` in project track order. The `document` object contains the file path in `file`, the `revision`, the text in `source`, the last valid project in `project`, and any diagnostic in `error`.
 
 Add `-Actions <manifest>` to the launcher or pass `--actions <manifest>` directly to the engine after reviewing the code. The `extensions` field of `describe` lists approved MCP tools. The desktop publishes focus and selection for each window via `sync.view` and requests changes using `cursor` and `catalog`. The MCP bridge sets the origin to `mcp` and rejects desktop snapshots. See [Automation](automation.md) for examples and limits.
+
+### Check a Source draft
+
+In **Source → Raw source**, hover over highlighted text for syntax help or a reference’s declaration line. With no text selected, place the caret after a partial command or ID and choose **Complete**. Accepting a suggestion edits only the draft. Click the first diagnostic to select its line. For drafts larger than 256 KiB, live analysis pauses. Use **Validate** to check the text.
+
+The read-only `source_language` operation works on the supplied snapshot, even for a managed participant with read-only access. It accepts no path, opens no referenced files, retains no buffer and leaves the working copy, revision, playback, selection and undo history unchanged. The built-in action `velto.source_language` declares `project.read` permission and `undo: "none"`.
+
+- Send only `{"method":"initialize"}` to discover `protocol` (1), `sync` (`full`), `methods`, `offset_encoding` (`utf-8`), `line_base` (1), `max_bytes` (4 MiB) and `max_line_bytes` (16 KiB).
+- For every other method, send the whole `source` and an unsigned 64-bit client `version`. Discard replies whose echoed `version` no longer matches your draft. It is independent of the project `revision`. `open`, `change` and `diagnostics` return `diagnostics` containing either no entries or the first parser error with `line`, `start`, `end` and `message`.
+- Supply `offset` for `completion` and `hover` only. Both require it. Count UTF-8 bytes from zero, including any BOM and original line endings. Use a character boundary. All ranges include `start` and exclude `end`. Line numbers start at 1. Missing snapshots or versions, invalid offsets and drafts over 4 MiB fail with `invalid`.
+- `completion` returns `items` with `start`, `end` and replacement `text`. `hover` returns `hover` with `start`, `end`, `signature` and a nullable `declaration_line`. With no match, the list is empty or `hover` is `null`.
+
+Try this in a direct session. The second call suggests `bars` for bytes [8, 11). See [Automation](automation.md) for the same request over MCP.
+
+```powershell
+'{"method":"initialize"}' | & $velto source_language -
+'{"method":"completion","source":"velto 1\nbar","version":7,"offset":11}' | & $velto source_language -
+```
 
 ### Project identity
 
@@ -378,7 +401,9 @@ The [quantization protocol](quantize.md) previews timing and native values indep
 
 ### Tap tempo
 
-Click **TAP** beside the BPM value or press **T** once per quarter note. The estimate appears after two taps. Five evenly spaced taps 500 ms apart give 120 BPM. Click **Restart tapping** to clear the estimate, or **Apply** to set the tempo. Only a change to the project adds an undo step. You can rebind `velto.tap_tempo` under **Settings → Shortcuts** or add it under **Toolbar**.
+Click **TAP** on the transport strip to open or raise the floating **Tap tempo** window. This click adds no tap. Press the large **TAP** inside once per quarter note. The factory **T** shortcut and a **Tap tempo** action added to the toolbar each open the window and count a tap immediately. Rebind `velto.tap_tempo` under **Settings → Input → Keyboard & Layers**.
+
+The estimate appears after two taps. Five taps 500 ms apart give 120 BPM. **Restart tapping** clears the estimate. Closing the window discards pending taps. Choose **Apply** to set the initial tempo. Only a changed tempo adds a project undo step.
 
 The CLI and MCP use `execute_action` with the same ID. Supply a window ID and an input timestamp from the same monotonic clock for each tap. [Automation](automation.md) covers the request, preview, script permissions and confirmation.
 
@@ -397,6 +422,10 @@ Use `query` on `tracks` to read `key_maps.track` or `key_maps.instances[instance
 In project text, write `key 24 name "Short" color #8BBFF4 comment "Low key" keyswitch` inside a track or `instrument_key synth 24 name "Short" keyswitch` at the top level. Instance maps follow moves, copy independently and disappear on deletion or replacement. [Trusted scripts](automation.md) can call `tx.set_key_map("keys", mapping, instance="synth")` in a transaction. Reads require `project.read` and writes require `project.write`. Instance access also requires `plugins.read` or `plugins.write` respectively. [Adapters](adapters.md) can supply mapping data.
 
 ### Track parameters and automation
+
+Select a track and open **Mixer**. Use its channel strip for gain, pan, effects and **Sends and inserts**. Routing ports stay visible in Mixer. In a short panel, scroll the strip to reach its output selector. The **Routing** switch in Arrangement controls only that view. Track headers still offer mute, solo, instrument and output controls.
+
+In the Mixer toolbar, check the selected track’s name and ID, then choose **Gain curve** or **Pan curve** under **Automation** to jump to **Curves → Track points**. Enable Curves first if disabled. In a narrow Mixer, open **…** for these links and **Add bus**.
 
 Call `query` with `{"entity":"parameters","filter":{"track":"keys"}}`. Each row lists a stable address, type, unit, range, base value and flags for writing and automation. `track:keys:gain` follows the track ID through renames and reordering. Use dB for `gain`, −1 (left) to 1 (right) for `pan`, and Booleans for `mute` and `solo`. Combine several `set_parameter` and `edit_automation` requests in one `transaction` for a single undo step. Writing the current value back to a parameter or an existing point preserves the original text, revision and redo history.
 
@@ -448,6 +477,10 @@ Use [instance chains](curve-links.md) for ordered, non-destructive stages, linke
 
 Use `brush` to combine a stroke with the input. With `set_link`, two lanes can share time positions or normalized values. Use `bind_note` to follow the onset and length of a note occurrence by ID. In project text, `note OCCURRENCE_ID` replaces the start and length, and `link time DRIVER` or `link value DRIVER` goes before the stages.
 
+### Find and open a plug-in
+
+On Windows x64, use **Settings → Plug-ins** to check [search folders and scan results](plugin-discovery.md). Choose an instrument from a track header or an effect from its Mixer strip. Only start plug-ins you trust. With factory bindings, double-click the occupied slot to open the [plug-in wrapper](plugin-wrapper.md). Check **Inspector → Plug-in devices** for the instance and see [host groups and diagnostics](plugin-host.md) if startup fails.
+
 ### Share one instrument across tracks
 
 Use [FL Studio Multi](fl-studio.md) or another multitimbral instrument with a compatible Windows x64 VST2 or VST3 interface. Place the instrument in the first slot of the owner track. Create a MIDI track for each additional part. In the instrument, assign a distinct MIDI channel and stereo output to each part. Check the output pairs exposed by the outer plugin. An empty slot, loading a project or naming a part does not grant permission to run a plugin.
@@ -494,6 +527,8 @@ Both track and plugin rows report descriptor `version`, `provider`, `source`, `t
 
 Read the current `get` result for IDs and the revision. Each clip has a track-local `id` and a project-wide `uid`. A cross-track move keeps the UID even if a name collision changes the local ID. For `edit_note` and `edit_clip`, pass the current track ID and either clip identifier.
 
+**Reorder tracks.** Drag a track header in Arrangement to preview the new order of headers, clips and routing ports. A click selects the track. Dragging keeps the current selection on its original tracks. Drop inside the track area to send one `transaction` with an `edit_track` update, for example `{"op":"edit_track","action":"update","track":"keys","position":0}` in `edits` to move `keys` first. Supply the current `revision` on the transaction. One undo restores the order. Cancelling, dropping outside, returning to the original position or receiving a changed revision during the drag sends no reorder. A new revision invalidates the marquee.
+
 - **Tracks.** For `action: add`, omit `track`. For `update`, `duplicate`, or `delete`, supply the existing track ID. Track names, sounds, colors, positions, and outputs can be set when creating, updating, or duplicating. Redirect incoming connections before deleting a bus. Keep at least one track.
 - **Clips.** Use `add` without `clip` for an empty clip, by default one bar at beat 0. Use `update` or `duplicate` with a clip ID. Set `start` in project beats and specify either `length` in beats or `bars` in whole bars. Copies default to the end of the original. A shorter length cuts off notes at the new end. For `delete`, supply just the track and clip IDs alongside the action and revision.
 - **Split and trim.** Use `split` with `at` strictly inside the clip, measured from project beat 0. In 4/4, `at: 6` cuts at bar 2 beat 3. Alternatively, give the left length in `length` or `bars`. For MIDI, use `trim` with project beats `start` and `end` to keep a nonempty interval inside the clip. Each part retains only the portion of each note inside it. A note ending at the cut stays on the left, one starting there stays on the right, and a sustained note becomes two notes. The left or trimmed placement keeps its UID and surviving occurrence IDs. The right placement gets a new UID and new occurrence IDs. Other placements keep their music.
@@ -509,6 +544,10 @@ Read the current `get` result for IDs and the revision. Each clip has a track-lo
 Pass the same object as `selection` to `get_context` or `execute_action`. Limit placements with `clip_uids`. Omit `note_ids` to select all overlapping notes in the range, or provide distinct occurrence IDs for an exact subset. An empty array selects no notes. IDs alone can span the project. Unknown IDs, duplicates, and occurrences outside the requested scope fail the request. With `tracks` or `clip_uids`, singular `track` and `clip` describe focus only. Otherwise they restrict the selection. An explicit selection never inherits desktop focus. The snapshot lists notes in track, clip and note order. Send one `transaction` with each note's track, clip UID and occurrence ID to edit the selection in a single undo step.
 
 The engine derives missing IDs when loading text. Keep any explicit `uid` and `id` annotations during manual edits. For example, `note 1:1 A4 1 80 id lead` pins the local key `lead`. Each source event in a pattern needs a distinct key. For chords and step sequences Velto derives a key for each generated note. API edits preserve note IDs when moving, repitching, or changing velocity. Direct text edits can change inferred IDs. Always read current IDs from the engine.
+
+**Loop range.** Click **Loop** to toggle playback looping. Right-click the same control, including in **More controls**, to edit **From** and **To** in project beats. **Use clip** takes the focused clip’s bounds when available. **Entire song** restores the full range. With custom bounds, the Arrangement ruler menu also offers **Reset loop range** (`velto.reset_loop_range`). Both resets send `set_transport` with `{"loop_start":0,"loop_end":0}`. The end follows the project length. Setting bounds leaves the loop switch, selection and project history unchanged.
+
+**Deselect clip.** Right-click the Arrangement ruler and choose **Deselect clip** to clear a current marquee or release a focused clip while keeping its track selected. A marquee alone clears locally. To release a focused clip via the API, call `select` with just its `track`. The band on the ruler shows the loop range. It survives deselection, and by itself leaves **Deselect clip** disabled. See [ruler bindings](keymaps.md).
 
 Try this on the example copy. It adds a bus, routes `keys` to it, enables the metronome, and loops from bar 2 up to the start of bar 4.
 
@@ -687,7 +726,7 @@ Use `keyboard.create_layer` and `keyboard.bind` to save local shortcuts. Use `ke
 
 These built-in actions take no arguments. Assign them to shortcuts or custom buttons, use `execute_action`, or call `ctx.actions.invoke` in a trusted script with `actions.invoke` and the grants below.
 
-- **Workspace** — `velto.toggle_arrangement`, `velto.toggle_piano`, `velto.toggle_mixer`, `velto.toggle_steps`, `velto.toggle_browser` and `velto.toggle_inspector` bring background tabs forward and hide visible panels, including detached windows. Disabled panels stay disabled. `velto.toggle_draw` switches between Draw and Select. `velto.toggle_snap` restores the previous grid when re-enabled. `velto.zoom_selection` fits the selected range, notes or clip. These actions require a desktop window and `ui.write`. `velto.deselect` clears the selection, keeping the clip open in Piano roll and releasing it in Arrangement. It also requires `transport.write`. None changes project history.
+- **Workspace** — `velto.toggle_arrangement`, `velto.toggle_piano`, `velto.toggle_mixer`, `velto.toggle_steps`, `velto.toggle_browser` and `velto.toggle_inspector` bring background tabs forward and hide visible panels, including detached windows. Disabled panels stay disabled. `velto.toggle_draw` switches between Draw and Select. `velto.toggle_snap` restores the previous snap mode when re-enabled. `velto.zoom_selection` fits the selected range, notes or clip. These actions require a desktop window and `ui.write`. `velto.deselect` clears the selection, keeping the clip open in Piano roll and releasing it in Arrangement. It also requires `transport.write`. None changes project history.
 - **Project** — `velto.toggle_mute` and `velto.toggle_solo` invert each selected track's switch. `velto.octave_up` and `velto.octave_down` shift selected notes or MIDI clips by 12 semitones. An empty note selection leaves the clip untouched. Each batch takes one undo step and fails as a whole if any pitch would exceed 0–127. Scripts need `selection.read` and `project.write`. Without a desktop, supply `revision` and `selection` on `execute_action`, for example `{"op":"execute_action","id":"velto.toggle_mute","revision":3,"selection":{"tracks":["keys","pad"]}}`.
 
 ### Copy, cut and paste MIDI notes
@@ -820,6 +859,16 @@ if ($read.result.error) { throw $read.result.error }
 - **Hot reload.** The engine watches the private working text about every 100 ms. After two matching reads it checks the file again. This can detect same-size changes and replacements. It removes a leading UTF-8 BOM on read and writes changed text without a BOM. The outer `.veltopack` is a binary archive. Never write plain text to it.
 - **Recovery.** Check `document.error`. A syntax error updates `source` but keeps the last valid `project`, or `null` if none has loaded. Repair the draft in **Source** or use `apply` or `replace` to produce valid source. Until then, `set_tempo` and `set_track` fail. A read error leaves the previous source in place and blocks all project writes through the API. Restore a readable file, wait for reload, then fetch `source` again.
 - **Session state.** All clients share an in-memory undo history of up to 20 previous valid versions. Saving identical text leaves the revision and history unchanged. An accepted external change, including a read or syntax error, advances the revision and clears undo and redo. Restarting the engine resets the playhead, selection, and history. Saved project edits remain on disk.
+
+### Read an undo or redo result
+
+Send `undo`, `redo` or `undo_change` with the current project `revision`. These operations update the working copy and leave the desktop grid alone. On success, use `result.revision` for the next edit. The desktop notification describes the confirmed edit. CLI and MCP clients can read the same details in `result.history`.
+
+- `id` is the original edit’s creation revision. Undo and redo keep this ID. `redo` is true only for a redo. For example, undoing a tempo change made at revision 8 can return `{"id":8,"redo":false,"edit":{"operation":"set_tempo","targets":[],"tempo":132.0}}`. The tempo describes the original change. Read the project for the restored value.
+- `edit.operation` identifies the edit. `edit.targets` samples up to four object or parameter addresses. Optional `count` counts commands in a batch. A mixed batch can list up to four distinct `operations` in request order. Optional `start` and `end` describe a position or half-open interval in zero-based project beats. `tempo` is in quarter notes per minute.
+- `undo_change` describes the original transaction with `redo: false` and records the inverse as a new project edit. Use `list_changes` to check dependencies. In [managed sessions](collaboration.md), selective undo requires `undo`, `edit` and access to the affected scope. Targeting another actor also requires `manage`. Global undo and redo require unrestricted scope with `undo`, `edit` and `structure`.
+
+If a purge removed an intermediate snapshot, `edit.operation` can be `restore_snapshot` because the step spans several edits. An empty stack returns `No history available.` The desktop suppresses repeats at the same revision until an undo or redo succeeds. On a revision conflict, refresh the project and check the next step before retrying.
 
 ### WebSocket and MCP
 

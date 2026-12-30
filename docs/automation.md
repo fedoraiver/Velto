@@ -148,6 +148,8 @@ The worker accepts up to 256 KiB of source, a 32 MiB request, and a 1 MiB respon
 
 ## Capture action input and tap tempo
 
+The transport strip’s **TAP** button opens or raises the floating window without adding a sample. Each press of the large **TAP** inside, the bound shortcut or a toolbar action invokes `velto.tap_tempo` for one tap. Closing the window clears the desktop preview and queues resets for its active tap streams. A client can measure tempo with `execute_action` without opening a window.
+
 The desktop timestamps pointer presses and shortcut key presses on the same monotonic clock in the input frame. Each `execute_action` can carry `input` with an integer `time_us` in microseconds and a `source` of `pointer`, `keyboard` or `client`. Use a distinct `window` ID for each independent input clock, including headless clients. When a desktop snapshot is present its window must match.
 
 A script granted `ui.read` can read `ctx.trigger.id`, `origin`, `window` and `panel`. For timestamped invocations it also gets `source`, `time_us` and an immutable `history` including the current input, oldest first. Each entry has the source, input time and `received_us` on the engine's separate clock. Compute intervals from input times alone. The clocks have different origins, so subtracting them cannot measure network latency. Without `ui.read`, the trigger contains only the action ID and origin.
@@ -164,6 +166,20 @@ Keep the ID and window. Omit `input` and send `arguments.mode` set to `status`, 
 
 With `ui.read` and `actions.invoke`, a script can call `ctx.actions.invoke("velto.tap_tempo")` alone. The engine uses the original trigger, even if the worker finishes later. Pass `mode="apply"` to confirm with `project.write`. Read the deferred result in the job's `tap_tempo` field.
 
+## Automate the loop range
+
+To match the desktop’s **Reset loop range** binding (`velto.reset_loop_range`), call `set_transport` directly from the CLI or MCP with `{"loop_start":0,"loop_end":0}`. This resets the range to the entire project and preserves the loop switch and selection. To change the switch separately, call `loop` with `{"enabled":true}` or `{"enabled":false}`. These are session changes and take no project undo step.
+
 ## Use MCP
 
 For the example, select notes in the desktop and invoke the exposed `user.humanize_notes` tool with `amount` and `seed`. For explicit selection, call `execute_action` with the same fields as in the PowerShell request. Follow up with `get_actions_status`. MCP exposure lets a client invoke an approved action. Installing a new script still requires the local manifest.
+
+To check an editor draft, call the built-in `source_language` tool directly. In a direct session, use these `tools/call` parameters for the [guide’s completion example](guide.md). The tool needs no script manifest. Send the full draft each time and keep the same UTF-8 bytes when applying a suggestion locally.
+
+```json
+{"name":"source_language","arguments":{"method":"completion","source":"velto 1\nbar","version":7,"offset":11}}
+```
+
+Parse the JSON in the first text content item. Check `ok` and match `result.version` to the current draft before using `result.items`. Here the item is `{"start":8,"end":11,"text":"bars"}`. The suggestion leaves the project unchanged.
+
+For project `undo` or `redo`, pass the latest `revision` and check `result.history` for the confirmed edit. `result.status.undo_id` and `result.status.redo_id` refer to the next available project steps. Desktop grid and snap changes stay in local history. The input samples in `ctx.trigger.history` are separate from both.
