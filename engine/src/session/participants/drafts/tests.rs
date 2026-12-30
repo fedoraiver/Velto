@@ -60,7 +60,10 @@ fn revocation_blocks_draft_access_on_every_connection() {
         Command::DraftStatus {},
         Command::SharedSnapshot {},
         Command::KeepDraft { revision: 1 },
-        Command::DiscardDraft { revision: 1 },
+        Command::DiscardDraft {
+            revision: 1,
+            only_mine: false,
+        },
         command(json!({"op":"submit_draft","revision":1,"title":"Changes"})),
         Command::SavePackage {
             message: None,

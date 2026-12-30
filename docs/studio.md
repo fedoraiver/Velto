@@ -59,11 +59,11 @@ Drag the title area of any Velto window or dialog, including **Open project** an
 
 ### Close a managed project
 
-In a shared workspace, **Keep shared workspace and close** lets collaborators continue. If you have local Source edits, you can discard just that text when leaving. **Commit to project** saves everyone’s workspace changes and requires save permission.
+In a shared workspace, **Keep shared workspace and close** lets collaborators continue. With unapplied Source edits, **Discard local Source edits and leave workspace** drops only the text in this window. Apply those edits first to see the workspace choices. **Commit to project** saves everyone’s workspace changes and requires save permission. When you are the only editor, have management rights and own all pending edits and retained history, the window also offers **Discard my draft**. The engine checks again when you click. A connected but idle MIDI port can stay connected.
 
 In an independent workspace, if **Close project?** reports local Source edits, choose **Review source** or **Apply to my draft** before keeping or committing. If the starting revision changed, copy your text before reloading and merging. **Discard my draft and local Source edits** drops both.
 
-Choose **Commit to project** to publish the workspace changes, **Keep my draft** to resume later, **Discard my draft** to abandon the changes or **Cancel** to stay in the editor. Owners have save permission by default. Editors need an explicit `save` grant. Wait for confirmation. **Stay open** cannot cancel a request already sent to the engine. After a conflict, check your draft before retrying. If disconnected, reconnect first.
+Choose **Commit to project** to publish the workspace changes, **Keep my draft** to resume later or **Discard my draft** to abandon the changes. Owners have save permission by default. Editors need an explicit `save` grant. **Stay open** returns to the editor and cannot cancel a request already sent to the engine. After a conflict, check your draft before retrying. If disconnected, reconnect first.
 
 ### Review workspace history and Git snapshots
 

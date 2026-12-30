@@ -86,10 +86,10 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 **处理待保存的修改。** 应用源码或执行事务会更新工作区。只有保存或接受并发布草稿提案，才会将这些修改写入共享工程包。
 
-- 要稍后在本机继续编辑，请用 `keep_draft`。工程必须有持久化 ID。请用同一身份从原路径重新打开同一工程包，选择同一工作区。有修改的草稿在保留后仍标记为 `dirty`。继续编辑后，请再次保留草稿。
+- 要稍后在本机继续编辑，请用 `keep_draft`。请用同一账户从原路径重新打开同一工程包，选择同一工作区。独立工作区需要已保存的工程 ID 和原参与者凭据。没有已保存的 ID 时，共享工作区只能在未经改动的原文件上恢复，凭据和授权不会随之恢复。有修改的草稿在保留后仍标记为 `dirty`。
 - 要发布修改，请选择**文件 → 保存当前工程包**或调用 `save_package`。所有者默认拥有 `save`，编辑者须显式获授这项能力。引擎会复核权限、影响范围和原工程包。互不影响的修改可以合并。若同一音符的修改发生冲突，或工程包已被外部程序替换，整次保存都会被拒绝，草稿仍可访问。有改动时保存会生成 Git 提交，并保留撤销和重做记录。可以用可选字符串 `message` 填写提交说明。
 - 要请他人审核，请用 `submit_draft`。贡献者通过这种方式发布。每个提案版本固定一份文本差异。作者可更新或撤回待审草稿提案。接受前请核对具体版本。接受时不会一并发布作者后续的编辑或审核者待保存的修改。审核和关闭选项见[界面导览](studio.zh.md)。
-- 要重新开始，先确认谁在使用该工作区，再调用 `discard_draft`。此操作会丢弃待保存的修改并重新载入最新保存版本。其他工作区保留各自的草稿。
+- 要重新开始，请查看 `can_discard_own`，再调用 `discard_draft` 并传入 `only_mine: true`。引擎会在重新载入已保存版本前再次检查。共享工作区要求调用者具备管理权限，且没有其他编辑者在线，也没有其他人的修改或保留的历史步骤。省略这项保护时，管理者可以丢弃该工作区内所有人的修改。其他工作区保留各自的草稿。
 
 ## 本机设置
 
@@ -245,11 +245,11 @@ CLI 语法为 `velto-cli [--port N] <操作名> [JSON对象或-]`。无参数时
 | `set_settings` | `language?, desktop?, backups?, settings_version?` | 设置语言（`"en"` 或 `"zh"`）、桌面偏好或备份策略。替换桌面偏好时，若新旧任一配置包含键位预设，请传入 `settings_version`。返回与 `get_settings` 相同的字段 |
 | `collect_project` | `revision, path, media_mode?, preview_id?` | 预览包含直接复制或软链接素材的文件夹，用预览 ID 确认生成。 |
 | `pack_project` | `revision, path, media_mode?, preview_id?` | 预览新建 `.veltopack`。私有桌面复制外部素材时可能先收到 `package_access`。逐项核对后用该令牌换取实际预览，再以相同输入确认预览。 |
-| `draft_status` | — | 仅限受管会话。直接在 `result` 中读取 `workspace`、`can_save`、`behind`、`base_revision`、`shared_revision`、`revision` 和 `dirty`。另请核对 `actor_id`、`can_submit`、`can_tag`、`can_restore` 以及可能返回的 `isolated` 标记。 |
+| `draft_status` | — | 仅限受管会话。直接在 `result` 中读取 `workspace`、`can_save`、`behind`、`base_revision`、`shared_revision`、`revision` 和 `dirty`。另请核对 `actor_id`、`can_discard_own`、`can_submit`、`can_tag`、`can_restore` 以及可能返回的 `isolated` 标记。 |
 | `shared_snapshot` | — | 仅限受管会话。读取已提交的 `document` 及其共享版本号 `revision`。 |
 | `sync_workspace` | `revision, preview` | 预演或将最新保存版本合入草稿。返回 `revision`、`diff` 和 `changed`。 |
 | `keep_draft` | `revision` | 仅限受管会话。在本机保留工作区草稿，不发布。 |
-| `discard_draft` | `revision` | 仅限受管会话。丢弃工作区待保存的修改并重新载入已保存版本。 |
+| `discard_draft` | `revision, only_mine?` | 仅限受管会话。丢弃工作区待保存的修改并重新载入已保存版本。设置 `only_mine` 可防止丢弃其他编辑者的修改。 |
 | `submit_draft` | `revision, title` | 仅限受管会话。提交一份固定的文本差异供审核，取得 `proposal_id`。 |
 | `update_draft_proposal` | `revision, proposal_id, version, title` | 用当前草稿更新自己的待审提案，形成新版本。 |
 | `withdraw_draft_proposal` | `revision, proposal_id, version` | 撤回自己指定版本的待审草稿提案。 |

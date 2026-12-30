@@ -173,7 +173,7 @@ To reverse an earlier edit while keeping later work, preview `revert_transaction
 
 ## 8. Keep, discard or reconnect
 
-- **[Close the project](project-packages.md).** Apply local Source edits first. Check the workspace before choosing commit, keep, discard or cancel. With a persistent project ID, `keep_draft` retains the draft locally. Use `discard_draft` only if everyone using that workspace can lose the pending edits. Both take the current workspace `revision`.
+- **[Close the project](project-packages.md).** Apply local Source edits first. Use `keep_draft` to resume locally. A package without a saved ID can resume the shared workspace only on the unchanged original file. For `discard_draft`, set `only_mine: true` to protect other editors' work. Both operations take the current workspace `revision`.
 - **Reconnect.** Use `unbind_session` with `session_id` to release one bridge connection. Other projects stay bound. After a disconnect, find the current session with `list_sessions` and verify the path. Bind with the saved credential, choose the same workspace and use the new `client_id`. Grants are local to the project path and identity. A temporary project ID cannot carry them across restarts. Check the project and history before retrying a write with an unknown outcome.
 - **Close for everyone.** Finish active work, close the desktop, release the clients and call `close_session` with `session_id`. On `busy` check `desktop`, `participants` and `active` in the session list. There is no force-close option.
 

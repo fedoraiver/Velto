@@ -21,15 +21,54 @@ struct SavedHistory {
     redo: Vec<Step>,
     pending: versions::Summary,
     dirty: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    temporary_id: Option<String>,
+}
+
+// A pending Save project ID is an edit. Replay the intent using the new
+// opening's ID, including redo destinations, without reviving old grants.
+fn rebind_header(source: &mut String, previous: &str, current: &str) {
+    let id = source
+        .lines()
+        .map(|line| line.split("//").next().unwrap().trim())
+        .find(|line| !line.is_empty())
+        .and_then(|line| line.split_whitespace().nth(3));
+    if id == Some(previous) {
+        crate::identity::set(source, current);
+    }
 }
 
 impl Session {
-    pub(super) fn workspace_key(&self) -> &str {
-        if self.drafts.remote {
-            &self.actor_id
+    // A temporary project gets a fresh actor vault on every open. Only the
+    // machine-local shared checkout can be resumed without an actor credential.
+    // Keep its namespace separate from every user-supplied project ID.
+    pub(super) fn journal_scope(&self) -> Option<(String, &str)> {
+        let project = self.shared_document().project.as_ref()?;
+        if project.id_persisted {
+            let key = if self.drafts.remote {
+                self.actor_id.as_str()
+            } else {
+                "shared"
+            };
+            Some((project.id.clone(), key))
+        } else if !self.drafts.remote {
+            Some((
+                self.shared_workspace()?.local_recovery_key(),
+                "local_shared",
+            ))
         } else {
-            "shared"
+            None
         }
+    }
+
+    pub(super) fn remove_journal(&self) -> Outcome<()> {
+        if let Some((id, key)) = self.journal_scope() {
+            self.drafts
+                .policy
+                .location()
+                .remove(self.output_base(), &id, key)?;
+        }
+        Ok(())
     }
 
     pub(super) fn behind(&self) -> bool {
@@ -116,18 +155,19 @@ impl Session {
     pub(super) fn load_workspace(&mut self) -> Outcome<()> {
         let current = self.head()?.document.clone();
         let project = current.project.as_ref().ok_or_else(conflict)?;
-        if !project.id_persisted {
+        let Some((id, key)) = self.journal_scope() else {
             return Ok(());
-        }
-        let Some(data) = self.drafts.policy.location().load(
-            self.output_base(),
-            &project.id,
-            self.workspace_key(),
-        )?
+        };
+        let Some(mut data) = self
+            .drafts
+            .policy
+            .location()
+            .load(self.output_base(), &id, key)?
         else {
             // A newer local journal always wins. A package from another user
             // remains usable even if this account cannot read its history.
-            if !self.drafts.remote
+            if project.id_persisted
+                && !self.drafts.remote
                 && self.drafts.policy.in_package()
                 && let Err((_, reason)) = self.restore_package_history(&current)
             {
@@ -137,17 +177,31 @@ impl Session {
             }
             return Ok(());
         };
-        let mut base = self.parse_view(data.base, data.base_revision)?;
-        let mut next = self.parse_view(data.source, data.revision)?;
+        if !project.id_persisted {
+            self.head()?.workspace.verify_original().map_err(changed)?;
+        }
         let mut saved: SavedHistory = if data.history.is_empty() {
             SavedHistory {
-                dirty: next.source != base.source || !data.entries.is_empty(),
+                dirty: data.source != data.base || !data.entries.is_empty(),
                 ..Default::default()
             }
         } else {
             serde_json::from_slice(&data.history)
                 .map_err(|_| invalid("Invalid workspace history."))?
         };
+        if !project.id_persisted
+            && let Some(previous) = &saved.temporary_id
+            && previous != &project.id
+        {
+            rebind_header(&mut data.source, previous, &project.id);
+            for step in saved.undo.iter_mut().chain(&mut saved.redo) {
+                rebind_header(&mut step.source, previous, &project.id);
+            }
+            crate::resource_pool::rebind_draft_pool(&mut data.entries, previous, &project.id)
+                .map_err(io_error)?;
+        }
+        let mut base = self.parse_view(data.base, data.base_revision)?;
+        let mut next = self.parse_view(data.source, data.revision)?;
         let mut checkout = self.fork_current()?;
         let same_resources = data.base_resources == checkout.base_resource_digest();
         if current.source == base.source && same_resources {
@@ -187,20 +241,26 @@ impl Session {
     }
 
     pub(super) fn store_workspace(&mut self, append: bool) -> Outcome<()> {
-        let project = self.project()?;
-        if !project.id_persisted {
-            return Err(invalid(
-                "A persistent project ID is required to keep a workspace.",
-            ));
-        }
+        let (id, key) = self.journal_scope().ok_or_else(|| {
+            invalid("Save a project ID before keeping an independent workspace across sessions.")
+        })?;
         let w = self.workspace.as_ref().ok_or_else(conflict)?;
         let base = self.drafts.base.as_ref().ok_or_else(conflict)?;
         let policy = &self.drafts.policy;
+        let shared = self
+            .shared_document()
+            .project
+            .as_ref()
+            .ok_or_else(conflict)?;
+        if self.project()?.id != shared.id {
+            return Err(conflict());
+        }
         let mut history = SavedHistory {
             undo: self.undo.clone(),
             redo: self.redo.clone(),
             pending: self.drafts.pending.clone(),
             dirty: self.package_dirty,
+            temporary_id: (!shared.id_persisted).then(|| shared.id.clone()),
         };
         versions::trim(
             &mut history.undo,
@@ -221,16 +281,16 @@ impl Session {
         };
         let location = policy.location();
         if append {
-            location.append(self.output_base(), &project.id, self.workspace_key(), &data)?;
+            location.append(self.output_base(), &id, key, &data)?;
         } else {
-            location.save(self.output_base(), &project.id, self.workspace_key(), &data)?;
+            location.save(self.output_base(), &id, key, &data)?;
         }
         self.drafts.stored = true;
         Ok(())
     }
 
     pub(super) fn checkpoint_workspace(&mut self, append: bool) {
-        if !self.private_view() || !self.project().is_ok_and(|p| p.id_persisted) {
+        if !self.private_view() || self.journal_scope().is_none() {
             return;
         }
         if let Err((_, message)) = self.store_workspace(append) {

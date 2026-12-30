@@ -199,7 +199,7 @@ For the same status check in the persistent CLI, send one line.
 | --- | --- |
 | Save | Check `can_save` and review the entire workspace, including other actors’ edits. `save_package` takes an optional `message` string. Direct publication requires `edit` and `save`. Owners have `save` by default and Editors need it explicitly. Verify the result with `shared_snapshot`. |
 | Request review | Contributors publish through proposals. `submit_draft` with `title` returns a `proposal_id` and `version` without publishing. To update or withdraw a pending proposal, send both fields to `update_draft_proposal` or `withdraw_draft_proposal`. Only the update takes a new `title`. Reviewers should pass the inspected `version` to `resolve_proposal` for either decision. It is required after version 1. |
-| Resume or discard | `keep_draft` retains the draft locally for a project with a persistent ID. Reconnect under the same identity and workspace. `discard_draft` drops pending changes for everyone using that workspace. |
+| Resume or discard | `keep_draft` retains the draft locally. Without a saved project ID, only the shared workspace can resume on the unchanged original file. For `discard_draft`, set `only_mine: true` to protect other editors' work. |
 
 Before a managed `undo` or `redo` through CLI or MCP, match the intended step in `list_transactions` with `get` at the same workspace `revision`. The next step may belong to another Actor. Send that revision and the exact `status.undo_id` or `status.redo_id` as `transaction_id`. Stop if the ID is `null` or the target has changed. Undo and redo change the workspace without publishing.
 

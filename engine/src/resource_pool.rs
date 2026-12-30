@@ -15,8 +15,8 @@ use crate::{
     },
 };
 pub(crate) use draft::rebase_entries;
-pub(crate) use manifest::FreezeIndex;
 use manifest::Manifest;
+pub(crate) use manifest::{FreezeIndex, rebind_draft_pool};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

@@ -9,6 +9,73 @@ use egui::{
 const PATH: &str = "Test.veltopack";
 const DISCARD_BOTH: &str = "Discard my draft and local Source edits";
 
+#[test]
+fn chinese_close_feedback_does_not_flash_or_move_actions_on_fast_replies() {
+    let mut w = Window::open(true, false);
+    w.studio.settings.zh = true;
+    let label = |key: &str| tr(true, key);
+    let position = |out: &FullOutput, key: &str| {
+        out.shapes.iter().find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == label(key) => Some(t.pos),
+            _ => None,
+        })
+    };
+    w.frame(false, vec![]);
+    let initial = w.frame(false, vec![]);
+    let anchor = position(&initial, "Keep my draft").unwrap();
+    let mut previous = None;
+    for (button, reason) in [
+        (
+            "Keep my draft",
+            "A persistent project ID is required to keep a draft.",
+        ),
+        (
+            "Discard my draft",
+            "Finish active work before discarding the draft.",
+        ),
+        (
+            "Discard my draft",
+            "Wait for scheduled MIDI notes or release live notes first.",
+        ),
+        (
+            "Commit to project",
+            "Finish recording before committing a draft.",
+        ),
+    ] {
+        w.click(&label(button));
+        let waiting = w.frame(false, vec![]);
+        assert!(
+            position(
+                &waiting,
+                "Waiting for the engine. Staying open will not undo the request."
+            )
+            .is_none()
+        );
+        if let Some(message) = previous {
+            assert!(position(&waiting, message).is_some());
+        }
+        assert_eq!(position(&waiting, "Keep my draft"), Some(anchor));
+        w.reply(json!({"ok":false,"code":"busy","error":reason}));
+        w.frame(false, vec![]);
+        let failed = w.frame(false, vec![]);
+        assert_ne!(label(reason), reason);
+        assert!(position(&failed, reason).is_some());
+        assert_eq!(position(&failed, "Keep my draft"), Some(anchor));
+        assert!(!has(&failed, Close));
+        previous = Some(reason);
+    }
+    let diagnostic = "Unexpected storage message from a newer engine.";
+    w.click(&label("Keep my draft"));
+    w.reply(json!({"ok":false,"code":"io","error":diagnostic}));
+    w.frame(false, vec![]);
+    let failed = w.frame(false, vec![]);
+    let hint = "Operation failed. Hover here for the engine details.";
+    assert_ne!(label(hint), hint);
+    assert!(position(&failed, hint).is_some());
+    assert!(position(&failed, diagnostic).is_none());
+    assert_eq!(w.studio.draft_close.error.as_deref(), Some(diagnostic));
+}
+
 fn document(revision: u64, source: &str) -> Document {
     Document {
         file: PATH.into(),
@@ -183,7 +250,7 @@ fn final_source_input_after_a_clean_header_still_cancels_system_close() {
 
 #[test]
 fn cancel_and_review_preserve_both_drafts_without_sending_a_request() {
-    for (label, action) in [("Cancel", None), ("Review source", Some(Action::Source))] {
+    for (label, action) in [("Stay open", None), ("Review source", Some(Action::Source))] {
         let mut window = Window::open(true, true);
         window.click(label);
         assert!(!pending(&window.ctx));
@@ -341,10 +408,49 @@ fn failed_send_cancelled_wait_and_disconnect_never_reuse_a_ticket() {
     ]);
     window.reply(success);
     assert!(!has(&window.frame(false, vec![]), Close));
-    window.click("Cancel");
+    window.click("Stay open");
     assert!(has(&window.frame(true, vec![]), CancelClose));
     window.click("Discard my draft");
     assert_eq!(window.requests.len(), 2);
+}
+
+#[test]
+fn solo_discard_is_conditional_and_shared_edits_revoke_the_button() {
+    let mut w = Window::open(true, false);
+    w.studio.collection.package["draft"] = json!({
+        "workspace":"shared","can_save":true,"can_discard_own":true
+    });
+    w.click("Discard my draft");
+    assert_eq!(
+        w.requests[0].1,
+        json!({"op":"discard_draft","revision":7,"only_mine":true})
+    );
+    w.studio.collection.package["draft"]["can_discard_own"] = json!(false);
+    w.reply(json!({"ok":false,"code":"conflict","error":"This workspace is shared. Keep it and close instead."}));
+    for _ in 0..3 {
+        let out = w.frame(false, vec![]);
+        assert!(!has(&out, Close));
+        assert!(!out.shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Text(t) if t.galley.text() == "Discard my draft")));
+    }
+    w.click("Keep shared workspace and close");
+    assert_eq!(w.requests[1].1, json!({"op":"keep_draft","revision":7}));
+}
+
+#[test]
+fn a_slow_request_explains_the_wait_with_a_stable_stay_open_button() {
+    let mut w = Window::open(true, false);
+    w.click("Keep my draft");
+    w.studio.draft_close.pending.as_mut().unwrap().sent_at -= 1.;
+    let out = w.frame(false, vec![]);
+    assert!(
+        out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == WAITING))
+    );
+    w.click("Stay open");
+    assert_eq!(w.requests.len(), 1);
+    assert!(!pending(&w.ctx));
 }
 
 #[test]

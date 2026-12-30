@@ -2,6 +2,13 @@
 //! Only the authenticated management path may request a desktop.
 use super::Session;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Check {
+    Exit,
+    Idle,
+    Discard,
+}
+
 impl Session {
     pub(crate) fn managed_show(&mut self, port: u16) -> Result<(), String> {
         self.show_desktop(|session| session.launch_desktop(port))
@@ -18,17 +25,22 @@ impl Session {
 
     /// Periodic backups delay exit but must not restart the idle timer.
     pub(crate) fn managed_idle_blocked(&self) -> bool {
-        self.managed_desktop_open() || self.managed_work_blocker(false).is_some()
+        self.managed_desktop_open() || self.managed_work_blocker(Check::Idle).is_some()
     }
 
     /// Sleep can keep the desktop attached. Inspect control-thread state only.
     /// Never prompt, capture a snapshot, or cancel a worker during this check.
     pub(crate) fn managed_work_busy(&self) -> Option<String> {
-        self.managed_work_blocker(self.backups.busy())
-            .map(str::to_owned)
+        self.managed_work_blocker(Check::Exit).map(str::to_owned)
     }
 
-    fn managed_work_blocker(&self, backup_busy: bool) -> Option<&'static str> {
+    /// Replacing a checkout does not tear down the catalog or idle MIDI ports.
+    /// Protect actual notes, recordings and work that can still touch the draft.
+    pub(super) fn draft_discard_blocker(&self) -> Option<&'static str> {
+        self.managed_work_blocker(Check::Discard)
+    }
+
+    fn managed_work_blocker(&self, check: Check) -> Option<&'static str> {
         let reason = if self.take.is_some() || self.state.devices.recording.is_some() {
             "Finish or cancel the audio recording first."
         } else if self.recordings.is_recording() {
@@ -37,9 +49,9 @@ impl Session {
             "An export is pending. Wait for completion or cancel the export."
         } else if self.automation.has_running_tasks() {
             "A script task is running. Wait for completion or cancel the task."
-        } else if backup_busy {
+        } else if check != Check::Idle && self.backups.busy() {
             "Wait for the automatic backup to finish."
-        } else if self.discovery.busy() {
+        } else if check != Check::Discard && self.discovery.busy() {
             "Wait for plugin discovery or scanning to finish."
         } else if self.hosts.busy() || self.editor_request_pending() {
             "Wait for the pending plugin host or editor request to finish."
@@ -55,7 +67,7 @@ impl Session {
             || self.audio.as_ref().is_some_and(|a| a.live.has_notes())
         {
             "Wait for scheduled MIDI notes or release live notes first."
-        } else if self.ports.has_connections() {
+        } else if check != Check::Discard && self.ports.has_connections() {
             "Disconnect active MIDI ports first."
         } else {
             return None;
@@ -227,13 +239,15 @@ mod tests {
             serde_json::from_value(json!({
                 "id":id, "attempt":1, "state":state, "priority":0, "project":"managed.velto",
                 "revision":1, "through_master":true, "master_gain":0, "start":0, "end":1,
-                "sample_rate":48000, "first_frame":0, "frames":1, "written":0, "path":"mix.wav"
+                "sample_rate":48000, "format":"wav", "bit_depth":16, "tail_frames":0,
+                "first_frame":0, "frames":1, "written":0, "path":"mix.wav"
             }))
             .unwrap()
         };
         for state in [Queued, Running, Cancelling, Completed, Failed, Cancelled] {
             s.state.exports = vec![job(1, Completed), job(2, state)];
             let reason = s.managed_busy();
+            assert_eq!(s.draft_discard_blocker().is_none(), state.finished());
             if state.finished() {
                 assert_eq!(reason, None);
             } else {

@@ -170,13 +170,14 @@ impl Session {
         if !self.private_view() {
             return f(self);
         }
+        let previous = self.shared_document().revision;
         if actor == actors::DESKTOP_ID {
             self.refresh_draft()?;
             if self.drafts.isolated && self.connection != self.desktop_connection {
                 return Err(denied());
             }
             let result = f(self);
-            self.finish_review();
+            self.finish_review(previous);
             return result;
         }
         let head = self.drafts.head.as_mut().unwrap();
@@ -195,7 +196,7 @@ impl Session {
             .unwrap()
             .views
             .insert(actor.to_owned(), view);
-        self.finish_review();
+        self.finish_review(previous);
         result
     }
 
@@ -207,7 +208,31 @@ impl Session {
 
     // Wait for the request to release the borrowed authority. Only then are
     // all actors (including a desktop author) in their normal locations.
-    fn finish_review(&mut self) {
+    fn finish_review(&mut self, previous: u64) {
+        self.adopt_approval();
+        // A different workspace may have published while this shared checkout
+        // was parked. Its old local journal key names the superseded file.
+        if self.package_dirty
+            && self.shared_document().revision != previous
+            && self
+                .drafts
+                .base
+                .as_ref()
+                .and_then(|d| d.project.as_ref())
+                .is_some_and(|p| !p.id_persisted)
+        {
+            self.drafts.retained = None;
+            if let (Some(w), Some(head)) = (&mut self.workspace, &self.drafts.head) {
+                if let Err(message) = w.refresh_draft_origin(&head.workspace) {
+                    self.package_error = Some(message);
+                    return;
+                }
+                self.checkpoint_workspace(false);
+            }
+        }
+    }
+
+    fn adopt_approval(&mut self) {
         let Some(head) = &mut self.drafts.head else {
             return;
         };
@@ -227,15 +252,7 @@ impl Session {
         }
         // A subsequent edit invalidates the ticket even if it restores the
         // same text. The next read adopts the published snapshot.
-        if let Ok(p) = author.project()
-            && p.id_persisted
-            && author
-                .drafts
-                .policy
-                .location()
-                .remove(author.output_base(), &p.id, author.workspace_key())
-                .is_err()
-        {
+        if author.remove_journal().is_err() {
             author.package_error =
                 Some("The proposal was published but the kept draft could not be removed.".into());
             return;
@@ -350,6 +367,19 @@ impl Session {
         Ok(())
     }
 
+    fn can_discard_own(&self) -> bool {
+        self.drafts.remote
+            || (self.connection.is_some_and(|c| {
+                self.has_capability(c, "manage") && self.alone_in_shared_workspace(c)
+            }) && !self.drafts.isolated
+                && self.drafts.pending.only_by(&self.actor_id)
+                && self
+                    .undo
+                    .iter()
+                    .chain(&self.redo)
+                    .all(|step| step.actor_id == self.actor_id))
+    }
+
     pub(super) fn draft_status(&self) -> Outcome<Value> {
         self.require_private_view()?;
         let can_submit = self
@@ -362,6 +392,7 @@ impl Session {
             "base_revision":self.drafts.base.as_ref().ok_or_else(conflict)?.revision,
             "workspace": if self.drafts.remote {"independent"} else {"shared"},
             "behind": self.behind(),
+            "can_discard_own": self.can_discard_own(),
             "can_save": self.connection.is_some_and(|c|self.has_capability(c,"save") && self.has_capability(c,"edit")) && !self.drafts.isolated,
             "can_tag": self.can_manage_versions(false),
             "can_restore": self.can_manage_versions(true) && !self.package_dirty && !self.drafts.isolated,
@@ -380,6 +411,9 @@ impl Session {
         }
         self.drafts.retained = None;
         self.drafts.submission = None;
+        // Resource-only writes also count when deciding whether a close
+        // gesture can safely discard this person's work.
+        self.drafts.pending.record_author(&self.actor_id);
         if self
             .drafts
             .base
@@ -408,21 +442,38 @@ impl Session {
         self.check(revision)?;
         self.verify_source()?;
         if self.package_dirty || !self.undo.is_empty() || !self.redo.is_empty() {
+            if self
+                .shared_document()
+                .project
+                .as_ref()
+                .is_some_and(|p| !p.id_persisted)
+            {
+                self.head()?.workspace.verify_original().map_err(changed)?;
+            }
             self.store_workspace(false)?;
             self.drafts.retained = Some(revision);
         }
         Ok(json!({"revision":revision,"draft":self.draft_status()?}))
     }
 
-    pub(super) fn discard_draft(&mut self, revision: u64) -> Outcome<Value> {
+    pub(super) fn discard_draft(&mut self, revision: u64, only_mine: bool) -> Outcome<Value> {
         self.require_private_view()?;
         self.check(revision)?;
+        if only_mine && !self.can_discard_own() {
+            return Err((
+                "conflict",
+                "This workspace is shared. Keep it and close instead.".into(),
+            ));
+        }
         if self.package_dirty
             || self.drafts.isolated
             || !self.redo.is_empty()
             || !self.undo.is_empty()
         {
             self.verify_source()?;
+            if let Some(reason) = self.draft_discard_blocker() {
+                return Err(("busy", reason.into()));
+            }
             let base = self.head()?.document.clone();
             let mut next = base.clone();
             next.revision = next
@@ -431,19 +482,7 @@ impl Session {
                 .checked_add(1)
                 .ok_or_else(conflict)?;
             let checkout = self.fork_current()?;
-            if self.managed_work_busy().is_some() {
-                return Err((
-                    "busy",
-                    "Finish active work before discarding the draft.".into(),
-                ));
-            }
-            if self.project()?.id_persisted {
-                self.drafts.policy.location().remove(
-                    self.output_base(),
-                    &self.project()?.id,
-                    self.workspace_key(),
-                )?;
-            }
+            self.remove_journal()?;
             self.switch_checkout(checkout, next, base, false)?;
             self.drafts.isolated = false;
             self.drafts.stored = false;

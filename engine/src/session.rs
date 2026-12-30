@@ -305,6 +305,11 @@ impl Session {
     }
     fn external(&mut self, update: Result<String, String>) {
         self.package_dirty |= self.workspace.is_some();
+        if self.private_view() {
+            // A watcher event has no authenticated author, even if the previous
+            // transaction belonged to the sole connected editor.
+            self.drafts.pending.unattributed = true;
+        }
         self.abort_take("The project changed during recording.");
         self.hosts.clear();
         self.recordings.clear();
@@ -1298,7 +1303,10 @@ impl Session {
             DraftStatus {} => return self.draft_status(),
             SharedSnapshot {} => return self.shared_snapshot(),
             KeepDraft { revision } => return self.keep_draft(revision),
-            DiscardDraft { revision } => return self.discard_draft(revision),
+            DiscardDraft {
+                revision,
+                only_mine,
+            } => return self.discard_draft(revision, only_mine),
             SubmitDraft { revision, title } => {
                 self.require_private_view()?;
                 return self.submit_draft(revision, &title);

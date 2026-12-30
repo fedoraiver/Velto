@@ -86,10 +86,10 @@ Read `shared_snapshot` to compare the saved document without switching views. If
 
 **Choose what happens to pending edits.** Applying Source text or a transaction changes the workspace. Only a save or publication of an accepted draft proposal writes those edits to the shared package.
 
-- To resume later on this machine, use `keep_draft`. Velto needs a persistent project ID. Reopen the same package at the same path under the same identity and workspace. A retained draft with edits stays `dirty`. Keep it again after further edits.
+- To resume later on this machine, use `keep_draft`. Reopen the same package at the same path under the same account and workspace. An independent workspace requires a saved project ID and the original actor credential. Without a saved ID, the shared workspace can resume only on the original, unchanged file. This does not restore credentials or grants. A retained draft with edits stays `dirty`.
 - To publish, choose **File → Save current package** or call `save_package`. Owners have `save` by default. Editors need an explicit grant. The engine rechecks permissions, the affected scope and the original package. Independent changes can merge. Conflicting edits to the same note or an external package replacement block the entire save and leave the draft available. A save with changes creates a Git commit and preserves both undo and redo. Supply an optional string `message` to describe the commit.
 - To request review, use `submit_draft`. Contributors publish this way. Each proposal version freezes one text diff. The author can update or withdraw a pending draft proposal. Review the exact version before accepting it. Acceptance excludes later edits and the reviewer's pending changes. See the [studio tour](studio.md) for review and close options.
-- To start over, check who uses the workspace before calling `discard_draft`. It drops pending changes and reloads the latest saved version. Other workspaces keep their drafts.
+- To start over, check `can_discard_own` and send `discard_draft` with `only_mine: true`. The engine checks again before reloading the saved version. In a shared workspace, it requires a manager with no other connected editor and no edits or retained steps by anyone else. Omitting the guard lets a manager discard everyone's changes in that workspace. Other workspaces keep their drafts.
 
 ## Local settings
 
@@ -245,11 +245,11 @@ Read `result.tools` from `describe` for the current catalog, English description
 | `set_settings` | `language?, desktop?, backups?, settings_version?` | Set the language (`"en"` or `"zh"`), desktop preferences or backup policy. Include `settings_version` when replacing a desktop that contains or already has saved keymaps. Returns the same fields as `get_settings`. |
 | `collect_project` | `revision, path, media_mode?, preview_id?` | Preview a folder with copied or linked media. Repeat with the preview ID to publish it. |
 | `pack_project` | `revision, path, media_mode?, preview_id?` | Preview a new `.veltopack`. A private desktop copying external media may first receive `package_access`. Review each file and exchange that token for the actual preview. Confirm the preview with identical inputs. |
-| `draft_status` | — | Managed only. Read `workspace`, `can_save`, `behind`, `base_revision`, `shared_revision`, `revision` and `dirty` directly in `result`. Check `actor_id`, `can_submit`, `can_tag`, `can_restore` and any `isolated` flag. |
+| `draft_status` | — | Managed only. Read `workspace`, `can_save`, `behind`, `base_revision`, `shared_revision`, `revision` and `dirty` directly in `result`. Check `actor_id`, `can_discard_own`, `can_submit`, `can_tag`, `can_restore` and any `isolated` flag. |
 | `shared_snapshot` | — | Managed only. Read the committed `document` and its shared `revision`. |
 | `sync_workspace` | `revision, preview` | Preview or merge the latest saved version into the draft. Returns `revision`, `diff` and `changed`. |
 | `keep_draft` | `revision` | Managed only. Retain the workspace draft locally without publishing. |
-| `discard_draft` | `revision` | Managed only. Discard pending workspace changes and reload the saved version. |
+| `discard_draft` | `revision, only_mine?` | Managed only. Discard pending workspace changes and reload the saved version. Set `only_mine` to guard against discarding another editor's work. |
 | `submit_draft` | `revision, title` | Managed only. Submit a fixed text diff for review and receive a `proposal_id`. |
 | `update_draft_proposal` | `revision, proposal_id, version, title` | Replace your pending proposal with a new version from the current draft. |
 | `withdraw_draft_proposal` | `revision, proposal_id, version` | Withdraw the specified version of your pending draft proposal. |

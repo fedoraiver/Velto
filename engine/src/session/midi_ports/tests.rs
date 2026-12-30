@@ -178,6 +178,19 @@ fn connect(s: &mut Session, id: &str, targets: &[&str]) {
     ok(s, 1, cmd);
 }
 
+#[test]
+fn idle_midi_connections_block_engine_exit_but_not_draft_discard() {
+    let (_dir, mut s, _fake) = fixture();
+    allow(&mut s);
+    connect(&mut s, IN, &[]);
+    assert!(s.managed_work_busy().unwrap().contains("MIDI ports"));
+    assert_eq!(s.draft_discard_blocker(), None);
+    assert!(s.ports.has_connections());
+    s.pending_midi.reserve(1).unwrap();
+    assert!(s.draft_discard_blocker().unwrap().contains("MIDI notes"));
+    s.pending_midi.unreserve();
+}
+
 fn arm(s: &Session, port: &str) -> Value {
     json!({"op":"midi_recording","action":"start","project_id":s.project().unwrap().id,
         "revision":s.doc.revision,"input_port":port,"beat":0,"time_us":10_000,

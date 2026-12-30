@@ -708,9 +708,13 @@ pub enum Command {
     )]
     KeepDraft { revision: u64 },
     #[schemars(
-        description = "Discard this workspace at its exact revision. Only managers can discard the shared workspace."
+        description = "Discard this workspace at its exact revision. Only managers can discard the shared workspace. Set only_mine to require exclusive use and no other author's edits or history in a shared workspace."
     )]
-    DiscardDraft { revision: u64 },
+    DiscardDraft {
+        revision: u64,
+        #[serde(default)]
+        only_mine: bool,
+    },
     #[schemars(
         description = "Send an immutable preview of the current private draft for review. Does not modify the package."
     )]

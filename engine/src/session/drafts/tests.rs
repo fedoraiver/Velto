@@ -13,6 +13,8 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[path = "tests/close.rs"]
+mod close;
 #[path = "tests/workspace.rs"]
 mod workspace;
 

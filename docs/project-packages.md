@@ -48,16 +48,18 @@ Automatic backups use the saved version. A Git snapshot tag identifies a saved c
 
 ### Close a managed window
 
-If **Close project?** shows unapplied Source edits, choose **Apply to my draft** before committing or keeping them. **Review source** returns to the editor. If the revision changed, copy your text before reloading and merging.
+If **Close project?** shows unapplied Source edits, choose **Apply to my draft** before committing or keeping them. **Review source** returns to the editor. If the revision changed, copy your text before reloading and merging. In a shared workspace, **Discard local Source edits and leave workspace** drops only that window's unapplied text. Apply or review it before choosing what to do with the workspace.
 
 | Choice | Result |
 | --- | --- |
 | **Commit to project** | Runs `save_package` like **Save current package**. Success publishes the workspace changes and closes the window. |
 | **Keep my draft** | Retains this draft revision and its private resources locally without publishing. Use the same account, participant identity, package path and workspace to resume. Retained undo and redo depend on your history limits. Keep the draft again after further edits. |
-| **Discard my draft** | Discards pending changes in this workspace and reloads the saved version. Check with anyone sharing the workspace first. **Discard my draft and local Source edits** also drops the text in this window. Other workspaces keep their drafts. |
-| **Cancel** | Leaves the window open. While waiting for a reply, **Stay open** cannot retract a request already sent. |
+| **Discard my draft** | Reloads the saved version. In a shared workspace, this choice requires management rights, exclusive use and only your own edits and history. Otherwise choose **Keep shared workspace and close**. **Discard my draft and local Source edits** also drops the text in this window. Other workspaces keep their drafts. |
+| **Stay open** | Leaves the window open. This cannot retract a request already sent. |
 
-Keeping a changed draft requires a persistent project ID. If the ID is temporary, use **File → Save project ID** and commit the change before relying on recovery across sessions. This commit also publishes other pending edits in the workspace. To preserve your edits separately, use **File → Save copy**. In **My draft** you can also keep your draft without closing, or choose **Discard my draft… → Confirm discard**.
+For a package with a temporary project ID, such as the starter Sketch, you can keep the shared workspace locally. Reopen the unchanged original file at the same path under the same Windows account. A replacement file, even a byte-for-byte copy, cannot claim that draft. Each open still gets a fresh temporary project ID and separate grants.
+
+An independent workspace requires a saved project ID to resume across sessions. **File → Save project ID** adds the ID to the working text. Committing it also publishes the other pending edits in the workspace. To preserve your edits separately, use **File → Save copy**. In an independent workspace, **My draft** also lets you keep your draft without closing or choose **Discard my draft… → Confirm discard**.
 
 If a request fails or the connection drops, check your draft before retrying. The Manager refuses to close a session while any participant has changes they have neither committed nor kept. Reopen the window from **Settings → Sessions** if necessary. For `permissions_mismatch`, resolve pending drafts, close the window, disconnect participants and finish outstanding work. Close the session from another window's **Sessions** page, then reopen with the required media folders.
 

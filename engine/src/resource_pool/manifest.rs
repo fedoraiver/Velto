@@ -116,6 +116,41 @@ impl FreezeIndex {
     }
 }
 
+fn project_owner(id: &str) -> String {
+    format!(
+        "{:x}",
+        Sha256::new_with_prefix(b"project:")
+            .chain_update(id.as_bytes())
+            .finalize()
+    )
+}
+
+/// Transfer only the pending header's pool. The draft checkout subsequently
+/// validates every entry and blob against the rebound project.
+pub(crate) fn rebind_draft_pool(
+    entries: &mut BTreeMap<std::path::PathBuf, Vec<u8>>,
+    before: &str,
+    after: &str,
+) -> io::Result<()> {
+    let owner = project_owner(before);
+    let path = |key: &str| Path::new(".velto-resources").join(format!("pool-{key}.json"));
+    let Some(bytes) = entries.remove(&path(&owner)) else {
+        return Ok(());
+    };
+    let mut index: Index =
+        serde_json::from_slice(&bytes).map_err(|_| invalid("Invalid draft resource pool."))?;
+    let target = project_owner(after);
+    if index.owner != owner || entries.contains_key(&path(&target)) {
+        return Err(invalid("Conflicting draft resource pool owners."));
+    }
+    index.owner = target.clone();
+    entries.insert(
+        path(&target),
+        serde_json::to_vec(&index).map_err(io::Error::other)?,
+    );
+    Ok(())
+}
+
 fn owner(path: &Path, project: &Project) -> String {
     // Templates and backup snapshots are independent even when several
     // documents in their directory carry the same persisted project ID.
@@ -125,8 +160,7 @@ fn owner(path: &Path, project: &Project) -> String {
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("velto"))
     {
-        hash.update(b"project:");
-        hash.update(project.id.as_bytes());
+        return project_owner(&project.id);
     } else {
         hash.update(b"file:");
         hash.update(path.file_name().unwrap_or_default().as_encoded_bytes());

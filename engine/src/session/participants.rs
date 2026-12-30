@@ -430,6 +430,15 @@ impl Session {
         }
     }
 
+    pub(super) fn alone_in_shared_workspace(&self, connection: u64) -> bool {
+        self.shares_workspace(connection)
+            && !self
+                .participants
+                .connections
+                .keys()
+                .any(|&id| id != connection && self.shares_workspace(id))
+    }
+
     pub(super) fn shares_workspace(&self, connection: u64) -> bool {
         self.participant(connection).is_some_and(|p| {
             !self.participants.independent.contains(&connection)

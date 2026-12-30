@@ -139,6 +139,25 @@ pub(super) struct Version {
     hash: [u8; 32],
 }
 
+impl super::Workspace {
+    /// Local recovery for a package with no project ID. The draft store also
+    /// binds the canonical path. Neither this key nor the file's identity is
+    /// ever used to restore actor grants or assign a public project ID.
+    pub(crate) fn local_recovery_key(&self) -> String {
+        let version = &self.original;
+        let (volume, file) = version.id;
+        let mut key = Sha256::new_with_prefix(b"Velto.LocalRecovery.v1");
+        key.update(volume.to_le_bytes());
+        key.update(file.to_le_bytes());
+        #[cfg(windows)]
+        if let Ok(created) = version.created.duration_since(std::time::UNIX_EPOCH) {
+            key.update(created.as_nanos().to_le_bytes());
+        }
+        key.update(version.hash);
+        format!("local_{:x}", key.finalize())
+    }
+}
+
 impl Version {
     pub(super) fn read(path: &Path) -> io::Result<Self> {
         let file = regular(path)?;

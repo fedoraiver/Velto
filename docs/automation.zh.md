@@ -199,7 +199,7 @@ def run(ctx):
 | --- | --- |
 | 保存 | 检查 `can_save`，核对整个工作区，包括其他参与者的修改。`save_package` 可接收字符串 `message`。直接发布需要 `edit` 和 `save`。所有者默认拥有 `save`，编辑者须显式获授。用 `shared_snapshot` 确认保存结果。 |
 | 提交审核 | 贡献者通过提案发布修改。调用 `submit_draft` 并提供 `title` 会返回 `proposal_id` 和 `version`，不会直接发布。更新或撤回待审提案时，请把这两个字段传给 `update_draft_proposal` 或 `withdraw_draft_proposal`。只有更新时要传入新的 `title`。无论接受还是拒绝，审核者都应在调用 `resolve_proposal` 时传入已审核的 `version`。第 1 版之后必须传入。 |
-| 保留或丢弃 | 对于有持久 ID 的工程，`keep_draft` 会在本机保留草稿。重连时请使用同一身份和工作区。`discard_draft` 会丢弃共用此工作区的所有人待保存的修改。 |
+| 保留或丢弃 | `keep_draft` 会在本机保留草稿。没有已保存的工程 ID 时，只能在未经改动的原文件上恢复共享工作区。调用 `discard_draft` 时请设置 `only_mine: true`，保护其他编辑者的修改。 |
 
 通过 CLI 或 MCP 在受管会话中执行 `undo` 或 `redo` 前，请用同一工作区修订号 `revision` 下的 `list_transactions` 和 `get` 核对目标步骤。下一步可能来自其他 Actor。传入该修订号，将对应的 `status.undo_id` 或 `status.redo_id` 原样填入 `transaction_id`。若 ID 为 `null` 或目标有变，请停止操作。撤销和重做只修改工作区，不发布。
 

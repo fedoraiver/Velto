@@ -55,6 +55,18 @@ impl Policy {
 pub(super) struct Summary {
     authors: BTreeSet<String>,
     actions: Vec<String>,
+    #[serde(default)]
+    pub(super) unattributed: bool,
+}
+
+impl Summary {
+    pub(super) fn only_by(&self, actor: &str) -> bool {
+        !self.unattributed && self.authors.len() == 1 && self.authors.contains(actor)
+    }
+
+    pub(super) fn record_author(&mut self, actor: &str) {
+        self.authors.insert(actor.to_owned());
+    }
 }
 
 pub(super) fn label(value: &str) -> Outcome<()> {

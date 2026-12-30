@@ -7,6 +7,8 @@ mod tests;
 
 const OFFLINE: &str = "Reconnect to the engine before closing. Your local edits are still here.";
 const INTERRUPTED: &str = "The connection was lost. Check your draft before trying again.";
+const WAITING: &str = "Waiting for the engine. Staying open will not undo the request.";
+const WAIT_DELAY: f64 = 0.2;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Choice {
@@ -34,6 +36,7 @@ impl Choice {
 
 struct Pending {
     choice: Choice,
+    sent_at: f64,
     path: String,
     source: Option<(u64, Id)>,
     reply: Option<Value>,
@@ -52,6 +55,42 @@ pub(crate) struct DraftClose {
 }
 
 impl DraftClose {
+    fn feedback(&self, ui: &mut egui::Ui, offline: bool, zh: bool) {
+        // Keep the controls at the same position while a request is in flight.
+        // Quick round trips should never paint a single frame of waiting text.
+        ui.scope(|ui| {
+            ui.set_min_height(2. * ui.text_style_height(&egui::TextStyle::Body) + 2.);
+            if offline {
+                ui.label(tr(zh, OFFLINE));
+                return;
+            }
+            if let Some(pending) = &self.pending {
+                let delay = WAIT_DELAY - (ui.input(|i| i.time) - pending.sent_at);
+                if delay <= 0. {
+                    ui.label(tr(zh, WAITING));
+                    return;
+                }
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(delay));
+            }
+            // On a quick retry, replace the previous diagnostic directly.
+            // Clearing it on send would flash a blank line between replies.
+            if let Some(error) = &self.error {
+                let message = tr(zh, error);
+                let color = ui.visuals().warn_fg_color;
+                if zh && message == *error {
+                    ui.colored_label(
+                        color,
+                        tr(true, "Operation failed. Hover here for the engine details."),
+                    )
+                    .on_hover_text(error);
+                } else {
+                    ui.colored_label(color, message);
+                }
+            }
+        });
+    }
+
     pub(crate) fn disconnect(&mut self, package: &Value) {
         // Collection clears the package on disconnect. Repeated failures must
         // preserve the last known dirty state until the next online snapshot.
@@ -100,6 +139,7 @@ impl Studio {
             self.collection.package["dirty"].as_bool(),
             self.collection.package["draft"]["workspace"].as_str(),
             self.collection.package["draft"]["can_save"].as_bool(),
+            self.collection.package["draft"]["can_discard_own"].as_bool(),
             self.draft.local_source(),
         ))
     }
@@ -141,16 +181,10 @@ impl Studio {
         let mut close_only = false;
         // A press on one draft must not become a click on a newer draft.
         let modal = widgets::modal(ctx, id.with(current)).show(ctx, |ui| {
-            ui.set_max_width(440.);
+            ui.set_width((ctx.content_rect().width() - 32.).clamp(1., 440.));
             widgets::modal_title(ui, Label::new(RichText::new(t("Close project?")).heading()));
             ui.label(crate::widgets::display_path(path));
-            if offline {
-                ui.label(t(OFFLINE));
-            } else if waiting {
-                ui.label(t("Waiting for the engine. Staying open will not undo the request."));
-            } else if let Some(error) = &state.error {
-                ui.colored_label(ui.visuals().warn_fg_color, t(error));
-            }
+            state.feedback(ui, offline, self.settings.zh);
             if self.collection.package["managed"] == false {
                 if local.is_some() {
                     ui.label(t("Choose Raw source in Source and save your draft before closing."));
@@ -183,11 +217,15 @@ impl Studio {
                     review = ui.add_enabled(!waiting, source).clicked();
                 });
             }
-            if self.collection.package["draft"]["workspace"] == "shared" {
+            let draft = &self.collection.package["draft"];
+            let shared = draft["workspace"] == "shared";
+            if shared && (draft["can_discard_own"] != true || local.is_some()) {
                 ui.label(t("Saving commits everyone's edits. Closing leaves the workspace available to collaborators."));
                 ui.horizontal_wrapped(|ui| {
-                    if local.is_none() && self.collection.package["draft"]["can_save"] == true
-                        && ui.add_enabled(enabled && package, Button::new(t("Commit to project"))).clicked() {
+                    if local.is_none()
+                        && draft["can_save"] == true
+                        && ui.add_enabled(enabled && package, Button::new(t("Commit to project"))).clicked()
+                    {
                         choice = Some(Choice::Commit);
                     }
                     let label = if local.is_some() {
@@ -195,19 +233,27 @@ impl Studio {
                     } else {
                         "Keep shared workspace and close"
                     };
-                    if ui.add_enabled(enabled,Button::new(t(label))).clicked(){
-                        if package {choice=Some(Choice::Keep);} else {close_only=true;}
+                    if ui.add_enabled(enabled, Button::new(t(label))).clicked() {
+                        if package {
+                            choice = Some(Choice::Keep);
+                        } else {
+                            close_only = true;
+                        }
                     }
-                    cancel = ui.button(t(if waiting { "Stay open" } else { "Cancel" })).clicked();
+                    cancel = ui.button(t("Stay open")).clicked();
                 });
                 return;
             }
-            ui.label(t(
-                "Commit writes to the shared project. Keeping or discarding affects only your draft, across all your connections.",
-            ));
+            ui.label(t(if shared {
+                "Only your edits are pending. Keep them on this computer, discard them or commit them to the project."
+            } else {
+                "Commit writes to the shared project. Keeping or discarding affects only your draft, across all your connections."
+            }));
             ui.horizontal_wrapped(|ui| {
                 let ready = enabled && package && local.is_none();
-                if ui.add_enabled(ready, Button::new(t("Commit to project"))).clicked() {
+                if draft["can_save"] != false
+                    && ui.add_enabled(ready, Button::new(t("Commit to project"))).clicked()
+                {
                     choice = Some(Choice::Commit);
                 }
                 if ui.add_enabled(ready, Button::new(t("Keep my draft"))).clicked() {
@@ -222,7 +268,7 @@ impl Studio {
                 if ui.add_enabled(can_discard, Button::new(t(discard))).clicked() {
                     choice = Some(Choice::Discard);
                 }
-                cancel = ui.button(t(if waiting { "Stay open" } else { "Cancel" })).clicked();
+                cancel = ui.button(t("Stay open")).clicked();
             });
         });
         if review || cancel || modal.should_close() {
@@ -305,17 +351,22 @@ impl Studio {
                 self.draft_close.fail(DRAFT_CHANGED);
                 return;
             }
-            let Some(request) = choice.request(doc.revision, dirty, local) else {
+            let Some(mut request) = choice.request(doc.revision, dirty, local) else {
                 self.draft_close.fail(DRAFT_CHANGED);
                 return;
             };
+            if choice == Choice::Discard
+                && self.collection.package["draft"]["workspace"] == "shared"
+            {
+                request["only_mine"] = json!(true);
+            }
             let state = &mut self.draft_close;
             state.ticket += 1;
             match send(state.ticket, path, dirty, request) {
                 Ok(()) => {
-                    state.error = None;
                     state.pending = Some(Pending {
                         choice,
+                        sent_at: ctx.input(|i| i.time),
                         path: path.to_owned(),
                         source: source_id(local),
                         reply: None,
@@ -334,6 +385,7 @@ impl Studio {
                 .fail(reply["error"].as_str().unwrap_or("Operation failed"));
             return;
         }
+        self.draft_close.error = None;
         let result = &reply["result"];
         let source_matches = if pending.choice == Choice::Apply {
             local.is_none()
