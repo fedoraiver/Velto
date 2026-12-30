@@ -144,25 +144,32 @@ impl Manifest {
             entries: BTreeMap::new(),
         };
         if let Some(bytes) = file.read()? {
-            let index: Index = serde_json::from_slice(&bytes)
-                .map_err(|e| invalid(format!("Invalid resource pool: {e}")))?;
-            file.portable = index.format == PORTABLE;
-            if !matches!(index.format, FORMAT | PORTABLE)
-                || index.owner != file.owner
-                || index
-                    .entries
-                    .iter()
-                    .any(|(id, entry)| !entry.valid_for(id, file.portable))
-            {
-                return Err(invalid("Unsupported or inconsistent resource pool."));
-            }
-            file.entries = index.entries;
+            (file.portable, file.entries) = file.decode(&bytes)?;
             file.original = Some(bytes);
         }
         Ok(file)
     }
 
-    fn name(&self) -> String {
+    pub(super) fn decode(&self, bytes: &[u8]) -> io::Result<(bool, BTreeMap<String, Entry>)> {
+        if bytes.len() as u64 > MAX_INDEX {
+            return Err(invalid("Resource pool index exceeds 64 MiB."));
+        }
+        let index: Index = serde_json::from_slice(bytes)
+            .map_err(|e| invalid(format!("Invalid resource pool: {e}")))?;
+        let portable = index.format == PORTABLE;
+        if !matches!(index.format, FORMAT | PORTABLE)
+            || index.owner != self.owner
+            || index
+                .entries
+                .iter()
+                .any(|(id, entry)| !entry.valid_for(id, portable))
+        {
+            return Err(invalid("Unsupported or inconsistent resource pool."));
+        }
+        Ok((portable, index.entries))
+    }
+
+    pub(super) fn name(&self) -> String {
         format!("pool-{}.json", self.owner)
     }
 

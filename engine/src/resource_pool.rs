@@ -2,6 +2,7 @@
 //! selects live versions. Save the preimage before replacing that text, so
 //! either side of a failed rename can be opened without a two-file commit.
 mod collect;
+mod draft;
 mod manifest;
 pub(crate) mod purge;
 
@@ -13,6 +14,7 @@ use crate::{
         resources::{Resource, Store},
     },
 };
+pub(crate) use draft::rebase_entries;
 pub(crate) use manifest::FreezeIndex;
 use manifest::Manifest;
 use serde::{Deserialize, Serialize};
@@ -360,14 +362,23 @@ impl<'a> Pool<'a> {
         Ok(Self { archive, current })
     }
 
-    fn retain(archive: &mut Manifest, id: &str, live: &Definition<'_>) -> io::Result<()> {
+    fn store_block(store: &Store, key: &Resource, bytes: &[u8]) -> io::Result<()> {
+        store.prepare(key, bytes)?.publish()
+    }
+
+    fn retain(
+        archive: &mut Manifest,
+        id: &str,
+        live: &Definition<'_>,
+        write: impl FnOnce(&Store, &Resource, &[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
         let data = match &live.content {
             Content::Pattern { block, .. } => Some((block, live.source_rows().next().unwrap().1)),
             Content::CurveSource { block } => Some((block, live.curve_text.as_deref().unwrap())),
             Content::Media { .. } | Content::PluginState { .. } => None,
         };
         if let Some((block, text)) = data {
-            archive.store.prepare(block, text.as_bytes())?.publish()?;
+            write(&archive.store, block, text.as_bytes())?;
         }
         archive
             .entries
@@ -423,24 +434,7 @@ impl<'a> Pool<'a> {
         } else {
             None
         };
-        for (id, old) in &self.current {
-            if after.get(id).is_none_or(|new| {
-                new.content != old.content
-                    || (new.references.is_empty() && !old.references.is_empty())
-            }) {
-                Self::retain(&mut self.archive, id, old)?;
-            }
-        }
-        for (id, new) in &after {
-            if self
-                .current
-                .get(id)
-                .is_none_or(|old| old.content != new.content)
-                || (new.references.is_empty() && !self.archive.entries.contains_key(id))
-            {
-                Self::retain(&mut self.archive, id, new)?;
-            }
-        }
+        self.retain_changes(&after, Self::store_block)?;
         if let Some((id, version)) = &take {
             self.archive.entries.get_mut(id).unwrap().recording_version = Some(version.clone());
         }
@@ -453,6 +447,32 @@ impl<'a> Pool<'a> {
             })?;
         }
         Ok(take.map(|(_, version)| version))
+    }
+
+    fn retain_changes(
+        &mut self,
+        after: &Definitions<'_>,
+        mut write: impl FnMut(&Store, &Resource, &[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        for (id, old) in &self.current {
+            if after.get(id).is_none_or(|new| {
+                new.content != old.content
+                    || (new.references.is_empty() && !old.references.is_empty())
+            }) {
+                Self::retain(&mut self.archive, id, old, &mut write)?;
+            }
+        }
+        for (id, new) in after {
+            if self
+                .current
+                .get(id)
+                .is_none_or(|old| old.content != new.content)
+                || (new.references.is_empty() && !self.archive.entries.contains_key(id))
+            {
+                Self::retain(&mut self.archive, id, new, &mut write)?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn protect(
@@ -473,7 +493,7 @@ impl<'a> Pool<'a> {
             return Ok(false);
         }
         if let Some(live) = self.current.get(id) {
-            Self::retain(&mut self.archive, id, live)?;
+            Self::retain(&mut self.archive, id, live, Self::store_block)?;
         }
         let item = self
             .archive
