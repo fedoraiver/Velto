@@ -122,8 +122,143 @@ fn track_reorder_retargets_from_the_visible_rows_and_releases_mid_transition() {
         }))
     );
     assert!(h.canvas.track_drag.is_none());
+    assert_eq!(label_y(&h, "Keys"), bottom);
     settle(&mut h);
-    assert_eq!(label_y(&h, "Keys"), first);
+    assert_eq!(label_y(&h, "Keys"), bottom);
+}
+
+#[test]
+fn track_reorder_keeps_the_drop_on_screen_until_the_snapshot_arrives() {
+    use crate::remote::{CommandTicket, Event as RemoteEvent};
+    for animate in [true, false] {
+        let mut h = tracks();
+        h.theme.interface_animations = animate;
+        let tracks = &mut h.doc.project.as_mut().unwrap().tracks;
+        for id in ["pad", "glass"] {
+            let mut track = tracks.last().unwrap().clone();
+            track.id = id.into();
+            track.name = id.into();
+            tracks.insert(0, track);
+        }
+        assert_eq!(h.frame(vec![]), None);
+        let first = label_y(&h, "Keys");
+        let clip = label_y(&h, "a");
+        let start = h.viewport.min + vec2(65., 157.);
+        let end = h.viewport.min + vec2(65., 246.);
+        assert_eq!(h.button(start, true), None);
+        assert_eq!(h.frame(vec![Event::PointerMoved(end)]), None);
+        settle(&mut h);
+        assert_eq!(label_y(&h, "Keys"), first + 60.);
+        let command = h.button(end, false).unwrap();
+        assert_eq!(command["edits"][0]["position"], 3);
+        let ticket = h.canvas.track_drop_ticket(Some(&command)).unwrap();
+        let mut studio = crate::Studio::default();
+        for frame in 0..=12 {
+            if frame == 3 || frame == 8 {
+                // An unrelated failure, then our success and a status-only sync.
+                let accepted = frame == 8;
+                let id = if accepted { ticket } else { ticket + 1 };
+                studio.canvas = h.canvas;
+                studio.receive_events([
+                    RemoteEvent::Response(
+                        "transaction".into(),
+                        json!({"ok":accepted, "result":{"changed":accepted}}),
+                        None,
+                        Some(CommandTicket::TrackDrop(id)),
+                    ),
+                    RemoteEvent::Snapshot(
+                        std::time::Instant::now(),
+                        None,
+                        Box::new(h.status.clone()),
+                        None,
+                    ),
+                ]);
+                h.canvas = std::mem::take(&mut studio.canvas);
+            }
+            assert_eq!(
+                label_y(&h, "Keys"),
+                first + 60.,
+                "after release, frame {frame}"
+            );
+            assert_eq!(label_y(&h, "a"), clip + 60.);
+            assert_eq!(label_y(&h, "Bass"), first);
+            assert!(!h.labels.iter().any(|(s, _)| s.contains('→')));
+            assert_eq!(h.doc.project.as_ref().unwrap().tracks[2].id, "keys");
+            assert_eq!(h.frame(vec![]), None);
+        }
+        h.doc.project.as_mut().unwrap().tracks.swap(2, 3);
+        h.doc.revision += 1;
+        assert_eq!(h.frame(vec![]), None);
+        assert!(h.canvas.track_drop.is_none());
+        assert_eq!(label_y(&h, "Keys"), first + 60.);
+        assert_eq!(label_y(&h, "a"), clip + 60.);
+        assert_eq!(label_y(&h, "Bass"), first);
+        assert_eq!(notes(&h), json!(["note-0", "note-1"]));
+    }
+}
+
+#[test]
+fn track_reorder_rolls_back_only_an_unsent_rejected_or_disconnected_drop() {
+    use crate::remote::{CommandTicket, Event as RemoteEvent};
+    for case in ["superseded", "rejected", "unchanged", "offline"] {
+        let mut h = tracks();
+        let first = label_y(&h, "Keys");
+        let start = h.viewport.min + vec2(65., 37.);
+        let end = h.viewport.min + vec2(65., 126.);
+        let command = h.drag(start, end);
+        assert_eq!(label_y(&h, "Keys"), first + 60.);
+        if case == "superseded" {
+            assert_eq!(
+                h.canvas.track_drop_ticket(Some(&json!({"op":"select"}))),
+                None
+            );
+        } else {
+            let id = h.canvas.track_drop_ticket(Some(&command)).unwrap();
+            let mut studio = crate::Studio {
+                canvas: h.canvas,
+                ..Default::default()
+            };
+            let event = if case == "offline" {
+                RemoteEvent::Offline("Disconnected".into())
+            } else {
+                RemoteEvent::Response(
+                    "transaction".into(),
+                    if case == "unchanged" {
+                        json!({"ok":true, "result":{"changed":false}})
+                    } else {
+                        json!({"ok":false, "error":"Revision changed"})
+                    },
+                    None,
+                    Some(CommandTicket::TrackDrop(id)),
+                )
+            };
+            studio.receive_events([event]);
+            h.canvas = studio.canvas;
+        }
+        assert!(h.canvas.track_drop.is_none(), "{case}");
+        assert_eq!(h.frame(vec![]), None);
+        assert_eq!(label_y(&h, "Keys"), first);
+        assert_eq!(notes(&h), json!(["note-0", "note-1"]));
+    }
+}
+
+#[test]
+fn track_reorder_hits_the_visible_clip_while_waiting_for_sync() {
+    let mut h = tracks();
+    let start = h.viewport.min + vec2(65., 97.);
+    let end = h.viewport.min + vec2(65., 37.);
+    let command = h.drag(start, end);
+    assert_eq!(command["edits"][0]["track"], "other");
+    assert_eq!(command["edits"][0]["position"], 0);
+    let clip = h.point(5., 105.);
+    assert_eq!(h.frame(vec![Event::PointerMoved(clip)]), None);
+    assert_eq!(h.canvas.mouse["track"], "keys");
+    assert_eq!(h.canvas.mouse["clip"], "a");
+    assert_eq!(h.button(clip, true), None);
+    assert_eq!(
+        h.button(clip, false),
+        Some(json!({"op":"select","track":"keys","clip":"a"}))
+    );
 }
 
 #[test]

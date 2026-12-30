@@ -87,6 +87,7 @@ pub struct Canvas {
     zoom_factor: f32,
     tracks: View,
     track_drag: Option<reorder::Drag>,
+    track_drop: Option<reorder::PendingDrop>,
     previews: previews::Previews,
     pub(crate) waveforms: waveforms::Waveforms,
     roll: View,
@@ -421,9 +422,9 @@ impl Canvas {
             self.hovered_panel = "arrangement";
             self.zoom_factor = t.scale * t.length as f32 / t.body.width();
             let track = (pos.y >= t.body.top())
-                .then(|| project.tracks.get(t.row_at(pos.y)))
+                .then(|| order.track_at(t.row_at(pos.y)))
                 .flatten();
-            let clip = if let Hit::Clip(_, c, _) = hit(&t, project, pos) {
+            let clip = if let Hit::Clip(_, c, _) = hit(&t, &order, pos) {
                 Some(c)
             } else {
                 None
@@ -437,7 +438,7 @@ impl Canvas {
             result = Some(command);
         }
         if let Some(pos) = t.hover {
-            match hit(&t, project, pos) {
+            match hit(&t, &order, pos) {
                 Hit::Clip(..) if self.tool == Tool::Erase => cursor::mark(ui, t.body, Kind::Eraser),
                 Hit::Clip(_, _, Some(_)) => cursor::mark(ui, t.body, Kind::Stretch),
                 Hit::Clip(..) => cursor::mark(ui, t.body, Kind::Move),
@@ -455,7 +456,7 @@ impl Canvas {
                     cursor::mark(ui, t.body, kind);
                 }
             };
-            let target = hit(&t, project, g.origin);
+            let target = hit(&t, &order, g.origin);
             let selecting = self.tool == Tool::Select
                 && g.drag
                 && (matches!(target, Hit::Space(_))
@@ -620,7 +621,7 @@ impl Canvas {
             self.clear_note_selection();
         }
         if let Some(pos) = t.menu {
-            let target = hit(&t, project, pos);
+            let target = hit(&t, &order, pos);
             let dispatch = if !t.response.secondary_clicked() {
                 Dispatch::Unbound
             } else if t.on_ruler(pos) {
@@ -793,12 +794,12 @@ fn click_action(t: &Timeline, target: Hit<'_>, pos: Pos2, right_erase: bool) -> 
     }
 }
 
-fn hit<'a>(t: &Timeline, project: &'a Project, pos: Pos2) -> Hit<'a> {
+fn hit<'a>(t: &Timeline, order: &reorder::Rows<'a>, pos: Pos2) -> Hit<'a> {
     let index = t.row_at(pos.y);
     if pos.y < t.body.top() || pos.y > t.body.bottom() {
         return Hit::None;
     }
-    let Some(track) = project.tracks.get(index) else {
+    let Some(track) = order.track_at(index) else {
         return Hit::None;
     };
     if pos.x < t.body.left() {

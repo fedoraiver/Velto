@@ -15,6 +15,11 @@ use velto_protocol::{Client, Document, Status, media::PeakPage, midi_ports::Midi
 pub(crate) const DRAFT_CHANGED: &str =
     "The project or your draft changed. Review it before closing.";
 
+pub(crate) enum CommandTicket {
+    Placement(u64),
+    TrackDrop(u64),
+}
+
 pub enum Event {
     Preferences {
         tools: Option<Vec<Value>>,
@@ -35,7 +40,7 @@ pub enum Event {
     MidiRead(Instant, Value),
     ProjectSession(Option<String>, Value),
     Snapshot(Instant, Option<Box<Document>>, Box<Status>, Option<u64>),
-    Response(String, Value, Option<Origin>, Option<u64>),
+    Response(String, Value, Option<Origin>, Option<CommandTicket>),
     DraftClose(u64, Value),
     CurveTransfer(Instant, Value),
     MediaPreview(u64, Value),
@@ -55,7 +60,7 @@ pub enum Event {
 enum Destination {
     Command {
         origin: Option<Origin>,
-        placement: Option<u64>,
+        ticket: Option<CommandTicket>,
     },
     DraftClose {
         ticket: u64,
@@ -124,10 +129,10 @@ impl Remote {
         &self,
         request: Value,
         origin: Option<Origin>,
-        placement: Option<u64>,
+        ticket: Option<CommandTicket>,
     ) -> Result<(), String> {
         self.tx
-            .try_send((request, Destination::Command { origin, placement }))
+            .try_send((request, Destination::Command { origin, ticket }))
             .map_err(|_| "Request queue unavailable".to_string())
     }
     pub fn resources(&self, ticket: u64, request: Value) -> Result<(), String> {
@@ -457,8 +462,8 @@ fn run_connection(
                         Event::DeskSaved(response)
                     }
                     Destination::CurveTransfer(ticket) => Event::CurveTransfer(ticket, response),
-                    Destination::Command { origin, placement } => {
-                        Event::Response(op, response, origin, placement)
+                    Destination::Command { origin, ticket } => {
+                        Event::Response(op, response, origin, ticket)
                     }
                     Destination::DraftClose { ticket, path, .. } => {
                         if response["ok"] == true {
@@ -535,7 +540,7 @@ mod tests {
                 packet.clone(),
                 Destination::Command {
                     origin: None,
-                    placement: None,
+                    ticket: None,
                 },
             ))
             .unwrap();

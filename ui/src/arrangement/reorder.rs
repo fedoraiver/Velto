@@ -1,4 +1,4 @@
-//! Hit-test the original rows. Only painting sees the proposed track positions.
+//! Drag against the original rows, then hold the drop until the next document.
 use super::*;
 use crate::theme::Transition;
 
@@ -77,8 +77,15 @@ fn destination(index: usize, source: usize, target: usize) -> usize {
 struct Placement {
     source: usize,
     position: usize,
-    pointer: Pos2,
-    top: f32,
+    guide: Option<(Pos2, f32)>,
+}
+
+pub(super) struct PendingDrop {
+    snapshot: Id,
+    ids: Vec<String>,
+    placement: Placement,
+    ticket: u64,
+    request: Option<Value>,
 }
 
 #[derive(Clone, Copy)]
@@ -97,6 +104,34 @@ pub(super) struct Rows<'a> {
 }
 
 impl Canvas {
+    // A different command can win the frame after the panel has drawn.
+    pub(crate) fn track_drop_ticket(&mut self, outgoing: Option<&Value>) -> Option<u64> {
+        let pending = self.track_drop.as_mut()?;
+        let request = pending.request.take()?;
+        if outgoing == Some(&request) {
+            Some(pending.ticket)
+        } else {
+            self.track_drop = None;
+            None
+        }
+    }
+
+    pub(crate) fn reject_track_drop(&mut self, ticket: u64) {
+        if self
+            .track_drop
+            .as_ref()
+            .is_some_and(|drop| drop.ticket == ticket)
+        {
+            self.cancel_track_drop();
+        }
+    }
+
+    pub(crate) fn cancel_track_drop(&mut self) {
+        if self.track_drop.take().is_some() {
+            self.tracks.cancel_row_input();
+        }
+    }
+
     pub(super) fn track_order<'a>(
         &mut self,
         t: &mut Timeline,
@@ -115,9 +150,23 @@ impl Canvas {
             t.response
                 .id
                 .with((ctx.viewport_id(), &doc.file, &project.id, doc.revision));
+        // A successful reply can precede the updated document. Keep painting
+        // the released order as long as the original rows are still current.
+        if let Some(drop) = &self.track_drop {
+            if drop.snapshot == snapshot
+                && doc.error.is_none()
+                && project.tracks.iter().map(|track| &track.id).eq(&drop.ids)
+            {
+                rows.preview = Some(drop.placement);
+                // A second drag cannot use the old document's lane indices.
+                t.gesture = t.gesture.filter(|g| !g.drag || g.origin.y < t.body.top());
+                return (rows, None);
+            }
+            self.track_drop = None;
+        }
         if ctx.input(|i| i.pointer.primary_pressed()) {
             self.track_drag = t.press.and_then(|origin| {
-                let Hit::Header(_) = hit(t, project, origin) else {
+                let Hit::Header(_) = hit(t, &rows, origin) else {
                     return None;
                 };
                 let source = t.row_at(origin.y);
@@ -145,7 +194,6 @@ impl Canvas {
         drag.cancelled |= snapshot != drag.snapshot
             || doc.error.is_some()
             || !project.tracks.iter().map(|track| &track.id).eq(&drag.ids);
-        let mut request = None;
         if let Some(g) = t.gesture.filter(|g| g.drag) {
             // Even an invalid drop belongs to this header, never to the clip or
             // selection that happens to occupy the press point in a later frame.
@@ -168,15 +216,28 @@ impl Canvas {
                     rows.preview = Some(Placement {
                         source,
                         position,
-                        pointer: g.point,
-                        top: t.y_at(drag.motion.row(source, source)),
+                        guide: Some((g.point, t.y_at(drag.motion.row(source, source)))),
                     });
                 } else if position != source {
-                    request = Some(json!({
+                    let command = json!({
                         "op":"transaction", "revision":doc.revision,
                         "edits":[{"op":"edit_track", "action":"update",
                                   "track":drag.ids[source], "position":position}]
-                    }));
+                    });
+                    let placement = Placement {
+                        source,
+                        position,
+                        guide: None,
+                    };
+                    rows.preview = Some(placement);
+                    self.track_drop = Some(PendingDrop {
+                        snapshot,
+                        ids: drag.ids,
+                        placement,
+                        ticket: ctx.cumulative_pass_nr(),
+                        request: Some(command.clone()),
+                    });
+                    return (rows, Some(command));
                 }
             }
         }
@@ -186,7 +247,7 @@ impl Canvas {
             }
             self.track_drag = Some(drag);
         }
-        (rows, request)
+        (rows, None)
     }
 }
 
@@ -214,6 +275,16 @@ fn row_bounds(t: &Timeline) -> Rect {
 }
 
 impl<'a> Rows<'a> {
+    pub fn track_at(&self, position: usize) -> Option<&'a Track> {
+        // Capture uses the original geometry. Once released, hover and clicks
+        // must refer to the track now displayed at the pointer.
+        let index = match self.preview {
+            Some(p) if p.guide.is_none() => destination(position, p.position, p.source),
+            _ => position,
+        };
+        self.project.tracks.get(index)
+    }
+
     fn animate(&mut self, t: &Timeline, source: usize, motion: &Motion) {
         // Neighbors can enter the viewport by one row from either edge.
         // The dragged track can cross the entire view. Paint it last.
@@ -268,9 +339,12 @@ impl<'a> Rows<'a> {
 
     pub fn highlight(&self, ui: &Ui, t: &Timeline, theme: &Theme, zh: bool) {
         let Some(p) = self.preview else { return };
+        let Some((pointer, top)) = p.guide else {
+            return;
+        };
         let bounds = row_bounds(t);
         let painter = t.p.with_clip_rect(bounds);
-        let row = Rect::from_x_y_ranges(bounds.x_range(), p.top..=p.top + t.row);
+        let row = Rect::from_x_y_ranges(bounds.x_range(), top..=top + t.row);
         theme.outline(&painter, row, 0);
         let edge = if p.position > p.source {
             t.y(p.position + 1)
@@ -285,7 +359,7 @@ impl<'a> Rows<'a> {
         if t.style.guides {
             theme.readout(
                 &painter,
-                p.pointer,
+                pointer,
                 format!("{}  {} → {}", tr(zh, "Track"), p.source + 1, p.position + 1),
             );
         }

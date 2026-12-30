@@ -1,0 +1,21 @@
+/a-dropped-track-briefly-returns-to-its-original-row:
+  en: 50dd2e965cfe7a25
+  zh: 1630d604226a9009
+/a-dropped-track-briefly-returns-to-its-original-row/symptoms-and-impact:
+  en: 2d637aec609bc65a
+  zh: f846efd5bc084ed2
+/a-dropped-track-briefly-returns-to-its-original-row/design-defect:
+  en: 690c28799367fb7e
+  zh: 0b9f84ca12a73e20
+/a-dropped-track-briefly-returns-to-its-original-row/why-the-tests-missed-it:
+  en: c3c6c2ba6d5f75e9
+  zh: a51d77d1238e22de
+/a-dropped-track-briefly-returns-to-its-original-row/fix:
+  en: 8a4d16fecb914799
+  zh: 9959827a443c73bc
+/a-dropped-track-briefly-returns-to-its-original-row/preventing-recurrence:
+  en: 22fb85e14de0a53d
+  zh: e8332b04f30a1242
+/a-dropped-track-briefly-returns-to-its-original-row/verification:
+  en: 11e087aaa86ddcd6
+  zh: 0c34de382ea1b5f1

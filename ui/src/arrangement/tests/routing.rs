@@ -90,6 +90,15 @@ fn routing_drag_and_header_drag_have_separate_origins() {
             {"op":"edit_track","action":"update","track":"keys","position":1}
         ]}))
     );
+    for _ in 0..3 {
+        assert!(
+            h.cables
+                .contains(&(outlet + vec2(0., 60.), inlet - vec2(0., 60.)))
+        );
+        assert_eq!(h.frame(vec![]), None);
+    }
+    // A competing revision supersedes the pending order.
+    h.doc.revision += 1;
     assert_eq!(h.frame(vec![]), None);
     assert!(h.cables.contains(&(outlet, inlet)));
     h.canvas.tool = Tool::Draw;

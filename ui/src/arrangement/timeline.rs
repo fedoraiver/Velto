@@ -120,7 +120,11 @@ impl View {
             let previous = ((self.offset.y + height * 0.5) / row).floor() as usize;
             self.center(map(previous) as f32);
         }
-        // Stored pointer positions refer to the old rows.
+        self.cancel_row_input();
+    }
+
+    // Stored pointer positions refer to the old rows.
+    pub(super) fn cancel_row_input(&mut self) {
         self.press = None;
         self.secondary_press = None;
         self.menu = None;

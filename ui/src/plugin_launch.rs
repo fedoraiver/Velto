@@ -82,12 +82,23 @@ enum Progress {
 }
 
 impl Studio {
-    pub(super) fn send_ui_command(&mut self, remote: &Remote, cmd: Value) -> Result<(), String> {
+    pub(super) fn send_ui_command(
+        &mut self,
+        remote: &Remote,
+        cmd: Value,
+        track_drop: Option<u64>,
+    ) -> Result<(), String> {
+        use crate::remote::CommandTicket;
         let launches = &mut self.plugin_launches;
         let placement = launches.track(&cmd, &self.desktop);
-        let sent = remote.send_from(cmd, Some(self.notifications.command_origin), placement);
+        let ticket = track_drop
+            .map(CommandTicket::TrackDrop)
+            .or_else(|| placement.map(CommandTicket::Placement));
+        let sent = remote.send_from(cmd, Some(self.notifications.command_origin), ticket);
         if sent.is_ok() {
             self.grid_history.sent();
+        } else if let Some(ticket) = track_drop {
+            self.canvas.reject_track_drop(ticket);
         } else if let Some(ticket) = placement {
             launches.edits.remove(&ticket);
         }
