@@ -345,7 +345,8 @@ fn row(ui: &mut Ui, m: &PluginModule, busy: bool, zh: bool) -> bool {
             } else {
                 ui.weak(t("Cannot scan"));
             }
-            ui.strong(title).on_hover_text(&m.path);
+            ui.strong(title)
+                .on_hover_text(crate::widgets::display_path(&m.path));
             ui.weak(m.format.key().to_ascii_uppercase());
             ui.weak(t(label));
             if scan::pending(m) {
@@ -377,7 +378,7 @@ fn row(ui: &mut Ui, m: &PluginModule, busy: bool, zh: bool) -> bool {
         CollapsingHeader::new(heading)
             .id_salt("details")
             .show(ui, |ui| {
-                ui.label(&m.path);
+                ui.label(crate::widgets::display_path(&m.path));
                 if let Some(hash) = &m.fingerprint {
                     ui.monospace(format!("SHA-256  {hash}"));
                 }

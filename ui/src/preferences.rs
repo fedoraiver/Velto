@@ -580,7 +580,7 @@ impl Preferences {
                         });
                         ui.separator();
                         ui.label(t("Local settings file"));
-                        ui.monospace(&self.file);
+                        ui.monospace(crate::widgets::display_path(&self.file));
                         if ui.button(t("Copy path")).clicked(){ui.ctx().copy_text(self.file.clone());}
                         if let Some(e)=&self.error{ui.colored_label(d.theme.warning,e);}
                         ui.separator();

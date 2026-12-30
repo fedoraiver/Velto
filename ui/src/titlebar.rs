@@ -59,7 +59,7 @@ impl<'a> Caption<'a> {
     }
 
     fn paint(self, ui: &Ui, g: &Geometry, theme: &Theme, zh: bool, response: Response) {
-        let mut tip = format!("{}\n{}", self.name, self.path);
+        let mut tip = format!("{}\n{}", self.name, widgets::display_path(self.path));
         if self.dirty {
             tip.push_str(&format!("\n{}", tr(zh, "Unsaved")));
         }

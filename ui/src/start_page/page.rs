@@ -2,7 +2,7 @@ use super::{
     handoff::{Action, Handoff},
     local::Local,
 };
-use crate::{icon, theme::State, tr};
+use crate::{icon, theme::State, tr, widgets::display_path};
 use egui::{Button, CentralPanel, Frame, RichText, ScrollArea, Ui, vec2};
 use std::path::Path;
 
@@ -126,14 +126,14 @@ impl Page {
                                     "Opening project…"
                                 }),
                             );
-                            ui.label(choice.path.to_string_lossy().as_ref());
+                            ui.label(display_path(&choice.path.to_string_lossy()));
                         }
                         Handoff::Failed(choice, error) => {
                             ui.colored_label(
                                 theme.color(State::Error),
                                 t("Could not open the project."),
                             );
-                            ui.label(choice.path.to_string_lossy().as_ref());
+                            ui.label(display_path(&choice.path.to_string_lossy()));
                             ui.label(t(error));
                             if ui.button(t("Retry")).clicked() {
                                 action = Some(Action::Retry);
@@ -153,7 +153,7 @@ impl Page {
                                 .file_name()
                                 .unwrap_or_default()
                                 .to_string_lossy();
-                            let button = Button::new(format!("{name}\n{path}"))
+                            let button = Button::new(format!("{name}\n{}", display_path(path)))
                                 .min_size(vec2(ui.available_width(), theme.font * 2. + 20.))
                                 .wrap();
                             if ui.add(button).clicked() {

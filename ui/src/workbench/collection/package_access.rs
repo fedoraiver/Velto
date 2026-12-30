@@ -1,5 +1,5 @@
 //! File choices apply only to the current package preview and never enter preferences.
-use crate::tr;
+use crate::{tr, widgets::display_path};
 use egui::{Button, Label, ScrollArea, Ui};
 use serde_json::Value;
 use std::path::Path;
@@ -62,7 +62,7 @@ pub(crate) fn confirm(ui: &mut Ui, zh: bool, plan: &Value) -> bool {
     let previous = ui.data_mut(|data| data.get_temp::<Choices>(id));
     let mut choices = Choices::resume(previous, ui.ctx().cumulative_frame_nr(), files.len());
     ui.strong(t("Allow file access for this package?"));
-    ui.add(Label::new(target).wrap());
+    ui.add(Label::new(display_path(target)).wrap());
     ui.label(t("Check each file you trust, including any retained versions. Access expires after two minutes and applies only to this copy."));
     ScrollArea::vertical()
         .id_salt(id)
@@ -71,7 +71,7 @@ pub(crate) fn confirm(ui: &mut Ui, zh: bool, plan: &Value) -> bool {
             for (file, checked) in files.iter().zip(&mut choices.checked) {
                 ui.horizontal_top(|ui| {
                     ui.checkbox(checked, "");
-                    ui.add(Label::new(*file).wrap().selectable(true));
+                    ui.add(Label::new(display_path(file)).wrap().selectable(true));
                 });
             }
         });

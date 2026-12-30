@@ -143,7 +143,7 @@ impl Studio {
         let modal = widgets::modal(ctx, id.with(current)).show(ctx, |ui| {
             ui.set_max_width(440.);
             widgets::modal_title(ui, Label::new(RichText::new(t("Close project?")).heading()));
-            ui.label(path);
+            ui.label(crate::widgets::display_path(path));
             if offline {
                 ui.label(t(OFFLINE));
             } else if waiting {

@@ -75,7 +75,7 @@ impl PackageControls {
             ui.label(t("No project package is open."));
             return None;
         };
-        ui.label(file);
+        ui.label(crate::widgets::display_path(file));
         if self.package["dirty"] == true {
             ui.colored_label(ui.visuals().warn_fg_color, t("Unsaved package changes"));
         }

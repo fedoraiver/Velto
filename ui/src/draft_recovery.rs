@@ -83,7 +83,7 @@ impl Studio {
                     .max_height((room.y - 200.).clamp(60., 320.))
                     .show(ui, |ui| {
                         if let Some(path) = package["path"].as_str() {
-                            ui.strong(path);
+                            ui.strong(crate::widgets::display_path(path));
                         }
                         guidance(ui, zh, can_restore, verified);
                         if let Some(error) = offer["error"].as_str() {
@@ -151,7 +151,11 @@ impl Studio {
             .as_str()
             .filter(|p| !p.is_empty())
         {
-            let message = format!("{}  {path}", tr(self.settings.zh, "Workspace backup saved"));
+            let message = format!(
+                "{}  {}",
+                tr(self.settings.zh, "Workspace backup saved"),
+                crate::widgets::display_path(path)
+            );
             self.notifications
                 .post(&message, false, Some(self.notifications.command_origin));
         }

@@ -287,7 +287,7 @@ impl Batch {
                 ))
                 .truncate(),
             )
-            .on_hover_text(&target.path);
+            .on_hover_text(crate::widgets::display_path(&target.path));
         }
         if let Phase::Stopped(reason) = &self.phase {
             ui.colored_label(ui.visuals().warn_fg_color, t(reason));
@@ -311,7 +311,7 @@ impl Batch {
                 .show(ui, |ui| {
                     for (index, error) in rows {
                         let target = &self.targets[*index];
-                        ui.label(&target.path);
+                        ui.label(crate::widgets::display_path(&target.path));
                         if let Some(scan) = target.scan {
                             ui.weak(summary(scan, zh));
                         }

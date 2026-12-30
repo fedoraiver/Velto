@@ -51,7 +51,9 @@ impl Editor {
                 ))
                 .truncate(),
             )
-            .on_hover_text(source.map_or("", |s| s.path.as_str()));
+            .on_hover_text(crate::widgets::display_path(
+                source.map_or("", |s| s.path.as_str()),
+            ));
             if let Some(source) = source
                 && let Some(frames) = r.frame_range(source)
             {
@@ -90,8 +92,9 @@ impl Editor {
                             self.relink = None;
                         }
                     } else {
-                        ui.add(Label::new(&source.path).truncate())
-                            .on_hover_text(&source.path);
+                        let path = crate::widgets::display_path(&source.path);
+                        ui.add(Label::new(path.clone()).truncate())
+                            .on_hover_text(path);
                         out = preparation.source(ui, doc, source, zh);
                         if ui.small_button(text("Relink…")).clicked() {
                             self.relink = Some(source.path.clone());

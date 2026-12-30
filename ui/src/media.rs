@@ -163,7 +163,8 @@ impl Browser {
                     ui.selectable_value(&mut self.source, None, text("New reference"));
                     for m in &p.media {
                         let label = self.label(zh, &m.id);
-                        ui.selectable_value(&mut self.source, Some(m.id.clone()), label).on_hover_text(&m.path);
+                        ui.selectable_value(&mut self.source, Some(m.id.clone()), label)
+                            .on_hover_text(crate::widgets::display_path(&m.path));
                     }
                 });
             let selected = p.media.iter().find(|m| Some(&m.id) == self.source.as_ref());

@@ -206,7 +206,7 @@ impl Studio {
         Some(format!(
             "{}  {}",
             tr(self.settings.zh, label),
-            path.as_str().unwrap_or_default()
+            widgets::display_path(path.as_str().unwrap_or_default())
         ))
     }
 
@@ -219,7 +219,7 @@ impl Studio {
         let folder = state.output == Output::Folder;
         if current {
             ui.label(t("Replace this package with the saved project and its resources. The media mode stays the same."));
-            ui.strong(&self.file_path);
+            ui.strong(widgets::display_path(&self.file_path));
             ui.label(t(if state.package["media_mode"] == "symlink" {
                 "Symbolic links"
             } else {
@@ -230,7 +230,7 @@ impl Studio {
             }
         } else {
             ui.label(t("Read this project, its resources and approved media, including unused and protected versions."));
-            ui.strong(state.project_path(doc));
+            ui.strong(widgets::display_path(state.project_path(doc)));
             if folder {
                 ui.label(t("Collect project files and media in a new folder. To open a copy in Velto, choose File > Save copy."));
             }
@@ -300,7 +300,7 @@ impl Studio {
                     "Write to a new destination without replacing existing files.",
                 ));
                 if let Some(path) = state.output_path(&self.file_path) {
-                    ui.strong(path);
+                    ui.strong(widgets::display_path(&path));
                 } else {
                     ui.colored_label(warning, t("Use the .veltopack extension."));
                 }
@@ -340,8 +340,8 @@ impl Studio {
                     for file in files {
                         ui.label(format!(
                             "{} → {}  ·  {} {}",
-                            file["source"].as_str().unwrap_or_default(),
-                            file["path"].as_str().unwrap_or_default(),
+                            widgets::display_path(file["source"].as_str().unwrap_or_default()),
+                            widgets::display_path(file["path"].as_str().unwrap_or_default()),
                             file["bytes"],
                             t("bytes")
                         ));

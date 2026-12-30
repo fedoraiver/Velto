@@ -256,7 +256,7 @@ impl Manager {
                     if current == Some(id.as_str()) {
                         ui.strong(t("Current session"));
                     }
-                    ui.label(&row.project);
+                    ui.label(widgets::display_path(&row.project));
                     ui.monospace(id);
                     let build = row.build["commit"].as_str().unwrap_or("?");
                     ui.weak(format!("{} {}  ·  PID {}  ·  {} {build}",

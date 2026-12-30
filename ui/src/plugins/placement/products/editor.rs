@@ -134,7 +134,7 @@ fn select_ids(
         if ui
             .push_id(id, |ui| ui.checkbox(&mut on, label))
             .inner
-            .on_hover_text(&module.path)
+            .on_hover_text(crate::widgets::display_path(&module.path))
             .changed()
         {
             ui.data_mut(|data| data.insert_temp(id, on));

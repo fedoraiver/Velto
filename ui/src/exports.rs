@@ -356,7 +356,7 @@ impl Dialog {
                             }
                             let name = job.path.rsplit(['/', '\\']).next().unwrap_or(&job.path);
                             ui.add(Label::new(name).truncate()).on_hover_ui(|ui| {
-                                ui.label(&job.path);
+                                ui.label(crate::widgets::display_path(&job.path));
                                 ui.label(&job.project);
                                 ui.label(format!(
                                     "{}  ·  {}–{}  ·  {} Hz",

@@ -480,7 +480,7 @@ impl Studio {
                         ui.label(t("Recent projects"));
                     }
                     for path in recent {
-                        if ui.button(path).clicked() {
+                        if ui.button(widgets::display_path(path)).clicked() {
                             self.file_action = Some(Open);
                             self.file_path = path.clone();
                             self.collection.open.clear_grants();
@@ -633,7 +633,7 @@ impl Studio {
                                         entry.revision
                                     );
                                     ui.selectable_value(&mut self.file_id, entry.id.clone(), label)
-                                        .on_hover_text(entry.file.display().to_string());
+                                        .on_hover_text(widgets::display_path(&entry.file.to_string_lossy()));
                                 }
                             });
                         }
@@ -708,7 +708,7 @@ impl Studio {
                 let destination = if matches!(a, NewFromTemplate | RecoverBackup) {
                     match self.collection.package_destination(&self.file_path) {
                         Ok(path) => {
-                            ui.strong(&path);
+                            ui.strong(widgets::display_path(&path));
                             Some(path)
                         }
                         Err(reason) => {
@@ -841,11 +841,11 @@ impl Studio {
             }))
             .truncate(),
         )
-        .on_hover_text(if warning {
+        .on_hover_text(widgets::display_path(if warning {
             &message
         } else {
             self.collection.project_path(doc)
-        });
+        }));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.colored_label(t.muted, format!("127.0.0.1:{port}"));
             ui.separator();

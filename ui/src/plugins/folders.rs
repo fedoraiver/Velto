@@ -46,8 +46,9 @@ impl Folder {
                     false
                 }
             };
-            ui.add(Label::new(&self.path).truncate())
-                .on_hover_text(&self.path);
+            let display = crate::widgets::display_path(&self.path);
+            ui.add(Label::new(display.clone()).truncate())
+                .on_hover_text(display);
             remove
         })
         .inner

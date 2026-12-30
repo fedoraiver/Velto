@@ -91,7 +91,9 @@ impl Studio {
             create,
         );
         match &request {
-            Ok(request) => ui.strong(request["project"].as_str().unwrap_or(&self.file_path)),
+            Ok(request) => ui.strong(widgets::display_path(
+                request["project"].as_str().unwrap_or(&self.file_path),
+            )),
             Err(reason) => ui.colored_label(self.desktop.theme.warning, t(reason)),
         };
         let submit = if create {
@@ -152,7 +154,7 @@ impl Studio {
                 self.notice = format!(
                     "{}  {}",
                     tr(self.settings.zh, "Project window opened or focused"),
-                    session["project"].as_str().unwrap_or_default()
+                    widgets::display_path(session["project"].as_str().unwrap_or_default())
                 );
                 self.notifications.post(&self.notice, false, None);
             }
