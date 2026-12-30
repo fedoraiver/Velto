@@ -2,9 +2,9 @@
 
 English | [中文](collaboration.zh.md)
 
-On Windows x64, two local MCP clients and the desktop can work in one managed session. The Manager finds sessions for your Windows account. Each project has its own engine, revision and history. The [ordinary fixed-port workflow](guide.md) keeps its own access and selection rules.
+On Windows x64, the Manager finds sessions for your Windows account. One engine manages the published package and a private draft for each authenticated actor. The [ordinary fixed-port workflow](guide.md) keeps its own access and selection rules.
 
-Here, client A creates a project and previews a gain change. Client B proposes a pan change on the same track. You review it on the desktop, then A commits the gain change and B checks whether the pan change can still be undone.
+In this example A changes the gain and B adjusts the pan on the same track. The desktop reviews B’s proposal. A then commits the gain while preserving the approved pan.
 
 ## 1. Authorize creation or choose an existing project
 
@@ -93,64 +93,53 @@ Each connection starts with its own selection. In B, use A's `client_id` to foll
 {"name":"follow_selection","arguments":{"session_id":"SESSION","follow":false}}
 ```
 
-Following shares the target's selection and focus for inspection. It grants no control of their windows or additional permissions and leaves the revision unchanged. Following ends when you successfully call `select`, the target disconnects or its access is revoked. Self-following and cycles are rejected.
+Following another actor shows only track and clip selections that exist in the published project. Connections of the same actor can also share view details. Following grants no control over the other connection. A successful `select`, disconnection or revocation ends the corresponding follow. Self-following and cycles are rejected.
 
-## 4. Preview in A and review B's proposal
+## 4. Edit two private drafts
 
-Both clients should call `get` and check `result.document.file` and `result.document.error`. If there is an error, wait for a repair and read again. Use the same current `result.revision` in place of `7` below. The new project's `keys` track starts at −9 dB. Gain values are absolute dB and pan runs from −1 to 1.
+In each client, read `get` and check the package path and any document error. Replace each example revision with that caller’s current `result.revision`. Connections with the same credential share edits and private history. Each has its own selection. `shared_snapshot` reads the published document without replacing your draft.
 
-**A** previews a gain change and saves `result.base`. Leave the commit until after review.
+In A, raise the gain on `keys` from −9 to −8 dB. Check that the package still contains −9 dB.
 
-```json
-{"name":"merge_transaction","arguments":{"session_id":"SESSION","revision":7,"preview":true,"edits":[{"op":"set_track","track":"keys","gain":-8}]}}
+```jsonl
+{"name":"set_track","arguments":{"session_id":"SESSION","revision":7,"track":"keys","gain":-8}}
+{"name":"draft_status","arguments":{"session_id":"SESSION"}}
+{"name":"shared_snapshot","arguments":{"session_id":"SESSION"}}
 ```
 
-**B** proposes moving the pan slightly right. Neither preview nor submission edits the project.
+In B, move the pan slightly right. B still sees the original gain. Use B’s latest revision to submit the draft for review.
 
-```json
-{"name":"propose_transaction","arguments":{"session_id":"SESSION","revision":7,"title":"Pan keys slightly right","edits":[{"op":"set_track","track":"keys","pan":0.2}]}}
+```jsonl
+{"name":"set_track","arguments":{"session_id":"SESSION","revision":7,"track":"keys","pan":0.2}}
+{"name":"submit_draft","arguments":{"session_id":"SESSION","revision":8,"title":"Pan keys slightly right"}}
 ```
 
-**On the desktop**, open **Proposals**, refresh and choose **Review proposal**. Check the author and confirm that the diff changes only the pan. Choose **Accept proposal** to continue. An authorized reviewer can also use these calls with the actual proposal ID and current revision.
+## 5. Review the proposed change
+
+A Contributor submits a proposal for publication. In **Proposals**, check the author, project and diff. Accept only the pan change. An authorized reviewer can also call the following operations using the reviewer's current revision and the actual proposal ID.
 
 ```jsonl
 {"name":"list_proposals","arguments":{"session_id":"SESSION"}}
 {"name":"resolve_proposal","arguments":{"session_id":"SESSION","revision":7,"proposal_id":"PROPOSAL_ID","accept":true}}
 ```
 
-Check `stale`, `can_accept` and `can_reject` separately in `result.proposals`. The reviewer needs `review` and scope for the edits. Acceptance rechecks the author's `propose` permission and scope, the project, revision, source, preview and diff. The engine can verify an offline author by `actor_id`. Revoking access can block acceptance even when `stale` is false.
+A draft proposal freezes the reviewed text difference. Acceptance checks the shared version and both grants again, then publishes that difference. Later private edits stay private. Rejection leaves the package unchanged. Review `can_accept`, `can_reject` and `stale` before deciding. Private media and binary changes cannot be submitted as a text difference.
 
-Acceptance commits one transaction credited to B. Rejection (`accept: false`) removes a proposal without a project undo step. A saved proposal can remain visible after restart, but acceptance requires a current proposal from the live session. If stale, reject it where allowed, read the latest project and submit again.
+## 6. Commit the independent gain change
 
-## 5. Merge A's independent change
+In A, compare `base_revision` and `shared_revision` in `draft_status`. Use the personal `revision` to commit. Read back the shared version and check for both −8 dB and pan 0.2.
 
-In A, replace `BASE` with the preview's `result.base`. Keep the **original revision** and **identical ordered edits**, even though accepting B's proposal advanced the revision.
-
-```json
-{"name":"merge_transaction","arguments":{"session_id":"SESSION","revision":7,"base":"BASE","edits":[{"op":"set_track","track":"keys","gain":-8}]}}
+```jsonl
+{"name":"draft_status","arguments":{"session_id":"SESSION"}}
+{"name":"save_package","arguments":{"session_id":"SESSION","revision":8}}
+{"name":"shared_snapshot","arguments":{"session_id":"SESSION"}}
 ```
 
-Read back the track. If only the pan changed since preview, expect −8 dB gain with pan still at 0.2. A plain `transaction` requires the current revision.
+The engine checks the affected objects, current scope and original package before replacing it. If both actors changed the same note, or the dependencies cannot be verified, the whole commit fails. Compare the two versions before revising your draft. A failed commit retains it.
 
-The merge `base` belongs to one actor, session and open project. Successful commit consumes it. For supported edits, the engine can distinguish individual parameters, clips, notes and curve objects by stable identity. Shared sources, linked objects, routing or timing can still connect changes. An unsupported or ambiguous batch may require its original revision. If the `base` expires or any dependency conflicts, `conflict` leaves the whole batch unapplied. Read again and make a fresh preview.
+## 7. Keep, discard or reconnect
 
-## 6. Undo B's change without losing A's work
-
-In B, call `list_changes`. Find the pan transaction in `result.changes` by `actor` (B's stable `actor_id`), `objects` and `parameters`. Check `dependencies` for earlier related transactions and `blocked_by` for later ones. Use `can_undo` and `blocked_reason` for this caller. An empty `blocked_by` alone does not establish permission.
-
-If eligible, use the row's `transaction_id` and the **current** `result.revision` from the list in place of `9`. Omit `actor` to target your own work.
-
-```json
-{"name":"undo_change","arguments":{"session_id":"SESSION","revision":9,"transaction_id":"PAN_TRANSACTION_ID"}}
-```
-
-Check that the pan returned to its previous value and the gain stayed at −8 dB. Selective undo adds a new edit. On the desktop, **Selective undo → Undo this change** targets the selected row. To target another author through the API, include that row's `actor`. This also requires `manage`. The engine rechecks `undo`, `edit`, current scope and any permissions needed to restore the affected objects.
-
-Recent history can include notes, clip placements and curve points as well as mix parameters. The engine can refuse to undo the whole transaction if someone changed the pan again, an object is ambiguous or undoing would leave an invalid project. Restoring plug-in or media declarations requires the verified desktop and corresponding permissions. Older entries can expire and an external save can break the history. Review the latest project before making a correction. Global undo can reverse someone else's latest edit.
-
-## 7. Save, reconnect and close
-
-- **[Save the package](project-packages.md).** Commit any Source draft you want to keep. Edits update the working copy. On the authorized desktop choose **File → Save current package** and confirm before sharing or closing. Closing the window does not write back the package. Unsaved changes block session closure.
+- **[Close the project](project-packages.md).** Apply local Source edits first. Choose commit, keep, discard or cancel. With a persistent project ID, `keep_draft` retains your draft locally for the same package and identity. `discard_draft` drops your own draft across its connections. Both take your current `revision`. Ordinary undo and redo operate on your own draft and never publish a reversal.
 - **Reconnect.** Use `unbind_session` with `session_id` to release one bridge connection. Other projects stay bound. After a disconnect, find the current session with `list_sessions` and verify the path. Bind with the saved credential and use the new `client_id`. Grants are local to the project path and identity. A temporary project ID cannot carry them across restarts. Check the project and history before retrying a write with an unknown outcome.
 - **Close for everyone.** Finish active work, close the desktop, release the clients and call `close_session` with `session_id`. On `busy` check `desktop`, `participants` and `active` in the session list. There is no force-close option.
 

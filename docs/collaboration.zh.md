@@ -2,9 +2,9 @@
 
 [English](collaboration.md) | 中文
 
-在 Windows x64 上，两个本地 MCP 客户端可以和桌面端一起使用同一个受管会话。会话管理器（Manager）负责查找当前 Windows 账户下的会话。每个工程都有独立的引擎、修订号和历史记录。[普通固定端口模式](guide.zh.md)沿用自己的权限和选择规则。
+在 Windows x64 上，会话管理器（Manager）查找当前 Windows 账户下的会话。同一台引擎管理工程包的共享版本，并为每个通过认证的参与者维护一份个人草稿。[普通固定端口模式](guide.zh.md)沿用原有的权限和选择规则。
 
-本例中，客户端 A 新建工程并预览增益调整。客户端 B 提议修改同一条轨道的声像。你在桌面端审核后，A 提交增益调整，B 再检查能否单独撤销声像调整。
+本例中，A 调整增益，B 调整同一轨道的声像。桌面端审核通过 B 的提案后，A 提交增益修改，并保留已通过审核的声像调整。
 
 ## 1. 预先授权新建工程或选择已有工程
 
@@ -93,64 +93,53 @@
 {"name":"follow_selection","arguments":{"session_id":"SESSION","follow":false}}
 ```
 
-跟随时可以查看目标的选择和焦点，但不能控制对方的窗口，也不会获得额外权限或改变修订号。自己成功调用 `select`、目标断开连接或被撤权时，跟随结束。引擎会拒绝跟随自己或形成循环的请求。
+跟随另一位参与者时，只能查看共享版本中已有轨道和片段的选择。同一身份的连接还可以查看所跟随窗口的视图详情。跟随不授予窗口控制权。成功执行 `select`、目标断线或撤权会解除对应跟随关系。不能跟随自己所在的连接，也不能循环跟随。
 
-## 4. 用 A 预览，审核 B 的提案
+## 4. 分别编辑两份个人草稿
 
-两个客户端都要调用 `get`，检查 `result.document.file` 和 `result.document.error`。如有错误，请等工程修复后重新读取。将下例中的 `7` 替换为双方读到的同一个当前修订号 `result.revision`。新工程中 `keys` 轨道的初始增益为 −9 dB。增益使用以 dB 为单位的绝对值，声像范围为 −1 到 1。
+两个客户端分别调用 `get`，核对工程包路径和文档错误。以下每个示例的修订号都要替换为调用者当前的 `result.revision`。使用同一凭据的多个连接共用草稿和个人编辑历史，选区各自独立。`shared_snapshot` 只读取已发布文档，保留个人草稿。
 
-**A** 预览增益调整并保留 `result.base`，等审核完成后再提交。
+在 A 中，把 `keys` 的增益从 −9 dB 调至 −8 dB。检查已保存的工程包，增益应仍为 −9 dB。
 
-```json
-{"name":"merge_transaction","arguments":{"session_id":"SESSION","revision":7,"preview":true,"edits":[{"op":"set_track","track":"keys","gain":-8}]}}
+```jsonl
+{"name":"set_track","arguments":{"session_id":"SESSION","revision":7,"track":"keys","gain":-8}}
+{"name":"draft_status","arguments":{"session_id":"SESSION"}}
+{"name":"shared_snapshot","arguments":{"session_id":"SESSION"}}
 ```
 
-**B** 提议将声像稍微右移。预览和提交提案都不会改动工程。
+在 B 中，把声像稍向右移。此时 B 看到的增益仍是原值。使用 B 的最新修订号将草稿送审。
 
-```json
-{"name":"propose_transaction","arguments":{"session_id":"SESSION","revision":7,"title":"Pan keys slightly right","edits":[{"op":"set_track","track":"keys","pan":0.2}]}}
+```jsonl
+{"name":"set_track","arguments":{"session_id":"SESSION","revision":7,"track":"keys","pan":0.2}}
+{"name":"submit_draft","arguments":{"session_id":"SESSION","revision":8,"title":"Pan keys slightly right"}}
 ```
 
-**在桌面端**打开**提案**，刷新列表并选择**审阅提案**。核对作者，确认差异中只改动了声像。选择**接受提案**，继续本例。有审核权限的参与者也可以使用以下调用，填入实际提案 ID 和当前修订号。
+## 5. 审核修改
+
+贡献者需要通过提案发布。在**提案**中核对作者、工程和差异，确认只改了声像后再接受。有权限的审核者也可以使用自己的当前修订号和实际提案 ID 调用以下操作。
 
 ```jsonl
 {"name":"list_proposals","arguments":{"session_id":"SESSION"}}
 {"name":"resolve_proposal","arguments":{"session_id":"SESSION","revision":7,"proposal_id":"PROPOSAL_ID","accept":true}}
 ```
 
-在 `result.proposals` 中分别检查 `stale`、`can_accept` 和 `can_reject`。审核者需要具备 `review` 能力，授权范围也要覆盖提案中的修改。接受时，引擎会复查作者的 `propose` 能力和授权范围，以及工程、修订号、源文本、预览结果和差异。即使作者离线，引擎也能通过 `actor_id` 核验权限。即使 `stale` 为假，作者被撤权后也可能无法接受提案。
+草稿提案固定本次送审的文本差异。接受前，引擎再次核对共享版本和双方当前权限，通过后发布这份差异。后续私有修改仍在个人草稿中。驳回不改写工程包。决定前请检查 `can_accept`、`can_reject` 和 `stale`。私有媒体和二进制改动不能作为文本差异送审。
 
-接受提案会提交一笔署名为 B 的事务。拒绝提案（`accept: false`）会移除提案，不增加工程撤销步骤。重启后仍可能看到已保存的提案，但只能接受当前会话中仍有效的提案。提案过期后，如有权拒绝，请先拒绝，再读取最新工程并重新提交。
+## 6. 提交独立的增益修改
 
-## 5. 合并 A 的独立修改
+在 A 中比较 `draft_status` 返回的 `base_revision` 和 `shared_revision`。用个人视图的 `revision` 提交，再读取共享版本，确认增益为 −8 dB、声像为 0.2。
 
-在 A 中将 `BASE` 替换成预览返回的 `result.base`。即使接受 B 的提案后修订号已经变化，也要保留**预览时的原修订号**和**完全相同的编辑内容及顺序**。
-
-```json
-{"name":"merge_transaction","arguments":{"session_id":"SESSION","revision":7,"base":"BASE","edits":[{"op":"set_track","track":"keys","gain":-8}]}}
+```jsonl
+{"name":"draft_status","arguments":{"session_id":"SESSION"}}
+{"name":"save_package","arguments":{"session_id":"SESSION","revision":8}}
+{"name":"shared_snapshot","arguments":{"session_id":"SESSION"}}
 ```
 
-重新读取轨道。若预览后只改过声像，此时增益应为 −8 dB，声像仍为 0.2。普通 `transaction` 要求使用当前修订号。
+替换工程包前，引擎会核对受影响的对象、当前权限范围和原包。若两人改了同一个音符，或无法确认依赖关系，整次提交都会失败。失败时保留草稿，请对照两个版本再调整。
 
-合并用的 `base` 绑定到特定身份、会话和本次打开的工程，提交成功后即失效。对于支持的编辑，引擎可以凭稳定标识区分各个参数、片段、音符和曲线对象。共享来源、关联对象、路由或时间设置仍可能让两次修改相互依赖。若有不支持或无法明确定位的编辑，整批操作可能都要求修订号保持不变。若 `base` 过期或任一依赖项冲突，引擎会返回 `conflict`，整批修改都不会应用。请重新读取并预览。
+## 7. 保留、丢弃或重连
 
-## 6. 撤销 B 的修改并保留 A 的工作
-
-在 B 中调用 `list_changes`。在 `result.changes` 中根据 `actor`（B 的稳定身份标识 `actor_id`）、`objects` 和 `parameters` 找到声像调整对应的事务。查看 `dependencies` 中较早的相关事务和 `blocked_by` 中较晚的相关事务。请根据当前调用者的 `can_undo` 和 `blocked_reason` 判断能否撤销。仅凭 `blocked_by` 为空无法确认权限。
-
-如果可以撤销，请使用该行的 `transaction_id`，并将 `9` 替换为列表返回的**当前修订号** `result.revision`。省略 `actor` 时默认撤销自己的修改。
-
-```json
-{"name":"undo_change","arguments":{"session_id":"SESSION","revision":9,"transaction_id":"PAN_TRANSACTION_ID"}}
-```
-
-检查声像是否恢复原值，增益是否仍为 −8 dB。选择性撤销会记为一次新编辑。在桌面端选择**选择性撤销 → 撤销这次修改**即可针对选中记录操作。通过 API 撤销其他作者的修改时，传入该行的 `actor`，调用者还需要 `manage` 能力。引擎会复查 `undo`、`edit`、当前授权范围以及恢复受影响对象所需的其他权限。
-
-近期历史除了混音参数，还可以包含音符、片段位置和曲线点。若后来又修改了同一声像参数、对象身份无法确定，或撤销后工程会失效，整笔事务都可能无法撤销。恢复插件或媒体声明需要已验证的桌面端和相应权限。旧记录可能过期，外部保存也可能中断历史。手动修正前请先检查最新工程。全局撤销可能会撤销其他人最近的修改。
-
-## 7. 保存、重连和关闭
-
-- **[保存工程包](project-packages.zh.md)。** 请先提交想保留的源文本草稿。编辑会更新工作副本。分享或关闭前，在有权限的桌面端选择**文件 → 保存当前工程包**并确认。关闭窗口不会回写工程包。存在未保存的修改时无法关闭会话。
+- **[关闭工程](project-packages.zh.md)。** 先应用本地源码修改，再选择提交、保留、丢弃或取消。工程 ID 已持久化时，`keep_draft` 会在本机为同一工程包和身份保留草稿。`discard_draft` 会丢弃该身份各连接共用的个人草稿。两项操作都使用本人的当前 `revision`。普通撤销和重做只作用于本人草稿，不会自动发布反向修改。
 - **重连。** 调用 `unbind_session` 并传入 `session_id` 可释放桥接进程中的一条连接。其他工程仍保持绑定。断线后，用 `list_sessions` 找到当前会话并核对路径。用保存的凭据绑定，改用新的 `client_id`。授权保存在本机，与工程路径和身份关联。只有临时 ID 的工程在重启后无法继承授权。如果无法确定某次写入是否成功，重试前请先核对工程和历史。
 - **为所有人关闭会话。** 结束正在进行的工作，关闭桌面窗口，断开各客户端，再调用 `close_session` 并传入 `session_id`。若返回 `busy`，请检查会话列表中的 `desktop`、`participants` 和 `active`。没有强制关闭选项。
 
