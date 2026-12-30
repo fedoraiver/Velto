@@ -25,6 +25,8 @@ const LOAD: Duration = crate::model::plugins::PLUGIN_LOAD_TIMEOUT;
 const DEADLINE: Duration = Duration::from_secs(2);
 const PING: Duration = Duration::from_millis(100);
 
+mod idle;
+
 #[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 struct Token {
@@ -44,6 +46,7 @@ enum Call {
         devices: Vec<Device>,
     },
     Idle(Option<Bindings>),
+    PrepareRelease(Vec<(String, Option<StateRef>)>),
     Mapped(super::mapped::Request),
     Capture(usize),
     CheckEditor {
@@ -386,6 +389,7 @@ pub(super) struct Worker {
     offline: bool,
     deadline: Option<Instant>,
     fault_requested: bool,
+    stopping: bool,
     pub(super) opening: Option<usize>,
     next: Instant,
 }
@@ -454,6 +458,7 @@ impl Worker {
             offline,
             deadline: None,
             fault_requested: false,
+            stopping: false,
             opening: None,
             next: Instant::now(),
         };
@@ -887,6 +892,10 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.map.active.store(false, Ordering::Release);
+        if self.stopping {
+            // Managed release has already sent Stop and owns the exit wait.
+            return;
+        }
         if self.deadline.is_some()
             && !self.infos.is_empty()
             && let Ok(reply) = self.rx.recv_timeout(Duration::from_millis(30))
@@ -1082,9 +1091,11 @@ fn serve() -> io::Result<()> {
             let mut mouse = super::mouse::Observer::default();
             let mut placement_failures = vec![false; devices.len()];
             let mut observe = false;
+            let mut release: Option<Vec<(String, Option<StateRef>)>> = None;
             let mut capture: Option<(usize, SaveMode)> = None;
             let mut mapping: Option<super::mapped::Request> = None;
             loop {
+                let mut prepared = None;
                 let inspected = exclusive
                     .lock()
                     .map_err(|_| "Plugin processor failed".to_string())
@@ -1102,7 +1113,16 @@ fn serve() -> io::Result<()> {
                     }
                     let mut gesture = None;
                     let mut mapped = None;
-                    if let Some(request) = mapping.take() {
+                    if let Some(expected) = release.take() {
+                        let guard = exclusive.lock().map_err(|_| "Plugin processor failed")?;
+                        accepted = !offline
+                            && map.healthy()
+                            && !map.pending_input()
+                            && idle::unchanged(&mut rack, &devices, &bindings, &expected);
+                        if accepted {
+                            prepared = Some(guard);
+                        }
+                    } else if let Some(request) = mapping.take() {
                         mapped = Some(
                             bindings[request.index]
                                 .mapped(&mut rack, request, &exclusive)
@@ -1171,6 +1191,14 @@ fn serve() -> io::Result<()> {
                 }
                 token.seq += 1;
                 let ((request, call), state) = loop {
+                    // A clean vote freezes processing and window dispatch until
+                    // the engine commits Stop or resumes the ordinary pipe.
+                    if prepared.is_some() {
+                        match rx.recv() {
+                            Ok(pair) => break pair,
+                            Err(_) => return Ok(()),
+                        }
+                    }
                     #[cfg(not(test))]
                     mouse.target(if instrument_open {
                         rack.instrument_frame()
@@ -1199,6 +1227,10 @@ fn serve() -> io::Result<()> {
                 if request != token {
                     return Err(io::Error::other("Invalid plugin control sequence"));
                 }
+                if prepared.is_some() && matches!(call, Call::Stop) {
+                    map.active.store(false, Ordering::Release);
+                }
+                drop(prepared);
                 if let Some(index) = map.failed_processor() {
                     // A faulted mapping is silent. Never execute a queued edit
                     // after the failure, only return a scoped diagnostic.
@@ -1213,6 +1245,10 @@ fn serve() -> io::Result<()> {
                 }
                 observe = !offline && !matches!(call, Call::Restore { .. } | Call::PlaceEditors(_));
                 accepted = match call {
+                    Call::PrepareRelease(expected) => {
+                        release = Some(expected);
+                        false
+                    }
                     Call::Mapped(request) => {
                         if offline
                             || !devices

@@ -79,6 +79,32 @@ impl Binding {
         }
     }
 
+    /// An idle check cannot advance the binding or consume an editor gesture.
+    /// Compare both live streams under the processor gate. VST3 mode 2 reads
+    /// the live instance only and refuses pending edits. VST2 also needs its
+    /// mode 0 raw parameter baseline to detect changes beneath automation.
+    pub(super) fn can_release(
+        &self,
+        rack: &mut Rack,
+        index: usize,
+        device: &Device,
+        expected: &(String, Option<StateRef>),
+    ) -> bool {
+        if !self.enabled || self.instance != expected.0 || self.current != expected.1 {
+            return false;
+        }
+        let mode = if device.format == super::PluginFormat::Vst2 {
+            0
+        } else {
+            2
+        };
+        let Ok(Some(state)) = rack.capture(index, mode) else {
+            return false;
+        };
+        matches!(rack.capture(index, 2), Ok(Some(readback)) if readback == state)
+            && self.matches(&state)
+    }
+
     pub(super) fn mapped(
         &self,
         rack: &mut Rack,
@@ -557,7 +583,7 @@ impl Rack {
     }
     fn capture(&mut self, index: usize, mode: u32) -> Result<Option<Snapshot>, String> {
         let f = &mut self.0[index];
-        if mode == 0 && (f.editing || f.pending) {
+        if mode != 1 && (f.editing || f.pending) {
             return Ok(None);
         }
         if mode == 2 && f.unstable {

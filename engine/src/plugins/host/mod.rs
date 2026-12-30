@@ -520,6 +520,9 @@ enum HostError {
 #[derive(Default)]
 pub(crate) struct Hosts {
     groups: Vec<Group>,
+    // Detached from discovery, editor commands and new audio plans as soon
+    // as Stop is sent. Keep ownership until the child has actually exited.
+    releasing: Vec<Group>,
     failed: Vec<Fallback>,
     approval: Option<Approval>,
     error: Option<HostError>,
@@ -660,11 +663,38 @@ impl Hosts {
             "retired_misses":self.missed,"busy":self.busy()})
     }
     pub(crate) fn busy(&self) -> bool {
-        self.approval.is_some() || self.groups.iter().any(|g| g.worker.infos.is_empty())
+        self.approval.is_some()
+            || !self.releasing.is_empty()
+            || self.groups.iter().any(|g| g.worker.infos.is_empty())
     }
     pub(crate) fn has_live_groups(&self) -> bool {
-        !self.groups.is_empty()
+        !self.groups.is_empty() || !self.releasing.is_empty()
     }
+
+    /// Called only after the session has excluded clients and active work.
+    /// The ordinary status, sleep and discard checks never probe native state.
+    pub(crate) fn release_idle(&mut self) -> bool {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        self.reap_idle();
+        if self.busy() || self.offline.is_some() || self.has_recovery_state() {
+            return false;
+        }
+        if self.groups.is_empty() {
+            return true;
+        }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        return self.release_workers();
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        false
+    }
+
+    fn has_recovery_state(&self) -> bool {
+        self.failed.iter().any(|failed| {
+            failed.chain.devices.iter().any(|d| d.state.is_some())
+                || failed.initial.iter().flatten().any(|c| c.bytes.is_some())
+        })
+    }
+
     pub(crate) fn clear(&mut self) {
         *self = Self::default()
     }
@@ -1040,6 +1070,10 @@ impl Hosts {
 
     pub(crate) fn poll(&mut self, p: &Project) -> bool {
         let mut changed = false;
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            changed |= self.reap_idle();
+        }
         let mut candidate = None;
         self.groups.retain_mut(|g| {
             let starting = g.worker.infos.is_empty();

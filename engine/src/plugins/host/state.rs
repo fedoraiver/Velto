@@ -36,6 +36,11 @@ pub(super) struct AutoSave {
 }
 
 impl AutoSave {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(super) fn blocks_release(&self) -> bool {
+        self.blur || self.error.is_some()
+    }
+
     pub(super) fn observe(&mut self, previous: &super::Info, current: &super::Info) {
         if !self.enabled {
             return;

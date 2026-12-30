@@ -4,6 +4,30 @@ use velto_protocol::plugins::{PluginClass, PluginDevice, PluginModule, PluginSou
 const CID: &str = "0123456789ABCDEF0123456789ABCDEF";
 
 #[test]
+fn idle_release_preserves_approvals_and_ignores_a_failed_start_without_state() {
+    let mut hosts = Hosts::default();
+    assert!(hosts.release_idle());
+    let (project, manager) = fixture();
+    let chain = hosts
+        .resolve(&project, &Index::new(), &manager, "one", true)
+        .unwrap();
+    hosts.approval = Some(Approval {
+        restart: None,
+        revision: 7,
+        instance: "one".into(),
+        isolated: true,
+        chain,
+        decision: LocalDecision::TrustedDesktop(true),
+    });
+    assert!(!hosts.release_idle());
+    assert!(hosts.decided());
+    hosts.stop("one", None).unwrap();
+    hosts.error = Some(HostError::Startup("Unavailable fixture".into()));
+    assert!(hosts.release_idle());
+    assert!(matches!(hosts.error, Some(HostError::Startup(_))));
+}
+
+#[test]
 fn bridge_status_refreshes_without_loading_or_affecting_clap_or_vst2() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("synthetic-pe.bin");

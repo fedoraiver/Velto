@@ -306,6 +306,12 @@ impl Mapping {
         self.active.load(Acquire) && self.data().fault.load(Acquire) == 0
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(super) fn pending_input(&self) -> bool {
+        let ring = &self.data().inputs;
+        ring.read.load(Acquire) != ring.write.load(Acquire)
+    }
+
     pub(super) fn editor_signal(&self) -> &super::pointer::Signal {
         &self.data().editor
     }
