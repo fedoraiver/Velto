@@ -1,6 +1,7 @@
 //! Only an explicit package open may acquire a writable workspace. Its files
 //! survive an interrupted session, but never become the authority on reopen.
 mod freeze;
+pub(crate) mod recovery;
 mod storage;
 pub(crate) use storage::creation_receipt;
 
