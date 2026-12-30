@@ -1,5 +1,5 @@
-use crate::{Remote, Studio, remote::DRAFT_CHANGED, tr};
-use egui::{Button, Context, Id, Modal, ViewportCommand};
+use crate::{Remote, Studio, remote::DRAFT_CHANGED, tr, widgets};
+use egui::{Button, Context, Id, Label, RichText, ViewportCommand};
 use serde_json::{Value, json};
 
 #[cfg(test)]
@@ -138,9 +138,9 @@ impl Studio {
         let mut cancel = false;
         let mut close_only = false;
         // A press on one draft must not become a click on a newer draft.
-        let modal = Modal::new(id.with(current)).show(ctx, |ui| {
+        let modal = widgets::modal(ctx, id.with(current)).show(ctx, |ui| {
             ui.set_max_width(440.);
-            ui.heading(t("Close project?"));
+            widgets::modal_title(ui, Label::new(RichText::new(t("Close project?")).heading()));
             ui.label(path);
             if offline {
                 ui.label(t(OFFLINE));

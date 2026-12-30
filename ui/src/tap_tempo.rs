@@ -199,6 +199,7 @@ impl Studio {
             ctx.move_to_top(LayerId::new(Order::Middle, id));
         }
         Window::new(tr(zh, "Tap tempo"))
+            .drag_area(WindowDrag::TitleBar)
             .id(id)
             .open(&mut open)
             .collapsible(false)

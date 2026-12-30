@@ -1,11 +1,13 @@
 //! Widgets stage values locally. A gesture yields at most one engine edit.
 mod controls;
 mod inputs;
+mod modal;
 #[cfg(test)]
 mod tests;
 
 pub use controls::{Control, Icon, divider, hint, menu, scroll};
 pub use inputs::{dropdown, number, pointer_cancelled, text_field};
+pub(crate) use modal::{modal, modal_title};
 
 /// Allocate a square close button in the current layout. The owner decides
 /// what to close (and whether to prompt) on `clicked()`.

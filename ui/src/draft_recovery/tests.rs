@@ -28,6 +28,12 @@ fn frame(ctx: &Context, studio: &mut Studio, events: Vec<Event>) -> (FullOutput,
         ..Default::default()
     };
     let mut output = ctx.run_ui(input, |ui| {
+        let under = ui.interact(
+            ui.max_rect(),
+            Id::new("under"),
+            egui::Sense::click_and_drag(),
+        );
+        assert!(!under.clicked() && !under.dragged());
         if let Some(command) = studio.recovery_dialog(ui.ctx()) {
             assert!(request.replace(command).is_none());
         }
@@ -52,21 +58,79 @@ fn find(output: &FullOutput, needle: &str) -> Option<Pos2> {
     })
 }
 
+fn pointer(pos: Pos2, pressed: bool) -> Vec<Event> {
+    vec![
+        Event::PointerMoved(pos),
+        Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        },
+    ]
+}
+
 fn click(ctx: &Context, studio: &mut Studio, label: &str) -> (FullOutput, Option<Value>) {
     let pos = find(&prompt(ctx, studio), label).expect("Missing recovery control");
-    let pointer = |pressed| {
-        vec![
-            Event::PointerMoved(pos),
-            Event::PointerButton {
-                pos,
-                pressed,
-                button: PointerButton::Primary,
-                modifiers: Modifiers::NONE,
-            },
-        ]
-    };
-    assert!(frame(ctx, studio, pointer(true)).1.is_none());
-    frame(ctx, studio, pointer(false))
+    assert!(frame(ctx, studio, pointer(pos, true)).1.is_none());
+    frame(ctx, studio, pointer(pos, false))
+}
+
+#[test]
+fn modal_title_drag_keeps_the_backdrop_and_requires_a_new_restore_click() {
+    let ctx = Context::default();
+    let mut studio = snapshot(json!({"id":"a","can_restore":true,"base_verified":true}));
+    let title = "Recover an earlier workspace?";
+    let before = prompt(&ctx, &mut studio);
+    let start = find(&before, title).unwrap();
+    let button = find(&before, RESTORE).unwrap();
+    let layer = ctx.memory(|m| m.top_modal_layer()).unwrap();
+    let rect = || ctx.memory(|m| m.area_rect(layer.id)).unwrap();
+    let original = rect();
+    let delta = vec2(81., 55.);
+    let end = start + delta;
+    for events in [
+        pointer(start, true),
+        vec![Event::PointerMoved(end)],
+        pointer(end, false),
+    ] {
+        let (out, request) = frame(&ctx, &mut studio, events);
+        assert!(request.is_none());
+        assert!(
+            !out.viewport_output[&ViewportId::ROOT]
+                .commands
+                .contains(&ViewportCommand::Close)
+        );
+    }
+    let moved = prompt(&ctx, &mut studio);
+    assert!(find(&moved, title).unwrap().distance(end) <= 1.);
+    assert!(find(&moved, RESTORE).unwrap().distance(button + delta) <= 1.);
+    assert_eq!(rect().size(), original.size());
+    assert_eq!(ctx.memory(|m| m.top_modal_layer()), Some(layer));
+
+    // The old title is now over the backdrop. It must not reach the workspace.
+    assert!(!rect().contains(start));
+    for pressed in [true, false] {
+        assert!(
+            frame(&ctx, &mut studio, pointer(start, pressed))
+                .1
+                .is_none()
+        );
+    }
+    let body = find(&moved, "example.veltopack").unwrap();
+    let at_rest = rect();
+    for events in [
+        pointer(body, true),
+        vec![Event::PointerMoved(body + delta)],
+        pointer(body + delta, false),
+    ] {
+        assert!(frame(&ctx, &mut studio, events).1.is_none());
+    }
+    assert_eq!(rect(), at_rest);
+    assert_eq!(
+        click(&ctx, &mut studio, RESTORE).1.unwrap()["action"],
+        "restore"
+    );
 }
 
 #[test]

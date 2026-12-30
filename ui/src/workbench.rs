@@ -588,13 +588,15 @@ impl Studio {
         } else {
             a.name()
         };
+        let bounds = ctx.content_rect();
+        let initial = Rect::from_center_size(bounds.center(), vec2(512., 420.).min(bounds.size()));
         egui::Window::new(t(title))
             .id(Id::new("files"))
             .open(&mut open)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .default_rect(initial)
+            .drag_area(WindowDrag::TitleBar)
             .collapsible(false)
             .resizable(true)
-            .default_width(512.)
             .vscroll(matches!(a, Collect | Open | New))
             .show(ctx, |ui| {
                 if a == Collect {

@@ -170,6 +170,7 @@ impl Notifications {
             self.open = !self.open;
         }
         Window::new(title)
+            .drag_area(WindowDrag::TitleBar)
             .id(Id::new("notification-history"))
             .open(&mut self.open)
             .default_width(420.)

@@ -1,4 +1,5 @@
 {
+  "Plug-in placement": "插件放置",
   "Group plug-in formats": "插件格式分组",
   "Link only matching product versions. This changes new choices only. Existing devices keep their original format.": "请仅关联同一产品的相同版本。分组只影响新选择，已有设备会保留原格式。",
   "Invalid plug-in format mappings.": "插件格式映射无效。",

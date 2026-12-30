@@ -1,6 +1,6 @@
 //! The engine offers recovery only to an authorized caller. Never infer it from dirty state.
-use crate::{Origin, Studio, tr};
-use egui::{Button, Context, Id, Modal, ScrollArea, ViewportCommand, ViewportId};
+use crate::{Origin, Studio, tr, widgets};
+use egui::{Button, Context, Id, Label, RichText, ScrollArea, ViewportCommand, ViewportId};
 use serde_json::{Value, json};
 
 #[cfg(test)]
@@ -73,11 +73,12 @@ impl Studio {
         let t = |key| tr(zh, key);
         // A press on an old offer must not confirm a replacement on release.
         let modal = Id::new(("workspace_recovery", id, revision, can_restore, verified));
-        let action = Modal::new(modal)
+        let action = widgets::modal(ctx, modal)
             .show(ctx, |ui| {
                 let room = ctx.content_rect().size();
                 ui.set_width((room.x - 40.).clamp(160., 460.));
-                ui.heading(t("Recover an earlier workspace?"));
+                let title = RichText::new(t("Recover an earlier workspace?")).heading();
+                widgets::modal_title(ui, Label::new(title));
                 ScrollArea::vertical()
                     .max_height((room.y - 200.).clamp(60., 320.))
                     .show(ui, |ui| {

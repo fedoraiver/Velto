@@ -162,6 +162,9 @@ impl Studio {
 }
 
 #[cfg(test)]
+mod window_drag;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::workbench::Collection;

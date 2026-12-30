@@ -147,14 +147,14 @@ pub(super) fn channel(
     // Keep the editor on its source strip across revisions. A new revision
     // invalidates pending gestures and menus without resetting the scroll.
     let ctx = ui.ctx();
-    let modal = Modal::new(id).show(ctx, |ui| {
+    let modal = crate::widgets::modal(ctx, id).show(ctx, |ui| {
         let room = ctx.content_rect().size();
         ui.set_width((room.x - 40.).clamp(80., 360.));
         ui.horizontal(|ui| {
             if ui.small_button(tr(zh, "Close")).clicked() {
                 ui.close();
             }
-            ui.add(Label::new(RichText::new(title).strong()).truncate());
+            crate::widgets::modal_title(ui, Label::new(RichText::new(title).strong()).truncate());
         });
         let name = format!("{} · {}", track.name, track.id);
         ui.add(Label::new(&name).truncate()).on_hover_text(name);

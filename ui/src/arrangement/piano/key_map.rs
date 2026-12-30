@@ -325,6 +325,7 @@ impl Editor {
         let mut open = true;
         let mut result = None;
         Window::new(tr(zh, "Piano key map"))
+            .drag_area(egui::WindowDrag::TitleBar)
             .id(Id::new("piano_key_map"))
             .open(&mut open)
             .default_width(360.)

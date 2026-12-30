@@ -5,8 +5,8 @@ mod products;
 #[cfg(test)]
 mod tests;
 
-use crate::tr;
-use egui::{Context, Id, Ui};
+use crate::{tr, widgets};
+use egui::{Context, Id, Label, RichText, Ui};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -401,7 +401,8 @@ impl Review {
             Target::Effect(self.slot.as_deref())
         };
         let plan = check(index, doc, &self.track, target, &self.payload).map_err(t)?;
-        ui.strong(format!("{}  ·  {}", plan.track.name, plan.class.name));
+        let title = format!("{}  ·  {}", plan.track.name, plan.class.name);
+        widgets::modal_title(ui, Label::new(RichText::new(title).strong()));
         ui.weak(format!(
             "{}  ·  {}",
             self.payload.format.key().to_ascii_uppercase(),
@@ -461,11 +462,13 @@ pub(crate) fn dialog(ctx: &Context, doc: &Document, zh: bool) -> Option<Value> {
         ctx.data_mut(|d| d.remove::<Prompt>(id));
         return None;
     };
-    let modal = egui::Modal::new(id).show(ctx, |ui| {
+    let modal = widgets::modal(ctx, id).show(ctx, |ui| {
         ui.set_width((ctx.content_rect().width() - 36.).clamp(160., 345.));
         let result = match prompt.and_then(|review| review.confirm(ui, &index, doc, zh)) {
             Ok(cmd) => cmd,
             Err(reason) => {
+                let title = RichText::new(tr(zh, "Plug-in placement")).strong();
+                widgets::modal_title(ui, Label::new(title));
                 ui.colored_label(ui.visuals().warn_fg_color, reason);
                 None
             }

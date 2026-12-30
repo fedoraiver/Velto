@@ -25,6 +25,7 @@ impl Studio {
         let zh = self.settings.zh;
         let mut open = true;
         Window::new(tr(zh, "Manage panels"))
+            .drag_area(WindowDrag::TitleBar)
             .id(Id::new("panel-editor"))
             .open(&mut open)
             .default_size([675., 420.])

@@ -432,6 +432,7 @@ impl Studio {
         let mut open = true;
         let mut request = None;
         egui::Window::new(t("Export audio"))
+            .drag_area(egui::WindowDrag::TitleBar)
             .id(Id::new("exports"))
             .open(&mut open)
             .collapsible(false)

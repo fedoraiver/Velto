@@ -311,6 +311,7 @@ impl Studio {
         let mut request = None;
         let quick = editor.quick.is_some();
         Window::new(tr(zh, if quick { "Time signature" } else { "Time map" }))
+            .drag_area(WindowDrag::TitleBar)
             .id(Id::new("time_map"))
             .open(&mut open)
             .default_width(if quick { 480. } else { 720. })
