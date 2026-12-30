@@ -20,13 +20,21 @@ Opening a project, restoring the desktop layout or receiving another client's pl
 | **External** | Use the worker's separate frame when the editor does not fit or positioning fails. This still requires a supported editor. A CLAP plug-in offering only a floating GUI cannot use this path. |
 | **Parameters** | Browse the fields Velto can read. This is the initial view when the host reports no supported editor. Switching here normally hides an open native view. Closing the separate editor also returns the wrapper to this page. |
 
-**Native** and **External** can request an editor locally. If positioning fails, Velto reports the problem and attempts to restore a separate window. Hover over the warning for details. If the window was lost or cannot be restored, use **Parameters** or Inspector. An empty parameter list is possible.
+**Native** and **External** use the same worker frame. Both can request an editor locally. `editor_supported` means Velto can try to open a view. A VST3 plug-in can still fail to supply a compatible Win32 view. If positioning fails, Velto reports the problem and attempts to restore a separate window. Hover over the warning for details. If the window was lost or cannot be restored, use **Parameters** or Inspector. An empty parameter list is possible.
+
+With transport stopped, a left mouse press inside a running instrument's native editor can briefly wake audio processing in either view. The plug-in decides whether to play a sound. Velto sends no MIDI for the click. If the keys stay silent, [check the instrument signal](plugin-host.md).
+
+## Move, zoom and scroll
 
 **Layout** (or **…** in a narrow panel) lets you float inside the workspace or dock left, right or bottom. Drag a floating title to move it and a corner to resize it. **Always on top** keeps it above ordinary workspace panels, below dialogs. Instances docked on the same edge share tabs. The desktop remembers placement and zoom by instance. The limit is 128 open wrappers.
 
-The percentage menu offers 50–200% in 25-point steps. The parameter view scales its text and controls within this wrapper. Embedded native editors require 100%. At other zoom levels Velto attempts to restore the separate editor and explains the fallback. Monitor DPI still applies. VST3 and CLAP views may constrain resizing and VST2 controls its own size. Choose **External** if a fixed-size view is clipped.
+The percentage menu offers 50–200% in 25-point steps. **Parameters** scales its text and controls within this wrapper. In **Native**, Velto asks VST3 and CLAP editors to apply the selected zoom along with the display scale. VST2 controls its own size. You can stay in **Native** at any percentage. Velto shows a hint if the editor reports a scaling error or does not support a zoom other than 100%.
 
-The desktop can temporarily hide native windows during drags, pop-ups, modal dialogs or minimization. An inactive tab or an overlapping higher panel can also hide a view. This leaves the editor and host running. Only the main studio client area supports native placement.
+When you open a native view, a floating wrapper fits the measured editor, title and toolbar within the workspace. You can resize it manually. Docked tabs keep their shared size. If the editor is larger than the available space, use the horizontal or vertical scrollbar beside the view to reach clipped controls.
+
+The embedded view follows the wrapper as you drag its title in the main studio. Changing keyboard focus alone leaves it visible. A menu with known bounds or a higher panel temporarily hides each native view it overlaps, even if it covers only part of that view. The view returns when clear. Select an inactive tab to show its editor again.
+
+A modal dialog, a popup awaiting layout, an unrelated drag, a drag-and-drop operation or minimization can temporarily hide all embedded views. The editors and their hosts stay open. Only the main studio client area supports embedding.
 
 ## Edit a parameter or add automation
 
@@ -44,7 +52,8 @@ A changed, verified save or preset recall enters project history. Assignments di
 
 ## Check routing and recover a group
 
-- **MIDI / I/O** shows the device track, reported stereo inputs and outputs and available source routes. For a first-slot VST2 or VST3 instrument, expand **Instrument parts**. Name each part and assign distinct MIDI channels (1–16) and output pairs (1–16) supported by the device. OUT 1 stays on the device track. **Apply parts** submits `set_instrument_parts` and creates sends for additional outputs. Configure the corresponding channels inside the instrument. Use **Inspector → Sends and inserts** for general routing and VST3 sidechains.
+- **MIDI / I/O** shows the device track, reported stereo inputs and outputs and available source routes. For a first-slot VST2 or VST3 instrument, expand **Instrument parts**. Name each part and assign distinct MIDI channels (1–16) and output pairs (1–16) supported by the device. OUT 1 stays on the device track. **Apply parts** submits `set_instrument_parts` and creates sends for additional outputs. Configure the corresponding channels inside the instrument.
+- For sends and VST3 sidechains, open **Sends and inserts** on the source channel in **Mixer**. Use **Inspector → Plug-in devices** for host controls and the running instrument's signal report.
 - **CPU and latency** shows device latency in frames. Hover for group and pipeline latency. CPU reads **Unknown** because the host supplies no CPU meter.
 - **Bypass** edits the project. **Reload** offers group controls. Save first, then **Stop group** and explicitly start the device again. Stopping affects every instance in that group. **Restart group…** requires a failed generation with a verified checkpoint. See [host recovery](plugin-host.md) for fallback behavior.
 

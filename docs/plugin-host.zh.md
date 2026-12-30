@@ -2,7 +2,7 @@
 
 [English](plugin-host.md) | 中文
 
-Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。可选的 VST3 桥接库使用 C ABI 6，另须导出 `velto_vst3_editor_window_v1`。[工作进程私有 IPC 协议第 13 版](../engine/src/plugins/host/ipc.rs)传递编辑器定位更新和乐器试听请求，在打开映射前核对共享内存大小，并支持[映射参数读取与暂存编辑](adapters.zh.md)。内置 [CLAP 宿主](../engine/src/plugins/host/clap/mod.rs)直接使用 [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。只有包含 VST3 的插件组需要桥接库。Windows x64 工作进程通过 Rust 直接托管 VST2。真实插件、音频与实际导出尚未验证。
+Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。可选的 VST3 桥接库使用 C ABI 6，须[按名称导出四个函数](../engine/src/plugins/host/bridge.rs)。[工作进程私有 IPC 协议第 13 版](../engine/src/plugins/host/ipc.rs)传递编辑器定位更新、客户区测量结果和乐器唤醒请求，在打开映射前核对共享内存大小，并支持[映射参数读取与暂存编辑](adapters.zh.md)。内置 [CLAP 宿主](../engine/src/plugins/host/clap/mod.rs)直接使用 [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。只有包含 VST3 的插件组需要桥接库。Windows x64 工作进程通过 Rust 直接托管 VST2。真实插件、音频与实际导出尚未验证。
 
 ## 启动和停止原生插件链
 
@@ -26,18 +26,22 @@ Velto 最多等待 120 秒让工作进程加载插件，打开原生编辑器另
 ```
 
 - 引擎启动的桌面默认信任本机插件。通过已验证的桌面连接查找、扫描、启动、重启或打开编辑器时，Velto 不弹确认框，重新启动后也一样。单独连接的 GUI 和 CLI 启动原生宿主仍需本机确认。客户端标签不能证明桌面身份。原生代码以你的账户权限运行。独立进程可限制崩溃影响，不提供沙箱。系统权限与厂商许可照常生效。查找结果、工程文本、历史、脚本和布局都不能授权执行。MCP 可以读取状态。脚本、事务和预览无法控制宿主。
-- 轮询 `list_plugin_hosts`，直到 `busy` 为 false。分别查看 `formats.vst2`、`formats.vst3` 和 `formats.clap`。修复桥接库后刷新状态。`format_diagnostics.vst3` 在加载代码前报告文件缺失、架构不符或缺少 ABI 导出。`error_kind` 区分请求被拒绝、启动失败和宿主故障，详情见 `error`。`available` 表示至少一种格式可用。`hosts` 列出各轨道、代次、采样率、以帧计的延迟、错过期限的次数和实例。各实例包含 `instance`、`format`、`plugin_id`、`class_id`、`editor_supported`、`module_id`、`fingerprint`、原生延迟 `latency_frames`、`instrument`、`editor_open`、`editor_focused` 和 `text_input`。只能打开当前代次的界面。关闭编辑器后宿主继续运行。公开响应不含按键事件或原生句柄。在 `inactive` 中查看已启用但没有处理进程的实例。可在检查器或容器的**参数**页搜索。原生参数的启动值为只读。编辑映射字段或创建自动化之前，请核对该参数当前可用的能力。
+- 轮询 `list_plugin_hosts`，直到 `busy` 为 false。分别查看 `formats.vst2`、`formats.vst3` 和 `formats.clap`。修复桥接库后刷新状态。`format_diagnostics.vst3` 在加载代码前报告文件缺失、架构不符或缺少 ABI 导出。`error_kind` 区分请求被拒绝、启动失败和宿主故障，详情见 `error`。`available` 表示至少一种格式可用。`hosts` 列出各轨道、代次、采样率、以帧计的延迟、错过期限的次数和实例。各实例包含 `instance`、`format`、`plugin_id`、`class_id`、`editor_supported`、`module_id`、`fingerprint`、原生延迟 `latency_frames`、`instrument`、`editor_open`、`editor_focused`、`text_input` 和 `editor_metrics`。只能打开当前代次的界面。关闭编辑器后宿主继续运行。公开响应不含按键事件或原生句柄。在 `inactive` 中查看已启用但没有处理进程的实例。可在检查器或容器的**参数**页搜索。原生参数的启动值为只读。编辑映射字段或创建自动化之前，请核对该参数当前可用的能力。
 - 默认分组包含选中设备和相邻的已启用、尚未托管的设备。若要拆分插件链，先用 `isolated: true` 启动中间插槽。乐器必须位于源轨道的第一个插槽。连接了侧链或辅助输出的插入位会独立运行。请分别启动相邻设备。停止任一成员即撤销整组权限。可指定代次以防误停新进程。旁通、不兼容的移动、外部重载和切换工程会使受影响的绑定失效。在已就绪的效果器组前插入乐器时，整组可以一起后移。只有轨道、槽位、顺序、模块身份、状态和路由仍匹配时，Velto 才会保留运行中的分组。
 - 在实时图中，每个工作进程在原生延迟之外增加 1024 帧。计划替换所占插槽的预留延迟，并遵守现有路由上限。缺失输出时使用对齐的干声，乐器则输出静音。输入溢出、持续超时、工作进程故障或插件报告配置变化时，引擎会撤下工作进程。在 `failed` 中查看保留的延迟与降级方式 `fallback`（`dry` 或 `silence`）。可重试同一组，或停止该组以清除降级状态。离线导出需单独授权。托管处理器不代表具备 Warp 或保音高能力。
 - 对于 VST3，请将匹配的 `velto_vst3.dll` 安装到引擎所在目录。工作进程会拒绝旧版桥接库和大小不兼容的数据块。工作进程恢复版本 1 的组件数据流和可选控制器数据流，逐字节核对回读结果。每个实例报告 `state_version`（首次保存前为 null）和 `state_history`。值为 `notified_gestures` 时，已获授权的编辑器可以提交[通过校验的编辑](plugin-history.zh.md)。值为 `unavailable` 时，编辑只在本次运行中有效。对于插件未上报的编辑，请检查 `can_save_state`，并在关闭宿主前[手动保存快照](plugin-history.zh.md)。
 
 ## 在桌面端定位已打开的编辑器
 
-只有[通过验证的桌面连接](../engine/src/session/plugin_editor.rs)可以发送 `place_plugin_editor`。引擎核对存活的桌面进程、工程修订号、实例、宿主代次、当前插件链及已获准打开的编辑器。显示编辑器还要求工程文本有效。[显示区域](../protocol/src/editor_surface.rs)只包含 `x`、`y`、`width`、`height`、`visible` 和 `scale`。以主窗口客户区左上角为原点，使用物理像素。起点坐标均不得为负，右边界和下边界均不得超过 65,535，可见时宽高必须为正。独立的缩放系数范围为 0.25 到 8。矩形已包含 DPI 缩放。用 `visible: false` 隐藏视图并保持打开，用 `surface: null` 恢复独立窗口。
+只有[通过验证的桌面连接](../engine/src/session/plugin_editor.rs)可以发送 `place_plugin_editor`。引擎核对存活的桌面进程、工程修订号、实例、宿主代次、当前插件链及已获准打开的编辑器。显示编辑器还要求工程文本有效。
 
-回复中的 `pending: true` 只表示请求已入队。请在 `list_plugin_devices` 的 `editors[instance]` 下核对 `generation`、`editor_open`、`pending`、`error` 和 `placement_error`。[引擎](../engine/src/plugins/host/placement.rs)为每个实例保留一条可替换的待处理定位请求，丢弃过期移动，并在已验证连接断开时请求恢复独立窗口。定位不会授予编辑器访问权，也不会改变工程历史。
+[显示区域](../protocol/src/editor_surface.rs)用物理像素描述视口。`x` 和 `y` 以主窗口客户区左上角为原点，均不得为负。右边界和下边界均不得超过 65,535。视口可见时，`width` 和 `height` 必须为正。可选的 `scroll_x` 和 `scroll_y` 指定视口左上角在编辑器完整客户区内的位置，均默认为零，取值范围为 0–16,384 像素。矩形和偏移量已包含 DPI 缩放。容器缩放倍率通过 `scale` 单独传递，范围为 0.25–8。用 `visible: false` 隐藏视图并保持打开，用 `surface: null` 恢复独立窗口。
 
-[工作进程的界面线程](../engine/src/plugins/host/worker/placement.rs)根据已验证的进程 ID、顶层窗口类和标题查找工作室主窗口。它将自己管理的无边框窗口设为主窗口的从属窗口，覆盖指定的客户区矩形，厂商子窗口仍留在工作进程中。公开请求不接受进程 ID 或窗口句柄。仅定位被拒时处理仍继续。若工作进程控制通道中断，则按宿主组故障处理。
+回复中的 `pending: true` 只表示请求已入队。请在 `list_plugin_devices` 的 `editors[instance]` 下核对当前 `generation`。`pending` 和 `error` 表示编辑器操作的状态。要确认定位完成，请等待后续报告同时显示 `editor_open: true`、`placement_pending: false` 和 `placement_error: null`。桌面端会丢弃过期回复，并在请求聚焦前再次核对当前可见的目标区域。[引擎](../engine/src/plugins/host/placement.rs)为每个实例保留一条可替换的待处理定位请求，丢弃过期移动，并在已验证连接断开时请求恢复独立窗口。定位不会授予编辑器访问权，也不会改变工程历史。
+
+[工作进程的界面线程](../engine/src/plugins/host/worker/placement.rs)根据已验证的进程 ID、顶层窗口类和标题查找工作室主窗口。它将自己的无边框窗口设为主窗口的从属窗口，按滚动偏移量移动该窗口，将绘制和鼠标命中检测限制在视口内。厂商子窗口仍留在工作进程中。公开请求不接受进程 ID 或窗口句柄。仅定位被拒时处理仍继续。若工作进程控制通道中断，则按宿主组故障处理。
+
+对于已获准打开的视图，`editor_metrics` 可报告裁剪前完整客户区的 `width` 和 `height`（各为 1–16,384 物理像素）、`dpi`、请求的 `scale` 和 `scale_status`。状态值为 `unrequested`、`applied`、`unsupported` 或 `error`。即使不支持缩放或缩放失败，编辑器也可保持内嵌。容器倍率或桌面 DPI 变化时，工作进程会请求 VST3 和 CLAP 缩放内容。VST2 自行确定尺寸。[插件容器](plugin-wrapper.zh.md)根据实测尺寸安排布局和滚动区域。
 
 ## 检查乐器信号
 
@@ -57,9 +61,9 @@ Velto 最多等待 120 秒让工作进程加载插件，打开原生编辑器另
 
 实时输入短音时，若在首个处理片段前已正常松键，Velto 会在该片段保留起音，在下一片段安排释放，停播时也一样。显式取消可能丢弃尚未处理的起音。松开最后一个键后，空闲的前台输出流会等回调处理完剩余事件和尾音再关闭。显式移交设备时仍会释放输出流。
 
-停播时，点击运行中乐器的原生编辑器内部可以唤醒输出。此功能适用于前台或实时会话中的内嵌窗口和独立窗口。工作进程只在自己的窗口线程上观察鼠标左键按下事件。点击任何控件都可能触发短时处理，包括本身不会发声的控件。仅打开编辑器或将鼠标悬停在上面不会唤醒输出。
+前台或实时会话停播时，如果运行中乐器的原生编辑器已获准打开，在其中按下鼠标左键可请求启用输出。内嵌和独立模式共用工作进程的同一个窗口。[鼠标观察器](../engine/src/plugins/host/worker/mouse.rs)只在该工作进程的界面线程上检测可见窗口及其子窗口中的按下事件。点击任何控件都可能触发短时处理，包括本身不会发声的控件。仅打开编辑器、聚焦或悬停不会触发处理。IPC 13 按工作进程代次传递合并后的活动信号，不传递鼠标坐标或窗口句柄。
 
-是否试听音符由插件决定。Velto 保持播放头不动，不会因点击而发送 MIDI，因此 `queued_live_note_ons` 可能保持不变。试听沿用现有输出路由。除设备启动时间和路径延迟外，处理时长至少为两秒。若插件报告的尾音更长，则按尾音时长处理，最长 30 秒。按住鼠标且编辑器保持鼠标捕获时，可在 30 秒内持续延长处理时间。若屏幕琴键仍然无声，请核对插件自身的试听设置和输出总线。
+是否试听音符由插件决定。Velto 保持播放头不动，不会因点击而发送 MIDI，因此 `queued_live_note_ons` 可能保持不变。试听沿用现有输出路由。除设备启动时间和路径延迟外，处理时长至少为两秒。若插件报告的尾音更长，则按尾音时长处理，最长 30 秒。[按住鼠标且编辑器保持鼠标捕获](../engine/src/plugins/host/worker/pointer.rs)时，可在 30 秒内延长处理时间，每 250 毫秒最多一次。延长时只更新剩余处理时间，多次请求的时长不会累加。输出因空闲关闭后，只有再次按下鼠标左键才能重新打开。若琴键仍然无声，请核对插件自身的试听设置和输出总线。使用其他线程的厂商窗口可能无法触发这种唤醒。
 
 ## 使用 VST2 设备
 
@@ -85,7 +89,7 @@ Velto 最多等待 120 秒让工作进程加载插件，打开原生编辑器另
 
 ## 连接辅助总线和恢复故障组
 
-在发送轨道上打开**检查器 → 发送与插入**。每条发送都有一个来源和一个目标。选择**辅助输出**可从已放置插件的插入位取出信号，跳过后续插入位和推子。可选一条轨道接收返回信号，也可以选择另一个插入位的侧链。送到同一输入的多条发送会在该处相加。使用[路由命令](guide.zh.md)预览、提交或撤销这些编辑。
+在**混音台**中，找到发送轨道的通道，打开**发送与插入**。路由端口始终显示在底部。混音台较矮时，滚动通道即可找到输出选择器。每条发送都有一个来源和一个目标。选择**辅助输出**可从已放置插件的插入位取出信号，跳过后续插入位和推子。可选一条轨道接收返回信号，也可以选择另一个插入位的侧链。送到同一输入的多条发送会在该处相加。使用[路由命令](guide.zh.md)预览、提交或撤销这些编辑。
 
 - `list_plugin_hosts.hosts[].instances[]` 的 `audio_inputs` 和 `audio_outputs` 包括主总线。VST2 和 VST3 的辅助输出索引为 1 至 15。只有 VST3 支持侧链输入，索引为 1 至 3。编号必须小于对应方向报告的总线数。例如，将发送的 `tap` 设为 `drums:15`，即可使用插入位 `drums` 的第 16 路立体声输出，无需连接编号 1 至 14 的输出。
 - VST3 宿主为每条已报告的音频总线协商立体声，检查协商结果，只启用主通路和已连接的总线。若不支持总线数量、编号、布局或启用操作，宿主会明确报错。离线连接不加载插件，实际总线留到启动时验证。
@@ -95,7 +99,9 @@ Velto 最多等待 120 秒让工作进程加载插件，打开原生编辑器另
 
 ## 构建可选桥接库
 
-[x64 桥接库检查](../engine/src/plugins/host/bridge.rs)要求同时导出 `velto_vst3_api`、`velto_vst3_abi_6` 和 `velto_vst3_editor_window_v1`，即使 VST3 会话不显示编辑器也一样。旧版 ABI 6 DLL 若缺少该入口，请更换。工作进程还会验证加载后的 API 表。请配套使用引擎和工作进程。IPC 启动帧不匹配时会被拒绝。
+[启动脚本](../tools/Velto-Bridge.ps1)和 [x64 桥接库检查](../engine/src/plugins/host/bridge.rs)都要求 ABI 6 按名称导出四个函数，即使不显示编辑器也一样。DLL 必须导出 `velto_vst3_api`、`velto_vst3_abi_6`、`velto_vst3_editor_window_v1` 和 `velto_vst3_editor_scale_v1`。[工作进程](../engine/src/plugins/host/native.rs)还会验证加载后的 API 表。桥接库必须提供缩放入口。厂商编辑器即使不支持缩放，也可以内嵌。
+
+**旧桥接库只要缺少任一必需导出，就须重新编译并部署**，即使它已标明 ABI 6。请使用当前桥接库源码，配套部署引擎和工作进程。IPC 版本不是 13 或共享内存大小不匹配时，启动握手会被拒绝。
 
 常规 Cargo 构建无需 SDK。`Start-Velto.ps1` 默认在 Cargo 构建的引擎旁查找配套的 `velto_vst3.dll` 和 `VST3-SDK-LICENSE.txt`。脚本会检查 DLL 的 x64 格式和必需的导出函数，只有工作进程会加载 DLL。两份文件通过检查后，即使没有 SDK 也能复用。构建桥接库时，启动脚本优先使用显式设置的 `$env:VST3_SDK`。未设置时，共享 SDK 的默认位置为 `$env:LOCALAPPDATA\Velto\SDKs\vst3sdk-3.8.1-build-84`。
 
@@ -124,7 +130,7 @@ cmake --build target/vst3build --config Release --target velto_vst3 -j 1
 cmake --install target/vst3build --config Release --prefix target/debug
 ```
 
-Rust [控制测试](../engine/src/plugins/host/ipc/tests.rs)使用专用测试子进程，编译时排除原生加载器和处理线程。构建和握手成功无法证明插件兼容性、实际期限、输出质量或真实显示器上的编辑器行为。
+Rust [控制测试](../engine/src/plugins/host/ipc/tests.rs)使用专用测试子进程，编译时排除原生加载器和处理线程。[鼠标测试](../engine/src/plugins/host/worker/pointer.rs)模拟短按、失去鼠标捕获和超时。[几何测试](../ui/src/wrapper/geometry/tests.rs)模拟移动、遮挡和滚动。构建和握手成功无法证明插件兼容性、实际期限、输出质量或真实显示器上的编辑器行为。
 
 ## 为什么分块边界决定选型
 
@@ -168,7 +174,7 @@ plughost 能节省大量工作，也支持 CLAP。把这两个片段拼成一个
 
 将实例 ID 和原生 [ParamID](https://steinbergmedia.github.io/vst3_doc/vstinterfaces/structSteinberg_1_1Vst_1_1ParameterInfo.html) 映射到统一参数接口。保留 [0, 1] 范围内的归一化值、原生显示文本、单位、步数、只读和可自动化标志。原生编辑手势与内置控件都通过同一套检查修订号的[会话编辑操作](../engine/src/session.rs)提交，一次完成的手势对应一个撤销步骤。避免把回传的更新再次提交。通过[命令目录](../engine/src/api.rs)向面板、GUI、CLI、MCP 和脚本提供获准的操作。应用内置通用控件和恢复操作。
 
-在工作进程的 UI 线程创建支持按显示器感知 DPI 的浮动窗口。检查 `kPlatformTypeHWND`，设置宿主框架，将 [IPlugView](https://steinbergmedia.github.io/vst3_doc/base/classSteinberg_1_1IPlugView.html) 挂接到本进程的 HWND。处理消息并转发焦点变化。遵守尺寸约束。如果 `resizeView` 改变了尺寸，在同一调用栈内调用 `onSize`。Windows 视图矩形使用物理像素。挂接时和收到 [WM_DPICHANGED](https://learn.microsoft.com/en-us/windows/win32/hidpi/wm-dpichanged) 时，通过[内容缩放接口](https://steinbergmedia.github.io/vst3_doc/base/classSteinberg_1_1IPlugViewContentScaleSupport.html)提供 DPI / 96 的比例。应用系统建议的外框尺寸时避免再次缩放插件矩形。关闭时调用 `removed`，解除框架绑定并释放视图。原生视图失败时保留通用控件。
+在工作进程的 UI 线程创建支持按显示器感知 DPI 的浮动窗口。检查 `kPlatformTypeHWND`，设置宿主框架，将 [IPlugView](https://steinbergmedia.github.io/vst3_doc/base/classSteinberg_1_1IPlugView.html) 挂接到本进程的 HWND。处理消息并转发焦点变化。遵守尺寸约束。如果 `resizeView` 改变了尺寸，在同一调用栈内调用 `onSize`。Windows 视图矩形使用物理像素。挂接时和独立窗口收到 [WM_DPICHANGED](https://learn.microsoft.com/en-us/windows/win32/hidpi/wm-dpichanged) 时，通过[内容缩放接口](https://steinbergmedia.github.io/vst3_doc/base/classSteinberg_1_1IPlugViewContentScaleSupport.html)提供 `DPI / 96` 的比例。内嵌视图按 `DPI / 96 × scale` 计算，其中 DPI 取自桌面。若协商期间同步调用了 `resizeView`，采用这次调整的尺寸。否则读取视图接受的尺寸。DPI 缩放只应用一次。关闭时调用 `removed`，解除框架绑定并释放视图。原生视图失败时保留通用控件。
 
 ## 对齐时间、路由和导出
 
