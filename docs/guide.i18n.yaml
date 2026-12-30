@@ -4,9 +4,12 @@
 /velto/start-velto-in-powershell:
   en: dc937f620cf230b3
   zh: 749f14127f163fed
+/velto/personal-drafts-in-managed-sessions:
+  en: 45f0f1c1aabf83a8
+  zh: d69edef5dec8d37b
 /velto/local-settings:
-  en: a04dcacf1bd32954
-  zh: de5ed514defea8ea
+  en: 3dda3ccbd19e15c0
+  zh: 081d2cb5ed4d550b
 /velto/a-complete-velto-1-project:
   en: b1ad77339171b12e
   zh: 000861f6d592a80e
@@ -14,8 +17,8 @@
   en: 0d1342f6683cbc22
   zh: dcf9ecbebd08fa7f
 /velto/one-operation-across-three-clients/operation-reference:
-  en: 9d73750f01ac2951
-  zh: 8f2ca42757ba9ec0
+  en: 39850225d022b362
+  zh: 5629ce5571ef03ae
 /velto/one-operation-across-three-clients/check-a-source-draft:
   en: 35b2eae6a107475a
   zh: 56c5bac4c53ea032
@@ -65,8 +68,8 @@
   en: 751896961f511d60
   zh: b46c40b485f41da4
 /velto/one-operation-across-three-clients/media-references-and-clips:
-  en: 3177e029b66a55d6
-  zh: ad8c98ed06e0d8da
+  en: 909f746b3564a494
+  zh: cb512e97340d4486
 /velto/one-operation-across-three-clients/preparing-media-for-playback-and-export:
   en: 771b667355b8d7c6
   zh: 7c3c4440e1fd0cdc
@@ -95,26 +98,26 @@
   en: aaf0f3775bd1e731
   zh: 671054a92ab9f772
 /velto/one-operation-across-three-clients/automatic-backups-and-crash-recovery:
-  en: f56a4bf67b9436e7
-  zh: 88d1f3c600e4d0ca
+  en: f4d3d9426675bd7f
+  zh: 62668bc078779e3a
 /velto/one-operation-across-three-clients/project-files-midi-and-audio:
   en: 000e7fd2f290b14c
   zh: 29cf81bbc6788f1f
 /velto/one-operation-across-three-clients/consolidate-media-clips:
-  en: 35b6e08a272d7e52
-  zh: b1c46dfdc1557f7e
+  en: 184262b4cbf05cf5
+  zh: 587f2da94568fc23
 /velto/one-operation-across-three-clients/freeze-and-thaw-an-instrument-track:
-  en: 5a5548dfc0276c72
-  zh: 5e63788b147a06f6
+  en: 0a43c3d1be81b2c4
+  zh: e502453beea217ef
 /velto/one-operation-across-three-clients/export-aligned-stems-and-manage-the-queue:
   en: 220d3e8666cf2bc9
   zh: d398ceab29051c55
 /velto/one-operation-across-three-clients/saving-conflicts-and-hot-reload:
-  en: c218817ba3feec82
-  zh: be9042f32e0e82f2
+  en: cbd19d989eb3c716
+  zh: 4f7be1a97a5f8caa
 /velto/one-operation-across-three-clients/read-an-undo-or-redo-result:
-  en: ba4576351d2dc2c2
-  zh: 8fa50403c6468983
+  en: 3bdf4370c763c823
+  zh: f93f28d23fc6aa07
 /velto/one-operation-across-three-clients/websocket-and-mcp:
   en: c63267fb80be2f12
   zh: f04a311542ee9c0d

@@ -65,6 +65,19 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 在**源码**布局中打开**工程源码 → 原始源码**，编辑 `tempo`，点击**保存到工程**将草稿应用到工作副本。重新调用 `get` 核对 `result.document.project.tempo`，再选择**文件 → 保存当前工程包**，或用最新修订号调用 `save_package`。`result.document.file` 指向二进制工程包，切勿向该路径写入纯文本。
 
+## 受管会话中的个人草稿
+
+在[受管会话](collaboration.zh.md)中，桌面端和各个通过身份验证的 Actor 分别编辑同一工程包的私有草稿。绑定同一 Actor 的多个连接共用草稿和撤销历史，但可以各自选择不同的对象。仅凭相同的显示名无法访问以前的草稿。使用固定端口直连时，所有客户端仍共用一份工作副本、选区和撤销历史。
+
+**确认正在编辑的版本。** 在已绑定的连接上调用 `get` 或 `sync`。编辑、撤销、操作草稿、保存和审核时都使用返回的 `result.revision`，它标识你的视图版本。比较 `result.draft.base_revision`（草稿所基于的共享版本）和 `result.draft.shared_revision`（最新提交的共享版本）。没有未提交修改时，刷新视图会载入最新提交。有修改的草稿仍由本人保留。即使视图未变，`sync` 返回 `document: null`，也要检查 `draft` 中的共享版本是否更新。用 `shared_snapshot` 可读取已发布的文档进行比较，无需切换视图。
+
+**选择如何处理修改。** 应用源码或执行事务会更新个人草稿。只有明确调用 `save_package` 或审核者接受草稿提案，才会将修改发布到共享工程包。
+
+- 要稍后在本机继续编辑，请用 `keep_draft`。工程必须有持久化 ID。请从原路径重新打开同一工程包，并以同一 Actor 的身份通过验证。保留的草稿仍处于未提交状态（`dirty: true`）。继续编辑后，请再次保留草稿。
+- 要发布本人的修改，请选择**文件 → 保存当前工程包**或调用 `save_package`。引擎会复核你当前的权限，并在最新共享版本上合并相互独立的修改。例如，保存时可以保留另一位 Actor 对其他轨道增益的修改。若同一音符的修改发生冲突，或工程包已被外部程序替换，整次保存都会被拒绝，你的草稿仍可访问。请比较两个版本后再试。
+- 要请他人审核，请用 `submit_draft`。贡献者（Contributor）须经审核才能发布。获授权的审核者可以接受提案，不会把自己的草稿一并发布。审核和关闭选项见[界面导览](studio.zh.md)。
+- 要重新开始，请用 `discard_draft`。这会删除你保留的草稿，清空其历史，并让你的所有连接载入最新共享版本。其他 Actor 的草稿保持不变。
+
 ## 本机设置
 
 在**设置 → 音频设备**中选择输入、输出、采样率、缓冲大小和通道。引擎启动的桌面可以直接准备输入、监听和[录音或切入录音](devices.zh.md)，无需启动参数。准备输入和录音均由你手动发起，系统的麦克风权限仍然生效。要向其他本机客户端开放输入，请用 `-AllowAudioInput` 或 `--allow-audio-input`。如还要开放录音，请改用 `-AllowAudioRecording` 或 `--allow-audio-recording`。
@@ -88,7 +101,7 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 将 `desktop.snap_mode` 设为 `grid`、`relative`、`magnetic` 或 `continuous`。网格间距 `desktop.grid` 以拍为单位，即使自由编辑也保持为正数。旧设置中的零间距会按 `continuous` 加载，显示间距为 0.25 拍。手势用法见[时间吸附](studio.zh.md)。直接调用 API 时，传入的拍位按原值使用。
 
-桌面端按操作顺序**撤销**和**重做**工程编辑以及本地的网格间距和吸附模式调整，包括 `velto.toggle_snap`。例如，先改速度，再改网格，撤销一次会还原网格，再撤销一次才会还原速度。桌面端最多保留 20 步本地记录。临时绕过吸附和同步设置都不增加记录。切换会话或载入其他客户端改过的网格设置会清空本地记录。撤销工程编辑后若调整网格，本桌面端会舍弃之前的重做记录，其他客户端仍可重做该工程编辑。
+桌面端按操作顺序**撤销**和**重做**工程编辑以及本地的网格间距和吸附模式调整，包括 `velto.toggle_snap`。例如，先改速度，再改网格，撤销一次会还原网格，再撤销一次才会还原速度。桌面端最多保留 20 步本地记录。临时绕过吸附和同步设置都不增加记录。切换会话或载入其他客户端改过的网格设置会清空本地记录。撤销工程编辑后若调整网格，本桌面端会舍弃之前的重做记录，共用这份历史的其他客户端仍可重做该工程编辑。
 
 可在 `capabilities.time_snap` 中查看模式和上下文字段。具有 `ui.read` 权限的脚本可读取 `ctx.ui.grid`、`ctx.ui.snap_mode`、`ctx.ui.snap`（当前面板的时间吸附是否生效）和 `ctx.ui.snap_bypassed`（是否临时绕过吸附）。这些字段也能用于 `when` 条件，例如 `snap && snap_mode == relative`。客户端可调用 `get_context` 并传入 `fields: ["ui"]`。没有可用窗口时，界面上下文可能为 null。
 
@@ -198,7 +211,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `get_changes` | `since?, topics?, subscription?, limit?` | [读取游标后的事件](events.zh.md)或轮询订阅。历史被截断时用 `get` 刷新。 |
 | `subscribe_events` | `topics?, exclude_origin?, min_interval_ms?` | 订阅事件，可按主题、来源和最短间隔筛选。 |
 | `unsubscribe_events` | `subscription` | 取消订阅。 |
-| `get` | 无 | `revision`、事件游标 `cursor`、`document`、`status`、`midi_ports`、`settings`、`settings_file` 和 `settings_error` |
+| `get` | 无 | 读取当前视图的 `revision`、事件游标 `cursor`、`document` 和 `status`。受管视图包含 `draft`。直连会话还返回 `midi_ports`、`settings`、`settings_file` 和 `settings_error`。 |
 | `get_settings` | 无 | 读取本机配置 `settings`、`settings_version`、实际路径 `settings_file` 和诊断 `settings_error` |
 | `get_keymaps` | `id?, preset?, binding?, command?, key?, keep_switches?, flatten?` | 列出、校验、预览或导出[键鼠预设](keymaps.zh.md) |
 | `set_keymap` | `settings_version, change` | 保存、克隆、重命名键鼠预设，切换时可指定 `scope`。用 `replace` 或 `replace_mouse` 分别替换绑定，用 `reset` 还原本地修改 |
@@ -219,7 +232,13 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `set_settings` | `language?, desktop?, backups?, settings_version?` | 设置语言（`"en"` 或 `"zh"`）、桌面偏好或备份策略。替换桌面偏好时，若新旧任一配置包含键位预设，请传入 `settings_version`。返回与 `get_settings` 相同的字段 |
 | `collect_project` | `revision, path, media_mode?, preview_id?` | 预览包含直接复制或软链接素材的文件夹，用预览 ID 确认生成。 |
 | `pack_project` | `revision, path, media_mode?, preview_id?` | 预览新建 `.veltopack`。私有桌面复制外部素材时可能先收到 `package_access`。逐项核对后用该令牌换取实际预览，再以相同输入确认预览。 |
-| `save_package` | `revision` | 复核外部变更后回存原包。 |
+| `draft_status` | — | 仅限受管会话。读取 `actor_id`、`revision`、`dirty`、`base_revision`、`shared_revision`、`can_submit` 和 `isolated`。 |
+| `shared_snapshot` | — | 仅限受管会话。读取已提交的 `document` 及其共享版本号 `revision`。 |
+| `keep_draft` | `revision` | 仅限受管会话。在本机保留个人草稿，不发布。 |
+| `discard_draft` | `revision` | 仅限受管会话。丢弃个人草稿，以最新提交刷新视图。 |
+| `submit_draft` | `revision, title` | 仅限受管会话。提交一份固定的文本差异供审核，取得 `proposal_id`。 |
+| `resolve_workspace_recovery` | `revision, id, action` | 仅限经验证的受管桌面端。使用当前的 `package.recovery.id`，允许恢复时可选 `restore`，或选 `discard` 备份工作区并打开已保存的版本。 |
+| `save_package` | `revision` | 复核外部变更后，将本人获准发布的草稿（受管）或共享工作副本（直连）写回原工程包。 |
 | `relink_media_link` | `revision, path, source` | 将托管链接修复为已授权的同内容原件。 |
 | `bind_session` | `session_id, actor, credential?` | 创建新的 Viewer 身份并绑定，或出示凭据恢复 Actor 及其当前授权。详见[协作](collaboration.zh.md)。 |
 | `list_participants` | — | 读取在线参与者及授权范围。 |
@@ -227,10 +246,10 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `follow_selection` | `follow, client_id?` | 跟随指定的在线客户端，省略目标时跟随桌面，也可恢复独立选区。 |
 | `merge_transaction` | `revision, edits, preview?, base?` | 预演取得依赖令牌。提交时沿用原编辑、原修订和令牌。 |
 | `propose_transaction` | `revision, edits, title` | 保存提案与差异，工程保持不变。 |
-| `list_proposals` | — | 查看待审提案及是否过期。 |
-| `resolve_proposal` | `revision, proposal_id, accept` | 审核者可以驳回提案，也可在核验双方授权范围、版本和预演结果后批准提案。 |
+| `list_proposals` | — | 查看待审提案。对 `kind: "draft"` 的提案，请读取 `diff`、`shared_revision`、`stale`、`can_accept` 和 `can_reject`。`edits` 列表为空。 |
+| `resolve_proposal` | `revision, proposal_id, accept` | 使用审核者的视图版本号。接受草稿提案时，引擎会在发布前复核双方授权、共享版本、原文和差异。拒绝不会更改工程包。 |
 | `list_changes` | — | 查看作者、事务、受影响对象、依赖关系及阻止撤销的原因。 |
-| `undo_change` | `revision, transaction_id?, actor?` | 撤销一项符合条件的事务，保留其他无关编辑。默认选择当前 Actor。`undone` 返回被撤销的事务 ID，`history` 描述原编辑。 |
+| `undo_change` | `revision, transaction_id?, actor?` | 撤销一项符合条件的事务，保留其他无关编辑。受管会话中请省略 `actor`，对本人的草稿操作。`undone` 返回被撤销的事务 ID，`history` 描述原编辑。 |
 | `realtime_status` | — | 查看设备占用及阻止休眠的原因。 |
 | `set_realtime_mode` | `mode` | 选择 `foreground`、`background`、`realtime` 或 `sleeping`。 |
 | `list_backups` | 无 | 按从新到旧的顺序列出本机各工程的快照。`backups` 中每项包含 `id`、`file`、`project_id`、`id_persisted`、`revision` 和 `created_ms`（Unix 毫秒时间戳） |
@@ -241,7 +260,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `new_from_template` | `revision, id, path` | 新建 `.veltopack`，返回绝对路径，当前会话保持不变。 |
 | `source` | 无 | 读取 `source`、`revision` 和 `error`，适合编辑前获取原文 |
 | `status` | 无 | `revision` 和 `status` |
-| `sync` | `since?, view?, cursor?, catalog?` | 返回与 `get` 相同的字段。`since` 与当前版本号相同时，`document` 为 `null`，仍返回 `revision`、`cursor`、`status`、`midi_ports`、`media_generation`、`backup_error`、`settings`、`settings_version`、`settings_file` 和 `settings_error`。传入 `view` 时还会返回 `automation`。省略 `since` 或传入不同的版本号时返回完整文档 |
+| `sync` | `since?, view?, cursor?, catalog?` | 返回你在 `get` 中可见的字段。`since` 与你的视图版本号相同时，`document` 为 `null`，受管视图仍包含 `draft`。直连会话仍返回 `media_generation`、`backup_error` 和 `settings_version`。传入桌面端的 `view` 时还会返回 `automation`。省略 `since` 或传入不同的版本号可获取完整文档。 |
 | `validate` | `source` | 校验文本，成功返回 `valid: true`、轨道数 `tracks` 和小节数 `bars`，不写盘 |
 | `source_language` | `method, source?, version?, offset?` | 只读分析草稿。用 `initialize` 查询限制和方法，其余方法都要提供全文和客户端版本号。 |
 | `apply` | `revision, source` | 校验并写入完整源码，也可用于修复首次加载时解析失败的文件 |
@@ -294,7 +313,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `disconnect_midi_port` | `port` | 释放保持中的消息，关闭端口并移除指向该输出的路由。 |
 | `read_midi_events` | `since, limit?` | 读取路由前的输入事件，最多 256 条。从 `cursor` 继续，或从 `head` 开始只接收新输入。用 `streams` 核对当前连接。每个流独立计时，单位为微秒。 |
 
-在 `get`、`sync`、`get_settings` 和 `set_settings` 的返回值中，`result.settings.language` 给出当前语言，设置文件加载成功时 `result.settings_error` 为 `null`。
+当 `get`、`sync`、`get_settings` 或 `set_settings` 的返回值包含设置时，`result.settings.language` 给出当前语言，设置文件加载成功时 `result.settings_error` 为 `null`。
 
 工程编辑、选择和播放控制会在 `result.status` 中返回会话状态。除了 `beat`、`playing`、`looping`、`loop_start`、`loop_end`、`metronome`、`master_gain`、`track`、`clip` 和 `audio_error`，还可查看 `can_undo` 和 `can_redo` 判断工程历史中是否有可撤销或重做的操作。`undo_id` 和 `redo_id` 分别表示本会话中下一步可撤销或重做的编辑创建时的修订号，栈为空时对应值为 `null`。`peaks` 表示主总线的左右声道电平，`track_peaks` 按工程中的轨道顺序列出各轨左右声道电平。`document` 含文件路径 `file`、版本 `revision`、文本 `source`、最近一次有效的解析结果 `project` 和诊断 `error`。
 
@@ -597,7 +616,7 @@ if (-not $bus.ok) { throw $bus.error }
 ```
 
 - **时间。** 起点、切分点和裁剪范围按工程拍位指定。素材起点默认为零。新增、更新和复制时可指定正数 `duration_seconds`、拍数或小节数，三者选一。新增默认使用素材声明的剩余时长，未知时取一小节，最长到工程末尾。移动片段或编辑时间映射会保持素材秒数，重新计算片段占用的拍数。裁剪和切分按跨越速度渐变和拍号变化时实际经过的时间计算。片段必须位于工程内，且不能超出已声明的素材总时长。
-- **路径。** 直接调用 `edit_media` 新增或重链时，可使用本地绝对路径或相对于外层工程包的路径。导入外部素材需要读取权限，引擎会核验内容、准备包内副本，并一并保存待写入的工程修改。`Media/` 仅用于已知包成员。事务、提案和源码编辑可以引用已有包成员，不能导入外部文件。
+- **路径。** 直接调用 `edit_media` 新增或重链时，可使用本地绝对路径或相对于外层工程包的路径。导入外部素材需要读取权限，引擎会核验内容并准备副本。直连会话会一并保存待写入的工程修改。受管会话中须明确提交草稿才能发布。`Media/` 仅用于已知包成员。事务、提案和源码编辑可以引用已有包成员，不能导入外部文件。
 - **恢复。** 点击**检查文件**或调用 `check_media` 刷新 `available`、`missing`、`not_file` 或 `inaccessible` 状态，不改变历史。可用表示常规文件存在。选中引用并修改路径，再点击**重新链接全部实例**，或调用 `edit_media` 并指定 `action: "relink"`。所有实例都会保留，未重新指定总时长时也会保留原值。请主动检查新路径。撤销可恢复原路径。只有未使用的引用才允许 `delete`。
 - **自动化。** 查询 `media` 获取素材引用，查询 `clips` 时按 `filter.media_id` 筛选实例。每个媒体片段都有 `media.source`、`media.offset_seconds` 和 `media.duration_seconds`。脚本需要 `project.read` 才能读取 `ctx.project.media`，编辑需要 `project.write`。单独调用 `velto.check_media` 需要 `media.read`、`project.read` 和 `actions.invoke`。已完成的任务包含 `media.items`。预览和事务中不能检查文件。
 
@@ -771,6 +790,8 @@ $preview.result.source
 
 ### 自动备份与崩溃恢复
 
+若经验证的桌面端提示恢复意外中断的工作区，请先处理该提示。工作区可能包含他人的修改。未经身份验证的客户端无法恢复。若无法核实基准版本，恢复的内容会被隔离。要保留结果，请选择**文件 → 保存副本**并指定新的 `.veltopack` 路径。各选项见[界面导览](studio.zh.md)。也可以通过独立的自动备份功能恢复副本。
+
 1. 崩溃后，用同一份设置文件打开任意工程。即使工程有语法错误，也能使用**文件 → 从备份恢复**。根据文件名、备份时间和版本号选择一份备份，输入尚未使用的路径（如 `recovered.veltopack`），点击**保存恢复副本**。需要使用时再单独打开副本。恢复会保留当前工程、源码草稿、选区和撤销历史。
 2. 调用 API 时，使用 `list_backups` 返回的备份 `id` 和 `get` 返回的**当前会话版本号**。备份中的版本号用来识别保存的版本。相对路径从当前工程目录算起。请选择备份库以外的已有目录。引擎会拒绝原件路径、已存在的文件、上级目录跳转、链接和文件流。版本过期时返回 `conflict`。源码损坏或资源丢失、损坏时不会发布副本。
 3. 在**设置 → 常规 → 自动备份**中调整间隔与保留份数，点击**应用备份设置**保存。等效的 `set_settings` 参数为 `{"backups":{"enabled":true,"interval_seconds":300,"keep":10}}`。省略的字段采用这些默认值。间隔范围为 1–86400 秒，份数范围为 1–100。关闭自动备份后，已有备份仍可使用。
@@ -799,12 +820,12 @@ $preview.result.source
 
 - **选择范围。** 传入不重复的实例 UID 和覆盖所有所选片段的左闭右开拍区间。文件包含间隙、重叠及片段自身的编辑，不包含其他实例、轨道处理、路由、静音、独奏或主增益。片段越过边界、素材离线、处理能力不足、存在未知片段扩展或所选片段绑定了共享曲线时，无法提交。常规事务限制仍然适用。
 - **输出。** 采样率可选 44100、48000（默认）或 96000 Hz。新文件为立体声 32 位浮点 WAV，须符合素材准备的 256 MiB 上限。请使用不含 `..` 的新路径。引擎保留原文件及其引用。
-- **结果。** 在 `status.exports` 中匹配任务 ID。`completed` 表示已导出外部 WAV。请核对 `consolidation.committed_revision`、`media_id` 和 `clip_uid`，确认包内替换成功。引擎会保存待写入的改动、准备内嵌副本并保留原素材。一次撤销可恢复原放置项。冲突时 WAV 可能已生成，但工程没有改变。请查看 `consolidation.error`，刷新选择并换用新路径。文件发布前可通过 `cancel_export` 取消。
+- **结果。** 在 `status.exports` 中匹配任务 ID。`completed` 表示已导出外部 WAV。请核对 `consolidation.committed_revision`、`media_id` 和 `clip_uid`，确认片段替换成功。引擎会准备内嵌副本并保留原素材。直连会话会同时保存待写入的改动。受管会话中须另行提交草稿。一次撤销可恢复原放置项。冲突时 WAV 可能已生成，但工程没有改变。请查看 `consolidation.error`，刷新选择并换用新路径。文件发布前可通过 `cancel_export` 取消。
 - **受信脚本。** 单独调用 `velto.consolidate`，不能放入预览或事务。需要 `actions.invoke`、`project.read`、`project.write`、`media.read`、`files.read`、`files.write` 和 `exports.write`。脚本任务通过 `export_jobs` 返回任务 ID。[JavaScript 客户端](javascript.zh.md)提供相同操作。
 
 ### 冻结和解冻乐器轨道
 
-在内置乐器轨道上选择**检查器 → 冻结轨道**。可在**文件 → 导出音频**查看任务。成功后会保存工程包及其中其他待保存的编辑，并自动准备生成的 WAV。即使在符号链接模式下，WAV 也会随包保存。生成的文件无需另行授权目录，读取其他外部素材仍需授权。
+在内置乐器轨道上选择**检查器 → 冻结轨道**。可在**文件 → 导出音频**查看任务。成功后会自动准备生成的 WAV。直连会话会同时保存工程包及其中其他待保存的编辑。受管会话中须另行提交草稿。即使在符号链接模式下，WAV 也会随包保存。生成的文件无需另行授权目录，读取其他外部素材仍需授权。
 
 ```json
 {"op":"freeze_track","revision":7,"track":"keys"}
@@ -858,7 +879,7 @@ if ($read.result.error) { throw $read.result.error }
 - **并发写入。** 所有修改都通过同一个引擎提交。最后一次核对磁盘内容与重命名是两个独立步骤。请勿让其他工具改写私有工作区。若外层文件发生变化，请保留两个版本，参照[工程包恢复](project-packages.zh.md)处理。
 - **热重载。** 引擎约每 100 毫秒检查一次私有工作副本内的源码，连续两次读取结果一致后还会复核文件。这样可以识别等长修改和文件替换。读取时去除开头的 UTF-8 BOM，写回修改后的文本时也不带 BOM。外层 `.veltopack` 是二进制归档，切勿向其中写入纯文本。
 - **出错后恢复**时，先查看 `document.error`。语法错误会更新 `source`，但 `project` 保留最近一次有效的解析结果，从未成功加载时为 `null`。可以在**源码**中修复草稿，也可以通过 `apply` 或 `replace` 将其改为有效文本。修复前，`set_tempo` 和 `set_track` 会失败。读取失败时，引擎会保留上一次读到的原文，并阻止通过接口写入工程。请先让文件恢复可读，待引擎重新加载后再获取 `source`。
-- **会话状态**保存在内存里。所有客户端共享撤销历史，最多保留 20 个先前的有效版本。保存相同文本不会改变版本号和历史。引擎接受外部变更（包括读取或语法错误）后，会递增版本号并清空撤销和重做历史。重启引擎后，播放位置、选区和历史都会重置，已保存的工程改动仍在磁盘上。
+- **会话状态**保存在内存里。直连客户端共享撤销历史，最多保留 20 个先前的有效版本。受管会话为每个 Actor 分别维护历史。保存相同文本不会改变版本号和历史。引擎接受外部变更（包括读取或语法错误）后，会递增版本号并清空撤销和重做历史。重启引擎后，播放位置、选区和历史都会重置，已保存的工程改动仍在磁盘上。
 
 ### 读取撤销或重做结果
 
@@ -866,7 +887,7 @@ if ($read.result.error) { throw $read.result.error }
 
 - `id` 是创建原编辑时的修订号，撤销和重做时保持不变。只有重做时 `redo` 才为真。例如，撤销在修订号 8 设置的速度，可能返回 `{"id":8,"redo":false,"edit":{"operation":"set_tempo","targets":[],"tempo":132.0}}`。其中的速度描述原编辑，要了解还原后的值，请读取工程。
 - `edit.operation` 标识编辑类型。`edit.targets` 最多列举四个对象或参数地址。可选字段 `count` 表示批次中的命令数。混合批次可在 `operations` 中按请求顺序列出最多四种不同的操作。可选字段 `start` 和 `end` 表示位置或左闭右开区间，按从 0 开始的工程拍位计。`tempo` 表示每分钟的四分音符数。
-- `undo_change` 以 `redo: false` 描述原事务，并将反向操作记为新的工程编辑。用 `list_changes` 查看依赖关系。在[托管会话](collaboration.zh.md)中，选择性撤销需要 `undo` 和 `edit` 权限，授权范围须覆盖受影响的内容。撤销其他参与者的编辑还需要 `manage`。全局撤销和重做需要不受轨道范围限制的 `undo`、`edit` 和 `structure` 权限。
+- `undo_change` 以 `redo: false` 描述原事务，并将反向操作记为新的工程编辑。用 `list_changes` 查看依赖关系。在[受管会话](collaboration.zh.md)中，撤销、重做和选择性撤销只作用于本人的草稿，需要 `undo` 和 `edit` 权限，当前授权范围须覆盖受影响的内容。这些操作都不会发布修改。
 
 如果清理时移除了中间快照，一步操作可能跨越多项编辑，此时 `edit.operation` 可能为 `restore_snapshot`。历史栈为空时会返回 `No history available.`。在同一修订号下，桌面端会隐藏重复提示，直到撤销或重做成功。遇到修订冲突时，请先刷新工程，核对下一步操作再重试。
 

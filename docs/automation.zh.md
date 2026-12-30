@@ -170,6 +170,30 @@ def run(ctx):
 
 要实现桌面端**重置循环范围**绑定（`velto.reset_loop_range`）的效果，可通过 CLI 或 MCP 直接调用 `set_transport`，传入 `{"loop_start":0,"loop_end":0}`。这会将范围恢复为整个工程，保留循环开关和选区。要单独切换循环开关，请调用 `loop`，传入 `{"enabled":true}` 或 `{"enabled":false}`。这些操作改变会话状态，不增加工程撤销记录。
 
+## 在受管会话中自动操作草稿
+
+使用[受管会话](collaboration.zh.md)时，请保持 `velto session --manager` 或 `velto mcp --manager` 运行。调用 `list_sessions` 和 `bind_session` 后刷新 MCP 工具列表。每次路由工程请求都要带上 `session_id`。Actor 身份由绑定决定，草稿请求中请省略凭据和身份选择字段。上面的固定端口示例使用共享工作副本和受信脚本清单。受管桥接程序不开放 `execute_action`。
+
+以下 `tools/call` 参数用于读取个人草稿状态和已发布的文档。把 `SESSION` 换成已绑定的会话 ID。
+
+```jsonl
+{"name":"draft_status","arguments":{"session_id":"SESSION"}}
+{"name":"shared_snapshot","arguments":{"session_id":"SESSION"}}
+```
+
+在常驻 CLI 中发送下面这一行，即可查询相同的草稿状态。
+
+```json
+{"op":"draft_status","session_id":"SESSION"}
+```
+
+1. 调用 `get`，用本人视图的 `result.revision` 在授权范围内执行编辑或 `transaction`。使用回复前先检查 `ok`。桌面端保存自己的草稿时，无法一并发布你的私有修改。
+2. 调用 `sync`，将上次的视图版本号填入 `since`。若 `result.document` 为 `null`，请保留上次的文档。仍要检查 `result.draft` 下的 `dirty`、`base_revision` 和 `shared_revision`。共享版本可以独立更新。切勿用 `shared_snapshot` 返回的版本号代替视图版本号。
+3. 使用当前视图版本号调用 `keep_draft` 在本机保留草稿，或调用 `submit_draft` 并提供 `title` 提交审核，有发布权限时也可用 `save_package` 发布。提交审核成功后会返回 `proposal_id`，工程包保持不变。若要放弃该 Actor 所有连接上的修改，请调用 `discard_draft`。
+4. 若返回 `conflict`，请重新读取本人视图和共享快照，再调整请求。若返回 `denied`，请检查当前授权。要确认发布结果，请再次读取 `shared_snapshot`。
+
+使用已绑定的 [Node.js 客户端](javascript.zh.md)时，可调用 `draftStatus()`、`sharedSnapshot()`、`sync(since)`、`keepDraft(revision)`、`submitDraft(revision, title)`、`savePackage(revision)` 和 `discardDraft(revision)`。客户端会维持绑定。受管会话中的 `undo`、`redo` 和 `undo_change` 只影响调用者的草稿，均不会发布修改。
+
 ## 通过 MCP 调用
 
 运行示例时，在桌面端选中音符，调用已开放的 `user.humanize_notes` 工具，传入 `amount` 和 `seed`。需要显式指定选区时，使用上述 PowerShell 请求中的字段调用 `execute_action`。随后用 `get_actions_status` 查看进度。MCP 客户端可以调用已批准且对其开放的操作。安装新脚本仍需使用本机清单。

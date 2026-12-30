@@ -170,6 +170,30 @@ With `ui.read` and `actions.invoke`, a script can call `ctx.actions.invoke("velt
 
 To match the desktop’s **Reset loop range** binding (`velto.reset_loop_range`), call `set_transport` directly from the CLI or MCP with `{"loop_start":0,"loop_end":0}`. This resets the range to the entire project and preserves the loop switch and selection. To change the switch separately, call `loop` with `{"enabled":true}` or `{"enabled":false}`. These are session changes and take no project undo step.
 
+## Automate a managed draft
+
+For a [managed session](collaboration.md), keep `velto session --manager` or `velto mcp --manager` running. Call `list_sessions` and `bind_session`, then refresh the MCP tool list. Each routed project request needs `session_id`. The binding identifies the Actor. Omit credentials and identity selectors from draft requests. The fixed-port example above uses a shared working copy and a trusted script manifest. The managed bridge does not expose `execute_action`.
+
+These `tools/call` parameters read your draft status and the published document. Replace `SESSION` with your bound session ID.
+
+```jsonl
+{"name":"draft_status","arguments":{"session_id":"SESSION"}}
+{"name":"shared_snapshot","arguments":{"session_id":"SESSION"}}
+```
+
+For the same status check in the persistent CLI, send one line.
+
+```json
+{"op":"draft_status","session_id":"SESSION"}
+```
+
+1. Read `get` and use your view's `result.revision` for an authorized edit or `transaction`. Check `ok` before using the reply. The desktop cannot publish your private changes by saving its own draft.
+2. Call `sync` with your last view revision as `since`. Keep the previous document when `result.document` is `null`. Still check `dirty`, `base_revision` and `shared_revision` in `result.draft`. The shared version can advance independently. Never substitute the revision from `shared_snapshot` for your view revision.
+3. Use the current view revision to `keep_draft` locally, `submit_draft` with a `title` for review, or `save_package` to publish with the required grant. A successful submission returns a `proposal_id` and leaves the package unchanged. To abandon your work across all connections for this Actor, call `discard_draft`.
+4. On `conflict`, reread your view and the shared snapshot before revising the request. On `denied`, check your current grant. To confirm publication, read `shared_snapshot` again.
+
+With the bound [Node.js client](javascript.md), use `draftStatus()`, `sharedSnapshot()`, `sync(since)`, `keepDraft(revision)`, `submitDraft(revision, title)`, `savePackage(revision)` and `discardDraft(revision)`. The client retains the binding. Managed `undo`, `redo` and `undo_change` affect only the caller's draft and never publish it.
+
 ## Use MCP
 
 For the example, select notes in the desktop and invoke the exposed `user.humanize_notes` tool with `amount` and `seed`. For explicit selection, call `execute_action` with the same fields as in the PowerShell request. Follow up with `get_actions_status`. MCP exposure lets a client invoke an approved action. Installing a new script still requires the local manifest.

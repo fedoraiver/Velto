@@ -4,7 +4,7 @@ English | [中文](studio.zh.md)
 
 [Documentation](README.md) · [User guide](guide.md) · [Project home](../README.md)
 
-Follow the [quick start](../README.md) to open a copy of [Glass Tide](../assets/templates/Sketch.veltopack). Edits update the working copy. Choose **File → Save current package** to update the `.veltopack`. The shortcuts below assume the default key bindings.
+Follow the [quick start](../README.md) to open a copy of [Glass Tide](../assets/templates/Sketch.veltopack). In a managed session, edits go into your personal draft. **File → Save current package** commits your changes to the shared `.veltopack`. In a direct fixed-port session this saves the working copy shared by all clients. The shortcuts below assume the default key bindings.
 
 ## Set up the workspace
 
@@ -12,7 +12,7 @@ Errors and action feedback follow the pointer without blocking clicks. A message
 
 Use **View** to show a panel or focus its detached window. The default layout puts Transport at the top, Inspector and Browser on the left, Arrangement on the right, and the editors below Arrangement. Drag the Settings title bar to move the window. Scroll the page below its navigation tabs to reach more controls.
 
-Drag empty title bar space to move the main window. Double-click there or click the maximize or restore button once, even with Settings open. Hovering over Velto's maximize button highlights it without opening Windows Snap Layouts. The project name ends in `*` when changes need saving. Click the Velto logo to compare GUI and engine builds. A mismatch also triggers a warning. Set the title bar height and controls in Settings. Hovering highlights an enabled control without activating it. The close button turns red. To review unsaved work on close, choose **Return to save**. Review the Source draft first, then save the package.
+Drag empty title bar space to move the main window. Double-click there or click the maximize or restore button once, even with Settings open. Hovering over Velto's maximize button highlights it without opening Windows Snap Layouts. Click the Velto logo to compare GUI and engine builds. A mismatch also triggers a warning. Set the title bar height and controls in Settings. Hovering highlights an enabled control without activating it. The close button turns red.
 
 Drag a panel tab to preview the layout. For Transport, drag the vertical dots on the left. Watch the panels move and read the label beside the pointer. Release over the target to apply the change. Press Esc to cancel. If the main window loses focus during a tab drag, the original layout returns. The blue outline and translucent fill show where the moving panel will land.
 
@@ -35,6 +35,32 @@ In Arrangement, click a track header to select that track. **M** toggles mute an
 Drag a header to preview the new order. Clips and routing ports move with their tracks. Dragging keeps the current track, clip, note and range selections. Press Esc or release outside the track area to cancel. Release at a new position to reorder in one undo step without changing the track’s output. As with other project edits, the new revision clears the Arrangement range.
 
 At low zoom, dense clips combine overlapping note marks of the same pitch in their thumbnails. Zoom in or open the piano roll to see individual notes. During playback, Arrangement and the piano roll draw the playhead between consecutive engine positions. This can put the line one update behind the position used for edits. Turn on **Reduce motion** to show the latest reported position directly.
+
+## Manage your draft and close the project
+
+A dot beside the minimize button means this window has unapplied **Source** text or your working copy has unsaved changes. Hover over the dot for **Unsaved changes**. The system window title also ends in `*`.
+
+### Keep, discard or submit a draft
+
+In a managed session, open **Settings → Collaboration → My draft**. Check **Actor ID** and compare **Draft base** with **Shared revision**. If they differ, someone has committed since you started. Use **Refresh** to check again. Apply any local Source edits with **Save project** first.
+
+- **Keep my draft** saves your current draft on this machine for the same Actor and package. It stays uncommitted, so the dot can remain visible.
+- **Discard my draft… → Confirm discard** drops your uncommitted changes on every connection using your Actor ID and reloads the latest shared version.
+- When **Submit for review** is available, enter a single-line **Proposal title** of 1 to 256 UTF-8 bytes. The proposal shares a fixed text diff. Later edits leave it unchanged. Draft proposals cannot include private resources or changes to media references. Check **My drafts pending review** for the title, ID and any warning.
+
+To review a submission, open **Collaboration → Proposals → Review proposal**. Check the author, shared revision and **Project diff**. **Accept proposal** publishes only the reviewed changes, leaving your own draft out. **Reject proposal** leaves the package unchanged. An authorized reviewer can still reject an outdated proposal.
+
+### Close a managed project
+
+If **Close project?** reports local Source edits, choose **Review source** or **Apply to my draft** before keeping or committing. If the starting revision changed, copy your text before reloading and merging. **Discard my draft and local Source edits** drops both.
+
+Choose **Commit to project** to publish your changes, **Keep my draft** to resume privately, **Discard my draft** to abandon them or **Cancel** to stay in the editor. Wait for confirmation. **Stay open** cannot cancel a request already sent to the engine. After a conflict, check your draft before retrying. If disconnected, reconnect first.
+
+### Recover an interrupted workspace
+
+Only the verified desktop can respond to the **Recover an earlier workspace?** prompt. The workspace may include other people's changes. **Restore to my draft** leaves the saved package untouched. If Velto cannot verify the original package version, the recovered draft is isolated. You cannot commit it to the original or submit it for review. Choose **File → Save copy** and a new package path to save it as a project.
+
+Choose **Back up the workspace and open the saved version** to preserve a separate backup and continue from the saved package. If restoration is unavailable, you can still take this option or cancel.
 
 ## Build a panel
 
@@ -83,7 +109,7 @@ The desktop keeps up to 20 grid and snap changes locally. These steps leave the 
 4. Press **2** for Draw. In **Piano roll** (F2), click an empty cell to insert a note, or drag across cells to choose its length. Drag a note to move it and drag its right edge to change its length. In the velocity lane, drag from empty space to enclose the tips of several stems. Drag one of those stems vertically to adjust the group. Release to commit one undo step.
    Drag the top edge of **Velocity** to resize the lane. Double-click the edge to restore automatic sizing. Click the **Velocity** label to collapse the lane or reopen it at its previous height. If the label is missing, make the panel taller and check **Settings → Appearance → Sizing**.
 5. Press **1** for Select. Drag a rectangle through several notes, Shift-click to toggle individual notes, or double-click a piano key to select all notes of that pitch with the default mouse bindings. **Q** quantizes selected starts to the current grid. With no notes selected it quantizes the entire clip. **3** selects Erase.
-6. With the default bindings, **Ctrl+Z** undoes a change and **Ctrl+Shift+Z** or **Ctrl+Y** redoes it. You can rebind or remove either redo shortcut independently. Existing saved bindings stay unchanged. A drag previews locally and commits once on release. In an ordinary session any connected client can undo the last project edit. In a managed session only the desktop has global undo. Writers can selectively undo eligible changes of their own within the current grant.
+6. With the default bindings, **Ctrl+Z** undoes a change and **Ctrl+Shift+Z** or **Ctrl+Y** redoes it. You can rebind or remove either redo shortcut independently. Existing saved bindings stay unchanged. A drag previews locally and commits once on release. In a direct session any connected client can undo the last project edit. In a managed session undo and redo affect only your draft, within your current permissions. Neither publishes changes.
 
 **Check what changed.** After a project undo or redo, the notification and **Messages** describe the confirmed edit, including targets or beats when available. When you undo or redo a local grid or snap change, the message shows the old and new values once the saved settings match. If saving fails, Velto restores the saved grid and clears those local steps. Repeated empty-history errors appear once per revision until a successful undo or redo resets the warning.
 
@@ -134,7 +160,7 @@ In **Source → Raw source**, hover over a keyword to see its syntax or over an 
 
 After you pause typing, click the first reported error to select its location. For drafts over 256 KiB, highlighting, hover help, completion and live diagnostics pause. Use **Validate** to check the draft manually. Set colors for keywords, identifiers, numbers and pitches, quoted text and comments in **Settings → Appearance → Source syntax**.
 
-**Save project** submits the draft with its starting revision. If the project changed, copy your edits before discarding the draft and merging into the new text.
+**Save project** applies the text at its starting revision. In a managed session this updates your personal draft. Use **File → Save current package** to publish it. If the revision changed, copy your edits before discarding the local text and merging into the new version.
 
 ## Add or replace an instrument or effect
 
@@ -175,7 +201,7 @@ Start the engine with `--media-dir` or the Windows launcher with `-MediaDir` fol
 
 In Arrangement, zoom or scroll to inspect the [source waveform](guide.md) under the clip name. It follows cuts and timing edits. Fade lines and envelope points sit over the original peaks. **Not loaded** means the source still needs **Prepare**. In **Settings → Appearance → Canvas**, set **Waveform color** (`canvas.waveform_color`) or leave it unchecked to follow the panel accent.
 
-For a [built-in instrument track](guide.md), choose **Freeze track** in Inspector. Velto saves all pending package edits and the generated WAV together, even in symbolic link mode. It prepares the active freeze automatically on completion and reopening. **Thaw track** restores the original placements. Save the package after thawing, undo or redo.
+For a [built-in instrument track](guide.md), choose **Freeze track** in Inspector. In a direct session Velto saves all pending package edits and the generated WAV together. In a managed session, commit your draft separately. The package includes the WAV even in symbolic link mode. Velto prepares the active freeze automatically on completion and reopening. **Thaw track** restores the original placements. Save the package after thawing, undo or redo.
 
 Select one placement to see any **Missing processing** warning. Inspector lists the capabilities the engine lacks for that clip, even when its source is prepared. Preview skips that clip and export is blocked. Pitch shifting, pitch-preserving time stretch and Warp each require explicit support. A plugin insert alone does not establish Warp support. You can keep editing the parameters and timing map.
 

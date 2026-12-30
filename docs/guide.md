@@ -65,6 +65,19 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 In the **Code** layout, open **Source → Raw source**. Edit `tempo` and choose **Save project** to apply the draft to the working copy. Check `result.document.project.tempo` in a fresh `get`, then choose **File → Save current package** or send `save_package` with the latest revision. `result.document.file` identifies the binary package. Never save plain text to that path.
 
+## Personal drafts in managed sessions
+
+In a [managed session](collaboration.md), the desktop and each authenticated Actor edit private drafts of the same package. Connections bound to the same Actor share a draft and its undo history, but can select different objects. A matching display name gives no access to a previous draft. In a direct fixed-port session, all clients still share one working copy, selection and undo history.
+
+**Check which version you are editing.** Read `get` or `sync` on your bound connection. Use its `result.revision` for edits, undo, draft operations, saving and review. This revision identifies your view. Compare `result.draft.base_revision` (the shared version your draft started from) with `result.draft.shared_revision` (the latest commit). A clean view follows new commits on refresh. A draft with changes stays private. Even when `sync` returns `document: null` for an unchanged view, check `draft` for a new shared revision. Read `shared_snapshot` to compare the published document without switching views.
+
+**Decide what to do with your edits.** Applying Source text or a transaction updates your draft. Only an explicit `save_package` or acceptance of a draft proposal publishes changes to the shared package.
+
+- To resume later on this machine, use `keep_draft`. Velto needs a persistent project ID. Reopen the same package at the same path and authenticate as the same Actor. The retained draft remains uncommitted (`dirty: true`). Keep it again after further edits.
+- To publish your own changes, choose **File → Save current package** or call `save_package`. The engine rechecks your current permissions and merges independent edits against the latest shared version. For example, another Actor's gain edit on a different track can survive your save. A conflicting edit to the same note or an externally replaced package blocks the whole save and leaves your draft available. Compare both versions before retrying.
+- To request review, use `submit_draft`. Contributors need this route to publish. An authorized reviewer can accept the submitted changes without including their own draft. See the [studio tour](studio.md) for review and close options.
+- To start over, use `discard_draft`. This removes your retained draft, clears its history and loads the latest shared version across your connections. Other Actors keep their drafts.
+
 ## Local settings
 
 In **Settings → Audio devices**, choose the input, output, sample rate, buffer and channels. The engine-launched desktop can arm, monitor and [record or punch in](devices.md) without startup flags. You decide when to arm and record. System microphone permissions still apply. To share input access with other local clients, use `-AllowAudioInput` or `--allow-audio-input`. To share input and recording, use `-AllowAudioRecording` or `--allow-audio-recording` instead.
@@ -88,7 +101,7 @@ The [lane dividers](studio.md) save heights in logical points. In `desktop.theme
 
 Set `desktop.snap_mode` to `grid`, `relative`, `magnetic` or `continuous`. The grid interval in `desktop.grid` stays positive in beats, even for free editing. An older zero interval loads as `continuous` with a 0.25-beat display interval. See [time snapping](studio.md) for gesture behavior. Explicit API beat arguments are used as supplied.
 
-Desktop **Undo** and **Redo** follow the order of project edits and local changes to grid spacing or snap mode, including `velto.toggle_snap`. For example, change the tempo, then change the grid. Undo once to restore the grid and again to restore the tempo. The desktop keeps up to 20 local steps. Temporary snap bypass and settings synchronization add none. Switching sessions or loading a different grid from another client clears the local steps. If you change the grid after undoing an edit, this desktop drops its previous redo steps. Other clients can still redo the project edit.
+Desktop **Undo** and **Redo** follow the order of project edits and local changes to grid spacing or snap mode, including `velto.toggle_snap`. For example, change the tempo, then change the grid. Undo once to restore the grid and again to restore the tempo. The desktop keeps up to 20 local steps. Temporary snap bypass and settings synchronization add none. Switching sessions or loading a different grid from another client clears the local steps. If you change the grid after undoing an edit, this desktop drops its previous redo steps. Other clients sharing the same history can still redo the project edit.
 
 Discover the modes and context keys in `capabilities.time_snap`. With `ui.read`, scripts can read `ctx.ui.grid`, `ctx.ui.snap_mode`, `ctx.ui.snap` (time snapping active in this panel) and `ctx.ui.snap_bypassed` (temporary bypass). The same keys work in `when` conditions such as `snap && snap_mode == relative`. Clients can request `get_context` with `fields: ["ui"]`. The UI context can be null when no window is available.
 
@@ -198,7 +211,7 @@ Read `result.tools` from `describe` for the current catalog, English description
 | `get_changes` | `since?, topics?, subscription?, limit?` | [Read events](events.md) after a cursor or poll a subscription. Refresh with `get` on truncation. |
 | `subscribe_events` | `topics?, exclude_origin?, min_interval_ms?` | Subscribe with optional topic, origin and rate filters. |
 | `unsubscribe_events` | `subscription` | Release a subscription. |
-| `get` | None | Returns `revision`, the event `cursor`, `document`, `status`, `midi_ports`, `settings`, `settings_file`, and `settings_error`. |
+| `get` | None | Read `revision`, the event `cursor`, `document` and `status` for your view. Managed views include `draft`. Direct sessions also return `midi_ports`, `settings`, `settings_file` and `settings_error`. |
 | `get_settings` | None | Returns the current `settings`, `settings_version`, the active path in `settings_file`, and any diagnostic in `settings_error`. |
 | `get_keymaps` | `id?, preset?, binding?, command?, key?, keep_switches?, flatten?` | List, validate, preview or export [keyboard and mouse presets](keymaps.md). |
 | `set_keymap` | `settings_version, change` | Save, clone or rename a keyboard and mouse preset. Use `scope` when switching. Use `replace` for keys, `replace_mouse` for gestures and `reset` to restore local overrides to their defaults. |
@@ -219,7 +232,13 @@ Read `result.tools` from `describe` for the current catalog, English description
 | `set_settings` | `language?, desktop?, backups?, settings_version?` | Set the language (`"en"` or `"zh"`), desktop preferences or backup policy. Include `settings_version` when replacing a desktop that contains or already has saved keymaps. Returns the same fields as `get_settings`. |
 | `collect_project` | `revision, path, media_mode?, preview_id?` | Preview a folder with copied or linked media. Repeat with the preview ID to publish it. |
 | `pack_project` | `revision, path, media_mode?, preview_id?` | Preview a new `.veltopack`. A private desktop copying external media may first receive `package_access`. Review each file and exchange that token for the actual preview. Confirm the preview with identical inputs. |
-| `save_package` | `revision` | Write changes to the original package after checking for external changes. |
+| `draft_status` | — | Managed only. Read `actor_id`, `revision`, `dirty`, `base_revision`, `shared_revision`, `can_submit` and `isolated`. |
+| `shared_snapshot` | — | Managed only. Read the committed `document` and its shared `revision`. |
+| `keep_draft` | `revision` | Managed only. Retain your draft locally without publishing. |
+| `discard_draft` | `revision` | Managed only. Drop your draft and refresh your view from the latest commit. |
+| `submit_draft` | `revision, title` | Managed only. Submit a fixed text diff for review and receive a `proposal_id`. |
+| `resolve_workspace_recovery` | `revision, id, action` | Verified managed desktop only. Use the current `package.recovery.id` and `restore` when allowed, or `discard` to back up the workspace and open the saved version. |
+| `save_package` | `revision` | Check for external changes and write your authorized draft (managed) or the shared working copy (direct) to the original package. |
 | `relink_media_link` | `revision, path, source` | Repair a managed link to an authorized original with the same bytes. |
 | `bind_session` | `session_id, actor, credential?` | Bind as a new Viewer or present a credential to resume an Actor with current grants. See [collaboration](collaboration.md). |
 | `list_participants` | — | Read connected participants and their grants. |
@@ -227,10 +246,10 @@ Read `result.tools` from `describe` for the current catalog, English description
 | `follow_selection` | `follow, client_id?` | Follow a connected client, defaulting to the desktop, or return to an independent selection. |
 | `merge_transaction` | `revision, edits, preview?, base?` | Preview for a dependency token. Commit the same edits and original revision with that token. |
 | `propose_transaction` | `revision, edits, title` | Save a proposed change and its diff without editing the project. |
-| `list_proposals` | — | Inspect pending proposals and freshness. |
-| `resolve_proposal` | `revision, proposal_id, accept` | A reviewer may reject a proposal or approve it after checking both scopes, the version and the preview. |
+| `list_proposals` | — | Inspect pending proposals. For `kind: "draft"`, read `diff`, `shared_revision`, `stale`, `can_accept` and `can_reject`. The `edits` list is empty. |
+| `resolve_proposal` | `revision, proposal_id, accept` | Use the reviewer's view revision. Accepting a draft rechecks both grants, the shared revision, source and diff before publication. Rejection leaves the package unchanged. |
 | `list_changes` | — | Inspect authors, transactions, affected objects, dependencies and reasons that prevent undo. |
-| `undo_change` | `revision, transaction_id?, actor?` | Reverse one eligible transaction while preserving unrelated edits. Defaults to the current Actor. Returns its transaction ID in `undone` and the original edit in `history`. |
+| `undo_change` | `revision, transaction_id?, actor?` | Reverse one eligible transaction while preserving unrelated edits. In managed sessions omit `actor` to target your own draft. Returns its transaction ID in `undone` and the original edit in `history`. |
 | `realtime_status` | — | Inspect device ownership and sleep blockers. |
 | `set_realtime_mode` | `mode` | Select `foreground`, `background`, `realtime` or `sleeping`. |
 | `list_backups` | None | List local snapshots across projects, newest first. Each entry in `backups` has `id`, `file`, `project_id`, `id_persisted`, `revision` and `created_ms` (Unix milliseconds). |
@@ -241,7 +260,7 @@ Read `result.tools` from `describe` for the current catalog, English description
 | `new_from_template` | `revision, id, path` | Create a new `.veltopack` and return its absolute path without switching sessions. |
 | `source` | None | Returns `source`, `revision`, and `error`. Use this before editing. |
 | `status` | None | Returns `revision` and `status`. |
-| `sync` | `since?, view?, cursor?, catalog?` | Returns the same fields as `get`. When `since` matches the current revision, `document` is `null`. The response still includes `revision`, `cursor`, `status`, `midi_ports`, `media_generation`, `backup_error`, `settings`, `settings_version`, `settings_file`, and `settings_error`. Passing `view` adds `automation`. Omit `since` or supply a different revision to get the full document. |
+| `sync` | `since?, view?, cursor?, catalog?` | Returns the fields visible to you in `get`. When `since` matches your view revision, `document` is `null` and managed views still include `draft`. Direct sessions still report `media_generation`, `backup_error` and `settings_version`. Passing a desktop `view` adds `automation`. Omit `since` or supply a different revision for the full document. |
 | `validate` | `source` | Checks the text without writing it. Returns `valid: true`, the track count in `tracks`, and the bar count in `bars`. |
 | `source_language` | `method, source?, version?, offset?` | Inspect a draft. Call `initialize` for limits and methods. All other methods require the complete text and its client version. |
 | `apply` | `revision, source` | Validates and saves the complete source. Use it to repair a file that failed to parse on first load. |
@@ -294,7 +313,7 @@ Read `result.tools` from `describe` for the current catalog, English description
 | `disconnect_midi_port` | `port` | Release held messages, close the port and remove its output routes. |
 | `read_midi_events` | `since, limit?` | Read up to 256 input events before routing. Resume at `cursor` or start at `head` for new input only. Check `streams` for current connections. Each stream measures time in microseconds. |
 
-In `get`, `sync`, `get_settings`, and `set_settings`, `result.settings.language` is the current language and `result.settings_error` is `null` when the settings file loaded successfully.
+When `get`, `sync`, `get_settings` or `set_settings` includes settings, `result.settings.language` is the current language and `result.settings_error` is `null` when the settings file loaded successfully.
 
 Project edits, selections and playback commands include session state in `result.status`. Alongside `beat`, `playing`, `looping`, `loop_start`, `loop_end`, `metronome`, `master_gain`, `track`, `clip` and `audio_error`, check `can_undo` and `can_redo` for project history. `undo_id` and `redo_id` give the creation revision of the next step on each stack in this session, or `null` for an empty stack. Stereo levels appear in `peaks` for the master and `track_peaks` in project track order. The `document` object contains the file path in `file`, the `revision`, the text in `source`, the last valid project in `project`, and any diagnostic in `error`.
 
@@ -597,7 +616,7 @@ In **Browser → Media**, choose a WAV or AIFF in an authorized folder. **Add at
 ```
 
 - **Time.** Start positions, split points and trim ranges use project beats. Media offsets default to zero. Add, update and duplicate accept a positive `duration_seconds` or a beat length or bar count. Add defaults to the remaining declared duration, or one bar limited by the project end if unknown. A move or time map edit preserves source seconds and recalculates the beat span. Trim and split use elapsed time through ramps and meter changes. Regions must fit the project and any declared source bound.
-- **Paths.** For a direct `edit_media` add or relink, use a local absolute path or one relative to the outer package. External imports require read access, verify the content and save a prepared copy with all pending package edits. `Media/` is reserved for known package members. Transactions, proposals and Source edits can refer to existing members. They cannot import external files.
+- **Paths.** For a direct `edit_media` add or relink, use a local absolute path or one relative to the outer package. External imports require read access. The engine verifies the content and prepares a copy. Direct sessions save all pending package edits with it. In managed sessions, explicitly commit your draft to publish it. `Media/` is reserved for known package members. Transactions, proposals and Source edits can refer to existing members. They cannot import external files.
 - **Recovery.** Use **Check files** or `check_media` to refresh `available`, `missing`, `not_file` or `inaccessible` without changing history. Availability means a regular file exists. Select a reference and change its path with **Relink all uses** or `edit_media` with `action: "relink"`. This preserves every placement and the declared bound unless supplied again. Check the new path explicitly. Undo restores the previous path. Only unused references accept `delete`.
 - **Automation.** Query `media` for references and `clips` with `filter.media_id` for placements. Each media clip carries `media.source`, `media.offset_seconds` and `media.duration_seconds`. Scripts read `ctx.project.media` with `project.read` and use `project.write` for edits. Invoke `velto.check_media` separately with `media.read`, `project.read` and `actions.invoke`. The completed job contains `media.items`. File checks cannot run in previews or transactions.
 
@@ -771,6 +790,8 @@ The engine stores `project-<id>.velto-template` files in the `templates` directo
 
 ### Automatic backups and crash recovery
 
+If the verified desktop offers recovery of an interrupted workspace, resolve it first. It may contain other people's changes. Unauthenticated clients cannot restore it. With no verifiable base, recovery is isolated. To keep the result, use **File → Save copy** with a new `.veltopack` path. The [studio tour](studio.md) explains the choices. Automatic backups are a separate way to recover a copy.
+
 1. After a crash, open any project with the same settings file. Even a project with a syntax error can show **File → Recover backup**. Select a saved version by file, age and revision, enter an unused path such as `recovered.veltopack` and choose **Save recovered copy**. Open the copy separately when ready. Recovery leaves the current project, Source draft, selection and undo history in place.
 2. In the API, use the backup `id` from `list_backups` and the **current session revision** from `get`. The backup revision identifies the saved version. Relative paths start in the active project folder. Choose an existing directory outside the backup store. Original paths, existing files, parent traversal, links and file streams are refused. Stale revisions return `conflict`. A damaged source or missing or corrupt resource prevents publication.
 3. **Settings → General → Automatic backups** controls the interval and number of copies. Select **Apply backup settings** to save. The equivalent `set_settings` argument is `{"backups":{"enabled":true,"interval_seconds":300,"keep":10}}`. These defaults apply when omitted. The interval accepts 1–86400 seconds and the count accepts 1–100. Disabling automatic backups leaves existing copies available.
@@ -799,12 +820,12 @@ Prepare each source, then select complete media placements on one track. In **In
 
 - **Selection.** Use distinct placement UIDs and an enclosing half-open beat range. The file includes gaps, overlaps and local clip edits. It excludes other placements, track processing, routing, mute, solo and master gain. Partial clips, offline sources, unsupported processing, unknown clip extensions and shared curve bindings on selected clips prevent submission. Normal transaction limits apply.
 - **Output.** Choose 44100, 48000 (default) or 96000 Hz. The new stereo 32-bit float WAV must fit the 256 MiB preparation limit. Use a new path without `..`. The engine keeps the original files and references.
-- **Result.** Match the job ID in `status.exports`. `completed` confirms the external WAV. Check `consolidation.committed_revision`, `media_id` and `clip_uid` for a successful package replacement. The engine saves pending changes, prepares an embedded copy and keeps the original sources. One undo restores the placements. On a conflict the WAV can survive without an edit. Read `consolidation.error`, refresh the selection and use a fresh destination. Cancel with `cancel_export` before publication.
+- **Result.** Match the job ID in `status.exports`. `completed` confirms the external WAV. Check `consolidation.committed_revision`, `media_id` and `clip_uid` to confirm the placements were replaced. The engine prepares an embedded copy and keeps the original sources. Direct sessions also save pending changes. In managed sessions, commit your draft separately. One undo restores the placements. On a conflict the WAV can survive without an edit. Read `consolidation.error`, refresh the selection and use a fresh destination. Cancel with `cancel_export` before publication.
 - **Trusted scripts.** Invoke `velto.consolidate` alone, outside previews and transactions. It requires `actions.invoke`, `project.read`, `project.write`, `media.read`, `files.read`, `files.write` and `exports.write`. The script task returns `export_jobs`. The [JavaScript client](javascript.md) exposes the same operation.
 
 ### Freeze and thaw an instrument track
 
-Choose **Inspector → Freeze track** on a built-in instrument track. Follow the job in **File → Export audio**. Success saves the package, including other pending edits, and prepares the generated WAV automatically. The WAV travels inside the package even in symbolic link mode. This requires no media directory grant for the generated file. Reading other external media still requires permission.
+Choose **Inspector → Freeze track** on a built-in instrument track. Follow the job in **File → Export audio**. Success prepares the generated WAV automatically. Direct sessions also save the package, including other pending edits. In managed sessions, commit your draft separately. The WAV travels inside the package even in symbolic link mode. This requires no media directory grant for the generated file. Reading other external media still requires permission.
 
 ```json
 {"op":"freeze_track","revision":7,"track":"keys"}
@@ -858,7 +879,7 @@ if ($read.result.error) { throw $read.result.error }
 - **Concurrent writes.** Submit all edits to the same engine. The last disk check and the rename are separate operations. Keep other tools out of the private workspace. If the outer package changes, preserve both versions and follow [package recovery](project-packages.md).
 - **Hot reload.** The engine watches the private working text about every 100 ms. After two matching reads it checks the file again. This can detect same-size changes and replacements. It removes a leading UTF-8 BOM on read and writes changed text without a BOM. The outer `.veltopack` is a binary archive. Never write plain text to it.
 - **Recovery.** Check `document.error`. A syntax error updates `source` but keeps the last valid `project`, or `null` if none has loaded. Repair the draft in **Source** or use `apply` or `replace` to produce valid source. Until then, `set_tempo` and `set_track` fail. A read error leaves the previous source in place and blocks all project writes through the API. Restore a readable file, wait for reload, then fetch `source` again.
-- **Session state.** All clients share an in-memory undo history of up to 20 previous valid versions. Saving identical text leaves the revision and history unchanged. An accepted external change, including a read or syntax error, advances the revision and clears undo and redo. Restarting the engine resets the playhead, selection, and history. Saved project edits remain on disk.
+- **Session state.** Direct clients share an in-memory undo history of up to 20 previous valid versions. Managed sessions keep separate history for each Actor. Saving identical text leaves the revision and history unchanged. An accepted external change, including a read or syntax error, advances the revision and clears undo and redo. Restarting the engine resets the playhead, selection, and history. Saved project edits remain on disk.
 
 ### Read an undo or redo result
 
@@ -866,7 +887,7 @@ Send `undo`, `redo` or `undo_change` with the current project `revision`. These 
 
 - `id` is the original edit’s creation revision. Undo and redo keep this ID. `redo` is true only for a redo. For example, undoing a tempo change made at revision 8 can return `{"id":8,"redo":false,"edit":{"operation":"set_tempo","targets":[],"tempo":132.0}}`. The tempo describes the original change. Read the project for the restored value.
 - `edit.operation` identifies the edit. `edit.targets` samples up to four object or parameter addresses. Optional `count` counts commands in a batch. A mixed batch can list up to four distinct `operations` in request order. Optional `start` and `end` describe a position or half-open interval in zero-based project beats. `tempo` is in quarter notes per minute.
-- `undo_change` describes the original transaction with `redo: false` and records the inverse as a new project edit. Use `list_changes` to check dependencies. In [managed sessions](collaboration.md), selective undo requires `undo`, `edit` and access to the affected scope. Targeting another actor also requires `manage`. Global undo and redo require unrestricted scope with `undo`, `edit` and `structure`.
+- `undo_change` describes the original transaction with `redo: false` and records the inverse as a new project edit. Use `list_changes` to check dependencies. In [managed sessions](collaboration.md), undo, redo and selective undo operate on your own draft and require `undo`, `edit` and current access to the affected scope. None publishes a change.
 
 If a purge removed an intermediate snapshot, `edit.operation` can be `restore_snapshot` because the step spans several edits. An empty stack returns `No history available.` The desktop suppresses repeats at the same revision until an undo or redo succeeds. On a revision conflict, refresh the project and check the next step before retrying.
 
