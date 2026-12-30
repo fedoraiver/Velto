@@ -27,7 +27,7 @@
 {"name":"open_session","arguments":{"project":"C:\\Music\\Drafts\\Duo.veltopack","desktop":false,"create":true,"claim_owner":true}}
 ```
 
-核对 `result.project`、`result.session_id` 和 `reused: false`。只有显式申领并成功独占新建文件时，才会在 `result.credential` 中返回所有者的持久凭据，且只返回一次。本例中，管理器向新引擎传入 `--create` 和 `--claim-owner`。常规新建、打开已有文件或复用会话都不会发放所有者凭据。若未收到回复，请用 `list_sessions` 核对会话并通过桌面端授权。重试无法找回凭据。
+核对 `result.project`、`result.session_id` 和 `reused: false`。只有显式申领并成功独占新建工程时，才会在 `result.credential` 中返回所有者的持久凭据。管理器向新引擎传入 `--create` 和 `--claim-owner`。请在收到凭据时立即将其存放在安全位置。若未收到回复，可用 `list_sessions` 确认会话是否存在。重试无法找回凭据。若已成功申领所有权，打开桌面端也无法取回这份权限。
 
 **已有工程。** 请用工程包副本练习，先关闭正在编辑该副本的普通会话。向 `open_session` 传入副本的绝对路径和 `desktop: true`，或用 `list_sessions` 查找已有会话。管理器会分配端口。在**设置 → 会话**中核对外层工程包路径，选择**复制会话 ID**。
 
@@ -39,7 +39,7 @@
 
 在两个客户端中分别用 `{}` 调用 `list_sessions`。在 `result.sessions` 中核对完整路径，将 `SESSION` 替换成对应行的 `session_id`。保持各自的桥接进程运行。每个进程为绑定的每个会话保留一个套接字。即使只打开了一个工程，通过桥接进程调用工程操作也要带上 `session_id`。
 
-1. 在 A 中调用 `bind_session`，传入 `session_id`、非空显示名称 `actor`（如 `Producer`）和新建时私下收到的 `credential`。确认返回 `role: "owner"`。打开会话后仍需绑定 A。对于已有工程，使用 A 保存的凭据，或省略凭据以新的查看者身份加入，再请桌面端授权。
+1. 在 A 中调用 `bind_session`，传入 `session_id`、非空显示名称 `actor`（如 `Producer`）和新建时私下收到的 `credential`。确认返回 `role: "owner"`。打开会话后仍需绑定 A。对于已有工程，使用 A 保存的凭据，或省略凭据以新的查看者身份加入，再请具有全工程 `manage` 能力的参与者授权。
 2. 在 B 中绑定时省略凭据，妥善保存新发的凭据。绑定或调整权限后刷新 `tools/list`。用 `show_session` 打开桌面窗口或将其切到前台。
 
 ```jsonl
@@ -62,11 +62,14 @@
 
 ## 3. 授权并跟随选择
 
-在**设置 → 会话**中刷新参与者，核对 B 的 `actor_id`。选择**编辑权限 → 贡献者 → 指定轨道**，只勾选 `keys`，然后应用权限。使用已有工程时，也请给 A 所需的权限。轨道 ID 如有不同，请以 `get` 返回的实际 ID 为准。如果 A 拥有全工程的 `manage` 和准备授予的各项能力，也可以这样为 B 授权。
+**由 A 申领所有权的新工程。** 在 A 中刷新 `list_participants`，等到 `actor_id` 为 `desktop` 的查看者出现，核对 B 的 `actor_id` 并替换下方的 `B_ACTOR_ID`。第一条调用允许 B 在 `keys` 轨道上工作。第二条只授予桌面端审核提案和保存工程包所需的全工程能力。授权仍由 A 独自管理。
 
-```json
+```jsonl
 {"name":"set_participant","arguments":{"session_id":"SESSION","actor_id":"B_ACTOR_ID","role":"contributor","tracks":["keys"]}}
+{"name":"set_participant","arguments":{"session_id":"SESSION","actor_id":"desktop","role":"owner","tracks":[],"capabilities":["review","edit","files"]}}
 ```
+
+**已有工程。** 更改权限前先核对已有授权。轨道 ID 以 `get` 的返回值为准。请有管理权限的参与者为各方授权，让 A 编辑增益、B 在 `keys` 轨道上参与创作、桌面端审核并保存。若桌面端具有相应的管理权限，可在**设置 → 会话 → 编辑权限 → 贡献者 → 指定轨道**中为 B 授权。
 
 | 角色 | 默认能力 |
 | --- | --- |
@@ -77,11 +80,13 @@
 | `viewer` | 可读取工程，没有表中列出的任何能力。 |
 | `revoked` | 无权访问工程。已有连接失去访问权限，撤权期间无法用该凭据绑定。 |
 
-每次授权都会替换该身份所有连接的原有授权。省略 `capabilities` 时使用角色默认能力。显式列表只能缩小范围。例如，在 B 的授权中加上 `"capabilities":["propose"]`，B 就能提交提案，但不能直接编辑或撤销。`"capabilities":[]` 会移除全部能力。继续本例前请恢复角色默认能力。
+每次授权都会替换该身份所有连接的原有授权。省略 `capabilities` 时使用角色默认能力。显式列表只能缩小范围。例如，在 B 的授权中加上 `"capabilities":["propose"]`，B 就能提交提案，但不能直接编辑或撤销。`"capabilities":[]` 会移除全部能力。仅在 A 申领所有权的新工程中，才为桌面端使用上面显式列出的能力。请保留 B 的贡献者默认能力。对于已有工程，请保留审核、保存和管理所需的原有授权。
 
 **贡献者必须明确指定至少一个轨道 ID。** 对其他角色，省略 `tracks` 或传入 `[]` 表示全工程范围。要限制操作范围，请列出互不重复的现有轨道 ID。参与者仍可读取工程中的其他内容。引擎会检查直接命令和批量操作中的每项编辑。修改共享音型时，授权范围必须覆盖所有使用该音型的轨道。删除最后一条获准操作的轨道后，该身份会降为查看者。重建轨道不会恢复授权。
 
-添加轨道除了需要 `edit` 能力，还要求全工程范围和 `structure` 能力。授权需要全工程的 `manage` 能力，且只能授予自己拥有的能力。要撤销访问权限，请调用 `set_participant`，传入原来的 `actor_id` 和 `role: "revoked"`。桌面端通过私有管道验证身份，`actor_id` 为 `desktop`，初始角色是所有者。你也可以限制或撤销桌面端的权限。请至少保留一名拥有全工程 `manage` 能力的所有者。
+添加轨道需要全工程的 `edit` 和 `structure` 能力。授权需要全工程的 `manage` 能力，且只能授予自己拥有的能力。要撤销访问权限，请调用 `set_participant`，传入原来的 `actor_id` 和 `role: "revoked"`。请至少保留一名拥有全工程 `manage` 能力的所有者。
+
+桌面端通过私有管道验证身份，`actor_id` 为 `desktop`。首次接入时，如果已有具备全工程 `manage` 能力的所有者，即使该所有者离线，桌面端也会以查看者身份加入。否则，桌面端初始角色为所有者。重新连接时，桌面端沿用已保存的授权，包括权限限制或撤权状态。
 
 即使是所有者，操作文件、插件、设备或控制播放时也必须满足本机的独立要求。外部素材目录授权、单独审批、设备归属和仅限桌面端的操作限制仍然有效。管理工程包内自行生成的素材无需额外通过 CLI 授权目录。
 
@@ -149,4 +154,4 @@
 
 **本机会话管理器。** 使用 `velto manage open_session`，或向同一构建版本的 `velto-engine.exe --manage` 发送一行 JSON。请将 `project` 设为 `.veltopack` 绝对路径，并提供布尔值 `desktop`。默认 `create: false` 打开已有工程包，`create: true` 只新建工程包。在 `settings` 和 `media_dirs` 中使用本机设置文件和获准访问的媒体目录的绝对路径。媒体目录列表不同或明确指定不同的设置文件时，无法复用会话。用 `show_session` 返回正在运行的窗口。
 
-**直连 WebSocket。** 使用已核对的会话行中的端口连接 `ws://127.0.0.1:PORT/v1`。发送凭据前，在同一个套接字上发送 `{"op":"describe"}`，核对 `result.session_id` 和 `result.project` 是否均与会话行一致。如有不符，请停止。受管 CLI 和 MCP 桥在带凭据绑定时会执行这项检查。发送 `bind_session` 时带上会话 ID，随后直发引擎的请求省略路由字段 `session_id`。 在 Windows 上，CLI 和 MCP 桥还会在每次受管绑定前核对已建立的回环连接两端及管理器所列的服务端进程 ID。
+**直连 WebSocket。** 使用已核对的会话行中的端口连接 `ws://127.0.0.1:PORT/v1`。发送凭据前，在同一个套接字上发送 `{"op":"describe"}`，核对 `result.session_id` 和 `result.project` 是否均与会话行一致。如有不符，请停止。发送 `bind_session` 时带上会话 ID，随后直发引擎的请求省略路由字段 `session_id`。受管 CLI 和 MCP 桥在带凭据绑定时会执行 `describe` 检查。在 Windows 上，它们还会在每次受管绑定前核对已建立的回环连接两端，并确认服务端进程 ID 与管理器所列的一致。

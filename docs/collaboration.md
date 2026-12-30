@@ -27,7 +27,7 @@ Here A explicitly requests the Owner credential for a new headless session.
 {"name":"open_session","arguments":{"project":"C:\\Music\\Drafts\\Duo.veltopack","desktop":false,"create":true,"claim_owner":true}}
 ```
 
-Check `result.project`, `result.session_id` and `reused: false`. Only successful exclusive creation with this explicit claim returns a one-time copy of the Owner's persistent `result.credential`. In this example the Manager passes `--create` and `--claim-owner` to the new engine. Ordinary creation, opening an existing file and reusing a session never issue an Owner credential. If the response is lost, check `list_sessions` and use the desktop to grant access. Retrying cannot recover the secret.
+Check `result.project`, `result.session_id` and `reused: false`. Only an explicit claim on successful exclusive creation returns the Owner's persistent `result.credential`. The Manager passes `--create` and `--claim-owner` to the new engine. Save the credential privately when it appears. If the reply is lost, `list_sessions` can confirm whether the session exists. Retrying cannot retrieve the credential. If ownership was claimed, opening the desktop cannot recover that access.
 
 **Existing project.** Use a disposable package copy. Close any ordinary session editing that copy first. Call `open_session` with its absolute path and `desktop: true`, or find an existing session with `list_sessions`. The Manager assigns the port. In **Settings → Sessions**, verify the outer package path and choose **Copy session ID**.
 
@@ -39,7 +39,7 @@ Check `result.project`, `result.session_id` and `reused: false`. Only successful
 
 Run `list_sessions` with `{}` in each client. Match the full path in `result.sessions` and replace `SESSION` with that row's `session_id`. Keep each bridge running. It holds one socket per bound session. Include `session_id` on every routed project call, even when only one project is open.
 
-1. In A, call `bind_session` with `session_id`, a nonempty `actor` such as `Producer` and the private `credential` from creation. Check for `role: "owner"`. Opening a session alone does not bind A. For an existing project, use A's saved credential or omit it to join as a new Viewer and ask the desktop for access.
+1. In A, call `bind_session` with `session_id`, a nonempty `actor` such as `Producer` and the private `credential` from creation. Check for `role: "owner"`. Opening a session alone does not bind A. For an existing project, use A's saved credential or omit it to join as a new Viewer and request access from a participant with project-wide `manage`.
 2. In B, bind without a credential. Save the newly issued credential privately. Refresh `tools/list` after binding or changing access. Use `show_session` to open or focus the desktop.
 
 ```jsonl
@@ -62,11 +62,14 @@ Without a credential, every bind creates a new Viewer and returns a random crede
 
 ## 3. Grant access and follow a selection
 
-In **Settings → Sessions**, refresh participants and match B's `actor_id`. Choose **Edit access → Contributor → Selected tracks**, select only `keys` and apply. On an existing project grant A the required access too. Use actual track IDs from `get` if they differ. If A has project-wide `manage` and the capabilities being granted, it can make the same change for B.
+**New project claimed by A.** In A, refresh `list_participants`. Wait for `actor_id: "desktop"` to appear as a Viewer and verify B's `actor_id`. Replace `B_ACTOR_ID` below. The first call lets B work on `keys`. The second gives the desktop only the project-wide capabilities needed to review proposals and save the package. A keeps sole control of grants.
 
-```json
+```jsonl
 {"name":"set_participant","arguments":{"session_id":"SESSION","actor_id":"B_ACTOR_ID","role":"contributor","tracks":["keys"]}}
+{"name":"set_participant","arguments":{"session_id":"SESSION","actor_id":"desktop","role":"owner","tracks":[],"capabilities":["review","edit","files"]}}
 ```
+
+**Existing project.** Check current grants before replacing any of them. Use actual track IDs from `get`. Ask an authorized participant to give A access to edit the gain, B access to contribute on `keys` and the desktop access to review and save. A desktop with the necessary management rights can grant B access under **Settings → Sessions → Edit access → Contributor → Selected tracks**.
 
 | Role | Default capabilities |
 | --- | --- |
@@ -77,11 +80,13 @@ In **Settings → Sessions**, refresh participants and match B's `actor_id`. Cho
 | `viewer` | Read access without any of the listed capabilities. |
 | `revoked` | No project access. Existing connections lose access and the credential cannot bind while revoked. |
 
-Each grant replaces the previous one for all connections of that actor. Omit `capabilities` for the role defaults. An explicit list can only narrow them. For example, adding `"capabilities":["propose"]` to B's grant permits proposals but removes direct edits and undo. `"capabilities":[]` removes every capability. Restore the defaults for this walkthrough.
+Each grant replaces the previous one for all connections of that actor. Omit `capabilities` for the role defaults. An explicit list can only narrow them. For example, adding `"capabilities":["propose"]` to B's grant permits proposals but removes direct edits and undo. `"capabilities":[]` removes every capability. Only use the desktop's explicit list above for the new project claimed by A. Keep B's Contributor defaults. On an existing project, preserve any grants needed for review, saving and management.
 
 **A Contributor needs at least one explicit track ID.** For other roles, omitting `tracks` or sending `[]` gives project-wide scope. Use unique existing track IDs to limit operations. Participants can still read the rest of the project. Direct commands and edits inside batches are checked. A shared pattern change must cover every track using it. Removing the last authorized track reduces the actor to Viewer. Recreating the track does not restore the grant.
 
-Adding a track requires project-wide scope and `structure` in addition to `edit`. Granting access requires project-wide `manage`, and you can only grant capabilities you hold. To withdraw access, call `set_participant` with the same `actor_id` and `role: "revoked"`. The desktop authenticates through a private pipe with `actor_id` set to `desktop` and starts as an Owner. You can restrict or revoke it too. Keep at least one project-wide Owner with `manage`.
+Adding a track requires project-wide `edit` and `structure`. Granting access requires project-wide `manage`, and you can only grant capabilities you hold. To withdraw access, call `set_participant` with the same `actor_id` and `role: "revoked"`. Keep at least one project-wide Owner with `manage`.
+
+The desktop authenticates through a private pipe as `desktop`. On its first connection, it joins as a Viewer if a project-wide Owner with `manage` already exists, even when that Owner is offline. Otherwise it starts as an Owner. On reconnect it retains its stored grant, including any restrictions or revocation.
 
 Even an Owner must meet the separate local requirements for files, plug-ins, devices and transport. Directory grants for external media, approvals, device ownership and desktop-only operations still apply. Managing media generated inside the package needs no additional CLI directory grant.
 
@@ -149,4 +154,4 @@ The engine checks the affected objects, current scope and original package befor
 
 **Local Manager.** Use `velto manage open_session` or send one JSON line to the matching `velto-engine.exe --manage`. Set `project` to an absolute `.veltopack` path and supply a Boolean `desktop`. The default `create: false` opens an existing package. Use `create: true` only for a new package. Local settings and approved media directories use absolute paths in `settings` and `media_dirs`. A different media directory list or explicitly different settings file prevents reuse. Use `show_session` to return to the running window.
 
-**Direct WebSocket.** Connect to `ws://127.0.0.1:PORT/v1` using the verified session row. Before sending a credential, send `{"op":"describe"}` on that same socket and match both `result.session_id` and `result.project` to the row. Stop on mismatch. The managed CLI and MCP bridge perform this check for credential binds. Send `bind_session` with the session ID. Subsequent direct engine requests omit the routing field `session_id`. Before any managed bind, the Windows CLI and MCP bridge also check that both endpoints of the established loopback connection match the server process ID in the Manager row.
+**Direct WebSocket.** Connect to `ws://127.0.0.1:PORT/v1` using the verified session row. Before sending a credential, send `{"op":"describe"}` on that same socket and match both `result.session_id` and `result.project` to the row. Stop on mismatch. Send `bind_session` with the session ID. Subsequent direct engine requests omit the routing field `session_id`. The managed CLI and MCP bridge perform the `describe` check for credential binds. On Windows they also verify both endpoints of the established loopback connection and the server PID against the Manager row before every managed bind.
