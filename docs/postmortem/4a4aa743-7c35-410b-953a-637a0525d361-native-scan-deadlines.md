@@ -14,6 +14,6 @@ The new policy gives a scan 30 seconds and an explicitly requested retry of a ti
 
 ## Checks and limits
 
-[Metadata tests](../../engine/src/plugins/tests/scan_reports.rs) cover the reported distribution, incomplete progress, different exits, isolated cache reloads and cancellation racing a commit. [UI tests](../../ui/src/plugins/scan/tests.rs) cover manual cancellation, stale replies and retry selection. Targeted formatting and whitespace checks passed. The tests were written but not run in this worktree. Native startup, process termination and the four affected modules remain unverified.
+[Metadata tests](../../engine/src/plugins/tests/scan_reports.rs) cover the reported distribution, incomplete progress, different exits, isolated cache reloads and cancellation racing a commit. [UI tests](../../ui/src/plugins/scan/tests.rs) cover manual cancellation, stale replies and retry selection. Targeted formatting and whitespace checks passed. The integrated engine and UI simulations passed. An initial UI run exposed a clipped manual cancel button. Placing it first on a separate progress row made the control reachable. Native startup, process termination and the four affected modules remain unverified.
 
 See also [Desktop scan permissions](4339c307-08ea-4a58-b750-e8dd5bd27450-desktop-plugin-confirmations.md).

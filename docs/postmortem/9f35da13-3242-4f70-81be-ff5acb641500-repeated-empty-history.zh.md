@@ -18,4 +18,4 @@
 
 ## 检查和限制
 
-[通知测试](../../ui/src/notifications/tests.rs)包含 `empty_history_is_quiet_until_progress_and_other_errors_still_surface` 和 `confirmed_history_reaches_messages_and_origin_bubble_once`。[会话测试](../../engine/src/session/history/tests.rs)覆盖栈项移动、保存失败、选择性撤销和向已验证桌面端交付结果。静态检查确认两条响应路径都只调用一次通知。测试为隔离执行而编写，未在此工作树运行。原生窗口行为仍未验证。
+[通知测试](../../ui/src/notifications/tests.rs)包含 `empty_history_is_quiet_until_progress_and_other_errors_still_surface` 和 `confirmed_history_reaches_messages_and_origin_bubble_once`。[会话测试](../../engine/src/session/history/tests.rs)覆盖栈项移动、保存失败、选择性撤销和向已验证桌面端交付结果。静态检查确认两条响应路径都只调用一次通知。隔离会话和桌面通知测试已通过。原生窗口行为仍未验证。

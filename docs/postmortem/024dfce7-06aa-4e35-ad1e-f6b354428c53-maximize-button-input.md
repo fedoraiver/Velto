@@ -14,6 +14,6 @@ Keep the button in `HTCLIENT`. Use one egui response for feedback and the maximi
 
 ## Verification and limits
 
-Use `settings_stays_open_while_maximize_highlights_and_toggles_once_on_release` and `native_frame_keeps_settings_and_title_without_duplicate_caption_controls` in [title bar tests](../../ui/src/titlebar/tests.rs). Check both frame fallbacks and DPI changes in [window frame tests](../../ui/src/window_frame/tests.rs). These simulations cannot establish which frame was active on the reported machine. An actual system caption can still show Snap. Verify Windows 11, mixed-DPI monitors and the physical click separately.
+Use `settings_stays_open_while_maximize_highlights_and_toggles_once_on_release` and `native_frame_keeps_settings_and_title_without_duplicate_caption_controls` in [title bar tests](../../ui/src/titlebar/tests.rs). Check both frame fallbacks and DPI changes in [window frame tests](../../ui/src/window_frame/tests.rs). The focused title bar and frame simulations passed. They cannot establish which frame was active on the reported machine. An actual system caption can still show Snap. Verify Windows 11, mixed-DPI monitors and the physical click separately.
 
 Source · [Title bar](../../ui/src/titlebar.rs) · [Windows hit testing](../../ui/src/window_frame/windows.rs)

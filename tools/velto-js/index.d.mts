@@ -197,6 +197,8 @@ export interface Status {
   clip: string | null;
   can_undo: boolean;
   can_redo: boolean;
+  undo_id: number | null;
+  redo_id: number | null;
   audio_error: string | null;
   export: { path: string; frames: number; written: number; done: boolean; error: string | null } | null;
 }
@@ -894,7 +896,12 @@ type RoutingEdit = { op: "edit_routing"; track: string } & (
 );
 type Processor = { format?: PluginFormat; class_id: string; fingerprint?: string };
 type DevicePlacement = { track: string; position?: number };
+export interface EditorMetrics {
+  width: number; height: number; dpi: number; scale: number;
+  scale_status: "unrequested" | "applied" | "unsupported" | "error";
+}
 interface EditorStatus {
+  editor_metrics: EditorMetrics | null;
   editor_open: boolean; editor_focused: boolean; text_input: boolean;
   can_auto_save: boolean; auto_save: boolean; auto_save_error: string | null;
 }
@@ -978,6 +985,7 @@ export interface PluginDevices {
   project_id: string;
   revision: number;
   editors: Record<string, EditorStatus & {
+    placement_pending: boolean; placement_error: string | null;
     generation: number; pending: boolean; auto_save_pending: boolean; error: string | null;
   }>;
   devices: (PluginDevice & {
@@ -1034,6 +1042,16 @@ export type Edit =
       length?: number; velocity?: number; grid?: number;
     };
 
+export interface HistoryReceipt {
+  id: number;
+  redo: boolean;
+  edit: {
+    operation: string; targets: string[]; count?: number; operations?: string[];
+    start?: number; end?: number; tempo?: number;
+  };
+}
+interface SourceDraft { source: string; version: number }
+interface SourceRange { start: number; end: number }
 export interface Session {
   revision: number;
   status: Status;
@@ -1321,6 +1339,20 @@ export interface VeltoClient {
   /** Disconnect only this client without requesting a managed session shutdown. */
   close(): void;
   get(): Promise<Snapshot>;
+  /** Full, read-only snapshots. All ranges and offsets count UTF-8 bytes. */
+  sourceLanguage(request: { method: "initialize" }): Promise<{
+    protocol: number; sync: "full"; offset_encoding: "utf-8"; line_base: 1;
+    max_bytes: number; max_line_bytes: number; methods: string[];
+  }>;
+  sourceLanguage(request: SourceDraft & { method: "open" | "change" | "diagnostics" }): Promise<{
+    version: number; diagnostics: (SourceRange & { line: number; message: string })[];
+  }>;
+  sourceLanguage(request: SourceDraft & { method: "completion"; offset: number }): Promise<{
+    version: number; items: (SourceRange & { text: string })[];
+  }>;
+  sourceLanguage(request: SourceDraft & { method: "hover"; offset: number }): Promise<{
+    version: number; hover: (SourceRange & { signature: string; declaration_line: number | null }) | null;
+  }>;
   describe(): Promise<{ version: number; tools: Tool[]; extensions: Tool[] }>;
   status(): Promise<Session & { build: BuildInfo; engine_pid: number }>;
   select(track: string, clip?: string): Promise<Session>;
@@ -1448,10 +1480,10 @@ export interface VeltoClient {
   listProposals(): Promise<{ revision: number; proposals: Proposal[] }>;
   listChanges(): Promise<{ revision: number; changes: TransactionChange[] }>;
   undoChange(revision: number, options?: { transaction_id?: string; actor?: string }): Promise<Session & {
-    undone: string;
+    undone: string; history: HistoryReceipt;
   }>;
-  undo(revision: number): Promise<Session>;
-  redo(revision: number): Promise<Session>;
+  undo(revision: number): Promise<Session & { history: HistoryReceipt }>;
+  redo(revision: number): Promise<Session & { history: HistoryReceipt }>;
 
   subscribeEvents(options?: {
     topics?: readonly Topic[]; exclude_origin?: string; min_interval_ms?: number;
@@ -1463,7 +1495,7 @@ export interface VeltoClient {
 }
 
 export type ParticipantClient = Pick<VeltoClient,
-  "close" | "describe" | "status" | "listCapabilities" | "getContext" | "query" |
+  "close" | "describe" | "status" | "sourceLanguage" | "listCapabilities" | "getContext" | "query" |
   "getParameter" | "convertTime" | "select" | "editClip" | "editTrack" | "editNote" | "setTempo" | "editTimeMap" |
   "setParameter" | "previewTransaction" | "transaction" | "mergeTransaction" |
   "proposeTransaction" | "listProposals" | "listChanges" | "undoChange"

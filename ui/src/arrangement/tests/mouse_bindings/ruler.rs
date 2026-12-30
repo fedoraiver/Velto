@@ -55,6 +55,8 @@ fn ruler_loop_only_explains_disabled_deselect_and_resets_only_on_request() {
         assert_eq!(h.frame(vec![Event::PointerMoved(disabled)]), None);
         assert_eq!(h.click(disabled, Primary, Modifiers::NONE), None);
         if !h.menu_open {
+            // Let the dismissed popup leave the hit-test layer before reopening it.
+            assert_eq!(h.frame(vec![Event::PointerMoved(at)]), None);
             assert_eq!(h.click(at, Secondary, Modifiers::NONE), None);
         }
         assert_eq!(

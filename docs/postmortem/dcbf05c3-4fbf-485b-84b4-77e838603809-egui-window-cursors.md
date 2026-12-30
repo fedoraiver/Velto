@@ -14,7 +14,7 @@ Use the move shape while dragging an egui title. Recheck the `__title_click` res
 
 ## Checks and limits
 
-Static inspection against egui 0.36.2 confirmed the icon and capture paths. Targeted formatting and whitespace checks passed. The following in-memory checks were added but have not run here. Native frame behavior, vendor editors and platform cursor composition remain unverified.
+Static inspection against egui 0.36.2 confirmed the icon and capture paths. Targeted formatting and whitespace checks passed. The following in-memory checks passed after integration. Native frame behavior, vendor editors and platform cursor composition remain unverified.
 
 - [Cursor tests](../../ui/src/cursor/tests.rs) cover `drag_value_uses_stretch_at_limits_and_during_capture`, `floating_window_title_and_edges_use_distinct_theme_shapes` and `diagonal_stretch_rotates_custom_lines_and_hotspots_before_caching`.
 - [Wrapper tests](../../ui/src/wrapper/frame/tests.rs) cover `wrapper_move_corners_and_docks_use_themed_cursors`.

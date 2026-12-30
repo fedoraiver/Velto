@@ -20,6 +20,6 @@ The [return logic](../../ui/src/layout/return_tabs.rs) assigns a group ID on fir
 
 Static inspection confirmed that closing the window reaches `Op::Return` and that the new test compares the resulting workspace with an explicit insertion at index 3. The [layout tests](../../ui/src/layout/return_tabs/tests.rs) cover every editor slot, moved neighbors, collapsed groups, all detach and return orders for three adjacent windows, and a custom panel in different saved layouts. The [custom panel test](../../ui/src/custom_panels/tests.rs) checks deletion with both visible and hidden windows.
 
-Targeted formatting, whitespace and bilingual document checks passed. Compilation, the Rust tests, simulated egui input and interactive verification remain pending.
+Targeted formatting, whitespace and bilingual document checks passed. The Rust layout tests and simulated egui input passed. Interactive verification remains pending.
 
 Related case · [Steps cannot be dropped before Mixer](09150808-cbe5-489b-9336-c74efafe7155-tab-insertion-index.md)

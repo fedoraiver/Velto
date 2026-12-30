@@ -84,7 +84,7 @@ mod tests {
             ctx.run_ui(input, |ui| {
                 geometry.begin();
                 ui.style_mut().animation_time = 0.;
-                let id = ui.make_persistent_id(("native-editor", "fx"));
+                let id = ui.make_persistent_id(egui::IdSalt::new(("native-editor", "fx")));
                 if frame == 3 {
                     let mut state = egui::scroll_area::State::load(&ctx, id).unwrap();
                     state.offset = vec2(100., 50.);

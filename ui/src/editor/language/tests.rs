@@ -90,9 +90,10 @@ fn raw_diagnostics_coalesce_and_ignore_stale_results() {
         ..Default::default()
     };
     draft.update(&doc);
-    let _ = ctx.run_ui(RawInput::default(), |ui| {
+    ctx.run_ui(RawInput::default(), |ui| {
         assert!(draft.draw(ui, &doc, false, &Theme::default()).is_none());
-    });
+    })
+    .drop_without_applying_deltas();
     draft.language.changed_at = None;
     let (first, open) = draft.language_request().unwrap();
     assert_eq!(open["method"], "open");

@@ -16,4 +16,4 @@ The menu checked for a clip ID or a marquee. The mouse resolver could still rese
 
 ## Verification and limits
 
-Static checks confirmed separate command paths and unchanged factory bindings. Targeted formatting and whitespace checks passed. The [in-memory ruler tests](../../ui/src/arrangement/tests/mouse_bindings/ruler.rs) cover the section strip, loop-only state, independent rebinding, a simulated status change while the menu is open and cross-track selection. Compilation, execution of the egui tests, live clients and native pointer input remain unverified in this worktree.
+Static checks confirmed separate command paths and unchanged factory bindings. Targeted formatting and whitespace checks passed. The [in-memory ruler tests](../../ui/src/arrangement/tests/mouse_bindings/ruler.rs) cover the section strip, loop-only state, independent rebinding, a simulated status change while the menu is open and cross-track selection. The egui tests passed after integration. Live clients and native pointer input remain unverified.

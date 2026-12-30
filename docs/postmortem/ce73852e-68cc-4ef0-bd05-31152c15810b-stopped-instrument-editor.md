@@ -18,6 +18,6 @@ The [callback’s frame budget](../../engine/src/audio/drain.rs) covers path lat
 
 ## Verification and limits
 
-Isolated Rust metadata tests covered a quick tap, captured hold, release, lost capture, timeout, path latency, tail overlap and idle release in the pointer, drain and report code. The Windows observer passed a metadata-only type check. The additional checks `editor_preview_requires_an_approved_current_instrument` and `editor_preview_holds_the_project_clock_across_delayed_stages` in the [host](../../engine/src/plugins/host/tests.rs) and [clock](../../engine/src/audio/graph/hosted.rs) tests await workspace compilation.
+Isolated Rust metadata tests covered a quick tap, captured hold, release, lost capture, timeout, path latency, tail overlap and idle release in the pointer, drain and report code. The Windows observer passed a metadata-only type check. The additional checks `editor_preview_requires_an_approved_current_instrument` and `editor_preview_holds_the_project_clock_across_delayed_stages` in the [host](../../engine/src/plugins/host/tests.rs) and [clock](../../engine/src/audio/graph/hosted.rs) tests passed in the integrated workspace.
 
 No real window messages, device, plug-in, processing block or audio output were exercised. A vendor window on another thread or an editor that handles input outside this mouse path may need separate investigation. A working host keyboard alone cannot confirm internal audition support or rule out a different output bus.

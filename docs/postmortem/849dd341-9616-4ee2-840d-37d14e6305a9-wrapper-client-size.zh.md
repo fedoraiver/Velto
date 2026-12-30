@@ -19,6 +19,6 @@
 - [窗框模拟用例](../../ui/src/wrapper/frame/tests.rs)覆盖重新打开、DPI、工具栏换行、手动调整大小和较小的工作区。[视口模拟用例](../../ui/src/wrapper/native.rs)检查两个方向的滚动偏移和滚动条所需的空间。
 - [工作进程模拟用例](../../engine/src/plugins/host/worker/surface.rs) · `scrolling_moves_the_full_popup_and_clips_in_client_pixels` 检查负坐标显示器以及客户区缩小后过期的偏移。[IPC 模拟用例](../../engine/src/plugins/host/ipc/tests.rs)检查测量数据仅来自已获准且打开的视图。
 
-静态核对追踪了客户区尺寸从工作进程到浮窗的传递路径。定向格式和空白检查通过。模拟用例已加入，留待集成构建运行。此次尚未验证真实 Windows 窗口尺寸、指针命中及跨显示器变化。
+静态核对追踪了客户区尺寸从工作进程到浮窗的传递路径。定向格式和空白检查通过。联编后的窗框、视口、工作进程和 IPC 模拟均已通过。此次尚未验证真实 Windows 窗口尺寸、指针命中及跨显示器变化。
 
 相关问题 · [原生编辑器无法跟随 Wrapper 独立缩放](8148f051-07ed-4212-a1a9-1b42e6683647-native-wrapper-zoom.zh.md) · [恢复布局后浮动面板的标题栏仍在旧位置](1c961ee9-bd8e-4a4a-a839-9c27cafa9ad2-cached-title-position.zh.md)

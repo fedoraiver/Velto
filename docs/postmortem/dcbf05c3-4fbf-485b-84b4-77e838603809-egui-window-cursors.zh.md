@@ -14,7 +14,7 @@
 
 ## 验证与限制
 
-静态核对 egui 0.36.2 源码，确认了图标和捕获路径。定向格式与空白检查已通过。以下内存模拟用例已添加，本次未运行。原生窗框、厂商编辑器和系统指针合成仍未实测。
+静态核对 egui 0.36.2 源码，确认了图标和捕获路径。定向格式与空白检查已通过。以下内存模拟用例在联编后通过。原生窗框、厂商编辑器和系统指针合成仍未实测。
 
 - [指针测试](../../ui/src/cursor/tests.rs) 包含 `drag_value_uses_stretch_at_limits_and_during_capture`、`floating_window_title_and_edges_use_distinct_theme_shapes` 和 `diagonal_stretch_rotates_custom_lines_and_hotspots_before_caching`。
 - [Wrapper 测试](../../ui/src/wrapper/frame/tests.rs) 包含 `wrapper_move_corners_and_docks_use_themed_cursors`。

@@ -8,7 +8,7 @@ export { createManager } from "./manager.mjs";
 
 // The engine checks the current grant, track scope and nested edits on each request.
 const participantOperations = new Set([
-  "describe", "status", "get", "get_context", "list_capabilities", "query", "get_parameter",
+  "describe", "status", "get", "source_language", "get_context", "list_capabilities", "query", "get_parameter",
   "convert_time", "select", "list_participants", "follow_selection", "set_participant",
   "set_tempo", "edit_track", "edit_clip", "edit_note", "edit_time_map", "resolve_proposal",
   "set_parameter", "preview_transaction", "transaction", "merge_transaction",
@@ -196,6 +196,10 @@ class Client {
     // An engine rejection leaves the socket usable. A lost reply invalidates the queue.
     this.#tail = result.catch(() => {});
     return result;
+  }
+
+  sourceLanguage(request) {
+    return this.#request("source_language", request);
   }
 
   get() {

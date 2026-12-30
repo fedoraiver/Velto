@@ -214,9 +214,9 @@ impl Manager {
             {
                 request = Some(json!({"op":"list_plugins"}));
             }
-            if busy && !scanning {
-                ui.spinner();
-                ui.label(t("Waiting for plug-in results"));
+        });
+        if busy && !scanning {
+            ui.horizontal_wrapped(|ui| {
                 if let Some(id) = &self.manual_scan
                     && ui
                         .push_id(id, |ui| ui.button(t("Cancel scan")))
@@ -225,8 +225,10 @@ impl Manager {
                 {
                     request = Some(json!({"op":"cancel_plugin_scan","scan_id":id}));
                 }
-            }
-        });
+                ui.spinner();
+                ui.label(t("Waiting for plug-in results"));
+            });
+        }
         if !self.folders.available() {
             ui.weak(t("Discovery searches VST2, VST3, and CLAP paths. Folders specified at launch replace the defaults."));
         }

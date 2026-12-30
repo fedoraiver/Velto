@@ -593,3 +593,16 @@ async function checkCurveTransfer(client: VeltoClient, note_id: string) {
   // @ts-expect-error Every stage needs its identity.
   changes.push({ action: "set_chain", id, chain: [{ enabled: true, effect: { op: "invert" } }] });
 }
+
+async function checkSourceAndHistory(client: VeltoClient) {
+  const { offset_encoding } = await client.sourceLanguage({ method: "initialize" });
+  const encoding: "utf-8" = offset_encoding;
+  const draft = { version: 1, source: "velto 1" };
+  const { diagnostics } = await client.sourceLanguage({ method: "open", ...draft });
+  const { items } = await client.sourceLanguage({ method: "completion", ...draft, offset: 1 });
+  // @ts-expect-error A hover position must be provided explicitly.
+  await client.sourceLanguage({ method: "hover", ...draft });
+  const { status, history } = await client.undo(3);
+  const nextStep: number | null = status.redo_id;
+  return [encoding, diagnostics[0]?.message, items[0]?.text, nextStep, history.edit.targets];
+}

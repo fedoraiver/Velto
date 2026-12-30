@@ -16,6 +16,6 @@ Track the request ticket, latest accepted target and last completed target separ
 
 Static inspection confirmed that the enqueue response contains `pending` and that subsequent device status carries `placement_pending` and `placement_error`. The [metadata cases](../../ui/src/wrapper/geometry/delivery_tests.rs) cover a replacement move, returning to the same coordinates after a full queue, mismatched replies and an older poll that still confirms a different editor. They also check that a failed restore neither authorizes focus nor repeats on every poll. The [existing focus case](../../ui/src/wrapper/tests.rs) covers a second obstruction just before focus.
 
-The simulations were not run here. Real worker timing, Windows focus and the reported plug-in remain unverified. The status reports completion for an instance and generation without echoing a rectangle, so confirmation also depends on request ordering and the current project revision.
+The delivery and focus simulations passed after integration. Real worker timing, Windows focus and the reported plug-in remain unverified. The status reports completion for an instance and generation without echoing a rectangle, so confirmation also depends on request ordering and the current project revision.
 
 Related cases · [Moving a Wrapper or using its controls hides native editors](205477e4-d7af-421e-9b8e-707124191074-wrapper-occlusion.md) · [Native editor placement fails silently between requests](61477cdf-73df-4826-9e52-e9a50e87da2b-native-refresh-failure.md)

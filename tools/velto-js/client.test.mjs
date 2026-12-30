@@ -1094,3 +1094,17 @@ test("curve transfers preserve units, options and the original revision", async 
   assert.equal(socket.sent.length, 4);
   client.close();
 });
+
+test("source assistance preserves full Unicode drafts and byte positions", async t => {
+  const { client, socket } = await socketFixture(t);
+  const source = "title \"曲\"";
+  const request = { method: "hover", source, version: 7, offset: Buffer.byteLength(source) };
+  const result = client.sourceLanguage(request);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(socket.sent, [{ op: "source_language", ...request }]);
+  socket.reply('{"ok":true,"result":{"version":7,"hover":null}}');
+  assert.deepEqual(await result, { version: 7, hover: null });
+  await assert.rejects(client.sourceLanguage({ ...request, op: "apply" }), TypeError);
+  assert.equal(socket.sent.length, 1);
+  client.close();
+});

@@ -18,4 +18,4 @@ Related case · [Undo stops advancing after a manual purge](3cf4e550-8f92-4767-a
 
 ## Checks and limits
 
-[Notification tests](../../ui/src/notifications/tests.rs) include `empty_history_is_quiet_until_progress_and_other_errors_still_surface` and `confirmed_history_reaches_messages_and_origin_bubble_once`. [Session tests](../../engine/src/session/history/tests.rs) cover stack movement, failed saves, selective undo and delivery to the verified desktop. Static review traced both response paths to one notification call. The tests were written for isolated execution and were not run in this worktree. Native window behavior remains unverified.
+[Notification tests](../../ui/src/notifications/tests.rs) include `empty_history_is_quiet_until_progress_and_other_errors_still_surface` and `confirmed_history_reaches_messages_and_origin_bubble_once`. [Session tests](../../engine/src/session/history/tests.rs) cover stack movement, failed saves, selective undo and delivery to the verified desktop. Static review traced both response paths to one notification call. The isolated session and desktop notification tests passed. Native window behavior remains unverified.

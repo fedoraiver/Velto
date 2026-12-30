@@ -14,6 +14,6 @@ The probe reports a validated identity and signed input and output channel count
 
 ## Checks and limits
 
-[Metadata tests](../../engine/src/plugins/tests/scan_reports.rs) cover malformed counts, stereo boundaries, instruments with inputs, cache reload, duplicate precedence and a rejected project edit. [Host lookup tests](../../engine/src/plugins/host/tests.rs) check that an identity with an error cannot resolve a pin. Targeted formatting and whitespace checks passed. These tests were not run in this worktree. No native module or audio device was used. The actual channel counts of the affected binaries remain unverified.
+[Metadata tests](../../engine/src/plugins/tests/scan_reports.rs) cover malformed counts, stereo boundaries, instruments with inputs, cache reload, duplicate precedence and a rejected project edit. [Host lookup tests](../../engine/src/plugins/host/tests.rs) check that an identity with an error cannot resolve a pin. Targeted formatting and whitespace checks passed. The integrated scan report and host lookup tests passed. No native module or audio device was used. The actual channel counts of the affected binaries remain unverified.
 
 See also [Missing scan stages on timeout](4a4aa743-7c35-410b-953a-637a0525d361-native-scan-deadlines.md).

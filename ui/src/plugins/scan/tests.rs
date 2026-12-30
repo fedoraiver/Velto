@@ -170,6 +170,11 @@ fn manual_rescan_can_only_cancel_the_accepted_request() {
         .plugins
         .receive("list_plugins", &accepted("foreign"));
     assert_eq!(
+        studio.settings.plugins.manual_scan.as_deref(),
+        Some("manual")
+    );
+    assert!(studio.settings.plugins.catalog.busy);
+    assert_eq!(
         click(&ctx, &mut studio, 0, "Cancel scan"),
         Some(json!({
             "op":"cancel_plugin_scan","scan_id":"manual"

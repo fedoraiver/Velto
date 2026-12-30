@@ -169,6 +169,10 @@ if (preview.changed) {
 
 `redo` 接受 `undo` 返回的修订号。遇到 `conflict` 时，请获取当前文档和 ID，协调变更后重新预览。
 
+只读检查草稿时，先调用 `client.sourceLanguage({ method: "initialize" })` 查看大小限制。使用 `open`、`change` 或 `diagnostics` 时，发送完整的 `source` 字符串和草稿的 `version`，丢弃旧版本的回复。使用 `completion` 或 `hover` 时，还要传入以 UTF-8 字节计的 `offset`。例如，JavaScript 光标索引位于字符边界时，可以用 `Buffer.byteLength(source.slice(0, cursor), "utf8")` 换算。引擎返回左闭右开的字节区间，行号从 1 开始。这些调用不会打开文件或修改工程。
+
+`undo`、`redo` 和 `undoChange` 成功时，回复包含 `history.id`、`history.redo` 和 `history.edit`。可用其中记录的操作和最多四个目标样例生成提示。工程历史通过 `status.undo_id` 和 `status.redo_id` 提供栈顶标识，相应栈为空时值为 null。桌面端的网格和时间吸附步骤只保留在该桌面会话中。
+
 用 `await client.listPlugins()` 读取[插件列表](plugin-discovery.zh.md)。JavaScript 客户端无法启动或取消原生扫描。`busy` 为真时，模块列表为空。请轮询至空闲，再检查 `discovered` 和列表的 `error`。可通过各模块的 `module.scan?.outcome` 读取最近一次原生扫描的结果。旧记录中的 `stage`、`elapsed_ms`、`limit_ms` 或 `declared_io` 可能为 null。用 `module.scan?.declared_io?.inputs ?? null` 可保留零输入声道的声明。若 `module.error` 有值，该模块的类仅供显示。
 
 调用 `listPluginDevices()` 查看[离线设备和保留的预设](plugin-history.zh.md)。将返回的修订号和一项变更传给 `editPluginDevice(revision, change)`。要预览，请在 `previewTransaction` 中单独传入一条 `edit_plugin_device`。指定 `new_instance` 即可在预览和提交时使用相同的 ID。这些调用都不会加载插件或打开编辑器。 Windows x64 的 VST2 设备使用 `format: "vst2"`，`class_id` 取自查找结果中的八位十六进制标识。VST2 参数地址末尾为 `vst2_` 加十进制参数索引。 通过 `editPluginDevice(revision, {action: "annotate", instance})` 可将匹配的目录名称写入已有设备旁的注释。浏览源码不会改写文件。

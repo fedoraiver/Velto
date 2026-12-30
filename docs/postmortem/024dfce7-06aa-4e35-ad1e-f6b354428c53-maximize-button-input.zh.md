@@ -14,6 +14,6 @@
 
 ## 验证与限制
 
-使用[标题栏测试](../../ui/src/titlebar/tests.rs)中的 `settings_stays_open_while_maximize_highlights_and_toggles_once_on_release` 和 `native_frame_keeps_settings_and_title_without_duplicate_caption_controls`，再用[窗框测试](../../ui/src/window_frame/tests.rs)检查两种回退和 DPI 变化。模拟无法确定用户当时实际使用的窗框。系统标题栏仍可能显示分屏布局。Windows 11、多屏混合 DPI 和实际点击需另行验证。
+使用[标题栏测试](../../ui/src/titlebar/tests.rs)中的 `settings_stays_open_while_maximize_highlights_and_toggles_once_on_release` 和 `native_frame_keeps_settings_and_title_without_duplicate_caption_controls`，再用[窗框测试](../../ui/src/window_frame/tests.rs)检查两种回退和 DPI 变化。标题栏与窗框的定向模拟已通过。模拟无法确定用户当时实际使用的窗框。系统标题栏仍可能显示分屏布局。Windows 11、多屏混合 DPI 和实际点击需另行验证。
 
 源码 · [标题栏](../../ui/src/titlebar.rs) · [Windows 命中测试](../../ui/src/window_frame/windows.rs)
