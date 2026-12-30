@@ -13,6 +13,9 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[path = "tests/workspace.rs"]
+mod workspace;
+
 const OWNER: u64 = 1;
 const EDITOR: u64 = 2;
 const SECOND: u64 = 3;
@@ -60,7 +63,7 @@ fn open(path: &Path, id: &str) -> Session {
     s
 }
 
-fn fixture() -> (Package, Session) {
+fn managed_package() -> (Package, Session) {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().canonicalize().unwrap().join("Duet.veltopack");
     files::write_package(&path, &identity::independent(SOURCE), None, || Ok(())).unwrap();
@@ -81,7 +84,6 @@ fn fixture() -> (Package, Session) {
         }),
     );
     assert_eq!(reply["ok"], true, "{reply}");
-    grant(&mut s, &editor, "editor", &[]);
     (
         Package {
             _root: root,
@@ -91,6 +93,12 @@ fn fixture() -> (Package, Session) {
         },
         s,
     )
+}
+
+fn fixture() -> (Package, Session) {
+    let (pkg, mut s) = managed_package();
+    grant_editor_save(&mut s, &pkg.editor, &[]);
+    (pkg, s)
 }
 
 // socket_reply decodes the command and calls dispatch_socket. A null revision
@@ -123,7 +131,20 @@ fn fails(s: &mut Session, connection: u64, body: Value, code: &str) {
 }
 
 fn bind(s: &mut Session, connection: u64, name: &str, previous: Option<&Value>) -> Value {
+    bind_in(s, connection, name, previous, Some("independent"))
+}
+
+fn bind_in(
+    s: &mut Session,
+    connection: u64,
+    name: &str,
+    previous: Option<&Value>,
+    workspace: Option<&str>,
+) -> Value {
     let mut body = json!({"op":"bind_session","session_id":s.managed_id(),"actor":name});
+    if let Some(workspace) = workspace {
+        body["workspace"] = json!(workspace);
+    }
     if let Some(actor) = previous {
         body["credential"] = actor["credential"].clone();
     }
@@ -147,6 +168,30 @@ fn grant(s: &mut Session, actor: &Value, role: &str, tracks: &[&str]) {
             "op":"set_participant", "actor_id":actor["actor_id"], "role":role, "tracks":tracks
         }),
     );
+}
+
+fn grant_editor_save(s: &mut Session, actor: &Value, tracks: &[&str]) {
+    ok(
+        s,
+        OWNER,
+        json!({
+            "op":"set_participant","actor_id":actor["actor_id"],"role":"editor","tracks":tracks,
+            "capabilities":["edit","structure","propose","review","undo","save"]
+        }),
+    );
+}
+
+#[track_caller]
+fn history_step(s: &mut Session, connection: u64, op: &str) -> u64 {
+    let current = ok(s, connection, json!({"op":"get"}));
+    let id = current["status"][format!("{op}_id")].as_u64().unwrap();
+    let result = ok(
+        s,
+        connection,
+        json!({"op":op,"revision":current["revision"],"transaction_id":id}),
+    );
+    assert_eq!(result["history"]["id"], id);
+    id
 }
 
 #[track_caller]
@@ -276,7 +321,7 @@ fn actor_sockets_share_a_draft_but_not_selection_or_identity_by_name() {
 }
 
 #[test]
-fn undo_and_redo_follow_the_actor_even_when_another_actor_edited_last() {
+fn independent_history_follows_the_actor_even_when_another_actor_edited_last() {
     let (pkg, mut s) = fixture();
     let disk = fs::read(&pkg.path).unwrap();
     bind(&mut s, SECOND, "Second window", Some(&pkg.editor));
@@ -295,12 +340,12 @@ fn undo_and_redo_follow_the_actor_even_when_another_actor_edited_last() {
         }),
     );
     assert_eq!(foreign["ok"], false);
-    ok(&mut s, SECOND, json!({"op":"undo","revision":null}));
+    let id = history_step(&mut s, SECOND, "undo");
     let undone = ok(&mut s, EDITOR, json!({"op":"get"}));
     assert_mix(&undone, -8., -9.);
     assert_eq!(undone["status"]["can_redo"], true);
     assert_eq!(view(&mut s, OWNER, true)["document"], owner["document"]);
-    ok(&mut s, EDITOR, json!({"op":"redo","revision":null}));
+    assert_eq!(history_step(&mut s, EDITOR, "redo"), id);
     assert_mix(&view(&mut s, SECOND, true), -3., -9.);
     assert_mix(&view(&mut s, OWNER, true), -8., -4.);
     assert_mix(&shared(&mut s, OWNER), -8., -9.);
@@ -393,9 +438,10 @@ fn saving_disjoint_tracks_merges_against_the_latest_package() {
     assert_mix(&sync, -3., -4.);
     assert_eq!(sync["package"]["dirty"], false);
 
-    // Whether undo is available or refused here, it must never publish.
+    // Undo after saving must change only the independent workspace.
     let disk = fs::read(&pkg.path).unwrap();
-    let _ = request(&mut s, EDITOR, json!({"op":"undo","revision":null}));
+    history_step(&mut s, EDITOR, "undo");
+    view(&mut s, EDITOR, true);
     let after_undo = shared(&mut s, EDITOR);
     assert_eq!(after_undo["revision"], shared_after["revision"]);
     assert_eq!(
@@ -526,7 +572,7 @@ fn narrowing_and_revoking_access_block_publication_without_erasing_the_draft() {
     bind(&mut s, SECOND, "Second window", Some(&pkg.editor));
     gain(&mut s, EDITOR, "bass", -4);
     let draft = view(&mut s, SECOND, true);
-    grant(&mut s, &pkg.editor, "editor", &["keys"]);
+    grant_editor_save(&mut s, &pkg.editor, &["keys"]);
     fails(
         &mut s,
         SECOND,
@@ -554,7 +600,7 @@ fn narrowing_and_revoking_access_block_publication_without_erasing_the_draft() {
         }),
         "denied",
     );
-    grant(&mut s, &pkg.editor, "editor", &["bass"]);
+    grant_editor_save(&mut s, &pkg.editor, &["bass"]);
     bind(&mut s, EDITOR, "Returning", Some(&pkg.editor));
     let restored = view(&mut s, EDITOR, true);
     assert_eq!(restored["document"]["source"], draft["document"]["source"]);
@@ -641,7 +687,7 @@ fn returning_to_the_base_does_not_resurrect_a_previously_kept_draft() {
     let (pkg, mut s) = fixture();
     gain(&mut s, EDITOR, "keys", -3);
     ok(&mut s, EDITOR, json!({"op":"keep_draft","revision":null}));
-    ok(&mut s, EDITOR, json!({"op":"undo","revision":null}));
+    history_step(&mut s, EDITOR, "undo");
     assert_mix(&view(&mut s, EDITOR, false), -8., -9.);
     drop(s);
     let mut s = open(&pkg.path, "reopened");

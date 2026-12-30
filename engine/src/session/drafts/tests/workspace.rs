@@ -1,0 +1,258 @@
+//! Managed workspaces through the same simulated sockets as the draft tests.
+use super::*;
+
+fn default_workspaces() -> (Package, Session) {
+    let (mut pkg, mut s) = managed_package();
+    grant(&mut s, &pkg.editor, "editor", &[]);
+    // The first login creates a Viewer. Bind again with the granted role and
+    // omit workspace entirely so the server chooses the default.
+    for (connection, name, actor) in [
+        (OWNER, "Producer", &mut pkg.owner),
+        (EDITOR, "Arranger", &mut pkg.editor),
+    ] {
+        s.disconnect(connection);
+        let mut binding = bind_in(&mut s, connection, name, Some(actor), None);
+        binding["credential"] = actor["credential"].take();
+        *actor = binding;
+    }
+    (pkg, s)
+}
+
+fn status(s: &mut Session, connection: u64) -> Value {
+    ok(s, connection, json!({"op":"draft_status"}))
+}
+
+#[test]
+fn default_shared_history_undoes_and_redoes_named_edits_across_actors() {
+    let (pkg, mut s) = default_workspaces();
+    let disk = fs::read(&pkg.path).unwrap();
+    gain(&mut s, OWNER, "keys", -3);
+    let first = view(&mut s, EDITOR, true);
+    assert_mix(&first, -3., -9.);
+    let owner_step = first["status"]["undo_id"].as_u64().unwrap();
+    for connection in [OWNER, EDITOR] {
+        let draft = status(&mut s, connection);
+        assert_eq!(draft["workspace"], "shared");
+        assert_eq!(draft["revision"], first["revision"]);
+        assert_eq!(draft["dirty"], true);
+        assert_eq!(draft["behind"], false);
+        assert_eq!(draft["base_revision"], draft["shared_revision"]);
+    }
+
+    let name = "Balance the duet";
+    ok(
+        &mut s,
+        EDITOR,
+        json!({"op":"transaction","revision":first["revision"],"name":name,"edits":[
+            {"op":"set_track","track":"keys","gain":-2},
+            {"op":"set_track","track":"bass","gain":-4}
+        ]}),
+    );
+    let second = view(&mut s, OWNER, true);
+    assert_mix(&second, -2., -4.);
+    let batch_step = second["status"]["undo_id"].as_u64().unwrap();
+    assert_ne!(owner_step, batch_step);
+    assert_eq!(history_step(&mut s, OWNER, "undo"), batch_step);
+    let undone = view(&mut s, EDITOR, true);
+    assert_eq!(undone["document"]["source"], first["document"]["source"]);
+    let list = ok(&mut s, EDITOR, json!({"op":"list_transactions"}));
+    assert_eq!(list["revision"], undone["revision"]);
+    let rows = list["transactions"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let owner = rows.iter().find(|row| row["id"] == owner_step).unwrap();
+    assert_eq!(owner["actor_id"], pkg.owner["actor_id"]);
+    assert_eq!(owner["applied"], true);
+    let batch = rows.iter().find(|row| row["id"] == batch_step).unwrap();
+    assert_eq!(batch["name"], name);
+    assert_eq!(batch["actor_id"], pkg.editor["actor_id"]);
+    assert_eq!(batch["applied"], false);
+
+    assert_eq!(history_step(&mut s, EDITOR, "undo"), owner_step);
+    assert_mix(&view(&mut s, OWNER, false), -8., -9.);
+    assert_eq!(history_step(&mut s, EDITOR, "redo"), owner_step);
+    assert_mix(&view(&mut s, OWNER, true), -3., -9.);
+    assert_eq!(history_step(&mut s, OWNER, "redo"), batch_step);
+    let restored = view(&mut s, EDITOR, true);
+    assert_eq!(restored["document"]["source"], second["document"]["source"]);
+    assert!(restored["status"]["redo_id"].is_null());
+    assert_mix(&shared(&mut s, EDITOR), -8., -9.);
+    assert_eq!(fs::read(&pkg.path).unwrap(), disk);
+}
+
+#[track_caller]
+fn reject_targets(s: &mut Session, connection: u64, op: &str, stale: u64) {
+    let before = ok(s, connection, json!({"op":"get"}));
+    let target = before["status"][format!("{op}_id")].as_u64().unwrap();
+    assert_ne!(stale, target);
+    // Keep the revision current so a revision mismatch cannot mask a bad ID.
+    for body in [
+        json!({"op":op,"revision":before["revision"]}),
+        json!({"op":op,"revision":before["revision"],"transaction_id":stale}),
+    ] {
+        let rejected = request(s, connection, body);
+        assert_eq!(rejected["ok"], false, "{rejected}");
+        let after = ok(s, connection, json!({"op":"get"}));
+        assert_eq!(after["revision"], before["revision"]);
+        assert_eq!(after["document"], before["document"]);
+        for key in ["undo_id", "redo_id"] {
+            assert_eq!(after["status"][key], before["status"][key]);
+        }
+    }
+}
+
+#[test]
+fn managed_undo_and_redo_reject_missing_and_stale_transaction_ids() {
+    let (_pkg, mut s) = default_workspaces();
+    gain(&mut s, OWNER, "keys", -3);
+    let first = view(&mut s, OWNER, true)["status"]["undo_id"]
+        .as_u64()
+        .unwrap();
+    gain(&mut s, EDITOR, "bass", -4);
+    reject_targets(&mut s, OWNER, "undo", first);
+    let second = history_step(&mut s, OWNER, "undo");
+    assert_eq!(history_step(&mut s, EDITOR, "undo"), first);
+    reject_targets(&mut s, EDITOR, "redo", second);
+    assert_eq!(history_step(&mut s, EDITOR, "redo"), first);
+    assert_mix(&view(&mut s, OWNER, true), -3., -9.);
+}
+
+#[test]
+fn editor_save_requires_a_grant_and_preserves_the_shared_history_and_clean_state() {
+    let (pkg, mut s) = default_workspaces();
+    let disk = fs::read(&pkg.path).unwrap();
+    gain(&mut s, OWNER, "keys", -3);
+    gain(&mut s, EDITOR, "bass", -4);
+    let edited = view(&mut s, OWNER, true);
+    let id = edited["status"]["undo_id"].as_u64().unwrap();
+    assert_eq!(status(&mut s, OWNER)["can_save"], true);
+    assert_eq!(status(&mut s, EDITOR)["can_save"], false);
+    let publish = json!({
+        "op":"save_package","revision":edited["revision"],"message":"Keep the balance"
+    });
+    fails(&mut s, EDITOR, publish.clone(), "denied");
+    assert_eq!(fs::read(&pkg.path).unwrap(), disk);
+    assert_mix(&shared(&mut s, OWNER), -8., -9.);
+    assert_mix(&view(&mut s, EDITOR, true), -3., -4.);
+
+    grant_editor_save(&mut s, &pkg.editor, &[]);
+    assert_eq!(status(&mut s, EDITOR)["can_save"], true);
+    assert_eq!(ok(&mut s, EDITOR, publish)["saved"], true);
+    let saved = view(&mut s, OWNER, false);
+    assert_eq!(saved["document"]["source"], edited["document"]["source"]);
+    assert_published(&pkg.path, &saved);
+    let disk = fs::read(&pkg.path).unwrap();
+    assert_eq!(history_step(&mut s, OWNER, "undo"), id);
+    assert_mix(&view(&mut s, EDITOR, true), -3., -9.);
+    assert_mix(&shared(&mut s, EDITOR), -3., -4.);
+    assert_eq!(fs::read(&pkg.path).unwrap(), disk);
+
+    grant(&mut s, &pkg.editor, "editor", &[]);
+    assert_eq!(status(&mut s, EDITOR)["can_save"], false);
+    fails(
+        &mut s,
+        EDITOR,
+        json!({"op":"save_package","revision":null}),
+        "denied",
+    );
+    assert_eq!(history_step(&mut s, EDITOR, "redo"), id);
+    for connection in [OWNER, EDITOR] {
+        assert_eq!(status(&mut s, connection)["dirty"], false);
+        assert_mix(&view(&mut s, connection, false), -3., -4.);
+    }
+    assert_eq!(fs::read(&pkg.path).unwrap(), disk);
+
+    // Saving at an earlier point must retain the pending redo as well.
+    assert_eq!(history_step(&mut s, OWNER, "undo"), id);
+    assert_mix(&save(&mut s, OWNER), -3., -9.);
+    assert_eq!(history_step(&mut s, EDITOR, "redo"), id);
+    assert_mix(&view(&mut s, OWNER, true), -3., -4.);
+    assert_eq!(history_step(&mut s, OWNER, "undo"), id);
+    assert_mix(&view(&mut s, EDITOR, false), -3., -9.);
+}
+
+#[test]
+fn independent_sync_previews_and_merges_only_saved_edits_for_one_connection() {
+    let (pkg, mut s) = default_workspaces();
+    bind(&mut s, SECOND, "Independent", Some(&pkg.editor));
+    bind_in(&mut s, GUEST, "Shared", Some(&pkg.editor), Some("shared"));
+    gain(&mut s, SECOND, "keys", -2);
+    let base = status(&mut s, SECOND);
+    assert_eq!(base["workspace"], "independent");
+    assert_eq!(base["behind"], false);
+    assert_mix(&view(&mut s, EDITOR, false), -8., -9.);
+    gain(&mut s, OWNER, "bass", -4);
+    assert_mix(&view(&mut s, GUEST, true), -8., -4.);
+    assert_mix(&save(&mut s, OWNER), -8., -4.);
+    let disk = fs::read(&pkg.path).unwrap();
+    // This later edit would conflict with the independent one if sync used
+    // the live shared workspace instead of the last save.
+    gain(&mut s, EDITOR, "keys", -5);
+    let pending = status(&mut s, SECOND);
+    assert_eq!(pending["behind"], true);
+    assert_eq!(pending["base_revision"], base["base_revision"]);
+    assert_eq!(
+        pending["shared_revision"],
+        shared(&mut s, OWNER)["revision"]
+    );
+    assert_ne!(pending["shared_revision"], pending["base_revision"]);
+    let mut sync = json!({"op":"sync_workspace","revision":pending["revision"],"preview":true});
+    let preview = ok(&mut s, SECOND, sync.clone());
+    assert_eq!(preview["revision"], pending["revision"]);
+    assert!(preview["changed"].is_boolean());
+    assert!(preview["diff"].as_str().unwrap().contains("gain -4"));
+    assert_eq!(status(&mut s, SECOND), pending);
+    assert_mix(&view(&mut s, SECOND, true), -2., -9.);
+
+    sync["preview"] = json!(false);
+    let merged = ok(&mut s, SECOND, sync);
+    assert_eq!(merged["changed"], true);
+    assert_eq!(merged["diff"], preview["diff"]);
+    let current = status(&mut s, SECOND);
+    assert_eq!(current["revision"], merged["revision"]);
+    assert_ne!(current["revision"], pending["revision"]);
+    assert_eq!(current["base_revision"], pending["shared_revision"]);
+    assert_eq!(current["behind"], false);
+    assert_eq!(current["dirty"], true);
+    assert_mix(&view(&mut s, SECOND, true), -2., -4.);
+    assert_mix(&view(&mut s, OWNER, true), -5., -4.);
+    assert_mix(&shared(&mut s, EDITOR), -8., -4.);
+    assert_eq!(fs::read(&pkg.path).unwrap(), disk);
+}
+
+#[test]
+fn viewer_reviewer_and_contributor_bind_outside_the_live_shared_workspace() {
+    let (pkg, mut s) = default_workspaces();
+    gain(&mut s, OWNER, "bass", -4);
+    for role in ["viewer", "reviewer", "contributor"] {
+        s.disconnect(EDITOR);
+        let tracks: &[&str] = if role == "contributor" {
+            &["keys"]
+        } else {
+            &[]
+        };
+        grant(&mut s, &pkg.editor, role, tracks);
+        let binding = bind_in(&mut s, EDITOR, "Arranger", Some(&pkg.editor), None);
+        assert_eq!(binding["role"], role);
+        let draft = status(&mut s, EDITOR);
+        assert_eq!(draft["workspace"], "independent");
+        assert_eq!(draft["can_save"], false);
+        let isolated = view(&mut s, EDITOR, false);
+        assert_mix(&isolated, -8., -9.);
+        assert!(isolated["status"]["undo_id"].is_null());
+    }
+    gain(&mut s, EDITOR, "keys", -3);
+    fails(
+        &mut s,
+        EDITOR,
+        json!({"op":"save_package","revision":null}),
+        "denied",
+    );
+    let submitted = ok(
+        &mut s,
+        EDITOR,
+        json!({"op":"submit_draft","revision":null,"title":"Raise the keys"}),
+    );
+    assert!(submitted["proposal_id"].is_string());
+    assert_mix(&view(&mut s, OWNER, true), -8., -4.);
+    assert_mix(&shared(&mut s, OWNER), -8., -9.);
+}
