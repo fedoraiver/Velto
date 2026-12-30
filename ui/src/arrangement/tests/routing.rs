@@ -65,8 +65,21 @@ fn routing_drag_and_header_drag_have_separate_origins() {
     assert!(h.cables.contains(&(outlet, inlet)));
     let header = origin + vec2(headers::PORTS_WIDTH + 55., 60.);
     let destination = inlet + vec2(80., 12.);
+    let clip_y = |h: &Harness| h.labels.iter().find(|(s, _)| s == "a").unwrap().1.y;
+    let before = clip_y(&h);
     assert_eq!(h.button(header, true), None);
     assert_eq!(h.frame(vec![Event::PointerMoved(destination)]), None);
+    let shift = clip_y(&h) - before;
+    assert!(shift > 0. && shift < 60.);
+    assert!(h.cables.iter().any(|(from, to)| {
+        (from.y - outlet.y - shift).abs() <= 1.
+            && (inlet.y - to.y - shift).abs() <= 1.
+            && from.x == outlet.x
+            && to.x == inlet.x
+    }));
+    for _ in 0..12 {
+        assert_eq!(h.frame(vec![]), None);
+    }
     assert!(
         h.cables
             .contains(&(outlet + vec2(0., 60.), inlet - vec2(0., 60.)))

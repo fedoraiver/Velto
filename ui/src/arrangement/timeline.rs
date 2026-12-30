@@ -462,7 +462,11 @@ impl Timeline {
     }
 
     pub fn y(&self, row: usize) -> f32 {
-        self.origin.y + row as f32 * self.row
+        self.y_at(row as f32)
+    }
+
+    pub fn y_at(&self, row: f32) -> f32 {
+        self.origin.y + row * self.row
     }
 
     pub fn row_at(&self, y: f32) -> usize {

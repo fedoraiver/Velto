@@ -397,10 +397,11 @@ impl Canvas {
             })
             .inner?;
         self.curve_ruler = Some(t.curve_ruler(0.));
-        let (order, drop_request) = self.track_order(&mut t, doc, project);
+        let animate = !theme.reduced_motion && ui.style().animation_time > 0.;
+        let (order, drop_request) = self.track_order(&mut t, doc, project, animate);
         draw_tracks(
             &t,
-            order,
+            &order,
             status,
             theme,
             zh,
@@ -431,7 +432,7 @@ impl Canvas {
                 "clip_uid":clip.map(|v|&v.uid),"x":pos.x,"y":pos.y});
         }
         let mut result = self.arrangement_transport(&t, doc, status, theme);
-        if let Some(command) = headers::show(ui, &mut t, order, status, theme, zh, &mut routes) {
+        if let Some(command) = headers::show(ui, &mut t, &order, status, theme, zh, &mut routes) {
             self.clear_note_selection();
             result = Some(command);
         }
@@ -475,7 +476,7 @@ impl Canvas {
                         self.clear_note_selection();
                         self.marquee = area;
                     } else if let Some(m) = area {
-                        m.draw(&t, theme, true, order);
+                        m.draw(&t, theme, true, &order);
                     }
                 }
                 Hit::Space(track) if self.tool == Tool::Draw || create => {
@@ -500,7 +501,7 @@ impl Canvas {
                         if !g.commit {
                             let feedback = DragPreview::new(theme, zh, self.gestures.clip_drag);
                             let source =
-                                clip_rect(&t, t.row_at(g.origin.y), clip.start, clip.length);
+                                clip_rect(&t, t.y(t.row_at(g.origin.y)), clip.start, clip.length);
                             feedback.source(&t, source, theme.radius);
                             ghost(&t, lane, start, length, theme);
                             feedback.range(&t, clip.start, start, start + length);
@@ -613,7 +614,7 @@ impl Canvas {
         }
         if let Some(m) = &self.marquee {
             if !previewing_selection || t.gesture.is_some_and(|g| g.commit) {
-                m.draw(&t, theme, false, order);
+                m.draw(&t, theme, false, &order);
             }
         } else if t.response.secondary_clicked() && !t.menu.is_some_and(|pos| t.on_ruler(pos)) {
             self.clear_note_selection();
@@ -717,7 +718,7 @@ impl Canvas {
         }
         t.playhead(self.display_beat.unwrap_or(status.beat), theme);
         header_divider::show(ui, &t, theme, zh);
-        let route = headers::finish(ui, &t, order, theme, routes, gutter);
+        let route = headers::finish(ui, &t, &order, theme, routes, gutter);
         order.highlight(ui, &t, theme, zh);
         drop_request.or(route).or(result)
     }
@@ -736,17 +737,17 @@ fn clip_span(snap: TimeSnap, p: &Project, a: f64, b: f64) -> (f64, f64) {
     snap.draw(a, b, limit, f64::from(p.meter_at(a).0))
 }
 
-fn clip_rect(t: &Timeline, lane: usize, start: f64, length: f64) -> Rect {
+fn clip_rect(t: &Timeline, top: f32, start: f64, length: f64) -> Rect {
     let gap = t.style.clip_gap;
     Rect::from_min_size(
-        pos2(t.x(start) + 1., t.y(lane) + gap * 0.5),
+        pos2(t.x(start) + 1., top + gap * 0.5),
         vec2((length as f32 * t.scale - 2.).max(2.), t.row - gap),
     )
 }
 
 fn ghost(t: &Timeline, lane: usize, start: f64, length: f64, theme: &Theme) {
     let p = t.p.with_clip_rect(t.body);
-    let r = clip_rect(t, lane, start, length);
+    let r = clip_rect(t, t.y(lane), start, length);
     theme.outline(&p, r, theme.radius);
 }
 
@@ -801,14 +802,14 @@ fn hit<'a>(t: &Timeline, project: &'a Project, pos: Pos2) -> Hit<'a> {
         return Hit::None;
     };
     if pos.x < t.body.left() {
-        return if headers::over_button(t, index, track, pos) {
+        return if headers::over_button(t, t.y(index), track, pos) {
             Hit::Toggle(track)
         } else {
             Hit::Header(track)
         };
     }
     for clip in track.clips.iter().rev() {
-        let r = clip_rect(t, index, clip.start, clip.length);
+        let r = clip_rect(t, t.y(index), clip.start, clip.length);
         if r.contains(pos) {
             let width = (r.width() * 0.25).min(7.);
             let edge = if r.right() - pos.x <= width {
@@ -826,7 +827,7 @@ fn hit<'a>(t: &Timeline, project: &'a Project, pos: Pos2) -> Hit<'a> {
 
 fn draw_tracks(
     t: &Timeline,
-    order: reorder::Rows<'_>,
+    order: &reorder::Rows<'_>,
     status: &Status,
     theme: &Theme,
     zh: bool,
@@ -863,17 +864,20 @@ fn draw_tracks(
         t.p.with_clip_rect(Rect::from_min_max(pos2(left, t.body.top()), t.view.max));
     let grid = t.p.with_clip_rect(t.body);
     let audibility = project.audibility();
-    for (index, source, track) in order.visible(t) {
-        let y = t.y(index);
+    for (row, track) in order.visible(t) {
+        let y = row.top;
         if y + t.row <= t.body.top() || y >= t.body.bottom() {
             continue;
         }
         let color = track_color(track);
         let selected = status.track.as_ref() == Some(&track.id);
-        let header = Rect::from_min_max(pos2(left, y), pos2(t.body.left(), y + t.row));
+        let lane = Rect::from_x_y_ranges(t.body.x_range(), y..=y + t.row);
+        if row.lifted {
+            grid.rect_filled(lane, 0, theme.bg);
+        }
         if selected {
             grid.rect_filled(
-                Rect::from_min_max(header.right_top(), pos2(t.body.right(), y + t.row)),
+                lane,
                 0,
                 theme
                     .color(crate::theme::State::Selected)
@@ -881,14 +885,14 @@ fn draw_tracks(
             );
         }
         rows.hline(t.view.x_range(), y + t.row, theme.grid_line(0.28));
-        let audible = audibility[source];
+        let audible = audibility[row.source];
         let ink = if audible {
             color.lerp_to_gamma(theme.text, 0.10)
         } else {
             theme.muted
         };
         for clip in &track.clips {
-            let r = clip_rect(t, index, clip.start, clip.length);
+            let r = clip_rect(t, y, clip.start, clip.length);
             if !r.intersects(grid.clip_rect()) {
                 continue;
             }

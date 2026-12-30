@@ -135,7 +135,7 @@ fn cursor_controls_save_and_reset_only_the_pointer_preferences() {
 }
 
 #[test]
-fn presets_and_reduced_motion_preview_in_both_languages_and_reopen() {
+fn presets_and_interface_animations_preview_in_both_languages_and_reopen() {
     for (zh, size, zoom, preset) in [
         (false, vec2(1180., 780.), 75, "Paper"),
         (true, vec2(390., 270.), 200, "High contrast"),
@@ -148,7 +148,8 @@ fn presets_and_reduced_motion_preview_in_both_languages_and_reopen() {
         let mut window = Window::open(zh, size, desktop.clone());
         assert!(!window.studio.can_save());
         window.click(preset);
-        window.click("Reduce motion");
+        assert!(!window.studio.desktop.theme.reduced_motion);
+        window.click("Interface animations");
         window.frame(vec![]);
         assert!(window.studio.can_save());
         let t = &window.studio.desktop.theme;
@@ -164,11 +165,17 @@ fn presets_and_reduced_motion_preview_in_both_languages_and_reopen() {
             preset != "Paper"
         );
         let saved = serde_json::to_value(&window.studio.desktop).unwrap();
+        assert_eq!(saved["theme"]["reduced_motion"], true);
         let mut next = Window::open(zh, size, Desktop::load(saved).unwrap());
         assert!(next.studio.desktop == window.studio.desktop);
-        next.click("Reduce motion");
+        assert_eq!(next.ctx.global_style().animation_time, 0.);
+        next.click("Interface animations");
         next.frame(vec![]);
         assert!(next.ctx.global_style().animation_time > 0.);
+        assert!(next.ctx.global_style().visuals.text_cursor.blink);
+        let saved = serde_json::to_value(&next.studio.desktop).unwrap();
+        assert_eq!(saved["theme"]["reduced_motion"], false);
+        assert!(!Desktop::load(saved).unwrap().theme.reduced_motion);
         next.studio.desktop.theme = desktop.theme.clone();
         assert!(next.studio.desktop == desktop);
     }

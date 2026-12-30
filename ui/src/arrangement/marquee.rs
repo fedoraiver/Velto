@@ -91,22 +91,22 @@ impl Marquee {
         })
     }
 
-    pub fn draw(&self, t: &Timeline, theme: &Theme, preview: bool, order: reorder::Rows<'_>) {
+    pub fn draw(&self, t: &Timeline, theme: &Theme, preview: bool, order: &reorder::Rows<'_>) {
         let p = t.p.with_clip_rect(t.body);
         // A preview can separate selected tracks. Keep the stored selection
         // in project order and outline each contiguous run of visible rows.
         let mut rows = order
             .visible(t)
-            .filter_map(|(row, source, _)| self.lanes.contains(&source).then_some(row))
+            .filter_map(|(row, _)| self.lanes.contains(&row.source).then_some(row.top))
             .peekable();
         while let Some(start) = rows.next() {
-            let mut end = start + 1;
-            while rows.next_if_eq(&end).is_some() {
-                end += 1;
+            let mut end = start + t.row;
+            while let Some(next) = rows.next_if(|top| (*top - end).abs() < 0.01) {
+                end = next + t.row;
             }
             let rect = Rect::from_min_max(
-                pos2(t.x(self.range.start), t.y(start)),
-                pos2(t.x(self.range.end), t.y(end)),
+                pos2(t.x(self.range.start), start),
+                pos2(t.x(self.range.end), end),
             );
             theme.outline(&p, rect, 0);
         }

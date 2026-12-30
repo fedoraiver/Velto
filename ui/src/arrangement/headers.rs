@@ -54,7 +54,7 @@ fn toolbar(
 pub(super) fn finish(
     ui: &mut Ui,
     t: &Timeline,
-    order: reorder::Rows<'_>,
+    order: &reorder::Rows<'_>,
     theme: &Theme,
     mut routes: patchbay::View<'_>,
     gutter: Option<f32>,
@@ -76,9 +76,9 @@ pub(super) fn finish(
     routes.ports(&rail, None, master);
     let clip = rail.clip_rect();
     rail.set_clip_rect(clip.intersect(Rect::from_min_max(master.left_bottom(), strip.max)));
-    for (index, _, track) in order.visible(t) {
+    for (lane, track) in order.visible(t) {
         // Retain the full row's center when a row is only partly visible.
-        let row = Rect::from_min_size(pos2(x, t.y(index)), vec2(strip.width(), t.row));
+        let row = Rect::from_min_size(pos2(x, lane.top), vec2(strip.width(), t.row));
         if rail.clip_rect().contains(row.center()) {
             routes.ports(&rail, Some(track), row);
         }
@@ -87,16 +87,16 @@ pub(super) fn finish(
     routes.finish(&rail)
 }
 
-fn toggles(t: &Timeline, index: usize) -> [Rect; 2] {
+fn toggles(t: &Timeline, top: f32) -> [Rect; 2] {
     let width = ((t.body.left() - t.view.left() - 14.) * 0.5).clamp(1., 26.);
     let height = (t.row * 0.42).clamp(16., 24.);
     let x = t.view.left() + 9.;
-    let y = t.y(index) + t.row - height - (t.row * 0.08).clamp(2., 6.);
+    let y = top + t.row - height - (t.row * 0.08).clamp(2., 6.);
     [x, x + width + 3.].map(|x| Rect::from_min_size(pos2(x, y), vec2(width, height)))
 }
 
-fn instrument(t: &Timeline, index: usize) -> Option<Rect> {
-    let [_, solo] = toggles(t, index);
+fn instrument(t: &Timeline, top: f32) -> Option<Rect> {
+    let [_, solo] = toggles(t, top);
     let rect = Rect::from_min_max(
         solo.right_top() + vec2(4., 0.),
         pos2(t.body.left() - 4., solo.bottom()),
@@ -104,10 +104,10 @@ fn instrument(t: &Timeline, index: usize) -> Option<Rect> {
     (rect.width() >= 32.).then_some(rect)
 }
 
-fn title_and_output(t: &Timeline, index: usize, track: &Track) -> (Rect, Rect) {
-    let [mute, _] = toggles(t, index);
+fn title_and_output(t: &Timeline, top: f32, track: &Track) -> (Rect, Rect) {
+    let [mute, _] = toggles(t, top);
     let mut title = Rect::from_min_max(
-        pos2(mute.left(), t.y(index) + 1.),
+        pos2(mute.left(), top + 1.),
         pos2(t.body.left() - 4., mute.top()),
     );
     let width = if track.output.as_deref().is_none_or(|id| id == "@master") {
@@ -121,16 +121,16 @@ fn title_and_output(t: &Timeline, index: usize, track: &Track) -> (Rect, Rect) {
     (title, output)
 }
 
-pub(super) fn over_button(t: &Timeline, index: usize, track: &Track, pos: Pos2) -> bool {
-    toggles(t, index).iter().any(|r| r.contains(pos))
-        || instrument(t, index).is_some_and(|r| r.contains(pos))
-        || title_and_output(t, index, track).1.contains(pos)
+pub(super) fn over_button(t: &Timeline, top: f32, track: &Track, pos: Pos2) -> bool {
+    toggles(t, top).iter().any(|r| r.contains(pos))
+        || instrument(t, top).is_some_and(|r| r.contains(pos))
+        || title_and_output(t, top, track).1.contains(pos)
 }
 
 pub(super) fn show(
     ui: &mut Ui,
     t: &mut Timeline,
-    order: reorder::Rows<'_>,
+    order: &reorder::Rows<'_>,
     status: &Status,
     theme: &Theme,
     zh: bool,
@@ -142,11 +142,14 @@ pub(super) fn show(
     let headers_id = ui.id().with("headers");
     let mut ui = crate::layout::child(ui, strip, headers_id, Layout::top_down(Align::Min));
     let mut request = None;
-    for (i, _, track) in order.visible(t) {
-        let y = t.y(i);
+    for (lane, track) in order.visible(t) {
+        let y = lane.top;
         let row = Rect::from_min_size(pos2(strip.left(), y), vec2(strip.width(), t.row - 1.));
         if !row.intersects(strip) {
             continue;
+        }
+        if lane.lifted {
+            ui.painter().rect_filled(row, 0, theme.panel);
         }
         let id = ui.id().with(&track.id);
         let selected = status.track.as_ref() == Some(&track.id);
@@ -161,18 +164,18 @@ pub(super) fn show(
         if response.clicked()
             && !response
                 .interact_pointer_pos()
-                .is_some_and(|pos| over_button(t, i, track, pos))
+                .is_some_and(|pos| over_button(t, y, track, pos))
         {
             request = Some(json!({"op":"select","track":track.id}));
         }
-        let [mute, solo] = toggles(t, i);
+        let [mute, solo] = toggles(t, y);
         let painter = ui.painter_at(row);
         painter.rect_filled(
             Rect::from_min_size(pos2(row.left() + 2., y + 3.), vec2(3., t.row - 6.)),
             1,
             track_color(track),
         );
-        let (title, output) = title_and_output(t, i, track);
+        let (title, output) = title_and_output(t, y, track);
         if output.is_positive() && output.intersects(strip) {
             let mut selector = crate::layout::child(
                 &mut ui,
@@ -234,7 +237,7 @@ pub(super) fn show(
                 let number = painter.text(
                     start,
                     Align2::LEFT_CENTER,
-                    format!("{:02}", i + 1),
+                    format!("{:02}", lane.position + 1),
                     unit.clone(),
                     theme.muted,
                 );
@@ -262,7 +265,7 @@ pub(super) fn show(
                 theme.text,
             );
         }
-        if let Some(rect) = instrument(t, i).filter(|r| r.intersects(strip)) {
+        if let Some(rect) = instrument(t, y).filter(|r| r.intersects(strip)) {
             let mut picker = crate::layout::child(
                 &mut ui,
                 rect,

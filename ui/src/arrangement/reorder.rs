@@ -8,7 +8,71 @@ pub(super) struct Drag {
     top: f32,
     height: f32,
     previous: usize,
+    motion: Motion,
     cancelled: bool,
+}
+
+// Indexed by the ordered IDs captured at press. Use row units so a scroll
+// or resize changes the viewport without changing the transition.
+struct Motion {
+    target: usize,
+    from: Vec<f32>,
+    start: f64,
+    progress: f32,
+}
+
+impl Motion {
+    fn settled(target: usize) -> Self {
+        Self {
+            target,
+            from: Vec::new(),
+            start: 0.,
+            progress: 1.,
+        }
+    }
+
+    fn advance(&mut self, source: usize, count: usize, target: usize, now: f64) -> bool {
+        if target != self.target {
+            // Retarget from the last painted positions, including rows that
+            // are still moving back from an earlier insertion point.
+            let previous = self.target;
+            self.from.resize(count, 0.);
+            for (i, from) in self.from.iter_mut().enumerate() {
+                let end = destination(i, source, previous) as f32;
+                *from = lerp(*from..=end, self.progress);
+            }
+            self.target = target;
+            self.start = now;
+        } else if self.progress == 1. {
+            return false;
+        }
+        // Match layout::preview::Motion for tab reordering, including the
+        // first frame's advance when a new target is acquired.
+        let t = ((now - self.start + 1. / 60.) / 0.16).clamp(0., 1.) as f32;
+        self.progress = 1. - (1. - t).powi(3);
+        t < 1.
+    }
+
+    fn row(&self, index: usize, source: usize) -> f32 {
+        let end = destination(index, source, self.target) as f32;
+        if self.progress == 1. {
+            end
+        } else {
+            lerp(self.from[index]..=end, self.progress)
+        }
+    }
+}
+
+fn destination(index: usize, source: usize, target: usize) -> usize {
+    if index == source {
+        target
+    } else if source < index && index <= target {
+        index - 1
+    } else if target <= index && index < source {
+        index + 1
+    } else {
+        index
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -16,13 +80,22 @@ struct Placement {
     source: usize,
     position: usize,
     pointer: Pos2,
+    top: f32,
 }
 
 #[derive(Clone, Copy)]
+pub(super) struct Row {
+    pub position: usize,
+    pub source: usize,
+    pub top: f32,
+    pub lifted: bool,
+}
+
 pub(super) struct Rows<'a> {
     pub doc: &'a Document,
     pub project: &'a Project,
     preview: Option<Placement>,
+    moving: Option<Vec<Row>>,
 }
 
 impl Canvas {
@@ -31,11 +104,13 @@ impl Canvas {
         t: &mut Timeline,
         doc: &'a Document,
         project: &'a Project,
+        animate: bool,
     ) -> (Rows<'a>, Option<Value>) {
         let mut rows = Rows {
             doc,
             project,
             preview: None,
+            moving: None,
         };
         let ctx = &t.response.ctx;
         let snapshot =
@@ -59,6 +134,7 @@ impl Canvas {
                     top: t.y(0),
                     height: t.row,
                     previous: source,
+                    motion: Motion::settled(source),
                     cancelled: doc.error.is_some(),
                 })
             });
@@ -80,10 +156,22 @@ impl Canvas {
                 let source = drag.source;
                 let position = drag.position(g.point.y);
                 if !g.commit {
+                    if !animate {
+                        drag.motion = Motion::settled(position);
+                    } else if drag.motion.advance(
+                        source,
+                        drag.ids.len(),
+                        position,
+                        ctx.input(|i| i.time),
+                    ) {
+                        rows.animate(t, source, &drag.motion);
+                        ctx.request_repaint();
+                    }
                     rows.preview = Some(Placement {
                         source,
                         position,
                         pointer: g.point,
+                        top: t.y_at(drag.motion.row(source, source)),
                     });
                 } else if position != source {
                     request = Some(json!({
@@ -95,6 +183,9 @@ impl Canvas {
             }
         }
         if t.press.is_some() {
+            if rows.preview.is_none() {
+                drag.motion = Motion::settled(drag.source);
+            }
             self.track_drag = Some(drag);
         }
         (rows, request)
@@ -125,38 +216,68 @@ fn row_bounds(t: &Timeline) -> Rect {
 }
 
 impl<'a> Rows<'a> {
-    // The row number follows the preview. Audibility and clip data use the
-    // source index, even when it is outside the visible portion of the list.
-    pub fn visible(
-        self,
+    fn animate(&mut self, t: &Timeline, source: usize, motion: &Motion) {
+        // Neighbors can enter the viewport by one row from either edge.
+        // The dragged track can cross the entire view. Paint it last.
+        let first = t.row_at(t.body.top()).saturating_sub(1);
+        let end = t
+            .row_at(t.body.bottom())
+            .saturating_add(2)
+            .min(self.project.tracks.len());
+        let mut rows = Vec::with_capacity(end.saturating_sub(first) + 1);
+        for index in (first..end).filter(|&i| i != source).chain([source]) {
+            let top = t.y_at(motion.row(index, source));
+            if top < t.body.bottom() && top + t.row > t.body.top() {
+                rows.push(Row {
+                    position: destination(index, source, motion.target),
+                    source: index,
+                    top,
+                    lifted: index == source,
+                });
+            }
+        }
+        self.moving = Some(rows);
+    }
+
+    pub fn visible<'b>(
+        &'b self,
         t: &Timeline,
-    ) -> impl Iterator<Item = (usize, usize, &'a Track)> + use<'a> {
+    ) -> impl Iterator<Item = (Row, &'a Track)> + use<'a, 'b> {
         let first = t.row_at(t.body.top());
         let end = t
             .row_at(t.body.bottom())
             .saturating_add(1)
             .min(self.project.tracks.len());
-        (first..end).map(move |row| {
-            let source = match self.preview {
-                Some(p) if row == p.position => p.source,
-                Some(p) if p.source <= row && row < p.position => row + 1,
-                Some(p) if p.position < row && row <= p.source => row - 1,
-                _ => row,
-            };
-            (row, source, &self.project.tracks[source])
-        })
+        let still = if self.moving.is_none() {
+            first..end
+        } else {
+            0..0
+        };
+        let (origin, height) = (t.y(0), t.row);
+        let rows = still.map(move |position| Row {
+            position,
+            // Invert the proposed move to recover the original track.
+            source: self
+                .preview
+                .map_or(position, |p| destination(position, p.position, p.source)),
+            top: origin + position as f32 * height,
+            lifted: false,
+        });
+        let project = self.project;
+        rows.chain(self.moving.iter().flatten().copied())
+            .map(move |row| (row, &project.tracks[row.source]))
     }
 
-    pub fn highlight(self, ui: &Ui, t: &Timeline, theme: &Theme, zh: bool) {
+    pub fn highlight(&self, ui: &Ui, t: &Timeline, theme: &Theme, zh: bool) {
         let Some(p) = self.preview else { return };
         let bounds = row_bounds(t);
         let painter = t.p.with_clip_rect(bounds);
-        let row = Rect::from_x_y_ranges(bounds.x_range(), t.y(p.position)..=t.y(p.position + 1));
+        let row = Rect::from_x_y_ranges(bounds.x_range(), p.top..=p.top + t.row);
         theme.outline(&painter, row, 0);
         let edge = if p.position > p.source {
-            row.bottom()
+            t.y(p.position + 1)
         } else {
-            row.top()
+            t.y(p.position)
         };
         painter.hline(
             bounds.x_range(),

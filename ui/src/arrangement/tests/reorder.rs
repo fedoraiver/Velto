@@ -28,6 +28,12 @@ fn notes(h: &Harness) -> Value {
     h.canvas.context(&h.doc, &h.status)["note_ids"].clone()
 }
 
+fn settle(h: &mut Harness) {
+    for _ in 0..12 {
+        assert_eq!(h.frame(vec![]), None);
+    }
+}
+
 #[test]
 fn track_reorder_previews_headers_clips_and_highlight_then_commits_once() {
     let mut h = tracks();
@@ -40,6 +46,20 @@ fn track_reorder_previews_headers_clips_and_highlight_then_commits_once() {
     let last = h.viewport.min + vec2(65., 190.);
     assert_eq!(h.button(header, true), None);
     assert_eq!(h.frame(vec![Event::PointerMoved(last)]), None);
+    let shift = label_y(&h, "Keys") - first;
+    assert!(shift > 0. && shift < 120.);
+    assert!((label_y(&h, "a") - clip - shift).abs() <= 1.);
+    for (name, offset) in [("Bass", 60.), ("Lead", 120.)] {
+        let distance = first + offset - label_y(&h, name);
+        assert!(distance > 0. && distance < 60.);
+        assert!((distance - shift * 0.5).abs() <= 1.5);
+    }
+    assert!(h.rectangles.iter().any(|(r, c)| {
+        *c == ink.gamma_multiply(0.14)
+            && (r.top() - h.viewport.top() - 23. - shift).abs() <= 1.
+            && !r.contains(last)
+    }));
+    settle(&mut h);
     for _ in 0..3 {
         assert_eq!(h.frame(vec![]), None);
         assert_eq!(label_y(&h, "Bass"), first);
@@ -75,8 +95,71 @@ fn track_reorder_previews_headers_clips_and_highlight_then_commits_once() {
 }
 
 #[test]
+fn track_reorder_retargets_from_the_visible_rows_and_releases_mid_transition() {
+    let mut h = tracks();
+    let header = h.viewport.min + vec2(65., 37.);
+    let last = h.viewport.min + vec2(65., 190.);
+    let middle = h.viewport.min + vec2(65., 126.);
+    let first = label_y(&h, "Keys");
+    let bottom = label_y(&h, "Lead");
+    assert_eq!(h.button(header, true), None);
+    assert_eq!(h.frame(vec![Event::PointerMoved(last)]), None);
+    let outbound = label_y(&h, "Keys");
+    let lead = label_y(&h, "Lead");
+    assert_eq!(h.frame(vec![Event::PointerMoved(header)]), None);
+    let returning = label_y(&h, "Keys");
+    assert!(first < returning && returning < outbound);
+    assert!(lead < label_y(&h, "Lead") && label_y(&h, "Lead") < bottom);
+    assert_eq!(h.frame(vec![Event::PointerMoved(middle)]), None);
+    assert!(returning < label_y(&h, "Keys") && label_y(&h, "Keys") < first + 60.);
+    assert!(label_y(&h, "Lead") < bottom);
+    assert_eq!(notes(&h), json!(["note-0", "note-1"]));
+    assert_eq!(
+        h.button(last, false),
+        Some(json!({
+            "op":"transaction","revision":3,
+            "edits":[{"op":"edit_track","action":"update","track":"keys","position":2}]
+        }))
+    );
+    assert!(h.canvas.track_drag.is_none());
+    settle(&mut h);
+    assert_eq!(label_y(&h, "Keys"), first);
+}
+
+#[test]
+fn track_reorder_disabling_motion_finishes_immediately_without_replaying() {
+    for by_theme in [true, false] {
+        let mut h = tracks();
+        let start = h.viewport.min + vec2(65., 37.);
+        let end = h.viewport.min + vec2(65., 190.);
+        let first = label_y(&h, "Keys");
+        let clip = label_y(&h, "a");
+        assert_eq!(h.button(start, true), None);
+        assert_eq!(h.frame(vec![Event::PointerMoved(end)]), None);
+        assert!(label_y(&h, "Keys") < first + 120.);
+        if by_theme {
+            h.theme.reduced_motion = true;
+        } else {
+            h.ctx.global_style_mut(|style| style.animation_time = 0.);
+        }
+        assert_eq!(h.frame(vec![]), None);
+        assert_eq!(label_y(&h, "Keys"), first + 120.);
+        assert_eq!(label_y(&h, "a"), clip + 120.);
+        assert_eq!(label_y(&h, "Bass"), first);
+        h.theme.reduced_motion = false;
+        h.ctx.global_style_mut(|style| style.animation_time = 0.12);
+        assert_eq!(h.frame(vec![]), None);
+        assert_eq!(label_y(&h, "Keys"), first + 120.);
+        assert_eq!(h.frame(vec![Event::PointerGone]), None);
+        assert_eq!(label_y(&h, "Keys"), first);
+        assert_eq!(h.button(end, false), None);
+    }
+}
+
+#[test]
 fn track_reorder_holds_the_original_midpoint_and_skips_a_return_to_source() {
     let mut h = tracks();
+    h.theme.reduced_motion = true;
     let start = h.viewport.min + vec2(65., 97.);
     let first = label_y(&h, "Keys");
     assert_eq!(h.button(start, true), None);
@@ -138,8 +221,18 @@ fn track_reorder_outlines_only_the_original_marquee_tracks() {
     assert_eq!(selection["tracks"], json!(["keys", "other"]));
     let header = h.viewport.min + vec2(65., 37.);
     let last = header + vec2(0., 150.);
+    let first = label_y(&h, "Keys");
     assert_eq!(h.button(header, true), None);
     assert_eq!(h.frame(vec![Event::PointerMoved(last)]), None);
+    for name in ["Keys", "Bass"] {
+        let top = h.viewport.top() + 23. + label_y(&h, name) - first;
+        assert!(h.rectangles.iter().any(|(r, c)| {
+            *c == h.theme.feedback().gamma_multiply(0.14)
+                && r.left() > header.x
+                && (r.top() - top).abs() <= 1.
+        }));
+    }
+    settle(&mut h);
     let outlines: Vec<_> = h
         .rectangles
         .iter()
@@ -177,8 +270,9 @@ fn track_reorder_cancellation_never_restarts_on_a_held_button() {
         let before = label_y(&h, "Bass");
         assert_eq!(h.button(start, true), None);
         assert_eq!(h.frame(vec![Event::PointerMoved(end)]), None);
-        assert_eq!(label_y(&h, "Bass"), before - 60.);
+        assert!(before - 60. < label_y(&h, "Bass") && label_y(&h, "Bass") < before);
         assert_eq!(h.frame(vec![event]), None);
+        assert!(h.canvas.track_drag.is_none());
         assert_eq!(label_y(&h, "Bass"), before);
         assert_eq!(h.frame(vec![Event::PointerMoved(end)]), None);
         assert_eq!(h.button(end, false), None);
