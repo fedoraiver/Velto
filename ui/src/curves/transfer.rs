@@ -1,7 +1,8 @@
 //! The engine parses all input. The view only draws the returned paths and submits
 //! the exact proposed batch, including its original revision.
 use super::*;
-use std::time::Instant;
+use crate::preview::{self, Until};
+use std::{sync::Arc, time::Instant};
 use velto_protocol::curve_io::{
     Blend, FileFormat, Fold, Format, ImportPreview, Options, PngMask, Unit,
 };
@@ -35,6 +36,7 @@ pub(super) struct Transfer {
     pub(super) open: bool,
     draft: Draft,
     preview: Option<ImportPreview>,
+    submitted: Option<Id>,
     export_format: Option<Format>,
     output_path: String,
     output: String,
@@ -281,11 +283,7 @@ impl Draft {
             }
         });
         if self.use_path() {
-            ui.add(
-                TextEdit::singleline(&mut self.path)
-                    .desired_width(f32::INFINITY)
-                    .hint_text(t("File path")),
-            );
+            crate::widgets::path_field(ui, &mut self.path, t("File path"), f32::INFINITY);
         } else {
             ScrollArea::vertical()
                 .id_salt("input")
@@ -479,11 +477,7 @@ impl Transfer {
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                ui.add(
-                    TextEdit::singleline(&mut self.output_path)
-                        .desired_width(240.)
-                        .hint_text(t("New file path")),
-                );
+                crate::widgets::path_field(ui, &mut self.output_path, t("New file path"), 240.);
                 let file = ui
                     .add_enabled(
                         !self.output_path.trim().is_empty(),
@@ -509,6 +503,26 @@ impl Transfer {
         request
     }
 
+    pub(super) fn showing(&mut self, ctx: &Context, doc: &Document) -> bool {
+        if let Some(key) = self.submitted
+            && !preview::get::<Arc<ImportPreview>>(ctx, key).is_some_and(|batch| {
+                doc.error.is_none()
+                    && doc.revision == batch.revision
+                    && key == import_key(doc, &batch)
+                    && doc.project.as_ref().is_some_and(|project| {
+                        batch
+                            .paths
+                            .iter()
+                            .all(|path| project.curves.source(&path.source.id).is_none())
+                    })
+            })
+        {
+            preview::clear(ctx, key);
+            self.close();
+        }
+        self.open
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
@@ -520,7 +534,14 @@ impl Transfer {
         let t = |s: &str| tr(zh, s);
         let mut apply = false;
         let mut request = None;
+        let submitted = self
+            .submitted
+            .and_then(|key| preview::get::<Arc<ImportPreview>>(ui.ctx(), key));
         ui.horizontal_wrapped(|ui| {
+            if submitted.is_some() {
+                ui.spinner();
+                return;
+            }
             if toolbar::action_button(ui, Action::CurveCancel, "Cancel", hints, zh) {
                 self.close();
             }
@@ -546,13 +567,10 @@ impl Transfer {
         if !self.open || self.queued.is_some() || self.pending.is_some() {
             return None;
         }
-        if apply {
-            return self.apply(doc);
-        }
         ScrollArea::vertical()
             .id_salt("curve-transfer")
             .show(ui, |ui| {
-                if let Some(preview) = &self.preview {
+                if let Some(preview) = submitted.as_deref().or(self.preview.as_ref()) {
                     for path in &preview.paths {
                         let source = &path.source;
                         let end = path.start + source.length;
@@ -605,11 +623,17 @@ impl Transfer {
                     request = Some(self.draft.request());
                     self.output.clear();
                 }
+                if apply || submitted.is_some() {
+                    return;
+                }
                 ui.separator();
                 if let Some(export) = self.export(ui, doc, zh) {
                     request = Some(export);
                 }
             });
+        if apply {
+            return self.apply(ui.ctx(), doc);
+        }
         if request.is_some() {
             self.queued = request;
         }
@@ -619,6 +643,7 @@ impl Transfer {
     pub(super) fn close(&mut self) {
         self.open = false;
         self.preview = None;
+        self.submitted = None;
         self.pending = None;
         self.queued = None;
         self.draft.targets.clear();
@@ -626,14 +651,21 @@ impl Transfer {
         self.output.clear();
     }
 
-    pub(super) fn apply(&mut self, doc: &Document) -> Option<Value> {
+    pub(super) fn apply(&mut self, ctx: &Context, doc: &Document) -> Option<Value> {
         if self.pending.is_some() {
             return None;
         }
         let batch = self.preview.as_ref()?;
         match edit_request(doc, batch.revision, batch.changes.clone()) {
             Ok(request) => {
-                self.close();
+                // Keep only the graphs. A confirmed import must not be applied twice.
+                let key = import_key(doc, batch);
+                let batch = Arc::new(self.preview.take()?);
+                preview::stage(ctx, key, &request, Until::Document(doc.revision), batch);
+                self.submitted = Some(key);
+                self.draft.targets.clear();
+                self.output.clear();
+                self.note.clear();
                 Some(request)
             }
             Err(e) => {
@@ -642,6 +674,15 @@ impl Transfer {
             }
         }
     }
+}
+
+fn import_key(doc: &Document, batch: &ImportPreview) -> Id {
+    batch
+        .paths
+        .iter()
+        .fold(handoff::project_key(doc).with("import"), |key, path| {
+            key.with(&path.source.id)
+        })
 }
 
 impl Editor {
@@ -672,7 +713,7 @@ impl Editor {
             transfer.output = text.to_string();
             transfer.note = "Text ready to copy".into();
         } else if let Some(path) = reply["result"]["path"].as_str() {
-            transfer.note = path.to_string();
+            transfer.note = crate::widgets::display_path(path).into_owned();
         } else {
             match serde_json::from_value(reply["result"].take()) {
                 Ok(preview) => transfer.preview = Some(preview),
@@ -680,4 +721,27 @@ impl Editor {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn ui_path_curve_transfer_keeps_requests_and_exported_text_exact() {
+    let raw = r"\\?\C:\Brushes\stroke.svg";
+    let mut editor = Editor::default();
+    editor.transfer.draft.file = true;
+    editor.transfer.draft.path = raw.into();
+    assert_eq!(editor.transfer.draft.request()["input"]["path"], raw);
+    let ticket = Instant::now();
+    editor.transfer.pending = Some(ticket);
+    editor.transfer_response(ticket, json!({"ok": true, "result": {"path": raw}}));
+    let expected = if cfg!(windows) {
+        r"C:\Brushes\stroke.svg"
+    } else {
+        raw
+    };
+    assert_eq!(editor.transfer.note, expected);
+    editor.transfer.pending = Some(ticket);
+    editor.transfer_response(ticket, json!({"ok": true, "result": {"text": raw}}));
+    assert_eq!(editor.transfer.output, raw);
+    assert_eq!(editor.transfer.draft.path, raw);
 }

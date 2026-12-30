@@ -9,16 +9,8 @@ const BANK: &[u8; 4] = b"V2C1";
 const PARAMS: &[u8; 4] = b"V2P1";
 
 impl Component {
-    pub(super) fn parameter_count(&self) -> Result<i32, String> {
-        // SAFETY: the owner calls only during setup or with processing excluded.
-        let count = unsafe { (*self.handle.raw).params };
-        if !(0..=4096).contains(&count) {
-            return Err("Invalid VST2 parameter count. Expected 0 to 4096".into());
-        }
-        Ok(count)
-    }
-
     pub(super) fn value(&self, index: i32) -> Result<f32, String> {
+        self.check_configuration()?;
         let raw = self.handle.raw;
         // SAFETY: the caller walks the validated parameter range.
         let value = unsafe { ((*raw).get.ok_or("Missing VST2 parameter reader")?)(raw, index) };
@@ -29,11 +21,11 @@ impl Component {
     }
 
     fn program_layout(&self) -> Result<(i32, i32, Option<Set>), String> {
-        let count = self.parameter_count()?;
+        self.check_configuration()?;
         let raw = self.handle.raw;
         // SAFETY: program and parameter access is serialized on the main thread.
-        let (programs, set) = unsafe { ((*raw).programs, (*raw).set) };
-        if programs < 0 || (count == 0 && programs <= 1) || (count != 0 && set.is_none()) {
+        let (programs, count, set) = unsafe { ((*raw).programs, (*raw).params, (*raw).set) };
+        if (count == 0 && programs <= 1) || (count != 0 && set.is_none()) {
             return Err("VST2 program and parameter state unavailable".into());
         }
         Ok((programs, count, set))
@@ -50,6 +42,15 @@ impl Instance {
         if mode == 1 {
             return Ok(None);
         }
+        self.plugin.check_configuration()?;
+        let result = self.read_state(mode);
+        // Even an unsupported startup snapshot can mutate the live header.
+        // Binding::probe may ignore the snapshot error, so latch that change.
+        self.plugin.check_configuration()?;
+        result.map(Some)
+    }
+
+    fn read_state(&self, mode: u32) -> Result<Snapshot, String> {
         let plugin = &self.plugin;
         let handle = plugin.handle;
         let mut component = Vec::new();
@@ -90,16 +91,29 @@ impl Instance {
                 )?;
             }
         }
-        Ok(Some(Snapshot {
+        Ok(Snapshot {
             component,
             controller: None,
-        }))
+        })
     }
 
     pub(in super::super) fn restore(&self, state: &Snapshot) -> Result<(), String> {
         if state.controller.is_some() || state.component.len() > LIMIT {
             return Err("Expected one VST2 component of at most 64 MiB".into());
         }
+        // At launch create() has just checked the role. Undo/redo must check
+        // it again under the rack gate before handing any bytes to the effect.
+        if self.active {
+            self.check_role()?;
+        } else {
+            self.plugin.check_configuration()?;
+        }
+        let result = self.apply_state(state);
+        self.check_role()?;
+        result
+    }
+
+    fn apply_state(&self, state: &Snapshot) -> Result<(), String> {
         let plugin = &self.plugin;
         let handle = plugin.handle;
         if plugin.bank() {
@@ -143,14 +157,13 @@ impl Instance {
             self.history.reset(&plugin.host.writes, program);
             if program >= 0 {
                 handle.command(Op::SetProgram, 0, program as isize);
-                if plugin.parameter_count()? != count {
-                    return Err("VST2 program changed parameter count".into());
-                }
+                plugin.check_configuration()?;
             }
             if let Some(set) = set {
                 for (index, value) in values.enumerate() {
                     // SAFETY: validate the entire array before applying any edit.
                     unsafe { set(handle.raw, index as i32, value) };
+                    plugin.check_configuration()?;
                 }
             }
         }

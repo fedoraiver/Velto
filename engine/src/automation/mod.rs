@@ -97,7 +97,7 @@ pub(super) fn capabilities() -> Value {
     "plugin_hosts":{"formats":{"vst3":{"editor":true,"auxiliary_buses":crate::model::routing::AUX_BUSES,
         "auxiliary_inputs":crate::model::routing::AUX_INPUT_BUSES,"auxiliary_outputs":crate::model::routing::AUX_OUTPUT_BUSES,"requires_bridge":true},
         "vst2":{"platform":"windows_x64","editor":cfg!(all(windows,target_arch="x86_64")),"editor_api":"win32_embedded",
-            "auxiliary_inputs":0,"auxiliary_outputs":crate::model::routing::AUX_OUTPUT_BUSES,"requires_bridge":false,
+            "auxiliary_inputs":crate::model::routing::AUX_INPUT_BUSES,"auxiliary_outputs":crate::model::routing::AUX_OUTPUT_BUSES,"requires_bridge":false,
             "main":"stereo_f32","notes":"midi","event_output":false},
         "clap":{"api":"1.x","editor":cfg!(all(windows,target_arch="x86_64")),"editor_api":"win32_embedded","auxiliary_buses":0,"requires_bridge":false,"main":"stereo_f32",
             "notes":"one_clap_input_for_instruments","offline":"requires_clap.render","state":"clap.state","event_output":false}},
@@ -210,7 +210,7 @@ fn check_plugin_edits(session: &Session, info: &Value, edits: &[Value]) -> Outco
     }
     if edits.iter().any(|edit| {
         edit["op"] == "set_instrument_parts"
-            || edit["op"] == "edit_plugin_device"
+            || edit["op"] == "edit_network" || edit["op"] == "edit_plugin_device"
             || edit["op"] == "set_key_map" && !edit["instance"].is_null()
             || edit["op"] == "edit_plugin_parameter"
             || edit["op"] == "set_parameter"
@@ -1356,7 +1356,7 @@ impl Session {
                         "edit_note"
                         | "edit_track"
                         | "edit_media"
-                        | "edit_routing"
+                        | "edit_network" | "edit_routing"
                         | "set_instrument_parts"
                         | "edit_plugin_device"
                         | "edit_plugin_parameter"

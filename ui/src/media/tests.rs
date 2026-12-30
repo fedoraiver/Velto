@@ -536,6 +536,42 @@ fn browser_links_and_places_once_and_rejects_stale_checks() {
 }
 
 #[test]
+fn ui_path_media_reference_is_unchanged_by_inspection_and_add_requests() {
+    let (mut doc, mut status) = document();
+    let raw = r"\\?\C:\Takes\source.wav";
+    let project = doc.project.as_mut().unwrap();
+    project.media[0].path = raw.into();
+    status.track = Some(project.tracks[0].id.clone());
+    status.clip = Some(project.tracks[0].clips[0].id.clone());
+    let mut browser = Browser::default();
+    let ctx = Context::default();
+    let visible = if cfg!(windows) {
+        r"C:\Takes\source.wav"
+    } else {
+        raw
+    };
+    let mut out = ctx.run_ui(Default::default(), |ui| {
+        assert!(
+            browser
+                .draw(ui, &doc, &status, false, &mut Default::default())
+                .is_none()
+        );
+    });
+    out.textures_delta.clear();
+    assert!(
+        out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == visible))
+    );
+    assert_eq!(browser.path, raw);
+    browser.source = None;
+    let request = browser
+        .request(doc.project.as_ref().unwrap(), &status)
+        .unwrap();
+    assert_eq!(request["path"], raw);
+}
+
+#[test]
 fn relink_requires_an_explicit_click_and_keeps_the_source_id() {
     let (doc, status) = document();
     let ctx = Context::default();

@@ -4,7 +4,12 @@ mod display;
 mod edit;
 mod paint;
 
-use crate::{panels::write_parameter, theme::Theme, tr};
+use crate::{
+    panels::write_parameter,
+    preview::{self, Until},
+    theme::Theme,
+    tr,
+};
 pub use display::{envelope, meter};
 use egui::*;
 use serde::{Deserialize, Serialize};
@@ -82,7 +87,7 @@ impl Options {
     }
 }
 
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Number {
     Tempo,
@@ -91,12 +96,27 @@ pub enum Number {
 }
 
 pub struct Reading {
+    pub(crate) binding: Id,
     pub value: f64,
     pub range: RangeInclusive<f64>,
     pub speed: f64,
     default: f64,
     scale: Scale,
     automation: Option<f64>,
+}
+
+#[derive(Clone, Copy)]
+struct Pending {
+    revision: Option<u64>,
+    value: f64,
+}
+
+fn project_key(doc: &Document) -> Id {
+    Id::new((
+        "music_controls",
+        &doc.file,
+        doc.project.as_ref().map(|p| &p.id),
+    ))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -125,7 +145,44 @@ impl Number {
         }
     }
 
-    pub fn read(&self, doc: &Document, state: &Status) -> Option<Reading> {
+    fn key(&self, doc: &Document) -> Id {
+        project_key(doc).with(self)
+    }
+
+    fn revision(&self, doc: &Document) -> Option<u64> {
+        (*self != Self::MasterGain).then_some(doc.revision)
+    }
+
+    // The caller already has the authoritative value for this address. In
+    // particular, painting a track header need not resolve its track again.
+    pub fn display(&self, ctx: &Context, doc: &Document, base: f64) -> f64 {
+        let key = self.key(doc);
+        let Some(pending) = preview::get::<Pending>(ctx, key) else {
+            return base;
+        };
+        if pending.revision.is_some_and(|revision| {
+            doc.error.is_some() || doc.project.is_none() || revision != doc.revision
+        }) {
+            preview::clear(ctx, key);
+            return base;
+        }
+        pending.value
+    }
+
+    pub fn read(&self, ctx: &Context, doc: &Document, state: &Status) -> Option<Reading> {
+        self.reading(ctx, doc, Some(state))
+    }
+
+    fn reading(&self, ctx: &Context, doc: &Document, state: Option<&Status>) -> Option<Reading> {
+        let Some(mut reading) = self.snapshot(doc, state) else {
+            preview::clear(ctx, self.key(doc));
+            return None;
+        };
+        reading.value = self.display(ctx, doc, reading.value);
+        Some(reading)
+    }
+
+    fn snapshot(&self, doc: &Document, state: Option<&Status>) -> Option<Reading> {
         let mut automation = None;
         let (value, range, speed, default, scale) = match self {
             Self::Tempo => (
@@ -136,7 +193,7 @@ impl Number {
                 Scale::Tempo,
             ),
             Self::MasterGain => (
-                f64::from(state.master_gain),
+                f64::from(state?.master_gain),
                 -90.0..=12.0,
                 0.25,
                 0.,
@@ -157,12 +214,13 @@ impl Number {
                 let project = doc.project.as_ref()?;
                 let (track, key) = Parameter::resolve(project, address)?;
                 let range = key.range()?;
-                if !key.points(track).is_empty()
-                    || project
-                        .curves
-                        .instances
-                        .iter()
-                        .any(|i| i.target == *address)
+                if let Some(state) = state
+                    && (!key.points(track).is_empty()
+                        || project
+                            .curves
+                            .instances
+                            .iter()
+                            .any(|i| i.target == *address))
                 {
                     automation = key.at_project(project, track, state.beat).as_f64();
                 }
@@ -175,6 +233,7 @@ impl Number {
             }
         };
         Some(Reading {
+            binding: self.key(doc).with(self.revision(doc)),
             value,
             range,
             speed,
@@ -184,11 +243,65 @@ impl Number {
         })
     }
 
-    pub fn write(&self, doc: &Document, value: f64) -> Value {
-        match self {
+    /// Document number fields in Transport and the send editors.
+    pub fn number(
+        &self,
+        ui: &mut Ui,
+        doc: &Document,
+        sensitivity: f64,
+        suffix: &str,
+    ) -> Option<Value> {
+        let reading = self.reading(ui.ctx(), doc, None)?;
+        let next = ui
+            .push_id(reading.binding, |ui| {
+                if doc.error.is_some() {
+                    ui.disable();
+                }
+                reading.number(ui, sensitivity, suffix)
+            })
+            .inner?;
+        Some(self.write(ui.ctx(), doc, next))
+    }
+
+    pub fn write(&self, ctx: &Context, doc: &Document, value: f64) -> Value {
+        let request = match self {
             Self::Tempo => json!({"op":"set_tempo","tempo":value,"revision":doc.revision}),
             Self::MasterGain => json!({"op":"set_transport","master_gain":value}),
             Self::Track(address) => write_parameter(doc, address, json!(value)),
+        };
+        let revision = self.revision(doc);
+        // Keep the user's exact request. Preview the precision the engine stores.
+        let value = if *self == Self::Tempo {
+            value
+        } else {
+            f64::from(value as f32)
+        };
+        preview::stage(
+            ctx,
+            self.key(doc),
+            &request,
+            revision.map_or(Until::Status, Until::Document),
+            Pending { revision, value },
+        );
+        request
+    }
+}
+
+/// Absolute beats. Zero in the end field follows the project length.
+pub(crate) fn loop_range(ctx: &Context, doc: &Document, state: &Status) -> (f64, f64) {
+    let key = project_key(doc);
+    let start = preview::get(ctx, key.with("loop_start")).unwrap_or(state.loop_start);
+    let end = preview::get(ctx, key.with("loop_end")).unwrap_or(state.loop_end);
+    (start, end)
+}
+
+pub(crate) fn stage_loop(ctx: &Context, doc: &Document, request: &Value) {
+    // The popup can edit just one boundary while an earlier edit to the
+    // other boundary is still awaiting the next status.
+    let key = project_key(doc);
+    for field in ["loop_start", "loop_end"] {
+        if let Some(value) = request[field].as_f64() {
+            preview::stage(ctx, key.with(field), request, Until::Status, value);
         }
     }
 }

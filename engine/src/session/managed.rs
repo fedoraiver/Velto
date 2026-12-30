@@ -451,6 +451,7 @@ impl Session {
                             | "edit_clip"
                             | "edit_media"
                             | "edit_routing"
+                            | "edit_network"
                             | "edit_automation"
                             | "edit_curves"
                             | "sample_curve"

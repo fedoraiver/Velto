@@ -8,7 +8,7 @@ use velto_protocol::Client;
 pub(crate) fn wait_for(studio: &mut Studio, remote: &Remote, ready: impl Fn(&Studio) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(6);
     loop {
-        studio.receive(remote);
+        studio.receive(&Context::default(), remote);
         if ready(studio) {
             return;
         }

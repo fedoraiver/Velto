@@ -256,21 +256,24 @@ fn diagnostic_vst2_identity_cannot_resolve_a_host_pin() {
 }
 
 #[test]
-fn vst2_output_sixteen_is_isolated_and_rejects_sidechains_and_foreign_state() {
+fn vst2_sidechains_and_output_sixteen_are_isolated_and_reject_foreign_state() {
     let mut p = routed_project();
     let (_, mut manager) = fixture();
     place_vst2(&mut p, &mut manager, 1);
     let hosts = Hosts::default();
     let resolve =
         |project: &Project, states: &Index| hosts.resolve(project, states, &manager, "two", false);
-    assert!(resolve(&p, &Index::new()).is_err());
-    p.tracks[1].sends.clear();
+    p.tracks[1].sends[1].target = "keys:b:3".into();
     p.tracks[0].sends[0].tap = crate::model::routing::Tap::parse("b:15").unwrap();
     let chain = resolve(&p, &Index::new()).unwrap();
     assert_eq!(chain.devices.len(), 1);
     let device = &chain.devices[0];
     assert_eq!(device.buses.outputs, 1 << 15);
-    assert_eq!(device.buses.inputs, 0);
+    assert_eq!(device.buses.inputs, 0b1010);
+    assert!(device.buses.valid(1) && !device.buses.valid(2));
+    assert!(device.buses.check("two", 4, 16).is_ok());
+    assert!(device.buses.check("two", 3, 16).is_err());
+    assert!(device.buses.check("two", 4, 15).is_err());
     assert_eq!(device.plugin_id(), "vst2_FEED0042");
     assert_eq!(device.module_id, "vst2-module");
     let state = |id: &str, controller| {
@@ -286,6 +289,53 @@ fn vst2_output_sixteen_is_isolated_and_rejects_sidechains_and_foreign_state() {
     assert!(resolve(&p, &state(&format!("vst3_{CID}"), None)).is_err());
     p.tracks[0].inserts[1].device.as_mut().unwrap().fingerprint = Some("e".repeat(64));
     assert!(resolve(&p, &Index::new()).is_err());
+}
+
+#[test]
+fn vst2_restart_requires_the_original_channels_and_instrument_role() {
+    let (mut project, mut manager) = fixture();
+    place_vst2(&mut project, &mut manager, 0);
+    let snapshot = Snapshot {
+        component: vec![42],
+        controller: None,
+    };
+    let state = StateRef::capture("vst2_FEED0042", 1, &snapshot).unwrap();
+    let states = Index::from([("one".into(), state)]);
+    let chain = Hosts::default()
+        .resolve(&project, &states, &manager, "one", true)
+        .unwrap();
+    let info = Info {
+        instrument: true,
+        declared_io: Some(DeclaredIo {
+            inputs: 3,
+            outputs: 1,
+        }),
+        audio_inputs: 2,
+        audio_outputs: 1,
+        history: true,
+        ..Default::default()
+    };
+    let mut failed = Fallback {
+        generation: 7,
+        chain: chain.clone(),
+        latency: 0,
+        instrument: info.instrument,
+        initial: vec![None],
+        tail_frames: 0,
+        layouts: vec![info.layout()],
+    };
+    let verify = |candidate: &Info| failed.verify(&chain, std::slice::from_ref(candidate));
+    verify(&info).unwrap();
+    for (inputs, outputs, instrument) in [(4, 1, true), (3, 2, true), (3, 1, false)] {
+        let changed = Info {
+            declared_io: Some(DeclaredIo { inputs, outputs }),
+            instrument,
+            ..info.clone()
+        };
+        assert!(verify(&changed).is_err());
+    }
+    failed.layouts.clear();
+    assert!(failed.verify(&chain, &[info]).is_err());
 }
 
 #[test]
@@ -504,7 +554,14 @@ fn trusted_desktop_start_and_restart_still_require_current_devices_and_generatio
         instrument: false,
         initial,
         tail_frames: 0,
-        layouts: vec![(1, 1); 3],
+        layouts: vec![
+            BusLayout {
+                inputs: 1,
+                outputs: 1,
+                declared_io: None
+            };
+            3
+        ],
     });
     let restart =
         |generation| hosts.requested_chain(&p, &index, &catalog, "two", false, Some(generation));

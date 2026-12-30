@@ -153,7 +153,11 @@ impl Notifications {
             self.post(error, true, None);
         } else {
             self.post(
-                &format!("{}  ·  {}", tr(zh, "Exported"), status.path),
+                &format!(
+                    "{}  ·  {}",
+                    tr(zh, "Exported"),
+                    crate::widgets::UiPath::new(&status.path)
+                ),
                 false,
                 None,
             );

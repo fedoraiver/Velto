@@ -7,6 +7,7 @@ mod automation;
 mod callback;
 #[cfg(not(test))]
 mod gui;
+mod layout;
 mod midi;
 #[cfg(not(test))]
 mod process;
@@ -14,7 +15,7 @@ mod process;
 mod state;
 mod time;
 
-use super::shared;
+use super::{Buses, shared};
 use crate::plugins::{
     diagnostics::{Progress, layout_error},
     windows,
@@ -65,7 +66,7 @@ impl Component {
     fn open(
         path: &Path,
         rate: u32,
-        outputs: u32,
+        buses: Buses,
         offline: bool,
         initializing: impl FnOnce(),
     ) -> Result<Self, String> {
@@ -81,7 +82,8 @@ impl Component {
         wide.push(0);
         let host = Arc::new(Host {
             rate,
-            outputs: outputs | 1,
+            inputs: buses.inputs | 1,
+            outputs: buses.outputs | 1,
             offline,
             ..Default::default()
         });
@@ -149,42 +151,47 @@ impl Component {
 
     fn role(
         &self,
-        declare: impl FnOnce(DeclaredIo, bool),
+        declare: impl FnOnce(DeclaredIo, PluginRole),
     ) -> Result<(PluginRole, callback::Configuration), String> {
         let raw = self.handle.raw;
-        // SAFETY: queried before activation. CanDo borrows a terminated name.
+        // SAFETY: the control thread owns the effect throughout setup and
+        // excludes processing during state I/O. CanDo borrows a terminated name.
         let layout = unsafe { callback::Configuration::read(raw) };
-        let (inputs, outputs, flags) = (layout.inputs, layout.outputs, layout.flags);
-        let io = DeclaredIo { inputs, outputs };
-        // Invalid channel counts alone are conclusive. Do not add a native
-        // dispatcher call to a path the host formerly rejected immediately.
-        let synth = flags & SYNTH != 0
-            || (layout_error(io, false).is_none() && self.handle.command(Op::Category, 0, 0) == 2);
-        declare(io, synth);
-        if let Some(error) = layout_error(io, synth) {
-            return Err(error.into());
+        let role = layout.role(
+            || self.handle.command(Op::Category, 0, 0),
+            || {
+                let reply = unsafe {
+                    self.handle.send(
+                        Op::CanDo,
+                        0,
+                        0,
+                        c"receiveVstMidiEvent".as_ptr().cast_mut().cast(),
+                        0.,
+                    )
+                };
+                (reply, self.host.midi.load(Ordering::Acquire))
+            },
+            declare,
+        )?;
+        if unsafe { callback::Configuration::read(raw) } != layout {
+            return Err("VST2 configuration changed during capability checks".into());
         }
-        if inputs == 2 {
-            return Ok((PluginRole::Effect, layout));
+        Ok((role, layout))
+    }
+
+    #[cfg(not(test))]
+    fn check_configuration(&self) -> Result<(), String> {
+        // SAFETY: setup and state I/O run with processing excluded.
+        if unsafe { self.host.configured(self.handle.raw) } {
+            Ok(())
+        } else {
+            Err("VST2 configuration changed. Request a new launch.".into())
         }
-        let midi = unsafe {
-            self.handle.send(
-                Op::CanDo,
-                0,
-                0,
-                c"receiveVstMidiEvent".as_ptr().cast_mut().cast(),
-                0.,
-            )
-        };
-        if midi < 0 || (midi == 0 && !synth && !self.host.midi.load(Ordering::Acquire)) {
-            return Err("VST2 instruments must accept MIDI input".into());
-        }
-        Ok((PluginRole::Instrument, layout))
     }
 }
 
 pub(crate) fn scan(path: &Path) -> Result<Vec<PluginClass>, String> {
-    let plugin = Component::open(path, 48_000, 0, true, || {
+    let plugin = Component::open(path, 48_000, Buses::default(), true, || {
         windows::stage(ScanStage::Initializing)
     })?;
     windows::stage(ScanStage::Enumerating);
@@ -212,16 +219,15 @@ pub(crate) fn scan(path: &Path) -> Result<Vec<PluginClass>, String> {
     // Record the validated identity and raw declaration before eligibility
     // checks. A rejected layout can be displayed but never becomes a success.
     class.role = plugin
-        .role(|io, synth| {
+        .role(|io, role| {
             let mut identity = class.clone();
-            if synth {
-                identity.role = PluginRole::Instrument;
-            } else if io.inputs == 2 {
-                identity.role = PluginRole::Effect;
-            }
+            identity.role = role;
             windows::progress(Progress::Declaration(io, identity));
         })?
         .0;
+    if class.cid != plugin.id() {
+        return Err("VST2 uniqueID changed during scan".into());
+    }
     windows::stage(ScanStage::Unloading);
     Ok(vec![class])
 }
@@ -258,21 +264,39 @@ impl Instance {
         offline: bool,
         state: Option<&Snapshot>,
     ) -> Result<Self, String> {
-        if device.format != PluginFormat::Vst2
-            || stage >= shared::STAGES
-            || rate == 0
-            || device.buses.inputs != 0
-        {
-            return Err("Invalid VST2 setup or unsupported sidechain".into());
+        if device.format != PluginFormat::Vst2 || stage >= shared::STAGES || rate == 0 {
+            return Err("Invalid VST2 setup".into());
         }
-        let plugin = Component::open(path, rate, device.buses.outputs, offline, || {})?;
+        let plugin = Component::open(path, rate, device.buses, offline, || {})?;
         if !plugin.id().eq_ignore_ascii_case(&device.class_id) {
             return Err("VST2 uniqueID differs from the approved class".into());
         }
+        let (role, approved) = plugin.role(|_, _| {})?;
+        let instrument = role == PluginRole::Instrument;
+        if instrument && stage != 0 {
+            return Err("A VST2 instrument must be the first processor".into());
+        }
+        let io = approved.io();
+        let (audio_inputs, audio_outputs) = io.vst2_buses().ok_or("Invalid VST2 channel counts")?;
+        device
+            .buses
+            .check(&device.instance, audio_inputs, audio_outputs)?;
+        plugin
+            .host
+            .approved
+            .set(approved)
+            .map_err(|_| "VST2 configuration already set")?;
         let mut instance = Self {
             plugin,
             stage,
-            info: Info::default(),
+            info: Info {
+                instrument,
+                declared_io: Some(io),
+                audio_inputs,
+                audio_outputs,
+                editor_supported: !offline && approved.flags & EDITOR != 0,
+                ..Info::default()
+            },
             automatable: vec![],
             history: automation::ParameterHistory::default(),
             frame: None,
@@ -283,41 +307,27 @@ impl Instance {
         if let Some(snapshot) = state {
             instance.restore(snapshot)?;
         }
-        let (role, mut approved) = instance.plugin.role(|_, _| {})?;
-        let instrument = role == PluginRole::Instrument;
-        if instrument && stage != 0 {
-            return Err("A VST2 instrument must be the first processor".into());
+        let host = &instance.plugin.host;
+        for (output, channels) in [(false, io.inputs), (true, io.outputs)] {
+            for channel in 0..channels {
+                let op = if output {
+                    Op::ConnectOutput
+                } else {
+                    Op::ConnectInput
+                };
+                let enabled = host.connected(io, output, channel);
+                handle.command(op, channel, isize::from(enabled));
+                instance.plugin.check_configuration()?;
+            }
         }
-        // SAFETY: the instance is still inactive. Bind only the approved
-        // pairs, but supply buffers for every declared channel during process.
-        let (inputs, outputs, flags) = (approved.inputs, approved.outputs, approved.flags);
-        if flags & REPLACING == 0 || approved.replace.is_none() {
-            return Err("VST2 requires single-precision replacing processing".into());
-        }
-        let info = &mut instance.info;
-        info.instrument = instrument;
-        info.audio_inputs = inputs as u32 / 2;
-        info.audio_outputs = outputs as u32 / 2;
-        info.editor_supported = !offline && flags & EDITOR != 0;
-        device
-            .buses
-            .check(&device.instance, info.audio_inputs, info.audio_outputs)?;
-        for channel in 0..inputs {
-            handle.command(Op::ConnectInput, channel, 1);
-        }
-        for channel in 0..outputs {
-            let enabled = instance.plugin.host.outputs & (1 << (channel / 2)) != 0;
-            handle.command(Op::ConnectOutput, channel, isize::from(enabled));
-        }
-        let count = instance.plugin.parameter_count()?;
-        for index in 0..count {
+        for index in 0..approved.params {
             let declared = handle.command(Op::Automatable, index, 0) > 0;
             let automatable = declared && unsafe { (*raw).set.is_some() };
             let mut title = instance.plugin.text(Op::ParameterName, index);
             if title.is_empty() {
                 title = format!("Parameter {index}");
             }
-            info.parameters.push(Param {
+            instance.info.parameters.push(Param {
                 id: index as u32,
                 title,
                 value: f64::from(instance.plugin.value(index)?),
@@ -327,28 +337,37 @@ impl Instance {
             });
             instance.automatable.push(automatable);
         }
+        instance.plugin.check_configuration()?;
         handle.command(Op::Mains, 0, 1);
         instance.active = true;
         // SAFETY: activation can update delay. A later layout change retires
         // this worker instead of resizing storage on the processor thread.
-        approved.latency = unsafe { (*raw).latency };
-        info.latency_frames =
-            usize::try_from(approved.latency).map_err(|_| "Invalid VST2 latency")?;
-        info.tail_frames = match handle.command(Op::Tail, 0, 0) {
+        let latency = unsafe { (*raw).latency };
+        instance.info.latency_frames =
+            usize::try_from(latency).map_err(|_| "Invalid VST2 latency")?;
+        host.latency
+            .set(latency)
+            .map_err(|_| "VST2 latency already set")?;
+        instance.plugin.check_configuration()?;
+        instance.info.tail_frames = match handle.command(Op::Tail, 0, 0) {
             0 | 1 => 0,
             frames => u32::try_from(frames).unwrap_or(u32::MAX),
         };
-        let host = &instance.plugin.host;
-        if count != approved.params
-            || !instance.plugin.id().eq_ignore_ascii_case(&device.class_id)
-            || host.approved.set(approved).is_err()
-            // SAFETY: recheck after publishing so a racing notification
-            // cannot be cleared by the end of activation.
-            || !unsafe { host.configured(raw) }
-        {
-            return Err("VST2 configuration changed during activation".into());
-        }
+        instance.check_role()?;
         Ok(instance)
+    }
+
+    fn check_role(&self) -> Result<(), String> {
+        self.plugin.check_configuration()?;
+        let error = match self.plugin.role(|_, _| {}) {
+            Ok((role, _)) if (role == PluginRole::Instrument) == self.info.instrument => {
+                return self.plugin.check_configuration();
+            }
+            Ok(_) => "VST2 instrument role changed. Request a new launch.".into(),
+            Err(error) => error,
+        };
+        self.plugin.host.changed.store(true, Ordering::Release);
+        Err(error)
     }
 
     pub(super) fn inspect(&mut self) -> Result<Info, String> {

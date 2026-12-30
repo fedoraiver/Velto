@@ -4,24 +4,25 @@ use super::{
     Host, Instance,
     abi::*,
     callback,
+    layout::{pair, pointers},
     midi::MidiBuffer,
     shared::{Block, FRAMES, POINTS, Packet, Point},
 };
-use crate::model::routing::AUX_OUTPUT_BUSES;
-use std::{ptr::null_mut, sync::Arc};
+use crate::model::routing::{AUX_INPUT_BUSES, AUX_OUTPUT_BUSES};
+use std::sync::Arc;
 
-const CHANNELS: usize = 2 * (1 + AUX_OUTPUT_BUSES);
+const INPUTS: usize = 2 * (1 + AUX_INPUT_BUSES);
+const OUTPUTS: usize = 2 * (1 + AUX_OUTPUT_BUSES);
 
 pub(in super::super) struct Processor {
     handle: Handle,
     host: Arc<Host>,
     stage: usize,
-    set: Option<Set>,
-    replace: Replace,
     automatable: Vec<bool>,
     changes: Vec<(usize, Point)>,
     midi: Option<Box<MidiBuffer>>,
-    planes: Vec<[f32; FRAMES]>,
+    inputs: Vec<[f32; FRAMES]>,
+    outputs: Vec<[f32; FRAMES]>,
     running: bool,
     next: i64,
     project: i64,
@@ -35,19 +36,19 @@ unsafe impl Send for Processor {}
 
 impl Processor {
     pub(super) fn new(instance: &Instance) -> Self {
-        let handle = instance.plugin.handle;
-        // SAFETY: checked on activation, before the processing thread exists.
-        let (set, replace) = unsafe { ((*handle.raw).set, (*handle.raw).replace.unwrap()) };
+        let io = instance
+            .info
+            .declared_io
+            .expect("VST2 launch validated the pin counts");
         Self {
-            handle,
+            handle: instance.plugin.handle,
             host: instance.plugin.host.clone(),
             stage: instance.stage,
-            set,
-            replace,
             automatable: instance.automatable.clone(),
             changes: Vec::with_capacity(POINTS),
             midi: instance.info.instrument.then(MidiBuffer::new),
-            planes: vec![[0.; FRAMES]; 2 + 2 * instance.info.audio_outputs as usize],
+            inputs: vec![[0.; FRAMES]; io.inputs as usize],
+            outputs: vec![[0.; FRAMES]; io.outputs as usize],
             running: false,
             next: 0,
             project: 0,
@@ -82,12 +83,29 @@ impl Processor {
         }
         self.changes
             .sort_unstable_by_key(|(order, p)| (p.offset, *order));
-        for (i, &[l, r]) in block.samples[..block.frames as usize].iter().enumerate() {
-            self.planes[0][i] = l;
-            self.planes[1][i] = r;
+        let frames = block.frames as usize;
+        // The request and response reuse block.aux. Copy every routed input
+        // first and keep separate writable planes even for disconnected pins.
+        for plane in self.inputs.iter_mut().chain(&mut self.outputs) {
+            plane[..frames].fill(0.);
         }
-        for plane in &mut self.planes[2..] {
-            plane[..block.frames as usize].fill(0.);
+        for (bus, source) in std::iter::once(&block.samples)
+            .chain(&block.aux[..AUX_INPUT_BUSES])
+            .enumerate()
+        {
+            let Some([left, right]) = pair(self.inputs.len(), self.host.inputs, bus) else {
+                continue;
+            };
+            if left == right {
+                for (i, &[l, r]) in source[..frames].iter().enumerate() {
+                    self.inputs[left][i] = l.midpoint(r);
+                }
+            } else {
+                for (i, &[l, r]) in source[..frames].iter().enumerate() {
+                    self.inputs[left][i] = l;
+                    self.inputs[right][i] = r;
+                }
+            }
         }
         true
     }
@@ -122,6 +140,9 @@ impl Processor {
                 if !self.running {
                     self.handle.command(Op::Start, 0, 0);
                     self.running = true;
+                    if !self.configured() {
+                        return None;
+                    }
                 }
                 while let Some((_, p)) = self.changes.get(point)
                     && p.offset as usize == first
@@ -129,7 +150,8 @@ impl Processor {
                     let raw = self.handle.raw;
                     let index = p.id as i32;
                     let value = p.value as f32;
-                    let set = self.set?;
+                    // SAFETY: the active configuration includes the setter address.
+                    let set = unsafe { (*raw).set }?;
                     // SAFETY: only validated, writable, automatable IDs reach here.
                     let write = || unsafe { set(raw, index, value) };
                     if let Some(slots) = self.host.writes.get() {
@@ -137,6 +159,9 @@ impl Processor {
                         slots.get(p.id as usize)?.apply(value, read, write);
                     } else {
                         write();
+                    }
+                    if !self.configured() {
+                        return None;
                     }
                     point += 1;
                 }
@@ -156,45 +181,35 @@ impl Processor {
                 if !self.configured() {
                     return None;
                 }
-                let (src, dst) = self.planes.split_at_mut(2);
-                let mut inputs = [src[0][first..].as_mut_ptr(), src[1][first..].as_mut_ptr()];
-                let mut outputs = [null_mut(); CHANNELS];
-                for (out, plane) in outputs.iter_mut().zip(dst) {
-                    *out = plane[first..].as_mut_ptr();
-                }
-                // Some wrappers construct a slice even for a zero-input
-                // instrument. Supply a valid channel table for length zero.
-                let input = inputs.as_mut_ptr();
+                let mut inputs = pointers::<INPUTS>(&mut self.inputs, first, end)?;
+                let mut outputs = pointers::<OUTPUTS>(&mut self.outputs, first, end)?;
                 // SAFETY: each declared channel has a distinct plane and the
                 // validated half-open range is within the prepared block size.
                 unsafe {
-                    (self.replace)(
+                    let replace = (*self.handle.raw).replace?;
+                    replace(
                         self.handle.raw,
-                        input,
+                        inputs.as_mut_ptr(),
                         outputs.as_mut_ptr(),
                         (end - first) as i32,
                     )
                 };
-                Some(end)
+                self.configured().then_some(end)
             });
             let Some(end) = end else { return false };
             first = end;
-        }
-        if !self.configured() {
-            return false;
         }
         let block = &mut packet.block;
         for (bus, dest) in std::iter::once(&mut block.samples)
             .chain(&mut block.aux)
             .enumerate()
         {
-            if self.host.outputs & (1 << bus) == 0 {
+            let Some([left, right]) = pair(self.outputs.len(), self.host.outputs, bus) else {
                 dest[..frames].fill([0.; 2]);
                 continue;
-            }
-            let channel = 2 + 2 * bus;
+            };
             for (i, out) in dest[..frames].iter_mut().enumerate() {
-                let pair = [self.planes[channel][i], self.planes[channel + 1][i]];
+                let pair = [self.outputs[left][i], self.outputs[right][i]];
                 if !pair.iter().all(|s| s.is_finite()) {
                     return false;
                 }

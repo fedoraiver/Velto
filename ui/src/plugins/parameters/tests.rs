@@ -61,6 +61,52 @@ fn pages_share_one_query_reject_stale_replies_and_drop_revoked_values() {
     assert!(e.pages.is_empty());
 }
 
+#[test]
+fn host_replacement_invalidates_cached_and_in_flight_rows_without_a_revision() {
+    let mut manager = crate::plugins::Manager::default();
+    let doc = document();
+    let hosts = |generation| {
+        json!({"ok":true,"result":{"revision":42,"failed":[],
+        "hosts":[{"generation":generation,"instances":[{"instance":"fx"}]}]}})
+    };
+    let parameters = |generation, value| {
+        let mut page = reply(value);
+        page["result"]["items"][0]["generation"] = json!(generation);
+        page
+    };
+    manager.observe_wrapper_hosts(&hosts(7));
+    manager.parameters.sync(&doc);
+    manager.parameters.page("fx");
+    manager.parameters.receive_for_test(parameters(7, 4));
+    let first = &manager.parameters.pages["fx"].rows[0];
+    let key = first.key(project_key(&doc).unwrap());
+    let mut other = first.clone();
+    other.generation = Some(8);
+    assert_ne!(other.key(project_key(&doc).unwrap()), key);
+    let mut invalid = hosts(8);
+    invalid["ok"] = false.into();
+    manager.observe_wrapper_hosts(&invalid);
+    manager.observe_wrapper_hosts(&hosts(7));
+    assert_eq!(manager.parameters.page("fx").rows.len(), 1);
+    manager.parameters.pages.get_mut("fx").unwrap().updated = None;
+    manager.parameters.page("fx");
+    let (old, _) = manager.parameters.take_request().unwrap();
+    manager.observe_wrapper_hosts(&hosts(8));
+    assert!(manager.parameters.page("fx").rows.is_empty());
+    let (new, _) = manager.parameters.take_request().unwrap();
+    manager.parameters.receive(old, parameters(7, 5));
+    assert!(manager.parameters.page("fx").rows.is_empty());
+    manager.parameters.receive(new, parameters(7, 6));
+    assert!(manager.parameters.page("fx").rows.is_empty());
+    manager.parameters.pages.get_mut("fx").unwrap().updated = None;
+    manager.parameters.page("fx");
+    manager.parameters.receive_for_test(parameters(8, 8));
+    assert_eq!(manager.parameters.page("fx").rows[0].generation, Some(8));
+    manager.observe_wrapper_hosts(&json!({"ok":true,"result":{"revision":42,"hosts":[],
+        "failed":[{"generation":8,"instances":["fx"]}]}}));
+    assert!(manager.parameters.page("fx").rows.is_empty());
+}
+
 fn pointer(pos: Pos2, pressed: bool) -> Vec<Event> {
     vec![
         Event::PointerMoved(pos),
@@ -82,7 +128,9 @@ fn panel_drags_once_and_displays_authoritative_readback() {
     editor.page("fx");
     editor.receive_for_test(reply(4));
     let binding = editor.page("fx").rows[0].binding(doc.project.as_ref().unwrap());
+    let key = editor.pages["fx"].rows[0].key(project_key(&doc).unwrap());
     let frame = |e: &mut Editor, doc: &Document, events| {
+        e.sync(doc);
         let mut cmd = None;
         let mut output = ctx.run_ui(
             RawInput {
@@ -121,20 +169,76 @@ fn panel_drags_once_and_displays_authoritative_readback() {
         frame(&mut editor, &doc, vec![Event::PointerMoved(end)]).1,
         None
     );
-    let edit = frame(&mut editor, &doc, pointer(end, false)).1.unwrap();
+    // DragValue applies motion after painting. Hold the pointer still for
+    // the final drag frame, then release at the same point.
+    let (drag, cmd) = frame(&mut editor, &doc, vec![]);
+    assert!(cmd.is_none());
+    let (release, edit) = frame(&mut editor, &doc, pointer(end, false));
+    let edit = edit.unwrap();
     assert_eq!(edit["op"], "set_parameter");
     assert_eq!(edit["address"], binding.address);
     assert_eq!(edit["revision"], 42);
     assert!(edit["value"].as_i64().unwrap() > 4);
-    assert!(frame(&mut editor, &doc, vec![]).1.is_none());
+    let shown = edit["value"].to_string();
+    assert!(drag.contains_key(&shown) && release.contains_key(&shown));
+    let ticket = preview::dispatch(&ctx, Some(&edit)).unwrap();
+    let accepted = json!({"ok":true,"result":{"revision":43,"changed":true}});
+    preview::reply(&ctx, ticket + 1, &accepted);
+    assert!(preview::acknowledged(&ctx, key).is_none());
+    for _ in 0..12 {
+        let (texts, cmd) = frame(&mut editor, &doc, vec![]);
+        assert!(texts.contains_key(&shown) && !texts.contains_key("4"));
+        assert!(cmd.is_none());
+    }
+    assert_eq!(editor.pages["fx"].rows[0].value, ParameterValue::Integer(4));
+    assert_eq!(doc.revision, 42);
+    // A poll straddling the write acknowledgement must not retire the edit.
+    editor.pages.get_mut("fx").unwrap().updated = None;
+    editor.page("fx");
+    let mut first = reply(4);
+    first["result"]["total"] = 2.into();
+    editor.receive_for_test(first);
+    preview::reply(&ctx, ticket, &accepted);
+    let mut last = reply(1);
+    last["result"]["total"] = 2.into();
+    last["result"]["offset"] = 1.into();
+    last["result"]["items"][0]["key"] = "other".into();
+    last["result"]["items"][0]["address"] = "plugin:fx:other".into();
+    editor.receive_for_test(last);
+    let (texts, cmd) = frame(&mut editor, &doc, vec![]);
+    assert!(texts.contains_key(&shown) && cmd.is_none());
+    let (stale, request) = editor.take_request().unwrap();
+    assert_eq!(request["offset"], 0);
     doc.revision += 1;
-    editor.sync(&doc);
-    let (texts, _) = frame(&mut editor, &doc, vec![]);
-    assert!(texts.contains_key("Unavailable"));
+    preview::document(&ctx, doc.revision);
+    let (texts, cmd) = frame(&mut editor, &doc, vec![]);
+    assert!(texts.contains_key(&shown) && cmd.is_none());
+    assert_eq!(editor.pages["fx"].rows.len(), 1);
+    let (fresh, _) = editor.take_request().unwrap();
+    editor.receive(stale, reply(4));
+    assert!(preview::acknowledged(&ctx, key).is_some());
     let mut readback = reply(8);
     readback["result"]["revision"] = 43.into();
+    let mut unrelated = readback.clone();
+    unrelated["result"]["items"][0]["key"] = "rate".into();
+    unrelated["result"]["items"][0]["address"] = "plugin:fx:rate".into();
+    editor.receive(fresh, unrelated);
+    assert!(preview::acknowledged(&ctx, key).is_some());
+    for (property, value) in [("generation", json!(9)), ("source", json!("other"))] {
+        let mut unrelated = readback.clone();
+        unrelated["result"]["items"][0][property] = value;
+        editor.pages.get_mut("fx").unwrap().updated = None;
+        editor.page("fx");
+        editor.receive_for_test(unrelated);
+        assert!(preview::acknowledged(&ctx, key).is_some());
+    }
+    editor.pages.get_mut("fx").unwrap().updated = None;
+    editor.page("fx");
     editor.receive_for_test(readback);
-    let start = frame(&mut editor, &doc, vec![]).0["8"];
+    assert!(preview::get::<ParameterValue>(&ctx, key).is_none());
+    let (texts, cmd) = frame(&mut editor, &doc, vec![]);
+    assert!(!texts.contains_key(&shown) && cmd.is_none());
+    let start = texts["8"];
     let end = start + vec2(10., 0.);
     assert!(frame(&mut editor, &doc, pointer(start, true)).1.is_none());
     assert!(
@@ -170,14 +274,21 @@ impl Editor {
 fn module_order_is_a_local_draft_until_apply_and_keeps_stable_ids() {
     let doc = document();
     let ctx = Context::default();
-    let field: Field = serde_json::from_value(json!({
+    let field = json!({
         "instance_id":"fx","class_id":"demo","key":"order","address":"plugin:fx:order",
         "provider":"vendor_api","source":"rack","type":"array","value":["filter","compressor"],
         "readable":true,"writable":true,"undoable":true,"automatable":false,
         "declared_automatable":false,"realtime":false
-    }))
-    .unwrap();
-    let frame = |events| {
+    });
+    let mut editor = Editor::default();
+    editor.sync(&doc);
+    editor.page("fx");
+    editor.receive_for_test(
+        json!({"ok":true,"result":{"revision":42,"total":1,"offset":0,"items":[field]}}),
+    );
+    let binding = editor.pages["fx"].rows[0].binding(doc.project.as_ref().unwrap());
+    let key = editor.pages["fx"].rows[0].key(project_key(&doc).unwrap());
+    let mut frame = |events| {
         let mut cmd = None;
         let mut output = ctx.run_ui(
             RawInput {
@@ -188,7 +299,7 @@ fn module_order_is_a_local_draft_until_apply_and_keeps_stable_ids() {
             },
             |ui| {
                 ui.horizontal(|ui| {
-                    cmd = field.control(ui, &doc, "Modules", false);
+                    cmd = editor.panel(ui, &doc, &binding, "Modules", false);
                 });
             },
         );
@@ -206,7 +317,7 @@ fn module_order_is_a_local_draft_until_apply_and_keeps_stable_ids() {
             .collect::<Vec<_>>();
         (labels, cmd)
     };
-    let click = |label: &str| {
+    let mut click = |label: &str| {
         assert!(frame(vec![]).1.is_none());
         let (texts, cmd) = frame(vec![]);
         assert!(cmd.is_none());
@@ -224,6 +335,8 @@ fn module_order_is_a_local_draft_until_apply_and_keeps_stable_ids() {
         let result = click(end);
         if end == "Cancel" {
             assert!(result.is_none());
+            assert!(preview::dispatch(&ctx, None).is_none());
+            assert!(preview::get::<ParameterValue>(&ctx, key).is_none());
         } else {
             assert_eq!(
                 result,
@@ -232,6 +345,16 @@ fn module_order_is_a_local_draft_until_apply_and_keeps_stable_ids() {
                     "value":["compressor","filter"]
                 }))
             );
+            let ticket = preview::dispatch(&ctx, result.as_ref()).unwrap();
+            assert_eq!(
+                preview::get::<ParameterValue>(&ctx, key),
+                Some(ParameterValue::Order(vec![
+                    "compressor".into(),
+                    "filter".into()
+                ]))
+            );
+            preview::reply(&ctx, ticket, &json!({"ok":false,"code":"denied"}));
+            assert!(preview::get::<ParameterValue>(&ctx, key).is_none());
         }
     }
 }

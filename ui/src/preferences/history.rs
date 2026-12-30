@@ -2,8 +2,7 @@ use super::Preferences;
 use crate::{tr, widgets};
 use egui::{Button, Grid, TextEdit, Ui};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -27,8 +26,6 @@ pub(crate) struct Settings {
     storage: Storage,
     #[serde(skip_serializing_if = "Option::is_none")]
     directory: Option<String>,
-    #[serde(flatten)]
-    extra: BTreeMap<String, Value>,
 }
 
 impl Default for Settings {
@@ -42,7 +39,6 @@ impl Default for Settings {
             git_bytes: None,
             storage: Storage::Local,
             directory: None,
-            extra: BTreeMap::new(),
         }
     }
 }
@@ -109,7 +105,6 @@ impl Editor {
                 _ if self.storage == self.base.storage => self.base.directory.clone(),
                 _ => None,
             },
-            extra: self.base.extra.clone(),
         };
         settings.validate()?;
         Ok(settings)
@@ -161,12 +156,8 @@ impl Editor {
         }
         if self.storage == Storage::Custom {
             ui.horizontal(|ui| {
-                widgets::text_field(
-                    ui,
-                    TextEdit::singleline(&mut self.directory)
-                        .desired_width((ui.available_width() - 100.).max(80.))
-                        .hint_text(t("Absolute folder path")),
-                );
+                let width = (ui.available_width() - 100.).max(80.);
+                widgets::path_field(ui, &mut self.directory, t("Absolute folder path"), width);
                 #[cfg(windows)]
                 if ui.button(t("Browse")).clicked()
                     && let Some(folder) = rfd::FileDialog::new().pick_folder()

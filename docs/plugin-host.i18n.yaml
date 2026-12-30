@@ -1,27 +1,36 @@
 /hosting-vst2-vst3-and-clap-in-velto:
-  en: 3fcd07048e2f86e7
-  zh: e516ee6a1782fcbb
+  en: 369112f8a2437e2c
+  zh: ec615ee7497c3fd8
 /hosting-vst2-vst3-and-clap-in-velto/start-and-stop-a-native-chain:
-  en: 589baca111e679a3
-  zh: c3236e8e25b836bd
+  en: f856dc0435847b6d
+  zh: 4720ce7b8f8ba93f
 /hosting-vst2-vst3-and-clap-in-velto/place-an-open-editor-on-the-desktop:
   en: 77c0198f5c129a2b
   zh: 8ac60902ceb11d3b
 /hosting-vst2-vst3-and-clap-in-velto/check-an-instrument-s-signal:
-  en: f88bf04fc4a83584
-  zh: 10408f1026dc9a58
+  en: 41beeed85e558a4a
+  zh: 24413bce65bcea67
 /hosting-vst2-vst3-and-clap-in-velto/use-a-vst2-device:
-  en: 5979ee157a51253c
-  zh: c5cc855409353611
+  en: 72809e47ee1e1441
+  zh: 8a1b8293c5c6f148
+/hosting-vst2-vst3-and-clap-in-velto/use-a-vst2-device/read-a-layout-diagnosis:
+  en: 303985f7ba5f5452
+  zh: 9c3df26161617738
+/hosting-vst2-vst3-and-clap-in-velto/use-a-vst2-device/check-the-channels-and-role:
+  en: cc31ddbc67091174
+  zh: fede61a7c5c0015c
+/hosting-vst2-vst3-and-clap-in-velto/use-a-vst2-device/control-the-running-instance:
+  en: cde252c8aab30e97
+  zh: 3675bb3f30402952
 /hosting-vst2-vst3-and-clap-in-velto/use-a-clap-device:
   en: b7645b4f0e18bb35
   zh: 6b9980c4c70fb4f6
 /hosting-vst2-vst3-and-clap-in-velto/route-auxiliary-buses-and-recover-a-failed-group:
-  en: d5e465a3d709a429
-  zh: cd472d67d4b98156
+  en: 63ab4c4edb856741
+  zh: 4ed8408b0c9e9553
 /hosting-vst2-vst3-and-clap-in-velto/build-the-optional-bridge:
-  en: 2977af25dfd00957
-  zh: 81b4a2bdc1a079cf
+  en: 7769304de8ac402e
+  zh: 7d1880ff50b1467c
 /hosting-vst2-vst3-and-clap-in-velto/why-block-boundaries-decide-the-choice:
   en: 1658f920b0ac4b0d
   zh: 07f72e52c480d745

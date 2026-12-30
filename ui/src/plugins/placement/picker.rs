@@ -138,7 +138,10 @@ pub(crate) fn slot(
                         return Some(json!({"op":"list_plugins"}));
                     }
                     if let Some(error) = &index.catalog.error {
-                        ui.colored_label(ui.visuals().warn_fg_color, error);
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            crate::plugins::folder_error(error),
+                        );
                         return None;
                     }
                     if index.catalog.busy {
@@ -232,8 +235,14 @@ pub(in crate::plugins) fn choose<'a>(
                     };
                     label.push_str(&format!(" · {}", tr(zh, role)));
                 }
-                if let Some(reason) = version.problem {
-                    label = format!("! {label} · {}", tr(zh, reason));
+                let hint = format!(
+                    "{label}\n{}\n{}\n{}",
+                    class.cid,
+                    crate::widgets::UiPath::new(&module.path),
+                    version.details(zh)
+                );
+                if let Some(reason) = version.reason(zh) {
+                    label = format!("! {label} · {reason}");
                 }
                 let key = (
                     &doc.file,
@@ -249,7 +258,6 @@ pub(in crate::plugins) fn choose<'a>(
                 let clicked = ui
                     .push_id(key, |ui| {
                         version.show(ui, zh, |ui| {
-                            let hint = format!("{label}\n{}\n{}", class.cid, module.path);
                             let button = Button::new(label)
                                 .min_size(vec2(ui.available_width(), height))
                                 .truncate();

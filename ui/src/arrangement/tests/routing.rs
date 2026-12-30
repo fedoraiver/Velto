@@ -84,8 +84,10 @@ fn routing_drag_and_header_drag_have_separate_origins() {
         h.cables
             .contains(&(outlet + vec2(0., 60.), inlet - vec2(0., 60.)))
     );
+    let released=h.button(destination,false);
+    crate::preview::dispatch(&h.ctx,released.as_ref()).unwrap();
     assert_eq!(
-        h.button(destination, false),
+        released,
         Some(json!({"op":"transaction","revision":4,"edits":[
             {"op":"edit_track","action":"update","track":"keys","position":1}
         ]}))

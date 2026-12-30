@@ -1,5 +1,5 @@
 use crate::{Document, Studio, sessions::open_request, tr, widgets};
-use egui::{Button, TextEdit, Ui};
+use egui::{Button, Ui};
 use serde_json::Value;
 use std::{
     collections::VecDeque,
@@ -69,12 +69,7 @@ impl Studio {
             "Allowed media folders (optional, one absolute path per line)",
         ));
         ui.label(t("Only grant access to trusted folders. A path in a package does not grant access. Links require a verified manifest and approved originals."));
-        widgets::text_field(
-            ui,
-            TextEdit::multiline(&mut open.directories)
-                .desired_rows(2)
-                .desired_width(f32::INFINITY),
-        );
+        widgets::path_list_field(ui, &mut open.directories);
         #[cfg(windows)]
         if ui.button(t("Add media folder")).clicked()
             && let Some(dir) = rfd::FileDialog::new().pick_folder()
@@ -172,6 +167,50 @@ mod tests {
     use crate::workbench::Collection;
     use serde_json::json;
     use std::path::Path;
+
+    #[test]
+    #[cfg(windows)]
+    fn ui_path_project_and_unchanged_grants_keep_their_request_spelling() {
+        let ctx = egui::Context::default();
+        let raw = r"\\?\C:\Tour\Song.veltopack";
+        let network = r"\\?\UNC\studio\share\source";
+        let local = r"\\?\D:\Media";
+        let mut open = OpenProject::default();
+        let mut project = raw.to_owned();
+        open.directories = format!("{network}\n{local}");
+        let frame = |open: &mut OpenProject, project: &mut String, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    widgets::path_field(ui, project, "", 500.);
+                    widgets::path_list_field(ui, &mut open.directories).request_focus();
+                },
+            )
+        };
+        let out = frame(&mut open, &mut project, vec![]);
+        for text in [
+            r"C:\Tour\Song.veltopack",
+            "\\\\studio\\share\\source\nD:\\Media",
+        ] {
+            assert!(
+                out.shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t)
+                if t.galley.text() == text))
+            );
+        }
+        let request = open.request("", &project, false).unwrap();
+        assert_eq!(request["project"], raw);
+        assert_eq!(request["media_dirs"], json!([network, local]));
+        frame(&mut open, &mut project, vec![egui::Event::Text("2".into())]);
+        let request = open.request("", &project, false).unwrap();
+        assert_eq!(request["project"], raw);
+        assert_eq!(request["media_dirs"], json!([network, r"D:\Media2"]));
+    }
 
     #[test]
     fn file_new_creates_only_packages_beside_the_current_package() {

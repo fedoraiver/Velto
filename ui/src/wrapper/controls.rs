@@ -296,6 +296,8 @@ impl Controls {
         row: &Value,
         zh: bool,
         mode: Mode,
+        scale: f32,
+        failure: Option<&str>,
         parameters: &mut plugins::parameters::Editor,
     ) -> Option<Intent> {
         let placed = doc
@@ -354,7 +356,23 @@ impl Controls {
             let mut intent = ui
                 .push_id(doc.revision, |ui| self.toolbar(ui, prefs, &target, mode))
                 .inner;
-            if mode == Mode::Parameters {
+            // The caller measures the native slot immediately after this scope.
+            // A click must select the body before the browser consumes any space.
+            let body = match intent {
+                Some(Intent::Mode(next)) => next,
+                _ => mode,
+            };
+            if let Some(message) = failure.filter(|_| body != Mode::Native) {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    tr(zh, "The editor needs a separate window."),
+                )
+                .on_hover_text(message);
+            } else if row["editor_supported"] == false {
+                ui.weak(tr(zh, "No native editor. Use the parameter controls."));
+            }
+            if body == Mode::Parameters {
+                super::parameter_zoom(ui, scale);
                 let generation = target.generation().filter(|_| target.live());
                 let edit =
                     parameters.browser(ui, doc, device, generation, zh, |ui, address, value| {

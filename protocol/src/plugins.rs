@@ -248,6 +248,20 @@ pub struct DeclaredIo {
     pub outputs: i32,
 }
 
+impl DeclaredIo {
+    /// Group adjacent VST2 pins into stereo buses, including the main pair.
+    /// A final unpaired pin uses one mono bus. Reject invalid counts before
+    /// converting to allocation sizes, mask shifts or native pointer offsets.
+    pub fn vst2_buses(self) -> Option<(u32, u32)> {
+        use crate::routing::{AUX_INPUT_BUSES, AUX_OUTPUT_BUSES};
+        let inputs = u32::try_from(self.inputs).ok()?.div_ceil(2);
+        let outputs = u32::try_from(self.outputs).ok()?.div_ceil(2);
+        (inputs <= (AUX_INPUT_BUSES + 1) as u32
+            && (1..=(AUX_OUTPUT_BUSES + 1) as u32).contains(&outputs))
+            .then_some((inputs, outputs))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PluginScan {
     pub outcome: ScanOutcome,
@@ -293,6 +307,22 @@ pub struct PluginClass {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn vst2_pin_limits_include_partial_pairs_and_exclude_invalid_counts() {
+        for inputs in -1..=9 {
+            for outputs in -1..=33 {
+                let io = super::DeclaredIo { inputs, outputs };
+                let expected = ((0..=8).contains(&inputs) && (1..=32).contains(&outputs))
+                    .then(|| (((inputs + 1) / 2) as u32, ((outputs + 1) / 2) as u32));
+                assert_eq!(io.vst2_buses(), expected, "{io:?}");
+            }
+        }
+        for n in [i32::MIN, i32::MAX] {
+            assert!(super::DeclaredIo { inputs: n, outputs: 2 }.vst2_buses().is_none());
+            assert!(super::DeclaredIo { inputs: 2, outputs: n }.vst2_buses().is_none());
+        }
+    }
+
     use super::*;
 
     #[test]

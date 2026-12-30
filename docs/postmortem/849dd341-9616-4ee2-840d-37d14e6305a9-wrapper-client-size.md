@@ -21,4 +21,14 @@ On each open, the [floating frame](../../ui/src/wrapper/frame.rs) converts the c
 
 Static inspection traced client dimensions from the worker to the floating frame. Targeted formatting and whitespace checks passed. The integrated frame, viewport, worker and IPC simulations passed. Real Windows sizing, pointer hit testing and changes between displays remain unverified.
 
-Related cases · [Native editors cannot follow independent Wrapper zoom](8148f051-07ed-4212-a1a9-1b42e6683647-native-wrapper-zoom.md) · [Floating panels keep their old title bar position after layout restore](1c961ee9-bd8e-4a4a-a839-9c27cafa9ad2-cached-title-position.md)
+## Changed requirement for the first layout
+
+The desktop should acknowledge a local open immediately, even before a new device has an instance ID. Previously the viewport could register all available space before it had measurements. That provisional rectangle could reach the worker and then move when the real size arrived.
+
+In `257c4007`, the [launch queue](../../ui/src/plugin_launch.rs) tracks a loading window by local ticket. A confirmed addition or replacement supplies the instance ID. The next snapshot must match the project and device, and editor status must match the host generation. Manual opens share the same path. Closing the loading window cancels the open without undoing the edit. After placement, retry starts by inspecting the host. Undo, replacement, a project switch or disconnection must not let a late reply open a different device.
+
+Keep the window until the editor is open, placement is no longer pending and valid `editor_metrics` are available. Finish any drag or close gesture first. In `7b699fe0`, `Frames::open_from` uses the last rectangle to center the floating Wrapper. Measure the controls at the target width without registering a native surface. Constrain the result to the workspace and expand over about 200 ms. Skip interpolation when interface animations are off. A docked tab keeps the shared extent. Only the final layout can supply the visible placement.
+
+Static review of the [launch tests](../../ui/src/plugin_launch/tests.rs) found `both_entry_points_wait_for_the_exact_measured_client_and_cancel_before_handoff` and `failed_or_expired_editor_retries_only_the_same_live_generation` in `tests/loading.rs`. The frame tests include `wrapper_sizing_expands_from_the_moved_placeholder_without_intermediate_slots` and cases for disabled animation, docking and invalid measurements. This review did not run the revised tests or measure first paint with a live editor.
+
+Related cases · [A native editor flashes in a separate window before embedding](cde6e24a-ae3b-45dc-980b-93a436c1100d-embedded-editor-first-show.md) · [Switching from Parameters to Native briefly leaves a blank Wrapper](2540b656-ff07-4994-827b-687a586b82b0-wrapper-body-switch.md) · [Native editors cannot follow independent Wrapper zoom](8148f051-07ed-4212-a1a9-1b42e6683647-native-wrapper-zoom.md) · [Floating panels keep their old title bar position after layout restore](1c961ee9-bd8e-4a4a-a839-9c27cafa9ad2-cached-title-position.md)

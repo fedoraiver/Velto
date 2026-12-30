@@ -48,8 +48,9 @@ fn zoom_menu(ui: &mut Ui, p: &mut Placement) {
     }
 }
 
-fn title_bar(ui: &mut Ui, w: &Opened, p: &mut Placement, zh: bool) -> bool {
+fn title_bar(ui: &mut Ui, w: &Opened, p: &mut Placement, zh: bool, preview: Option<u16>) -> bool {
     let compact = ui.available_width() < 260.;
+    let show_zoom = ui.available_width() >= 150. || preview.is_some();
     let menu = if compact {
         "…".into()
     } else {
@@ -82,16 +83,18 @@ fn title_bar(ui: &mut Ui, w: &Opened, p: &mut Placement, zh: bool) -> bool {
                 ui.ctx().request_repaint();
             }
         }
-        if compact {
+        if !show_zoom {
             ui.menu_button(tr(zh, "Zoom"), |ui| zoom_menu(ui, p));
         }
     })
     .response
     .on_hover_text(tr(zh, "Layout"));
-    if !compact {
-        ui.menu_button(format!("{}%", p.zoom), |ui| zoom_menu(ui, p))
-            .response
-            .on_hover_text(tr(zh, "Zoom"));
+    if show_zoom {
+        ui.menu_button(format!("{}%", preview.unwrap_or(p.zoom)), |ui| {
+            zoom_menu(ui, p)
+        })
+        .response
+        .on_hover_text(tr(zh, "Zoom"));
     }
     ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
         if p.pinned && p.dock.is_none() {
@@ -114,11 +117,28 @@ pub(super) fn header_height(ui: &Ui) -> f32 {
 
 pub(super) const BODY_GAP: f32 = 4.;
 
+pub(super) fn opening(ui: &mut Ui, title: &str) {
+    let rect = ui.available_rect_before_wrap();
+    ui.shrink_clip_rect(rect);
+    ui.painter().text(
+        rect.center_top() + vec2(0., header_height(ui) / 2.),
+        egui::Align2::CENTER_CENTER,
+        title,
+        egui::TextStyle::Button.resolve(ui.style()),
+        ui.visuals().text_color(),
+    );
+    ui.put(
+        Rect::from_center_size(rect.center(), Vec2::splat(20.)),
+        egui::Spinner::new(),
+    );
+}
+
 pub(super) fn contents(
     ui: &mut Ui,
     w: &Opened,
     p: &mut Placement,
     zh: bool,
+    preview: Option<u16>,
     body: &mut impl FnMut(&mut Ui, &str, f32),
 ) -> bool {
     let rect = ui.available_rect_before_wrap();
@@ -136,7 +156,7 @@ pub(super) fn contents(
             .layout(egui::Layout::right_to_left(Align::Center)),
     );
     bar.shrink_clip_rect(header);
-    if title_bar(&mut bar, w, p, zh) {
+    if title_bar(&mut bar, w, p, zh, preview) {
         return true;
     }
     let mut content = rect;

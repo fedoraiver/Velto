@@ -1,5 +1,5 @@
-use super::{Field, ParameterValue, Value, tr};
-use crate::{panels::write_parameter, widgets};
+use super::{Field, ParameterValue, Readbacks, Value, project_key, tr};
+use crate::{panels::write_parameter, preview, widgets};
 use egui::{Button, ComboBox, DragValue, Label, TextEdit, Ui};
 use serde_json::json;
 use velto_protocol::{
@@ -48,8 +48,14 @@ impl Field {
         doc: &Document,
         label: &str,
         zh: bool,
+        edits: &mut Readbacks,
     ) -> Option<Value> {
         let d = &self.definition;
+        let key = self.key(project_key(doc)?);
+        let submitted = edits
+            .submitted(ui.ctx(), key)
+            .filter(|v| d.writable && d.undoable && d.accepts(v));
+        let current = submitted.as_ref().unwrap_or(&self.value);
         let hint = format!(
             "{}\n{} · {}\n{}",
             self.address,
@@ -57,21 +63,14 @@ impl Field {
             d.source,
             self.details(zh)
         );
-        let writable = d.writable && d.undoable && doc.error.is_none() && ui.is_enabled();
-        let key = (
-            &doc.file,
-            doc.revision,
-            &self.address,
-            &self.class_id,
-            writable,
-            ui.input(|i| i.focused),
-        );
-        let response = ui.push_id(key, |ui| {
+        let writable = d.writable && d.undoable && edits.started.is_some() && ui.is_enabled();
+        let widget = (key, doc.revision, writable, ui.input(|i| i.focused));
+        let response = ui.push_id(widget, |ui| {
             if !writable {
                 ui.disable();
             }
-            if let ParameterValue::Switch(original) = self.value {
-                let mut on = original;
+            if let ParameterValue::Switch(original) = current {
+                let mut on = *original;
                 return ui
                     .checkbox(&mut on, label)
                     .changed()
@@ -82,7 +81,7 @@ impl Field {
                 [width * 0.41, ui.spacing().interact_size.y],
                 Label::new(label).truncate(),
             );
-            match (&d.kind, &self.value) {
+            match (&d.kind, current) {
                 (Kind::Enum, ParameterValue::Text(current)) => {
                     let mut choice = None;
                     ComboBox::from_id_salt("choice")
@@ -97,8 +96,8 @@ impl Field {
                         });
                     choice
                 }
-                (Kind::String | Kind::Curve | Kind::Array, _) => self.structured(ui, zh),
-                _ => self.number(ui),
+                (Kind::String | Kind::Curve | Kind::Array, _) => self.structured(ui, current, zh),
+                _ => self.number(ui, current.number()?),
             }
         });
         response
@@ -106,13 +105,21 @@ impl Field {
             .on_hover_text(&hint)
             .on_disabled_hover_text(hint);
         let next = response.inner?;
-        (writable && ui.input(|i| i.focused) && d.accepts(&next) && !next.equivalent(&self.value))
-            .then(|| write_parameter(doc, &self.address, json!(next)))
+        if !writable
+            || ui.input(widgets::pointer_cancelled)
+            || !d.accepts(&next)
+            || next.equivalent(current)
+        {
+            return None;
+        }
+        let request = write_parameter(doc, &self.address, json!(next));
+        preview::stage(ui.ctx(), key, &request, preview::Until::Readback, next);
+        edits.keys.insert(key, ui.ctx().clone());
+        Some(request)
     }
 
-    fn number(&self, ui: &mut Ui) -> Option<ParameterValue> {
+    fn number(&self, ui: &mut Ui, n: f64) -> Option<ParameterValue> {
         let d = &self.definition;
-        let n = self.value.number()?;
         let speed = d.step.unwrap_or_else(|| match (d.min, d.max) {
             (Some(a), Some(b)) if b > a => (b - a) / 200.,
             _ => 0.01,
@@ -139,8 +146,13 @@ impl Field {
         })
     }
 
-    fn structured(&self, ui: &mut Ui, zh: bool) -> Option<ParameterValue> {
-        let title = match &self.value {
+    fn structured(
+        &self,
+        ui: &mut Ui,
+        current: &ParameterValue,
+        zh: bool,
+    ) -> Option<ParameterValue> {
+        let title = match current {
             ParameterValue::Text(v) if !v.is_empty() => v.clone(),
             ParameterValue::Text(_) => tr(zh, "Edit text"),
             ParameterValue::Order(items) => format!("{} {}", items.len(), tr(zh, "items")),
@@ -161,7 +173,7 @@ impl Field {
                         data.remove::<ParameterValue>(id);
                         draft
                     })
-                    .unwrap_or_else(|| self.value.clone());
+                    .unwrap_or_else(|| current.clone());
                 match &mut draft {
                     ParameterValue::Text(text) => {
                         widgets::text_field(ui, TextEdit::multiline(text).desired_rows(2));
@@ -177,7 +189,7 @@ impl Field {
                 }
                 ui.horizontal(|ui| {
                     if ui
-                        .add_enabled(valid && draft != self.value, Button::new(tr(zh, "Apply")))
+                        .add_enabled(valid && draft != *current, Button::new(tr(zh, "Apply")))
                         .clicked()
                     {
                         next = Some(draft);

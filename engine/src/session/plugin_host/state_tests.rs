@@ -88,16 +88,16 @@ fn cancelling_an_inflight_open_closes_only_that_view_and_keeps_the_worker() {
     let open = crate::api::PluginEditorAction::Open;
     let close = crate::api::PluginEditorAction::Close;
     assert_eq!(
-        s.control_plugin_editor(revision, "fx", 7, open, "gui")
+        s.control_plugin_editor(revision, "fx", 7, open, None, "gui")
             .unwrap_err()
             .0,
         "busy"
     );
     assert!(
-        s.control_plugin_editor(revision, "fx", 6, close, "gui")
+        s.control_plugin_editor(revision, "fx", 6, close, None, "gui")
             .is_err()
     );
-    s.control_plugin_editor(revision, "fx", 7, close, "gui")
+    s.control_plugin_editor(revision, "fx", 7, close, None, "gui")
         .unwrap();
     let end = std::time::Instant::now() + std::time::Duration::from_secs(6);
     while s.editor_status()["fx"]["pending"] == true {
@@ -477,6 +477,7 @@ finish",
             "fx",
             7,
             crate::api::PluginEditorAction::EnableAutoSave,
+            None,
             "gui"
         )
         .unwrap_err()

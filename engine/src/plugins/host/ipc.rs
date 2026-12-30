@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u32 = 13;
+const VERSION: u32 = 14;
 const LIMIT: usize = 1024 * 1024;
 // Module initialization and construction of the native view can each start
 // an entire sampler. Keep the normal control deadline for a responsive rack.
@@ -137,14 +137,24 @@ impl Info {
     }
 
     fn check_layout(&self, device: &Device) -> Result<(), String> {
-        if self.instrument != (self.audio_inputs == 0) {
+        if device.format == PluginFormat::Vst2 {
+            if self.instrument && device.position != 0 {
+                return Err("A VST2 instrument must occupy the first insert".into());
+            }
+            let io = self.declared_io.ok_or_else(|| {
+                format!("Missing VST2 channel declaration for '{}'", device.instance)
+            })?;
+            if io.vst2_buses() != Some((self.audio_inputs, self.audio_outputs)) {
+                return Err(format!(
+                    "Invalid VST2 layout for '{}'. Declared {} input and {} output channels, reported {} input and {} output buses.",
+                    device.instance, io.inputs, io.outputs, self.audio_inputs, self.audio_outputs
+                ));
+            }
+        } else if self.declared_io.is_some() || self.instrument != (self.audio_inputs == 0) {
             return Err(format!(
-                "Invalid instrument input layout for '{}'",
+                "Invalid plugin input layout or channel declaration for '{}'",
                 device.instance
             ));
-        }
-        if device.format == PluginFormat::Vst2 && self.audio_inputs > 1 {
-            return Err("VST2 requires a single stereo input or no input".into());
         }
         if device.format == PluginFormat::Clap && (self.audio_inputs > 1 || self.audio_outputs != 1)
         {
@@ -153,6 +163,18 @@ impl Info {
         device
             .buses
             .check(&device.instance, self.audio_inputs, self.audio_outputs)
+    }
+
+    fn accepts_update(&self, next: &Self) -> bool {
+        self.plugin_version == next.plugin_version
+            && self.editor_supported == next.editor_supported
+            && self.latency_frames == next.latency_frames
+            && self.layout() == next.layout()
+            && self.history == next.history
+            && self.instrument == next.instrument
+            && self.tail_frames == next.tail_frames
+            && next.initial.is_none()
+            && next.parameters.is_empty()
     }
 }
 
@@ -488,18 +510,7 @@ impl Worker {
                     || s.latency_frames > 16_384
                     || (s.instrument && i != 0)
                     || s.keys.len() > 1
-                    || self.infos.get(i).is_some_and(|old| {
-                        old.plugin_version != s.plugin_version
-                            || old.editor_supported != s.editor_supported
-                            || old.latency_frames != s.latency_frames
-                            || old.audio_inputs != s.audio_inputs
-                            || old.audio_outputs != s.audio_outputs
-                            || s.initial.is_some()
-                            || old.history != s.history
-                            || old.instrument != s.instrument
-                            || old.tail_frames != s.tail_frames
-                            || !s.parameters.is_empty()
-                    })
+                    || self.infos.get(i).is_some_and(|old| !old.accepts_update(s))
             })
         {
             return Err("Invalid or changed plugin chain configuration".into());
@@ -716,7 +727,7 @@ impl Worker {
         self.send(Call::PlaceEditors(updates), DEADLINE)
     }
 
-    pub(super) fn begin_open(&mut self, index: usize) -> Result<(), String> {
+    pub(super) fn begin_open(&mut self, index: usize, embedded: bool) -> Result<(), String> {
         if !self.can_open() || !self.infos.get(index).is_some_and(|v| !v.editor_open) {
             return Err("The plugin is busy or its editor is already open".into());
         }
@@ -727,7 +738,7 @@ impl Worker {
         self.send(
             Call::Editor {
                 index,
-                action: "open".into(),
+                action: if embedded { "open_embedded" } else { "open" }.into(),
             },
             LOAD,
         )?;
@@ -742,7 +753,7 @@ impl Worker {
         #[cfg(test)]
         if action == "open" {
             // Synchronous fixture setup only. Production opens through poll().
-            self.begin_open(index)?;
+            self.begin_open(index, false)?;
             return self.wait();
         }
         self.send(

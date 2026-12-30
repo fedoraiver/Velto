@@ -3,7 +3,7 @@ use egui::{
     Context, LayerId, Order, Pos2, Rect, Ui, UiKind, ViewportId, containers::menu::MenuState,
 };
 use std::collections::HashMap;
-use velto_protocol::editor_surface::EditorSurface;
+use velto_protocol::editor_surface::{EditorSurface, Occlusion, Occlusions};
 
 #[cfg(test)]
 mod delivery_tests;
@@ -19,6 +19,7 @@ const HIDDEN: EditorSurface = EditorSurface {
     scroll_y: 0,
     visible: false,
     scale: 1.,
+    occlusions: Occlusions::EMPTY,
 };
 
 #[derive(Default)]
@@ -117,6 +118,7 @@ struct Area {
     layer: LayerId,
     rect: Rect,
     transform: egui::emath::TSTransform,
+    menu: bool,
     raised: bool,
     opening: bool,
 }
@@ -138,6 +140,10 @@ fn layers(ctx: &Context) -> Vec<Area> {
                     layer,
                     rect: m.area_rect(layer.id)?,
                     transform: Default::default(),
+                    menu: layer.order == Order::Foreground
+                        && m.data
+                            .get_temp::<MenuState>(layer.id.with(MenuState::ID))
+                            .is_some(),
                     raised: opening
                         || Some(layer) == pressed
                         || m.data
@@ -173,11 +179,7 @@ fn layers(ctx: &Context) -> Vec<Area> {
     if ctx.memory(|m| {
         areas.iter().any(|a| {
             Some(a.layer) == m.top_modal_layer()
-                || (a.opening
-                    && a.layer.order == Order::Foreground
-                    && m.data
-                        .get_temp::<MenuState>(a.layer.id.with(MenuState::ID))
-                        .is_none())
+                || (a.opening && a.layer.order == Order::Foreground && !a.menu)
         })
     }) {
         return Vec::new();
@@ -187,6 +189,9 @@ fn layers(ctx: &Context) -> Vec<Area> {
             .layer_transform_to_global(area.layer)
             .unwrap_or_default();
         area.rect = area.transform * area.rect;
+        if area.menu && (!area.rect.is_finite() || !area.rect.is_positive()) {
+            return Vec::new();
+        }
     }
     areas
 }
@@ -199,18 +204,36 @@ impl Slot {
             return None;
         }
         let rect = rect.intersect(client).intersect(areas[owner].rect);
-        for area in &areas[owner + 1..] {
-            // A single native rectangle cannot represent a hole in its interior.
-            if rect.intersect(area.rect).is_positive() {
-                return None;
-            }
-        }
-        physical(
+        let mut surface = physical(
             rect,
             areas[owner].transform * self.origin,
             pixels,
             self.scale,
-        )
+        )?;
+        for area in &areas[owner + 1..] {
+            let overlap = rect.intersect(area.rect);
+            if !overlap.is_positive() {
+                continue;
+            }
+            if !area.menu {
+                return None;
+            }
+            // Round menus outward, then clamp to the inward-rounded viewport.
+            // A fractional overlap can lie entirely outside its native pixels.
+            let hole = Occlusion {
+                left: ((overlap.left() * pixels).floor() as u16).max(surface.x as u16),
+                top: ((overlap.top() * pixels).floor() as u16).max(surface.y as u16),
+                right: ((overlap.right() * pixels).ceil() as u16)
+                    .min((surface.x + surface.width as i32) as u16),
+                bottom: ((overlap.bottom() * pixels).ceil() as u16)
+                    .min((surface.y + surface.height as i32) as u16),
+            };
+            if hole.left < hole.right && hole.top < hole.bottom {
+                // Never drop a menu when the wire limit is reached.
+                surface.occlusions.push(hole).ok()?;
+            }
+        }
+        Some(surface)
     }
 }
 
@@ -233,6 +256,7 @@ fn physical(rect: Rect, origin: Pos2, pixels: f32, scale: f32) -> Option<EditorS
         scroll_y: scroll.y.max(0.).round() as u32,
         visible: true,
         scale,
+        occlusions: Occlusions::EMPTY,
     };
     surface.is_valid().then_some(surface)
 }

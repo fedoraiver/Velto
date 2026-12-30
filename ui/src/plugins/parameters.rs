@@ -4,12 +4,12 @@ mod controls;
 #[cfg(test)]
 mod tests;
 
-use crate::tr;
-use egui::{ComboBox, Ui};
+use crate::{preview, tr};
+use egui::{ComboBox, Context, Id, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     time::{Duration, Instant},
 };
 use velto_protocol::{
@@ -42,6 +42,8 @@ struct Field {
     instance_id: String,
     class_id: String,
     generation: Option<u64>,
+    editor_generation: Option<u64>,
+    fingerprint: Option<String>,
     #[serde(flatten)]
     definition: Definition,
     value: ParameterValue,
@@ -49,7 +51,25 @@ struct Field {
     fallback: Option<String>,
 }
 
+fn project_key(doc: &Document) -> Option<Id> {
+    let project = doc.project.as_ref().filter(|_| doc.error.is_none())?;
+    Some(Id::new(("plugin-parameters", &doc.file, &project.id)))
+}
+
 impl Field {
+    fn key(&self, project: Id) -> Id {
+        project.with((
+            &self.instance_id,
+            &self.class_id,
+            &self.fingerprint,
+            self.generation,
+            self.editor_generation,
+            &self.address,
+            std::mem::discriminant(&self.definition.provider),
+            &self.definition.source,
+        ))
+    }
+
     fn matches(&self, term: &str) -> bool {
         term.is_empty()
             || self.address.to_lowercase().contains(term)
@@ -59,7 +79,13 @@ impl Field {
                 .is_some_and(|name| name.to_lowercase().contains(term))
     }
 
-    fn labeled_control(&self, ui: &mut Ui, doc: &Document, zh: bool) -> Option<Value> {
+    fn labeled_control(
+        &self,
+        ui: &mut Ui,
+        doc: &Document,
+        zh: bool,
+        edits: &mut Readbacks,
+    ) -> Option<Value> {
         let label = self
             .title
             .as_ref()
@@ -69,6 +95,7 @@ impl Field {
             doc,
             label.as_deref().unwrap_or(&self.definition.key),
             zh,
+            edits,
         )
     }
 
@@ -83,16 +110,83 @@ impl Field {
     }
 }
 
+// Only a submitted field can survive a revision while the new catalog loads.
+// The preview store owns the value and the command ticket.
+#[derive(Default)]
+struct Readbacks {
+    started: Option<Instant>,
+    keys: HashMap<Id, Context>,
+}
+
+impl Readbacks {
+    // A catalog refresh can recreate the Editor while the UI command is
+    // still in flight. Rejoin its ticket when this exact field reappears.
+    fn submitted(&mut self, ctx: &Context, key: Id) -> Option<ParameterValue> {
+        let value = preview::get(ctx, key)?;
+        if Self::confirm(self.started, ctx, key) {
+            self.keys.remove(&key);
+            return None;
+        }
+        self.keys.entry(key).or_insert_with(|| ctx.clone());
+        Some(value)
+    }
+
+    fn confirm(started: Option<Instant>, ctx: &Context, key: Id) -> bool {
+        if let Some(sent) = started
+            && preview::acknowledged(ctx, key).is_some_and(|ack| sent > ack)
+        {
+            preview::clear(ctx, key);
+            return true;
+        }
+        false
+    }
+
+    fn publish(&mut self, started: Instant, project: Id, rows: &[Field]) {
+        self.started = Some(started);
+        if !self.keys.is_empty() {
+            for field in rows {
+                let key = field.key(project);
+                if let Some(ctx) = self.keys.get(&key)
+                    && Self::confirm(self.started, ctx, key)
+                {
+                    self.keys.remove(&key);
+                }
+            }
+        }
+    }
+
+    fn needs_query(&mut self) -> bool {
+        let mut refresh = false;
+        self.keys.retain(|&key, ctx| {
+            if let Some(ack) = preview::acknowledged(ctx, key) {
+                refresh |= self.started.is_none_or(|sent| sent <= ack);
+                return true;
+            }
+            preview::get::<ParameterValue>(ctx, key).is_some()
+        });
+        refresh
+    }
+}
+
 #[derive(Default)]
 struct Page {
     rows: Vec<Field>,
+    edits: Readbacks,
     error: Option<String>,
     updated: Option<Instant>,
     loading: bool,
 }
 
+impl Page {
+    fn retain_generation(&mut self, active: Option<&u64>) {
+        self.rows
+            .retain(|f| f.generation.is_none() || f.generation.as_ref() == active);
+    }
+}
+
 struct Pending {
     instance: String,
+    started: Instant,
     ticket: Option<Instant>,
     rows: Vec<Field>,
     total: Option<usize>,
@@ -100,24 +194,107 @@ struct Pending {
 
 #[derive(Default)]
 pub(crate) struct Editor {
+    project: Option<Id>,
     revision: Option<u64>,
+    hosts: Option<(u64, HashMap<String, u64>)>,
     pages: BTreeMap<String, Page>,
     queue: VecDeque<String>,
     pending: Option<Pending>,
 }
 
 impl Editor {
+    // Host changes need not advance the project revision. A device/editor
+    // poll cannot establish which generation currently owns a parameter.
+    pub(super) fn observe_hosts(&mut self, revision: u64, active: HashMap<String, u64>) {
+        if self.revision.is_some_and(|r| r > revision) {
+            return;
+        }
+        if self.revision == Some(revision) {
+            let previous = self.hosts.as_ref().filter(|(r, _)| *r == revision);
+            for (instance, page) in &mut self.pages {
+                let generation = active.get(instance);
+                let before = page.rows.len();
+                page.retain_generation(generation);
+                if page.rows.len() != before
+                    || previous.is_some_and(|(_, old)| old.get(instance) != generation)
+                {
+                    page.updated = None;
+                    if self
+                        .pending
+                        .as_ref()
+                        .is_some_and(|p| p.instance == *instance)
+                    {
+                        self.pending = None;
+                        page.loading = false;
+                    }
+                }
+            }
+        }
+        self.hosts = Some((revision, active));
+    }
+
     pub fn sync(&mut self, doc: &Document) {
-        if self.revision != Some(doc.revision) || doc.error.is_some() {
+        let Some(scope) = project_key(doc) else {
+            *self = Self::default();
+            return;
+        };
+        if self.project != Some(scope) {
             *self = Self {
-                revision: doc.error.is_none().then_some(doc.revision),
+                project: Some(scope),
+                revision: Some(doc.revision),
+                hosts: if self.project.is_none() {
+                    self.hosts.take()
+                } else {
+                    None
+                },
                 ..Default::default()
             };
+        } else if self.revision != Some(doc.revision) {
+            self.revision = Some(doc.revision);
+            self.pending = None;
+            self.queue.clear();
+            self.pages.retain(|instance, page| {
+                if page.edits.keys.is_empty() {
+                    return false;
+                }
+                let Some((_, _, _, device)) = doc.project.as_ref().and_then(|project| {
+                    project
+                        .plugin_devices()
+                        .find(|(_, _, _, d)| d.instance_id == *instance)
+                }) else {
+                    return false;
+                };
+                page.edits.started = None;
+                page.edits.needs_query();
+                if let Some((revision, active)) = &self.hosts
+                    && *revision == doc.revision
+                {
+                    page.retain_generation(active.get(instance));
+                }
+                page.rows.retain(|f| {
+                    f.class_id == device.class_id
+                        && f.fingerprint == device.fingerprint
+                        && page.edits.keys.contains_key(&f.key(scope))
+                });
+                page.updated = None;
+                page.loading = false;
+                page.error = None;
+                !page.rows.is_empty()
+            });
         }
     }
 
-    fn page(&mut self, instance: &str) -> &Page {
+    fn page(&mut self, instance: &str) -> &mut Page {
         let page = self.pages.entry(instance.to_owned()).or_default();
+        if let Some(project) = self.project {
+            if page.edits.needs_query() && page.error.is_none() {
+                page.updated = None;
+            }
+            if page.edits.started.is_none() {
+                page.rows
+                    .retain(|f| page.edits.keys.contains_key(&f.key(project)));
+            }
+        }
         if !page.loading
             && page
                 .updated
@@ -137,16 +314,17 @@ impl Editor {
             }
             self.fail("Parameter request timed out.".into());
         }
+        let ticket = Instant::now();
         if self.pending.is_none() {
             self.pending = Some(Pending {
                 instance: self.queue.pop_front()?,
+                started: ticket,
                 ticket: None,
                 rows: vec![],
                 total: None,
             });
         }
         let p = self.pending.as_mut()?;
-        let ticket = Instant::now();
         let request = json!({"op":"query","entity":"parameters","filter":{"instance_id":p.instance},"limit":500,"offset":p.rows.len()});
         p.ticket = Some(ticket);
         Some((ticket, request))
@@ -154,14 +332,11 @@ impl Editor {
 
     pub fn fail(&mut self, error: String) {
         if let Some(p) = self.pending.take() {
-            self.pages.insert(
-                p.instance,
-                Page {
-                    updated: Some(Instant::now()),
-                    error: Some(error),
-                    ..Default::default()
-                },
-            );
+            let page = self.pages.entry(p.instance).or_default();
+            page.rows.clear();
+            page.loading = false;
+            page.updated = Some(Instant::now());
+            page.error = Some(error);
         }
     }
 
@@ -212,14 +387,21 @@ impl Editor {
         p.total = Some(total);
         if p.rows.len() == total {
             let p = self.pending.take().unwrap();
-            self.pages.insert(
-                p.instance,
-                Page {
-                    rows: p.rows,
-                    updated: Some(Instant::now()),
-                    ..Default::default()
-                },
-            );
+            let page = self.pages.get_mut(&p.instance).unwrap();
+            page.rows = p.rows;
+            if let Some((revision, active)) = &self.hosts
+                && Some(*revision) == self.revision
+            {
+                page.retain_generation(active.get(&p.instance));
+            }
+            page.loading = false;
+            page.updated = Some(Instant::now());
+            page.error = None;
+            // A final batch after the acknowledgement cannot confirm rows
+            // requested before it. Publish and check the whole page together.
+            if let Some(project) = self.project {
+                page.edits.publish(p.started, project, &page.rows);
+            }
         }
     }
 
@@ -230,6 +412,9 @@ impl Editor {
         instance: &str,
         zh: bool,
     ) -> Option<Value> {
+        if self.revision != Some(doc.revision) || self.project != project_key(doc) {
+            return None;
+        }
         let mut cmd = None;
         ui.collapsing(tr(zh, "Parameters"), |ui| {
             let page = self.page(instance);
@@ -256,7 +441,7 @@ impl Editor {
                 let term = search.trim().to_lowercase();
                 for f in page.rows.iter().filter(|f| f.matches(&term)) {
                     ui.horizontal(|ui| {
-                        if let Some(edit) = f.labeled_control(ui, doc, zh) {
+                        if let Some(edit) = f.labeled_control(ui, doc, zh, &mut page.edits) {
                             cmd = Some(edit);
                         }
                     });
@@ -279,7 +464,7 @@ impl Editor {
         mut automate: impl FnMut(&mut Ui, &str, f64) -> Option<Value>,
     ) -> Option<Value> {
         let t = |s| tr(zh, s);
-        if doc.error.is_some() || self.revision != Some(doc.revision) {
+        if self.revision != Some(doc.revision) || self.project != project_key(doc) {
             ui.weak(t("Parameters unavailable"));
             return None;
         }
@@ -336,7 +521,8 @@ impl Editor {
             .show_rows(ui, ui.spacing().interact_size.y, rows.len(), |ui, range| {
                 for f in &rows[range] {
                     ui.horizontal(|ui| {
-                        if f.generation.is_some()
+                        if page.edits.started.is_some()
+                            && f.generation.is_some()
                             && f.definition.automatable
                             && let Some(value) = f.value.number()
                             && let Some(request) = ui
@@ -347,7 +533,7 @@ impl Editor {
                         {
                             cmd = Some(request);
                         }
-                        if let Some(request) = f.labeled_control(ui, doc, zh) {
+                        if let Some(request) = f.labeled_control(ui, doc, zh, &mut page.edits) {
                             cmd = Some(request);
                         }
                     });
@@ -375,12 +561,13 @@ impl Editor {
                     let id = &device.instance_id;
                     ui.collapsing(format!("{} · {id}", track.name), |ui| {
                         let page = self.page(id);
-                        if page.rows.is_empty() {
+                        if page.rows.is_empty() || page.edits.started.is_none() {
                             if page.loading {
                                 ui.spinner();
                             } else {
                                 ui.weak(tr(zh, "Unavailable"));
                             }
+                            return;
                         }
                         for f in &page.rows {
                             let target = f.binding(project);
@@ -412,10 +599,12 @@ impl Editor {
         label: &str,
         zh: bool,
     ) -> Option<Value> {
-        if let Some(p) = doc
-            .project
-            .as_ref()
-            .filter(|p| p.id == binding.project && doc.error.is_none())
+        if self.revision == Some(doc.revision)
+            && self.project == project_key(doc)
+            && let Some(p) = doc
+                .project
+                .as_ref()
+                .filter(|p| p.id == binding.project && doc.error.is_none())
             && let Some((id, _)) = binding
                 .address
                 .strip_prefix("plugin:")
@@ -431,17 +620,18 @@ impl Editor {
                     }
                     && d.class_id == binding.class_id
             })
-            && let Some(field) = self
-                .page(id)
+        {
+            let page = self.page(id);
+            if let Some(field) = page
                 .rows
                 .iter()
                 .find(|f| f.address == binding.address && f.binding(p) == *binding)
-        {
-            field.control(ui, doc, label, zh)
-        } else {
-            ui.weak(tr(zh, "Unavailable"))
-                .on_hover_text(&binding.address);
-            None
+            {
+                return field.control(ui, doc, label, zh, &mut page.edits);
+            }
         }
+        ui.weak(tr(zh, "Unavailable"))
+            .on_hover_text(&binding.address);
+        None
     }
 }

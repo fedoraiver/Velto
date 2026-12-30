@@ -37,21 +37,27 @@ fn mapped(catalog: PluginCatalog, links: &Value) -> Index {
 #[test]
 fn only_a_complete_replacement_uid_links_vst2_to_vst3_without_a_mapping() {
     let mut catalog = catalog();
-    assert_eq!(Index::new(Arc::new(catalog.clone())).products.0.len(), 3);
+    assert_eq!(
+        Index::new(Arc::new(catalog.clone())).products.groups.len(),
+        3
+    );
     catalog.modules[2].classes[0].cid = REPLACEMENT.into();
     let index = Index::new(Arc::new(catalog.clone()));
-    assert_eq!(index.products.0, [vec![(2, 0), (0, 0)], vec![(1, 0)]]);
+    assert_eq!(index.products.groups, [vec![(2, 0), (0, 0)], vec![(1, 0)]]);
     for bad in [
         "565354414243446F7267616E20320001",
         "565354414243456F7267616E20320000",
         "565355414243446F7267616E20320000",
     ] {
         catalog.modules[2].classes[0].cid = bad.into();
-        assert_eq!(Index::new(Arc::new(catalog.clone())).products.0.len(), 3);
+        assert_eq!(
+            Index::new(Arc::new(catalog.clone())).products.groups.len(),
+            3
+        );
     }
     catalog.modules[2].classes[0].cid = REPLACEMENT.into();
     catalog.modules[2].classes[0].vendor = "Other".into();
-    assert_eq!(Index::new(Arc::new(catalog)).products.0.len(), 3);
+    assert_eq!(Index::new(Arc::new(catalog)).products.groups.len(), 3);
 }
 
 #[test]
@@ -65,16 +71,16 @@ fn explicit_clap_links_extend_a_verified_pair_but_conflicts_never_pick_a_winner(
     ] {
         links[0]["ids"] = ids;
         assert_eq!(
-            mapped(catalog.clone(), &links).products.0,
+            mapped(catalog.clone(), &links).products.groups,
             [vec![(2, 0), (1, 0), (0, 0)]]
         );
     }
     links[0]["ids"] = json!({"clap":CLAP, "vst2":V2, "vst3":V3});
-    assert_eq!(mapped(catalog.clone(), &links).products.0.len(), 3);
+    assert_eq!(mapped(catalog.clone(), &links).products.groups.len(), 3);
     let mut contrary = links[0].clone();
     contrary["ids"] = json!({"clap":"org.lab.Other","vst3":REPLACEMENT});
     links.as_array_mut().unwrap().push(contrary);
-    assert_eq!(mapped(catalog, &links).products.0.len(), 3);
+    assert_eq!(mapped(catalog, &links).products.groups.len(), 3);
 }
 
 #[test]
@@ -99,7 +105,7 @@ fn stale_mismatched_and_ambiguous_links_leave_classes_separate() {
             }
         }
         assert_eq!(
-            mapped(catalog, &links).products.0.len(),
+            mapped(catalog, &links).products.groups.len(),
             3,
             "change {change}"
         );
@@ -107,7 +113,7 @@ fn stale_mismatched_and_ambiguous_links_leave_classes_separate() {
     let mut catalog = catalog();
     catalog.modules[1].classes[0].cid = CLAP.to_lowercase();
     let index = mapped(catalog, &mappings_json());
-    assert_eq!(index.products.0, [vec![(2, 0), (0, 0)], vec![(1, 0)]]);
+    assert_eq!(index.products.groups, [vec![(2, 0), (0, 0)], vec![(1, 0)]]);
 }
 
 #[test]
@@ -115,13 +121,13 @@ fn preference_skips_unsupported_failed_and_invalid_candidates_without_rebinding(
     let mut catalog = catalog();
     let links = mappings_json();
     assert_eq!(
-        mapped(catalog.clone(), &links).products.0,
+        mapped(catalog.clone(), &links).products.groups,
         [vec![(2, 0), (1, 0), (0, 0)]]
     );
     catalog.modules[2].error = Some("Scan timed out".into());
     catalog.modules[0].error = Some("Unsupported layout".into());
     let index = mapped(catalog.clone(), &links);
-    assert_eq!(index.products.0, [vec![(1, 0), (2, 0), (0, 0)]]);
+    assert_eq!(index.products.groups, [vec![(1, 0), (2, 0), (0, 0)]]);
     for pos in [(2, 0), (0, 0)] {
         assert!(index.version(pos).problem.is_some());
         assert!(index.version(pos).payload(3, "example").is_none());
@@ -138,7 +144,7 @@ fn preference_skips_unsupported_failed_and_invalid_candidates_without_rebinding(
     catalog.modules[1].fingerprint = None;
     let index = mapped(catalog, &links);
     assert!(
-        index.products.0[0]
+        index.products.groups[0]
             .iter()
             .all(|&pos| index.version(pos).payload(3, "example").is_none())
     );
@@ -146,6 +152,102 @@ fn preference_skips_unsupported_failed_and_invalid_candidates_without_rebinding(
         check(&index, &doc, "keys", Target::Instrument, &payload).err(),
         Some(MISSING)
     );
+}
+
+#[test]
+fn revalidation_suggests_only_an_identified_version_with_current_host_preflight() {
+    let mut catalog = catalog();
+    let legacy = &mut catalog.modules[0];
+    legacy.error = Some("VST2 instruments with audio inputs are unsupported".into());
+    legacy.scan = Some(
+        serde_json::from_value(json!({
+            "outcome":"unsupported_layout","declared_io":{"inputs":2,"outputs":2}
+        }))
+        .unwrap(),
+    );
+    let modern = &mut catalog.modules[2];
+    modern.classes[0].cid = REPLACEMENT.into();
+    modern.scan = Some(serde_json::from_value(json!({"outcome":"success"})).unwrap());
+    let mut formats = Formats::default();
+    let build = |catalog: &PluginCatalog, formats: &Formats| {
+        Index::with_options(Arc::new(catalog.clone()), None, formats)
+    };
+    let no_choice = |catalog: &PluginCatalog, formats: &Formats| {
+        let index = build(catalog, formats);
+        let row = index.version((0, 0));
+        assert!(row.suggestion(false).is_none());
+        assert!(row.payload(3, "example").is_none());
+    };
+    no_choice(&catalog, &formats);
+    formats.pending();
+    no_choice(&catalog, &formats);
+    formats.failed();
+    no_choice(&catalog, &formats);
+    for status in [
+        json!({"formats":{"vst3":true}}),
+        json!({"available":false,"formats":{"vst3":true}}),
+        json!({"available":true,"formats":{"vst2":true}}),
+        json!({"available":true,"formats":{"vst3":false},"format_diagnostics":{"vst3":"Missing bridge"}}),
+    ] {
+        formats.observe(&status);
+        no_choice(&catalog, &formats);
+    }
+    let blocked = build(&catalog, &formats);
+    let row = blocked.version((2, 0));
+    assert!(row.preflight(false).contains("Missing bridge"));
+    assert!(row.payload(3, "example").is_none());
+    formats.observe(&json!({"available":true,"formats":{"vst3":true,"vst2":true,"clap":true}}));
+    let ready = build(&catalog, &formats);
+    let row = ready.version((0, 0));
+    assert!(row.payload(3, "example").is_none());
+    let detail = row.details(false);
+    for text in [
+        "Processor identified",
+        "2 / 2",
+        "previous scan",
+        "Revalidate",
+        "VST3",
+        REPLACEMENT,
+    ] {
+        assert!(detail.contains(text), "{detail}");
+    }
+    assert!(!row.details(true).contains("Revalidate"));
+    assert!(row.details(true).contains(REPLACEMENT));
+    let modern = ready.version((2, 0));
+    assert!(modern.preflight(false).contains("unverified"));
+    assert!(
+        modern
+            .details(false)
+            .contains("Declared channels (in / out) Unknown")
+    );
+    assert_eq!(modern.payload(3, "example").unwrap().class_id, REPLACEMENT);
+    for change in 0..8 {
+        let mut other = catalog.clone();
+        match change {
+            0 => other.modules[2].classes[0].cid = V3.into(),
+            1 => other.modules[2].classes[0].role = PluginRole::Unknown,
+            2 => other.modules[2].fingerprint = None,
+            3 => other.modules[2].error = Some("Scan failed".into()),
+            4 => other.modules[0].duplicates.push(V2.into()),
+            5 => other.busy = true,
+            6 => other.error = Some("Stale catalog".into()),
+            _ => other.discovered = false,
+        }
+        no_choice(&other, &formats);
+    }
+    // Only a fresh catalog can clear the earlier rejection, and the host
+    // result for that catalog is checked independently.
+    let legacy = &mut catalog.modules[0];
+    legacy.error = None;
+    legacy.scan.as_mut().unwrap().outcome = velto_protocol::plugins::ScanOutcome::Success;
+    formats.pending();
+    no_choice(&catalog, &formats);
+    formats.observe(&json!({"available":true,"formats":{"vst2":true}}));
+    let refreshed = build(&catalog, &formats);
+    let row = refreshed.version((0, 0));
+    assert_eq!(row.payload(3, "example").unwrap().class_id, V2);
+    assert_eq!(row.class.role, PluginRole::Instrument);
+    assert!(row.suggestion(false).is_none());
 }
 
 #[test]
@@ -179,14 +281,14 @@ fn host_preflight_reorders_new_choices_and_rejects_stale_drags_only() {
     manager.publish_for_desktop(&ctx, true, &desktop);
     let before = index(&ctx).unwrap();
     let payload = before
-        .version(before.products.0[0][0])
+        .version(before.products.groups[0][0])
         .payload(3, "example")
         .unwrap();
     assert_eq!(payload.format, PluginFormat::Vst3);
     manager.receive("list_plugin_hosts", &status(false));
     manager.publish_for_desktop(&ctx, true, &desktop);
     let after = index(&ctx).unwrap();
-    assert_eq!(after.products.0, [vec![(1, 0), (0, 0), (2, 0)]]);
+    assert_eq!(after.products.groups, [vec![(1, 0), (0, 0), (2, 0)]]);
     assert_eq!(after.version((2, 0)).problem, Some("Missing bridge"));
     let (doc, _) = crate::arrangement::tests::document();
     assert_eq!(
@@ -210,5 +312,5 @@ fn host_preflight_reorders_new_choices_and_rejects_stale_drags_only() {
     };
     assert!(before.device(&moved).is_none());
     manager.publish_for_desktop(&ctx, true, &crate::Desktop::default());
-    assert_eq!(index(&ctx).unwrap().products.0.len(), 3);
+    assert_eq!(index(&ctx).unwrap().products.groups.len(), 3);
 }

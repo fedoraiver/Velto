@@ -1,0 +1,11 @@
+{
+  "Waiting for placement…": "正在等待放置插件…",
+  "Waiting for the plug-in…": "正在等待插件…",
+  "Preparing the plug-in interface…": "正在准备插件界面…",
+  "Cancel opening this window": "取消打开此窗口",
+  "Could not place the plug-in.": "无法放置插件。",
+  "Could not open the plug-in.": "无法打开插件。",
+  "Placement has not been confirmed.": "尚未收到插件放置确认。",
+  "Retry placement": "重试放置",
+  "Check before retrying": "核对后重试"
+}

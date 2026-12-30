@@ -440,6 +440,7 @@ impl Instance {
         }
         Ok(Info {
             plugin_version: self.mapping.as_ref().map(|m| m.0.clone()),
+            declared_io: None,
             initial: None,
             audio_inputs: s.audio_inputs,
             audio_outputs: s.audio_outputs,

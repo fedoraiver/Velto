@@ -2,11 +2,14 @@
   en: 4094376e9e67fda4
   zh: 21b570252d0be349
 /stale-placement-replies-affect-a-live-wrapper/symptoms-and-trigger:
-  en: 51a1861e346c215d
-  zh: 622c28d672296732
+  en: 864dccadcfcda0a3
+  zh: 621a8f8b9f095d00
 /stale-placement-replies-affect-a-live-wrapper/cause-and-fix:
   en: e72ec685d22cbc2e
   zh: fe2322fa13e8f312
 /stale-placement-replies-affect-a-live-wrapper/verification-and-limits:
-  en: 83bda07b4cc49d88
-  zh: 3fd7de191a7c8f8e
+  en: 622d95ddc3bf7967
+  zh: 7bd9c06fa9b58501
+/stale-placement-replies-affect-a-live-wrapper/follow-up-during-title-drags:
+  en: 6626953dece204e1
+  zh: d174526f86e16efb

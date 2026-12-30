@@ -51,8 +51,12 @@ fn uncover_supersedes_a_queued_hide_and_only_the_latest_position_can_receive_foc
     view.observe(&status(false));
     assert_eq!(view.applied.unwrap().surface, Some(first));
     assert_eq!(send(view, 3, HIDDEN).unwrap()["surface"], json!(HIDDEN));
-    assert!(send(view, 4, visible(40)).is_none());
+    assert_eq!(
+        send(view, 4, visible(40)).unwrap()["surface"],
+        json!(visible(40))
+    );
     view.acknowledge("fx", 3, &accepted());
+    assert_eq!(view.pending.unwrap().0, 4);
     view.begin(Operation::Focus, 10);
     assert_eq!(send(view, 5, last).unwrap()["surface"], json!(last));
     view.acknowledge("fx", 3, &accepted());
@@ -65,6 +69,76 @@ fn uncover_supersedes_a_queued_hide_and_only_the_latest_position_can_receive_foc
     assert_eq!(view.applied.unwrap().surface, Some(last));
     assert_eq!(send(view, 7, last).unwrap()["action"], "focus");
     assert!(send(view, 8, last).is_none());
+}
+
+#[test]
+fn drag_release_supersedes_late_moves_even_when_returning_to_the_applied_position() {
+    let mut wrapper = Wrapper::default();
+    wrapper.open("fx", 7, true);
+    let view = wrapper.views.get_mut("fx").unwrap();
+    let home = visible(1);
+    send(view, 1, home).unwrap();
+    view.acknowledge("fx", 1, &accepted());
+    view.observe(&status(false));
+    for ticket in 2..=4096 {
+        let position = visible(ticket as i32);
+        assert_eq!(
+            send(view, ticket, position).unwrap()["surface"],
+            json!(position)
+        );
+        assert!(send(view, ticket + 1, position).is_none());
+    }
+    view.begin(Operation::Focus, 10);
+    assert_eq!(send(view, 4097, home).unwrap()["surface"], json!(home));
+    view.acknowledge("fx", 4097, &accepted());
+    let refused = json!({"ok":false,"code":"invalid","error":"Old move"});
+    let ok = accepted();
+    for ticket in (2..=4096).rev() {
+        view.acknowledge("fx", ticket, if ticket % 2 == 0 { &refused } else { &ok });
+    }
+    assert_eq!(view.mode, Mode::Native);
+    assert!(view.failure.is_none());
+    assert!(!view.can_focus(10, Some(home)));
+    view.observe(&status(false));
+    assert_eq!(send(view, 4098, home).unwrap()["action"], "focus");
+}
+
+#[test]
+fn busy_replacement_never_confirms_the_previously_queued_target() {
+    let mut wrapper = Wrapper::default();
+    wrapper.open("fx", 7, true);
+    let view = wrapper.views.get_mut("fx").unwrap();
+    let home = visible(20);
+    send(view, 1, home).unwrap();
+    view.acknowledge("fx", 1, &accepted());
+    send(view, 2, HIDDEN).unwrap();
+    send(view, 3, home).unwrap();
+    view.acknowledge("fx", 3, &json!({"ok":false,"code":"busy"}));
+    view.acknowledge("fx", 2, &accepted());
+    view.observe(&status(false));
+    assert!(!view.can_focus(10, Some(home)));
+    view.retry = None;
+    assert_eq!(send(view, 4, home).unwrap()["surface"], json!(home));
+    view.acknowledge("fx", 4, &accepted());
+    view.observe(&status(false));
+    assert!(view.can_focus(10, Some(home)));
+}
+
+#[test]
+fn backpressure_on_release_invalidates_the_in_flight_hide_until_resubmission() {
+    let mut wrapper = Wrapper::default();
+    wrapper.open("fx", 7, true);
+    let view = wrapper.views.get_mut("fx").unwrap();
+    let area = visible(20);
+    send(view, 1, area).unwrap();
+    view.acknowledge("fx", 1, &accepted());
+    view.observe(&status(false));
+    send(view, 2, HIDDEN).unwrap();
+    view.dispatch("fx", 10, Some(area), |_| Err("Queue full".into()));
+    view.acknowledge("fx", 2, &json!({"ok":false,"code":"invalid"}));
+    assert_eq!(view.mode, Mode::Native);
+    assert!(!view.can_focus(10, Some(area)));
+    assert_eq!(send(view, 4, area).unwrap()["surface"], json!(area));
 }
 
 #[test]
@@ -136,16 +210,82 @@ fn old_or_malformed_placement_replies_cannot_detach_a_live_view() {
     }
 }
 
-#[test]
-fn stale_poll_before_ack_and_old_revision_failure_cannot_close_or_detach_a_new_position() {
-    let mut wrapper = Wrapper::default();
-    let mut manager = plugins::Manager::default();
-    let mut doc: Document = serde_json::from_value(json!({
+fn document() -> Document {
+    serde_json::from_value(json!({
         "file":"mock.velto","revision":10,"source":"",
         "project":{"id":"project","id_persisted":true,"title":"Mock","tempo":120.,
             "meter":[4,4],"bars":1,"sections":[],"tracks":[]}
     }))
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn poll_overtaken_by_a_replacement_ack_still_settles_the_other_instance() {
+    let doc = document();
+    let mut manager = plugins::Manager::default();
+    manager.observe_wrapper_hosts(&json!({"ok":true,"result":{"revision":10,"failed":[],
+        "hosts":[{"generation":7,"instances":[{"instance":"fx","editor_open":true},
+            {"instance":"other","editor_open":false}]}]}}));
+    let mut wrapper = Wrapper::default();
+    wrapper.open("fx", 7, true);
+    wrapper.open("other", 7, true);
+    let other = wrapper.views.get_mut("other").unwrap();
+    other.dispatch("other", 10, Some(visible(400)), |_| Ok(1));
+    let mut reply = accepted();
+    reply["result"]["instance"] = json!("other");
+    wrapper.receive(1, &reply, Some(&doc), &mut manager);
+    send(wrapper.views.get_mut("fx").unwrap(), 2, HIDDEN).unwrap();
+    wrapper.poll = Some((3, 10, false));
+    send(wrapper.views.get_mut("fx").unwrap(), 4, visible(20)).unwrap();
+    wrapper.receive(4, &accepted(), Some(&doc), &mut manager);
+    let older = json!({"ok":true,"result":{"revision":10,"project_id":"project",
+        "editors":{"fx":{"generation":7,"editor_open":false,"pending":false},
+            "other":status(false)}}});
+    wrapper.receive(3, &older, Some(&doc), &mut manager);
+    assert!(wrapper.views["fx"].open);
+    assert!(!wrapper.views["fx"].can_focus(10, Some(visible(20))));
+    assert!(wrapper.views["other"].can_focus(10, Some(visible(400))));
+    for id in ["fx", "other"] {
+        assert_eq!(manager.wrapper_host(10, id).unwrap().1["editor_open"], true);
+    }
+    wrapper.poll = Some((5, 10, false));
+    let mut latest = older;
+    latest["result"]["editors"]["fx"] = status(false);
+    wrapper.receive(5, &latest, Some(&doc), &mut manager);
+    assert!(wrapper.views["fx"].can_focus(10, Some(visible(20))));
+}
+
+#[test]
+fn old_generation_and_missing_document_replies_cannot_authorize_focus() {
+    let doc = document();
+    let mut wrapper = Wrapper::default();
+    let mut manager = plugins::Manager::default();
+    wrapper.open("fx", 7, true);
+    send(wrapper.views.get_mut("fx").unwrap(), 1, HIDDEN).unwrap();
+    wrapper.open("fx", 8, true);
+    let view = wrapper.views.get_mut("fx").unwrap();
+    view.dispatch("fx", 10, Some(visible(20)), |_| Ok(2));
+    wrapper.receive(
+        1,
+        &json!({"ok":false,"code":"invalid"}),
+        Some(&doc),
+        &mut manager,
+    );
+    assert_eq!(wrapper.views["fx"].pending.unwrap().0, 2);
+    let mut latest = accepted();
+    latest["result"]["generation"] = json!(8);
+    wrapper.receive(2, &latest, None, &mut manager);
+    let view = &wrapper.views["fx"];
+    assert!(view.pending.is_none() && view.queued.is_none());
+    assert!(!view.can_focus(10, Some(visible(20))));
+    assert_eq!(view.mode, Mode::Native);
+}
+
+#[test]
+fn stale_poll_before_ack_and_old_revision_failure_cannot_close_or_detach_a_new_position() {
+    let mut wrapper = Wrapper::default();
+    let mut manager = plugins::Manager::default();
+    let mut doc = document();
     wrapper.open("fx", 7, true);
     wrapper.open("other", 8, true);
     let other = wrapper.views.get_mut("other").unwrap();
@@ -163,6 +303,11 @@ fn stale_poll_before_ack_and_old_revision_failure_cannot_close_or_detach_a_new_p
     wrapper.receive(2, &older, Some(&doc), &mut manager);
     assert!(wrapper.views["fx"].open);
     assert!(wrapper.views["other"].can_focus(10, Some(visible(360))));
+    // A poll with a newer ticket may also arrive before the placement reply.
+    wrapper.poll = Some((4, 10, false));
+    wrapper.receive(4, &older, Some(&doc), &mut manager);
+    assert!(wrapper.views["fx"].open);
+    assert_eq!(wrapper.views["fx"].pending.unwrap().0, 3);
     doc.revision = 11;
     wrapper.receive(
         3,

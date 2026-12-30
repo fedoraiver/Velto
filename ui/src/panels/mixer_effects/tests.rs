@@ -49,6 +49,7 @@ fn frame(ctx: &Context, doc: &Document, events: Vec<Event>) -> (FullOutput, Opti
                     zh: false,
                 },
                 &Manager::default(),
+                &mut Default::default(),
                 |_| {},
             );
         },

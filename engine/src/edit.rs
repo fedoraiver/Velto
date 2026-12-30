@@ -19,6 +19,9 @@ pub(crate) use curves::write_curves;
 pub(crate) use media::map_media;
 pub use media::media;
 pub use notes::note_batch;
+mod network;
+pub use network::edit_network;
+pub(crate) use network::validate_networks;
 pub use routing::routing;
 pub use time_map::time_map;
 

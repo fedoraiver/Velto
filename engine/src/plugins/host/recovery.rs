@@ -1,6 +1,6 @@
 //! A failed generation retains identities, timing and verified checkpoints.
 //! A new process needs its own launch authorization and handshake.
-use super::{Chain, Fallback, Group, Hosts, Index, Manager, Project};
+use super::{Chain, Fallback, Hosts, Index, Info, Manager, Project};
 
 impl Fallback {
     pub(super) fn has_checkpoint(&self) -> bool {
@@ -21,26 +21,22 @@ impl Fallback {
                 })
     }
 
-    fn verify(&self, group: &Group) -> Result<(), String> {
-        if self.chain != group.chain
+    pub(super) fn verify(&self, chain: &Chain, infos: &[Info]) -> Result<(), String> {
+        if &self.chain != chain
             || !self.has_checkpoint()
-            || group.worker.infos.len() != self.initial.len()
-            || group
-                .worker
-                .infos
+            || infos.len() != self.initial.len()
+            || infos
+                .first()
+                .is_none_or(|i| i.instrument != self.instrument)
+            || infos
                 .iter()
-                .zip(&self.layouts)
-                .any(|(i, layout)| (i.audio_inputs, i.audio_outputs) != *layout)
-            || group
-                .worker
-                .infos
-                .iter()
-                .zip(&self.initial)
-                .any(|(info, initial)| {
-                    !info.history
-                        || info.initial.as_ref().map(|c| &c.reference)
-                            != initial.as_ref().map(|c| &c.reference)
-                })
+                .map(Info::layout)
+                .ne(self.layouts.iter().copied())
+            || infos.iter().zip(&self.initial).any(|(info, initial)| {
+                !info.history
+                    || info.initial.as_ref().map(|c| &c.reference)
+                        != initial.as_ref().map(|c| &c.reference)
+            })
         {
             return Err("Plugin restart layout or checkpoint readback mismatch".into());
         }
@@ -97,7 +93,7 @@ impl Hosts {
             .map(|n| self.failed.remove(n));
         let result = previous
             .as_ref()
-            .map_or(Ok(()), |f| f.verify(group))
+            .map_or(Ok(()), |f| f.verify(&group.chain, &group.worker.infos))
             .and_then(|()| self.plan(p).map(|_| ()));
         if let Err(e) = result {
             self.groups.remove(i);

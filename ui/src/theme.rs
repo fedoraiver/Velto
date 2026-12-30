@@ -8,12 +8,13 @@ mod hover_tests;
 #[cfg(test)]
 mod input_tests;
 mod style;
+mod window_title;
 
 use crate::layout::Panel;
 pub use canvas::{CanvasStyle, GridDetail, KeyStyle};
 pub use editor::Editor;
 use egui::*;
-pub(crate) use hover::pointer_state;
+pub(crate) use hover::{close_colors, pointer_state};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 pub use style::{State, TextRole, install_fonts};

@@ -175,6 +175,7 @@ finish
 | 输出 | 在轨道内写 `output @master` 输出到主总线（默认），或写 `output ID` 将信号送到另一条轨道。目标轨道可以混合输入信号和自身片段，也可以在文件后面定义。引擎会拒绝指向不存在的轨道、自身或形成环路的连接。 |
 | 发送 | `send room pre bus -9` 增加一条名为 `room` 的并行路由，以 −9 dB 发送到轨道 `bus`。`pre` 在增益和声像之前取信号，`post` 在两者之后取信号。`send key post bus:input 0` 只送到 `bus` 上插入位 `input` 的侧链。 |
 | 插入位 | `insert input 64` 在推子前名为 `input` 的位置预留 64 帧延迟。插入位按文本顺序执行，先于两种发送取信号的位置。空插入位不加载效果器。 |
+| 模块网络 | 每个[网络](mixer-network.zh.md)占一行，以 `# velto-network` 开头，后接一个空格和一个紧凑的 JSON 对象。使用 `edit_network` 让声明与轨道、插入位、设备和路由保持一致。 |
 | 片段 | 在轨道内写 `clip ID 小节:拍 音型ID [repeat 次数] [transpose 半音数] [uid 原轨道ID:原片段ID]`。次数为 1–256，包含首次播放。移调为 −127 至 127 半音。片段不能超过工程末尾，移调后音高必须仍在 MIDI 范围内。 |
 | 离线插件状态 | 顶层 `plugin_state instance plugin version component [controller]` 保留[不透明状态引用](plugin-history.zh.md)。工程包保存相应的二进制数据。此操作不会运行插件。 |
 | 媒体素材 | 在工程顶层声明 `media id "path" [duration_seconds]` 或 `media id "path" frames count sample_rate`，在轨道内写 `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip] [options]`。可先引用后声明。 |
@@ -303,6 +304,7 @@ CLI 语法为 `velto-cli [--port N] <操作名> [JSON对象或-]`。无参数时
 | `export_curve` | `source, format, path?, interval?` | 用曲线源 ID 或直接传入的形状导出文本、新文件或可复用的笔刷。 |
 | `edit_track` | `revision, action, track?, name?, color?, sound?, position?, output?` | 新增、修改、复制或删除轨道。调整后的轨道位置从 0 起算。将输出设为 `@master` 可恢复直连主总线 |
 | `edit_routing` | `revision, track, kind, action, id?, target?, tap?, gain_db?, position?, latency_frames?` | 新增、修改或删除发送或插入位。每项修改都可以在事务中预览，也可以撤销。 |
+| `edit_network` | `revision, network` | 创建、整体替换或移除一个[模块网络](mixer-network.zh.md)，撤销一次即可还原。编辑不会启动或重新加载插件。 |
 | `edit_media` | `revision, action, id, path?, duration_seconds?, frames?, sample_rate?, placement?` | 新增、重链或删除无引用的素材。直接导入外部文件时，`placement` 可指定 `track` 和从零开始的起始拍 `start`。 |
 | `check_media` | `revision, id?` | 检查单个或全部引用的文件元数据。返回 `revision` 以及包含 `id` 和 `state` 的 `items`。 |
 | `prepare_media` | `revision, id, action, path?, fingerprint?` | 为本次会话加载或卸载一份只读素材。加载时需传入当前素材的准确路径并具备读取权限。返回 `revision`、`id`、`prepared`，加载成功还会返回 `frames`、`sample_rate` 和 `fingerprint`。 |
@@ -612,6 +614,8 @@ if (-not $bus.ok) { throw $bus.error }
 
 ### 发送、侧链与插入顺序
 
+**混音台画布。** 拖动轨道、总线或主输出的标题，即可在[混音台画布](mixer-network.zh.md)上移动节点。各工程的节点位置和折叠状态保存在 `desktop.mixer_layouts` 中。移动节点不会改变编排顺序、路由或工程历史。拖动主路输出可改接轨道，拖动 **+** 可保留主路并添加发送或侧链。要编辑网络内部连线，请打开**效果链**。
+
 选中轨道，打开**检查器 → 发送与插入**。点击**添加总线**会创建一条普通轨道。重新选中源轨，在**添加发送**中选择总线。将**推子后**切换为**推子前**，发送就不受源轨增益和声像影响。如需侧链，先在目标轨道上添加插入位，再从源轨的发送菜单中选择该插入位。点击**前移**和**后移**可以调整顺序，已有连接保持不变。
 
 在示例工程上可以一起预览以下修改。第一条发送接入 `pad` 的主输入，第二条提供独立的侧链输入。将 `revision` 换成当前修订号，使用 `transaction` 提交。
@@ -709,7 +713,7 @@ if (-not $bus.ok) { throw $bus.error }
 
 ### 预览与提交一批修改
 
-在外层请求中提供当前 `revision`。`edits` 的每个条目填写 `op` 和对应参数，无需重复版本号。编排批次支持 `edit_note`、`edit_clip`、`edit_track`、`edit_routing`、`edit_media`、`edit_time_map`、`persist_project_id`、`set_track`、`set_key_map`、`set_parameter`、`edit_automation`、`edit_curves` 和 `set_tempo`。请单独提交[同一插件实例的参数修改](adapters.zh.md)或单条 `edit_plugin_device`。引擎依次在内存中应用各条修改。若某条无效或发生版本冲突，文件和撤销历史都会保持原样。整批操作未改变文本时，不会新增历史记录。
+在外层请求中提供当前 `revision`。`edits` 的每个条目填写 `op` 和对应参数，无需重复版本号。编排批次支持 `edit_note`、`edit_clip`、`edit_track`、`edit_routing`、`edit_media`、`edit_time_map`、`persist_project_id`、`set_track`、`set_key_map`、`set_parameter`、`edit_automation`、`edit_curves` 和 `set_tempo`。请单独提交[同一插件实例的参数修改](adapters.zh.md)、单条 `edit_plugin_device` 或单条 `edit_network`。引擎依次在内存中应用各条修改。若某条无效或发生版本冲突，文件和撤销历史都会保持原样。整批操作未改变文本时，不会新增历史记录。
 
 在示例副本中同时预览一次力度调整和一次声像调整。
 

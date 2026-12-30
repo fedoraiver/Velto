@@ -37,7 +37,7 @@ pub(super) fn annotate(status: &mut Value, project: &Project, state: &Status) {
         let Some(&owner) = host["track"].as_str().and_then(|id| tracks.get(id)) else {
             continue;
         };
-        // Only the first slot on a source track can be an instrument.
+        // Only the first slot can be an instrument. A VST2 instrument can also take audio.
         let Some(row) = host["instances"].get_mut(0) else {
             continue;
         };

@@ -731,7 +731,7 @@ export interface Capabilities {
     formats: PluginFormatMap<{ editor: boolean; auxiliary_buses: number; requires_bridge: boolean }> & {
       vst3: { auxiliary_inputs: number; auxiliary_outputs: number };
       clap: { api: string; editor_api: "win32_embedded"; main: string; notes: string; offline: string; state: string; event_output: boolean };
-      vst2: { auxiliary_inputs: 0; auxiliary_outputs: number; requires_bridge: false };
+      vst2: { auxiliary_inputs: number; auxiliary_outputs: number; requires_bridge: false };
     };
     routing: { operation: "edit_routing"; auxiliary_buses: number; auxiliary_inputs: number; auxiliary_outputs: number;
       input: string; output: string; write: string[] };
@@ -955,6 +955,7 @@ export interface PluginHosts {
     instances: (EditorStatus & {
       format: PluginFormat; plugin_id: string; editor_supported: boolean;
       plugin_version: string | null;
+      declared_io: { inputs: number; outputs: number } | null;
       audio_inputs: number; audio_outputs: number;
       instance: string; class_id: string; module_id: string; fingerprint: string;
       latency_frames: number; instrument: boolean; signal?: InstrumentSignal;
@@ -1015,7 +1016,20 @@ export type PluginDeviceChange = (
   | { action: "preset"; instance: string; preset: string }
   | { action: "bypass"; instance: string; bypassed: boolean }
 );
+/** Compile a complete, acyclic network on one track. input and output are the boundary IDs. */
+export interface MixerNetwork {
+  id: string;
+  source: string;
+  target: string | null;
+  nodes: readonly {
+    id: string; name: string; kind: "instrument" | "effect" | "split" | "merge";
+    device: PluginDevice | null;
+  }[];
+  edges: readonly { id: string; from: string; to: string }[];
+  groups: readonly { id: string; name: string; nodes: readonly string[] }[];
+}
 export type Edit =
+  | { op: "edit_network"; network: MixerNetwork }
   | ({ op: "edit_media" } & MediaEdit)
   | ({ op: "edit_clip" } & ClipEdit)
   | PluginDeviceEdit
@@ -1555,6 +1569,7 @@ export interface VeltoClient {
   listPluginDevices(): Promise<PluginDevices>;
   setInstrumentParts(revision: number, instance: string, parts: readonly InstrumentPart[]): Promise<Session>;
   listPluginHosts(): Promise<PluginHosts>;
+  editNetwork(revision: number, network: MixerNetwork): Promise<Commit>;
   editPluginDevice(revision: number, edit: PluginDeviceChange): Promise<Commit & { instance_id: string }>;
   previewTransaction(revision: number, edits: readonly Edit[]): Promise<Preview>;
   transaction(revision: number, edits: readonly Edit[], name?: string): Promise<Commit>;

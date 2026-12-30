@@ -1,0 +1,311 @@
+//! Once committed, retry always begins with a host read. Never infer the
+//! instance allocated by a placement from its slot or a snapshot diff.
+use super::*;
+use crate::wrapper::loading::{Action, Feedback, Status};
+use egui::{Rect, Ui};
+
+impl Job {
+    pub(super) fn matches(&self, doc: &Document) -> bool {
+        self.revision == doc.revision
+            && self.file == doc.file
+            && doc.project.as_ref().is_some_and(|p| p.id == self.project)
+            && device(doc, &self.device.instance_id) == Some(&self.device)
+    }
+
+    pub(super) fn cancel(&self) -> Option<Cancel> {
+        let embed_ticket = self.embed_ticket?;
+        Some(Cancel {
+            file: self.file.clone(),
+            project: self.project.clone(),
+            instance: self.device.instance_id.clone(),
+            generation: self.generation?,
+            embed_ticket,
+        })
+    }
+
+    fn stage(&self) -> &'static str {
+        match self.step {
+            Step::Inspect | Step::Catalog | Step::Discover | Step::Discovering => {
+                "Waiting for the plug-in…"
+            }
+            Step::Start | Step::Starting => "Starting plug-in host…",
+            Step::Show { .. } | Step::Opening { .. } => "Opening plug-in editor…",
+            Step::Preparing { .. } => "Preparing the plug-in interface…",
+        }
+    }
+}
+
+impl Launches {
+    pub(super) fn discard(&mut self, mut remove: impl FnMut(&Job) -> bool) {
+        let mut keep = |job: &Job| {
+            if remove(job) {
+                self.cancellations.extend(job.cancel());
+                false
+            } else {
+                true
+            }
+        };
+        self.jobs.retain(&mut keep);
+        self.ready.retain(&mut keep);
+        self.failed.retain(|(j, _)| keep(j));
+    }
+
+    pub(super) fn cancellation(&mut self, doc: &Document) -> Option<Value> {
+        while let Some(cancel) = self.cancellations.front() {
+            if cancel.file == doc.file
+                && doc.project.as_ref().is_some_and(|p| p.id == cancel.project)
+            {
+                return Some(json!({
+                    "op":"control_plugin_editor", "action":"close", "instance":cancel.instance,
+                    "revision":doc.revision, "generation":cancel.generation,
+                    "embed_ticket":cancel.embed_ticket
+                }));
+            }
+            self.cancellations.pop_front();
+        }
+        None
+    }
+
+    pub(super) fn reject_placement(&mut self, ticket: u64, error: String) {
+        if let Some(edit) = self.edits.get_mut(&ticket) {
+            if edit.window.is_some() {
+                edit.state = PlacementState::Rejected(error);
+            } else {
+                self.edits.remove(&ticket);
+            }
+        }
+    }
+
+    pub(super) fn check_placement(&mut self, now: Instant) -> Option<u64> {
+        let edit = self
+            .edits
+            .values_mut()
+            .find(|e| matches!(e.state, PlacementState::Check))?;
+        self.serial += 1;
+        edit.state = PlacementState::Checking(self.serial, now);
+        Some(self.serial)
+    }
+
+    // The read follows the original edit on the same connection. A successful
+    // placement necessarily advanced revision. A retry still uses the original
+    // revision precondition to guard against edits after this check.
+    pub(super) fn placement_checked(&mut self, ticket: u64, doc: &Document, reply: &Value) -> bool {
+        let Some(edit) = self
+            .edits
+            .values_mut()
+            .find(|e| matches!(e.state, PlacementState::Checking(sent, _) if sent == ticket))
+        else {
+            return false;
+        };
+        let result = &reply["result"];
+        edit.state = if reply["ok"] == true
+            && doc.error.is_none()
+            && result["revision"] == doc.revision
+            && edit.request["revision"] == doc.revision
+            && doc
+                .project
+                .as_ref()
+                .is_some_and(|p| result["project_id"] == p.id)
+        {
+            PlacementState::Retry
+        } else {
+            PlacementState::Unconfirmed
+        };
+        true
+    }
+
+    pub(super) fn retry_placement(&mut self, doc: &Document, now: Instant) -> Option<(u64, Value)> {
+        let (&ticket, _) = self
+            .edits
+            .iter()
+            .find(|(_, edit)| matches!(edit.state, PlacementState::Retry))?;
+        let mut edit = self.edits.remove(&ticket)?;
+        if doc.error.is_some() || doc.project.is_none() || edit.request["revision"] != doc.revision
+        {
+            return None;
+        }
+        self.serial += 1;
+        edit.state = PlacementState::Pending(now);
+        let request = edit.request.clone();
+        self.edits.insert(self.serial, edit);
+        Some((self.serial, request))
+    }
+
+    pub(super) fn fail_front(&mut self, error: &str) {
+        if let Some(mut job) = self.jobs.pop_front()
+            && job.window.is_some()
+        {
+            self.cancellations.extend(job.cancel());
+            job.embed_ticket = None;
+            job.ticket = None;
+            job.deadline = None;
+            self.failed.push((job, error.to_owned()));
+        }
+    }
+
+    pub(super) fn act(&mut self, ticket: u64, action: Action, doc: &Document) {
+        let owns = |window: &Option<Window>| window.as_ref().is_some_and(|w| w.ticket == ticket);
+        if let Some((&id, edit)) = self.edits.iter_mut().find(|(_, e)| owns(&e.window)) {
+            match action {
+                Action::Close
+                    if matches!(
+                        edit.state,
+                        PlacementState::Rejected(_) | PlacementState::Retry
+                    ) =>
+                {
+                    self.edits.remove(&id);
+                }
+                Action::Close => {
+                    edit.window = None;
+                    edit.state = PlacementState::Pending(Instant::now());
+                }
+                Action::Retry => match edit.state {
+                    PlacementState::Rejected(_) => edit.state = PlacementState::Retry,
+                    PlacementState::Unconfirmed => edit.state = PlacementState::Check,
+                    PlacementState::Pending(sent) | PlacementState::Checking(_, sent)
+                        if sent.elapsed() >= TIMEOUT =>
+                    {
+                        edit.state = PlacementState::Check
+                    }
+                    _ => {}
+                },
+            }
+            return;
+        }
+        if let Some(index) = self.failed.iter().position(|(job, _)| owns(&job.window)) {
+            let (mut job, _) = self.failed.remove(index);
+            if action == Action::Retry && job.matches(doc) {
+                job.step = Step::Inspect;
+                job.due = Instant::now();
+                self.jobs.push_back(job);
+            }
+            return;
+        }
+        if action == Action::Close {
+            // Automatic startup is independent of the window preference. Keep
+            // it even when the user closes the shell before the host is ready.
+            if let Some(job) = self.jobs.iter_mut().find(|job| owns(&job.window))
+                && !job.check_catalog
+                && job.generation.is_none()
+            {
+                job.window = None;
+            } else {
+                self.discard(|job| owns(&job.window));
+            }
+        }
+    }
+
+    fn draw(&mut self, feedback: &mut Feedback<'_>, doc: &Document) {
+        let mut actions = Vec::new();
+        for (index, job) in self.jobs.iter_mut().enumerate() {
+            let stage = if index == 0 {
+                job.stage()
+            } else {
+                "Waiting for the plug-in…"
+            };
+            if let Some(window) = &mut job.window
+                && let Some(action) = feedback.device(window, &job.device, Status::Working(stage))
+            {
+                actions.push((window.ticket, action));
+            }
+        }
+        for (job, error) in &mut self.failed {
+            if let Some(window) = &mut job.window
+                && let Some(action) = feedback.device(window, &job.device, Status::Failed(error))
+            {
+                actions.push((window.ticket, action));
+            }
+        }
+        for edit in self.edits.values_mut() {
+            let Some(window) = &mut edit.window else {
+                continue;
+            };
+            let status = match &edit.state {
+                PlacementState::Rejected(error) => Status::Rejected(error),
+                PlacementState::Unconfirmed => Status::Unconfirmed,
+                PlacementState::Pending(sent) | PlacementState::Checking(_, sent)
+                    if sent.elapsed() >= TIMEOUT =>
+                {
+                    Status::Unconfirmed
+                }
+                _ => Status::Working("Waiting for placement…"),
+            };
+            if let Some(action) = feedback.placement(window, &edit.request, status) {
+                actions.push((window.ticket, action));
+            }
+        }
+        for (id, action) in actions {
+            self.act(id, action, doc);
+        }
+    }
+}
+
+impl Studio {
+    pub(crate) fn show_plugin_loading(&mut self, ui: &Ui, work: Rect, doc: &Document) {
+        if !work.is_positive()
+            || !work.is_finite()
+            || ui.input(|i| i.viewport().minimized == Some(true))
+        {
+            return;
+        }
+        let launches = &mut self.plugin_launches;
+        let mut feedback = Feedback::new(ui.ctx(), work, doc, &self.desktop, self.settings.zh);
+        // Resolve on the paint pass so a press on the shell that coincides with
+        // the final reply can still drag it or cancel this exact open.
+        for mut job in std::mem::take(&mut launches.ready) {
+            let Some(generation) = job.generation else {
+                continue;
+            };
+            if doc.revision.checked_add(1) == Some(job.revision) {
+                job.ticket = None;
+                job.step = Step::Inspect;
+                launches.jobs.push_back(job);
+                continue;
+            }
+            if !job.matches(doc) {
+                launches.cancellations.extend(job.cancel());
+                continue;
+            }
+            let Some(window) = &mut job.window else {
+                continue;
+            };
+            if window.interacting(ui.ctx()) || window.rect.is_none() {
+                if feedback.device(
+                    window,
+                    &job.device,
+                    Status::Working("Preparing the plug-in interface…"),
+                ) == Some(Action::Close)
+                {
+                    launches.cancellations.extend(job.cancel());
+                } else {
+                    launches.ready.push(job);
+                }
+                ui.ctx().request_repaint();
+                continue;
+            }
+            let id = &job.device.instance_id;
+            let plugins = &self.settings.plugins;
+            if !plugins.wrapper_hosts_known(doc.revision) {
+                job.step = Step::Inspect;
+            } else if let Some((group, row)) = plugins.wrapper_host(doc.revision, id)
+                && group["generation"] == generation
+            {
+                if self
+                    .wrapper
+                    .finish_loading(id, generation, row, window, job.external)
+                {
+                    continue;
+                }
+                job.step = Step::Preparing { generation };
+            } else {
+                launches.cancellations.extend(job.cancel());
+                continue;
+            }
+            job.ticket = None;
+            job.due = Instant::now();
+            launches.jobs.push_back(job);
+            ui.ctx().request_repaint();
+        }
+        launches.draw(&mut feedback, doc);
+    }
+}

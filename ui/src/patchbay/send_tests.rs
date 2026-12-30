@@ -1,4 +1,5 @@
 use super::*;
+use crate::preview;
 use serde_json::json;
 use velto_protocol::{
     plugins::{PluginCatalog, PluginDevice, PluginFormat},
@@ -142,6 +143,67 @@ fn parallel_menu_and_drop_append_one_send_without_replacing_output() {
 }
 
 #[test]
+fn send_and_sidechain_previews_keep_the_added_cable_until_sync() {
+    for (mode, target) in [(Mode::Send, "room"), (Mode::Sidechain, "room:duck")] {
+        let mut panel = Panel::new(mode);
+        panel.doc.project.as_mut().unwrap().tracks[0].sends.clear();
+        let marks = |out: &FullOutput| {
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::LineSegment { points, .. } if mode == Mode::Send => Some(points[0]),
+                    Shape::Circle(c) if mode == Mode::Sidechain && c.radius == 1.5 => {
+                        Some(c.center)
+                    }
+                    _ => None,
+                })
+                .filter(|p| (70.0..160.0).contains(&p.y))
+                .collect::<Vec<_>>()
+        };
+        assert!(marks(&panel.idle(vec![])).is_empty());
+        let to = pos2(50.5, 165.);
+        panel.idle(pointer(pos2(71.5, 65.), true));
+        let wire = marks(&panel.idle(vec![Event::PointerMoved(to)]));
+        assert!(!wire.is_empty());
+        let (release, request) = panel.frame(pointer(to, false));
+        assert_eq!(
+            request,
+            Some(json!({"op":"edit_routing","revision":7,"track":"keys",
+            "kind":"send","action":"add","tap":"post","target":target,"gain_db":0}))
+        );
+        assert_eq!(marks(&release), wire);
+        assert!(
+            !release
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, Shape::Circle(c) if c.radius == 8.))
+        );
+        let ticket = preview::dispatch(&panel.ctx, request.as_ref()).unwrap();
+        for _ in 0..12 {
+            assert_eq!(marks(&panel.idle(vec![])), wire);
+        }
+        preview::reply(
+            &panel.ctx,
+            ticket,
+            &json!({"ok":true,"result":{"revision":8}}),
+        );
+        assert_eq!(marks(&panel.idle(vec![])), wire);
+        let keys = &mut panel.doc.project.as_mut().unwrap().tracks[0];
+        assert!(keys.sends.is_empty());
+        assert_eq!(output(keys), "bus");
+        keys.sends.push(SendRoute {
+            id: "added".into(),
+            target: target.into(),
+            tap: Tap::Post,
+            gain_db: 0.,
+        });
+        panel.doc.revision += 1;
+        preview::document(&panel.ctx, panel.doc.revision);
+        assert_eq!(marks(&panel.idle(vec![])), wire);
+    }
+}
+
+#[test]
 fn send_gain_drag_commits_only_the_addressed_level_on_release() {
     let panel = Panel::new(Mode::Send);
     assert_eq!(panel.click(pos2(71.5, 65.)), None);
@@ -165,8 +227,25 @@ fn send_gain_drag_commits_only_the_addressed_level_on_release() {
     assert_eq!(edit["op"], "set_parameter");
     assert_eq!(edit["revision"], 7);
     assert_eq!(edit["address"], "send:keys:wet:gain");
-    assert!(edit["value"].as_f64().unwrap() > -9.);
+    let gain = edit["value"].as_f64().unwrap() as f32;
+    assert!(gain > -9.);
+    let ticket = preview::dispatch(&panel.ctx, Some(&edit)).unwrap();
+    let check_hint = |db: f32| {
+        let mut output = panel.ctx.run_ui(RawInput::default(), |ui| {
+            let status = Status::default();
+            let view = View::new(ui, &panel.doc, &status, false, Surface::Mixer);
+            let room = &panel.doc.project.as_ref().unwrap().tracks[2];
+            view.inlet_hint(ui, Some(room), Mode::Send);
+        });
+        output.textures_delta.clear();
+        let expected = format!("keys · wet → room · Pre-fader · {db} dB");
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape,
+            Shape::Text(t) if t.galley.text() == expected)));
+    };
     panel.idle(vec![]);
+    check_hint(gain);
+    preview::reply(&panel.ctx, ticket, &json!({"ok":false,"code":"conflict"}));
+    check_hint(-9.);
 }
 
 #[test]
@@ -237,8 +316,13 @@ fn sidechain_targets_only_the_requested_supported_inlet() {
         {"id":"part","instance":"dev_rack","track":"keys","name":"Keys","midi_channel":1,"output":1}
     ]))
     .unwrap();
-    let counts = HashMap::from([("dev_fx".into(), 3), ("dev_stereo".into(), 1)]);
+    let counts = HashMap::from([("dev_fx".into(), 3), ("dev_stereo".into(), 1), ("dev_legacy".into(), 1)]);
     let inputs = sidechains::Inputs::collect(project, &PluginCatalog::default(), &counts);
+    let mut extended = counts.clone();
+    extended.insert("dev_legacy".into(), 4);
+    let live = sidechains::Inputs::collect(project, &PluginCatalog::default(), &extended);
+    assert_eq!(live.resolve("room:legacy:3"), Some("room"));
+    assert_eq!(live.resolve("room:legacy:4"), None);
     assert!(inputs.on("keys").is_empty());
     assert_eq!(inputs.on("room").len(), 3);
     let project = doc.project.as_ref().unwrap();

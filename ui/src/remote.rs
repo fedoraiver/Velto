@@ -3,8 +3,9 @@
 use crate::notifications::Origin;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     thread,
@@ -15,9 +16,9 @@ use velto_protocol::{Client, Document, Status, media::PeakPage, midi_ports::Midi
 pub(crate) const DRAFT_CHANGED: &str =
     "The project or your draft changed. Review it before closing.";
 
-pub(crate) enum CommandTicket {
-    Placement(u64),
-    TrackDrop(u64),
+pub(crate) struct CommandTicket {
+    pub placement: Option<u64>,
+    pub preview: Option<u64>,
 }
 
 pub enum Event {
@@ -71,6 +72,7 @@ enum Destination {
     MediaPreview(u64),
     MediaQuery,
     Wrapper(u64),
+    Placement(Arc<Placement>),
     MediaPeaks(Instant),
     Resources(u64),
     SourceLanguage(u64),
@@ -81,9 +83,15 @@ enum Destination {
     CurveTransfer(Instant),
 }
 
+// The bounded request channel owns the only strong reference while queued.
+// Discarding requests on disconnect also discards their replaceable packets.
+type Placement = Mutex<Option<(u64, Value)>>;
+const PLACEMENT_BURST: usize = 4;
+
 pub struct Remote {
     pub port: u16,
     views: Arc<Mutex<Value>>,
+    placements: Mutex<BTreeMap<String, Weak<Placement>>>,
     tx: SyncSender<(Value, Destination)>,
     rx: Mutex<Receiver<Event>>,
 }
@@ -99,7 +107,8 @@ impl Remote {
         let views = Arc::new(Mutex::new(json!({"window":"main"})));
         let shared = views.clone();
         thread::spawn(move || {
-            while let Err(e) = connected(port, private, &requests, &events, &shared) {
+            let mut cleanup = crate::preferences::SettingsCleanup::default();
+            while let Err(e) = connected(port, private, &requests, &events, &shared, &mut cleanup) {
                 if events.send(Event::Offline(e)).is_err() {
                     break;
                 }
@@ -111,6 +120,7 @@ impl Remote {
         Self {
             port,
             views,
+            placements: Mutex::default(),
             tx,
             rx: Mutex::new(rx),
         }
@@ -187,6 +197,36 @@ impl Remote {
             .map_err(|_| "Request queue unavailable".to_string())
     }
     pub fn wrapper(&self, ticket: u64, request: Value) -> Result<(), String> {
+        if request["op"] == "place_plugin_editor"
+            && let Some(instance) = request["instance"].as_str()
+        {
+            let mut placements = self
+                .placements
+                .try_lock()
+                .map_err(|_| "Request queue unavailable".to_string())?;
+            if let Some(slot) = placements.get(instance).and_then(Weak::upgrade)
+                && let Ok(mut pending) = slot.try_lock()
+                && let Some((previous, packet)) = pending.as_mut()
+            {
+                if ticket <= *previous {
+                    return Err("Stale editor placement".into());
+                }
+                *previous = ticket;
+                *packet = request;
+                return Ok(());
+            }
+            // A taken packet is already in flight. Reserve at most one new
+            // channel entry for this instance. Never hold a lock across I/O.
+            placements.retain(|_, slot| slot.strong_count() != 0);
+            let instance = instance.to_owned();
+            let slot = Arc::new(Mutex::new(Some((ticket, request))));
+            let queued = Arc::downgrade(&slot);
+            self.tx
+                .try_send((Value::Null, Destination::Placement(slot)))
+                .map_err(|_| "Request queue unavailable".to_string())?;
+            placements.insert(instance, queued);
+            return Ok(());
+        }
         self.tx
             .try_send((request, Destination::Wrapper(ticket)))
             .map_err(|_| "Request queue unavailable".to_string())
@@ -229,6 +269,7 @@ fn connected(
     requests: &Receiver<(Value, Destination)>,
     events: &SyncSender<Event>,
     views: &Mutex<Value>,
+    cleanup: &mut crate::preferences::SettingsCleanup,
 ) -> Result<(), String> {
     let (mut client, challenge) = if private {
         Client::connect_desktop(port)?
@@ -244,6 +285,7 @@ fn connected(
         requests,
         events,
         views,
+        cleanup,
     )
 }
 
@@ -255,6 +297,7 @@ fn run_connection(
     requests: &Receiver<(Value, Destination)>,
     events: &SyncSender<Event>,
     views: &Mutex<Value>,
+    cleanup: &mut crate::preferences::SettingsCleanup,
 ) -> Result<(), String> {
     let mut revision = None;
     let mut workspace = None;
@@ -264,6 +307,7 @@ fn run_connection(
     let mut last_preferences = None;
     let mut last_ports = None;
     let (mut cursor, mut generation) = (None::<u64>, None::<u64>);
+    let mut buffered = None;
     loop {
         let view = views.lock().unwrap().clone();
         let mut reply = exchange(
@@ -309,6 +353,7 @@ fn run_connection(
             meta["tasks"] = status["result"]["tasks"].take();
         }
         let result = &mut reply["result"];
+        cleanup.apply(result, &mut exchange)?;
         let zh = result["settings"]["language"] == "zh";
         let error = result["settings_error"].as_str().map(str::to_string);
         let desktop = result["settings"]["desktop"].take();
@@ -431,7 +476,32 @@ fn run_connection(
                 return Ok(());
             }
         }
-        match requests.recv_timeout(Duration::from_millis(delay)) {
+        match buffered
+            .take()
+            .map_or_else(|| requests.recv_timeout(Duration::from_millis(delay)), Ok)
+        {
+            Ok((_, Destination::Placement(mut slot))) => {
+                // Keep sync and ordinary commands in their original order, but
+                // skip the full snapshot between adjacent placement requests.
+                for sent in 1..=PLACEMENT_BURST {
+                    let (ticket, packet) = slot.lock().unwrap().take().unwrap();
+                    let response = exchange(packet)?;
+                    if events.send(Event::Wrapper(ticket, response)).is_err() {
+                        return Ok(());
+                    }
+                    if sent == PLACEMENT_BURST {
+                        break;
+                    }
+                    match requests.try_recv() {
+                        Ok((_, Destination::Placement(next))) => slot = next,
+                        Ok(other) => {
+                            buffered = Some(other);
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
             Ok((request, destination)) => {
                 if let Destination::DraftClose {
                     ticket,
@@ -475,6 +545,7 @@ fn run_connection(
                     Destination::MediaPreview(ticket) => Event::MediaPreview(ticket, response),
                     Destination::MediaQuery => Event::MediaQuery(response),
                     Destination::Wrapper(ticket) => Event::Wrapper(ticket, response),
+                    Destination::Placement(_) => unreachable!(),
                     Destination::MediaPeaks(ticket) => Event::MediaPeaks(
                         ticket,
                         serde_json::from_value(response["result"].take()).ok(),
@@ -516,12 +587,139 @@ mod tests {
         drop(tx);
         let (events, rx) = mpsc::sync_channel(16);
         let views = Mutex::new(json!({"window":"main"}));
-        let result = run_connection(exchange, challenged, &requests, &events, &views);
+        let result = run_connection(exchange, challenged, &requests, &events, &views, &mut Default::default());
         (result, rx.try_iter().collect())
     }
 
     fn snapshot() -> Value {
         json!({"ok":true,"result":{"revision":7,"status":Status::default()}})
+    }
+
+    fn placement_remote(capacity: usize) -> (Remote, Receiver<(Value, Destination)>) {
+        let (tx, requests) = mpsc::sync_channel(capacity);
+        let (_, rx) = mpsc::sync_channel(1);
+        (
+            Remote {
+                port: 0,
+                views: Arc::new(Mutex::new(json!({}))),
+                placements: Default::default(),
+                tx,
+                rx: Mutex::new(rx),
+            },
+            requests,
+        )
+    }
+
+    fn placement(instance: &str, x: u64) -> Value {
+        json!({"op":"place_plugin_editor","revision":7,"generation":3,
+            "instance":instance,"surface":{"x":x,"y":1,"width":20,"height":30,
+            "visible":true,"scale":1.0}})
+    }
+
+    #[test]
+    fn placement_burst_replaces_only_unsent_targets_and_preserves_control_order() {
+        let (remote, requests) = placement_remote(3);
+        remote.wrapper(1, placement("a", 1)).unwrap();
+        remote.wrapper(2, placement("b", 2)).unwrap();
+        let focus = json!({"op":"control_plugin_editor","action":"focus",
+            "revision":7,"instance":"c","generation":3});
+        remote.wrapper(3, focus.clone()).unwrap();
+        assert!(remote.wrapper(4, placement("c", 4)).is_err());
+        for ticket in 5..=4096 {
+            remote.wrapper(ticket, placement("a", ticket)).unwrap();
+        }
+        assert!(remote.wrapper(1, placement("a", 1)).is_err());
+        let mut detach = placement("b", 2);
+        detach["surface"] = Value::Null;
+        remote.wrapper(4097, detach.clone()).unwrap();
+        let (events, rx) = mpsc::sync_channel(32);
+        let mut seen = Vec::new();
+        let mut sender = Some(remote);
+        let result = run_connection(
+            |packet| {
+                match packet["op"].as_str().unwrap() {
+                    "sync" => return Ok(snapshot()),
+                    "describe" => return Ok(json!({"ok":true,"result":{"tools":[]}})),
+                    "place_plugin_editor" if seen.is_empty() => {
+                        // The first exchange is still waiting for its reply.
+                        let remote = sender.take().unwrap();
+                        for ticket in 4098..=8192 {
+                            remote.wrapper(ticket, placement("a", ticket)).unwrap();
+                        }
+                    }
+                    "control_plugin_editor" | "place_plugin_editor" => {}
+                    _ => panic!("Unexpected packet {packet}"),
+                }
+                seen.push(packet);
+                if seen.len() > 4 {
+                    panic!("A superseded packet was sent");
+                }
+                Ok(json!({"ok":true}))
+            },
+            false,
+            &requests,
+            &events,
+            &Mutex::new(json!({})),
+            &mut Default::default(),
+        );
+        result.unwrap();
+        assert_eq!(
+            seen,
+            [placement("a", 4096), detach, focus, placement("a", 8192)]
+        );
+        let tickets = rx
+            .try_iter()
+            .filter_map(|e| {
+                if let Event::Wrapper(t, _) = e {
+                    Some(t)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(tickets, [4096, 4097, 3, 8192]);
+    }
+
+    #[test]
+    fn placement_burst_yields_to_sync_and_does_not_replay_discarded_slots() {
+        let (remote, requests) = placement_remote(PLACEMENT_BURST + 1);
+        remote.wrapper(1, placement("lost", 1)).unwrap();
+        drop(requests.try_recv().unwrap());
+        remote.wrapper(2, placement("lost", 2)).unwrap();
+        for i in 0..PLACEMENT_BURST {
+            remote
+                .wrapper(3 + i as u64, placement(&i.to_string(), 7))
+                .unwrap();
+        }
+        drop(remote);
+        let (events, _rx) = mpsc::sync_channel(32);
+        let mut count = 0;
+        let mut boundaries = Vec::new();
+        run_connection(
+            |packet| match packet["op"].as_str().unwrap() {
+                "sync" => {
+                    boundaries.push(count);
+                    Ok(snapshot())
+                }
+                "describe" => Ok(json!({"ok":true,"result":{"tools":[]}})),
+                "place_plugin_editor" => {
+                    if count == 0 {
+                        assert_eq!(packet, placement("lost", 2));
+                    }
+                    count += 1;
+                    Ok(json!({"ok":true}))
+                }
+                op => panic!("Unexpected operation {op}"),
+            },
+            false,
+            &requests,
+            &events,
+            &Mutex::new(json!({})),
+            &mut Default::default(),
+        )
+        .unwrap();
+        assert_eq!(count, PLACEMENT_BURST + 1);
+        assert_eq!(boundaries[0..2], [0, PLACEMENT_BURST]);
     }
 
     #[test]
@@ -588,6 +786,7 @@ mod tests {
                 &requests,
                 &events,
                 &Mutex::new(json!({})),
+                &mut Default::default(),
             );
             assert_eq!(result.is_err(), case == "lost sync");
             assert_eq!(
@@ -672,6 +871,7 @@ mod tests {
             &requests,
             &events,
             &Mutex::new(json!({})),
+            &mut Default::default(),
         )
         .unwrap();
         let sequence = rx

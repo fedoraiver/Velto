@@ -153,7 +153,11 @@ pub(super) fn show(
         }
         let id = ui.id().with(&track.id);
         let selected = status.track.as_ref() == Some(&track.id);
-        let description = format!("{}   {:.1} dB", track.name, track.gain_db);
+        let gain_db = crate::music_controls::Number::Track(
+            velto_protocol::parameters::Parameter::Gain.address(&track.id),
+        )
+        .display(ui.ctx(), doc, f64::from(track.gain_db));
+        let description = format!("{}   {gain_db:.1} dB", track.name);
         let response = Control::new(theme, "")
             .name(&track.name)
             .selected(selected)
@@ -243,8 +247,7 @@ pub(super) fn show(
                 );
                 start.x = number.right() + theme.padding;
             }
-            let gain =
-                painter.layout_no_wrap(format!("{:.1} dB", track.gain_db), unit, theme.muted);
+            let gain = painter.layout_no_wrap(format!("{gain_db:.1} dB"), unit, theme.muted);
             if end - start.x >= gain.size().x + theme.padding + 64. {
                 end -= gain.size().x;
                 painter.galley(

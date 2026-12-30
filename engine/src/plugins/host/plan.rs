@@ -1,6 +1,9 @@
 //! Resolve only on the plan owner. Each graph gets a private routing copy.
-use super::{Hosts, Project, shared::Endpoint};
+use super::{Device, Hosts, PluginFormat, Project, shared::Endpoint};
 use std::collections::BTreeMap;
+
+#[cfg(test)]
+mod tests;
 
 pub(crate) struct Plan {
     pub(crate) project: Project,
@@ -52,12 +55,24 @@ impl Hosts {
                 continue;
             };
             for (n, d) in failed.chain.devices.iter().enumerate() {
-                project.tracks[i].inserts[d.position].latency_frames =
-                    if n == 0 { failed.latency } else { 0 };
+                let slot = project.tracks[i]
+                    .inserts
+                    .get_mut(d.position)
+                    .ok_or("Missing failed plugin slot")?;
+                slot.latency_frames = if n == 0 { failed.latency } else { 0 };
             }
-            tails[i][failed.chain.devices[0].position] = failed.tail_frames;
+            let first = failed
+                .chain
+                .devices
+                .first()
+                .ok_or("Missing failed plugin")?;
+            tails[i][first.position] = failed.tail_frames;
             if failed.instrument {
-                check_instrument_track(&project.tracks[i])?;
+                let layout = failed
+                    .layouts
+                    .first()
+                    .ok_or("Missing failed instrument layout")?;
+                check_instrument_track(p, i, first, layout.inputs)?;
                 silent.push(i)
             }
         }
@@ -69,25 +84,15 @@ impl Hosts {
                 .ok_or("Missing hosted track")?;
             let track = &mut project.tracks[i];
             let first = group.chain.devices[0].position;
-            let instrument = group.worker.infos[0].instrument;
+            let info = &group.worker.infos[0];
+            let instrument = info.instrument;
             let latency = if self.offline.is_some() {
                 group.native_latency()
             } else {
                 group.latency()
             };
             if instrument {
-                check_instrument_track(track)?;
-            }
-            if instrument
-                && (first != 0
-                    || p.tracks.iter().any(|t| {
-                        t.output.as_ref() == Some(&track.id)
-                            || t.sends.iter().any(|s| s.target == track.id)
-                    }))
-            {
-                return Err(
-                    "A plugin instrument must be the first insert on a source track".into(),
-                );
+                check_instrument_track(p, i, &group.chain.devices[0], info.audio_inputs)?;
             }
             for (device, info) in group.chain.devices.iter().zip(&group.worker.infos) {
                 if !info.instrument
@@ -100,7 +105,6 @@ impl Hosts {
                         device.instance
                     ));
                 }
-                tails[i][device.position] = info.tail_frames as usize;
                 let slot = track
                     .inserts
                     .get_mut(device.position)
@@ -113,6 +117,7 @@ impl Hosts {
                 }) {
                     return Err("Stale plugin placement".into());
                 }
+                tails[i][device.position] = info.tail_frames as usize;
                 let requested = buses
                     .get(device.instance.as_str())
                     .copied()
@@ -173,11 +178,30 @@ impl Hosts {
     }
 }
 
-// A hosted instrument replaces the channel input. Do not let that discard
-// media at the head of the same chain, including after worker failure.
-fn check_instrument_track(track: &crate::model::Track) -> Result<(), String> {
+// Only a VST2 instrument with a main bus can consume audio alongside notes.
+// A failed worker retains the same placement rules until it is removed.
+fn check_instrument_track(
+    p: &Project,
+    index: usize,
+    device: &Device,
+    inputs: u32,
+) -> Result<(), String> {
+    if device.position != 0 {
+        return Err("A plugin instrument must be the first insert on its track.".into());
+    }
+    if device.format == PluginFormat::Vst2 && inputs > 0 {
+        return Ok(());
+    }
+    let track = &p.tracks[index];
     if track.clips.iter().any(|clip| clip.media.is_some()) {
-        return Err("Place media clips and plugin instruments on separate tracks.".into());
+        return Err(
+            "Place media clips and instruments without audio inputs on separate tracks.".into(),
+        );
+    }
+    if p.tracks.iter().any(|t| {
+        t.output.as_ref() == Some(&track.id) || t.sends.iter().any(|s| s.target == track.id)
+    }) {
+        return Err("An instrument without audio inputs requires a source track.".into());
     }
     Ok(())
 }

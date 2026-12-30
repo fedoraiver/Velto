@@ -1,4 +1,4 @@
-mod mixer;
+pub(crate) mod mixer;
 mod mixer_effects;
 mod plugin_browser;
 mod routing;
@@ -85,24 +85,37 @@ pub fn inspector(
         return None;
     };
     let clip = track.clips.iter().find(|a| Some(&a.id) == s.clip.as_ref());
+    let preview_id=Id::new(("inspector-value",&doc.file,&project.id,doc.revision,&track.id));
+    let until=crate::preview::Until::Document(doc.revision);
     let sp = sensitivity as f64;
     ScrollArea::vertical().id_salt(("inspector",doc.revision,&track.id,&s.clip,note)).show(ui,|ui|{
         ui.set_width(ui.available_width());
         ui.horizontal(|ui|{
             let id=ui.id().with("color");
-            let mut rgb=ui.data(|d|d.get_temp::<[u8;3]>(id)).unwrap_or(track.color);
+            let key=preview_id.with("color");
+            let current=crate::preview::get(ui.ctx(),key).unwrap_or(track.color);
+            let mut rgb=ui.data(|d|d.get_temp::<[u8;3]>(id)).unwrap_or(current);
             let response=ui.color_edit_button_srgb(&mut rgb);
             if response.changed(){ui.data_mut(|d|d.insert_temp(id,rgb));}
-            if rgb!=track.color&&!ui.input(|i|i.pointer.any_down()){
+            if !ui.input(|i|i.pointer.any_down()) && ui.data(|d|d.get_temp::<[u8;3]>(id).is_some()){
+                if rgb!=current {
                 out=Some(update(doc,track,"color",json!(format!("#{:02X}{:02X}{:02X}",rgb[0],rgb[1],rgb[2]))));
+                crate::preview::stage(ui.ctx(),key,out.as_ref().unwrap(),until,rgb);
+                }
                 ui.data_mut(|d|d.remove::<[u8;3]>(id));
             }
             let id=ui.id().with("name");
-            let mut name=ui.data(|d|d.get_temp::<String>(id)).unwrap_or_else(||track.name.clone());
+            let key=preview_id.with("name");
+            let current=crate::preview::get(ui.ctx(),key).unwrap_or_else(||track.name.clone());
+            let mut name=ui.data(|d|d.get_temp::<String>(id)).unwrap_or_else(||current.clone());
             let r=text_field(ui, TextEdit::singleline(&mut name).id(id).desired_width(ui.available_width()));
             if r.changed(){ui.data_mut(|d|d.insert_temp(id,name.clone()));}
             if r.lost_focus(){
-                if !ui.input(|i|i.key_pressed(Key::Escape))&&name!=track.name&&!name.trim().is_empty(){out=Some(update(doc,track,"name",json!(name)));}
+                if !ui.input(|i|i.key_pressed(Key::Escape))&&name!=current&&!name.trim().is_empty(){
+                    let request=update(doc,track,"name",json!(name));
+                    crate::preview::stage(ui.ctx(),key,&request,until,name);
+                    out=Some(request);
+                }
                 ui.data_mut(|d|d.remove::<String>(id));
             }
         });
@@ -142,8 +155,11 @@ pub fn inspector(
                 size
             ]{
                 ui.horizontal(|ui|{
+                    let field=preview_id.with((&c.uid,key));
+                    let value=crate::preview::get(ui.ctx(),field).unwrap_or(value);
                     if let Some(v)=number(ui,value,min..=max,speed*sp,decimals,""){
                         out=Some(json!({"op":"edit_clip","action":"update","track":track.id,"clip":c.id,"revision":doc.revision,(key):if decimals==0{json!(v as u32)}else{json!(v)}}));
+                        crate::preview::stage(ui.ctx(),field,out.as_ref().unwrap(),until,v);
                     }
                     ui.label(text(name));
                 });
@@ -153,7 +169,10 @@ pub fn inspector(
                     if ui.small_button(label).on_hover_text(text("Transpose")).clicked(){out=Some(json!({"op":"edit_clip","action":"update","track":track.id,"clip":c.id,"revision":doc.revision,"transpose":step}));}
                 }
             });
+            let waiting=crate::arrangement::Canvas::pending_notes(ui.ctx(),doc,c);
+            let c=waiting.as_deref().unwrap_or(c);
             if let Some(index)=note&&let Some(n)=c.notes.get(index){
+                if waiting.is_some(){ui.disable();}
                 ui.separator();ui.strong(text("Note"));
                 for (key,name,value,min,max,speed,decimals) in [
                     ("midi","Pitch",n.midi as f64,0.,127.,0.1,0),
@@ -162,6 +181,8 @@ pub fn inspector(
                     ("length","Length (beats)",n.length,f64::EPSILON.min(n.length),(c.length-n.start).max(n.length),0.025,6)
                 ]{
                     ui.horizontal(|ui|{
+                        let field=preview_id.with((&c.uid,&n.id,key));
+                        let value=crate::preview::get(ui.ctx(),field).unwrap_or(value);
                         if let Some(v)=number(ui,value,min..=max,speed*sp,decimals,""){
                             let value = match key {
                                 "midi" => json!(canvas.piano_input(track, v as u8)),
@@ -169,6 +190,7 @@ pub fn inspector(
                                 _ => json!(v),
                             };
                             out=Some(json!({"op":"edit_note","action":"update","track":track.id,"clip":c.id,"note_id":n.id,"revision":doc.revision,(key):value}));
+                            crate::preview::stage(ui.ctx(),field,out.as_ref().unwrap(),until,value.as_f64().unwrap());
                         }
                         ui.label(text(name));
                     });

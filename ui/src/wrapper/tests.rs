@@ -9,6 +9,7 @@ fn area(x: i32) -> EditorSurface {
         visible: true,
         scroll_x: 0,
         scroll_y: 0,
+        occlusions: Default::default(),
         scale: 1.0,
     }
 }
@@ -319,6 +320,7 @@ fn reactivation_selects_the_original_docked_tab() {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             wrappers.frames.show(ui, &mut layout, false, |_, id, _| {
                 id.clone_into(&mut selected);
+                None
             });
         });
         output.textures_delta.clear();
@@ -351,4 +353,41 @@ fn parameter_zoom_is_local_to_one_wrapper_and_uses_the_base_style_each_pass() {
         });
         output.textures_delta.clear();
     }
+}
+
+#[test]
+fn wrapper_sizing_only_places_the_existing_editor_and_never_reloads_on_refusal() {
+    let mut wrappers = opened();
+    let v = wrappers.views.get_mut("fx").unwrap();
+    let mut ticket = 0;
+    let mut place = |v: &mut View, surface: Option<EditorSurface>| {
+        ticket += 1;
+        let cmd = send(v, ticket, surface).unwrap();
+        assert_eq!(cmd["op"], "place_plugin_editor");
+        assert_eq!(cmd["generation"], 7);
+        assert_eq!(cmd["instance"], "fx");
+        assert_eq!(cmd["surface"]["visible"], surface.is_some());
+        v.acknowledge("fx", ticket, &ack(10, true));
+        assert!(!v.observe(&status(false)));
+        assert!(send(v, ticket + 1, surface).is_none());
+        cmd["surface"]["scale"].as_f64().unwrap()
+    };
+    assert_eq!(place(v, None), 1.);
+    for width in [320, 339, 360, 374] {
+        let mut surface = area(22);
+        surface.width = width;
+        assert_eq!(place(v, Some(surface)), 1.);
+    }
+    let mut final_surface = area(22);
+    final_surface.width = 374;
+    final_surface.scale = 1.17;
+    assert!((place(v, Some(final_surface)) - 1.17).abs() < 0.001);
+    let mut refused = status(false);
+    refused["editor_metrics"] = json!({
+        "width":320, "height":240, "dpi":96, "scale":1.17, "scale_status":"unsupported"
+    });
+    assert!(!v.observe(&refused));
+    assert!(native::hint(native::metrics(&refused), final_surface.scale).is_some());
+    assert!(send(v, 99, Some(final_surface)).is_none());
+    assert!(v.open && v.mode == Mode::Native && v.failure.is_none());
 }

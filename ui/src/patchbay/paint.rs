@@ -67,7 +67,7 @@ impl View<'_> {
         })
     }
 
-    fn connections(&self, mode: Mode, mut draw: impl FnMut(&str, &Ports, &Ports)) {
+    fn connections(&self, ctx: &Context, mode: Mode, mut draw: impl FnMut(&str, &Ports, &Ports)) {
         let Some(selected) = self.status.track.as_deref() else {
             return;
         };
@@ -78,13 +78,22 @@ impl View<'_> {
             let Some(from) = self.ports.get(track.id.as_str()) else {
                 continue;
             };
-            mode.each_target(track, |id| {
+            let mut connect = |id: &str| {
                 if (track.id == selected || id == selected)
                     && let Some(to) = self.ports.get(id)
                 {
                     draw(&track.id, from, to);
                 }
-            });
+            };
+            if let Some(id) = self.pending_target(ctx, track, mode) {
+                connect(id);
+                // Main output replaces the old connection. A send is an
+                // additional path, with its permanent ID assigned by the engine.
+                if mode == Mode::Output {
+                    continue;
+                }
+            }
+            mode.each_target(track, connect);
         }
     }
 
@@ -92,7 +101,7 @@ impl View<'_> {
         let accent = ui.visuals().selection.stroke.color;
         let weak = ui.visuals().weak_text_color();
         let background = ui.visuals().extreme_bg_color;
-        self.connections(mode, |id, from, to| {
+        self.connections(ui.ctx(), mode, |id, from, to| {
             if let Some(at) = from.output {
                 let p = ui.painter_at(from.clip.union(to.clip));
                 wire(&p, self.surface, mode, at, to.input, self.color(id, accent));

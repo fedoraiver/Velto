@@ -141,6 +141,7 @@ fn old_project_edits_original_ids_and_follows_track_changes_without_a_revision()
 fn numeric_drags_commit_once_on_release_to_the_original_point() {
     for (label, field, original) in [("Beat", "beat", 2.), ("Value", "value", 0.25)] {
         let mut r = legacy();
+        let before = r.selected_point.unwrap();
         let origin = r.labels.iter().rfind(|(s, _)| s == label).unwrap().1;
         let start = r
             .labels
@@ -156,13 +157,67 @@ fn numeric_drags_commit_once_on_release_to_the_original_point() {
                 .is_none()
         );
         assert!(r.frame(vec![Event::PointerMoved(end)]).is_none());
+        assert!(r.frame(vec![]).is_none());
+        let displayed = |r: &Rig| {
+            r.labels
+                .iter()
+                .find_map(|(s, pos)| {
+                    (pos.distance(start) < 12.)
+                        .then(|| s.parse::<f64>().ok())
+                        .flatten()
+                })
+                .unwrap_or_else(|| panic!("Missing {label} input: {:?}", r.labels))
+        };
+        let dragged = displayed(&r);
+        assert!(dragged > original);
         let edit = r.frame(vec![press(end, false)]).unwrap();
         assert_eq!(edit["op"], "edit_automation");
         assert_eq!(edit["address"], "track:keys:pan");
         assert_eq!(edit["action"], "update");
         assert_eq!(edit["point_id"], "existing");
-        assert!(edit[field].as_f64().is_some_and(|n| n > original), "{edit}");
+        assert_eq!(edit[field], dragged);
+        assert_eq!(displayed(&r), dragged);
+        let ticket = crate::preview::dispatch(&r.ctx, Some(&edit)).unwrap();
+        let mut destination = None;
+        for _ in 0..12 {
+            assert!(r.frame(vec![]).is_none());
+            assert_eq!(displayed(&r), dragged);
+            let pos = r.selected_point.unwrap();
+            assert!(pos.distance(before) > 1.);
+            assert_eq!(pos, *destination.get_or_insert(pos));
+        }
+        r.studio.state.track = Some("other".into());
         assert!(r.frame(vec![]).is_none());
+        assert!(
+            r.labels
+                .iter()
+                .any(|(label, _)| label.contains("-0.500 · Track points"))
+        );
+        assert_ne!(r.selected_point, destination);
+        r.studio.state.track = Some("keys".into());
+        assert!(r.frame(vec![]).is_none());
+        assert_eq!(r.selected_point, destination);
+        if field == "value" {
+            crate::preview::reply(&r.ctx, ticket, &json!({"ok":false,"error":"Conflict"}));
+        } else {
+            let doc = r.studio.doc.as_mut().unwrap();
+            doc.project.as_mut().unwrap().tracks[0].automation[0].beat = dragged;
+            doc.revision += 1;
+            crate::preview::document(&r.ctx, doc.revision);
+        }
+        assert!(r.frame(vec![]).is_none());
+        assert_eq!(
+            r.selected_point,
+            if field == "beat" {
+                destination
+            } else {
+                Some(before)
+            }
+        );
+        assert_eq!(
+            displayed(&r),
+            if field == "beat" { dragged } else { original }
+        );
     }
 }
 

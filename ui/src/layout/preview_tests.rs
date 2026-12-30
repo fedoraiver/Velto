@@ -374,6 +374,57 @@ fn local_split_moves_the_neighbor_before_release() {
 }
 
 #[test]
+fn docking_hands_the_displayed_layout_to_the_workspace_on_release() {
+    for animate in [false, true] {
+        let mut dock = studio();
+        dock.theme.base.interface_animations = animate;
+        let original = dock.workspace.clone();
+        let target = dock.body(Arrangement).right_center() - vec2(20., 0.);
+        dock.start_drag(Steps, target);
+        dock.assert_preview(&original, 0);
+        let jobs = dock.jobs.clone();
+        let tab = dock.tab(Steps);
+        dock.assert_highlight(Some(Steps));
+        dock.button(target, PointerButton::Primary, false);
+        let mut committed = dock.workspace.clone();
+        assert!(committed.active(Steps));
+        for _ in 0..=12 {
+            assert_eq!(dock.jobs, jobs);
+            assert_eq!(dock.tab(Steps), tab);
+            dock.assert_highlight(None);
+            dock.assert_preview(&committed, 1);
+            dock.frame(vec![]);
+        }
+    }
+}
+
+#[test]
+fn dock_dividers_keep_the_local_split_after_release_without_a_dock_operation() {
+    for horizontal in [false, true] {
+        let mut dock = studio();
+        let body = dock.body(Arrangement);
+        let (start, delta) = if horizontal {
+            (body.center_bottom() + vec2(0., 2.), vec2(0., 36.))
+        } else {
+            (body.left_center() - vec2(2., 0.), vec2(36., 0.))
+        };
+        dock.button(start, PointerButton::Primary, true);
+        dock.point_at(start + delta);
+        let resized = dock.workspace.clone();
+        let jobs = dock.jobs.clone();
+        let after = dock.body(Arrangement);
+        assert!((after.bottom() - body.bottom() - delta.y).abs() < 0.01);
+        assert!((after.left() - body.left() - delta.x).abs() < 0.01);
+        dock.button(start + delta, PointerButton::Primary, false);
+        for _ in 0..=12 {
+            assert_eq!(dock.jobs, jobs);
+            dock.assert_preview(&resized, 0);
+            dock.frame(vec![]);
+        }
+    }
+}
+
+#[test]
 fn project_and_status_bars_preview_full_width_docking() {
     for side in [Side::Above, Side::Below] {
         let mut dock = studio();
@@ -505,10 +556,12 @@ fn detached_panel_previews_redocking_before_its_window_is_removed() {
     dock.detached_drag = Some((Steps, target, true));
     dock.frame(vec![]);
     dock.detached_drag = None;
-    dock.settle();
-    assert_eq!(dock.commits, 2);
-    assert!(dock.workspace.windows.is_empty());
-    assert_eq!(dock.jobs, preview);
+    for _ in 0..=12 {
+        assert_eq!(dock.commits, 2);
+        assert!(dock.workspace.windows.is_empty());
+        assert_eq!(dock.jobs, preview);
+        dock.frame(vec![]);
+    }
     dock.assert_highlight(None);
 }
 

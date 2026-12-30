@@ -38,6 +38,8 @@ impl Editor {
             title.scroll_to_me(Some(Align::Min));
             self.reveal = None;
         }
+        let key=Id::new(("media-apply",&doc.file,&project.id,doc.revision,targets.iter().map(|t|&t.clip.uid).collect::<Vec<_>>()));
+        let mut submitted=crate::preview::get::<Change>(ui.ctx(),key);
         let r = first.region;
         let mut out = None;
         if !batch {
@@ -73,13 +75,13 @@ impl Editor {
                     first.span().end,
                     text("Beats"),
                     r.output_seconds(),
-                    r.edits.gain_db
+                    match &submitted { Some(Change::Gain(db)) => *db, _ => r.edits.gain_db }
                 ),
             );
             if let Some(source) = source {
                 ui.push_id(("clip_source", doc.revision, &source.id), |ui| {
                     if let Some(path) = &mut self.relink {
-                        ui.add(TextEdit::singleline(path).desired_width(f32::INFINITY));
+                        crate::widgets::path_field(ui, path, "", f32::INFINITY);
                         let cancel = ui
                             .horizontal_wrapped(|ui| {
                                 #[cfg(windows)]
@@ -108,9 +110,12 @@ impl Editor {
             }
         }
 
-        let draft = self
-            .change
-            .get_or_insert_with(|| Change::Gain(r.edits.gain_db));
+        let draft=if let Some(held)=&mut submitted {
+            ui.disable();
+            held
+        } else {
+            self.change.get_or_insert_with(||Change::Gain(r.edits.gain_db))
+        };
         let before = draft.clone();
         ui.push_id(("media_edit", doc.revision, &first.clip.uid), |ui| {
             draft.choose(ui, project, targets, zh);
@@ -163,11 +168,15 @@ impl Editor {
                 .add_enabled(!pending && doc.error.is_none(), Button::new(text(label)))
                 .clicked()
             {
+                let change=self.change.clone();
                 out = if ready {
                     self.apply()
                 } else {
                     self.prepare(project, targets)
                 };
+                if !consolidate && let (Some(request),Some(change))=(&out,change) {
+                    crate::preview::stage(ui.ctx(),key,request,crate::preview::Until::Document(doc.revision),change);
+                }
             }
             if ui.button(text("Cancel")).clicked() {
                 self.cancel();
@@ -318,11 +327,7 @@ impl Change {
             Consolidate { range, path } => {
                 number(ui, &mut range.start, 0., p.beats(), "Start (beats)");
                 number(ui, &mut range.end, 0., p.beats(), "End (beats)");
-                ui.add(
-                    TextEdit::singleline(path)
-                        .hint_text(text("New WAV path"))
-                        .desired_width(ui.available_width()),
-                );
+                crate::widgets::path_field(ui, path, text("New WAV path"), f32::INFINITY);
                 ui.weak(text("Queue a pre-fader WAV. Replace complete clips on one track after export. Undo keeps both files. Follow File → Export audio."));
             }
             Gain(db) => number(ui, db, -90., 12., "Gain (dB)"),

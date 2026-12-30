@@ -71,57 +71,8 @@ impl From<Tap> for String {
     }
 }
 
-#[test]
-fn vst2_accepts_auxiliary_outputs_but_no_sidechain_inputs() {
-    use serde_json::json;
-
-    let track = |id: &str| {
-        json!({"id":id,"line":1,"name":id,"color":[0,0,0],"sound":"sine","gain_db":0,
-            "pan":0,"solo":false,"mute":false,"clips":[]})
-    };
-    let mut project: Project = serde_json::from_value(json!({
-        "id":"p","id_persisted":true,"title":"Routing","tempo":120,"meter":[4,4],
-        "bars":1,"sections":[],"tracks":[track("keys"),track("bass")]
-    }))
-    .unwrap();
-    project.tracks[0].inserts.push(Insert {
-        id: "slot".into(),
-        latency_frames: 0,
-        device: Some(
-            crate::plugins::PluginDevice::new(
-                crate::plugins::PluginFormat::Vst2,
-                "rack".into(),
-                "DEADBEEF",
-                None,
-                false,
-            )
-            .unwrap(),
-        ),
-    });
-    for bus in 1..=AUX_OUTPUT_BUSES {
-        project.tracks[0].sends.push(SendRoute {
-            id: format!("out{bus}"),
-            tap: Tap::Output {
-                insert: "slot".into(),
-                bus,
-            },
-            target: "bass".into(),
-            gain_db: 0.,
-        });
-    }
-    let routing = project.routing().unwrap();
-    assert_eq!(routing.timing[0].inserts[0].output_mask, 0xfffe);
-    project.tracks[0].sends.clear();
-    for target in ["keys:slot", "keys:slot:1", "keys:slot:2", "keys:slot:3"] {
-        project.tracks[1].sends = vec![SendRoute {
-            id: "side".into(),
-            tap: Tap::Pre,
-            target: target.into(),
-            gain_db: 0.,
-        }];
-        assert!(project.routing().unwrap_err().1.contains("VST2"));
-    }
-}
+#[cfg(test)]
+mod vst2;
 
 #[test]
 fn stereo_bus_metadata_round_trips_only_canonical_output_indices() {
@@ -318,11 +269,7 @@ impl Project {
                                     tracks[j].id
                                 ))
                             })?;
-                        let device = tracks[j].inserts[position].device.as_ref();
-                        if device.is_some_and(|d| d.format == crate::plugins::PluginFormat::Vst2) {
-                            return Err(error("VST2 devices do not support sidechain inputs."));
-                        }
-                        if input_bus > 1 && device.is_none() {
+                        if input_bus > 1 && tracks[j].inserts[position].device.is_none() {
                             return Err(error("Additional inputs require a placed plugin."));
                         }
                         sidechain = Some(position);

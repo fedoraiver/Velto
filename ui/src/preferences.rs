@@ -1,4 +1,7 @@
+mod cleanup;
 mod history;
+
+pub(crate) use cleanup::SettingsCleanup;
 
 use crate::{
     actions::{self, Action, Keymap},
@@ -35,6 +38,7 @@ pub struct Desktop {
     pub(crate) history: history::Settings,
     pub panels: Library,
     pub mixer: crate::music_controls::Options,
+    pub(crate) mixer_layouts: crate::panels::mixer::Layouts,
     pub(crate) titlebar: crate::titlebar::Preferences,
     pub(crate) wrapper_layout: crate::wrapper::frame::Layout,
     pub(crate) wrapper_controls: crate::wrapper::controls::Preferences,
@@ -68,6 +72,7 @@ impl Default for Desktop {
             history: Default::default(),
             panels: Default::default(),
             mixer: Default::default(),
+            mixer_layouts: Default::default(),
             titlebar: Default::default(),
             wrapper_layout: Default::default(),
             wrapper_controls: Default::default(),
@@ -91,13 +96,18 @@ impl Default for Desktop {
     }
 }
 impl Desktop {
-    pub fn load(value: Value) -> Result<Self, String> {
+    pub fn load(mut value: Value) -> Result<Self, String> {
+        Self::read(&velto_protocol::settings::Reader::default(), &mut value)
+    }
+
+    fn read(reader: &velto_protocol::settings::Reader, value: &mut Value) -> Result<Self, String> {
         if value.is_null() {
             return Ok(Self::default());
         }
         let missing_keys = value.get("keys").is_none();
         let missing_mouse = value.get("mouse_bindings").is_none();
-        let mut result: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        cleanup::prepare(reader, value)?;
+        let mut result: Self = reader.read(value)?;
         result.history.validate()?;
         result.keymaps.validate()?;
         if missing_keys {

@@ -101,7 +101,6 @@ impl Frame {
             if !frame.resize(width, height) {
                 return None;
             }
-            ShowWindow(hwnd, SW_SHOW);
             Some(frame)
         }
     }

@@ -53,6 +53,16 @@ impl super::Manager {
                 }
             }
         }
+        self.parameters.observe_hosts(
+            revision,
+            cache
+                .rows
+                .iter()
+                .filter_map(|(id, &(group, _))| {
+                    Some((id.clone(), cache.groups[group]["generation"].as_u64()?))
+                })
+                .collect(),
+        );
     }
 
     pub(crate) fn wrapper_hosts_known(&self, revision: u64) -> bool {

@@ -288,11 +288,20 @@ fn check<'a>(
             if project.instrument_parts.iter().any(|p| p.track == track.id) {
                 return Err(SHARED);
             }
-            if track.clips.iter().any(|c| c.media.is_some())
+            let audio_input = payload.format == PluginFormat::Vst2
+                && class.role == PluginRole::Instrument
+                && index.classes.get(&payload.format)
+                    .and_then(|ids| ids.get(&payload.class_id))
+                    .and_then(|&(i, _)| index.catalog.modules[i].scan)
+                    .is_some_and(|scan| {
+                        scan.outcome == velto_protocol::plugins::ScanOutcome::Success
+                            && scan.declared_io.and_then(|io| io.vst2_buses()).is_some_and(|(inputs, _)| inputs != 0)
+                    });
+            if !audio_input && (track.clips.iter().any(|c| c.media.is_some())
                 || project.tracks.iter().any(|t| {
                     t.output.as_ref() == Some(&track.id)
                         || t.sends.iter().any(|s| s.target == track.id)
-                })
+                }))
             {
                 return Err("Choose a source track without media clips or incoming audio.");
             }

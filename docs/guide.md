@@ -175,6 +175,7 @@ Write one command per line. Blank lines, indentation, and `//` comments outside 
 | Output | Inside a track, use `output @master` for the master bus (the default) or `output id` to send the signal to another track. A destination can mix incoming tracks with its own clips. Forward references are valid. Missing targets, self-connections, and cycles are rejected. |
 | Sends | `send room pre bus -9` adds a parallel route named `room` to track `bus` at −9 dB. Use `pre` before gain and pan or `post` after both. `send key post bus:input 0` feeds only the sidechain of insert `input` on `bus`. |
 | Inserts | `insert input 64` reserves 64 frames of latency at a named position before the fader. Inserts run in text order before both send taps. Empty slots load no effects. |
+| Module network | Each [network](mixer-network.md) has one line beginning with `# velto-network` followed by a space and a compact JSON object. Use `edit_network` to keep the declaration, tracks, inserts, devices and routes in sync. |
 | Clip | Inside a track, write `clip id bar:beat pattern_id [repeat count] [transpose semitones] [uid origin_track:origin_clip]`. The count ranges from 1 to 256 and includes the first play. Transposition ranges from −127 to 127 semitones. The full clip must fit within the project and all transposed pitches must stay within the MIDI range. |
 | Offline plugin state | A top-level `plugin_state instance plugin version component [controller]` preserves [opaque state references](plugin-history.md). The package keeps the corresponding blobs. No plugin runs. |
 | Media | Declare `media id "path" [duration_seconds]` or `media id "path" frames count sample_rate` at project level. Inside a track use `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip] [options]`. Forward references are valid. |
@@ -303,6 +304,7 @@ Read `result.tools` from `describe` for the current catalog, English description
 | `export_curve` | `source, format, path?, interval?` | Export a source ID or inline shape as text, a new file or a reusable brush. |
 | `edit_track` | `revision, action, track?, name?, color?, sound?, position?, output?` | Add, update, duplicate, or delete a track. The final track position is zero-based. Use `@master` to restore direct master output. |
 | `edit_routing` | `revision, track, kind, action, id?, target?, tap?, gain_db?, position?, latency_frames?` | Add, update or delete a send or insert. Each change supports preview in a transaction and undo. |
+| `edit_network` | `revision, network` | Create, replace or remove one complete [module network](mixer-network.md) in one undo step. The edit never starts or reloads a plug-in. |
 | `edit_media` | `revision, action, id, path?, duration_seconds?, frames?, sample_rate?, placement?` | Add, relink or remove an unused reference. A direct external add accepts `placement` with `track` and zero-based `start` in beats. |
 | `check_media` | `revision, id?` | Check file metadata for one reference or all references. Returns `revision` and `items` with `id` and `state`. |
 | `prepare_media` | `revision, id, action, path?, fingerprint?` | Load or unload one read-only source for this session. Load requires the exact current source path and access to its contents. Returns `revision`, `id`, `prepared` and, on load, `frames`, `sample_rate` and `fingerprint`. |
@@ -612,6 +614,8 @@ Muting a bus closes paths through that bus. A parallel direct output stays open.
 
 ### Sends, sidechains and insert order
 
+**Mixer canvas.** Drag a track, bus or Master by its title to move it on the [Mixer canvas](mixer-network.md). Positions and collapsed nodes are saved per project in `desktop.mixer_layouts`. Moving a node leaves Arrangement order, routing and project history unchanged. Drag the main output to reroute a track, or drag **+** to add a send or sidechain while keeping the main output. Use **Chains** to edit a network's internal connections.
+
 Select a track and open **Inspector → Sends and inserts**. **Add bus** creates a regular track. Select the source again and choose the bus under **Add send**. Toggle **Post-fader** to **Pre-fader** to keep the send independent of source gain and pan. For a sidechain, add an insert on the destination first, then choose that insert from the source's send menu. **Earlier** and **Later** move the slot without changing its incoming connections.
 
 For example, preview these edits together on the example project. The first send goes to the main input of `pad`. The second supplies a separate sidechain. Replace `revision` with the current value and use `transaction` to commit.
@@ -709,7 +713,7 @@ The following example edits project metadata. On the three-second placement abov
 
 ### Previewing and committing a batch
 
-Put the current `revision` on the outer request. Each entry in `edits` supplies `op` and its arguments without a revision. Arrangement batches support `edit_note`, `edit_clip`, `edit_track`, `edit_routing`, `edit_media`, `edit_time_map`, `persist_project_id`, `set_track`, `set_key_map`, `set_parameter`, `edit_automation`, `edit_curves`, and `set_tempo`. Use a separate batch for [one plugin's parameters](adapters.md) or a single `edit_plugin_device`. The engine stages entries in order. Any invalid edit or revision conflict leaves the file and history unchanged. An unchanged batch adds no history entry.
+Put the current `revision` on the outer request. Each entry in `edits` supplies `op` and its arguments without a revision. Arrangement batches support `edit_note`, `edit_clip`, `edit_track`, `edit_routing`, `edit_media`, `edit_time_map`, `persist_project_id`, `set_track`, `set_key_map`, `set_parameter`, `edit_automation`, `edit_curves`, and `set_tempo`. Use a separate batch for [one plugin's parameters](adapters.md), a single `edit_plugin_device` or a single `edit_network`. The engine stages entries in order. Any invalid edit or revision conflict leaves the file and history unchanged. An unchanged batch adds no history entry.
 
 On the example copy, preview a velocity edit and a pan adjustment together.
 

@@ -100,7 +100,11 @@ impl Channel<'_> {
         // A shared owner is authoritative even when its module is offline.
         let shared = placement::shared(self.project, &device.instance_id);
         let role = role(catalog, device);
-        if shared || role == PluginRole::Instrument {
+        if shared
+            || role == PluginRole::Instrument
+            || (number == 1
+                && mixer::managed(ui.ctx(), self.doc).instrument(&self.track.id, &slot.id))
+        {
             let kind = if shared {
                 "Shared instrument"
             } else {

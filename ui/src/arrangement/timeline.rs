@@ -358,7 +358,7 @@ impl Canvas {
         status: &Status,
         theme: &Theme,
     ) -> Option<Value> {
-        let transport = t.transport(0., status, theme);
+        let transport = t.transport(0., doc, status, theme);
         let click = t
             .gesture
             .filter(|g| g.commit && !g.drag && t.on_ruler(g.origin));
@@ -485,13 +485,40 @@ impl Timeline {
         self.snap.at(beat, None)
     }
 
-    pub fn transport(&self, start: f64, status: &Status, theme: &Theme) -> Option<Value> {
-        if status.looping || status.loop_start > 0. || status.loop_end > 0. {
-            let first = (status.loop_start - start).max(0.);
-            let last = if status.loop_end == 0. {
+    pub fn transport(
+        &self,
+        start: f64,
+        doc: &Document,
+        status: &Status,
+        theme: &Theme,
+    ) -> Option<Value> {
+        let ctx = &self.response.ctx;
+        let (loop_start, loop_end) = crate::music_controls::loop_range(ctx, doc, status);
+        let gesture = self
+            .gesture
+            .filter(|g| g.origin.x >= self.body.left() && g.origin.y < self.body.top());
+        if let Some(g) = gesture.filter(|g| g.drag) {
+            let origin = self.beat(g.origin.x);
+            let beat = self.beat(g.point.x);
+            let first = self.snapped(origin.min(beat)).clamp(0., self.length);
+            let last = self.snapped(origin.max(beat)).clamp(0., self.length);
+            if last - first > 1e-6 {
+                self.loop_region(first, last, theme.accent);
+                if !g.commit || (start + first, start + last) == (loop_start, loop_end) {
+                    return None;
+                }
+                let command =
+                    json!({"op":"set_transport","loop_start":start+first,"loop_end":start+last});
+                crate::music_controls::stage_loop(ctx, doc, &command);
+                return Some(command);
+            }
+        }
+        if status.looping || loop_start > 0. || loop_end > 0. {
+            let first = (loop_start - start).max(0.);
+            let last = if loop_end == 0. {
                 self.length
             } else {
-                (status.loop_end - start).min(self.length)
+                (loop_end - start).min(self.length)
             };
             if first < last {
                 let color = if status.looping {
@@ -502,25 +529,9 @@ impl Timeline {
                 self.loop_region(first, last, color);
             }
         }
-        let gesture = self.gesture?;
-        if gesture.origin.x < self.body.left() || gesture.origin.y >= self.body.top() {
-            return None;
-        }
-        let beat = self.beat(gesture.point.x);
-        if gesture.drag {
-            let origin = self.beat(gesture.origin.x);
-            let first = self.snapped(origin.min(beat)).clamp(0., self.length);
-            let last = self.snapped(origin.max(beat)).clamp(0., self.length);
-            if last - first > 1e-6 {
-                self.loop_region(first, last, theme.accent);
-                return gesture.commit.then(
-                    || json!({"op":"set_transport","loop_start":start+first,"loop_end":start+last}),
-                );
-            }
-        }
         gesture
-            .commit
-            .then(|| json!({"op":"seek","beat":start + beat}))
+            .filter(|g| g.commit)
+            .map(|g| json!({"op":"seek","beat":start + self.beat(g.point.x)}))
     }
 
     fn loop_region(&self, first: f64, last: f64, color: Color32) {

@@ -5,7 +5,7 @@ use crate::model::plugins::PluginFormat;
 use crate::{
     api::PluginEditorAction,
     i18n::Lang,
-    plugins::host::{EditorActivity, EditorPlacement, LocalDecision, SaveMode},
+    plugins::host::{EditorActivity, EditorPlacement, Hosts, LocalDecision, SaveMode},
 };
 use serde_json::{Value, json};
 use std::thread;
@@ -116,12 +116,52 @@ impl Opening {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Ticket {
+    connection: u64,
+    id: u64,
+}
+
+impl Ticket {
+    fn parse(
+        action: PluginEditorAction,
+        connection: Option<u64>,
+        id: Option<u64>,
+    ) -> Outcome<Option<Self>> {
+        let Some(id) = id else { return Ok(None) };
+        if id == 0 || !matches!(action, PluginEditorAction::Open | PluginEditorAction::Close) {
+            return Err(denied());
+        }
+        Ok(Some(Self {
+            connection: connection.ok_or_else(denied)?,
+            id,
+        }))
+    }
+}
+
+// Only a request that started a new view may cancel it by ticket. The
+// desktop takes over its lifetime when it submits the first placement.
+struct Launch {
+    instance: String,
+    generation: u64,
+    ticket: Ticket,
+    embedded: bool,
+    cancelled: bool,
+}
+
+impl Launch {
+    fn matches(&self, target: &Target) -> bool {
+        self.generation == target.generation && self.instance == target.instance
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Editors {
     #[cfg(test)]
     prompt: Option<Prompt>,
     pending: Option<Approval>,
     opening: Option<Opening>,
+    launches: Vec<Launch>,
     failure: Option<(Target, String)>,
     pub(super) history: std::collections::VecDeque<Value>,
     desktop: Option<bindings::Desktop>,
@@ -131,6 +171,69 @@ pub(super) struct Editors {
 }
 
 impl Editors {
+    fn deferred(&self, target: &Target) -> bool {
+        self.launches
+            .iter()
+            .any(|l| l.matches(target) && l.embedded)
+    }
+
+    fn release(&mut self, instance: &str, generation: u64) {
+        self.launches
+            .retain(|l| l.instance != instance || l.generation != generation);
+    }
+
+    fn defer_close(&mut self, target: &Target, ticket: Option<Ticket>) -> bool {
+        let Some(launch) = self
+            .launches
+            .iter_mut()
+            .find(|l| l.matches(target) && Some(l.ticket) == ticket)
+        else {
+            return false;
+        };
+        launch.cancelled = true;
+        true
+    }
+
+    fn busy(&self, instance: &str, generation: u64) -> bool {
+        self.opening
+            .as_ref()
+            .is_some_and(|o| o.target.instance == instance && o.target.generation == generation)
+            || self
+                .launches
+                .iter()
+                .any(|l| l.cancelled && l.instance == instance && l.generation == generation)
+    }
+
+    fn poll_launches(&mut self, desktop: Option<u64>, hosts: &mut Hosts) {
+        self.launches.retain_mut(|launch| {
+            let lost = launch.embedded && desktop != Some(launch.ticket.connection);
+            if let Some(p) = &mut self.pending
+                && p.action == PluginEditorAction::Open
+                && launch.matches(&p.target)
+            {
+                p.cancelled |= lost;
+                return !p.cancelled;
+            }
+            if let Some(o) = &mut self.opening
+                && launch.matches(&o.target)
+            {
+                o.cancelled |= lost;
+                return !o.cancelled;
+            }
+            let (id, generation) = (&launch.instance, launch.generation);
+            if hosts.editor_info(id, generation).is_none() {
+                return false;
+            }
+            // A sibling may still be inside its native constructor. Never
+            // wait on it or let a disconnected desktop strand a hidden view.
+            launch.cancelled |= lost;
+            if launch.cancelled && hosts.can_open_editor(id, generation) {
+                return hosts.editor(id, generation, "close").is_err();
+            }
+            true
+        });
+    }
+
     fn expire_requests(&mut self, epoch: Option<u64>) {
         // Cancel even while the dialog or the native constructor is busy.
         // The eventual reply must still be drained, never applied later.
@@ -148,7 +251,7 @@ impl Editors {
         self.pending
             .as_ref()
             .is_some_and(|p| !p.cancelled && p.target == *target)
-            || self.opening.as_ref().is_some_and(|o| o.matches(target))
+            || self.busy(&target.instance, target.generation)
     }
 
     fn begin(
@@ -194,10 +297,33 @@ impl Editors {
         action: PluginEditorAction,
         lang: Lang,
         trusted_desktop: bool,
+        ticket: Option<Ticket>,
     ) -> Outcome<Option<&'static str>> {
         use PluginEditorAction::*;
         match action {
-            Open if !open => self.begin(identity.clone(), action, lang, trusted_desktop)?,
+            Open if !open => {
+                self.begin(identity.clone(), action, lang, trusted_desktop)?;
+                self.release(&identity.instance, identity.generation);
+                if let Some(ticket) = ticket {
+                    self.launches.push(Launch {
+                        instance: identity.instance.clone(),
+                        generation: identity.generation,
+                        ticket,
+                        embedded: trusted_desktop,
+                        cancelled: false,
+                    });
+                }
+            }
+            Close
+                if ticket.is_some_and(|ticket| {
+                    !self
+                        .launches
+                        .iter()
+                        .any(|l| l.matches(identity) && l.ticket == ticket)
+                }) =>
+            {
+                return Ok(None);
+            }
             EnableAutoSave | Focus if !open => return Err(invalid("The plugin editor is closed.")),
             EnableAutoSave => self.begin(identity.clone(), action, lang, trusted_desktop)?,
             Close | DisableAutoSave => {
@@ -256,6 +382,16 @@ impl Session {
         }
         let desktop = self.editor_desktop()?.ok_or_else(denied)?;
         self.check(revision)?;
+        if self.editors.busy(instance, generation)
+            || self.editors.launches.iter().any(|l| {
+                l.embedded
+                    && l.instance == instance
+                    && l.generation == generation
+                    && l.ticket.connection != desktop.connection
+            })
+        {
+            return Err(denied());
+        }
         if self.doc.error.is_some() && surface.is_some_and(|s| s.visible) {
             return Err(invalid("Fix the source before placing a plugin editor."));
         }
@@ -273,6 +409,7 @@ impl Session {
                 },
             )
             .map_err(invalid)?;
+        self.editors.release(instance, generation);
         Ok(json!({"revision":revision,"instance":instance,"generation":generation,"pending":true}))
     }
 
@@ -312,6 +449,7 @@ impl Session {
         instance: &str,
         generation: u64,
         action: PluginEditorAction,
+        embed_ticket: Option<u64>,
         client: &str,
     ) -> Outcome<Value> {
         use PluginEditorAction::*;
@@ -320,7 +458,16 @@ impl Session {
             return Err(denied());
         }
         let trusted_desktop = client == "gui" && self.trusted_desktop();
+        let ticket = Ticket::parse(action, self.connection, embed_ticket)?;
         let (identity, open) = self.editor_target(revision, instance, generation)?;
+        if action == Open
+            && !open
+            && ticket.is_some()
+            && trusted_desktop
+            && (self.connection != self.desktop_connection || self.editor_desktop()?.is_none())
+        {
+            return Err(denied());
+        }
         if !matches!(action, Close | DisableAutoSave) {
             self.verify_source()?;
         }
@@ -345,13 +492,19 @@ impl Session {
             action,
             self.settings.language(),
             trusted_desktop,
+            ticket,
         )? {
             if action == Close && self.hosts.auto_save_enabled(instance, generation) {
                 self.save_host_state(instance, generation, SaveMode::Close)?;
             }
-            self.hosts
-                .editor(instance, generation, command)
-                .map_err(invalid)?;
+            let deferred = action == Close
+                && !self.hosts.can_open_editor(instance, generation)
+                && self.editors.defer_close(&identity, ticket);
+            if !deferred {
+                self.hosts
+                    .editor(instance, generation, command)
+                    .map_err(invalid)?;
+            }
         }
         Ok(
             json!({"revision":self.doc.revision,"instance":instance,"generation":generation,"pending":self.editors.pending(&identity),
@@ -390,6 +543,8 @@ impl Session {
 
     fn poll_editor_requests(&mut self) {
         self.editors.expire_requests(self.draft_epoch());
+        self.editors
+            .poll_launches(self.desktop_connection, &mut self.hosts);
         if let Some(opening) = self.editors.opening.as_ref() {
             let t = &opening.target;
             if self.hosts.opening_editor(&t.instance, t.generation) {
@@ -469,7 +624,7 @@ impl Session {
                     .map_err(invalid),
                 Grant::Open { .. } if !open => self
                     .hosts
-                    .begin_open_editor(&t.instance, t.generation)
+                    .begin_open_editor(&t.instance, t.generation, self.editors.deferred(&t))
                     .map_err(invalid),
                 _ => Err(denied()),
             }

@@ -36,6 +36,7 @@ Include the trigger and symptoms, root cause, fix, verification method and resul
 
 - **Project operations** Define parameters and an English description on `Command` in [api.rs](engine/src/api.rs) with `#[schemars(description = "...")]`. Implement behavior in [session.rs](engine/src/session.rs). The GUI command palette and MCP tool list come from `describe`. New buttons must call the same backend commands so CLI and MCP clients can perform the same actions.
 - **Client and engine responsibilities** Keep shared data types and the WebSocket client in [protocol/src/lib.rs](protocol/src/lib.rs). The engine owns file access, file watching, playback, and undo. The GUI, CLI, and MCP access these features through the API.
+- **GUI paths** Format each filesystem path with [UiPath](ui/src/widgets/path.rs) in composite text or use `display_path` for a widget. Apply this to labels, enabled and disabled tooltips, diagnostics, messages and bubbles. Use `path_field` or `path_list_field` for editable paths. Keep the original value for untouched inputs, file operations, requests, cache keys and identity comparisons. Only `UiPath::raw()` exposes the original spelling. Preserve device and volume namespaces. Never replace prefixes across arbitrary text or JSON. Cover both the displayed text and the original request with simulated input. The [CI check](tools/check_ui_paths.py) detects direct uses of raw paths in GUI text.
 - **Text projects** Use the current project format. Backward compatibility with earlier project formats is unnecessary. Remove branches that exist solely to read obsolete formats. Check grammar changes against the [guide](docs/guide.md) and [example](assets/templates/Sketch.veltopack). For API writes to a project, check `revision`, validate the proposed text, and recheck the original text on disk immediately before replacing the file. After an invalid external save, report diagnostics and retain the last valid project if one exists. Preserve comments, line endings, and untouched text during local edits.
 - **Real-time audio** Prepare playback data on the control thread. Bound the work in the audio callback and avoid file I/O, network requests, heap allocation, and blocking waits.
 - **Language and settings** The UI defaults to English and supports Simplified Chinese. Keep all source code, tests, diagnostics and API descriptions in English. Store Chinese UI translations in [locale resources](assets/locales/) and keep operation names, JSON fields, and project syntax stable. [settings.rs](engine/src/settings.rs) checks the settings file's own contents before writing. Preferences stay outside the project revision and shared undo history. The desktop keeps local undo steps for time snap mode and grid spacing. Interleave these steps with project edits only in that desktop session.
@@ -52,12 +53,13 @@ For documentation reviews, follow [review-docs](.agents/skills/review-docs/SKILL
 
 Place the language switcher immediately after the first H1, following the README. Link to documents in the reader's language. Match heading levels, lists, tables, link targets, and code blocks. The checker compares code blocks directly and omits them from the hashes. It cannot assess translation quality.
 
-Use Python 3.10 or later. In PowerShell, create the virtual environment and install the documentation dependencies once. Activate it again in each new terminal.
+Use Python 3.10 or later. In PowerShell, create the virtual environment and install the documentation and GUI path check dependencies once. Activate it again in each new terminal.
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r .\tools\requirements-docs.txt
+python -m pip install -r .\tools\requirements-ui-paths.txt
 ```
 
 Use `--list` to find changed sections. After checking both editions, run `--write` on the reviewed pairs and include their records in the change. `--write --all` confirms the entire repository. Neither form translates or edits Markdown. The [CI workflow](.github/workflows/docs.yml) checks all pairs on pushes and pull requests.
@@ -74,6 +76,8 @@ Run the checks relevant to your change from the repository root.
 ```powershell
 python .\tools\doc_sync.py
 python -m unittest discover -s tools -p test_doc_sync.py
+python -m unittest discover -s tools -p test_ui_paths.py
+python .\tools\check_ui_paths.py
 cargo fmt --all --check
 cargo test --workspace --locked
 cargo build --workspace --locked

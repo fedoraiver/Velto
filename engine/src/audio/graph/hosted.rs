@@ -7,6 +7,10 @@ use crate::plugins::host::{
     Schedule,
     shared::{Context, NOTES, Note as Event, NoteOns, Packet},
 };
+use std::collections::VecDeque;
+
+#[cfg(test)]
+mod input_tests;
 
 pub(super) struct Clock {
     project: Project,
@@ -87,6 +91,7 @@ impl Clock {
         &self,
         clock: Option<StripClock>,
         offset: usize,
+        delay: usize,
         event: Event,
         ons: &mut NoteOns,
     ) -> Event {
@@ -97,7 +102,7 @@ impl Clock {
                 ons.live += 1;
             }
         }
-        let frame = clock.map_or(self.stopped, |c| c.span(event.offset as usize, 0, 1).0);
+        let frame = self.span(clock, event.offset as usize, delay, 1).0;
         Event {
             offset: event.offset - offset as u32,
             quarter: self
@@ -120,6 +125,7 @@ impl Clock {
     ) {
         let mut offset = 0;
         let mut events = notes.iter().peekable();
+        let note_delay = if worker.instrument { arrival } else { 0 };
         while offset < main.len() {
             let (packet, schedule) = worker.begin();
             let frames = self.fragment(
@@ -132,13 +138,17 @@ impl Clock {
             );
             if frames == 0 {
                 worker.fail();
+                if worker.instrument {
+                    main[offset..].fill([0.; 2]);
+                }
                 return;
             }
             let block = &mut packet.block;
             let end = offset + frames;
             let mut ons = NoteOns::default();
             while let Some(event) = events.next_if(|e| (e.offset as usize) < end) {
-                block.notes[block.count as usize] = self.event(clock, offset, *event, &mut ons);
+                block.notes[block.count as usize] =
+                    self.event(clock, offset, note_delay, *event, &mut ons);
                 block.count += 1;
             }
             let part = &mut main[offset..end];
@@ -162,8 +172,7 @@ impl Graph {
         for channel in &mut self.nodes.channels {
             if plan.silent.contains(&channel.track) {
                 let mut midi = Midi::new();
-                midi.instrument = true;
-                midi.silent = true;
+                midi.source = LocalSource::Silent;
                 channel.host_midi = Some(Box::new(midi));
             }
             for (i, slot) in channel.inserts.iter_mut().enumerate() {
@@ -171,7 +180,7 @@ impl Graph {
                     let midi = channel
                         .host_midi
                         .get_or_insert_with(|| Box::new(Midi::new()));
-                    midi.instrument |= endpoint.instrument;
+                    midi.attach(endpoint.instrument, slot.arrival);
                     channel.buffered = true;
                     slot.worker = Some(Box::new(endpoint));
                 }
@@ -270,16 +279,16 @@ mod tests {
             on: 1,
             ..Default::default()
         };
-        let first = host.event(Some(strip), 64, on, &mut ons);
+        let first = host.event(Some(strip), 64, 0, on, &mut ons);
         assert_eq!(first.offset, 1);
         assert!((first.quarter - 0.5).abs() < 1e-12);
         let tap = Event {
             id: MAX_VOICES as i32,
             ..on
         };
-        let live = host.event(None, 64, tap, &mut ons);
+        let live = host.event(None, 64, 0, tap, &mut ons);
         assert!((live.quarter - 1.5).abs() < 1e-12);
-        host.event(None, 64, Event { on: 0, ..tap }, &mut ons);
+        host.event(None, 64, 0, Event { on: 0, ..tap }, &mut ons);
         assert_eq!((ons.arrangement, ons.live), (1, 1));
     }
 
@@ -413,12 +422,65 @@ mod tests {
     }
 }
 const _: () = assert!(VOICES <= NOTES / 2);
+
+// Match the first insert's main and key arrival. Count unwrapped frames so a
+// loop, a stopped live tap and the final drain all preserve release order.
+struct NoteDelay {
+    position: u64,
+    delay: u64,
+    pending: VecDeque<(u64, Event)>,
+    due: [Event; NOTES],
+}
+
+impl NoteDelay {
+    fn new(delay: usize) -> Self {
+        Self {
+            position: 0,
+            delay: delay as u64,
+            pending: VecDeque::with_capacity((delay.div_ceil(super::BLOCK) + 1) * NOTES),
+            due: [Event::default(); NOTES],
+        }
+    }
+
+    fn advance(&mut self, events: &[Event], frames: usize) -> Option<&[Event]> {
+        // Short fragments can pack more notes into the delay than full
+        // blocks. Fail the worker on overflow instead of losing a release.
+        if events.len() > self.pending.capacity() - self.pending.len() {
+            return None;
+        }
+        for &event in events {
+            let at = self.position + self.delay + u64::from(event.offset);
+            self.pending.push_back((at, event));
+        }
+        let end = self.position + frames as u64;
+        let mut count = 0;
+        while self.pending.front().is_some_and(|&(at, _)| at < end) {
+            let out = self.due.get_mut(count)?;
+            let (at, event) = self.pending.pop_front()?;
+            *out = Event {
+                offset: (at - self.position) as u32,
+                ..event
+            };
+            count += 1;
+        }
+        self.position = end;
+        Some(&self.due[..count])
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum LocalSource {
+    SynthAndMedia,
+    MediaOnly,
+    Silent,
+}
+
 pub(super) struct Midi {
-    pub(super) instrument: bool,
-    pub(super) silent: bool,
-    pub(super) overflow: bool,
-    pub(super) count: usize,
-    pub(super) events: [Event; NOTES],
+    pub(super) source: LocalSource,
+    overflow: bool,
+    count: usize,
+    events: [Event; NOTES],
+    delay: Option<Box<NoteDelay>>,
     pub(super) rewind: bool,
     held: [Option<Event>; VOICES],
     live: u64,
@@ -427,14 +489,21 @@ pub(super) struct Midi {
 impl Midi {
     fn new() -> Self {
         Self {
-            instrument: false,
-            silent: false,
+            source: LocalSource::SynthAndMedia,
             overflow: false,
             count: 0,
             events: [Event::default(); NOTES],
+            delay: None,
             rewind: false,
             held: [None; VOICES],
             live: 0,
+        }
+    }
+    fn attach(&mut self, instrument: bool, arrival: usize) {
+        if instrument {
+            // The plan rejects media on instruments without an audio input.
+            self.source = LocalSource::MediaOnly;
+            self.delay = (arrival != 0).then(|| Box::new(NoteDelay::new(arrival)));
         }
     }
     fn push(&mut self, e: Event) {
@@ -516,6 +585,17 @@ impl Midi {
         self.events[..self.count].sort_unstable_by_key(|e| (e.offset, e.on, e.id));
     }
 
+    pub(super) fn notes(&mut self, instrument: bool, frames: usize) -> Option<&[Event]> {
+        if self.overflow {
+            return None;
+        }
+        let events = &self.events[..self.count];
+        if instrument && let Some(delay) = &mut self.delay {
+            return delay.advance(events, frames);
+        }
+        Some(events)
+    }
+
     fn live_note(&mut self, id: usize, channel: u8, n: Note, fresh: bool) {
         // Keep a tap released before its first fragment for one fragment.
         // finish() then emits the matching off, even on a stopped transport.
@@ -543,7 +623,9 @@ impl Channel {
         let Some(midi) = &mut self.host_midi else {
             return false;
         };
-        midi.live_note(id, channel, n, fresh);
-        midi.instrument
+        if midi.source != LocalSource::Silent {
+            midi.live_note(id, channel, n, fresh);
+        }
+        midi.source != LocalSource::SynthAndMedia
     }
 }

@@ -1,6 +1,7 @@
 //! No native DLL, audio device, processing request or rendering.
 use super::*;
 use crate::plugins::host::{Chain, Group, Hosts};
+use velto_protocol::plugins::DeclaredIo;
 
 fn device(id: &str) -> Device {
     Device {
@@ -50,6 +51,77 @@ fn client_measurements_require_an_approved_open_view_and_valid_pixels() {
 }
 
 #[test]
+fn embedded_editor_waits_for_visible_placement_and_can_restore_before_it() {
+    use super::super::worker::Rack;
+    use crate::model::plugins::PluginFormat;
+    use velto_protocol::editor_surface::EditorSurface;
+    let visible: EditorSurface = serde_json::from_value(serde_json::json!({
+        "x": 12, "y": 30, "width": 500, "height": 300, "visible": true, "scale": 1.0
+    }))
+    .unwrap();
+    let mut offline = Rack::new(&[device("fx")], vec![None], 48000, true).unwrap();
+    assert!(!offline.editor(0, "open_embedded"));
+    assert!(offline.inspect().unwrap()[0].editor_metrics.is_none());
+    for (format, class_id) in [
+        (PluginFormat::Vst2, "FEED0042"),
+        (PluginFormat::Clap, "org.example.editor"),
+        (PluginFormat::Vst3, "0123456789ABCDEF0123456789ABCDEF"),
+    ] {
+        let mut fx = device("fx");
+        fx.format = format;
+        fx.class_id = class_id.into();
+        let mut rack = Rack::new(&[fx, device("other")], vec![None, None], 48000, false).unwrap();
+        assert!(rack.editor(0, "open_embedded"));
+        assert!(rack.editor(1, "open"));
+        assert!(rack.editor(1, "focus"));
+        let info = &rack.inspect().unwrap()[0];
+        assert!(info.editor_open && !info.editor_focused);
+        assert!(info.editor_metrics.is_some_and(|m| m.is_valid()));
+        assert!(!rack.editor(0, "focus"));
+        assert!(!rack.editor(0, "open"));
+        assert!(rack.place_editor(0, 0, None).is_err());
+        assert!(
+            rack.place_editor(
+                0,
+                42,
+                Some(EditorSurface {
+                    width: 0,
+                    ..visible
+                })
+            )
+            .is_err()
+        );
+        rack.place_editor(
+            0,
+            42,
+            Some(EditorSurface {
+                visible: false,
+                ..visible
+            }),
+        )
+        .unwrap();
+        assert_eq!(rack.fixture_placement(0), None);
+        assert!(!rack.editor(0, "focus"));
+        rack.place_editor(0, 42, Some(visible)).unwrap();
+        assert_eq!(rack.fixture_placement(0), Some((42, visible)));
+        assert!(rack.editor(0, "focus"));
+        assert!(rack.editor(0, "close"));
+        assert!(rack.editor(0, "open_embedded"));
+        rack.place_editor(0, 42, None).unwrap();
+        assert!(rack.editor(0, "focus"));
+        assert!(rack.editor(0, "close"));
+        assert!(rack.editor(0, "open_embedded"));
+        assert!(rack.editor(0, "close"));
+        assert!(rack.place_editor(0, 42, Some(visible)).is_err());
+        let infos = rack.inspect().unwrap();
+        assert!(!infos[0].editor_open && infos[0].editor_metrics.is_none());
+        assert!(infos[1].editor_open && infos[1].editor_focused);
+        assert!(rack.editor(0, "open"));
+        assert!(rack.editor(0, "focus"));
+    }
+}
+
+#[test]
 fn placement_batch_checks_all_targets_before_touching_a_fixture_window() {
     use super::super::worker::Rack;
     use velto_protocol::editor_surface::EditorSurface;
@@ -70,6 +142,7 @@ fn placement_batch_checks_all_targets_before_touching_a_fixture_window() {
         visible: true,
         scroll_x: 165,
         scroll_y: 42,
+        occlusions: Default::default(),
         scale: 1.25,
     };
     let update = |index| Update {
@@ -152,6 +225,7 @@ fn pump_fallback_survives_idle_ticks_and_unrelated_placements() {
             visible: true,
             scroll_x: 0,
             scroll_y: 0,
+            occlusions: Default::default(),
             scale: 1.0,
         }),
     };
@@ -273,32 +347,161 @@ fn stereo_bus_metadata_validates_each_direction_and_format() {
     layout.audio_inputs = 0;
     layout.instrument = true;
     assert!(layout.check_layout(&vst).is_ok());
-    let mut multi = device("multi");
-    multi.format = PluginFormat::Vst2;
-    multi.class_id = "FEED0042".into();
-    multi.buses.outputs = 1 << 15;
-    assert!(multi.buses.check_format(multi.format).is_ok());
-    assert!(layout.check_layout(&multi).is_ok());
-    layout.audio_outputs = 15;
-    assert!(layout.check_layout(&multi).is_err());
-    layout.audio_outputs = 16;
-    layout.instrument = false;
-    layout.audio_inputs = 1;
-    assert!(layout.check_layout(&multi).is_ok());
-    layout.audio_inputs = 2;
-    assert!(layout.check_layout(&multi).is_err());
-    multi.buses.inputs = 2;
-    assert!(multi.buses.check_format(multi.format).is_err());
-    layout.audio_inputs = 0;
-    layout.instrument = true;
     let mut clap = device("clap");
     clap.format = super::super::PluginFormat::Clap;
+    clap.class_id = "org.example.fx".into();
     assert!(layout.check_layout(&clap).is_err());
     layout.audio_outputs = 1;
     assert!(layout.check_layout(&clap).is_ok());
     layout.instrument = false;
     layout.audio_inputs = 2;
     assert!(layout.check_layout(&clap).is_err());
+    layout.audio_inputs = 1;
+    let row = layout.listing(&clap, false, &AutoSave::default());
+    assert_eq!(row.get("declared_io"), Some(&serde_json::Value::Null));
+    layout.declared_io = Some(DeclaredIo {
+        inputs: 2,
+        outputs: 2,
+    });
+    assert!(layout.check_layout(&clap).is_err());
+    assert!(layout.check_layout(&vst).is_err());
+    for buses in [
+        Buses {
+            inputs: 2,
+            outputs: 0,
+        },
+        Buses {
+            inputs: 0,
+            outputs: 2,
+        },
+    ] {
+        assert!(buses.check_format(PluginFormat::Clap).is_err());
+    }
+}
+
+fn vst2_device() -> Device {
+    Device {
+        format: PluginFormat::Vst2,
+        class_id: "FEED0042".into(),
+        ..device("multi")
+    }
+}
+
+#[test]
+fn vst2_ipc_requires_raw_channels_matching_buses_and_active_masks() {
+    let mut d = vst2_device();
+    let mut info = Info {
+        audio_inputs: 1,
+        audio_outputs: 1,
+        ..Default::default()
+    };
+    assert!(info.check_layout(&d).is_err());
+    for (inputs, outputs) in [(-1, 2), (9, 2), (2, 0), (2, 33), (3, 2), (2, 3)] {
+        info.declared_io = Some(DeclaredIo { inputs, outputs });
+        assert!(info.check_layout(&d).is_err());
+    }
+    for (inputs, outputs, instrument, buses) in [
+        (0, 1, true, (0, 1)),
+        (1, 1, false, (1, 1)),
+        (2, 2, true, (1, 1)),
+        (3, 5, false, (2, 3)),
+        (7, 31, true, (4, 16)),
+        (8, 32, false, (4, 16)),
+    ] {
+        info.declared_io = Some(DeclaredIo { inputs, outputs });
+        info.instrument = instrument;
+        (info.audio_inputs, info.audio_outputs) = buses;
+        info.check_layout(&d).unwrap();
+        for (inputs, outputs, valid) in [
+            (2, 0, buses.0 > 1),
+            (0, 2, buses.1 > 1),
+            (1 << 3, 1 << 15, buses == (4, 16)),
+        ] {
+            d.buses = super::super::Buses { inputs, outputs };
+            assert!(d.buses.check_format(d.format).is_ok());
+            assert_eq!(info.check_layout(&d).is_ok(), valid);
+        }
+        d.buses = Default::default();
+    }
+    for (inputs, outputs) in [(1, 0), (0, 1), (16, 0), (0, 1 << 16)] {
+        d.buses.inputs = inputs;
+        d.buses.outputs = outputs;
+        assert!(info.check_layout(&d).is_err());
+    }
+    d.buses = Default::default();
+    d.position = 1;
+    info.instrument = true;
+    assert!(info.check_layout(&d).is_err());
+}
+
+#[test]
+fn vst2_ipc_preserves_the_worker_declaration_on_restore_and_status_updates() {
+    use super::super::worker::Rack;
+    let mut d = vst2_device();
+    d.buses.inputs = 1 << 3;
+    d.buses.outputs = 1 << 15;
+    let devices = std::slice::from_ref(&d);
+    let mut rack = Rack::new(devices, vec![None], 48000, false).unwrap();
+    let mut bindings = Binding::probe(&mut rack, devices).unwrap();
+    let original = rack.inspect().unwrap().remove(0);
+    original.check_layout(&d).unwrap();
+    let state = Snapshot {
+        component: vec![42],
+        controller: None,
+    };
+    let reference = StateRef::capture(&d.plugin_id(), 1, &state).unwrap();
+    let foreign = StateRef::capture("vst2_FEED0043", 1, &state).unwrap();
+    assert!(
+        bindings[0]
+            .restore(
+                &mut rack,
+                0,
+                &d.instance,
+                None,
+                Some(foreign),
+                Some(state.clone())
+            )
+            .is_err()
+    );
+    bindings[0]
+        .restore(
+            &mut rack,
+            0,
+            &d.instance,
+            None,
+            Some(reference.clone()),
+            Some(state),
+        )
+        .unwrap();
+    bindings[0]
+        .restore(&mut rack, 0, &d.instance, Some(reference), None, None)
+        .unwrap();
+    let mut wire = vec![];
+    write_frame(&mut wire, &rack.inspect().unwrap()[0]).unwrap();
+    let reply: Info = read_frame(&mut wire.as_slice()).unwrap();
+    reply.check_layout(&d).unwrap();
+    assert!(original.accepts_update(&reply));
+    let row = reply.listing(&d, false, &AutoSave::default());
+    assert_eq!(
+        row["declared_io"],
+        serde_json::json!({"inputs":7,"outputs":31})
+    );
+    assert_eq!(row["audio_inputs"], 4);
+    assert_eq!(row["audio_outputs"], 16);
+    for (inputs, outputs) in [(8, 31), (7, 32)] {
+        let changed = Info {
+            declared_io: Some(DeclaredIo { inputs, outputs }),
+            ..reply.clone()
+        };
+        changed.check_layout(&d).unwrap();
+        assert!(!original.accepts_update(&changed));
+    }
+    let changed = Info {
+        instrument: true,
+        ..reply
+    };
+    changed.check_layout(&d).unwrap();
+    assert!(!original.accepts_update(&changed));
 }
 
 #[test]
@@ -381,7 +584,7 @@ fn loading_and_opening_have_long_deadlines_but_idle_and_stalled_controls_are_bou
     assert!(w.deadline.unwrap() <= Instant::now() + Duration::from_secs(2));
     assert!(w.wait().unwrap());
     w.editor(0, "slow_editor").unwrap();
-    w.begin_open(0).unwrap();
+    w.begin_open(0, false).unwrap();
     assert!(w.deadline.unwrap() > Instant::now() + Duration::from_secs(90));
     assert!(!w.can_open());
     assert!(!w.ready_to_capture().unwrap());

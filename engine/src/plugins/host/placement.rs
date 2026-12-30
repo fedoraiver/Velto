@@ -10,7 +10,7 @@ pub(crate) struct EditorDesktop {
     pub pid: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct EditorPlacement {
     pub desktop: EditorDesktop,
     pub revision: u64,
@@ -29,7 +29,7 @@ pub(super) struct Update {
 pub(super) struct Slot {
     owner: Option<EditorDesktop>,
     pending: Option<EditorPlacement>,
-    in_flight: bool,
+    in_flight: Option<EditorPlacement>,
     error: Option<&'static str>,
 }
 
@@ -37,7 +37,13 @@ const UNAVAILABLE: &str = "The plugin editor could not be positioned in the desk
 
 impl Slot {
     pub(super) fn in_flight(&self) -> bool {
-        self.in_flight
+        self.in_flight.is_some()
+    }
+
+    fn settled_error(&self) -> Option<&'static str> {
+        // A failure belongs to the previous move until its replacement settles.
+        self.error
+            .filter(|_| self.pending.is_none() && !self.in_flight())
     }
 
     pub(super) fn valid_failures(slots: &[Self], failures: &[usize]) -> bool {
@@ -62,6 +68,16 @@ impl Slot {
         if request.desktop.pid == 0 || request.surface.is_some_and(|s| !s.is_valid()) {
             return Err("Invalid plugin editor surface".into());
         }
+        if self
+            .pending
+            .as_ref()
+            .or(self.in_flight.as_ref())
+            .is_some_and(|latest| {
+                latest.desktop == request.desktop && request.revision < latest.revision
+            })
+        {
+            return Err("Stale plugin host".into());
+        }
         self.pending = Some(request);
         Ok(())
     }
@@ -75,23 +91,34 @@ impl Slot {
         if self.in_flight() {
             return None;
         }
-        let (pid, surface) = if let Some(request) = self.pending.take()
+        let pending = self.pending.take();
+        // The first accepted placement transfers an embedded launch to this
+        // slot. Preserve its owner even if a new revision invalidated the move
+        // before the worker could receive it.
+        if self.owner.is_none() && let Some(request) = pending {
+            self.owner = Some(request.desktop);
+        }
+        let request = if let Some(request) = pending
             && Some(request.desktop) == desktop
             && request.revision == revision
         {
-            (request.desktop.pid, request.surface)
+            request
         } else {
             // Discard stale moves. If the authorized socket or pipe went away,
             // restore even a hidden editor with its original owner identity.
             let previous = self.owner.filter(|owner| Some(*owner) != desktop)?;
-            (previous.pid, None)
+            EditorPlacement {
+                desktop: previous,
+                revision,
+                surface: None,
+            }
         };
-        self.owner = surface.and(desktop);
-        self.in_flight = true;
+        self.owner = request.surface.and(desktop);
+        self.in_flight = Some(request);
         Some(Update {
             index,
-            desktop_pid: pid,
-            surface,
+            desktop_pid: request.desktop.pid,
+            surface: request.surface,
         })
     }
 
@@ -101,10 +128,15 @@ impl Slot {
         } else if failed {
             // A pump may lose the surface between requests. Keep the error
             // through unrelated replies until a new placement succeeds.
-            self.in_flight = false;
+            self.in_flight = None;
             self.owner = None;
             self.error = Some(UNAVAILABLE);
-        } else if std::mem::take(&mut self.in_flight) {
+        } else if let Some(completed) = self.in_flight.take() {
+            // A drag can return to the exact in-flight target before the
+            // reply. Only success for the same desktop and revision covers it.
+            if self.pending == Some(completed) {
+                self.pending = None;
+            }
             self.error = None;
         }
     }
@@ -177,7 +209,7 @@ impl Hosts {
 
     pub(crate) fn placement_error(&self, instance: &str, generation: u64) -> Option<&'static str> {
         let (group, index) = self.editor_slot(instance, generation)?;
-        self.groups[group].worker.placements[index].error
+        self.groups[group].worker.placements[index].settled_error()
     }
 }
 
@@ -201,6 +233,7 @@ mod tests {
                 visible,
                 scroll_x: 0,
                 scroll_y: 0,
+                occlusions: Default::default(),
                 scale: 1.0,
             }),
         }
@@ -241,6 +274,119 @@ mod tests {
         assert_eq!(slot.error, None);
         assert!(slot.take(2, Some(DESKTOP), 10).is_none());
         assert!(slot.take(2, None, 10).is_none());
+    }
+
+    #[test]
+    fn drag_release_explicit_restore_reaches_an_open_editor_before_first_placement() {
+        let mut slot = Slot::default();
+        let info = Info {
+            editor_supported: true,
+            editor_open: true,
+            ..Default::default()
+        };
+        let mut restore = request(false);
+        restore.surface = None;
+        assert!(slot.queue(restore, false, &info).is_err());
+        slot.queue(restore, true, &info).unwrap();
+        let update = slot.take(0, Some(DESKTOP), 10).unwrap();
+        assert_eq!(update.desktop_pid, DESKTOP.pid);
+        assert_eq!(update.surface, None);
+        slot.finish(true, false);
+        assert!(slot.owner.is_none());
+        assert!(slot.take(0, Some(DESKTOP), 10).is_none());
+    }
+
+    #[test]
+    fn drag_release_coalesces_with_a_successful_flight_but_retries_a_failed_one() {
+        let info = Info {
+            editor_supported: true,
+            editor_open: true,
+            ..Default::default()
+        };
+        for failed in [false, true] {
+            let mut slot = Slot::default();
+            let origin = request(true);
+            slot.queue(origin, true, &info).unwrap();
+            slot.take(0, Some(DESKTOP), 10).unwrap();
+            for x in 1..=4096 {
+                let mut next = origin;
+                next.surface.as_mut().unwrap().x = x;
+                slot.queue(next, true, &info).unwrap();
+                assert!(slot.take(0, Some(DESKTOP), 10).is_none());
+            }
+            slot.queue(request(false), true, &info).unwrap();
+            slot.queue(origin, true, &info).unwrap();
+            slot.finish(true, failed);
+            assert!(slot.settled_error().is_none());
+            assert_eq!(slot.pending.is_some(), failed);
+            if failed {
+                let retry = slot.take(0, Some(DESKTOP), 10).unwrap();
+                assert_eq!(retry.surface, origin.surface);
+                assert!(slot.settled_error().is_none());
+                slot.finish(true, false);
+            }
+            assert_eq!(slot.owner, Some(DESKTOP));
+            assert!(slot.take(0, Some(DESKTOP), 10).is_none());
+        }
+    }
+
+    #[test]
+    fn drag_release_keeps_changed_surfaces_and_new_authority_separate_per_instance() {
+        let info = Info {
+            editor_supported: true,
+            editor_open: true,
+            ..Default::default()
+        };
+        let mut slots = [
+            Slot::default(),
+            Slot::default(),
+            Slot::default(),
+            Slot::default(),
+        ];
+        let mut targets = [request(true); 4];
+        targets[0].surface.as_mut().unwrap().scroll_y = 30;
+        targets[1].surface.as_mut().unwrap().scale = 1.25;
+        targets[2].revision += 1;
+        targets[3].desktop.connection += 1;
+        for (i, slot) in slots.iter_mut().enumerate() {
+            slot.queue(request(true), true, &info).unwrap();
+            slot.take(i, Some(DESKTOP), 10).unwrap();
+            slot.queue(targets[i], true, &info).unwrap();
+        }
+        for (i, slot) in slots.iter_mut().enumerate().rev() {
+            let target = targets[i];
+            slot.finish(true, false);
+            let next = slot.take(i, Some(target.desktop), target.revision).unwrap();
+            assert_eq!(next.surface, target.surface);
+            assert_eq!(next.index, i);
+            slot.finish(true, false);
+            assert_eq!(slot.owner, Some(target.desktop));
+        }
+    }
+
+    #[test]
+    fn drag_release_cannot_revive_a_hide_after_revocation_or_an_older_revision() {
+        let info = Info {
+            editor_supported: true,
+            editor_open: true,
+            ..Default::default()
+        };
+        let mut slot = Slot::default();
+        let mut current = request(true);
+        current.revision += 1;
+        slot.queue(current, true, &info).unwrap();
+        assert!(slot.queue(request(false), true, &info).is_err());
+        assert_eq!(
+            slot.take(0, Some(DESKTOP), 11).unwrap().surface,
+            current.surface
+        );
+        assert!(slot.queue(request(false), true, &info).is_err());
+        current.surface = None;
+        slot.queue(current, true, &info).unwrap();
+        slot.finish(false, true);
+        assert!(slot.take(0, Some(DESKTOP), 11).is_none());
+        assert!(slot.settled_error().is_none());
+        assert!(slot.owner.is_none());
     }
 
     #[test]
@@ -321,6 +467,10 @@ mod tests {
             slot.pending = Some(request(true));
             assert!(slot.take(0, Some(DESKTOP), 11).is_none());
             slot.pending = Some(request(true));
+            let first = slot.take(0, desktop, 10).unwrap();
+            assert_eq!(first.surface, None);
+            assert_eq!(first.desktop_pid, DESKTOP.pid);
+            slot.finish(true, false);
             assert!(slot.take(0, desktop, 10).is_none());
             slot.pending = Some(request(false));
             assert!(slot.take(0, Some(DESKTOP), 10).is_some());

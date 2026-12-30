@@ -128,6 +128,28 @@ struct Cell {
     between: bool,
 }
 
+#[derive(Clone, Copy)]
+struct PadChange {
+    row: usize,
+    anchor: usize,
+    end: usize,
+    velocity: u8,
+    accent: bool,
+}
+
+impl PadChange {
+    fn apply(self, row: usize, col: usize, velocity: u8) -> u8 {
+        if row == self.row
+            && (self.anchor.min(self.end)..=self.anchor.max(self.end)).contains(&col)
+            && (self.accent || velocity == 0 || self.velocity == 0)
+        {
+            self.velocity
+        } else {
+            velocity
+        }
+    }
+}
+
 struct Grid {
     page: Page,
     first_step: usize,
@@ -188,7 +210,20 @@ impl Grid {
         cmd
     }
 
+    #[cfg(test)]
     fn draw(&self, ui: &mut Ui, beat: f64, revision: u64, zh: bool, t: &Theme) -> Option<Value> {
+        self.draw_pending(ui, beat, revision, zh, t, None).0
+    }
+
+    fn draw_pending(
+        &self,
+        ui: &mut Ui,
+        beat: f64,
+        revision: u64,
+        zh: bool,
+        t: &Theme,
+        mut change: Option<PadChange>,
+    ) -> (Option<Value>, Option<PadChange>) {
         let mut request = None;
         let header = vec2(52., 22.);
         let w = ((ui.available_width() - header.x - 10.) / self.columns as f32).clamp(18., 88.);
@@ -225,6 +260,7 @@ impl Grid {
                     Rect::from_min_size(pos2(x, y), vec2(w, h)).shrink(t.canvas.step_gap * 0.5)
                 };
                 let mut stroke = None;
+                let mut visible = Vec::new();
                 let cancel = !ui.is_enabled() || ui.input(crate::widgets::pointer_cancelled);
                 let owner = ui.id().with("step-stroke");
                 let pressed = ui.input(|i| i.pointer.primary_pressed());
@@ -272,76 +308,95 @@ impl Grid {
                             stroke = Some((row, col, end));
                             if response.drag_stopped_by(PointerButton::Primary) {
                                 request = self.stroke(row, col, end);
+                                change = Some(PadChange {
+                                    row,
+                                    anchor: col,
+                                    end,
+                                    velocity: if cell.note_ids.is_empty() {
+                                        self.page.velocity
+                                    } else {
+                                        0
+                                    },
+                                    accent: false,
+                                });
+                                stroke = None;
                             }
                         }
-                        let background =
-                            if matches!(t.canvas.grid, GridDetail::Off | GridDetail::Bars)
-                                || ((self.first_step + col) / self.page.division).is_multiple_of(2)
-                            {
-                                t.raised
-                            } else {
-                                t.canvas
-                                    .grid_color
-                                    .map_or(t.line, |ink| t.raised.lerp_to_gamma(ink, 0.2))
-                            };
-                        let highlight = pointer_state(&response).map(|state| t.color(state));
-                        let occupied = !cell.note_ids.is_empty();
-                        let fill = if occupied {
-                            t.bg.lerp_to_gamma(
-                                t.accent,
-                                0.35 + 0.65 * f32::from(cell.velocity) / 127.,
-                            )
-                        } else {
-                            highlight.unwrap_or(background)
-                        };
-                        p.rect_filled(b, t.radius, fill);
-                        // The face of an occupied pad encodes velocity. Keep it visible
-                        // beneath the pointer and reserve the outer edge for focus.
-                        if occupied && let Some(color) = highlight {
-                            p.rect_stroke(
-                                b.shrink(1.5),
-                                t.radius,
-                                (1.5, color),
-                                StrokeKind::Inside,
-                            );
-                        }
-                        if response.enabled() && response.has_focus() {
-                            p.rect_stroke(
-                                b,
-                                t.radius,
-                                (1.5, t.color(State::Focus)),
-                                StrokeKind::Inside,
-                            );
-                        } else if highlight.is_some() {
-                            p.rect_stroke(b, t.radius, (1.5, t.feedback()), StrokeKind::Inside);
-                        } else if play == col as i32 {
-                            p.rect_stroke(b, t.radius, (1., t.text), StrokeKind::Inside);
-                        }
-                        if cell.between {
-                            p.circle_filled(
-                                b.right_bottom() - Vec2::splat(4.),
-                                1.8,
-                                t.interaction_text(fill, t.text),
-                            );
-                        }
                         if !cancel && (response.clicked() || response.secondary_clicked()) {
-                            request = Some(self.edit(row, col, response.secondary_clicked()));
+                            let edit = self.edit(row, col, response.secondary_clicked());
+                            change = Some(PadChange {
+                                row,
+                                anchor: col,
+                                end: col,
+                                velocity: edit["velocity"].as_u64().unwrap_or(0) as u8,
+                                accent: response.secondary_clicked(),
+                            });
+                            request = Some(edit);
                         }
-                        if response.hovered() {
-                            crate::cursor::mark(
-                                ui,
-                                response.rect,
-                                crate::cursor::Kind::step(cell.note_ids.is_empty()),
-                            );
-                            let msg = if cell.between {
-                                "An off-grid note is preserved in this step."
-                            } else {
-                                "Drag to fill or clear a row. Right-click for accent."
-                            };
-                            response
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .on_hover_text(tr(zh, msg));
-                        }
+                        visible.push((row, col, b, response));
+                    }
+                }
+                // Resolve releases before painting. A right-to-left drag changes
+                // cells that precede its anchor in display order.
+                for (row, col, b, response) in visible {
+                    let cell = &self.cells[row * self.columns + col];
+                    let velocity =
+                        change.map_or(cell.velocity, |v| v.apply(row, col, cell.velocity));
+                    let background = if matches!(t.canvas.grid, GridDetail::Off | GridDetail::Bars)
+                        || ((self.first_step + col) / self.page.division).is_multiple_of(2)
+                    {
+                        t.raised
+                    } else {
+                        t.canvas
+                            .grid_color
+                            .map_or(t.line, |ink| t.raised.lerp_to_gamma(ink, 0.2))
+                    };
+                    let highlight = pointer_state(&response).map(|state| t.color(state));
+                    let occupied = velocity != 0;
+                    let fill = if occupied {
+                        t.bg.lerp_to_gamma(t.accent, 0.35 + 0.65 * f32::from(velocity) / 127.)
+                    } else {
+                        highlight.unwrap_or(background)
+                    };
+                    p.rect_filled(b, t.radius, fill);
+                    // The face of an occupied pad encodes velocity. Keep it visible
+                    // beneath the pointer and reserve the outer edge for focus.
+                    if occupied && let Some(color) = highlight {
+                        p.rect_stroke(b.shrink(1.5), t.radius, (1.5, color), StrokeKind::Inside);
+                    }
+                    if response.enabled() && response.has_focus() {
+                        p.rect_stroke(
+                            b,
+                            t.radius,
+                            (1.5, t.color(State::Focus)),
+                            StrokeKind::Inside,
+                        );
+                    } else if highlight.is_some() {
+                        p.rect_stroke(b, t.radius, (1.5, t.feedback()), StrokeKind::Inside);
+                    } else if play == col as i32 {
+                        p.rect_stroke(b, t.radius, (1., t.text), StrokeKind::Inside);
+                    }
+                    if cell.between {
+                        p.circle_filled(
+                            b.right_bottom() - Vec2::splat(4.),
+                            1.8,
+                            t.interaction_text(fill, t.text),
+                        );
+                    }
+                    if response.hovered() {
+                        crate::cursor::mark(
+                            ui,
+                            response.rect,
+                            crate::cursor::Kind::step(!occupied),
+                        );
+                        let msg = if cell.between {
+                            "An off-grid note is preserved in this step."
+                        } else {
+                            "Drag to fill or clear a row. Right-click for accent."
+                        };
+                        response
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(tr(zh, msg));
                     }
                 }
                 if let Some(id) = active
@@ -403,7 +458,7 @@ impl Grid {
                     }
                 }
             });
-        request
+        (request, change)
     }
 }
 
@@ -436,15 +491,28 @@ pub fn draw(ui: &mut Ui, doc: &Document, s: &Status, zh: bool, t: &Theme) -> Opt
     page.bar = page.bar.clamp(first, last);
     page.controls(ui, first, last, zh, t);
     ui.data_mut(|d| d.insert_temp(id, page));
-    if doc.error.is_some() {
+    let key = Id::new((
+        "step-change",
+        &doc.file,
+        &project.id,
+        &clip.uid,
+        doc.revision,
+        page.bar,
+        page.base,
+        page.division,
+    ));
+    let waiting = crate::preview::get::<PadChange>(ui.ctx(), key);
+    let piano = crate::arrangement::Canvas::pending_notes(ui.ctx(), doc, clip);
+    if doc.error.is_some() || waiting.is_some() || piano.is_some() {
         ui.disable();
     }
-    let grid = page.grid(clip, project);
-    let mut request = ui
+    let grid = page.grid(piano.as_deref().unwrap_or(clip), project);
+    let (request, change) = ui
         .push_id((id, page.base, page.division), |ui| {
-            grid.draw(ui, s.beat - clip.start, doc.revision, zh, t)
+            grid.draw_pending(ui, s.beat - clip.start, doc.revision, zh, t, waiting)
         })
-        .inner?;
+        .inner;
+    let mut request = request?;
     request["revision"] = json!(doc.revision);
     let target = |edit: &mut Value| {
         edit["track"] = json!(track.id);
@@ -454,6 +522,15 @@ pub fn draw(ui: &mut Ui, doc: &Document, s: &Status, zh: bool, t: &Theme) -> Opt
         edits.iter_mut().for_each(target);
     } else {
         target(&mut request);
+    }
+    if let Some(change) = change {
+        crate::preview::stage(
+            ui.ctx(),
+            key,
+            &request,
+            crate::preview::Until::Document(doc.revision),
+            change,
+        );
     }
     Some(request)
 }
@@ -753,7 +830,37 @@ mod tests {
         assert!(frame(&doc, down(pads[5], true)).0.is_none());
         let (cmd, _, preview) = frame(&doc, vec![Event::PointerMoved(pads[2])]);
         assert!(cmd.is_none() && preview);
-        let cmd = frame(&doc, down(pads[2], false)).0.unwrap();
+        let (cmd, _, ghost) = frame(&doc, down(pads[2], false));
+        assert!(!ghost);
+        let cmd = cmd.unwrap();
+        let ticket = crate::preview::dispatch(&ctx, Some(&cmd)).unwrap();
+        let clip = &doc
+            .project
+            .as_ref()
+            .unwrap()
+            .tracks
+            .iter()
+            .find(|t| t.id == "keys")
+            .unwrap()
+            .clips[0];
+        let key = Id::new((
+            "step-change",
+            &doc.file,
+            &doc.project.as_ref().unwrap().id,
+            &clip.uid,
+            doc.revision,
+            1usize,
+            Page::new(clip).base,
+            4usize,
+        ));
+        for _ in 0..12 {
+            assert!(frame(&doc, vec![]).0.is_none());
+            let change = crate::preview::get::<PadChange>(&ctx, key).unwrap();
+            assert_eq!(change.apply(0, 2, 0), 96);
+            assert_eq!(change.apply(0, 4, 80), 80);
+        }
+        crate::preview::reply(&ctx, ticket, &json!({"ok":false}));
+        assert!(crate::preview::get::<PadChange>(&ctx, key).is_none());
         assert_eq!(cmd["op"], "transaction");
         assert_eq!(cmd["revision"], 3);
         let edits = cmd["edits"].as_array().unwrap();

@@ -1,5 +1,8 @@
 use super::*;
+use crate::preview;
 use egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, vec2};
+
+mod body_switch;
 
 struct Rig {
     ctx: Context,
@@ -73,6 +76,8 @@ impl Rig {
                     &self.row,
                     false,
                     self.mode,
+                    1.,
+                    None,
                     &mut self.parameters,
                 );
                 self.remaining = ui.available_rect_before_wrap().height();
@@ -276,4 +281,89 @@ fn browser_automates_only_current_effective_fields_in_one_edit() {
         )
         .unwrap();
     assert!(automation::create(&r.doc, "plugin:fx:vst3_3", 0.25).is_err());
+}
+
+#[test]
+fn wrapper_parameter_release_survives_device_polls_and_rolls_back_on_rejection() {
+    let mut r = Rig::new();
+    r.mode = Mode::Parameters;
+    assert!(r.frame(vec![]).is_none());
+    let (query, _) = r.parameters.take_request().unwrap();
+    let row = json!({
+        "instance_id":"fx","class_id":"demo","generation":7,"address":"plugin:fx:host.7.voices",
+        "key":"host.7.voices","type":"integer","min":1,"max":32,"step":1,
+        "provider":"vst3","source":123,"value":4,"readable":true,"writable":true,
+        "undoable":true,"declared_automatable":false,"automatable":false,"realtime":false
+    });
+    r.parameters.receive(
+        query,
+        json!({"ok":true,"result":{
+            "revision":42,"total":1,"offset":0,"items":[row]
+        }}),
+    );
+    assert!(r.frame(vec![]).is_none());
+    assert!(r.frame(vec![]).is_none());
+    let start = r.labels.iter().find(|(text, _)| text == "4").unwrap().1;
+    let end = start + vec2(12., 0.);
+    let pointer = |pos, pressed| {
+        vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            },
+        ]
+    };
+    assert!(r.frame(pointer(start, true)).is_none());
+    assert!(r.frame(vec![Event::PointerMoved(end)]).is_none());
+    assert!(r.frame(vec![]).is_none());
+    let drag = r.labels.clone();
+    let Some(Intent::Command(edit)) = r.frame(pointer(end, false)) else {
+        panic!("Expected one parameter edit on release");
+    };
+    assert_eq!(edit["op"], "set_parameter");
+    assert_eq!(edit["address"], "plugin:fx:host.7.voices");
+    assert_eq!(edit["revision"], 42);
+    assert!(edit["value"].as_i64().unwrap() > 4);
+    let shown = edit["value"].to_string();
+    assert!(drag.iter().any(|(s, _)| s == &shown) && r.has(&shown));
+    let ticket = preview::dispatch(&r.ctx, Some(&edit)).unwrap();
+    for _ in 0..12 {
+        r.controls.devices(&devices());
+        assert!(r.frame(vec![]).is_none());
+        assert!(r.has(&shown) && !r.has("4"));
+    }
+    // The same binding in a different panel has a different widget ID.
+    let binding = serde_json::from_value(json!({
+        "project":"project","class_id":"demo","address":"plugin:fx:host.7.voices",
+        "provider":"vst3","source":123
+    }))
+    .unwrap();
+    let mut panel = r.ctx.run_ui(RawInput::default(), |ui| {
+        ui.horizontal(|ui| {
+            assert!(
+                r.parameters
+                    .panel(ui, &r.doc, &binding, "Voices", false)
+                    .is_none()
+            );
+        });
+    });
+    panel.textures_delta.clear();
+    assert!(
+        panel
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == shown))
+    );
+    r.group["generation"] = 8.into();
+    assert!(r.frame(vec![]).is_none());
+    assert!(!r.has(&shown) && r.has("No matching parameters"));
+    r.group["generation"] = 7.into();
+    assert!(r.frame(vec![]).is_none());
+    assert!(r.has(&shown));
+    preview::reply(&r.ctx, ticket, &json!({"ok":false,"code":"denied"}));
+    assert!(r.frame(vec![]).is_none());
+    assert!(r.has("4") && !r.has(&shown));
 }

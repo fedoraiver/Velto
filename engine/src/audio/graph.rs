@@ -13,7 +13,7 @@ mod hosted;
 mod lane;
 mod parts;
 mod schedule;
-use hosted::{Clock, Midi as HostMidi};
+use hosted::{Clock, LocalSource, Midi as HostMidi};
 use parts::NoteTarget;
 use schedule::Schedule;
 
@@ -287,16 +287,19 @@ impl Channel {
                 bus[..frames].fill([0.; 2]);
             }
         }
+        let mut source = LocalSource::SynthAndMedia;
         if let Some(midi) = &mut self.host_midi {
-            midi.begin(start, frames, &self.instrument);
-            if midi.instrument {
+            source = midi.source;
+            if source == LocalSource::Silent {
                 self.active = false;
                 return;
             }
+            midi.begin(start, frames, &self.instrument);
         }
         self.active = start.is_some_and(|start| {
             let input = &mut self.buffer[..frames];
-            let active = self.instrument.render(start, rate, input, &self.controls);
+            let active = source == LocalSource::SynthAndMedia
+                && self.instrument.render(start, rate, input, &self.controls);
             self.instrument.media.mix(start, input, active)
         });
     }
@@ -309,7 +312,7 @@ impl Channel {
         self.input(frames);
         let main = &mut self.buffer[..frames];
         if let Some(midi) = &mut self.host_midi {
-            if midi.silent {
+            if midi.source == LocalSource::Silent {
                 main.fill([0.; 2]);
             }
             midi.finish()
@@ -317,16 +320,16 @@ impl Channel {
         for slot in &mut self.inserts {
             slot.align.apply(main);
             if let Some(worker) = &mut slot.worker {
-                let midi = self.host_midi.as_ref().unwrap();
+                let midi = self.host_midi.as_mut().unwrap();
                 // Other parts' notes must not reach effects on the owner's main output.
                 let notes =
                     if !worker.instrument && self.note_target.is_some_and(NoteTarget::is_part) {
                         &[][..]
                     } else {
-                        if midi.overflow {
-                            worker.fail()
-                        }
-                        &midi.events[..midi.count]
+                        midi.notes(worker.instrument, frames).unwrap_or_else(|| {
+                            worker.fail();
+                            &[]
+                        })
                     };
                 host_clock.unwrap().submit(
                     worker,

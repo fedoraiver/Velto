@@ -1,20 +1,7 @@
-use super::{Geometry, Theme, tr};
-use egui::{Rect, Sense, Ui, WidgetInfo, WidgetType, vec2};
+use super::{Theme, tr};
+use egui::{Rect, Sense, Ui, WidgetInfo, WidgetType};
 
-impl Geometry {
-    /// Take space from the caption even when clean. The window buttons stay fixed.
-    pub(super) fn reserve_unsaved(&mut self, settings_left: bool) -> Rect {
-        let width = self.drag.width().min(20.);
-        self.drag.max.x -= width;
-        if !settings_left {
-            self.settings = self.settings.translate(vec2(-width, 0.));
-        }
-        Rect::from_min_max(
-            self.minimize.left_top() - vec2(width, 0.),
-            self.minimize.left_bottom(),
-        )
-    }
-}
+pub(super) const WIDTH: f32 = 20.;
 
 pub(super) fn paint(ui: &Ui, slot: Rect, theme: &Theme, zh: bool) {
     if slot.width() < 8. {

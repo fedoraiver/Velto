@@ -174,10 +174,8 @@ impl Dialog {
         });
         ui.horizontal(|ui| {
             ui.label(t("Folder"));
-            ui.add(
-                TextEdit::singleline(&mut self.directory)
-                    .desired_width((ui.available_width() - 90.).max(80.)),
-            );
+            let width = (ui.available_width() - 90.).max(80.);
+            crate::widgets::path_field(ui, &mut self.directory, "", width);
             #[cfg(windows)]
             if ui.button(t("Browse")).clicked()
                 && let Some(folder) = rfd::FileDialog::new()
@@ -354,7 +352,7 @@ impl Dialog {
                             {
                                 self.retry = Some((job.id, job.path.clone()));
                             }
-                            let name = job.path.rsplit(['/', '\\']).next().unwrap_or(&job.path);
+                            let name = job.path.rsplit(['/', '\\']).next().unwrap_or_default();
                             ui.add(Label::new(name).truncate()).on_hover_ui(|ui| {
                                 ui.label(crate::widgets::display_path(&job.path));
                                 ui.label(&job.project);
@@ -399,10 +397,8 @@ impl Dialog {
                             && matches!(job.state, Cancelled | Failed)
                         {
                             ui.horizontal(|ui| {
-                                ui.add(
-                                    TextEdit::singleline(path)
-                                        .desired_width(ui.available_width() - 140.),
-                                );
+                                let width = ui.available_width() - 140.;
+                                crate::widgets::path_field(ui, path, "", width);
                                 let valid = job.format.matches_path(Path::new(path.trim()));
                                 if ui
                                     .add_enabled(valid, Button::new(t("Queue again")))

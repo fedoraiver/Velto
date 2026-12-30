@@ -19,7 +19,6 @@ pub(super) struct Buses {
 impl Buses {
     pub(super) fn check_format(self, format: PluginFormat) -> Result<(), &'static str> {
         match format {
-            PluginFormat::Vst2 if self.inputs != 0 => Err("VST2 sidechain inputs are unsupported"),
             PluginFormat::Clap if self != Self::default() => {
                 Err("CLAP auxiliary buses are unsupported")
             }
@@ -99,9 +98,9 @@ impl Hosts {
             }
         }
         for failed in &self.failed {
-            for (device, &(inputs, outputs)) in failed.chain.devices.iter().zip(&failed.layouts) {
+            for (device, layout) in failed.chain.devices.iter().zip(&failed.layouts) {
                 if let Some(b) = buses.get(device.instance.as_str()) {
-                    b.check(&device.instance, inputs, outputs)?;
+                    b.check(&device.instance, layout.inputs, layout.outputs)?;
                 }
             }
         }

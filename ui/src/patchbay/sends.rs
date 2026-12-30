@@ -1,7 +1,7 @@
 use super::*;
-use crate::panels;
+use crate::music_controls::Number;
 use serde_json::json;
-use velto_protocol::routing::{MAX_SENDS, Tap};
+use velto_protocol::routing::{MAX_SENDS, SendRoute, Tap};
 
 fn tap_label(zh: bool, tap: &Tap) -> String {
     match tap {
@@ -12,6 +12,10 @@ fn tap_label(zh: bool, tap: &Tap) -> String {
 }
 
 impl View<'_> {
+    fn send_gain(&self, ctx: &Context, source: &Track, send: &SendRoute) -> f32 {
+        Number::Track(send.address(source)).display(ctx, self.doc, f64::from(send.gain_db)) as f32
+    }
+
     pub(super) fn inlet_hint(&self, ui: &mut Ui, track: Option<&Track>, mode: Mode) {
         let Some(track) = track else {
             ui.label(tr(self.zh, "Master"));
@@ -49,7 +53,7 @@ impl View<'_> {
                             send.id,
                             send.target,
                             tap_label(self.zh, &send.tap),
-                            send.gain_db
+                            self.send_gain(ui.ctx(), source, send)
                         ));
                     }
                 }
@@ -76,7 +80,7 @@ impl View<'_> {
                                 ui.small(format!(
                                     "{} · {} dB",
                                     tap_label(self.zh, &send.tap),
-                                    send.gain_db
+                                    self.send_gain(ui.ctx(), source, send)
                                 ));
                                 return;
                             }
@@ -93,19 +97,10 @@ impl View<'_> {
                                         "id":send.id, "tap":tap
                                     }));
                                 }
-                                if let Some(value) = widgets::number(
-                                    ui,
-                                    send.gain_db.into(),
-                                    -90.0..=12.,
-                                    0.2,
-                                    2,
-                                    " dB",
-                                ) {
-                                    self.request = Some(panels::write_parameter(
-                                        self.doc,
-                                        &send.address(source),
-                                        json!(value),
-                                    ));
+                                if let Some(edit) = Number::Track(send.address(source))
+                                    .number(ui, self.doc, 1.0, " dB")
+                                {
+                                    self.request = Some(edit);
                                 }
                             });
                         });

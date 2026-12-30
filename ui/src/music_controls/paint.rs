@@ -165,6 +165,7 @@ mod tests {
         let mut theme = Theme::default();
         theme.semantic.hover = Some(Color32::WHITE);
         let reading = Reading {
+            binding: Id::new("test-pan"),
             value: 0.5,
             range: -1.0..=1.0,
             speed: 0.01,

@@ -1,20 +1,59 @@
-//! Drag against the original rows, then hold the drop until the next document.
+//! Arrangement and Mixer capture their own gestures and share the released order.
 use super::*;
-use crate::theme::Transition;
+use crate::{preview, theme::Transition};
+use std::sync::Arc;
 
-pub(super) struct Drag {
-    snapshot: Id,
-    ids: Vec<String>,
-    source: usize,
-    top: f32,
-    height: f32,
+pub(crate) fn cancelled(input: &InputState) -> bool {
+    timeline::gesture_cancelled(input)
+        || input.pointer.secondary_down()
+        || input.pointer.middle_down()
+}
+
+fn key(doc: &Document) -> Id {
+    Id::new((
+        "track-order",
+        &doc.file,
+        doc.project.as_ref().map(|p| &p.id),
+    ))
+}
+
+#[derive(Clone)]
+struct Snapshot {
+    project: Id,
+    revision: u64,
+    ids: Arc<[String]>,
+}
+
+impl Snapshot {
+    fn matches(&self, doc: &Document) -> bool {
+        doc.error.is_none()
+            && self.revision == doc.revision
+            && self.project == key(doc)
+            && doc.project.as_ref().is_some_and(|project| {
+                project
+                    .tracks
+                    .iter()
+                    .map(|track| &track.id)
+                    .eq(self.ids.iter())
+            })
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Drag {
+    pub(crate) owner: Id,
+    snapshot: Snapshot,
+    pub(crate) source: usize,
+    origin: f32,
+    stride: f32,
     previous: usize,
     motion: Motion,
     cancelled: bool,
 }
 
-// Indexed by the ordered IDs captured at press. Use row units so a scroll
+// Indexed by the ordered IDs captured at press. Use slot units so a scroll
 // or resize changes the viewport without changing the transition.
+#[derive(Clone)]
 struct Motion {
     target: usize,
     from: Vec<f32>,
@@ -51,7 +90,7 @@ impl Motion {
         self.progress < 1.
     }
 
-    fn row(&self, index: usize, source: usize) -> f32 {
+    fn slot(&self, index: usize, source: usize) -> f32 {
         let end = destination(index, source, self.target) as f32;
         if self.progress == 1. {
             end
@@ -74,18 +113,48 @@ fn destination(index: usize, source: usize, target: usize) -> usize {
 }
 
 #[derive(Clone, Copy)]
-struct Placement {
-    source: usize,
-    position: usize,
-    guide: Option<(Pos2, f32)>,
+pub(crate) struct Placement {
+    pub(crate) source: usize,
+    pub(crate) position: usize,
 }
 
-pub(super) struct PendingDrop {
-    snapshot: Id,
-    ids: Vec<String>,
-    placement: Placement,
-    ticket: u64,
-    request: Option<Value>,
+impl Placement {
+    pub(crate) fn slot(self, index: usize) -> usize {
+        destination(index, self.source, self.position)
+    }
+
+    pub(crate) fn edge(self) -> usize {
+        self.position + usize::from(self.position > self.source)
+    }
+
+    pub(crate) fn label(self, zh: bool) -> String {
+        format!(
+            "{}  {} → {}",
+            tr(zh, "Track"),
+            self.source + 1,
+            self.position + 1
+        )
+    }
+}
+
+pub(crate) fn pending(ctx: &Context, doc: &Document) -> Option<Placement> {
+    let key = key(doc);
+    let (snapshot, placement) = preview::get::<(Snapshot, Placement)>(ctx, key)?;
+    if snapshot.matches(doc) {
+        Some(placement)
+    } else {
+        preview::clear(ctx, key);
+        None
+    }
+}
+
+// A sibling panel may have already painted this pass before the owner
+// processes the release. Only that case needs a second layout pass.
+pub(crate) fn observe_release(ctx: &Context, doc: &Document) {
+    if ctx.input(|i| i.pointer.primary_released()) {
+        let pass = (ctx.viewport_id(), ctx.cumulative_pass_nr());
+        ctx.data_mut(|d| d.insert_temp(key(doc), pass));
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -100,38 +169,11 @@ pub(super) struct Rows<'a> {
     pub doc: &'a Document,
     pub project: &'a Project,
     preview: Option<Placement>,
+    guide: Option<(Pos2, f32)>,
     moving: Option<Vec<Row>>,
 }
 
 impl Canvas {
-    // A different command can win the frame after the panel has drawn.
-    pub(crate) fn track_drop_ticket(&mut self, outgoing: Option<&Value>) -> Option<u64> {
-        let pending = self.track_drop.as_mut()?;
-        let request = pending.request.take()?;
-        if outgoing == Some(&request) {
-            Some(pending.ticket)
-        } else {
-            self.track_drop = None;
-            None
-        }
-    }
-
-    pub(crate) fn reject_track_drop(&mut self, ticket: u64) {
-        if self
-            .track_drop
-            .as_ref()
-            .is_some_and(|drop| drop.ticket == ticket)
-        {
-            self.cancel_track_drop();
-        }
-    }
-
-    pub(crate) fn cancel_track_drop(&mut self) {
-        if self.track_drop.take().is_some() {
-            self.tracks.cancel_row_input();
-        }
-    }
-
     pub(super) fn track_order<'a>(
         &mut self,
         t: &mut Timeline,
@@ -139,30 +181,33 @@ impl Canvas {
         project: &'a Project,
         animate: bool,
     ) -> (Rows<'a>, Option<Value>) {
+        let ctx = &t.response.ctx;
         let mut rows = Rows {
             doc,
             project,
-            preview: None,
+            preview: pending(ctx, doc),
+            guide: None,
             moving: None,
         };
-        let ctx = &t.response.ctx;
-        let snapshot =
-            t.response
-                .id
-                .with((ctx.viewport_id(), &doc.file, &project.id, doc.revision));
-        // A successful reply can precede the updated document. Keep painting
-        // the released order as long as the original rows are still current.
-        if let Some(drop) = &self.track_drop {
-            if drop.snapshot == snapshot
-                && doc.error.is_none()
-                && project.tracks.iter().map(|track| &track.id).eq(&drop.ids)
-            {
-                rows.preview = Some(drop.placement);
-                // A second drag cannot use the old document's lane indices.
-                t.gesture = t.gesture.filter(|g| !g.drag || g.origin.y < t.body.top());
-                return (rows, None);
+        let owner = t.response.id.with(ctx.viewport_id());
+        let input = owner.with("row-input");
+        if rows.preview.is_some() {
+            self.track_drag = None;
+            // A second drag cannot use the old document's lane indices.
+            t.gesture = t.gesture.filter(|g| !g.drag || g.origin.y < t.body.top());
+            if t.press.is_some() || t.menu.is_some() || ctx.input(|i| i.pointer.secondary_down()) {
+                ctx.data_mut(|d| d.insert_temp(input, true));
             }
-            self.track_drop = None;
+            return (rows, None);
+        }
+        // A press on a preview must not resolve against another track on rollback.
+        if ctx.data_mut(|d| d.remove_temp::<bool>(input)).is_some()
+            && !ctx.input(|i| i.pointer.any_pressed())
+        {
+            self.tracks.cancel_row_input();
+            t.press = None;
+            t.gesture = None;
+            t.menu = None;
         }
         if ctx.input(|i| i.pointer.primary_pressed()) {
             self.track_drag = t.press.and_then(|origin| {
@@ -170,74 +215,33 @@ impl Canvas {
                     return None;
                 };
                 let source = t.row_at(origin.y);
-                Some(Drag {
-                    snapshot,
-                    ids: project
-                        .tracks
-                        .iter()
-                        .map(|track| track.id.clone())
-                        .collect(),
-                    source,
-                    top: t.y(0),
-                    height: t.row,
-                    previous: source,
-                    motion: Motion::settled(source),
-                    cancelled: doc.error.is_some(),
-                })
+                Some(Drag::new(owner, doc, project, source, t.y(0), t.row))
             });
         }
 
         // The timeline owns capture, including cancellation and revision changes.
         let Some(mut drag) = self.track_drag.take() else {
+            observe_release(ctx, doc);
             return (rows, None);
         };
-        drag.cancelled |= snapshot != drag.snapshot
-            || doc.error.is_some()
-            || !project.tracks.iter().map(|track| &track.id).eq(&drag.ids);
+        drag.cancelled |= owner != drag.owner || !drag.snapshot.matches(doc);
         if let Some(g) = t.gesture.filter(|g| g.drag) {
             // Even an invalid drop belongs to this header, never to the clip or
             // selection that happens to occupy the press point in a later frame.
             t.gesture = None;
             if !drag.cancelled && row_bounds(t).contains(g.point) {
                 let source = drag.source;
-                let position = drag.position(g.point.y);
+                let placement = drag.placement(g.point.y);
                 if !g.commit {
-                    if !animate {
-                        drag.motion = Motion::settled(position);
-                    } else if drag.motion.advance(
-                        source,
-                        drag.ids.len(),
-                        position,
-                        ctx.input(|i| i.time),
-                    ) {
+                    if drag.advance(ctx, placement, animate) {
                         rows.animate(t, source, &drag.motion);
-                        ctx.request_repaint();
                     }
-                    rows.preview = Some(Placement {
-                        source,
-                        position,
-                        guide: Some((g.point, t.y_at(drag.motion.row(source, source)))),
-                    });
-                } else if position != source {
-                    let command = json!({
-                        "op":"transaction", "revision":doc.revision,
-                        "edits":[{"op":"edit_track", "action":"update",
-                                  "track":drag.ids[source], "position":position}]
-                    });
-                    let placement = Placement {
-                        source,
-                        position,
-                        guide: None,
-                    };
+                    rows.guide = Some((g.point, t.y_at(drag.slot(source))));
                     rows.preview = Some(placement);
-                    self.track_drop = Some(PendingDrop {
-                        snapshot,
-                        ids: drag.ids,
-                        placement,
-                        ticket: ctx.cumulative_pass_nr(),
-                        request: Some(command.clone()),
-                    });
-                    return (rows, Some(command));
+                } else {
+                    let command = drag.release(ctx, doc, placement);
+                    rows.preview = command.as_ref().map(|_| placement);
+                    return (rows, command);
                 }
             }
         }
@@ -252,20 +256,101 @@ impl Canvas {
 }
 
 impl Drag {
-    fn position(&mut self, y: f32) -> usize {
-        // Count midpoints above the pointer, excluding the row being moved.
-        let gap = (((y - self.top) / self.height).round() as usize).min(self.ids.len());
+    pub(crate) fn new(
+        owner: Id,
+        doc: &Document,
+        project: &Project,
+        source: usize,
+        origin: f32,
+        stride: f32,
+    ) -> Self {
+        Self {
+            owner,
+            snapshot: Snapshot {
+                project: key(doc),
+                revision: doc.revision,
+                ids: project.tracks.iter().map(|t| t.id.clone()).collect(),
+            },
+            source,
+            origin,
+            stride,
+            previous: source,
+            motion: Motion::settled(source),
+            cancelled: doc.error.is_some(),
+        }
+    }
+
+    pub(crate) fn valid(&self, doc: &Document) -> bool {
+        !self.cancelled && self.snapshot.matches(doc)
+    }
+
+    pub(crate) fn placement(&mut self, point: f32) -> Placement {
+        // Count original midpoints before the pointer, excluding the moving track.
+        let gap =
+            (((point - self.origin) / self.stride).round() as usize).min(self.snapshot.ids.len());
         let next = gap - usize::from(gap > self.source);
         if next.abs_diff(self.previous) == 1 {
             let boundary = next.min(self.previous);
             let row = boundary + usize::from(boundary >= self.source);
-            let midpoint = self.top + (row as f32 + 0.5) * self.height;
-            if (y - midpoint).abs() < 4. {
-                return self.previous;
+            let midpoint = self.origin + (row as f32 + 0.5) * self.stride;
+            if (point - midpoint).abs() >= 4. {
+                self.previous = next;
             }
+        } else {
+            self.previous = next;
         }
-        self.previous = next;
-        next
+        Placement {
+            source: self.source,
+            position: self.previous,
+        }
+    }
+
+    pub(crate) fn advance(&mut self, ctx: &Context, placement: Placement, animate: bool) -> bool {
+        if !animate {
+            self.motion = Motion::settled(placement.position);
+        } else if self.motion.advance(
+            self.source,
+            self.snapshot.ids.len(),
+            placement.position,
+            ctx.input(|i| i.time),
+        ) {
+            ctx.request_repaint();
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn slot(&self, index: usize) -> f32 {
+        self.motion.slot(index, self.source)
+    }
+
+    pub(crate) fn release(
+        self,
+        ctx: &Context,
+        doc: &Document,
+        placement: Placement,
+    ) -> Option<Value> {
+        if placement.position == self.source || !self.valid(doc) {
+            return None;
+        }
+        let command = json!({
+            "op":"transaction", "revision":doc.revision,
+            "edits":[{"op":"edit_track", "action":"update",
+                      "track":self.snapshot.ids[self.source], "position":placement.position}]
+        });
+        let key = self.snapshot.project;
+        preview::stage(
+            ctx,
+            key,
+            &command,
+            preview::Until::Document(doc.revision),
+            (self.snapshot, placement),
+        );
+        let pass = (ctx.viewport_id(), ctx.cumulative_pass_nr());
+        if ctx.data(|d| d.get_temp::<(ViewportId, u64)>(key)) == Some(pass) {
+            ctx.request_discard("Show the released track order in both panels");
+        }
+        Some(command)
     }
 }
 
@@ -279,7 +364,7 @@ impl<'a> Rows<'a> {
         // Capture uses the original geometry. Once released, hover and clicks
         // must refer to the track now displayed at the pointer.
         let index = match self.preview {
-            Some(p) if p.guide.is_none() => destination(position, p.position, p.source),
+            Some(p) if self.guide.is_none() => destination(position, p.position, p.source),
             _ => position,
         };
         self.project.tracks.get(index)
@@ -295,7 +380,7 @@ impl<'a> Rows<'a> {
             .min(self.project.tracks.len());
         let mut rows = Vec::with_capacity(end.saturating_sub(first) + 1);
         for index in (first..end).filter(|&i| i != source).chain([source]) {
-            let top = t.y_at(motion.row(index, source));
+            let top = t.y_at(motion.slot(index, source));
             if top < t.body.bottom() && top + t.row > t.body.top() {
                 rows.push(Row {
                     position: destination(index, source, motion.target),
@@ -339,29 +424,21 @@ impl<'a> Rows<'a> {
 
     pub fn highlight(&self, ui: &Ui, t: &Timeline, theme: &Theme, zh: bool) {
         let Some(p) = self.preview else { return };
-        let Some((pointer, top)) = p.guide else {
+        let Some((pointer, top)) = self.guide else {
             return;
         };
         let bounds = row_bounds(t);
         let painter = t.p.with_clip_rect(bounds);
         let row = Rect::from_x_y_ranges(bounds.x_range(), top..=top + t.row);
         theme.outline(&painter, row, 0);
-        let edge = if p.position > p.source {
-            t.y(p.position + 1)
-        } else {
-            t.y(p.position)
-        };
+        let edge = t.y(p.edge());
         painter.hline(
             bounds.x_range(),
             edge.clamp(bounds.top(), bounds.bottom()),
             (3., theme.feedback()),
         );
         if t.style.guides {
-            theme.readout(
-                &painter,
-                pointer,
-                format!("{}  {} → {}", tr(zh, "Track"), p.source + 1, p.position + 1),
-            );
+            theme.readout(&painter, pointer, p.label(zh));
         }
         cursor::mark(ui, bounds, Kind::Move);
     }

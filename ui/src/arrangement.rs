@@ -1,4 +1,5 @@
 //! The two editors draw optimistic drag previews, then send one revisioned command on release.
+mod clip_drag;
 mod common_edits;
 mod drag_feedback;
 mod header_divider;
@@ -6,7 +7,7 @@ mod headers;
 mod marquee;
 mod piano;
 mod previews;
-mod reorder;
+pub(crate) mod reorder;
 mod split;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -87,7 +88,6 @@ pub struct Canvas {
     zoom_factor: f32,
     tracks: View,
     track_drag: Option<reorder::Drag>,
-    track_drop: Option<reorder::PendingDrop>,
     previews: previews::Previews,
     pub(crate) waveforms: waveforms::Waveforms,
     roll: View,
@@ -101,6 +101,7 @@ pub struct Canvas {
     piano_hover_blocked: bool,
     // An empty roll after a hover is never permission to edit the whole clip.
     piano_hover_focus: bool,
+    clip_drag: clip_drag::State,
     marquee: Option<marquee::Marquee>,
     piano_overlay: Option<(u64, Vec<velto_protocol::PianoMark>)>,
 }
@@ -355,6 +356,7 @@ impl Canvas {
         header_width: &mut Option<f32>,
         hints: &Hints,
     ) -> Option<Value> {
+        let pending = self.clip_drag.pending(ui.ctx(), doc, &mut self.tracks);
         let project = doc.project.as_ref()?;
         let mut routes = patchbay::View::new(ui, doc, status, zh, patchbay::Surface::Arrangement);
         // Reserve ports independently of the drag so the rail cannot jump underneath it.
@@ -400,10 +402,23 @@ impl Canvas {
         self.curve_ruler = Some(t.curve_ruler(0.));
         let (order, drop_request) =
             self.track_order(&mut t, doc, project, theme.transitions_enabled(ui));
+        // A drag or marquee must not resolve its source indices against an
+        // earlier document. Clicks can still use the displayed placement.
+        if pending.is_some() {
+            t.gesture = t.gesture.filter(|g| !g.drag || !t.body.contains(g.origin));
+        }
+        let drag = self.clip_drag.drag(&t, &order, status, self.tool);
+        let projection = drag
+            .as_ref()
+            .and_then(|drag| drag.placement.as_deref())
+            .or(pending.as_deref());
+        let focus = projection.and_then(|edit| edit.focus(status));
+        let displayed = focus.as_ref().unwrap_or(status);
         draw_tracks(
             &t,
             &order,
-            status,
+            projection,
+            displayed,
             theme,
             zh,
             &mut self.previews,
@@ -424,7 +439,7 @@ impl Canvas {
             let track = (pos.y >= t.body.top())
                 .then(|| order.track_at(t.row_at(pos.y)))
                 .flatten();
-            let clip = if let Hit::Clip(_, c, _) = hit(&t, &order, pos) {
+            let clip = if let Hit::Clip(_, c, _) = displayed_hit(&t, &order, projection, pos) {
                 Some(c)
             } else {
                 None
@@ -433,33 +448,44 @@ impl Canvas {
                 "clip_uid":clip.map(|v|&v.uid),"x":pos.x,"y":pos.y});
         }
         let mut result = self.arrangement_transport(&t, doc, status, theme);
-        if let Some(command) = headers::show(ui, &mut t, &order, status, theme, zh, &mut routes) {
+        if let Some(command) = headers::show(ui, &mut t, &order, displayed, theme, zh, &mut routes)
+        {
             self.clear_note_selection();
             result = Some(command);
         }
         if let Some(pos) = t.hover {
-            match hit(&t, &order, pos) {
+            match displayed_hit(&t, &order, projection, pos) {
                 Hit::Clip(..) if self.tool == Tool::Erase => cursor::mark(ui, t.body, Kind::Eraser),
                 Hit::Clip(_, _, Some(_)) => cursor::mark(ui, t.body, Kind::Stretch),
                 Hit::Clip(..) => cursor::mark(ui, t.body, Kind::Move),
                 Hit::Space(_) => cursor::mark(ui, t.body, self.tool.cursor()),
                 Hit::Header(_) => ui.set_cursor_icon(CursorIcon::Grab),
                 Hit::Toggle(..) => ui.set_cursor_icon(CursorIcon::PointingHand),
+                Hit::None if self.tool == Tool::Select && t.body.contains(pos) => {
+                    cursor::mark(ui, t.body, Kind::Select);
+                }
                 Hit::None => (),
             }
         }
         let mut previewing_selection = false;
-        if let Some(g) = t.gesture {
-            // On release the current hit owns the cursor, even if the edit commits elsewhere.
-            let preview_cursor = |kind| {
-                if !g.commit {
-                    cursor::mark(ui, t.body, kind);
+        if let Some(drag) = &drag {
+            self.clear_note_selection();
+            if t.gesture.is_some_and(|g| !g.commit) {
+                cursor::mark(ui, t.body, drag.cursor);
+                if let Some(edit) = &drag.placement {
+                    edit.feedback(&t, project, theme, zh, self.gestures.clip_drag);
                 }
-            };
-            let target = hit(&t, &order, g.origin);
+            }
+            if let Some(request) = &drag.request {
+                result = Some(request.clone());
+            }
+        } else if let Some(g) = t.gesture {
+            let target = displayed_hit(&t, &order, projection, g.origin);
             let selecting = self.tool == Tool::Select
                 && g.drag
                 && (matches!(target, Hit::Space(_))
+                    || (matches!(target, Hit::None) && t.body.contains(g.origin)
+                        && t.row_at(g.origin.y) >= project.tracks.len())
                     || g.modifiers.alt && matches!(target, Hit::Clip(..)));
             if !selecting && g.origin.y >= t.body.top() {
                 self.clear_note_selection();
@@ -470,141 +496,45 @@ impl Canvas {
                 && click_action(&t, target, g.origin, false) == Dispatch::Local;
             match target {
                 _ if selecting => {
-                    preview_cursor(Kind::Select);
+                    if !g.commit {
+                        cursor::mark(ui, t.body, Kind::Select);
+                    }
                     previewing_selection = true;
                     let area = marquee::Marquee::drag(&t, project, doc.revision, g);
                     if g.commit {
                         self.clear_note_selection();
                         self.marquee = area;
-                    } else if let Some(m) = area {
-                        m.draw(&t, theme, true, &order);
+                    } else {
+                        if let Some(m) = area {
+                            m.draw(&t, theme, true, &order);
+                        }
+                        // A selection can start below the last lane. Show the
+                        // blank part of the drag without creating a track hit.
+                        let bottom = t.y(project.tracks.len());
+                        let blank = Rect::from_two_pos(g.origin, t.body.clamp(g.point))
+                            .intersect(t.body)
+                            .intersect(Rect::everything_below(bottom));
+                        if blank.is_positive() {
+                            theme.outline(&t.p.with_clip_rect(t.body), blank, 0);
+                        }
                     }
                 }
-                Hit::Space(track) if self.tool == Tool::Draw || create => {
-                    preview_cursor(Kind::Pencil);
+                Hit::Space(track) if g.commit && (self.tool == Tool::Draw || create) => {
                     let (start, length) = new_clip(&t, project, g.origin.x, g.point.x);
-                    let lane = t.row_at(g.origin.y);
-                    if g.commit {
-                        result = Some(
-                            json!({"op":"edit_clip","revision":doc.revision,"action":"add",
-                            "track":track.id,"start":start,"length":length}),
-                        );
-                    } else {
-                        ghost(&t, lane, start, length, theme);
-                        t.range_guides(theme, start, start + length);
-                    }
+                    result = Some(
+                        json!({"op":"edit_clip","revision":doc.revision,"action":"add",
+                        "track":track.id,"start":start,"length":length}),
+                    );
                 }
                 Hit::Header(track) | Hit::Space(track) if !g.drag && g.commit => {
                     result = Some(json!({"op":"select","track":track.id}));
                 }
-                Hit::Clip(track, clip, edge) => {
-                    let preview = |lane, start, length| {
-                        if !g.commit {
-                            let feedback = DragPreview::new(theme, zh, self.gestures.clip_drag);
-                            let source =
-                                clip_rect(&t, t.y(t.row_at(g.origin.y)), clip.start, clip.length);
-                            feedback.source(&t, source, theme.radius);
-                            ghost(&t, lane, start, length, theme);
-                            feedback.range(&t, clip.start, start, start + length);
-                        }
-                    };
+                Hit::Clip(track, clip, _) => {
                     if self.tool == Tool::Erase {
-                        preview_cursor(Kind::Eraser);
                         if g.commit {
                             result = Some(clip_request(doc.revision, "delete", track, clip));
-                        }
-                    } else if g.drag
-                        && let Some(edge) = edge
-                        && let Some(target) = crate::media::Target::new(track, clip)
-                    {
-                        preview_cursor(Kind::Stretch);
-                        let delta = f64::from((g.point.x - g.origin.x) / t.scale);
-                        let mut start = clip.start;
-                        let mut end = start + clip.length;
-                        let boundary = match edge {
-                            Edge::Left => &mut start,
-                            Edge::Right => &mut end,
-                        };
-                        let original = *boundary;
-                        *boundary = t
-                            .snap
-                            .at(original + delta, Some(original))
-                            .clamp(0., project.beats());
-                        let span = velto_protocol::BeatRange { start, end };
-                        if target.trimmed(project, span).is_some() {
-                            preview(t.row_at(g.origin.y), start, end - start);
-                            if g.commit && (start != clip.start || end != clip.start + clip.length)
-                            {
-                                let mut request = clip_request(doc.revision, "trim", track, clip);
-                                request["start"] = json!(start);
-                                request["end"] = json!(end);
-                                result = Some(request);
-                            }
                         } else {
-                            preview_cursor(Kind::Forbidden);
-                        }
-                    } else if g.drag {
-                        let resize = edge.is_some();
-                        let copy = g.modifiers.command || g.modifiers.ctrl;
-                        let mut request = clip_request(
-                            doc.revision,
-                            if copy && !resize {
-                                "duplicate"
-                            } else {
-                                "update"
-                            },
-                            track,
-                            clip,
-                        );
-                        let delta = f64::from((g.point.x - g.origin.x) / t.scale);
-                        if resize {
-                            preview_cursor(Kind::Stretch);
-                            let max = project.beats() - clip.start;
-                            let end = clip.start + clip.length;
-                            let length = (t.snap.at(end + delta, Some(end)) - clip.start).clamp(
-                                TimeSnap::minimum_span(project.beats())
-                                    .min(clip.length)
-                                    .min(max),
-                                max,
-                            );
-                            request["length"] = json!(length);
-                            preview(t.row_at(g.origin.y), clip.start, length);
-                            if g.commit && (clip.length - length).abs() > 1e-8 {
-                                result = Some(request);
-                            }
-                        } else {
-                            preview_cursor(if copy { Kind::Copy } else { Kind::Move });
-                            let lane = t.row_at(g.point.y).min(project.tracks.len() - 1);
-                            let latest = clip.media.as_ref().map_or(
-                                project.beats() - clip.length,
-                                |region| {
-                                    let elapsed = region.output_seconds();
-                                    project.beat_at_seconds(
-                                        (project.seconds_at(project.beats()) - elapsed).max(0.),
-                                    )
-                                },
-                            );
-                            let start = t
-                                .snap
-                                .at(clip.start + delta, Some(clip.start))
-                                .clamp(0., latest.max(0.));
-                            request["start"] = json!(start);
-                            if track.id != project.tracks[lane].id {
-                                request["target_track"] = json!(project.tracks[lane].id);
-                            }
-                            let length = clip
-                                .media
-                                .as_ref()
-                                .and_then(|m| m.range(project, start))
-                                .map_or(clip.length, |r| r.end - r.start);
-                            preview(lane, start, length);
-                            if g.commit
-                                && (copy
-                                    || start != clip.start
-                                    || track.id != project.tracks[lane].id)
-                            {
-                                result = Some(request);
-                            }
+                            cursor::mark(ui, t.body, Kind::Eraser);
                         }
                     } else if g.commit {
                         result = Some(json!({"op":"select","track":track.id,"clip":clip.id}));
@@ -621,7 +551,7 @@ impl Canvas {
             self.clear_note_selection();
         }
         if let Some(pos) = t.menu {
-            let target = hit(&t, &order, pos);
+            let target = displayed_hit(&t, &order, projection, pos);
             let dispatch = if !t.response.secondary_clicked() {
                 Dispatch::Unbound
             } else if t.on_ruler(pos) {
@@ -746,12 +676,6 @@ fn clip_rect(t: &Timeline, top: f32, start: f64, length: f64) -> Rect {
     )
 }
 
-fn ghost(t: &Timeline, lane: usize, start: f64, length: f64, theme: &Theme) {
-    let p = t.p.with_clip_rect(t.body);
-    let r = clip_rect(t, t.y(lane), start, length);
-    theme.outline(&p, r, theme.radius);
-}
-
 #[derive(Clone, Copy)]
 enum Edge {
     Left,
@@ -795,6 +719,15 @@ fn click_action(t: &Timeline, target: Hit<'_>, pos: Pos2, right_erase: bool) -> 
 }
 
 fn hit<'a>(t: &Timeline, order: &reorder::Rows<'a>, pos: Pos2) -> Hit<'a> {
+    displayed_hit(t, order, None, pos)
+}
+
+fn displayed_hit<'a>(
+    t: &Timeline,
+    order: &reorder::Rows<'a>,
+    projection: Option<&'a clip_drag::Placement>,
+    pos: Pos2,
+) -> Hit<'a> {
     let index = t.row_at(pos.y);
     if pos.y < t.body.top() || pos.y > t.body.bottom() {
         return Hit::None;
@@ -809,7 +742,7 @@ fn hit<'a>(t: &Timeline, order: &reorder::Rows<'a>, pos: Pos2) -> Hit<'a> {
             Hit::Header(track)
         };
     }
-    for clip in track.clips.iter().rev() {
+    for clip in clip_drag::clips(track, projection).rev() {
         let r = clip_rect(t, t.y(index), clip.start, clip.length);
         if r.contains(pos) {
             let width = (r.width() * 0.25).min(7.);
@@ -826,9 +759,11 @@ fn hit<'a>(t: &Timeline, order: &reorder::Rows<'a>, pos: Pos2) -> Hit<'a> {
     Hit::Space(track)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_tracks(
     t: &Timeline,
     order: &reorder::Rows<'_>,
+    projection: Option<&clip_drag::Placement>,
     status: &Status,
     theme: &Theme,
     zh: bool,
@@ -892,7 +827,7 @@ fn draw_tracks(
         } else {
             theme.muted
         };
-        for clip in &track.clips {
+        for clip in clip_drag::clips(track, projection) {
             let r = clip_rect(t, y, clip.start, clip.length);
             if !r.intersects(grid.clip_rect()) {
                 continue;
@@ -945,7 +880,8 @@ fn draw_tracks(
                 if !audible {
                     color = color.gamma_multiply(theme.disabled_alpha);
                 }
-                waveforms.draw(t, &p, inner, clip, color, zh);
+                let mapping = projection.and_then(|e| e.waveform(project, clip));
+                waveforms.draw(t, &p, inner, clip, mapping, color, zh);
                 if r.width() < 12. {
                     continue;
                 }

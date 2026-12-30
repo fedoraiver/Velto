@@ -1,5 +1,7 @@
 use super::*;
 
+mod loading;
+
 const CID: &str = "0123456789ABCDEF0123456789ABCDEF";
 const VST2_CID: &str = "1234ABCD";
 
@@ -43,9 +45,14 @@ fn editor_ack(pending: bool) -> Value {
     json!({"ok":true,"result":{"revision":42,"instance":"fx","generation":9,"pending":pending}})
 }
 
+fn metrics() -> Value {
+    json!({"width":800,"height":500,"dpi":144,"scale":1.0,"scale_status":"unrequested"})
+}
+
 fn editors(open: bool, pending: bool) -> Value {
     json!({"ok":true,"result":{"revision":42,"project_id":"project","editors":{
-        "fx":{"generation":9,"editor_open":open,"pending":pending},
+        "fx":{"generation":9,"editor_open":open,"pending":pending,
+            "placement_pending":false,"editor_metrics":metrics()},
         "other":{"generation":9,"editor_open":!open,"pending":false}
     }}})
 }
@@ -152,7 +159,7 @@ fn start_once_then_open_the_exact_ready_generation_and_never_reopen_on_close() {
     let (show, cmd) = take(&mut q, &doc);
     assert_eq!(
         cmd,
-        json!({"op":"control_plugin_editor","action":"open","instance":"fx","revision":42,"generation":9})
+        json!({"op":"control_plugin_editor","action":"open","instance":"fx","revision":42,"generation":9,"embed_ticket":show})
     );
     q.receive(
         show,
@@ -163,10 +170,11 @@ fn start_once_then_open_the_exact_ready_generation_and_never_reopen_on_close() {
     .unwrap();
     let (watch, cmd) = take(&mut q, &doc);
     assert_eq!(cmd, json!({"op":"list_plugin_devices"}));
-    assert!(matches!(
-        q.receive(watch, "list_plugin_devices", &editors(false, false), false),
-        Ok(Progress::Done)
-    ));
+    assert!(
+        q.receive(watch, "list_plugin_devices", &editors(false, false), false)
+            .is_err()
+    );
+    assert_eq!(q.failed.len(), 1);
     assert!(q.jobs.is_empty());
 }
 
@@ -211,9 +219,10 @@ fn vst2_placement_starts_and_opens_the_pinned_instance_without_a_vst3_bridge() {
     ]}]);
     q.receive(ticket, "control_plugin_host", &status, false)
         .unwrap();
+    let (ticket, open) = take(&mut q, &doc);
     assert_eq!(
-        take(&mut q, &doc).1,
-        json!({"op":"control_plugin_editor","action":"open","instance":"fx","revision":42,"generation":9})
+        open,
+        json!({"op":"control_plugin_editor","action":"open","instance":"fx","revision":42,"generation":9,"embed_ticket":ticket})
     );
 }
 
@@ -299,7 +308,7 @@ fn wrapper_opens_parameters_once_without_requesting_an_unsupported_editor() {
         let (mut q, doc) = placed(&Desktop::default());
         if !added {
             q.clear();
-            q.enqueue(&doc, 42, device(&doc, "fx").unwrap().clone(), true);
+            q.manual(&doc, device(&doc, "fx").unwrap().clone(), false);
         }
         let (ticket, _) = take(&mut q, &doc);
         assert!(matches!(
@@ -328,7 +337,7 @@ fn wrapper_waits_for_the_open_editor_and_coalesces_repeated_gestures() {
             Ok(Progress::Next(Step::Opening { generation: 9 }))
         ));
         let (poll, _) = take(&mut q, &doc);
-        q.enqueue(&doc, 42, device(&doc, "fx").unwrap().clone(), true);
+        q.manual(&doc, device(&doc, "fx").unwrap().clone(), false);
         assert!(matches!(
             q.receive(poll, "list_plugin_devices", &editors(false, true), false),
             Ok(Progress::Next(Step::Opening { generation: 9 }))
@@ -532,7 +541,7 @@ fn check_cold_catalog(format: PluginFormat, cid: &str, other: &str) {
         );
         q.snapshot(&doc);
         assert!(q.next(&doc, Instant::now()).is_none());
-        q.enqueue(&doc, 42, device(&doc, "fx").unwrap().clone(), true);
+        q.manual(&doc, device(&doc, "fx").unwrap().clone(), false);
         let (inspect, _) = take(&mut q, &doc);
         let mut status = hosts(false);
         status["result"]["formats"][format.key()] = json!(true);
@@ -806,7 +815,7 @@ fn two_local_adds_each_start_and_open_once_across_a_revision_change() {
         let (open, cmd) = take(&mut q, &both);
         assert_eq!(
             cmd,
-            json!({"op":"control_plugin_editor","revision":43,"generation":generation,"instance":instance,"action":"open"})
+            json!({"op":"control_plugin_editor","revision":43,"generation":generation,"instance":instance,"action":"open","embed_ticket":open})
         );
         let opened = json!({"ok":true,"result":{"instance":instance,"generation":generation,"revision":43,"pending":false}});
         q.receive(open, "control_plugin_editor", &opened, false)
@@ -814,7 +823,8 @@ fn two_local_adds_each_start_and_open_once_across_a_revision_change() {
         let (watch, cmd) = take(&mut q, &both);
         assert_eq!(cmd["op"], "list_plugin_devices");
         let status = json!({"ok":true,"result":{"revision":43,"project_id":"project",
-            "editors":{(instance):{"generation":generation,"editor_open":true,"pending":false}}}});
+            "editors":{(instance):{"generation":generation,"editor_open":true,"pending":false,
+                "placement_pending":false,"editor_metrics":metrics()}}}});
         assert!(matches!(
             q.receive(watch, "list_plugin_devices", &status, false),
             Ok(Progress::Open { instance: id, generation: actual, native: true })

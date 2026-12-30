@@ -487,7 +487,35 @@ fn loop_primary_click_toggles_and_secondary_click_edits_shared_bounds() {
         let value = cmd[key].as_f64().unwrap();
         assert!(value > 2. && value < 16.);
         assert_eq!(cmd, json!({"op":"set_transport",(key):value}));
-        out = next;
+        let ticket = crate::preview::dispatch(&ctx, Some(&cmd)).unwrap();
+        let visible = |out: &FullOutput| {
+            out.shapes.iter().any(|s| {
+                matches!(&s.shape, Shape::Text(t)
+                if (t.pos.y + t.galley.rect.center().y - label.y).abs() < 3.
+                    && t.galley.text().parse::<f64>().ok() == Some(value))
+            })
+        };
+        assert!(visible(&next));
+        crate::preview::status(&ctx);
+        for i in 0..12 {
+            if i == 5 {
+                crate::preview::reply(
+                    &ctx,
+                    ticket,
+                    &json!({"ok":true,"result":{"status":{(key):value}}}),
+                );
+            }
+            out = strip(&ctx, &mut s, width, vec![]).0;
+            assert!(visible(&out));
+        }
+        if key == "loop_start" {
+            s.state.loop_start = value;
+        } else {
+            s.state.loop_end = value;
+        }
+        crate::preview::status(&ctx);
+        out = strip(&ctx, &mut s, width, vec![]).0;
+        assert!(visible(&out));
     }
     let reset = position(&out, "Entire song");
     strip(&ctx, &mut s, width, pointer(reset, true));

@@ -2,6 +2,8 @@
 use super::*;
 use crate::layout::{Op, Panel};
 
+mod handoff;
+
 fn note_paint(h: &Harness, pos: Pos2) -> (Color32, Stroke) {
     let mut fill = None;
     let mut stroke = Stroke::NONE;

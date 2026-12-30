@@ -2,11 +2,17 @@
   en: 3b4698c2f10884d5
   zh: d839720ef9107507
 /a-rejected-vst2-layout-hides-the-processor-identity/evidence-and-cause:
-  en: e70573e473bbeb80
-  zh: 3bf0ccc91680ae95
-/a-rejected-vst2-layout-hides-the-processor-identity/correction:
-  en: 4a944a240f998f95
-  zh: 2618921e652528f1
-/a-rejected-vst2-layout-hides-the-processor-identity/checks-and-limits:
-  en: 306bce09ae2de898
-  zh: 8d06c9a2a21a5084
+  en: 016b8df0414a74b8
+  zh: 7757486dc87d38d0
+/a-rejected-vst2-layout-hides-the-processor-identity/original-correction:
+  en: ecc13b8aff55f0bd
+  zh: 1238683ae778883c
+/a-rejected-vst2-layout-hides-the-processor-identity/original-verification:
+  en: 70c8e4e1b9663e93
+  zh: 03d606d0bd66d563
+/a-rejected-vst2-layout-hides-the-processor-identity/expanded-requirements-for-vst2-layouts:
+  en: 383e79925145d7e9
+  zh: 33c4656f7d5e721e
+/a-rejected-vst2-layout-hides-the-processor-identity/verification-of-the-expanded-limits:
+  en: 8ded780087a51241
+  zh: 2822760725e50695

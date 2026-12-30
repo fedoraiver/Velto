@@ -135,6 +135,93 @@ fn cancel_during_submission_waits_for_its_own_id_and_drains_without_failure() {
 }
 
 #[test]
+fn revalidation_keeps_historical_reasons_separate_from_current_channel_limits() {
+    let mut entry: PluginModule = serde_json::from_value(module(0)).unwrap();
+    entry.source = PluginSource::Cache;
+    entry.error = Some("VST2 needs zero or one stereo input and 1 to 16 stereo outputs".into());
+    assert_eq!(action(&entry), "Revalidate");
+    assert_eq!(
+        channels(entry.scan, false),
+        "Declared channels (in / out) Unknown"
+    );
+    assert!(reason(&entry, entry.error.as_deref().unwrap(), false).contains("old VST2 limits"));
+    assert!(guidance(&entry, false).unwrap().contains("Revalidate"));
+    assert!(!guidance(&entry, true).unwrap().contains("Revalidate"));
+    let mut unpinned = entry.clone();
+    unpinned.fingerprint = None;
+    assert!(!scannable(&unpinned));
+    assert!(
+        guidance(&unpinned, false)
+            .unwrap()
+            .contains("Discover plug-ins")
+    );
+    let current = "VST2 supports 0 to 8 input channels and 1 to 32 output channels.";
+    entry.error = Some(current.into());
+    entry.scan = Some(
+        serde_json::from_value(json!({
+            "outcome":"unsupported_layout","declared_io":{"inputs":-1,"outputs":33}
+        }))
+        .unwrap(),
+    );
+    assert_eq!(action(&entry), "Rescan");
+    assert_eq!(reason(&entry, current, false), current);
+    assert_ne!(reason(&entry, current, true), current);
+    assert!(channels(entry.scan, false).ends_with("-1 / 33"));
+    assert!(guidance(&entry, false).is_none());
+    assert!(problem(&entry) && !pending(&entry) && !timed_out(&entry));
+}
+
+#[test]
+fn revalidation_of_a_cached_layout_requires_one_explicit_pinned_request() {
+    let ctx = egui::Context::default();
+    let mut studio = Studio {
+        doc: Some(Box::new(Document {
+            file: "mock.velto".into(),
+            revision: 1,
+            project: None,
+            source: String::new(),
+            error: None,
+        })),
+        ..Default::default()
+    };
+    studio.settings.open = true;
+    let mut target = module(0);
+    target["source"] = json!("cache");
+    target["error"] = json!("VST2 needs zero or one stereo input and 1 to 16 stereo outputs");
+    target["scan"] = json!({"outcome":"unsupported_layout"});
+    let mut catalog = page(vec![target]);
+    catalog["result"]["can_discover"] = json!(false);
+    studio.settings.plugins.receive("list_plugins", &catalog);
+    assert_eq!(click(&ctx, &mut studio, 0, "Plug-ins"), None);
+    assert_eq!(click(&ctx, &mut studio, 0, "Revalidate"), None);
+    catalog["result"]["can_discover"] = json!(true);
+    studio.settings.plugins.receive("list_plugins", &catalog);
+    let manager = &mut studio.settings.plugins;
+    let entry = &manager.catalog.modules[0];
+    assert!(problem(entry) && !pending(entry) && !timed_out(entry));
+    assert!(entry.scan.unwrap().declared_io.is_none());
+    assert!(manager.take_scan_request().is_none());
+    assert_eq!(
+        click(&ctx, &mut studio, 0, "Revalidate"),
+        Some(json!({
+            "op":"scan_plugin","id":"module-0","fingerprint":module(0)["fingerprint"]
+        }))
+    );
+    studio
+        .settings
+        .plugins
+        .receive("scan_plugin", &accepted("manual"));
+    assert_eq!(click(&ctx, &mut studio, 0, "Revalidate"), None);
+    let manager = &mut studio.settings.plugins;
+    assert_eq!(manager.manual_scan.as_deref(), Some("manual"));
+    assert!(manager.take_scan_request().is_none());
+    manager.receive("list_plugins", &catalog);
+    assert!(manager.manual_scan.is_none());
+    assert!(problem(&manager.catalog.modules[0]));
+    assert!(manager.take_scan_request().is_none());
+}
+
+#[test]
 fn manual_rescan_can_only_cancel_the_accepted_request() {
     let ctx = egui::Context::default();
     let mut studio = Studio {

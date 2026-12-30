@@ -55,6 +55,12 @@ pub fn dropdown(ui: &mut Ui, combo: ComboBox, contents: impl FnOnce(&mut Ui)) ->
     response
 }
 
+#[derive(Clone, Copy, Default)]
+struct NumberEdit {
+    initial: f64,
+    value: f64,
+}
+
 pub fn number(
     ui: &mut Ui,
     value: f64,
@@ -63,22 +69,46 @@ pub fn number(
     precision: usize,
     suffix: &str,
 ) -> Option<f64> {
-    let id = ui.next_auto_id().with("staged");
-    let mut n = ui.data(|d| d.get_temp::<f64>(id)).unwrap_or(value);
-    let r = ui.add(
-        DragValue::new(&mut n)
-            .range(range)
-            .speed(speed)
-            .max_decimals(precision)
-            .suffix(suffix)
-            .update_while_editing(false),
-    );
-    focus(ui, &r);
-    if r.dragged() || r.has_focus() {
-        ui.data_mut(|d| d.insert_temp(id, n));
-        None
-    } else {
-        ui.data_mut(|d| d.remove::<f64>(id));
-        ((r.changed() || r.drag_stopped() || r.lost_focus()) && n != value).then_some(n)
+    let id = ui.next_auto_id();
+    let previous = ui.data_mut(|d| d.remove_temp::<NumberEdit>(id));
+    let mut edit = previous.unwrap_or(NumberEdit {
+        initial: value,
+        value,
+    });
+    let ctx = ui.ctx().clone();
+    let formatter = ui.style().number_formatter.clone();
+    let field = DragValue::new(&mut edit.value)
+        .range(range)
+        .speed(speed)
+        .max_decimals(precision)
+        .suffix(suffix)
+        .update_while_editing(false)
+        .custom_formatter(|n, decimals| {
+            // DragValue parses its formatted text on blur, even when nothing
+            // was typed. Check focus after it processes keyboard navigation.
+            if ctx.memory(|m| m.has_focus(id)) {
+                n.to_string()
+            } else {
+                formatter.format(n, decimals)
+            }
+        });
+    let r = ui.add(field);
+    if !r.enabled() || ui.input(pointer_cancelled) {
+        if r.dragged() {
+            ui.ctx().stop_dragging();
+        }
+        r.surrender_focus();
+        return None;
     }
+    focus(ui, &r);
+    if r.dragged() || r.has_focus() || r.is_pointer_button_down_on() {
+        ui.data_mut(|d| d.insert_temp(id, edit));
+        return None;
+    }
+    let finished = if r.drag_stopped() || r.lost_focus() {
+        previous.is_some()
+    } else {
+        r.changed()
+    };
+    (finished && edit.value != edit.initial && edit.value != value).then_some(edit.value)
 }

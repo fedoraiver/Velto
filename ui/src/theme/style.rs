@@ -145,6 +145,7 @@ impl Theme {
 
     pub fn apply(&self, ctx: &Context) {
         ctx.add_plugin(super::hover::ClearLostPointer);
+        ctx.add_plugin(super::window_title::TitleButtons);
         // Unbound keys must not fall through to egui's global zoom shortcuts.
         ctx.options_mut(|options| options.zoom_with_keyboard = false);
         ctx.set_zoom_factor(f32::from(self.zoom_percent) / 100.);

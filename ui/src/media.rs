@@ -172,7 +172,7 @@ impl Browser {
                 self.path = selected.map_or(String::new(), |m| m.path.clone());
                 self.bound = Bound::Unknown;
             }
-            ui.add(TextEdit::singleline(&mut self.path).hint_text(text("Media path")).desired_width(f32::INFINITY));
+            crate::widgets::path_field(ui, &mut self.path, text("Media path"), f32::INFINITY);
             if selected.is_none() {
                 ui.horizontal_wrapped(|ui| {
                     let label = match self.bound {

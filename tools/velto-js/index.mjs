@@ -336,6 +336,9 @@ class Client {
     return this.#request("list_plugin_hosts");
   }
 
+  editNetwork(revision, network) {
+    return this.#request("edit_network", { revision, network });
+  }
   editPluginDevice(revision, edit) {
     return this.#request("edit_plugin_device", { ...edit, revision });
   }

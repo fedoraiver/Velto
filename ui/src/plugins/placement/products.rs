@@ -1,6 +1,7 @@
 //! Product links affect only the list of choices. A selection always carries
 //! the original class, format and module fingerprint through placement.
 use super::{Index, Payload, PluginCatalog, PluginClass, PluginFormat, PluginRole, Value, tr};
+use crate::plugins::scan;
 use egui::{Id, Ui};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -16,26 +17,22 @@ type Key = (PluginFormat, String);
 type Position = (usize, usize);
 
 #[derive(Default, Clone, PartialEq)]
-pub(in crate::plugins) struct Formats(HashMap<PluginFormat, String>);
+pub(in crate::plugins) struct Formats(HashMap<PluginFormat, Result<(), String>>);
 
 impl Formats {
-    pub(in crate::plugins) fn pending(&mut self) {
+    fn unconfirmed(&mut self, reason: &str) {
         self.0 = PRIORITY
             .into_iter()
-            .map(|format| (format, "Waiting for plug-in host availability.".to_owned()))
+            .map(|format| (format, Err(reason.to_owned())))
             .collect();
     }
 
+    pub(in crate::plugins) fn pending(&mut self) {
+        self.unconfirmed("Waiting for plug-in host availability.");
+    }
+
     pub(in crate::plugins) fn failed(&mut self) {
-        self.0 = PRIORITY
-            .into_iter()
-            .map(|format| {
-                (
-                    format,
-                    "Could not check plug-in hosts. Refresh the list.".to_owned(),
-                )
-            })
-            .collect();
+        self.unconfirmed("Could not check plug-in hosts. Refresh the list.");
     }
 
     pub(in crate::plugins) fn observe(&mut self, result: &Value) {
@@ -45,17 +42,24 @@ impl Formats {
         self.0.clear();
         for format in PRIORITY {
             let key = format.key();
-            if result["available"] == false || result["formats"][key] != true {
+            if result["available"] == true && result["formats"][key] == true {
+                self.0.insert(format, Ok(()));
+            } else {
                 let reason = result["format_diagnostics"][key]
                     .as_str()
+                    .filter(|s| !s.trim().is_empty())
                     .unwrap_or("Plug-in host unavailable.");
-                self.0.insert(format, reason.to_owned());
+                self.0.insert(format, Err(reason.to_owned()));
             }
         }
     }
 
     pub(super) fn problem(&self, format: PluginFormat) -> Option<&str> {
-        self.0.get(&format).map(String::as_str)
+        self.0.get(&format)?.as_ref().err().map(String::as_str)
+    }
+
+    fn confirmed(&self, format: PluginFormat) -> bool {
+        matches!(self.0.get(&format), Some(Ok(())))
     }
 }
 
@@ -154,13 +158,17 @@ fn replacement_uid(class: &PluginClass) -> Option<String> {
 }
 
 #[derive(Default)]
-pub(super) struct Products(Vec<Vec<Position>>);
+pub(super) struct Products {
+    groups: Vec<Vec<Position>>,
+    alternatives: HashMap<Position, Position>,
+}
 
 impl Products {
     pub(super) fn build(index: &Index) -> Self {
         let catalog = &index.catalog;
         let ids = unique_ids(catalog);
         let mut groups = Vec::new();
+        let mut alternatives = HashMap::new();
         let mut claimed = HashMap::new();
         let mut conflicts = HashSet::new();
         let mut links: Vec<_> = mappings(index.mappings.as_ref()).collect();
@@ -242,6 +250,17 @@ impl Products {
                     PRIORITY.iter().position(|&f| f == row.module.format),
                 )
             });
+            // Resolve against the complete, verified group before filtering
+            // the list. A hint is never used to build a placement payload.
+            let best = members[0];
+            let candidate = index.version(best);
+            if candidate.preflight_passed {
+                for &pos in &members[1..] {
+                    if index.version(pos).problem.is_some() {
+                        alternatives.insert(pos, best);
+                    }
+                }
+            }
             for &pos in &members {
                 grouped.insert(pos, groups.len());
             }
@@ -257,7 +276,10 @@ impl Products {
                 ordered.push(vec![pos]);
             }
         }
-        Self(ordered)
+        Self {
+            groups: ordered,
+            alternatives,
+        }
     }
 }
 
@@ -266,11 +288,75 @@ pub(crate) struct Version<'a> {
     pub(crate) module: &'a PluginModule,
     pub(crate) class: &'a PluginClass,
     pub(crate) problem: Option<&'a str>,
+    preflight_passed: bool,
+    alternative: Option<(&'a PluginModule, &'a PluginClass)>,
     toggle: Option<(Id, bool, usize)>,
     alternate: bool,
 }
 
 impl Version<'_> {
+    pub(crate) fn reason(&self, zh: bool) -> Option<String> {
+        self.problem
+            .map(|error| scan::reason(self.module, error, zh))
+    }
+
+    pub(in crate::plugins) fn preflight(&self, zh: bool) -> String {
+        let status = if let Some(reason) = self.reason(zh) {
+            format!("{} · {reason}", tr(zh, "Unavailable"))
+        } else if self.preflight_passed {
+            tr(
+                zh,
+                "Format host available. Instance startup and audio output are unverified.",
+            )
+        } else {
+            tr(zh, "Unknown")
+        };
+        format!("{} · {status}", tr(zh, "Host preflight"))
+    }
+
+    pub(crate) fn suggestion(&self, zh: bool) -> Option<String> {
+        let (module, class) = self.alternative?;
+        Some(format!(
+            "{} · {} · {} · {}",
+            tr(zh, "Choose in Browser"),
+            module.format.key().to_ascii_uppercase(),
+            class.name,
+            class.cid
+        ))
+    }
+
+    pub(crate) fn details(&self, zh: bool) -> String {
+        let report = self.module.scan.map_or_else(
+            || scan::channels(None, zh),
+            |result| scan::summary(result, zh),
+        );
+        let mut text = format!(
+            "{}\n{report}\n{}",
+            tr(zh, "Processor identified"),
+            self.preflight(zh)
+        );
+        for hint in [scan::guidance(self.module, zh), self.suggestion(zh)]
+            .into_iter()
+            .flatten()
+        {
+            text.push('\n');
+            text.push_str(&hint);
+        }
+        text
+    }
+
+    pub(crate) fn show_guidance(&self, ui: &mut Ui, zh: bool) {
+        if self.problem.is_some() && (self.module.error.is_some() || self.alternative.is_some()) {
+            ui.weak(scan::channels(self.module.scan, zh));
+            if let Some(hint) = scan::guidance(self.module, zh) {
+                ui.weak(hint);
+            }
+            if let Some(hint) = self.suggestion(zh) {
+                ui.label(hint);
+            }
+        }
+    }
+
     pub(crate) fn payload(&self, revision: u64, project_id: &str) -> Option<Payload> {
         if self.problem.is_some() {
             return None;
@@ -312,7 +398,7 @@ impl Version<'_> {
 }
 
 impl Index {
-    fn version(&self, (i, j): Position) -> Version<'_> {
+    pub(in crate::plugins) fn version(&self, (i, j): Position) -> Version<'_> {
         let module = &self.catalog.modules[i];
         let class = &module.classes[j];
         let problem = module
@@ -327,18 +413,29 @@ impl Index {
                 (!valid).then_some("Missing or invalid plug-in identity.")
             })
             .or_else(|| self.formats.problem(module.format));
+        let preflight_passed = problem.is_none()
+            && self.catalog.discovered
+            && !self.catalog.busy
+            && self.catalog.error.is_none()
+            && self.formats.confirmed(module.format);
+        let alternative = self.products.alternatives.get(&(i, j)).map(|&(a, b)| {
+            let other = &self.catalog.modules[a];
+            (other, &other.classes[b])
+        });
         Version {
             module,
             class,
             problem,
+            preflight_passed,
+            alternative,
             toggle: None,
             alternate: false,
         }
     }
 
     pub(crate) fn rows(&self, ui: &Ui, needle: &str) -> Vec<Version<'_>> {
-        let mut rows = Vec::with_capacity(self.products.0.len());
-        for members in &self.products.0 {
+        let mut rows = Vec::with_capacity(self.products.groups.len());
+        for members in &self.products.groups {
             let mut matched = members.iter().map(|&pos| self.version(pos)).filter(|v| {
                 needle.is_empty()
                     || [&v.module.path, &v.class.name, &v.class.vendor, &v.class.cid]
@@ -401,9 +498,18 @@ impl Index {
                             ui.label(format!(
                                 "{} · {}",
                                 module.format.key().to_ascii_uppercase(),
-                                module.path
+                                crate::widgets::UiPath::new(&module.path)
                             ));
-                            ui.colored_label(ui.visuals().warn_fg_color, tr(zh, problem));
+                            ui.weak(tr(zh, "Processor identity unknown"));
+                            ui.weak(scan::channels(module.scan, zh));
+                            ui.weak(tr(zh, "Host preflight unavailable"));
+                            ui.colored_label(
+                                ui.visuals().warn_fg_color,
+                                scan::reason(module, problem, zh),
+                            );
+                            if let Some(hint) = scan::guidance(module, zh) {
+                                ui.weak(hint);
+                            }
                         }
                     });
             });

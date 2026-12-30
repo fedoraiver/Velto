@@ -15,5 +15,15 @@
   "Reset mixer controls": "重置混音台控件",
   "Default value": "默认值",
   "Enter a value in range": "请输入范围内的数值",
-  "Automation at playhead": "播放头处的自动化值"
+  "Automation at playhead": "播放头处的自动化值",
+  "Mixer layout": "混音台布局",
+  "Pan view": "平移视图",
+  "Drag empty space to select nodes. Use the middle button or Pan view to move the canvas.": "在空白处拖动可框选节点。按住鼠标中键拖动或启用“平移视图”来移动画布。",
+  "Focus selection": "聚焦选中节点",
+  "Fit all": "显示全图",
+  "Auto arrange": "自动整理",
+  "Single row": "一键横排",
+  "Expand node": "展开节点",
+  "Collapse node": "折叠节点",
+  "Network instrument": "网络乐器"
 }

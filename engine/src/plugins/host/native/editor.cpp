@@ -175,7 +175,6 @@ bool Editor::open(Vst::IEditController* controller) {
     // Some views settle on a different size during attachment.
     if (before == resizeSerial && view->getSize(&rect) == kResultOk) size(rect, false);
     if (!attached || !hwnd) return false;
-    ShowWindow(hwnd, SW_SHOW);
     return true;
 }
 

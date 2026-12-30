@@ -2,6 +2,7 @@
 use super::*;
 use crate::{actions::Binding, layout::Op, preferences::Desktop};
 
+mod handoff;
 mod track_automation;
 
 fn instance(id: &str, source: &str, target: &str) -> CurveInstance {
@@ -174,6 +175,8 @@ struct Rig {
     ctx: Context,
     studio: Studio,
     knots: Vec<Pos2>,
+    selected_knots: Vec<Pos2>,
+    selected_point: Option<Pos2>,
     labels: Vec<(String, Pos2)>,
     preview_bounds: Option<Rect>,
 }
@@ -208,6 +211,8 @@ impl Rig {
             },
         );
         self.knots.clear();
+        self.selected_knots.clear();
+        self.selected_point = None;
         self.labels.clear();
         self.preview_bounds = None;
         for clipped in &output.shapes {
@@ -216,6 +221,23 @@ impl Rig {
                     if r.fill == self.studio.desktop.theme.feedback().gamma_multiply(0.10) =>
                 {
                     self.preview_bounds = Some(r.rect);
+                }
+                Shape::Circle(c)
+                    if c.radius == self.studio.desktop.curves.radius + 2.
+                        && (c.fill == self.studio.desktop.theme.feedback()
+                            || self
+                                .studio
+                                .doc
+                                .as_ref()
+                                .is_some_and(|doc| doc.error.is_some())) =>
+                {
+                    self.selected_knots.push(c.center);
+                }
+                Shape::Circle(c)
+                    if c.radius == self.studio.desktop.curves.radius + 1.5
+                        && c.fill == self.studio.desktop.theme.text =>
+                {
+                    self.selected_point = Some(c.center);
                 }
                 Shape::Circle(c) if c.fill == self.studio.desktop.theme.accent => {
                     self.knots.push(c.center)
@@ -234,7 +256,7 @@ impl Rig {
         let pos = self
             .labels
             .iter()
-            .find(|(s, _)| s == label)
+            .find(|(s, point)| s == label && (s != "Edit" || point.y > 32.))
             .unwrap_or_else(|| panic!("Missing {label}: {:?}", self.labels))
             .1;
         self.frame(vec![Event::PointerMoved(pos)]);
@@ -258,6 +280,7 @@ impl Rig {
     }
     fn command(&mut self, action: Action) -> Option<Value> {
         self.studio.curves.command(
+            &self.ctx,
             action,
             self.studio.doc.as_ref().unwrap(),
             &mut self.studio.desktop.curves,
@@ -466,7 +489,7 @@ fn stroke_keeps_midi_order_and_instance_stages_at_reused_knots() {
     for mode in [BrushMode::Replace, BrushMode::Multiply] {
         let batch = Batch::build(
             p,
-            &["independent".into()],
+            [Lane::get(&p.curves, "independent")],
             &Selection::default(),
             Edit::Draw(Tool::Pencil, &stroke),
             &Settings {
@@ -513,7 +536,11 @@ fn brush_modes_commit_one_batch_per_distinct_input() {
     ];
     let b = Batch::build(
         p,
-        &r.studio.curves.targets(),
+        r.studio
+            .curves
+            .targets()
+            .iter()
+            .map(|id| Lane::get(&p.curves, id)),
         &Selection::default(),
         Edit::Draw(Tool::Line, &stroke),
         &r.studio.desktop.curves,
@@ -740,11 +767,14 @@ fn staircase_resampling_and_quantization_have_separate_previews() {
             .iter()
             .all(|p| p.curve == Interpolation::Hold)
     );
+    // These independent operations preview the same unchanged document.
+    assert!(crate::preview::dispatch(&r.ctx, None).is_none());
     r.command(Action::CurveResample);
     let cmd = r.command(Action::CurveApply).unwrap();
     let c = r.edited(&cmd);
     assert_eq!(c.sources[0].points.len(), 65);
     assert_eq!(c.sources[0].points[16].id, "b");
+    assert!(crate::preview::dispatch(&r.ctx, None).is_none());
     r.studio.desktop.curves.grid.interval = q::Interval::Beats { step: 8. };
     r.studio.desktop.curves.grid.merge = q::Merge::Average;
     r.command(Action::CurveQuantize);
@@ -754,6 +784,7 @@ fn staircase_resampling_and_quantization_have_separate_previews() {
     assert_eq!(c.sources[0].points.len(), 3);
     assert_eq!(c.sources[0].points[0].id, "b");
     assert_eq!(c.sources[0].points[0].value, 0.25);
+    assert!(crate::preview::dispatch(&r.ctx, None).is_none());
     r.command(Action::CurveResample);
     r.studio.doc.as_mut().unwrap().revision += 1;
     assert!(r.command(Action::CurveApply).is_none());
@@ -874,7 +905,7 @@ fn a_crossing_line_clips_at_the_instance_edge_and_preserves_the_left_segment() {
     ];
     let batch = Batch::build(
         p,
-        &["main".into()],
+        [Lane::get(&p.curves, "main")],
         &Selection::new(),
         Edit::Draw(Tool::Line, &draws),
         &Settings::default(),
@@ -938,10 +969,32 @@ fn png_draft_previews_target_units_and_applies_the_returned_batch() {
     assert!(r.labels.iter().any(|(s, _)| s.contains("0 → 127 midi7")));
     let commit = r.click("Apply").unwrap();
     assert_eq!(commit["changes"], changes);
+    assert!(r.labels.iter().any(|(s, _)| s.contains("80 → 10 %")));
+    let ticket = crate::preview::dispatch(&r.ctx, Some(&commit)).unwrap();
     let applied = r.edited(&commit);
     assert_eq!(applied.at("mock:keys:wet", 2.), Some(45.));
     assert_eq!(applied.at("midi:keys:1:cc:64", 1.), Some(0.));
     assert!(r.command(Action::CurveApply).is_none());
+    for n in 0..12 {
+        if n == 4 {
+            crate::preview::reply(
+                &r.ctx,
+                ticket,
+                &json!({"ok":true,"result":{"changed":true,"revision":4}}),
+            );
+        }
+        assert!(r.frame(vec![]).is_none());
+        assert!(r.labels.iter().any(|(s, _)| s.contains("80 → 10 %")));
+        assert!(r.labels.iter().any(|(s, _)| s.contains("0 → 127 midi7")));
+        assert!(!r.labels.iter().any(|(s, _)| s == "Apply"));
+    }
+    let doc = r.studio.doc.as_mut().unwrap();
+    doc.project.as_mut().unwrap().curves = applied;
+    doc.revision += 1;
+    crate::preview::document(&r.ctx, doc.revision);
+    assert!(r.frame(vec![]).is_none());
+    assert!(!r.labels.iter().any(|(s, _)| s.contains("80 → 10 %")));
+    assert!(r.labels.iter().any(|(s, _)| s == "Import / export"));
 }
 
 #[test]
@@ -977,7 +1030,13 @@ fn transfer_preview_keeps_revision_and_cannot_be_replayed_after_cancellation() {
     assert_eq!(request["op"], "edit_curves");
     assert_eq!(request["changes"], reply["result"]["changes"]);
     assert_eq!(request["revision"], reply["result"]["revision"]);
+    let ticket = crate::preview::dispatch(&rig.ctx, Some(&request)).unwrap();
     assert!(rig.command(Action::CurveApply).is_none());
+    assert!(rig.frame(vec![]).is_none());
+    assert!(rig.labels.iter().any(|(s, _)| s.contains("#0 · imported")));
+    crate::preview::reply(&rig.ctx, ticket, &json!({"ok":false,"error":"Conflict"}));
+    assert!(rig.frame(vec![]).is_none());
+    assert!(rig.labels.iter().any(|(s, _)| s == "Import / export"));
 
     rig.command(Action::CurveTransfer);
     let ticket = preview(&mut rig);

@@ -1,0 +1,8 @@
+{
+  "Unavailable input": "此输入不可用",
+  "This connection is managed elsewhere.": "此连线由其他功能管理，无法在这里编辑。",
+  "Choose a new input": "改接到其他输入",
+  "Choose an input on release": "松开后选择输入端",
+  "Drag to change the main output or return to Master.": "拖动以更改主路去向或接回主输出。",
+  "Drag to a track input or a sidechain. The main output stays connected.": "拖到轨道输入或侧链端口可添加发送，保留原主路。"
+}

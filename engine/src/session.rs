@@ -966,6 +966,7 @@ impl Session {
                     .map_err(invalid)?;
                 return Ok(json!({"revision":revision, "items":items}));
             }
+            EditNetwork {revision,network} => return self.edit_network(revision,network,false),
             EditRouting(e) => self.arrange(e.revision, |p, s| edit::routing(p, s, e))?,
             EditClip(e) => {
                 self.check(e.revision)?;
@@ -1153,8 +1154,9 @@ impl Session {
                 instance,
                 generation,
                 action,
+                embed_ticket,
             } => {
-                return self.control_plugin_editor(revision, &instance, generation, action, client);
+                return self.control_plugin_editor(revision, &instance, generation, action, embed_ticket, client);
             }
             EditPluginDevice(edit) => return self.edit_plugin_device(edit, false),
             CancelPluginScan { scan_id } => {

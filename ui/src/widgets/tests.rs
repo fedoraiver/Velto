@@ -133,3 +133,39 @@ fn number_drags_stage_edits_until_release() {
     assert!(frame(pointer(end, false)).1.is_some_and(|n| n > 100.));
     assert_eq!(frame(vec![]).1, None);
 }
+
+#[test]
+fn number_focus_preserves_hidden_digits_and_does_not_resubmit_a_rejected_value() {
+    let ctx = Context::default();
+    let original = 123.456789;
+    let frame = |value, events| {
+        let mut result = None;
+        let mut id = Id::NULL;
+        let mut out = ctx.run_ui(
+            RawInput {
+                events,
+                focused: true,
+                ..Default::default()
+            },
+            |ui| {
+                id = ui.next_auto_id();
+                result = number(ui, value, 20.0..=400., 0.25, 2, " BPM");
+            },
+        );
+        out.textures_delta.clear();
+        (id, result)
+    };
+    let id = frame(original, vec![]).0;
+    for confirmed in [original, 120.] {
+        ctx.memory_mut(|m| m.request_focus(id));
+        assert_eq!(frame(original, vec![]).1, None);
+        assert_eq!(frame(confirmed, vec![key(Key::Enter)]).1, None);
+        assert_eq!(frame(confirmed, vec![]).1, None);
+    }
+    ctx.memory_mut(|m| m.request_focus(id));
+    assert_eq!(frame(original, vec![]).1, None);
+    assert_eq!(frame(original, vec![Event::Text("130.125".into())]).1, None);
+    assert_eq!(frame(original, vec![Event::WindowFocused(false)]).1, None);
+    assert_eq!(frame(original, vec![]).1, None);
+    assert_eq!(frame(original, vec![key(Key::Enter)]).1, None);
+}

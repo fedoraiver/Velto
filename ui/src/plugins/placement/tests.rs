@@ -277,6 +277,91 @@ fn locate(output: &egui::FullOutput, label: &str) -> Pos2 {
 }
 
 #[test]
+fn ui_path_picker_hover_preserves_class_and_fingerprint_even_when_disabled() {
+    let (doc, _) = document();
+    let track = &doc.project.as_ref().unwrap().tracks[0];
+    for disabled in [false, true] {
+        let ctx = Context::default();
+        ctx.global_style_mut(|style| {
+            style.animation_time = 0.;
+            style.interaction.tooltip_delay = 0.;
+        });
+        let mut catalog = fixture();
+        let module = &mut Arc::make_mut(&mut catalog).modules[0];
+        let friendly = format!("C:\\{}\u{65c5}\\Synth.clap", "Studio\\".repeat(42));
+        let raw = format!(r"\\?\{friendly}");
+        module.path.clone_from(&raw);
+        module.error = disabled.then(|| "Unavailable".to_owned());
+        publish(&ctx, Some(&catalog));
+        let draw = |events| {
+            frame(&ctx, events, |ui| {
+                let (_, selected) = choose(ui, &doc, track, &[Target::Instrument], false, false)?;
+                Some(edit(&selected, track, true, None))
+            })
+        };
+        let label = if disabled {
+            "! CLAP · Synth · Test · Unavailable"
+        } else {
+            "CLAP · Synth · Test"
+        };
+        draw(vec![]);
+        let pos = locate(&draw(vec![]).0, label);
+        assert!(draw(vec![Event::PointerMoved(pos)]).1.is_none());
+        draw(vec![]);
+        let (hover, request) = draw(vec![]);
+        assert!(request.is_none());
+        let displayed = if cfg!(windows) { &friendly } else { &raw };
+        let expected = format!("{label}\nSynth\n{displayed}");
+        assert!(
+            hover
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, Shape::Text(t)
+            if t.galley.text() == expected)),
+            "Missing picker tooltip for {label}"
+        );
+        assert_eq!(index(&ctx).unwrap().catalog.modules[0].path, raw);
+        assert!(draw(pointer(pos, true)).1.is_none());
+        let request = draw(pointer(pos, false)).1;
+        assert_eq!(
+            request,
+            (!disabled).then(|| edit(&payload("Synth"), track, true, None))
+        );
+    }
+}
+
+#[test]
+fn ui_path_failed_module_displays_the_network_share_without_changing_the_error() {
+    let ctx = Context::default();
+    ctx.global_style_mut(|style| style.animation_time = 0.);
+    let mut catalog = fixture();
+    let module = &mut Arc::make_mut(&mut catalog).modules[0];
+    module.classes.clear();
+    module.path = r"\\?\UNC\studio\shared\broken.clap".into();
+    let error = r"Unexpected token \\?\C:\literal";
+    module.error = Some(error.into());
+    let index = Index::new(catalog);
+    let draw = |events| {
+        frame(&ctx, events, |ui| {
+            index.failures(ui, "", false);
+            None
+        })
+        .0
+    };
+    let pos = locate(&draw(vec![]), "Unavailable plug-in modules");
+    draw(pointer(pos, true));
+    draw(pointer(pos, false));
+    let result = draw(vec![]);
+    let label = if cfg!(windows) {
+        r"CLAP · \\studio\shared\broken.clap"
+    } else {
+        r"CLAP · \\?\UNC\studio\shared\broken.clap"
+    };
+    locate(&result, label);
+    locate(&result, error);
+}
+
+#[test]
 fn browser_replacement_waits_for_a_separate_confirmation_and_rechecks_revision() {
     for stale in [false, true] {
         let ctx = Context::default();
@@ -354,7 +439,7 @@ fn inspector_catalog_uses_slot_rules_and_reviews_unknown_roles_and_replacements(
         manager.receive(
             "list_plugin_hosts",
             &json!({"ok":true,"result":{
-                "revision":3, "hosts":[], "failed":[], "formats":{"clap":true}
+                "revision":3, "hosts":[], "failed":[], "available":true, "formats":{"clap":true}
             }}),
         );
         manager.publish_catalog(&ctx, true);

@@ -34,6 +34,7 @@ mod playhead;
 mod plugin_launch;
 mod plugins;
 mod preferences;
+mod preview;
 mod remote;
 mod resources;
 mod sessions;
@@ -103,6 +104,9 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/hover.zh-CN.json"),
             include_str!("../../assets/locales/wrapper-frame.zh-CN.json"),
             include_str!("../../assets/locales/wrapper-zoom.zh-CN.json"),
+            include_str!("../../assets/locales/pw15.zh-CN.json"),
+            include_str!("../../assets/locales/rt10.zh-CN.json"),
+            include_str!("../../assets/locales/rt13.zh-CN.json"),
             include_str!("../../assets/locales/plugin-placement.zh-CN.json"),
             include_str!("../../assets/locales/devices.zh-CN.json"),
             include_str!("../../assets/locales/midi-recording.zh-CN.json"),
@@ -194,7 +198,7 @@ struct Application {
 impl eframe::App for Application {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let s = &mut self.studio;
-        s.receive(&self.remote);
+        s.receive(ui.ctx(), &self.remote);
         if s.applied != Some(s.desktop.theme.base) {
             s.desktop.theme.apply(ui.ctx());
             ui.reset_style();
@@ -219,16 +223,17 @@ impl eframe::App for Application {
         self.remote
             .publish(&s.views[..s.views.len().min(MAX_SYNC_VIEWS)]);
         s.poll_draft_close(ui.ctx(), &self.remote, request.is_some());
-        let track_drop = s
-            .canvas
-            .track_drop_ticket(request.as_ref().filter(|_| s.offline.is_none()));
+        let display = preview::dispatch(ui.ctx(), request.as_ref().filter(|_| s.offline.is_none()));
         if s.offline.is_none() {
             if let Some(cmd) = request {
                 let preparing = cmd["op"] == "prepare_media";
                 let collection = workbench::Collection::handles(&cmd);
                 let operation = cmd["op"].as_str().unwrap_or_default().to_owned();
                 let saving_paths = cmd["op"] == "set_plugin_paths";
-                if let Err(e) = s.send_ui_command(&self.remote, cmd, track_drop) {
+                if let Err(e) = s.send_ui_command(&self.remote, cmd, display) {
+                    if let Some(ticket) = display {
+                        preview::reply(ui.ctx(), ticket, &Value::Null);
+                    }
                     if operation == "resolve_workspace_recovery" {
                         s.recovery_reply(&json!({"ok":false,"error":e}));
                     }
@@ -383,8 +388,8 @@ impl Studio {
             && self.in_flight.is_none()
             && self.saved.as_ref().is_some_and(|d| *d != self.desktop)
     }
-    fn receive(&mut self, remote: &Remote) {
-        self.receive_events(std::iter::from_fn(|| remote.receive()));
+    fn receive(&mut self, ctx: &Context, remote: &Remote) {
+        self.receive_events(std::iter::from_fn(|| remote.receive()).inspect(|event| preview::observe(ctx, event)));
     }
     fn receive_events(&mut self, events: impl IntoIterator<Item = Event>) {
         for event in events {
@@ -463,7 +468,6 @@ impl Studio {
                 Event::MidiRead(at, reply) => self.controller.receive(at, reply),
                 Event::DraftClose(ticket, reply) => self.draft_close.reply(ticket, reply),
                 Event::Offline(msg) => {
-                    self.canvas.cancel_track_drop();
                     self.recovery = Default::default();
                     self.draft_close.disconnect(&self.collection.package);
                     self.draft.language_retry();
@@ -583,16 +587,8 @@ impl Studio {
                         self.recovery_reply(&reply);
                     }
                     self.grid_history.response(reply["ok"] == true);
-                    match ticket {
-                        Some(remote::CommandTicket::Placement(id)) => {
-                            self.plugin_launches.edited(id, self.doc.as_deref(), &reply);
-                        }
-                        Some(remote::CommandTicket::TrackDrop(id)) => {
-                            if reply["ok"] != true || reply["result"]["changed"] != true {
-                                self.canvas.reject_track_drop(id);
-                            }
-                        }
-                        None => {}
+                    if let Some(id) = ticket.and_then(|t| t.placement) {
+                        self.plugin_launches.edited(id, self.doc.as_deref(), &reply);
                     }
                     if op == "new_from_template" {
                         self.template_reply(&reply);
@@ -651,7 +647,10 @@ impl Studio {
                         continue;
                     }
                     self.error = reply["ok"] != true;
-                    self.notice = if self.error {
+                    self.notice = if self.error && op == "set_plugin_paths" {
+                        plugins::folder_error(reply["error"].as_str().unwrap_or("Operation failed"))
+                            .into_owned()
+                    } else if self.error {
                         devices::error_text(
                             self.settings.zh,
                             reply["error"].as_str().unwrap_or("Operation failed"),
@@ -673,7 +672,9 @@ impl Studio {
                         format!(
                             "{}  {}",
                             tr(self.settings.zh, "Recovered copy saved"),
-                            reply["result"]["path"].as_str().unwrap_or_default()
+                            widgets::UiPath::new(
+                                reply["result"]["path"].as_str().unwrap_or_default()
+                            )
                         )
                     } else {
                         String::new()
@@ -1096,11 +1097,12 @@ impl Studio {
                                     zh,
                                 },
                                 &self.settings.plugins,
+                                &mut self.desktop.mixer_layouts,
                                 |ui| {
                                     self.curves.automation_links(
                                         ui,
                                         zh,
-                                        &self.desktop,
+                                        &self.desktop.workspace,
                                         &self.extensions.hints,
                                         action,
                                     )

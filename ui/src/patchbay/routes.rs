@@ -7,7 +7,7 @@ use velto_protocol::{
     routing::{MAX_SENDS, SendRoute, Tap},
 };
 
-pub(super) const MASTER: &str = "@master";
+pub(crate) const MASTER: &str = "@master";
 
 pub(super) fn output(track: &Track) -> &str {
     track.output.as_deref().unwrap_or(MASTER)

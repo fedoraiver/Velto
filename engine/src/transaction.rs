@@ -49,6 +49,7 @@ fn decode(revision: u64, edits: Vec<Value>) -> Outcome<VecDeque<Command>> {
                         | "edit_clip"
                         | "edit_media"
                         | "edit_track"
+                        | "edit_network"
                         | "edit_routing"
                         | "edit_plugin_device"
                         | "edit_time_map"
@@ -116,6 +117,12 @@ impl Session {
                 || matches!(cmd, Command::SetParameter {address, ..} if address.starts_with("plugin:"))
         }) {
             return self.plugin_transaction(revision, queue, preview);
+        }
+        if queue.iter().any(|cmd| matches!(cmd, Command::EditNetwork{..})) {
+            if queue.len()==1 && publication.is_none() && let Some(Command::EditNetwork{network,..})=queue.pop_front() {
+                return self.edit_network(revision,network,preview);
+            }
+            return Err(invalid("Edit one mixer network separately."));
         }
         if queue
             .iter()

@@ -1,18 +1,21 @@
 //! Track points retain their own IDs, native ranges and project beat positions.
-use super::Editor;
+use super::{Editor, handoff::project_key};
 use crate::{
     Action, Desktop,
     actions::Hints,
     extensions::Extensions,
     layout::Panel,
-    mouse, tr,
+    mouse,
+    preview::{self, Until},
+    tr,
     widgets::{number, pointer_cancelled},
 };
 use egui::*;
 use serde_json::{Value, json};
+use std::sync::Arc;
 use velto_protocol::{
     BeatRange, Document, Project, Status, Track,
-    parameters::{Curve, Parameter},
+    parameters::{Curve, Parameter, Point},
 };
 
 impl Editor {
@@ -20,11 +23,11 @@ impl Editor {
         &mut self,
         ui: &mut Ui,
         zh: bool,
-        desktop: &Desktop,
+        workspace: &crate::layout::Workspace,
         hints: &Hints,
         action: &mut Option<Action>,
     ) {
-        let enabled = !desktop.workspace.disabled.contains(&Panel::Curves);
+        let enabled = !workspace.disabled.contains(&Panel::Curves);
         ui.label(tr(zh, "Automation"));
         for (key, label) in [
             (Parameter::Gain, "Gain curve"),
@@ -291,7 +294,9 @@ impl TrackPoints {
                 self.cancel();
                 self.write = false;
             }
-            let points = key.points(track);
+            let point_key = project_key(doc).with(("track points", &address));
+            let submitted = visible_points(ui.ctx(), doc, point_key, key.points(track));
+            let points = submitted.as_deref().unwrap_or_else(|| key.points(track));
             let occupied = points.iter().any(|p| BeatRange::same_beat(p.beat, beat));
             let mut at_playhead = false;
             let value = ui.horizontal_wrapped(|ui| {
@@ -319,7 +324,7 @@ impl TrackPoints {
                 if self.write {
                     self.touched = true;
                     if let Some(cmd) = record(
-                        ui, &mut self.take, doc.revision, &address, key, beat, value,
+                        ui, &mut self.take, doc, &address, key, beat, value,
                     ) {
                         request = Some(cmd);
                     }
@@ -328,7 +333,7 @@ impl TrackPoints {
                     mouse::local_hint(desktop, extensions, view, mouse::Target::Automation)
                 }).unwrap_or_default();
                 chart(
-                    ui, project, track, key, beat, &mut selected, desktop, height, zh, hint,
+                    ui, project, track, key, points, beat, &mut selected, desktop, height, zh, hint,
                 )
             }).inner;
             if let Some((beat, value)) = add.or_else(|| at_playhead.then_some((beat, value))) {
@@ -345,29 +350,64 @@ impl TrackPoints {
     }
 }
 
+fn displayed<T: Clone + Send + Sync + 'static>(ctx: &Context, doc: &Document, id: Id) -> Option<T> {
+    let (revision, value) = preview::get::<(u64, T)>(ctx, id)?;
+    if revision == doc.revision && doc.error.is_none() && doc.project.is_some() {
+        Some(value)
+    } else {
+        preview::clear(ctx, id);
+        None
+    }
+}
+
+fn visible_points(ctx: &Context, doc: &Document, id: Id, points: &[Point]) -> Option<Arc<[Point]>> {
+    let (point_id, visible) = displayed::<(String, Arc<[Point]>)>(ctx, doc, id)?;
+    if points.len() != visible.len() || !points.iter().any(|p| p.id == point_id) {
+        preview::clear(ctx, id);
+        return None;
+    };
+    Some(visible)
+}
+
 fn record(
     ui: &mut Ui,
     pending: &mut Option<Gesture>,
-    revision: u64,
+    doc: &Document,
     address: &str,
     key: Parameter,
     beat: f64,
     value: f64,
 ) -> Option<Value> {
+    let id = project_key(doc).with(("write", address));
     let mut take = pending.take();
     let mut next = take
         .as_ref()
         .and_then(|g| g.0.last())
-        .map_or(value, |p| p.1);
+        .map(|p| p.1)
+        .or_else(|| displayed(ui.ctx(), doc, id))
+        .unwrap_or(value);
     ui.spacing_mut().slider_width = (ui.available_width() - 58.).max(42.);
     let slider = ui.add(
         Slider::new(&mut next, key.range()?)
             .max_decimals(2)
             .update_while_editing(false),
     );
-    if !ui.is_enabled() || ui.input(pointer_cancelled) {
+    if !ui.is_enabled() || ui.input(pointer_cancelled) || doc.error.is_some() {
         return None;
     }
+    // Only the fader previews a take. The engine assigns any new point IDs.
+    let finish = |take: Gesture| {
+        let last = take.0.last()?.1;
+        let request = take.finish(doc.revision, address)?;
+        preview::stage(
+            ui.ctx(),
+            id,
+            &request,
+            Until::Document(doc.revision),
+            (doc.revision, last),
+        );
+        Some(request)
+    };
     // Only the original press can arm a drag. A revision change, cancellation
     // or target switch while held must not start a new take on the next frame.
     if slider.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
@@ -381,7 +421,7 @@ fn record(
         {
             let mut entry = Gesture::default();
             entry.sample(beat, next);
-            return entry.finish(revision, address);
+            return finish(entry);
         }
     }
     if slider.dragged() || slider.is_pointer_button_down_on() {
@@ -389,7 +429,7 @@ fn record(
         return None;
     }
     if slider.drag_stopped() || ui.input(|i| i.pointer.primary_released()) {
-        return take?.finish(revision, address);
+        return finish(take?);
     }
     None
 }
@@ -400,6 +440,7 @@ fn chart(
     project: &Project,
     track: &Track,
     key: Parameter,
+    points: &[Point],
     beat: f64,
     selected: &mut String,
     desktop: &Desktop,
@@ -409,7 +450,6 @@ fn chart(
 ) -> Option<(f64, f64)> {
     use crate::beat_grid::{Meter, Tick};
     let range = key.range()?;
-    let points = key.points(track);
     let address = key.address(&track.id);
     let theme = desktop.theme.for_panel(Panel::Curves);
     let settings = &desktop.curves;
@@ -542,7 +582,7 @@ fn point_editor(
     doc: &Document,
     lane: Id,
     address: &str,
-    points: &[velto_protocol::parameters::Point],
+    points: &[Point],
     mut selected: String,
     zh: bool,
 ) -> Option<Value> {
@@ -550,8 +590,7 @@ fn point_editor(
     let end = doc.project.as_ref()?.beats();
     let key = points.first()?.parameter;
     let range = key.range()?;
-    let mut request = None;
-    let label = |p: &velto_protocol::parameters::Point| format!("{:.3} → {:.2}", p.beat, p.value);
+    let label = |p: &Point| format!("{:.3} → {:.2}", p.beat, p.value);
     let current = points.iter().find(|p| p.id == selected).unwrap();
     ComboBox::from_id_salt("point")
         .selected_text(label(current))
@@ -562,13 +601,16 @@ fn point_editor(
             }
         });
     ui.data_mut(|d| d.insert_temp(lane, selected.clone()));
-    let point = points.iter().find(|p| p.id == selected).unwrap();
+    let index = points.iter().position(|p| p.id == selected)?;
+    let point = &points[index];
+    let mut next = point.clone();
     let mut edit = json!({"op":"edit_automation","revision":doc.revision,"address":address,"action":"update","point_id":point.id});
     ui.push_id((lane, &point.id, doc.revision), |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(t("Beat"));
             if let Some(v) = number(ui, point.beat, 0.0..=end, 0.05, 4, "") {
                 edit["beat"] = json!(v);
+                next.beat = v;
             }
             ui.label(t("Value"));
             if let Some(v) = number(
@@ -580,6 +622,7 @@ fn point_editor(
                 "",
             ) {
                 edit["value"] = json!(v);
+                next.value = v;
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -588,6 +631,7 @@ fn point_editor(
                     && point.curve != curve
                 {
                     edit["curve"] = json!(curve);
+                    next.curve = curve;
                 }
             }
             if ui.small_button(t("Delete point")).clicked() {
@@ -595,15 +639,29 @@ fn point_editor(
             }
         });
     });
-    if edit["action"] == "delete"
-        || ["beat", "value", "curve"]
-            .iter()
-            .any(|k| edit.get(k).is_some())
-    {
-        request = Some(edit);
+    if edit["action"] == "delete" {
+        return Some(edit);
     }
-
-    request
+    if next == *point {
+        return None;
+    }
+    if !points
+        .iter()
+        .any(|p| p.id != next.id && BeatRange::same_beat(p.beat, next.beat))
+    {
+        let id = project_key(doc).with(("track points", address));
+        let mut visible = points.to_vec();
+        visible[index] = next;
+        visible.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+        preview::stage(
+            ui.ctx(),
+            id,
+            &edit,
+            Until::Document(doc.revision),
+            (doc.revision, (selected, Arc::<[Point]>::from(visible))),
+        );
+    }
+    Some(edit)
 }
 
 #[cfg(test)]
@@ -613,6 +671,7 @@ mod tests {
     #[test]
     fn write_fader_commits_observed_beats_only_on_release() {
         let ctx = Context::default();
+        let (doc, _) = crate::arrangement::tests::document();
         let start = pos2(50., 12.);
         let end = pos2(190., 12.);
         let pointer = |pos, pressed| {
@@ -637,10 +696,11 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
+                    ui.visuals_mut().handle_shape = egui::style::HandleShape::Circle;
                     command = record(
                         ui,
                         &mut pending,
-                        42,
+                        &doc,
                         "track:keys:pan",
                         Parameter::Pan,
                         beat,
@@ -649,17 +709,42 @@ mod tests {
                 },
             );
             output.textures_delta.clear();
-            command
+            let handle = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Circle(c) => Some(c.center.x),
+                    _ => None,
+                })
+                .expect("Missing write fader");
+            (command, handle)
         };
-        assert!(frame(0., vec![]).is_none());
-        assert!(frame(1., pointer(start, true)).is_none());
-        assert!(frame(1.5, vec![Event::PointerMoved(pos2(90., 12.))]).is_none());
-        assert!(frame(2.5, vec![Event::PointerMoved(end)]).is_none());
-        let command = frame(2.5, pointer(end, false)).unwrap();
+        let (command, original) = frame(0., vec![]);
+        assert!(command.is_none());
+        assert!(frame(1., pointer(start, true)).0.is_none());
+        assert!(
+            frame(1.5, vec![Event::PointerMoved(pos2(90., 12.))])
+                .0
+                .is_none()
+        );
+        let (command, dragged) = frame(2.5, vec![Event::PointerMoved(end)]);
+        assert!(command.is_none() && dragged > original);
+        let (command, released) = frame(2.5, pointer(end, false));
+        assert_eq!(released, dragged);
+        let command = command.unwrap();
         let edits = command["edits"].as_array().unwrap();
         assert!(edits.iter().any(|v| v["record_at"] == 1.5));
         assert!(edits.iter().any(|v| v["record_at"] == 2.5));
-        assert!(frame(3., vec![]).is_none());
+        let ticket = preview::dispatch(&ctx, Some(&command)).unwrap();
+        for _ in 0..12 {
+            assert_eq!(frame(3., vec![]), (None, dragged));
+        }
+        preview::reply(&ctx, ticket, &json!({"ok":false,"error":"Conflict"}));
+        assert_eq!(frame(3., vec![]), (None, original));
+        assert!(frame(3., pointer(start, true)).0.is_none());
+        assert!(frame(3., vec![Event::PointerGone]).0.is_none());
+        assert!(frame(3., pointer(start, false)).0.is_none());
+        assert_eq!(frame(3., vec![]), (None, original));
     }
 
     #[test]

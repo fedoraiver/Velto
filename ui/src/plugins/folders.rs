@@ -5,6 +5,22 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use velto_protocol::plugins::PluginFormat as Format;
 
+// Only these settings diagnostics end with a path supplied by the engine.
+pub(crate) fn folder_error(error: &str) -> std::borrow::Cow<'_, str> {
+    if let Some((reason, path)) = error.split_once(": ")
+        && matches!(
+            reason,
+            "Choose an absolute local plug-in folder"
+                | "Duplicate vst3 folder"
+                | "Duplicate vst2 folder"
+                | "Duplicate clap folder"
+        )
+    {
+        return format!("{reason}: {}", crate::widgets::UiPath::new(path)).into();
+    }
+    error.into()
+}
+
 fn format_label(format: Format) -> &'static str {
     match format {
         Format::Vst2 => "VST (VST2)",
@@ -48,7 +64,8 @@ impl Folder {
             };
             let display = crate::widgets::display_path(&self.path);
             ui.add(Label::new(display.clone()).truncate())
-                .on_hover_text(display);
+                .on_hover_text(display.clone())
+                .on_disabled_hover_text(display);
             remove
         })
         .inner
@@ -66,11 +83,16 @@ pub(super) struct Folders {
     saved: Option<Snapshot>,
     draft: Vec<Folder>,
     pub(super) stale: bool,
+    scan_denied: bool,
 }
 
 impl Folders {
     pub(super) fn available(&self) -> bool {
         self.saved.is_some()
+    }
+
+    pub(super) fn scan_blocked(&self) -> bool {
+        self.stale || self.scan_denied
     }
 
     fn changed(&self) -> bool {
@@ -90,9 +112,17 @@ impl Folders {
             }
             return;
         }
+        // The verified desktop needs the same grants to discover and to scan.
+        // A direct GUI without this field still goes through local confirmation.
+        if op == "list_plugins" {
+            self.scan_denied = reply["result"]["can_discover"] == false;
+        }
         let Ok(snapshot) = Snapshot::deserialize(&reply["result"]) else {
             if write || op == "list_plugins" {
-                *self = Self::default();
+                *self = Self {
+                    scan_denied: self.scan_denied,
+                    ..Self::default()
+                };
             }
             return;
         };
@@ -167,6 +197,9 @@ impl Folders {
     }
 
     pub(super) fn draw(&mut self, ui: &mut Ui, busy: bool, zh: bool) -> Option<Value> {
+        if self.scan_denied {
+            ui.weak(tr(zh, "Plug-in scanning is unavailable in this session."));
+        }
         self.saved.as_ref()?;
         let t = |s: &str| tr(zh, s);
         let mut request = None;
@@ -244,6 +277,43 @@ mod tests {
             "busy":false,"discovered":false,"error":null,"modules":[],
             "paths_version":version,"search_paths":paths
         }})
+    }
+
+    #[test]
+    fn ui_path_folders_preserve_raw_settings_and_only_format_known_errors() {
+        let raw = r"\\?\UNC\studio\processors\FX";
+        let friendly = if cfg!(windows) {
+            r"\\studio\processors\FX"
+        } else {
+            raw
+        };
+        let mut folders = Folders::default();
+        folders.receive("list_plugins", &catalog("v1", json!([])));
+        folders.add(Format::Clap, raw.into());
+        let ctx = Context::default();
+        for busy in [false, true] {
+            let out = ctx.run_ui(Default::default(), |ui| {
+                assert!(folders.draw(ui, busy, false).is_none());
+            });
+            assert!(
+                out.shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t)
+                if t.galley.text() == friendly))
+            );
+        }
+        assert_eq!(folders.save(false).unwrap()["paths"][0]["path"], raw);
+        for reason in [
+            "Duplicate clap folder",
+            "Choose an absolute local plug-in folder",
+        ] {
+            assert_eq!(
+                folder_error(&format!("{reason}: {raw}")),
+                format!("{reason}: {friendly}")
+            );
+        }
+        let other = format!("Literal: {raw}");
+        assert_eq!(folder_error(&other), other);
     }
 
     fn startup_page() -> Value {

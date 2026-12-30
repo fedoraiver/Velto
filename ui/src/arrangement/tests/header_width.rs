@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn track_header_gain_follows_the_address_while_the_document_is_pending() {
+    let mut h = Harness::new(false);
+    h.desktop.workspace.track_header_width = Some(360.);
+    let gain = crate::music_controls::Number::Track("track:keys:gain".into());
+    let command = gain.write(&h.ctx, &h.doc, -4.5);
+    let ticket = crate::preview::dispatch(&h.ctx, Some(&command)).unwrap();
+    for _ in 0..12 {
+        assert_eq!(h.frame(vec![]), None);
+        assert_eq!(h.labels.iter().filter(|(s, _)| s == "-4.5 dB").count(), 1);
+        assert_eq!(h.labels.iter().filter(|(s, _)| s == "0.0 dB").count(), 1);
+    }
+    crate::preview::reply(&h.ctx, ticket, &json!({"ok":false,"error":"conflict"}));
+    assert_eq!(h.frame(vec![]), None);
+    assert_eq!(h.labels.iter().filter(|(s, _)| s == "0.0 dB").count(), 2);
+}
+
+#[test]
 fn track_header_drag_owns_the_ruler_and_first_clip_until_release() {
     for (tool, y) in [(Tool::Select, 10.), (Tool::Erase, 53.), (Tool::Draw, 113.)] {
         let mut h = Harness::new(false);

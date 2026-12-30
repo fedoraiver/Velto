@@ -5,7 +5,7 @@ use crate::{
     preferences::{Desktop, click_input},
     remote::Event,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 const DIRECTORY: &str = if cfg!(windows) {
     r"C:\Example\History"
@@ -86,7 +86,7 @@ fn history_applies_all_limits_together_and_preserves_other_preferences() {
             "runtime_steps":null,"runtime_bytes":9007199254740993_u64,
             "persisted_steps":0,"persisted_bytes":4000,
             "git_commits":12,"git_bytes":u64::MAX,
-            "storage":"custom","directory":DIRECTORY,"future":true
+            "storage":"custom","directory":DIRECTORY
         })
     );
     let reloaded = Desktop::load(saved).unwrap();

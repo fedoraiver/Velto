@@ -2,6 +2,7 @@ use super::*;
 use egui::{
     Context, Event, FullOutput, Modifiers, PointerButton, Pos2, RawInput, Shape, ViewportId, pos2,
 };
+use velto_protocol::editor_surface::ScaleStatus;
 
 struct Rig {
     ctx: Context,
@@ -12,6 +13,10 @@ struct Rig {
     seen: BTreeMap<String, (Id, f32)>,
     closed: Vec<String>,
     dialog: bool,
+    metrics: Option<EditorMetrics>,
+    time: Option<f64>,
+    pixels: f32,
+    registered: Vec<String>,
 }
 
 impl Rig {
@@ -25,40 +30,66 @@ impl Rig {
             seen: BTreeMap::new(),
             closed: Vec::new(),
             dialog: false,
+            metrics: None,
+            time: None,
+            pixels: 1.,
+            registered: Vec::new(),
         }
     }
 
     fn frame(&mut self, events: Vec<Event>) -> FullOutput {
-        let mut output = self.ctx.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200., 800.))),
-                focused: true,
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                self.seen.clear();
-                let mut work = ui.new_child(UiBuilder::new().max_rect(self.work));
-                self.closed.extend(self.frames.show(
-                    &mut work,
-                    &mut self.layout,
-                    false,
-                    |ui, id, zoom| {
-                        assert_eq!(ui.ctx().viewport_id(), ViewportId::ROOT);
-                        assert!(self.seen.insert(id.to_owned(), (ui.id(), zoom)).is_none());
-                    },
-                ));
-                self.remaining = work.available_rect_before_wrap();
-                if self.dialog {
-                    egui::Window::new("Dialog")
-                        .fixed_pos(pos2(180., 180.))
-                        .show(ui.ctx(), |ui| {
-                            ui.set_min_size(vec2(320., 260.));
-                        });
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200., 800.))),
+            focused: true,
+            events,
+            time: self.time,
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(self.pixels);
+        let mut output = self.ctx.run_ui(input, |ui| {
+            self.seen.clear();
+            self.registered.clear();
+            let mut geometry = crate::wrapper::geometry::Geometry::default();
+            let mut work = ui.new_child(UiBuilder::new().max_rect(self.work));
+            self.closed.extend(self.frames.show(
+                &mut work,
+                &mut self.layout,
+                false,
+                |ui, id, zoom| {
+                    assert_eq!(ui.ctx().viewport_id(), ViewportId::ROOT);
+                    assert!(self.seen.insert(id.to_owned(), (ui.id(), zoom)).is_none());
+                    let metrics = self.metrics?;
+                    ui.horizontal_wrapped(|ui| {
+                        for _ in 0..5 {
+                            ui.allocate_space(vec2(118., 22.));
+                        }
+                    });
+                    let fit = NativeFit::measure(ui, metrics, zoom);
+                    if ui.is_enabled() && ui.is_visible() {
+                        crate::wrapper::native::show(ui, &mut geometry, id, zoom, fit);
+                    }
+                    Some(fit)
+                },
+            ));
+            for (id, surface) in geometry.finish(ui.ctx()) {
+                if surface.visible {
+                    self.registered.push(id);
                 }
-                crate::cursor::finish(ui.ctx(), &crate::cursor::Settings::default());
-            },
-        );
+            }
+            self.remaining = work.available_rect_before_wrap();
+            if self.dialog {
+                egui::Window::new("Dialog")
+                    .fixed_pos(pos2(180., 180.))
+                    .show(ui.ctx(), |ui| {
+                        ui.set_min_size(vec2(320., 260.));
+                    });
+            }
+            crate::cursor::finish(ui.ctx(), &crate::cursor::Settings::default());
+        });
         output.textures_delta.clear();
         assert_eq!(output.viewport_output.len(), 1);
         output
@@ -315,7 +346,6 @@ fn floating_native_frame_has_room_for_the_entire_client_after_toolbar_reflow() {
     use velto_protocol::editor_surface::{EditorMetrics, ScaleStatus};
     let mut r = Rig::new();
     r.frames.open("fx", "Editor");
-    let mut last = None;
     let mut actual = Vec2::ZERO;
     for _ in 0..6 {
         let mut input = RawInput {
@@ -329,7 +359,6 @@ fn floating_native_frame_has_room_for_the_entire_client_after_toolbar_reflow() {
             .native_pixels_per_point = Some(1.5);
         r.ctx
             .run_ui(input, |ui| {
-                let mut next = None;
                 r.frames.show(ui, &mut r.layout, false, |ui, _, zoom| {
                     ui.horizontal_wrapped(|ui| {
                         for _ in 0..5 {
@@ -344,11 +373,8 @@ fn floating_native_frame_has_room_for_the_entire_client_after_toolbar_reflow() {
                         scale_status: ScaleStatus::Applied,
                     };
                     actual = ui.available_size() * ui.ctx().pixels_per_point();
-                    next = Some(NativeFit::measure(ui, m, zoom));
+                    Some(NativeFit::measure(ui, m, zoom))
                 });
-                if let Some(next) = next {
-                    r.layout.fit_native("fx", &mut last, next);
-                }
             })
             .drop_without_applying_deltas();
     }
@@ -365,7 +391,6 @@ fn native_fit_uses_client_pixels_and_measured_controls_on_each_open() {
     let ctx = Context::default();
     let mut layout = Layout::default();
     layout.windows.insert("a".into(), Placement::default());
-    let mut last = None;
     for (pixels, width, height) in [(1., 780, 450), (1.5, 1252, 730), (2., 1560, 900)] {
         let mut input = RawInput::default();
         input
@@ -391,26 +416,24 @@ fn native_fit_uses_client_pixels_and_measured_controls_on_each_open() {
             let expected = vec2(width as f32, height as f32);
             let spare = inner * pixels - expected;
             assert!(spare.min_elem() >= 1. && spare.max_elem() < 4.);
-            assert!(layout.fit_native("a", &mut last, fit));
+            let mut sizing = Sizing::default();
+            let p = layout.windows.get_mut("a").unwrap();
+            p.zoom = 125;
+            sizing.update(&ctx, p, None, Some(fit));
             assert_eq!(layout.windows["a"].rect.size(), fit.size());
             let small = Rect::from_min_size(pos2(100., 20.), vec2(360., 240.));
             assert_eq!(layout.windows["a"].fit(small), small);
             let manual = Rect::from_min_size(pos2(80., 60.), vec2(500., 300.));
-            layout.windows.get_mut("a").unwrap().rect = manual;
-            assert!(!layout.fit_native("a", &mut last, fit));
+            let p = layout.windows.get_mut("a").unwrap();
+            let previous = p.rect;
+            p.rect = manual;
+            sizing.update(&ctx, p, Some(previous), Some(fit));
             assert_eq!(layout.windows["a"].rect, manual);
             // Closing drops the measurement, while the placement survives.
-            last = None;
-            assert!(layout.fit_native("a", &mut last, fit));
+            let mut sizing = Sizing::default();
+            sizing.update(&ctx, layout.windows.get_mut("a").unwrap(), None, Some(fit));
             assert_eq!(layout.windows["a"].rect.min, manual.min);
             assert_eq!(layout.windows["a"].rect.size(), fit.size());
-            let p = layout.windows.get_mut("a").unwrap();
-            p.dock = Some(Dock::Left);
-            p.rect = manual;
-            assert!(!layout.fit_native("a", &mut last, fit));
-            assert_eq!(layout.windows["a"].rect, manual);
-            assert!(last.is_none());
-            layout.windows.get_mut("a").unwrap().dock = None;
         })
         .drop_without_applying_deltas();
     }
@@ -439,4 +462,235 @@ fn bounded_layout_discards_invalid_keys_and_keeps_live_windows() {
     r.settle();
     assert!(r.layout.windows.contains_key("old-000") && r.layout.windows.contains_key("new"));
     assert_eq!(r.layout.windows.len(), MAX_WINDOWS);
+}
+
+fn client() -> EditorMetrics {
+    EditorMetrics {
+        width: 720,
+        height: 432,
+        dpi: 144,
+        scale: 1.,
+        scale_status: ScaleStatus::Applied,
+    }
+}
+
+#[test]
+fn wrapper_sizing_invalid_or_cancelled_handoff_cannot_resume_on_reopen() {
+    let mut r = Rig::new();
+    let origin = Rect::from_center_size(r.work.center(), vec2(300., 118.));
+    r.frames.open_from(
+        "fx",
+        "Editor",
+        origin,
+        EditorMetrics {
+            width: 0,
+            ..client()
+        },
+    );
+    r.frames.open_from("fx", "Editor", Rect::NOTHING, client());
+    assert!(r.frames.opened.is_empty() && r.frames.sizing.is_empty());
+    r.time = Some(2.);
+    r.metrics = Some(client());
+    r.frames.open_from("fx", "Editor", origin, client());
+    r.settle();
+    assert!(r.registered.is_empty());
+    r.frames.close("fx");
+    assert!(!r.frames.sizing.contains_key("fx"));
+    r.layout.windows.get_mut("fx").unwrap().rect = Placement::default().rect;
+    r.frames.open("fx", "Another editor");
+    r.settle();
+    assert_eq!(r.registered, ["fx"]);
+    assert_eq!(
+        r.layout.windows["fx"].rect.min,
+        Placement::default().rect.min
+    );
+}
+
+#[test]
+fn wrapper_sizing_expands_from_the_moved_placeholder_without_intermediate_slots() {
+    let mut r = Rig::new();
+    r.pixels = 1.5;
+    r.time = Some(2.);
+    let from = Rect::from_center_size(pos2(525., 366.), vec2(300., 116.));
+    r.frames.open("fx", "Pending");
+    r.frames.open_from("fx", "Effect", from, client());
+    r.frames.open("fx", "Effect on Keys");
+    let layer = r.frames.opened[0].layer();
+    let actual = |r: &Rig| r.ctx.memory(|m| m.area_rect(layer.id)).unwrap();
+    r.settle();
+    assert!(r.registered.is_empty());
+    assert!(actual(&r).center().distance(from.center()) < 2.);
+    assert_eq!(r.layout.windows["fx"].rect, Placement::default().rect);
+    r.time = Some(4.);
+    r.metrics = Some(client());
+    r.frame(vec![]);
+    let target = r.layout.windows["fx"].rect;
+    assert_eq!(target.center(), from.center());
+    assert!((490. ..=496.).contains(&target.width()), "{target:?}");
+    assert!(actual(&r).max.distance(from.max) < 2.);
+    assert!(r.registered.is_empty());
+    r.time = Some(4.1);
+    r.frame(vec![]);
+    let middle = actual(&r);
+    assert!(middle.center().distance(from.center()) < 2.);
+    assert!(middle.width() > from.width() && middle.width() < target.width());
+    assert_eq!(r.layout.windows["fx"].rect, target);
+    assert!(r.registered.is_empty());
+    assert!(r.seen.is_empty());
+    r.time = Some(4.21);
+    r.settle();
+    assert_eq!(r.registered, ["fx"]);
+    assert_eq!(r.layout.windows["fx"].rect, target);
+    assert!(actual(&r).max.distance(target.max) < 2.);
+    assert_eq!(r.frames.opened.len(), 1);
+}
+
+#[test]
+fn wrapper_sizing_skips_disabled_animation_and_clamps_without_losing_saved_zoom() {
+    for start_animated in [false, true] {
+        let mut r = Rig::new();
+        r.time = Some(7.);
+        r.pixels = 1.5;
+        r.metrics = Some(EditorMetrics {
+            width: 480,
+            height: 288,
+            dpi: 96,
+            scale_status: ScaleStatus::Unrequested,
+            ..client()
+        });
+        r.layout.windows.insert(
+            "fx".into(),
+            Placement {
+                zoom: 137,
+                ..Default::default()
+            },
+        );
+        let from = Rect::from_min_size(pos2(880., 610.), vec2(300., 112.));
+        r.frames.open_from("fx", "Effect", from, r.metrics.unwrap());
+        if start_animated {
+            r.settle();
+            assert!(r.registered.is_empty());
+        }
+        r.ctx.global_style_mut(|s| s.animation_time = 0.);
+        r.frame(vec![]);
+        let p = &r.layout.windows["fx"];
+        assert!((666. ..=672.).contains(&p.rect.width()), "{p:?}");
+        let layer = r.frames.opened[0].layer();
+        let shown = r.ctx.memory(|m| m.area_rect(layer.id)).unwrap();
+        assert!(shown.max.distance(r.work.max) < 2.);
+        assert!(shown.min.distance(p.fit(r.work).min) < 2.);
+        r.settle();
+        assert_eq!(r.seen["fx"].1, 1.37);
+        assert_eq!(r.registered, ["fx"]);
+        r.ctx.global_style_mut(|s| s.animation_time = 0.12);
+        r.frame(vec![]);
+        assert_eq!(r.registered, ["fx"]);
+    }
+}
+
+#[test]
+fn wrapper_sizing_docked_handoff_keeps_the_shared_extent_and_floating_placement() {
+    for edge in [Dock::Left, Dock::Right, Dock::Bottom] {
+        let mut r = Rig::new();
+        r.metrics = Some(client());
+        r.layout.windows.insert(
+            "fx".into(),
+            Placement {
+                dock: Some(edge),
+                zoom: 129,
+                ..Default::default()
+            },
+        );
+        r.layout.docks.insert(edge, 253);
+        let saved = r.layout.clone();
+        let dock = r.layout.loading_dock("fx", r.work).unwrap();
+        assert!(r.work.contains_rect(dock));
+        assert_eq!(dock.size().min_elem(), 253.);
+        assert!(r.layout.loading_dock("missing", r.work).is_none());
+        r.frames.open_from("fx", "Effect", dock, client());
+        r.settle();
+        assert_eq!(r.layout, saved);
+        assert_eq!(r.seen["fx"].1, 1.29);
+        assert!(!r.frames.sizing.contains_key("fx"));
+        assert!(
+            r.ctx
+                .memory(|m| m.area_rect(r.frames.opened[0].layer().id))
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn wrapper_sizing_corner_previews_continuously_and_commits_only_on_release() {
+    let mut r = Rig::new();
+    r.pixels = 1.5;
+    r.metrics = Some(client());
+    r.frames.open("fx", "Editor");
+    r.settle();
+    r.settle();
+    let body = r.seen["fx"].0;
+    let start = r.layout.windows["fx"].rect.right_bottom() - Vec2::splat(2.);
+    r.button(start, true);
+    let mut previews = Vec::new();
+    for delta in [vec2(42., 38.), vec2(82., 74.)] {
+        r.frame(vec![Event::PointerMoved(start + delta)]);
+        let output = r.frame(vec![]);
+        assert_eq!(r.layout.windows["fx"].zoom, 100);
+        assert_eq!(r.seen["fx"], (body, 1.));
+        let preview = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(t) => t.galley.text().strip_suffix('%')?.parse::<u16>().ok(),
+                _ => None,
+            })
+            .unwrap();
+        previews.push(preview);
+    }
+    assert!(
+        previews[0] > 100 && previews[1] > previews[0],
+        "{previews:?}"
+    );
+    assert!(!ZOOM.contains(&previews[1]));
+    r.button(start + vec2(82., 74.), false);
+    r.settle();
+    let chosen = r.layout.windows["fx"].clone();
+    assert_eq!(chosen.zoom, previews[1]);
+    let scale = f32::from(chosen.zoom) / 100.;
+    assert_eq!(r.seen["fx"], (body, scale));
+    let saved: Layout = serde_json::from_value(serde_json::to_value(&r.layout).unwrap()).unwrap();
+    assert_eq!(saved.windows["fx"], chosen);
+    for metrics in [
+        None,
+        Some(EditorMetrics {
+            width: 999,
+            scale: 1.25,
+            ..client()
+        }),
+        Some(EditorMetrics {
+            scale,
+            scale_status: ScaleStatus::Unsupported,
+            ..client()
+        }),
+        Some(EditorMetrics {
+            scale,
+            scale_status: ScaleStatus::Error,
+            ..client()
+        }),
+        Some(EditorMetrics {
+            width: 831,
+            height: 489,
+            scale,
+            ..client()
+        }),
+    ] {
+        r.metrics = metrics;
+        r.settle();
+        assert_eq!(r.layout.windows["fx"], chosen);
+        assert_eq!(r.seen["fx"], (body, scale));
+        assert_eq!(r.registered.is_empty(), metrics.is_none());
+    }
+    r.click_label(&format!("{}%", chosen.zoom));
+    r.click_label("150%");
+    assert_eq!(r.seen["fx"], (body, 1.5));
 }

@@ -1,4 +1,6 @@
 //! Preferences are local to the installation and never enter project history.
+mod cleanup;
+
 use crate::model::devices::AudioSettings;
 use crate::model::midi_ports::RememberedInput;
 use crate::{
@@ -65,8 +67,21 @@ pub(crate) fn capture_desktop_mouse(
     Ok(())
 }
 
-fn decode(text: &str) -> Result<Settings, String> {
-    let mut settings: Settings = serde_json::from_str(text).map_err(|e| {
+struct Decoded {
+    settings: Settings,
+    raw: Value,
+    cleaned: bool,
+    needs_desktop: bool,
+}
+
+fn decode(text: &str) -> Result<Decoded, String> {
+    let reader = velto_protocol::settings::Reader::default();
+    let mut raw = cleanup::parse(text)?;
+    let needs_desktop = match raw.get_mut("desktop") {
+        Some(desktop) => cleanup::desktop(&reader, desktop)?,
+        None => false,
+    };
+    let mut settings: Settings = reader.read(&mut raw).map_err(|e| {
         let reason = "Settings must be a JSON object with language set to 'en' or 'zh'";
         format!("{reason} ({e})")
     })?;
@@ -74,6 +89,9 @@ fn decode(text: &str) -> Result<Settings, String> {
         audio.validate()?;
     }
     settings.backups.unwrap_or_default().validate()?;
+    if let Some(recent) = settings.other.get("recent") {
+        Vec::<String>::deserialize(recent).map_err(|e| format!("Invalid recent paths: {e}"))?;
+    }
     if let Some(desktop) = settings.other.get_mut("desktop") {
         check_desktop(desktop)?;
         if let Some(value) = desktop.get("keymaps") {
@@ -97,8 +115,16 @@ fn decode(text: &str) -> Result<Settings, String> {
             settings.keymap_snapshot = Some(keymap_snapshot(&desktop["keys"]));
             settings.mouse_snapshot = Some(keymap_snapshot(&desktop["mouse_bindings"]));
         }
+        if reader.changed() && !needs_desktop {
+            cleanup::validate_bindings(desktop)?;
+        }
     }
-    Ok(settings)
+    Ok(Decoded {
+        settings,
+        raw,
+        cleaned: reader.changed(),
+        needs_desktop,
+    })
 }
 
 fn check_desktop(desktop: &Value) -> Result<(), String> {
@@ -119,7 +145,7 @@ fn check_desktop(desktop: &Value) -> Result<(), String> {
                 "directory"
                     if value
                         .as_str()
-                        .is_some_and(|s| std::path::Path::new(s).is_absolute()) => {}
+                        .is_some_and(|s| !s.contains('\0') && Path::new(s).is_absolute()) => {}
                 _ => return Err(format!("Invalid workspace history setting {key}.")),
             }
         }
@@ -148,7 +174,7 @@ fn check_desktop(desktop: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn encode(settings: &Settings) -> Result<String, String> {
+fn encode(settings: &impl Serialize) -> Result<String, String> {
     let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())? + "\n";
     if text.len() > 4 * 1024 * 1024 {
         return Err("Settings file exceeds 4 MiB".into());
@@ -205,6 +231,7 @@ pub struct SettingsStore {
     source: Option<String>,
     version: Option<String>,
     error: Option<String>,
+    cleanup_pending: bool,
     desktop_id: std::sync::OnceLock<u64>,
 }
 
@@ -219,6 +246,7 @@ impl SettingsStore {
             source: None,
             version: None,
             error: None,
+            cleanup_pending: false,
         }
     }
 
@@ -237,6 +265,7 @@ impl SettingsStore {
             source: None,
             version: None,
             error: None,
+            cleanup_pending: false,
         };
         store.load(initial);
         store
@@ -244,13 +273,18 @@ impl SettingsStore {
 
     fn load(&mut self, update: Result<String, String>) {
         self.desktop_id.take();
-        match update.and_then(|text| decode(&text).map(|settings| (text, settings))) {
-            Ok((text, settings)) => {
-                self.current = settings;
-                self.version = Some(format!("{:x}", Sha256::digest(text.as_bytes())));
-                self.source = Some(text);
-                self.error = None;
+        self.cleanup_pending = false;
+        match update.and_then(|mut text| {
+            let decoded = decode(&text)?;
+            if decoded.cleaned && !decoded.needs_desktop {
+                let cleaned = encode(&decoded.raw)?;
+                self.replace(&text, &cleaned)?;
+                text = cleaned;
             }
+            self.cleanup_pending = decoded.cleaned && decoded.needs_desktop;
+            Ok((text, decoded.settings))
+        }) {
+            Ok((text, settings)) => self.accept(text, settings),
             Err(error) => {
                 self.source = None;
                 self.version = None;
@@ -347,12 +381,16 @@ impl SettingsStore {
                 public[key] = v.clone();
             }
         }
-        json!({
+        let mut result = json!({
             "settings": public,
             "settings_version": self.version,
             "settings_file": self.path.to_string_lossy(),
             "settings_error": self.error,
-        })
+        });
+        if self.cleanup_pending {
+            result["settings_cleanup_pending"] = json!(true);
+        }
+        result
     }
 
     #[cfg(test)]
@@ -384,12 +422,32 @@ impl SettingsStore {
         plugin_folders: Option<crate::plugins::folders::Preferences>,
         midi_inputs: Option<Vec<RememberedInput>>,
     ) -> Result<(), String> {
-        let conflict = || "Settings changed on disk. Reload them and try again.".to_owned();
         let disk = read(&self.path)?;
-        let mut settings = decode(&disk)?;
+        let Decoded {
+            mut settings,
+            mut raw,
+            ..
+        } = decode(&disk)?;
         if self.source.as_ref() != Some(&disk) {
-            return Err(conflict());
+            return Err(CONFLICT.into());
         }
+        // An unrelated save must not commit cleanup that still needs the
+        // desktop's validation, even if it updates the same file version.
+        let pending = self.cleanup_pending && desktop.is_none();
+        if pending {
+            raw = cleanup::parse(&disk)?;
+        }
+        let writes = [
+            ("language", language.is_some()),
+            ("plugin_folders", plugin_folders.is_some()),
+            ("midi_inputs", midi_inputs.is_some()),
+            ("audio", audio.is_some()),
+            ("backups", backups.is_some()),
+            ("recent", paths.is_some()),
+            ("desktop", desktop.is_some()),
+            ("keymap_snapshot", desktop.is_some()),
+            ("mouse_snapshot", desktop.is_some()),
+        ];
         if let Some(language) = language {
             settings.language = language;
         }
@@ -430,31 +488,58 @@ impl SettingsStore {
             recent.truncate(10);
             settings.other.insert("recent".into(), json!(recent));
         }
-        let text = encode(&settings)?;
+        // Preserve sparse values in all untouched sections. Omitted optional
+        // fields in a section being replaced represent explicit removals.
+        let mut updated = serde_json::to_value(&settings).map_err(|e| e.to_string())?;
+        let fields = raw.as_object_mut().ok_or("Expected a settings object")?;
+        for (key, write) in writes {
+            if !write {
+                continue;
+            }
+            if let Some(value) = updated.get_mut(key) {
+                fields.insert(key.to_owned(), value.take());
+            } else {
+                fields.remove(key);
+            }
+        }
+        let text = encode(&raw)?;
         if disk == text {
             return Ok(());
         }
-        let temp = stage(&self.path, &text).map_err(|e| e.to_string())?;
+        let still_pending = pending && decode(&text)?.cleaned;
+        self.replace(&disk, &text)?;
+        self.cleanup_pending = still_pending;
+        self.accept(text, settings);
+        Ok(())
+    }
+
+    fn replace(&self, disk: &str, text: &str) -> Result<(), String> {
+        let temp = stage(&self.path, text).map_err(|e| e.to_string())?;
         crate::reload::replace(
             temp,
             &self.path,
             || {
                 if read(&self.path)? != disk {
-                    return Err(conflict());
+                    return Err(CONFLICT.to_owned());
                 }
                 Ok(())
             },
             |e| e.to_string(),
         )?;
-        self.watcher.saved(&text);
+        self.watcher.saved(text);
+        Ok(())
+    }
+
+    fn accept(&mut self, text: String, settings: Settings) {
         self.desktop_id.take();
         self.current = settings;
         self.version = Some(format!("{:x}", Sha256::digest(text.as_bytes())));
         self.source = Some(text);
         self.error = None;
-        Ok(())
     }
 }
+
+const CONFLICT: &str = "Settings changed on disk. Reload them and try again.";
 
 #[cfg(test)]
 mod tests {
@@ -527,6 +612,175 @@ mod tests {
         assert!(store.describe()["settings_error"].is_string());
         assert!(store.set_language(Lang::Zh).is_err());
         assert_eq!(read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn settings_cleanup_preserves_sparse_values_and_reopens_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut raw = json!({
+            "language":"zh", "editor":{"custom":{"old":1}},
+            "backups":{"enabled":false,"old":true},
+            "midi_inputs":[{"name":"test","targets":[],"reconnect":false,"old":9}],
+            "plugin_folders":{"scopes":{"user.scope":{"enabled":[],"custom":[],"old":{}}}},
+            "desktop":{
+                "history":{"runtime_steps":null,"old":false},
+                "keys":[],"mouse_bindings":[],
+                "piano_key_presets":{"My names":{"keys":[{"midi":60,"name":"C","old":false}],"old":0}}
+            }
+        });
+        fs::write(&path, raw.to_string()).unwrap();
+        let store = SettingsStore::open(path.clone());
+        assert!(
+            store.describe()["settings_error"].is_null(),
+            "{}",
+            store.describe()
+        );
+        for pointer in [
+            "/backups",
+            "/midi_inputs/0",
+            "/plugin_folders/scopes/user.scope",
+            "/desktop/history",
+            "/desktop/piano_key_presets/My names",
+            "/desktop/piano_key_presets/My names/keys/0",
+        ] {
+            raw.pointer_mut(pointer)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove("old");
+        }
+        let saved = read(&path).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&saved).unwrap(), raw);
+        assert_eq!(store.desktop(), Some(&raw["desktop"]));
+        assert_eq!(store.source.as_deref(), Some(saved.as_str()));
+        assert_eq!(
+            store.describe()["settings_version"],
+            format!("{:x}", Sha256::digest(&saved))
+        );
+        assert!(store.describe().get("settings_cleanup_pending").is_none());
+        drop(store);
+        // A clean, differently formatted document must not be rewritten.
+        fs::write(&path, raw.to_string()).unwrap();
+        let again = SettingsStore::open(path.clone());
+        assert_eq!(again.desktop(), Some(&raw["desktop"]));
+        assert_eq!(read(&path).unwrap(), raw.to_string());
+    }
+
+    #[test]
+    fn settings_cleanup_watcher_keeps_binding_arguments_and_private_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut store = SettingsStore::open(path.clone());
+        let mut original = json!({
+            "language":"zh","extensions":{"user.action":{"permissions":["custom"]}},
+            "desktop":{
+                "keys":[],"mouse_bindings":[],
+                "layers":[{"id":"stage","bindings":[{"key":"f8","command":"user.action",
+                    "when":"windowFocus","args":{"old":{"keep":true}}}]}],
+                "midi_bindings":[{"id":"test","source":{"port":format!("midi:in:{}", "a".repeat(64)),
+                    "channel":1,"kind":"cc","number":7},"target":{"kind":"action",
+                    "command":"user.action","args":{"old":1}}}]
+            }
+        });
+        let expected = original.clone();
+        for pointer in [
+            "/desktop/layers/0",
+            "/desktop/layers/0/bindings/0",
+            "/desktop/midi_bindings/0",
+            "/desktop/midi_bindings/0/source",
+            "/desktop/midi_bindings/0/target",
+        ] {
+            original.pointer_mut(pointer).unwrap()["old"] = json!(false);
+        }
+        fs::write(&path, original.to_string()).unwrap();
+        wait_for(&mut store, |s| {
+            s.language() == Lang::Zh || s.error.is_some()
+        });
+        assert!(store.error.is_none(), "{}", store.describe());
+        assert_eq!(
+            serde_json::from_str::<Value>(&read(&path).unwrap()).unwrap(),
+            expected
+        );
+        assert_eq!(store.desktop(), Some(&expected["desktop"]));
+        assert!(store.describe()["settings"].get("extensions").is_none());
+    }
+
+    #[test]
+    fn settings_cleanup_unrelated_save_does_not_commit_unvalidated_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut original = json!({
+            "language":"en","backups":{"keep":3,"old":false},
+            "desktop":{"theme":{"interface_animations":"wrong","old":1},
+                "history":{"old":23},"keys":[]}
+        });
+        fs::write(&path, original.to_string()).unwrap();
+        let mut store = SettingsStore::open(path.clone());
+        store.set_language(Lang::Zh).unwrap();
+        original["language"] = json!("zh");
+        assert_eq!(
+            serde_json::from_str::<Value>(&read(&path).unwrap()).unwrap(),
+            original
+        );
+        assert_eq!(store.describe()["settings_cleanup_pending"], true);
+        assert_eq!(store.desktop().unwrap()["history"], json!({}));
+    }
+
+    #[test]
+    fn settings_cleanup_waits_for_the_desktop_and_rechecks_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let original = json!({"language":"en","backups":{"keep":4,"old":true},
+            "desktop":{"theme":{"reduced_motion":true,"interface_animations":"off"},"keys":[]}});
+        fs::write(&path, original.to_string()).unwrap();
+        let mut store = SettingsStore::open(path.clone());
+        assert_eq!(store.describe()["settings_cleanup_pending"], true);
+        assert_eq!(read(&path).unwrap(), original.to_string());
+        let mut valid = original.clone();
+        valid["desktop"]["theme"]["interface_animations"] = json!(false);
+        fs::write(&path, valid.to_string()).unwrap();
+        let clean = json!({"theme":{"interface_animations":false},"keys":[]});
+        assert!(store.update(None, Some(clean.clone()), None, None).is_err());
+        assert_eq!(read(&path).unwrap(), valid.to_string());
+        store.load(Ok(valid.to_string()));
+        store.update(None, Some(clean.clone()), None, None).unwrap();
+        assert!(store.describe().get("settings_cleanup_pending").is_none());
+        assert_eq!(
+            serde_json::from_str::<Value>(&read(&path).unwrap()).unwrap(),
+            json!({"language":"en","backups":{"keep":4},"desktop":clean})
+        );
+        drop(store);
+        assert_eq!(SettingsStore::open(path).desktop(), Some(&clean));
+    }
+
+    #[test]
+    fn settings_cleanup_rejects_invalid_values_and_intervening_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut store = SettingsStore::open(path.clone());
+        for invalid in [
+            r#"{"language":"en","backups":{"keep":0,"old":1}}"#,
+            r#"{"language":"en","desktop":{"history":{"old":42,"storage":"custom"}}}"#,
+            r#"{"language":"en","desktop":{"keys":false,"history":{"old":1}}}"#,
+            r#"{"language":"en","backups":{"old":1},"desktop":null}"#,
+            r#"{"language":"en","backups":{"old":1},"language":"zh"}"#,
+            r#"{"language":"en","backups":{"old":1}"#,
+        ] {
+            fs::write(&path, invalid).unwrap();
+            store.load(read(&path));
+            assert!(store.error.is_some(), "{invalid}");
+            assert!(store.version().is_none());
+            assert_eq!(read(&path).unwrap(), invalid);
+        }
+        let stale = r#"{"language":"en","backups":{"old":1}}"#;
+        let latest = r#"{"language":"zh"}"#;
+        fs::write(&path, latest).unwrap();
+        store.load(Ok(stale.to_owned()));
+        assert!(store.error.as_deref().unwrap().contains("changed on disk"));
+        assert_eq!(read(&path).unwrap(), latest);
+        store.load(read(&path));
+        assert_eq!(store.language(), Lang::Zh);
     }
 
     #[test]

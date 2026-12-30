@@ -1,5 +1,5 @@
 //! Painted controls keep egui in charge of hit testing, focus and activation.
-use crate::theme::{Component, State, TextRole, Theme, pointer_state};
+use crate::theme::{Component, State, TextRole, Theme, close_colors, pointer_state};
 use egui::*;
 
 #[derive(Clone, Copy)]
@@ -88,11 +88,7 @@ pub(super) fn close(ui: &Ui, id: Id, rect: Rect, name: &str) -> Response {
     }
     if ui.is_rect_visible(rect) {
         let v = ui.visuals();
-        let (fill, ink) = match pointer_state(&r) {
-            Some(State::Pressed) => (Color32::from_rgb(165, 14, 30), Color32::WHITE),
-            Some(State::Hover) => (Color32::from_rgb(209, 25, 43), Color32::WHITE),
-            _ => (Color32::TRANSPARENT, v.text_color()),
-        };
+        let (fill, ink) = close_colors(pointer_state(&r), v.text_color());
         let focus = if r.enabled() && r.has_focus() {
             v.text_cursor.stroke
         } else {

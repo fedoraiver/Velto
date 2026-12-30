@@ -1,4 +1,4 @@
-use super::{number, tr, write_parameter};
+use crate::{music_controls::Number, patchbay::routes::destinations, preview, tr, widgets::number};
 use egui::*;
 use serde_json::{Value, json};
 use velto_protocol::{
@@ -7,19 +7,12 @@ use velto_protocol::{
     routing::{AUX_INPUT_BUSES, AUX_OUTPUT_BUSES, MAX_INSERT_FRAMES, MAX_INSERTS, MAX_SENDS, Tap},
 };
 
-use crate::patchbay::routes::destinations;
-
 type Layout<'a> = &'a dyn Fn(&str) -> Option<(usize, usize)>;
 
 fn bus_counts(device: &PluginDevice, layout: Layout<'_>) -> (usize, usize) {
     match device.format {
         PluginFormat::Clap => (1, 1),
-        PluginFormat::Vst2 => {
-            let (inputs, outputs) =
-                layout(&device.instance_id).unwrap_or((1, 1 + AUX_OUTPUT_BUSES));
-            (inputs.min(1), outputs)
-        }
-        PluginFormat::Vst3 => {
+        PluginFormat::Vst2 | PluginFormat::Vst3 => {
             layout(&device.instance_id).unwrap_or((1 + AUX_INPUT_BUSES, 1 + AUX_OUTPUT_BUSES))
         }
     }
@@ -31,6 +24,7 @@ fn target(
     current: Option<&str>,
     zh: bool,
     layout: Layout<'_>,
+    managed: &super::mixer::Managed,
 ) -> Option<String> {
     let mut result = None;
     let name = |t: &Track| format!("{} · {}", t.name, t.id);
@@ -51,17 +45,21 @@ fn target(
         .show_ui(ui, |ui| {
             for t in tracks {
                 let choices = std::iter::once((t.id.clone(), name(t))).chain(
-                    t.inserts.iter().flat_map(|slot| {
-                        let inputs = slot.device.as_ref().map_or(2, |d| bus_counts(d, layout).0);
-                        (1..inputs.min(1 + AUX_INPUT_BUSES)).map(move |bus| {
-                            let mut id = format!("{}:{}", t.id, slot.id);
-                            if bus > 1 {
-                                id.push_str(&format!(":{bus}"));
-                            }
-                            let label = key(&id);
-                            (id, label)
-                        })
-                    }),
+                    t.inserts
+                        .iter()
+                        .filter(|slot| !managed.instrument(&t.id, &slot.id))
+                        .flat_map(|slot| {
+                            let inputs =
+                                slot.device.as_ref().map_or(2, |d| bus_counts(d, layout).0);
+                            (1..inputs.min(1 + AUX_INPUT_BUSES)).map(move |bus| {
+                                let mut id = format!("{}:{}", t.id, slot.id);
+                                if bus > 1 {
+                                    id.push_str(&format!(":{bus}"));
+                                }
+                                let label = key(&id);
+                                (id, label)
+                            })
+                        }),
                 );
                 for (id, label) in choices {
                     let selected = current == Some(id.as_str());
@@ -186,7 +184,9 @@ fn editor(
 ) -> Option<Value> {
     let mut request = None;
     let text = |s: &str| tr(zh, s);
-    let destinations = destinations(p, track);
+    let managed = super::mixer::managed(ui.ctx(), doc);
+    let mut destinations = destinations(p, track);
+    destinations.retain(|t| !managed.internal.contains(&t.id));
     let has_outputs = track.inserts.iter().any(|s| s.device.is_some());
     if has_outputs
         || destinations
@@ -217,7 +217,7 @@ fn editor(
             if has_outputs && let Some(tap) = source(ui, track, &send.tap, zh, layout) {
                 request = Some(edit("send", "update", Some(&send.id), json!({"tap":tap})));
             }
-            if let Some(id) = target(ui, &destinations, Some(&send.target), zh, layout) {
+            if let Some(id) = target(ui, &destinations, Some(&send.target), zh, layout, &managed) {
                 request = Some(edit("send", "update", Some(&send.id), json!({"target":id})));
             }
             ui.horizontal_wrapped(|ui| {
@@ -241,8 +241,8 @@ fn editor(
                         json!({"tap":if pre {"pre"} else {"post"}}),
                     ));
                 }
-                if let Some(gain) = number(ui, send.gain_db.into(), -90.0..=12., 0.2, 2, " dB") {
-                    request = Some(write_parameter(doc, &send.address(track), json!(gain)));
+                if let Some(edit) = Number::Track(send.address(track)).number(ui, doc, 1.0, " dB") {
+                    request = Some(edit);
                 }
             });
         });
@@ -256,34 +256,56 @@ fn editor(
                 tap = next;
                 ui.data_mut(|d| d.insert_temp(key, tap.clone()));
             }
-            if let Some(id) = target(ui, &destinations, None, zh, layout) {
+            if let Some(id) = target(ui, &destinations, None, zh, layout, &managed) {
                 request = Some(edit("send", "add", None, json!({"target":id,"tap":tap})));
             }
         },
     );
     ui.separator();
     ui.small(text("Empty slots reserve latency and accept sidechains."));
+    let first_locked = track
+        .inserts
+        .first()
+        .is_some_and(|slot| managed.instrument(&track.id, &slot.id));
     for (i, slot) in track.inserts.iter().enumerate() {
         ui.push_id(("insert", &slot.id), |ui| {
+            if i == 0 && first_locked {
+                ui.label(format!("{} · {}", slot.id, text("Network instrument")));
+                return;
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.monospace(&slot.id);
                 if slot.device.is_some() {
                     ui.label(text("Plug-in device"));
                 }
-                if let Some(n) = number(
-                    ui,
-                    slot.latency_frames as f64,
-                    0.0..=MAX_INSERT_FRAMES as f64,
-                    1.,
-                    0,
-                    "",
-                ) {
-                    request = Some(edit(
+                let key = Id::new(("insert-latency", &doc.file, &p.id, &track.id, &slot.id));
+                let frames = match preview::get::<(u64, usize)>(ui.ctx(), key) {
+                    Some((revision, frames)) if doc.error.is_none() && revision == doc.revision => {
+                        frames
+                    }
+                    Some(_) => {
+                        preview::clear(ui.ctx(), key);
+                        slot.latency_frames
+                    }
+                    None => slot.latency_frames,
+                };
+                if let Some(n) =
+                    number(ui, frames as f64, 0.0..=MAX_INSERT_FRAMES as f64, 1., 0, "")
+                {
+                    let command = edit(
                         "insert",
                         "update",
                         Some(&slot.id),
                         json!({"latency_frames":n as usize}),
-                    ));
+                    );
+                    preview::stage(
+                        ui.ctx(),
+                        key,
+                        &command,
+                        preview::Until::Document(doc.revision),
+                        (doc.revision, n as usize),
+                    );
+                    request = Some(command);
                 }
                 ui.label(text("Insert latency (frames)"));
             });
@@ -292,7 +314,10 @@ fn editor(
             }
             ui.horizontal_wrapped(|ui| {
                 for (label, position) in [
-                    ("Earlier", i.checked_sub(1)),
+                    (
+                        "Earlier",
+                        i.checked_sub(1).filter(|&j| j > 0 || !first_locked),
+                    ),
                     ("Later", (i + 1 < track.inserts.len()).then_some(i + 1)),
                 ] {
                     if ui
@@ -340,17 +365,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vst2_routing_offers_output_sixteen_offline_and_caps_inputs_at_the_main_bus() {
+    fn vst2_routing_offers_all_offline_buses_and_only_reported_live_buses() {
         let device =
             PluginDevice::new(PluginFormat::Vst2, "fx".into(), "1234ABCD", None, false).unwrap();
-        assert_eq!(bus_counts(&device, &|_| None), (1, 16));
+        assert_eq!(bus_counts(&device, &|_| None), (4, 16));
         assert_eq!(bus_counts(&device, &|_| Some((0, 16))), (0, 16));
         assert_eq!(bus_counts(&device, &|_| Some((1, 3))), (1, 3));
-        assert_eq!(bus_counts(&device, &|_| Some((4, 16))), (1, 16));
+        assert_eq!(bus_counts(&device, &|_| Some((4, 16))), (4, 16));
     }
 
-    #[test]
-    fn mixer_editor_uses_public_edits_and_excludes_upstream_targets() {
+    fn document() -> Document {
         let track = |id: &str| {
             json!({
                 "id":id,"name":id,"sound":"sine","color":[10,20,30],"line":1,
@@ -363,34 +387,126 @@ mod tests {
         keys["sends"] = json!([{"id":"wet","target":"bus","tap":"post","gain_db":-4}]);
         keys["inserts"] =
             json!([{"id":"slot","latency_frames":0},{"id":"extra","latency_frames":10}]);
-        let doc: Document = serde_json::from_value(json!({
+        serde_json::from_value(json!({
             "file":"test.velto","revision":42,"source":"",
             "project":{"id":"test","id_persisted":false,"title":"Test","tempo":120.,"meter":[4,4],
                 "bars":1,"sections":[],"tracks":[input,keys,track("bus")]}
         }))
-        .unwrap();
+        .unwrap()
+    }
+
+    fn frame(ctx: &Context, doc: &Document, events: Vec<Event>) -> (FullOutput, Option<Value>) {
+        let mut request = None;
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(380., 700.))),
+                focused: true,
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let p = doc.project.as_ref().unwrap();
+                request = editor(ui, doc, p, &p.tracks[1], false, &|_| None);
+            },
+        );
+        output.textures_delta.clear();
+        (output, request)
+    }
+
+    fn pointer(pos: Pos2, pressed: bool) -> Vec<Event> {
+        vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            },
+        ]
+    }
+
+    #[test]
+    fn routing_numbers_survive_release_and_wait_for_their_document() {
+        for gain in [false, true] {
+            let ctx = Context::default();
+            let mut doc = document();
+            let field = |screen: &FullOutput| {
+                screen
+                    .shapes
+                    .iter()
+                    .find_map(|s| {
+                        let Shape::Text(t) = &s.shape else {
+                            return None;
+                        };
+                        let label = t.galley.text();
+                        // DragValue paints its number and suffix as separate atoms.
+                        let matches = if gain {
+                            label
+                                .trim_end_matches(" dB")
+                                .replace('−', "-")
+                                .parse::<f64>()
+                                .is_ok()
+                        } else {
+                            label.parse::<usize>().is_ok_and(|n| n > 0)
+                        };
+                        matches
+                            .then(|| (label.to_owned(), t.pos + t.galley.rect.center().to_vec2()))
+                    })
+                    .unwrap()
+            };
+            let idle = |doc: &Document, events| {
+                let (out, command) = frame(&ctx, doc, events);
+                assert_eq!(command, None);
+                field(&out)
+            };
+            let (old, at) = idle(&doc, vec![]);
+            idle(&doc, pointer(at, true));
+            idle(&doc, vec![Event::PointerMoved(at + vec2(12., 0.))]);
+            let to = at + vec2(28., 0.);
+            idle(&doc, vec![Event::PointerMoved(to)]);
+            let value = idle(&doc, vec![]).0;
+            assert_ne!(value, old);
+            let (release, command) = frame(&ctx, &doc, pointer(to, false));
+            assert_eq!(field(&release).0, value);
+            let request = command.unwrap();
+            let ticket = preview::dispatch(&ctx, Some(&request)).unwrap();
+            for _ in 0..12 {
+                assert_eq!(idle(&doc, vec![]).0, value);
+            }
+            if gain {
+                assert_eq!(request["op"], "set_parameter");
+                assert_eq!(request["address"], "send:keys:wet:gain");
+                preview::reply(&ctx, ticket, &json!({"ok":false,"code":"conflict"}));
+                assert_eq!(idle(&doc, vec![]).0, old);
+            } else {
+                let frames = value.parse::<usize>().unwrap();
+                assert_eq!(
+                    request,
+                    json!({"op":"edit_routing","revision":42,"track":"keys",
+                    "kind":"insert","id":"extra","action":"update","latency_frames":frames})
+                );
+                preview::reply(&ctx, ticket, &json!({"ok":true,"result":{"revision":43}}));
+                assert_eq!(idle(&doc, vec![]).0, value);
+                let slot = &mut doc.project.as_mut().unwrap().tracks[1].inserts[1];
+                assert_eq!(slot.latency_frames, 10);
+                slot.latency_frames = frames;
+                doc.revision += 1;
+                preview::document(&ctx, doc.revision);
+                assert_eq!(idle(&doc, vec![]).0, value);
+            }
+        }
+    }
+
+    #[test]
+    fn mixer_editor_uses_public_edits_and_excludes_upstream_targets() {
+        let doc = document();
         let p = doc.project.as_ref().unwrap();
         let keys = &p.tracks[1];
         let targets = destinations(p, keys);
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].id, "bus");
         let ctx = Context::default();
-        let frame = |events| {
-            let mut request = None;
-            let mut output = ctx.run_ui(
-                RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(380., 700.))),
-                    focused: true,
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    request = editor(ui, &doc, p, keys, false, &|_| None);
-                },
-            );
-            output.textures_delta.clear();
-            (output, request)
-        };
+        let frame = |events| frame(&ctx, &doc, events);
         let click = |label: &str| {
             let (screen, _) = frame(vec![]);
             let pos = screen
@@ -403,19 +519,8 @@ mod tests {
                     _ => None,
                 })
                 .unwrap_or_else(|| panic!("Missing {label}"));
-            let input = |pressed| {
-                vec![
-                    Event::PointerMoved(pos),
-                    Event::PointerButton {
-                        pos,
-                        pressed,
-                        button: PointerButton::Primary,
-                        modifiers: Modifiers::NONE,
-                    },
-                ]
-            };
-            assert!(frame(input(true)).1.is_none());
-            frame(input(false)).1.unwrap()
+            assert!(frame(pointer(pos, true)).1.is_none());
+            frame(pointer(pos, false)).1.unwrap()
         };
         assert_eq!(
             click("Post-fader"),

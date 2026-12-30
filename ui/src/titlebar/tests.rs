@@ -23,6 +23,17 @@ fn custom_window() -> Studio {
     studio
 }
 
+fn named_project(title: &str) -> Document {
+    serde_json::from_value(json!({
+        "file": "private/project.velto", "source": "", "revision": 3,
+        "project": {
+            "id": "demo", "id_persisted": true, "title": title,
+            "tempo": 120, "meter": [4, 4], "bars": 8, "sections": [], "tracks": []
+        }
+    }))
+    .unwrap()
+}
+
 fn control(ctx: &Context, key: &str) -> Option<Response> {
     ctx.read_response(Id::new("header").with(key))
 }
@@ -44,13 +55,13 @@ fn frame_at(
     size: Vec2,
     dpi: f32,
 ) -> FullOutput {
-    let doc = Document {
+    let doc = studio.doc.as_deref().cloned().unwrap_or_else(|| Document {
         file: "Project.veltopack".into(),
         source: String::new(),
         project: None,
         error: None,
         revision: 1,
-    };
+    });
     let mut input = RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
         focused: true,
@@ -146,7 +157,7 @@ fn narrow_and_wide_layouts_reserve_the_caption_and_resize_edges() {
                         Layout::left_to_right(Align::Center),
                     );
                     let menus = Geometry::menu_width(&bar, &theme, zh, true);
-                    let mut g = Geometry::new(
+                    let g = Geometry::new(
                         &bar,
                         &theme,
                         &prefs,
@@ -155,15 +166,18 @@ fn narrow_and_wide_layouts_reserve_the_caption_and_resize_edges() {
                         Some(menus),
                         Some("Build mismatch"),
                     );
-                    let slot = g.reserve_unsaved(left);
-                    assert_eq!(slot.width(), 20.);
-                    assert_eq!(slot.right(), g.minimize.left());
-                    assert!(g.settings.right() <= slot.left());
                     let caption = g.caption(rect.center().x, 10_000.);
-                    assert!(caption.width() > 20.);
+                    assert!(caption.width() > unsaved::WIDTH);
+                    assert_eq!(caption, g.drag);
+                    if left {
+                        assert_eq!(g.settings.right(), caption.left());
+                        assert_eq!(caption.right(), g.minimize.left());
+                    } else {
+                        assert_eq!(caption.right(), g.settings.left());
+                        assert_eq!(g.settings.right(), g.minimize.left());
+                    }
                     for r in [
-                        g.logo, g.warning, g.menus, g.settings, slot, g.minimize, g.maximize,
-                        g.close,
+                        g.logo, g.warning, g.menus, g.settings, g.minimize, g.maximize, g.close,
                     ] {
                         assert!(r.is_positive() && rect.contains_rect(r) && r.top() >= 4.);
                         assert!(r.right() <= caption.left() || r.left() >= caption.right());
@@ -187,14 +201,150 @@ fn narrow_and_wide_layouts_reserve_the_caption_and_resize_edges() {
 #[test]
 fn desktop_discovery_prefix_survives_unsaved_edits() {
     assert!(INITIAL_TITLE.starts_with("Velto · "));
-    let mut caption = Caption {
-        name: "Project",
-        path: "project.velto",
-        dirty: false,
-    };
+    let doc = named_project("Project");
+    let mut caption = Caption::new(&doc, "Sketch.veltopack", false);
     assert_eq!(caption.window_title(), "Velto · Project");
     caption.dirty = true;
     assert_eq!(caption.window_title(), "Velto · Project *");
+}
+
+#[test]
+fn caption_uses_one_basename_and_never_falls_back_to_the_working_copy() {
+    for path in [
+        "Sketch.veltopack",
+        "/home/studio/Sketch.veltopack",
+        r"\\?\C:\Projects\Sketch.veltopack",
+        r"\\?\UNC\studio\share/mixed\Sketch.veltopack",
+    ] {
+        let doc = named_project("Session");
+        assert_eq!(
+            Caption::new(&doc, path, false).file,
+            Some("Sketch.veltopack")
+        );
+        for title in ["", "   ", "Sketch.veltopack"] {
+            let doc = named_project(title);
+            let caption = Caption::new(&doc, path, false);
+            assert_eq!(caption.name, "Sketch.veltopack");
+            assert_eq!(caption.file, None);
+        }
+    }
+    let doc = named_project("");
+    let caption = Caption::new(&doc, crate::sessions::project_path(None, &doc), true);
+    assert_eq!(caption.name, "Velto");
+    assert_eq!(caption.file, None);
+    assert!(!caption.window_title().contains("project.velto"));
+}
+
+#[test]
+fn project_package_and_dot_share_a_centered_drag_target() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.);
+    let mut studio = custom_window();
+    studio.doc = Some(Box::new(named_project("First take")));
+    let path = r"\\?\C:\Projects\Sketch.veltopack";
+    studio
+        .collection
+        .set_package(json!({"path": path, "dirty": false}));
+    let mut run = |events| frame_at(&ctx, &mut studio, events, false, vec2(1360., 800.), 2.);
+    let out = run(vec![]);
+    let text_rect = |label: &str| {
+        let mut rects = out.shapes.iter().filter_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == label => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()))
+            }
+            _ => None,
+        });
+        let rect = rects.next().unwrap();
+        assert!(rects.next().is_none());
+        rect
+    };
+    let name = text_rect("First take");
+    let file = text_rect("Sketch.veltopack");
+    let dot = control(&ctx, "unsaved").unwrap().rect;
+    let project = control(&ctx, "project").unwrap().rect;
+    assert!(has_unsaved_dot(&out, false));
+    assert!(!has_text(&out, path) && !has_text(&out, "private/project.velto"));
+    assert!(name.right() < file.left() && file.right() <= dot.left() + 0.5);
+    let group = project.union(dot);
+    assert!((group.center().x - 680.).abs() < 0.5);
+    assert!(control(&ctx, "caption").unwrap().rect.contains_rect(group));
+    let tip = format!("First take\n{}\nUnsaved", widgets::display_path(path));
+    run(vec![Event::PointerMoved(file.center())]);
+    run(vec![]);
+    assert!(has_text(&run(vec![]), &tip));
+    for start in [name.center(), file.center(), dot.center()] {
+        let end = start + vec2(24., 0.);
+        assert!(window_actions(&run(pointer(start, true))).is_empty());
+        assert_eq!(
+            window_actions(&run(vec![Event::PointerMoved(end)])),
+            [ViewportCommand::StartDrag]
+        );
+        assert!(window_actions(&run(pointer(end, false))).is_empty());
+    }
+    assert_eq!(studio.collection.package["path"], path);
+    assert!(!studio.settings.open);
+}
+
+#[test]
+fn long_unicode_labels_elide_independently_before_the_unsaved_dot() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let mut studio = custom_window();
+    studio.desktop.titlebar.compact_menu = true;
+    let title = "Overture \u{1f3b5} ".repeat(16);
+    let file = format!("{}.veltopack", "Cafe\u{301}\u{65c5}\u{7a0b}".repeat(24));
+    studio.doc = Some(Box::new(named_project(&title)));
+    studio
+        .collection
+        .set_package(json!({"path": format!("home/{file}"), "dirty": true}));
+    let out = frame_at(&ctx, &mut studio, vec![], false, vec2(390., 540.), 1.5);
+    let drag = control(&ctx, "caption").unwrap().rect;
+    let dot = control(&ctx, "unsaved").unwrap().rect;
+    assert!(has_unsaved_dot(&out, false) && drag.contains_rect(dot));
+    for label in [&title, &file] {
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t)
+            if t.galley.text() == label && t.galley.elided
+                && t.pos.x >= drag.left() - 1.
+                && t.pos.x + t.galley.size().x <= dot.left() + 1.)));
+    }
+}
+
+#[test]
+fn status_bar_keeps_feedback_without_repeating_the_package() {
+    let ctx = Context::default();
+    let mut studio = custom_window();
+    let doc = named_project("First take");
+    studio
+        .collection
+        .set_package(json!({"path": "home/Sketch.veltopack", "dirty": true}));
+    let status = |studio: &mut Studio| {
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            ui.horizontal(|ui| studio.status_bar(ui, &doc, 8080));
+        });
+        output.textures_delta.clear();
+        assert!(has_text(&output, "Messages"));
+        assert!(has_text(&output, "127.0.0.1:8080"));
+        assert!(!has_text(&output, "Sketch.veltopack"));
+        assert!(!has_text(&output, "First take"));
+        output
+    };
+    status(&mut studio);
+    studio.state.export = Some(velto_protocol::ExportStatus {
+        path: "output.wav".into(),
+        frames: 4,
+        written: 1,
+        done: false,
+        error: None,
+    });
+    let progress = "Export audio  25%";
+    assert!(has_text(&status(&mut studio), progress));
+    studio.offline = Some("Disconnected".into());
+    let offline = status(&mut studio);
+    assert!(has_text(&offline, "Disconnected") && !has_text(&offline, progress));
+    studio.offline = None;
+    studio.state.export.as_mut().unwrap().done = true;
+    assert!(!has_text(&status(&mut studio), progress));
 }
 
 fn has_unsaved_dot(out: &FullOutput, zh: bool) -> bool {
@@ -268,7 +418,7 @@ fn unsaved_dot_has_a_fixed_noninteractive_slot_at_high_dpi() {
             frame_at(&ctx, studio, events, false, vec2(390., 540.), dpi)
         };
         let targets = || {
-            ["caption", "settings", "Minimize", "Maximize"]
+            ["caption", "settings", "Minimize", "Maximize", "project"]
                 .map(|key| control(&ctx, key).unwrap().rect)
         };
         studio.draft.dirty = false;
@@ -281,8 +431,11 @@ fn unsaved_dot_has_a_fixed_noninteractive_slot_at_high_dpi() {
         assert!(has_unsaved_dot(&dirty, zh));
         let dot = control(&ctx, "unsaved").unwrap();
         assert_eq!(dot.sense, Sense::hover());
-        assert_eq!(dot.rect.right(), before[2].left());
-        assert!(before[0].right() <= dot.rect.left() && before[1].right() <= dot.rect.left());
+        assert_eq!(dot.rect.width(), unsaved::WIDTH);
+        assert_eq!(dot.rect.left(), before[4].right());
+        assert!(before[0].contains_rect(before[4].union(dot.rect)));
+        assert!(dot.rect.right() <= before[1].left() || dot.rect.left() >= before[1].right());
+        assert!(dot.rect.right() <= before[2].left());
         let pos = dot.rect.center();
         let painted = |out: &FullOutput| {
             out.shapes
@@ -307,6 +460,33 @@ fn unsaved_dot_has_a_fixed_noninteractive_slot_at_high_dpi() {
             [ViewportCommand::Minimized(true)]
         );
     }
+}
+
+#[test]
+fn ui_path_caption_hover_includes_the_package_and_unsaved_marker() {
+    let ctx = Context::default();
+    ctx.global_style_mut(|style| {
+        style.animation_time = 0.;
+        style.interaction.tooltip_delay = 0.;
+    });
+    let mut studio = custom_window();
+    let raw = r"\\?\C:\Studio\Sketch.veltopack";
+    studio.collection.package = json!({"path":raw, "dirty":true});
+    frame(&ctx, &mut studio, vec![], false);
+    let pos = control(&ctx, "caption").unwrap().rect.center();
+    frame(&ctx, &mut studio, vec![Event::PointerMoved(pos)], false);
+    frame(&ctx, &mut studio, vec![], false);
+    let hover = frame(&ctx, &mut studio, vec![], false);
+    let shown = if cfg!(windows) {
+        r"C:\Studio\Sketch.veltopack"
+    } else {
+        raw
+    };
+    assert!(has_text(
+        &hover,
+        &format!("Sketch.veltopack\n{shown}\nUnsaved")
+    ));
+    assert_eq!(studio.collection.package["path"], raw);
 }
 
 #[test]
@@ -515,10 +695,13 @@ fn native_frame_keeps_settings_and_title_without_duplicate_caption_controls() {
             &out,
             ViewportCommand::Title("Velto · Project.veltopack *".into())
         ));
-        assert!(!has_text(&out, "Project.veltopack"));
+        assert!(has_text(&out, "Project.veltopack"));
         assert!(has_unsaved_dot(&out, false));
         let slot = control(&ctx, "unsaved").unwrap().rect;
-        assert_eq!(slot.left(), control(&ctx, "settings").unwrap().rect.right());
+        let project = control(&ctx, "project").unwrap();
+        assert_eq!(project.sense, Sense::hover());
+        assert_eq!(slot.left(), project.rect.right());
+        assert!(slot.right() < control(&ctx, "settings").unwrap().rect.left());
         assert!(has_text(&out, "General") && control(&ctx, "settings").is_some());
         for key in ["caption", "Minimize", "Maximize", "Restore"] {
             assert!(control(&ctx, key).is_none());

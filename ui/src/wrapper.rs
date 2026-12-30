@@ -3,6 +3,7 @@
 pub(crate) mod controls;
 pub(crate) mod frame;
 pub(crate) mod geometry;
+pub(crate) mod loading;
 mod native;
 #[cfg(test)]
 mod tests;
@@ -84,13 +85,13 @@ struct View {
     title: String,
     device: Option<PluginDevice>,
     controls: controls::Controls,
-    fit: Option<frame::NativeFit>,
     mode: Mode,
     open: bool,
     failure: Option<String>,
-    // One request awaiting a reply, the latest accepted target and the last
-    // target confirmed by a subsequent worker status are distinct.
+    // Only the newest ticket may establish a queued target. A later worker
+    // observation confirms that target before it can authorize focus.
     pending: Option<(u64, Placement)>,
+    last_placement: u64,
     queued: Option<Placement>,
     applied: Option<Placement>,
     confirmed: bool,
@@ -111,9 +112,6 @@ impl View {
     fn set_mode(&mut self, mode: Mode) {
         if !self.dismissing() {
             self.request = None;
-            if self.mode != mode {
-                self.fit = None;
-            }
             self.mode = mode;
         }
     }
@@ -181,7 +179,7 @@ impl View {
                 };
                 match send(cmd) {
                     Ok(ticket) => {
-                        if r.operation == Operation::Detach {
+                        if r.operation != Operation::Focus {
                             self.forget_placement();
                         }
                         self.request = Some(Request {
@@ -195,13 +193,34 @@ impl View {
             }
         }
         // Never overwrite an outstanding detach with the still visible frame.
-        if !self.dismissing()
-            && let Some(p) = self.desired(revision, surface)
-            && let Ok(ticket) = send(json!({"op":"place_plugin_editor","revision":revision,
-                "instance":id,"generation":self.generation,"surface":p.surface}))
+        if self.dismissing() || !self.open {
+            return;
+        }
+        let next = if let Some((_, pending)) = self.pending {
+            // Returning to the applied rectangle must also supersede a move
+            // or hide that may already be on the wire.
+            let target = self.target(revision, surface);
+            (pending != target).then_some(target)
+        } else {
+            self.desired(revision, surface)
+        };
+        let Some(p) = next else { return };
+        self.confirmed = false;
+        self.queued = None;
+        self.retry = None;
+        match send(json!({"op":"place_plugin_editor","revision":revision,
+            "instance":id,"generation":self.generation,"surface":p.surface}))
         {
-            self.pending = Some((ticket, p));
-            self.confirmed = false;
+            Ok(ticket) => {
+                self.last_placement = ticket;
+                self.pending = Some((ticket, p));
+            }
+            Err(_) => {
+                // Even if the pointer was released, retry the current geometry
+                // next frame. A reply to the displaced ticket is now obsolete.
+                self.forget_placement();
+                self.retry = Some(Instant::now());
+            }
         }
     }
 
@@ -259,15 +278,17 @@ impl View {
             }
             return false;
         }
+        if self.pending.is_some() || self.retry.is_some() {
+            return false;
+        }
         if closed {
             self.open = false;
-            self.fit = None;
             self.forget_placement();
             self.mode = Mode::Parameters;
             if !self.dismissing() {
                 self.request = None;
             }
-        } else if self.pending.is_none() && status["placement_pending"] == false {
+        } else if status["placement_pending"] == false {
             if let Some(error) = status["placement_error"].as_str() {
                 let restore_failed = self.queued.take().is_some_and(|p| p.surface.is_none());
                 if restore_failed {
@@ -308,6 +329,7 @@ impl View {
             visible: false,
             scroll_x: 0,
             scroll_y: 0,
+            occlusions: Default::default(),
             scale: 1.,
         };
         let surface = match self.mode {
@@ -330,6 +352,7 @@ impl View {
         if placement.surface.is_none()
             && self.failure.is_some()
             && self.request.is_none()
+            && self.retry.is_none()
             && latest.is_none()
         {
             return None;
@@ -368,7 +391,10 @@ impl View {
                 self.forget_placement();
             }
         } else if matches!(reply["code"].as_str(), Some("busy" | "conflict")) {
-            self.retry = Some(Instant::now() + Duration::from_millis(120));
+            // A superseded move could have reached the worker first. Neither
+            // the old queued target nor the last applied one is evidence now.
+            self.forget_placement();
+            self.retry = Some(Instant::now() + Duration::from_millis(16));
         } else {
             // Do not repeatedly send a placement the worker cannot support.
             self.forget_placement();
@@ -407,6 +433,7 @@ impl Wrapper {
         }
         let v = self.views.entry(instance.into()).or_default();
         if v.generation != generation || v.title.is_empty() {
+            self.frames.reset_native(instance);
             *v = View {
                 generation,
                 title: instance.to_owned(),
@@ -423,7 +450,7 @@ impl Wrapper {
             if v.mode != Mode::External {
                 v.mode = Mode::Native;
             }
-            v.fit = None;
+            self.frames.reset_native(instance);
             v.forget_placement();
             v.failure = None;
         }
@@ -520,7 +547,11 @@ impl Wrapper {
             {
                 v.mode = Mode::Parameters;
                 v.open = false;
+                v.forget_placement();
                 v.request = None;
+            }
+            if !v.open || v.mode != Mode::Native || v.dismissing() {
+                self.frames.reset_native(id);
             }
         }
         for id in removed {
@@ -564,11 +595,22 @@ impl Wrapper {
                 // otherwise invalidate it. Keep stale rows out of the host
                 // cache while still allowing other views to settle.
                 let superseded = |v: &View| {
-                    v.pending.is_some_and(|(sent, _)| sent > ticket)
+                    v.last_placement > ticket
+                        || v.pending.is_some()
+                        || v.retry.is_some()
                         || v.request
                             .is_some_and(|r| matches!(r.phase, Phase::Sent(sent) if sent > ticket))
                 };
-                if !self.views.values().any(superseded) {
+                if self.views.values().any(superseded) {
+                    // Keep valid metrics for other instances, including a
+                    // second editor waiting to become visible during a drag.
+                    let mut filtered = json!({"ok":true,"result":{"revision":revision}});
+                    filtered["result"]["editors"] = result["editors"].clone();
+                    if let Some(rows) = filtered["result"]["editors"].as_object_mut() {
+                        rows.retain(|id, _| !self.views.get(id).is_some_and(superseded));
+                        manager.observe_wrapper_editors(&filtered);
+                    }
+                } else {
                     manager.observe_wrapper_editors(reply);
                 }
                 self.views.retain(|id, v| {
@@ -599,21 +641,20 @@ impl Wrapper {
                     self.views.remove(&id);
                     return;
                 }
+                if self
+                    .poll
+                    .is_some_and(|(sent, _, hosts)| !hosts && sent < ticket)
+                {
+                    self.poll = None;
+                }
             } else if let Some((_, placement)) = view.pending.filter(|(t, _)| *t == ticket) {
-                if doc.is_some_and(|d| d.revision != placement.revision) {
+                if !doc.is_some_and(|d| d.revision == placement.revision) {
                     view.forget_placement();
                 } else {
                     view.acknowledge(id, ticket, reply);
                 }
             } else {
                 continue;
-            }
-            // Only a later status poll can confirm a new placement.
-            if self
-                .poll
-                .is_some_and(|(sent, _, hosts)| !hosts && sent < ticket)
-            {
-                self.poll = None;
             }
             if view.request.is_some() {
                 self.hosts = false;
@@ -637,6 +678,13 @@ impl Wrapper {
                 remote.wrapper(self.serial, cmd)?;
                 Ok(self.serial)
             });
+            if let Some(retry) = view.retry {
+                ctx.request_repaint_after(
+                    retry
+                        .saturating_duration_since(Instant::now())
+                        .max(Duration::from_millis(8)),
+                );
+            }
         }
         let now = Instant::now();
         if self.poll.is_none() && self.next.is_none_or(|t| now >= t) {
@@ -728,6 +776,7 @@ impl Studio {
         work: &mut Rect,
         doc: &Document,
     ) -> Option<Value> {
+        self.show_plugin_loading(ui, *work, doc);
         let wrapper = &mut self.wrapper;
         wrapper.geometry.begin();
         if wrapper.views.is_empty() {
@@ -743,18 +792,17 @@ impl Studio {
                 .id_salt("wrapper-workspace")
                 .max_rect(*work),
         );
-        let mut fits = Vec::new();
         let closed = wrapper.frames.show(
             &mut region,
             &mut self.desktop.wrapper_layout,
             zh,
             |ui, id, scale| {
                 let Some(view) = wrapper.views.get_mut(id) else {
-                    return;
+                    return None;
                 };
                 if view.dismissing() {
                     ui.spinner();
-                    return;
+                    return None;
                 }
                 if let Some(error) = &view.request_error {
                     ui.colored_label(
@@ -776,26 +824,7 @@ impl Studio {
                 });
                 if group["generation"] != view.generation {
                     ui.spinner();
-                    return;
-                }
-                let t = |s: &'static str| tr(zh, s);
-                let metrics = native::metrics(row);
-                if let Some(message) = &view.failure {
-                    ui.colored_label(
-                        ui.visuals().warn_fg_color,
-                        t("The editor needs a separate window."),
-                    )
-                    .on_hover_text(message);
-                } else if row["editor_supported"] == false {
-                    ui.weak(t("No native editor. Use the parameter controls."));
-                } else if view.mode == Mode::Native
-                    && view.open
-                    && let Some(hint) = native::hint(metrics, scale)
-                {
-                    ui.weak(t(hint));
-                }
-                if view.mode == Mode::Parameters {
-                    parameter_zoom(ui, scale);
+                    return None;
                 }
                 match view.controls.show(
                     ui,
@@ -806,6 +835,8 @@ impl Studio {
                     row,
                     zh,
                     view.mode,
+                    scale,
+                    view.failure.as_deref(),
                     &mut parameters,
                 ) {
                     Some(Intent::Command(cmd)) => request = Some(cmd),
@@ -814,7 +845,11 @@ impl Studio {
                             // This comes from an explicit button, never a restored layout.
                             ui.ctx().data_mut(|d| {
                                 d.insert_temp(
-                                    Id::new("velto-open-plugin"),
+                                    Id::new(if mode == Mode::External {
+                                        "velto-external-plugin"
+                                    } else {
+                                        "velto-open-plugin"
+                                    }),
                                     (doc.revision, id.to_string()),
                                 )
                             });
@@ -827,25 +862,23 @@ impl Studio {
                     }
                     None => {}
                 }
-                if view.mode == Mode::Native && view.open && ui.is_enabled() {
-                    let fit = metrics.map(|m| frame::NativeFit::measure(ui, m, scale));
-                    if let Some(fit) = fit {
-                        fits.push((id.to_owned(), fit));
-                    }
+                if view.mode != Mode::Native || !view.open {
+                    return None;
+                }
+                let Some(metrics) = native::metrics(row) else {
+                    ui.spinner();
+                    return None;
+                };
+                if let Some(hint) = native::hint(Some(metrics), scale) {
+                    ui.weak(tr(zh, hint));
+                }
+                let fit = frame::NativeFit::measure(ui, metrics, scale);
+                if ui.is_enabled() && ui.is_visible() {
                     native::show(ui, &mut wrapper.geometry, id, scale, fit);
                 }
+                Some(fit)
             },
         );
-        for (id, fit) in fits {
-            if let Some(view) = wrapper.views.get_mut(&id)
-                && self
-                    .desktop
-                    .wrapper_layout
-                    .fit_native(&id, &mut view.fit, fit)
-            {
-                ui.ctx().request_repaint();
-            }
-        }
         manager.parameters = parameters;
         *work = region.available_rect_before_wrap();
         for id in closed {

@@ -257,7 +257,7 @@ impl Studio {
             if self.desktop.workspace.disabled.contains(&Panel::Curves) {
                 return None;
             }
-            return self.curves.command(action, doc, &mut self.desktop.curves);
+            return self.curves.command(ctx, action, doc, &mut self.desktop.curves);
         }
         if let Some(p) = actions::panel(action) {
             if self.desktop.workspace.disabled.contains(&p) {
@@ -272,7 +272,12 @@ impl Studio {
             Play => return Some(json!({"op":if s.playing{"pause"}else{"play"}})),
             Stop => return Some(json!({"op":"stop"})),
             Loop => return Some(json!({"op":"loop","enabled":!s.looping})),
-            ResetLoopRange => return doc.project.as_ref().map(|_| actions::reset_loop_range()),
+            ResetLoopRange => {
+                doc.project.as_ref()?;
+                let command = actions::reset_loop_range();
+                crate::music_controls::stage_loop(ctx, doc, &command);
+                return Some(command);
+            }
             Click => return Some(json!({"op":"set_transport","metronome":!s.metronome})),
             Undo | Redo => {
                 return self.replay_history(action, rev, Origin::capture(ctx));
@@ -667,13 +672,9 @@ impl Studio {
                         widgets::text_field(ui, TextEdit::singleline(&mut self.file_id));
                         return;
                     }
-                    if widgets::text_field(
-                        ui,
-                        TextEdit::singleline(&mut self.file_path)
-                            .hint_text(format!("name.{ext}"))
-                            .desired_width(ui.available_width() - 88.),
-                    )
-                    .changed()
+                    let width = ui.available_width() - 88.;
+                    if widgets::path_field(ui, &mut self.file_path, format!("name.{ext}"), width)
+                        .changed()
                     {
                         self.collection.open.clear_grants();
                     }
@@ -809,43 +810,35 @@ impl Studio {
             .keyboard
             .recording_ui(ui, doc, &self.state, &self.settings.ports, zh);
         self.notifications.history(ui, &t, zh);
-        let warning = self.offline.is_some();
         let message = if let Some(label) = self.extensions.pending_label("main", zh) {
-            label
+            Some(label)
         } else if let Some(e) = &self.offline {
-            e.clone()
+            Some(e.clone())
         } else if let Some(status) = &self.state.export
             && !status.done
             && status.error.is_none()
         {
-            format!(
+            Some(format!(
                 "{}  {:.0}%",
                 tr(zh, "Export audio"),
                 100. * status.written as f64 / status.frames.max(1) as f64
-            )
+            ))
         } else {
-            self.collection
-                .project_path(doc)
-                .rsplit(['\\', '/'])
-                .next()
-                .unwrap_or_default()
-                .to_owned()
+            None
         };
-        let width = (ui.available_width() - 270.).max(60.);
-        ui.add_sized(
-            [width, 20.],
-            Label::new(RichText::new(&message).size(12.).color(if warning {
+        if let Some(message) = message {
+            let width = (ui.available_width() - 270.).max(60.);
+            let color = if self.offline.is_some() {
                 t.warning
             } else {
                 t.muted
-            }))
-            .truncate(),
-        )
-        .on_hover_text(widgets::display_path(if warning {
-            &message
-        } else {
-            self.collection.project_path(doc)
-        }));
+            };
+            ui.add_sized(
+                [width, 20.],
+                Label::new(RichText::new(&message).size(12.).color(color)).truncate(),
+            )
+            .on_hover_text(message);
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.colored_label(t.muted, format!("127.0.0.1:{port}"));
             ui.separator();

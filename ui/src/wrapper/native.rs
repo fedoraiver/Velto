@@ -25,23 +25,12 @@ pub(super) fn hint(metrics: Option<EditorMetrics>, scale: f32) -> Option<&'stati
     }
 }
 
-pub(super) fn show(
-    ui: &mut Ui,
-    geometry: &mut Geometry,
-    id: &str,
-    scale: f32,
-    fit: Option<NativeFit>,
-) {
+pub(super) fn show(ui: &mut Ui, geometry: &mut Geometry, id: &str, scale: f32, fit: NativeFit) {
     let available = ui.available_rect_before_wrap();
     if !available.is_positive() {
         return;
     }
-    let Some(size) = fit.map(NativeFit::client) else {
-        // The first placement may precede the first client measurement.
-        ui.allocate_rect(available, Sense::hover());
-        geometry.register(ui, id, available, scale);
-        return;
-    };
+    let size = fit.client();
     let mut register = |ui: &mut Ui| {
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         geometry.register(ui, id, rect, scale);
@@ -98,7 +87,7 @@ mod tests {
                     scale_status: ScaleStatus::Unsupported,
                 };
                 let fit = NativeFit::measure(ui, m, 1.25);
-                show(ui, &mut geometry, "fx", 1.25, Some(fit));
+                show(ui, &mut geometry, "fx", 1.25, fit);
                 last = geometry.finish(&ctx).remove("fx");
             })
             .drop_without_applying_deltas();

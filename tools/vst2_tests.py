@@ -66,7 +66,7 @@ def inspect_clients(cli, mcp):
         assert set(capabilities[capability]["formats"]) == {"vst2", "vst3", "clap"}
     hosts = capabilities["plugin_hosts"]
     v2 = hosts["formats"]["vst2"]
-    assert not v2["requires_bridge"] and v2["auxiliary_inputs"] == 0, v2
+    assert not v2["requires_bridge"] and v2["auxiliary_inputs"] == 3, v2
     assert v2["auxiliary_outputs"] == 15 and "save_state" in hosts["actions"], hosts
     assert capabilities["plugin_editor"]["auto_save"]["formats"] == ["vst3"]
     assert capabilities["plugin_devices"]["instrument_parts"]["outputs"] == 16

@@ -446,6 +446,62 @@ fn long_messages_flip_at_edges_and_clear_the_cursor_in_short_windows() {
 }
 
 #[test]
+fn ui_path_export_and_recovery_use_friendly_history_and_bubbles_but_raw_identity() {
+    use crate::remote::Event as Reply;
+    let mut studio = Studio::default();
+    let raw = r"\\?\UNC\studio\exports\mix.wav";
+    let normal = r"\\studio\exports\mix.wav";
+    let displayed = if cfg!(windows) { normal } else { raw };
+    let mut state = Status {
+        export: Some(velto_protocol::ExportStatus {
+            path: raw.into(),
+            frames: 1,
+            written: 1,
+            done: true,
+            error: None,
+        }),
+        ..Default::default()
+    };
+    let n = &mut studio.notifications;
+    n.export(&state, false);
+    n.export(&state, false);
+    assert_eq!(n.history.len(), 1);
+    assert_eq!(n.history[0].text, format!("Exported  ·  {displayed}"));
+    assert_eq!(n.last_export.as_ref().unwrap().0, raw);
+    let origin = Origin {
+        viewport: ViewportId::ROOT,
+        pointer: None,
+    };
+    n.advance(origin, true, Instant::now(), DEFAULT);
+    assert_eq!(n.visible[&origin.viewport].message.text, n.history[0].text);
+    state.export.as_mut().unwrap().path = normal.into();
+    n.export(&state, false);
+    assert_eq!(n.history.len(), 2);
+    n.advance(origin, true, Instant::now(), DEFAULT);
+
+    let recovered = r"\\?\C:\Projects\Recovered.veltopack";
+    let expected = if cfg!(windows) {
+        r"C:\Projects\Recovered.veltopack"
+    } else {
+        recovered
+    };
+    studio.receive_events([Reply::Response(
+        "recover_backup".into(),
+        json!({"ok":true,"result":{"path":recovered}}),
+        Some(origin),
+        None,
+    )]);
+    assert_eq!(studio.notice, format!("Recovered copy saved  {expected}"));
+    let n = &mut studio.notifications;
+    n.advance(origin, true, Instant::now(), DEFAULT);
+    assert_eq!(n.history[0].text, studio.notice);
+    assert_eq!(n.visible[&origin.viewport].message.text, studio.notice);
+    let literal = r"Unknown command: \\?\C:\not-a-path";
+    n.post(literal, true, None);
+    assert_eq!(n.history[0].text, literal);
+}
+
+#[test]
 fn progress_is_quiet_and_each_completion_is_reported_once() {
     let mut n = Notifications::default();
     let mut state = Status {

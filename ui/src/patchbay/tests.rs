@@ -1,4 +1,5 @@
 use super::*;
+use crate::preview;
 use serde_json::json;
 
 fn document() -> Document {
@@ -283,6 +284,111 @@ fn both_surfaces_draw_only_selected_inputs_and_output_then_commit_once() {
             }))
         );
         panel.idle(vec![]);
+    }
+}
+
+#[test]
+fn output_preview_replaces_the_old_wire_on_release_and_follows_the_track_across_panels() {
+    let mut panel = Panel::new(Surface::Arrangement);
+    panel.status.track = Some("kick".into());
+    let to = panel.input(3);
+    let last = panel.drag(0, to);
+    assert!(cables(&last).contains(&(panel.output(0), to)));
+    let (released, command) = panel.frame(pointer(to, false));
+    assert_eq!(
+        command,
+        Some(json!({
+            "op":"edit_track","action":"update","track":"kick","revision":42,"output":"room"
+        }))
+    );
+    let check = |p: &Panel, out: &FullOutput| {
+        assert_eq!(cables(out), [(p.output(0), p.input(3))]);
+        assert!(
+            !out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, Shape::Circle(c) if c.radius == 8.))
+        );
+        assert!(!DragAndDrop::has_payload_of_type::<Drag>(&p.ctx));
+    };
+    check(&panel, &released);
+    let ticket = preview::dispatch(&panel.ctx, command.as_ref()).unwrap();
+    for i in 0..12 {
+        if i == 4 {
+            panel.surface = Surface::Mixer;
+            panel.viewport = ViewportId::from_hash_of("detached");
+        }
+        if i == 8 {
+            preview::reply(
+                &panel.ctx,
+                ticket,
+                &json!({"ok":true,"result":{"revision":43}}),
+            );
+        }
+        let frame = panel.idle(vec![]);
+        check(&panel, &frame);
+        label(&frame, "Room");
+    }
+    let to = panel.input(3);
+    panel.drag(0, to);
+    check(&panel, &panel.idle(pointer(to, false)));
+    let kick = &mut panel.doc.project.as_mut().unwrap().tracks[0];
+    assert_eq!(output(kick), "bus");
+    kick.output = Some("room".into());
+    panel.doc.revision += 1;
+    preview::document(&panel.ctx, panel.doc.revision);
+    check(&panel, &panel.idle(vec![]));
+}
+
+#[test]
+fn output_preview_yields_to_rejection_conflict_and_invalid_endpoints() {
+    for reason in [
+        "unsent",
+        "rejected",
+        "unchanged",
+        "offline",
+        "conflict",
+        "missing",
+        "error",
+        "project",
+    ] {
+        let mut panel = Panel::new(Surface::Mixer);
+        panel.status.track = Some("kick".into());
+        let to = panel.input(5);
+        panel.drag(0, to);
+        let (release, request) = panel.frame(pointer(to, false));
+        assert_eq!(cables(&release), [(panel.output(0), to)]);
+        let command = request.unwrap();
+        if reason == "unsent" {
+            assert!(preview::dispatch(&panel.ctx, None).is_none());
+        } else {
+            let ticket = preview::dispatch(&panel.ctx, Some(&command)).unwrap();
+            assert_eq!(cables(&panel.idle(vec![])), [(panel.output(0), to)]);
+            match reason {
+                "rejected" => {
+                    preview::reply(&panel.ctx, ticket, &json!({"ok":false,"code":"conflict"}));
+                }
+                "unchanged" => {
+                    preview::reply(
+                        &panel.ctx,
+                        ticket,
+                        &json!({"ok":true,"result":{"revision":42}}),
+                    );
+                }
+                "offline" => preview::offline(&panel.ctx),
+                "conflict" => panel.doc.revision += 1,
+                "missing" => {
+                    panel.doc.project.as_mut().unwrap().tracks.pop();
+                }
+                "error" => panel.doc.error = Some("Invalid project".into()),
+                "project" => panel.doc.project.as_mut().unwrap().id = "another".into(),
+                _ => unreachable!(),
+            }
+        }
+        assert_eq!(
+            cables(&panel.idle(vec![])),
+            [(panel.output(0), panel.input(2))],
+            "{reason}"
+        );
     }
 }
 

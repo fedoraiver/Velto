@@ -1,8 +1,11 @@
 mod audition;
+mod feedback;
 mod hover;
 mod key_map;
 mod keys;
+mod pending;
 mod scale;
+use feedback::Feedback;
 use hover::NoteGrid;
 pub(super) use hover::NoteSurface;
 pub(crate) use key_map::Editor as KeyEditor;
@@ -24,26 +27,36 @@ pub(super) struct Selection {
     clip: String,
     ids: Vec<usize>,
     stable: Vec<String>,
-    placement: String,
+    placement: Option<Id>,
     range: Option<BeatRange>,
     boxed: bool,
 }
 
 impl Selection {
+    fn current(&self, doc: &Document, status: &Status) -> bool {
+        self.revision == doc.revision
+            && status.track.as_ref() == Some(&self.track)
+            && status.clip.as_ref() == Some(&self.clip)
+            && selected(doc, status).is_some_and(|(_, clip)| {
+                Some(pending::key(doc, clip)) == self.placement
+                    && self
+                        .ids
+                        .iter()
+                        .zip(&self.stable)
+                        .all(|(&index, id)| clip.notes.get(index).is_some_and(|n| n.id == *id))
+            })
+    }
+
     pub(super) fn range(&self, doc: &Document, status: &Status) -> Option<BeatRange> {
-        self.range.filter(|_| {
-            self.revision == doc.revision
-                && status.track.as_ref() == Some(&self.track)
-                && status.clip.as_ref() == Some(&self.clip)
-        })
+        self.range.filter(|_| self.current(doc, status))
     }
 
     pub(super) fn refresh(&mut self, doc: &Document, status: &Status) {
         if self.stable.is_empty() || doc.revision == self.revision {
             return;
         }
-        let Some((track, clip)) =
-            selected(doc, status).filter(|(_, clip)| clip.uid == self.placement)
+        let Some((track, clip)) = selected(doc, status)
+            .filter(|(_, clip)| Some(pending::key(doc, clip)) == self.placement)
         else {
             *self = Self::default();
             return;
@@ -59,26 +72,23 @@ impl Selection {
             .iter()
             .filter_map(|id| by_id.get(id.as_str()).copied())
             .collect();
-        self.set(doc.revision, track, clip, indices, self.boxed);
+        self.set(doc, track, clip, indices, self.boxed);
     }
     pub(super) fn indices(&self, doc: &Document, status: &Status) -> &[usize] {
-        if doc.revision == self.revision
-            && status.track.as_ref() == Some(&self.track)
-            && status.clip.as_ref() == Some(&self.clip)
-        {
+        if self.current(doc, status) {
             &self.ids
         } else {
             &[]
         }
     }
 
-    fn set(&mut self, revision: u64, track: &Track, clip: &Clip, ids: Vec<usize>, boxed: bool) {
+    fn set(&mut self, doc: &Document, track: &Track, clip: &Clip, ids: Vec<usize>, boxed: bool) {
         self.range = None;
         self.boxed = boxed && !ids.is_empty();
-        self.revision = revision;
+        self.revision = doc.revision;
         self.track.clone_from(&track.id);
         self.clip.clone_from(&clip.id);
-        self.placement.clone_from(&clip.uid);
+        self.placement = Some(pending::key(doc, clip));
         self.stable = ids.iter().map(|&i| clip.notes[i].id.clone()).collect();
         self.ids = ids;
     }
@@ -133,7 +143,7 @@ impl Canvas {
             self.piano_focus = true;
             let rows = Pitches::new(&self.piano_scale, track).rows;
             let ids = visible_indices(clip, &rows);
-            self.selection.set(doc.revision, track, clip, ids, false);
+            self.selection.set(doc, track, clip, ids, false);
         }
     }
 
@@ -180,8 +190,8 @@ impl Canvas {
         hints: &Hints,
     ) -> Option<Value> {
         self.clear_piano_hover();
-        self.note_surface = None;
-        let Some((track, clip)) = selected(doc, status).filter(|(_, c)| c.media.is_none()) else {
+        let previous_surface = self.note_surface.take();
+        let Some((track, source)) = selected(doc, status).filter(|(_, c)| c.media.is_none()) else {
             self.opened = None;
             self.selection = Selection::default();
             self.piano_focus = false;
@@ -197,6 +207,16 @@ impl Canvas {
             );
             return None;
         };
+        let pending = Self::pending_notes(ui.ctx(), doc, source);
+        let clip = pending.as_deref().unwrap_or(source);
+        let editable = pending.is_none() && doc.error.is_none();
+        if doc.error.is_some()
+            || previous_surface.is_some_and(|s| {
+                s.placement != pending::key(doc, source) || s.waiting != pending.is_some()
+            })
+        {
+            self.roll.cancel_row_input();
+        }
         let footer = lane_divider::velocity_height(ui, theme);
         let scale = self.piano_scale.clone();
         let pitches = Pitches::new(&scale, track);
@@ -255,47 +275,18 @@ impl Canvas {
                 .filter(|&i| rows.visible(clip.notes[i].midi))
                 .collect();
             self.selection
-                .set(doc.revision, track, clip, visible, self.selection.boxed);
+                .set(doc, track, clip, visible, self.selection.boxed);
         }
         let t = Timeline { timeline, pitches };
         let mut piano_input =
             audition::pointer(ui, &t, clip, self.tool, self.gestures.audition_edits);
-        self.observe_piano(&t, doc, track, clip);
         let ids = self.selection.indices(doc, status);
-        let overlay = self
-            .piano_overlay
-            .as_ref()
-            .filter(|(r, _)| *r == doc.revision)
-            .map_or(&[][..], |(_, marks)| marks.as_slice());
         self.curve_ruler = Some(t.curve_ruler(clip.start));
-        draw(
-            &t,
-            doc.project.as_ref()?,
-            (track, clip),
-            if self.selection.boxed { ids } else { &[] },
-            theme,
-            overlay,
-        );
-        let mut result = t.transport(clip.start, status, theme);
-        let drag = t.gesture.filter(|g| g.drag && !g.commit);
-        if let Some(pos) = drag.map(|g| g.origin).or(t.hover) {
-            let kind = match hit(&t, clip, pos) {
-                Target::Note(_, Part::Velocity) => Some(Kind::Velocity),
-                Target::Note(..) if self.tool == Tool::Erase => Some(Kind::Eraser),
-                Target::Note(_, Part::Length) => Some(Kind::Stretch),
-                Target::Note(..) => Some(Kind::Move),
-                Target::Space => Some(self.tool.cursor()),
-                Target::Key(midi) => {
-                    cursor::mark(ui, keys::rect(&t, midi), Kind::Audition);
-                    None
-                }
-                Target::VelocityLane => Some(Kind::Select),
-                Target::None => None,
-            };
-            if let Some(kind) = kind {
-                cursor::mark(ui, t.view, kind);
-            }
-        }
+        let mut result = None;
+        let mut feedback = None;
+        let mut released = None;
+        let mut added = None;
+        let mut clipboard = None;
         let click = t
             .gesture
             .filter(|g| g.commit && !g.drag)
@@ -354,7 +345,7 @@ impl Canvas {
                             indices.insert(0, index);
                         }
                         self.selection.set(
-                            doc.revision,
+                            doc,
                             track,
                             clip,
                             indices,
@@ -366,12 +357,10 @@ impl Canvas {
                         } else {
                             indices = vec![index];
                         }
-                        if g.drag || part == Part::Velocity {
+                        // A second drag cannot compute group deltas against unconfirmed notes.
+                        if editable && (g.drag || part == Part::Velocity) {
                             let copy =
                                 part == Part::Move && (g.modifiers.ctrl || g.modifiers.command);
-                            if copy && !g.commit {
-                                cursor::mark(ui, t.view, Kind::Copy);
-                            }
                             let mut request = note_request(
                                 doc.revision,
                                 if copy { "duplicate" } else { "update" },
@@ -379,14 +368,31 @@ impl Canvas {
                                 clip,
                                 &indices,
                             );
-                            let preview = DragPreview::new(theme, zh, self.gestures.note_drag);
-                            let changed =
-                                preview_change(&t, clip, &indices, part, g, preview, &mut request);
+                            let (changed, notes) =
+                                preview_change(&t, clip, &indices, part, g, &mut request);
                             if let Some(input) = &mut piano_input {
                                 input.edit(&clip.notes[index], &request);
                             }
                             if changed && g.commit {
+                                let mut after = clip.clone();
+                                for (index, mut note) in indices.into_iter().zip(notes) {
+                                    if copy {
+                                        note.id.clear();
+                                        note.source_id.clear();
+                                        after.notes.push(note);
+                                    } else {
+                                        after.notes[index] = note;
+                                    }
+                                }
+                                released =
+                                    Some(pending::stage(ui.ctx(), doc, source, &request, after));
                                 result = Some(request);
+                            } else if !g.commit {
+                                feedback = Some(Feedback::Edit {
+                                    indices,
+                                    notes,
+                                    part,
+                                });
                             }
                         }
                         // A drag's anchor is local to this gesture. Never promote it
@@ -401,19 +407,18 @@ impl Canvas {
                         || (dispatch == Dispatch::Unbound && self.tool == Tool::Draw) =>
                 {
                     let note = create_note(&t, g.origin, g.point);
-                    if self.gestures.audition_edits && self.tool != Tool::Draw {
+                    if editable && self.gestures.audition_edits && self.tool != Tool::Draw {
                         let mut input =
                             crate::keyboard::PianoInput::new(ui, crate::layout::Panel::Piano);
                         input.notes.push(Some((note.midi, note.velocity)));
                         input.end = true;
                         piano_input = Some(input);
                     }
-                    if g.commit {
+                    if editable && g.commit {
                         self.selection = Selection::default();
-                        result = Some(add_note(doc.revision, track, clip, note));
-                    } else {
-                        ghost(&t, &note, theme);
-                        t.range_guides(theme, note.start, note.start + note.length);
+                        added = Some(note);
+                    } else if editable {
+                        feedback = Some(Feedback::Draw(note));
                     }
                 }
                 Target::Space | Target::VelocityLane if g.drag => {
@@ -424,14 +429,12 @@ impl Canvas {
                         start: clip.start + t.beat(marquee.left()),
                         end: clip.start + t.beat(marquee.right()),
                     };
-                    let p = t.p.with_clip_rect(bounds);
-                    theme.outline(&p, marquee, 0);
                     let mut indices = if g.modifiers.shift {
                         ids.iter().copied().collect()
                     } else {
                         HashSet::new()
                     };
-                    for (i, note) in clip.notes.iter().enumerate() {
+                    for (i, note) in clip.notes.iter().take(source.notes.len()).enumerate() {
                         if !t.pitches.rows.visible(note.midi) {
                             continue;
                         }
@@ -445,22 +448,21 @@ impl Canvas {
                         };
                         if selected {
                             indices.insert(i);
-                            ghost(&t, note, theme);
-                            if stems {
-                                stem(&t, note, theme.feedback(), true);
-                            }
                         }
-                    }
-                    if theme.canvas.guides && !g.commit {
-                        theme.readout(&p, bounds.clamp(g.point), format!("{} ×", indices.len()));
                     }
                     if g.commit {
                         let mut indices = Vec::from_iter(indices);
                         indices.sort_unstable();
-                        self.selection.set(doc.revision, track, clip, indices, true);
+                        self.selection.set(doc, track, clip, indices, true);
                         if !stems && !g.modifiers.shift && range.start < range.end {
                             self.selection.range = Some(range);
                         }
+                    } else {
+                        feedback = Some(Feedback::Marquee {
+                            indices,
+                            marquee,
+                            stems,
+                        });
                     }
                 }
                 Target::VelocityLane if g.commit => self.selection = Selection::default(),
@@ -483,11 +485,11 @@ impl Canvas {
             let indices = clip
                 .notes
                 .iter()
+                .take(source.notes.len())
                 .enumerate()
                 .filter_map(|(i, n)| (n.midi == midi).then_some(i))
                 .collect();
-            self.selection
-                .set(doc.revision, track, clip, indices, false);
+            self.selection.set(doc, track, clip, indices, false);
         }
         if let Some(pos) = t.menu {
             let target = hit(&t, clip, pos);
@@ -499,15 +501,10 @@ impl Canvas {
                     (Dispatch::Local | Dispatch::LegacyErase, Target::Note(index, _)) => {
                         result = Some(note_request(doc.revision, "delete", track, clip, &[index]));
                     }
-                    (Dispatch::Local, Target::Space) => {
+                    (Dispatch::Local, Target::Space) if editable => {
                         self.marquee = None;
                         self.selection = Selection::default();
-                        result = Some(add_note(
-                            doc.revision,
-                            track,
-                            clip,
-                            create_note(&t, pos, pos),
-                        ));
+                        added = Some(create_note(&t, pos, pos));
                     }
                     _ => (),
                 }
@@ -567,13 +564,8 @@ impl Canvas {
                                 result = Some(cmd);
                             }
                         }
-                        Target::Space if menu_item(ui, zh, "Add note", "") => {
-                            result = Some(add_note(
-                                doc.revision,
-                                track,
-                                clip,
-                                create_note(&t, pos, pos),
-                            ));
+                        Target::Space if editable && menu_item(ui, zh, "Add note", "") => {
+                            added = Some(create_note(&t, pos, pos));
                         }
                         _ => (),
                     }
@@ -591,10 +583,8 @@ impl Canvas {
                             )
                             .clicked()
                         {
-                            if action != Action::PasteNotes
-                                && let Some(surface) = &mut self.note_surface
-                            {
-                                surface.clipboard = menu_note;
+                            if action != Action::PasteNotes {
+                                clipboard = menu_note;
                             }
                             self.note_action = Some(action);
                             ui.close();
@@ -613,9 +603,72 @@ impl Canvas {
                 });
             }
         }
+        if let Some(note) = added {
+            let request = add_note(doc.revision, track, clip, &note);
+            let mut after = clip.clone();
+            after.notes.push(note);
+            released = Some(pending::stage(ui.ctx(), doc, source, &request, after));
+            result = Some(request);
+        }
+        let clip = released.as_deref().unwrap_or(clip);
+        self.observe_piano(
+            &t,
+            doc,
+            track,
+            clip,
+            released.is_some() || pending.is_some(),
+            clipboard,
+        );
+        let overlay = self
+            .piano_overlay
+            .as_ref()
+            .filter(|(r, _)| *r == doc.revision)
+            .map_or(&[][..], |(_, marks)| marks.as_slice());
+        let ids = self.selection.indices(doc, status);
+        draw(
+            &t,
+            doc.project.as_ref()?,
+            (track, clip),
+            if self.selection.boxed { ids } else { &[] },
+            theme,
+            overlay,
+        );
+        let transport = t.transport(clip.start, doc, status, theme);
+        if let Some(feedback) = feedback {
+            feedback.paint(
+                &t,
+                clip,
+                DragPreview::new(theme, zh, self.gestures.note_drag),
+            );
+        }
+        let drag = t.gesture.filter(|g| g.drag && !g.commit);
+        if let Some(pos) = drag.map(|g| g.origin).or(t.hover) {
+            let kind = match hit(&t, clip, pos) {
+                Target::Note(_, Part::Velocity) => Some(Kind::Velocity),
+                Target::Note(..) if self.tool == Tool::Erase => Some(Kind::Eraser),
+                Target::Note(_, Part::Length) => Some(Kind::Stretch),
+                Target::Note(_, Part::Move)
+                    if drag.is_some_and(|g| g.modifiers.ctrl || g.modifiers.command) =>
+                {
+                    Some(Kind::Copy)
+                }
+                Target::Note(..) => Some(Kind::Move),
+                Target::Space => Some(self.tool.cursor()),
+                Target::Key(midi) => {
+                    cursor::mark(ui, keys::rect(&t, midi), Kind::Audition);
+                    None
+                }
+                Target::VelocityLane => Some(Kind::Select),
+                Target::Pending => Some(Kind::Forbidden),
+                Target::None => None,
+            };
+            if let Some(kind) = kind {
+                cursor::mark(ui, t.view, kind);
+            }
+        }
         t.playhead(self.display_beat.unwrap_or(status.beat) - clip.start, theme);
         lane_divider::velocity(ui, t.view, t.body, footer, theme, zh);
-        result
+        result.or(transport)
     }
 }
 
@@ -676,6 +729,7 @@ enum Part {
 #[derive(Clone, Copy)]
 enum Target {
     Note(usize, Part),
+    Pending,
     VelocityLane,
     Key(u8),
     Space,
@@ -717,6 +771,7 @@ fn hit(t: &Timeline, clip: &Clip, pos: Pos2) -> Target {
             .notes
             .iter()
             .enumerate()
+            .rev()
             .filter(|(_, n)| {
                 if !t.pitches.rows.visible(n.midi) {
                     return false;
@@ -737,7 +792,13 @@ fn hit(t: &Timeline, clip: &Clip, pos: Pos2) -> Target {
                     Target::None
                 }
             },
-            |(i, _)| Target::Note(i, Part::Velocity),
+            |(i, n)| {
+                if n.id.is_empty() {
+                    Target::Pending
+                } else {
+                    Target::Note(i, Part::Velocity)
+                }
+            },
         );
     }
     if pos.x < t.body.left() {
@@ -763,7 +824,7 @@ fn create_note(t: &Timeline, start: Pos2, end: Pos2) -> Note {
     }
 }
 
-fn add_note(revision: u64, track: &Track, clip: &Clip, note: Note) -> Value {
+fn add_note(revision: u64, track: &Track, clip: &Clip, note: &Note) -> Value {
     let mut request = note_request(revision, "add", track, clip, &[]);
     request["start"] = json!(note.start);
     request["length"] = json!(note.length);
@@ -788,10 +849,8 @@ fn preview_change(
     indices: &[usize],
     part: Part,
     g: Gesture,
-    preview: DragPreview<'_>,
     request: &mut Value,
-) -> bool {
-    let theme = preview.theme;
+) -> (bool, Vec<Note>) {
     let anchor = &clip.notes[indices[0]];
     let dx = f64::from((g.point.x - g.origin.x) / t.scale);
     let mut dt = 0.;
@@ -826,9 +885,16 @@ fn preview_change(
         }
         dv = dv.clamp(1 - i16::from(n.velocity), 127 - i16::from(n.velocity));
     }
+    if dt.abs() <= 1e-8 {
+        dt = 0.;
+    }
+    if dl.abs() <= 1e-8 {
+        dl = 0.;
+    }
     let moved = |midi| t.pitches.shifted(midi, dr);
     let dp = i16::from(moved(anchor.midi)) - i16::from(anchor.midi);
     let mut mixed = false;
+    let mut notes = Vec::with_capacity(indices.len());
     for &i in indices {
         let mut n = clip.notes[i].clone();
         n.start += dt;
@@ -836,40 +902,16 @@ fn preview_change(
         n.midi = moved(n.midi);
         mixed |= i16::from(n.midi) - i16::from(clip.notes[i].midi) != dp;
         n.velocity = (i16::from(n.velocity) + dv) as u8;
-        if part == Part::Velocity {
-            stem(t, &n, theme.feedback(), true);
-        } else if !g.commit {
-            preview.source(t, note_rect(t, &clip.notes[i]), theme.radius.min(3));
-            ghost(t, &n, theme);
-        }
-    }
-    if part != Part::Velocity {
-        preview.range(
-            t,
-            anchor.start,
-            anchor.start + dt,
-            anchor.start + dt + anchor.length + dl,
-        );
-    } else if theme.canvas.guides && !g.commit {
-        let bounds = velocity_bounds(t);
-        let p = t.p.with_clip_rect(bounds);
-        let value = (i16::from(anchor.velocity) + dv) as u8;
-        let y = velocity_y(t, value);
-        p.hline(
-            bounds.x_range(),
-            y,
-            (1., theme.feedback().gamma_multiply(0.6)),
-        );
-        theme.readout(&p, bounds.clamp(g.point), value.to_string());
+        notes.push(n);
     }
     // Without an explicit start, duplicate defaults to placing notes after the selection.
-    if dt.abs() > 1e-8 || request["action"] == "duplicate" {
+    if dt != 0. || request["action"] == "duplicate" {
         request["start"] = json!(anchor.start + dt);
     }
     if dp != 0 {
         request["midi"] = json!(i16::from(anchor.midi) + dp);
     }
-    if dl.abs() > 1e-8 {
+    if dl != 0. {
         request["length"] = json!(anchor.length + dl);
     }
     if dv != 0 {
@@ -878,7 +920,7 @@ fn preview_change(
     if mixed && g.commit {
         *request = grouped_move(request, clip, indices, moved, dt);
     }
-    dt.abs() > 1e-8 || dp != 0 || mixed || dl.abs() > 1e-8 || dv != 0
+    (dt != 0. || dp != 0 || mixed || dl != 0. || dv != 0, notes)
 }
 
 // One edit_note moves every addressed occurrence by the same semitone delta.

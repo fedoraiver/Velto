@@ -2,6 +2,95 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub const MAX_OCCLUSIONS: usize = 8;
+
+/// Half-open edges in physical pixels, relative to the studio client origin.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Occlusion {
+    pub left: u16,
+    pub top: u16,
+    pub right: u16,
+    pub bottom: u16,
+}
+
+/// Keep placements copyable and bound the list even during decoding.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct Occlusions {
+    rects: [Occlusion; MAX_OCCLUSIONS],
+    len: u8,
+}
+
+impl Occlusions {
+    pub const EMPTY: Self = Self {
+        rects: [Occlusion {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        }; MAX_OCCLUSIONS],
+        len: 0,
+    };
+
+    pub fn as_slice(&self) -> &[Occlusion] {
+        &self.rects[..usize::from(self.len)]
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn push(&mut self, rect: Occlusion) -> Result<(), &'static str> {
+        if rect.left >= rect.right || rect.top >= rect.bottom {
+            return Err("Empty editor occlusion.");
+        }
+        let slot = self
+            .rects
+            .get_mut(usize::from(self.len))
+            .ok_or("Too many editor occlusions.")?;
+        *slot = rect;
+        self.len += 1;
+        Ok(())
+    }
+}
+
+impl Default for Occlusions {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+impl Serialize for Occlusions {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.as_slice().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Occlusions {
+    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        struct Rectangles;
+        impl<'de> serde::de::Visitor<'de> for Rectangles {
+            type Value = Occlusions;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "at most {MAX_OCCLUSIONS} editor occlusions")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut rects = Occlusions::EMPTY;
+                while let Some(rect) = seq.next_element()? {
+                    rects.push(rect).map_err(serde::de::Error::custom)?;
+                }
+                Ok(rects)
+            }
+        }
+        decoder.deserialize_seq(Rectangles)
+    }
+}
+
 /// Coordinates and sizes are physical pixels relative to the main client area.
 /// A hidden surface keeps the view alive. A null surface restores its own frame.
 #[derive(Debug, Copy, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -19,6 +108,10 @@ pub struct EditorSurface {
     pub scroll_y: u32,
     /// Wrapper zoom factor. The rectangle already includes desktop DPI scaling.
     pub scale: f32,
+    /// Exclude these rectangles inside the visible surface from painting and input.
+    #[serde(default, skip_serializing_if = "Occlusions::is_empty")]
+    #[schemars(with = "Vec<Occlusion>", length(max = MAX_OCCLUSIONS))]
+    pub occlusions: Occlusions,
 }
 
 impl EditorSurface {
@@ -34,6 +127,31 @@ impl EditorSurface {
             && self.scroll_y <= MAX_CLIENT
             && (!self.visible || (self.width > 0 && self.height > 0))
             && (0.25..=8.0).contains(&self.scale)
+            && self.occlusions.as_slice().iter().all(|rect| {
+                self.visible
+                    && i32::from(rect.left) >= self.x
+                    && i32::from(rect.top) >= self.y
+                    && i32::from(rect.right) <= self.x + self.width as i32
+                    && i32::from(rect.bottom) <= self.y + self.height as i32
+            })
+    }
+
+    /// Map a validated placement into the live editor client. The worker may
+    /// have clamped both the viewport size and scroll since the desktop drew it.
+    pub fn client_occlusions(
+        &self,
+        clip: (i32, i32, i32, i32),
+    ) -> impl Iterator<Item = (i32, i32, i32, i32)> + '_ {
+        let (left, top, right, bottom) = clip;
+        self.occlusions.as_slice().iter().filter_map(move |rect| {
+            let x = |edge| left.saturating_add(i32::from(edge).saturating_sub(self.x));
+            let y = |edge| top.saturating_add(i32::from(edge).saturating_sub(self.y));
+            let l = x(rect.left).max(left);
+            let t = y(rect.top).max(top);
+            let r = x(rect.right).min(right);
+            let b = y(rect.bottom).min(bottom);
+            (l < r && t < b).then_some((l, t, r, b))
+        })
     }
 }
 
@@ -73,6 +191,112 @@ impl EditorMetrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn covered() -> EditorSurface {
+        serde_json::from_value(json!({
+            "x": 120, "y": 60, "width": 300, "height": 180, "visible": true,
+            "scroll_x": 500, "scroll_y": 160, "scale": 1.5,
+            "occlusions": [
+                {"left": 120, "top": 60, "right": 180, "bottom": 130},
+                {"left": 165, "top": 100, "right": 240, "bottom": 160},
+                {"left": 380, "top": 190, "right": 420, "bottom": 240}
+            ]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn occlusions_are_bounded_on_the_wire_and_confined_to_the_visible_surface() {
+        let surface = covered();
+        assert!(surface.is_valid());
+        let mut value = serde_json::to_value(surface).unwrap();
+        assert_eq!(
+            serde_json::from_value::<EditorSurface>(value.clone()).unwrap(),
+            surface
+        );
+        assert!(
+            !EditorSurface {
+                visible: false,
+                ..surface
+            }
+            .is_valid()
+        );
+        assert!(!EditorSurface { x: 121, ..surface }.is_valid());
+        assert!(!EditorSurface { y: 61, ..surface }.is_valid());
+        assert!(
+            !EditorSurface {
+                width: 299,
+                ..surface
+            }
+            .is_valid()
+        );
+        assert!(
+            !EditorSurface {
+                height: 179,
+                ..surface
+            }
+            .is_valid()
+        );
+        let first = value["occlusions"][0].clone();
+        for (key, invalid) in [
+            ("left", -1),
+            ("bottom", 65536),
+            ("right", 120),
+            ("bottom", 59),
+            ("hwnd", 10),
+        ] {
+            let mut rect = first.clone();
+            rect[key] = invalid.into();
+            value["occlusions"] = json!([rect]);
+            assert!(
+                serde_json::from_value::<EditorSurface>(value.clone()).is_err(),
+                "{key}"
+            );
+        }
+        value["occlusions"] = json!(vec![first.clone(); MAX_OCCLUSIONS]);
+        let full = serde_json::from_value::<EditorSurface>(value.clone()).unwrap();
+        assert_eq!(full.occlusions.as_slice().len(), MAX_OCCLUSIONS);
+        value["occlusions"].as_array_mut().unwrap().push(first);
+        assert!(serde_json::from_value::<EditorSurface>(value).is_err());
+    }
+
+    #[test]
+    fn occlusions_follow_actual_scroll_and_shrink_with_the_live_client() {
+        let surface = covered();
+        let holes = |clip| surface.client_occlusions(clip).collect::<Vec<_>>();
+        assert_eq!(
+            holes((500, 160, 800, 340)),
+            [
+                (500, 160, 560, 230),
+                (545, 200, 620, 260),
+                (760, 290, 800, 340)
+            ]
+        );
+        // The new editor is smaller and can no longer scroll to (500, 160).
+        assert_eq!(
+            holes((15, 0, 100, 65)),
+            [(15, 0, 75, 65), (60, 40, 100, 65)]
+        );
+        assert!(holes((40, 10, 40, 80)).is_empty());
+        let clear = EditorSurface {
+            occlusions: Occlusions::EMPTY,
+            ..surface
+        };
+        assert_ne!(clear, surface);
+        assert!(
+            clear
+                .client_occlusions((500, 160, 800, 340))
+                .next()
+                .is_none()
+        );
+        assert!(
+            serde_json::to_value(clear)
+                .unwrap()
+                .get("occlusions")
+                .is_none()
+        );
+    }
 
     #[test]
     fn surface_has_no_window_or_process_authority() {
@@ -85,6 +309,7 @@ mod tests {
             scroll_x: 73,
             scroll_y: 49,
             scale: 1.5,
+            occlusions: Occlusions::EMPTY,
         };
         let mut value = serde_json::to_value(surface).unwrap();
         assert_eq!(
@@ -154,6 +379,7 @@ mod tests {
             scroll_x: 0,
             scroll_y: 0,
             scale: 1.0,
+            occlusions: Occlusions::EMPTY,
         };
         assert!(surface.is_valid());
         surface.visible = true;

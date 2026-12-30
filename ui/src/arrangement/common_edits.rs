@@ -75,14 +75,17 @@ impl Canvas {
             ui.close();
             return self.deselect_clip(doc, status);
         }
-        if status.loop_start > 0. || status.loop_end > 0. {
+        let (start, end) = crate::music_controls::loop_range(ui.ctx(), doc, status);
+        if start > 0. || end > 0. {
             if !enabled {
                 ui.weak(tr(zh, "Only a loop range is set. No clip is selected."));
             }
             let reset = Action::ResetLoopRange;
             let keys = mouse::ruler_hint(ui.ctx(), reset, hints.action(reset));
             if menu_item(ui, zh, reset.name(), keys) {
-                return Some(crate::actions::reset_loop_range());
+                let command = crate::actions::reset_loop_range();
+                crate::music_controls::stage_loop(ui.ctx(), doc, &command);
+                return Some(command);
             }
         }
         None

@@ -1,6 +1,6 @@
 use super::*;
 use crate::music_controls::{self, Controls, ShapeKind};
-use crate::{Action, Document, Status, Studio, layout::Panel, widgets};
+use crate::{Action, Document, Status, Studio, layout::Panel};
 use egui::*;
 
 impl Switch {
@@ -13,11 +13,20 @@ impl Switch {
     }
 }
 
-fn status(key: &str, doc: &Document, state: &Status, view: &Value) -> Option<String> {
+fn status(
+    ctx: &Context,
+    key: &str,
+    doc: &Document,
+    state: &Status,
+    view: &Value,
+) -> Option<String> {
     match key {
         "title" => Some(doc.project.as_ref()?.title.clone()),
         "beat" => Some(format!("{:.2}", state.beat)),
-        "tempo" => Some(format!("{:.2}", doc.project.as_ref()?.tempo)),
+        "tempo" => Some(format!(
+            "{:.2}",
+            Number::Tempo.display(ctx, doc, doc.project.as_ref()?.tempo)
+        )),
         "track" => state.track.clone(),
         "clip" => state.clip.clone(),
         _ => match &view[key] {
@@ -57,7 +66,7 @@ impl Control {
         label: &str,
         controls: &Controls<'_>,
     ) -> Option<Value> {
-        let Some(reading) = param.read(doc, state) else {
+        let Some(reading) = param.read(ui.ctx(), doc, state) else {
             ui.weak(tr(controls.zh, "Unavailable"))
                 .on_hover_text(param.name());
             return None;
@@ -67,7 +76,7 @@ impl Control {
         }
         let size = ui.available_size();
         let next = ui
-            .push_id((&doc.file, doc.revision, param.name()), |ui| {
+            .push_id(reading.binding, |ui| {
                 let plain = matches!(self.kind, Kind::Number(_));
                 if plain && !matches!(param, Number::Track(_)) {
                     ui.label(label);
@@ -77,14 +86,7 @@ impl Control {
                         .on_hover_text(param.name());
                 }
                 if plain {
-                    widgets::number(
-                        ui,
-                        reading.value,
-                        reading.range,
-                        f64::from(controls.sensitivity) * reading.speed,
-                        2,
-                        "",
-                    )
+                    reading.number(ui, f64::from(controls.sensitivity), "")
                 } else {
                     let kind = if matches!(self.kind, Kind::Knob(_)) {
                         ShapeKind::Knob
@@ -102,7 +104,7 @@ impl Control {
             })
             .inner;
         next.filter(|_| ui.is_enabled())
-            .map(|n| param.write(doc, n))
+            .map(|n| param.write(ui.ctx(), doc, n))
     }
 }
 
@@ -186,7 +188,7 @@ impl Studio {
                                             }
                                         }
                                         Kind::Status(key) => {
-                                            let value = status(key, doc, &self.state, view)
+                                            let value = status(ui.ctx(), key, doc, &self.state, view)
                                                 .unwrap_or_else(|| tr(zh, "Unavailable"));
                                             let text = format!("{label}   {value}");
                                             ui.add(Label::new(&text).truncate())

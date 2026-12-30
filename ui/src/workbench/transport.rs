@@ -239,12 +239,8 @@ impl Studio {
     fn loop_range(&self, ui: &mut Ui, doc: &Document) -> Option<Value> {
         let text = |key| tr(self.settings.zh, key);
         let beats = doc.project.as_ref()?.beats();
-        let start = self.state.loop_start;
-        let end = if self.state.loop_end == 0. {
-            beats
-        } else {
-            self.state.loop_end
-        };
+        let (start, end) = crate::music_controls::loop_range(ui.ctx(), doc, &self.state);
+        let end = if end == 0. { beats } else { end };
         let mut command = None;
         ui.strong(text("Loop range"));
         for (key, label, value, range) in [
@@ -272,6 +268,9 @@ impl Studio {
                 ui.close();
             }
         });
+        if let Some(request) = &command {
+            crate::music_controls::stage_loop(ui.ctx(), doc, request);
+        }
         command
     }
 
@@ -362,25 +361,16 @@ impl Studio {
                 }
             }
             Item::Tempo => {
-                let p = doc.project.as_ref()?;
-                let edit = ui
-                    .push_id(("tempo", &doc.file, doc.revision), |ui| {
-                        if !editable {
-                            ui.disable();
-                        }
-                        widgets::number(
+                return ui
+                    .add_enabled_ui(editable, |ui| {
+                        crate::music_controls::Number::Tempo.number(
                             ui,
-                            p.tempo,
-                            20.0..=400.,
-                            f64::from(self.desktop.sensitivity) * 0.25,
-                            2,
+                            doc,
+                            f64::from(self.desktop.sensitivity),
                             " BPM",
                         )
                     })
                     .inner;
-                if editable && let Some(tempo) = edit {
-                    return Some(json!({"op":"set_tempo","tempo":tempo,"revision":doc.revision}));
-                }
             }
             Item::Clock(at) => theme.timecode(ui, at),
             Item::Grid(label) => {

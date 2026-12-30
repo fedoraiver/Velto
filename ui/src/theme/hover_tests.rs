@@ -234,3 +234,187 @@ fn close_keeps_keyboard_focus_and_rejects_short_releases_outside() {
     };
     assert!(frame(&ctx, vec![activate], close_button).0.clicked());
 }
+
+fn title_fill(out: &FullOutput, pos: Pos2, side: f32) -> Option<Color32> {
+    fn find(shape: &Shape, pos: Pos2, side: f32) -> Option<Color32> {
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, pos, side)),
+            Shape::Rect(r)
+                if r.rect.contains(pos) && (r.rect.size() - Vec2::splat(side)).length() < 0.1 =>
+            {
+                Some(r.fill)
+            }
+            _ => None,
+        }
+    }
+    out.shapes
+        .iter()
+        .filter(|s| s.clip_rect.contains(pos))
+        .find_map(|s| find(&s.shape, pos, side))
+}
+
+#[test]
+fn window_title_buttons_in_messages_highlight_toggle_close_and_allow_dragging() {
+    let ctx = Context::default();
+    let mut theme = Theme {
+        interface_animations: false,
+        ..Theme::default()
+    };
+    theme.semantic.hover = Some(Color32::from_rgb(16, 113, 145));
+    theme.apply(&ctx);
+    let mut messages = crate::notifications::Notifications::default();
+    let mut draw = |events| {
+        frame(&ctx, events, |ui| {
+            messages.history(ui, &theme, false);
+            ui.response()
+        })
+        .1
+    };
+    let labels = |out: &FullOutput, label: &str| {
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let launcher = labels(&draw(vec![]), "Messages")[0];
+    draw(vec![Event::PointerMoved(launcher), button(launcher, true)]);
+    draw(vec![button(launcher, false)]);
+    draw(vec![]);
+    let idle = draw(vec![]);
+    let id = Id::new("notification-history");
+    let title = || ctx.read_response(id.with("__title_click")).unwrap().rect;
+    let side = ctx.global_style().spacing.icon_width;
+    let expanded = title();
+    let collapse = expanded.left_center() - Vec2::X * (side / 2.);
+    let close = expanded.right_center() + Vec2::X * (side / 2.);
+    let body_visible = |out: &FullOutput| !labels(out, "Recent messages").is_empty();
+    assert!(body_visible(&idle));
+    for (pos, other, color) in [
+        (collapse, close, theme.color(State::Hover)),
+        (close, collapse, Color32::from_rgb(209, 25, 43)),
+    ] {
+        assert_eq!(title_fill(&idle, pos, side), None);
+        let hover = draw(vec![Event::PointerMoved(pos)]);
+        assert_eq!(title_fill(&hover, pos, side), Some(color));
+        assert_eq!(title_fill(&hover, other, side), None);
+        let left = draw(vec![Event::PointerMoved(expanded.center())]);
+        assert_eq!(title_fill(&left, pos, side), None);
+        assert_eq!(title(), expanded);
+        assert!(body_visible(&hover) && body_visible(&left));
+    }
+    for was_open in [true, false] {
+        let pos = title().left_center() - Vec2::X * (side / 2.);
+        let hover = draw(vec![Event::PointerMoved(pos)]);
+        assert_eq!(
+            title_fill(&hover, pos, side),
+            Some(theme.color(State::Hover))
+        );
+        let down = draw(vec![button(pos, true)]);
+        assert_eq!(
+            title_fill(&down, pos, side),
+            Some(theme.color(State::Pressed))
+        );
+        assert_eq!(body_visible(&down), was_open);
+        draw(vec![button(pos, false)]);
+        for _ in 0..2 {
+            assert_eq!(body_visible(&draw(vec![])), !was_open);
+        }
+    }
+    let before = title();
+    let start = before.center();
+    let end = start + vec2(48., 32.);
+    draw(vec![Event::PointerMoved(start), button(start, true)]);
+    draw(vec![Event::PointerMoved(end)]);
+    draw(vec![button(end, false)]);
+    let after = title();
+    assert!(after.left() > before.left() && after.top() > before.top());
+    assert!(body_visible(&draw(vec![])));
+
+    let close = title().right_center() + Vec2::X * (side / 2.);
+    let down = draw(vec![Event::PointerMoved(close), button(close, true)]);
+    assert!(body_visible(&down));
+    assert_eq!(
+        title_fill(&down, close, side),
+        Some(Color32::from_rgb(165, 14, 30))
+    );
+    draw(vec![button(close, false)]);
+    for _ in 0..2 {
+        let closed = draw(vec![]);
+        assert_eq!(labels(&closed, "Messages").len(), 1);
+        assert!(!body_visible(&closed));
+        assert_eq!(title_fill(&closed, close, side), None);
+    }
+}
+
+#[test]
+fn window_title_buttons_ignore_focus_loss_and_covered_or_disabled_close() {
+    let ctx = Context::default();
+    Theme::default().apply(&ctx);
+    let id = Id::new("dialog");
+    let mut open = true;
+    let mut draw = |events, enabled, cover: Option<Pos2>| {
+        frame(&ctx, events, |ui| {
+            let shown = Window::new("Dialog")
+                .id(id)
+                .open(&mut open)
+                .enabled(enabled)
+                .drag_area(WindowDrag::TitleBar)
+                .collapsible(false)
+                .fade_in(false)
+                .default_pos(pos2(80., 80.))
+                .show(ui.ctx(), |ui| {
+                    if let Some(pos) = cover {
+                        Popup::new(Id::new("popup"), ctx.clone(), pos, ui.layer_id())
+                            .show(|ui| ui.set_min_size(vec2(80., 50.)));
+                    }
+                    ui.label("Content");
+                });
+            shown.unwrap().response
+        })
+        .1
+    };
+    for _ in 0..3 {
+        draw(vec![], true, None);
+    }
+    let title = ctx.read_response(id.with("__title_click")).unwrap().rect;
+    let side = ctx.global_style().spacing.icon_width;
+    let pos = title.right_center() + Vec2::X * (side / 2.);
+    let hover = |out: &FullOutput| title_fill(out, pos, side);
+    assert!(hover(&draw(vec![Event::PointerMoved(pos)], true, None)).is_some());
+    let close = ctx
+        .interaction_snapshot(|s| s.hovered.clone())
+        .into_iter()
+        .filter_map(|id| ctx.read_response(id))
+        .find(|r| r.sense == Sense::click() && r.rect.contains(pos))
+        .unwrap();
+    ctx.memory_mut(|m| m.request_focus(close.id));
+    assert_eq!(
+        hover(&draw(vec![Event::PointerMoved(title.center())], true, None)),
+        None
+    );
+    assert!(close.has_focus());
+    assert!(hover(&draw(vec![Event::PointerMoved(pos)], true, None)).is_some());
+    assert!(close.has_focus());
+    assert_eq!(
+        hover(&draw(vec![Event::WindowFocused(false)], true, None)),
+        None
+    );
+    assert_eq!(
+        hover(&draw(vec![Event::PointerMoved(pos)], false, None)),
+        None
+    );
+    let cover = Some(pos - vec2(20., 18.));
+    draw(vec![], true, cover);
+    draw(vec![], true, cover);
+    assert_eq!(
+        hover(&draw(vec![Event::PointerMoved(pos)], true, cover)),
+        None
+    );
+    assert_eq!(ctx.layer_id_at(pos).unwrap().order, Order::Foreground);
+    assert!(open);
+}

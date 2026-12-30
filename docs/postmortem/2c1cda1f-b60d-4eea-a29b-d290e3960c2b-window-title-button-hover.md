@@ -1,0 +1,17 @@
+# Floating window title buttons showed no hover feedback
+
+English | [中文](2c1cda1f-b60d-4eea-a29b-d290e3960c2b-window-title-button-hover.zh.md)
+
+## Symptom and cause
+
+In [Messages](../../ui/src/notifications.rs), moving the pointer over the collapse arrow or close button left both icons looking idle. The buttons still responded to clicks. The [theme](../../ui/src/theme/style.rs) sets distinct hover and pressed backgrounds, keeps the same foreground when it remains legible and sets expansion to zero. In [egui 0.36.2](../../ui/Cargo.toml), `paint_default_icon` draws a triangle and `close_button` draws two lines. Neither paints the background.
+
+## Fix
+
+The [title button painter](../../ui/src/theme/window_title.rs) uses the hovered button's response on the topmost layer. It adds a background behind the existing icon in the same paint list, preserving the triangle's rotation and leaving focus, clicks and title dragging to egui. The arrow follows the theme's hover and pressed colors. The cross shares the [red close colors](../../ui/src/theme/hover.rs) used by [Settings and detached panels](../../ui/src/detached/window.rs).
+
+When upgrading egui, check that the button rectangles still meet the edges of `__title_click` and that the icon shapes still match. The [window cursor logic](dcbf05c3-4fbf-485b-84b4-77e838603809-egui-window-cursors.md) also relies on that title response.
+
+## Verification
+
+Source inspection found seven native close buttons, three with a collapse arrow, and two callers using Velto's own close control. Targeted formatting and whitespace checks passed. The [window_title_buttons tests](../../ui/src/theme/hover_tests.rs) exercise entering and leaving each button, hover without activation, single clicks, dragging, keyboard focus, focus loss, disabled controls and popup occlusion. Execution of these in-memory tests is pending integration. Native display scaling and visual appearance remain unverified.

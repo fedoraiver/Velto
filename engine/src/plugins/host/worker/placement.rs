@@ -8,7 +8,9 @@ use std::ptr::{from_mut, null_mut};
 use velto_protocol::editor_surface::{EditorMetrics, EditorSurface, ScaleStatus};
 use windows_sys::Win32::{
     Foundation::{GetLastError, HWND, LPARAM, RECT, SetLastError},
-    Graphics::Gdi::{CreateRectRgn, DeleteObject, GetWindowRgnBox, RGN_ERROR, SetWindowRgn},
+    Graphics::Gdi::{
+        CombineRgn, CreateRectRgn, DeleteObject, GetWindowRgnBox, RGN_DIFF, RGN_ERROR, SetWindowRgn,
+    },
     System::Threading::GetCurrentThreadId,
     UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
 };
@@ -136,10 +138,9 @@ fn visibility(window: HWND, visible: bool) -> bool {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Placement(Option<Popup>);
+pub(super) type Placement = super::super::Frame<Popup>;
 
-struct Popup {
+pub(super) struct Popup {
     frame: HWND,
     owner: HWND,
     pid: u32,
@@ -148,16 +149,62 @@ struct Popup {
     style: u32,
     client: (u32, u32),
     negotiated: Option<Negotiation>,
-    clip: Option<(i32, i32, i32, i32)>,
+    clip: Option<Clip>,
+}
+
+type Edges = (i32, i32, i32, i32);
+
+struct Clip {
+    bounds: Edges,
+    holes: Vec<Edges>,
+}
+
+impl Clip {
+    fn apply(&self, window: HWND) -> bool {
+        let (left, top, right, bottom) = self.bounds;
+        // SAFETY: the worker owns this checked popup. Build the full difference
+        // before installing it, so even a failed subtraction cannot expose a menu.
+        unsafe {
+            let region = CreateRectRgn(left, top, right, bottom);
+            if region.is_null() {
+                return false;
+            }
+            let complete = self.holes.iter().all(|&(l, t, r, b)| {
+                let hole = CreateRectRgn(l, t, r, b);
+                if hole.is_null() {
+                    return false;
+                }
+                let result = CombineRgn(region, region, hole, RGN_DIFF);
+                DeleteObject(hole);
+                result != RGN_ERROR
+            });
+            // Windows takes ownership of the final region only on success.
+            if !complete || SetWindowRgn(window, region, 1) == 0 {
+                DeleteObject(region);
+                return false;
+            }
+            true
+        }
+    }
 }
 
 impl Placement {
+    pub(super) fn present(&self, instance: &Instance) -> bool {
+        let Some(window) = frame(instance) else {
+            return false;
+        };
+        if matches!(self, Self::Standalone) {
+            // SAFETY: explicit standalone opens retain their normal activation.
+            unsafe { ShowWindow(window, SW_SHOW) };
+        }
+        true
+    }
+
     pub(super) fn metrics(&self, instance: &Instance) -> Option<EditorMetrics> {
         let window = frame(instance)?;
         let (width, height) = client_size(window)?;
         let negotiated = self
-            .0
-            .as_ref()
+            .attached()
             .filter(|p| p.frame == window)
             .and_then(|p| p.negotiated);
         // SAFETY: the worker owns this frame. An embedded view follows the
@@ -174,9 +221,7 @@ impl Placement {
 
     pub(super) fn hidden(&self) -> bool {
         // SAFETY: visibility queries also fail closed for destroyed windows.
-        self.0
-            .as_ref()
-            .is_some_and(|p| !p.surface.visible || unsafe { IsWindowVisible(p.frame) == 0 })
+        self.hidden_if(|p| !p.surface.visible || unsafe { IsWindowVisible(p.frame) == 0 })
     }
 
     pub(super) fn place(
@@ -185,7 +230,7 @@ impl Placement {
         pid: u32,
         surface: Option<EditorSurface>,
     ) -> Result<(), &'static str> {
-        if pid == 0 || pid == std::process::id() || self.0.as_ref().is_some_and(|p| p.pid != pid) {
+        if pid == 0 || pid == std::process::id() || self.attached().is_some_and(|p| p.pid != pid) {
             return Err("Invalid editor desktop process.");
         }
         let Some(surface) = surface else {
@@ -194,12 +239,21 @@ impl Placement {
         if !surface.is_valid() {
             return Err("Invalid editor surface.");
         }
-        if let Some(popup) = &mut self.0 {
+        if self.wait_for_visible(surface.visible) {
+            return Ok(());
+        }
+        if let Self::Attached(popup) = self {
             popup.surface = surface;
         } else {
-            let popup = Popup::capture(instance, pid, surface)?;
+            let popup = match Popup::capture(instance, pid, surface) {
+                Ok(popup) => popup,
+                Err(error) => {
+                    self.restore(instance)?;
+                    return Err(error);
+                }
+            };
             let attached = popup.attach(instance);
-            self.0 = Some(popup);
+            *self = Self::Attached(popup);
             if !attached {
                 self.restore(instance)?;
                 return Err(UNAVAILABLE);
@@ -209,14 +263,25 @@ impl Placement {
     }
 
     fn restore(&mut self, instance: &mut Instance) -> Result<(), &'static str> {
-        if let Some(popup) = self.0.take() {
-            popup.restore(instance)?;
+        match self {
+            Self::Standalone => return Ok(()),
+            Self::AwaitingSurface => {
+                if !visibility(frame(instance).ok_or(LOST)?, true) {
+                    return Err(RESTORE_FAILED);
+                }
+            }
+            Self::Attached(popup) => {
+                let result = popup.restore(instance);
+                *self = Self::Standalone;
+                return result;
+            }
         }
+        *self = Self::Standalone;
         Ok(())
     }
 
     pub(super) fn refresh(&mut self, instance: &mut Instance) -> Result<(), &'static str> {
-        let Some(popup) = &mut self.0 else {
+        let Self::Attached(popup) = self else {
             return Ok(());
         };
         let same = frame(instance) == Some(popup.frame);
@@ -228,7 +293,7 @@ impl Placement {
         .flatten();
         match surface::plan(popup.surface, same, owner.as_ref()) {
             Plan::Forget => {
-                self.0 = None;
+                *self = Self::Standalone;
                 return Err(LOST);
             }
             Plan::Restore => {}
@@ -347,21 +412,23 @@ impl Popup {
             return false;
         };
         let (x, y) = viewport.origin;
-        // SAFETY: clip both painting and hit testing to the scrolled area.
-        // Windows takes ownership of the region only on success.
-        unsafe {
-            if self.clip != Some(viewport.clip) {
-                let (left, top, right, bottom) = viewport.clip;
-                let region = CreateRectRgn(left, top, right, bottom);
-                if region.is_null() {
-                    return false;
-                }
-                if SetWindowRgn(self.frame, region, 1) == 0 {
-                    DeleteObject(region);
-                    return false;
-                }
-                self.clip = Some(viewport.clip);
+        // Compare in frame coordinates. Moving a popup need not rebuild its
+        // region, but opening or dismissing a menu at the same position must.
+        let holes = || self.surface.client_occlusions(viewport.clip);
+        if self.clip.as_ref().is_none_or(|clip| {
+            clip.bounds != viewport.clip || !clip.holes.iter().copied().eq(holes())
+        }) {
+            let clip = Clip {
+                bounds: viewport.clip,
+                holes: holes().collect(),
+            };
+            if !clip.apply(self.frame) {
+                return false;
             }
+            self.clip = Some(clip);
+        }
+        // SAFETY: the checked frame now clips both painting and hit testing.
+        unsafe {
             if (current.rcWindow.left, current.rcWindow.top) != (x, y)
                 && SetWindowPos(self.frame, null_mut(), x, y, 0, 0, POSITION | SWP_NOSIZE) == 0
             {
@@ -376,7 +443,7 @@ impl Popup {
             return Err(LOST);
         }
         let mut original = self.original;
-        if original.showCmd == SW_SHOWNORMAL as u32 {
+        if original.showCmd == SW_SHOWNORMAL as u32 || original.showCmd == SW_HIDE as u32 {
             original.showCmd = SW_SHOWNOACTIVATE as u32;
         }
         // SAFETY: undo every step even after partial attachment failure. The

@@ -35,20 +35,27 @@ pub(super) fn confirming_close(ctx: &Context) -> bool {
 #[derive(Clone, Copy)]
 pub(super) struct Caption<'a> {
     name: &'a str,
+    file: Option<&'a str>,
     path: &'a str,
     dirty: bool,
 }
 
 impl<'a> Caption<'a> {
     pub(super) fn new(doc: &'a Document, path: &'a str, dirty: bool) -> Self {
+        let file = path.rsplit(['/', '\\']).next().filter(|s| !s.is_empty());
         let name = doc
             .project
             .as_ref()
             .map(|p| p.title.as_str())
             .filter(|name| !name.trim().is_empty())
-            .or_else(|| path.rsplit(['/', '\\']).next().filter(|s| !s.is_empty()))
+            .or(file)
             .unwrap_or("Velto");
-        Self { name, path, dirty }
+        Self {
+            name,
+            file: file.filter(|&file| file != name),
+            path,
+            dirty,
+        }
     }
 
     fn window_title(self) -> String {
@@ -58,25 +65,61 @@ impl<'a> Caption<'a> {
         format!("Velto · {name}{mark}")
     }
 
-    fn paint(self, ui: &Ui, g: &Geometry, theme: &Theme, zh: bool, response: Response) {
-        let mut tip = format!("{}\n{}", self.name, widgets::display_path(self.path));
+    fn paint(self, ui: &Ui, g: &Geometry, theme: &Theme, zh: bool) {
+        // Reserve the dot in both states so a save cannot move the text or hit targets.
+        let width = (g.drag.width() - unsaved::WIDTH - 8.).max(0.);
+        let font = theme.font_id(TextRole::Parameter);
+        let layout = |text: &str, width: f32, color| {
+            let mut job = text::LayoutJob::simple_singleline(
+                text.replace(char::is_control, " "),
+                font.clone(),
+                color,
+            );
+            job.wrap = text::TextWrapping::truncate_at_width(width.max(0.));
+            ui.painter().layout_job(job)
+        };
+        let mut name = layout(self.name, width, theme.text);
+        // Let a short label give its unused space to the longer one.
+        let gap = 10.;
+        let file = self
+            .file
+            .filter(|_| width >= gap + 2. * font.size)
+            .map(|file| {
+                let available = width - gap;
+                let limit = available - name.size().x.min(available * 0.5);
+                let file = layout(file, limit, theme.muted);
+                if name.size().x + file.size().x > available {
+                    name = layout(self.name, available - file.size().x, theme.text);
+                }
+                file
+            });
+        let text_width = name.size().x + file.as_ref().map_or(0., |f| gap + f.size().x);
+        let group = g.caption(ui.max_rect().center().x, text_width + unsaved::WIDTH);
+        let split = (group.right() - unsaved::WIDTH).max(group.left());
+        let text = group.with_max_x(split);
         if self.dirty {
-            tip.push_str(&format!("\n{}", tr(zh, "Unsaved")));
+            unsaved::paint(ui, group.with_min_x(split), theme, zh);
         }
-        response.on_hover_text(tip);
-        let inset = 8.;
-        let width = (g.drag.width() - 2. * inset).max(0.);
-        let mut job = text::LayoutJob::simple_singleline(
-            self.name.into(),
-            theme.font_id(TextRole::Parameter),
-            theme.text,
-        );
-        job.wrap = text::TextWrapping::truncate_at_width(width);
-        let painter = ui.painter_at(g.drag);
-        let galley = painter.layout_job(job);
-        let rect = g.caption(ui.max_rect().center().x, galley.size().x + 2. * inset);
-        let origin = rect.left_center() + vec2(inset, -galley.size().y * 0.5);
-        painter.galley(origin, galley, theme.text);
+        let painter = ui.painter_at(text);
+        let origin = text.left_center() - vec2(0., name.size().y * 0.5);
+        painter.galley(origin, name, theme.text);
+        if let Some(file) = file {
+            let origin = text.right_center() - vec2(file.size().x, file.size().y * 0.5);
+            painter.galley(origin, file, theme.muted);
+        }
+
+        let mut tip = self.name.to_owned();
+        if !self.path.is_empty() && self.path != self.name {
+            tip.push('\n');
+            tip.push_str(&widgets::display_path(self.path));
+        }
+        let label = ui.interact(text, ui.id().with("project"), Sense::hover());
+        label.widget_info(|| WidgetInfo::labeled(WidgetType::Label, label.enabled(), &tip));
+        if self.dirty {
+            tip.push('\n');
+            tip.push_str(&tr(zh, "Unsaved"));
+        }
+        label.on_hover_text(tip);
     }
 }
 
@@ -108,7 +151,7 @@ impl Studio {
         let zh = self.settings.zh;
         let warning = build_info::warning(self.engine_build.as_ref());
         let menus = caption.map(|_| Geometry::menu_width(ui, &theme, zh, self.has_script_menu()));
-        let mut g = Geometry::new(ui, &theme, prefs, zh, controls, menus, warning);
+        let g = Geometry::new(ui, &theme, prefs, zh, controls, menus, warning);
         ui.painter().rect_filled(ui.max_rect(), 0., theme.panel);
         ui.painter().hline(
             ui.max_rect().x_range(),
@@ -166,20 +209,15 @@ impl Studio {
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| build_info::details(ui, zh, self.engine_build.as_ref()));
 
-        if let Some(caption) = caption {
-            sync_window_title(ui, &caption.window_title());
-            let slot = g.reserve_unsaved(prefs.settings_left);
-            if caption.dirty {
-                unsaved::paint(ui, slot, &theme, zh);
-            }
-        }
-        // A decorated window already has a caption, drag target and system buttons.
+        // Only the custom frame owns window gestures and buttons. The project
+        // label and dot are hover-only, including on a decorated window.
         if controls {
             let drag = ui.interact(g.drag, ui.id().with("caption"), Sense::click_and_drag());
-            if let Some(caption) = caption {
-                caption.paint(ui, &g, &theme, zh, drag.clone());
-            }
             window_buttons(ui, &theme, &g, zh, &drag);
+        }
+        if let Some(caption) = caption {
+            sync_window_title(ui, &caption.window_title());
+            caption.paint(ui, &g, &theme, zh);
         }
         let settings = if caption.is_some() {
             let label = tr(zh, Action::Settings.name());

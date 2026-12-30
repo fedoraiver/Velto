@@ -50,7 +50,7 @@ impl Local {
         let mut theme: Theme = settings
             .get_mut("desktop")
             .and_then(|d| d.get_mut("theme"))
-            .and_then(|v| serde_json::from_value(v.take()).ok())
+            .and_then(|v| velto_protocol::settings::Reader::default().read(v).ok())
             .unwrap_or_default();
         theme.normalize();
         Self {
@@ -120,6 +120,25 @@ pub(super) fn remember(project: &str) -> io::Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn settings_cleanup_reads_the_start_page_theme_without_applying_obsolete_flags() {
+        let settings = json!({"desktop":{"theme":{
+            "reduced_motion":true, "zoom_percent":135,
+            "canvas":{"old":false,"piano_keys":{"width":87,"unused":1}}
+        }}});
+        let local = Local::from_values(settings.clone(), &Value::Null);
+        assert!(local.theme.interface_animations);
+        assert_eq!(local.theme.zoom_percent, 135);
+        assert_eq!(local.theme.canvas.piano_keys.width, 87.);
+        let mut current = settings;
+        current["desktop"]["theme"]["interface_animations"] = json!(false);
+        assert!(
+            !Local::from_values(current, &Value::Null)
+                .theme
+                .interface_animations
+        );
+    }
 
     #[test]
     fn local_history_contains_only_distinct_absolute_packages_without_grants() {

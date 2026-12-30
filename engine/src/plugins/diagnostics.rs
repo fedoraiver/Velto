@@ -11,8 +11,10 @@ use velto_protocol::plugins::{DeclaredIo, PluginRole, PluginScan, ScanOutcome, S
 
 pub(super) const TIMEOUT: &str = "Plug-in scanner timed out";
 pub(super) const EXIT: &str = "Plug-in scanner exited unexpectedly";
-const LAYOUT: &str = "VST2 needs zero or one stereo input and 1 to 16 stereo outputs";
-const SYNTH_INPUT: &str = "VST2 instruments with audio inputs are unsupported";
+const LAYOUT: &str = "VST2 supports 0 to 8 input channels and 1 to 32 output channels.";
+// Historical evidence remains a failure until an explicitly requested scan.
+const PREVIOUS_LAYOUT: &str = "VST2 needs zero or one stereo input and 1 to 16 stereo outputs";
+const PREVIOUS_SYNTH: &str = "VST2 instruments with audio inputs are unsupported";
 
 pub(super) fn deadline(module: &PluginModule) -> Duration {
     if module
@@ -26,18 +28,8 @@ pub(super) fn deadline(module: &PluginModule) -> Duration {
 }
 
 /// Keep the raw signed declaration until after checking the bounds.
-pub(super) fn layout_error(io: DeclaredIo, synth: bool) -> Option<&'static str> {
-    if !matches!(io.inputs, 0 | 2)
-        || io.outputs < 2
-        || io.outputs % 2 != 0
-        || io.outputs as usize > 2 * (crate::model::routing::AUX_OUTPUT_BUSES + 1)
-    {
-        Some(LAYOUT)
-    } else if io.inputs == 2 && synth {
-        Some(SYNTH_INPUT)
-    } else {
-        None
-    }
+pub(super) fn layout_error(io: DeclaredIo) -> Option<&'static str> {
+    io.vst2_buses().is_none().then_some(LAYOUT)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -107,12 +99,7 @@ pub(super) fn decode(
                     ScanOutcome::Success
                 }
                 Err(e)
-                    if declared_io
-                        .zip(identity.as_ref())
-                        .is_some_and(|(io, class)| {
-                            layout_error(io, class.role == PluginRole::Instrument)
-                                == Some(e.as_str())
-                        }) =>
+                    if identity.is_some() && declared_io.and_then(layout_error) == Some(e.as_str()) =>
                 {
                     ScanOutcome::UnsupportedLayout
                 }
@@ -170,7 +157,7 @@ impl Report {
             outcome: match self.result.as_ref().map_err(String::as_str) {
                 Ok(_) => ScanOutcome::Success,
                 Err(TIMEOUT) => ScanOutcome::Timeout,
-                Err(LAYOUT | SYNTH_INPUT) if format == PluginFormat::Vst2 => {
+                Err(LAYOUT | PREVIOUS_LAYOUT | PREVIOUS_SYNTH) if format == PluginFormat::Vst2 => {
                     ScanOutcome::UnsupportedLayout
                 }
                 Err(e) if e.starts_with(&format!("{EXIT} (")) && e.ends_with(')') => {
@@ -206,13 +193,9 @@ impl Report {
                         let [class] = scan.classes.as_slice() else {
                             return false;
                         };
-                        let expected = if io.inputs == 0 {
-                            PluginRole::Instrument
-                        } else {
-                            PluginRole::Effect
-                        };
-                        class.role == expected
-                            && layout_error(io, class.role == PluginRole::Instrument).is_none()
+                        layout_error(io).is_none()
+                            && (class.role == PluginRole::Instrument
+                                || (io.inputs > 0 && class.role == PluginRole::Effect))
                     })
             }
             Err(error) => {
@@ -221,7 +204,7 @@ impl Report {
                     && (diagnostic.outcome != ScanOutcome::Timeout || error == TIMEOUT)
                     && (diagnostic.outcome != ScanOutcome::UnsupportedLayout
                         || (format == PluginFormat::Vst2
-                            && matches!(error.as_str(), LAYOUT | SYNTH_INPUT)))
+                            && matches!(error.as_str(), LAYOUT | PREVIOUS_LAYOUT | PREVIOUS_SYNTH)))
             }
         }
     }

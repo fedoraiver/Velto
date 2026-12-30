@@ -25,6 +25,16 @@ enum Instance {
     Clap(clap::Instance),
 }
 
+impl Instance {
+    fn editor(&mut self, action: &str) -> bool {
+        match self {
+            Self::Vst2(i) => i.editor(action),
+            Self::Vst3(i) => i.editor(action),
+            Self::Clap(i) => i.editor(action),
+        }
+    }
+}
+
 pub(in super::super) enum Processor {
     Vst2(vst2::Processor),
     Vst3(native::Processor),
@@ -169,20 +179,30 @@ impl Rack {
     }
 
     pub(in super::super) fn editor(&mut self, index: usize, action: &str) -> bool {
-        if let Some(placement) = self.placements.get_mut(index) {
-            if action == "close" {
-                // The frame and its region are destroyed together.
-                *placement = placement::Placement::default();
-            } else if matches!(action, "open" | "focus") && placement.hidden() {
+        let Some(instance) = self.instances.get_mut(index) else {
+            return false;
+        };
+        let placement = &mut self.placements[index];
+        if let Some(initial) = placement::Placement::initial(action) {
+            if placement::frame(instance).is_some() || !instance.editor("open") {
                 return false;
             }
+            // All formats construct an invisible frame. Only the worker
+            // decides when the measured client can be shown.
+            if !initial.present(instance) {
+                instance.editor("close");
+                return false;
+            }
+            *placement = initial;
+            return true;
         }
-        match self.instances.get_mut(index) {
-            Some(Instance::Vst2(i)) => i.editor(action),
-            Some(Instance::Vst3(i)) => i.editor(action),
-            Some(Instance::Clap(i)) => i.editor(action),
-            None => false,
+        if action == "close" {
+            // The frame and its region are destroyed together.
+            *placement = placement::Placement::default();
+        } else if action == "focus" && placement.hidden() {
+            return false;
         }
+        instance.editor(action)
     }
 
     pub(in super::super) fn place_editor(

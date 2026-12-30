@@ -10,7 +10,7 @@ impl Session {
             .editor_target(self.doc.revision, id, generation)
             .unwrap();
         self.editors
-            .request(&target, open, Open, Lang::En, true)
+            .request(&target, open, Open, Lang::En, true, None)
             .unwrap();
         self.poll_plugin_editor();
     }
@@ -121,14 +121,20 @@ fn local_grants_are_one_shot_and_scoped_to_the_running_identity() {
         Some(Grant::Open { shortcuts: desktop })
     };
     editors.prompt = Some(yes);
-    assert!(editors.request(&t, open, Focus, Lang::En, false).is_err());
+    assert!(
+        editors
+            .request(&t, open, Focus, Lang::En, false, None)
+            .is_err()
+    );
     assert_eq!(
-        editors.request(&t, open, Open, Lang::En, false).unwrap(),
+        editors
+            .request(&t, open, Open, Lang::En, false, None)
+            .unwrap(),
         None
     );
     assert_eq!(
         editors
-            .request(&t, open, Open, Lang::En, false)
+            .request(&t, open, Open, Lang::En, false, None)
             .unwrap_err()
             .0,
         "busy"
@@ -139,20 +145,30 @@ fn local_grants_are_one_shot_and_scoped_to_the_running_identity() {
     );
     assert_eq!(wait(&mut editors), None);
     assert_eq!(
-        editors.request(&t, true, Focus, Lang::En, false).unwrap(),
+        editors
+            .request(&t, true, Focus, Lang::En, false, None)
+            .unwrap(),
         Some("focus")
     );
     assert_eq!(
-        editors.request(&t, true, Close, Lang::En, false).unwrap(),
+        editors
+            .request(&t, true, Close, Lang::En, false, None)
+            .unwrap(),
         Some("close")
     );
     editors.prompt = Some(|_, _, _, _| None);
-    editors.request(&t, false, Open, Lang::En, false).unwrap();
+    editors
+        .request(&t, false, Open, Lang::En, false, None)
+        .unwrap();
     assert_eq!(wait(&mut editors), None);
     assert!(editors.failure.is_some());
     editors.prompt = Some(yes);
-    editors.request(&t, false, Open, Lang::En, false).unwrap();
-    editors.request(&t, false, Close, Lang::En, false).unwrap();
+    editors
+        .request(&t, false, Open, Lang::En, false, None)
+        .unwrap();
+    editors
+        .request(&t, false, Close, Lang::En, false, None)
+        .unwrap();
     assert_eq!(wait(&mut editors), None);
     assert!(!editors.pending(&t));
     list["hosts"][0]["instances"][0]["fingerprint"] = json!("changed");
@@ -172,7 +188,9 @@ fn trusted_desktop_opens_once_per_request_and_never_enables_auto_save() {
         t.format = format;
         for generation in [3, 4] {
             t.generation = generation;
-            editors.request(&t, false, Open, Lang::En, true).unwrap();
+            editors
+                .request(&t, false, Open, Lang::En, true, None)
+                .unwrap();
             assert_eq!(
                 editors.finish(),
                 Some((t.clone(), Grant::Open { shortcuts: false }))
@@ -181,17 +199,23 @@ fn trusted_desktop_opens_once_per_request_and_never_enables_auto_save() {
             assert!(editors.failure.is_none());
 
             // A second client still needs its own local decision.
-            editors.request(&t, false, Open, Lang::En, false).unwrap();
+            editors
+                .request(&t, false, Open, Lang::En, false, None)
+                .unwrap();
             assert_eq!(wait(&mut editors), None);
             assert!(editors.failure.is_some());
         }
     }
     t.format = PluginFormat::Vst3;
-    editors.request(&t, false, Open, Lang::En, true).unwrap();
-    editors.request(&t, false, Close, Lang::En, true).unwrap();
+    editors
+        .request(&t, false, Open, Lang::En, true, None)
+        .unwrap();
+    editors
+        .request(&t, false, Close, Lang::En, true, None)
+        .unwrap();
     assert_eq!(editors.finish(), None);
     editors
-        .request(&t, true, EnableAutoSave, Lang::En, true)
+        .request(&t, true, EnableAutoSave, Lang::En, true, None)
         .unwrap();
     assert!(matches!(
         editors.pending.as_ref().map(|p| &p.result),
@@ -199,6 +223,182 @@ fn trusted_desktop_opens_once_per_request_and_never_enables_auto_save() {
     ));
     assert_eq!(wait(&mut editors), None);
     assert!(editors.failure.is_some());
+}
+
+#[test]
+fn embedded_editor_close_is_scoped_to_one_launch_even_after_a_revision_change() {
+    let (t, _) = target(&fixture(), "fx", 3).unwrap();
+    let ticket = Ticket {
+        connection: 12,
+        id: 8,
+    };
+    let mut editors = Editors::default();
+    let request = |editors: &mut Editors, t: &Target, open, action, ticket| {
+        editors
+            .request(t, open, action, Lang::En, true, ticket)
+            .unwrap()
+    };
+    request(&mut editors, &t, false, Open, Some(ticket));
+    assert!(editors.deferred(&t));
+    for stale in [
+        Ticket {
+            connection: 13,
+            ..ticket
+        },
+        Ticket { id: 9, ..ticket },
+    ] {
+        assert_eq!(request(&mut editors, &t, false, Close, Some(stale)), None);
+        assert!(editors.pending(&t));
+    }
+    assert!(matches!(editors.finish(), Some((_, Grant::Open { .. }))));
+    editors.opening = Some(Opening {
+        target: t.clone(),
+        shortcuts: true,
+        cancelled: false,
+    });
+    for wrong in [
+        Target {
+            instance: "other".into(),
+            ..t.clone()
+        },
+        Target {
+            generation: 4,
+            ..t.clone()
+        },
+    ] {
+        assert_eq!(
+            request(&mut editors, &wrong, true, Close, Some(ticket)),
+            None
+        );
+        assert!(!editors.opening.as_ref().unwrap().cancelled);
+    }
+    let newer = Target {
+        revision: 9,
+        ..t.clone()
+    };
+    assert_eq!(
+        request(&mut editors, &newer, true, Close, Some(ticket)),
+        None
+    );
+    assert!(editors.opening.take().unwrap().cancelled);
+    let retry = Ticket { id: 9, ..ticket };
+    request(&mut editors, &newer, false, Open, Some(retry));
+    assert!(editors.finish().is_some());
+    // A delayed close cannot affect a retry, or a view the request merely found open.
+    request(&mut editors, &newer, true, Open, Some(ticket));
+    assert_eq!(
+        request(&mut editors, &newer, true, Close, Some(ticket)),
+        None
+    );
+    assert_eq!(
+        request(&mut editors, &newer, true, Close, Some(retry)),
+        Some("close")
+    );
+    request(&mut editors, &newer, false, Open, None);
+    assert!(!editors.deferred(&newer));
+    assert!(editors.finish().is_some());
+    assert_eq!(
+        request(&mut editors, &newer, true, Close, Some(retry)),
+        None
+    );
+    assert_eq!(
+        request(&mut editors, &newer, true, Close, None),
+        Some("close")
+    );
+}
+
+#[test]
+fn embedded_editor_ticket_never_grants_approval_or_owns_a_delivered_view() {
+    let (t, _) = target(&fixture(), "fx", 3).unwrap();
+    let ticket = Ticket {
+        connection: 12,
+        id: 8,
+    };
+    let mut editors = Editors {
+        prompt: Some(|_, _, _, _| None),
+        ..Default::default()
+    };
+    editors
+        .request(&t, false, Open, Lang::En, false, Some(ticket))
+        .unwrap();
+    assert!(!editors.deferred(&t));
+    assert!(matches!(
+        editors.pending.as_ref().map(|p| &p.result),
+        Some(LocalDecision::Prompt(_))
+    ));
+    assert_eq!(wait(&mut editors), None);
+    assert!(editors.failure.is_some());
+    editors
+        .request(&t, false, Open, Lang::En, true, Some(ticket))
+        .unwrap();
+    editors
+        .request(&t, false, Close, Lang::En, true, Some(ticket))
+        .unwrap();
+    assert!(editors.finish().is_none());
+    editors
+        .request(&t, false, Open, Lang::En, true, Some(ticket))
+        .unwrap();
+    assert!(editors.finish().is_some());
+    editors.release(&t.instance, t.generation);
+    assert!(!editors.deferred(&t));
+    assert_eq!(
+        editors
+            .request(&t, true, Close, Lang::En, true, Some(ticket))
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn embedded_editor_rejects_unscoped_tickets_and_aborts_on_disconnect() {
+    for action in [Focus, EnableAutoSave, DisableAutoSave] {
+        assert!(Ticket::parse(action, Some(1), Some(2)).is_err());
+    }
+    assert!(Ticket::parse(Open, None, Some(2)).is_err());
+    assert!(Ticket::parse(Close, Some(1), Some(0)).is_err());
+    let ticket = Ticket::parse(Open, Some(1), Some(2)).unwrap();
+    let (t, _) = target(&fixture(), "fx", 3).unwrap();
+    let mut editors = Editors::default();
+    let mut hosts = Hosts::default();
+    editors
+        .request(&t, false, Open, Lang::En, true, ticket)
+        .unwrap();
+    editors.poll_launches(Some(1), &mut hosts);
+    assert!(editors.pending(&t));
+    editors.poll_launches(None, &mut hosts);
+    assert!(editors.finish().is_none());
+    editors
+        .request(&t, false, Open, Lang::En, true, ticket)
+        .unwrap();
+    assert!(editors.finish().is_some());
+    editors.opening = Some(Opening {
+        target: t.clone(),
+        shortcuts: true,
+        cancelled: false,
+    });
+    editors.poll_launches(Some(2), &mut hosts);
+    assert!(editors.opening.take().unwrap().cancelled);
+    assert!(editors.launches.is_empty());
+}
+
+#[test]
+fn embedded_editor_waiting_for_a_busy_sibling_cannot_be_placed_after_cancel() {
+    let ticket = Ticket::parse(Open, Some(1), Some(2)).unwrap();
+    let (t, _) = target(&fixture(), "fx", 3).unwrap();
+    let mut editors = Editors::default();
+    editors
+        .request(&t, false, Open, Lang::En, true, ticket)
+        .unwrap();
+    assert!(editors.finish().is_some());
+    assert!(!editors.pending(&t));
+    assert!(!editors.defer_close(&t, None));
+    assert!(editors.defer_close(&t, ticket));
+    assert!(editors.pending(&t));
+    assert!(editors.busy("fx", 3));
+    assert!(!editors.busy("fx", 4));
+    assert!(!editors.busy("other", 3));
+    editors.poll_launches(Some(1), &mut Hosts::default());
+    assert!(!editors.pending(&t));
 }
 
 #[test]
@@ -236,7 +436,7 @@ fn public_editor_command_is_not_a_grant_or_an_input_channel() {
     }
     assert_eq!(
         session
-            .control_plugin_editor(revision - 1, "fx", 1, Open, "gui")
+            .control_plugin_editor(revision - 1, "fx", 1, Open, None, "gui")
             .unwrap_err()
             .0,
         "conflict"

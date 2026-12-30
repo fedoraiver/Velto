@@ -3,8 +3,12 @@ use crate::tr;
 use egui::{Align, Id, LayerId, Order, Rect, Ui, UiBuilder, Vec2, vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use velto_protocol::editor_surface::EditorMetrics;
 
 mod chrome;
+mod sizing;
+pub(super) use sizing::NativeFit;
+use sizing::Sizing;
 #[cfg(test)]
 mod tests;
 
@@ -43,9 +47,13 @@ impl Default for Placement {
 
 impl Placement {
     fn fit(&self, work: Rect) -> Rect {
-        let size = self.rect.size().max(MIN_SIZE).min(work.size());
-        Rect::from_min_size(self.rect.min.max(work.min).min(work.max - size), size)
+        constrain(self.rect, MIN_SIZE, work)
     }
+}
+
+fn constrain(rect: Rect, min: Vec2, work: Rect) -> Rect {
+    let size = rect.size().max(min).min(work.size());
+    Rect::from_min_size(rect.min.max(work.min).min(work.max - size), size)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -60,81 +68,26 @@ fn window_frame(ctx: &egui::Context) -> egui::Frame {
     egui::Frame::window(&ctx.global_style()).inner_margin(4)
 }
 
-/// Measured after the toolbar has wrapped at this window's current width.
-/// The client is already scaled by the plug-in and needs only a pixel-to-point conversion.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct NativeFit {
-    client: Vec2,
-    dpi: u32,
-    pixels_per_point: f32,
-    zoom: f32,
-    chrome: Vec2,
-}
-
-impl NativeFit {
-    pub(super) fn measure(
-        ui: &Ui,
-        metrics: velto_protocol::editor_surface::EditorMetrics,
-        zoom: f32,
-    ) -> Self {
-        let pixels_per_point = ui.ctx().pixels_per_point();
-        let controls = ui.available_rect_before_wrap().top() - ui.max_rect().top();
-        let header = chrome::header_height(ui) + chrome::BODY_GAP + controls.max(0.);
-        Self {
-            // Both viewport edges round inward. Leave room for a fractional
-            // origin so that even the last row and column remain reachable.
-            client: (vec2(metrics.width as f32, metrics.height as f32) + Vec2::splat(1.5))
-                / pixels_per_point,
-            dpi: metrics.dpi,
-            pixels_per_point,
-            zoom,
-            chrome: window_frame(ui.ctx()).total_margin().sum() + vec2(0., header),
-        }
-    }
-
-    pub(super) fn client(self) -> Vec2 {
-        self.client
-    }
-
-    fn size(self) -> Vec2 {
-        (self.client + self.chrome).ceil().max(MIN_SIZE)
-    }
-}
-
 impl Layout {
-    pub(super) fn fit_native(
-        &mut self,
-        id: &str,
-        last: &mut Option<NativeFit>,
-        next: NativeFit,
-    ) -> bool {
-        let Some(p) = self.windows.get_mut(id) else {
-            return false;
-        };
-        if p.dock.is_some() {
-            // A dock shares its extent with the other tabs.
-            *last = None;
-            return false;
+    /// Preview the saved edge without creating a tab or changing its shared extent.
+    pub(crate) fn loading_dock(&self, instance: &str, work: Rect) -> Option<Rect> {
+        let edge = self.windows.get(instance)?.dock?;
+        if !work.is_positive() || !work.is_finite() {
+            return None;
         }
-        let previous = last.replace(next);
-        if previous.is_some_and(|old| {
-            // A manual resize can rewrap the toolbar. Preserve that resize
-            // until another open, zoom, DPI change or native size request.
-            old.client == next.client
-                && old.dpi == next.dpi
-                && old.pixels_per_point == next.pixels_per_point
-                && old.zoom == next.zoom
-                && (old.size() == next.size() || old.size() != p.rect.size())
-        }) {
-            return false;
+        let extent = self
+            .docks
+            .get(&edge)
+            .copied()
+            .unwrap_or_else(|| edge.default_extent());
+        let mut rect = work;
+        let (_, _, size) = edge.extent(work.size(), extent);
+        match edge {
+            Dock::Bottom => rect.min.y = work.bottom() - size,
+            Dock::Left => rect.max.x = work.left() + size,
+            Dock::Right => rect.min.x = work.right() - size,
         }
-        let size = next.size();
-        if p.rect.size() == size {
-            return false;
-        }
-        // Placement::fit constrains both corners to the current workspace.
-        p.rect = Rect::from_min_size(p.rect.min, size);
-        true
+        Some(rect)
     }
 }
 
@@ -154,7 +107,7 @@ fn read_windows<'de, D: serde::Deserializer<'de>>(
             if !p.rect.is_finite() || !p.rect.is_positive() || p.rect.size().max_elem() > 16384. {
                 p.rect = Placement::default().rect;
             }
-            if !ZOOM.contains(&p.zoom) {
+            if !(50..=200).contains(&p.zoom) {
                 p.zoom = 100;
             }
             (key, p)
@@ -179,11 +132,33 @@ impl Opened {
 #[derive(Default)]
 pub(crate) struct Frames {
     opened: Vec<Opened>,
+    sizing: BTreeMap<String, Sizing>,
     selected: BTreeMap<Dock, String>,
     focus: Option<String>,
 }
 
 impl Frames {
+    pub(crate) fn open_from(
+        &mut self,
+        instance: &str,
+        title: &str,
+        origin: Rect,
+        metrics: EditorMetrics,
+    ) {
+        if !metrics.is_valid() || !origin.is_finite() || !origin.is_positive() {
+            return;
+        }
+        self.open(instance, title);
+        if self.opened.iter().any(|w| w.instance == instance) {
+            self.sizing
+                .insert(instance.into(), Sizing::opening(origin, metrics));
+        }
+    }
+
+    pub(super) fn reset_native(&mut self, instance: &str) {
+        self.sizing.remove(instance);
+    }
+
     pub(crate) fn open(&mut self, instance: &str, title: &str) {
         if let Some(w) = self.opened.iter_mut().find(|w| w.instance == instance) {
             title.clone_into(&mut w.title);
@@ -199,6 +174,7 @@ impl Frames {
     }
 
     pub(crate) fn close(&mut self, instance: &str) {
+        self.reset_native(instance);
         self.opened.retain(|w| w.instance != instance);
         self.selected.retain(|_, id| id.as_str() != instance);
         if self.focus.as_deref() == Some(instance) {
@@ -206,12 +182,12 @@ impl Frames {
         }
     }
 
-    pub(crate) fn show(
+    pub(super) fn show(
         &mut self,
         ui: &mut Ui,
         layout: &mut Layout,
         zh: bool,
-        mut body: impl FnMut(&mut Ui, &str, f32),
+        mut body: impl FnMut(&mut Ui, &str, f32) -> Option<NativeFit>,
     ) -> Vec<String> {
         let work = ui.available_rect_before_wrap();
         if self.opened.is_empty()
@@ -267,12 +243,27 @@ impl Frames {
             let p = layout.windows.get_mut(&w.instance).unwrap();
             let before = p.dock;
             let close = if before.is_some() {
-                chrome::contents(ui, w, p, zh, &mut body)
+                self.sizing.remove(&w.instance);
+                chrome::contents(ui, w, p, zh, None, &mut |ui, id, zoom| {
+                    body(ui, id, zoom);
+                })
             } else {
                 let raise = focus.as_ref() == Some(&w.instance);
-                floating(ui.ctx(), work, w, p, raise, |ui, p| {
-                    chrome::contents(ui, w, p, zh, &mut body)
-                })
+                let sizing = self.sizing.entry(w.instance.clone()).or_default();
+                let mut fit = None;
+                let transition = sizing.transition(ui, work, w, p, &mut body);
+                let saved = p.rect;
+                let previous = p.fit(work);
+                let close = floating(ui.ctx(), work, w, p, raise, transition, |ui, p| {
+                    let preview = sizing.preview(ui, previous);
+                    chrome::contents(ui, w, p, zh, preview, &mut |ui, id, zoom| {
+                        fit = body(ui, id, zoom);
+                    })
+                });
+                if !close && p.dock.is_none() && transition.is_none() {
+                    sizing.update(ui.ctx(), p, (p.rect != saved).then_some(previous), fit);
+                }
+                close
             };
             if close {
                 closed.push(w.instance.clone());
@@ -284,11 +275,10 @@ impl Frames {
         for edge in [Dock::Bottom, Dock::Left, Dock::Right] {
             if let Some(tabs) = groups.get(&Some(edge)) {
                 let selected = self.selected.entry(edge).or_default();
-                let extent = layout.docks.entry(edge).or_insert(if edge == Dock::Bottom {
-                    260
-                } else {
-                    380
-                });
+                let extent = layout
+                    .docks
+                    .entry(edge)
+                    .or_insert_with(|| edge.default_extent());
                 dock(ui, edge, extent, |ui| {
                     let tab = chrome::tabs(ui, tabs, selected, focus.as_deref());
                     draw(ui, tab);
@@ -307,15 +297,32 @@ impl Frames {
     }
 }
 
+impl Dock {
+    fn default_extent(self) -> u16 {
+        if self == Self::Bottom { 260 } else { 380 }
+    }
+
+    fn extent(self, available: Vec2, extent: u16) -> (f32, f32, f32) {
+        let (min, max) = match self {
+            Self::Bottom => (140_f32, available.y * 0.6),
+            _ => (240_f32, available.x * 0.6),
+        };
+        (
+            min.min(max),
+            max,
+            f32::from(extent).clamp(min.min(max), max),
+        )
+    }
+}
+
 fn dock(ui: &mut Ui, edge: Dock, extent: &mut u16, contents: impl FnOnce(&mut Ui)) {
     let id = Id::new(("wrapper-dock", edge));
-    let (panel, axis, min) = match edge {
-        Dock::Left => (egui::Panel::left(id), 0, 240_f32),
-        Dock::Right => (egui::Panel::right(id), 0, 240.),
-        Dock::Bottom => (egui::Panel::bottom(id), 1, 140.),
+    let (panel, axis) = match edge {
+        Dock::Left => (egui::Panel::left(id), 0),
+        Dock::Right => (egui::Panel::right(id), 0),
+        Dock::Bottom => (egui::Panel::bottom(id), 1),
     };
-    let max = ui.available_size()[axis] * 0.6;
-    let initial = f32::from(*extent).clamp(min.min(max), max);
+    let (min, max, initial) = edge.extent(ui.available_size(), *extent);
     // The desktop can replace the layout while the panel is already visible.
     // Keep egui's splitter interaction, but use the desktop's preferred extent.
     if egui::PanelState::load(ui.ctx(), id)
@@ -326,7 +333,7 @@ fn dock(ui: &mut Ui, edge: Dock, extent: &mut u16, contents: impl FnOnce(&mut Ui
     }
     let panel = panel
         .default_size(initial)
-        .size_range(min.min(max)..=max)
+        .size_range(min..=max)
         .resizable(true)
         .show(ui, |ui| {
             ui.set_min_size(ui.available_size());
@@ -344,6 +351,7 @@ fn floating(
     w: &Opened,
     p: &mut Placement,
     raise: bool,
+    transition: Option<Rect>,
     contents: impl FnOnce(&mut Ui, &mut Placement) -> bool,
 ) -> bool {
     let layer = w.layer();
@@ -354,7 +362,7 @@ fn floating(
     if raise {
         super::geometry::raise(ctx, layer);
     }
-    let rect = p.fit(work);
+    let rect = transition.unwrap_or_else(|| p.fit(work));
     let mut window = egui::Window::new(w.title.as_str())
         .id(layer.id)
         .order(layer.order)
@@ -368,10 +376,13 @@ fn floating(
         .max_size(work.size());
     let pixel = 1. / ctx.pixels_per_point();
     let changed = |r: Rect| r.min.distance(rect.min) > pixel || r.max.distance(rect.max) > pixel;
-    if ctx.memory(|m| m.area_rect(layer.id)).is_none_or(changed) {
+    let correcting =
+        transition.is_some() || ctx.memory(|m| m.area_rect(layer.id)).is_none_or(changed);
+    if correcting {
         // Override stale area state for one pass only, then allow edge resizing.
         window = window
             .constrain(false)
+            .resizable(false)
             // A movable title bar restores its cached pivot after positioning.
             .fixed_pos(rect.min)
             .min_size(rect.size())
@@ -379,6 +390,10 @@ fn floating(
     }
     let Some(result) = window.show(ctx, |ui| {
         ui.set_min_size(ui.available_size());
+        if transition.is_some() {
+            chrome::opening(ui, &w.title);
+            return false;
+        }
         !ui.is_sizing_pass() && contents(ui, p)
     }) else {
         return false;
@@ -389,7 +404,7 @@ fn floating(
         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     }
     let actual = result.response.rect;
-    if actual.is_finite() && actual.is_positive() && changed(actual) {
+    if !correcting && actual.is_finite() && actual.is_positive() && changed(actual) {
         p.rect = actual;
     }
     result.inner.unwrap_or(false)

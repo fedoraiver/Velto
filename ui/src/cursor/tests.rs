@@ -322,7 +322,7 @@ fn music_controls_keep_their_axis_cursor_and_commit_only_on_release() {
         (&pan, ShapeKind::Knob, true, Kind::Stretch),
     ] {
         let ctx = Context::default();
-        let reading = number.read(&doc, &status).unwrap();
+        let reading = number.read(&ctx, &doc, &status).unwrap();
         let controls = Controls {
             theme: &theme.base,
             options: serde_json::from_value(json!({"horizontal_drag": horizontal_knob})).unwrap(),
@@ -346,7 +346,11 @@ fn music_controls_keep_their_axis_cursor_and_commit_only_on_release() {
             let mut command = None;
             let out = frame(&ctx, settings, ViewportId::ROOT, 1., event, |ui| {
                 if let Some(value) = controls.edit(ui, shape, number.name(), &reading, size) {
-                    assert!(command.replace(number.write(&doc, value)).is_none());
+                    assert!(
+                        command
+                            .replace(number.write(ui.ctx(), &doc, value))
+                            .is_none()
+                    );
                 }
                 mark(ui, ui.max_rect(), Kind::Pencil);
             });
@@ -377,7 +381,12 @@ fn music_controls_keep_their_axis_cursor_and_commit_only_on_release() {
         } else {
             reading.range.end()
         };
-        assert_eq!(command, Some(number.write(&doc, *limit)));
+        let expected = match number {
+            Number::Track(address) => crate::panels::write_parameter(&doc, address, json!(limit)),
+            Number::MasterGain => json!({"op":"set_transport","master_gain":limit}),
+            Number::Tempo => unreachable!(),
+        };
+        assert_eq!(command, Some(expected));
         let disabled = Settings {
             enabled: false,
             ..Default::default()

@@ -51,6 +51,14 @@ pub(crate) fn pointer_state(response: &Response) -> Option<State> {
     })
 }
 
+pub(crate) fn close_colors(state: Option<State>, idle: Color32) -> (Color32, Color32) {
+    match state {
+        Some(State::Pressed) => (Color32::from_rgb(165, 14, 30), Color32::WHITE),
+        Some(State::Hover) => (Color32::from_rgb(209, 25, 43), Color32::WHITE),
+        _ => (Color32::TRANSPARENT, idle),
+    }
+}
+
 fn luminance(color: Color32) -> f32 {
     let rgb = Rgba::from(color);
     0.2126 * rgb.r() + 0.7152 * rgb.g() + 0.0722 * rgb.b()

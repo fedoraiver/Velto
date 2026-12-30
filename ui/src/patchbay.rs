@@ -1,5 +1,6 @@
 //! Shared track routing. The panels provide geometry, and only finish can
 //! return an edit. Keep the drag tied to the original panel and snapshot.
+pub(crate) mod nodes;
 mod paint;
 pub(crate) mod routes;
 #[cfg(test)]
@@ -11,7 +12,7 @@ mod tests;
 
 pub(crate) use sidechains::publish_inputs;
 
-use crate::{tr, widgets};
+use crate::{preview, tr, widgets};
 use egui::*;
 use routes::{MASTER, Mode, output};
 use serde_json::Value;
@@ -46,6 +47,7 @@ pub(crate) struct View<'a> {
     zh: bool,
     surface: Surface,
     owner: Id,
+    project: Id,
     snapshot: Id,
     mode: Option<Mode>,
     writable: bool,
@@ -72,6 +74,7 @@ impl<'a> View<'a> {
             zh,
             surface,
             owner,
+            project: Id::new(("patchbay-routes", &doc.file, project.map(|p| &p.id))),
             snapshot,
             mode: ui.data(|d| d.get_temp(owner)).or(match surface {
                 Surface::Arrangement => None,
@@ -95,6 +98,48 @@ impl<'a> View<'a> {
 
     pub(crate) fn active(&self) -> bool {
         self.mode.is_some()
+    }
+
+    // A drag belongs to one surface. Its submitted endpoints belong to the
+    // project, even when the next frame shows them in a different panel.
+    fn stage_connection(&self, ctx: &Context, request: &Value) {
+        let Some(source) = request["track"].as_str() else {
+            return;
+        };
+        let (mode, target) = match (request["op"].as_str(), request["action"].as_str()) {
+            (Some("edit_track"), Some("update")) => (Mode::Output, &request["output"]),
+            (Some("edit_routing"), Some("add")) if request["kind"] == "send" => {
+                let Some(mode) = self.mode else { return };
+                (mode, &request["target"])
+            }
+            _ => return,
+        };
+        if let Some(target) = target.as_str() {
+            preview::stage(
+                ctx,
+                self.project.with((source, mode)),
+                request,
+                preview::Until::Document(self.doc.revision),
+                (self.doc.revision, target.to_owned()),
+            );
+        }
+    }
+
+    fn pending_target(&self, ctx: &Context, source: &Track, mode: Mode) -> Option<&'a str> {
+        let key = self.project.with((source.id.as_str(), mode));
+        let (revision, address) = preview::get::<(u64, String)>(ctx, key)?;
+        if self.doc.error.is_none() && revision == self.doc.revision {
+            let target = match mode {
+                Mode::Output if address == MASTER => return Some(MASTER),
+                Mode::Sidechain => self.inputs.resolve(&address),
+                _ => Some(address.as_str()),
+            };
+            if let Some(track) = target.and_then(|id| self.tracks.get(id).copied()) {
+                return Some(&track.id);
+            }
+        }
+        preview::clear(ctx, key);
+        None
     }
 
     pub(crate) fn toolbar(&mut self, ui: &mut Ui) {
@@ -146,13 +191,16 @@ impl<'a> View<'a> {
         let Some(&source) = self.tracks.get(track.id.as_str()) else {
             return;
         };
-        let current = output(source);
+        let current = self
+            .pending_target(ui.ctx(), source, Mode::Output)
+            .unwrap_or_else(|| output(source));
         let master = tr(self.zh, "Master");
         let title = self
             .tracks
             .get(current)
             .map_or(master.as_str(), |t| t.name.as_str());
-        let enabled = self.writable && ui.is_enabled();
+        let owned = crate::panels::mixer::managed(ui.ctx(), self.doc);
+        let enabled = self.writable && ui.is_enabled() && !crate::panels::mixer::network_output(ui.ctx(), self.doc, &source.id);
         ui.scope(|ui| {
             if !enabled {
                 ui.disable();
@@ -173,9 +221,10 @@ impl<'a> View<'a> {
                 for (id, name) in std::iter::once((MASTER, master.clone())).chain(
                     tracks
                         .into_iter()
+                        .filter(|t| !owned.internal.contains(&t.id))
                         .map(|t| (t.id.as_str(), format!("{} · {}", t.name, t.id))),
                 ) {
-                    if ui.selectable_label(current == id, name).clicked() {
+                    if ui.selectable_label(current == id, name).clicked() && current != id {
                         self.request = Mode::Output.command(self.doc, source, id);
                     }
                 }
@@ -216,7 +265,8 @@ impl<'a> View<'a> {
             None => None,
         };
         let key = source.map_or(MASTER, |t| t.id.as_str());
-        let enabled = self.writable && ui.is_enabled();
+        let owned = crate::panels::mixer::managed(ui.ctx(), self.doc);
+        let enabled = self.writable && ui.is_enabled() && !owned.invalid && !owned.internal.contains(key);
         let offset = vec2(rect.width() * 0.25, 0.);
         let input = if source.is_some() {
             rect.center() - offset
@@ -231,6 +281,7 @@ impl<'a> View<'a> {
         let over = enabled && ui.rect_contains_pointer(hit(input));
         inlet.on_hover_ui(|ui| self.inlet_hint(ui, source, mode));
         if let (Some(track), Some(at)) = (source, output) {
+            let enabled = enabled && !(mode == Mode::Output && owned.output(key));
             let sense = match (enabled, mode) {
                 (false, _) => Sense::hover(),
                 (_, Mode::Output) => Sense::drag(),
@@ -262,6 +313,12 @@ impl<'a> View<'a> {
                     && !ui.input(widgets::pointer_cancelled)
                     && let Some(project) = self.doc.project.as_ref()
                 {
+                    let mut choices = self.choices(mode, project, track);
+                    if mode == Mode::Output
+                        && let Some(current) = self.pending_target(ui.ctx(), track, mode)
+                    {
+                        choices.remove(current);
+                    }
                     DragAndDrop::set_payload(
                         ui.ctx(),
                         Drag {
@@ -269,7 +326,7 @@ impl<'a> View<'a> {
                             snapshot: self.snapshot,
                             mode,
                             source: key.to_owned(),
-                            choices: self.choices(mode, project, track),
+                            choices,
                         },
                     );
                 }
@@ -318,10 +375,7 @@ impl<'a> View<'a> {
                 .iter()
                 .find_map(|(&id, port)| (port.over && d.choices.contains(id)).then_some(id))
         });
-        if let Some(mode) = self.mode {
-            self.paint(ui, mode, drag.as_deref(), target);
-        }
-        if released && let Some(d) = drag {
+        if released && let Some(d) = drag.take() {
             DragAndDrop::clear_payload(ctx);
             if let Some(target) = target
                 && let Some(&source) = self.tracks.get(d.source.as_str())
@@ -336,7 +390,16 @@ impl<'a> View<'a> {
         if self.mode == Some(Mode::Sidechain) {
             self.choose_inlet(ui);
         }
-        self.request
-            .filter(|_| self.writable && ui.is_enabled() && !ui.input(widgets::pointer_cancelled))
+        let request = self
+            .request
+            .take()
+            .filter(|_| self.writable && ui.is_enabled() && !ui.input(widgets::pointer_cancelled));
+        if let Some(edit) = &request {
+            self.stage_connection(ctx, edit);
+        }
+        if let Some(mode) = self.mode {
+            self.paint(ui, mode, drag.as_deref(), target.filter(|_| !released));
+        }
+        request
     }
 }

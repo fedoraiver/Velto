@@ -228,6 +228,45 @@ impl Binding {
     }
 }
 
+// An approved view can report its full client size before the desktop sends
+// any geometry. In that interval it must not take focus or pointer input.
+#[derive(Default)]
+enum Frame<P> {
+    #[default]
+    Standalone,
+    AwaitingSurface,
+    Attached(P),
+}
+
+impl<P> Frame<P> {
+    fn initial(action: &str) -> Option<Self> {
+        match action {
+            "open" => Some(Self::Standalone),
+            "open_embedded" => Some(Self::AwaitingSurface),
+            _ => None,
+        }
+    }
+
+    fn attached(&self) -> Option<&P> {
+        match self {
+            Self::Attached(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    fn wait_for_visible(&self, visible: bool) -> bool {
+        matches!(self, Self::AwaitingSurface) && !visible
+    }
+
+    fn hidden_if(&self, hidden: impl FnOnce(&P) -> bool) -> bool {
+        match self {
+            Self::Standalone => false,
+            Self::AwaitingSurface => true,
+            Self::Attached(p) => hidden(p),
+        }
+    }
+}
+
 #[cfg(not(test))]
 mod rack;
 #[cfg(not(test))]
@@ -239,7 +278,7 @@ pub(super) struct Rack(Vec<Fixture>);
 #[cfg(test)]
 struct Fixture {
     info: Info,
-    placement: Option<(u32, velto_protocol::editor_surface::EditorSurface)>,
+    placement: Frame<(u32, velto_protocol::editor_surface::EditorSurface)>,
     lose_surface: bool,
     live: Snapshot,
     pending: bool,
@@ -252,6 +291,28 @@ struct Fixture {
 
 #[cfg(test)]
 impl Rack {
+    fn fixture_layout(device: &Device) -> Info {
+        let instrument = device.path == "fixture-instrument";
+        let (declared_io, (audio_inputs, audio_outputs)) = match device.format {
+            PluginFormat::Vst2 => {
+                let io = super::DeclaredIo {
+                    inputs: if instrument { 0 } else { 7 },
+                    outputs: 31,
+                };
+                (Some(io), io.vst2_buses().unwrap())
+            }
+            PluginFormat::Vst3 => (None, (if instrument { 0 } else { 3 }, 2)),
+            PluginFormat::Clap => (None, (u32::from(!instrument), 1)),
+        };
+        Info {
+            instrument,
+            declared_io,
+            audio_inputs,
+            audio_outputs,
+            ..Default::default()
+        }
+    }
+
     pub(super) fn new(
         devices: &[Device],
         states: Vec<Option<Snapshot>>,
@@ -269,7 +330,7 @@ impl Rack {
                 .into_iter()
                 .zip(devices)
                 .map(|(state, device)| Fixture {
-                    placement: None,
+                    placement: Frame::default(),
                     lose_surface: false,
                     info: Info {
                         editor_supported: !offline
@@ -280,19 +341,6 @@ impl Rack {
                             },
                         plugin_version: (device.format == PluginFormat::Vst3)
                             .then(|| "1.2.3".into()),
-                        instrument: device.path == "fixture-instrument",
-                        audio_inputs: if device.path == "fixture-instrument" {
-                            0
-                        } else if device.format == PluginFormat::Vst3 {
-                            3
-                        } else {
-                            1
-                        },
-                        audio_outputs: match device.format {
-                            PluginFormat::Vst2 => 16,
-                            PluginFormat::Clap => 1,
-                            PluginFormat::Vst3 => 2,
-                        },
                         latency_frames: 17,
                         parameters: if device.format == PluginFormat::Vst3
                             && state
@@ -325,7 +373,7 @@ impl Rack {
                             .into_iter()
                             .collect()
                         },
-                        ..Default::default()
+                        ..Self::fixture_layout(device)
                     },
                     live: state.unwrap_or(Snapshot {
                         component: vec![0, 255, 17],
@@ -354,20 +402,33 @@ impl Rack {
             return false;
         };
         let status = &mut f.info;
+        if let Some(initial) = Frame::initial(action) {
+            if !status.editor_supported || status.editor_open {
+                return false;
+            }
+            if std::mem::take(&mut f.slow_editor) {
+                std::thread::sleep(std::time::Duration::from_millis(2200));
+            }
+            f.placement = initial;
+            status.editor_open = true;
+            status.editor_metrics = Some(velto_protocol::editor_surface::EditorMetrics {
+                width: 640,
+                height: 480,
+                dpi: 96,
+                scale: 1.,
+                scale_status: velto_protocol::editor_surface::ScaleStatus::Unrequested,
+            });
+            return true;
+        }
         match action {
             "slow_editor" => f.slow_editor = true,
-            "open" => {
-                if std::mem::take(&mut f.slow_editor) {
-                    std::thread::sleep(std::time::Duration::from_millis(2200));
-                }
-                status.editor_open = true;
-            }
             "close" | "dismiss" => {
-                f.placement = None;
+                f.placement = Frame::default();
                 status.editor_open = false;
+                status.editor_metrics = None;
                 status.editor_focused = false;
             }
-            "focus" if status.editor_open => {
+            "focus" if status.editor_open && !f.placement.hidden_if(|(_, s)| !s.visible) => {
                 status.editor_focused = true;
             }
             "blur" if status.editor_open => status.editor_focused = false,
@@ -417,21 +478,26 @@ impl Rack {
         {
             return Err("Invalid fixture editor placement".into());
         }
-        fixture.placement = surface.map(|s| (desktop_pid, s));
+        fixture.placement = match surface {
+            Some(s) if fixture.placement.wait_for_visible(s.visible) => return Ok(()),
+            Some(s) => Frame::Attached((desktop_pid, s)),
+            None => Frame::Standalone,
+        };
         Ok(())
     }
     pub(super) fn fixture_placement(
         &self,
         index: usize,
     ) -> Option<(u32, velto_protocol::editor_surface::EditorSurface)> {
-        self.0[index].placement
+        self.0[index].placement.attached().copied()
     }
     pub(super) fn lose_surface(&mut self, index: usize) {
         self.0[index].lose_surface = true;
     }
     pub(super) fn pump(&mut self, placement_failures: &mut [bool]) {
         for (index, fixture) in self.0.iter_mut().enumerate() {
-            if std::mem::take(&mut fixture.lose_surface) && fixture.placement.take().is_some() {
+            if std::mem::take(&mut fixture.lose_surface) && fixture.placement.attached().is_some() {
+                fixture.placement = Frame::Standalone;
                 placement_failures[index] = true;
             }
         }

@@ -61,7 +61,7 @@ impl Browser {
                 manager.receive(
                     "list_plugin_hosts",
                     &json!({"ok":true,"result":{
-                        "revision":self.doc.revision, "hosts":[], "failed":[],
+                        "revision":self.doc.revision, "hosts":[], "failed":[], "available":true,
                         "formats":{"vst3":true,"vst2":true,"clap":true}
                     }}),
                 );
@@ -91,6 +91,48 @@ impl Browser {
     fn click(&self, pos: Pos2) -> (FullOutput, Option<Value>) {
         assert!(self.frame(pointer(pos, true)).1.is_none());
         self.frame(pointer(pos, false))
+    }
+}
+
+#[test]
+fn ui_path_browser_hover_keeps_vendor_id_and_reason_for_disabled_rows() {
+    for disabled in [false, true] {
+        let mut browser = Browser::default();
+        browser.ctx.global_style_mut(|style| {
+            style.animation_time = 0.;
+            style.interaction.tooltip_delay = 0.;
+        });
+        let raw = r"\\?\UNC\studio\share\Fixture.clap";
+        browser.catalog.modules[0].path = raw.into();
+        browser.catalog.modules[0].error = disabled.then(|| "Unavailable".to_owned());
+        let label = if disabled {
+            "! Fixture Organ · CLAP · Unavailable"
+        } else {
+            INSTRUMENT
+        };
+        let pos = browser.locate(label);
+        assert!(browser.frame(vec![Event::PointerMoved(pos)]).1.is_none());
+        browser.frame(vec![]);
+        let (hover, request) = browser.frame(vec![]);
+        assert!(request.is_none());
+        let displayed = if cfg!(windows) {
+            r"\\studio\share\Fixture.clap"
+        } else {
+            raw
+        };
+        let expected = format!("{label}\nFixture Lab\norg.fixture.organ\n{displayed}");
+        assert!(
+            hover
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, Shape::Text(t)
+            if t.galley.text().starts_with(&expected))),
+            "Missing browser tooltip for {label}"
+        );
+        assert_eq!(browser.catalog.modules[0].path, raw);
+        if disabled {
+            assert!(browser.click(pos).1.is_none());
+        }
     }
 }
 
@@ -200,6 +242,45 @@ fn linked_browser_defaults_to_vst3_and_expands_to_the_original_clap_drag() {
     let browser = linked_browser();
     assert!(browser.click(browser.locate("▸ 2")).1.is_none());
     check_drag(browser, INSTRUMENT, PluginFormat::Clap, "org.fixture.organ");
+}
+
+#[test]
+fn revalidation_hint_survives_a_format_filter_without_placing_the_other_version() {
+    let mut browser = Browser::default();
+    let mut legacy = browser.catalog.modules.remove(0);
+    legacy.classes.truncate(1);
+    legacy.classes[0].cid = "41424344".into();
+    legacy.format = PluginFormat::Vst2;
+    legacy.path = "Fixture.dll".into();
+    legacy.error = Some("VST2 needs zero or one stereo input and 1 to 16 stereo outputs".into());
+    legacy.scan = Some(
+        serde_json::from_value(json!({
+            "outcome":"unsupported_layout","declared_io":{"inputs":1,"outputs":3}
+        }))
+        .unwrap(),
+    );
+    let mut modern = legacy.clone();
+    modern.id = "modern".into();
+    modern.format = PluginFormat::Vst3;
+    modern.path = "Fixture.vst3".into();
+    modern.fingerprint = Some("cd".repeat(32));
+    modern.classes[0].cid = "5653544142434466697874757265206F".into();
+    modern.error = None;
+    modern.scan = Some(serde_json::from_value(json!({"outcome":"success"})).unwrap());
+    browser.catalog.modules = vec![legacy, modern];
+    let search = browser.locate("Find name, path or class ID");
+    assert!(browser.click(search).1.is_none());
+    let (output, request) = browser.frame(vec![Event::Text("vst2".into())]);
+    assert!(request.is_none());
+    assert!(locate(&output, "Fixture Organ · VST3").is_none());
+    browser.locate("Declared channels (in / out) 1 / 3");
+    let hint = "Choose in Browser · VST3 · Fixture Organ · 5653544142434466697874757265206F";
+    let pos = browser.locate(hint);
+    assert!(browser.click(pos).1.is_none());
+    assert!(browser.click(pos).1.is_none());
+    assert!(!DragAndDrop::has_payload_of_type::<Payload>(&browser.ctx));
+    browser.catalog.modules[1].classes[0].cid = "A".repeat(32);
+    assert!(locate(&browser.frame(vec![]).0, hint).is_none());
 }
 
 #[test]

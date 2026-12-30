@@ -213,6 +213,38 @@ impl Manager {
         self.job.is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_test_catalog(&mut self, catalog: PluginCatalog) {
+        self.catalog = catalog;
+    }
+
+    pub(crate) fn network_role(&self, device: &PluginDevice, instrument: bool) -> bool {
+        use velto_protocol::plugins::{PluginRole, ScanOutcome};
+        if self.busy() || !self.catalog.discovered || self.catalog.error.is_some() || device.fingerprint.is_none() {
+            return false;
+        }
+        let role = if instrument { PluginRole::Instrument } else { PluginRole::Effect };
+        let matches_id = |id: &str| match device.format {
+            PluginFormat::Clap => id == device.class_id,
+            _ => id.eq_ignore_ascii_case(&device.class_id),
+        };
+        let mut found = false;
+        for module in self.catalog.modules.iter().filter(|m| m.format == device.format) {
+            if module.duplicates.iter().any(|id| matches_id(id)) {
+                return false;
+            }
+            for class in module.classes.iter().filter(|c| matches_id(&c.cid)) {
+                if found || module.error.is_some() || module.fingerprint != device.fingerprint
+                    || class.role != role || !module.scan.is_some_and(|s| s.outcome == ScanOutcome::Success)
+                {
+                    return false;
+                }
+                found = true;
+            }
+        }
+        found
+    }
+
     pub(crate) fn device_comment(&self, device: &PluginDevice) -> Option<String> {
         if self.job.is_some() {
             return None;

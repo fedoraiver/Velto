@@ -20,7 +20,7 @@ pub(crate) fn publish_inputs(ctx: &Context, doc: &Document, plugins: &Manager) {
         .project
         .iter()
         .flat_map(Project::plugin_devices)
-        .filter(|(_, _, _, d)| d.format == PluginFormat::Vst3)
+        .filter(|(_, _, _, d)| matches!(d.format, PluginFormat::Vst2 | PluginFormat::Vst3))
         .filter_map(|(_, _, _, d)| {
             let (count, _) = plugins.buses(doc.revision, &d.instance_id)?;
             Some((d.instance_id.clone(), count))
@@ -79,7 +79,7 @@ impl Inputs {
                 let (instance, count) = match &slot.device {
                     None => (None, None),
                     Some(d)
-                        if d.format == PluginFormat::Vst3
+                        if matches!(d.format, PluginFormat::Vst2 | PluginFormat::Vst3)
                             && !placement::shared(project, &d.instance_id)
                             && !instruments
                                 .contains(&(d.fingerprint.as_deref(), d.class_id.as_str())) =>
@@ -89,7 +89,7 @@ impl Inputs {
                     Some(_) => continue,
                 };
                 // Bus zero is the main input. Match the send editor's offline limits:
-                // one auxiliary input on an empty slot, up to three on VST3.
+                // one auxiliary input on an empty slot, up to three on VST2 or VST3.
                 let limit = if instance.is_some() {
                     1 + AUX_INPUT_BUSES
                 } else {

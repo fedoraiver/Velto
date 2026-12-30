@@ -56,6 +56,9 @@ impl Marquee {
             return None;
         }
         let first = t.row_at(g.origin.y.min(point.y));
+        if first >= project.tracks.len() {
+            return None;
+        }
         let last = t
             .row_at(g.origin.y.max(point.y))
             .min(project.tracks.len() - 1);

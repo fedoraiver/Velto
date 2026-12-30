@@ -1,5 +1,5 @@
 use crate::tr;
-use egui::{Button, TextEdit, Ui};
+use egui::{Button, Ui};
 use serde_json::{Value, json};
 use std::path::Path;
 use velto_protocol::Document;
@@ -97,7 +97,9 @@ impl PackageControls {
             ui.collapsing(t("Package media links"), |ui| {
                 for file in files {
                     if let Some(path) = file["path"].as_str().or_else(|| file.as_str())
-                        && ui.selectable_label(self.path == path, path).clicked()
+                        && ui
+                            .selectable_label(self.path == path, crate::widgets::display_path(path))
+                            .clicked()
                     {
                         self.path = path.to_owned();
                         self.source.clear();
@@ -109,13 +111,9 @@ impl PackageControls {
             });
         }
         ui.label(t("Link path in package"));
-        ui.add(
-            TextEdit::singleline(&mut self.path)
-                .hint_text("Media/0001-voice.wav")
-                .desired_width(f32::INFINITY),
-        );
+        crate::widgets::path_field(ui, &mut self.path, "Media/0001-voice.wav", f32::INFINITY);
         ui.label(t("Absolute path to the original"));
-        ui.add(TextEdit::singleline(&mut self.source).desired_width(f32::INFINITY));
+        crate::widgets::path_field(ui, &mut self.source, "", f32::INFINITY);
         let request = self.relink(doc.revision);
         if let Err(message) = request
             && (!self.path.is_empty() || !self.source.is_empty())

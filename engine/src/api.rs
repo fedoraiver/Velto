@@ -250,9 +250,15 @@ pub enum Command {
     )]
     EditTrack(TrackEdit),
     #[schemars(
-        description = "Add, update or delete a send or insert. Tap pre, post or insert:bus at -90 to +12 dB. Target a track or track:insert[:bus] sidechain. Auxiliary stereo inputs 1 to 3 and outputs 1 to 15 require host support. VST2 accepts no sidechain inputs. No loading. Use stable IDs and zero-based insert positions. One undo step, also available in transactions."
+        description = "Add, update or delete a send or insert. Tap pre, post or insert:bus at -90 to +12 dB. Target a track or track:insert[:bus] sidechain. Auxiliary stereo inputs 1 to 3 and outputs 1 to 15 require host support. VST2 pairs adjacent pins into buses, with a mono final bus for odd pin counts. No loading. Use stable IDs and zero-based insert positions. One undo step, also available in transactions."
     )]
     EditRouting(RoutingEdit),
+    #[schemars(description = "Replace one mixer network atomically, with stable id, source track, target track or null for master, nodes, edges and groups. Use input and output for the boundary ports. Split fans out and merge sums paths. Empty nodes, edges and groups remove an existing network. Requires global structure and plug-in permissions. Never launches a processor. One undo step.")]
+    EditNetwork {
+        revision: u64,
+        #[schemars(description = "A complete network including pinned instrument or effect devices and stable node, edge and group IDs. Read the current network from its # velto-network line in document.source.")]
+        network: Value,
+    },
     #[schemars(
         description = "Add, relink or delete a media reference by ID. A direct add or relink can copy an authorized external WAV or AIFF into the package, prepare it and save pending edits. A transaction may reference only known package members. Relink preserves omitted bounds. Delete requires an unused ID."
     )]
@@ -477,7 +483,7 @@ pub enum Command {
         parts: Vec<velto_protocol::plugins::InstrumentPart>,
     },
     #[schemars(
-        description = "Read VST3, VST2 and CLAP formats, audio_inputs and audio_outputs (including main), editor_supported, state_history, can_save_state, state_version, can_auto_save, auto_save and auto_save_error, native and pipeline latency, tail_frames (4294967295 means infinite), parameter IDs and startup values, misses and failed generations. Each running instrument's signal shows selected_track routing, transport, nominal note spans in project beats, mixer paths and peaks. Compare queued_arrangement_note_ons, queued_live_note_ons, misses and late_output_frames within one host generation. Queue totals do not confirm plug-in output. No loading, file scan or editor access."
+        description = "Read VST3, VST2 and CLAP formats, audio_inputs and audio_outputs in buses (including main), declared_io in channels for VST2, editor_supported, state_history, can_save_state, state_version, can_auto_save, auto_save and auto_save_error, native and pipeline latency, tail_frames (4294967295 means infinite), parameter IDs and startup values, misses and failed generations. Each running instrument's signal shows selected_track routing, transport, nominal note spans in project beats, mixer paths and peaks. Compare queued_arrangement_note_ons, queued_live_note_ons, misses and late_output_frames within one host generation. Queue totals do not confirm plug-in output. No loading, file scan or editor access."
     )]
     ListPluginHosts {},
     #[schemars(
@@ -504,9 +510,11 @@ pub enum Command {
         instance: String,
         generation: u64,
         action: PluginEditorAction,
+        #[schemars(description = "A unique nonzero desktop ticket for an initially hidden embedded open. Use the same ticket to cancel that open before placement.")]
+        embed_ticket: Option<u64>,
     },
     #[schemars(
-        description = "Only the verified desktop can place an approved open editor. Supply a client rectangle in physical pixels, visibility and scale, or null to restore the separate window. A pending result acknowledges queuing only. No project edit."
+        description = "Only the verified desktop can place an approved open editor. Supply a client rectangle in physical pixels, visibility, scale and at most eight optional occlusions in physical client pixels (left/top inclusive, right/bottom exclusive), or null to restore the separate window. A pending result acknowledges queuing only. No project edit."
     )]
     PlacePluginEditor {
         revision: u64,
@@ -986,7 +994,7 @@ pub struct RoutingEdit {
     #[schemars(description = "Stable ID within this track and kind. Optional only on add.")]
     pub id: Option<String>,
     #[schemars(
-        description = "Destination track or track:insert[:bus]. Sidechain defaults to bus 1 and is unavailable on VST2. Required on send add."
+        description = "Destination track or track:insert[:bus]. Sidechain defaults to bus 1 and requires an available auxiliary input. Required on send add."
     )]
     pub target: Option<String>,
     #[schemars(

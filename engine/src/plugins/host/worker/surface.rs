@@ -147,6 +147,7 @@ mod tests {
             visible: true,
             scroll_x: 0,
             scroll_y: 0,
+            occlusions: Default::default(),
             scale: 1.5,
         }
     }

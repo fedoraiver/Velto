@@ -623,14 +623,36 @@ fn number_drag_commits_once_and_the_snapshot_updates_both_panels() {
             .is_none()
         );
     }
-    let edit = frame(&ctx, &mut s, pointer(end, false)).1.unwrap();
+    let (last_drag, command) = frame(&ctx, &mut s, vec![]);
+    assert!(command.is_none());
+    let (release, command) = frame(&ctx, &mut s, pointer(end, false));
+    let edit = command.unwrap();
     assert_eq!(edit["op"], "set_tempo");
     assert_eq!(edit["revision"], 42);
-    assert!(edit["tempo"].as_f64().unwrap() > 120.);
+    let tempo = edit["tempo"].as_f64().unwrap();
+    assert!(tempo > 120.);
+    let count = |out: &FullOutput| {
+        out.shapes.iter().filter(|s| {
+            matches!(&s.shape, Shape::Text(t) if t.galley.text().parse::<f64>().ok() == Some(tempo))
+        }).count()
+    };
+    assert!(count(&last_drag) >= 1);
+    assert!(count(&release) >= 1);
+    let ticket = crate::preview::dispatch(&ctx, Some(&edit)).unwrap();
+    for i in 0..12 {
+        if i == 4 {
+            crate::preview::reply(&ctx, ticket, &json!({"ok":true,"result":{"revision":43}}));
+        }
+        let (out, command) = frame(&ctx, &mut s, vec![]);
+        assert!(command.is_none());
+        assert_eq!(count(&out), 2);
+    }
     let doc = s.doc.as_mut().unwrap();
     doc.revision += 1;
     doc.project.as_mut().unwrap().tempo = 137.;
-    let output = frame(&ctx, &mut s, vec![]).0;
+    crate::preview::document(&ctx, doc.revision);
+    let (output, command) = frame(&ctx, &mut s, vec![]);
+    assert!(command.is_none());
     for label in [" BPM", "BPM"] {
         let row = find(&output, label).y;
         assert!(
@@ -782,16 +804,29 @@ fn send_gain_binding_survives_selection_changes_and_disables_on_removal() {
     let start = label + vec2(74., 0.);
     let end = label + vec2(98., 0.);
     assert!(frame(&ctx, &mut s, pointer(start, true)).1.is_none());
-    assert!(
-        frame(&ctx, &mut s, vec![Event::PointerMoved(end)])
-            .1
-            .is_none()
-    );
-    let cmd = frame(&ctx, &mut s, pointer(end, false)).1.unwrap();
+    let (last_drag, command) = frame(&ctx, &mut s, vec![Event::PointerMoved(end)]);
+    assert!(command.is_none());
+    let (release, request) = frame(&ctx, &mut s, pointer(end, false));
+    let cmd = request.unwrap();
     assert_eq!(cmd["op"], "set_parameter");
     assert_eq!(cmd["revision"], 42);
     assert_eq!(cmd["address"], address);
-    assert!((-90.0..=12.0).contains(&cmd["value"].as_f64().unwrap()));
+    let gain = cmd["value"].as_f64().unwrap() as f32;
+    assert!((-90.0..=12.0).contains(&gain));
+    let label = format!("{gain:.2} dB");
+    let pos = find(&release, &label);
+    assert_eq!(find(&last_drag, &label), pos);
+    let ticket = crate::preview::dispatch(&ctx, Some(&cmd)).unwrap();
+    s.state.track = Some("keys".into());
+    for _ in 0..12 {
+        let (out, command) = frame(&ctx, &mut s, vec![]);
+        assert!(command.is_none());
+        assert_eq!(find(&out, &label), pos);
+    }
+    crate::preview::reply(&ctx, ticket, &json!({"ok":true,"result":{"revision":42}}));
+    let (out, command) = frame(&ctx, &mut s, vec![]);
+    assert!(command.is_none());
+    find(&out, "-12.00 dB");
     s.doc.as_mut().unwrap().project.as_mut().unwrap().tracks[0]
         .sends
         .clear();

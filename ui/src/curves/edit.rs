@@ -436,9 +436,9 @@ fn modify(
 pub(super) type Selection = HashMap<String, HashSet<String>>;
 
 impl Batch {
-    pub fn build(
+    pub fn build<'a>(
         project: &Project,
-        lanes: &[String],
+        lanes: impl IntoIterator<Item = Option<Lane<'a>>>,
         selection: &Selection,
         op: Edit<'_>,
         settings: &Settings,
@@ -458,8 +458,8 @@ impl Batch {
         }
         let mut result = Batch::default();
         let mut seen = HashSet::new();
-        for id in lanes {
-            let lane = Lane::get(&project.curves, id).ok_or("Missing curve instance.")?;
+        for lane in lanes {
+            let lane = lane.ok_or("Missing curve instance.")?;
             if !seen.insert(&lane.s.id) {
                 continue;
             }

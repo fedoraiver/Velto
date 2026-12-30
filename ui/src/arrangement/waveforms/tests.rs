@@ -17,7 +17,7 @@ fn preview<'a>(waves: &'a mut Waveforms, clip: &Clip) -> Preview<'a> {
     waves.preview(clip, rect(0., 2.), rect(0., 2.), 1., |_| unreachable!())
 }
 
-fn next(waves: &mut Waveforms) -> (Instant, PeakPage) {
+pub(in crate::arrangement) fn next(waves: &mut Waveforms) -> (Instant, PeakPage) {
     let mut packet = None;
     waves.enqueue(|ticket, q| {
         packet = Some((ticket, q.clone()));
@@ -61,7 +61,7 @@ fn embedded_peaks_keep_signed_extrema_at_compact_width() {
         panic!("Expected the prepared page");
     };
     assert_eq!(peaks, &[[-0.25, 0.75], [-0.8, -0.4]]);
-    let bars: Vec<_> = columns(rect(0., 2.), rect(0., 2.), peaks, 1.).collect();
+    let bars: Vec<_> = mapped_columns(rect(0., 2.), peaks, 1., |i| i as f32).collect();
     assert_eq!(bars[0].min, pos2(0., 4.5));
     assert_eq!(bars[0].max, pos2(1., 25.5));
     assert!(bars[1].min.y > 20.);

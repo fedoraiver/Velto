@@ -1,6 +1,9 @@
 //! Only a click in Settings creates a batch. Each native request and each
 //! read of its result has a separate local ticket, never sent to the engine.
-use super::{Manager, PluginCatalog, PluginModule, PluginSource};
+use super::{
+    Manager, PluginCatalog, PluginModule, PluginSource,
+    placement::{Index, Version},
+};
 use crate::tr;
 use egui::{Button, Label, ProgressBar, Ui};
 use serde_json::{Value, json};
@@ -8,7 +11,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
-use velto_protocol::plugins::{PluginScan, ScanOutcome, ScanStage};
+use velto_protocol::plugins::{PluginFormat, PluginScan, ScanOutcome, ScanStage};
 
 #[cfg(test)]
 mod tests;
@@ -23,7 +26,10 @@ pub(crate) fn is_scan_ticket(ticket: u64) -> bool {
 }
 
 pub(super) fn scannable(m: &PluginModule) -> bool {
-    !m.id.is_empty() && m.fingerprint.as_ref().is_some_and(|hash| !hash.is_empty())
+    !m.id.trim().is_empty()
+        && m.fingerprint
+            .as_ref()
+            .is_some_and(|hash| !hash.trim().is_empty())
 }
 
 pub(super) fn pending(m: &PluginModule) -> bool {
@@ -39,6 +45,59 @@ pub(super) fn timed_out(m: &PluginModule) -> bool {
         && m.error.is_some()
         && m.scan
             .is_some_and(|scan| scan.outcome == ScanOutcome::Timeout)
+}
+
+// A past refusal is evidence about that scan only. Even if the declaration
+// now fits, only a new engine result can make this module eligible.
+fn historical_reason(m: &PluginModule) -> Option<&'static str> {
+    if m.format != PluginFormat::Vst2
+        || !matches!(m.source, PluginSource::Cache | PluginSource::Factory)
+    {
+        return None;
+    }
+    match m.error.as_deref()? {
+        "VST2 needs zero or one stereo input and 1 to 16 stereo outputs" => {
+            Some("The previous scan rejected the channel counts under the old VST2 limits.")
+        }
+        "VST2 instruments with audio inputs are unsupported" => {
+            Some("The previous scan rejected this VST2 instrument because it has audio inputs.")
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn action(m: &PluginModule) -> &'static str {
+    if historical_reason(m).is_some() {
+        "Revalidate"
+    } else if matches!(m.source, PluginSource::Factory | PluginSource::Cache) {
+        "Rescan"
+    } else {
+        "Scan"
+    }
+}
+
+pub(super) fn reason(m: &PluginModule, error: &str, zh: bool) -> String {
+    tr(zh, historical_reason(m).unwrap_or(error))
+}
+
+pub(super) fn guidance(m: &PluginModule, zh: bool) -> Option<String> {
+    historical_reason(m)?;
+    Some(tr(
+        zh,
+        if scannable(m) {
+            "To check the current limits, choose Revalidate in Settings → Plug-ins. Only scan modules you trust."
+        } else {
+            "Discover plug-ins again to obtain the module ID and fingerprint."
+        },
+    ))
+}
+
+pub(super) fn channels(scan: Option<PluginScan>, zh: bool) -> String {
+    let io = scan.and_then(|scan| scan.declared_io).map_or_else(
+        || tr(zh, "Unknown"),
+        |io| format!("{} / {}", io.inputs, io.outputs),
+    );
+    format!("{} {io}", tr(zh, "Declared channels (in / out)"))
 }
 
 pub(super) fn summary(scan: PluginScan, zh: bool) -> String {
@@ -68,16 +127,48 @@ pub(super) fn summary(scan: PluginScan, zh: bool) -> String {
     if let Some(limit) = scan.limit_ms {
         elapsed.push_str(&format!(" / {limit} ms"));
     }
-    let io = scan.declared_io.map_or_else(
-        || t("Unknown"),
-        |io| format!("{} / {}", io.inputs, io.outputs),
-    );
     format!(
-        "{outcome}  ·  {} {stage}  ·  {} {elapsed}  ·  {} {io}",
+        "{}  ·  {outcome}  ·  {} {stage}  ·  {} {elapsed}  ·  {}",
+        t("Last scan"),
         t("Stage"),
         t("Elapsed"),
-        t("Declared channels (in / out)")
+        channels(Some(scan), zh)
     )
+}
+
+pub(super) fn preflight(ui: &mut Ui, version: Version<'_>, zh: bool) {
+    if version.problem.is_some() {
+        ui.colored_label(ui.visuals().warn_fg_color, version.preflight(zh));
+    } else {
+        ui.weak(version.preflight(zh));
+    }
+    if let Some(hint) = version.suggestion(zh) {
+        ui.label(hint);
+    }
+}
+
+pub(super) fn assessment(ui: &mut Ui, m: &PluginModule, index: Option<&Index>, i: usize, zh: bool) {
+    if let Some(detail) = m.scan {
+        ui.label(summary(detail, zh));
+    } else if m.format == PluginFormat::Vst2 && !pending(m) {
+        ui.label(channels(None, zh));
+    }
+    if m.classes.is_empty() && m.duplicates.is_empty() && !pending(m) {
+        ui.weak(tr(zh, "Processor identity unknown"));
+    } else if !m.classes.is_empty() {
+        ui.weak(tr(zh, "Processor identified"));
+    }
+    if m.classes.len() == 1
+        && let Some(index) = index
+    {
+        preflight(ui, index.version((i, 0)), zh);
+    } else if let Some(error) = &m.error {
+        ui.weak(tr(zh, "Host preflight unavailable"));
+        ui.colored_label(ui.visuals().warn_fg_color, reason(m, error, zh));
+    }
+    if let Some(hint) = guidance(m, zh) {
+        ui.weak(hint);
+    }
 }
 
 pub(super) fn no_processors(m: &PluginModule) -> bool {
@@ -274,11 +365,7 @@ impl Batch {
         if let Some(target) = self.targets.get(self.finished)
             && !matches!(self.phase, Phase::Done)
         {
-            let name = target
-                .path
-                .rsplit(['\\', '/'])
-                .next()
-                .unwrap_or(&target.path);
+            let name = target.path.rsplit(['\\', '/']).next().unwrap_or_default();
             ui.add(
                 Label::new(format!(
                     "{}  ·  {}  ·  {name}",
@@ -290,7 +377,7 @@ impl Batch {
             .on_hover_text(crate::widgets::display_path(&target.path));
         }
         if let Phase::Stopped(reason) = &self.phase {
-            ui.colored_label(ui.visuals().warn_fg_color, t(reason));
+            ui.colored_label(ui.visuals().warn_fg_color, super::folder_error(&t(reason)));
         }
         for (kind, label) in PROBLEMS {
             let rows = self.failures.iter().filter(|(index, _)| {
@@ -332,7 +419,7 @@ impl Manager {
                     || !self.catalog.discovered
                     || self.saving_paths
                     || !self.folders.available()
-                    || self.folders.stale
+                    || self.folders.scan_blocked()
                     || !self.catalog.modules.iter().any(|m| {
                         same_module(target, m)
                             && if batch.retry_timeouts {

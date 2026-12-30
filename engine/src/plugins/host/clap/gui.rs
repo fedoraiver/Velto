@@ -229,7 +229,6 @@ impl Frame {
             if !frame.refresh() {
                 return None;
             }
-            ShowWindow(hwnd, SW_SHOW);
             Some(frame)
         }
     }

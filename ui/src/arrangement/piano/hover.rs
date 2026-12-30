@@ -42,6 +42,10 @@ impl NoteGrid {
             }
             let r = self.rect(rows, note);
             if r.contains(pos) {
+                // A new occurrence covers the hit area, but has no editable ID until sync.
+                if note.id.is_empty() {
+                    return Target::Pending;
+                }
                 let end = (r.width() * 0.33).min(7.);
                 let part = if pos.x >= r.right() - end {
                     Part::Length
@@ -58,7 +62,8 @@ impl NoteGrid {
 pub(in crate::arrangement) struct NoteSurface {
     widget: Id,
     revision: u64,
-    placement: String,
+    pub(super) placement: Id,
+    pub(super) waiting: bool,
     grid: NoteGrid,
     hovered: Option<usize>,
     pub(super) clipboard: Option<usize>,
@@ -90,7 +95,7 @@ impl Canvas {
             && surface.revision == doc.revision
             && *t == track.id
             && *c == clip.id
-            && surface.placement == clip.uid
+            && surface.placement == pending::key(doc, clip)
             && surface.hovered.is_none_or(|index| index < clip.notes.len()))
         .then_some(surface)
     }
@@ -155,6 +160,8 @@ impl Canvas {
         {
             return self.piano_focus || self.piano_hover_focus;
         }
+        let pending = Self::pending_notes(ctx, doc, clip);
+        let clip = pending.as_deref().unwrap_or(clip);
         let target = surface.grid.hit(rows, clip, pos);
         let row = ((pos.y - surface.grid.origin.y) / surface.grid.row).floor() as usize;
         let beat =
@@ -168,6 +175,11 @@ impl Canvas {
             (row < rows.len()).then(|| rows.midi(row)),
             target,
         );
+        // Keep the shortcut in the roll without falling back to the underlying clip.
+        if matches!(target, Target::Pending) {
+            self.piano_hover_focus = true;
+            return true;
+        }
         if let Target::Note(index, _) = target
             && let Some(surface) = &mut self.note_surface
         {
@@ -184,14 +196,17 @@ impl Canvas {
         doc: &Document,
         track: &Track,
         clip: &Clip,
+        waiting: bool,
+        clipboard: Option<usize>,
     ) {
         let mut surface = NoteSurface {
             widget: t.response.id,
             revision: doc.revision,
-            placement: clip.uid.clone(),
+            placement: pending::key(doc, clip),
+            waiting,
             grid: NoteGrid::new(t),
             hovered: None,
-            clipboard: None,
+            clipboard,
         };
         if let Some(pos) = t.hover
             && t.response.enabled()
@@ -205,7 +220,7 @@ impl Canvas {
                 && !self.piano_hover_blocked
                 && self.marquee.is_none()
                 && doc.error.is_none()
-                && !t.gesture.is_some_and(|g| g.drag)
+                && !t.gesture.is_some_and(|g| g.drag && !g.commit)
                 && available(&t.response.ctx)
             {
                 surface.hovered = Some(index);

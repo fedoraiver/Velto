@@ -10,9 +10,9 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
+use velto_protocol::plugins::DeclaredIo;
 
-// Only activation may establish the layout. IOChanged can arrive much later,
-// including from an editor thread that never runs the processor.
+// Freeze the header before loading state. Activation can still set the delay.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Configuration {
     id: u32,
@@ -21,13 +21,25 @@ pub(super) struct Configuration {
     pub params: i32,
     programs: i32,
     pub flags: i32,
-    pub latency: i32,
     set: Option<usize>,
     get: Option<usize>,
     pub replace: Option<usize>,
 }
 
 impl Configuration {
+    pub(super) fn validate_parameters(self) -> Result<(), &'static str> {
+        if !(0..=4096).contains(&self.params) {
+            return Err("Invalid VST2 parameter count. Expected 0 to 4096");
+        }
+        if self.programs < 0 {
+            return Err("Invalid VST2 program count");
+        }
+        if self.params > 0 && self.get.is_none() {
+            return Err("Missing VST2 parameter reader");
+        }
+        Ok(())
+    }
+
     // SAFETY: the effect is live and its ABI header is stable for this read.
     pub unsafe fn read(raw: *mut Effect) -> Self {
         unsafe {
@@ -38,7 +50,6 @@ impl Configuration {
                 params: (*raw).params,
                 programs: (*raw).programs,
                 flags: (*raw).flags & (REPLACING | SYNTH | CHUNKS | EDITOR),
-                latency: (*raw).latency,
                 set: (*raw).set.map(|f| f as usize),
                 get: (*raw).get.map(|f| f as usize),
                 replace: (*raw).replace.map(|f| f as usize),
@@ -50,10 +61,12 @@ impl Configuration {
 #[derive(Default)]
 pub(super) struct Host {
     pub rate: u32,
+    pub inputs: u32,
     pub outputs: u32,
     pub offline: bool,
     pub midi: AtomicBool,
     pub approved: OnceLock<Configuration>,
+    pub latency: OnceLock<i32>,
     pub writes: Writes,
     pub changed: AtomicBool,
     pub editing: AtomicBool,
@@ -71,7 +84,13 @@ impl Host {
         let Some(approved) = self.approved.get() else {
             return false;
         };
-        if raw.is_null() || unsafe { Configuration::read(raw) } != *approved {
+        if raw.is_null()
+            || unsafe { Configuration::read(raw) } != *approved
+            || self
+                .latency
+                .get()
+                .is_some_and(|&delay| unsafe { (*raw).latency } != delay)
+        {
             self.changed.store(true, Ordering::Release);
             return false;
         }
@@ -107,6 +126,7 @@ unsafe extern "C" fn callback(
 ) -> isize {
     match op {
         1 => return 2400, // Host version
+        4 if effect.is_null() || !effect.is_aligned() => return 1,
         17 => return FRAMES as isize,
         22 => return 1, // Replacing
         32 | 33 if !ptr.is_null() => {
@@ -125,7 +145,7 @@ unsafe extern "C" fn callback(
         host = unsafe { (*effect).host };
     }
     let Some(host) = (unsafe { host.as_ref() }) else {
-        return 0;
+        return isize::from(op == 4);
     };
     let (processing, time) = PROCESS.get();
     let in_process = !effect.is_null() && processing == effect;
@@ -140,12 +160,14 @@ unsafe extern "C" fn callback(
         }
         4 => {
             // Pin queries use the inverse convention: zero means connected.
-            let connected = if value == 0 {
-                !effect.is_null() && (0..2).contains(&index) && unsafe { (*effect).inputs == 2 }
-            } else {
-                (0..32).contains(&index) && host.outputs & (1 << (index / 2)) != 0
+            // SAFETY: the caller lends its non-null effect header for this call.
+            let io = unsafe {
+                DeclaredIo {
+                    inputs: (*effect).inputs,
+                    outputs: (*effect).outputs,
+                }
             };
-            isize::from(!connected)
+            isize::from(!host.connected(io, value != 0, index))
         }
         6 => {
             host.midi.store(true, Ordering::Release);
@@ -153,7 +175,7 @@ unsafe extern "C" fn callback(
         }
         7 if in_process => time as isize,
         // SAFETY: the notifying effect lends its header for this call.
-        13 => isize::from(unsafe { host.configured(effect) }),
+        13 => isize::from(unsafe { host.configured(effect) } && host.latency.get().is_some()),
         15 if host.editing.load(Ordering::Acquire)
             && (1..=8192).contains(&index)
             && (1..=8192).contains(&value) =>
@@ -193,13 +215,72 @@ mod tests {
     use super::*;
 
     #[test]
+    fn vst2_pin_connected_checks_each_direction_mask_and_declared_pin() {
+        let host = Host {
+            inputs: 1 | 1 << 3,
+            outputs: 1 | 1 << 15,
+            ..Default::default()
+        };
+        // SAFETY: only a simulated header is lent to the host's pin query.
+        let mut effect: Effect = unsafe { std::mem::zeroed() };
+        effect.host = &host;
+        let query = |raw, pin, direction| unsafe {
+            callback(raw, 4, pin, direction, std::ptr::null_mut(), 0.)
+        };
+        assert_eq!(query(std::ptr::null_mut(), 0, 1), 1);
+        for (inputs, outputs) in [(0, 1), (1, 2), (7, 31), (8, 32), (9, 33), (-1, -1)] {
+            effect.inputs = inputs;
+            effect.outputs = outputs;
+            for pin in (-1..=32).chain([i32::MIN, i32::MAX]) {
+                let valid = (0..=8).contains(&inputs) && (1..=32).contains(&outputs);
+                let input = valid && pin < inputs && matches!(pin, 0 | 1 | 6 | 7);
+                let output = valid && pin < outputs && matches!(pin, 0 | 1 | 30 | 31);
+                assert_eq!(query(&mut effect, pin, 0), isize::from(!input));
+                assert_eq!(query(&mut effect, pin, 1), isize::from(!output));
+            }
+        }
+    }
+
+    #[test]
+    fn vst2_restore_and_activation_keep_raw_pins_even_with_equal_bus_counts() {
+        for active in [false, true] {
+            for input in [false, true] {
+                let host = Host::default();
+                // SAFETY: this local header contains no native code.
+                let mut effect: Effect = unsafe { std::mem::zeroed() };
+                effect.host = &host;
+                effect.inputs = 7;
+                effect.outputs = 31;
+                let approved = unsafe { Configuration::read(&mut effect) };
+                assert!(host.approved.set(approved).is_ok());
+                effect.latency = 16;
+                if active {
+                    assert!(host.latency.set(effect.latency).is_ok());
+                }
+                assert!(unsafe { host.configured(&mut effect) });
+                if input {
+                    effect.inputs += 1;
+                } else {
+                    effect.outputs += 1;
+                }
+                let changed = unsafe { Configuration::read(&mut effect) };
+                assert_eq!(approved.io().vst2_buses(), changed.io().vst2_buses());
+                assert!(!unsafe { host.configured(&mut effect) });
+                effect.inputs = 7;
+                effect.outputs = 31;
+                assert!(!unsafe { host.configured(&mut effect) });
+            }
+        }
+    }
+
+    #[test]
     fn vst2_repeated_io_notifications_only_retire_changed_configurations() {
         fn notify(effect: &mut Effect) -> isize {
             // SAFETY: only the host callback sees this local metadata.
             unsafe { callback(effect, 13, 0, 0, std::ptr::null_mut(), 0.) }
         }
 
-        let changes: [fn(&mut Effect); 8] = [
+        let changes: [fn(&mut Effect); 9] = [
             |e| e.inputs = 2,
             |e| e.outputs = 4,
             |e| e.params += 1,
@@ -208,6 +289,7 @@ mod tests {
             |e| e.id += 1,
             |e| e.flags &= !REPLACING,
             |e| e.flags |= CHUNKS,
+            |e| e.flags |= SYNTH,
         ];
         for change in changes {
             let host = Host::default();
@@ -221,6 +303,7 @@ mod tests {
             assert_eq!(notify(&mut effect), 0);
             let approved = unsafe { Configuration::read(&mut effect) };
             assert!(host.approved.set(approved).is_ok());
+            assert!(host.latency.set(0).is_ok());
             assert_eq!(notify(&mut effect), 1);
             assert_eq!(notify(&mut effect), 1);
             change(&mut effect);

@@ -10,6 +10,49 @@ struct Dialog {
     requests: Vec<Value>,
 }
 
+#[cfg(windows)]
+#[test]
+fn ui_path_backup_hover_and_destination_preserve_snapshot_and_request_values() {
+    let mut d = Dialog::new(false);
+    d.ctx
+        .global_style_mut(|style| style.interaction.tooltip_delay = 0.);
+    let original = r"\\?\C:\Tour\Saved.veltopack";
+    let target = r"\\?\D:\Copies\Restored.veltopack";
+    let id = "0123456789abcdef0123456789abcdef";
+    d.studio.file_action = Some(Action::RecoverBackup);
+    d.studio.file_revision = d.doc.revision;
+    d.studio.backups = Some(vec![velto_protocol::BackupInfo {
+        file: original.into(),
+        project_id: "fixture".into(),
+        id: id.into(),
+        revision: 4,
+        id_persisted: true,
+        created_ms: u64::MAX,
+    }]);
+    let pos = d.labels("Saved.veltopack  ·  0 min ago  ·  #4")[0];
+    d.frame(vec![Event::PointerMoved(pos)]);
+    d.frame(vec![]);
+    let hover = d.frame(vec![]);
+    assert!(
+        hover
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(t)
+        if t.galley.text() == r"C:\Tour\Saved.veltopack"))
+    );
+    d.button(pos, true);
+    d.button(pos, false);
+    assert_eq!(d.studio.file_id, id);
+    d.studio.file_path = target.into();
+    let pos = d.labels("Save recovered copy")[0];
+    d.button(pos, true);
+    d.button(pos, false);
+    assert_eq!(
+        d.requests,
+        [json!({"op":"recover_backup","id":id,"revision":7,"path":target})]
+    );
+}
+
 impl Dialog {
     fn new(zh: bool) -> Self {
         let ctx = Context::default();

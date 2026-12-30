@@ -2,7 +2,7 @@ use crate::{
     plugins::placement::{self, Index, Target, Version},
     theme::Theme,
     tr,
-    widgets::Control,
+    widgets::{Control, UiPath},
 };
 use egui::{CollapsingHeader, PointerButton, Popup, Response, TextEdit, Ui};
 use serde_json::{Value, json};
@@ -52,7 +52,10 @@ fn draw_catalog(
         ui.weak(tr(zh, "Fix project errors to use the plug-in catalog."));
     }
     if let Some(error) = &catalog.error {
-        ui.colored_label(ui.visuals().warn_fg_color, error);
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            crate::plugins::folder_error(error),
+        );
     }
     if catalog.busy {
         ui.horizontal_wrapped(|ui| {
@@ -115,6 +118,7 @@ fn draw_catalog(
             let row = version.show(ui, zh, |ui| {
                 row(ui, theme, version, doc, zh, enabled, duplicate_label)
             });
+            version.show_guidance(ui, zh);
             let Some(project) = valid_project.filter(|_| enabled) else {
                 continue;
             };
@@ -175,9 +179,9 @@ fn row(
     if duplicate_label {
         label.push_str(&format!(" · {} · {}", class.vendor, class.cid));
     }
-    if let Some(reason) = version.problem {
-        label = format!("! {label} · {}", tr(zh, reason));
-    }
+    let title = version
+        .reason(zh)
+        .map(|reason| format!("! {label} · {reason}"));
     let id = ui.id().with((
         &doc.file,
         doc.project.as_ref().map(|project| &project.id),
@@ -187,21 +191,9 @@ fn row(
         &module.fingerprint,
         &class.cid,
     ));
-    let control = Control::new(theme, &label).id(id).row(false);
-    let hint = format!(
-        "{label}\n{}\n{}\n{}\n{}",
-        class.vendor,
-        class.cid,
-        module.path,
-        tr(
-            zh,
-            if draggable {
-                "Drag to a compatible slot or use the Add plug-in to selected track gesture."
-            } else {
-                "Choose an instrument or effect slot when adding this plug-in."
-            }
-        )
-    );
+    let control = Control::new(theme, title.as_deref().unwrap_or(&label))
+        .id(id)
+        .row(false);
     let response = ui.add_enabled(
         enabled,
         if draggable {
@@ -210,13 +202,29 @@ fn row(
             control
         },
     );
+    let hint = || {
+        format!(
+            "{label}\n{}\n{}\n{}\n{}",
+            class.vendor,
+            class.cid,
+            UiPath::new(&module.path),
+            version.details(zh)
+        )
+    };
     if enabled {
-        response.on_hover_text(hint)
+        response.on_hover_ui(|ui| {
+            ui.label(hint());
+            ui.weak(tr(
+                zh,
+                if draggable {
+                    "Drag to a compatible slot or use the Add plug-in to selected track gesture."
+                } else {
+                    "Choose an instrument or effect slot when adding this plug-in."
+                },
+            ));
+        })
     } else {
-        response.on_disabled_hover_text(format!(
-            "{label}\n{}\n{}\n{}",
-            class.vendor, class.cid, module.path
-        ))
+        response.on_disabled_hover_text(hint())
     }
 }
 

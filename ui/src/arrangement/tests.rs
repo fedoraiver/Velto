@@ -2,6 +2,8 @@
 use super::*;
 use velto_protocol::{Note, Sound};
 
+mod clip_handoff;
+mod empty_marquee;
 mod drag_previews;
 mod header_width;
 mod mouse_bindings;

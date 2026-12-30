@@ -6,11 +6,25 @@ The wrapper is a desktop panel for one placed instance. It brings the vendor edi
 
 ## Open the right instance
 
-1. On the desktop launched by the engine, [find the processor](plugin-discovery.md) and add it to a track. By default, a successful local catalog addition or replacement with a fingerprint requests an isolated start and then a view. In **Settings → Plug-ins**, switch off automatic opening for background use or automatic startup to make both steps manual.
+1. On the desktop launched by the engine, [find the processor](plugin-discovery.md) and add or replace an instrument or effect. By default, choosing a device with a fingerprint from the local catalog brings up a loading window. Once the edit succeeds, the desktop requests an isolated start and then a view. In **Settings → Plug-ins**, switch off automatic opening to start in the background without a loading window. Switch off automatic startup to make both steps manual.
 2. For an enabled device already on a track, use the current `plugin.open_editor` mouse binding. The factory gesture is a double-click on the occupied instrument or effect button or the device name in Inspector. This can start a stopped instance even when automatic startup is off. Hover over the wrapper title or tab to check the instance ID if names match.
-3. Wait for the host and editor separately. An open request can remain pending. Repeat gestures share the pending request. A supported editor must open or receive focus before the launch displays its native view. If opening is declined or fails, check **Inspector → Plug-in devices**. A stale reply cannot open a replacement instance.
+3. Repeat gestures share a pending request. If the editor is already open, Velto brings it back into view and requests focus. You do not need to add the device again.
 
-Opening a project, restoring the desktop layout or receiving another client's placement leaves startup to you. Bypass, replacement, removal or a new host generation can dismiss the old wrapper. Check the current device before reopening it.
+Opening a project, restoring the desktop layout or receiving another client's placement leaves startup to you. Bypass, replacement, removal or a new host generation can dismiss the old wrapper. A late reply cannot open a replacement instance. Check the current device before reopening it.
+
+## While the editor opens
+
+On the next frame the studio can draw, look for a small window in the current theme, normally 320 × 140 points. Its title identifies the plug-in and track when available. The message follows the request as it waits for placement or the plug-in, starts the host, opens the editor and prepares the interface. Drag the floating title to choose where the wrapper opens. For a docked instance, progress appears at the saved edge without resizing the other tabs.
+
+For a new embedded view, the loading window stays until Velto has measured the matching editor. The floating wrapper expands around the window's last center in about 200 ms, allowing for the title, wrapped toolbar and workspace edges. Turn off **Interface animations** to go straight to the final size. The worker keeps the editor hidden until it can position it in the finished wrapper.
+
+Close the loading window to cancel just that opening request. The project edit and automatic background startup can still finish. If the request fails or times out, hover over a truncated error to read it before retrying.
+
+| Button | What happens |
+| --- | --- |
+| **Retry placement** | After a rejected addition or replacement, resubmit that edit against its original revision. |
+| **Check before retrying** | If confirmation is missing, Velto checks the project and revision before resubmitting. If either has changed, inspect the track before trying again. |
+| **Retry** | For a device already placed, check its host again and reuse the running instance. If the host failed, check **Inspector → Plug-in devices** for recovery options. |
 
 ## Choose a view
 
@@ -20,7 +34,9 @@ Opening a project, restoring the desktop layout or receiving another client's pl
 | **External** | Use the worker's separate frame when the editor does not fit or positioning fails. This still requires a supported editor. A CLAP plug-in offering only a floating GUI cannot use this path. |
 | **Parameters** | Browse the fields Velto can read. This is the initial view when the host reports no supported editor. Switching here normally hides an open native view. Closing the separate editor also returns the wrapper to this page. |
 
-**Native** and **External** use the same worker frame. Both can request an editor locally. `editor_supported` means Velto can try to open a view. A VST3 plug-in can still fail to supply a compatible Win32 view. If positioning fails, Velto reports the problem and attempts to restore a separate window. Hover over the warning for details. If the window was lost or cannot be restored, use **Parameters** or Inspector. An empty parameter list is possible.
+**Native** and **External** use the same worker frame. Both can request an editor locally. Switching between **Parameters** and **Native** keeps the same instance and reuses an open editor. If its size is still unknown, wait for the indicator to clear.
+
+`editor_supported` means Velto can try to open a view. A VST3 plug-in can still fail to supply a compatible Win32 view. If positioning fails, Velto reports the problem and attempts to restore a separate window. Hover over the warning for details. If the window was lost or cannot be restored, use **Parameters** or Inspector. An empty parameter list is possible.
 
 With transport stopped, a left mouse press inside a running instrument's native editor can briefly wake audio processing in either view. The plug-in decides whether to play a sound. Velto sends no MIDI for the click. If the keys stay silent, [check the instrument signal](plugin-host.md).
 
@@ -28,13 +44,13 @@ With transport stopped, a left mouse press inside a running instrument's native 
 
 **Layout** (or **…** in a narrow panel) lets you float inside the workspace or dock left, right or bottom. Drag a floating title to move it and a corner to resize it. **Always on top** keeps it above ordinary workspace panels, below dialogs. Instances docked on the same edge share tabs. The desktop remembers placement and zoom by instance. The limit is 128 open wrappers.
 
-The percentage menu offers 50–200% in 25-point steps. **Parameters** scales its text and controls within this wrapper. In **Native**, Velto asks VST3 and CLAP editors to apply the selected zoom along with the display scale. VST2 controls its own size. You can stay in **Native** at any percentage. Velto shows a hint if the editor reports a scaling error or does not support a zoom other than 100%.
+For a floating **Native** view, drag a corner and watch the percentage at the top right. Velto uses the width and height available below the toolbar to preview a zoom in 1-point steps from 50% to 200%. Release to apply and remember it. Drag an edge to resize the viewport without changing the zoom.
 
-When you open a native view, a floating wrapper fits the measured editor, title and toolbar within the workspace. You can resize it manually. Docked tabs keep their shared size. If the editor is larger than the available space, use the horizontal or vertical scrollbar beside the view to reach clipped controls.
+The percentage menu offers 50–200% in 25-point steps. **Parameters** scales its text and controls within this wrapper. In **Native**, the percentage shows the requested zoom. Velto combines it with the display scale for VST3 and CLAP. VST2 controls its own size. A scaling error or an unsupported zoom other than 100% produces a hint. The editor can stay embedded at its actual size. Use the horizontal or vertical scrollbar to reach clipped controls.
 
-The embedded view follows the wrapper as you drag its title in the main studio. Changing keyboard focus alone leaves it visible. A menu with known bounds or a higher panel temporarily hides each native view it overlaps, even if it covers only part of that view. The view returns when clear. Select an inactive tab to show its editor again.
+The embedded view follows the title as you drag. Velto can skip intermediate positions but keeps the release position as its target. Changing keyboard focus alone leaves the view visible. When you open the zoom or layout menu, Velto clips only the part of the editor inside the measured menu bounds. Clicks there go to the menu. Closing it restores that part of the editor.
 
-A modal dialog, a popup awaiting layout, an unrelated drag, a drag-and-drop operation or minimization can temporarily hide all embedded views. The editors and their hosts stay open. Only the main studio client area supports embedding.
+A higher panel or more than eight overlapping menu rectangles can temporarily hide the affected view. A modal dialog, a popup awaiting layout, an unrelated drag, a drag-and-drop operation or minimization can hide all embedded views. The editors and their hosts stay open. Select an inactive tab to show its editor again. Only the main studio client area supports embedding.
 
 ## Edit a parameter or add automation
 
@@ -75,5 +91,11 @@ Use the [action catalog](../engine/src/automation/common_edits/wrapper.rs) in bi
 The title bar's **Close wrapper** button can explicitly close the native editor. If VST3 automatic saving was separately approved, closing can commit a verified change. Neither close path stops the host.
 
 These session actions require a current desktop context and queue a UI event for the focused desktop window or the specified `window`. Success cannot confirm a visible change. Scripts need `actions.invoke`, `ui.write` and `windows.control`. Actions grant no permission to start a host, open a native editor or send placement coordinates. Only the verified desktop can position an approved open editor.
+
+## Desktop integration
+
+- For a new embedded view, the verified desktop sends `control_plugin_editor` with `action: open` and a nonzero `embed_ticket`. This optional field is valid only for `open` and `close`. To cancel before the first accepted placement, send `close` on the same connection with the same instance, generation and ticket. A ticket grants no permissions.
+- In `place_plugin_editor`, [`surface.occlusions`](../protocol/src/editor_surface.rs) can exclude up to eight nonempty rectangles inside the visible surface from both painting and pointer input. Measure from the main studio client origin in physical pixels. Include the left and top edges and exclude the right and bottom edges. A surface with `visible: false` keeps the editor open but hidden. Send `surface: null` to request a separate window.
+- Use matching engine and worker builds with private IPC version 14. The VST3 bridge must export `velto_vst3_editor_window_v2`.
 
 This guide describes the [desktop implementation](../ui/src/wrapper.rs) and [worker placement rules](../engine/src/plugins/host/worker/surface.rs). Real plug-ins, display scaling, focus behavior, audio and MIDI remain unverified.

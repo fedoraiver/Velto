@@ -1,5 +1,5 @@
 use crate::{tr, widgets};
-use egui::{Button, Context, TextEdit, Ui};
+use egui::{Button, Context, Ui};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -140,12 +140,8 @@ impl Manager {
         let mut remove = None;
         for (index, dir) in self.media_dirs.iter_mut().enumerate() {
             ui.horizontal(|ui| {
-                widgets::text_field(
-                    ui,
-                    TextEdit::singleline(dir)
-                        .hint_text(t("Absolute folder path"))
-                        .desired_width((ui.available_width() - 155.).max(60.)),
-                );
+                let width = (ui.available_width() - 155.).max(60.);
+                widgets::path_field(ui, dir, t("Absolute folder path"), width);
                 #[cfg(windows)]
                 if ui.button(t("Browse")).clicked()
                     && let Some(folder) = rfd::FileDialog::new().pick_folder()
@@ -171,13 +167,8 @@ impl Manager {
         });
         let mut changed = previous_mode != self.create || self.base_file != file;
         ui.horizontal(|ui| {
-            changed |= widgets::text_field(
-                ui,
-                TextEdit::singleline(&mut self.path)
-                    .hint_text("name.veltopack")
-                    .desired_width((ui.available_width() - 90.).max(60.)),
-            )
-            .changed();
+            let width = (ui.available_width() - 90.).max(60.);
+            changed |= widgets::path_field(ui, &mut self.path, "name.veltopack", width).changed();
             #[cfg(windows)]
             if ui.button(t("Browse")).clicked() {
                 let mut dialog = rfd::FileDialog::new().add_filter("Velto", &["veltopack"]);

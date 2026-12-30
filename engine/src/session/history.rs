@@ -329,6 +329,10 @@ pub(super) fn describe(command: &Command) -> Option<Edit> {
                 TrackAction::Delete => DeleteTrack,
             }
         }
+        C::EditNetwork{network,..} => {
+            if let Some(id)=network["source"].as_str(){target(&mut e,&format!("track:{id}"));}
+            UpdateRoute
+        }
         C::EditRouting(edit) => {
             let kind = match edit.kind {
                 RouteKind::Send => "send",

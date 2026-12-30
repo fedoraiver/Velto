@@ -53,7 +53,7 @@ function New-BridgeFixture([string] $Path, [int] $Version = 1) {
     Set-FixtureWord 0x306 3
     [Text.Encoding]::ASCII.GetBytes('velto_vst3_abi_6').CopyTo($bytes, 0x260)
     [Text.Encoding]::ASCII.GetBytes('velto_vst3_api').CopyTo($bytes, 0x280)
-    [Text.Encoding]::ASCII.GetBytes('velto_vst3_editor_window_v1').CopyTo($bytes, 0x2a0)
+    [Text.Encoding]::ASCII.GetBytes('velto_vst3_editor_window_v2').CopyTo($bytes, 0x2a0)
     [Text.Encoding]::ASCII.GetBytes('velto_vst3_editor_scale_v1').CopyTo($bytes, 0x2c0)
     $bytes[0x500] = $Version
     [IO.File]::WriteAllBytes($Path, $bytes)

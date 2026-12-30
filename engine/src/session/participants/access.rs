@@ -291,7 +291,7 @@ impl Grant {
                 require(self.global() && self.has("structure"))
             }
             EditMedia(_) => require(self.global() && self.has("structure") && self.has("files")),
-            SetInstrumentParts { .. } => {
+            EditNetwork { .. } | SetInstrumentParts { .. } => {
                 require(self.global() && self.has("structure") && self.has("plugins"))
             }
             _ => Err(denied()),

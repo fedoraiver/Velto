@@ -10,6 +10,7 @@ pub(crate) mod placement;
 mod scan;
 use crate::tr;
 use egui::{Button, CollapsingHeader, TextEdit, Ui};
+pub(crate) use folders::folder_error;
 pub(crate) use scan::is_scan_ticket;
 use serde_json::{Value, json};
 use std::{
@@ -117,9 +118,6 @@ impl Manager {
         if op == "control_plugin_editor" {
             self.devices.changed();
             return;
-        }
-        if op == "set_parameter" && reply["ok"] != true {
-            self.parameters = Default::default();
         }
         if op == "list_plugin_devices" {
             self.observe_wrapper_editors(reply);
@@ -234,16 +232,15 @@ impl Manager {
         }
         ui.weak(t("Connected clients can see results and file paths. Discovery only reads files. Scanning runs each selected module in a separate process with your Windows privileges. Only scan modules you trust."));
         if let Some(error) = &self.catalog.error {
-            ui.colored_label(ui.visuals().warn_fg_color, error);
+            ui.colored_label(ui.visuals().warn_fg_color, folder_error(error));
         }
         let modules = &self.catalog.modules;
+        let index =
+            placement::index(ui.ctx()).filter(|index| Arc::ptr_eq(&index.catalog, &self.catalog));
+        let scan_enabled = self.catalog.discovered && !busy && !self.folders.scan_blocked();
         self.batch.progress(ui, zh);
         if self.catalog.discovered {
-            let count: usize = modules
-                .iter()
-                .filter(|m| m.error.is_none())
-                .map(|m| m.classes.len())
-                .sum();
+            let count: usize = modules.iter().map(|m| m.classes.len()).sum();
             let issues = modules.iter().filter(|m| scan::problem(m)).count();
             let pending = modules.iter().filter(|m| scan::pending(m)).count();
             ui.horizontal_wrapped(|ui| {
@@ -252,7 +249,7 @@ impl Manager {
                         .desired_width(175.)
                         .hint_text(t("Find name, path or class ID")),
                 );
-                ui.label(format!("{count} {}", t("processors")));
+                ui.label(format!("{} {count}", t("Identified processors")));
                 if ui
                     .toggle_value(
                         &mut self.pending_only,
@@ -276,7 +273,7 @@ impl Manager {
         }
         let filter = self.query.trim().to_lowercase();
         let matches = |s: &str| s.to_lowercase().contains(&filter);
-        let visible = modules.iter().filter(|m| {
+        let visible = modules.iter().enumerate().filter(|(_, m)| {
             (!self.problems || scan::problem(m))
                 && (!self.pending_only || scan::pending(m))
                 && (filter.is_empty()
@@ -289,32 +286,26 @@ impl Manager {
         if self.catalog.discovered && !scanning {
             let targets = visible
                 .clone()
-                .filter(|m| scan::pending(m))
+                .filter_map(|(_, m)| scan::pending(m).then_some(m))
                 .collect::<Vec<_>>();
-            self.batch.button(
-                ui,
-                &targets,
-                !busy && !self.folders.stale,
-                self.folders.available(),
-                zh,
-            );
+            self.batch
+                .button(ui, &targets, scan_enabled, self.folders.available(), zh);
             let timeouts = visible
                 .clone()
-                .filter(|m| scan::timed_out(m))
+                .filter_map(|(_, m)| scan::timed_out(m).then_some(m))
                 .collect::<Vec<_>>();
             if !timeouts.is_empty() {
                 ui.weak(t(
                     "Each scan allows 30 seconds. Retrying a timeout allows 60 seconds per module.",
                 ));
                 if self.folders.available() {
-                    self.batch
-                        .button(ui, &timeouts, !busy && !self.folders.stale, true, zh);
+                    self.batch.button(ui, &timeouts, scan_enabled, true, zh);
                 }
             }
         }
-        for m in visible {
+        for (i, m) in visible {
             ui.separator();
-            if row(ui, m, busy, zh) {
+            if row(ui, m, index.as_deref(), i, scan_enabled, zh) {
                 request = Some(json!({"op":"scan_plugin","id":m.id,"fingerprint":m.fingerprint}));
             }
         }
@@ -322,9 +313,16 @@ impl Manager {
     }
 }
 
-fn row(ui: &mut Ui, m: &PluginModule, busy: bool, zh: bool) -> bool {
+fn row(
+    ui: &mut Ui,
+    m: &PluginModule,
+    index: Option<&placement::Index>,
+    i: usize,
+    scan_enabled: bool,
+    zh: bool,
+) -> bool {
     let t = |s: &str| tr(zh, s);
-    let title = m.path.rsplit(['\\', '/']).next().unwrap_or(&m.path);
+    let title = m.path.rsplit(['\\', '/']).next().unwrap_or_default();
     let label = match m.source {
         PluginSource::File => "File",
         PluginSource::ModuleInfo => "Metadata",
@@ -333,15 +331,13 @@ fn row(ui: &mut Ui, m: &PluginModule, busy: bool, zh: bool) -> bool {
     };
     let mut scan = false;
     // A refresh between press and release must not authorize a replacement.
-    ui.push_id((&m.id, &m.fingerprint), |ui| {
+    let id = (&m.id, &m.fingerprint, m.format, &m.path, scan::action(m));
+    ui.push_id(id, |ui| {
         ui.horizontal_wrapped(|ui| {
             if scan::scannable(m) {
-                let action = if matches!(m.source, PluginSource::Factory | PluginSource::Cache) {
-                    "Rescan"
-                } else {
-                    "Scan"
-                };
-                scan = ui.add_enabled(!busy, Button::new(t(action))).clicked();
+                scan = ui
+                    .add_enabled(scan_enabled, Button::new(t(scan::action(m))))
+                    .clicked();
             } else {
                 ui.weak(t("Cannot scan"));
             }
@@ -355,12 +351,7 @@ fn row(ui: &mut Ui, m: &PluginModule, busy: bool, zh: bool) -> bool {
                 ui.weak(t("No processors found"));
             }
         });
-        if let Some(detail) = m.scan {
-            ui.label(scan::summary(detail, zh));
-        }
-        if let Some(e) = &m.error {
-            ui.colored_label(ui.visuals().warn_fg_color, t(e));
-        }
+        scan::assessment(ui, m, index, i, zh);
         let names = m
             .classes
             .iter()
@@ -382,9 +373,14 @@ fn row(ui: &mut Ui, m: &PluginModule, busy: bool, zh: bool) -> bool {
                 if let Some(hash) = &m.fingerprint {
                     ui.monospace(format!("SHA-256  {hash}"));
                 }
-                for c in &m.classes {
+                for (j, c) in m.classes.iter().enumerate() {
                     ui.label(format!("{}  ·  {}", c.name, c.vendor));
                     ui.monospace(&c.cid);
+                    if m.classes.len() > 1
+                        && let Some(index) = index
+                    {
+                        scan::preflight(ui, index.version((i, j)), zh);
+                    }
                 }
                 for id in &m.duplicates {
                     ui.weak(format!("{}  ·  {id}", t("Duplicate class")));

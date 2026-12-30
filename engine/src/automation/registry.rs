@@ -77,7 +77,7 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "edit_routing"
                 | "list_plugin_devices"
                 | "set_instrument_parts"
-                | "edit_plugin_device"
+                | "edit_network" | "edit_plugin_device"
                 | "edit_clip"
                 | "edit_media"
                 | "check_media"
@@ -179,7 +179,7 @@ pub(in crate::session) fn builtin() -> Catalog {
             | "import_midi_controls" => ("Edit", "project.write", "single"),
             "reuse_resource"
             | "set_instrument_parts"
-            | "edit_plugin_device"
+            | "edit_network" | "edit_plugin_device"
             | "edit_plugin_parameter" => ("Edit", "project.write", "single"),
             "protect_resource" => ("Edit", "project.write", "none"),
             "purge_unused_data" => ("Edit", "resources.purge", "none"),
@@ -211,7 +211,7 @@ pub(in crate::session) fn builtin() -> Catalog {
         };
         let permissions = match op {
             "list_plugin_devices" => vec![permission, "plugins.read"],
-            "set_instrument_parts" | "edit_plugin_device" | "edit_plugin_parameter" => {
+            "set_instrument_parts" | "edit_network" | "edit_plugin_device" | "edit_plugin_parameter" => {
                 vec![permission, "plugins.write"]
             }
             "audio_recording" => vec![

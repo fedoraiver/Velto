@@ -1,0 +1,27 @@
+/mixer-canvas-and-module-networks:
+  en: 2a4a6bb84da89058
+  zh: 8903aac6d759d957
+/mixer-canvas-and-module-networks/arrange-the-canvas:
+  en: b43a6fb373269d79
+  zh: e79291b3bfcfd096
+/mixer-canvas-and-module-networks/connect-tracks:
+  en: a4d63eff11abe5a6
+  zh: c57987b516660b72
+/mixer-canvas-and-module-networks/build-a-chain:
+  en: 5f0f16519ba3cec5
+  zh: bbef1e43133ab33b
+/mixer-canvas-and-module-networks/replace-a-network-through-the-api:
+  en: 9dde583b341552f2
+  zh: dd1f284ed80b4fbd
+/mixer-canvas-and-module-networks/replace-a-network-through-the-api/fields-and-connections:
+  en: 58d69217b437b2ab
+  zh: 9f6d5cc4adb9fb2c
+/mixer-canvas-and-module-networks/replace-a-network-through-the-api/preview-a-parallel-network:
+  en: f2097b8d44a05d5b
+  zh: 57c650a029e44cd1
+/mixer-canvas-and-module-networks/replace-a-network-through-the-api/chain-copy-or-remove-networks:
+  en: a21d16bdf90477fc
+  zh: 8d98c640861a1b0f
+/mixer-canvas-and-module-networks/check-routing-and-latency:
+  en: 038d7212f770c55d
+  zh: 025740636d896f25

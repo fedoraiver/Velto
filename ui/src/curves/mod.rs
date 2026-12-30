@@ -5,6 +5,7 @@ mod canvas;
 mod chain;
 mod edit;
 mod grid;
+mod handoff;
 mod lane_sizes;
 #[cfg(test)]
 mod tests;
@@ -128,8 +129,7 @@ impl Settings {
 }
 
 struct Preview {
-    revision: u64,
-    curves: Curves,
+    display: handoff::Display,
     batch: Batch,
 }
 
@@ -150,6 +150,7 @@ pub(crate) struct Editor {
     picked: Option<Sample>,
     drag: Option<canvas::Drag>,
     preview: Option<Preview>,
+    submitted: handoff::Submitted,
     message: String,
     embedded: Option<(Panel, ViewportId, Rect)>,
     zoom: f64,
@@ -186,10 +187,7 @@ impl Editor {
             .drag
             .as_ref()
             .is_some_and(|g| g.revision != doc.revision)
-            || self
-                .preview
-                .as_ref()
-                .is_some_and(|p| p.revision != doc.revision)
+            || self.preview.as_ref().is_some_and(|p| !p.display.valid(doc))
             || doc.error.is_some()
         {
             self.cancel();
@@ -308,12 +306,13 @@ impl Editor {
         }
     }
 
-    fn stage(&mut self, doc: &Document, op: Edit<'_>, settings: &Settings) {
-        self.stage_at(doc, op, settings, None);
+    fn stage(&mut self, ctx: &Context, doc: &Document, op: Edit<'_>, settings: &Settings) {
+        self.stage_at(ctx, doc, op, settings, None);
     }
 
     fn stage_at(
         &mut self,
+        ctx: &Context,
         doc: &Document,
         op: Edit<'_>,
         settings: &Settings,
@@ -323,15 +322,19 @@ impl Editor {
         let Some(project) = doc.project.as_ref() else {
             return;
         };
-        let result = Batch::build(project, &self.targets(), &self.selected, op, settings, snap)
-            .and_then(|batch| {
+        let submitted = self.submitted.read(ctx, doc);
+        let lanes = self
+            .targets()
+            .into_iter()
+            .map(|id| submitted.lane(&project.curves, &id));
+        let result =
+            Batch::build(project, lanes, &self.selected, op, settings, snap).and_then(|batch| {
                 if batch.changes.is_empty() {
                     return Ok(None);
                 }
                 let curves = project.curves.edited(project, batch.changes.clone())?;
                 Ok(Some(Preview {
-                    revision: doc.revision,
-                    curves,
+                    display: handoff::Display::new(doc, &batch, curves),
                     batch,
                 }))
             });
@@ -362,21 +365,28 @@ impl Editor {
         }
     }
 
-    fn apply(&mut self, doc: &Document) -> Option<Value> {
+    fn apply(&mut self, ctx: &Context, doc: &Document) -> Option<Value> {
         let p = self.preview.take()?;
-        self.request(doc, p.revision, p.batch.changes)
+        if !p.display.valid(doc) {
+            self.message = "Project changed. Reopen the preview.".into();
+            return None;
+        }
+        let request = self.request(doc, doc.revision, p.batch.changes)?;
+        self.submitted.stage(ctx, &request, p.display);
+        Some(request)
     }
 
     pub fn command(
         &mut self,
+        ctx: &Context,
         action: Action,
         doc: &Document,
         settings: &mut Settings,
     ) -> Option<Value> {
         use Action::*;
-        if self.transfer.open {
+        if self.transfer.showing(ctx, doc) {
             match action {
-                CurveApply => return self.transfer.apply(doc),
+                CurveApply => return self.transfer.apply(ctx, doc),
                 CurveCancel | CurveTransfer => self.transfer.close(),
                 _ => {}
             }
@@ -400,7 +410,7 @@ impl Editor {
             return None;
         }
         if action == CurveApply {
-            return self.apply(doc);
+            return self.apply(ctx, doc);
         }
         if let Some((tool, _)) = TOOLS.iter().find(|(_, a)| *a == action) {
             self.cancel();
@@ -412,8 +422,9 @@ impl Editor {
         match action {
             CurveAll => {
                 self.selected.clear();
+                let submitted = self.submitted.read(ctx, doc);
                 for id in self.targets() {
-                    let lane = Lane::get(&project.curves, &id)?;
+                    let lane = submitted.lane(&project.curves, &id)?;
                     self.selected.insert(
                         lane.s.id.clone(),
                         lane.s.points.iter().map(|p| p.id.clone()).collect(),
@@ -422,12 +433,12 @@ impl Editor {
             }
             CurveSnapX => settings.grid.live[0] ^= true,
             CurveSnapY => settings.grid.live[1] ^= true,
-            CurveQuantize => self.stage(doc, Edit::Quantize, settings),
-            CurveResample => self.stage(doc, Edit::Resample, settings),
-            CurveStaircase => self.stage(doc, Edit::Staircase, settings),
+            CurveQuantize => self.stage(ctx, doc, Edit::Quantize, settings),
+            CurveResample => self.stage(ctx, doc, Edit::Resample, settings),
+            CurveStaircase => self.stage(ctx, doc, Edit::Staircase, settings),
             CurveDelete => {
-                self.stage(doc, Edit::Delete, settings);
-                return self.apply(doc);
+                self.stage(ctx, doc, Edit::Delete, settings);
+                return self.apply(ctx, doc);
             }
             CurveDetach => {
                 let lane = Lane::get(&project.curves, &self.focus)?;
@@ -572,7 +583,7 @@ impl Studio {
         let t = &self.desktop.theme.for_panel(Panel::Curves);
         let ed = &mut self.curves;
         let ruler = host.and(self.canvas.curve_ruler);
-        if ed.transfer.open {
+        if ed.transfer.showing(ui.ctx(), doc) {
             return ed
                 .transfer
                 .show(ui, doc, &self.state, &self.extensions.hints, zh);

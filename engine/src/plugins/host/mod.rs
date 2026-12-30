@@ -12,6 +12,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{sync::atomic::Ordering, thread::JoinHandle};
+use velto_protocol::plugins::DeclaredIo;
 
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
 mod bridge;
@@ -85,7 +86,7 @@ mod ipc {
         pub(super) fn can_place_editors(&self) -> bool {
             false
         }
-        pub(super) fn begin_open(&mut self, _: usize) -> Result<(), String> {
+        pub(super) fn begin_open(&mut self, _: usize, _: bool) -> Result<(), String> {
             Err(UNAVAILABLE.into())
         }
         pub(super) fn editor(&mut self, _: usize, _: &str) -> Result<bool, String> {
@@ -225,6 +226,8 @@ struct Checkpoint {
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Info {
     plugin_version: Option<String>,
+    /// The live VST2 channel counts, before grouping channels into buses.
+    pub declared_io: Option<DeclaredIo>,
     audio_inputs: u32,
     audio_outputs: u32,
     initial: Option<Checkpoint>,
@@ -241,9 +244,50 @@ struct Info {
     history: bool,
 }
 
+// A mono bus and a stereo bus occupy the same routing index. Keep the
+// original counts across status updates and restarts, even without a worker.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BusLayout {
+    inputs: u32,
+    outputs: u32,
+    declared_io: Option<DeclaredIo>,
+}
+
 impl Info {
+    fn layout(&self) -> BusLayout {
+        BusLayout {
+            inputs: self.audio_inputs,
+            outputs: self.audio_outputs,
+            declared_io: self.declared_io,
+        }
+    }
+
     fn open_instrument(&self) -> bool {
         self.instrument && self.editor_supported && self.editor_open
+    }
+
+    fn listing(&self, device: &Device, can_auto_save: bool, auto_save: &AutoSave) -> Value {
+        let history = if !self.history {
+            "unavailable"
+        } else if device.format == PluginFormat::Vst3 {
+            "notified_gestures"
+        } else {
+            "explicit_capture"
+        };
+        json!({
+            "instance": device.instance, "format": device.format, "plugin_id": device.plugin_id(),
+            "module_id": device.module_id, "class_id": device.class_id, "fingerprint": device.fingerprint,
+            "plugin_version": self.plugin_version, "declared_io": self.declared_io,
+            "audio_inputs": self.audio_inputs, "audio_outputs": self.audio_outputs,
+            "latency_frames": self.latency_frames, "tail_frames": self.tail_frames,
+            "parameters": self.parameters, "instrument": self.instrument,
+            "editor_supported": self.editor_supported, "editor_open": self.editor_open,
+            "editor_focused": self.editor_focused, "text_input": self.text_input,
+            "editor_metrics": self.editor_metrics, "state_history": history,
+            "can_save_state": self.history, "can_auto_save": can_auto_save,
+            "auto_save": auto_save.enabled, "auto_save_error": auto_save.error,
+            "state_version": device.state.as_ref().map(|s| s.version)
+        })
     }
 }
 
@@ -357,7 +401,7 @@ struct Fallback {
     instrument: bool,
     initial: Vec<Option<Checkpoint>>,
     tail_frames: usize,
-    layouts: Vec<(u32, u32)>,
+    layouts: Vec<BusLayout>,
 }
 
 impl Group {
@@ -402,12 +446,7 @@ impl Group {
                 .iter()
                 .map(|i| i.tail_frames as usize)
                 .sum(),
-            layouts: self
-                .worker
-                .infos
-                .iter()
-                .map(|i| (i.audio_inputs, i.audio_outputs))
-                .collect(),
+            layouts: self.worker.infos.iter().map(Info::layout).collect(),
         })
     }
     fn latency(&self) -> usize {
@@ -588,17 +627,11 @@ impl Hosts {
             None => (None, None),
         };
         let hosts:Vec<_>=self.groups.iter().filter(|g|g.ready()).map(|g|{
-            let instances:Vec<_>=g.chain.devices.iter().zip(&g.worker.infos).enumerate().map(|(index,(d,i))|json!({
-                "instance":d.instance,"format":d.format,"plugin_id":d.plugin_id(),"editor_supported":i.editor_supported,"module_id":d.module_id,"class_id":d.class_id,"fingerprint":d.fingerprint,
-                "plugin_version":i.plugin_version,"audio_inputs":i.audio_inputs,"audio_outputs":i.audio_outputs,
-                "latency_frames":i.latency_frames,"tail_frames":i.tail_frames,"parameters":i.parameters,"instrument":i.instrument,"editor_open":i.editor_open,
-                "editor_focused":i.editor_focused,"text_input":i.text_input,"editor_metrics":i.editor_metrics,
-                "state_history":if !i.history {"unavailable"} else if d.format == PluginFormat::Vst3 {"notified_gestures"} else {"explicit_capture"},
-                "can_save_state":i.history,
-                "can_auto_save":g.can_auto_save(index),"auto_save":g.worker.auto_save[index].enabled,
-                "auto_save_error":g.worker.auto_save[index].error,
-                "state_version":d.state.as_ref().map(|s|s.version)
-            })).collect();
+            let instances: Vec<_> = g.chain.devices.iter().zip(&g.worker.infos).enumerate()
+                .map(|(index, (device, info))| {
+                    info.listing(device, g.can_auto_save(index), &g.worker.auto_save[index])
+                })
+                .collect();
             json!({"generation":g.generation,"track":g.chain.track,"instances":instances,"sample_rate":g.rate,
                 "latency_frames":g.latency(),"pipeline_frames":shared::LEAD,"misses":g.worker.map.misses.load(Ordering::Relaxed),
                 "late_output_frames":g.worker.map.late_output_frames.load(Ordering::Relaxed),
@@ -765,6 +798,7 @@ impl Hosts {
         &mut self,
         instance: &str,
         generation: u64,
+        embedded: bool,
     ) -> Result<(), String> {
         if self.editor_supported(instance, generation) != Some(true) {
             return Err("Unavailable plugin editor".into());
@@ -772,7 +806,7 @@ impl Hosts {
         let (g, i) = self
             .editor_slot(instance, generation)
             .ok_or("Stale plugin host")?;
-        self.groups[g].worker.begin_open(i)
+        self.groups[g].worker.begin_open(i, embedded)
     }
 
     pub(crate) fn editor(

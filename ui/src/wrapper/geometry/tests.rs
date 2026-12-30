@@ -71,6 +71,7 @@ fn client_pixels_ignore_monitor_origin_and_native_focus_transfer() {
                 scroll_y: 0,
                 visible: true,
                 scale: 1.25,
+                occlusions: Occlusions::EMPTY,
             }
         );
     }
@@ -175,6 +176,7 @@ fn title_drag_and_body_click_keep_the_same_native_slot_in_the_current_frame() {
                     ui.add_space(20.);
                 }
                 g.register(ui, id, ui.available_rect_before_wrap(), scale);
+                None
             });
         });
         (result.get("fx").copied().unwrap_or(HIDDEN), button, owner)
@@ -247,9 +249,13 @@ fn pinned_wrapper_stays_above_a_new_panel_and_tracks_its_layer_transform() {
 }
 
 #[test]
-fn measured_menu_only_hides_the_covered_editor_until_the_first_clear_pass() {
+fn measured_menu_clips_only_the_covered_editor_and_cannot_mask_a_modal() {
     let ctx = Context::default();
     let menu = Id::new("zoom");
+    let clear = pass(&ctx, input(), |g, ui| {
+        g.register(ui, "fx", slot(), 1.);
+        g.register(ui, "other", slot().translate(vec2(380., 0.)), 1.);
+    });
     for (open, modal) in [(true, false), (true, true), (true, false), (false, false)] {
         let result = pass(&ctx, input(), |g, ui| {
             g.register(ui, "fx", slot(), 1.);
@@ -266,9 +272,156 @@ fn measured_menu_only_hides_the_covered_editor_until_the_first_clear_pass() {
                 egui::Modal::new(Id::new("confirm")).show(&ctx, |ui| ui.label("Confirm"));
             }
         });
-        assert_eq!(result["fx"].visible, !open);
-        assert_eq!(result["other"].visible, !modal);
+        if modal {
+            assert_eq!(result["fx"], HIDDEN);
+            assert_eq!(result["other"], HIDDEN);
+        } else if open {
+            let covered = result["fx"];
+            assert!(covered.visible && covered.is_valid());
+            assert_eq!(covered.occlusions.as_slice().len(), 1);
+            assert_eq!(
+                EditorSurface {
+                    occlusions: Occlusions::EMPTY,
+                    ..covered
+                },
+                clear["fx"]
+            );
+            assert_eq!(result["other"], clear["other"]);
+        } else {
+            assert_eq!(result, clear);
+        }
     }
+}
+
+#[test]
+fn zoom_and_layout_menu_buttons_exclude_clicks_from_the_first_open_frame_until_dismissal() {
+    for (title, option) in [("100%", "150%"), ("Layout", "Dock to window left")] {
+        let ctx = Context::default();
+        let draw = |events| {
+            let mut button = Pos2::ZERO;
+            let mut item = None;
+            let mut selected = false;
+            let result = pass(
+                &ctx,
+                RawInput {
+                    events,
+                    focused: true,
+                    ..input()
+                },
+                |g, ui| {
+                    let response = ui
+                        .menu_button(title, |ui| {
+                            ui.add_space(24.);
+                            let choice = ui.button(option);
+                            item = Some(choice.rect.center());
+                            if choice.clicked() {
+                                selected = true;
+                                ui.close();
+                            }
+                        })
+                        .response;
+                    button = response.rect.center();
+                    let editor =
+                        Rect::from_min_max(pos2(0., response.rect.bottom()), pos2(380., 340.));
+                    g.register(ui, "fx", editor, 1.);
+                },
+            );
+            (result["fx"], button, item, selected)
+        };
+        let (clear, button, _, _) = draw(vec![]);
+        assert!(clear.visible && clear.occlusions.is_empty());
+        draw(vec![Event::PointerMoved(button), pointer(button, true)]);
+        let (opening, _, _, _) = draw(vec![pointer(button, false)]);
+        assert!(opening.visible && !opening.occlusions.is_empty(), "{title}");
+        let (opened, _, item, _) = draw(vec![]);
+        let item = item.unwrap();
+        let (pressed, _, _, _) = draw(vec![Event::PointerMoved(item), pointer(item, true)]);
+        for surface in [opened, pressed] {
+            assert!(surface.visible && surface.is_valid());
+            assert!(
+                surface.occlusions.as_slice().iter().any(|hole| {
+                    (f32::from(hole.left)..f32::from(hole.right)).contains(&item.x)
+                        && (f32::from(hole.top)..f32::from(hole.bottom)).contains(&item.y)
+                }),
+                "{title} must receive the click at {item:?}"
+            );
+        }
+        assert!(draw(vec![pointer(item, false)]).3);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert_eq!(draw(vec![]).0, clear);
+    }
+}
+
+#[test]
+fn fractional_menu_edges_round_outwards_inside_scrolled_and_transformed_slots() {
+    let layer = LayerId::background();
+    let slot = Slot {
+        instance: "fx".into(),
+        layer,
+        dock: None,
+        origin: pos2(-10., -12.),
+        rect: Rect::from_min_max(pos2(20.25, 40.25), pos2(200.75, 160.75)),
+        scale: 1.25,
+    };
+    let client = Rect::from_min_size(Pos2::ZERO, vec2(640., 480.));
+    let owner = Area {
+        layer,
+        rect: client,
+        transform: egui::emath::TSTransform::from_translation(vec2(2., 4.)),
+        menu: false,
+        raised: false,
+        opening: false,
+    };
+    let menu = |rect| Area {
+        layer: LayerId::new(Order::Foreground, Id::new("popup")),
+        rect,
+        transform: Default::default(),
+        menu: true,
+        raised: true,
+        opening: true,
+    };
+    let mut areas = vec![
+        owner,
+        menu(Rect::from_min_max(pos2(5., 25.), pos2(60.25, 80.75))),
+        menu(Rect::from_min_max(pos2(59.75, 70.5), pos2(245., 220.))),
+        menu(Rect::from_min_max(pos2(202.7, 50.), pos2(260., 70.))),
+    ];
+    let s = slot.surface(&areas, client, 1.5).unwrap();
+    assert!(s.is_valid());
+    assert_eq!((s.x, s.y, s.width, s.height), (34, 67, 270, 180));
+    assert_eq!((s.scroll_x, s.scroll_y), (45, 78));
+    assert_eq!(s.scale, 1.25);
+    assert_eq!(
+        s.occlusions.as_slice(),
+        &[
+            Occlusion {
+                left: 34,
+                top: 67,
+                right: 91,
+                bottom: 122
+            },
+            Occlusion {
+                left: 89,
+                top: 105,
+                right: 304,
+                bottom: 247
+            },
+        ]
+    );
+    assert_eq!(
+        s.client_occlusions((45, 78, 315, 258)).collect::<Vec<_>>(),
+        [(45, 78, 102, 133), (100, 116, 315, 258)]
+    );
+    // A higher non-menu area still blocks the whole editor.
+    areas[2].menu = false;
+    assert!(slot.surface(&areas, client, 1.5).is_none());
+    areas.truncate(1);
+    for _ in 0..velto_protocol::editor_surface::MAX_OCCLUSIONS {
+        areas.push(menu(Rect::from_min_size(pos2(40., 45.), vec2(10., 10.))));
+    }
+    assert!(slot.surface(&areas, client, 1.5).is_some());
+    areas.push(menu(Rect::from_min_size(pos2(60., 55.), vec2(10., 10.))));
+    assert!(slot.surface(&areas, client, 1.5).is_none());
 }
 
 #[test]

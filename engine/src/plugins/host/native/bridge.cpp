@@ -543,7 +543,7 @@ extern "C" __declspec(dllexport) int32_t velto_vst3_editor_scale_v1(
 
 // Required alongside the unchanged ABI 6 table.
 // Borrow only our own frame on its UI thread. Zero dimensions query without resizing.
-extern "C" __declspec(dllexport) HWND velto_vst3_editor_window_v1(
+extern "C" __declspec(dllexport) HWND velto_vst3_editor_window_v2(
     void* ptr, uint32_t width, uint32_t height) try {
     return ptr ? static_cast<Device*>(ptr)->editor->window(width, height) : nullptr;
 } catch (...) { return nullptr; }

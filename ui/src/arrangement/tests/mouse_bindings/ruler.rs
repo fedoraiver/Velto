@@ -18,6 +18,76 @@ fn menu_point(h: &mut Harness, label: &str) -> Pos2 {
 }
 
 #[test]
+fn ruler_handoff_keeps_one_region_in_project_and_clip_coordinates() {
+    use crate::preview;
+    for piano in [false, true] {
+        let mut h = Harness::new(piano);
+        h.status.looping = true;
+        h.status.loop_start = 4.;
+        h.status.loop_end = 6.;
+        let region = |h: &Harness| {
+            let mut regions = h.rectangles.iter().filter(|(r, fill)| {
+                *fill == h.theme.accent.gamma_multiply(0.12) && (r.height() - 22.).abs() < 0.1
+            });
+            let rect = regions.next().expect("Missing loop region").0;
+            assert!(
+                regions.next().is_none(),
+                "The previous range is still visible"
+            );
+            rect
+        };
+        let point = |h: &Harness, beat| {
+            if piano {
+                h.point(beat - 4., 10.)
+            } else {
+                ruler(h, beat)
+            }
+        };
+        let from = point(&h, 7.);
+        let to = point(&h, 5.);
+        assert_eq!(h.button(from, true), None);
+        let original = region(&h);
+        assert_eq!(h.frame(vec![Event::PointerMoved(to)]), None);
+        let moved = region(&h);
+        assert_ne!(original, moved);
+        assert!((moved.left() - to.x).abs() < 1. && (moved.right() - from.x).abs() < 1.);
+        let command = h.button(to, false).unwrap();
+        assert_eq!(
+            command,
+            json!({"op":"set_transport","loop_start":5.0,"loop_end":7.0})
+        );
+        assert_eq!(region(&h), moved);
+        let ticket = preview::dispatch(&h.ctx, Some(&command)).unwrap();
+        for i in 0..12 {
+            if i == 5 {
+                preview::reply(
+                    &h.ctx,
+                    ticket,
+                    &json!({"ok":true,"result":{"status":{"loop_start":5.0,"loop_end":7.0}}}),
+                );
+            }
+            assert_eq!(h.frame(vec![]), None);
+            assert_eq!(region(&h), moved);
+        }
+        h.status.loop_start = 5.;
+        h.status.loop_end = 7.;
+        preview::status(&h.ctx);
+        assert_eq!(h.frame(vec![]), None);
+        assert_eq!(region(&h), moved);
+        assert_eq!(h.button(from, true), None);
+        assert_eq!(h.frame(vec![Event::PointerMoved(to)]), None);
+        assert_eq!(h.button(to, false), None);
+        let other = point(&h, 4.5);
+        assert_eq!(h.button(from, true), None);
+        assert_eq!(h.frame(vec![Event::PointerMoved(other)]), None);
+        assert_ne!(region(&h), moved);
+        assert_eq!(h.frame(vec![Event::WindowFocused(false)]), None);
+        assert_eq!(h.button(other, false), None);
+        assert_eq!(region(&h), moved);
+    }
+}
+
+#[test]
 fn ruler_loop_only_explains_disabled_deselect_and_resets_only_on_request() {
     for detached in [false, true] {
         let mut h = Harness::in_window(false, detached);

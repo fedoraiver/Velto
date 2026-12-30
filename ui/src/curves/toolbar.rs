@@ -111,13 +111,13 @@ impl Editor {
                     }
                 });
                 if ui.button(t("Preview transform")).clicked() {
-                    self.stage(doc, Edit::Move(self.transform), settings);
+                    self.stage(ui.ctx(), doc, Edit::Move(self.transform), settings);
                     ui.close();
                 }
                 if let Some(p) = self.picked
                     && ui.button(t("Use picked value")).clicked()
                 {
-                    self.stage(doc, Edit::Level(p.value), settings);
+                    self.stage(ui.ctx(), doc, Edit::Level(p.value), settings);
                     ui.close();
                 }
             }
@@ -338,7 +338,7 @@ impl Editor {
                 });
             });
         if let Some(action) = action {
-            return self.command(action, doc, settings);
+            return self.command(ui.ctx(), action, doc, settings);
         }
         cmd
     }

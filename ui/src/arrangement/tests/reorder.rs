@@ -1,5 +1,6 @@
 //! In-memory snapshots and egui events only. No commands leave the harness.
 use super::*;
+use crate::{arrangement::reorder::pending, preview};
 
 fn tracks() -> Harness {
     let mut h = Harness::new(false);
@@ -114,13 +115,12 @@ fn track_reorder_retargets_from_the_visible_rows_and_releases_mid_transition() {
     assert!(returning < label_y(&h, "Keys") && label_y(&h, "Keys") < first + 60.);
     assert!(label_y(&h, "Lead") < bottom);
     assert_eq!(notes(&h), json!(["note-0", "note-1"]));
-    assert_eq!(
-        h.button(last, false),
-        Some(json!({
+    let released=h.button(last,false);
+    assert_eq!(released,Some(json!({
             "op":"transaction","revision":3,
             "edits":[{"op":"edit_track","action":"update","track":"keys","position":2}]
-        }))
-    );
+        })));
+    preview::dispatch(&h.ctx,released.as_ref()).unwrap();
     assert!(h.canvas.track_drag.is_none());
     assert_eq!(label_y(&h, "Keys"), bottom);
     settle(&mut h);
@@ -129,7 +129,6 @@ fn track_reorder_retargets_from_the_visible_rows_and_releases_mid_transition() {
 
 #[test]
 fn track_reorder_keeps_the_drop_on_screen_until_the_snapshot_arrives() {
-    use crate::remote::{CommandTicket, Event as RemoteEvent};
     for animate in [true, false] {
         let mut h = tracks();
         h.theme.interface_animations = animate;
@@ -151,29 +150,18 @@ fn track_reorder_keeps_the_drop_on_screen_until_the_snapshot_arrives() {
         assert_eq!(label_y(&h, "Keys"), first + 60.);
         let command = h.button(end, false).unwrap();
         assert_eq!(command["edits"][0]["position"], 3);
-        let ticket = h.canvas.track_drop_ticket(Some(&command)).unwrap();
-        let mut studio = crate::Studio::default();
+        let ticket = preview::dispatch(&h.ctx, Some(&command)).unwrap();
         for frame in 0..=12 {
             if frame == 3 || frame == 8 {
                 // An unrelated failure, then our success and a status-only sync.
                 let accepted = frame == 8;
                 let id = if accepted { ticket } else { ticket + 1 };
-                studio.canvas = h.canvas;
-                studio.receive_events([
-                    RemoteEvent::Response(
-                        "transaction".into(),
-                        json!({"ok":accepted, "result":{"changed":accepted}}),
-                        None,
-                        Some(CommandTicket::TrackDrop(id)),
-                    ),
-                    RemoteEvent::Snapshot(
-                        std::time::Instant::now(),
-                        None,
-                        Box::new(h.status.clone()),
-                        None,
-                    ),
-                ]);
-                h.canvas = std::mem::take(&mut studio.canvas);
+                preview::reply(
+                    &h.ctx,
+                    id,
+                    &json!({"ok":accepted, "result":{"changed":accepted,"revision":4}}),
+                );
+                h.status.beat += 1.;
             }
             assert_eq!(
                 label_y(&h, "Keys"),
@@ -188,8 +176,9 @@ fn track_reorder_keeps_the_drop_on_screen_until_the_snapshot_arrives() {
         }
         h.doc.project.as_mut().unwrap().tracks.swap(2, 3);
         h.doc.revision += 1;
+        preview::document(&h.ctx, h.doc.revision);
         assert_eq!(h.frame(vec![]), None);
-        assert!(h.canvas.track_drop.is_none());
+        assert!(pending(&h.ctx, &h.doc).is_none());
         assert_eq!(label_y(&h, "Keys"), first + 60.);
         assert_eq!(label_y(&h, "a"), clip + 60.);
         assert_eq!(label_y(&h, "Bass"), first);
@@ -199,7 +188,6 @@ fn track_reorder_keeps_the_drop_on_screen_until_the_snapshot_arrives() {
 
 #[test]
 fn track_reorder_rolls_back_only_an_unsent_rejected_or_disconnected_drop() {
-    use crate::remote::{CommandTicket, Event as RemoteEvent};
     for case in ["superseded", "rejected", "unchanged", "offline"] {
         let mut h = tracks();
         let first = label_y(&h, "Keys");
@@ -209,37 +197,41 @@ fn track_reorder_rolls_back_only_an_unsent_rejected_or_disconnected_drop() {
         assert_eq!(label_y(&h, "Keys"), first + 60.);
         if case == "superseded" {
             assert_eq!(
-                h.canvas.track_drop_ticket(Some(&json!({"op":"select"}))),
+                preview::dispatch(&h.ctx, Some(&json!({"op":"select"}))),
                 None
             );
         } else {
-            let id = h.canvas.track_drop_ticket(Some(&command)).unwrap();
-            let mut studio = crate::Studio {
-                canvas: h.canvas,
-                ..Default::default()
-            };
-            let event = if case == "offline" {
-                RemoteEvent::Offline("Disconnected".into())
+            let id = preview::dispatch(&h.ctx, Some(&command)).unwrap();
+            if case == "offline" {
+                preview::offline(&h.ctx);
             } else {
-                RemoteEvent::Response(
-                    "transaction".into(),
-                    if case == "unchanged" {
-                        json!({"ok":true, "result":{"changed":false}})
-                    } else {
-                        json!({"ok":false, "error":"Revision changed"})
-                    },
-                    None,
-                    Some(CommandTicket::TrackDrop(id)),
-                )
-            };
-            studio.receive_events([event]);
-            h.canvas = studio.canvas;
+                let reply = if case == "unchanged" {
+                    json!({"ok":true, "result":{"changed":false}})
+                } else {
+                    json!({"ok":false, "error":"Revision changed"})
+                };
+                preview::reply(&h.ctx, id, &reply);
+            }
         }
-        assert!(h.canvas.track_drop.is_none(), "{case}");
+        assert!(pending(&h.ctx, &h.doc).is_none(), "{case}");
         assert_eq!(h.frame(vec![]), None);
         assert_eq!(label_y(&h, "Keys"), first);
         assert_eq!(notes(&h), json!(["note-0", "note-1"]));
     }
+}
+
+#[test]
+fn track_reorder_rejection_cancels_a_press_on_the_released_order() {
+    let mut h = tracks();
+    let start = h.viewport.min + vec2(65., 97.);
+    let end = h.viewport.min + vec2(65., 37.);
+    let command = h.drag(start, end);
+    let ticket = preview::dispatch(&h.ctx, Some(&command)).unwrap();
+    let clip = h.point(5., 105.);
+    assert_eq!(h.button(clip, true), None);
+    preview::reply(&h.ctx, ticket, &json!({"ok":false}));
+    assert_eq!(h.button(clip, false), None);
+    assert_eq!(notes(&h), json!(["note-0", "note-1"]));
 }
 
 #[test]
@@ -250,6 +242,7 @@ fn track_reorder_hits_the_visible_clip_while_waiting_for_sync() {
     let command = h.drag(start, end);
     assert_eq!(command["edits"][0]["track"], "other");
     assert_eq!(command["edits"][0]["position"], 0);
+    preview::dispatch(&h.ctx,Some(&command)).unwrap();
     let clip = h.point(5., 105.);
     assert_eq!(h.frame(vec![Event::PointerMoved(clip)]), None);
     assert_eq!(h.canvas.mouse["track"], "keys");

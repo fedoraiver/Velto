@@ -7,12 +7,12 @@ use std::{
     time::Instant,
 };
 use velto_protocol::{
-    BeatRange, Clip, Document,
+    BeatRange, Clip, Document, Project,
     media::{PeakPage, PeakQuery},
 };
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 const MAX_CLIPS: usize = 512;
 const MAX_COLUMNS: u32 = 65_536;
@@ -36,6 +36,14 @@ struct Entry {
     seen: bool,
     query: PeakQuery,
     peaks: Option<Vec<[f32; 2]>>,
+}
+
+// The engine accepts only beats inside the original placement. A trim keeps
+// the overlapping audio at the same time. A move preserves elapsed seconds.
+pub(super) struct Projection<'a> {
+    pub project: &'a Project,
+    pub original: &'a Clip,
+    pub shift: f64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -132,12 +140,14 @@ impl Waveforms {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw(
         &mut self,
         t: &Timeline,
         p: &Painter,
         inner: Rect,
         clip: &Clip,
+        projection: Option<Projection<'_>>,
         color: Color32,
         zh: bool,
     ) {
@@ -146,9 +156,47 @@ impl Waveforms {
             return;
         }
         let px = p.pixels_per_point();
-        let preview = self.preview(clip, inner, visible, px, |x| t.beat(x));
+        let preview = if let Some(mapping) = projection {
+            let source = mapping.original;
+            let original_beat = |x: f32| {
+                let fraction = f64::from((x - inner.left()) / inner.width());
+                let beat = clip.start + clip.length * fraction;
+                let seconds = mapping.project.seconds_at(beat) - mapping.shift;
+                mapping
+                    .project
+                    .beat_at_seconds(seconds.max(0.))
+                    .clamp(source.start, source.start + source.length)
+            };
+            let start = original_beat(visible.left());
+            let end = original_beat(visible.right());
+            // Reuse the prepared source window even when the inset, tempo or
+            // clip duration changes. Never stretch peaks over a new extension.
+            if let Some(entry) = self.visible.get_mut(&source.uid)
+                && let Some(peaks) = &entry.peaks
+                && (entry.query.start <= start || BeatRange::same_beat(entry.query.start, start))
+                && (entry.query.end >= end || BeatRange::same_beat(entry.query.end, end))
+                && self.columns + entry.query.columns <= MAX_COLUMNS
+            {
+                self.columns += entry.query.columns;
+                entry.seen = true;
+                let x = |i: usize| {
+                    let beat = entry.query.beat(i as u32);
+                    let seconds = mapping.project.seconds_at(beat) + mapping.shift;
+                    let dest = mapping.project.beat_at_seconds(seconds.max(0.));
+                    inner.left() + inner.width() * ((dest - clip.start) / clip.length) as f32
+                };
+                return paint_mapped(p, inner, peaks, color, x);
+            }
+            self.read(source, start, end, visible.width() * px)
+        } else {
+            self.preview(clip, inner, visible, px, |x| t.beat(x))
+        };
         let hint = match preview {
-            Preview::Ready(peaks) => return paint(p, inner, peaks, color),
+            Preview::Ready(peaks) => {
+                return paint_mapped(p, inner, peaks, color, |i| {
+                    visible.left() + visible.width() * (i as f32 / peaks.len() as f32)
+                });
+            }
             Preview::Pending => "…",
             Preview::Unloaded if visible.width() >= 170. => "Not loaded · Prepare in Inspector",
             Preview::Unloaded => "Not loaded",
@@ -185,14 +233,6 @@ impl Waveforms {
         px: f32,
         beat: impl Fn(f32) -> f64,
     ) -> Preview<'_> {
-        let Some((revision, generation)) = self.session else {
-            return Preview::Unavailable;
-        };
-        let source = &clip.media.as_ref().unwrap().source;
-        if generation == 0 || self.offline.contains(source) {
-            return Preview::Unloaded;
-        }
-
         // Keep both onsets at the inset edges. Only scrolling crops the request.
         let start = if visible.left() == inner.left() {
             clip.start
@@ -204,7 +244,18 @@ impl Waveforms {
         } else {
             beat(visible.right()).min(clip.start + clip.length)
         };
-        let columns = ((visible.width() * px).ceil() as u32).clamp(1, PeakQuery::PAGE_SIZE);
+        self.read(clip, start, end, visible.width() * px)
+    }
+
+    fn read(&mut self, clip: &Clip, start: f64, end: f64, width: f32) -> Preview<'_> {
+        let Some((revision, generation)) = self.session else {
+            return Preview::Unavailable;
+        };
+        let source = &clip.media.as_ref().unwrap().source;
+        if generation == 0 || self.offline.contains(source) {
+            return Preview::Unloaded;
+        }
+        let columns = (width.ceil() as u32).clamp(1, PeakQuery::PAGE_SIZE);
         if start >= end || self.columns + columns > MAX_COLUMNS {
             return Preview::Unavailable;
         }
@@ -241,23 +292,42 @@ impl Waveforms {
     }
 }
 
-fn paint(p: &Painter, inner: Rect, peaks: &[[f32; 2]], color: Color32) {
+fn paint_mapped(
+    p: &Painter,
+    inner: Rect,
+    peaks: &[[f32; 2]],
+    color: Color32,
+    x: impl Fn(usize) -> f32,
+) {
     let mut mesh = Mesh::default();
     mesh.reserve_vertices(peaks.len() * 4);
     mesh.reserve_triangles(peaks.len() * 2);
-    for bar in columns(inner, p.clip_rect(), peaks, p.pixels_per_point()) {
-        mesh.add_colored_rect(bar, color);
+    for bar in mapped_columns(inner, peaks, p.pixels_per_point(), x) {
+        let clipped = bar.intersect(p.clip_rect());
+        if clipped.is_positive() {
+            mesh.add_colored_rect(clipped, color);
+        }
     }
-    p.add(Shape::mesh(mesh));
+    if !mesh.is_empty() {
+        p.add(Shape::mesh(mesh));
+    }
 }
 
-fn columns(inner: Rect, visible: Rect, peaks: &[[f32; 2]], px: f32) -> impl Iterator<Item = Rect> {
+fn mapped_columns(
+    inner: Rect,
+    peaks: &[[f32; 2]],
+    px: f32,
+    x: impl Fn(usize) -> f32,
+) -> impl Iterator<Item = Rect> {
     let middle = inner.center().y;
     let half = inner.height() / 2.;
     let radius = 0.5 / px;
+    let mut left = x(0);
     peaks.iter().enumerate().map(move |(i, &[lo, hi])| {
         let y = |level: f32| middle - level.clamp(-1., 1.) * half;
-        let x = |i: usize| visible.left() + visible.width() * (i as f32 / peaks.len() as f32);
-        Rect::from_min_max(pos2(x(i), y(hi) - radius), pos2(x(i + 1), y(lo) + radius))
+        let right = x(i + 1);
+        let rect = Rect::from_min_max(pos2(left, y(hi) - radius), pos2(right, y(lo) + radius));
+        left = right;
+        rect
     })
 }

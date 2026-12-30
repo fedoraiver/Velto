@@ -4,6 +4,18 @@ use crate::theme::{Component, TextRole};
 use egui::*;
 
 impl Reading {
+    pub(crate) fn number(&self, ui: &mut Ui, sensitivity: f64, suffix: &str) -> Option<f64> {
+        crate::widgets::number(
+            ui,
+            self.value,
+            self.range.clone(),
+            self.speed * sensitivity,
+            2,
+            suffix,
+        )
+        .filter(|&n| ui.is_enabled() && self.changed(n))
+    }
+
     fn exact(&self, value: f64) -> String {
         if self.scale == Scale::Tempo {
             value.to_string()
@@ -21,10 +33,10 @@ impl Reading {
             }
     }
 
-    fn details(&self, label: &str, zh: bool) -> String {
+    fn details(&self, label: &str, value: f64, zh: bool) -> String {
         let mut text = format!(
             "{label} · {} {}\n{} {}   ·   {} … {}",
-            self.exact(self.value),
+            self.exact(value),
             self.scale.unit(),
             tr(zh, "Default value"),
             self.default,
@@ -45,6 +57,7 @@ impl Reading {
 #[derive(Clone, Copy, Default)]
 struct Drag {
     origin: Pos2,
+    base: f64,
     frame: u64,
 }
 
@@ -91,10 +104,10 @@ impl Controls<'_> {
             button = Rect::from_center_size(button.center(), vec2(button.width(), h));
         }
 
-        let id = ui.id().with(("music", reading.value.to_bits()));
+        let id = ui.id().with(reading.binding);
         let r = ui.interact(pad, id, Sense::click_and_drag());
         let (preview, commit) = self.drag(ui, &r, kind, reading);
-        let details = reading.details(label, self.zh);
+        let details = reading.details(label, preview, self.zh);
         r.widget_info(|| WidgetInfo::slider(r.enabled(), preview, &details));
         self.paint(ui, &r, kind, reading, preview);
 
@@ -145,22 +158,7 @@ impl Controls<'_> {
         let base = reading.value;
         let frame = ui.ctx().cumulative_frame_nr();
         let mut drag = ui.data_mut(|d| d.remove_temp::<Drag>(r.id));
-        if !r.enabled()
-            || ui.input(|i| {
-                !i.focused
-                    || i.events.iter().any(|event| {
-                        matches!(
-                            event,
-                            Event::PointerGone
-                                | Event::WindowFocused(false)
-                                | Event::Touch {
-                                    phase: TouchPhase::Cancel,
-                                    ..
-                                }
-                        )
-                    })
-            })
-        {
+        if !r.enabled() || ui.input(crate::widgets::pointer_cancelled) {
             return (base, None);
         }
         if crate::mouse::dispatch(r, crate::mouse::Target::Parameter) {
@@ -168,9 +166,11 @@ impl Controls<'_> {
         }
         if r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
             r.request_focus();
-            drag = ui
-                .input(|i| i.pointer.press_origin())
-                .map(|origin| Drag { origin, frame });
+            drag = ui.input(|i| i.pointer.press_origin()).map(|origin| Drag {
+                origin,
+                base,
+                frame,
+            });
         }
         let Some(mut drag) = drag.filter(|d| frame <= d.frame + 1) else {
             return (base, None);
@@ -193,7 +193,7 @@ impl Controls<'_> {
             } else {
                 -delta.y
             };
-            base + f64::from(dx * self.sensitivity) * reading.speed
+            drag.base + f64::from(dx * self.sensitivity) * reading.speed
         } else {
             let fraction = match kind {
                 ShapeKind::Horizontal => remap_clamp(pos.x, r.rect.shrink(6.).x_range(), 0.0..=1.0),
@@ -202,7 +202,12 @@ impl Controls<'_> {
             reading.value_at(fraction, kind)
         };
         let n = next.clamp(*reading.range.start(), *reading.range.end());
-        (n, stopped.then_some(n))
+        let preview = if reading.scale == Scale::Tempo {
+            n
+        } else {
+            f64::from(n as f32)
+        };
+        (preview, (stopped && preview != drag.base).then_some(n))
     }
 
     fn editor(

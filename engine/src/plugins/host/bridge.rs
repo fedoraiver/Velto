@@ -11,7 +11,7 @@ pub(super) const ABI: u32 = 6;
 pub(super) const API: &[u8] = b"velto_vst3_api\0";
 pub(super) const MARKER: &[u8] = b"velto_vst3_abi_6\0";
 pub(super) const EDITOR_SCALE: &[u8] = b"velto_vst3_editor_scale_v1\0";
-pub(super) const EDITOR_WINDOW: &[u8] = b"velto_vst3_editor_window_v1\0";
+pub(super) const EDITOR_WINDOW: &[u8] = b"velto_vst3_editor_window_v2\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Problem {
@@ -255,7 +255,7 @@ pub(super) mod tests {
         put(&mut bytes, 0x418, 2);
         assert_eq!(probe(&bytes), Err(Incompatible));
         for (index, replacement) in [
-            (EDITOR_WINDOW.len() - 2, b'2'),
+            (EDITOR_WINDOW.len() - 2, b'1'),
             (EDITOR_WINDOW.len() - 1, b'0'),
         ] {
             let mut bytes = fixture();

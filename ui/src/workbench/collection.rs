@@ -2,7 +2,7 @@
 pub(crate) mod package_access;
 use super::project_open::OpenProject;
 use crate::{Document, Studio, actions::Action, sessions, tr, widgets};
-use egui::{Button, ScrollArea, TextEdit, Ui};
+use egui::{Button, ScrollArea, Ui};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -246,14 +246,8 @@ impl Studio {
                     } else {
                         "name.veltopack".into()
                     };
-                    if widgets::text_field(
-                        ui,
-                        TextEdit::singleline(&mut self.file_path)
-                            .hint_text(hint)
-                            .desired_width(ui.available_width() - 88.),
-                    )
-                    .changed()
-                    {
+                    let width = ui.available_width() - 88.;
+                    if widgets::path_field(ui, &mut self.file_path, hint, width).changed() {
                         state.preview = None;
                     }
                     #[cfg(windows)]

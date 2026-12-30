@@ -36,6 +36,7 @@ Issue 和 PR 的标题、正文、评论、评审和回复一律使用英文，�
 
 - **工程操作** 在 [engine/src/api.rs](engine/src/api.rs) 的 `Command` 定义参数，用 `#[schemars(description = "...")]` 提供英文说明，在 [engine/src/session.rs](engine/src/session.rs) 实现行为。GUI 操作面板与 MCP 工具清单由 `describe` 生成。新增按钮也要调用同一后端命令，确保 CLI 和 MCP 能完成相同操作。
 - **前后端边界** 共享的数据结构和 WebSocket 客户端放在 [protocol/src/lib.rs](protocol/src/lib.rs)。由引擎负责工程读写、监听、播放和撤销。GUI、CLI 和 MCP 通过接口访问这些能力。
+- **GUI 路径** 拼接文本时逐个用 [UiPath](ui/src/widgets/path.rs) 格式化文件系统路径，控件也可直接用 `display_path`。标签、启用和禁用时的悬停提示、诊断、消息和气泡都遵循此规则。可编辑路径使用 `path_field` 或 `path_list_field`。未编辑的输入、文件操作、请求、缓存键和身份比较保留原值。仅通过 `UiPath::raw()` 取出原始写法。保留设备和卷命名空间。禁止在任意文本或 JSON 中批量替换前缀。用模拟输入同时验证显示文本和请求原值。[CI 检查](tools/check_ui_paths.py)会检测直接将原始路径用于 GUI 文本的写法。
 - **文本工程** 以当前工程格式为准，无需向下兼容旧版工程格式。删除仅为读取旧格式保留的分支。修改语法时对照[中文手册](docs/guide.zh.md)和[示例工程](assets/templates/Sketch.veltopack)。通过接口写入工程时，先核对 `revision` 并校验候选文本，在替换文件前再次核对磁盘原文。外部保存的内容无效时，报告诊断信息。如果之前成功加载过工程，保留最近一次有效的版本。局部编辑保留注释、换行和未涉及的文本。
 - **实时音频** 在控制线程准备播放数据。音频回调保持有界，避免文件读写、网络请求、堆分配和阻塞等待。
 - **语言与设置** 界面默认英文，提供简体中文。源码、测试、诊断和 API 说明统一使用英文。中文界面译文存放在[语言资源](assets/locales/)中，保持操作名、JSON 字段及工程语法稳定。[settings.rs](engine/src/settings.rs) 写入前核对设置文件自身的内容。本机偏好独立于工程版本号和共享撤销历史。桌面端单独记录时间吸附模式和网格间距的本地撤销步骤，仅在当前桌面会话中按操作顺序与工程编辑交替撤销和重做。
@@ -52,12 +53,13 @@ Issue 和 PR 的标题、正文、评论、评审和回复一律使用英文，�
 
 参照 README 在首个一级标题后放置语言切换链接。文内链接指向与当前文档同语言的版本。两版的标题层级、列表、表格、链接目标和代码块要对应。检查脚本直接比对代码块，不将其计入章节哈希。脚本无法判断译文质量。
 
-使用 Python 3.10 或更新版本。在 PowerShell 中创建虚拟环境并安装文档检查依赖，这两步只需执行一次。每次打开新终端时重新激活环境。
+使用 Python 3.10 或更新版本。在 PowerShell 中创建虚拟环境并安装文档检查和 GUI 路径检查的依赖，这两步只需执行一次。每次打开新终端时重新激活环境。
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r .\tools\requirements-docs.txt
+python -m pip install -r .\tools\requirements-ui-paths.txt
 ```
 
 用 `--list` 定位变动的章节。核对两版内容后，用 `--write` 指定已核对的文档，并将更新的记录一起提交。`--write --all` 会确认整个仓库的文档。两种写法都不会翻译或改写 Markdown。[CI 工作流](.github/workflows/docs.yml)在推送和提交拉取请求时检查全部文档。
@@ -74,6 +76,8 @@ python .\tools\doc_sync.py --write .\docs\guide.md
 ```powershell
 python .\tools\doc_sync.py
 python -m unittest discover -s tools -p test_doc_sync.py
+python -m unittest discover -s tools -p test_ui_paths.py
+python .\tools\check_ui_paths.py
 cargo fmt --all --check
 cargo test --workspace --locked
 cargo build --workspace --locked

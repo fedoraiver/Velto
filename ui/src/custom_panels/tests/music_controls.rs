@@ -1,5 +1,6 @@
 //! Drive the real panel cells and mixer with synthetic input. No engine or devices.
 use super::*;
+use crate::preview;
 
 fn panel_with(s: &mut Studio, kind: Kind) {
     s.desktop.create_panel(None, false).unwrap();
@@ -96,6 +97,184 @@ fn drag(ctx: &Context, s: &mut Studio, start: Pos2, delta: Vec2) -> Vec<Value> {
 }
 
 #[test]
+fn knob_handoff_keeps_the_hit_target_and_next_relative_origin_until_document_sync() {
+    let ctx = Context::default();
+    let mut s = track_studio();
+    panel_with(&mut s, Kind::Knob(Number::Track("track:keys:pan".into())));
+    let start = locate(&ctx, &mut s, "0.000") - vec2(65., 0.);
+    let end = start - vec2(0., 25.);
+    assert!(frame(&ctx, &mut s, pointer(start, true)).1.is_none());
+    let (out, request) = frame(&ctx, &mut s, vec![Event::PointerMoved(end)]);
+    assert!(request.is_none());
+    let target = find(&out, "0.250");
+    let (out, request) = frame(&ctx, &mut s, pointer(end, false));
+    assert_eq!(find(&out, "0.250"), target);
+    assert_eq!(
+        request,
+        Some(json!({
+            "op":"set_parameter","address":"track:keys:pan","revision":42,"value":0.25
+        }))
+    );
+    let ticket = preview::dispatch(&ctx, request.as_ref()).unwrap();
+    for i in 0..12 {
+        if i == 4 {
+            preview::reply(&ctx, ticket, &json!({"ok":true,"result":{"revision":43}}));
+        }
+        let (out, request) = frame(&ctx, &mut s, vec![]);
+        assert!(request.is_none());
+        assert_eq!(find(&out, "0.250"), target);
+    }
+    assert_eq!(
+        s.doc.as_ref().unwrap().project.as_ref().unwrap().tracks[0].pan,
+        0.
+    );
+    // The same pad is immediately usable while the first document is still in flight.
+    let end = start - vec2(0., 10.);
+    assert!(frame(&ctx, &mut s, pointer(start, true)).1.is_none());
+    let (out, request) = frame(&ctx, &mut s, vec![Event::PointerMoved(end)]);
+    find(&out, "0.350");
+    assert!(request.is_none());
+    let (out, request) = frame(&ctx, &mut s, pointer(end, false));
+    find(&out, "0.350");
+    assert_eq!(request.as_ref().unwrap()["value"], 0.35);
+    let second = preview::dispatch(&ctx, request.as_ref()).unwrap();
+    assert_ne!(ticket, second);
+    preview::reply(&ctx, second, &json!({"ok":false,"error":"conflict"}));
+    let doc = s.doc.as_mut().unwrap();
+    doc.revision = 43;
+    doc.project.as_mut().unwrap().tracks[0].pan = 0.25;
+    preview::document(&ctx, 43);
+    let (out, request) = frame(&ctx, &mut s, vec![]);
+    assert!(request.is_none());
+    assert_eq!(find(&out, "0.250"), target);
+}
+
+#[test]
+fn mixer_and_custom_faders_share_pending_gain_and_drop_it_on_rejection() {
+    let ctx = Context::default();
+    let mut s = track_studio();
+    let gain = Number::Track("track:keys:gain".into());
+    panel_with(&mut s, Kind::Fader(gain));
+    s.desktop
+        .workspace
+        .apply(Op::Move(Panel::Mixer, Some(Panel::Custom(1)), Side::Left));
+    let readouts = |out: &FullOutput| {
+        let mut labels: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Text(t) if t.galley.text().ends_with(" dB") => Some((
+                    t.pos + t.galley.rect.center().to_vec2(),
+                    t.galley.text().to_owned(),
+                )),
+                _ => None,
+            })
+            .collect();
+        labels.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+        labels
+    };
+    locate(&ctx, &mut s, "Balance");
+    let original = readouts(&frame(&ctx, &mut s, vec![]).0);
+    let start = original.iter().find(|(_, t)| t == "-6.00 dB").unwrap().0 - vec2(8., 50.);
+    let end = start - vec2(0., 36.);
+    assert!(frame(&ctx, &mut s, pointer(start, true)).1.is_none());
+    let (out, request) = frame(&ctx, &mut s, vec![Event::PointerMoved(end)]);
+    assert!(request.is_none());
+    let moved = readouts(&out)[0].1.clone();
+    assert_ne!(moved, "-6.00 dB");
+    let (out, request) = frame(&ctx, &mut s, pointer(end, false));
+    assert_eq!(readouts(&out)[0].1, moved);
+    assert_eq!(request.as_ref().unwrap()["address"], "track:keys:gain");
+    let ticket = preview::dispatch(&ctx, request.as_ref()).unwrap();
+    for _ in 0..12 {
+        let (out, request) = frame(&ctx, &mut s, vec![]);
+        assert!(request.is_none());
+        assert_eq!(
+            readouts(&out).iter().filter(|(_, t)| *t == moved).count(),
+            2
+        );
+    }
+    preview::reply(&ctx, ticket, &json!({"ok":false,"error":"conflict"}));
+    let (out, request) = frame(&ctx, &mut s, vec![]);
+    assert!(request.is_none());
+    assert_eq!(readouts(&out), original);
+}
+
+#[test]
+fn master_handoff_waits_for_status_after_the_matching_reply() {
+    let ctx = Context::default();
+    let mut s = track_studio();
+    panel_with(&mut s, Kind::Knob(Number::MasterGain));
+    let start = locate(&ctx, &mut s, "0.00 dB") - vec2(65., 0.);
+    let end = start + vec2(0., 20.);
+    assert!(frame(&ctx, &mut s, pointer(start, true)).1.is_none());
+    let (out, request) = frame(&ctx, &mut s, vec![Event::PointerMoved(end)]);
+    find(&out, "-5.00 dB");
+    assert!(request.is_none());
+    let (out, request) = frame(&ctx, &mut s, pointer(end, false));
+    find(&out, "-5.00 dB");
+    assert_eq!(
+        request,
+        Some(json!({"op":"set_transport","master_gain":-5.0}))
+    );
+    let ticket = preview::dispatch(&ctx, request.as_ref()).unwrap();
+    preview::status(&ctx);
+    for i in 0..12 {
+        if i == 5 {
+            preview::reply(
+                &ctx,
+                ticket,
+                &json!({"ok":true,"result":{"status":{"master_gain":-5.0}}}),
+            );
+        }
+        let (out, request) = frame(&ctx, &mut s, vec![]);
+        find(&out, "-5.00 dB");
+        assert!(request.is_none());
+    }
+    assert_eq!(s.state.master_gain, 0.);
+    s.state.master_gain = -4.75;
+    preview::status(&ctx);
+    let (out, request) = frame(&ctx, &mut s, vec![]);
+    assert!(request.is_none());
+    find(&out, "-4.75 dB");
+}
+
+#[test]
+fn pending_pan_is_scoped_to_the_valid_project_address_and_revision() {
+    let ctx = Context::default();
+    let (mut doc, state) = crate::arrangement::tests::document();
+    let pan = Number::Track("track:keys:pan".into());
+    let read = |doc: &Document| pan.read(&ctx, doc, &state).unwrap().value;
+    let stage = |doc: &Document| {
+        let request = pan.write(&ctx, doc, 0.123456);
+        assert_eq!(request["value"], 0.123456);
+        assert!(preview::dispatch(&ctx, Some(&request)).is_some());
+        assert_eq!(read(doc), f64::from(0.123456_f32));
+    };
+    stage(&doc);
+    let other = Number::Track("track:other:pan".into());
+    assert_eq!(other.read(&ctx, &doc, &state).unwrap().value, 0.);
+    let mut different = doc.clone();
+    different.project.as_mut().unwrap().id = "another".into();
+    assert_eq!(read(&different), 0.);
+    doc.error = Some("Invalid project".into());
+    assert_eq!(read(&doc), 0.);
+    doc.error = None;
+    assert_eq!(read(&doc), 0.);
+    stage(&doc);
+    let track = doc.project.as_mut().unwrap().tracks.remove(0);
+    assert!(pan.read(&ctx, &doc, &state).is_none());
+    doc.project.as_mut().unwrap().tracks.push(track);
+    assert_eq!(read(&doc), 0.);
+    stage(&doc);
+    doc.revision += 1;
+    assert_eq!(read(&doc), 0.);
+    stage(&doc);
+    preview::offline(&ctx);
+    assert_eq!(read(&doc), 0.);
+}
+
+#[test]
 fn knob_drag_stages_one_base_edit_and_discards_cancelled_or_stale_input() {
     let ctx = Context::default();
     let mut s = track_studio();
@@ -152,7 +331,14 @@ fn exact_entry_preserves_precision_and_rejects_invalid_or_cancelled_values() {
                     "op":"set_parameter","address":"track:keys:pan","revision":42,"value":-0.123456
                 }))
             );
-            assert!(frame(&ctx, &mut s, vec![]).1.is_none());
+            let ticket = preview::dispatch(&ctx, request.as_ref()).unwrap();
+            let (out, command) = frame(&ctx, &mut s, vec![]);
+            find(&out, "-0.123");
+            assert!(command.is_none());
+            assert!(click(&ctx, &mut s, "-0.123").is_none());
+            locate(&ctx, &mut s, "-0.123456");
+            assert!(click(&ctx, &mut s, "Apply").is_none());
+            preview::reply(&ctx, ticket, &json!({"ok":false,"error":"conflict"}));
         } else {
             locate(&ctx, &mut s, "Enter a value in range");
             assert!(click(&ctx, &mut s, "Apply").is_none());

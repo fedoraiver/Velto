@@ -445,12 +445,12 @@ impl Editor {
                 t.shift = snap.at(*anchor + t.shift, Some(*anchor)) - *anchor;
                 snap.mode = SnapMode::Continuous;
             }
-            self.stage_at(doc, op, settings, Some(snap));
+            self.stage_at(ctx, doc, op, settings, Some(snap));
         } else {
             self.preview = None;
         }
         if release {
-            return self.apply(doc);
+            return self.apply(ctx, doc);
         }
         self.touched = true;
         self.drag = Some(d);
@@ -481,10 +481,8 @@ impl Editor {
                 stroke,
             )
         };
-        if let Some(next) = self
-            .preview
-            .as_ref()
-            .and_then(|v| v.curves.source(&source.id))
+        let draft = self.preview.as_ref().filter(|p| p.display.affects(lane));
+        if let Some(next) = draft.and_then(|p| p.display.curves.source(&source.id))
             && next != source
         {
             render(source, Stroke::new(1., t.muted.gamma_multiply(0.6)));
@@ -496,7 +494,7 @@ impl Editor {
             color
         };
         // Handles and editable knots stay on the input. Show the result in color.
-        let curves = self.preview.as_ref().map_or(lane.curves, |p| &p.curves);
+        let curves = draft.map_or(lane.curves, |p| &p.display.curves);
         if let Ok(std::borrow::Cow::Owned(output)) = curves.effective_source(lane.i) {
             render(source, Stroke::new(1., t.muted));
             render(&output, Stroke::new(settings.width, color));
@@ -553,6 +551,7 @@ impl Editor {
         mode: SnapMode,
     ) -> Option<Value> {
         let c = &project.curves;
+        let mut submitted = self.submitted.read(ui.ctx(), doc);
         let available = ui.available_rect_before_wrap();
         if available.height() < 32. || available.width() < 110. {
             return None;
@@ -622,7 +621,7 @@ impl Editor {
                         ),
                         visible: ruler.visible,
                     };
-                    let Some(lane) = Lane::get(c, id) else {
+                    let Some(lane) = submitted.lane(c, id) else {
                         continue;
                     };
                     let label =
@@ -644,10 +643,20 @@ impl Editor {
                         lane.i.transform.to,
                         lane.domain.unit
                     ));
-                    if let Some(request) = self.interact(&response, plot, lane, doc, settings, snap)
+                    let lane = if let Some(request) =
+                        self.interact(&response, plot, lane, doc, settings, snap)
                     {
                         cmd = Some(request);
-                    }
+                        // The owner can release after the hit test but before painting.
+                        let id = lane.i.id.clone();
+                        submitted = self.submitted.read(ui.ctx(), doc);
+                        let Some(lane) = submitted.lane(c, &id) else {
+                            continue;
+                        };
+                        lane
+                    } else {
+                        lane
+                    };
                     let p = ui.painter_at(bounds);
                     let focused = self.focus == lane.i.id;
                     let accent = settings.tint.unwrap_or(t.accent);
@@ -737,7 +746,7 @@ impl Editor {
                         for (n, other) in
                             self.lanes.iter().filter(|s| **s != self.focus).enumerate()
                         {
-                            if let Some(l) = Lane::get(c, other) {
+                            if let Some(l) = submitted.lane(c, other) {
                                 let color = [t.success, t.warning, t.text, t.muted][n % 4]
                                     .gamma_multiply(0.6);
                                 self.draw_lane(ui, l, plot, color, settings, t, false);

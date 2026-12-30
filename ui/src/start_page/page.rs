@@ -172,6 +172,68 @@ mod tests {
     use super::*;
     use egui::{Context, RawInput, Rect, Shape};
 
+    #[cfg(windows)]
+    #[test]
+    fn ui_path_recent_button_shows_the_share_but_selects_the_original_package() {
+        let ctx = Context::default();
+        let raw = r"\\?\UNC\studio\share\Sketch.veltopack";
+        let mut page = Page {
+            local: Local {
+                recent: vec![raw.into()],
+                ..Default::default()
+            },
+            handoff: Handoff::Idle,
+            reveal_status: false,
+        };
+        let mut frame = |events| {
+            let mut selected = None;
+            let mut out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(640., 480.))),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if let Some(action) = page.draw(ui) {
+                        assert!(selected.replace(action).is_none());
+                    }
+                },
+            );
+            out.textures_delta.clear();
+            (out, selected)
+        };
+        let (out, action) = frame(vec![]);
+        assert_eq!(action, None);
+        let pos = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t)
+                    if t.galley.text()
+                        == "Sketch.veltopack\n\\\\studio\\share\\Sketch.veltopack" =>
+                {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .unwrap();
+        let pointer = |pressed| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        assert_eq!(frame(pointer(true)).1, None);
+        assert_eq!(frame(pointer(false)).1, Some(Action::Recent(raw.into())));
+        assert_eq!(page.local.recent[0], raw);
+    }
+
     #[test]
     fn first_frame_offers_creation_open_and_recent_without_selecting_anything() {
         for zh in [false, true] {
