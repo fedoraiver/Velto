@@ -299,7 +299,12 @@ fn wrapper_fold_dock_animation_never_updates_the_shared_extent() {
         r.frame(vec![]);
         assert!(r.remaining.size()[axis] > middle && r.seen.is_empty());
         assert_eq!(r.layout, saved);
+        // Let the hit map catch up with the final bottom-panel position
+        // without advancing the animation clock.
+        r.frame(vec![]);
+        assert_eq!(r.frames.opened[0].fold.fraction, 1.);
         r.toggle("fx");
+        assert!(!r.frames.opened[0].fold.collapsed);
         r.time = Some(3.42);
         r.settle();
         assert!(r.seen.contains_key("fx"));

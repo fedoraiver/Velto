@@ -78,7 +78,14 @@ impl Studio {
                 let room = ctx.content_rect().size();
                 ui.set_width((room.x - 40.).clamp(160., 460.));
                 let title = RichText::new(t("Recover an earlier workspace?")).heading();
-                widgets::modal_title(ui, Label::new(title));
+                if !widgets::modal_title(ui, Label::new(title)) {
+                    // The title closes the parent modal area, not the inner
+                    // content frame. A fold or a backdrop press must not exit.
+                    if ui.will_parent_close() {
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+                    return None;
+                }
                 ScrollArea::vertical()
                     .max_height((room.y - 200.).clamp(60., 320.))
                     .show(ui, |ui| {

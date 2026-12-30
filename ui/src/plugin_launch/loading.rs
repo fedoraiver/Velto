@@ -278,9 +278,11 @@ impl Studio {
                 {
                     launches.cancellations.extend(job.cancel());
                 } else {
+                    if !window.folded {
+                        ui.ctx().request_repaint();
+                    }
                     launches.ready.push(job);
                 }
-                ui.ctx().request_repaint();
                 continue;
             }
             let id = &job.device.instance_id;

@@ -242,3 +242,82 @@ fn cancel_only_closes_the_main_viewport() {
     assert_eq!(studio.doc.as_ref().unwrap().revision, 7);
     assert!(!crate::titlebar::confirming_close(&ctx));
 }
+
+#[test]
+fn folded_recovery_retains_the_modal_layer_and_does_not_confirm_the_hidden_body() {
+    for duration in [0., 0.12] {
+        let ctx = Context::default();
+        ctx.global_style_mut(|s| s.animation_time = duration);
+        let mut studio = snapshot(json!({"id":"a","can_restore":true,"base_verified":true}));
+        let first = prompt(&ctx, &mut studio);
+        let layer = ctx.memory(|m| m.top_modal_layer()).unwrap();
+        let rect = || ctx.memory(|m| m.area_rect(layer.id)).unwrap();
+        let expanded = rect();
+        let hidden = find(&first, RESTORE).unwrap();
+        let toggle = |studio: &mut Studio| {
+            // Outside run_ui, read_response can still see the sizing pass.
+            // Wait for the button to occupy its measured title position.
+            assert!(frame(&ctx, studio, vec![]).1.is_none());
+            let pos = ctx
+                .read_response(layer.id.with("modal-fold"))
+                .unwrap()
+                .rect
+                .center();
+            for pressed in [true, false] {
+                assert!(frame(&ctx, studio, pointer(pos, pressed)).1.is_none());
+            }
+            for _ in 0..15 {
+                assert!(frame(&ctx, studio, vec![]).1.is_none());
+            }
+        };
+        toggle(&mut studio);
+        assert!(
+            rect().height() < expanded.height(),
+            "duration {duration} {:?} vs {expanded:?}",
+            rect()
+        );
+        assert!(find(&prompt(&ctx, &mut studio), RESTORE).is_none());
+        assert_eq!(ctx.memory(|m| m.top_modal_layer()), Some(layer));
+        for pressed in [true, false] {
+            assert!(
+                frame(&ctx, &mut studio, pointer(hidden, pressed))
+                    .1
+                    .is_none()
+            );
+        }
+        assert!(ctx.read_response(layer.id.with("modal-close")).is_some());
+        toggle(&mut studio);
+        assert!(find(&prompt(&ctx, &mut studio), RESTORE).is_some());
+        assert!(rect().min.distance(expanded.min) <= 1.);
+        assert_eq!(rect().size(), expanded.size());
+        assert_eq!(
+            click(&ctx, &mut studio, RESTORE).1.unwrap()["action"],
+            "restore"
+        );
+    }
+}
+
+#[test]
+fn collapsed_recovery_close_cancels_without_acting_on_the_offer() {
+    let ctx = Context::default();
+    ctx.global_style_mut(|s| s.animation_time = 0.);
+    let mut studio = snapshot(json!({"id":"a","can_restore":true,"base_verified":true}));
+    prompt(&ctx, &mut studio);
+    let layer = ctx.memory(|m| m.top_modal_layer()).unwrap();
+    for id in ["modal-fold", "modal-close"] {
+        let drawn = prompt(&ctx, &mut studio);
+        assert_eq!(find(&drawn, RESTORE).is_some(), id == "modal-fold");
+        let pos = ctx.read_response(layer.id.with(id)).unwrap().rect.center();
+        for pressed in [true, false] {
+            let (drawn, request) = frame(&ctx, &mut studio, pointer(pos, pressed));
+            assert!(request.is_none());
+            assert_eq!(
+                drawn.viewport_output[&ViewportId::ROOT]
+                    .commands
+                    .contains(&ViewportCommand::Close),
+                !pressed && id == "modal-close"
+            );
+        }
+    }
+    assert_eq!(studio.doc.as_ref().unwrap().revision, 7);
+}

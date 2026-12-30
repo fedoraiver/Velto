@@ -474,6 +474,7 @@ impl Wrapper {
 
     pub(super) fn focus(&mut self, instance: &str, generation: u64, revision: u64) {
         self.open(instance, generation, true);
+        self.frames.reveal(instance);
         for (id, v) in &mut self.views {
             if v.dismissing() {
                 continue;
@@ -902,6 +903,12 @@ impl Studio {
                     ui.weak(tr(zh, hint));
                 }
                 let fit = frame::NativeFit::measure(ui, metrics, scale);
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                let fit = fit.with_texture(
+                    view.texture
+                        .presented([metrics.width, metrics.height], scale),
+                    view.texture.image_size(),
+                );
                 if ui.is_enabled() && ui.is_visible() {
                     native::show(
                         ui,
@@ -911,12 +918,17 @@ impl Studio {
                         fit,
                         |_ui, _rect, _response| {
                             #[cfg(all(windows, target_arch = "x86_64"))]
-                            view.texture.paint(
-                                _ui,
-                                _rect,
-                                _response,
-                                [metrics.width, metrics.height],
-                            );
+                            if fit.previewing() {
+                                view.texture
+                                    .preview(_ui, _rect, [metrics.width, metrics.height]);
+                            } else {
+                                view.texture.paint(
+                                    _ui,
+                                    _rect,
+                                    _response,
+                                    [metrics.width, metrics.height],
+                                );
+                            }
                         },
                     );
                 }

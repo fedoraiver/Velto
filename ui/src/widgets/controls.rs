@@ -76,9 +76,10 @@ pub(super) fn close(ui: &Ui, id: Id, rect: Rect, name: &str) -> Response {
         r.flags
             .remove(egui::response::Flags::CLICKED | egui::response::Flags::FAKE_PRIMARY_CLICKED);
     } else if r.clicked_by(PointerButton::Primary)
-        && !r
-            .interact_pointer_pos()
-            .is_some_and(|pos| r.interact_rect.contains(pos))
+        && (!r.contains_pointer()
+            || !r
+                .interact_pointer_pos()
+                .is_some_and(|pos| r.interact_rect.contains(pos)))
     {
         r.flags.remove(egui::response::Flags::CLICKED);
     }

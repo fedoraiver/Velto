@@ -61,12 +61,7 @@ pub(crate) fn show_window<R>(
         if !window.enabled() {
             ui.disable();
         }
-        let close = crate::widgets::close_button_at(&mut ui, slot);
-        // A popup can cover a captured press before its release. Keyboard
-        // activation does not depend on the pointer's layer.
-        if close.clicked()
-            && (!close.clicked_by(PointerButton::Primary) || close.contains_pointer())
-        {
+        if crate::widgets::close_button_at(&mut ui, slot).clicked() {
             *open = false;
         }
     }

@@ -143,12 +143,9 @@ pub(super) fn channel(
     let modal = crate::widgets::modal(ctx, id).show(ctx, |ui| {
         let room = ctx.content_rect().size();
         ui.set_width((room.x - 40.).clamp(80., 360.));
-        ui.horizontal(|ui| {
-            if ui.small_button(tr(zh, "Close")).clicked() {
-                ui.close();
-            }
-            crate::widgets::modal_title(ui, Label::new(RichText::new(title).strong()).truncate());
-        });
+        if !crate::widgets::modal_title(ui, Label::new(RichText::new(title).strong())) {
+            return None;
+        }
         let name = format!("{} · {}", track.name, track.id);
         ui.add(Label::new(&name).truncate()).on_hover_text(name);
         ScrollArea::vertical()

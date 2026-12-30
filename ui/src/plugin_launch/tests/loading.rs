@@ -404,3 +404,39 @@ fn measured_status_hands_off_once_after_the_last_loading_frame() {
     assert!(studio.plugin_launches.ready.is_empty());
     assert!(studio.plugin_launches.cancellation(&doc).is_none());
 }
+
+#[test]
+fn loading_title_can_fold_without_cancelling_or_replaying_placement() {
+    let ctx = Context::default();
+    ctx.global_style_mut(|s| s.animation_time = 0.);
+    let mut studio = Studio::default();
+    let doc = document(41, "old");
+    let q = &mut studio.plugin_launches;
+    q.panel_request(Some(Panel::Arrangement), Some(&edit()));
+    let ticket = q.track(&edit(), &studio.desktop).unwrap();
+    let id = Id::new(("wrapper-loading", ticket));
+    let rect = || ctx.memory(|m| m.area_rect(id)).unwrap();
+    frame(&ctx, &mut studio, &doc, vec![]);
+    let full = rect();
+    for folded in [true, false, true] {
+        let pos = ctx.read_response(id.with("fold")).unwrap().rect.center();
+        for pressed in [true, false] {
+            frame(&ctx, &mut studio, &doc, button(pos, pressed));
+        }
+        let labels = frame(&ctx, &mut studio, &doc, vec![]);
+        assert_eq!(
+            labels.iter().any(|s| s == "Waiting for placement…"),
+            !folded
+        );
+        assert_eq!(rect().height() < full.height(), folded);
+        assert_eq!(rect().min, full.min);
+        assert!(studio.plugin_launches.edits.contains_key(&ticket));
+        assert!(studio.plugin_launches.cancellation(&doc).is_none());
+    }
+    let close = rect().right_top() + vec2(-20., 19.);
+    for pressed in [true, false] {
+        frame(&ctx, &mut studio, &doc, button(close, pressed));
+    }
+    frame(&ctx, &mut studio, &doc, vec![]);
+    assert!(ctx.read_response(id.with("fold")).is_none());
+}

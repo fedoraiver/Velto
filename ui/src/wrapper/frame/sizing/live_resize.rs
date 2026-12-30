@@ -90,6 +90,12 @@ fn corner_texture_follows_each_move_and_keeps_capture_at_the_real_client_size() 
             assert!(fit.previewing());
             let body = child.available_rect_before_wrap();
             close(body.size(), body_size);
+            // A toolbar wrap can trigger a sizing pass. As in Studio, only
+            // the final pass may publish an editor surface or accept input.
+            if ctx.will_discard() {
+                sizing.update(&ctx, &mut p, Some(previous), Some(fit));
+                return;
+            }
             native::show(&mut child, &mut geometry, "fx", 1., fit, |_, rect, r| {
                 assert_eq!(r.sense, Sense::hover());
                 assert_eq!(rect.min, body.min);
@@ -108,9 +114,7 @@ fn corner_texture_follows_each_move_and_keeps_capture_at_the_real_client_size() 
             sizing.update(&ctx, &mut p, Some(previous), Some(fit));
             assert_eq!(p.zoom, 100);
             assert_eq!(fit.preview.unwrap().percent, zoom);
-            if !ctx.will_discard() {
-                assert_eq!(title, Some(zoom));
-            }
+            assert_eq!(title, Some(zoom));
         })
         .drop_without_applying_deltas();
         assert!(painted);

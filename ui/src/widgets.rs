@@ -13,6 +13,7 @@ pub(crate) use path::{UiPath, display_path, path_field, path_list_field};
 
 /// Allocate a square close button in the current layout. The owner decides
 /// what to close (and whether to prompt) on `clicked()`.
+#[cfg(test)]
 pub(crate) fn close_button(ui: &mut egui::Ui) -> egui::Response {
     let side = ui.spacing().interact_size.y.max(22.);
     let (id, rect) = ui.allocate_space(egui::Vec2::splat(side));
@@ -23,4 +24,54 @@ pub(crate) fn close_button(ui: &mut egui::Ui) -> egui::Response {
 pub(crate) fn close_button_at(ui: &mut egui::Ui, rect: egui::Rect) -> egui::Response {
     let id = ui.advance_cursor_after_rect(rect);
     controls::close(ui, id, rect, "Close window")
+}
+
+/// Keep fold clicks distinct from drag handles, including a release just
+/// outside the button. Callers own the state and the expanded geometry.
+pub(crate) fn fold_button(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    rect: egui::Rect,
+    closed: &mut bool,
+) -> f32 {
+    let response = ui.interact(rect, id, egui::Sense::click_and_drag());
+    let focused = ui.input(|i| i.focused);
+    if response.clicked()
+        && focused
+        && (!response.clicked_by(egui::PointerButton::Primary) || response.contains_pointer())
+        && response
+            .interact_pointer_pos()
+            .is_none_or(|p| response.interact_rect.contains(p))
+    {
+        *closed = !*closed;
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            response.enabled(),
+            if *closed {
+                "Expand window"
+            } else {
+                "Collapse window"
+            },
+        )
+    });
+    let openness =
+        ui.ctx()
+            .animate_bool_with_time(id.with("open"), !*closed, ui.style().animation_time);
+    if focused
+        && response.enabled()
+        && (response.hovered() || response.is_pointer_button_down_on() || response.has_focus())
+    {
+        let visuals = ui.style().interact(&response);
+        ui.painter()
+            .rect_filled(rect, visuals.corner_radius, visuals.bg_fill);
+    }
+    let mut icon = response;
+    icon.rect = egui::Rect::from_center_size(
+        rect.center(),
+        egui::Vec2::splat(ui.spacing().icon_width.min(rect.height())),
+    );
+    egui::collapsing_header::paint_default_icon(ui, openness, &icon);
+    openness
 }

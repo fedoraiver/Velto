@@ -182,7 +182,7 @@ impl Studio {
         // A press on one draft must not become a click on a newer draft.
         let modal = widgets::modal(ctx, id.with(current)).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 32.).clamp(1., 440.));
-            widgets::modal_title(ui, Label::new(RichText::new(t("Close project?")).heading()));
+            if !widgets::modal_title(ui, Label::new(RichText::new(t("Close project?")).heading())) { return; }
             ui.label(crate::widgets::display_path(path));
             state.feedback(ui, offline, self.settings.zh);
             if self.collection.package["managed"] == false {

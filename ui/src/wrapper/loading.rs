@@ -93,6 +93,7 @@ pub(crate) struct Window {
     pub(crate) ticket: u64,
     pub(crate) rect: Option<Rect>,
     drag_start: Option<Pos2>,
+    pub(crate) folded: bool,
     title: String,
     name: Option<String>,
     track: Option<String>,
@@ -104,6 +105,7 @@ impl Window {
             ticket,
             rect: None,
             drag_start: None,
+            folded: false,
             title: String::new(),
             name: None,
             track: None,
@@ -134,7 +136,8 @@ impl Window {
     }
 
     pub(crate) fn interacting(&self, ctx: &Context) -> bool {
-        self.drag_start.is_some()
+        self.folded
+            || self.drag_start.is_some()
             || ctx.input(|i| {
                 (i.pointer.any_down() || i.pointer.any_released())
                     && i.pointer
@@ -275,7 +278,17 @@ impl<'a> Feedback<'a> {
         status: Status<'_>,
     ) -> Option<Action> {
         let ctx = self.ctx;
-        let rect = window.position(ctx, self.work, dock, self.index);
+        let mut rect = window.position(ctx, self.work, dock, self.index);
+        let openness = ctx.animate_bool_with_time(
+            window.id().with("body"),
+            !window.folded,
+            ctx.global_style().animation_time,
+        );
+        let height = ctx.global_style().spacing.interact_size.y.max(24.) + 16.;
+        rect.set_height(egui::lerp(
+            height.min(rect.height())..=rect.height(),
+            openness,
+        ));
         self.index += 1;
         let id = window.id();
         let result = Area::new(id)
@@ -300,7 +313,7 @@ impl<'a> Feedback<'a> {
                 );
                 let mut header = rect.shrink(5.);
                 header.max.y =
-                    (header.min.y + ui.spacing().interact_size.y.max(22.) + 6.).min(header.max.y);
+                    (header.min.y + ui.spacing().interact_size.y.max(24.) + 6.).min(header.max.y);
                 ui.painter()
                     .rect_filled(header, 3, ui.visuals().faint_bg_color);
                 let mut bar = ui.new_child(
@@ -308,14 +321,33 @@ impl<'a> Feedback<'a> {
                         .max_rect(header.shrink2(vec2(4., 0.)))
                         .layout(Layout::right_to_left(Align::Center)),
                 );
-                if crate::widgets::close_button(&mut bar)
+                let side = bar
+                    .spacing()
+                    .interact_size
+                    .y
+                    .max(24.)
+                    .min(bar.available_width() / 3.);
+                let slot = Rect::from_min_size(
+                    bar.max_rect().right_top() + vec2(-side, 3.),
+                    vec2(side, (bar.max_rect().height() - 6.).max(1.)),
+                );
+                if crate::widgets::close_button_at(&mut bar, slot)
                     .on_hover_text(tr(self.zh, "Cancel opening this window"))
                     .clicked()
                 {
                     return Some(Action::Close);
                 }
-                let title = bar.available_rect_before_wrap();
-                bar.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let mut title = bar.available_rect_before_wrap();
+                let fold = Rect::from_min_size(title.left_top() + vec2(0., 3.), slot.size());
+                let was_folded = window.folded;
+                crate::widgets::fold_button(ui, id.with("fold"), fold, &mut window.folded);
+                if was_folded != window.folded {
+                    ctx.request_repaint();
+                }
+                title.min.x = fold.right();
+                let mut label = ui.new_child(UiBuilder::new().max_rect(title));
+                label.shrink_clip_rect(title);
+                label.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add(
                         Label::new(RichText::new(&window.title).strong())
                             .selectable(false)
@@ -335,6 +367,9 @@ impl<'a> Feedback<'a> {
                     .on_hover_text(&window.title);
                 if dock.is_none() {
                     handle.on_hover_cursor(egui::CursorIcon::Grab);
+                }
+                if window.folded || openness < 1. {
+                    return None;
                 }
                 let mut body = rect.shrink(12.);
                 body.min.y = header.bottom() + 6.;

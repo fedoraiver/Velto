@@ -427,7 +427,9 @@ impl Review {
         };
         let plan = check(index, doc, &self.track, target, &self.payload).map_err(t)?;
         let title = format!("{}  ·  {}", plan.track.name, plan.class.name);
-        widgets::modal_title(ui, Label::new(RichText::new(title).strong()));
+        if !widgets::modal_title(ui, Label::new(RichText::new(title).strong())) {
+            return Ok(None);
+        }
         ui.weak(format!(
             "{}  ·  {}",
             self.payload.format.key().to_ascii_uppercase(),
@@ -472,10 +474,14 @@ impl Review {
             (false, true) => "Use as instrument",
             (false, false) => "Use as effect",
         };
-        Ok(ui
+        let result = ui
             .button(t(label))
             .clicked()
-            .then(|| edit(&self.payload, plan.track, self.instrument, plan.existing)))
+            .then(|| edit(&self.payload, plan.track, self.instrument, plan.existing));
+        if ui.button(t("Cancel")).clicked() {
+            ui.close();
+        }
+        Ok(result)
     }
 }
 
@@ -489,19 +495,19 @@ pub(crate) fn dialog(ctx: &Context, doc: &Document, zh: bool) -> Option<Value> {
     };
     let modal = widgets::modal(ctx, id).show(ctx, |ui| {
         ui.set_width((ctx.content_rect().width() - 36.).clamp(160., 345.));
-        let result = match prompt.and_then(|review| review.confirm(ui, &index, doc, zh)) {
+        match prompt.and_then(|review| review.confirm(ui, &index, doc, zh)) {
             Ok(cmd) => cmd,
             Err(reason) => {
                 let title = RichText::new(tr(zh, "Plug-in placement")).strong();
-                widgets::modal_title(ui, Label::new(title));
-                ui.colored_label(ui.visuals().warn_fg_color, reason);
+                if widgets::modal_title(ui, Label::new(title)) {
+                    ui.colored_label(ui.visuals().warn_fg_color, reason);
+                    if ui.button(tr(zh, "Cancel")).clicked() {
+                        ui.close();
+                    }
+                }
                 None
             }
-        };
-        if ui.button(tr(zh, "Cancel")).clicked() {
-            ui.close();
         }
-        result
     });
     if modal.should_close() || modal.inner.is_some() {
         ctx.data_mut(|d| d.remove::<Prompt>(id));
