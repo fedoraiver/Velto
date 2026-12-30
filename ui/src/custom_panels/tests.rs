@@ -849,13 +849,7 @@ fn inspector_keeps_track_and_device_tools_without_mixer_controls() {
             .iter()
             .any(|shape| matches!(&shape.shape, Shape::Text(t) if t.galley.text() == name))
     };
-    for name in [
-        "Duplicate",
-        "Delete",
-        "Sound",
-        "Plug-in devices",
-        "Loop range",
-    ] {
+    for name in ["Duplicate", "Delete", "Sound", "Plug-in devices"] {
         assert!(visible(name), "Missing {name}");
     }
     for name in [
@@ -866,6 +860,7 @@ fn inspector_keeps_track_and_device_tools_without_mixer_controls() {
         "Automation",
         "Gain curve",
         "Pan curve",
+        "Loop range",
         "Output",
         "Master",
         "Sends and inserts",

@@ -118,7 +118,10 @@ impl Mixer<'_> {
         let full_height = row + 2. * (margin + stroke) + PORT_HEIGHT + spacing;
         // When the pinned footer would hide the controls, only pin the ports.
         // The output selector then scrolls with its fader.
-        let compact = viewport.height() < full_height + spacing + row;
+        // Keep the name fully visible below the strip margin and color marker.
+        let label_height = row.max(ui.text_style_height(&TextStyle::Body));
+        let channel_header = margin + stroke + 3. + spacing + label_height;
+        let compact = viewport.height() < full_height + spacing + channel_header;
         let (port_height, footer_height) = if compact {
             let height = (viewport.height() * 0.4).min(PORT_HEIGHT);
             (height, height + 2. * stroke)

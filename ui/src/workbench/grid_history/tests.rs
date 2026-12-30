@@ -345,7 +345,6 @@ fn a_detached_chord_uses_the_effective_bindings_and_empty_bindings_stay_empty() 
             let mut out = ctx.run_ui(
                 RawInput {
                     focused: true,
-                    modifiers,
                     events: [true, false]
                         .into_iter()
                         .map(|pressed| Input::Key {
