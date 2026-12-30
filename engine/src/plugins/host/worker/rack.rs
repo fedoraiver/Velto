@@ -79,6 +79,18 @@ pub(in super::super) struct Rack {
     _locks: Vec<File>,
 }
 
+impl Drop for Rack {
+    fn drop(&mut self) {
+        // Stop and pipe loss can bypass the explicit editor close command.
+        // Cancel only through still-owned frames, before instances drop.
+        if !std::thread::panicking() {
+            for (placement, instance) in self.placements.iter_mut().zip(&self.instances) {
+                placement.before_close(instance);
+            }
+        }
+    }
+}
+
 impl Rack {
     pub(in super::super) fn new(
         devices: &[Device],
@@ -221,8 +233,8 @@ impl Rack {
             return true;
         }
         if action == "close" {
-            // The frame and its region are destroyed together.
-            *placement = placement::Placement::default();
+            // Release captured input while the instance still owns the frame.
+            placement.before_close(instance);
         } else if action == "focus" {
             if placement.hidden() {
                 return false;

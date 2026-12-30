@@ -32,3 +32,9 @@
 静态核对[启动测试](../../ui/src/plugin_launch/tests.rs)，确认 `tests/loading.rs` 中有 `both_entry_points_wait_for_the_exact_measured_client_and_cancel_before_handoff` 和 `failed_or_expired_editor_retries_only_the_same_live_generation`。窗框测试包括 `wrapper_sizing_expands_from_the_moved_placeholder_without_intermediate_slots`，以及关闭动效、停靠和无效尺寸等用例。更新后的测试在集成后通过，未测量真实编辑器的首次显示。
 
 相关问题 · [原生编辑器在内嵌前闪现独立窗口](cde6e24a-ae3b-45dc-980b-93a436c1100d-embedded-editor-first-show.zh.md) · [从参数切回内嵌时 Wrapper 短暂出现空白](2540b656-ff07-4994-827b-687a586b82b0-wrapper-body-switch.zh.md) · [原生编辑器无法跟随 Wrapper 独立缩放](8148f051-07ed-4212-a1a9-1b42e6683647-native-wrapper-zoom.zh.md) · [恢复布局后浮动面板的标题栏仍在旧位置](1c961ee9-bd8e-4a4a-a839-9c27cafa9ad2-cached-title-position.zh.md)
+
+## 纹理视图中的小数 DPI
+
+[外框测量](../../ui/src/wrapper/frame/sizing.rs)在计算窗口尺寸时为舍入留出 1.5 个像素的余量。若将这部分余量计入图像，原本一比一的客户区就会被拉伸，滚动时命中位置也会偏移。缩放为 175% 时，57 像素换算成逻辑点再转回来可能略大于 57。再次向上取整就会多裁一列。
+
+只在外窗中保留余量，图像使用实际客户区尺寸。[定位](../../ui/src/wrapper/geometry.rs)和[指针映射](../../ui/src/wrapper/texture.rs)使用相同的像素边界。[小数 DPI 测试](../../ui/src/wrapper/geometry/tests.rs)及[滚动与缩放测试](../../ui/src/wrapper/texture/tests.rs)已通过模拟输入验证。混合 DPI 显示器之间的实际绘制仍未验证。

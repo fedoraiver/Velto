@@ -32,3 +32,9 @@ Keep the window until the editor is open, placement is no longer pending and val
 Static review of the [launch tests](../../ui/src/plugin_launch/tests.rs) found `both_entry_points_wait_for_the_exact_measured_client_and_cancel_before_handoff` and `failed_or_expired_editor_retries_only_the_same_live_generation` in `tests/loading.rs`. The frame tests include `wrapper_sizing_expands_from_the_moved_placeholder_without_intermediate_slots` and cases for disabled animation, docking and invalid measurements. The integrated tests passed. They do not measure first paint with a live editor.
 
 Related cases · [A native editor flashes in a separate window before embedding](cde6e24a-ae3b-45dc-980b-93a436c1100d-embedded-editor-first-show.md) · [Switching from Parameters to Native briefly leaves a blank Wrapper](2540b656-ff07-4994-827b-687a586b82b0-wrapper-body-switch.md) · [Native editors cannot follow independent Wrapper zoom](8148f051-07ed-4212-a1a9-1b42e6683647-native-wrapper-zoom.md) · [Floating panels keep their old title bar position after layout restore](1c961ee9-bd8e-4a4a-a839-9c27cafa9ad2-cached-title-position.md)
+
+## Fractional DPI in a texture view
+
+The [frame measurement](../../ui/src/wrapper/frame/sizing.rs) left a 1.5-pixel margin for rounding when computing the window size. Including that margin in the image stretched a one-to-one client and shifted input during scrolling. At 175% scaling, converting 57 pixels to points and back can also land just above 57. Rounding up again excluded another column.
+
+Keep the margin in the outer window. Size the image from the actual client. [Placement](../../ui/src/wrapper/geometry.rs) and [pointer mapping](../../ui/src/wrapper/texture.rs) use the same pixel boundaries. The [fractional DPI tests](../../ui/src/wrapper/geometry/tests.rs) and [scrolling and resize tests](../../ui/src/wrapper/texture/tests.rs) passed with simulated input. Mixed-monitor rendering remains unverified.

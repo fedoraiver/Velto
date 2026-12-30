@@ -13,3 +13,6 @@
 /a-wrapper-opens-at-the-wrong-client-size/changed-requirement-for-the-first-layout:
   en: 0cee1b010ea976c9
   zh: 931b5aff1f334d1c
+/a-wrapper-opens-at-the-wrong-client-size/fractional-dpi-in-a-texture-view:
+  en: 61132ad65e016475
+  zh: cd89179426e32501

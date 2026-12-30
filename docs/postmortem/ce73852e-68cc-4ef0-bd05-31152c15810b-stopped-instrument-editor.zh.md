@@ -21,3 +21,9 @@
 隔离的 Rust 元数据测试覆盖了鼠标活动、处理帧数和回调报告中的快速点击、保持捕获、松开、失去捕获、超时、路径延迟、尾音重叠和空闲释放。Windows 观察器通过了仅生成元数据的类型检查。[宿主测试](../../engine/src/plugins/host/tests.rs)中的 `editor_preview_requires_an_approved_current_instrument` 和[时钟测试](../../engine/src/audio/graph/hosted.rs)中的 `editor_preview_holds_the_project_clock_across_delayed_stages` 已在工作区联编后通过。
 
 未测试真实窗口消息、设备、插件、处理块或音频输出。若厂商窗口使用其他线程或通过这条鼠标路径之外的方式处理输入，可能仍需单独调查。仅凭宿主键盘有声，无法确认插件支持内部试听，也无法排除它使用其他输出总线的可能。
+
+## 纹理视图中的乐器按下事件
+
+[转发给子窗口的消息](../../engine/src/plugins/host/worker/relay.rs)不会经过原生鼠标钩子。两种输入来源共用按住标记时，一方取消可能结束另一方的活动。[工作进程观察器](../../engine/src/plugins/host/worker/mouse.rs)现在分别跟踪原生按下和转发按下。只有当前乐器窗口才能发出有时限的活动信号。取消拖动时释放转发的按住状态。
+
+[派发测试](../../engine/src/plugins/host/worker/input_policy/tests.rs)使用模拟子窗口和[指针计时逻辑](../../engine/src/plugins/host/worker/pointer.rs)，检查信号及其持续时间。实际发声表现仍未验证。
