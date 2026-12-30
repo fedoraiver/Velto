@@ -130,7 +130,7 @@ For a managed draft, send your current `revision` with `keep_draft`, `discard_dr
 
 ## Contents and limits
 
-The uncompressed version 1 format contains the project, its retained resource index and referenced blobs when present, all package-owned media, and either copies of external media or a link manifest. It excludes plug-in binaries, external files named inside opaque plug-in state, backups, undo stacks, settings and permissions. An integrity check detects corruption. It grants no access or trust.
+The uncompressed version 1 format contains the project, its retained resource index and referenced blobs when present, all package-owned media, and either copies of external media or a link manifest. By default, undo and redo history stays local. The optional `.velto-workspace-history` member stores protected steps from a saved shared workspace. Packages exclude plug-in binaries, external files named inside opaque plug-in state, backups, settings and permissions. An integrity check detects corruption. It grants no access or trust.
 
 | Item | Limit |
 | --- | --- |
