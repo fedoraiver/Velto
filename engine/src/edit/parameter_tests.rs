@@ -8,6 +8,140 @@ fn read(s: &mut Session, request: Value) -> Value {
 }
 
 #[test]
+fn mute_solo_direct_writes_and_actions_only_switch_the_target_track() {
+    let (mut s, _dir) = session();
+    save(
+        &mut s,
+        json!({"op":"execute_action","id":"velto.toggle_solo","selection":{"tracks":["keys","master"]}}),
+    );
+    let tracks = &s.project().unwrap().tracks;
+    assert!(tracks.iter().all(|t| t.solo && !t.mute));
+    assert!(!s.doc.source.contains("mute false"));
+    let both = s.doc.source.clone();
+    save(
+        &mut s,
+        json!({"op":"set_parameter","address":"track:keys:mute","value":true}),
+    );
+    let tracks = &s.project().unwrap().tracks;
+    assert!(tracks[0].mute && !tracks[0].solo);
+    assert!(tracks[1].solo && !tracks[1].mute);
+    let muted = s.doc.source.clone();
+    save(&mut s, json!({"op":"undo"}));
+    assert_eq!(s.doc.source, both);
+    let revision = s.doc.revision;
+    let off = json!({"op":"set_track","track":"keys","mute":false});
+    assert_eq!(send(&mut s, off)["ok"], true);
+    assert_eq!(s.doc.revision, revision);
+    assert_eq!(s.doc.source, both);
+    save(&mut s, json!({"op":"redo"}));
+    assert_eq!(s.doc.source, muted);
+    save(
+        &mut s,
+        json!({"op":"set_track","track":"keys","solo":true,"pan":0.25}),
+    );
+    let tracks = &s.project().unwrap().tracks;
+    assert!(tracks.iter().all(|t| t.solo && !t.mute));
+    assert_eq!(tracks[0].pan, 0.25);
+    save(
+        &mut s,
+        json!({"op":"set_parameter","address":"track:keys:solo","value":false}),
+    );
+    let tracks = &s.project().unwrap().tracks;
+    assert!(!tracks[0].mute && !tracks[0].solo);
+    assert!(tracks[1].solo && !tracks[1].mute);
+}
+
+#[test]
+fn mute_solo_transaction_uses_edit_order_and_one_undo_step() {
+    let (mut s, _dir) = session();
+    let original = s.doc.source.clone();
+    let revision = s.doc.revision;
+    let edits = vec![
+        json!({"op":"set_track","track":"keys","mute":true,"gain":-3}),
+        json!({"op":"set_parameter","address":"track:keys:solo","value":true}),
+        json!({"op":"set_parameter","address":"track:master:solo","value":true}),
+        json!({"op":"set_track","track":"master","mute":true}),
+    ];
+    let preview = s.transaction(revision, edits.clone(), true).unwrap();
+    let tracks = &preview["project"]["tracks"];
+    assert_eq!(tracks[0]["mute"], false);
+    assert_eq!(tracks[0]["solo"], true);
+    assert_eq!(tracks[1]["mute"], true);
+    assert_eq!(tracks[1]["solo"], false);
+    assert_eq!(s.doc.source, original);
+    s.transaction(revision, edits, false).unwrap();
+    assert_eq!(s.doc.source, preview["source"]);
+    assert_eq!(s.project().unwrap().tracks[0].gain_db, -3.);
+    assert_eq!(s.undo.len(), 1);
+    save(&mut s, json!({"op":"undo"}));
+    assert_eq!(s.doc.source, original);
+    save(&mut s, json!({"op":"redo"}));
+    assert_eq!(s.doc.source, preview["source"]);
+}
+
+#[test]
+fn mute_solo_conflicting_request_never_commits_other_fields_or_edits() {
+    let (mut s, _dir) = session();
+    let original = s.doc.source.clone();
+    let revision = s.doc.revision;
+    let conflict = json!({"op":"set_track","track":"keys","mute":true,"solo":true,"gain":-3});
+    let edits = json!([{"op":"set_track","track":"master","pan":0.25}, conflict]);
+    for request in [
+        conflict,
+        json!({"op":"preview_transaction","edits":edits}),
+        json!({"op":"transaction","edits":edits}),
+    ] {
+        assert_eq!(send(&mut s, request)["code"], "invalid");
+        assert_eq!(s.doc.revision, revision);
+        assert_eq!(s.doc.source, original);
+        assert_eq!(fs::read_to_string(&s.path).unwrap(), original);
+        assert!(s.undo.is_empty());
+    }
+}
+
+#[test]
+fn mute_solo_existing_conflicts_stay_silent_without_rewriting_unrelated_text() {
+    for rows in [
+        "  mute\ttrue// M\r\n  solo true  // S\r\n",
+        "  solo true  // S\r\n  mute\ttrue// M\r\n",
+    ] {
+        let (mut s, _dir) = session();
+        let source = s
+            .doc
+            .source
+            .replace("  sound sine", &format!("{rows}  sound sine"));
+        save(&mut s, json!({"op":"apply","source":source}));
+        assert_eq!(s.doc.source, source);
+        let track = &s.project().unwrap().tracks[0];
+        assert!(track.mute && !track.solo);
+        save(&mut s, json!({"op":"set_track","track":"keys","gain":-4}));
+        let before = source.replace(rows, &format!("  gain -4\r\n{rows}"));
+        assert_eq!(s.doc.source, before);
+        save(
+            &mut s,
+            json!({"op":"set_track","track":"keys","mute":false}),
+        );
+        let track = &s.project().unwrap().tracks[0];
+        assert!(!track.mute && !track.solo);
+        assert_eq!(
+            s.doc.source,
+            before.replace(rows, &rows.replace("true", "false"))
+        );
+        save(&mut s, json!({"op":"undo"}));
+        assert_eq!(s.doc.source, before);
+        let track = &s.project().unwrap().tracks[0];
+        assert!(track.mute && !track.solo);
+        save(
+            &mut s,
+            json!({"op":"set_parameter","address":"track:keys:solo","value":true}),
+        );
+        assert_eq!(s.doc.source, before.replace("mute\ttrue", "mute\tfalse"));
+        let track = &s.project().unwrap().tracks[0];
+        assert!(track.solo && !track.mute);
+    }
+}
+
+#[test]
 fn addresses_survive_reorder_and_share_base_edits_with_set_track() {
     let (mut s, _dir) = session();
     let page = read(

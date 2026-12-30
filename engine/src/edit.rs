@@ -373,7 +373,8 @@ pub fn track(project: &Project, source: &str, edit: TrackEdit) -> Result<Edit, S
     Ok(text.finish(selected))
 }
 
-pub fn property(source: &mut String, track_line: Option<usize>, key: &str, value: &str) {
+// An empty range marks where a missing property would be inserted.
+fn property_range(source: &str, track_line: Option<usize>, key: &str) -> Range<usize> {
     let mut offset = 0;
     let mut insert_at = 0;
     for (i, line) in source.split_inclusive('\n').enumerate() {
@@ -397,18 +398,26 @@ pub fn property(source: &mut String, track_line: Option<usize>, key: &str, value
                     .next()
                     .unwrap()
                     .len();
-                source.replace_range(start..start + len, value);
-                return;
+                return start..start + len;
             }
             _ => offset += line.len(),
         }
+    }
+    insert_at..insert_at
+}
+
+pub fn property(source: &mut String, track_line: Option<usize>, key: &str, value: &str) {
+    let range = property_range(source, track_line, key);
+    if !range.is_empty() {
+        source.replace_range(range, value);
+        return;
     }
     let newline = if source.contains("\r\n") {
         "\r\n"
     } else {
         "\n"
     };
-    source.insert_str(insert_at, &format!("  {key} {value}{newline}"));
+    source.insert_str(range.start, &format!("  {key} {value}{newline}"));
 }
 
 #[cfg(test)]

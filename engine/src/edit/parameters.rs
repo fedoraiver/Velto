@@ -1,5 +1,5 @@
 //! Base parameter edits and beat-addressed automation share the existing save and transaction paths.
-use super::{Edit, Text, code, find_track, new_id, property};
+use super::{Edit, Text, code, find_track, new_id, property, property_range};
 use crate::{
     api::{AutomationEdit, ParameterValue, PointAction},
     format::identifier,
@@ -11,6 +11,35 @@ use crate::{
 
 fn resolve<'a>(project: &'a Project, address: &str) -> Result<(&'a Track, Parameter), String> {
     Parameter::resolve(project, address).ok_or_else(|| "Unknown parameter address.".into())
+}
+
+fn switches(
+    source: &mut String,
+    track: &Track,
+    mute: Option<bool>,
+    solo: Option<bool>,
+) -> Result<(), String> {
+    let next = match (mute, solo) {
+        (Some(true), Some(true)) => return Err("Cannot enable mute and solo together.".into()),
+        (Some(true), _) => (true, false),
+        (_, Some(true)) => (false, true),
+        _ => (mute.unwrap_or(track.mute), solo.unwrap_or(track.solo)),
+    };
+    if next == (track.mute, track.solo) {
+        return Ok(());
+    }
+    for (key, enabled) in [("mute", next.0), ("solo", next.1)] {
+        if enabled {
+            property(source, Some(track.line), key, "true");
+        } else {
+            // Clear even a solo hidden by mute in older text. Never insert a default.
+            let range = property_range(source, Some(track.line), key);
+            if !range.is_empty() {
+                source.replace_range(range, "false");
+            }
+        }
+    }
+    Ok(())
 }
 
 fn base(
@@ -30,11 +59,11 @@ fn base(
             }
             n.to_string()
         }
-        ParameterValue::Switch(b) => {
-            if parameter.value(track) == b {
-                return Ok(());
-            }
-            b.to_string()
+        ParameterValue::Switch(b) if parameter == Parameter::Mute => {
+            return switches(source, track, Some(b), None);
+        }
+        ParameterValue::Switch(b) if parameter == Parameter::Solo => {
+            return switches(source, track, None, Some(b));
         }
         _ => return Err(format!("Invalid type or range for {}.", parameter.key())),
     };
@@ -56,9 +85,8 @@ pub fn mix(
         return Err("Specify at least one mix parameter.".into());
     }
     let mut source = source.to_owned();
+    switches(&mut source, track, mute, solo)?;
     for (parameter, value) in [
-        (Parameter::Mute, mute.map(ParameterValue::Switch)),
-        (Parameter::Solo, solo.map(ParameterValue::Switch)),
         (
             Parameter::Gain,
             gain.map(|n| ParameterValue::Number(n.into())),

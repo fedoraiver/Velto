@@ -414,6 +414,11 @@ fn track(
         }
         match key {
             "end" => {
+                // Older documents can have both switches on. Keep the track silent
+                // without letting its solo suppress other tracks, in either line order.
+                if track.mute {
+                    track.solo = false;
+                }
                 track.automation.sort_by(|a, b| {
                     a.parameter
                         .cmp(&b.parameter)
