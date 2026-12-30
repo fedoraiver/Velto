@@ -3,29 +3,22 @@ use super::*;
 use crate::model::curves::{CurveChange, Curves, Target};
 
 impl Grant {
-    fn curve_target(&self, project: &Project, address: &str) -> Outcome<()> {
-        let target = project.curve_target(address).map_err(|_| denied())?;
-        require(
-            self.covers(target.track())
-                && (!matches!(target, Target::Plugin { .. }) || self.has("plugins")),
-        )
-    }
-
     pub(super) fn check_curves(&self, project: &Project, changes: &[CurveChange]) -> Outcome<()> {
         use CurveChange::*;
         if self.global() && self.has("plugins") {
             return Ok(());
         }
+        let scope = self.delta_scope();
         // Inspect explicit targets even if a later change would move them back.
         for change in changes {
             let id = match change {
                 AddInstance { instance } => {
-                    self.curve_target(project, &instance.target)?;
+                    scope.curve_target(project, &instance.target)?;
                     continue;
                 }
                 UpdateInstance { id, target, .. } => {
                     if let Some(address) = target {
-                        self.curve_target(project, address)?;
+                        scope.curve_target(project, address)?;
                     }
                     id
                 }
@@ -45,15 +38,25 @@ impl Grant {
                 ReplaceRange { .. } | AddSource { .. } | DeleteSource { .. } => continue,
             };
             if let Some(old) = project.curves.instances.iter().find(|i| i.id == *id) {
-                self.curve_target(project, &old.target)?;
+                scope.curve_target(project, &old.target)?;
             }
         }
         let next = project
             .curves
             .edited(project, changes.to_vec())
             .map_err(invalid)?;
-        self.check_curve_side(project, &project.curves, &next)?;
-        self.check_curve_side(project, &next, &project.curves)
+        scope.check_curve_side(project, &project.curves, &next)?;
+        scope.check_curve_side(project, &next, &project.curves)
+    }
+}
+
+impl DeltaScope<'_> {
+    pub(super) fn curve_target(&self, project: &Project, address: &str) -> Outcome<()> {
+        let target = project.curve_target(address).map_err(|_| denied())?;
+        require(
+            self.grant.covers(target.track())
+                && (!matches!(target, Target::Plugin { .. }) || self.plugins),
+        )
     }
 
     // Check both versions, so deleting or retargeting an instance cannot hide the
@@ -64,10 +67,10 @@ impl Grant {
         curves: &Curves,
         other: &Curves,
     ) -> Outcome<()> {
-        if curves == other || (self.global() && self.has("plugins")) {
+        if curves == other || (self.grant.global() && self.plugins) {
             return Ok(());
         }
-        require(self.global() || curves.presets == other.presets)?;
+        require(self.grant.global() || curves.presets == other.presets)?;
         let sources: BTreeMap<_, _> = other.sources.iter().map(|s| (&s.id, s)).collect();
         let changed: BTreeSet<_> = curves
             .sources
@@ -99,6 +102,6 @@ impl Grant {
             }
         }
         // A source with no placements has no track scope.
-        require(self.global() || changed.is_subset(&used))
+        require(self.grant.global() || changed.is_subset(&used))
     }
 }

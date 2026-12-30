@@ -298,7 +298,11 @@ impl Session {
             }
             return Ok(());
         }
-        participant.check(&self.doc, command)?;
+        if self.package_path.is_some() {
+            participant.check_draft_command(&self.doc, command)?;
+        } else {
+            participant.check(&self.doc, command)?;
+        }
         match command {
             Command::RetryExport { job, .. } if self.export.needs_hosts(*job) => {
                 require(participant.grant.has("plugins"))

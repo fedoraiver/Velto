@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 mod access;
 #[path = "participants/curves.rs"]
 mod curves;
+#[path = "participants/drafts.rs"]
+mod drafts;
 #[path = "participants/local.rs"]
 mod local;
 #[cfg(test)]
@@ -38,6 +40,15 @@ struct Grant {
     project_id: Option<String>,
 }
 
+// Reviewers check the same affected tracks as authors, without needing the
+// capabilities to perform the edits themselves.
+struct DeltaScope<'a> {
+    grant: &'a Grant,
+    structure: bool,
+    files: bool,
+    plugins: bool,
+}
+
 const OWNER_CAPABILITIES: &[&str] = &[
     "edit",
     "structure",
@@ -62,6 +73,15 @@ fn require(allowed: bool) -> Outcome<()> {
 impl Grant {
     fn new(
         doc: &Document,
+        role: &str,
+        tracks: &[String],
+        capabilities: Option<&[String]>,
+    ) -> Outcome<Self> {
+        Self::for_project(doc.project.as_ref(), role, tracks, capabilities)
+    }
+
+    fn for_project(
+        project: Option<&Project>,
         role: &str,
         tracks: &[String],
         capabilities: Option<&[String]>,
@@ -96,10 +116,7 @@ impl Grant {
         }
         let mut scope = BTreeSet::new();
         for id in tracks {
-            if !doc
-                .project
-                .as_ref()
-                .is_some_and(|p| p.tracks.iter().any(|t| t.id == *id))
+            if !project.is_some_and(|p| p.tracks.iter().any(|t| t.id == *id))
                 || !scope.insert(id.clone())
             {
                 return Err(invalid("Specify unique, existing track IDs."));
@@ -109,7 +126,7 @@ impl Grant {
             role,
             capabilities: effective,
             tracks: scope,
-            project_id: doc.project.as_ref().map(|p| p.id.clone()),
+            project_id: project.map(|p| p.id.clone()),
         })
     }
 
@@ -132,6 +149,25 @@ impl Grant {
 
     fn covers(&self, track: &str) -> bool {
         self.global() || self.tracks.contains(track)
+    }
+
+    fn delta_scope(&self) -> DeltaScope<'_> {
+        DeltaScope {
+            grant: self,
+            structure: self.global() && self.has("structure"),
+            files: self.has("files"),
+            plugins: self.has("plugins"),
+        }
+    }
+
+    fn review_scope(&self) -> Outcome<DeltaScope<'_>> {
+        require(self.has("review"))?;
+        Ok(DeltaScope {
+            grant: self,
+            structure: self.global(),
+            files: true,
+            plugins: true,
+        })
     }
 
     fn project<'a>(&self, doc: &'a Document) -> Outcome<&'a Project> {

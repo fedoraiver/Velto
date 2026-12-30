@@ -52,9 +52,15 @@ impl Grant {
     }
 
     pub(super) fn check_delta(&self, before: &Project, after: &Project) -> Outcome<()> {
-        require(self.project_id.as_ref() == Some(&before.id) && before.id == after.id)?;
-        let structural = self.global() && self.has("structure");
-        if !structural {
+        self.delta_scope().check_delta(before, after)
+    }
+}
+
+impl DeltaScope<'_> {
+    pub(super) fn check_delta(&self, before: &Project, after: &Project) -> Outcome<()> {
+        let grant = self.grant;
+        require(grant.project_id.as_ref() == Some(&before.id) && before.id == after.id)?;
+        if !self.structure {
             require(
                 before.id_persisted == after.id_persisted
                     && before.title == after.title
@@ -72,9 +78,9 @@ impl Grant {
             )?;
         }
         if !same_media(before, after) {
-            require(structural && self.has("files"))?;
+            require(self.structure && self.files)?;
         }
-        if !self.has("plugins") {
+        if !self.plugins {
             let instances = |t: &Track| !t.key_maps.instances.is_empty();
             require(
                 before
@@ -97,11 +103,11 @@ impl Grant {
                     .plugin_devices()
                     .map(|(t, _, slot, d)| (&t.id, &slot.id, d)))
         {
-            require(structural && self.has("plugins"))?;
+            require(self.structure && self.plugins)?;
         }
-        if !structural {
+        if !self.structure {
             for (a, b) in before.tracks.iter().zip(&after.tracks) {
-                if !self.covers(&a.id) {
+                if !grant.covers(&a.id) {
                     require(same_track(a, b))?;
                     continue;
                 }
@@ -109,7 +115,7 @@ impl Grant {
                     a.output == b.output
                         && a.inserts == b.inserts
                         && a.sends.len() == b.sends.len()
-                        && (self.global() || a.solo == b.solo),
+                        && (grant.global() || a.solo == b.solo),
                 )?;
                 for (old, new) in a.sends.iter().zip(&b.sends) {
                     require(
@@ -117,7 +123,7 @@ impl Grant {
                             && old.tap == new.tap
                             && old.target == new.target
                             && (old.gain_db == new.gain_db
-                                || self.covers(old.target.split(':').next().unwrap_or_default())),
+                                || grant.covers(old.target.split(':').next().unwrap_or_default())),
                     )?;
                 }
             }
@@ -134,7 +140,7 @@ impl Session {
             .or_else(|| self.contexts.connection())
             .ok_or_else(denied)?;
         let participant = self.participant(connection).ok_or_else(denied)?;
-        require(participant.grant.has("undo") && participant.grant.has("edit"))?;
+        participant.grant.may_restore()?;
         participant.grant.project(&self.doc)?;
         Ok(participant)
     }
@@ -165,7 +171,10 @@ impl Session {
         }
         let participant = self.undo_participant()?;
         let grant = &participant.grant;
-        require(participant.actor_id == actor_id || grant.has("manage"))?;
+        require(
+            participant.actor_id == actor_id
+                || (self.package_path.is_none() && grant.has("manage")),
+        )?;
         grant.check_delta(before, after)
     }
 
@@ -194,6 +203,12 @@ impl Session {
         if states != self.plugins.index {
             require(matches!(command, Undo { .. } | Redo { .. }) && grant.has("plugins"))?;
         }
-        grant.check_delta(before, &after)
+        grant.check_delta(before, &after)?;
+        if self.package_path.is_some() && matches!(command, Undo { .. } | Redo { .. }) {
+            grant
+                .delta_scope()
+                .check_source_rows(before, &self.doc.source, &after, text)?;
+        }
+        Ok(())
     }
 }

@@ -1,6 +1,9 @@
 //! In-memory authorization only. No engine, file, device or plug-in is opened.
 use super::*;
 
+#[path = "drafts/tests.rs"]
+mod drafts;
+
 fn document() -> Document {
     let source = "velto 1\ntitle \"Test\"\ntempo 120\nmeter 4/4\nbars 2\n\
         track a \"A\"\nclip one 1:1 shared\nend\n\
