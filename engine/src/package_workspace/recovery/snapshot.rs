@@ -198,7 +198,7 @@ impl Snapshot {
         {
             return Ok(None);
         }
-        saved.lease.verify().map_err(error)?;
+        saved.lease().verify().map_err(error)?;
         let saved_source = read_checked(saved.project(), 4 * MIB, &base[Path::new(PROJECT)])?;
         let saved_project = crate::format::parse(
             std::str::from_utf8(&saved_source).map_err(|_| "Invalid saved project text.")?,

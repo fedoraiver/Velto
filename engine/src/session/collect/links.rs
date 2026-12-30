@@ -347,7 +347,7 @@ impl Session {
         new.source = absolute_name(&canonical).map_err(failure)?;
         self.read_original(&new.source, Some(new), None)
             .map_err(failure)?;
-        let result = json!({"revision":revision,"file":new});
+        let result = json!({"revision":revision,"file":new,"changed":!present || old != new});
         if present && old == new {
             return Ok(result);
         }

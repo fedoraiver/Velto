@@ -73,8 +73,9 @@ impl Workspace {
         let _ = temp.keep();
         Ok(Self {
             package: package.to_owned(),
-            original,
-            lease,
+            original: original.into(),
+            lease: Some(lease.into()),
+            draft: None,
             root,
             project,
             mode,

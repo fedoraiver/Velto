@@ -361,12 +361,18 @@ impl Session {
         let Some(settings) = self.settings.backups().filter(|s| s.enabled) else {
             return;
         };
-        let Some(project) = &self.doc.project else {
+        // The backup catalog belongs to the installation. It must never
+        // receive a particular actor's unpublished text or resource pool.
+        let document = self.shared_document();
+        let origin = self
+            .shared_workspace()
+            .map_or(self.path.as_path(), |w| w.project());
+        let Some(project) = &document.project else {
             return;
         };
-        if self.doc.error.is_some()
+        if document.error.is_some()
             || self.backups.last.as_ref().is_some_and(|(path, time)| {
-                path == &self.path
+                path == origin
                     && now.duration_since(*time)
                         < Duration::from_secs(settings.interval_seconds.into())
             })
@@ -377,7 +383,7 @@ impl Session {
             info: BackupInfo {
                 id: format!("{:032x}", rand::random::<u128>()),
                 file: self.output_base().to_owned(),
-                revision: self.doc.revision,
+                revision: document.revision,
                 project_id: project.id.clone(),
                 id_persisted: project.id_persisted,
                 created_ms: SystemTime::now()
@@ -388,10 +394,10 @@ impl Session {
             sha256: String::new(),
             pool_sha256: String::new(),
         };
-        let text = self.doc.source.clone();
+        let text = document.source.clone();
         let root = self.backup_root();
         // Resource manifests live beside project.velto inside the workspace.
-        let origin = self.path.clone();
+        let origin = origin.to_owned();
         self.backups.last = Some((origin.clone(), now));
         match thread::Builder::new()
             .name("project-backup".into())

@@ -310,7 +310,9 @@ impl Session {
             Command::Undo { .. }
             | Command::Redo { .. }
             | Command::Apply { .. }
-            | Command::Replace { .. } => self.check_source_change(&participant.grant, command),
+            | Command::Replace { .. } => {
+                self.check_source_change(connection, &participant.grant, command)
+            }
             _ => Ok(()),
         }
     }
@@ -334,6 +336,6 @@ impl Session {
     ) -> Outcome<()> {
         let grant = &self.participant(connection).ok_or_else(denied)?.grant;
         require(grant.has("review"))?;
-        grant.check_edits(&self.doc, edits)
+        grant.check_edits(self.shared_document(), edits)
     }
 }

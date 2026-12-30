@@ -20,7 +20,7 @@ fn unsafe_path() -> io::Error {
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn identity(file: &File) -> io::Result<Id> {
+pub(super) fn identity(file: &File) -> io::Result<Id> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,

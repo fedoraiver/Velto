@@ -19,6 +19,8 @@ fn fixture() -> (TempDir, PathBuf, Stored) {
     let data = Stored {
         base: "base\r\n".into(),
         source: "private\r\n".into(),
+        isolated: true,
+        base_resources: [7; 32],
         base_revision: 3,
         revision: 7,
         entries: BTreeMap::from([

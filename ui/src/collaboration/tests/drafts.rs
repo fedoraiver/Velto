@@ -37,7 +37,7 @@ impl Page {
     }
 
     fn labels(&mut self, events: Vec<Event>) -> Vec<String> {
-        let output = self.ctx.run_ui(
+        let mut output = self.ctx.run_ui(
             RawInput {
                 events,
                 ..Default::default()
@@ -46,6 +46,7 @@ impl Page {
                 assert_eq!(self.page.show(ui, &self.doc, false), None);
             },
         );
+        output.textures_delta.clear();
         output
             .shapes
             .into_iter()

@@ -11,6 +11,7 @@ mod curves;
 mod custom_panels;
 mod detached;
 mod devices;
+mod draft_recovery;
 mod editor;
 mod exports;
 mod extensions;
@@ -95,6 +96,8 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/wrapper.zh-CN.json"),
             include_str!("../../assets/locales/wrapper-controls.zh-CN.json"),
             include_str!("../../assets/locales/titlebar.zh-CN.json"),
+            include_str!("../../assets/locales/draft-close.zh-CN.json"),
+            include_str!("../../assets/locales/draft-recovery.zh-CN.json"),
             include_str!("../../assets/locales/hover.zh-CN.json"),
             include_str!("../../assets/locales/wrapper-frame.zh-CN.json"),
             include_str!("../../assets/locales/wrapper-zoom.zh-CN.json"),
@@ -215,6 +218,7 @@ impl eframe::App for Application {
         }
         self.remote
             .publish(&s.views[..s.views.len().min(MAX_SYNC_VIEWS)]);
+        s.poll_draft_close(ui.ctx(), &self.remote, request.is_some());
         if s.offline.is_none() {
             if let Some(cmd) = request {
                 let preparing = cmd["op"] == "prepare_media";
@@ -222,6 +226,9 @@ impl eframe::App for Application {
                 let operation = cmd["op"].as_str().unwrap_or_default().to_owned();
                 let saving_paths = cmd["op"] == "set_plugin_paths";
                 if let Err(e) = s.send_ui_command(&self.remote, cmd) {
+                    if operation == "resolve_workspace_recovery" {
+                        s.recovery_reply(&json!({"ok":false,"error":e}));
+                    }
                     s.settings
                         .session_response(&operation, &json!({"ok":false,"error":e}));
                     s.resources.cancel_review();
@@ -336,6 +343,8 @@ struct Studio {
     state: Status,
     playhead: playhead::Playhead,
     draft: Draft,
+    draft_close: titlebar::close::DraftClose,
+    recovery: draft_recovery::Dialog,
     palette: Palette,
     canvas: Canvas,
     curves: curves::Editor,
@@ -449,7 +458,10 @@ impl Studio {
                 Event::MidiPorts(ports) => self.settings.ports.update(ports),
                 Event::MidiPortReply(reply) => self.settings.ports.port_reply(reply),
                 Event::MidiRead(at, reply) => self.controller.receive(at, reply),
+                Event::DraftClose(ticket, reply) => self.draft_close.reply(ticket, reply),
                 Event::Offline(msg) => {
+                    self.recovery = Default::default();
+                    self.draft_close.disconnect(&self.collection.package);
                     self.draft.language_retry();
                     self.reject_grid();
                     self.grid_history = Default::default();
@@ -563,6 +575,9 @@ impl Studio {
                 Event::MediaQuery(reply) => self.preparation.receive(&reply),
                 Event::MediaPeaks(ticket, page) => self.canvas.waveforms.receive(ticket, page),
                 Event::Response(op, reply, origin, placement) => {
+                    if op == "resolve_workspace_recovery" {
+                        self.recovery_reply(&reply);
+                    }
                     self.grid_history.response(reply["ok"] == true);
                     if let Some(ticket) = placement {
                         self.plugin_launches
@@ -658,6 +673,9 @@ impl Studio {
         }
     }
     fn draw(&mut self, ui: &mut Ui, port: u16) -> Option<Value> {
+        if self.recovery_pending() {
+            return self.recovery_dialog(ui.ctx());
+        }
         self.extensions.keyboard.poll();
         self.settings.plugins.publish_for_desktop(
             ui.ctx(),

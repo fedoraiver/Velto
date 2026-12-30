@@ -58,6 +58,15 @@ pub struct Watcher {
 }
 
 impl Watcher {
+    /// Detached actor views receive changes only through the owning engine.
+    pub(crate) fn passive() -> Self {
+        Self {
+            latest: Default::default(),
+            control: mpsc::channel().0,
+            worker: None,
+        }
+    }
+
     pub fn start(path: PathBuf) -> Self {
         let latest = Arc::new(Mutex::new(None));
         let inbox = Arc::clone(&latest);

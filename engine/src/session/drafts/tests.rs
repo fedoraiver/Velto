@@ -496,8 +496,7 @@ fn failed_writeback_preserves_both_drafts_and_can_be_retried() {
 
     // The package writer cannot certify a tree with an unindexed file.
     let extra = s
-        .workspace
-        .as_ref()
+        .shared_workspace()
         .unwrap()
         .project()
         .with_file_name("notes.txt");
@@ -625,6 +624,7 @@ fn acceptance_checks_the_reviewers_revision_and_publishes_only_the_contributors_
     let published = shared(&mut s, OWNER);
     assert_mix(&published, -3., -9.);
     assert_published(&pkg.path, &published);
+    assert_mix(&view(&mut s, EDITOR, false), -3., -9.);
     let reviewer = view(&mut s, OWNER, true);
     assert_eq!(reviewer["document"]["project"]["tracks"][1]["gain_db"], -4.);
     let list = ok(&mut s, OWNER, json!({"op":"list_proposals"}));
@@ -634,6 +634,94 @@ fn acceptance_checks_the_reviewers_revision_and_publishes_only_the_contributors_
     bind(&mut s, GUEST, "Producer", None);
     let clean = view(&mut s, GUEST, false);
     assert_eq!(clean["document"]["source"], published["document"]["source"]);
+}
+
+#[test]
+fn returning_to_the_base_does_not_resurrect_a_previously_kept_draft() {
+    let (pkg, mut s) = fixture();
+    gain(&mut s, EDITOR, "keys", -3);
+    ok(&mut s, EDITOR, json!({"op":"keep_draft","revision":null}));
+    ok(&mut s, EDITOR, json!({"op":"undo","revision":null}));
+    assert_mix(&view(&mut s, EDITOR, false), -8., -9.);
+    drop(s);
+    let mut s = open(&pkg.path, "reopened");
+    bind(&mut s, EDITOR, "Editor", Some(&pkg.editor));
+    assert_mix(&view(&mut s, EDITOR, false), -8., -9.);
+}
+
+#[test]
+fn a_contributor_can_submit_a_note_without_sharing_private_resource_history() {
+    let (pkg, mut s) = fixture();
+    grant(&mut s, &pkg.editor, "contributor", &["keys"]);
+    ok(
+        &mut s,
+        EDITOR,
+        json!({
+            "op":"edit_note","revision":null,"action":"update","track":"keys",
+            "clip":"keys:part","note_id":"keys:part:n","velocity":65
+        }),
+    );
+    let proposal = ok(
+        &mut s,
+        EDITOR,
+        json!({"op":"submit_draft","revision":null,"title":"Soften note"}),
+    );
+    let path = "/document/project/tracks/0/clips/0/notes/0/velocity";
+    assert_eq!(shared(&mut s, OWNER).pointer(path), Some(&json!(80)));
+    ok(
+        &mut s,
+        OWNER,
+        json!({
+            "op":"resolve_proposal","revision":null,"proposal_id":proposal["proposal_id"],"accept":true
+        }),
+    );
+    let result = shared(&mut s, OWNER);
+    assert_eq!(result.pointer(path), Some(&json!(65)));
+    assert_published(&pkg.path, &result);
+    view(&mut s, EDITOR, false);
+}
+
+#[test]
+fn retained_note_history_cannot_replace_a_different_resource_base_on_reopen() {
+    let (pkg, mut s) = fixture();
+    ok(
+        &mut s,
+        EDITOR,
+        json!({
+            "op":"edit_note","revision":null,"action":"update","track":"keys",
+            "clip":"keys:part","note_id":"keys:part:n","velocity":65
+        }),
+    );
+    ok(&mut s, EDITOR, json!({"op":"keep_draft","revision":null}));
+    let id = s.shared_document().project.as_ref().unwrap().id.clone();
+    let actor = pkg.editor["actor_id"].as_str().unwrap();
+    drop(s);
+    let mut retained = super::draft_store::load(&pkg.path, &id, actor)
+        .unwrap()
+        .unwrap();
+    assert!(!retained.entries.is_empty());
+    retained.base_resources[0] ^= 1;
+    super::draft_store::save(&pkg.path, &id, actor, &retained).unwrap();
+    let mut s = open(&pkg.path, "reopened");
+    bind(&mut s, EDITOR, "Editor", Some(&pkg.editor));
+    let restored = view(&mut s, EDITOR, true);
+    assert_eq!(restored["draft"]["isolated"], true);
+    assert_eq!(restored["draft"]["can_submit"], false);
+    assert_eq!(
+        request(&mut s, EDITOR, json!({"op":"save_package","revision":null}))["ok"],
+        false
+    );
+    assert_eq!(shared(&mut s, EDITOR)["document"]["source"], retained.base);
+}
+
+#[test]
+fn approving_a_snapshot_preserves_edits_made_after_submission() {
+    let (pkg, mut s) = fixture();
+    let accept = submit_keys(&mut s, &pkg);
+    gain(&mut s, EDITOR, "keys", -2);
+    ok(&mut s, OWNER, accept);
+    assert_mix(&shared(&mut s, OWNER), -3., -9.);
+    assert_mix(&view(&mut s, EDITOR, true), -2., -9.);
 }
 
 #[test]
@@ -653,4 +741,143 @@ fn review_rechecks_the_offline_author_and_rejection_does_not_publish() {
     assert_eq!(list["proposals"], json!([]));
     assert_mix(&shared(&mut s, OWNER), -8., -9.);
     assert_eq!(fs::read(&pkg.path).unwrap(), disk);
+}
+
+#[test]
+fn following_another_actor_shares_only_published_ids_and_never_window_payloads() {
+    let (pkg, mut s) = fixture();
+    let paired = bind(&mut s, SECOND, "Another window", Some(&pkg.editor));
+    let rev = view(&mut s, EDITOR, false)["revision"].clone();
+    ok(&mut s, EDITOR, json!({"op":"select","track":"bass"}));
+    let marker = "unpublished-title";
+    let reply = s.socket_reply(
+        EDITOR,
+        "client",
+        None,
+        json!({"op":"sync","since":rev,
+        "view":{"window":"main","panel":"arrangement","windowFocus":true,
+            "revision":rev,"track":"bass","private_marker":marker}}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    let context = json!({"op":"get_context","fields":["selection","ui"]});
+    assert!(
+        ok(&mut s, EDITOR, context.clone())
+            .to_string()
+            .contains(marker)
+    );
+    ok(
+        &mut s,
+        SECOND,
+        json!({"op":"follow_selection","follow":true,"client_id":pkg.editor["client_id"]}),
+    );
+    assert!(
+        ok(&mut s, SECOND, context.clone())
+            .to_string()
+            .contains(marker)
+    );
+    for client in [&paired, &pkg.editor] {
+        ok(
+            &mut s,
+            OWNER,
+            json!({"op":"follow_selection","follow":true,"client_id":client["client_id"]}),
+        );
+        let followed = ok(&mut s, OWNER, context.clone());
+        assert_eq!(followed["selection"]["track"], "bass");
+        assert!(!followed.to_string().contains(marker));
+    }
+    ok(
+        &mut s,
+        EDITOR,
+        json!({"op":"edit_track","action":"add","revision":null,"name":"Private"}),
+    );
+    let target = view(&mut s, EDITOR, true)["document"]["project"]["tracks"][2]["id"].clone();
+    assert!(target.is_string());
+    ok(&mut s, EDITOR, json!({"op":"select","track":target}));
+    assert_ne!(ok(&mut s, OWNER, context)["selection"]["track"], target);
+}
+
+#[test]
+fn legacy_recovery_needs_the_verified_owner_and_never_gains_publication_rights() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("Unfinished.veltopack");
+    let saved = identity::independent(SOURCE);
+    let private = saved.replace("Duet", "Unfinished");
+    files::write_package(&path, &saved, None, || Ok(())).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let w = Workspace::open(&path).unwrap();
+    fs::write(w.project(), &private).unwrap();
+    drop(w);
+    let lease = ProjectLock::acquire(&path).unwrap();
+    let (w, recovery) = Workspace::open_for_session(&path).unwrap();
+    let mut s = Session::open(w.project().to_owned(), path.with_extension("settings.json"));
+    s.attach_project(
+        path.clone(),
+        lease,
+        Some(w),
+        Some(("recovery".into(), "private".into())),
+        0,
+    );
+    s.set_recovery(recovery);
+    let pipe = s.simulated_desktop();
+    pipe.send(Ok(DesktopReply::Connected(42))).unwrap();
+    s.poll_editor_bindings();
+    let gui = |s: &mut Session, request: Value| s.socket_reply(0, "gui", Some(42), request);
+    let status = gui(&mut s, json!({"op":"get"}));
+    let offer = &status["result"]["package"]["recovery"];
+    assert_eq!(offer["can_restore"], true, "{status}");
+    assert_eq!(offer["base_verified"], false);
+    bind(&mut s, GUEST, "desktop", None);
+    assert!(view(&mut s, GUEST, false)["package"]["recovery"].is_null());
+    let resolve = json!({"op":"resolve_workspace_recovery","revision":status["result"]["revision"],"id":offer["id"],"action":"restore"});
+    fails(&mut s, GUEST, resolve.clone(), "denied");
+    let restored = gui(&mut s, resolve.clone());
+    assert_eq!(restored["ok"], true, "{restored}");
+    let preserved = Path::new(restored["result"]["preserved_path"].as_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(preserved.join("files/project.velto")).unwrap(),
+        private
+    );
+    assert_eq!(gui(&mut s, resolve)["ok"], false);
+    let mine = gui(&mut s, json!({"op":"get"}));
+    assert_eq!(mine["result"]["document"]["source"], private);
+    assert_eq!(mine["result"]["draft"]["isolated"], true);
+    assert_eq!(view(&mut s, GUEST, false)["document"]["source"], saved);
+    let revision = &mine["result"]["revision"];
+    assert_eq!(
+        gui(&mut s, json!({"op":"save_package","revision":revision}))["ok"],
+        false
+    );
+    let kept = gui(&mut s, json!({"op":"keep_draft","revision":revision}));
+    assert_eq!(kept["ok"], true, "{kept}");
+    drop(s);
+    let mut reopened = open(&path, "again");
+    let pipe = reopened.simulated_desktop();
+    pipe.send(Ok(DesktopReply::Connected(42))).unwrap();
+    reopened.poll_editor_bindings();
+    let restored = gui(&mut reopened, json!({"op":"get"}));
+    assert_eq!(restored["result"]["draft"]["isolated"], true, "{restored}");
+    let revision = &restored["result"]["revision"];
+    assert_eq!(
+        gui(
+            &mut reopened,
+            json!({"op":"save_package","revision":revision})
+        )["ok"],
+        false
+    );
+    assert_eq!(
+        gui(
+            &mut reopened,
+            json!({"op":"discard_draft","revision":revision})
+        )["ok"],
+        true
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(
+        fs::read_to_string(preserved.join("files/project.velto")).unwrap(),
+        private
+    );
 }

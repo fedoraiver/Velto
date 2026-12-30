@@ -397,7 +397,11 @@ fn run() -> Result<(), String> {
         .map_err(|e| format!("Unable to bind port {port} · {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let lease = project_lock::ProjectLock::acquire(&path)?;
-    let workspace = package_workspace::Workspace::open(&path)?;
+    let (workspace, recovery) = if credentials.is_some() {
+        package_workspace::Workspace::open_for_session(&path)?
+    } else {
+        (package_workspace::Workspace::open(&path)?, None)
+    };
     let (tx, rx) = mpsc::sync_channel::<Call>(32);
     #[cfg(all(windows, target_arch = "x86_64"))]
     if let Some(launch) = launch {
@@ -419,6 +423,7 @@ fn run() -> Result<(), String> {
     }
     session.allow_media_dirs(media_dirs)?;
     session.attach_project(path, lease, Some(workspace), credentials, port);
+    session.set_recovery(recovery);
     if let Some(created) = created {
         session.verify_creation(created, claim_owner)?;
     }

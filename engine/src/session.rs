@@ -20,6 +20,12 @@ mod curve_io;
 mod curves;
 #[path = "session/devices.rs"]
 mod devices;
+#[path = "session/draft_proposals.rs"]
+mod draft_proposals;
+#[path = "session/draft_store.rs"]
+mod draft_store;
+#[path = "session/drafts.rs"]
+mod drafts;
 #[path = "exports.rs"]
 mod exports;
 #[path = "files.rs"]
@@ -166,18 +172,28 @@ pub struct Session {
     proposal_receipts: proposals::Receipts,
     changes: changes::Changes,
     actor_id: String,
+    drafts: drafts::Drafts,
+    draft_reviews: draft_proposals::Reviews,
+    recovery: Option<crate::package_workspace::recovery::Recovery>,
 }
 
 impl Session {
     pub fn open(path: PathBuf, config: PathBuf) -> Self {
         let settings = SettingsStore::open(config);
         let watcher = Watcher::start(path.clone());
+        let mut session = Self::empty(path, settings, watcher);
+        session.apply_audio_settings();
+        session.external(session.read());
+        session
+    }
+
+    fn empty(path: PathBuf, settings: SettingsStore, watcher: Watcher) -> Self {
         let file = path.to_string_lossy().into_owned();
         let revision = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_micros() as u64;
-        let mut session = Self {
+        Self {
             discovery: Default::default(),
             hosts: Default::default(),
             editors: Default::default(),
@@ -231,10 +247,10 @@ impl Session {
             proposal_receipts: Default::default(),
             changes: Default::default(),
             actor_id: "local".into(),
-        };
-        session.apply_audio_settings();
-        session.external(session.read());
-        session
+            drafts: Default::default(),
+            draft_reviews: Default::default(),
+            recovery: None,
+        }
     }
     fn read(&self) -> Result<String, String> {
         reload::read_text(&self.path, String::new())
@@ -357,8 +373,10 @@ impl Session {
         }
         self.automation
             .compare_project(self.doc.project.as_ref(), &p);
-        self.reconcile_client_contexts(&p);
-        self.reconcile_participants(&p);
+        if !self.private_view() {
+            self.reconcile_client_contexts(&p);
+            self.reconcile_participants(&p);
+        }
         self.doc.project = Some(p);
         self.update_audio();
         self.poll_timed(self.midi_time_us());
@@ -525,7 +543,8 @@ impl Session {
             self.media.install(output.loaded.clone());
         }
         self.install(next.project.unwrap());
-        self.package_dirty = self.workspace.is_some() && !saved_package;
+        self.package_dirty = self.workspace.is_some() && (!saved_package || self.private_view());
+        self.note_private_edit();
         Ok(recording_version)
     }
     fn arrange(
@@ -652,6 +671,7 @@ impl Session {
             source == "client" && challenge.is_some() && matches!(command, Command::Status {});
         let verified_catalog = matches!(command, Command::Describe {})
             && challenge.is_some_and(|nonce| self.desktop_matches(nonce));
+        self.drafts.reply_revision = None;
         let mut result = self.dispatch_scoped(
             connection,
             command,
@@ -691,7 +711,14 @@ impl Session {
                 } else {
                     error
                 };
-                json!({"ok":false,"code":code,"error":error,"revision":self.doc.revision})
+                let revision = if self.private_view() && !desktop {
+                    self.drafts
+                        .reply_revision
+                        .unwrap_or(self.shared_document().revision)
+                } else {
+                    self.doc.revision
+                };
+                json!({"ok":false,"code":code,"error":error,"revision":revision})
             }
         }
         .to_string()
@@ -1178,7 +1205,20 @@ impl Session {
                 edits,
                 title,
             } => return self.propose_transaction(revision, edits, &title, &self.actor_id.clone()),
-            ListProposals {} => return self.list_proposals(),
+            ListProposals {} => {
+                let mut result = self.list_proposals()?;
+                if self.private_view() {
+                    self.append_draft_proposals(&mut result);
+                }
+                return Ok(result);
+            }
+            ResolveProposal {
+                revision,
+                proposal_id,
+                accept,
+            } if self.private_view() && proposal_id.starts_with("draft-") => {
+                return self.resolve_draft_proposal(revision, &proposal_id, accept);
+            }
             ResolveProposal {
                 revision,
                 proposal_id,
@@ -1226,14 +1266,35 @@ impl Session {
                     media_mode.as_deref().unwrap_or("copy"),
                 );
             }
+            DraftStatus {} => return self.draft_status(),
+            SharedSnapshot {} => return self.shared_snapshot(),
+            KeepDraft { revision } => return self.keep_draft(revision),
+            DiscardDraft { revision } => return self.discard_draft(revision),
+            SubmitDraft { revision, title } => {
+                self.require_private_view()?;
+                return self.submit_draft(revision, &title);
+            }
+            ResolveWorkspaceRecovery {
+                revision,
+                id,
+                action,
+            } => return self.resolve_workspace_recovery(revision, &id, &action),
+            SavePackage { revision } if self.private_view() => return self.commit_draft(revision),
             SavePackage { revision } => return self.save_package(revision),
             RelinkMediaLink {
                 revision,
                 path,
                 source,
             } => {
-                let value = self.relink_media_link(revision, &path, &source)?;
-                self.package_dirty |= self.workspace.is_some();
+                let mut value = self.relink_media_link(revision, &path, &source)?;
+                if value["changed"] == true {
+                    self.package_dirty |= self.workspace.is_some();
+                    if self.private_view() {
+                        self.doc.revision += 1;
+                        value["revision"] = json!(self.doc.revision);
+                        self.note_private_edit();
+                    }
+                }
                 self.refresh_links();
                 return Ok(value);
             }
@@ -1292,6 +1353,9 @@ impl Session {
                 result["build"] = velto_protocol::build_info();
                 result["session_id"] = json!(self.managed_id());
                 result["package"] = self.package_view();
+                if self.private_view() {
+                    result["draft"] = self.draft_status()?;
+                }
                 if let Sync {
                     view: Some(view),
                     cursor,

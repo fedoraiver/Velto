@@ -199,6 +199,7 @@ impl Session {
             creation: None,
         });
         self.reconcile_attached_participants();
+        self.begin_drafts();
     }
 
     pub(super) fn refresh_links(&mut self) {
@@ -241,7 +242,13 @@ impl Session {
     }
 
     pub(super) fn package_view(&self) -> Value {
-        self.workspace.as_ref().map_or(Value::Null,|w|json!({"path":self.package_path,"media_mode":w.mode(),"dirty":self.package_dirty,"error":self.package_error,"links":self.package_links}))
+        self.workspace.as_ref().map_or(Value::Null, |w| {
+            json!({
+                "path":self.package_path, "media_mode":w.mode(), "dirty":self.package_dirty,
+                "managed":self.private_view(), "error":self.package_error,
+                "links":self.package_links, "recovery":self.recovery_offer()
+            })
+        })
     }
 
     pub(super) fn save_package(&mut self, revision: u64) -> Outcome<Value> {
@@ -268,7 +275,7 @@ impl Session {
     pub(crate) fn managed_row(&self) -> Option<Value> {
         let m = self.managed.as_ref()?;
         let participants = self.participants.len();
-        let active = self.managed_busy().is_some() || self.package_dirty;
+        let active = self.managed_busy().is_some() || self.unshelved();
         Some(
             json!({"session_id":m.id,"project":m.project,"build":crate::model::build_info(),"port":m.port,"pid":std::process::id(),"desktop":self.managed_desktop_open(),"idle":!active && participants==0,"participants":participants,"active":active}),
         )
@@ -283,15 +290,17 @@ impl Session {
             return closing.elapsed() >= Duration::from_millis(200);
         }
         let elapsed = m.idle_since.elapsed();
-        if self.participants.len() != 0 || self.managed_idle_blocked() || self.package_dirty {
+        if self.participants.len() != 0 || self.managed_idle_blocked() || self.unshelved() {
             self.managed.as_mut().unwrap().idle_since = Instant::now();
             return false;
         }
         if elapsed < Duration::from_secs(300) || self.managed_busy().is_some() {
             return false;
         }
-        if self.workspace.as_ref().is_some_and(|w| w.dirty()) {
-            self.package_dirty = true;
+        if self.shared_workspace().is_some_and(|w| w.dirty()) {
+            if !self.private_view() {
+                self.package_dirty = true;
+            }
             return false;
         }
         true
@@ -330,8 +339,7 @@ impl Session {
                 return Ok(json!({"credential":owner.credential.ok_or_else(denied)?}));
             }
             "validate_package" => {
-                self.workspace
-                    .as_ref()
+                self.shared_workspace()
                     .ok_or_else(|| invalid("Expected a package session."))?
                     .verify_original()
                     .map_err(|e| {
@@ -345,8 +353,8 @@ impl Session {
             "close" => {
                 if self.participants.len() != 0
                     || self.managed_busy().is_some()
-                    || self.package_dirty
-                    || self.workspace.as_ref().is_some_and(|w| w.dirty())
+                    || self.unshelved()
+                    || self.shared_workspace().is_some_and(|w| w.dirty())
                 {
                     return Err(("busy","Close the desktop, save any package changes and finish outstanding work first.".into()));
                 }
@@ -433,6 +441,11 @@ impl Session {
                             | "replace"
                             | "realtime_status"
                             | "save_package"
+                            | "draft_status"
+                            | "shared_snapshot"
+                            | "keep_draft"
+                            | "discard_draft"
+                            | "submit_draft"
                             | "seek"
                             | "loop"
                             | "set_transport"
@@ -443,6 +456,7 @@ impl Session {
             });
             return Ok(value);
         }
+        self.ensure_draft_engine()?;
         if m.creation.is_some() {
             return Err((
                 "busy",
@@ -461,14 +475,16 @@ impl Session {
             if session_id != &id {
                 return Err(("stale_session", "Select the intended session again.".into()));
             }
-            return self.bind_session(connection, session_id, actor, credential.as_deref());
+            return self.with_published_document(|s| {
+                s.bind_session(connection, session_id, actor, credential.as_deref())
+            });
         }
         if desktop {
             // Reading the catalog proves no ongoing right to act as this desktop.
             if matches!(command, Describe {}) {
                 return self.run_command(command, source);
             }
-            self.register_desktop(connection, &id)?;
+            self.with_published_document(|s| s.register_desktop(connection, &id))?;
             if !self.has_capability(connection, "devices") {
                 self.trusted_device_request = false;
             }
@@ -484,6 +500,11 @@ impl Session {
             return result;
         }
         if matches!(command, Status {}) && self.participant_actor(connection).is_none() {
+            if self.private_view() {
+                return Ok(
+                    json!({"engine_pid":std::process::id(),"build":crate::model::build_info(),"revision":self.shared_document().revision,"session_id":id,"project":self.output_base()}),
+                );
+            }
             return self.run_command(command, source);
         }
         let actor = self
@@ -493,17 +514,42 @@ impl Session {
         if self.desktop_connection == Some(connection) && !desktop {
             return Err(denied());
         }
-        self.check_participant(connection, &command)?;
-        match &command {
-            ListParticipants {} => return self.participants_view(&id),
-            SetParticipant {
-                actor_id,
-                role,
-                tracks,
-                capabilities,
-            } => {
-                return self.set_participant(actor_id, role, tracks, capabilities.as_deref());
+        if let SetParticipant {
+            actor_id,
+            role,
+            tracks,
+            capabilities,
+        } = &command
+        {
+            return self.with_published_document(|s| {
+                s.check_participant(connection, &command)?;
+                s.set_participant(actor_id, role, tracks, capabilities.as_deref())
+            });
+        }
+        self.in_actor_view(&actor, |s| {
+            s.run_bound(connection, command, source, desktop, &id, &actor)
+        })
+    }
+
+    fn run_bound(
+        &mut self,
+        connection: u64,
+        command: Command,
+        source: &'static str,
+        desktop: bool,
+        id: &str,
+        actor: &str,
+    ) -> Outcome<Value> {
+        use Command::*;
+        if matches!(&command, ResolveWorkspaceRecovery { .. }) {
+            if !desktop || self.recovery_offer().is_none() {
+                return Err(denied());
             }
+        } else {
+            self.check_participant(connection, &command)?;
+        }
+        match &command {
+            ListParticipants {} => return self.participants_view(id),
             FollowSelection { follow, client_id } => {
                 let target = if !follow {
                     None
@@ -520,7 +566,7 @@ impl Session {
             _ => {}
         }
         let snapshot = !desktop && matches!(command, Get {} | Sync { .. });
-        let previous = std::mem::replace(&mut self.actor_id, actor);
+        let previous = std::mem::replace(&mut self.actor_id, actor.to_owned());
         let context = (!desktop || self.is_following(connection).is_some())
             .then(|| self.enter_client_context(connection));
         let result = self.run_command(command, source);
@@ -532,11 +578,19 @@ impl Session {
         if snapshot {
             // Per-user preferences and script registrations are not part of a project grant.
             if let Some(row) = result.as_object_mut() {
+                if self.private_view() {
+                    row.insert(
+                        "package".into(),
+                        json!({"path":self.output_base(),"dirty":self.package_dirty}),
+                    );
+                }
+                let private = self.private_view();
                 row.retain(|key, _| {
-                    matches!(
-                        key.as_str(),
-                        "build" | "session_id" | "revision" | "document" | "status" | "cursor"
-                    )
+                    private && matches!(key.as_str(), "draft" | "package")
+                        || matches!(
+                            key.as_str(),
+                            "build" | "session_id" | "revision" | "document" | "status" | "cursor"
+                        )
                 });
             }
         }
@@ -727,7 +781,9 @@ mod tests {
 
     fn mcp(s: &mut Session, connection: u64, mut body: Value) -> Value {
         if body.get("revision") == Some(&Value::Null) {
-            body["revision"] = json!(s.doc.revision);
+            // Use the snapshot visible to this bound client, including its private edits.
+            let snapshot = mcp(s, connection, json!({"op":"get"}));
+            body["revision"] = json!(snapshot["result"]["revision"].as_u64().unwrap());
         }
         serde_json::from_str(&s.dispatch_socket(
             connection,
@@ -784,7 +840,10 @@ mod tests {
             doc["result"]["document"]["file"],
             endpoint["result"]["project"]
         );
-        let text = s.doc.source.clone();
+        let text = doc["result"]["document"]["source"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         assert!(text.contains("New Track"));
         assert!(!text.contains(key));
         assert!(!s.managed_row().unwrap().to_string().contains(key));

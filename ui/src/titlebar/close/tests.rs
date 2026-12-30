@@ -137,6 +137,28 @@ impl Window {
 }
 
 #[test]
+fn fixed_port_packages_do_not_offer_authenticated_draft_commands() {
+    let mut w = Window::open(true, true);
+    w.studio.collection.package["managed"] = json!(false);
+    w.frame(false, vec![]);
+    let out = w.frame(false, vec![]);
+    let labels: Vec<_> = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    assert!(labels.contains(&"Close without saving"));
+    assert!(!labels.contains(&"Keep my draft"));
+    assert!(!labels.contains(&DISCARD_BOTH));
+    w.click("Cancel");
+    assert!(w.requests.is_empty());
+    assert!(w.studio.draft.dirty);
+}
+
+#[test]
 fn final_source_input_after_a_clean_header_still_cancels_system_close() {
     let ctx = Context::default();
     let mut input = RawInput::default();
@@ -149,11 +171,12 @@ fn final_source_input_after_a_clean_header_still_cancels_system_close() {
     let mut studio = Studio::default();
     studio.doc = Some(Box::new(document(7, "original")));
     studio.collection.package = json!({"path":PATH,"dirty":false});
-    let out = ctx.run_ui(input, |ui| {
+    let mut out = ctx.run_ui(input, |ui| {
         studio.close_prompt(ui.ctx(), PATH, 7);
         studio.draft.dirty = true;
         studio.process_draft_close(ui.ctx(), false, |_, _, _, _| panic!("Unexpected request"));
     });
+    out.textures_delta.clear();
     assert!(has(&out, CancelClose) && !has(&out, Close));
     assert!(studio.draft.dirty);
 }

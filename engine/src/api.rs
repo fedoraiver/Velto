@@ -688,7 +688,35 @@ pub enum Command {
         media_mode: Option<String>,
     },
     #[schemars(
-        description = "Save an open .veltopack workspace after checking its original contents. Does not add a project undo step."
+        description = "Read the bound actor's private revision, pending changes, base revision and latest published revision."
+    )]
+    DraftStatus {},
+    #[schemars(
+        description = "Read the last committed document without switching views or exposing another actor's draft."
+    )]
+    SharedSnapshot {},
+    #[schemars(
+        description = "Retain this actor's current private draft on this machine without publishing it."
+    )]
+    KeepDraft { revision: u64 },
+    #[schemars(
+        description = "Discard only the bound actor's draft at this revision and refresh from the latest commit."
+    )]
+    DiscardDraft { revision: u64 },
+    #[schemars(
+        description = "Send an immutable preview of the current private draft for review. Does not modify the package."
+    )]
+    SubmitDraft { revision: u64, title: String },
+    #[schemars(
+        description = "Verified desktop only. Resolve a pending interrupted workspace using its current ticket. Restore into an isolated draft or preserve the recovery copy and open the saved project."
+    )]
+    ResolveWorkspaceRecovery {
+        revision: u64,
+        id: String,
+        action: String,
+    },
+    #[schemars(
+        description = "Commit the current actor's draft to the package. Recheck current authority, merge independent changes and refuse conflicting edits or an externally replaced package."
     )]
     SavePackage { revision: u64 },
     #[schemars(

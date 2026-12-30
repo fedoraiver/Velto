@@ -204,6 +204,19 @@ pub struct SettingsStore {
 }
 
 impl SettingsStore {
+    /// A remote draft needs the project inbox namespace, never desktop preferences.
+    pub(crate) fn passive(path: PathBuf) -> Self {
+        Self {
+            path,
+            watcher: Watcher::passive(),
+            current: Settings::default(),
+            desktop_id: Default::default(),
+            source: None,
+            version: None,
+            error: None,
+        }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

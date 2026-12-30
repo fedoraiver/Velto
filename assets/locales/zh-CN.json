@@ -153,7 +153,7 @@
   "Local settings file": "本机配置文件",
   "Copy path": "复制路径",
   "Drag a tab to dock it. Double-click to detach. Close its window to dock again.": "拖动标签可停靠，双击可分离。关闭分离窗口后面板会重新停靠。",
-  "Changes save automatically. Project edits go directly to disk.": "偏好设置自动保存。编辑工程会直接写入磁盘。",
+  "Preferences save automatically. Commit project edits explicitly.": "偏好设置自动保存。工程修改需手动提交。",
   "Reset workspace": "重置布局",
   "Background": "背景",
   "Panel": "面板",

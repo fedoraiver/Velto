@@ -186,6 +186,22 @@ impl Workspace {
         self.draft.as_ref()?.manifest.as_deref()
     }
 
+    // A newly opened checkout has today's resource inventory, not necessarily
+    // the one against which a retained draft produced its private delta.
+    pub(crate) fn base_resource_digest(&self) -> [u8; 32] {
+        let index = self.draft.as_ref().map_or(&self.baseline, |d| &d.base);
+        let mut digest = Sha256::new();
+        for (path, hash) in index {
+            if path != Path::new(PROJECT) {
+                let name = path.as_os_str().as_encoded_bytes();
+                digest.update((name.len() as u64).to_le_bytes());
+                digest.update(name);
+                digest.update(hash);
+            }
+        }
+        digest.finalize().into()
+    }
+
     fn fork_of(&self, shared: &Self) -> bool {
         shared.draft.is_none()
             && self.package == shared.package

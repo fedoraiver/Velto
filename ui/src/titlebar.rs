@@ -1,5 +1,5 @@
 //! The root title bar uses the same client rectangles for paint and input.
-mod close;
+pub(crate) mod close;
 mod geometry;
 mod preferences;
 #[cfg(test)]

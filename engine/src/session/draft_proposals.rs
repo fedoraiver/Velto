@@ -24,6 +24,7 @@ struct Review {
     actor: String,
     title: String,
     shared_revision: u64,
+    ticket: u128,
     original: Box<str>,
     candidate: Box<str>,
     diff: Box<str>,
@@ -125,6 +126,7 @@ impl Review {
             actor: actor.into(),
             title: title.into(),
             shared_revision: shared.revision,
+            ticket: rand::random(),
             diff: difference(&shared.source, &candidate.source)?.into_boxed_str(),
             original: shared.source.as_str().into(),
             candidate: candidate.source.as_str().into(),
@@ -238,12 +240,19 @@ impl Session {
     pub(super) fn submit_draft(&mut self, revision: u64, title: &str) -> Outcome<Value> {
         let connection = self.draft_proposal_connection()?;
         self.check(revision)?;
-        check_request(title, self.draft_has_resources())?;
+        let workspace = self.workspace.as_ref().ok_or_else(conflict)?;
+        let entries = workspace.draft_entries().map_err(invalid)?;
+        check_request(
+            title,
+            !self
+                .resource_pool()?
+                .text_history_only(workspace.base_manifest(), &entries),
+        )?;
         project(&self.doc)?;
         let candidate = self.draft_candidate()?;
         let shared = self.shared_document();
         self.check_draft_text(&self.actor_id, shared, &candidate, true)?;
-        let entry = Review::new(
+        let mut entry = Review::new(
             &self.temporary_id,
             &self.actor_id,
             title,
@@ -257,7 +266,12 @@ impl Session {
         let summary = entry
             .summary(&self.actor_id, revision, shared, can_reject, true)
             .ok_or_else(denied)?;
+        if let Some(ticket) = self.drafts.submission {
+            entry.ticket = ticket
+        }
+        let ticket = entry.ticket;
         self.draft_reviews.insert(entry)?;
+        self.drafts.submission = Some(ticket);
         Ok(summary)
     }
 
@@ -325,7 +339,9 @@ impl Session {
                 self.check_draft_text(actor, a, b, true)
             })?;
             let actor = entry.actor.clone();
+            let ticket = entry.ticket;
             self.publish_reviewed_draft(&actor, &candidate)
+                .map(|()| self.note_approval(actor, ticket))
         } else {
             Ok(())
         };

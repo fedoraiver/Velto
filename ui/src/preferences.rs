@@ -577,7 +577,7 @@ impl Preferences {
                         if let Some(cmd) = self.backup_controls(ui) {request = Some(cmd);}
                         ui.separator();
                         ui.label(t("Drag a tab to dock it. Double-click to detach. Close its window to dock again."));
-                        ui.label(t("Changes save automatically. Project edits go directly to disk."));
+                        ui.label(t("Preferences save automatically. Commit project edits explicitly."));
                         if ui.button(t("Reset workspace")).clicked(){d.workspace=Workspace::default();}
                     }
                     1=>{

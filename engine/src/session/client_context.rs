@@ -62,6 +62,7 @@ struct ActiveContext {
 }
 
 enum WindowSource {
+    SharedSelection,
     Desktop,
     Client(u64),
 }
@@ -100,6 +101,7 @@ impl Contexts {
     pub(super) fn followed_windows(&self) -> Option<FollowedWindows<'_>> {
         let active = self.active.as_ref()?;
         match active.followed.as_ref()? {
+            WindowSource::SharedSelection => None,
             WindowSource::Desktop => {
                 Some(FollowedWindows::Desktop(active.desktop_windows.as_ref()?))
             }
@@ -143,13 +145,42 @@ impl Session {
         }
     }
 
+    pub(super) fn capture_desktop_selection(&mut self) {
+        if let Some(desktop) = self.desktop_connection {
+            self.contexts.clients.entry(desktop).or_default().selection =
+                Selection::capture(&self.state, self.doc.project.as_ref());
+        }
+    }
+
     pub(super) fn enter_client_context(&mut self, connection: u64) -> DesktopContext {
         debug_assert!(self.contexts.active.is_none());
         let project = self.doc.project.as_ref();
         let selection = Selection::capture(&self.state, project);
         let source = self.contexts.chain(connection).last().unwrap_or(connection);
         let desktop = self.desktop_connection;
-        if Some(source) != desktop {
+        // A follow edge grants a view of published selection IDs only. A
+        // cross-actor chain must never forward arbitrary sync.view JSON.
+        let shared_only = self.private_view()
+            && self
+                .contexts
+                .chain(connection)
+                .any(|id| self.participant_actor(id) != Some(self.actor_id.as_str()));
+        if shared_only {
+            let (track, clip) = self
+                .contexts
+                .clients
+                .get(&source)
+                .map_or((None, None), |client| {
+                    client
+                        .selection
+                        .resolve(self.shared_document().project.as_ref())
+                });
+            let public = Selection {
+                track: track.map(|t| t.id.clone()),
+                clip_uid: clip.map(|c| c.uid.clone()),
+            };
+            public.restore(&mut self.state, project);
+        } else if Some(source) != desktop {
             self.contexts
                 .clients
                 .entry(source)
@@ -167,7 +198,9 @@ impl Session {
         self.contexts.active = Some(ActiveContext {
             connection,
             desktop_windows,
-            followed: (source != connection).then_some(if Some(source) == desktop {
+            followed: (source != connection).then_some(if shared_only {
+                WindowSource::SharedSelection
+            } else if Some(source) == desktop {
                 WindowSource::Desktop
             } else {
                 WindowSource::Client(source)

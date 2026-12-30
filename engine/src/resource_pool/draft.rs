@@ -6,6 +6,51 @@ use std::path::PathBuf;
 type Entries = BTreeMap<String, Entry>;
 type Members = BTreeMap<PathBuf, Vec<u8>>;
 
+impl Pool<'_> {
+    /// Note and curve edits automatically retain their preimages. The reviewer
+    /// can reconstruct the published versions from text without receiving
+    /// any of the author's intermediate versions or files.
+    pub(crate) fn text_history_only(&self, base: Option<&[u8]>, delta: &Members) -> bool {
+        if delta.is_empty() {
+            return true;
+        }
+        let before = match base {
+            None => Entries::new(),
+            Some(bytes) => match self.archive.decode(bytes) {
+                Ok((_, entries)) => entries,
+                Err(_) => return false,
+            },
+        };
+        let current = &self.archive.entries;
+        if before.keys().any(|id| !current.contains_key(id)) {
+            return false;
+        }
+        let mut members =
+            BTreeSet::from([PathBuf::from(".velto-resources").join(self.archive.name())]);
+        for (id, entry) in current {
+            let old = before.get(id);
+            if old == Some(entry) {
+                continue;
+            }
+            if entry.protected != old.is_some_and(|e| e.protected)
+                || entry.recording_version.is_some()
+                || old.is_some_and(|e| e.versions.iter().any(|v| !entry.versions.contains(v)))
+            {
+                return false;
+            }
+            for version in &entry.versions {
+                match version {
+                    Content::Pattern { block, .. } | Content::CurveSource { block } => {
+                        members.insert(blob_path(block));
+                    }
+                    _ => return false,
+                }
+            }
+        }
+        delta.keys().all(|key| members.contains(key))
+    }
+}
+
 fn blob_path(key: &Resource) -> PathBuf {
     let key = key.to_string();
     let hash = key.rsplit(':').next().unwrap();

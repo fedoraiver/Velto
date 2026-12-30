@@ -19,6 +19,10 @@ pub struct Draft {
     language: language::Service,
 }
 impl Draft {
+    pub(crate) fn local_source(&self) -> Option<(u64, &str)> {
+        self.dirty.then_some((self.base, self.text.as_str()))
+    }
+
     pub fn update(&mut self, doc: &Document) {
         self.readable.update(doc);
         if !self.dirty || self.text == doc.source {

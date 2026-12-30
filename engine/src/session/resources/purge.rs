@@ -398,6 +398,7 @@ impl Session {
                 self.refresh();
                 self.install(project);
             }
+            self.note_private_edit();
         } else {
             self.purge_preview = None;
         }

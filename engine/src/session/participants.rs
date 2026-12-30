@@ -21,6 +21,7 @@ mod undo;
 pub(super) struct Participants {
     connections: BTreeMap<u64, Participant>,
     reconciliation_failed: bool,
+    desktop_epoch: u64,
     pending_tracks: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -377,7 +378,33 @@ impl Session {
         require(identity.actor_id == actors::DESKTOP_ID && identity.credential.is_none())?;
         self.participants
             .register(connection, session_id, identity, &self.doc)?;
+        self.participants.desktop_epoch = self.participants.desktop_epoch.wrapping_add(1);
         Ok(())
+    }
+
+    /// Delayed work must still belong to the original desktop grant.
+    pub(crate) fn draft_epoch(&self) -> Option<u64> {
+        if self.managed.is_none() || self.package_path.is_none() {
+            return Some(0);
+        }
+        if self.actor_id != actors::DESKTOP_ID
+            || self.participant_actor(self.desktop_connection?)? != actors::DESKTOP_ID
+        {
+            return None;
+        }
+        Some(self.participants.desktop_epoch)
+    }
+
+    pub(crate) fn draft_authority(&self) -> Option<u64> {
+        let epoch = self.draft_epoch()?;
+        if epoch == 0 {
+            return Some(0);
+        }
+        let grant = &self.participant(self.desktop_connection?)?.grant;
+        (grant.role == "owner"
+            && grant.global()
+            && OWNER_CAPABILITIES.iter().all(|key| grant.has(key)))
+        .then_some(epoch)
     }
 
     fn participant(&self, connection: u64) -> Option<&Participant> {
@@ -457,6 +484,9 @@ impl Session {
         }
         // Save first. A failed store update must leave every live grant unchanged.
         self.actor_save(actor_id, grant.role, tracks, capabilities)?;
+        if actor_id == actors::DESKTOP_ID {
+            self.participants.desktop_epoch = self.participants.desktop_epoch.wrapping_add(1);
+        }
         for connection in self.participants.update(actor_id, &grant) {
             // Keep the connection visible to managers, but release its selection
             // and all incoming follow edges immediately.

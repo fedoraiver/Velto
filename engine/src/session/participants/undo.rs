@@ -178,7 +178,12 @@ impl Session {
         grant.check_delta(before, after)
     }
 
-    pub(super) fn check_source_change(&self, grant: &Grant, command: &Command) -> Outcome<()> {
+    pub(super) fn check_source_change(
+        &self,
+        connection: u64,
+        grant: &Grant,
+        command: &Command,
+    ) -> Outcome<()> {
         use Command::*;
         let before = grant.project(&self.doc)?;
         let replacement;
@@ -203,11 +208,13 @@ impl Session {
         if states != self.plugins.index {
             require(matches!(command, Undo { .. } | Redo { .. }) && grant.has("plugins"))?;
         }
-        grant.check_delta(before, &after)?;
         if self.package_path.is_some() && matches!(command, Undo { .. } | Redo { .. }) {
+            self.check_draft_history(connection, before, &after)?;
             grant
                 .delta_scope()
                 .check_source_rows(before, &self.doc.source, &after, text)?;
+        } else {
+            grant.check_delta(before, &after)?;
         }
         Ok(())
     }

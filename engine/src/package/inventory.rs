@@ -163,7 +163,7 @@ pub(super) fn select_with_media(
     root: &Path,
     mode: &str,
     pending: Option<(&str, u64)>,
-    media_path: &impl Fn(&str) -> PathBuf,
+    member_path: &impl Fn(&str) -> PathBuf,
 ) -> io::Result<(Header, Index)> {
     let path = root.join(PROJECT);
     let source = read(&path, MAX_PROJECT)?;
@@ -231,7 +231,7 @@ pub(super) fn select_with_media(
         }
         let len = match pending {
             Some((path, bytes)) if path == name => bytes,
-            _ => files::open(&media_path(&name))?.metadata()?.len(),
+            _ => files::open(&member_path(&name))?.metadata()?.len(),
         };
         if len > MAX_BYTES
             || (freeze_path(&name) && len == 0)

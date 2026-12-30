@@ -96,6 +96,7 @@ impl Studio {
         Id::new((
             path,
             revision,
+            self.collection.package["managed"].as_bool(),
             self.collection.package["dirty"].as_bool(),
             self.draft.local_source(),
         ))
@@ -135,6 +136,7 @@ impl Studio {
         let mut choice = None;
         let mut review = false;
         let mut cancel = false;
+        let mut close_only = false;
         // A press on one draft must not become a click on a newer draft.
         let modal = Modal::new(id.with(current)).show(ctx, |ui| {
             ui.set_max_width(440.);
@@ -146,6 +148,22 @@ impl Studio {
                 ui.label(t("Waiting for the engine. Staying open will not undo the request."));
             } else if let Some(error) = &state.error {
                 ui.colored_label(ui.visuals().warn_fg_color, t(error));
+            }
+            if self.collection.package["managed"] == false {
+                if local.is_some() {
+                    ui.label(t("Choose Raw source in Source and save your draft before closing."));
+                }
+                if package {
+                    ui.label(t("Use File > Save current package before closing to keep package changes."));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if local.is_some() {
+                        review = ui.button(t("Review source")).clicked();
+                    }
+                    close_only = ui.add_enabled(enabled, Button::new(t("Close without saving"))).clicked();
+                    cancel = ui.button(t("Cancel")).clicked();
+                });
+                return;
             }
             if let Some((base, _)) = local {
                 ui.label(t(
@@ -188,6 +206,17 @@ impl Studio {
         });
         if review || cancel || modal.should_close() {
             ctx.data_mut(|d| d.remove::<Decision>(id));
+        } else if close_only {
+            ctx.data_mut(|d| {
+                d.insert_temp(
+                    id,
+                    Decision::Approved {
+                        project: current,
+                        frame: now,
+                    },
+                )
+            });
+            ctx.send_viewport_cmd(ViewportCommand::Close);
         } else {
             let next = choice.map_or(Decision::Asking, |choice| Decision::Send {
                 choice,

@@ -176,6 +176,7 @@ impl Session {
         if changed {
             self.doc.revision += 1;
             self.package_dirty |= self.workspace.is_some();
+            self.note_private_edit();
         }
         Ok(())
     }

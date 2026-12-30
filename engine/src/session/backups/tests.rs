@@ -272,6 +272,34 @@ fn backups_distinguish_protection_changes_without_text_edits() {
 }
 
 #[test]
+fn automatic_backups_use_the_published_package_while_the_desktop_is_editing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap().join("Saved.veltopack");
+    let original = crate::package::sketch_source();
+    files::write_package(&path, original, None, || Ok(())).unwrap();
+    let lease = crate::project_lock::ProjectLock::acquire(&path).unwrap();
+    let workspace = crate::package_workspace::Workspace::open(&path).unwrap();
+    let mut s = Session::open(
+        workspace.project().to_owned(),
+        path.with_extension("settings.json"),
+    );
+    configure(&mut s, true, 2).unwrap();
+    s.attach_project(
+        path,
+        lease,
+        Some(workspace),
+        Some(("session".into(), "token".into())),
+        0,
+    );
+    let saved = s.shared_document().clone();
+    tempo(&mut s, 151.);
+    assert_ne!(saved.source, s.doc.source);
+    let copy = tick(&mut s, Instant::now()).pop().unwrap();
+    assert_eq!(copy.info.revision, saved.revision);
+    assert_eq!(copy.source(&s.backup_root()).unwrap(), saved.source);
+}
+
+#[test]
 fn automatic_backups_coalesce_retain_and_resume_without_duplicate_copies() {
     let (_dir, mut s) = fixture();
     let now = Instant::now();

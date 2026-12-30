@@ -101,8 +101,16 @@ impl Grant {
             ImportMidi { .. } | Consolidate { .. } | FreezeTrack { .. } => {
                 self.needs(&["files", "edit", "structure"])
             }
-            ReuseResource { id, .. } => {
+            ReuseResource { id, instance, .. } => {
                 self.needs(&["files", "edit", "structure"])?;
+                if let Some(crate::api::ResourceInstance::Curve(curve)) = instance {
+                    self.check_curves(
+                        self.project(doc)?,
+                        &[crate::model::curves::CurveChange::AddInstance {
+                            instance: curve.clone(),
+                        }],
+                    )?;
+                }
                 if id.starts_with("plugin_state:") {
                     self.needs(&["plugins"])?;
                 }
