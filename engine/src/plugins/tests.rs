@@ -1,3 +1,4 @@
+mod cache;
 mod comments;
 use super::*;
 use Requester::{Client, Desktop};
@@ -7,34 +8,6 @@ use std::{
 };
 
 const CID: &str = "00112233445566778899AABBCCDDEEFF";
-
-#[test]
-fn cached_classes_need_explicit_roles_before_replacing_module_metadata() {
-    let dir = tempfile::tempdir().unwrap();
-    let cache = Cache(dir.path().to_owned());
-    let mut module: PluginModule = serde_json::from_value(json!({
-        "id":"fixture", "format":"vst3", "path":"fixture.vst3", "source":"file",
-        "fingerprint":"a".repeat(64), "classes":[], "duplicates":[]
-    }))
-    .unwrap();
-    let mut entry = json!({"fingerprint":module.fingerprint, "result":{"Ok":{
-        "discardable":false, "classes":[
-            {"cid":CID, "name":"Echo", "vendor":"Fixture", "role":"effect"},
-            {"cid":"1234567890ABCDEF1234567890ABCDEF", "name":"Other", "vendor":"Fixture"}
-        ]
-    }}});
-    let path = dir.path().join(&module.id);
-    fs::write(&path, entry.to_string()).unwrap();
-    cache.apply(&mut module);
-    assert_eq!(module.source, PluginSource::File);
-    assert!(module.classes.is_empty());
-
-    entry["result"]["Ok"]["classes"][1]["role"] = json!("unknown");
-    fs::write(path, entry.to_string()).unwrap();
-    cache.apply(&mut module);
-    assert_eq!(module.source, PluginSource::Cache);
-    assert_eq!(module.classes.len(), 2);
-}
 
 fn stub(path: &Path) {
     let mut bytes = [0u8; 96];
@@ -556,7 +529,7 @@ fn client_labels_cannot_authorize_native_scans_even_after_cache_hits() {
     let module = &mut m.catalog.modules[0];
     let hash = module.fingerprint.clone().unwrap();
     let request = Some((module.id.clone(), hash.clone()));
-    let cache = Cache(settings.path().with_extension("vst3-cache-v1"));
+    let cache = Cache::for_settings(&settings);
     scan_one(module, &cache, hash, |_, _| {
         Ok(Scan {
             classes: vec![],

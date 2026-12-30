@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     fs::File,
-    io::{BufReader, Read},
+    io::Read,
     path::{Path, PathBuf},
     thread::{self, JoinHandle},
 };
@@ -56,15 +56,66 @@ struct Scan {
     discardable: bool,
 }
 
+// This is the on-disk record version, independent of the engine build and wire protocol.
+const CACHE_VERSION: u32 = 1;
+const MAX_CACHE_BYTES: u64 = 4 * 1024 * 1024;
+
 #[derive(Serialize, Deserialize)]
 struct Cached {
+    version: u32,
+    format: PluginFormat,
+    // SHA-256 of the canonical path, also used as the file name.
+    module_id: String,
     fingerprint: String,
     result: Result<Scan, String>,
+}
+
+impl Cached {
+    fn read(file: File, module: &PluginModule) -> Option<Self> {
+        let mut bytes = Vec::new();
+        file.take(MAX_CACHE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if bytes.len() as u64 > MAX_CACHE_BYTES {
+            return None;
+        }
+        if let Ok(entry) = serde_json::from_slice(&bytes) {
+            return Some(entry);
+        }
+
+        // Unversioned records used the canonical path hash as their only key.
+        // Discovery already checked the format-specific extension at that path.
+        // Never retry a malformed or newer versioned record as a legacy scan.
+        let mut legacy: Value = serde_json::from_slice(&bytes).ok()?;
+        let fields = legacy.as_object_mut()?;
+        if ["version", "format", "module_id"]
+            .iter()
+            .any(|key| fields.contains_key(*key))
+        {
+            return None;
+        }
+        fields.insert("version".into(), json!(CACHE_VERSION));
+        fields.insert("format".into(), json!(module.format));
+        fields.insert("module_id".into(), json!(module.id));
+        if let Some(classes) = legacy.pointer_mut("/result/Ok/classes") {
+            for class in classes.as_array_mut()? {
+                class
+                    .as_object_mut()?
+                    .entry("role")
+                    .or_insert(json!("unknown"));
+            }
+        }
+        serde_json::from_value(legacy).ok()
+    }
 }
 
 struct Cache(PathBuf);
 
 impl Cache {
+    fn for_settings(settings: &SettingsStore) -> Self {
+        Self(settings.path().with_extension("vst3-cache-v1"))
+    }
+
     fn apply(&self, module: &mut PluginModule) {
         let Some(hash) = &module.fingerprint else {
             return;
@@ -72,12 +123,14 @@ impl Cache {
         let Ok(file) = File::open(self.0.join(&module.id)) else {
             return;
         };
-        let Ok(entry) =
-            serde_json::from_reader::<_, Cached>(BufReader::new(file.take(4 * 1024 * 1024)))
-        else {
+        let Some(entry) = Cached::read(file, module) else {
             return;
         };
-        if &entry.fingerprint != hash {
+        if entry.version != CACHE_VERSION
+            || entry.format != module.format
+            || entry.module_id != module.id
+            || &entry.fingerprint != hash
+        {
             return;
         }
         match &entry.result {
@@ -94,9 +147,9 @@ impl Cache {
         install(module, entry.result, PluginSource::Cache);
     }
 
-    fn save(&self, id: &str, entry: &Cached) -> std::io::Result<()> {
+    fn save(&self, entry: &Cached) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.0)?;
-        let path = self.0.join(id);
+        let path = self.0.join(&entry.module_id);
         if entry.result.as_ref().is_ok_and(|s| s.discardable) {
             return match std::fs::remove_file(path) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -204,6 +257,18 @@ impl Manager {
 
     pub fn set_roots(&mut self, roots: Vec<Root>) {
         self.roots = roots;
+    }
+
+    /// A headless launch authorizes only its explicit roots. Never prompt or
+    /// include the desktop's custom folders when restoring this catalog.
+    pub(crate) fn restore_launch_folders(&mut self, settings: &SettingsStore) {
+        if cfg!(all(windows, target_arch = "x86_64"))
+            && !self.roots.is_empty()
+            && Cache::for_settings(settings).0.is_dir()
+            && let Err((_, error)) = self.start(None, Requester::Client("startup"), settings)
+        {
+            self.catalog.error = Some(error);
+        }
     }
 
     pub fn poll(&mut self) {
@@ -326,7 +391,7 @@ impl Manager {
         } else {
             PluginCatalog::default()
         };
-        let cache = Cache(settings.path().with_extension("vst3-cache-v1"));
+        let cache = Cache::for_settings(settings);
         let lang = settings.language();
         self.job = Some(
             thread::Builder::new()
@@ -397,10 +462,13 @@ fn scan_one(
         return Err(error);
     };
     let entry = Cached {
+        version: CACHE_VERSION,
+        format: module.format,
+        module_id: module.id.clone(),
         result: probe(path, &current),
         fingerprint,
     };
-    let saved = cache.save(&module.id, &entry);
+    let saved = cache.save(&entry);
     install(module, entry.result, PluginSource::Factory);
     saved.map_err(|e| format!("Cannot save plug-in cache: {e}"))
 }

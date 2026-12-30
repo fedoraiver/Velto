@@ -193,6 +193,10 @@ impl Manager {
 
     pub(crate) fn desktop_list(&self, settings: &SettingsStore) -> Value {
         let (_, rows, version) = self.path_rows(settings);
+        self.catalog_with_paths(rows, version)
+    }
+
+    fn catalog_with_paths(&self, rows: Vec<Value>, version: String) -> Value {
         let mut catalog = self.list();
         catalog["search_paths"] = Value::Array(rows);
         catalog["paths_version"] = Value::String(version);
@@ -253,10 +257,15 @@ impl Manager {
         settings
             .set_plugin_folders(prefs)
             .map_err(|e| ("settings", e))?;
+        let (_, rows, version) = self.path_rows(settings);
+        if version != current {
+            // Old scan targets may now be disabled. Keep their files for later searches.
+            self.catalog = Default::default();
+        }
         if discover {
             self.start(None, Requester::Desktop, settings)?;
         }
-        Ok(self.desktop_list(settings))
+        Ok(self.catalog_with_paths(rows, version))
     }
 }
 
