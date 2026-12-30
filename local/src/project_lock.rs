@@ -22,12 +22,12 @@ struct Identity {
 }
 
 /// Compare the files present now, even if one was replaced since the session opened.
-pub(crate) fn same_project(a: &Path, b: &Path) -> bool {
+pub fn same_project(a: &Path, b: &Path) -> bool {
     matches!((platform::identify(a), platform::identify(b)), (Ok(a), Ok(b)) if a.file == b.file)
 }
 
 #[derive(Debug)]
-pub(crate) struct ProjectLock {
+pub struct ProjectLock {
     _file: platform::Guard,
     _path: platform::Guard,
 }
@@ -35,7 +35,7 @@ pub(crate) struct ProjectLock {
 impl ProjectLock {
     /// Acquire after creation, before loading a project or unpacking an archive.
     /// Keep the previous guard until the switch succeeds.
-    pub(crate) fn acquire(path: &Path) -> Result<Self, String> {
+    pub fn acquire(path: &Path) -> Result<Self, String> {
         Self::try_acquire(path).map_err(|e| {
             if e.kind() == io::ErrorKind::AlreadyExists {
                 format!(

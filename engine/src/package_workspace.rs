@@ -20,29 +20,7 @@ use tempfile::NamedTempFile;
 type Index = BTreeMap<PathBuf, [u8; 32]>;
 const PROJECT: &str = "project.velto";
 
-/// Session files belong to the outer package, even during crash recovery.
-pub(crate) fn internal(path: &Path) -> bool {
-    path.ancestors().any(|p| {
-        p.file_name().is_some_and(|n| {
-            n.to_string_lossy()
-                .to_ascii_lowercase()
-                .ends_with(".veltopack.workspace")
-        })
-    })
-}
-
-/// Never publish user files into a disposable tree, including through a directory alias.
-pub(crate) fn check_destination(path: &Path) -> Result<(), String> {
-    if internal(path)
-        || path
-            .ancestors()
-            .find_map(|p| p.canonicalize().ok())
-            .is_some_and(|p| internal(&p))
-    {
-        return Err("Choose a destination outside the private package workspace.".into());
-    }
-    Ok(())
-}
+pub(crate) use velto_local::{check_destination, internal};
 
 pub(crate) struct Workspace {
     package: PathBuf,

@@ -8,21 +8,19 @@ mod edit;
 mod format;
 mod i18n;
 mod identity;
-#[cfg(all(windows, target_arch = "x86_64"))]
-mod manager;
 mod media;
 mod package;
 mod package_workspace;
 mod plugin_state;
 mod plugins;
-mod project_lock;
+use velto_local::project_lock;
 mod reload;
 mod resource_pool;
 mod scripts;
 mod session;
 mod settings;
 #[cfg(all(windows, target_arch = "x86_64"))]
-mod user_data;
+use velto_local::user_data;
 
 use model::{DEFAULT_PORT, ENDPOINT};
 use serde_json::json;
@@ -203,14 +201,6 @@ fn run() -> Result<(), String> {
         // SAFETY: run is called once by main, before any worker or library initialization.
         unsafe { env::remove_var("VELTO_MANAGER_TOKEN") };
     }
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    if env::args_os().skip(1).eq(["--manager"]) {
-        return manager::run();
-    }
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    if env::args_os().skip(1).eq(["--manage"]) {
-        return manager::request();
-    }
     let mut managed = None;
     let mut create = false;
     let mut claim_owner = false;
@@ -333,7 +323,7 @@ fn run() -> Result<(), String> {
                 && file.is_absolute() =>
         {
             #[cfg(all(windows, target_arch = "x86_64"))]
-            manager::isolate_standard_pipes()?;
+            velto_local::isolate_standard_pipes()?;
             Some((id, secret))
         }
         (None, _) if port != 0 && !create => None,

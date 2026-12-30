@@ -11,33 +11,13 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    env, fs,
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
 
-pub fn default_path() -> PathBuf {
-    let dir = |key| {
-        env::var_os(key)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    #[cfg(windows)]
-    let root = dir("APPDATA")
-        .unwrap_or_else(|| {
-            dir("USERPROFILE")
-                .unwrap_or_default()
-                .join("AppData/Roaming")
-        })
-        .join("Velto");
-    #[cfg(not(windows))]
-    let root = dir("XDG_CONFIG_HOME")
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| dir("HOME").unwrap_or_default().join(".config"))
-        .join("velto");
-    root.join("settings.json")
-}
+pub use velto_local::default_settings_path as default_path;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Settings {

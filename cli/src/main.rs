@@ -38,10 +38,10 @@ fn run() -> Result<Option<Value>, String> {
     }
     if matches!(op.as_str(), "" | "-h" | "--help") {
         return Ok(Some(json!({"ok":true, "result":{
-            "usage":"velto [--port N] <op> [JSON|-] | velto [--port N] mcp | velto [--port N] session | velto manage <op> [JSON|-] | velto mcp --manager [--allow-create-in <absolute-directory>]... | velto session --manager | velto --build-info",
+            "usage":"velto-cli [--port N] <op> [JSON|-] | velto-cli [--port N] mcp | velto-cli [--port N] session | velto-cli manage <op> [JSON|-] | velto-cli mcp --manager [--allow-create-in <absolute-directory>]... | velto-cli session --manager | velto-cli --build-info",
             "port":port,
-            "help":"Run 'velto describe' to list all backend commands. Pass arguments as a JSON object or use - to read UTF-8 JSON from stdin.",
-            "examples":["velto get","velto play",r#"velto seek '{"beat":4}'"#,"velto manage list_sessions"],
+            "help":"Run 'velto-cli describe' to list all backend commands. Pass arguments as a JSON object or use - to read UTF-8 JSON from stdin.",
+            "examples":["velto-cli get","velto-cli play",r#"velto-cli seek '{"beat":4}'"#,"velto-cli manage list_sessions"],
             "manage":"Use list_sessions, open_session, show_session or close_session. Pass an absolute .veltopack path in project and a desktop boolean. Set create:true to create a new package without overwriting. Only local CLI management accepts an absolute settings path and explicit external media_dirs. Generated package media needs no directory grant.",
             "claim_owner":"To claim a new headless package, pass create:true, desktop:false and claim_owner:true to open_session. Keep the returned credential private. MCP creation requires a local --allow-create-in grant.",
             "session --manager":"Send one JSON command per line until EOF. Bind each session with actor and optionally credential. Without a credential you get a new viewer identity and private credential. Include session_id on every command. Use another process for a second client of the same session. After disconnect, bind again with your credential and check state before retrying.",
@@ -75,7 +75,7 @@ fn run() -> Result<Option<Value>, String> {
         }
     }
     if args.next().is_some() {
-        return Err("Too many arguments. Run 'velto --help' for usage.".into());
+        return Err("Too many arguments. Run 'velto-cli --help' for usage.".into());
     }
     if op == "session" {
         // Keep one socket for commands that own live input until EOF.
@@ -112,7 +112,7 @@ fn run() -> Result<Option<Value>, String> {
 fn arguments(mut args: impl Iterator<Item = String>) -> Result<Value, String> {
     let raw = args.next();
     if args.next().is_some() {
-        return Err("Too many arguments. Run 'velto --help' for usage.".into());
+        return Err("Too many arguments. Run 'velto-cli --help' for usage.".into());
     }
     let text = match raw {
         Some(s) if s == "-" => io::read_to_string(io::stdin()).map_err(|e| e.to_string())?,

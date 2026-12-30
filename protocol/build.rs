@@ -21,7 +21,7 @@ fn watch_git_path(name: &str) -> bool {
 }
 
 fn main() {
-    // One Cargo build unit supplies all three binaries. Watch their inputs even
+    // One Cargo build unit supplies all four binaries. Watch their inputs even
     // when only one binary is requested, without observing target/ or runtime files.
     for path in [
         "Cargo.toml",
@@ -34,7 +34,7 @@ fn main() {
     ] {
         println!("cargo:rerun-if-changed=../{path}");
     }
-    for package in ["protocol", "engine", "ui", "cli"] {
+    for package in ["protocol", "local", "manager", "engine", "ui", "cli"] {
         println!("cargo:rerun-if-changed=../{package}/Cargo.toml");
         println!("cargo:rerun-if-changed=../{package}/src");
     }

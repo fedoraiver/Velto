@@ -22,9 +22,9 @@ function session(row, expectedId, claimOwner = false) {
 }
 
 /** Use the selected installation's engine. Never search PATH or run a shell. */
-export function createManager({ enginePath }) {
-  if (!absolute(enginePath) || win32.basename(enginePath).toLowerCase() !== "velto-engine.exe") {
-    throw new TypeError("Expected an absolute path to velto-engine.exe");
+export function createManager({ managerPath }) {
+  if (!absolute(managerPath) || win32.basename(managerPath).toLowerCase() !== "velto-manager.exe") {
+    throw new TypeError("Expected an absolute path to velto-manager.exe");
   }
 
   async function request(command) {
@@ -37,7 +37,7 @@ export function createManager({ enginePath }) {
       // execFile errors can contain the child process's output.
       const fail = error => reject(new VeltoError(error.killed ? "timeout" : "transport",
         command.claim_owner ? "Owner session request failed" : error.message));
-      const child = childProcess.execFile(enginePath, ["--manage"], {
+      const child = childProcess.execFile(managerPath, ["--request"], {
         env, windowsHide: true, timeout: 30000, maxBuffer: 512 * 1024, encoding: "utf8",
       }, (error, stdout) => error ? fail(error) : resolve(stdout));
       child.stdin.on("error", fail);

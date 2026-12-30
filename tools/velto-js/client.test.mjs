@@ -37,14 +37,14 @@ const endpoint = {
   build: { id: "build", commit: "commit", built_at: "time" }, desktop: false,
 };
 const second = { ...endpoint, session_id: "s2", project: "D:\\Projects\\Two.veltopack", port: 51501, pid: 43 };
-const enginePath = "D:\\Velto Tools\\velto-engine.exe";
+const managerPath = "D:\\Velto Tools\\velto-manager.exe";
 
 function mockManager(t) {
   const calls = [];
   const replies = [];
   t.mock.method(childProcess, "execFile", (file, args, options, callback) => {
-    assert.equal(file, enginePath);
-    assert.deepEqual(args, ["--manage"]);
+    assert.equal(file, managerPath);
+    assert.deepEqual(args, ["--request"]);
     assert.equal(options.windowsHide, true);
     assert.ok(!options.shell);
     assert.ok(!Object.keys(options.env).some(key => key.toUpperCase() === "VELTO_MANAGER_TOKEN"));
@@ -57,7 +57,7 @@ function mockManager(t) {
     };
     return { stdin };
   });
-  return { manager: createManager({ enginePath }), calls, replies };
+  return { manager: createManager({ managerPath }), calls, replies };
 }
 
 test("manager sends only lifecycle messages to stdin and preserves failure codes", async t => {
@@ -90,7 +90,7 @@ test("manager sends only lifecycle messages to stdin and preserves failure codes
 
 test("manager rejects invalid paths, ambiguous sessions and malformed responses", async t => {
   const { manager, calls, replies } = mockManager(t);
-  assert.throws(() => createManager({ enginePath: "velto-engine.exe" }), TypeError);
+  assert.throws(() => createManager({ managerPath: "velto-manager.exe" }), TypeError);
   for (const fields of [{ project: "relative" }, { settings: "relative" }, { desktop: 1 },
     { create: "true" }, { media_dirs: ["D:\\Media", "relative"] }]) {
     await assert.rejects(manager.openSession({ project: endpoint.project, desktop: false, ...fields }), TypeError);
@@ -185,7 +185,7 @@ test("the desktop example creates a package without an owner claim or external d
   const { calls, replies } = mockManager(t);
   const created = { ...endpoint, desktop: true, reused: false };
   replies.push(JSON.stringify({ ok: true, result: created }));
-  assert.deepEqual(await createProject(enginePath, endpoint.project), created);
+  assert.deepEqual(await createProject(managerPath, endpoint.project), created);
   assert.deepEqual(calls, [{ op: "open_session", project: endpoint.project, desktop: true, create: true }]);
 });
 

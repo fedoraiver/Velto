@@ -127,45 +127,29 @@ struct Registration {
     token: String,
 }
 
-// CREATE_NO_WINDOW and null standard streams still allow other inheritable
-// handles through CreateProcess. Keep the caller's pipes in this process so
-// readers see EOF when the short-lived command exits.
-pub(crate) fn isolate_standard_pipes() -> std::result::Result<(), String> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::{
-        Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation},
-        Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType},
-    };
-
-    for handle in [
-        io::stdin().as_raw_handle(),
-        io::stdout().as_raw_handle(),
-        io::stderr().as_raw_handle(),
-    ] {
-        // SAFETY: these borrowed handles are never closed or transferred.
-        unsafe {
-            if GetFileType(handle) == FILE_TYPE_PIPE
-                && SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) == 0
-            {
-                return Err(format!(
-                    "Cannot isolate the manager pipe: {}",
-                    io::Error::last_os_error()
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn engine_command() -> io::Result<Command> {
-    let mut command = Command::new(env::current_exe()?);
+fn background_command(path: &Path) -> Command {
+    let mut command = Command::new(path);
     command
         .creation_flags(CREATE_NO_WINDOW)
         .env_remove(TOKEN)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    Ok(command)
+    command
+}
+
+const ENGINE: &str = "velto-engine.exe";
+fn engine_command() -> io::Result<Command> {
+    Ok(background_command(
+        &env::current_exe()?.with_file_name(ENGINE),
+    ))
+}
+
+fn start_server() -> io::Result<()> {
+    background_command(&env::current_exe()?)
+        .arg("--serve")
+        .spawn()?;
+    Ok(())
 }
 
 fn read_line(reader: impl BufRead) -> Result<Value> {
@@ -179,7 +163,7 @@ fn read_line(reader: impl BufRead) -> Result<Value> {
 }
 
 pub(crate) fn request() -> std::result::Result<(), String> {
-    isolate_standard_pipes()?;
+    velto_local::isolate_standard_pipes()?;
     let answer = read_line(io::stdin().lock())
         .and_then(|value| {
             serde_json::from_value(value)
@@ -225,7 +209,7 @@ fn check_package_path(path: &Path) -> Result<()> {
             matches!(part, Component::ParentDir)
                 || matches!(part, Component::Normal(name) if name.as_encoded_bytes().contains(&b':'))
         })
-        || crate::package_workspace::internal(path)
+        || velto_local::internal(path)
     {
         return Err(Error::new(
             "bad_request",
@@ -260,8 +244,7 @@ fn project_path(path: &Path, mode: OpenMode) -> Result<PathBuf> {
         parent.canonicalize()?.join(file)
     };
     check_package_path(&resolved)?;
-    crate::package_workspace::check_destination(&resolved)
-        .map_err(|e| Error::new("bad_request", &e))?;
+    velto_local::check_destination(&resolved).map_err(|e| Error::new("bad_request", &e))?;
     Ok(resolved)
 }
 
@@ -456,7 +439,7 @@ impl<B: Backend> Directory<B> {
                     != entry
                         .settings
                         .clone()
-                        .unwrap_or_else(crate::settings::default_path)
+                        .unwrap_or_else(velto_local::default_settings_path)
             {
                 return Err(Error::new(
                     "settings_mismatch",

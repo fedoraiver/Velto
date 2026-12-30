@@ -103,7 +103,7 @@ pub(super) struct Desktop {
 
 fn desktop_command(port: u16) -> io::Result<Process> {
     let exe = std::env::current_exe()?
-        .with_file_name(format!("velto-ui{}", std::env::consts::EXE_SUFFIX));
+        .with_file_name(format!("velto-gui{}", std::env::consts::EXE_SUFFIX));
     let mut cmd = Process::new(exe);
     #[cfg(windows)]
     {

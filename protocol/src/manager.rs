@@ -139,7 +139,7 @@ impl Endpoint {
     }
 }
 
-/// Send one JSON line to the matching sibling engine and unwrap its result.
+/// Send one JSON line to the matching sibling Manager and unwrap its result.
 /// Never retry a lifecycle operation: a timed-out open or close may have succeeded.
 pub fn request(value: Value) -> Result<Value, String> {
     let mut response = request_envelope(value)?;
@@ -173,11 +173,11 @@ pub fn request_envelope(mut value: Value) -> Result<Value, String> {
                 .into(),
         );
     }
-    let engine = env::current_exe()
+    let manager = env::current_exe()
         .map_err(|e| e.to_string())?
-        .with_file_name(format!("velto-engine{}", env::consts::EXE_SUFFIX));
+        .with_file_name(format!("velto-manager{}", env::consts::EXE_SUFFIX));
     dispatch(value, |flag, input, timeout| {
-        run(&engine, flag, input, timeout)
+        run(&manager, flag, input, timeout)
     })
 }
 
@@ -188,12 +188,12 @@ fn dispatch(
     validate(&value)?;
     let build = invoke("--build-info", None, Duration::from_secs(5))?;
     if build != crate::build_info() {
-        return Err("The adjacent velto-engine belongs to a different build.".into());
+        return Err("The adjacent velto-manager belongs to a different build.".into());
     }
     let open = value["op"] == "open_session";
     let created = (value["create"] == true).then(|| value["project"].clone());
     let claim = value["claim_owner"] == true;
-    let reply = envelope(invoke("--manage", Some(value), Duration::from_secs(30))?)?;
+    let reply = envelope(invoke("--request", Some(value), Duration::from_secs(30))?)?;
     let result = &reply["result"];
     if reply.get("credential").is_some()
         || result["sessions"]
@@ -288,13 +288,22 @@ fn validate(value: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Check a sibling before passing it a project path or a session secret.
+pub fn verify_engine_build(engine: &Path) -> Result<(), String> {
+    let build = run(engine, "--build-info", None, Duration::from_secs(5))?;
+    if build != crate::build_info() {
+        return Err("The adjacent velto-engine belongs to a different build.".into());
+    }
+    Ok(())
+}
+
 fn run(
-    engine: &Path,
+    executable: &Path,
     flag: &str,
     input: Option<Value>,
     timeout: Duration,
 ) -> Result<Value, String> {
-    let mut command = Command::new(engine);
+    let mut command = Command::new(executable);
     command
         .arg(flag)
         .env_remove("VELTO_MANAGER_TOKEN")
@@ -312,7 +321,7 @@ fn run(
     }
     let mut child = command
         .spawn()
-        .map_err(|e| format!("Cannot start {} {flag}: {e}", engine.display()))?;
+        .map_err(|e| format!("Cannot start {} {flag}: {e}", executable.display()))?;
     let deadline = Instant::now() + timeout;
     let stdin = child.stdin.take();
     let stdout = child.stdout.take().unwrap();
@@ -335,12 +344,21 @@ fn run(
                 let _ = tx.send(exchange());
             })
             .map_err(|e| e.to_string())?;
-        let timed_out =
-            || format!("velto-engine {flag} timed out. Check list_sessions before retrying.");
+        let name = executable
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Velto");
+        let timed_out = || {
+            if flag == "--request" {
+                format!("{name} {flag} timed out. Check list_sessions before retrying.")
+            } else {
+                format!("{name} {flag} timed out.")
+            }
+        };
         let line = rx
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .map_err(|_| timed_out())?
-            .map_err(|e| format!("velto-engine {flag} pipe failed: {e}"))?;
+            .map_err(|e| format!("{name} {flag} pipe failed: {e}"))?;
         let status = loop {
             if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
                 break status;
@@ -351,9 +369,9 @@ fn run(
             thread::sleep(Duration::from_millis(5));
         };
         let reply: Value = serde_json::from_slice(&line)
-            .map_err(|e| format!("Invalid velto-engine {flag} reply ({status}): {e}"))?;
-        if !status.success() && !(flag == "--manage" && reply["ok"] == false) {
-            return Err(format!("velto-engine {flag} failed ({status})."));
+            .map_err(|e| format!("Invalid {name} {flag} reply ({status}): {e}"))?;
+        if !status.success() && !(flag == "--request" && reply["ok"] == false) {
+            return Err(format!("{name} {flag} failed ({status})."));
         }
         Ok(reply)
     };
@@ -421,7 +439,7 @@ mod tests {
             Err("timed out".into())
         });
         assert_eq!(timeout.unwrap_err(), "timed out");
-        assert_eq!(flags, ["--build-info", "--manage"]);
+        assert_eq!(flags, ["--build-info", "--request"]);
     }
 
     #[test]

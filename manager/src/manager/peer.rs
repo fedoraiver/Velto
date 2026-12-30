@@ -113,11 +113,28 @@ impl Identity {
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
-        self.verify(process(pid)?)
+        self.verify(process(pid)?, false)
     }
 
-    pub fn verify(&self, handle: OwnedHandle) -> io::Result<OwnedHandle> {
-        if Self::query(handle.as_raw_handle())? != *self || !running(&handle)? {
+    pub fn verify_engine(&self, handle: OwnedHandle) -> io::Result<OwnedHandle> {
+        self.verify(handle, true)
+    }
+
+    fn accepts(&self, peer: &Self, engine: bool) -> bool {
+        if engine {
+            self.user == peer.user
+                && self.integrity == peer.integrity
+                && std::path::Path::new(&self.image)
+                    .with_file_name(super::ENGINE)
+                    .as_os_str()
+                    == peer.image
+        } else {
+            self == peer
+        }
+    }
+
+    fn verify(&self, handle: OwnedHandle, engine: bool) -> io::Result<OwnedHandle> {
+        if !self.accepts(&Self::query(handle.as_raw_handle())?, engine) || !running(&handle)? {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         Ok(handle)
@@ -229,6 +246,27 @@ pub fn check_connection(stream: &TcpStream, pid: u32) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pipe_and_engine_images_are_distinct_and_require_the_same_account_and_integrity() {
+        let identity = |path: &str| Identity {
+            user: "one".into(),
+            integrity: "medium".into(),
+            image: path.into(),
+        };
+        let manager = identity(r"C:\Velto\velto-manager.exe");
+        let mut engine = identity(r"C:\Velto\velto-engine.exe");
+        assert!(manager.accepts(&manager, false));
+        assert!(!manager.accepts(&manager, true));
+        assert!(manager.accepts(&engine, true));
+        assert!(!manager.accepts(&engine, false));
+        assert!(!manager.accepts(&identity(r"C:\Other\velto-engine.exe"), true));
+        engine.user = "two".into();
+        assert!(!manager.accepts(&engine, true));
+        engine.user = "one".into();
+        engine.integrity = "high".into();
+        assert!(!manager.accepts(&engine, true));
+    }
 
     #[test]
     fn a_reused_listener_or_another_connection_cannot_receive_the_token() {

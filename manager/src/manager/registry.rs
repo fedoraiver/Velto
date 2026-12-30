@@ -2,8 +2,8 @@
 //! Only engines we started have a registration. DPAPI also protects the records
 //! from disclosure through a copied value or a permissive inherited registry ACL.
 use super::Registration;
-use crate::user_data::protect;
 use std::{io, ptr};
+use velto_local::user_data::protect;
 use windows_sys::{
     Win32::{
         Foundation::ERROR_FILE_NOT_FOUND,

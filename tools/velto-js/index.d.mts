@@ -1101,8 +1101,8 @@ export interface SessionManager {
   closeSession(sessionId: string): Promise<{ session_id: string; closing: true }>;
 }
 
-/** Supply the absolute path of the trusted installation's velto-engine.exe. */
-export function createManager(options: { enginePath: string }): SessionManager;
+/** Supply the absolute path of the trusted installation's velto-manager.exe. */
+export function createManager(options: { managerPath: string }): SessionManager;
 
 export type Workspace = "shared" | "independent";
 export type ParticipantRole = "owner" | "editor" | "contributor" | "reviewer" | "viewer" | "revoked";

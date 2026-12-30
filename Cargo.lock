@@ -3035,6 +3035,29 @@ dependencies = [
  "tempfile",
  "triple_buffer",
  "tungstenite",
+ "velto-local",
+ "velto-protocol",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "velto-local"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "velto-manager"
+version = "0.1.0"
+dependencies = [
+ "rand",
+ "serde",
+ "serde_json",
+ "tungstenite",
+ "velto-local",
  "velto-protocol",
  "windows-sys 0.61.2",
 ]

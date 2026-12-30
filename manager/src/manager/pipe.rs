@@ -236,7 +236,7 @@ pub fn exchange(request: Request) -> Result<Value> {
             Err(e) => match e.raw_os_error().map(|n| n as u32) {
                 Some(ERROR_FILE_NOT_FOUND) => {
                     if !started {
-                        super::engine_command()?.arg("--manager").spawn()?;
+                        super::start_server()?;
                         started = true;
                     }
                 }

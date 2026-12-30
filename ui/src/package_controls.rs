@@ -214,7 +214,7 @@ mod association {
         if !matches!(dir.file_name()?.to_str()?, "use" | "debug")
             || (action == Action::Ensure && dir.file_name()? != "use")
             || target.file_name()? != "target"
-            || !exe.file_name()?.eq_ignore_ascii_case("velto-ui.exe")
+            || !exe.file_name()?.eq_ignore_ascii_case("velto-gui.exe")
         {
             return None;
         }
@@ -518,7 +518,7 @@ mod association {
             assert!(Action::startup(false).is_none());
             assert!(Action::startup(true) == Some(Action::Ensure));
             for dir in ["use", "debug"] {
-                let exe = root.join("target").join(dir).join("velto-ui.exe");
+                let exe = root.join("target").join(dir).join("velto-gui.exe");
                 assert_eq!(
                     script_path(&exe, Action::Status),
                     Some(root.join("tools/Velto-FileAssociation.ps1"))
@@ -526,11 +526,12 @@ mod association {
                 assert_eq!(script_path(&exe, Action::Ensure).is_some(), dir == "use");
             }
             for exe in [
-                "other/debug/velto-ui.exe",
-                "target/release/velto-ui.exe",
-                "target/use/velto.exe",
+                "other/debug/velto-gui.exe",
+                "target/release/velto-gui.exe",
+                "target/use/velto-cli.exe",
+                "target/use/velto-manager.exe",
                 "target/use/velto-engine.exe",
-                "target/debug/deps/velto-ui.exe",
+                "target/debug/deps/velto-gui.exe",
             ] {
                 assert!(script_path(Path::new(exe), Action::Ensure).is_none());
             }

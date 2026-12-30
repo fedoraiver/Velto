@@ -1,4 +1,4 @@
-//! Launch only the current binary, then attest its endpoint before management.
+//! Launch the adjacent engine and verify its endpoint before management.
 use super::{
     Action, Backend, Directory, Endpoint, Error, OpenMode, Registration, Result, TOKEN,
     engine_command,
@@ -116,7 +116,7 @@ fn cancel_pending(child: &mut Child, me: &Identity) -> io::Result<()> {
     // Verify a duplicate of the spawn handle. Never reopen a PID from a
     // startup reply or the registry to terminate a process.
     let handle = child.as_handle().try_clone_to_owned()?;
-    if let Err(error) = me.verify(handle).and_then(|_| child.kill()) {
+    if let Err(error) = me.verify_engine(handle).and_then(|_| child.kill()) {
         // The child may have exited while reporting a startup error.
         return match child.try_wait()? {
             Some(_) => Ok(()),
@@ -137,7 +137,7 @@ fn cancel_pending(child: &mut Child, me: &Identity) -> io::Result<()> {
 
 impl Backend for Engines<'_> {
     fn same_project(&self, a: &Path, b: &Path) -> bool {
-        crate::project_lock::same_project(a, b)
+        velto_local::project_lock::same_project(a, b)
     }
 
     fn gone(&self, entry: &Registration) -> bool {
@@ -162,6 +162,8 @@ impl Backend for Engines<'_> {
             rand::random::<u128>()
         );
         let mut command = engine_command()?;
+        crate::model::manager::verify_engine_build(Path::new(command.get_program()))
+            .map_err(|_| Error::build())?;
         command
             .arg(project)
             .args(["--managed", &id, "--port", "0"])
@@ -211,7 +213,7 @@ impl Backend for Engines<'_> {
     fn control(&self, entry: &Registration, action: Action) -> Result<Value> {
         let endpoint = &entry.endpoint;
         let handle = peer::original(endpoint.pid, entry.created)?.ok_or_else(Error::stale)?;
-        let _process = self.me.verify(handle)?;
+        let _process = self.me.verify_engine(handle)?;
         let addr = (Ipv4Addr::LOCALHOST, endpoint.port);
         let stream = TcpStream::connect_timeout(&addr.into(), Duration::from_secs(1))?;
         let timeout = Some(Duration::from_secs(5));

@@ -2,8 +2,8 @@
 import type { Edit, ParticipantClient, PianoKeyMap, PluginFormat, PluginParameter, ProcessingCapability, VeltoClient } from "./index.mjs";
 import { connect, createManager } from "./index.mjs";
 
-async function checkManagedSessions(enginePath: string, project: string, settings: string) {
-  const manager = createManager({ enginePath });
+async function checkManagedSessions(managerPath: string, project: string, settings: string) {
+  const manager = createManager({ managerPath });
   const session = await manager.openSession({ project, settings, desktop: false, media_dirs: ["D:\\Media"] });
   const { sessions } = await manager.listSessions();
   await manager.showSession(sessions[0].session_id);
@@ -192,16 +192,16 @@ async function checkProposalVersions(client: ParticipantClient) {
   await client.resolveProposal(revision, submitted.proposal_id, false, "1");
 }
 
-async function checkDesktopCreation(enginePath: string) {
-  const manager = createManager({ enginePath });
+async function checkDesktopCreation(managerPath: string) {
+  const manager = createManager({ managerPath });
   const created = await manager.openSession({ project: "D:\\Projects\\New.veltopack", desktop: true, create: true });
   const reused: false = created.reused;
   // @ts-expect-error A desktop creation never returns an owner credential.
   created.credential;
 }
 
-async function checkHeadlessCreation(enginePath: string, project: string, actorId: string) {
-  const manager = createManager({ enginePath });
+async function checkHeadlessCreation(managerPath: string, project: string, actorId: string) {
+  const manager = createManager({ managerPath });
   // @ts-expect-error Claiming ownership requires exclusive creation.
   await manager.openSession({ project, desktop: false, claim_owner: true });
   // @ts-expect-error Desktop opens cannot claim ownership.

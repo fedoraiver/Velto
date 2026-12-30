@@ -7,7 +7,7 @@ use windows_sys::Win32::{
     },
 };
 
-pub(crate) fn protect(data: &mut [u8], encrypt: bool) -> io::Result<Vec<u8>> {
+pub fn protect(data: &mut [u8], encrypt: bool) -> io::Result<Vec<u8>> {
     let input = CRYPT_INTEGER_BLOB {
         cbData: data
             .len()
