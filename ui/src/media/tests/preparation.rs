@@ -147,6 +147,32 @@ fn package_freeze_and_thaw_need_no_wav_path_or_preparation() {
 }
 
 #[test]
+fn freeze_names_keep_picker_and_inspector_requests_bound_to_the_member() {
+    let mut view = Controls::new();
+    (view.doc, view.status) = crate::arrangement::freeze_names::tests::document();
+    let source = view.doc.project.as_ref().unwrap().media[0].clone();
+    view.panel = Panel::Browser;
+    assert!(view.labels().contains_key("Keys (Frozen)"));
+    assert_eq!(
+        view.session.take_request().unwrap()["filter"]["id"],
+        source.id
+    );
+    view.reply(json!({"id":source.id,"prepared":false}));
+    assert_eq!(
+        view.click("Prepare").unwrap(),
+        json!({"op":"prepare_media","revision":3,
+        "id":source.id,"action":"load","path":source.path})
+    );
+    view.panel = Panel::Inspector;
+    assert!(
+        view.labels()
+            .contains_key("Keys (Frozen)   [0.0000, 8.0000) s")
+    );
+    assert!(view.click("Relink…").is_none());
+    assert_eq!(view.editor.relink.as_deref(), Some(source.path.as_str()));
+}
+
+#[test]
 fn explicit_prepare_and_unload_share_state_but_processing_follows_the_clip_uid() {
     let mut view = Controls::new();
     view.panel = Panel::Browser;

@@ -2,6 +2,7 @@
 mod clip_drag;
 mod common_edits;
 mod drag_feedback;
+pub(crate) mod freeze_names;
 mod header_divider;
 mod headers;
 mod marquee;
@@ -858,6 +859,7 @@ fn draw_tracks(
     let rows =
         t.p.with_clip_rect(Rect::from_min_max(pos2(left, t.body.top()), t.view.max));
     let audibility = project.audibility();
+    let freeze_names = freeze_names::FreezeNames::new(project, zh);
     for (row, track) in order.visible(t) {
         let y = row.top;
         if y + t.row <= t.body.top() || y >= t.body.bottom() {
@@ -918,7 +920,7 @@ fn draw_tracks(
                         let duration = m.output_seconds();
                         format!(
                             "{direction}{} · {} s · {:.1} dB",
-                            m.source,
+                            freeze_names.clip(track, &m.source),
                             (duration * 1000.).round() / 1000.,
                             m.edits.gain_db
                         )

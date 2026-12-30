@@ -296,6 +296,7 @@ pub fn browser(
         {
             out = Some(json!({"op":"edit_track","action":"add","revision":doc.revision}));
         }
+        let names = crate::arrangement::freeze_names::FreezeNames::new(project, zh);
         for track in &project.tracks {
             ui.separator();
             ui.horizontal(|ui| {
@@ -316,7 +317,9 @@ pub fn browser(
                 let title = format!(
                     "{}   ·   {}",
                     c.id,
-                    c.media.as_ref().map_or(&c.pattern, |m| &m.source)
+                    c.media
+                        .as_ref()
+                        .map_or(c.pattern.as_str(), |m| names.clip(track, &m.source))
                 );
                 let selected =
                     s.track.as_ref() == Some(&track.id) && s.clip.as_ref() == Some(&c.id);

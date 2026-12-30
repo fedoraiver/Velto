@@ -516,7 +516,10 @@ fn browser_links_and_places_once_and_rejects_stale_checks() {
     );
     browser.receive(&json!({"revision":8,"items":[{"id":"media1","state":"missing"}]}));
     browser.receive(&json!({"revision":7,"items":[{"id":"media1","state":"available"}]}));
-    assert_eq!(browser.label(false, "media1"), "media1 · Missing");
+    assert_eq!(
+        browser.label(false, "media1", &Default::default()),
+        "media1 · Missing"
+    );
     browser.source = Some("media1".into());
     assert_eq!(browser.request(p, &status).unwrap()["media_id"], "media1");
     browser.source = None;

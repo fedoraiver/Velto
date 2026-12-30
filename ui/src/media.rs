@@ -8,7 +8,7 @@ pub(crate) mod tests;
 pub(crate) use edit::{Editor, Target};
 pub(crate) use preparation::Preparation;
 
-use crate::tr;
+use crate::{arrangement::freeze_names::FreezeNames, tr};
 use egui::*;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -115,15 +115,16 @@ impl Browser {
         Some(add)
     }
 
-    fn label(&self, zh: bool, id: &str) -> String {
+    fn label(&self, zh: bool, id: &str, names: &FreezeNames<'_>) -> String {
+        let name = names.source(id);
         let state = match self.states.get(id).map(String::as_str) {
             Some("available") => "Available",
             Some("missing") => "Missing",
             Some("not_file") => "Not a file",
             Some(_) => "Inaccessible",
-            None => return id.into(),
+            None => return name.into(),
         };
-        format!("{id} · {}", tr(zh, state))
+        format!("{name} · {}", tr(zh, state))
     }
 
     pub fn draw(
@@ -155,14 +156,19 @@ impl Browser {
         }
         let mut request = None;
         CollapsingHeader::new(text("Media")).default_open(!p.media.is_empty()).show(ui, |ui| {
+            let names = FreezeNames::new(p, zh);
             let previous = self.source.clone();
+            let selected_label = self.source.as_deref().map_or_else(
+                || text("New reference"),
+                |id| self.label(zh, id, &names),
+            );
             ComboBox::from_id_salt("media_source")
                 .width(ui.available_width())
-                .selected_text(self.source.as_ref().map_or_else(||text("New reference"),|id|self.label(zh,id)))
+                .selected_text(selected_label)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.source, None, text("New reference"));
                     for m in &p.media {
-                        let label = self.label(zh, &m.id);
+                        let label = self.label(zh, &m.id, &names);
                         ui.selectable_value(&mut self.source, Some(m.id.clone()), label)
                             .on_hover_text(crate::widgets::display_path(&m.path));
                     }

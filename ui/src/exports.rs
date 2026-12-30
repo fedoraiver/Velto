@@ -303,6 +303,7 @@ impl Dialog {
     fn queue(
         &mut self,
         ui: &mut Ui,
+        doc: &Document,
         jobs: &[ExportJob],
         zh: bool,
         warning: Color32,
@@ -313,6 +314,7 @@ impl Dialog {
         if jobs.is_empty() {
             return None;
         }
+        let names = arrangement::freeze_names::FreezeNames::exports(doc, jobs, zh);
         ui.separator();
         ui.strong(t("Export queue"));
         ScrollArea::vertical()
@@ -352,10 +354,17 @@ impl Dialog {
                             {
                                 self.retry = Some((job.id, job.path.clone()));
                             }
-                            let name = job.path.rsplit(['/', '\\']).next().unwrap_or_default();
+                            let name = names.get(&job.id).map_or_else(
+                                || {
+                                    let file =
+                                        job.path.rsplit(['/', '\\']).next().unwrap_or_default();
+                                    crate::widgets::display_path(file)
+                                },
+                                |label| label.as_str().into(),
+                            );
                             ui.add(Label::new(name).truncate()).on_hover_ui(|ui| {
                                 ui.label(crate::widgets::display_path(&job.path));
-                                ui.label(&job.project);
+                                ui.label(crate::widgets::display_path(&job.project));
                                 ui.label(format!(
                                     "{}  ·  {}–{}  ·  {} Hz",
                                     job.source.as_deref().unwrap_or("@master"),
@@ -376,14 +385,11 @@ impl Dialog {
                                     format!("{} {error}", t("WAV saved. Clips unchanged.")),
                                 );
                             } else if let Some(uid) = &selection.clip_uid {
-                                ui.small(format!(
-                                    "{} · {uid}",
-                                    t(if freeze {
-                                        "Frozen track"
-                                    } else {
-                                        "Clips replaced"
-                                    })
-                                ));
+                                if freeze {
+                                    ui.small(t("Frozen track")).on_hover_text(uid);
+                                } else {
+                                    ui.small(format!("{} · {uid}", t("Clips replaced")));
+                                }
                             } else {
                                 ui.small(t(if freeze {
                                     "Freeze track"
@@ -459,7 +465,10 @@ impl Studio {
                 if self.error {
                     ui.colored_label(warning, &self.notice);
                 }
-                if let Some(cmd) = self.exports.queue(ui, &self.state.exports, zh, warning) {
+                if let Some(cmd) = self
+                    .exports
+                    .queue(ui, doc, &self.state.exports, zh, warning)
+                {
                     request = Some(cmd);
                 }
             });
@@ -473,6 +482,74 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn freeze_names_show_queue_results_without_changing_paths_or_other_exports() {
+        let (mut doc, _) = arrangement::freeze_names::tests::document();
+        let source = &doc.project.as_ref().unwrap().media[0];
+        let mut job: ExportJob = serde_json::from_value(json!({
+            "id":7, "attempt":1, "state":"completed", "priority":0, "project":doc.file,
+            "revision":2, "source":"keys", "through_master":false, "master_gain":1.,
+            "start":0., "end":16., "sample_rate":48000, "format":"wav", "bit_depth":32,
+            "first_frame":0, "tail_frames":0, "frames":384000, "written":384000,
+            "path":source.path, "consolidation":{
+                "freeze_track":"keys", "clips":["test-clip"], "media_id":source.id,
+                "media_path":source.path, "clip_uid":"keys:clip1", "committed_revision":3
+            }
+        }))
+        .unwrap();
+        let labels = |doc: &Document, job: &ExportJob| {
+            let mut output = Context::default().run_ui(Default::default(), |ui| {
+                let request = Dialog::default().queue(
+                    ui,
+                    doc,
+                    std::slice::from_ref(job),
+                    false,
+                    Color32::RED,
+                );
+                assert!(request.is_none());
+            });
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<HashSet<_>>()
+        };
+        let before = serde_json::to_value(&job).unwrap();
+        let result = labels(&doc, &job);
+        assert!(result.contains("Keys (Frozen).wav"));
+        assert!(!result.iter().any(|label| label.contains("freeze_")));
+        assert_eq!(serde_json::to_value(&job).unwrap(), before);
+        doc.project.as_mut().unwrap().tracks[0].name = "Piano".into();
+        assert!(labels(&doc, &job).contains("Piano (Frozen).wav"));
+
+        job.state = ExportState::Queued;
+        job.consolidation.as_mut().unwrap().clip_uid = None;
+        let (mut pending, _) = arrangement::tests::document();
+        pending.file = doc.file.clone();
+        assert!(labels(&pending, &job).contains("Keys (Frozen).wav"));
+        let mut second = job.clone();
+        second.id += 1;
+        second.source = Some("other".into());
+        second.path = format!("Media/freeze_{:032x}.wav", 2);
+        let selection = second.consolidation.as_mut().unwrap();
+        selection.freeze_track = second.source.clone();
+        selection.media_id = format!("frozen_{:032x}", 2);
+        selection.media_path = second.path.clone();
+        let jobs = [job.clone(), second];
+        let names = arrangement::freeze_names::FreezeNames::exports(&pending, &jobs, false);
+        assert_eq!(names[&7], "Keys (Frozen).wav");
+        assert_eq!(names[&8], "Keys (Frozen) 2.wav");
+        job.path = "Exports/Chosen.wav".into();
+        assert!(labels(&doc, &job).contains("Chosen.wav"));
+        job.path = job.consolidation.as_ref().unwrap().media_path.clone();
+        job.consolidation = None;
+        assert!(labels(&doc, &job).contains(job.path.strip_prefix("Media/").unwrap()));
+    }
 
     fn document() -> Document {
         let tracks: Vec<_> = ["one", "two", "group"]

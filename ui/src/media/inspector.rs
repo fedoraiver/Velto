@@ -1,6 +1,6 @@
 //! Edit a local draft, then send one command. A batch must pass engine preview first.
 use super::edit::{Change, Editor, Preview, Target};
-use crate::{theme::Theme, tr};
+use crate::{arrangement::freeze_names::FreezeNames, theme::Theme, tr};
 use egui::*;
 use serde_json::Value;
 use velto_protocol::{
@@ -47,13 +47,14 @@ impl Editor {
         ));
         let mut submitted = crate::preview::get::<Change>(ui.ctx(), key);
         let r = first.region;
+        let names = FreezeNames::new(project, zh);
         let mut out = None;
         if !batch {
             let source = first.source(project);
             ui.add(
                 Label::new(format!(
                     "{}   [{:.4}, {:.4}) s",
-                    r.source,
+                    names.clip(first.track, &r.source),
                     r.offset_seconds,
                     r.offset_seconds + r.duration_seconds
                 ))
@@ -130,7 +131,7 @@ impl Editor {
         ui.push_id(("media_edit", doc.revision, &first.clip.uid), |ui| {
             draft.choose(ui, project, targets, zh);
             ui.push_id(draft.label(), |ui| {
-                draft.controls(ui, project, targets, zh, f64::from(sensitivity));
+                draft.controls(ui, project, targets, zh, f64::from(sensitivity), &names);
             });
         });
         if before != *draft {
@@ -144,7 +145,7 @@ impl Editor {
                 .max_height(5. * height)
                 .show_rows(ui, height, targets.len(), |ui, rows| {
                     for &target in &targets[rows] {
-                        let summary = draft.summary(target, first, zh);
+                        let summary = draft.summary(target, first, zh, &names);
                         ui.add(
                             Label::new(
                                 RichText::new(format!("{} · {summary}", target.clip.uid)).small(),
@@ -315,7 +316,15 @@ impl Change {
             });
     }
 
-    fn controls(&mut self, ui: &mut Ui, p: &Project, targets: &[Target<'_>], zh: bool, speed: f64) {
+    fn controls(
+        &mut self,
+        ui: &mut Ui,
+        p: &Project,
+        targets: &[Target<'_>],
+        zh: bool,
+        speed: f64,
+        names: &FreezeNames<'_>,
+    ) {
         use Change::*;
         let text = |key: &str| tr(zh, key);
         let first = targets[0];
@@ -437,7 +446,7 @@ impl Change {
                 if let Some(trimmed) = first.trimmed(p, *range) {
                     ui.weak(format!(
                         "{}   [{:.4}, {:.4}) s",
-                        trimmed.source,
+                        names.clip(first.track, &trimmed.source),
                         trimmed.offset_seconds,
                         trimmed.offset_seconds + trimmed.duration_seconds
                     ));
@@ -486,7 +495,13 @@ impl Change {
         }
     }
 
-    fn summary(&self, t: Target<'_>, first: Target<'_>, zh: bool) -> String {
+    fn summary(
+        &self,
+        t: Target<'_>,
+        first: Target<'_>,
+        zh: bool,
+        names: &FreezeNames<'_>,
+    ) -> String {
         use Change::*;
         let r = t.region;
         let e = &r.edits;
@@ -522,7 +537,7 @@ impl Change {
             Duration(n) => format!("{:.4} → {n:.4} s", r.duration_seconds),
             Pitch(n) => format!("{} → {n}", e.pitch_semitones),
             Stretch(n) => format!("{} → {n}", e.stretch_ratio),
-            _ => r.source.clone(),
+            _ => names.clip(t.track, &r.source).to_owned(),
         }
     }
 }
