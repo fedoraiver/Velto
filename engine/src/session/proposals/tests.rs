@@ -464,3 +464,117 @@ fn admin_grant(
     s.connection = connection;
     result
 }
+
+// Exercise managed package review with synthetic documents only. No package,
+// participant store, devices or running session are needed.
+mod package {
+    use super::*;
+
+    fn document(revision: u64, source: String) -> Document {
+        Document {
+            file: "shared.veltopack".into(),
+            revision,
+            project: Some(format::parse_with_id(&source, "temporary").unwrap()),
+            source,
+            error: None,
+        }
+    }
+
+    fn shared() -> Document {
+        document(7, SOURCE.replace("velto 1", "velto 1 id review"))
+    }
+
+    fn proposal(base: &Document, candidate: &str) -> Proposal {
+        Proposal {
+            owner: "inbox".into(),
+            nonce: "receipt".into(),
+            project_id: base.project.as_ref().unwrap().id.clone(),
+            revision: base.revision,
+            original: digest(&base.source),
+            candidate: digest(candidate),
+            actor: "author".into(),
+            title: "Adjust mix".into(),
+            edits: edits(),
+            diff: difference(&base.source, candidate).unwrap(),
+        }
+    }
+
+    #[test]
+    fn clean_views_may_have_different_revisions_but_cannot_supply_private_edits() {
+        let base = shared();
+        let author = document(11, base.source.clone());
+        let mut reviewer = document(19, base.source.clone());
+        reviewer.file = "private-reviewer.velto".into();
+        check_view(&author, false, &base).unwrap();
+        check_view(&reviewer, false, &base).unwrap();
+        let text = base
+            .source
+            .replace("gain -3", "gain -6")
+            .replace("pan 0.1", "pan 0.25");
+        let entry = proposal(&base, &text);
+        entry.check_replay(&base, &text).unwrap();
+        let candidate = package_candidate(&base, text.clone()).unwrap();
+        assert_eq!(candidate.revision, 7);
+        assert_eq!(candidate.file, base.file);
+        assert_eq!(candidate.source, text);
+        assert_eq!(candidate.project.unwrap().id, "review");
+
+        // A resource-only draft is dirty even with identical project text.
+        let private = document(20, base.source.replace("tempo 120", "tempo 92"));
+        for (view, dirty) in [(&reviewer, true), (&private, true), (&private, false)] {
+            let (code, reason) = check_view(view, dirty, &base).unwrap_err();
+            assert_eq!(code, "conflict");
+            assert!(reason.contains("submit_draft"));
+            assert!(!reason.contains("tempo 92"));
+        }
+        assert!(
+            entry
+                .check_replay(&base, &text.replace("tempo 120", "tempo 92"))
+                .is_err()
+        );
+        assert!(entry.check_replay(&private, &text).is_err());
+    }
+
+    #[test]
+    fn freshness_depends_on_the_shared_revision_identity_exact_bytes_and_live_receipt() {
+        let base = shared();
+        let proposal = proposal(&base, &base.source.replace("gain -3", "gain -6"));
+        let id = digest(serde_json::to_vec(&proposal).unwrap());
+        let mut receipts = Receipts::from([id.clone()]);
+        let current =
+            |doc: &Document, bytes: &str| proposal.current(&receipts, &id, doc, &digest(bytes));
+        assert!(current(&base, &base.source));
+        let mut changed = base.clone();
+        changed.revision += 1;
+        assert!(!current(&changed, &base.source));
+        changed.revision = base.revision;
+        changed.project.as_mut().unwrap().id = "other".into();
+        assert!(!current(&changed, &base.source));
+        assert!(!current(&base, &format!("\u{feff}{}", base.source)));
+        assert!(!current(
+            &base,
+            &base.source.replace("tempo 120", "tempo 119")
+        ));
+        receipts.remove(&id);
+        assert!(!proposal.current(&receipts, &id, &base, &proposal.original));
+    }
+
+    #[test]
+    fn a_replayed_preview_still_requires_valid_text_and_the_shared_project_id() {
+        let base = shared();
+        for text in [
+            "invalid".to_owned(),
+            base.source.replace("id review", "id different"),
+            base.source.replace(" id review", ""),
+        ] {
+            let entry = proposal(&base, &text);
+            entry.check_replay(&base, &text).unwrap();
+            assert!(package_candidate(&base, text).is_err());
+        }
+        assert!(package_candidate(&base, base.source.clone()).is_err());
+        let mut broken = base.clone();
+        broken.error = Some("Invalid source".into());
+        assert!(check_view(&broken, false, &base).is_err());
+        assert!(check_view(&base, false, &broken).is_err());
+    }
+}

@@ -71,34 +71,77 @@ fn read(path: &Path, limit: usize) -> Outcome<Option<String>> {
     Ok(Some(text))
 }
 
+fn canonical_file(path: &Path) -> Outcome<PathBuf> {
+    templates::check_destination(path)?;
+    let parent = path.parent().ok_or_else(conflict)?;
+    directory(parent)?;
+    Ok(parent
+        .canonicalize()
+        .map_err(io_error)?
+        .join(path.file_name().ok_or_else(conflict)?))
+}
+
+fn owner(path: &Path, project_id: Option<&str>) -> String {
+    let mut owner = Sha256::new();
+    owner.update(path.as_os_str().as_encoded_bytes());
+    if let Some(id) = project_id {
+        owner.update([0]);
+        owner.update(id.as_bytes());
+    }
+    format!("{:x}", owner.finalize())
+}
+
+#[cfg(test)]
+#[test]
+fn package_inbox_is_bound_to_both_the_outer_path_and_project_identity() {
+    let outer = Path::new("Shared.veltopack");
+    let key = owner(outer, Some("review"));
+    for other in [
+        owner(Path::new("Copy.veltopack"), Some("review")),
+        owner(Path::new("draft/project.velto"), Some("review")),
+        owner(outer, Some("replacement")),
+        owner(outer, None),
+    ] {
+        assert_ne!(key, other);
+    }
+}
+
 fn project(session: &Session) -> Outcome<(String, String)> {
-    session.check(session.doc.revision)?;
-    if session.doc.error.is_some() {
+    let base = session.proposal_base();
+    if base.error.is_some() {
         // A failed reload may still expose the previous project's identity.
         return Err(conflict());
     }
-    let project = session.project()?;
-    templates::check_destination(&session.path)?;
-    let parent = session.path.parent().ok_or_else(conflict)?;
-    directory(parent)?;
-    let path = parent
-        .canonicalize()
-        .map_err(io_error)?
-        .join(session.path.file_name().ok_or_else(conflict)?);
+    let (owner, path) = if let Some(package) = session.proposal_package() {
+        // Never key a shared inbox by a participant's disposable workspace.
+        // With no persisted ID, isolate the inbox to this open package.
+        let project = base.project.as_ref().ok_or_else(conflict)?;
+        let package = canonical_file(package)?;
+        let metadata = package.symlink_metadata().map_err(|_| conflict())?;
+        if !metadata.is_file() || templates::linked(&metadata) {
+            return Err(conflict());
+        }
+        let file = File::open(&package).map_err(|_| conflict())?;
+        access::check_published(&file, &package).map_err(|_| conflict())?;
+        let canonical = package.canonicalize().map_err(|_| conflict())?;
+        access::check_handle(&file, &canonical).map_err(|_| conflict())?;
+        let workspace = session.shared_workspace().ok_or_else(conflict)?;
+        (
+            owner(&canonical, Some(&project.id)),
+            canonical_file(workspace.project())?,
+        )
+    } else {
+        session.check(session.doc.revision)?;
+        let project = session.project()?;
+        let path = canonical_file(&session.path)?;
+        let id = project.id_persisted.then_some(project.id.as_str());
+        (owner(&path, id), path)
+    };
     let source = read(&path, 4 * 1024 * 1024)?.ok_or_else(conflict)?;
-    if source.strip_prefix('\u{feff}').unwrap_or(&source) != session.doc.source {
+    if source.strip_prefix('\u{feff}').unwrap_or(&source) != base.source {
         return Err(conflict());
     }
-
-    // A temporary ID changes on reopen. Keep the history readable by path,
-    // while isolating persisted IDs and distinct files with the same ID.
-    let mut owner = Sha256::new();
-    owner.update(path.as_os_str().as_encoded_bytes());
-    if project.id_persisted {
-        owner.update([0]);
-        owner.update(project.id.as_bytes());
-    }
-    Ok((format!("{:x}", owner.finalize()), digest(source)))
+    Ok((owner, digest(source)))
 }
 
 impl Inbox {
