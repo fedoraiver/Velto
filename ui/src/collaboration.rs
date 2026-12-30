@@ -5,10 +5,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use velto_protocol::Document;
 
+mod draft;
+use draft::Draft;
+
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     #[default]
     Proposals,
+    Draft,
     Changes,
     Mode,
 }
@@ -17,19 +21,31 @@ impl Tab {
     fn query(self) -> &'static str {
         match self {
             Self::Proposals => "list_proposals",
+            Self::Draft => "draft_status",
             Self::Changes => "list_changes",
             Self::Mode => "realtime_status",
         }
     }
 }
 
+#[derive(Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum ProposalKind {
+    #[default]
+    Transaction,
+    Draft,
+}
+
 #[derive(Deserialize)]
 struct Proposal {
+    #[serde(default)]
+    kind: ProposalKind,
     proposal_id: String,
     title: String,
     actor: String,
     project_id: String,
     revision: u64,
+    shared_revision: Option<u64>,
     diff: String,
     edits: Vec<Value>,
     count: usize,
@@ -38,6 +54,24 @@ struct Proposal {
     stale: bool,
     can_accept: Option<bool>,
     can_reject: Option<bool>,
+}
+
+impl Proposal {
+    fn complete(&self) -> bool {
+        self.preview
+            && self.changed
+            && !self.actor.trim().is_empty()
+            && !self.diff.trim().is_empty()
+            && self.count == self.edits.len()
+            && match self.kind {
+                ProposalKind::Transaction => self.count > 0,
+                ProposalKind::Draft => {
+                    self.count == 0
+                        && self.shared_revision.is_some()
+                        && !self.title.trim().is_empty()
+                }
+            }
+    }
 }
 
 fn contains_credential(value: &Value) -> bool {
@@ -95,9 +129,16 @@ pub(crate) struct Collaboration {
     tab: Tab,
     view: View,
     reviewing: Option<String>,
+    draft: Option<Draft>,
 }
 
 impl Collaboration {
+    fn invalidate(&mut self) {
+        self.reviewing = None;
+        self.draft = None;
+        self.view = View::Empty;
+    }
+
     pub(crate) fn sync(&mut self, session_id: Option<&str>) {
         if self.session_id.as_deref() != session_id {
             *self = Self {
@@ -108,10 +149,17 @@ impl Collaboration {
     }
 
     pub(crate) fn response(&mut self, op: &str, reply: &Value) {
-        // Grants can change without advancing the document revision.
-        if self.session_id.is_some() && op == "set_participant" && reply["ok"] == true {
-            self.reviewing = None;
-            self.view = View::Empty;
+        // Access and package state can change without advancing the caller's revision.
+        let invalidates = match op {
+            "set_participant" => self.session_id.is_some(),
+            "save_package" | "keep_draft" | "discard_draft" | "submit_draft"
+            | "resolve_proposal" => {
+                matches!(self.tab, Tab::Draft | Tab::Proposals)
+            }
+            _ => false,
+        };
+        if invalidates && reply["ok"] == true {
+            self.invalidate();
             return;
         }
         if !matches!(&self.view, View::Pending(expected) if expected == op) {
@@ -128,10 +176,19 @@ impl Collaboration {
         }
         let result = &reply["result"];
         self.view = match op {
-            "list_proposals" | "list_changes" if result["revision"] != self.revision => {
+            "draft_status" | "list_proposals" | "list_changes"
+                if result["revision"] != self.revision =>
+            {
+                self.draft = None;
                 Some(View::Failed(
                     "Project revision changed. Refresh to review the latest changes.".into(),
                 ))
+            }
+            "draft_status" => {
+                self.draft = Draft::deserialize(result)
+                    .ok()
+                    .filter(|draft| !draft.actor_id.is_empty());
+                self.draft.as_ref().map(|_| View::Empty)
             }
             "list_proposals" if contains_credential(&result["proposals"]) => None,
             "list_proposals" => Vec::deserialize(&result["proposals"])
@@ -141,7 +198,6 @@ impl Collaboration {
             "realtime_status" | "set_realtime_mode" => {
                 Realtime::deserialize(result).ok().map(View::Mode)
             }
-            // Resolving and undoing invalidate the snapshot, including after a rejection.
             _ => Some(View::Empty),
         }
         .unwrap_or_else(|| View::Failed("Invalid collaboration response.".into()));
@@ -154,6 +210,7 @@ impl Collaboration {
         ui.horizontal_wrapped(|ui| {
             for (tab, label) in [
                 (Tab::Proposals, "Proposals"),
+                (Tab::Draft, "My draft"),
                 (Tab::Changes, "Selective undo"),
                 (Tab::Mode, "Session mode"),
             ] {
@@ -166,10 +223,11 @@ impl Collaboration {
         {
             self.file.clone_from(&doc.file);
             self.revision = doc.revision;
-            self.view = View::Empty;
-            self.reviewing = None;
+            self.invalidate();
         }
         let request = match &self.view {
+            // Load the caller's identity before matching pending submissions.
+            View::Empty if self.draft.is_some() => Some(json!({"op":"list_proposals"})),
             View::Empty => Some(json!({"op":self.tab.query()})),
             View::Pending(_) => {
                 ui.weak(t("Waiting for a response…"));
@@ -177,20 +235,26 @@ impl Collaboration {
             }
             View::Failed(message) => {
                 ui.colored_label(ui.visuals().error_fg_color, t(message));
-                None
+                self.draft.as_mut()?.show(ui, doc, zh, None)
             }
-            View::Proposals(rows) => proposals(
-                ui,
-                doc,
-                zh,
-                rows,
-                &mut self.reviewing,
-                self.session_id.is_some(),
-            ),
+            View::Proposals(rows) => match &mut self.draft {
+                Some(draft) => draft.show(ui, doc, zh, Some(rows)),
+                None => proposals(
+                    ui,
+                    doc,
+                    zh,
+                    rows,
+                    &mut self.reviewing,
+                    self.session_id.is_some(),
+                ),
+            },
             View::Changes(rows) => changes(ui, doc, zh, rows),
             View::Mode(status) => status.show(ui, zh),
         }?;
         self.reviewing = None;
+        if request["op"] != "list_proposals" {
+            self.draft = None;
+        }
         self.view = View::Pending(request["op"].as_str()?.to_owned());
         Some(request)
     }
@@ -212,19 +276,27 @@ fn proposals(
     for row in rows {
         ui.push_id(&row.proposal_id, |ui| {
             ui.strong(&row.title);
-            ui.label(format!(
-                "{} · r{} · {} ({})",
-                row.actor,
-                row.revision,
-                t("Edits"),
-                row.count
-            ));
+            let draft = row.kind == ProposalKind::Draft;
+            if draft {
+                ui.label(format!("{} · {}", row.actor, t("Draft proposal")));
+                if let Some(shared) = row.shared_revision {
+                    ui.label(format!("{} · r{shared}", t("Shared revision")));
+                }
+            } else {
+                ui.label(format!(
+                    "{} · r{} · {} ({})",
+                    row.actor,
+                    row.revision,
+                    t("Edits"),
+                    row.count
+                ));
+            }
             let current = !row.stale
                 && row.revision == doc.revision
                 && doc.error.is_none()
                 && doc.project.as_ref().is_some_and(|p| p.id == row.project_id);
-            let can_reject = row.can_reject.unwrap_or(!managed);
-            let can_accept = row.can_accept.unwrap_or(!managed);
+            let can_reject = row.can_reject.unwrap_or(!managed && !draft);
+            let can_accept = row.can_accept.unwrap_or(!managed && !draft);
             if !current {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
@@ -249,22 +321,18 @@ fn proposals(
                 .show(ui, |ui| {
                     ui.monospace(&row.diff);
                 });
-            ui.collapsing(t("Edit commands"), |ui| {
-                for edit in &row.edits {
-                    ui.monospace(edit.to_string());
-                }
-            });
-            let complete = row.preview
-                && row.changed
-                && !row.actor.is_empty()
-                && !row.diff.is_empty()
-                && row.count > 0
-                && row.count == row.edits.len();
+            if !draft {
+                ui.collapsing(t("Edit commands"), |ui| {
+                    for edit in &row.edits {
+                        ui.monospace(edit.to_string());
+                    }
+                });
+            }
             ui.horizontal_wrapped(|ui| {
                 for (accept, label) in [(true, "Accept proposal"), (false, "Reject proposal")] {
                     let enabled = !row.proposal_id.is_empty()
                         && if accept {
-                            current && complete && can_accept
+                            current && row.complete() && can_accept
                         } else {
                             can_reject
                         };
@@ -381,6 +449,8 @@ mod tests {
     use super::*;
     use crate::preferences::click_input;
     use egui::Context;
+
+    mod drafts;
 
     struct Page {
         ctx: Context,
