@@ -194,7 +194,7 @@ impl View {
         next
     }
 
-    pub fn command(self, command: Command, selection: Option<Rect>, bounds: Option<Rect>) -> Self {
+    pub fn command(self, command: Command, selection: Option<Rect>) -> Self {
         use Command::*;
         let center = Vec2::splat(0.5);
         let step = 1.4;
@@ -205,16 +205,13 @@ impl View {
             OutX => self.zoom(vec2(1. / step, 1.), center),
             InY => self.zoom(vec2(1., step), center),
             OutY => self.zoom(vec2(1., 1. / step), center),
-            Fit if self.kind != Kind::Font => match bounds {
-                Some(rect) => self.frame(rect, 1. - 2. * MARGIN),
-                None => self.frame(
-                    Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        vec2(self.axes[0].total, self.axes[1].total),
-                    ),
-                    1.,
+            Fit if self.kind != Kind::Font => self.frame(
+                Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(self.axes[0].total, self.axes[1].total),
                 ),
-            },
+                1.,
+            ),
             Selection => selection.map_or(self, |r| self.frame(r, 1. - 2. * MARGIN)),
             Fit | Reset => self.reset(None),
             ResetX => self.reset(Some(0)),

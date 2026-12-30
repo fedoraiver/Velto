@@ -64,12 +64,6 @@ pub(crate) fn queue(ctx: &Context, panel: &str, command: Command) {
     ctx.request_repaint();
 }
 
-/// Supply real object bounds before navigate when the scrollable plane
-/// includes virtual space around the objects. Consumed by the next call.
-pub(crate) fn fit_bounds(ctx: &Context, id: Id, rect: Rect) {
-    ctx.data_mut(|d| d.insert_temp(id.with("zoom-bounds"), Some(rect)));
-}
-
 #[derive(Clone, Copy)]
 struct Motion {
     from: View,
@@ -119,14 +113,14 @@ impl Capture {
                 } else {
                     Command::ResetY
                 };
-                view = view.command(cmd, None, None);
+                view = view.command(cmd, None);
             }
             Hit::Track(i) if self.button == PointerButton::Primary => {
                 let bar = Bar::new(self.body, i, view.axes[i]);
                 view.axes[i].pan(bar.jump(self.origin));
             }
             Hit::Corner(command) if self.button == PointerButton::Primary => {
-                view = view.command(command, None, None);
+                view = view.command(command, None);
             }
             _ => {}
         }
@@ -230,9 +224,6 @@ pub(crate) fn navigate(
 ) -> bool {
     let ctx = ui.ctx();
     let state_id = id.with("zoom-input");
-    let bounds = ctx
-        .data_mut(|d| d.remove_temp::<Option<Rect>>(id.with("zoom-bounds")))
-        .flatten();
     if !body.is_positive() || !body.is_finite() || !ui.is_visible() || ui.is_sizing_pass() {
         return false;
     }
@@ -352,7 +343,7 @@ pub(crate) fn navigate(
             .data_mut(|d| d.remove_temp::<Vec<Command>>(commands(panel)))
             .unwrap_or_default();
         for command in pending {
-            goal = goal.command(command, selection, bounds);
+            goal = goal.command(command, selection);
             owned = true;
         }
         if !released

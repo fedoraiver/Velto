@@ -83,7 +83,7 @@ fn moving_the_wheel_anchor_retargets_from_the_painted_content() {
 #[test]
 fn pan_converts_points_per_axis_and_does_not_snap_blank_margins() {
     let size = vec2(300., 100.);
-    let v = view(Kind::Axes).command(Command::Reset, None, None);
+    let v = view(Kind::Axes).command(Command::Reset, None);
     let moved = v.pan(vec2(120., -20.), size);
     near(moved.axes[0].offset, 45.);
     near(moved.axes[1].offset, 6.);
@@ -93,7 +93,7 @@ fn pan_converts_points_per_axis_and_does_not_snap_blank_margins() {
     let margin = edge.grip(0, false, 40.);
     near(margin.axes[0].offset, 50.);
     near(margin.pan(vec2(-10., 0.), size).axes[0].offset, 47.);
-    let wide = view(Kind::Axes).command(Command::OutX, None, None);
+    let wide = view(Kind::Axes).command(Command::OutX, None);
     near(wide.axes[0].offset, -20.);
     near(wide.pan(vec2(-500., 0.), size).axes[0].offset, -40.);
     near(wide.pan(vec2(500., 0.), size).axes[0].offset, 0.);
@@ -103,13 +103,13 @@ fn pan_converts_points_per_axis_and_does_not_snap_blank_margins() {
 fn selection_fits_both_dimensions_and_uniform_uses_the_limiting_axis() {
     let selection = Rect::from_min_max(pos2(12., 4.), pos2(21., 22.));
     let v = view(Kind::Axes);
-    let selected = v.command(Command::Selection, Some(selection), None);
+    let selected = v.command(Command::Selection, Some(selection));
     near(selected.axes[0].visible, 10.);
     near(selected.axes[1].visible, 20.);
-    assert_eq!(v.command(Command::Selection, None, None), v);
-    assert_eq!(v.command(Command::Selection, Some(Rect::NOTHING), None), v);
+    assert_eq!(v.command(Command::Selection, None), v);
+    assert_eq!(v.command(Command::Selection, Some(Rect::NOTHING)), v);
     let canvas = view(Kind::Uniform);
-    let framed = canvas.command(Command::Fit, None, Some(selection));
+    let framed = canvas.command(Command::Selection, Some(selection));
     uniform(framed);
     near(framed.axes[0].visible, 50.);
     near(framed.axes[1].visible, 20.);
@@ -117,7 +117,7 @@ fn selection_fits_both_dimensions_and_uniform_uses_the_limiting_axis() {
         near(at(framed.axes[i], 0.5), selection.center()[i]);
         near(at(selected.axes[i], 0.5), selection.center()[i]);
     }
-    assert_eq!(framed.command(Command::Fit, None, None), canvas);
+    assert_eq!(framed.command(Command::Fit, None), canvas);
     let mut limited = axis(40.);
     limited.min_visible = 15.;
     let small = View::new(axis(100.), limited, Kind::Uniform)
@@ -132,7 +132,7 @@ fn a_thin_graph_can_fit_then_zoom_out_without_stretching_the_short_axis() {
     let mut x = axis(100.);
     x.total = 10000.;
     let canvas = View::new(x, axis(40.), Kind::Uniform).unwrap();
-    let fit = canvas.command(Command::Fit, None, None);
+    let fit = canvas.command(Command::Fit, None);
     uniform(fit);
     near(fit.axes[0].visible, x.total);
     near(fit.axes[1].visible, 4000.);
@@ -200,6 +200,7 @@ struct Harness {
     time: f64,
     covered: bool,
     percent: Option<String>,
+    selection: Option<Rect>,
 }
 
 impl Harness {
@@ -217,6 +218,7 @@ impl Harness {
             time: 0.,
             covered: false,
             percent: None,
+            selection: None,
         };
         h.desktop.theme.base.interface_animations = false;
         h.frame(vec![]);
@@ -259,7 +261,7 @@ impl Harness {
                 x,
                 y,
                 self.view.kind,
-                None,
+                self.selection,
                 &self.desktop.theme.base,
             );
             ui.painter()
@@ -358,8 +360,8 @@ fn corner_and_real_object_fit_share_the_uniform_transform() {
     uniform(h.view);
     assert_eq!(h.percent.as_deref(), Some("70%"));
     let real = Rect::from_min_max(pos2(12., 4.), pos2(21., 22.));
-    fit_bounds(&h.ctx, Id::new(h.panel), real);
-    queue(&h.ctx, h.panel, Command::Fit);
+    h.selection = Some(real);
+    queue(&h.ctx, h.panel, Command::Selection);
     assert!(h.frame(vec![]));
     near(at(h.view.axes[0], 0.5), real.center().x);
     near(at(h.view.axes[1], 0.5), real.center().y);
