@@ -230,7 +230,10 @@ fn old_preferences_default_to_half_a_second_and_custom_duration_reopens() {
     assert_eq!(wire["keys"], json!([]));
     assert_eq!(Desktop::load(wire).unwrap().notification_seconds, 1.5);
     for (input, expected) in [
-        (-2., 0.1),
+        (-2., 0.),
+        (0., 0.),
+        (0.04, 0.),
+        (0.05, 0.1),
         (0.1, 0.1),
         (0.32, 0.3),
         (2., 2.),
@@ -240,6 +243,137 @@ fn old_preferences_default_to_half_a_second_and_custom_duration_reopens() {
         let d = Desktop::load(json!({"notification_seconds":input})).unwrap();
         assert_eq!(d.notification_seconds, expected);
     }
+}
+
+#[test]
+fn zero_duration_can_be_set_in_preferences_and_reopened() {
+    let mut s = Studio::default();
+    s.settings.open = true;
+    s.saved = Some(s.desktop.clone());
+    let ctx = Context::default();
+    let mut frame = |events| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1024., 768.))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let request = s.settings.draw(
+                ui.ctx(),
+                &mut s.desktop,
+                &mut s.extensions,
+                &s.state,
+                None,
+                true,
+            );
+            assert!(request.is_none());
+        });
+        output.textures_delta.clear();
+        output
+    };
+    for _ in 0..4 {
+        frame(vec![]);
+    }
+    let output = frame(vec![]);
+    let label = |value: &str| {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            Shape::Text(text) if text.galley.text() == value => {
+                Some(text.pos + text.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
+    assert!(label("Set to 0 to hide message bubbles.").is_some());
+    let start = label("0.5").unwrap();
+    let end = start - vec2(30., 0.);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(vec![Event::PointerMoved(start), button(start, true)]);
+    frame(vec![Event::PointerMoved(end)]);
+    frame(vec![button(end, false)]);
+    assert_eq!(s.desktop.notification_seconds, 0.);
+    assert!(s.can_save());
+    let wire = serde_json::to_value(&s.desktop).unwrap();
+    assert_eq!(wire["notification_seconds"], 0.);
+    assert_eq!(Desktop::load(wire).unwrap().notification_seconds, 0.);
+}
+
+#[test]
+fn zero_duration_clears_every_window_without_a_flash_or_repaint() {
+    let root = Origin::default();
+    let detached = Origin {
+        viewport: Panel::Piano.viewport(),
+        pointer: None,
+    };
+    for first in [root, detached] {
+        let mut n = Notifications::default();
+        let now = Instant::now();
+        for window in [detached, root] {
+            n.post("Visible", false, Some(window));
+            n.advance(window, true, now, DEFAULT);
+        }
+        assert_eq!(n.visible.len(), 2);
+        n.post("Pending main", false, Some(root));
+        n.post("Pending detached", true, Some(detached));
+
+        let ctx = Context::default();
+        let mut input = RawInput {
+            viewport_id: first.viewport,
+            focused: true,
+            ..Default::default()
+        };
+        input.viewports.entry(first.viewport).or_default();
+        // Let egui finish its startup repaints before measuring the disabled frame.
+        for _ in 0..3 {
+            ctx.run_ui(input.clone(), |_| {})
+                .drop_without_applying_deltas();
+        }
+        let mut output = ctx.run_ui(input, |ui| {
+            let here = Origin::capture(ui.ctx());
+            assert_eq!(here.viewport, first.viewport);
+            assert!(!ui.ctx().has_requested_repaint());
+            n.paint(ui.ctx(), here, &theme::Theme::default(), 0., 24.);
+            assert!(!ui.ctx().has_requested_repaint());
+        });
+        output.textures_delta.clear();
+        assert!(output.shapes.is_empty());
+        assert!(n.visible.is_empty() && n.pending.is_empty());
+        assert_eq!(n.history.len(), 4);
+
+        // A reply can arrive after painting and before the setting changes back.
+        n.post("While disabled", true, Some(first));
+        assert!(n.pending.is_empty());
+        for window in [detached, root] {
+            n.advance(window, true, now, DEFAULT);
+        }
+        assert!(n.visible.is_empty());
+        assert_eq!(n.history[0].text, "While disabled");
+        n.post("New", false, Some(first));
+        n.advance(first, true, now, DEFAULT);
+        assert_eq!(n.visible[&first.viewport].message.text, "New");
+    }
+}
+
+#[test]
+fn zero_duration_keeps_diagnostics_and_deduplicates_only_the_current_batch() {
+    let mut n = Notifications::default();
+    let now = Instant::now();
+    let error = "Settings write failed".to_owned();
+    n.advance(Origin::default(), true, now, Duration::ZERO);
+    n.post(&error, true, None);
+    n.diagnostic(Diagnostic::Settings, Some(&error));
+    assert_eq!(n.history.len(), 1);
+    assert!(n.history[0].warning);
+    assert_eq!(n.current[&Diagnostic::Settings], error);
+    n.advance(Origin::default(), true, now, Duration::ZERO);
+    n.diagnostic(Diagnostic::Settings, None);
+    n.diagnostic(Diagnostic::Settings, Some(&error));
+    assert_eq!(n.history.len(), 2);
+    assert!(n.pending.is_empty() && n.visible.is_empty());
 }
 
 #[test]

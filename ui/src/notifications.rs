@@ -59,6 +59,9 @@ pub(super) struct Notifications {
     empty_history: Option<u64>,
     history: VecDeque<Message>,
     open: bool,
+    // While bubbles are off, count this batch's history entries for diagnostic
+    // deduplication without queuing copies for a later frame.
+    muted_posts: Option<usize>,
     pending: Vec<(Option<Origin>, Message)>,
     visible: HashMap<ViewportId, Bubble>,
 }
@@ -95,9 +98,13 @@ impl Notifications {
             text: text.to_owned(),
             warning,
         };
-        self.history.push_front(message.clone());
+        if let Some(count) = &mut self.muted_posts {
+            *count += 1;
+        } else {
+            self.pending.push((origin, message.clone()));
+        }
+        self.history.push_front(message);
         self.history.truncate(HISTORY);
-        self.pending.push((origin, message));
     }
 
     fn diagnostic(&mut self, source: Diagnostic, error: Option<&String>) {
@@ -107,7 +114,11 @@ impl Notifications {
         if let Some(text) = error {
             self.current.insert(source, text.clone());
             // A failed settings write can also arrive as a command error in this batch.
-            if !self.pending.iter().any(|(_, m)| m.text == *text) {
+            let reported = match self.muted_posts {
+                Some(count) => self.history.iter().take(count).any(|m| m.text == *text),
+                None => self.pending.iter().any(|(_, m)| m.text == *text),
+            };
+            if !reported {
                 self.post(text, true, None);
             }
         } else {
@@ -204,6 +215,13 @@ impl Notifications {
     // Immediate children run first. The root collects unclaimed events, including
     // replies to a window that has since been docked or closed.
     fn advance(&mut self, here: Origin, focused: bool, now: Instant, duration: Duration) {
+        if duration.is_zero() {
+            self.muted_posts = Some(0);
+            self.pending.clear();
+            self.visible.clear();
+            return;
+        }
+        self.muted_posts = None;
         let root = here.viewport == ViewportId::ROOT;
         self.visible.retain(|_, b| b.expires > now);
         let mut next: Option<Bubble> = None;

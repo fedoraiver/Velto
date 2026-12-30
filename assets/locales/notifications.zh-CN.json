@@ -1,5 +1,6 @@
 {
   "Notification duration (seconds)": "消息显示时长（秒）",
+  "Set to 0 to hide message bubbles.": "设为 0 可关闭消息气泡。",
   "Messages": "消息",
   "Current diagnostics": "当前诊断",
   "Recent messages": "最近消息",

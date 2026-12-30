@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use velto_protocol::BackupSettings;
 use velto_protocol::time_snap::SnapMode;
 
-const NOTIFICATION_SECONDS: std::ops::RangeInclusive<f32> = 0.1..=5.;
+const NOTIFICATION_SECONDS: std::ops::RangeInclusive<f32> = 0.0..=5.;
 
 fn notification_duration(seconds: f32) -> f32 {
     let bounded = seconds.clamp(*NOTIFICATION_SECONDS.start(), *NOTIFICATION_SECONDS.end());
@@ -581,7 +581,7 @@ impl Preferences {
                                 }
                             }
                         });
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(t("Notification duration (seconds)"));
                             if ui.add(DragValue::new(&mut d.notification_seconds)
                                 .speed(0.1)
@@ -589,6 +589,7 @@ impl Preferences {
                                 .range(NOTIFICATION_SECONDS)).changed() {
                                 d.notification_seconds = notification_duration(d.notification_seconds);
                             }
+                            ui.weak(t("Set to 0 to hide message bubbles."));
                         });
                         ui.separator();
                         ui.label(t("Local settings file"));
