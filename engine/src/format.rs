@@ -8,6 +8,7 @@ use crate::model::media::Region;
 use crate::model::parameters::{Curve, Parameter, Point};
 use crate::model::plugins::{PluginDevice, PluginFormat};
 use crate::model::routing::{Insert, MAX_INSERT_FRAMES, MAX_INSERTS, MAX_SENDS, SendRoute, Tap};
+use crate::model::source::{self, Diagnostic};
 use crate::model::{BeatRange, Clip, Note, Project, Sound, Track};
 use crate::plugin_state::{Index, StateRef};
 use std::collections::{HashMap, HashSet};
@@ -52,7 +53,7 @@ impl<'a> Reader<'a> {
         }
         for line in self.lines.by_ref() {
             self.at += 1;
-            if line.len() > 16 * 1024 {
+            if line.len() > source::MAX_LINE {
                 return Err("Line exceeds 16 KiB.".into());
             }
             self.rest = line.trim_start();
@@ -64,8 +65,7 @@ impl<'a> Reader<'a> {
     }
 
     fn word(&mut self, label: &str) -> Parsed<&'a str> {
-        let token = self.rest.split_whitespace().next().unwrap_or("");
-        let word = token.split("//").next().unwrap_or("");
+        let word = source::word(self.rest);
         if word.is_empty() || word.contains('"') {
             return Err(format!(
                 "Expected {label}. Check the spacing and double quotes."
@@ -86,40 +86,11 @@ impl<'a> Reader<'a> {
     }
 
     fn text(&mut self) -> Parsed<String> {
-        let mut chars = self
-            .rest
-            .strip_prefix('"')
-            .ok_or("Enclose the text in double quotes.")?
-            .chars();
         let mut text = String::new();
-        while let Some(c) = chars.next() {
-            match c {
-                '"' => {
-                    if text.trim().is_empty() {
-                        return Err("Text cannot be empty.".into());
-                    }
-                    let tail = chars.as_str();
-                    if !tail.is_empty()
-                        && !tail.starts_with("//")
-                        && !tail.starts_with(char::is_whitespace)
-                    {
-                        return Err(
-                            "Add a space between the closing quote and the next argument.".into(),
-                        );
-                    }
-                    self.rest = tail.trim_start();
-                    return Ok(text);
-                }
-                '\\' => match chars.next() {
-                    Some(c @ ('\\' | '"')) => text.push(c),
-                    _ => {
-                        return Err("Only double quotes and backslashes can be escaped.".into());
-                    }
-                },
-                c => text.push(c),
-            }
-        }
-        Err("Missing closing double quote.".into())
+        let (raw, valid) = source::quoted(self.rest, |c| text.push(c));
+        valid?;
+        self.rest = self.rest[raw.len()..].trim_start();
+        Ok(text)
     }
 
     fn number<T: FromStr + PartialOrd + std::fmt::Display>(
@@ -1010,8 +981,19 @@ pub(crate) fn parse_with_states(source: &str) -> Parsed<(Project, Index)> {
 }
 
 pub(crate) fn parse_document(source: &str, temporary_id: &str) -> Parsed<(Project, Index)> {
-    if source.len() > 4 * 1024 * 1024 {
-        return Err("Line 1: Project file exceeds 4 MiB.".into());
+    parse_detailed(source, temporary_id)
+        .map_err(|(line, message)| format!("Line {line}: {message}"))
+}
+
+pub(crate) fn diagnostic(source: &str) -> Option<Diagnostic> {
+    parse_detailed(source, "draft")
+        .err()
+        .map(|(line, message)| Diagnostic::new(source, line, message))
+}
+
+fn parse_detailed(source: &str, temporary_id: &str) -> Result<(Project, Index), (usize, String)> {
+    if source.len() > source::MAX_BYTES {
+        return Err((1, "Project file exceeds 4 MiB.".into()));
     }
     let mut r = Reader {
         lines: source.strip_prefix('\u{feff}').unwrap_or(source).lines(),
@@ -1019,8 +1001,8 @@ pub(crate) fn parse_document(source: &str, temporary_id: &str) -> Parsed<(Projec
         rest: "",
     };
     let mut states = Index::new();
-    let project = read(&mut r, temporary_id, &mut states)
-        .map_err(|message| format!("Line {}: {message}", r.at.max(1)))?;
+    let project =
+        read(&mut r, temporary_id, &mut states).map_err(|message| (r.at.max(1), message))?;
     Ok((project, states))
 }
 

@@ -426,6 +426,7 @@ impl Session {
                             | "edit_time_map"
                             | "set_key_map"
                             | "validate"
+                            | "source_language"
                             | "undo"
                             | "redo"
                             | "apply"

@@ -60,6 +60,8 @@ mod realtime;
 mod recording;
 #[path = "session/resources.rs"]
 mod resources;
+#[path = "session/source_language.rs"]
+mod source_language;
 #[path = "templates.rs"]
 mod templates;
 #[path = "session/time_map.rs"]
@@ -1271,6 +1273,14 @@ impl Session {
                 return Ok(result);
             }
             Status {} => (),
+            SourceLanguage {
+                method,
+                source,
+                version,
+                offset,
+            } => {
+                return source_language::request(method, source.as_deref(), version, offset);
+            }
             Validate { source } => {
                 let p = format::parse(&source).map_err(invalid)?;
                 return Ok(json!({"valid":true,"tracks":p.tracks.len(),"bars":p.bars}));

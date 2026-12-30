@@ -1,0 +1,14 @@
+{
+    "Source syntax": "源码语法",
+    "Keywords": "关键字",
+    "Identifiers": "标识符",
+    "Numbers and pitches": "数值和音高",
+    "Quoted text": "引号文本",
+    "Source comments": "源码注释",
+    "Complete": "补全",
+    "No suggestions at the caret": "当前光标处没有补全建议",
+    "Declaration line": "声明所在行",
+    "Live analysis paused for large drafts. Use Validate.": "大篇幅草稿已暂停实时分析，请使用“校验”。",
+    "Live diagnostics unavailable": "实时诊断不可用",
+    "Jump to diagnostic": "跳转到诊断所在行"
+}

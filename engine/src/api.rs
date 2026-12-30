@@ -127,6 +127,22 @@ pub enum Command {
     #[schemars(description = "Validate Velto 1 source text without writing to disk.")]
     Validate { source: String },
     #[schemars(
+        description = "Read-only Velto 1 assistance. initialize lists limits. For open, change or diagnostics supply a full source snapshot and a client version to receive the first parser diagnostic. completion and hover also require a zero-based UTF-8 byte offset. Stateless, no file access or undo."
+    )]
+    SourceLanguage {
+        method: crate::model::source::Method,
+        #[schemars(description = "Whole draft text, up to 4 MiB. Omit for initialize.")]
+        source: Option<String>,
+        #[schemars(
+            description = "Client snapshot number echoed unchanged, independent of project revision."
+        )]
+        version: Option<u64>,
+        #[schemars(
+            description = "Byte offset at a UTF-8 boundary, including the BOM and original line endings."
+        )]
+        offset: Option<usize>,
+    },
+    #[schemars(
         description = "Replace the entire project with Velto 1 source text. Save only if the text is valid and the revision matches."
     )]
     Apply { revision: u64, source: String },

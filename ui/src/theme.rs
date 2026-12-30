@@ -110,6 +110,16 @@ pub struct Semantic {
     pub error: Option<Color32>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SourceSyntax {
+    pub keyword: Option<Color32>,
+    pub identifier: Option<Color32>,
+    pub number: Option<Color32>,
+    pub string: Option<Color32>,
+    pub comment: Option<Color32>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Component {
     Controls,
@@ -183,6 +193,7 @@ pub struct Theme {
     pub disabled_alpha: f32,
     pub typography: Typography,
     pub semantic: Semantic,
+    pub source_syntax: SourceSyntax,
     pub components: Components,
     pub canvas: CanvasStyle,
 }
@@ -213,12 +224,24 @@ impl Default for Theme {
             disabled_alpha: 0.55,
             typography: Typography::default(),
             semantic: Semantic::default(),
+            source_syntax: SourceSyntax::default(),
             components: Components::default(),
             canvas: CanvasStyle::default(),
         }
     }
 }
 impl Theme {
+    pub fn source_color(&self, kind: velto_protocol::source::Kind) -> Color32 {
+        use velto_protocol::source::Kind;
+        match kind {
+            Kind::Keyword => self.source_syntax.keyword.unwrap_or(self.accent),
+            Kind::Identifier => self.source_syntax.identifier.unwrap_or(self.text),
+            Kind::Number => self.source_syntax.number.unwrap_or(self.warning),
+            Kind::String => self.source_syntax.string.unwrap_or(self.success),
+            Kind::Comment => self.source_syntax.comment.unwrap_or(self.muted),
+        }
+    }
+
     pub fn normalize(&mut self) {
         self.canvas.normalize();
         self.zoom_percent = self

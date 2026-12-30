@@ -106,6 +106,7 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "undo"
                 | "redo"
                 | "validate"
+                | "source_language"
                 | "get"
                 | "source"
                 | "status"

@@ -38,6 +38,7 @@ pub enum Event {
     Wrapper(u64, Value),
     MediaPeaks(Instant, Option<PeakPage>),
     Resources(u64, Value),
+    SourceLanguage(u64, Value),
     PluginParameters(Instant, Value),
     PluginStatus(Option<u64>, String, Value),
     DeskSaved(Value),
@@ -57,6 +58,7 @@ enum Destination {
     Wrapper(u64),
     MediaPeaks(Instant),
     Resources(u64),
+    SourceLanguage(u64),
     PluginParameters(Instant),
     PluginStatus(Option<u64>),
     MidiRead(Instant),
@@ -122,6 +124,11 @@ impl Remote {
         self.tx
             .try_send((request, Destination::Resources(ticket)))
             .map_err(|_| "Request queue unavailable".to_string())
+    }
+    pub fn source_language(&self, version: u64, request: Value) -> Result<(), String> {
+        self.tx
+            .try_send((request, Destination::SourceLanguage(version)))
+            .map_err(|_| "Request queue unavailable".to_owned())
     }
     pub fn plugin_parameters(&self, ticket: Instant, request: Value) -> Result<(), String> {
         self.tx
@@ -390,6 +397,9 @@ fn run_connection(
                         serde_json::from_value(response["result"].take()).ok(),
                     ),
                     Destination::Resources(ticket) => Event::Resources(ticket, response),
+                    Destination::SourceLanguage(version) => {
+                        Event::SourceLanguage(version, response)
+                    }
                     Destination::PluginParameters(ticket) => {
                         Event::PluginParameters(ticket, response)
                     }

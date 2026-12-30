@@ -75,6 +75,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/freeze.zh-CN.json"),
             include_str!("../../assets/locales/theme.zh-CN.json"),
             include_str!("../../assets/locales/editor.zh-CN.json"),
+            include_str!("../../assets/locales/source-language.zh-CN.json"),
             include_str!("../../assets/locales/canvas.zh-CN.json"),
             include_str!("../../assets/locales/key-map.zh-CN.json"),
             include_str!("../../assets/locales/curves.zh-CN.json"),
@@ -273,6 +274,11 @@ impl eframe::App for Application {
             {
                 s.clip_editor.fail(e);
             }
+            if let Some((version, cmd)) = s.draft.language_request()
+                && self.remote.source_language(version, cmd).is_err()
+            {
+                s.draft.language_retry();
+            }
             if let Some((ticket, cmd)) = s.resources.take_request()
                 && let Err(e) = self.remote.resources(ticket, cmd)
             {
@@ -426,6 +432,7 @@ impl Studio {
                 Event::MidiPortReply(reply) => self.settings.ports.port_reply(reply),
                 Event::MidiRead(at, reply) => self.controller.receive(at, reply),
                 Event::Offline(msg) => {
+                    self.draft.language_retry();
                     self.engine_build = None;
                     self.canvas.waveforms = Default::default();
                     self.collection.disconnect();
@@ -512,6 +519,7 @@ impl Studio {
                         );
                     }
                 }
+                Event::SourceLanguage(version, reply) => self.draft.language_reply(version, reply),
                 Event::Resources(ticket, reply) => self.resources.receive(ticket, reply),
                 Event::PluginParameters(ticket, reply) => {
                     self.settings.plugins.parameters.receive(ticket, reply)

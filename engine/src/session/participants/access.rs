@@ -42,6 +42,7 @@ impl Participant {
             | FollowSelection { .. }
             | RealtimeStatus {}
             | Validate { .. }
+            | SourceLanguage { .. }
             | PreviewCurveTransform { .. }
             | SampleCurve(_) => Ok(()),
             // Play is handled separately because it may open an output.

@@ -9,6 +9,7 @@ use egui::*;
 enum Section {
     #[default]
     Palette,
+    Source,
     Type,
     Geometry,
     Canvas,
@@ -108,7 +109,9 @@ impl Editor {
         } else {
             t("Mixer")
         };
-        if self.section == Section::Canvas {
+        if self.section == Section::Source {
+            crate::editor::source_preview(ui, &preview);
+        } else if self.section == Section::Canvas {
             preview_canvas(ui, &preview);
         } else if self.section != Section::Cursors {
             preview_strip(ui, &preview, zh, title);
@@ -116,6 +119,7 @@ impl Editor {
         ui.horizontal_wrapped(|ui| {
             for (id, name) in [
                 (Section::Palette, "Palette"),
+                (Section::Source, "Source syntax"),
                 (Section::Type, "Type"),
                 (Section::Geometry, "Sizing"),
                 (Section::Canvas, "Canvas"),
@@ -150,6 +154,19 @@ impl Editor {
                             }
                         }
                     });
+            }
+            Section::Source => {
+                inherit_hint(ui, zh);
+                let syntax = &mut v.source_syntax;
+                for (label, value, fallback) in [
+                    ("Keywords", &mut syntax.keyword, v.accent),
+                    ("Identifiers", &mut syntax.identifier, v.text),
+                    ("Numbers and pitches", &mut syntax.number, v.warning),
+                    ("Quoted text", &mut syntax.string, v.success),
+                    ("Source comments", &mut syntax.comment, v.muted),
+                ] {
+                    color(ui, t(label), value, fallback);
+                }
             }
             Section::Type => {
                 ui.add(Slider::new(&mut v.font, 10.0..=20.).text(t("Font size")));

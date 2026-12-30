@@ -17,6 +17,7 @@ pub mod parameters;
 pub mod plugins;
 pub mod quantize;
 pub mod routing;
+pub mod source;
 pub use routing::Routing;
 pub mod time_map;
 pub mod time_snap;

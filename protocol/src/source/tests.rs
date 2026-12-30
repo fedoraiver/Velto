@@ -1,0 +1,88 @@
+use super::*;
+
+#[test]
+fn spans_keep_utf8_comments_escapes_and_recover_on_the_next_line() {
+    use Kind::*;
+    let text = concat!(
+        "\u{feff}title \"É // 🎹 \\\"end\\\" \\\\ pad\"//keep\r\n",
+        "track tempo \"unfinished // still quoted\r\n",
+        "  note 1:2.5 F#3+A3 .25 96 id id//tail\r\n",
+        "  gain -3.5\nend\n",
+    );
+    let spans: Vec<_> = tokens(text)
+        .map(|t| (t.kind, &text[t.start..t.end]))
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            (Keyword, "title"),
+            (String, "\"É // 🎹 \\\"end\\\" \\\\ pad\""),
+            (Comment, "//keep"),
+            (Keyword, "track"),
+            (Identifier, "tempo"),
+            (String, "\"unfinished // still quoted"),
+            (Keyword, "note"),
+            (Number, "1:2.5"),
+            (Number, "F#3+A3"),
+            (Number, ".25"),
+            (Number, "96"),
+            (Keyword, "id"),
+            (Identifier, "id"),
+            (Comment, "//tail"),
+            (Keyword, "gain"),
+            (Number, "-3.5"),
+            (Keyword, "end"),
+        ]
+    );
+    let mut decoded = std::string::String::new();
+    let (raw, result) = quoted(spans[1].1, |c| decoded.push(c));
+    assert_eq!(raw, spans[1].1);
+    assert_eq!(result, Ok(()));
+    assert_eq!(decoded, "É // 🎹 \"end\" \\ pad");
+    for invalid in ["\"bad\\q\"", "\"unfinished", "\"a\"b", "\"  \"", "unquoted"] {
+        assert!(quoted(invalid, |_| {}).1.is_err());
+    }
+}
+
+#[test]
+fn completion_and_hover_follow_context_and_forward_ids_without_editing() {
+    let text = "\u{feff}// 🎹\r\ntrack keys \"Keys\"\r\n  clip lead 1:1 ri\r\nend\r\npattern ripple 2\r\n  no\r\nend\r\n";
+    let end = text.find("ri\r").unwrap() + 2;
+    let items = complete(text, end);
+    assert_eq!(
+        items,
+        [Completion {
+            start: end - 2,
+            end,
+            text: "ripple".into()
+        }]
+    );
+    let full = text.replacen("ri\r", "ripple\r", 1);
+    let info = hover(&full, end).unwrap();
+    assert_eq!(info.declaration_line, Some(5));
+    assert_eq!(&full[info.start..info.end], "ripple");
+    assert!(info.signature.starts_with("clip "));
+    let ambiguous = format!("{full}pattern ripple 1\nend\n");
+    assert_eq!(hover(&ambiguous, end).unwrap().declaration_line, None);
+    assert_eq!(
+        complete(text, text.find("no\r").unwrap() + 2)[0].text,
+        "note"
+    );
+    assert!(complete("track t \"Keys\"\nno", 17).is_empty());
+    for field in ["title \"te", "// te", "track 🎹"] {
+        assert!(complete(field, field.len()).is_empty());
+    }
+    assert!(hover(text, text.find('🎹').unwrap() + 1).is_none());
+    assert!(hover(text, text.find("Keys").unwrap()).is_none());
+    assert!(complete(text, usize::MAX).is_empty());
+}
+
+#[test]
+fn oversized_lines_and_dense_drafts_have_bounded_spans() {
+    let line = format!("{}\nfinish", "t".repeat(MAX_LINE + 1));
+    let spans: Vec<_> = tokens(&line).collect();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(&line[spans[0].start..spans[0].end], "finish");
+    assert_eq!(tokens(&"end\n".repeat(MAX_TOKENS + 1)).count(), MAX_TOKENS);
+    assert_eq!(tokens(&"a".repeat(LIVE_BYTES + 1)).count(), 0);
+}

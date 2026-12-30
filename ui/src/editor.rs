@@ -1,4 +1,6 @@
+mod language;
 mod readable;
+pub(crate) use language::source_preview;
 
 use super::{theme::Theme, tr};
 use egui::*;
@@ -14,6 +16,7 @@ pub struct Draft {
     readable: readable::View,
     jump: Option<(&'static str, String)>,
     missing_declaration: bool,
+    language: language::Service,
 }
 impl Draft {
     pub fn update(&mut self, doc: &Document) {
@@ -23,10 +26,21 @@ impl Draft {
         }
     }
     fn reset(&mut self, doc: &Document) {
-        self.text.clone_from(&doc.source);
+        if self.text != doc.source {
+            self.text.clone_from(&doc.source);
+            self.language.changed();
+        }
         self.base = doc.revision;
         self.dirty = false;
         self.missing_declaration = false;
+    }
+    fn edited(&mut self, doc: &Document) {
+        self.missing_declaration = false;
+        self.dirty = self.text != doc.source;
+        if !self.dirty {
+            self.base = doc.revision;
+        }
+        self.language.changed();
     }
     pub fn draw(&mut self, ui: &mut Ui, doc: &Document, zh: bool, theme: &Theme) -> Option<Value> {
         let t = |key: &str| tr(zh, key);
@@ -81,6 +95,9 @@ impl Draft {
             if ui.button(t("Validate")).clicked() {
                 request = Some(json!({"op":"validate","source":self.text}));
             }
+            if self.language.completion_menu(ui, &mut self.text, zh) {
+                self.edited(doc);
+            }
             if ui
                 .add_enabled(self.dirty, Button::new(t("Discard draft and reload")))
                 .clicked()
@@ -99,11 +116,16 @@ impl Draft {
                 );
             }
         });
-        let target = self.jump.take().and_then(|(kind, id)| {
-            let range = declaration(&self.text, kind, &id);
-            self.missing_declaration = range.is_none();
-            range
-        });
+        let diagnostic = self.language.status(ui, &self.text, zh, theme);
+        let target = self
+            .jump
+            .take()
+            .and_then(|(kind, id)| {
+                let range = declaration(&self.text, kind, &id);
+                self.missing_declaration = range.is_none();
+                range
+            })
+            .or(diagnostic);
         if self.missing_declaration {
             ui.colored_label(
                 theme.warning,
@@ -118,9 +140,13 @@ impl Draft {
                 state.store(ui.ctx(), id);
                 ui.ctx().memory_mut(|m| m.request_focus(id));
             }
+            let mut layouter = |ui: &Ui, text: &dyn TextBuffer, width: f32| {
+                self.language.layout(ui, text.as_str(), width, theme)
+            };
             let output = TextEdit::multiline(&mut self.text)
                 .id(id)
                 .code_editor()
+                .layouter(&mut layouter)
                 .desired_width(ui.available_width())
                 .desired_rows(8)
                 .show(ui);
@@ -132,12 +158,9 @@ impl Draft {
                 );
             }
             if output.response.changed() {
-                self.missing_declaration = false;
-                self.dirty = self.text != doc.source;
-                if !self.dirty {
-                    self.base = doc.revision;
-                }
+                self.edited(doc);
             }
+            self.language.inspect(&output, &self.text, zh);
         });
         request
     }
