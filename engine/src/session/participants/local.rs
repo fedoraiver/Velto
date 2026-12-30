@@ -6,6 +6,13 @@ use crate::{
     model::{devices::TakeAction, live::RecordingAction},
 };
 
+impl Session {
+    pub(in crate::session) fn desktop_media_access(&self, connection: u64) -> bool {
+        self.participant(connection)
+            .is_some_and(|p| p.desktop() && p.grant.needs(&["files"]).is_ok())
+    }
+}
+
 impl Grant {
     fn needs(&self, keys: &[&str]) -> Outcome<()> {
         require(self.global() && keys.iter().all(|key| self.has(key)))

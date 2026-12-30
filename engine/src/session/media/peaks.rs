@@ -7,7 +7,7 @@ use crate::model::{
 use std::ops::Range;
 
 impl Session {
-    pub(in crate::session) fn read_media_peaks(&self, query: PeakQuery) -> Outcome<Value> {
+    pub(in crate::session) fn read_media_peaks(&self, mut query: PeakQuery) -> Outcome<Value> {
         self.check(query.revision)?;
         if let Some(error) = &self.doc.error {
             return Err(invalid(error));
@@ -22,12 +22,14 @@ impl Session {
         let project = self.project()?;
         let placement = Placement::find(project, &query.clip_uid).map_err(invalid)?;
         let clip = placement.clip;
-        let page = query
-            .page(BeatRange {
+        let page = page_range(
+            &mut query,
+            BeatRange {
                 start: clip.start,
                 end: clip.start + clip.length,
-            })
-            .map_err(invalid)?;
+            },
+        )
+        .map_err(invalid)?;
         let id = &placement.region.source;
         let loaded = self.media.loaded(id);
         let mut peaks = Vec::new();
@@ -53,6 +55,21 @@ impl Session {
             peaks,
         }))
     }
+}
+
+fn page_range(query: &mut PeakQuery, clip: BeatRange) -> Result<Range<u32>, &'static str> {
+    // The client adds the serialized clip length to its start. Either edge can
+    // round just outside the placement. Match Placement::local at those cuts.
+    if query.start >= 0.
+        && query.start < clip.start
+        && BeatRange::same_beat(query.start, clip.start)
+    {
+        query.start = clip.start;
+    }
+    if query.end.is_finite() && query.end > clip.end && BeatRange::same_beat(query.end, clip.end) {
+        query.end = clip.end;
+    }
+    query.page(clip)
 }
 
 // The placement may have no declared sample rate. Use its actual loaded bounds.
@@ -93,6 +110,31 @@ fn column_spans(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waveform_edges_accept_decimal_roundoff_but_reject_crossing_a_cut() {
+        let clip = BeatRange {
+            start: 0.1 + 0.2,
+            end: 1.1,
+        };
+        let mut query = PeakQuery {
+            revision: 1,
+            clip_uid: "t:cut".into(),
+            start: 0.3,
+            end: clip.end.next_up(),
+            columns: 32,
+            offset: None,
+            limit: None,
+            media_generation: Some(1),
+        };
+        assert_eq!(page_range(&mut query, clip), Ok(0..32));
+        assert_eq!((query.start, query.end), (clip.start, clip.end));
+        query.end = 1.100001;
+        assert!(page_range(&mut query, clip).is_err());
+        query.end = 0.5;
+        query.start = 0.29999;
+        assert!(page_range(&mut query, clip).is_err());
+    }
 
     // Project text and frame coordinates only. No source is prepared.
     #[test]

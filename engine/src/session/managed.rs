@@ -565,7 +565,7 @@ impl Session {
             }
             _ => {}
         }
-        let snapshot = !desktop && matches!(command, Get {} | Sync { .. });
+        let snapshot = matches!(command, Get {} | Sync { .. });
         let previous = std::mem::replace(&mut self.actor_id, actor.to_owned());
         let context = (!desktop || self.is_following(connection).is_some())
             .then(|| self.enter_client_context(connection));
@@ -575,7 +575,11 @@ impl Session {
         }
         self.actor_id = previous;
         let mut result = result?;
-        if snapshot {
+        if snapshot && desktop && !self.desktop_media_access(connection) {
+            // Invalidate cached peaks even when only the desktop grant changed.
+            result["media_generation"] = Value::Null;
+        }
+        if snapshot && !desktop {
             // Per-user preferences and script registrations are not part of a project grant.
             if let Some(row) = result.as_object_mut() {
                 if self.private_view() {
@@ -632,6 +636,49 @@ mod tests {
             54001,
         );
         (dir, s)
+    }
+
+    #[test]
+    fn waveform_generation_tracks_desktop_file_access_without_an_edit() {
+        let (_dir, mut s) = fixture();
+        let pipe = s.simulated_desktop();
+        pipe.send(Ok(DesktopReply::Connected(1))).unwrap();
+        s.poll_editor_bindings();
+        let initial = request(&mut s, 1, json!({"op":"get"}));
+        let revision = &initial["result"]["revision"];
+        let generation = &initial["result"]["media_generation"];
+        assert!(revision.is_u64() && generation.is_u64());
+        let bind = json!({"op":"bind_session","session_id":"test","actor":"Producer"});
+        let actor = request(&mut s, 2, bind)["result"]["actor_id"].clone();
+        let owner = json!({"op":"set_participant","actor_id":actor,"role":"owner"});
+        assert_eq!(request(&mut s, 1, owner)["ok"], true);
+        let sync = json!({"op":"sync","since":revision});
+        let peaks = json!({"op":"read_media_peaks","revision":revision,
+            "clip_uid":"absent","start":0,"end":1,"columns":1});
+        for (tracks, capabilities, allowed) in [
+            (json!([]), json!([]), false),
+            (json!(["a"]), json!(["files"]), false),
+            (json!([]), json!(["files"]), true),
+        ] {
+            let update = json!({"op":"set_participant","actor_id":"desktop","role":"owner",
+                "tracks":tracks,"capabilities":capabilities});
+            assert_eq!(request(&mut s, 2, update)["ok"], true);
+            let reply = request(&mut s, 1, sync.clone());
+            assert_eq!(reply["result"]["revision"], *revision);
+            assert!(reply["result"]["document"].is_null());
+            let current = &reply["result"]["media_generation"];
+            if allowed {
+                assert_eq!(current, generation);
+            } else {
+                assert!(current.is_null());
+            }
+            // Only an authorized request reaches placement lookup.
+            assert_eq!(
+                request(&mut s, 1, peaks.clone())["code"],
+                if allowed { "invalid" } else { "denied" }
+            );
+            assert!(request(&mut s, 2, sync.clone())["result"]["media_generation"].is_null());
+        }
     }
 
     #[test]

@@ -937,16 +937,17 @@ fn draw_tracks(
                 theme.font_id(crate::theme::TextRole::Unit).size.min(14.),
                 if focused { theme.text } else { ink },
             );
-            if let Some(region) = &clip.media
-                && r.width() >= 12.
-            {
-                let inner = clip_content(r);
+            if let Some(region) = &clip.media {
+                let inner = waveforms::content(r);
                 let p = grid.with_clip_rect(inner);
                 let mut color = theme.canvas.waveform_color.unwrap_or(theme.accent);
                 if !audible {
                     color = color.gamma_multiply(theme.disabled_alpha);
                 }
                 waveforms.draw(t, &p, inner, clip, color, zh);
+                if r.width() < 12. {
+                    continue;
+                }
                 let start = project.seconds_at(clip.start);
                 let end = start + region.output_seconds();
                 let x = |time: f64| t.x(project.beat_at_seconds(time.clamp(start, end)));
