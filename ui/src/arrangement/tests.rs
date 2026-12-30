@@ -288,7 +288,11 @@ impl Harness {
             self.viewport.width() * 0.19
         };
         let beats = if self.piano { 4. } else { 16. };
-        self.viewport.min + vec2(left + beat * (self.viewport.width() - left - 8.) / beats, y)
+        self.viewport.min
+            + vec2(
+                left + beat * (self.viewport.width() - left - crate::zoom::BAR) / beats,
+                y,
+            )
     }
     fn button(&mut self, pos: Pos2, pressed: bool) -> Option<Value> {
         self.frame(vec![
@@ -309,7 +313,7 @@ impl Harness {
     }
     fn middle_c(&self) -> f32 {
         let height = self.viewport.height();
-        22. + (height - 30. - height * 0.18) * 0.5
+        22. + (height - 26. - crate::zoom::BAR - height * 0.18) * 0.5
     }
 }
 
@@ -352,7 +356,7 @@ fn velocity_divider_previews_then_restores_the_saved_height_without_editing_note
     h.theme.canvas.velocity_height = Some(80.);
     h.canvas.select_all(&h.doc, &h.status);
     h.frame(vec![]);
-    let bottom = h.viewport.bottom() - 8.;
+    let bottom = h.viewport.bottom();
     let grip = pos2(h.viewport.center().x, bottom - 80.);
     let moved = grip - vec2(0., 35.);
     let has_footer = |h: &Harness, height: f32| {
@@ -402,7 +406,7 @@ fn velocity_divider_cancels_on_blur_and_resets_to_automatic_sizing() {
     let mut h = Harness::new(true);
     h.theme.canvas.velocity_height = Some(80.);
     h.frame(vec![]);
-    let grip = pos2(h.viewport.center().x, h.viewport.bottom() - 88.);
+    let grip = pos2(h.viewport.center().x, h.viewport.bottom() - 80.);
     let moved = grip - vec2(0., 50.);
     assert!(h.button(grip, true).is_none());
     assert!(h.frame(vec![Event::PointerMoved(moved)]).is_none());
@@ -432,7 +436,7 @@ fn velocity_marquee_selects_tips_and_edits_the_group_once() {
     h.theme.canvas.note_gap = 4.;
     h.doc.project.as_mut().unwrap().tracks[0].clips[0].notes[0].start = 0.5;
     h.frame(vec![]);
-    let bottom = h.viewport.height() - 12.;
+    let bottom = h.viewport.height() - 4.;
     let from = h.point(1.2, bottom - 95.);
     let to = h.point(0.25, bottom - 65.);
     assert!(h.button(from, true).is_none());
@@ -821,7 +825,7 @@ fn marquee_targets_multiple_notes_and_clears_on_revision_change() {
 #[test]
 fn velocity_drag_and_secondary_erase_address_the_clicked_note() {
     let mut h = Harness::new(true);
-    let bottom = h.viewport.height() - 12.;
+    let bottom = h.viewport.height() - 4.;
     let height = h.viewport.height() * 0.18 - 10.;
     let request = h.drag(
         h.point(1., bottom - height * 0.8),

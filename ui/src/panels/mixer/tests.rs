@@ -11,6 +11,7 @@ struct Harness {
     theme: Theme,
     size: Vec2,
     online: bool,
+    parent: Option<Id>,
 }
 
 impl Harness {
@@ -34,6 +35,7 @@ impl Harness {
             },
             size,
             online: true,
+            parent: None,
         }
     }
 
@@ -47,6 +49,11 @@ impl Harness {
                 ..Default::default()
             },
             |ui| {
+                crate::zoom_bindings::prepare(ui.ctx(), &crate::Desktop::default());
+                let mut parent = self
+                    .parent
+                    .map(|id| ui.new_child(UiBuilder::new().id_salt(id)));
+                let ui = parent.as_mut().unwrap_or(ui);
                 if !self.online {
                     ui.disable();
                 }
@@ -96,6 +103,12 @@ impl Harness {
 
     fn board(&self) -> Board {
         self.layouts.borrow()[&self.doc.project.as_ref().unwrap().id].clone()
+    }
+
+    fn canvas(&self) -> Canvas {
+        let project = self.doc.project.as_ref().unwrap();
+        let id = Id::new(("mixer-board", &self.doc.file, &project.id));
+        self.ctx.data(|d| d.get_temp(id)).unwrap()
     }
 
     fn button(&self, pos: Pos2, button: PointerButton, pressed: bool) {
@@ -338,8 +351,8 @@ fn narrow_board_can_pan_to_another_node_without_moving_the_layout() {
     assert!(locate(&scroll, |s, _| s == "Bus").is_some());
     assert!(locate(&scroll, |s, _| s == "Keys").is_none());
     let bus = h.label("Bus");
-    h.drag(pos2(219., 127.), pos2(179., 139.), PointerButton::Middle);
-    assert!(h.label("Bus").distance(bus + vec2(-40., 12.)) < 1.);
+    h.drag(bus, bus + vec2(-40., -12.), PointerButton::Middle);
+    assert!(h.label("Bus").distance(bus + vec2(-40., -12.)) < 1.);
     assert_eq!(h.board(), before);
     h.size.y = 520.;
     assert_eq!(h.click(h.label("…")), None);
@@ -417,7 +430,8 @@ fn toolbar_layout_changes_commit_immediately_and_zoom_only_changes_detail() {
     assert_eq!(h.click(h.label("Single row")), None);
     assert_eq!(h.board(), row);
     assert_eq!(h.label("Keys"), keys);
-    assert_eq!(h.click(h.label("−")), None);
+    let minus = locate(&h.frame(vec![]).0, |s, p| s == "−" && p.y < keys.y).unwrap();
+    assert_eq!(h.click(minus), None);
     let output = h.frame(vec![]).0;
     assert!(locate(&output, |s, _| s == "Sends and inserts").is_none());
     assert!(locate(&output, |s, _| s == "M").is_some());
@@ -425,22 +439,131 @@ fn toolbar_layout_changes_commit_immediately_and_zoom_only_changes_detail() {
 }
 
 #[test]
-fn fit_and_pointer_zoom_cover_negative_positions_and_tiny_viewports() {
+fn uniform_fit_covers_negative_positions_and_leaves_room_to_zoom_out_in_tiny_views() {
     let world = Rect::from_min_max(pos2(-2000., -625.), pos2(900., 1290.));
     let view = Rect::from_min_size(pos2(71., 53.), vec2(210., 127.));
-    let mut camera = board::Camera::default();
-    camera.fit(view, world, false);
-    let projected = camera.project(view, world);
+    let theme = Theme {
+        interface_animations: false,
+        ..Theme::default()
+    };
+    let ctx = Context::default();
+    let mut camera = viewport::Camera::default();
+    let mut step = |view: Rect, mut command: Option<zoom::Command>| {
+        let _ = ctx.run_ui(RawInput::default(), |ui| {
+            if let Some(action) = command.take() {
+                zoom::queue(ui.ctx(), "mixer", action);
+            }
+            camera.navigate(ui, Id::new("test"), "mixer", view, world, None, &theme);
+        });
+        camera
+    };
+    let fit = step(view, Some(zoom::Command::Fit));
+    let projected = fit.transform(view) * world;
     assert!(view.contains_rect(projected));
-    let anchor = projected.min - view.min;
-    camera.zoom_at(anchor, 1.6);
-    assert!(camera.project(view, world).min.distance(projected.min) < 0.001);
-    let stable = camera;
-    camera.fit(Rect::NOTHING, world, false);
-    assert_eq!(stable, camera);
-    camera.fit(view, world, true);
-    assert!(camera.zoom >= 1.);
-    assert!(camera.project(view, world).top() >= view.top());
+    let mut last = fit;
+    for _ in 0..3 {
+        let next = step(view, Some(zoom::Command::Out));
+        assert!(next.zoom < last.zoom);
+        let transform = next.transform(view);
+        let ratio = (transform * world).size() / world.size();
+        assert!((ratio.x - ratio.y).abs() < 0.00001);
+        let point = pos2(-821., 707.);
+        assert!((transform.inverse() * (transform * point)).distance(point) < 0.01);
+        last = next;
+    }
+    for size in [view.size(), vec2(333., 170.), view.size()] {
+        let after = step(Rect::from_min_size(view.min, size), None);
+        assert!((after.zoom - last.zoom).abs() < 0.00001);
+        assert!(after.origin.distance(last.origin) < 0.01);
+    }
+    let again = step(view, Some(zoom::Command::Fit));
+    assert!((again.zoom - fit.zoom).abs() < 0.00001);
+    assert!(again.origin.distance(fit.origin) < 0.01);
+}
+
+#[test]
+fn uniform_mixer_wheel_preserves_the_anchor_and_view_across_parent_changes() {
+    let mut h = Harness::new(vec2(840., 560.));
+    h.theme.interface_animations = false;
+    let anchor = h.label("Bus");
+    let saved = h.board();
+    let (_, edit) = h.frame(vec![
+        Event::PointerMoved(anchor),
+        Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0., -48.),
+            phase: TouchPhase::Move,
+            modifiers: Modifiers::CTRL,
+        },
+    ]);
+    assert_eq!(edit, None);
+    assert!(h.label("Bus").distance(anchor) < 1.5);
+    let zoomed = h.canvas().camera;
+    assert!(zoomed.zoom < 1.);
+    for parent in [Some(Id::new("floating-mixer")), None] {
+        h.parent = parent;
+        assert!(h.label("Bus").distance(anchor) < 1.5);
+        assert!((h.canvas().camera.zoom - zoomed.zoom).abs() < 0.0001);
+        assert_eq!(h.board(), saved);
+    }
+}
+
+#[test]
+fn uniform_mixer_scrollable_inserts_take_the_wheel_before_the_canvas() {
+    let mut h = Harness::new(vec2(620., 490.));
+    let track = &mut h.doc.project.as_mut().unwrap().tracks[0];
+    for i in 2..=6 {
+        track.inserts.push(Insert {
+            id: format!("reserve_{i}"),
+            latency_frames: 0,
+            device: None,
+        });
+    }
+    h.label("Keys");
+    let before = h.canvas();
+    h.scroll(before.effect_lists[0].center(), vec2(0., -60.));
+    assert_eq!(h.canvas().camera, before.camera);
+}
+
+#[test]
+fn uniform_mixer_zoom_keeps_layout_and_maps_title_drags_back_to_world_points() {
+    let mut h = Harness::new(vec2(840., 560.));
+    h.theme.interface_animations = false;
+    let keys = h.label("Keys");
+    let pitch = h.label("Bus").x - keys.x;
+    let saved = h.board();
+    let selection = h.canvas().selected;
+    zoom::queue(&h.ctx, "mixer", zoom::Command::Out);
+    let at = h.label("Keys");
+    let scale = h.canvas().camera.zoom;
+    assert!(scale < 1.);
+    assert!((h.label("Bus").x - at.x - pitch * scale).abs() < 1.);
+    assert_eq!(h.canvas().selected, selection);
+    assert_eq!(h.board(), saved);
+    h.drag(at, at + vec2(42., 37.), PointerButton::Primary);
+    let moved = h.board();
+    let delta = moved.0["keys"].at - saved.0["keys"].at;
+    assert!((delta.x * pitch * scale - 42.).abs() < 0.5);
+    assert_eq!(moved.0["other"], saved.0["other"]);
+    assert_eq!(moved.0[MASTER], saved.0[MASTER]);
+}
+
+#[test]
+fn uniform_network_focus_expires_when_the_editor_is_no_longer_drawn() {
+    let mut h = Harness::new(vec2(1220., 790.));
+    h.theme.interface_animations = false;
+    assert!(!network_focused(&h.ctx));
+    assert_eq!(h.click(h.label("Chains")), None);
+    h.label("Group modules");
+    assert!(network_focused(&h.ctx));
+    let mixer = h.canvas().camera;
+    zoom::queue(&h.ctx, "network", zoom::Command::Out);
+    assert_eq!(h.frame(vec![]).1, None);
+    assert_eq!(h.canvas().camera, mixer);
+    for _ in 0..2 {
+        let _ = h.ctx.run_ui(RawInput::default(), |_| {});
+    }
+    assert!(!network_focused(&h.ctx));
 }
 
 #[test]

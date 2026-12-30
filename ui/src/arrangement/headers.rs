@@ -105,7 +105,7 @@ pub(super) fn finish(
     for (lane, track) in order.visible(t) {
         // Retain the full row's center when a row is only partly visible.
         let row = Rect::from_min_size(pos2(x, lane.top), vec2(strip.width(), t.row));
-        if rail.clip_rect().contains(row.center()) {
+        if t.row >= 38. && rail.clip_rect().contains(row.center()) {
             routes.ports(&rail, Some(track), row);
         }
     }
@@ -148,6 +148,9 @@ fn title_and_output(t: &Timeline, top: f32, track: &Track) -> (Rect, Rect) {
 }
 
 pub(super) fn over_button(t: &Timeline, top: f32, track: &Track, pos: Pos2) -> bool {
+    if t.row < 38. {
+        return false;
+    }
     toggles(t, top).iter().any(|r| r.contains(pos))
         || instrument(t, top).is_some_and(|r| r.contains(pos))
         || title_and_output(t, top, track).1.contains(pos)
@@ -170,7 +173,10 @@ pub(super) fn show(
     let button_theme = theme;
     for (lane, track) in order.visible(t) {
         let y = lane.top;
-        let row = Rect::from_min_size(pos2(strip.left(), y), vec2(strip.width(), t.row - 1.));
+        let row = Rect::from_min_size(
+            pos2(strip.left(), y),
+            vec2(strip.width(), t.row - 1_f32.min(t.row * 0.1)),
+        );
         if !row.intersects(strip) {
             continue;
         }
@@ -208,8 +214,25 @@ pub(super) fn show(
         {
             request = Some(json!({"op":"select","track":track.id}));
         }
-        let [mute, solo] = toggles(t, y);
         let painter = ui.painter_at(row);
+        if t.row < 38. {
+            painter.rect_filled(
+                Rect::from_min_size(row.min, vec2(4., row.height())),
+                0,
+                track_color(track),
+            );
+            if t.row >= 13. {
+                painter.text(
+                    row.left_center() + vec2(8., 0.),
+                    Align2::LEFT_CENTER,
+                    &track.name,
+                    FontId::proportional(12.),
+                    theme.text,
+                );
+            }
+            continue;
+        }
+        let [mute, solo] = toggles(t, y);
         painter.rect_filled(
             Rect::from_min_size(pos2(row.left() + 2., y + 3.), vec2(3., t.row - 6.)),
             1,

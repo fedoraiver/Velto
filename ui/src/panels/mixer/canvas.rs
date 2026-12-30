@@ -2,9 +2,14 @@
 //! changes the saved positions. The camera and marquee are local to this view.
 use super::{
     MASTER,
-    board::{Board, Camera, Metrics, Rects, ids},
+    board::{Board, Metrics, Rects, ids},
+    viewport::Camera,
 };
-use crate::{theme::Transition, widgets::pointer_cancelled};
+use crate::{
+    theme::{Theme, Transition},
+    widgets::pointer_cancelled,
+    zoom,
+};
 use egui::*;
 use std::collections::HashSet;
 use velto_protocol::Project;
@@ -13,9 +18,6 @@ use velto_protocol::Project;
 pub(super) enum Tool {
     Arrange,
     Row,
-    Fit,
-    Focus,
-    Zoom(f32),
 }
 
 #[derive(Clone)]
@@ -30,7 +32,6 @@ struct Drag {
     snapshot: Id,
     frame: u64,
     owner: Id,
-    button: PointerButton,
     origin: Pos2,
     gesture: Gesture,
     started: bool,
@@ -49,6 +50,7 @@ struct Motion {
 #[derive(Default, Clone)]
 pub(super) struct Canvas {
     pub camera: Camera,
+    pub effect_lists: Vec<Rect>,
     pub pan: bool,
     pub selected: HashSet<String>,
     pub marquee: Option<Rect>,
@@ -66,12 +68,9 @@ pub(super) struct Scene<'a> {
 }
 
 impl Scene<'_> {
-    fn rects(&self, board: &Board, camera: Camera) -> Rects {
+    fn rects(&self, board: &Board) -> Rects {
         ids(self.project)
-            .map(|id| {
-                let world = self.metrics.bounds(board.0[id]);
-                (id.to_owned(), camera.project(self.view, world))
-            })
+            .map(|id| (id.to_owned(), self.metrics.bounds(board.0[id])))
             .collect()
     }
 }
@@ -86,25 +85,16 @@ impl Canvas {
         self.selected.retain(|id| existing.contains(id.as_str()));
     }
 
-    fn start(
-        &mut self,
-        ui: &Ui,
-        response: &Response,
-        snapshot: Id,
-        button: PointerButton,
-        gesture: Gesture,
-    ) {
+    fn start(&mut self, ui: &Ui, response: &Response, snapshot: Id, gesture: Gesture) {
         if response.enabled()
-            && (response.is_pointer_button_down_on()
-                || button == PointerButton::Middle && ui.rect_contains_pointer(response.rect))
-            && ui.input(|i| i.pointer.button_pressed(button) && !pointer_cancelled(i))
+            && response.is_pointer_button_down_on()
+            && ui.input(|i| i.pointer.primary_pressed() && !pointer_cancelled(i))
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             self.drag = Some(Drag {
                 snapshot,
                 frame: ui.ctx().cumulative_frame_nr(),
                 owner: response.id,
-                button,
                 origin,
                 gesture,
                 started: false,
@@ -123,34 +113,20 @@ impl Canvas {
             } else {
                 HashSet::from([id.to_owned()])
             };
-            self.start(
-                ui,
-                response,
-                scene.snapshot,
-                PointerButton::Primary,
-                Gesture::Move(group),
-            );
+            self.start(ui, response, scene.snapshot, Gesture::Move(group));
         }
         false
     }
 
     pub fn background(&mut self, ui: &Ui, response: &Response, scene: &Scene<'_>) {
-        if response.clicked() && !ui.input(pointer_cancelled) {
+        if !self.pan && response.clicked() && !ui.input(pointer_cancelled) {
             self.selected.clear();
         }
         self.start(
             ui,
             response,
             scene.snapshot,
-            PointerButton::Primary,
             if self.pan { Gesture::Pan } else { Gesture::Box },
-        );
-        self.start(
-            ui,
-            response,
-            scene.snapshot,
-            PointerButton::Middle,
-            Gesture::Pan,
         );
     }
 
@@ -163,56 +139,75 @@ impl Canvas {
         }
     }
 
-    fn tool(&mut self, scene: &Scene<'_>, board: &mut Board, tool: Tool) {
-        let view = scene.view;
-        match tool {
-            Tool::Row => {
-                board.row(scene.project);
-                self.camera = Camera::default();
-                return;
-            }
-            Tool::Arrange if !board.arrange(scene.project) => return,
-            Tool::Zoom(factor) => {
-                self.camera
-                    .zoom_at(view.size() * 0.5, self.camera.zoom * factor);
-                return;
-            }
-            _ => {}
-        }
-        let focus = matches!(tool, Tool::Focus);
-        let mut world = Rect::NOTHING;
-        for id in ids(scene.project) {
-            if !focus
-                || self.selected.contains(id)
-                || (self.selected.is_empty() && self.track.as_deref().unwrap_or(MASTER) == id)
-            {
-                world = world.union(scene.metrics.bounds(board.0[id]));
-            }
-        }
-        self.camera
-            .fit(view, world, focus && self.selected.len() <= 1);
-    }
-
-    pub fn preview(
+    pub fn navigate(
         &mut self,
-        ui: &Ui,
+        ui: &mut Ui,
         scene: &Scene<'_>,
         board: &mut Board,
         tool: Option<Tool>,
-    ) -> Rects {
-        self.marquee = None;
-        let mut rects = scene.rects(board, self.camera);
+        id: Id,
+        theme: &Theme,
+    ) -> bool {
         if !scene.animate || ui.input(|i| i.pointer.any_pressed()) {
             self.motion = None;
         }
         if let Some(tool) = tool {
             self.drag = None;
-            if !matches!(tool, Tool::Zoom(_)) {
-                self.begin_motion(ui, scene, &rects);
+            self.begin_motion(ui, scene, &scene.rects(board));
+            match tool {
+                Tool::Row => {
+                    board.row(scene.project);
+                    self.camera = Camera::default();
+                }
+                Tool::Arrange if board.arrange(scene.project) => {
+                    zoom::queue(ui.ctx(), "mixer", zoom::Command::Fit);
+                }
+                Tool::Arrange => {}
             }
-            self.tool(scene, board, tool);
-            return scene.rects(board, self.camera);
         }
+        let mut all = Rect::NOTHING;
+        let mut selected = Rect::NOTHING;
+        for key in ids(scene.project) {
+            let r = scene.metrics.bounds(board.0[key]);
+            all = all.union(r);
+            if self.selected.contains(key)
+                || (self.selected.is_empty() && self.track.as_deref().unwrap_or(MASTER) == key)
+            {
+                selected = selected.union(r);
+            }
+        }
+        // The insert list has a native ScrollArea. Its last painted clip
+        // takes the wheel before canvas navigation, just like a popup.
+        let scrolling_list = self
+            .effect_lists
+            .drain(..)
+            .any(|r| ui.rect_contains_pointer(r))
+            && ui.input(|i| {
+                i.smooth_scroll_delta() != Vec2::ZERO
+                    || i.events
+                        .iter()
+                        .any(|e| matches!(e, Event::MouseWheel { .. }))
+            });
+        let area = ui.max_rect();
+        let mut nav = crate::layout::child(ui, area, id.with("zoom"), Layout::top_down(Align::Min));
+        if scrolling_list {
+            nav.visuals_mut().disabled_alpha = 1.;
+            nav.disable();
+        }
+        self.camera.navigate(
+            &mut nav,
+            id,
+            "mixer",
+            scene.view,
+            all,
+            selected.is_positive().then_some(selected),
+            theme,
+        )
+    }
+
+    pub fn preview(&mut self, ui: &Ui, scene: &Scene<'_>, board: &mut Board) -> Rects {
+        self.marquee = None;
+        let mut rects = scene.rects(board);
         let Some(mut drag) = self.drag.take() else {
             return rects;
         };
@@ -227,8 +222,8 @@ impl Canvas {
         let (point, released, down, cancel) = ui.input(|i| {
             (
                 i.pointer.interact_pos(),
-                i.pointer.button_released(drag.button),
-                i.pointer.button_down(drag.button),
+                i.pointer.primary_released(),
+                i.pointer.primary_down(),
                 pointer_cancelled(i) || i.pointer.button_pressed(PointerButton::Secondary),
             )
         });
@@ -248,7 +243,7 @@ impl Canvas {
         } else {
             ui.ctx().dragged_id()
         };
-        if drag.button != PointerButton::Middle && captured != Some(drag.owner) {
+        if captured != Some(drag.owner) {
             if !released && !drag.started && captured.is_none() {
                 drag.frame = frame;
                 self.drag = Some(drag);
@@ -257,7 +252,7 @@ impl Canvas {
             }
             return rects;
         }
-        let delta = point - drag.origin;
+        let delta = (point - drag.origin) / self.camera.zoom;
         match &drag.gesture {
             Gesture::Move(group) => {
                 if group.iter().any(|id| !rects.contains_key(id)) {
@@ -271,8 +266,7 @@ impl Canvas {
                     let rect = rects.get_mut(id).unwrap();
                     *rect = rect.translate(delta);
                     if released {
-                        board.0.get_mut(id).unwrap().at +=
-                            delta / self.camera.zoom / scene.metrics.pitch;
+                        board.0.get_mut(id).unwrap().at += delta / scene.metrics.pitch;
                     }
                 }
                 if released {
@@ -281,7 +275,8 @@ impl Canvas {
                 ui.set_cursor_icon(CursorIcon::Grabbing);
             }
             Gesture::Box => {
-                let area = Rect::from_two_pos(drag.origin, point);
+                let area = self.camera.transform(scene.view).inverse()
+                    * Rect::from_two_pos(drag.origin, point);
                 if released {
                     self.selected = rects
                         .iter()
@@ -294,11 +289,12 @@ impl Canvas {
                 ui.set_cursor_icon(CursorIcon::Crosshair);
             }
             Gesture::Pan => {
-                for rect in rects.values_mut() {
-                    *rect = rect.translate(delta);
-                }
                 if released {
-                    self.camera.offset += delta;
+                    self.camera.origin -= delta;
+                } else {
+                    for rect in rects.values_mut() {
+                        *rect = rect.translate(delta);
+                    }
                 }
                 ui.set_cursor_icon(CursorIcon::Grabbing);
             }
@@ -332,24 +328,5 @@ impl Canvas {
                 })
                 .collect(),
         )
-    }
-
-    pub fn scroll(&mut self, ui: &Ui, view: Rect) {
-        if !ui.is_enabled() || self.drag.is_some() || !ui.rect_contains_pointer(view) {
-            return;
-        }
-        if let Some(pos) = ui.input(|i| i.pointer.hover_pos().filter(|_| !i.pointer.any_down())) {
-            let (scroll, factor) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta()));
-            if factor != 1. {
-                self.camera
-                    .zoom_at(pos - view.min, self.camera.zoom * factor);
-            } else if scroll != Vec2::ZERO {
-                self.camera.offset += scroll;
-            } else {
-                return;
-            }
-            self.motion = None;
-            ui.ctx().request_repaint();
-        }
     }
 }

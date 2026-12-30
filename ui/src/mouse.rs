@@ -164,6 +164,7 @@ pub(crate) fn prepare(
     view: &Value,
     blocked: bool,
 ) {
+    crate::zoom_bindings::prepare(ctx, desktop);
     let (pressed, clicked, cancelled, modifiers) = ctx.input(|i| {
         let buttons = [PointerButton::Primary, PointerButton::Secondary];
         let pressed = buttons.into_iter().find(|&b| i.pointer.button_pressed(b));

@@ -594,12 +594,16 @@ impl Transfer {
                         if ui.is_rect_visible(rect) {
                             ui.painter()
                                 .rect_filled(rect, 2., ui.visuals().extreme_bg_color);
-                            paint_path(
+                            canvas::paint_path(
                                 ui.painter(),
-                                rect.shrink(4.),
-                                BeatRange {
-                                    start: path.start,
-                                    end,
+                                Plot {
+                                    rect: rect.shrink(4.),
+                                    visible: BeatRange {
+                                        start: path.start,
+                                        end,
+                                    },
+                                    low: 0.,
+                                    high: 1.,
                                 },
                                 path.start,
                                 source.length,

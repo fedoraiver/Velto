@@ -132,8 +132,14 @@ impl Service {
         None
     }
 
-    pub(super) fn layout(&mut self, ui: &Ui, text: &str, width: f32, theme: &Theme) -> Arc<Galley> {
-        let font = TextStyle::Monospace.resolve(ui.style());
+    pub(super) fn layout(
+        &mut self,
+        ui: &Ui,
+        text: &str,
+        width: f32,
+        theme: &Theme,
+        font: &FontId,
+    ) -> Arc<Galley> {
         let mut job = if text.len() > source::LIVE_BYTES {
             LayoutJob::simple(text.to_owned(), font.clone(), theme.text, width)
         } else {
@@ -147,12 +153,12 @@ impl Service {
             // TextEdit may lay out new input before it reports changed().
             // Never reuse the previous snapshot's diagnostic on that pass.
             let diagnostic = self.diagnostic.as_ref().filter(|_| unchanged);
-            let mut job = highlighted(text, &self.tokens, theme, &font, diagnostic);
+            let mut job = highlighted(text, &self.tokens, theme, font, diagnostic);
             job.wrap.max_width = width;
             job
         };
         job.keep_trailing_whitespace = true;
-        let height = ui.fonts_mut(|f| f.row_height(&font)) + ui.spacing().extra_text_line_spacing;
+        let height = ui.fonts_mut(|f| f.row_height(font)) + ui.spacing().extra_text_line_spacing;
         for section in &mut job.sections {
             section.format.line_height = Some(height);
         }

@@ -1,6 +1,15 @@
 use super::*;
 use crate::cursor::{self, Kind};
 
+// Route and clip in world points so panning and zooming reuse the same
+// obstacle search. Native interactions and popup anchors stay on the panel.
+pub(super) fn world(ui: &mut Ui, transform: TSTransform, paint: impl FnOnce(&mut Ui)) {
+    let clip = ui.clip_rect();
+    ui.set_clip_rect(transform.inverse() * clip);
+    ui.with_visual_transform(transform, paint);
+    ui.set_clip_rect(clip);
+}
+
 fn color(ui: &Ui, mode: Mode) -> Color32 {
     let dark = ui.visuals().panel_fill.intensity() < ui.visuals().text_color().intensity();
     match (dark, mode) {
@@ -101,10 +110,13 @@ pub(super) fn scene(
     pending: Option<&Edit>,
 ) {
     let over = hovered.and_then(|line| cables.iter().position(|c| &c.line == line));
-    let node = board
-        .rects
-        .iter()
-        .find(|(_, r)| ui.rect_contains_pointer(**r));
+    let pointer = ui
+        .input(|i| i.pointer.hover_pos())
+        .filter(|p| ui.ctx().layer_id_at(*p) == Some(ui.layer_id()))
+        .map(|p| board.transform.inverse() * p);
+    let node = pointer
+        .filter(|p| ui.clip_rect().contains(*p))
+        .and_then(|p| board.rects.iter().find(|(_, r)| r.contains(p)));
     let active = if let Some(i) = over {
         let mut lit = trace(cables, &cables[i].line.source, owner(&cables[i].target));
         lit.insert(i);
@@ -159,7 +171,7 @@ pub(super) fn scene(
         for mode in [Mode::Output, Mode::Send] {
             let at = ports::outlet(rect, mode == Mode::Output);
             let ink = color(ui, mode);
-            let large = ports::interactive(rect);
+            let large = ports::interactive(board.transform * rect);
             socket(ui, at, mode, if large { 6. } else { 2. }, ink);
             if large && mode == Mode::Output {
                 ui.painter().add(Shape::convex_polygon(
@@ -179,6 +191,7 @@ pub(super) fn drag(ui: &Ui, view: &View<'_>, board: &Board<'_>, drag: &Drag, pin
     let Some(from) = board.connected(&drag.line) else {
         return;
     };
+    let pointer = board.transform.inverse() * pointer;
     let snapped = pin.filter(|p| p.accepts(&drag.choices));
     let mode = drag.line.mode(snapped.map_or("", |p| &p.targets[0]));
     let ink = if pin.is_some() && snapped.is_none() {

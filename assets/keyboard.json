@@ -182,14 +182,38 @@
     },
     {
       "id": "velto.zoom_in",
-      "key": "equals",
+      "key": "ctrl+plus",
+      "command": "velto.zoom_in",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "zoom-in-shifted-plus",
+      "key": "ctrl+shift+plus",
+      "command": "velto.zoom_in",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "zoom-in-shifted-equals",
+      "key": "ctrl+shift+equals",
+      "command": "velto.zoom_in",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "zoom-in-equals",
+      "key": "ctrl+equals",
       "command": "velto.zoom_in",
       "when": "windowFocus && !textInputFocus && !terminalFocus"
     },
     {
       "id": "velto.zoom_out",
-      "key": "minus",
+      "key": "ctrl+minus",
       "command": "velto.zoom_out",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.zoom_reset",
+      "key": "ctrl+0",
+      "command": "velto.zoom_reset",
       "when": "windowFocus && !textInputFocus && !terminalFocus"
     },
     {
@@ -337,6 +361,56 @@
         "layer": "drums"
       },
       "trigger": "hold"
+    }
+  ],
+  "zoom_bindings": [
+    {
+      "id": "scroll-content",
+      "key": "wheel",
+      "command": "view.scroll",
+      "when": "mouseTarget == content"
+    },
+    {
+      "id": "scroll-horizontal",
+      "key": "shift+wheel",
+      "command": "view.scroll_x",
+      "when": ""
+    },
+    {
+      "id": "drag-content",
+      "key": "drag_middle",
+      "command": "view.pan",
+      "when": "mouseTarget == content"
+    },
+    {
+      "id": "zoom-content",
+      "key": "ctrl+wheel",
+      "command": "view.zoom_x",
+      "when": ""
+    },
+    {
+      "id": "zoom-vertical",
+      "key": "ctrl+shift+wheel",
+      "command": "view.zoom_y",
+      "when": ""
+    },
+    {
+      "id": "zoom-both",
+      "key": "ctrl+alt+wheel",
+      "command": "view.zoom_both",
+      "when": ""
+    },
+    {
+      "id": "zoom-control",
+      "key": "wheel",
+      "command": "view.zoom_control",
+      "when": "mouseTarget != content"
+    },
+    {
+      "id": "zoom-pinch",
+      "key": "pinch",
+      "command": "view.zoom_both",
+      "when": ""
     }
   ],
   "layers": [

@@ -159,6 +159,12 @@ fn check_desktop(desktop: &Value) -> Result<(), String> {
             .map_err(|e| format!("Invalid piano key presets: {e}"))?;
         validate_presets(&presets)?;
     }
+    if let Some(value) = desktop.get("zoom_bindings") {
+        use crate::model::keyboard::{actions::Keymap, zoom};
+        let mut rows: Keymap = serde_json::from_value(value.clone())
+            .map_err(|e| format!("Invalid zoom bindings: {e}"))?;
+        zoom::validate(&mut rows)?;
+    }
     if let Some(value) = desktop.get("mouse_bindings") {
         use crate::model::keyboard::{actions::Keymap, identify};
         let mut bindings: Keymap = serde_json::from_value(value.clone())

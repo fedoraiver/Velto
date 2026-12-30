@@ -337,7 +337,17 @@ fn canvas_connects_real_ports_and_cancels_on_pointer_loss() {
                 ..Default::default()
             },
             |ui| {
-                canvas.show(ui, &mut draft, &snap, doc.project.as_ref().unwrap(), false);
+                canvas.show(
+                    ui,
+                    &mut draft,
+                    &snap,
+                    doc.project.as_ref().unwrap(),
+                    View {
+                        id: Id::new("test-network"),
+                        theme: &Theme::default(),
+                        zh: false,
+                    },
+                );
             },
         );
         output.textures_delta.clear();
@@ -367,4 +377,82 @@ fn canvas_connects_real_ports_and_cancels_on_pointer_loss() {
     let edges = frame(press(to, false)).1;
     assert_eq!(edges.len(), 1);
     assert_eq!((&*edges[0].from, &*edges[0].to), (INPUT, "room"));
+}
+
+#[test]
+fn uniform_network_can_shrink_past_fit_and_connect_the_projected_ports() {
+    use super::super::viewport::Camera;
+    use crate::zoom::{Command, queue};
+
+    let (doc, snap, mut draft) = fixture();
+    draft.add(&snap, effect("room"), Insert::Loose).unwrap();
+    let original = draft.graph.clone();
+    let ctx = Context::default();
+    let mut canvas = Canvas::default();
+    canvas.select("room".into());
+    let theme = Theme {
+        interface_animations: false,
+        ..Theme::default()
+    };
+    let view = View {
+        id: Id::new("network-zoom"),
+        theme: &theme,
+        zh: false,
+    };
+    let id = view.id.with(("canvas", &draft.graph.source));
+    let mut frame = |events: Vec<Event>, mut action: Option<Command>| {
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(820., 400.))),
+                events,
+                focused: true,
+                ..Default::default()
+            },
+            |ui| {
+                if let Some(action) = action.take() {
+                    queue(ui.ctx(), "network", action);
+                }
+                canvas.show(ui, &mut draft, &snap, doc.project.as_ref().unwrap(), view);
+            },
+        );
+        output.textures_delta.clear();
+        let camera = ctx.data(|d| d.get_temp::<Camera>(id)).unwrap();
+        (camera, output, draft.graph.clone())
+    };
+    let fit = frame(vec![], Some(Command::Fit)).0;
+    let first = frame(vec![], Some(Command::Out)).0;
+    let second = frame(vec![], Some(Command::Out)).0;
+    assert!(second.zoom < first.zoom && first.zoom < fit.zoom);
+    let (stable, output, graph) = frame(vec![], None);
+    assert_eq!(graph, original);
+    assert!((second.zoom - stable.zoom).abs() < 0.00001);
+    let pin = |radius: f32| {
+        output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Circle(c) if (c.radius - radius * stable.zoom).abs() < 0.001 => {
+                    Some(c.center)
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.x.total_cmp(&b.x))
+            .unwrap()
+    };
+    let from = pin(6.);
+    let to = pin(5.);
+    assert!((to.x - from.x - 56. * stable.zoom).abs() < 0.01);
+    frame(press(from, true), None);
+    frame(vec![Event::PointerMoved(to)], None);
+    let joined = frame(press(to, false), None).2;
+    assert_eq!(joined.edges.len(), 1);
+    assert_eq!(joined.edges[0].from, INPUT);
+    assert_eq!(joined.edges[0].to, "room");
+    frame(vec![], None);
+    let midpoint = from.lerp(to, 0.5);
+    frame(press(midpoint, true), None);
+    assert_eq!(frame(press(midpoint, false), None).2, joined);
+    assert_eq!(canvas.selected.as_ref(), Some(&joined.edges[0].id));
+    assert_eq!(draft.revision, doc.revision);
+    assert!(draft.review.is_none());
 }

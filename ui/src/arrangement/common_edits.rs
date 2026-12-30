@@ -96,56 +96,33 @@ impl Canvas {
     }
 
     pub(crate) fn zoom_selection(&mut self, doc: &Document, s: &Status, panel: &str) {
-        if !self.piano_target(panel) {
-            let range = match &self.marquee {
-                Some(m) if m.revision == doc.revision => m.range,
-                Some(_) => return,
-                None => {
-                    let Some((_, clip)) = selected(doc, s) else {
-                        return;
-                    };
-                    BeatRange {
-                        start: clip.start,
-                        end: clip.start + clip.length,
-                    }
-                }
+        if self.piano_target(panel) {
+            self.zoom_notes(doc, s);
+            return;
+        }
+        let Some(project) = doc.project.as_ref() else {
+            return;
+        };
+        let (range, first, last) = if let Some(m) = &self.marquee {
+            if m.revision != doc.revision {
+                return;
+            }
+            (m.range, *m.lanes.start(), *m.lanes.end())
+        } else {
+            let Some((track, clip)) = selected(doc, s) else {
+                return;
             };
-            self.tracks.zoom_selection(doc.revision, range);
-            return;
-        }
-        let Some((track, clip)) = selected(doc, s) else {
-            return;
+            let Some(row) = project.tracks.iter().position(|t| t.id == track.id) else {
+                return;
+            };
+            let range = BeatRange {
+                start: clip.start,
+                end: clip.start + clip.length,
+            };
+            (range, row, row)
         };
-        let mut bounds = BeatRange {
-            start: clip.length,
-            end: 0.,
-        };
-        let (mut low, mut high) = (127, 0);
-        for &i in self.note_targets(doc, s) {
-            let n = &clip.notes[i];
-            bounds.start = bounds.start.min(n.start);
-            bounds.end = bounds.end.max(n.start + n.length);
-            low = low.min(n.midi);
-            high = high.max(n.midi);
-        }
-        if let Some(range) = self.selection.range(doc, s) {
-            bounds.start = (range.start - clip.start).max(0.);
-            bounds.end = (range.end - clip.start).min(clip.length);
-        }
-        if bounds.within(clip.length) {
-            if !self
-                .opened
-                .as_ref()
-                .is_some_and(|(t, c)| t == &track.id && c == &clip.id)
-            {
-                self.roll = View::default();
-                self.opened = Some((track.id.clone(), clip.id.clone()));
-            }
-            if low <= high {
-                self.roll
-                    .center(127. - (f32::from(low) + f32::from(high)) * 0.5);
-            }
-            self.roll.zoom_selection(doc.revision, bounds);
+        if range.within(project.beats()) {
+            self.tracks.zoom_selection(doc.revision, range, first, last);
         }
     }
 

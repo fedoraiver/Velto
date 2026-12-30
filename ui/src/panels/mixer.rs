@@ -6,18 +6,21 @@ mod managed;
 mod network;
 #[cfg(test)]
 mod tests;
+mod viewport;
 
 pub(crate) use board::Layouts;
 pub(crate) use managed::{Managed, managed};
+pub(crate) use network::network_focused;
 
 use super::{color, mixer_effects, routing, switches};
 use crate::{
     music_controls::{Controls, Number, ShapeKind, meter},
     patchbay::{Surface, View, nodes, routes::MASTER},
     plugins::Manager,
-    theme::State,
+    theme::{State, Theme},
     tr,
     widgets::Control,
+    zoom,
 };
 use board::{Board, Metrics};
 use canvas::{Canvas, Scene, Tool};
@@ -49,12 +52,7 @@ pub(crate) fn mixer(
     };
     let board = layouts.entry(project.id.clone()).or_default();
     board.sync(project);
-    let id = ui.make_persistent_id((
-        "mixer-board",
-        ui.ctx().viewport_id(),
-        &doc.file,
-        &project.id,
-    ));
+    let id = Id::new(("mixer-board", &doc.file, &project.id));
     let mut canvas = ui
         .data_mut(|d| d.remove_temp::<Canvas>(id))
         .unwrap_or_default();
@@ -63,7 +61,7 @@ pub(crate) fn mixer(
     let command = mixer.toolbar(ui, &mut canvas, &mut tool, automation_links);
     let (_, view) = ui.allocate_space(ui.available_size().max(Vec2::ZERO));
     let mut child = crate::layout::child(ui, view, id, Layout::top_down(Align::Min));
-    let edit = mixer.draw(&mut child, board, &mut canvas, tool);
+    let edit = mixer.draw(&mut child, board, &mut canvas, tool, id);
     ui.data_mut(|d| d.insert_temp(id, canvas));
     command.or(edit)
 }
@@ -77,6 +75,33 @@ struct Mixer<'a> {
     effects_height: f32,
 }
 
+// Keep the native controls in screen space. In particular the absolute
+// fader and popup anchors read screen positions from the original input.
+fn scaled_theme(ui: &mut Ui, mut theme: Theme, scale: f32) -> Theme {
+    if scale == 1. {
+        return theme;
+    }
+    let style = ui.style_mut();
+    for font in style.text_styles.values_mut() {
+        font.size *= scale;
+    }
+    style.spacing.interact_size *= scale;
+    style.spacing.item_spacing *= scale;
+    style.spacing.button_padding *= scale;
+    theme.padding *= scale;
+    theme.fader *= scale;
+    theme.stroke *= scale;
+    theme.radius = (f32::from(theme.radius) * scale).round() as u8;
+    theme.font *= scale;
+    for size in [&mut theme.typography.parameter, &mut theme.typography.value]
+        .into_iter()
+        .flatten()
+    {
+        *size *= scale;
+    }
+    theme
+}
+
 fn navigation(ui: &mut Ui, canvas: &mut Canvas, zh: bool, tool: &mut Option<Tool>) {
     let menu = egui::containers::menu::is_in_menu(ui);
     ui.horizontal(|ui| {
@@ -85,26 +110,35 @@ fn navigation(ui: &mut Ui, canvas: &mut Canvas, zh: bool, tool: &mut Option<Tool
             .on_hover_text(tr(zh, "Zoom out"))
             .clicked()
         {
-            *tool = Some(Tool::Zoom(0.8));
+            zoom::queue(ui.ctx(), "mixer", zoom::Command::Out);
         }
-        ui.small(if canvas.camera.zoom < 0.01 {
-            "<1%".into()
-        } else {
-            format!("{:.0}%", canvas.camera.zoom * 100.)
-        });
         if ui
             .small_button("+")
             .on_hover_text(tr(zh, "Zoom in"))
             .clicked()
         {
-            *tool = Some(Tool::Zoom(1.25));
+            zoom::queue(ui.ctx(), "mixer", zoom::Command::In);
         }
     });
-    if ui.add(Button::selectable(canvas.pan, tr(zh, "Pan view")).small())
-        .on_hover_text(tr(zh, "Drag empty space to select nodes. Use the middle button or Pan view to move the canvas."))
-        .clicked() {
+    if ui
+        .add(Button::selectable(canvas.pan, tr(zh, "Pan view")).small())
+        .clicked()
+    {
         canvas.pan = !canvas.pan;
-        if menu { ui.close(); }
+        if menu {
+            ui.close();
+        }
+    }
+    for (label, action) in [
+        ("Focus selection", zoom::Command::Selection),
+        ("Fit all", zoom::Command::Fit),
+    ] {
+        if ui.small_button(tr(zh, label)).clicked() {
+            zoom::queue(ui.ctx(), "mixer", action);
+            if menu {
+                ui.close();
+            }
+        }
     }
     let mut button = |ui: &mut Ui, label, action| {
         if ui.small_button(tr(zh, label)).clicked() {
@@ -114,8 +148,6 @@ fn navigation(ui: &mut Ui, canvas: &mut Canvas, zh: bool, tool: &mut Option<Tool
             }
         }
     };
-    button(ui, "Focus selection", Tool::Focus);
-    button(ui, "Fit all", Tool::Fit);
     button(ui, "Auto arrange", Tool::Arrange);
     button(ui, "Single row", Tool::Row);
 }
@@ -132,7 +164,7 @@ impl Mixer<'_> {
         let doc = self.doc;
         let project = self.project;
         ui.horizontal(|ui| {
-            let mut command = network::editor(ui, doc, self.status, zh);
+            let mut command = network::editor(ui, doc, self.status, zh, self.controls.theme);
             let writable = ui.is_enabled() && doc.error.is_none();
             let tools = |ui: &mut Ui| {
                 let add = ui.push_id((&doc.file, &project.id, doc.revision), |ui| {
@@ -205,21 +237,50 @@ impl Mixer<'_> {
         board: &mut Board,
         canvas: &mut Canvas,
         tool: Option<Tool>,
+        id: Id,
     ) -> Option<Value> {
         let theme = self.controls.theme;
         let zh = self.controls.zh;
-        let view = ui.max_rect();
+        let view = viewport::body(ui.max_rect());
+        if !view.is_positive() {
+            return None;
+        }
         let scene = Scene {
             project: self.project,
             view,
             metrics: self.metrics(ui),
-            snapshot: ui.id().with((self.doc.revision, self.doc.error.is_some())),
+            snapshot: ui.id().with((
+                ui.ctx().viewport_id(),
+                self.doc.revision,
+                self.doc.error.is_some(),
+            )),
             animate: theme.transitions_enabled(ui),
         };
-        let target = canvas.preview(ui, &scene, board, tool);
+        ui.painter().rect_filled(view, 0, theme.bg);
+        let navigating = canvas.navigate(ui, &scene, board, tool, id, theme);
+        ui.set_clip_rect(ui.clip_rect().intersect(view));
+        if navigating {
+            ui.visuals_mut().disabled_alpha = 1.;
+            ui.disable();
+        }
+        let target = canvas.preview(ui, &scene, board);
+        let transform = canvas.camera.transform(view);
+        let scale = transform.scaling;
         let animation = canvas.display(ui, &target);
         let rects = animation.as_ref().unwrap_or(&target);
-        ui.painter().rect_filled(view, 0, theme.bg);
+        let base_style = ui.style().clone();
+        let scaled = scaled_theme(ui, *theme, scale);
+        let strips = Mixer {
+            doc: self.doc,
+            status: self.status,
+            project: self.project,
+            controls: Controls {
+                theme: &scaled,
+                ..self.controls
+            },
+            plugins: self.plugins,
+            effects_height: self.effects_height * scale,
+        };
         let background = ui.interact(view, scene.snapshot.with("space"), Sense::click_and_drag());
         if !canvas.pan {
             canvas.background(ui, &background, &scene);
@@ -238,8 +299,8 @@ impl Mixer<'_> {
             .enumerate()
         {
             let id = track.map_or(MASTER, |t| t.id.as_str());
-            let rect = target[id];
-            let shown = rects[id];
+            let rect = transform * target[id];
+            let shown = transform * rects[id];
             if !ui.is_rect_visible(shown) && !ui.is_rect_visible(rect) {
                 continue;
             }
@@ -247,12 +308,12 @@ impl Mixer<'_> {
             let folded = board.0[id].folded;
             let selected = canvas.marquee.map_or_else(
                 || canvas.selected.contains(id),
-                |area| area.intersects(rect),
+                |area| area.intersects(target[id]),
             );
             let stroke = if selected {
-                Stroke::new(theme.stroke.max(1.5), theme.color(State::Focus))
+                Stroke::new(theme.stroke.max(1.5) * scale, theme.color(State::Focus))
             } else {
-                Stroke::new(theme.stroke, theme.line)
+                Stroke::new(scaled.stroke, theme.line)
             };
             let accent = track.map_or(theme.accent, color);
             let ink = if track.is_none() || audible.get(index) == Some(&true) {
@@ -269,8 +330,18 @@ impl Mixer<'_> {
                     .unwrap_or_default()
             });
             let painter = ui.painter_at(shown);
-            painter.rect(shown, theme.radius, theme.panel, stroke, StrokeKind::Inside);
-            painter.hline(shown.x_range(), shown.top() + 2., (3., accent));
+            painter.rect(
+                shown,
+                scaled.radius,
+                theme.panel,
+                stroke,
+                StrokeKind::Inside,
+            );
+            painter.hline(
+                shown.x_range(),
+                shown.top() + 2. * scale,
+                (3. * scale, accent),
+            );
             // An overview can be smaller than a single control. The whole
             // miniature is a title handle at that scale.
             let mini = rect.width() < 76. || rect.height() < 42.;
@@ -278,8 +349,10 @@ impl Mixer<'_> {
                 if mini {
                     return r;
                 }
-                let top = r.top() + 5.;
-                Rect::from_min_max(pos2(r.left() + 14., top), pos2(r.right() - 35., top + 24.))
+                Rect::from_min_max(
+                    r.min + vec2(14., 5.) * scale,
+                    r.right_top() + vec2(-35., 29.) * scale,
+                )
             };
             ui.interact(rect, key.with("surface"), Sense::click_and_drag());
             let title = ui
@@ -306,11 +379,14 @@ impl Mixer<'_> {
                 continue;
             }
             let fold = |r: Rect| {
-                Rect::from_center_size(pos2(r.right() - 24., r.top() + 17.), Vec2::splat(20.))
+                Rect::from_center_size(
+                    r.right_top() + vec2(-24., 17.) * scale,
+                    Vec2::splat(20. * scale),
+                )
             };
             let response = ui.interact(fold(rect), key.with("fold"), Sense::click());
             if response.hovered() {
-                painter.rect_filled(fold(shown), theme.radius, theme.raised);
+                painter.rect_filled(fold(shown), scaled.radius, theme.raised);
             }
             painter.text(
                 fold(shown).center(),
@@ -333,7 +409,9 @@ impl Mixer<'_> {
                 toggle = Some(id);
             }
 
-            let content = rect.shrink2(vec2(14., 7.)).with_min_y(rect.top() + 32.);
+            let content = rect
+                .shrink2(vec2(14., 7.) * scale)
+                .with_min_y(rect.top() + 32. * scale);
             if !content.is_positive() {
                 continue;
             }
@@ -343,23 +421,26 @@ impl Mixer<'_> {
                 channel.disable();
             }
             let locked = managed.invalid || managed.internal.contains(id);
-            let detail = rect.height() / scene.metrics.size.y;
             let mut render = |ui: &mut Ui| {
-                if folded || detail < 0.65 {
-                    self.summary(ui, track, peak, &name)
+                if folded || scale < 0.65 {
+                    strips.summary(ui, track, peak, &name, scale)
                 } else {
-                    self.channel(ui, track, peak, locked, detail >= 0.88, &mut routes)
+                    strips.channel(
+                        ui,
+                        track,
+                        peak,
+                        locked,
+                        scale,
+                        &mut routes,
+                        &mut canvas.effect_lists,
+                    )
                 }
             };
             let edit = if shown == rect {
                 render(&mut channel)
             } else {
                 // Only transform painting. Controls stay registered at the committed target.
-                let scale = shown.width() / rect.width();
-                let shift = emath::TSTransform {
-                    scaling: scale,
-                    translation: shown.min.to_vec2() - rect.min.to_vec2() * scale,
-                };
+                let shift = emath::TSTransform::from_translation(shown.min - rect.min);
                 channel.set_clip_rect(content.intersect(shift.inverse() * ui.clip_rect()));
                 let mut result = None;
                 channel.with_visual_transform(shift, |ui| result = render(ui));
@@ -381,18 +462,26 @@ impl Mixer<'_> {
         if let Some(area) = canvas.marquee {
             let ink = theme.color(State::Focus);
             ui.painter().rect(
-                area,
+                transform * area,
                 2,
                 ink.linear_multiply(0.12),
                 (1., ink),
                 StrokeKind::Inside,
             );
         }
-        canvas.scroll(ui, view);
+        ui.set_style(base_style);
         let output = routes.finish(ui);
-        nodes::draw(ui, self.doc, self.status, zh, rects)
-            .or(output)
-            .or(command)
+        nodes::draw(
+            ui,
+            self.doc,
+            self.status,
+            zh,
+            &target,
+            animation.as_ref(),
+            transform,
+        )
+        .or(output)
+        .or(command)
     }
 
     fn summary(
@@ -401,16 +490,17 @@ impl Mixer<'_> {
         track: Option<&Track>,
         peak: [f32; 2],
         name: &str,
+        scale: f32,
     ) -> Option<Value> {
         let theme = self.controls.theme;
         let zh = self.controls.zh;
         let width = ui.available_width();
-        if ui.available_height() < 12. {
+        if ui.available_height() < 12. * scale {
             return None;
         }
-        let (bar, _) = ui.allocate_exact_size(vec2(width, 12.), Sense::hover());
+        let (bar, _) = ui.allocate_exact_size(vec2(width, 12. * scale), Sense::hover());
         meter(ui, bar, peak, self.controls.options.hold, theme, name, zh);
-        if ui.available_height() < 24. {
+        if ui.available_height() < 24. * scale {
             return None;
         }
         ui.horizontal(|ui| {
@@ -434,8 +524,9 @@ impl Mixer<'_> {
         track: Option<&Track>,
         peak: [f32; 2],
         locked: bool,
-        show_slots: bool,
+        scale: f32,
         routes: &mut View<'_>,
+        effect_lists: &mut Vec<Rect>,
     ) -> Option<Value> {
         let controls = &self.controls;
         let theme = controls.theme;
@@ -457,18 +548,31 @@ impl Mixer<'_> {
             let label = format!("{} · {}", track.name, tr(zh, "Pan"));
             ui.push_id("pan", |ui| {
                 if let Some(reading) = pan.read(ui.ctx(), self.doc, self.status)
-                    && let Some(value) =
-                        controls.edit(ui, ShapeKind::Knob, &label, &reading, vec2(width, 36.))
+                    && let Some(value) = controls.edit(
+                        ui,
+                        ShapeKind::Knob,
+                        &label,
+                        &reading,
+                        vec2(width, 36. * scale),
+                    )
                 {
                     command = Some(pan.write(ui.ctx(), self.doc, value));
                 }
             });
-            if show_slots {
+            if scale >= 0.88 {
                 ui.add_enabled_ui(!locked, |ui| {
                     if let Some(next) =
                         routing::channel(ui, self.doc, self.project, track, zh, self.plugins)
                     {
                         command = Some(next);
+                    }
+                    if track.inserts.len() > 3 && ui.is_enabled() {
+                        let list = ui.available_rect_before_wrap();
+                        let height = self.effects_height - ui.spacing().interact_size.y;
+                        effect_lists.push(
+                            list.with_max_y(list.top() + height)
+                                .intersect(ui.clip_rect()),
+                        );
                     }
                     if let Some(next) = mixer_effects::strip(
                         ui,
@@ -490,7 +594,7 @@ impl Mixer<'_> {
             ui.add(Label::new(RichText::new(tr(zh, "Stereo out")).color(theme.muted)).truncate());
             (Number::MasterGain, tr(zh, "Master gain (dB)"))
         };
-        let height = ui.available_height().max(76.);
+        let height = ui.available_height().max(76. * scale);
         if let Some(reading) = gain.read(ui.ctx(), self.doc, self.status)
             && let Some(value) = controls.edit(
                 ui,

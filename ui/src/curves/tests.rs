@@ -3,6 +3,7 @@ use super::*;
 use crate::{actions::Binding, layout::Op, preferences::Desktop};
 
 mod handoff;
+mod navigation;
 mod track_automation;
 
 fn instance(id: &str, source: &str, target: &str) -> CurveInstance {
@@ -177,6 +178,7 @@ struct Rig {
     knots: Vec<Pos2>,
     selected_knots: Vec<Pos2>,
     selected_point: Option<Pos2>,
+    track_chart: Option<Rect>,
     labels: Vec<(String, Pos2)>,
     preview_bounds: Option<Rect>,
 }
@@ -213,6 +215,7 @@ impl Rig {
         self.knots.clear();
         self.selected_knots.clear();
         self.selected_point = None;
+        self.track_chart = None;
         self.labels.clear();
         self.preview_bounds = None;
         for clipped in &output.shapes {
@@ -238,8 +241,12 @@ impl Rig {
                         && c.fill == self.studio.desktop.theme.text =>
                 {
                     self.selected_point = Some(c.center);
+                    self.track_chart = Some(clipped.clip_rect);
                 }
-                Shape::Circle(c) if c.fill == self.studio.desktop.theme.accent => {
+                Shape::Circle(c)
+                    if c.radius == self.studio.desktop.curves.radius
+                        && c.fill == self.studio.desktop.theme.accent =>
+                {
                     self.knots.push(c.center)
                 }
                 Shape::Text(t) => self.labels.push((
@@ -686,6 +693,12 @@ fn disabled_curves_keep_the_saved_arrangement_choice_out_of_the_ruler_menu() {
 fn arrangement_and_piano_use_their_own_project_beat_windows() {
     for host in [Panel::Arrangement, Panel::Piano] {
         let mut r = Rig::new();
+        let view = &mut r.studio.curves.viewport;
+        view.time.visible = 2.;
+        view.time.offset = 12.;
+        view.values.visible = 0.1;
+        view.values.offset = 0.7;
+        let standalone = *view;
         r.studio.desktop.workspace.apply(Op::Hide(Panel::Curves));
         r.studio.desktop.workspace.apply(Op::Show(host));
         r.studio.desktop.workspace.apply(Op::Maximize(host));
@@ -706,7 +719,9 @@ fn arrangement_and_piano_use_their_own_project_beat_windows() {
         let first = *r.knots.iter().find(|p| p.y > top).unwrap();
         let p = first + vec2(42., -30.);
         r.start(p);
+        assert_eq!(r.studio.curves.embedded_host(&r.ctx), Some(host));
         let cmd = r.frame(vec![press(p, false)]).unwrap();
+        assert_eq!(r.studio.curves.viewport, standalone);
         let curves = r.edited(&cmd);
         let new = curves.sources[0]
             .points

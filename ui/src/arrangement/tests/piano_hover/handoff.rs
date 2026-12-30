@@ -353,7 +353,7 @@ fn velocity_marquee_and_group_clamp_leave_only_the_committed_stems() {
     h.theme.canvas.velocity_height = Some(110.);
     h.doc.project.as_mut().unwrap().tracks[0].clips[0].notes[0].start = 0.5;
     assert_eq!(h.frame(vec![]), None);
-    let bottom = h.viewport.height() - 12.;
+    let bottom = h.viewport.height() - 4.;
     let start = h.point(1.2, bottom - 95.);
     let end = h.point(0.25, bottom - 65.);
     let original = tips(&h);

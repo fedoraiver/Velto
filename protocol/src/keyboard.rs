@@ -3,6 +3,7 @@ pub mod actions;
 pub mod editor;
 pub mod mapping;
 pub mod presets;
+pub mod zoom;
 use crate::conditions;
 use crate::live::{MidiAction, MidiInput, valid_targets};
 use actions::{Binding, Keymap, Trigger};
@@ -247,6 +248,7 @@ impl Layer {
 #[serde(deny_unknown_fields)]
 struct FactoryKeyboard {
     keys: Keymap,
+    zoom_bindings: Keymap,
     layers: Vec<Layer>,
 }
 

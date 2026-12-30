@@ -59,6 +59,7 @@ pub(super) fn label(view: &View<'_>, target: &str) -> String {
 
 pub(super) struct Board<'a> {
     pub rects: &'a HashMap<String, Rect>,
+    pub transform: TSTransform,
     pub pins: Vec<Pin>,
     pub router: paths::Router,
     pub paths: Arc<Vec<Vec<Pos2>>>,
@@ -72,6 +73,7 @@ impl<'a> Board<'a> {
         view: &View<'_>,
         rects: &'a HashMap<String, Rect>,
         cables: &[Cable],
+        transform: TSTransform,
     ) -> Self {
         let mut pins = Vec::new();
         let mut key = view.snapshot;
@@ -100,7 +102,7 @@ impl<'a> Board<'a> {
             if id != MASTER && !view.tracks.contains_key(id.as_str()) {
                 continue;
             }
-            let enabled = interactive(rect);
+            let enabled = interactive(transform * rect);
             let at = if id == MASTER {
                 rect.left_center()
             } else {
@@ -118,8 +120,8 @@ impl<'a> Board<'a> {
                 .map(|i| i.address.clone())
                 .collect();
             inputs.extend(unavailable.remove(id.as_str()).unwrap_or_default());
-            // At low zoom and on collapsed cards, use a picker for a shared
-            // diamond. Never silently choose the first available bus.
+            // Use a picker for a shared diamond on collapsed cards.
+            // Never silently choose the first available bus.
             let space = (rect.bottom() - at.y - 8.).max(0.);
             let rows = ((space / 18.) as usize).max(1);
             let per_row = inputs.len().div_ceil(rows).max(1);
@@ -161,6 +163,7 @@ impl<'a> Board<'a> {
             });
         Self {
             rects,
+            transform,
             pins,
             router,
             paths,
@@ -168,17 +171,24 @@ impl<'a> Board<'a> {
     }
 
     pub fn nearest(&self, pointer: Pos2, clip: Rect) -> Option<&Pin> {
+        // Compare in screen points to preserve the magnetic drop tolerance.
+        let transform = self.transform;
+        let radius = (6.5 * transform.scaling).max(14.);
         self.pins
             .iter()
-            .filter(|pin| pin.enabled && clip.contains(pin.at) && pin.at.distance(pointer) <= 14.)
+            .filter(|pin| {
+                let at = transform * pin.at;
+                pin.enabled && clip.contains(at) && at.distance(pointer) <= radius
+            })
             .min_by(|a, b| {
-                a.at.distance_sq(pointer)
-                    .total_cmp(&b.at.distance_sq(pointer))
+                (transform * a.at)
+                    .distance_sq(pointer)
+                    .total_cmp(&(transform * b.at).distance_sq(pointer))
             })
     }
 
     pub fn connected(&self, line: &Line) -> Option<Pos2> {
         let rect = *self.rects.get(&line.source)?;
-        interactive(rect).then(|| outlet(rect, line.outlet == Outlet::Main))
+        interactive(self.transform * rect).then(|| outlet(rect, line.outlet == Outlet::Main))
     }
 }

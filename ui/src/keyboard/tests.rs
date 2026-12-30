@@ -556,10 +556,13 @@ fn desktop_applies_only_matching_window_requests_at_the_current_revision() {
             "id":"keyboard.activate_layer","revision":revision,"window":window,"arguments":{"layer":layer}
         }})
     };
-    studio.automation(json!({"events":[
-        event("detached:mixer",7,"drums"), event("main",6,"piano"),event("closed",7,"drums"),
-        {"topic":"action","data":{"id":"keyboard.activate_layer","state":"completed"}}
-    ]}));
+    studio.automation(
+        &Default::default(),
+        json!({"events":[
+            event("detached:mixer",7,"drums"), event("main",6,"piano"),event("closed",7,"drums"),
+            {"topic":"action","data":{"id":"keyboard.activate_layer","state":"completed"}}
+        ]}),
+    );
     let window = |id: &str| {
         studio
             .extensions

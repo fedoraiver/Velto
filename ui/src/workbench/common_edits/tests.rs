@@ -31,7 +31,7 @@ fn clear_mute_solo_ignores_focus_and_skips_empty_or_invalid_projects() {
     }
     assert_eq!(studio.state.track.as_deref(), Some("keys"));
     assert_eq!(studio.state.clip.as_deref(), Some("a"));
-    assert!(!studio.workspace_event(&expected));
+    assert!(!studio.workspace_event(&Default::default(), &expected));
     doc.error = Some("Invalid source".into());
     assert!(studio.execute(ClearMuteSolo, &doc, &ctx).is_none());
     doc.error = None;
@@ -201,10 +201,10 @@ fn focused_window_controls_the_target_and_ui_events_cannot_write_projects() {
         );
     }
     let event = |action: Action, rev: u64| json!({"id":action.id(),"revision":rev,"window":"main","panel":"arrangement"});
-    assert!(!s.workspace_event(&event(ToggleMute, doc.revision)));
-    assert!(s.workspace_event(&event(ToggleDraw, doc.revision - 1)));
+    assert!(!s.workspace_event(&Default::default(), &event(ToggleMute, doc.revision)));
+    assert!(s.workspace_event(&Default::default(), &event(ToggleDraw, doc.revision - 1)));
     assert_eq!(s.canvas.tool, Tool::Select);
-    assert!(s.workspace_event(&event(ToggleDraw, doc.revision)));
+    assert!(s.workspace_event(&Default::default(), &event(ToggleDraw, doc.revision)));
     assert_eq!(s.canvas.tool, Tool::Draw);
     s.execute(ToggleDraw, &doc, &ctx);
     assert_eq!(s.canvas.tool, Tool::Select);

@@ -34,6 +34,53 @@ fn legacy() -> Rig {
 }
 
 #[test]
+fn curve_viewport_automation_uses_native_values_and_rejects_empty_margins() {
+    let mut r = legacy();
+    r.studio.desktop.mouse_bindings = vec![Binding {
+        key: "right".into(),
+        command: "automation.add_point".into(),
+        when: "panel == curves && mouseTarget == automation".into(),
+        ..Default::default()
+    }];
+    let full = r.track_chart.unwrap();
+    let view = &mut r.studio.curves.viewport;
+    view.time.offset = -8.;
+    view.time.visible = 32.;
+    view.values.offset = -0.5;
+    view.values.visible = 2.;
+    r.settle();
+    let click = |r: &mut Rig, pos| {
+        let event = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        assert!(
+            r.frame(vec![Event::PointerMoved(pos), event(true)])
+                .is_none()
+        );
+        r.frame(vec![event(false)])
+    };
+    assert!(click(&mut r, full.lerp_inside(vec2(0.1, 0.5))).is_none());
+    assert!(click(&mut r, full.lerp_inside(vec2(0.5, 0.1))).is_none());
+    let view = &mut r.studio.curves.viewport;
+    view.time.offset = 1.;
+    view.time.visible = 8.;
+    view.values.offset = 0.25;
+    view.values.visible = 0.5;
+    r.settle();
+    let original = full.lerp_inside(vec2(0.125, 0.25));
+    assert!(r.selected_point.unwrap().distance(original) < 0.1);
+    assert!(click(&mut r, original).is_none());
+    let added = click(&mut r, full.lerp_inside(vec2(0.75, 0.625))).unwrap();
+    assert_eq!(added["op"], "edit_automation");
+    assert_eq!(added["address"], "track:keys:pan");
+    assert!((added["beat"].as_f64().unwrap() - 7.).abs() < 1e-5);
+    assert!((added["value"].as_f64().unwrap() + 0.125).abs() < 1e-5);
+}
+
+#[test]
 fn mixer_gain_link_focuses_the_existing_detached_curves_window() {
     let mut r = legacy();
     r.ctx.set_embed_viewports(false);

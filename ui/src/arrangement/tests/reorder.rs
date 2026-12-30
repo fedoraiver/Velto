@@ -115,12 +115,15 @@ fn track_reorder_retargets_from_the_visible_rows_and_releases_mid_transition() {
     assert!(returning < label_y(&h, "Keys") && label_y(&h, "Keys") < first + 60.);
     assert!(label_y(&h, "Lead") < bottom);
     assert_eq!(notes(&h), json!(["note-0", "note-1"]));
-    let released=h.button(last,false);
-    assert_eq!(released,Some(json!({
+    let released = h.button(last, false);
+    assert_eq!(
+        released,
+        Some(json!({
             "op":"transaction","revision":3,
             "edits":[{"op":"edit_track","action":"update","track":"keys","position":2}]
-        })));
-    preview::dispatch(&h.ctx,released.as_ref()).unwrap();
+        }))
+    );
+    preview::dispatch(&h.ctx, released.as_ref()).unwrap();
     assert!(h.canvas.track_drag.is_none());
     assert_eq!(label_y(&h, "Keys"), bottom);
     settle(&mut h);
@@ -242,7 +245,7 @@ fn track_reorder_hits_the_visible_clip_while_waiting_for_sync() {
     let command = h.drag(start, end);
     assert_eq!(command["edits"][0]["track"], "other");
     assert_eq!(command["edits"][0]["position"], 0);
-    preview::dispatch(&h.ctx,Some(&command)).unwrap();
+    preview::dispatch(&h.ctx, Some(&command)).unwrap();
     let clip = h.point(5., 105.);
     assert_eq!(h.frame(vec![Event::PointerMoved(clip)]), None);
     assert_eq!(h.canvas.mouse["track"], "keys");
@@ -320,7 +323,7 @@ fn track_reorder_keeps_the_pressed_id_and_geometry_after_scrolling() {
     }
     h.canvas.tracks.center(5.);
     assert_eq!(h.frame(vec![]), None);
-    let center = (h.viewport.top() + 23. + h.viewport.bottom() - 8.) * 0.5;
+    let center = (h.viewport.top() + 23. + h.viewport.bottom() - crate::zoom::BAR) * 0.5;
     let start = pos2(h.viewport.left() + 65., center - 15.);
     let end = pos2(start.x, center + 75.);
     assert_eq!(h.button(start, true), None);

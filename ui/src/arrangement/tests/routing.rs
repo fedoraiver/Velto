@@ -200,7 +200,7 @@ fn selected_bus_inputs_follow_scrolled_rows_and_master_stays_pinned() {
         .push((2, "Pulse".into()));
     h.canvas.tracks.center(5.);
     assert_eq!(h.frame(vec![]), None);
-    let center = (h.viewport.top() + 45. + h.viewport.bottom() - 8.) * 0.5;
+    let center = (h.viewport.top() + 45. + h.viewport.bottom() - crate::zoom::BAR) * 0.5;
     let x = h.viewport.left();
     let divider = pos2(h.canvas.curve_ruler.unwrap().left, center);
     let moved = pos2(x + headers::PORTS_WIDTH + 280., center);

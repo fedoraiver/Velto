@@ -48,6 +48,8 @@ mod widgets;
 mod window_frame;
 mod workbench;
 mod wrapper;
+mod zoom;
+mod zoom_bindings;
 
 use actions::Action;
 use arrangement::Canvas;
@@ -106,6 +108,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/wrapper-zoom.zh-CN.json"),
             include_str!("../../assets/locales/pw15.zh-CN.json"),
             include_str!("../../assets/locales/rt10.zh-CN.json"),
+            include_str!("../../assets/locales/zoom-bindings.zh-CN.json"),
             include_str!("../../assets/locales/rt13.zh-CN.json"),
             include_str!("../../assets/locales/plugin-placement.zh-CN.json"),
             include_str!("../../assets/locales/devices.zh-CN.json"),
@@ -389,9 +392,17 @@ impl Studio {
             && self.saved.as_ref().is_some_and(|d| *d != self.desktop)
     }
     fn receive(&mut self, ctx: &Context, remote: &Remote) {
-        self.receive_events(std::iter::from_fn(|| remote.receive()).inspect(|event| preview::observe(ctx, event)));
+        self.receive_events_in(
+            ctx,
+            std::iter::from_fn(|| remote.receive()).inspect(|event| preview::observe(ctx, event)),
+        );
     }
+    #[cfg(test)]
     fn receive_events(&mut self, events: impl IntoIterator<Item = Event>) {
+        self.receive_events_in(&Context::default(), events);
+    }
+
+    fn receive_events_in(&mut self, ctx: &Context, events: impl IntoIterator<Item = Event>) {
         for event in events {
             match event {
                 Event::Preferences {
@@ -459,7 +470,7 @@ impl Studio {
                         }
                     }
                 }
-                Event::Automation(meta) => self.automation(meta),
+                Event::Automation(meta) => self.automation(ctx, meta),
                 Event::EditorHistory(reply) => {
                     self.history_response("editor_history", &reply, None);
                 }

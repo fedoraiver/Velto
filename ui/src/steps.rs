@@ -3,13 +3,79 @@ use crate::{
     theme::{GridDetail, State, TextRole, Theme, pointer_state},
     tr,
     widgets::dropdown,
+    zoom,
 };
 use egui::*;
 use serde_json::{Value, json};
 use velto_protocol::{Clip, Document, Project, Status, time_map::Grouping};
 
 const ROWS: usize = 12;
+const HEADER: Vec2 = vec2(52., 22.);
 const DIVISIONS: [usize; 7] = [1, 2, 3, 4, 6, 8, 12];
+
+#[cfg(test)]
+mod zoom_tests;
+
+// Column zero is on the left. Row zero in the viewport is the highest pitch.
+#[derive(Clone, Copy)]
+struct View {
+    x: zoom::Axis,
+    y: zoom::Axis,
+}
+
+impl View {
+    fn axis(old: Option<zoom::Axis>, total: f32, default_visible: f32) -> zoom::Axis {
+        let default_visible = default_visible.min(16. * total);
+        let mut axis = zoom::Axis {
+            total,
+            visible: default_visible,
+            offset: 0.,
+            min_visible: default_visible.min(1.) * 0.5,
+            default_visible,
+        };
+        // Let untouched axes follow the pad metrics. Preserve a navigated
+        // range across resizes, including margins beyond the real page.
+        if let Some(old) = old
+            && (old.visible != old.default_visible || old.offset != 0.)
+        {
+            let scale = total / old.total;
+            axis.visible = (old.visible * scale).max(axis.min_visible);
+            axis.offset = old.offset * scale;
+        }
+        axis
+    }
+
+    fn open(ui: &mut Ui, body: Rect, columns: usize, theme: &Theme) -> (Self, bool) {
+        let id = Id::new("steps-zoom");
+        let old = ui.data(|d| d.get_temp::<Self>(id));
+        let columns = columns as f32;
+        let height = theme
+            .canvas
+            .step_height
+            .unwrap_or_else(|| (theme.font + 7.).clamp(16., 30.));
+        let mut view = Self {
+            x: Self::axis(
+                old.map(|v| v.x),
+                columns,
+                columns.clamp(body.width() / 88., body.width() / 18.),
+            ),
+            y: Self::axis(old.map(|v| v.y), ROWS as f32, body.height() / height),
+        };
+        let navigating = zoom::navigate(
+            ui,
+            id,
+            "steps",
+            body,
+            &mut view.x,
+            &mut view.y,
+            zoom::Kind::Axes,
+            None,
+            theme,
+        );
+        ui.data_mut(|d| d.insert_temp(id, view));
+        (view, navigating)
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Page {
@@ -225,239 +291,252 @@ impl Grid {
         mut change: Option<PadChange>,
     ) -> (Option<Value>, Option<PadChange>) {
         let mut request = None;
-        let header = vec2(52., 22.);
-        let w = ((ui.available_width() - header.x - 10.) / self.columns as f32).clamp(18., 88.);
-        let h = t
-            .canvas
-            .step_height
-            .unwrap_or_else(|| (t.font + 7.).clamp(16., 30.));
-        let size = Vec2::new(w * self.columns as f32, h * ROWS as f32) + header;
+        let (outer, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        let view = outer.intersect(ui.clip_rect());
+        let body = Rect::from_min_max(view.min + HEADER, view.max - Vec2::splat(zoom::BAR));
+        if !body.is_positive() {
+            return (None, change);
+        }
+        let (axes, navigating) = View::open(ui, body, self.columns, t);
+        let w = body.width() / axes.x.visible;
+        let h = body.height() / axes.y.visible;
+        let origin = body.min - vec2(axes.x.offset * w, axes.y.offset * h);
+        let content = Rect::from_min_size(origin, vec2(self.columns as f32 * w, ROWS as f32 * h))
+            .intersect(body);
+        let columns = axes.x.offset.floor().max(0.) as usize
+            ..((axes.x.offset + axes.x.visible).ceil() as usize).min(self.columns);
         let play = ((beat - self.offset) * self.page.division as f64).floor() as i32;
-        ScrollArea::both()
-            .id_salt("step_grid")
-            .auto_shrink([false, false])
-            .min_scrolled_height(0.)
-            .min_scrolled_width(0.)
-            .show_viewport(ui, |ui, viewport| {
-                let (r, _) = ui.allocate_exact_size(size, Sense::hover());
-                let view = viewport
-                    .translate(r.min.to_vec2())
-                    .intersect(ui.clip_rect());
-                let body = Rect::from_min_max(view.min + header, view.max);
-                if !body.is_positive() {
-                    return;
+        if change.is_some() {
+            ui.disable();
+        }
+        let p = ui.painter_at(body);
+        let labels = ui.painter_at(Rect::from_min_max(view.min, body.left_bottom()));
+        let ruler = ui.painter_at(Rect::from_min_max(
+            pos2(body.left(), view.top()),
+            body.right_top(),
+        ));
+        let inset = Vec2::splat(t.canvas.step_gap * 0.5).min(vec2(w, h) * 0.25);
+        let pad = |row, col| {
+            let y = origin.y + (ROWS - 1 - row) as f32 * h;
+            let x = origin.x + w * col as f32;
+            Rect::from_min_size(pos2(x, y), vec2(w, h)).shrink2(inset)
+        };
+        let mut stroke = None;
+        let mut visible = Vec::new();
+        let cancel = navigating || !ui.is_enabled() || ui.input(crate::widgets::pointer_cancelled);
+        let owner = ui.id().with("step-stroke");
+        let press = ui.input(|i| {
+            i.pointer
+                .press_origin()
+                .or(i.pointer.interact_pos())
+                .filter(|_| i.pointer.any_pressed())
+        });
+        let mut active = ui.data(|d| d.get_temp::<Id>(owner));
+        if press.is_some() || cancel {
+            active = None;
+        }
+        let row_stride = (t.font / h).ceil() as usize;
+        for row in 0..ROWS {
+            let y = origin.y + (ROWS - 1 - row) as f32 * h;
+            if y + h <= body.top() || y >= body.bottom() {
+                continue;
+            }
+            if row.is_multiple_of(row_stride) {
+                labels.text(
+                    pos2(body.left() - 8., y + h * 0.5),
+                    Align2::RIGHT_CENTER,
+                    pitch_name(self.page.base + row as u8),
+                    t.font_id(TextRole::Unit),
+                    t.muted,
+                );
+            }
+            for col in columns.clone() {
+                let cell = &self.cells[row * self.columns + col];
+                let b = pad(row, col);
+                let hit = b.intersect(content);
+                if !hit.is_positive() {
+                    continue;
                 }
-                let p = ui.painter_at(body);
-                let labels = ui.painter_at(Rect::from_min_max(view.min, body.left_bottom()));
-                let ruler = ui.painter_at(Rect::from_min_max(
-                    pos2(body.left(), view.top()),
-                    body.right_top(),
-                ));
-                let origin = r.min + header;
-                let pad = |row, col| {
-                    let y = origin.y + (ROWS - 1 - row) as f32 * h;
-                    let x = origin.x + w * col as f32;
-                    Rect::from_min_size(pos2(x, y), vec2(w, h)).shrink(t.canvas.step_gap * 0.5)
-                };
-                let mut stroke = None;
-                let mut visible = Vec::new();
-                let cancel = !ui.is_enabled() || ui.input(crate::widgets::pointer_cancelled);
-                let owner = ui.id().with("step-stroke");
-                let pressed = ui.input(|i| i.pointer.primary_pressed());
-                let mut active = ui.data(|d| d.get_temp::<Id>(owner));
-                if pressed || cancel {
-                    active = None;
-                }
-                for row in 0..ROWS {
-                    let y = origin.y + (ROWS - 1 - row) as f32 * h;
-                    if y + h < body.top() || y > body.bottom() {
-                        continue;
-                    }
-                    let pitch = pitch_name(self.page.base + row as u8);
-                    labels.text(
-                        pos2(body.left() - 8., y + h * 0.5),
-                        Align2::RIGHT_CENTER,
-                        &pitch,
-                        t.font_id(TextRole::Unit),
-                        t.muted,
-                    );
-                    for col in 0..self.columns {
-                        let x = origin.x + w * col as f32;
-                        if x + w < body.left() || x > body.right() {
-                            continue;
-                        }
-                        let cell = &self.cells[row * self.columns + col];
-                        let b = pad(row, col);
-                        let response = ui.interact(
-                            b.intersect(body),
-                            ui.id().with((revision, self.page.bar, row, col)),
-                            Sense::click_and_drag(),
-                        );
-                        if pressed && !cancel && response.is_pointer_button_down_on() {
-                            active = Some(response.id);
-                        }
-                        if active == Some(response.id)
-                            && (response.dragged_by(PointerButton::Primary)
-                                || response.drag_stopped_by(PointerButton::Primary))
-                            && response.enabled()
-                            && !cancel
-                            && let Some(pos) = response.interact_pointer_pos()
-                        {
-                            let end = (((body.clamp(pos).x - origin.x) / w) as usize)
-                                .min(self.columns - 1);
-                            stroke = Some((row, col, end));
-                            if response.drag_stopped_by(PointerButton::Primary) {
-                                request = self.stroke(row, col, end);
-                                change = Some(PadChange {
-                                    row,
-                                    anchor: col,
-                                    end,
-                                    velocity: if cell.note_ids.is_empty() {
-                                        self.page.velocity
-                                    } else {
-                                        0
-                                    },
-                                    accent: false,
-                                });
-                                stroke = None;
-                            }
-                        }
-                        if !cancel && (response.clicked() || response.secondary_clicked()) {
-                            let edit = self.edit(row, col, response.secondary_clicked());
-                            change = Some(PadChange {
-                                row,
-                                anchor: col,
-                                end: col,
-                                velocity: edit["velocity"].as_u64().unwrap_or(0) as u8,
-                                accent: response.secondary_clicked(),
-                            });
-                            request = Some(edit);
-                        }
-                        visible.push((row, col, b, response));
-                    }
-                }
-                // Resolve releases before painting. A right-to-left drag changes
-                // cells that precede its anchor in display order.
-                for (row, col, b, response) in visible {
-                    let cell = &self.cells[row * self.columns + col];
-                    let velocity =
-                        change.map_or(cell.velocity, |v| v.apply(row, col, cell.velocity));
-                    let background = if matches!(t.canvas.grid, GridDetail::Off | GridDetail::Bars)
-                        || ((self.first_step + col) / self.page.division).is_multiple_of(2)
-                    {
-                        t.raised
-                    } else {
-                        t.canvas
-                            .grid_color
-                            .map_or(t.line, |ink| t.raised.lerp_to_gamma(ink, 0.2))
-                    };
-                    let highlight = pointer_state(&response).map(|state| t.color(state));
-                    let occupied = velocity != 0;
-                    let fill = if occupied {
-                        t.bg.lerp_to_gamma(t.accent, 0.35 + 0.65 * f32::from(velocity) / 127.)
-                    } else {
-                        highlight.unwrap_or(background)
-                    };
-                    p.rect_filled(b, t.radius, fill);
-                    // The face of an occupied pad encodes velocity. Keep it visible
-                    // beneath the pointer and reserve the outer edge for focus.
-                    if occupied && let Some(color) = highlight {
-                        p.rect_stroke(b.shrink(1.5), t.radius, (1.5, color), StrokeKind::Inside);
-                    }
-                    if response.enabled() && response.has_focus() {
-                        p.rect_stroke(
-                            b,
-                            t.radius,
-                            (1.5, t.color(State::Focus)),
-                            StrokeKind::Inside,
-                        );
-                    } else if highlight.is_some() {
-                        p.rect_stroke(b, t.radius, (1.5, t.feedback()), StrokeKind::Inside);
-                    } else if play == col as i32 {
-                        p.rect_stroke(b, t.radius, (1., t.text), StrokeKind::Inside);
-                    }
-                    if cell.between {
-                        p.circle_filled(
-                            b.right_bottom() - Vec2::splat(4.),
-                            1.8,
-                            t.interaction_text(fill, t.text),
-                        );
-                    }
-                    if response.hovered() {
-                        crate::cursor::mark(
-                            ui,
-                            response.rect,
-                            crate::cursor::Kind::step(!occupied),
-                        );
-                        let msg = if cell.between {
-                            "An off-grid note is preserved in this step."
-                        } else {
-                            "Drag to fill or clear a row. Right-click for accent."
-                        };
-                        response
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .on_hover_text(tr(zh, msg));
-                    }
-                }
-                if let Some(id) = active
-                    && ui.input(|i| i.pointer.primary_down())
+                let response = ui.interact(
+                    hit,
+                    ui.id().with((revision, self.page.bar, row, col)),
+                    Sense::click_and_drag(),
+                );
+                if !cancel
+                    && press.is_some_and(|p| hit.contains(p))
+                    && (response.is_pointer_button_down_on()
+                        || response.clicked()
+                        || response.secondary_clicked())
                 {
-                    ui.data_mut(|d| d.insert_temp(owner, id));
+                    active = Some(response.id);
+                }
+                if active == Some(response.id)
+                    && (response.dragged_by(PointerButton::Primary)
+                        || response.drag_stopped_by(PointerButton::Primary))
+                    && response.enabled()
+                    && !cancel
+                    && let Some(pos) = response.interact_pointer_pos()
+                {
+                    let end =
+                        (((pos.x - origin.x) / w) as usize).clamp(columns.start, columns.end - 1);
+                    stroke = Some((row, col, end));
+                    if response.drag_stopped_by(PointerButton::Primary) {
+                        request = self.stroke(row, col, end);
+                        change = Some(PadChange {
+                            row,
+                            anchor: col,
+                            end,
+                            velocity: if cell.note_ids.is_empty() {
+                                self.page.velocity
+                            } else {
+                                0
+                            },
+                            accent: false,
+                        });
+                        stroke = None;
+                    }
+                }
+                let keyboard = response.clicked() && !response.clicked_by(PointerButton::Primary);
+                if !cancel
+                    && (active == Some(response.id) || keyboard)
+                    && (response.clicked() || response.secondary_clicked())
+                {
+                    let edit = self.edit(row, col, response.secondary_clicked());
+                    change = Some(PadChange {
+                        row,
+                        anchor: col,
+                        end: col,
+                        velocity: edit["velocity"].as_u64().unwrap_or(0) as u8,
+                        accent: response.secondary_clicked(),
+                    });
+                    request = Some(edit);
+                }
+                visible.push((row, col, b, response));
+            }
+        }
+        // Resolve releases before painting. A right-to-left drag changes
+        // cells that precede its anchor in display order.
+        for (row, col, b, response) in visible {
+            let cell = &self.cells[row * self.columns + col];
+            let velocity = change.map_or(cell.velocity, |v| v.apply(row, col, cell.velocity));
+            let background = if matches!(t.canvas.grid, GridDetail::Off | GridDetail::Bars)
+                || ((self.first_step + col) / self.page.division).is_multiple_of(2)
+            {
+                t.raised
+            } else {
+                t.canvas
+                    .grid_color
+                    .map_or(t.line, |ink| t.raised.lerp_to_gamma(ink, 0.2))
+            };
+            let highlight = pointer_state(&response)
+                .filter(|_| !navigating)
+                .map(|state| t.color(state));
+            let occupied = velocity != 0;
+            let fill = if occupied {
+                t.bg.lerp_to_gamma(t.accent, 0.35 + 0.65 * f32::from(velocity) / 127.)
+            } else {
+                highlight.unwrap_or(background)
+            };
+            p.rect_filled(b, t.radius, fill);
+            // The face of an occupied pad encodes velocity. Keep it visible
+            // beneath the pointer and reserve the outer edge for focus.
+            if occupied
+                && b.width().min(b.height()) > 3.
+                && let Some(color) = highlight
+            {
+                p.rect_stroke(b.shrink(1.5), t.radius, (1.5, color), StrokeKind::Inside);
+            }
+            if response.enabled() && response.has_focus() {
+                p.rect_stroke(
+                    b,
+                    t.radius,
+                    (1.5, t.color(State::Focus)),
+                    StrokeKind::Inside,
+                );
+            } else if highlight.is_some() {
+                p.rect_stroke(b, t.radius, (1.5, t.feedback()), StrokeKind::Inside);
+            } else if play == col as i32 {
+                p.rect_stroke(b, t.radius, (1., t.text), StrokeKind::Inside);
+            }
+            if cell.between {
+                let scale = (b.width().min(b.height()) / 8.).min(1.);
+                p.circle_filled(
+                    b.right_bottom() - Vec2::splat(4. * scale),
+                    1.8 * scale,
+                    t.interaction_text(fill, t.text),
+                );
+            }
+            if !navigating && response.hovered() {
+                crate::cursor::mark(ui, response.rect, crate::cursor::Kind::step(!occupied));
+                let msg = if cell.between {
+                    "An off-grid note is preserved in this step."
                 } else {
-                    ui.data_mut(|d| d.remove::<Id>(owner));
+                    "Drag to fill or clear a row. Right-click for accent."
+                };
+                response
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(tr(zh, msg));
+            }
+        }
+        if let Some(id) = active
+            && ui.input(|i| i.pointer.primary_down() || i.pointer.secondary_down())
+        {
+            ui.data_mut(|d| d.insert_temp(owner, id));
+        } else {
+            ui.data_mut(|d| d.remove::<Id>(owner));
+        }
+        if let Some((row, anchor, end)) = stroke {
+            let fill = self.cells[row * self.columns + anchor].note_ids.is_empty();
+            if ui.input(|i| i.pointer.primary_down()) {
+                crate::cursor::mark(ui, body, crate::cursor::Kind::step(fill));
+            }
+            let mut changed = 0;
+            for col in anchor.min(end)..=anchor.max(end) {
+                let cell = &self.cells[row * self.columns + col];
+                if cell.note_ids.is_empty() == fill {
+                    changed += 1;
+                    let b = pad(row, col);
+                    if !fill {
+                        p.rect_filled(b, t.radius, t.bg.gamma_multiply(0.8));
+                    }
+                    t.outline(&p, b, t.radius);
                 }
-                if let Some((row, anchor, end)) = stroke {
-                    let fill = self.cells[row * self.columns + anchor].note_ids.is_empty();
-                    if ui.input(|i| i.pointer.primary_down()) {
-                        crate::cursor::mark(ui, body, crate::cursor::Kind::step(fill));
-                    }
-                    let mut changed = 0;
-                    for col in anchor.min(end)..=anchor.max(end) {
-                        let cell = &self.cells[row * self.columns + col];
-                        if cell.note_ids.is_empty() == fill {
-                            changed += 1;
-                            let b = pad(row, col);
-                            if !fill {
-                                p.rect_filled(b, t.radius, t.bg.gamma_multiply(0.8));
-                            }
-                            t.outline(&p, b, t.radius);
-                        }
-                    }
-                    if t.canvas.guides {
-                        let label = if fill { "Fill" } else { "Clear" };
-                        t.readout(
-                            &p,
-                            pad(row, end).center(),
-                            format!("{}  {changed}", tr(zh, label)),
-                        );
-                    }
+            }
+            if t.canvas.guides {
+                let label = if fill { "Fill" } else { "Clear" };
+                t.readout(
+                    &p,
+                    pad(row, end).center(),
+                    format!("{}  {changed}", tr(zh, label)),
+                );
+            }
+        }
+        let beat_stride = (t.font * 1.5 / (w * self.page.division as f32)).ceil() as u32;
+        for col in columns {
+            let x = origin.x + w * col as f32;
+            let step = self.first_step + col;
+            if step.is_multiple_of(self.page.division) {
+                let offset = (step / self.page.division) as u32;
+                let grouped = Grouping::starts(&self.grouping.groups, offset);
+                let accented = Grouping::starts(self.grouping.accent_lengths(), offset);
+                if grouped && !matches!(t.canvas.grid, GridDetail::Off | GridDetail::Bars) {
+                    p.vline(x, content.y_range(), (1.5, t.muted));
                 }
-                for col in 0..self.columns {
-                    let x = origin.x + w * col as f32;
-                    if x + w < body.left() || x > body.right() {
-                        continue;
-                    }
-                    let step = self.first_step + col;
-                    if step.is_multiple_of(self.page.division) {
-                        let offset = (step / self.page.division) as u32;
-                        let grouped = Grouping::starts(&self.grouping.groups, offset);
-                        let accented = Grouping::starts(self.grouping.accent_lengths(), offset);
-                        if grouped && !matches!(t.canvas.grid, GridDetail::Off | GridDetail::Bars) {
-                            p.vline(x, body.y_range(), (1.5, t.muted));
-                        }
-                        ruler.text(
-                            pos2(x + 4., body.top() - header.y * 0.5),
-                            Align2::LEFT_CENTER,
-                            offset + 1,
-                            FontId::monospace(t.font - 1.),
-                            if accented { t.accent } else { t.muted },
-                        );
-                    }
-                    if play == col as i32 {
-                        ruler.hline(x + 1. ..=x + w - 1., body.top() - 2., (2., t.accent));
-                    }
+                if offset.is_multiple_of(beat_stride) {
+                    ruler.text(
+                        pos2(x + 4., body.top() - HEADER.y * 0.5),
+                        Align2::LEFT_CENTER,
+                        offset + 1,
+                        FontId::monospace(t.font - 1.),
+                        if accented { t.accent } else { t.muted },
+                    );
                 }
-            });
+            }
+            if play == col as i32 {
+                let edge = (w * 0.25).min(1.);
+                ruler.hline(x + edge..=x + w - edge, body.top() - 2., (2., t.accent));
+            }
+        }
         (request, change)
     }
 }
@@ -503,7 +582,7 @@ pub fn draw(ui: &mut Ui, doc: &Document, s: &Status, zh: bool, t: &Theme) -> Opt
     ));
     let waiting = crate::preview::get::<PadChange>(ui.ctx(), key);
     let piano = crate::arrangement::Canvas::pending_notes(ui.ctx(), doc, clip);
-    if doc.error.is_some() || waiting.is_some() || piano.is_some() {
+    if doc.error.is_some() || piano.is_some() {
         ui.disable();
     }
     let grid = page.grid(piano.as_deref().unwrap_or(clip), project);
@@ -735,7 +814,11 @@ mod tests {
             .shapes
             .iter()
             .find_map(|s| match &s.shape {
-                Shape::Rect(r) if r.fill == t.accent => Some(r.rect),
+                Shape::Rect(r)
+                    if r.fill == t.accent && r.rect.width().min(r.rect.height()) > zoom::BAR =>
+                {
+                    Some(r.rect)
+                }
                 _ => None,
             })
             .unwrap();
@@ -782,6 +865,8 @@ mod tests {
         theme.canvas.step_height = Some(28.);
         theme.canvas.step_gap = 6.;
         theme.canvas.grid = GridDetail::Off;
+        theme.interface_animations = false;
+        let navigation = std::cell::Cell::new(None);
         let frame = |doc: &Document, events| {
             let mut cmd = None;
             let mut out = ctx.run_ui(
@@ -790,7 +875,12 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| cmd = draw(ui, doc, &status, false, &theme),
+                |ui| {
+                    if let Some(command) = navigation.take() {
+                        zoom::queue(ui.ctx(), "steps", command);
+                    }
+                    cmd = draw(ui, doc, &status, false, &theme);
+                },
             );
             out.textures_delta.clear();
             let cells: Vec<_> = out
@@ -834,10 +924,8 @@ mod tests {
         assert!(!ghost);
         let cmd = cmd.unwrap();
         let ticket = crate::preview::dispatch(&ctx, Some(&cmd)).unwrap();
-        let clip = &doc
-            .project
-            .as_ref()
-            .unwrap()
+        let project = doc.project.as_ref().unwrap();
+        let clip = &project
             .tracks
             .iter()
             .find(|t| t.id == "keys")
@@ -846,20 +934,26 @@ mod tests {
         let key = Id::new((
             "step-change",
             &doc.file,
-            &doc.project.as_ref().unwrap().id,
+            &project.id,
             &clip.uid,
             doc.revision,
-            doc.project.as_ref().unwrap().bar_position(clip.start).0 as usize,
+            project.bar_position(clip.start).0 as usize,
             Page::new(clip).base,
             4usize,
         ));
+        navigation.set(Some(zoom::Command::OutX));
         for _ in 0..12 {
             assert!(frame(&doc, vec![]).0.is_none());
+            let view = ctx
+                .data(|d| d.get_temp::<View>(Id::new("steps-zoom")))
+                .unwrap();
+            assert!(view.x.visible > view.x.total);
             let change = crate::preview::get::<PadChange>(&ctx, key).unwrap();
             assert_eq!(change.apply(0, 2, 0), 96);
             assert_eq!(change.apply(0, 4, 80), 80);
         }
         crate::preview::reply(&ctx, ticket, &json!({"ok":false}));
+        navigation.set(Some(zoom::Command::Reset));
         assert!(crate::preview::get::<PadChange>(&ctx, key).is_none());
         assert_eq!(cmd["op"], "transaction");
         assert_eq!(cmd["revision"], 3);

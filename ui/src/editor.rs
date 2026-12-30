@@ -2,7 +2,7 @@ mod language;
 mod readable;
 pub(crate) use language::source_preview;
 
-use super::{theme::Theme, tr};
+use super::{theme::Theme, tr, zoom};
 use egui::*;
 use serde_json::{Value, json};
 use velto_protocol::{Document, Status, command};
@@ -13,6 +13,8 @@ pub struct Draft {
     base: u64,
     pub dirty: bool,
     raw: bool,
+    font_view: Option<zoom::Axis>,
+    scroll: Vec2,
     readable: readable::View,
     jump: Option<(&'static str, String)>,
     missing_declaration: bool,
@@ -46,6 +48,43 @@ impl Draft {
         }
         self.language.changed();
     }
+
+    fn source_font(&mut self, ui: &mut Ui, theme: &Theme) -> FontId {
+        let mut font = TextStyle::Monospace.resolve(ui.style());
+        let body = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+        // Express the visible span as the inverse font multiplier. The
+        // readability limits are in logical points, before interface zoom.
+        let min_visible = font.size / 64.;
+        let total = font.size / 8.;
+        let mut x = zoom::Axis {
+            total,
+            visible: self
+                .font_view
+                .map_or(1., |v| v.visible)
+                .clamp(min_visible, total),
+            offset: 0.,
+            min_visible,
+            default_visible: 1.,
+        };
+        if body.is_positive() {
+            let mut y = x;
+            zoom::navigate(
+                ui,
+                Id::new("source-zoom"),
+                "source",
+                body,
+                &mut x,
+                &mut y,
+                zoom::Kind::Font,
+                None,
+                theme,
+            );
+        }
+        self.font_view = Some(x);
+        font.size *= x.default_visible / x.visible;
+        font
+    }
+
     pub fn draw(&mut self, ui: &mut Ui, doc: &Document, zh: bool, theme: &Theme) -> Option<Value> {
         let t = |key: &str| tr(zh, key);
         let conflict = self.base != doc.revision;
@@ -136,8 +175,12 @@ impl Draft {
                 t("No unique declaration in the current text."),
             );
         }
-        ScrollArea::both().id_salt("source").show(ui, |ui| {
-            let id = ui.make_persistent_id("raw-source");
+        let font = self.source_font(ui, theme);
+        let scroll = ScrollArea::both()
+            .id_salt("source")
+            .scroll_offset(self.scroll);
+        let area = scroll.show(ui, |ui| {
+            let id = Id::new(("raw-source", &doc.file));
             if let Some(range) = target {
                 let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
                 state.cursor.set_char_range(Some(range));
@@ -145,11 +188,12 @@ impl Draft {
                 ui.ctx().memory_mut(|m| m.request_focus(id));
             }
             let mut layouter = |ui: &Ui, text: &dyn TextBuffer, width: f32| {
-                self.language.layout(ui, text.as_str(), width, theme)
+                self.language.layout(ui, text.as_str(), width, theme, &font)
             };
             let output = TextEdit::multiline(&mut self.text)
                 .id(id)
                 .code_editor()
+                .font(font.clone())
                 .layouter(&mut layouter)
                 .desired_width(ui.available_width())
                 .desired_rows(8)
@@ -166,6 +210,7 @@ impl Draft {
             }
             self.language.inspect(&output, &self.text, zh);
         });
+        self.scroll = area.state.offset;
         request
     }
 }

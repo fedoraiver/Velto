@@ -1,10 +1,10 @@
 use super::*;
+use crate::panels::mixer::viewport::{self, Camera};
 use crate::theme::Transition;
 use std::collections::{HashMap, HashSet};
 
 const SIZE: Vec2 = vec2(136., 58.);
 const STEP: Vec2 = vec2(192., 88.);
-const MARGIN: f32 = 18.;
 
 #[derive(Default, Clone)]
 pub(super) struct Canvas {
@@ -116,13 +116,7 @@ fn layout(
     for (x, column) in columns.into_iter().filter(|c| !c.is_empty()).enumerate() {
         let center = (height - column.len()) as f32 * 0.5;
         for (y, id) in column.into_iter().enumerate() {
-            positions.push((
-                id,
-                pos2(
-                    MARGIN + x as f32 * STEP.x,
-                    MARGIN + (y as f32 + center) * STEP.y,
-                ),
-            ));
+            positions.push((id, pos2(x as f32 * STEP.x, (y as f32 + center) * STEP.y)));
         }
     }
     (positions, alias)
@@ -202,20 +196,52 @@ impl Canvas {
         self.select(id.into());
     }
 
+    fn selection_bounds(
+        &self,
+        graph: &Network,
+        cards: &[Card],
+        aliases: &HashMap<String, String>,
+    ) -> Option<Rect> {
+        let mut bounds = Rect::NOTHING;
+        let mut include = |id: &str| {
+            let key = aliases.get(id).map_or(id, String::as_str);
+            if let Some(card) = cards.iter().find(|c| c.id == key) {
+                bounds = bounds.union(card.hit);
+            }
+        };
+        for id in &self.marked {
+            include(id);
+        }
+        if let Some(id) = &self.selected {
+            if let Some(group) = graph.groups.iter().find(|g| &g.id == id) {
+                for member in &group.nodes {
+                    include(member);
+                }
+            } else if let Some(edge) = graph.edges.iter().find(|e| &e.id == id) {
+                include(&edge.from);
+                include(&edge.to);
+            } else {
+                include(id);
+            }
+        }
+        bounds.is_positive().then_some(bounds)
+    }
+
     pub fn show(
         &mut self,
         ui: &mut Ui,
         draft: &mut Draft,
         snapshot: &Snapshot,
         project: &Project,
-        zh: bool,
+        view: View<'_>,
     ) {
+        let zh = view.zh;
         let g = &draft.graph;
         let (positions, aliases) = layout(g, &self.folded);
         let owner = ui.id().with((&g.id, &g.source, draft.revision));
         let now = ui.input(|i| i.time);
-        let animate = ui.style().animation_time > 0.;
-        let mut size = Vec2::ZERO;
+        let animate = view.theme.transitions_enabled(ui);
+        let mut bounds = Rect::NOTHING;
         let mut cards = Vec::new();
         for (key, auto) in positions {
             let at = self.positions.get(&key).copied().unwrap_or(auto);
@@ -229,7 +255,7 @@ impl Canvas {
             }
             let (title, detail) = labels(g, &key, project, zh);
             let hit = Rect::from_min_size(at, SIZE);
-            size = size.max(hit.max.to_vec2() + Vec2::splat(MARGIN));
+            bounds = bounds.union(hit);
             cards.push(Card {
                 folded: key.starts_with('@'),
                 id: key,
@@ -239,287 +265,302 @@ impl Canvas {
                 paint: Rect::from_min_size(visual, SIZE),
             });
         }
+        let (_, area) = ui.allocate_space(ui.available_size().max(vec2(0., 148.)));
+        let body = viewport::body(area);
+        if !body.is_positive() {
+            return;
+        }
+        let id = view.id.with(("canvas", &g.source));
+        let mut camera = ui.data(|d| d.get_temp::<Camera>(id)).unwrap_or_default();
+        let selected = self.selection_bounds(g, &cards, &aliases);
+        let navigating = camera.navigate(ui, id, "network", body, bounds, selected, view.theme);
+        ui.data_mut(|d| d.insert_temp(id, camera));
+        let transform = camera.transform(body);
+        let inverse = transform.inverse();
+        let ui = &mut crate::layout::child(ui, body, owner, Layout::top_down(Align::Min));
         let mut join = None;
-        let height = ui.available_height().max(148.);
-        ScrollArea::both()
-            .id_salt(owner)
-            .auto_shrink([false, false])
-            .max_height(height)
-            .show(ui, |ui| {
-                let (area, bg) = ui.allocate_exact_size(
-                    size.max(ui.available_size().min(vec2(240., 148.))),
-                    Sense::click(),
-                );
-                if bg.clicked() {
-                    self.armed = None;
+        let bg = ui.interact(body, owner.with("background"), Sense::click());
+        let cancelled = !ui.is_enabled() || ui.input(widgets::pointer_cancelled);
+        let cancel = cancelled || navigating;
+        if cancelled || (!navigating && bg.clicked()) {
+            self.armed = None;
+        }
+        if !cancel && bg.clicked() {
+            self.selected = None;
+        }
+        let tint = project
+            .tracks
+            .iter()
+            .find(|t| t.id == g.source)
+            .map(crate::panels::color)
+            .unwrap_or(ui.visuals().hyperlink_color);
+        let focus = ui.visuals().text_cursor.stroke.color;
+        let weak = ui.visuals().weak_text_color();
+        let port = |at| transform * Rect::from_center_size(at, Vec2::splat(20.));
+        let outlet = |id: &str| owner.with(("out", id));
+        let mut clicked = None;
+        let mut over = None;
+        for c in &mut cards {
+            let name = c.id.strip_prefix('@').unwrap_or(&c.id);
+            let body = ui
+                .interact(
+                    transform * c.hit.shrink2(vec2(11., 0.)),
+                    owner.with(("card", &c.id)),
+                    Sense::click_and_drag(),
+                )
+                .on_hover_cursor(CursorIcon::Grab)
+                .on_hover_text(format!("{} · {name}\n{}", c.title, c.detail));
+            if body.clicked() && !cancel {
+                if c.folded {
+                    self.fold(name);
+                } else if matches!(name, INPUT | OUTPUT) {
                     self.selected = None;
-                }
-                let origin = area.min.to_vec2();
-                for c in &mut cards {
-                    c.hit = c.hit.translate(origin);
-                    c.paint = c.paint.translate(origin);
-                }
-                let tint = project
-                    .tracks
-                    .iter()
-                    .find(|t| t.id == g.source)
-                    .map(crate::panels::color)
-                    .unwrap_or(ui.visuals().hyperlink_color);
-                let focus = ui.visuals().text_cursor.stroke.color;
-                let weak = ui.visuals().weak_text_color();
-                let port = |at| Rect::from_center_size(at, Vec2::splat(20.));
-                let outlet = |id: &str| owner.with(("out", id));
-                let cancel = !ui.is_enabled() || ui.input(widgets::pointer_cancelled);
-                if cancel {
                     self.armed = None;
-                }
-                let mut clicked = None;
-                let mut over = None;
-                for c in &mut cards {
-                    let name = c.id.strip_prefix('@').unwrap_or(&c.id);
-                    let body = ui
-                        .interact(
-                            c.hit.shrink2(vec2(11., 0.)),
-                            owner.with(("card", &c.id)),
-                            Sense::click_and_drag(),
-                        )
-                        .on_hover_cursor(CursorIcon::Grab)
-                        .on_hover_text(format!("{} · {name}\n{}", c.title, c.detail));
-                    if body.clicked() && !cancel {
-                        if c.folded {
-                            self.fold(name);
-                        } else if matches!(name, INPUT | OUTPUT) {
-                            self.selected = None;
-                            self.armed = None;
-                        } else if self.grouping && g.nodes.iter().any(|n| n.id == name) {
-                            if !self.marked.remove(name) {
-                                self.marked.insert(name.into());
-                            }
-                        } else {
-                            self.select(name.into());
-                        }
+                } else if self.grouping && g.nodes.iter().any(|n| n.id == name) {
+                    if !self.marked.remove(name) {
+                        self.marked.insert(name.into());
                     }
-                    if !cancel
-                        && body.drag_started_by(PointerButton::Primary)
-                        && let Some(press) = ui.input(|i| i.pointer.press_origin())
-                    {
-                        DragAndDrop::set_payload(
-                            ui.ctx(),
-                            CardDrag {
-                                id: body.id,
-                                offset: press - c.hit.min,
-                            },
-                        );
-                    }
-                    if let Some(drag) =
-                        DragAndDrop::payload::<CardDrag>(ui.ctx()).filter(|d| d.id == body.id)
-                    {
-                        let released = body.drag_stopped_by(PointerButton::Primary);
-                        if !cancel
-                            && (body.dragged() || released)
-                            && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
-                        {
-                            let next = (pointer - drag.offset - origin).max(pos2(MARGIN, MARGIN));
-                            c.paint = Rect::from_min_size(next + origin, SIZE);
-                            if released && ui.rect_contains_pointer(ui.clip_rect()) {
-                                self.positions.insert(c.id.clone(), next);
-                                self.motion.insert(c.id.clone(), Motion::still(next));
-                            }
-                        }
-                        if cancel || !body.dragged() {
-                            DragAndDrop::clear_payload(ui.ctx());
-                        }
-                    }
-                    if c.folded || self.grouping || cancel {
-                        continue;
-                    }
-                    if c.id != OUTPUT {
-                        let r = ui
-                            .interact(
-                                port(c.hit.right_center()),
-                                outlet(&c.id),
-                                Sense::click_and_drag(),
-                            )
-                            .on_hover_cursor(CursorIcon::Grab)
-                            .on_hover_text(tr(zh, "Drag to an input"));
-                        if r.drag_started_by(PointerButton::Primary) {
-                            self.armed = None;
-                            DragAndDrop::set_payload(
-                                ui.ctx(),
-                                CableDrag {
-                                    owner,
-                                    source: c.id.clone(),
-                                },
-                            );
-                        }
-                        if r.clicked() {
-                            self.armed = (self.armed.as_ref() != Some(&c.id)).then(|| c.id.clone());
-                        }
-                    }
-                    if c.id != INPUT {
-                        let hit = port(c.hit.left_center());
-                        if ui.rect_contains_pointer(hit) {
-                            over = Some(c.id.clone());
-                        }
-                        if ui
-                            .interact(hit, owner.with(("in", &c.id)), Sense::click())
-                            .clicked()
-                        {
-                            clicked = Some(c.id.clone());
-                        }
-                    }
-                }
-
-                let released = ui.input(|i| i.pointer.primary_released());
-                let captured = if released {
-                    ui.ctx().drag_stopped_id()
                 } else {
-                    ui.ctx().dragged_id()
-                };
-                let drag = DragAndDrop::payload::<CableDrag>(ui.ctx()).filter(|d| d.owner == owner);
-                let source = if let Some(d) = drag.as_deref() {
-                    let valid = !cancel
-                        && captured == Some(outlet(&d.source))
-                        && cards.iter().any(|c| c.id == d.source && !c.folded);
-                    if released || !valid {
-                        DragAndDrop::clear_payload(ui.ctx());
-                    }
-                    valid.then_some(&d.source)
-                } else {
-                    self.armed.as_ref()
-                };
-                if let Some(from) = source {
-                    let target = if drag.is_some() && released {
-                        over.as_ref()
-                    } else {
-                        clicked.as_ref()
-                    };
-                    if let Some(to) = target
-                        && draft::can_connect(g, from, to)
-                    {
-                        join = Some((from.clone(), to.clone()));
-                    }
-                    if let Some(card) = cards.iter().find(|c| &c.id == from)
-                        && let Some(at) = ui.input(|i| i.pointer.interact_pos())
-                    {
-                        curve(
-                            ui.painter(),
-                            card.paint.right_center(),
-                            at,
-                            Stroke::new(2., focus),
-                            false,
-                        );
+                    self.select(name.into());
+                }
+            }
+            if !cancel
+                && body.drag_started_by(PointerButton::Primary)
+                && let Some(press) = ui.input(|i| i.pointer.press_origin())
+            {
+                DragAndDrop::set_payload(
+                    ui.ctx(),
+                    CardDrag {
+                        id: body.id,
+                        offset: inverse * press - c.hit.min,
+                    },
+                );
+            }
+            if let Some(drag) =
+                DragAndDrop::payload::<CardDrag>(ui.ctx()).filter(|d| d.id == body.id)
+            {
+                let released = body.drag_stopped_by(PointerButton::Primary);
+                if !cancel
+                    && (body.dragged() || released)
+                    && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
+                {
+                    let next = inverse * pointer - drag.offset;
+                    c.paint = Rect::from_min_size(next, SIZE);
+                    if released && ui.rect_contains_pointer(ui.clip_rect()) {
+                        self.positions.insert(c.id.clone(), next);
+                        self.motion.insert(c.id.clone(), Motion::still(next));
                     }
                 }
-
-                let find = |id: &String| {
-                    cards
-                        .iter()
-                        .find(|c| &c.id == aliases.get(id).unwrap_or(id))
-                };
-                for edge in &g.edges {
-                    let (Some(a), Some(b)) = (find(&edge.from), find(&edge.to)) else {
-                        continue;
-                    };
-                    if a.id == b.id {
-                        continue;
-                    }
-                    let mid = a.hit.right_center().lerp(b.hit.left_center(), 0.5);
-                    let badge = ui
-                        .interact(
-                            Rect::from_center_size(mid, Vec2::splat(17.)),
-                            owner.with(("wire", &edge.id)),
-                            Sense::click(),
-                        )
-                        .on_hover_text(format!("{} → {} · {}", edge.from, edge.to, edge.id));
-                    if badge.clicked() && !cancel {
-                        self.selected = Some(edge.id.clone());
-                    }
-                    let hot = badge.hovered() || self.selected.as_ref() == Some(&edge.id);
-                    let ink = if hot { focus } else { tint };
-                    let send = g
-                        .edges
-                        .iter()
-                        .any(|e| e.from == edge.from && e.id < edge.id);
-                    let a = a.paint.right_center();
-                    let b = b.paint.left_center();
-                    curve(
-                        ui.painter(),
-                        a,
-                        b,
-                        Stroke::new(if hot { 3. } else { 1.8 }, ink),
-                        send,
-                    );
-                    ui.painter()
-                        .circle_filled(a.lerp(b, 0.5), if hot { 5. } else { 3.5 }, ink);
+                if cancel || !body.dragged() {
+                    DragAndDrop::clear_payload(ui.ctx());
                 }
-                let v = ui.visuals();
-                let p = ui.painter();
-                for c in &cards {
-                    let key = c.id.strip_prefix('@').unwrap_or(&c.id);
-                    let hot = self.selected.as_deref() == Some(key) || self.marked.contains(key);
-                    let r = c.paint;
-                    p.rect(
-                        r,
-                        v.window_corner_radius,
-                        v.window_fill,
-                        if hot {
-                            Stroke::new(1.8, focus)
-                        } else {
-                            v.window_stroke
+            }
+            if c.folded || self.grouping || cancel {
+                continue;
+            }
+            if c.id != OUTPUT {
+                let r = ui
+                    .interact(
+                        port(c.hit.right_center()),
+                        outlet(&c.id),
+                        Sense::click_and_drag(),
+                    )
+                    .on_hover_cursor(CursorIcon::Grab)
+                    .on_hover_text(tr(zh, "Drag to an input"));
+                if r.drag_started_by(PointerButton::Primary) {
+                    self.armed = None;
+                    DragAndDrop::set_payload(
+                        ui.ctx(),
+                        CableDrag {
+                            owner,
+                            source: c.id.clone(),
                         },
-                        StrokeKind::Inside,
                     );
-                    let inner = r.shrink2(vec2(12., 4.));
-                    p.rect_filled(
-                        inner.with_max_y(inner.top() + 3.),
-                        1.,
-                        if c.folded { focus } else { tint },
-                    );
-                    let text = p.with_clip_rect(inner);
-                    for (y, label, style, ink) in [
-                        (21., &c.title, TextStyle::Body, v.text_color()),
-                        (41., &c.detail, TextStyle::Small, weak),
-                    ] {
-                        text.text(
-                            pos2(inner.left(), r.top() + y),
-                            Align2::LEFT_CENTER,
-                            label,
-                            style.resolve(ui.style()),
-                            ink,
-                        );
-                    }
-                    if c.folded {
-                        continue;
-                    }
-                    if c.id != INPUT {
-                        let legal = source.is_some_and(|from| draft::can_connect(g, from, &c.id));
-                        let at = r.left_center();
-                        if legal {
-                            p.circle_stroke(at, 9., (1., focus));
-                        }
-                        p.circle(
-                            at,
-                            5.,
-                            if legal && over.as_ref() == Some(&c.id) {
-                                focus
-                            } else {
-                                v.extreme_bg_color
-                            },
-                            (1.8, if legal { focus } else { weak }),
-                        );
-                    }
-                    if c.id != OUTPUT {
-                        let at = r.right_center();
-                        p.circle(at, 6., v.extreme_bg_color, (1.6, tint));
-                        p.add(Shape::convex_polygon(
-                            vec![at + vec2(-2., -3.), at + vec2(3., 0.), at + vec2(-2., 3.)],
-                            tint,
-                            Stroke::NONE,
-                        ));
-                    }
                 }
-            });
+                if r.clicked() {
+                    self.armed = (self.armed.as_ref() != Some(&c.id)).then(|| c.id.clone());
+                }
+            }
+            if c.id != INPUT {
+                let hit = port(c.hit.left_center());
+                if ui.rect_contains_pointer(hit) {
+                    over = Some(c.id.clone());
+                }
+                if ui
+                    .interact(hit, owner.with(("in", &c.id)), Sense::click())
+                    .clicked()
+                {
+                    clicked = Some(c.id.clone());
+                }
+            }
+        }
+
+        let released = ui.input(|i| i.pointer.primary_released());
+        let captured = if released {
+            ui.ctx().drag_stopped_id()
+        } else {
+            ui.ctx().dragged_id()
+        };
+        let drag = DragAndDrop::payload::<CableDrag>(ui.ctx()).filter(|d| d.owner == owner);
+        let source = if let Some(d) = drag.as_deref() {
+            let valid = !cancel
+                && captured == Some(outlet(&d.source))
+                && cards.iter().any(|c| c.id == d.source && !c.folded);
+            if released || !valid {
+                DragAndDrop::clear_payload(ui.ctx());
+            }
+            valid.then_some(&d.source)
+        } else {
+            self.armed.as_ref()
+        };
+        if let Some(from) = source {
+            let target = if drag.is_some() && released {
+                over.as_ref()
+            } else {
+                clicked.as_ref()
+            };
+            if let Some(to) = target
+                && draft::can_connect(g, from, to)
+            {
+                join = Some((from.clone(), to.clone()));
+            }
+        }
+
+        let find = |id: &String| {
+            cards
+                .iter()
+                .find(|c| &c.id == aliases.get(id).unwrap_or(id))
+        };
+        let mut hovered = None;
+        for edge in &g.edges {
+            let (Some(a), Some(b)) = (find(&edge.from), find(&edge.to)) else {
+                continue;
+            };
+            if a.id == b.id {
+                continue;
+            }
+            let mid = a.hit.right_center().lerp(b.hit.left_center(), 0.5);
+            let badge = ui
+                .interact(
+                    transform * Rect::from_center_size(mid, Vec2::splat(17.)),
+                    owner.with(("wire", &edge.id)),
+                    Sense::click(),
+                )
+                .on_hover_text(format!("{} → {} · {}", edge.from, edge.to, edge.id));
+            if badge.clicked() && !cancel {
+                self.selected = Some(edge.id.clone());
+            }
+            if badge.hovered() {
+                hovered = Some(&edge.id);
+            }
+        }
+        let clip = inverse * ui.clip_rect();
+        ui.set_clip_rect(clip);
+        ui.with_visual_transform(transform, |ui| {
+            if let Some(from) = source
+                && let Some(card) = cards.iter().find(|c| &c.id == from)
+                && let Some(at) = ui.input(|i| i.pointer.interact_pos())
+            {
+                curve(
+                    ui.painter(),
+                    card.paint.right_center(),
+                    inverse * at,
+                    Stroke::new(2., focus),
+                    false,
+                );
+            }
+            for edge in &g.edges {
+                let (Some(a), Some(b)) = (find(&edge.from), find(&edge.to)) else {
+                    continue;
+                };
+                if a.id == b.id {
+                    continue;
+                }
+                let hot = hovered == Some(&edge.id) || self.selected.as_ref() == Some(&edge.id);
+                let ink = if hot { focus } else { tint };
+                let send = g
+                    .edges
+                    .iter()
+                    .any(|e| e.from == edge.from && e.id < edge.id);
+                let a = a.paint.right_center();
+                let b = b.paint.left_center();
+                curve(
+                    ui.painter(),
+                    a,
+                    b,
+                    Stroke::new(if hot { 3. } else { 1.8 }, ink),
+                    send,
+                );
+                ui.painter()
+                    .circle_filled(a.lerp(b, 0.5), if hot { 5. } else { 3.5 }, ink);
+            }
+            let v = ui.visuals();
+            let p = ui.painter();
+            for c in &cards {
+                let key = c.id.strip_prefix('@').unwrap_or(&c.id);
+                let hot = self.selected.as_deref() == Some(key) || self.marked.contains(key);
+                let r = c.paint;
+                p.rect(
+                    r,
+                    v.window_corner_radius,
+                    v.window_fill,
+                    if hot {
+                        Stroke::new(1.8, focus)
+                    } else {
+                        v.window_stroke
+                    },
+                    StrokeKind::Inside,
+                );
+                let inner = r.shrink2(vec2(12., 4.));
+                p.rect_filled(
+                    inner.with_max_y(inner.top() + 3.),
+                    1.,
+                    if c.folded { focus } else { tint },
+                );
+                let text = p.with_clip_rect(inner);
+                for (y, label, style, ink) in [
+                    (21., &c.title, TextStyle::Body, v.text_color()),
+                    (41., &c.detail, TextStyle::Small, weak),
+                ] {
+                    text.text(
+                        pos2(inner.left(), r.top() + y),
+                        Align2::LEFT_CENTER,
+                        label,
+                        style.resolve(ui.style()),
+                        ink,
+                    );
+                }
+                if c.folded {
+                    continue;
+                }
+                if c.id != INPUT {
+                    let legal = source.is_some_and(|from| draft::can_connect(g, from, &c.id));
+                    let at = r.left_center();
+                    if legal {
+                        p.circle_stroke(at, 9., (1., focus));
+                    }
+                    p.circle(
+                        at,
+                        5.,
+                        if legal && over.as_ref() == Some(&c.id) {
+                            focus
+                        } else {
+                            v.extreme_bg_color
+                        },
+                        (1.8, if legal { focus } else { weak }),
+                    );
+                }
+                if c.id != OUTPUT {
+                    let at = r.right_center();
+                    p.circle(at, 6., v.extreme_bg_color, (1.6, tint));
+                    p.add(Shape::convex_polygon(
+                        vec![at + vec2(-2., -3.), at + vec2(3., 0.), at + vec2(-2., 3.)],
+                        tint,
+                        Stroke::NONE,
+                    ));
+                }
+            }
+        });
         if let Some((from, to)) = join
             && draft.connect(snapshot, &from, &to)
         {

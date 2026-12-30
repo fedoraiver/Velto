@@ -175,7 +175,7 @@ impl Studio {
         cmd["origin"] = json!("gui");
         Some(cmd)
     }
-    pub(super) fn automation(&mut self, mut meta: Value) {
+    pub(super) fn automation(&mut self, ctx: &Context, mut meta: Value) {
         if let Some(reg) = meta["actions"].as_array_mut() {
             self.extensions.registry = std::mem::take(reg);
         }
@@ -187,7 +187,7 @@ impl Studio {
         }
         for event in meta["events"].as_array().into_iter().flatten() {
             let data = &event["data"];
-            if event["topic"] == "ui" && self.workspace_event(data) {
+            if event["topic"] == "ui" && self.workspace_event(ctx, data) {
                 continue;
             }
             match data["id"].as_str() {
@@ -249,7 +249,7 @@ impl Studio {
         target: Option<&Status>,
     ) -> Option<Value> {
         if common_edits::handles(action) {
-            return self.common_edit(action, doc, target);
+            return self.common_edit(ctx, action, doc, target);
         }
         let s = target.unwrap_or(&self.state);
         let rev = doc.revision;
@@ -342,9 +342,6 @@ impl Studio {
             Select => self.canvas.tool = Tool::Select,
             Draw => self.canvas.tool = Tool::Draw,
             Erase => self.canvas.tool = Tool::Erase,
-            Fit => self.canvas.fit(),
-            ZoomIn => self.canvas.zoom(1.4),
-            ZoomOut => self.canvas.zoom(1. / 1.4),
             Settings => self.settings.open = true,
             _ => {}
         }

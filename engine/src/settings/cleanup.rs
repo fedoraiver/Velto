@@ -98,7 +98,7 @@ pub(super) fn desktop(reader: &Reader, value: &mut Value) -> Result<bool, String
             "midi_bindings" => {
                 reader.read::<Vec<midi_learn::Mapping>>(field)?;
             }
-            "keys" | "mouse_bindings" => {
+            "keys" | "mouse_bindings" | "zoom_bindings" => {
                 reader.read::<Keymap>(field)?;
             }
             "layers" => {
@@ -128,6 +128,9 @@ pub(super) fn validate_bindings(desktop: &Value) -> Result<(), String> {
     }
     if let Some(mouse) = read::<Keymap>(desktop, "mouse_bindings")? {
         presets.capture_mouse(&mouse)?;
+    }
+    if let Some(mut zoom) = read::<Keymap>(desktop, "zoom_bindings")? {
+        keyboard::zoom::validate(&mut zoom)?;
     }
     let mut layers = read::<Vec<Layer>>(desktop, "layers")?.unwrap_or_else(keyboard::layers);
     keyboard::validate(&presets.current()?, &layers)?;

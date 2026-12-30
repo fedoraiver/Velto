@@ -6,7 +6,7 @@ mod draft;
 mod tests;
 mod tools;
 
-use crate::{patchbay::routes, tr, widgets};
+use crate::{patchbay::routes, theme::Theme, tr, widgets};
 use canvas::Canvas;
 use draft::{Draft, Insert, Snapshot};
 use egui::*;
@@ -30,6 +30,41 @@ struct Session {
     error: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+struct View<'a> {
+    id: Id,
+    theme: &'a Theme,
+    zh: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Focus {
+    layer: LayerId,
+    frame: u64,
+    active: bool,
+}
+
+fn focus_key(ctx: &Context) -> Id {
+    Id::new(("network-focus", ctx.viewport_id()))
+}
+
+// Shortcut dispatch precedes the panel pass. A click in the floating
+// editor need not change which docked panel is active underneath it.
+pub(crate) fn network_focused(ctx: &Context) -> bool {
+    let key = focus_key(ctx);
+    let Some(focus) = ctx.data(|d| d.get_temp::<Focus>(key)) else {
+        return false;
+    };
+    if ctx.cumulative_frame_nr() > focus.frame + 1 {
+        return false;
+    }
+    let press = ctx.input(|i| i.pointer.interact_pos().filter(|_| i.pointer.any_pressed()));
+    match press.and_then(|pos| ctx.layer_id_at(pos)) {
+        Some(layer) if layer.order != Order::Foreground => layer == focus.layer,
+        _ => focus.active,
+    }
+}
+
 fn track_title(project: &Project, id: &str) -> String {
     project
         .tracks
@@ -38,14 +73,23 @@ fn track_title(project: &Project, id: &str) -> String {
         .map_or_else(|| id.into(), |t| format!("{} · {}", t.name, id))
 }
 
-pub(super) fn editor(ui: &mut Ui, doc: &Document, status: &Status, zh: bool) -> Option<Value> {
+pub(super) fn editor(
+    ui: &mut Ui,
+    doc: &Document,
+    status: &Status,
+    zh: bool,
+    theme: &Theme,
+) -> Option<Value> {
     let project = doc.project.as_ref()?;
-    let id = Id::new((
-        "module-network",
-        ui.ctx().viewport_id(),
-        &doc.file,
-        &project.id,
-    ));
+    let view = View {
+        id: Id::new(("module-network", &doc.file, &project.id)),
+        theme,
+        zh,
+    };
+    let id = view.id.with(ui.ctx().viewport_id());
+    let key = focus_key(ui.ctx());
+    let focused = network_focused(ui.ctx());
+    ui.data_mut(|d| d.remove::<Focus>(key));
     let label = if ui.available_width() < 160. {
         "FX"
     } else {
@@ -54,11 +98,11 @@ pub(super) fn editor(ui: &mut Ui, doc: &Document, status: &Status, zh: bool) -> 
     let mut open = ui
         .data(|d| d.get_temp::<bool>(id.with("open")))
         .unwrap_or(false);
-    if ui
+    let toggled = ui
         .add(Button::selectable(open, tr(zh, label)).small())
         .on_hover_text(tr(zh, "Module network"))
-        .clicked()
-    {
+        .clicked();
+    if toggled {
         open = !open;
     }
     if !open {
@@ -80,14 +124,28 @@ pub(super) fn editor(ui: &mut Ui, doc: &Document, status: &Status, zh: bool) -> 
             if !enabled {
                 ui.disable();
             }
-            match state.show(ui, doc, project, status, zh) {
+            match state.show(ui, doc, project, status, view) {
                 Ok(value) => request = value,
                 Err(error) => {
                     ui.colored_label(ui.visuals().error_fg_color, tr(zh, &error));
                 }
             }
         });
+    let frame = ui.ctx().cumulative_frame_nr();
     ui.data_mut(|d| {
+        if let Some(layer) = d.remove_temp::<Option<LayerId>>(key).flatten()
+            && enabled
+            && open
+        {
+            d.insert_temp(
+                key,
+                Focus {
+                    layer,
+                    frame,
+                    active: toggled || focused,
+                },
+            );
+        }
         d.insert_temp(id, state);
         d.insert_temp(id.with("open"), open);
     });
@@ -102,8 +160,9 @@ impl Editor {
         doc: &Document,
         project: &Project,
         status: &Status,
-        zh: bool,
+        view: View<'_>,
     ) -> Result<Option<Value>, String> {
+        let zh = view.zh;
         if let Some(error) = &doc.error {
             return Err(error.clone());
         }
@@ -151,7 +210,7 @@ impl Editor {
             if session.draft.review.is_some() {
                 session.review(ui, doc, track, zh)
             } else {
-                session.edit(ui, snap, track, project, zh);
+                session.edit(ui, snap, track, project, view);
                 Ok(None)
             }
         })
@@ -169,7 +228,15 @@ impl Session {
         }
     }
 
-    fn edit(&mut self, ui: &mut Ui, snap: &Snapshot, track: &Track, project: &Project, zh: bool) {
+    fn edit(
+        &mut self,
+        ui: &mut Ui,
+        snap: &Snapshot,
+        track: &Track,
+        project: &Project,
+        view: View<'_>,
+    ) {
+        let zh = view.zh;
         let t = |key: &str| tr(zh, key);
         let mut next = None;
         ui.horizontal_wrapped(|ui| {
@@ -243,7 +310,12 @@ impl Session {
         Frame::new()
             .fill(ui.visuals().extreme_bg_color)
             .show(ui, |ui| {
-                self.canvas.show(ui, &mut self.draft, snap, project, zh);
+                if self.draft.review.is_none() {
+                    let key = focus_key(ui.ctx());
+                    let layer = ui.layer_id();
+                    ui.data_mut(|d| d.insert_temp(key, Some(layer)));
+                }
+                self.canvas.show(ui, &mut self.draft, snap, project, view);
             });
     }
 

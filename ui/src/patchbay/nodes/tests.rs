@@ -227,7 +227,13 @@ fn negotiated_buses_limit_add_and_rewire_and_keep_missing_inlets_visible() {
             assert_eq!(command("fx:gate:3"), None);
         }
         let cards = rects();
-        let board = Board::new(ui, &view, &cards, &cables(project, None));
+        let board = Board::new(
+            ui,
+            &view,
+            &cards,
+            &cables(project, None),
+            TSTransform::IDENTITY,
+        );
         let missing = board
             .pins
             .iter()
@@ -317,6 +323,7 @@ struct Canvas {
     doc: Document,
     rects: HashMap<String, Rect>,
     enabled: bool,
+    transform: TSTransform,
 }
 
 fn pointer(pos: Pos2, pressed: bool) -> Vec<Event> {
@@ -340,6 +347,7 @@ impl Canvas {
             doc: document(),
             rects: rects(),
             enabled: true,
+            transform: TSTransform::IDENTITY,
         };
         canvas.idle(vec![]);
         canvas
@@ -358,7 +366,15 @@ impl Canvas {
                 if !self.enabled {
                     ui.disable();
                 }
-                if let Some(request) = draw(ui, &self.doc, &Status::default(), false, &self.rects) {
+                if let Some(request) = draw(
+                    ui,
+                    &self.doc,
+                    &Status::default(),
+                    false,
+                    &self.rects,
+                    None,
+                    self.transform,
+                ) {
                     assert!(command.replace(request).is_none());
                 }
             },
@@ -424,6 +440,46 @@ fn drag_snaps_main_and_branch_to_distinct_inputs_and_paints_the_release_pass() {
         );
         canvas.idle(vec![]);
     }
+}
+
+#[test]
+fn uniform_view_projects_branch_sockets_and_keeps_the_preview_across_zoom() {
+    let mut canvas = Canvas::new();
+    canvas.transform = TSTransform {
+        scaling: 0.75,
+        translation: vec2(45., 37.),
+    };
+    canvas.idle(vec![]);
+    let source = ports::outlet(canvas.rects["a"], false);
+    let target = pos2(360., 306.);
+    let near = canvas.transform * target - vec2(10., 0.);
+    canvas.drag(canvas.transform * source, near);
+    let (_, request) = canvas.frame(pointer(near, false));
+    let request = request.unwrap();
+    assert_eq!(request["target"], "fx:gate");
+    assert_eq!(request["track"], "a");
+    let ticket = preview::dispatch(&canvas.ctx, Some(&request)).unwrap();
+    canvas.transform = TSTransform {
+        scaling: 1.35,
+        translation: vec2(27., 20.),
+    };
+    let receipt = |output: &FullOutput| {
+        output.shapes.iter().any(|s| {
+            matches!(&s.shape, Shape::Circle(c)
+                if c.center.distance(canvas.transform * target) < 0.01
+                    && (c.radius - 9. * canvas.transform.scaling).abs() < 0.01)
+        })
+    };
+    let away = || vec![Event::PointerMoved(pos2(4., 4.))];
+    assert!(receipt(&canvas.idle(away())));
+    preview::reply(
+        &canvas.ctx,
+        ticket,
+        &json!({"ok":true,"result":{"revision":18}}),
+    );
+    assert!(receipt(&canvas.idle(away())));
+    preview::document(&canvas.ctx, 18);
+    assert!(!receipt(&canvas.idle(away())));
 }
 
 #[test]

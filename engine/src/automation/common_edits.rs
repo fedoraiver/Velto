@@ -43,6 +43,11 @@ pub(super) fn descriptors() -> impl Iterator<Item = Value> {
             Action::OctaveUp | Action::OctaveDown => "Shift selected notes or MIDI clips by 12 semitones in one undo step.",
             Action::ToggleMute | Action::ToggleSolo => "Invert each selected track's switch in one undo step.",
             Action::Deselect => "Clear the note or time selection and release the focused clip in Arrangement.",
+            Action::Fit => "Fit all content in the focused view. Zooming out further remains available.",
+            Action::ZoomIn | Action::ZoomOut | Action::ZoomInX | Action::ZoomOutX
+            | Action::ZoomInY | Action::ZoomOutY | Action::ZoomInBoth | Action::ZoomOutBoth =>
+                "Change the focused view's scale on the requested axes. Node canvases use a uniform scale.",
+            Action::ZoomReset | Action::ZoomResetX | Action::ZoomResetY => "Restore the focused view's default scale on the requested axes.",
             Action::ZoomSelection => "Fit the selected notes, time range or clip in the focused editor.",
             Action::ToggleDraw => "Switch between Draw and Select.",
             Action::ToggleSnap => "Turn grid snapping off or restore the previous grid.",

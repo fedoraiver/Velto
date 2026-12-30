@@ -257,24 +257,32 @@ impl Editor {
                     ui.toggle_value(&mut settings.overlay, t("Overlay"));
                     if standalone {
                         ui.menu_button(t("Zoom"), |ui| {
-                            let beats = doc.project.as_ref().unwrap().beats();
-                            self.zoom = self.zoom.max(1.);
-                            ui.add(
-                                Slider::new(&mut self.zoom, 1.0..=4096.)
+                            for (name, axis) in [
+                                ("X", &mut self.viewport.time),
+                                ("Y", &mut self.viewport.values),
+                            ] {
+                                let mut factor = axis.total / axis.visible;
+                                let range = 1. / 16. ..=axis.total / axis.min_visible;
+                                let slider = Slider::new(&mut factor, range)
                                     .logarithmic(true)
-                                    .text(t("Zoom")),
-                            );
-                            let max = beats - beats / self.zoom;
-                            if max > 0. {
-                                ui.add(Slider::new(&mut self.scroll, 0.0..=max).text(t("Start")));
+                                    .text(name);
+                                if ui.add(slider).changed() {
+                                    let span = axis.total / factor;
+                                    axis.offset += (axis.visible - span) * 0.5;
+                                    axis.visible = span;
+                                }
                             }
+                            ui.horizontal(|ui| {
+                                ui.label(t("Start"));
+                                ui.add(DragValue::new(&mut self.viewport.time.offset).speed(0.01));
+                            });
                             if ui.button(t("Fit")).clicked() {
-                                self.zoom = 1.;
-                                self.scroll = 0.;
+                                crate::zoom::queue(ui.ctx(), "curves", crate::zoom::Command::Fit);
                             }
                             if ui.button(t("Fit instance")).clicked() {
-                                self.zoom = beats / lane.i.length;
-                                self.scroll = lane.i.start;
+                                let time = &mut self.viewport.time;
+                                time.visible = (lane.i.length as f32).max(time.min_visible);
+                                time.offset = lane.i.start as f32;
                             }
                         });
                     }

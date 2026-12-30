@@ -34,6 +34,7 @@ impl Desktop {
 impl Studio {
     pub(super) fn common_edit(
         &mut self,
+        ctx: &Context,
         action: Action,
         doc: &Document,
         target: Option<&Status>,
@@ -74,11 +75,11 @@ impl Studio {
         if action == Deselect && panel == "arrangement" {
             return self.canvas.deselect_clip(doc, &self.state);
         }
-        self.apply_workspace_action(action, &panel, Some(doc));
+        self.apply_workspace_action(ctx, action, &panel, Some(doc));
         None
     }
 
-    pub(super) fn workspace_event(&mut self, data: &Value) -> bool {
+    pub(super) fn workspace_event(&mut self, ctx: &Context, data: &Value) -> bool {
         let Some(action) = data["id"]
             .as_str()
             .and_then(actions::resolve)
@@ -103,6 +104,7 @@ impl Studio {
                 }
             } else {
                 self.apply_workspace_action(
+                    ctx,
                     action,
                     data["panel"].as_str().unwrap_or_default(),
                     None,
@@ -112,7 +114,37 @@ impl Studio {
         true
     }
 
-    fn apply_workspace_action(&mut self, action: Action, panel: &str, doc: Option<&Document>) {
+    fn apply_workspace_action(
+        &mut self,
+        ctx: &Context,
+        action: Action,
+        panel: &str,
+        doc: Option<&Document>,
+    ) {
+        if let Some(command) = crate::zoom_bindings::command(action) {
+            let target = if crate::panels::mixer::network_focused(ctx) {
+                "network".to_owned()
+            } else if panel == "curves" {
+                self.curves
+                    .embedded_host(ctx)
+                    .map(Panel::id)
+                    .unwrap_or_else(|| panel.to_owned())
+            } else {
+                panel.to_owned()
+            };
+            if action == ZoomSelection && matches!(target.as_str(), "piano" | "arrangement") {
+                if let Some(doc) = doc.or(self.doc.as_deref()) {
+                    self.canvas.zoom_selection(doc, &self.state, &target);
+                    ctx.request_repaint();
+                }
+            } else if matches!(
+                target.as_str(),
+                "piano" | "arrangement" | "curves" | "steps" | "mixer" | "network" | "source"
+            ) {
+                crate::zoom::queue(ctx, &target, command);
+            }
+            return;
+        }
         if let Some(p) = actions::toggle_panel(action) {
             if self.desktop.workspace.toggle(p) {
                 self.focus = Some(p);
@@ -131,11 +163,6 @@ impl Studio {
                 }
             }
             ToggleSnap => self.edit_grid(Desktop::toggle_snap),
-            ZoomSelection => {
-                if let Some(doc) = doc.or(self.doc.as_deref()) {
-                    self.canvas.zoom_selection(doc, &self.state, panel);
-                }
-            }
             _ => {}
         }
     }

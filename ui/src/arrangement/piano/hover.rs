@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct NoteGrid {
     body: Rect,
     origin: Pos2,
+    first_beat: f64,
     scale: f32,
     row: f32,
     gap: f32,
@@ -13,8 +14,9 @@ pub(super) struct NoteGrid {
 impl NoteGrid {
     pub(super) fn new(t: &Timeline) -> Self {
         Self {
-            body: t.body,
-            origin: pos2(t.x(0.), t.y(0)),
+            body: t.content(),
+            first_beat: t.beat(t.content().left()),
+            origin: pos2(t.content().left(), t.y(0)),
             scale: t.scale,
             row: t.row,
             gap: t.style.note_gap,
@@ -25,7 +27,7 @@ impl NoteGrid {
         Rect::from_min_size(
             self.origin
                 + vec2(
-                    note.start as f32 * self.scale,
+                    (note.start - self.first_beat) as f32 * self.scale,
                     rows.row(note.midi) as f32 * self.row + self.gap * 0.5,
                 ),
             vec2(

@@ -114,6 +114,7 @@ impl Session {
             }
             if ui.button(t("Auto arrange")).clicked() {
                 self.canvas.arrange();
+                crate::zoom::queue(ui.ctx(), "network", crate::zoom::Command::Fit);
             }
         });
         self.inspector(ui, zh);

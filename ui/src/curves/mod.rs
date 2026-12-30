@@ -11,6 +11,7 @@ mod lane_sizes;
 mod tests;
 mod toolbar;
 mod transfer;
+mod viewport;
 
 use crate::{
     Action, Studio,
@@ -19,7 +20,6 @@ use crate::{
     theme::Theme,
     tr,
 };
-pub(crate) use canvas::paint_path;
 use edit::{Batch, Edit, Lane, Sample, Selection, Transform};
 use egui::*;
 use grid::GridOptions;
@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use velto_protocol::time_snap::{SnapMode, TimeSnap};
 use velto_protocol::{BeatRange, Document, Project, Status, curves::*, quantize as q};
+use viewport::{Plot, Viewport};
 
 fn same(a: f64, b: f64) -> bool {
     BeatRange::same_beat(a, b)
@@ -153,8 +154,7 @@ pub(crate) struct Editor {
     submitted: handoff::Submitted,
     message: String,
     embedded: Option<(Panel, ViewportId, Rect)>,
-    zoom: f64,
-    scroll: f64,
+    viewport: Viewport,
 }
 
 /// Confirmation boundary shared by gestures, operations and imported path previews.
@@ -283,6 +283,12 @@ impl Editor {
             }
         }
         panel
+    }
+
+    /// Editing shortcuts target Curves, but timeline navigation belongs to the host.
+    pub(crate) fn embedded_host(&self, ctx: &Context) -> Option<Panel> {
+        let (host, view, _) = self.embedded?;
+        (view == ctx.viewport_id()).then_some(host)
     }
 
     fn targets(&self) -> Vec<String> {
@@ -589,13 +595,13 @@ impl Studio {
         let zh = self.settings.zh;
         let t = &self.desktop.theme.for_panel(Panel::Curves);
         let ed = &mut self.curves;
-        let ruler = host.and(self.canvas.curve_ruler);
         if ed.transfer.showing(ui.ctx(), doc) {
             return ed
                 .transfer
                 .show(ui, doc, &self.state, &self.extensions.hints, zh);
         }
         if host.is_none() {
+            ed.viewport.set_length(project.beats());
             ed.automation_tabs(ui, project, &self.state, zh);
             if let Some(points) = &mut ed.automation {
                 return points.show(
@@ -605,6 +611,7 @@ impl Studio {
                     &self.desktop,
                     &self.extensions,
                     self.views.last(),
+                    &mut ed.viewport,
                     zh,
                 );
             }
@@ -627,6 +634,12 @@ impl Studio {
             return request;
         }
         let bypass = self.desktop.gestures.bypass_snap(ui.input(|i| i.modifiers));
+        // A missing host ruler (e.g. no selected MIDI clip) has no editable time range.
+        let ruler = match (host, self.canvas.curve_ruler) {
+            (Some(_), None) => return request,
+            (Some(_), ruler) => ruler,
+            (None, _) => None,
+        };
         ed.canvas(
             ui,
             doc,

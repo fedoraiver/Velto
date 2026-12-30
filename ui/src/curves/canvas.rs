@@ -1,5 +1,8 @@
 use super::*;
-use crate::cursor::{self, Kind};
+use crate::{
+    cursor::{self, Kind},
+    zoom,
+};
 
 impl Tool {
     fn cursor(self) -> Kind {
@@ -12,47 +15,18 @@ impl Tool {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Plot {
-    pub rect: Rect,
-    pub visible: BeatRange,
-}
-impl Plot {
-    fn width(self) -> f64 {
-        self.visible.end - self.visible.start
-    }
-    pub(super) fn x(self, beat: f64) -> f32 {
-        self.rect.left() + ((beat - self.visible.start) / self.width()) as f32 * self.rect.width()
-    }
-    pub(super) fn pos(self, beat: f64, value: f64) -> Pos2 {
-        pos2(
-            self.x(beat),
-            self.rect.bottom() - self.rect.height() * value as f32,
-        )
-    }
-    pub(super) fn sample(self, p: Pos2) -> Sample {
-        Sample {
-            beat: self.visible.start
-                + self.width()
-                    * f64::from(((p.x - self.rect.left()) / self.rect.width()).clamp(0., 1.)),
-            value: f64::from(((self.rect.bottom() - p.y) / self.rect.height()).clamp(0., 1.)),
-        }
-    }
-}
-
 /// Draw normalized data in project beats. For an unstretched import preview use
 /// the path start and source.length. No binding or active project is needed.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn paint_path(
+pub(super) fn paint_path(
     p: &Painter,
-    rect: Rect,
-    visible: BeatRange,
+    plot: Plot,
     start: f64,
     length: f64,
     source: &CurveSource,
     stepped: bool,
     stroke: Stroke,
 ) {
+    let Plot { rect, visible, .. } = plot;
     if !rect.is_positive()
         || visible.start >= visible.end
         || source.length <= 0.
@@ -61,7 +35,6 @@ pub(crate) fn paint_path(
         return;
     }
     let p = p.with_clip_rect(rect.expand(stroke.width));
-    let plot = Plot { rect, visible };
     let pos = |beat: f64, value: f64| plot.pos(start + beat / source.length * length, value);
     let first = source
         .points
@@ -208,6 +181,64 @@ impl Drag {
 }
 
 impl Editor {
+    fn control_at<'a>(
+        &self,
+        lane: Lane<'a>,
+        plot: Plot,
+        origin: Pos2,
+        radius: f32,
+    ) -> Option<(&'a CurvePoint, Option<usize>)> {
+        if !lane.domain.stepped && !self.multi {
+            for knot in &lane.s.points {
+                if let Some(handles) = knot.handles {
+                    for (n, [beat, value]) in handles.into_iter().enumerate() {
+                        let pos = plot.pos(lane.x(beat), value);
+                        if plot.rect.contains(pos) && pos.distance(origin) <= 6. {
+                            return Some((knot, Some(n)));
+                        }
+                    }
+                }
+            }
+        }
+        lane.s
+            .points
+            .iter()
+            .filter_map(|knot| {
+                let pos = plot.pos(lane.x(knot.beat), lane.y(knot));
+                let dist = pos.distance(origin);
+                (plot.rect.contains(pos) && dist < radius + 5.).then_some((dist, knot))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, knot)| (knot, None))
+    }
+
+    fn selection_bounds(&self, curves: &Curves, submitted: &handoff::View) -> Option<Rect> {
+        if self.selected.is_empty() {
+            return None;
+        }
+        let mut bounds = Rect::NOTHING;
+        for id in self.targets() {
+            let Some(lane) = submitted.lane(curves, &id) else {
+                continue;
+            };
+            let Some(ids) = self.selected.get(&lane.s.id) else {
+                continue;
+            };
+            let source = self
+                .preview
+                .as_ref()
+                .filter(|draft| draft.display.affects(lane))
+                .and_then(|draft| draft.display.curves.source(&lane.s.id))
+                .unwrap_or(lane.s);
+            for knot in &source.points {
+                if ids.contains(&knot.id) {
+                    bounds.extend_with(viewport::content(lane.x(knot.beat), lane.y(knot)));
+                }
+            }
+        }
+        (bounds != Rect::NOTHING).then_some(bounds)
+    }
+
     fn begin(
         &mut self,
         lane: Lane<'_>,
@@ -235,28 +266,10 @@ impl Editor {
             }
             return Some(Mode::Brush(settings.tool));
         }
-        for knot in &lane.s.points {
-            if let Some(handles) = knot.handles
-                && !lane.domain.stepped
-                && !self.multi
-            {
-                for (n, [beat, value]) in handles.into_iter().enumerate() {
-                    if plot.pos(lane.x(beat), value).distance(origin) <= 6. {
-                        return Some(Mode::Handle(knot.id.clone(), n));
-                    }
-                }
+        if let Some((knot, handle)) = self.control_at(lane, plot, origin, settings.radius) {
+            if let Some(n) = handle {
+                return Some(Mode::Handle(knot.id.clone(), n));
             }
-        }
-        let hit = lane
-            .s
-            .points
-            .iter()
-            .filter_map(|knot| {
-                let dist = plot.pos(lane.x(knot.beat), lane.y(knot)).distance(origin);
-                (dist < settings.radius + 5.).then_some((dist, knot))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((_, knot)) = hit {
             if !self
                 .selected
                 .get(&lane.s.id)
@@ -345,7 +358,7 @@ impl Editor {
                     button: PointerButton::Primary,
                     pressed: true,
                     ..
-                } if plot.rect.expand(4.).contains(pos) && drag.is_none() => {
+                } if plot.rect.contains(pos) && drag.is_none() => {
                     self.message.clear();
                     let mode = self.begin(lane, plot, pos, settings)?;
                     let contact = contact_start.take().filter(|(_, start, _)| *start == pos);
@@ -423,7 +436,7 @@ impl Editor {
             return None;
         }
         if matches!(d.mode, Mode::Marquee) {
-            let rect = Rect::from_two_pos(d.origin, d.last);
+            let rect = Rect::from_two_pos(d.origin, d.last).intersect(d.plot.rect);
             let ids: HashSet<_> = lane
                 .s
                 .points
@@ -470,10 +483,9 @@ impl Editor {
         let p = ui.painter_at(plot.rect.expand(6.));
         let mut source = lane.s;
         let render = |s: &CurveSource, stroke| {
-            super::paint_path(
+            paint_path(
                 &p,
-                plot.rect,
-                plot.visible,
+                plot,
                 lane.i.start,
                 lane.i.length,
                 s,
@@ -521,7 +533,7 @@ impl Editor {
                     p.rect_filled(Rect::from_center_size(handle, Vec2::splat(6.)), 1, t.text);
                 }
             }
-            if !plot.rect.expand(1.).contains(pos) {
+            if !plot.rect.contains(pos) {
                 continue;
             }
             let selected = ids.is_some_and(|set| set.contains(&knot.id));
@@ -552,24 +564,56 @@ impl Editor {
     ) -> Option<Value> {
         let c = &project.curves;
         let mut submitted = self.submitted.read(ui.ctx(), doc);
-        let available = ui.available_rect_before_wrap();
+        let graphs = ui.id().with("curve-graphs");
+        let mut available = ui.available_rect_before_wrap();
         if available.height() < 32. || available.width() < 110. {
             return None;
         }
-        let ruler = ruler.unwrap_or_else(|| {
-            self.zoom = self.zoom.clamp(1., 4096.);
-            let span = project.beats() / self.zoom;
-            self.scroll = self.scroll.clamp(0., project.beats() - span);
-            Ruler {
-                snap_origin: 0.,
-                left: available.left() + (available.width() * 0.15).clamp(70., 142.),
-                right: available.right() - 12.,
-                visible: BeatRange {
-                    start: self.scroll,
-                    end: self.scroll + span,
-                },
+        let (ruler, values, header_end, navigating) = if let Some(ruler) = ruler {
+            (ruler, None, ruler.left, false)
+        } else {
+            available.max -= Vec2::splat(zoom::BAR);
+            if available.height() < 32. {
+                return None;
             }
-        });
+            let mut body = available;
+            body.min.x += (available.width() * 0.15).clamp(70., 142.);
+            let selection = self.selection_bounds(c, &submitted);
+            // Test the last displayed graph before allowing a new pan or an
+            // animation step to move the pressed knot away from the pointer.
+            let editing = if self.drag.is_some() {
+                true
+            } else if settings.tool == Tool::Select
+                && ui.input(|i| i.pointer.primary_pressed())
+                && let Some(pos) = ui.input(|i| i.pointer.press_origin())
+            {
+                self.lanes.iter().any(|id| {
+                    let Some(response) = ui.ctx().read_response(graphs.with(id)) else {
+                        return false;
+                    };
+                    if !response.interact_rect.contains(pos) {
+                        return false;
+                    }
+                    let Some(lane) = submitted.lane(c, id) else {
+                        return false;
+                    };
+                    let plot = Plot {
+                        rect: response.rect,
+                        ..self.viewport.plot(body)
+                    };
+                    self.control_at(lane, plot, pos, settings.radius).is_some()
+                })
+            } else {
+                false
+            };
+            let navigating = self.viewport.navigate(ui, doc, body, selection, t, editing);
+            (
+                self.viewport.ruler(body),
+                Some(self.viewport.values),
+                body.left(),
+                navigating,
+            )
+        };
         if ruler.right <= ruler.left || ruler.visible.start >= ruler.visible.end {
             return None;
         }
@@ -600,10 +644,22 @@ impl Editor {
         let height =
             (available.height() / count as f32).max(settings.lane_height.min(available.height()));
         let mut cmd = None;
+        let mut lanes = layout::child(
+            ui,
+            available,
+            ui.id().with("lanes"),
+            Layout::top_down(Align::Min),
+        );
+        let mut scroll = scroll_area::ScrollSource::default();
+        if navigating || self.drag.is_some() {
+            scroll.mouse_wheel = false;
+            scroll.drag = scroll_area::DragScroll::Never;
+        }
         ScrollArea::vertical()
             .id_salt("curve-lanes")
+            .scroll_source(scroll)
             .auto_shrink([false, false])
-            .show_viewport(ui, |ui, viewport| {
+            .show_viewport(&mut lanes, |ui, viewport| {
                 let mut rows = lane_sizes::Rows::new(ui, doc, project, viewport, height);
                 for row in 0..count {
                     let id = if settings.overlay {
@@ -614,25 +670,15 @@ impl Editor {
                     let Some(bounds) = rows.row(ui, id, settings, t, zh) else {
                         continue;
                     };
-                    let plot = Plot {
-                        rect: Rect::from_min_max(
-                            pos2(ruler.left, bounds.top() + 13.),
-                            pos2(ruler.right, bounds.bottom() - 6.),
-                        ),
-                        visible: ruler.visible,
-                    };
+                    let plot = ruler.plot(bounds.top() + 13., bounds.bottom() - 6., values);
                     let Some(lane) = submitted.lane(c, id) else {
                         continue;
                     };
                     let label =
-                        Rect::from_min_max(bounds.min, pos2(ruler.left - 4., bounds.bottom()));
+                        Rect::from_min_max(bounds.min, pos2(header_end - 4., bounds.bottom()));
                     let header = ui.interact(label, ui.id().with(("target", id)), Sense::click());
-                    let response = ui.interact(
-                        plot.rect.expand(5.),
-                        ui.id().with(("graph", id)),
-                        Sense::click_and_drag(),
-                    );
-                    if header.clicked() {
+                    let response = ui.interact(plot.rect, graphs.with(id), Sense::click_and_drag());
+                    if !navigating && header.clicked() {
                         self.focus_lane(&lane.i.id);
                     }
                     header.on_hover_text(format!(
@@ -643,8 +689,9 @@ impl Editor {
                         lane.i.transform.to,
                         lane.domain.unit
                     ));
-                    let lane = if let Some(request) =
-                        self.interact(&response, plot, lane, doc, settings, snap)
+                    let lane = if !navigating
+                        && let Some(request) =
+                            self.interact(&response, plot, lane, doc, settings, snap)
                     {
                         cmd = Some(request);
                         // The owner can release after the hit test but before painting.
@@ -688,6 +735,20 @@ impl Editor {
                         font,
                         t.muted,
                     );
+                    if (plot.low > 0. || plot.high < 1.) && label.height() > 4. * gap + 28. {
+                        for (edge, align, value) in [
+                            (label.right_top(), Align2::RIGHT_TOP, plot.high),
+                            (label.right_bottom(), Align2::RIGHT_BOTTOM, plot.low),
+                        ] {
+                            label_p.text(
+                                edge - vec2(t.padding, 0.),
+                                align,
+                                format!("{:.4}", lane.native(value)),
+                                FontId::monospace(10.),
+                                t.muted,
+                            );
+                        }
+                    }
                     let grid = p.with_clip_rect(Rect::from_min_max(
                         pos2(ruler.left, bounds.top()),
                         pos2(ruler.right, bounds.bottom()),
@@ -699,8 +760,15 @@ impl Editor {
                     } else {
                         2
                     };
-                    for index in 0..=levels {
-                        let y = f64::from(index) / f64::from(levels);
+                    // Anchor lines to values so the grid follows a vertical pan.
+                    let step = ((plot.high - plot.low) / f64::from(levels))
+                        .log2()
+                        .ceil()
+                        .exp2();
+                    let first = (plot.low / step).ceil() as u32;
+                    let last = (plot.high / step).floor() as u32;
+                    for index in first..=last {
+                        let y = f64::from(index) * step;
                         grid.hline(
                             plot.rect.x_range(),
                             plot.pos(0., y).y,
@@ -762,7 +830,11 @@ impl Editor {
                         t,
                         focused,
                     );
-                    if let Some(pos) = drag.map(|d| d.last).or_else(|| response.hover_pos()) {
+                    if navigating {
+                        continue;
+                    }
+                    let hover = response.hover_pos().filter(|pos| plot.rect.contains(*pos));
+                    if let Some(pos) = drag.map(|d| d.last).or(hover) {
                         let kind = match drag.map(|d| &d.mode) {
                             Some(Mode::Marquee) => Kind::Select,
                             Some(Mode::Move(_)) => Kind::Move,
@@ -787,10 +859,7 @@ impl Editor {
                             let count = self.selected.get(&lane.s.id).map_or(0, HashSet::len);
                             t.readout(&grid, plot.rect.clamp(d.last), format!("{count} ×"));
                         }
-                    } else if let Some(pos) = drag
-                        .map(|d| plot.rect.clamp(d.last))
-                        .or_else(|| response.hover_pos())
-                    {
+                    } else if let Some(pos) = drag.map(|d| plot.rect.clamp(d.last)).or(hover) {
                         let sample = plot.sample(pos);
                         let value = lane.native(sample.value);
                         if matches!(settings.tool, Tool::Erase | Tool::Smooth) {

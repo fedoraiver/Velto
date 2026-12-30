@@ -12,6 +12,7 @@ use super::{MASTER, Mode, Surface, View, output, routes};
 use crate::{panels::mixer, preview, tr, widgets};
 use edits::{Cable, Change, Edit, Line, Locks, Outlet, cables, owner};
 use egui::*;
+use emath::TSTransform;
 use menu::Menu;
 use ports::{Board, Pin};
 use serde_json::Value;
@@ -32,6 +33,8 @@ pub(crate) fn draw(
     status: &Status,
     zh: bool,
     rects: &HashMap<String, Rect>,
+    animation: Option<&HashMap<String, Rect>>,
+    transform: TSTransform,
 ) -> Option<Value> {
     let project = doc.project.as_ref()?;
     let ctx = ui.ctx();
@@ -40,13 +43,13 @@ pub(crate) fn draw(
         view.load_inputs(ctx);
     }
     let locks = Locks(mixer::managed(ctx, doc));
-    let key = view
-        .owner
-        .with(("node-preview", &doc.file, &project.id, doc.revision));
+    // A capture belongs to its surface. Once sent, the preview follows
+    // the document through zoom, panel reparenting and docking changes.
+    let key = Id::new(("node-preview", &doc.file, &project.id, doc.revision));
     let mut pending = preview::get::<Edit>(ctx, key);
     view.writable &= pending.is_none() && !locks.0.invalid && !ui.input(widgets::pointer_cancelled);
     let mut lines = cables(project, pending.as_ref());
-    let mut board = Board::new(ui, &view, rects, &lines);
+    let mut board = Board::new(ui, &view, rects, &lines, transform);
     let hovered = interact(ui, &view, &locks, &board, &lines);
     let released = ui.input(|i| i.pointer.primary_released());
     let drag = DragAndDrop::payload::<Drag>(ctx)
@@ -75,12 +78,14 @@ pub(crate) fn draw(
     });
     let edit = if let Some(d) = drag.as_deref() {
         if !released {
-            paint::scene(ui, &view, &board, &lines, None, None);
-            paint::drag(ui, &view, &board, d, pin);
+            paint::world(ui, transform, |ui| {
+                paint::scene(ui, &view, &board, &lines, None, None);
+                paint::drag(ui, &view, &board, d, pin);
+            });
             return None;
         }
         DragAndDrop::clear_payload(ctx);
-        pin.and_then(|p| drop_on(ui, &view, d, p))
+        pin.and_then(|p| drop_on(ui, &view, d, p, transform))
             .or_else(|| menu::show(ui, &view, &locks, &lines))
     } else {
         menu::show(ui, &view, &locks, &lines)
@@ -102,20 +107,32 @@ pub(crate) fn draw(
         pending = Some(edit);
         request = Some(value);
         lines = cables(project, pending.as_ref());
-        board = Board::new(ui, &view, rects, &lines);
     }
-    paint::scene(
-        ui,
-        &view,
-        &board,
-        &lines,
-        hovered.as_ref(),
-        pending.as_ref(),
-    );
+    // Reorder transitions affect only painting. Hit tests and the final
+    // receipt always use the committed endpoints.
+    if animation.is_some() || request.is_some() {
+        board = Board::new(ui, &view, animation.unwrap_or(rects), &lines, transform);
+    }
+    paint::world(ui, transform, |ui| {
+        paint::scene(
+            ui,
+            &view,
+            &board,
+            &lines,
+            hovered.as_ref(),
+            pending.as_ref(),
+        );
+    });
     request
 }
 
-fn drop_on(ui: &Ui, view: &View<'_>, drag: &Drag, pin: &Pin) -> Option<Edit> {
+fn drop_on(
+    ui: &Ui,
+    view: &View<'_>,
+    drag: &Drag,
+    pin: &Pin,
+    transform: TSTransform,
+) -> Option<Edit> {
     let choices: Vec<_> = pin
         .targets
         .iter()
@@ -129,14 +146,14 @@ fn drop_on(ui: &Ui, view: &View<'_>, drag: &Drag, pin: &Pin) -> Option<Edit> {
             change: Change::Connect(target.clone()),
         }),
         _ => {
-            Menu::Inputs(drag.line.clone(), choices).open(ui, view, pin.at);
+            Menu::Inputs(drag.line.clone(), choices).open(ui, view, transform * pin.at);
             None
         }
     }
 }
 
 fn pickup(ui: &Ui, view: &View<'_>, locks: &Locks, line: &Line, response: &Response) {
-    // A middle-button canvas pan can already own the shared drag payload.
+    // A canvas gesture can already own the shared drag payload.
     if response.drag_started_by(PointerButton::Primary)
         && view.writable
         && !DragAndDrop::has_any_payload(ui.ctx())
@@ -161,6 +178,7 @@ fn interact(
     board: &Board<'_>,
     cables: &[Cable],
 ) -> Option<Line> {
+    let transform = board.transform;
     let mut hovered = None;
     let mut hits = Vec::new();
     let mut clicked = None;
@@ -169,7 +187,7 @@ fn interact(
         let Some(&rect) = board.rects.get(&c.line.source) else {
             continue;
         };
-        if !ports::interactive(rect) {
+        if !ports::interactive(transform * rect) {
             continue;
         }
         let writable = view.writable && locks.allows(view.tracks[c.line.source.as_str()], &c.line);
@@ -180,7 +198,7 @@ fn interact(
         };
         let mut hit = false;
         for (i, segment) in path.windows(2).enumerate() {
-            let r = Rect::from_two_pos(segment[0], segment[1]).expand(4.);
+            let r = transform * Rect::from_two_pos(segment[0], segment[1]).expand(4.);
             if !r.intersects(ui.clip_rect()) {
                 continue;
             }
@@ -212,8 +230,8 @@ fn interact(
         Menu::Lines(hits).open(ui, view, at);
     }
     for pin in &board.pins {
-        if pin.enabled && ui.clip_rect().contains(pin.at) {
-            let hit = Rect::from_center_size(pin.at, Vec2::splat(16.));
+        if pin.enabled && ui.clip_rect().contains(transform * pin.at) {
+            let hit = transform * Rect::from_center_size(pin.at, Vec2::splat(16.));
             ui.interact(
                 hit,
                 view.snapshot.with(("inlet", &pin.targets)),
@@ -230,6 +248,7 @@ fn interact(
             let Some(at) = board.connected(&line) else {
                 continue;
             };
+            let at = transform * at;
             if !ui.clip_rect().contains(at) {
                 continue;
             }
@@ -240,7 +259,7 @@ fn interact(
                 Sense::hover()
             };
             let response = ui.interact(
-                Rect::from_center_size(at, Vec2::splat(18.)),
+                Rect::from_center_size(at, Vec2::splat(18. * transform.scaling)),
                 view.snapshot.with(("outlet", &line)),
                 sense,
             );

@@ -225,7 +225,7 @@ impl Canvas {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let mut view = json!({"panel":self.hovered_panel,"mouse":self.mouse,"zoom":self.zoom_factor.max(1.),"tool":tool,"note_ids":note_ids,
+        let mut view = json!({"panel":self.hovered_panel,"mouse":self.mouse,"zoom":if self.zoom_factor>0. {self.zoom_factor} else {1.},"tool":tool,"note_ids":note_ids,
             "range": self.selection.range(doc,status)});
         if let Some(m) = &self.marquee
             && m.revision == doc.revision
@@ -321,14 +321,7 @@ impl Canvas {
         Some(request)
     }
 
-    pub fn zoom(&mut self, factor: f32) {
-        if self.piano_focus {
-            self.roll.zoom(factor)
-        } else {
-            self.tracks.zoom(factor)
-        }
-    }
-
+    #[cfg(test)]
     pub fn fit(&mut self) {
         self.tracks.fit();
         self.roll.fit();
@@ -668,7 +661,7 @@ impl Canvas {
                             routes.toolbar(ui);
                         }
                     }
-                    if menu_item(ui,zh,"Fit timeline", hints.action(Action::Fit)) { self.tracks.fit(); }
+                    if menu_item(ui,zh,"Fit timeline", hints.action(Action::Fit)) { crate::zoom::queue(ui.ctx(),"arrangement", crate::zoom::Command::Fit); }
                     self.extension_menu(ui, hints);
                 });
             }
@@ -755,7 +748,9 @@ fn displayed_hit<'a>(
     pos: Pos2,
 ) -> Hit<'a> {
     let index = t.row_at(pos.y);
-    if pos.y < t.body.top() || pos.y > t.body.bottom() {
+    if !t.content().y_range().contains(pos.y)
+        || (pos.x >= t.body.left() && !t.content().x_range().contains(pos.x))
+    {
         return Hit::None;
     }
     let Some(track) = order.track_at(index) else {
@@ -800,7 +795,7 @@ fn draw_tracks(
     let left = t.view.left();
     let top = t.view.top();
     // Opaque lane colors go below the ruler's vertical grid and all clips.
-    let grid = t.p.with_clip_rect(t.body);
+    let grid = t.p.with_clip_rect(t.content());
     for (row, track) in order.visible(t) {
         if let Some(switch) = crate::theme::TrackSwitch::active(track) {
             let (_, fill) = switch.row(theme);
@@ -858,6 +853,10 @@ fn draw_tracks(
         for clip in clip_drag::clips(track, projection) {
             let r = clip_rect(t, y, clip.start, clip.length);
             if !r.intersects(grid.clip_rect()) {
+                continue;
+            }
+            if r.height() < 16. {
+                grid.rect_filled(r, 0, ink.gamma_multiply(if audible { 0.78 } else { 0.28 }));
                 continue;
             }
             let focused = selected && status.clip.as_ref() == Some(&clip.id);

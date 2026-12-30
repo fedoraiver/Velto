@@ -29,7 +29,16 @@ pub(super) struct Selection {
     stable: Vec<String>,
     placement: Option<Id>,
     range: Option<BeatRange>,
+    range_pitches: Option<(u8, u8)>,
+    zoom: Option<NoteZoom>,
     boxed: bool,
+}
+
+// Resolve against the displayed placement, including a released edit waiting for sync.
+struct NoteZoom {
+    revision: u64,
+    placement: Id,
+    indices: Vec<usize>,
 }
 
 impl Selection {
@@ -84,6 +93,8 @@ impl Selection {
 
     fn set(&mut self, doc: &Document, track: &Track, clip: &Clip, ids: Vec<usize>, boxed: bool) {
         self.range = None;
+        self.range_pitches = None;
+        self.zoom = None;
         self.boxed = boxed && !ids.is_empty();
         self.revision = doc.revision;
         self.track.clone_from(&track.id);
@@ -118,6 +129,57 @@ pub(super) fn note_request(
 }
 
 impl Canvas {
+    pub(super) fn zoom_notes(&mut self, doc: &Document, status: &Status) {
+        let Some((_, clip)) = selected(doc, status).filter(|(_, c)| c.media.is_none()) else {
+            return;
+        };
+        let indices = self.note_targets(doc, status);
+        if !indices.is_empty() || self.selection.range(doc, status).is_some() {
+            self.selection.zoom = Some(NoteZoom {
+                revision: doc.revision,
+                placement: pending::key(doc, clip),
+                indices: indices.to_vec(),
+            });
+        }
+    }
+
+    fn apply_note_zoom(&mut self, doc: &Document, status: &Status, clip: &Clip, rows: &Rows) {
+        let Some(target) = self.selection.zoom.take() else {
+            return;
+        };
+        if target.revision != doc.revision || target.placement != pending::key(doc, clip) {
+            return;
+        }
+        let mut time = BeatRange {
+            start: clip.length,
+            end: 0.,
+        };
+        let (mut first, mut last) = (rows.len(), 0);
+        for index in target.indices {
+            let Some(note) = clip.notes.get(index).filter(|n| rows.visible(n.midi)) else {
+                continue;
+            };
+            time.start = time.start.min(note.start);
+            time.end = time.end.max(note.start + note.length);
+            let row = rows.row(note.midi);
+            first = first.min(row);
+            last = last.max(row);
+        }
+        if let Some(range) = self.selection.range(doc, status) {
+            time.start = (range.start - clip.start).max(0.);
+            time.end = (range.end - clip.start).min(clip.length);
+            if first > last
+                && let Some((high, low)) = self.selection.range_pitches
+            {
+                first = rows.center(high);
+                last = rows.center(low);
+            }
+        }
+        if first <= last && time.within(clip.length) {
+            self.roll.zoom_selection(doc.revision, time, first, last);
+        }
+    }
+
     pub fn piano_input(&self, track: &Track, midi: u8) -> u8 {
         Pitches::new(&self.piano_scale, track).input(midi)
     }
@@ -238,13 +300,14 @@ impl Canvas {
         {
             self.roll.remap_center(|row| rows.center(old.midi(row)));
         }
+        self.apply_note_zoom(doc, status, clip, rows);
         let geometry = Geometry {
             header: vec2(
                 theme
                     .canvas
                     .piano_keys
                     .width
-                    .min((ui.available_width() - 24.).max(32.)),
+                    .min((ui.available_width() - crate::zoom::BAR - 16.).max(32.)),
                 22.,
             ),
             footer,
@@ -435,7 +498,11 @@ impl Canvas {
                 }
                 Target::Space | Target::VelocityLane if g.drag => {
                     let stems = matches!(target, Target::VelocityLane);
-                    let bounds = if stems { velocity_bounds(&t) } else { t.body };
+                    let bounds = if stems {
+                        velocity_bounds(&t)
+                    } else {
+                        t.content()
+                    };
                     let marquee = Rect::from_two_pos(bounds.clamp(g.origin), bounds.clamp(g.point));
                     let range = BeatRange {
                         start: clip.start + t.beat(marquee.left()),
@@ -468,6 +535,8 @@ impl Canvas {
                         self.selection.set(doc, track, clip, indices, true);
                         if !stems && !g.modifiers.shift && range.start < range.end {
                             self.selection.range = Some(range);
+                            self.selection.range_pitches =
+                                Some((midi_at(&t, marquee.top()), midi_at(&t, marquee.bottom())));
                         }
                     } else {
                         feedback = Some(Feedback::Marquee {
@@ -615,7 +684,7 @@ impl Canvas {
                         self.select_all(doc, status);
                     }
                     if menu_item(ui, zh, "Fit piano roll", hints.action(Action::Fit)) {
-                        self.opened = None;
+                        crate::zoom::queue(ui.ctx(), "piano", crate::zoom::Command::Fit);
                     }
                     ui.menu_button(tr(zh, "Piano roll scale"), |ui| {
                         self.piano_scale.editor(ui, zh);
@@ -688,7 +757,8 @@ impl Canvas {
             }
         }
         t.playhead(self.display_beat.unwrap_or(status.beat) - clip.start, theme);
-        lane_divider::velocity(ui, t.view, t.body, footer, theme, zh);
+        let divider = Rect::from_min_max(t.body.min, t.footer.right_top());
+        lane_divider::velocity(ui, t.view, divider, footer, theme, zh);
         result.or(transport)
     }
 }
@@ -706,12 +776,12 @@ fn note_rect(t: &Timeline, note: &Note) -> Rect {
 }
 
 fn velocity_bounds(t: &Timeline) -> Rect {
-    if t.view.bottom() - t.body.bottom() <= lane_divider::COLLAPSED {
+    if t.footer.height() <= lane_divider::COLLAPSED {
         return Rect::ZERO;
     }
-    Rect::from_min_max(
-        t.body.left_bottom() + vec2(0., 6.),
-        t.view.max - vec2(0., 4.),
+    Rect::from_x_y_ranges(
+        t.content().x_range(),
+        t.footer.top() + 6. ..=t.footer.bottom() - 4.,
     )
 }
 
@@ -721,7 +791,7 @@ fn velocity_y(t: &Timeline, velocity: u8) -> f32 {
 }
 
 fn velocity_tip(t: &Timeline, note: &Note) -> Pos2 {
-    pos2(t.x(note.start) + 2., velocity_y(t, note.velocity))
+    pos2(t.x(note.start), velocity_y(t, note.velocity))
 }
 
 fn stem(t: &Timeline, note: &Note, color: Color32, active: bool) {
@@ -759,7 +829,8 @@ enum Target {
 
 fn mouse_at(t: &Timeline, track: &Track, clip: &Clip, pos: Pos2, target: Target) -> Value {
     let midi = keys::hit(t, pos).or_else(|| {
-        (t.body.contains(pos) && t.row_at(pos.y) < t.pitches.rows.len()).then(|| midi_at(t, pos.y))
+        (t.content().contains(pos) && t.row_at(pos.y) < t.pitches.rows.len())
+            .then(|| midi_at(t, pos.y))
     });
     mouse_data(track, clip, pos, t.beat(pos.x), midi, target)
 }
@@ -785,7 +856,10 @@ fn hit(t: &Timeline, clip: &Clip, pos: Pos2) -> Target {
         return Target::None;
     }
     if pos.y >= t.body.bottom() {
-        if !velocity_bounds(t).is_positive() || pos.x < t.body.left() {
+        if !t.footer.contains(pos)
+            || !velocity_bounds(t).is_positive()
+            || !t.content().x_range().contains(pos.x)
+        {
             return Target::None;
         }
         let nearest = clip
@@ -825,7 +899,7 @@ fn hit(t: &Timeline, clip: &Clip, pos: Pos2) -> Target {
     if pos.x < t.body.left() {
         return keys::hit(t, pos).map_or(Target::None, Target::Key);
     }
-    if t.row_at(pos.y) >= t.pitches.rows.len() {
+    if !t.content().contains(pos) || t.row_at(pos.y) >= t.pitches.rows.len() {
         return Target::None;
     }
     NoteGrid::new(t).hit(&t.pitches.rows, clip, pos)
@@ -859,7 +933,7 @@ fn ghost(t: &Timeline, note: &Note, theme: &Theme) {
         return;
     }
     let r = note_rect(t, note);
-    let p = t.p.with_clip_rect(t.body);
+    let p = t.p.with_clip_rect(t.content());
     theme.outline(&p, r, theme.radius.min(3));
 }
 
@@ -988,7 +1062,7 @@ fn draw(
 ) {
     let selected: HashSet<_> = ids.iter().copied().collect();
     keys::draw(t, theme);
-    let grid = t.p.with_clip_rect(t.body);
+    let grid = t.p.with_clip_rect(t.content());
     let ink = track_color(track).lerp_to_gamma(theme.text, 0.18);
     label(
         &t.p,
@@ -1060,7 +1134,7 @@ fn draw(
             continue;
         }
         let r = note_rect(t, n);
-        if r.right() < t.body.left() || r.left() > t.body.right() {
+        if r.right() < t.content().left() || r.left() > t.content().right() {
             continue;
         }
         let focused = selected.contains(&i);
@@ -1076,12 +1150,12 @@ fn draw(
         } else {
             fill
         };
-        if t.body.intersects(r) {
+        if t.content().intersects(r) {
             grid.rect_filled(r, theme.radius.min(3), fill);
             if focused {
                 grid.rect_stroke(r, theme.radius.min(3), (1., theme.text), StrokeKind::Inside);
             }
-            if r.width() >= 18. {
+            if r.width() >= 18. && r.height() >= 4. {
                 grid.vline(
                     r.right() - 3.,
                     r.top() + 2. ..=r.bottom() - 2.,

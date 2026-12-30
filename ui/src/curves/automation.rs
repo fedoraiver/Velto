@@ -1,5 +1,5 @@
 //! Track points retain their own IDs, native ranges and project beat positions.
-use super::{Editor, handoff::project_key};
+use super::{Editor, Viewport, handoff::project_key, viewport};
 use crate::{
     Action, Desktop,
     actions::Hints,
@@ -9,6 +9,7 @@ use crate::{
     preview::{self, Until},
     tr,
     widgets::{number, pointer_cancelled},
+    zoom,
 };
 use egui::*;
 use serde_json::{Value, json};
@@ -256,6 +257,7 @@ impl TrackPoints {
         desktop: &Desktop,
         extensions: &Extensions,
         view: Option<&Value>,
+        window: &mut Viewport,
         zh: bool,
     ) -> Option<Value> {
         let project = doc.project.as_ref()?;
@@ -333,7 +335,8 @@ impl TrackPoints {
                     mouse::local_hint(desktop, extensions, view, mouse::Target::Automation)
                 }).unwrap_or_default();
                 chart(
-                    ui, project, track, key, points, beat, &mut selected, desktop, height, zh, hint,
+                    ui, doc, track, key, points, beat, &mut selected, desktop, height, zh, hint,
+                    window, self.take.is_some(),
                 )
             }).inner;
             if let Some((beat, value)) = add.or_else(|| at_playhead.then_some((beat, value))) {
@@ -437,7 +440,7 @@ fn record(
 #[allow(clippy::too_many_arguments)]
 fn chart(
     ui: &mut Ui,
-    project: &Project,
+    doc: &Document,
     track: &Track,
     key: Parameter,
     points: &[Point],
@@ -447,28 +450,57 @@ fn chart(
     height: f32,
     zh: bool,
     hint: impl FnOnce() -> String,
+    window: &mut Viewport,
+    editing: bool,
 ) -> Option<(f64, f64)> {
     use crate::beat_grid::{Meter, Tick};
+    let project = doc.project.as_ref()?;
     let range = key.range()?;
     let address = key.address(&track.id);
     let theme = desktop.theme.for_panel(Panel::Curves);
     let settings = &desktop.curves;
-    let (bounds, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
-    let rect = bounds.shrink(settings.radius + 3.);
+    let (bounds, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let mut body = bounds.shrink(settings.radius + 3.);
+    body.max -= Vec2::splat(zoom::BAR);
+    if !body.is_positive() {
+        return None;
+    }
+    ui.painter_at(bounds)
+        .rect_filled(bounds, theme.radius, theme.bg);
+    let normalize = |v: f64| (v - range.start()) / (range.end() - range.start());
+    let selection = points
+        .iter()
+        .find(|p| p.id == *selected)
+        .map(|p| Rect::from_center_size(viewport::content(p.beat, normalize(p.value)), Vec2::ZERO));
+    let project_point = |plot: super::Plot, p: &Point| plot.pos(p.beat, normalize(p.value));
+    let hit = |plot: super::Plot, pos| {
+        points
+            .iter()
+            .filter_map(|p| {
+                let center = project_point(plot, p);
+                let distance = center.distance(pos);
+                (plot.rect.contains(center) && distance <= settings.radius + 3.)
+                    .then_some((distance, p))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, p)| p)
+    };
+    let pressed_point = ui.input(|i| {
+        i.pointer.primary_pressed()
+            && i.pointer.press_origin().is_some_and(|pos| {
+                let plot = window.plot(body);
+                plot.rect.contains(pos) && hit(plot, pos).is_some()
+            })
+    });
+    let navigating = window.navigate(ui, doc, body, selection, &theme, editing || pressed_point);
+    let plot = window.plot(body);
+    let rect = plot.rect;
     if !rect.is_positive() {
         return None;
     }
-    let plot = super::canvas::Plot {
-        rect,
-        visible: BeatRange {
-            start: 0.,
-            end: project.beats(),
-        },
-    };
-    let painter = ui.painter_at(bounds);
-    painter.rect_filled(bounds, theme.radius, theme.bg);
-    let xy = |b: f64, v: f64| plot.pos(b, (v - range.start()) / (range.end() - range.start()));
+    let response = ui.interact(rect, ui.id().with("automation-graph"), Sense::click());
+    let painter = ui.painter_at(rect);
+    let xy = |b: f64, v: f64| plot.pos(b, normalize(v));
     let sample = |pos| {
         let p = plot.sample(pos);
         (
@@ -525,24 +557,30 @@ fn chart(
     }
     painter.line_segment([previous, pos2(rect.right(), previous.y)], stroke);
     painter.vline(plot.x(beat), rect.y_range(), (1., theme.warning));
-    let hit = response.interact_pointer_pos().and_then(|pos| {
-        points
-            .iter()
-            .min_by_key(|p| xy(p.beat, p.value).distance_sq(pos) as u32)
-            .filter(|p| xy(p.beat, p.value).distance(pos) <= settings.radius + 3.)
-    });
-    if response.clicked()
-        && let Some(point) = hit
+    let target = response
+        .interact_pointer_pos()
+        .filter(|pos| rect.contains(*pos))
+        .and_then(|pos| hit(plot, pos));
+    if !navigating
+        && response.clicked()
+        && let Some(point) = target
     {
         *selected = point.id.clone();
     }
     for point in points {
         let active = point.id == *selected;
+        let pos = xy(point.beat, point.value);
+        if !rect.contains(pos) {
+            continue;
+        }
         painter.circle_filled(
-            xy(point.beat, point.value),
+            pos,
             settings.radius + if active { 1.5 } else { 0. },
             if active { theme.text } else { stroke.color },
         );
+    }
+    if navigating {
+        return None;
     }
     if let Some(pos) = response.hover_pos().filter(|p| rect.contains(*p)) {
         let (at, value) = sample(pos);
@@ -551,10 +589,7 @@ fn chart(
             text.push('\n');
             text.push_str(&source);
         }
-        if !points.iter().any(|p| {
-            BeatRange::same_beat(p.beat, at)
-                || xy(p.beat, p.value).distance(pos) <= settings.radius + 3.
-        }) {
+        if hit(plot, pos).is_none() && !points.iter().any(|p| BeatRange::same_beat(p.beat, at)) {
             let binding = hint();
             if !binding.is_empty() {
                 text.push_str(&format!("\n{}   {binding}", tr(zh, "Add automation point")));
@@ -563,7 +598,7 @@ fn chart(
         response.clone().on_hover_text(text);
     }
     let pos = response.interact_pointer_pos()?;
-    if hit.is_some() || !rect.contains(pos) {
+    if target.is_some() || !rect.contains(pos) {
         return None;
     }
     let (at, value) = sample(pos);

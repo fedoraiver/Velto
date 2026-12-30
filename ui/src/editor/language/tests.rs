@@ -3,6 +3,80 @@ use crate::preferences::Desktop;
 use velto_protocol::{Document, source::Kind};
 
 #[test]
+fn source_zoom_changes_only_the_raw_galley_and_keeps_the_draft_selection() {
+    use crate::zoom::{self, Command};
+
+    let doc = Document {
+        file: "simulated".into(),
+        revision: 21,
+        source: "// Étude 🎹\r\ntrack lead \"Keys\"\r\nend\r\n".into(),
+        project: None,
+        error: None,
+    };
+    let mut draft = Draft {
+        raw: true,
+        ..Default::default()
+    };
+    draft.update(&doc);
+    draft.text.push_str("// local edit\r\n");
+    draft.edited(&doc);
+    draft.jump = Some(("track", "lead".into()));
+    let original = draft.text.clone();
+    let version = draft.language.version;
+    draft.language.checked = Some(version);
+    let theme = Theme {
+        interface_animations: false,
+        ..Default::default()
+    };
+    let ctx = Context::default();
+    let interface_zoom = ctx.zoom_factor();
+    let frame = |draft: &mut Draft, detached: bool, mut action: Option<Command>| {
+        let mut out = ctx.run_ui(RawInput::default(), |ui| {
+            if let Some(action) = action.take() {
+                zoom::queue(ui.ctx(), "source", action);
+            }
+            let mono = TextStyle::Monospace.resolve(ui.style());
+            ui.push_id(("dock", detached), |ui| {
+                assert!(draft.draw(ui, &doc, false, &theme).is_none());
+            });
+            assert_eq!(TextStyle::Monospace.resolve(ui.style()), mono);
+        });
+        out.textures_delta.clear();
+        let size = |label: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == label => Some(t.galley.size()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let id = draft.language.editor.unwrap();
+        let state = TextEdit::load_state(&ctx, id).unwrap();
+        let selection = state.cursor.char_range().unwrap();
+        assert_eq!(selection.slice_str(&draft.text), "track lead \"Keys\"");
+        assert_eq!(
+            draft.local_source(),
+            Some((doc.revision, original.as_str()))
+        );
+        assert_eq!(draft.language.version, version);
+        assert!(draft.language_request().is_none());
+        assert_eq!(ctx.zoom_factor(), interface_zoom);
+        (size(&original), size("Raw source"), selection)
+    };
+    let (base, header, selection) = frame(&mut draft, false, None);
+    let enlarged = frame(&mut draft, false, Some(Command::In));
+    assert!(enlarged.0.y > base.y);
+    assert_eq!((enlarged.1, enlarged.2), (header, selection));
+    assert_eq!(frame(&mut draft, true, None), enlarged);
+    let reset = frame(&mut draft, true, Some(Command::Reset));
+    assert_eq!(reset, (base, header, selection));
+    let reduced = frame(&mut draft, true, Some(Command::Out));
+    assert!(reduced.0.y < base.y);
+    assert_eq!((reduced.1, reduced.2), (header, selection));
+}
+
+#[test]
 fn source_syntax_round_trip_preserves_colors_bindings_and_text() {
     let desktop = Desktop::load(json!({"keys":[],"theme":{"source_syntax":{
         "keyword":[9,1,1,255], "identifier":[9,2,2,255], "number":[9,3,3,255],

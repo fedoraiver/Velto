@@ -48,6 +48,7 @@ pub struct Desktop {
     pub keys: Keymap,
     pub keymaps: velto_protocol::keyboard::presets::Presets,
     pub mouse_bindings: Keymap,
+    pub zoom_bindings: Keymap,
     pub layers: Vec<keyboard::Layer>,
     pub midi_bindings: Vec<velto_protocol::midi_learn::Mapping>,
     pub placements: BTreeMap<String, Placement>,
@@ -82,6 +83,7 @@ impl Default for Desktop {
             keys: keyboard::keys(),
             keymaps: Default::default(),
             mouse_bindings: velto_protocol::mouse::defaults(),
+            zoom_bindings: velto_protocol::keyboard::zoom::defaults(),
             layers: keyboard::layers(),
             midi_bindings: Vec::new(),
             placements: Default::default(),
@@ -117,6 +119,7 @@ impl Desktop {
             result.mouse_bindings = result.keymaps.current_mouse()?;
         }
         keyboard::identify(&mut result.mouse_bindings)?;
+        velto_protocol::keyboard::zoom::validate(&mut result.zoom_bindings)?;
         keyboard::validate(&result.keys, &result.layers)?;
         velto_protocol::midi_learn::validate(&result.midi_bindings)?;
         keyboard::identify(&mut result.keys)?;
@@ -409,6 +412,7 @@ impl Preferences {
                 ui.checkbox(&mut d.gestures.shift_bypass_snap, t("Shift bypasses snap"));
                 ui.add(Slider::new(&mut d.sensitivity, 0.1..=4.).text(t("Drag sensitivity")));
                 d.gestures.drag_controls(ui, zh);
+                crate::zoom_bindings::editor(ui, d, zh);
                 self.keyboard.draw_mouse(ui, d, zh, extensions);
             }
             _ => {}

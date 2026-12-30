@@ -1,9 +1,13 @@
 //! Shared beat coordinates, pinned headers and revision-bound gestures.
 use super::{Canvas, Dispatch, Gestures, Theme, mouse};
+use crate::zoom::{self, Axis, Command, Kind};
 use egui::*;
 use serde_json::{Value, json};
 use velto_protocol::time_snap::{SnapMode, TimeSnap};
-use velto_protocol::{Document, Status};
+use velto_protocol::{BeatRange, Document, Status};
+
+#[cfg(test)]
+mod zoom_tests;
 
 #[derive(Clone)]
 struct PendingSeek {
@@ -14,13 +18,10 @@ struct PendingSeek {
 
 #[derive(Clone, Default)]
 pub(super) struct View {
-    offset: Vec2,
-    scale: Option<f32>,
+    axes: Option<(Axis, Axis)>,
     pub points_per_beat: Option<f64>,
     center_row: Option<f32>,
-    row_metrics: Option<(f32, f32)>,
-    zoom: Option<f32>,
-    selection: Option<(u64, velto_protocol::BeatRange)>,
+    selection: Option<(u64, Rect)>,
     press: Option<(Pos2, u64)>,
     secondary_press: Option<(Pos2, u64)>,
     menu: Option<(Pos2, u64)>,
@@ -49,6 +50,8 @@ pub(super) struct Timeline {
     pub p: Painter,
     pub view: Rect,
     pub body: Rect,
+    pub footer: Rect,
+    content: Rect,
     pub row: f32,
     pub length: f64,
     pub scale: f32,
@@ -60,40 +63,8 @@ pub(super) struct Timeline {
     pub snap: TimeSnap,
     pub style: crate::theme::CanvasStyle,
     division: f64,
-    origin: Pos2,
-}
-
-fn scrollbar(ui: &mut Ui, axis: usize, rect: Rect, value: &mut f32, max: f32, theme: &Theme) {
-    if max <= 0. || !rect.is_positive() {
-        return;
-    }
-    let length = rect.size()[axis];
-    let size = (length * length / (length + max))
-        .max(18.)
-        .min(length * 0.95);
-    let scale = (length - size) / max;
-    let response = ui.interact(
-        rect,
-        ui.id().with(("scroll", axis)),
-        Sense::click_and_drag(),
-    );
-    if response.dragged() {
-        *value += response.drag_delta()[axis] / scale;
-    } else if response.clicked()
-        && let Some(pos) = response.interact_pointer_pos()
-    {
-        *value = (pos[axis] - rect.min[axis] - size / 2.) / scale;
-    }
-    *value = value.clamp(0., max);
-    let mut thumb = rect;
-    thumb.min[axis] += *value * scale;
-    thumb.max[axis] = thumb.min[axis] + size;
-    let color = if response.hovered() || response.dragged() {
-        theme.muted
-    } else {
-        theme.line
-    };
-    ui.painter().rect_filled(thumb.shrink(1.), 3, color);
+    beat_offset: f32,
+    first_row_y: f32,
 }
 
 pub(super) fn gesture_cancelled(input: &InputState) -> bool {
@@ -101,14 +72,20 @@ pub(super) fn gesture_cancelled(input: &InputState) -> bool {
 }
 
 impl View {
+    #[cfg(test)]
     pub fn zoom(&mut self, multiplier: f32) {
-        self.selection = None;
-        self.zoom = Some(multiplier);
+        let (x, _) = self.axes.as_mut().unwrap();
+        let width = x.visible / multiplier;
+        x.offset += (x.visible - width) * 0.5;
+        x.visible = width;
     }
 
-    pub fn zoom_selection(&mut self, revision: u64, range: velto_protocol::BeatRange) {
-        self.zoom = None;
-        self.selection = Some((revision, range));
+    pub fn zoom_selection(&mut self, revision: u64, range: BeatRange, first: usize, last: usize) {
+        let rect = Rect::from_min_max(
+            pos2(range.start as f32, first as f32),
+            pos2(range.end as f32, (last + 1) as f32),
+        );
+        self.selection = rect.is_positive().then_some((revision, rect));
     }
 
     pub fn center(&mut self, row: f32) {
@@ -116,8 +93,8 @@ impl View {
     }
 
     pub fn remap_center(&mut self, map: impl FnOnce(usize) -> usize) {
-        if let Some((row, height)) = self.row_metrics {
-            let previous = ((self.offset.y + height * 0.5) / row).floor() as usize;
+        if let Some((_, y)) = self.axes {
+            let previous = (y.offset + y.visible * 0.5).floor() as usize;
             self.center(map(previous) as f32);
         }
         self.cancel_row_input();
@@ -130,11 +107,49 @@ impl View {
         self.menu = None;
     }
 
+    #[cfg(test)]
     pub fn fit(&mut self) {
         self.selection = None;
-        self.scale = None;
-        self.offset.x = 0.;
-        self.zoom = None;
+        self.axes = None;
+    }
+
+    fn axes(&mut self, geometry: &Geometry, size: Vec2) -> (Axis, Axis) {
+        let beats = geometry.length as f32;
+        let rows = geometry.rows.max(1) as f32;
+        let default_rows = size.y / geometry.row;
+        let mut x = Axis {
+            total: beats,
+            visible: beats,
+            offset: 0.,
+            // Even at the end of a long project the retained 5% must remain
+            // distinguishable from the end beat in the shared f32 coordinates.
+            min_visible: (size.x / 512.)
+                .max(beats * 32. * f32::EPSILON)
+                .min(beats * 0.25),
+            default_visible: beats,
+        };
+        let mut y = Axis {
+            total: rows,
+            visible: default_rows,
+            offset: 0.,
+            min_visible: (default_rows * 0.25).min(rows * 0.25),
+            default_visible: default_rows,
+        };
+        if let Some((time, lanes)) = self.axes {
+            // Keep the beat window, including margins. The lane zoom is relative
+            // to the configured height, so resizing velocity never stretches keys.
+            x.visible = time.visible;
+            x.offset = time.offset;
+            y.visible = lanes.visible * (default_rows / lanes.default_visible);
+            y.offset = lanes.offset;
+            if geometry.keep_center {
+                y.offset += (lanes.visible - y.visible) * 0.5;
+            }
+        }
+        if let Some(center) = self.center_row.take() {
+            y.offset = center + 0.5 - y.visible * 0.5;
+        }
+        (x, y)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -150,30 +165,71 @@ impl View {
     ) -> Option<Timeline> {
         let Geometry {
             header,
-            row,
             rows,
             keep_center,
             length,
             footer,
+            ..
         } = geometry;
         let (outer, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         ui.painter().rect_filled(outer, 0, theme.panel);
-        let view = Rect::from_min_max(outer.min, outer.max - Vec2::splat(8.));
-        let body = Rect::from_min_max(view.min + header, view.max - vec2(0., footer));
-        if body.width() < 16. || body.height() < 8. || length <= 0. {
+        // Leave the velocity divider's four-point upper hit area clear of the bar.
+        let gap = if footer > 0. { zoom::BAR + 4. } else { 0. };
+        let bottom = if footer > 0. { 0. } else { zoom::BAR };
+        let view = Rect::from_min_max(outer.min, outer.max - vec2(zoom::BAR, bottom));
+        let body = Rect::from_min_max(view.min + header, view.max - vec2(0., footer + gap));
+        if body.width() < 16. || body.height() < 8. || !(length > 0. && length.is_finite()) {
             return None;
         }
-        let response = ui.interact(view, ui.id().with("surface"), Sense::click_and_drag());
-        let old_metrics = self.row_metrics.replace((row, body.height()));
-        // Preserve the pitch at the center while resizing a dock or changing key height.
-        if keep_center
-            && let Some((old_row, old_height)) = old_metrics
-            && (row != old_row || body.height() != old_height)
-        {
-            let center = (self.offset.y + old_height * 0.5) / old_row;
-            self.offset.y = center * row - body.height() * 0.5;
+        let footer = Rect::from_min_max(body.left_bottom() + vec2(0., gap), view.max);
+        let mut response = ui.interact(view, ui.id().with("surface"), Sense::click_and_drag());
+        let panel = if keep_center { "piano" } else { "arrangement" };
+        let (mut x, mut y) = self.axes(&geometry, body.size());
+        let selection = self.selection.take().and_then(|(rev, rect)| {
+            (rev == revision && rect.right() <= x.total && rect.bottom() <= rows as f32)
+                .then_some(rect)
+        });
+        if selection.is_some() {
+            zoom::queue(ui.ctx(), panel, Command::Selection);
         }
-        let hover = response.hover_pos();
+        let navigating = zoom::navigate(
+            ui,
+            Id::new(("timeline", panel)),
+            panel,
+            body,
+            &mut x,
+            &mut y,
+            Kind::Axes,
+            selection,
+            theme,
+        );
+        self.axes = Some((x, y));
+        let scale = body.width() / x.visible;
+        let row = body.height() / y.visible;
+        self.points_per_beat = Some(f64::from(scale));
+        let origin = body.min - vec2(x.offset * scale, y.offset * row);
+        let content = body.intersect(Rect::from_min_max(
+            origin,
+            body.min + vec2((x.total - x.offset) * scale, (rows as f32 - y.offset) * row),
+        ));
+        // Captured drags can leave the data. New clicks cannot turn margins
+        // into the first beat or row. A marquee may still start below tracks.
+        let accepts = |pos: Pos2, marquee: bool| {
+            if !view.contains(pos) || (pos.x >= body.left() && !content.x_range().contains(pos.x)) {
+                return false;
+            }
+            if pos.y < body.top() || (footer.is_positive() && footer.contains(pos)) {
+                return true;
+            }
+            pos.y < body.bottom()
+                && (content.y_range().contains(pos.y)
+                    || (marquee && !keep_center && pos.y >= content.bottom()))
+        };
+        if navigating {
+            self.cancel_row_input();
+            response.flags = egui::response::Flags::empty();
+        }
+        let hover = response.hover_pos().filter(|&p| accepts(p, false));
         let (modifiers, point, pressed, cancel) = ui.input(|i| {
             (
                 i.modifiers,
@@ -183,7 +239,10 @@ impl View {
             )
         });
         if pressed && (response.is_pointer_button_down_on() || response.clicked()) {
-            let origin = ui.input(|i| i.pointer.press_origin()).or(point);
+            let origin = ui
+                .input(|i| i.pointer.press_origin())
+                .or(point)
+                .filter(|&p| accepts(p, true));
             self.press = origin.map(|p| (p, revision));
         }
         if cancel || !response.enabled() || self.press.is_some_and(|(_, rev)| rev != revision) {
@@ -213,7 +272,11 @@ impl View {
                 point.map(|p| (p, revision))
             } else {
                 self.secondary_press.take()
-            };
+            }
+            .filter(|&(pos, _)| accepts(pos, false));
+            if self.menu.is_none() {
+                response.flags = egui::response::Flags::empty();
+            }
         }
         if !ui.input(|i| i.pointer.secondary_down()) {
             self.secondary_press = None;
@@ -221,7 +284,7 @@ impl View {
         let gesture = self.press.and_then(|(origin, rev)| {
             let drag = response.dragged_by(PointerButton::Primary)
                 || response.drag_stopped_by(PointerButton::Primary);
-            if rev != revision || !(response.clicked() || drag) {
+            if rev != revision || !(response.clicked() || drag) || !accepts(origin, drag) {
                 return None;
             }
             Some(Gesture {
@@ -236,85 +299,28 @@ impl View {
             self.press = None;
         }
 
-        // Keep the beat under the pointer stationary when zooming.
-        let fit = body.width() / length as f32;
-        let scale = self.scale.unwrap_or(fit);
-        let mut multiplier = self.zoom.take().unwrap_or(1.);
-        let mut pivot = body.width() * 0.5;
-        if let Some(cursor) = hover.filter(|_| gesture.is_none()) {
-            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta()));
-            if zoom != 1. {
-                pivot = (cursor.x - body.left()).clamp(0., body.width());
-                multiplier *= if gestures.reverse_zoom {
-                    zoom.recip()
-                } else {
-                    zoom
-                };
-            }
-            if modifiers.shift && scroll.x == 0. {
-                self.offset.x -= scroll.y;
-            } else {
-                self.offset -= scroll;
-            }
-        }
-        if response.dragged_by(PointerButton::Middle) {
-            self.offset -= response.drag_delta();
-            ui.set_cursor_icon(CursorIcon::Grabbing);
-        }
-        let limit = 512_f32.max(fit * 4.);
-        let mut new_scale = (scale * multiplier).clamp(fit, limit);
-        if let Some((rev, range)) = self.selection.take()
-            && rev == revision
-            && range.within(length)
-        {
-            new_scale = (body.width() * 0.9 / (range.end - range.start) as f32).clamp(fit, limit);
-            self.offset.x = (range.start + range.end) as f32 * 0.5 * new_scale - body.width() * 0.5;
-        } else if new_scale != scale {
-            self.offset.x = (self.offset.x + pivot) * new_scale / scale - pivot;
-        }
-        self.scale = (new_scale > fit).then_some(new_scale);
-        self.points_per_beat = Some(f64::from(new_scale));
-        if let Some(center) = self.center_row.take() {
-            self.offset.y = (center + 0.5) * row - body.height() * 0.5;
-        }
-        let max =
-            (vec2(length as f32 * new_scale, row * rows as f32) - body.size()).max(Vec2::ZERO);
-        self.offset = self.offset.clamp(Vec2::ZERO, max);
-        scrollbar(
-            ui,
-            0,
-            Rect::from_min_max(
-                pos2(body.left(), view.bottom()),
-                pos2(view.right(), outer.bottom()),
-            ),
-            &mut self.offset.x,
-            max.x,
-            theme,
-        );
-        scrollbar(
-            ui,
-            1,
-            Rect::from_min_max(body.right_top(), pos2(outer.right(), body.bottom())),
-            &mut self.offset.y,
-            max.y,
-            theme,
-        );
         let p = ui.painter_at(view);
         p.rect_filled(body, 0, theme.bg);
+        let mut style = theme.canvas;
+        style.note_gap = style.note_gap.min(row * 0.5);
+        style.clip_gap = style.clip_gap.min(row * 0.5);
         Some(Timeline {
             p,
             view,
             body,
+            content,
+            footer,
             row,
             length,
-            scale: new_scale,
-            origin: body.min - self.offset,
+            scale,
+            beat_offset: x.offset,
+            first_row_y: origin.y,
             hover,
             press: self.press.map(|(origin, _)| origin),
             gesture,
             response,
             division: grid,
-            style: theme.canvas,
+            style,
             menu: self
                 .menu
                 .filter(|(_, rev)| *rev == revision)
@@ -322,32 +328,11 @@ impl View {
             snap: TimeSnap {
                 mode: mode.effective(gestures.bypass_snap(modifiers)),
                 step: grid,
-                points_per_beat: f64::from(new_scale),
+                points_per_beat: f64::from(scale),
                 origin: 0.,
             },
         })
     }
-}
-
-#[cfg(test)]
-#[test]
-fn common_edits_zoom_uses_editor_beats_and_follows_focus() {
-    let (doc, status) = super::tests::document();
-    let mut canvas = super::Canvas::default();
-    canvas.select_all(&doc, &status);
-    canvas.zoom_selection(&doc, &status, "piano");
-    let (revision, range) = canvas.roll.selection.unwrap();
-    assert_eq!(revision, doc.revision);
-    assert_eq!((range.start, range.end), (0., 2.));
-    assert_eq!(canvas.roll.center_row, Some(67.));
-    assert!(canvas.tracks.selection.is_none());
-    canvas.zoom_selection(&doc, &status, "arrangement");
-    let (_, range) = canvas.tracks.selection.unwrap();
-    assert_eq!((range.start, range.end), (4., 8.));
-    canvas.fit();
-    canvas.deselect("piano");
-    canvas.zoom_selection(&doc, &status, "piano");
-    assert!(canvas.roll.selection.is_none() && canvas.tracks.selection.is_none());
 }
 
 impl Canvas {
@@ -407,6 +392,10 @@ impl Canvas {
 }
 
 impl Timeline {
+    pub fn content(&self) -> Rect {
+        self.content
+    }
+
     pub fn ruler_top(&self) -> f32 {
         self.body.top() - 22.
     }
@@ -453,17 +442,17 @@ impl Timeline {
     pub fn curve_ruler(&self, start: f64) -> crate::curves::Ruler {
         crate::curves::Ruler {
             snap_origin: start,
-            left: self.body.left(),
-            right: self.body.right(),
+            left: self.content.left(),
+            right: self.content.right(),
             visible: velto_protocol::BeatRange {
-                start: start + self.beat(self.body.left()),
-                end: start + self.beat(self.body.right()),
+                start: start + self.beat(self.content.left()),
+                end: start + self.beat(self.content.right()),
             },
         }
     }
 
     pub fn x(&self, beat: f64) -> f32 {
-        self.origin.x + beat as f32 * self.scale
+        self.body.left() + (beat - f64::from(self.beat_offset)) as f32 * self.scale
     }
 
     pub fn y(&self, row: usize) -> f32 {
@@ -471,15 +460,16 @@ impl Timeline {
     }
 
     pub fn y_at(&self, row: f32) -> f32 {
-        self.origin.y + row * self.row
+        self.first_row_y + row * self.row
     }
 
     pub fn row_at(&self, y: f32) -> usize {
-        ((y - self.origin.y) / self.row).floor() as usize
+        ((y - self.first_row_y) / self.row).floor() as usize
     }
 
     pub fn beat(&self, x: f32) -> f64 {
-        f64::from((x - self.origin.x) / self.scale).clamp(0., self.length)
+        (f64::from(self.beat_offset) + f64::from((x - self.body.left()) / self.scale))
+            .clamp(0., self.length)
     }
 
     pub fn snapped(&self, beat: f64) -> f64 {
@@ -561,7 +551,11 @@ impl Timeline {
             return;
         }
         let top = self.view.top();
-        self.p.vline(x, self.view.y_range(), (1.2, theme.accent));
+        self.p
+            .vline(x, top..=self.body.bottom(), (1.2, theme.accent));
+        if self.footer.is_positive() {
+            self.p.vline(x, self.footer.y_range(), (1.2, theme.accent));
+        }
         self.p.add(Shape::convex_polygon(
             vec![
                 pos2(x - 4., top),
@@ -577,20 +571,17 @@ impl Timeline {
 
     pub fn ruler(&self, theme: &Theme, project: &velto_protocol::Project, origin: f64) {
         let top = self.ruler_top();
+        let ruler = self.curve_ruler(origin);
         let p = self.p.with_clip_rect(Rect::from_min_max(
-            pos2(self.body.left(), top),
-            self.view.max,
+            pos2(ruler.left, top),
+            pos2(ruler.right, self.view.bottom()),
         ));
         use crate::beat_grid::{Meter, Tick};
         let meter = Meter::Project(project);
-        let visible = velto_protocol::BeatRange {
-            start: origin + self.beat(self.body.left()),
-            end: origin + self.beat(self.body.right()),
-        };
-        let mut next_label = self.body.left();
+        let mut next_label = ruler.left;
         meter.ticks(
-            visible,
-            self.body.width(),
+            ruler.visible,
+            ruler.right - ruler.left,
             self.division,
             &theme.canvas,
             |beat, tick| {
@@ -630,11 +621,13 @@ impl Timeline {
                 } else if tick == Tick::Beat {
                     p.vline(x, self.body.top() - 4. ..=self.body.top(), (1., theme.line));
                 }
-                p.vline(
-                    x,
-                    self.body.top()..=self.view.bottom(),
-                    theme.grid_line(tick.alpha()),
-                );
+                let line = theme.grid_line(tick.alpha());
+                if self.content.is_positive() {
+                    p.vline(x, self.content.y_range(), line);
+                }
+                if self.footer.is_positive() {
+                    p.vline(x, self.footer.y_range(), line);
+                }
             },
         );
         self.p
