@@ -99,7 +99,7 @@
 
 ## API 示例
 
-要打开已有的软链接工程包，请通过标准输入向 `velto-engine --manage` 发送以下 JSON 请求。提供工程的绝对路径，只授权需要的素材目录。[启动脚本](../tools/Start-Velto.ps1) 打开 `.veltopack` 文件时也会自动选择受管会话。
+要打开已有的软链接工程包，请通过标准输入向 `velto-manager --request` 发送以下 JSON 请求。提供工程的绝对路径，只授权需要的素材目录。[启动脚本](../tools/Start-Velto.ps1) 打开 `.veltopack` 文件时也会自动选择受管会话。
 
 ```json
 {"op":"open_session","project":"D:/Projects/Tour.veltopack","desktop":true,"media_dirs":["D:/Takes"]}

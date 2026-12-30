@@ -8,7 +8,7 @@ Windows 冷启动时，`--manage` 只用 0.14 秒就返回 JSON。其他请求�
 
 ## 修正
 
-创建子进程前，`engine/src/manager.rs` 的 `isolate_standard_pipes` 取消标准管道句柄的继承，当前请求仍可使用这些句柄。管理客户端和受管引擎的启动通道都要处理。见 `ac8c6d4`。
+创建子进程前，`local/src/lib.rs` 的 `isolate_standard_pipes` 取消标准管道句柄的继承，当前请求仍可使用这些句柄。管理客户端和受管引擎的启动通道都要处理。见 `ac8c6d4`。
 
 ## 回归与边界
 

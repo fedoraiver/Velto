@@ -99,7 +99,7 @@ Both successful recovery actions preserve the entire original directory beside t
 
 ## API examples
 
-To open an existing linked package, send this JSON request to `velto-engine --manage` on standard input. Supply the absolute project path and only the required media folders. The [launcher](../tools/Start-Velto.ps1) also selects a managed session automatically for `.veltopack` files.
+To open an existing linked package, send this JSON request to `velto-manager --request` on standard input. Supply the absolute project path and only the required media folders. The [launcher](../tools/Start-Velto.ps1) also selects a managed session automatically for `.veltopack` files.
 
 ```json
 {"op":"open_session","project":"D:/Projects/Tour.veltopack","desktop":true,"media_dirs":["D:/Takes"]}

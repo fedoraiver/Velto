@@ -8,7 +8,7 @@ On a cold Windows start, `--manage` returned its JSON in 0.14 s. A caller readin
 
 ## Correction
 
-Before spawning descendants, `isolate_standard_pipes` in `engine/src/manager.rs` clears inheritance on redirected standard pipes. Keep the handles open for the current request. Apply this to the management client and the managed engine startup channel. See `ac8c6d4`.
+Before spawning descendants, `isolate_standard_pipes` in `local/src/lib.rs` clears inheritance on redirected standard pipes. Keep the handles open for the current request. Apply this to the management client and the managed engine startup channel. See `ac8c6d4`.
 
 ## Regression and limits
 

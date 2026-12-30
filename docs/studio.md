@@ -6,6 +6,8 @@ English | [中文](studio.zh.md)
 
 Follow the [quick start](../README.md) to open a copy of [Glass Tide](../assets/templates/Sketch.veltopack). In a managed session, check the active workspace before editing. In a shared workspace, other editors can see your edits before you save. **File → Save current package** can write everyone's pending changes in that workspace to the shared `.veltopack`. In a direct fixed-port session this saves the working copy shared by all clients. The shortcuts below assume the default key bindings.
 
+To start with a different project on Windows, double-click `target/use/velto-gui.exe`. Choose **New project**, **Open project** or one of up to ten **Recent projects**. The list combines successful selections on this computer with recent packages from the default settings. A recent entry never creates a missing file or grants access to its external media. If the Manager cannot open the project, retry or choose another file.
+
 ## Set up the workspace
 
 Errors and action feedback follow the pointer without blocking clicks. A message stays visible for 0.5 seconds by default. Set **Settings → General → Notification duration (seconds)** from 0.1 to 5.0 in tenths. If the pointer is unavailable, look at the top center of the window. Open **Messages** on the status bar for the current project diagnostic and the last 20 messages in this session. Connection, recording and progress indicators remain visible.

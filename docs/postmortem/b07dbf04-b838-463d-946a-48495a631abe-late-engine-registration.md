@@ -8,7 +8,7 @@ Dropping a child handle after the readiness deadline leaves the child running. A
 
 ## Correction
 
-[Transfer ownership](../../engine/src/manager/engine.rs) only after validating the readiness message. On failure, verify the handle of the just-launched child before bounded cleanup. Do not apply this to an existing registered engine.
+[Transfer ownership](../../manager/src/manager/engine.rs) only after validating the readiness message. On failure, verify the handle of the just-launched child before bounded cleanup. Do not apply this to an existing registered engine.
 
 ## Regression and limits
 

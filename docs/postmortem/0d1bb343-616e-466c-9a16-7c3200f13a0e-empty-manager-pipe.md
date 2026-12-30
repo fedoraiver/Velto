@@ -8,7 +8,7 @@ English | [中文](0d1bb343-616e-466c-9a16-7c3200f13a0e-empty-manager-pipe.zh.md
 
 ## Correction
 
-In [pipe.rs](../../engine/src/manager/pipe.rs), probe the pipe with `PeekNamedPipe` after a zero-length read. Preserve queued bytes. Wait within the original deadline when still connected and empty. Propagate a disconnected pipe error. Keep peer, build and frame checks and send each request only once.
+In [pipe.rs](../../manager/src/manager/pipe.rs), probe the pipe with `PeekNamedPipe` after a zero-length read. Preserve queued bytes. Wait within the original deadline when still connected and empty. Propagate a disconnected pipe error. Keep peer, build and frame checks and send each request only once.
 
 ## Regression and limits
 
