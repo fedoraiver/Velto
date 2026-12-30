@@ -198,13 +198,13 @@ impl Slot {
             }
             // Round occluding panels and menus outwards, then clamp to the viewport.
             // A fractional overlap can lie entirely outside its native pixels.
+            let min = pixel_position(overlap.min, pixels);
+            let max = pixel_position(overlap.max, pixels);
             let hole = Occlusion {
-                left: ((overlap.left() * pixels).floor() as u16).max(surface.x as u16),
-                top: ((overlap.top() * pixels).floor() as u16).max(surface.y as u16),
-                right: ((overlap.right() * pixels).ceil() as u16)
-                    .min((surface.x + surface.width as i32) as u16),
-                bottom: ((overlap.bottom() * pixels).ceil() as u16)
-                    .min((surface.y + surface.height as i32) as u16),
+                left: (min.x.floor() as u16).max(surface.x as u16),
+                top: (min.y.floor() as u16).max(surface.y as u16),
+                right: (max.x.ceil() as u16).min((surface.x + surface.width as i32) as u16),
+                bottom: (max.y.ceil() as u16).min((surface.y + surface.height as i32) as u16),
             };
             if hole.left < hole.right && hole.top < hole.bottom {
                 // Never drop a menu when the wire limit is reached.
@@ -215,13 +215,33 @@ impl Slot {
     }
 }
 
+/// Preserve exact device edges when a pixel-aligned position has made a
+/// round trip through egui points. Genuine fractional overlaps must still count.
+pub(super) fn pixel_position(pos: Pos2, pixels: f32) -> Pos2 {
+    let edge = |point: f32| {
+        let value = point * pixels;
+        let nearest = value.round();
+        if nearest / pixels == point {
+            nearest
+        } else {
+            value
+        }
+    };
+    egui::pos2(edge(pos.x), edge(pos.y))
+}
+
 fn physical(rect: Rect, origin: Pos2, pixels: f32, scale: f32) -> Option<EditorSurface> {
     // Round each edge inward so a fractional DPI never puts a native pixel on a control.
-    let x = (rect.left() * pixels).ceil();
-    let y = (rect.top() * pixels).ceil();
-    let right = (rect.right() * pixels).floor();
-    let bottom = (rect.bottom() * pixels).floor();
-    let scroll = (rect.min - origin) * pixels;
+    let min = pixel_position(rect.min, pixels);
+    let max = pixel_position(rect.max, pixels);
+    let x = min.x.ceil();
+    let y = min.y.ceil();
+    let right = max.x.floor();
+    let bottom = max.y.floor();
+    // Measure the first included pixel from the same edge used by the image.
+    // Rounding the distance separately can disagree with hit testing by one.
+    let origin = pixel_position(origin, pixels);
+    let scroll = egui::pos2(x, y) - egui::pos2(origin.x.ceil(), origin.y.ceil());
     if !pixels.is_finite() || pixels <= 0. || right <= x || bottom <= y || !scroll.is_finite() {
         return None;
     }
@@ -230,8 +250,8 @@ fn physical(rect: Rect, origin: Pos2, pixels: f32, scale: f32) -> Option<EditorS
         y: y as i32,
         width: (right - x) as u32,
         height: (bottom - y) as u32,
-        scroll_x: scroll.x.max(0.).round() as u32,
-        scroll_y: scroll.y.max(0.).round() as u32,
+        scroll_x: scroll.x.max(0.) as u32,
+        scroll_y: scroll.y.max(0.) as u32,
         visible: true,
         scale,
         occlusions: Occlusions::EMPTY,

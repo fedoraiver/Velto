@@ -39,11 +39,13 @@ impl NativeFit {
 
     /// The observed client is already scaled. Scroll and clip its actual pixels.
     pub(in crate::wrapper) fn client(self) -> Vec2 {
-        (self.pixels() + ROUNDING) / self.pixels_per_point
+        self.pixels() / self.pixels_per_point
     }
 
     pub(super) fn size(self) -> Vec2 {
-        (self.client() + self.chrome).ceil().max(MIN_SIZE)
+        ((self.pixels() + ROUNDING) / self.pixels_per_point + self.chrome)
+            .ceil()
+            .max(MIN_SIZE)
     }
 
     /// A refused request reports the requested factor, not the applied one.
@@ -302,6 +304,8 @@ mod tests {
         };
         let reference = fit.reference().unwrap();
         assert!((reference - vec2(800., 480.)).length() < 0.001);
+        assert_eq!(fit.client(), vec2(750., 450.));
+        assert_eq!(fit.size(), vec2(761., 524.));
         assert_eq!(fit.size(), fit.opening_size());
         let outer = fit.size();
         assert_eq!(fit.percent(outer, reference), 125);

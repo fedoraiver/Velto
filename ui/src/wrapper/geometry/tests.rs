@@ -143,6 +143,69 @@ fn scroll_offsets_use_the_transformed_origin_and_final_clip_at_desktop_dpi() {
     assert_eq!(surface.scale, 1.25);
 }
 
+#[test]
+fn fractional_dpi_preserves_pixel_edges_without_swallowing_partial_overlaps() {
+    let dpi = 1.75;
+    // In f32, 57 / 1.75 * 1.75 is just above 57 and 31 lands just below 31.
+    let rect = Rect::from_min_max(pos2(57. / dpi, 1. / dpi), pos2(121. / dpi, 31. / dpi));
+    let s = physical(rect, rect.min, dpi, 1.5).unwrap();
+    assert_eq!((s.x, s.y, s.width, s.height), (57, 1, 64, 30));
+    for scale in [1.125, 1.25, 1.375, 1.5, 1.75, 1.875, 2.625] {
+        for x in 0..=16384 {
+            let x = x as f32;
+            let point = pos2(x / scale, -x / scale);
+            assert_eq!(pixel_position(point, scale), pos2(x, -x));
+        }
+        let partial = pixel_position(pos2(56.99 / scale, 31.01 / scale), scale);
+        assert!(partial.x < 57. && partial.y > 31.);
+    }
+}
+
+#[test]
+fn stacked_panels_exclude_only_higher_layers_and_clear_their_old_bounds_immediately() {
+    let ctx = Context::default();
+    let draw = |cover: bool| {
+        pass(&ctx, input(), |g, ui| {
+            g.register(ui, "docked", slot(), 1.);
+            floating(&ctx, "normal", slot(), false, |ui| {
+                g.register(ui, "normal", slot(), 1.);
+            });
+            floating(&ctx, "pinned", slot(), true, |ui| {
+                g.register(ui, "pinned", slot(), 1.);
+            });
+            if cover {
+                let area = slot().translate(vec2(120., 60.));
+                egui::Area::new(Id::new("dialog"))
+                    .order(Order::Middle)
+                    .fixed_pos(area.min)
+                    .default_size(area.size())
+                    .fade_in(false)
+                    .show(&ctx, |ui| {
+                        ui.set_min_size(area.size());
+                        ui.painter().rect_filled(area, 0., egui::Color32::GRAY);
+                    });
+            }
+        })
+    };
+    draw(true);
+    let covered = draw(true);
+    for (name, count) in [("docked", 3), ("normal", 2), ("pinned", 1)] {
+        let surface = covered[name];
+        assert!(surface.visible);
+        let holes = surface.occlusions.as_slice();
+        assert_eq!(holes.len(), count);
+        let last = holes.last().unwrap();
+        assert_eq!(
+            (last.left, last.top, last.right, last.bottom),
+            (140, 100, 200, 160)
+        );
+    }
+    let clear = draw(false);
+    assert_eq!(clear["docked"].occlusions.as_slice().len(), 2);
+    assert_eq!(clear["normal"].occlusions.as_slice().len(), 1);
+    assert!(clear["pinned"].occlusions.is_empty());
+}
+
 fn pointer(pos: Pos2, pressed: bool) -> Event {
     Event::PointerButton {
         pos,
@@ -392,7 +455,8 @@ fn fractional_menu_edges_round_outwards_inside_scrolled_and_transformed_slots() 
     let s = slot.surface(&areas, client, 1.5).unwrap();
     assert!(s.is_valid());
     assert_eq!((s.x, s.y, s.width, s.height), (34, 67, 270, 180));
-    assert_eq!((s.scroll_x, s.scroll_y), (45, 78));
+    // The clipped image starts at (34, 67) and its full origin is (-12, -12).
+    assert_eq!((s.scroll_x, s.scroll_y), (46, 79));
     assert_eq!(s.scale, 1.25);
     assert_eq!(
         s.occlusions.as_slice(),
@@ -412,8 +476,8 @@ fn fractional_menu_edges_round_outwards_inside_scrolled_and_transformed_slots() 
         ]
     );
     assert_eq!(
-        s.client_occlusions((45, 78, 315, 258)).collect::<Vec<_>>(),
-        [(45, 78, 102, 133), (100, 116, 315, 258)]
+        s.client_occlusions((46, 79, 316, 259)).collect::<Vec<_>>(),
+        [(46, 79, 103, 134), (101, 117, 316, 259)]
     );
     // Ordinary panels and menus use the same input exclusion geometry.
     areas[2].menu = false;

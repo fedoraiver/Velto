@@ -11,16 +11,20 @@ use velto_protocol::editor_surface::{EditorStream, EditorSurface};
 #[derive(Default)]
 pub(super) struct Client {
     live: Option<Live>,
+    // Only a displayed image survives a size change. Its mailbox and gesture
+    // always retire together, even when the new size soon changes back.
+    image: Option<TextureHandle>,
+    requested: Option<[u32; 2]>,
     pass: Option<Pass>,
-    failed: bool,
 }
 
 struct Live {
     key: EditorStream,
+    scale: f32,
     channel: Mailbox,
-    texture: Option<TextureHandle>,
     bytes: Vec<u8>,
     sequence: u64,
+    presented: bool,
     input: Gesture,
 }
 
@@ -44,7 +48,7 @@ struct Gesture {
 }
 
 impl Live {
-    fn create([width, height]: [u32; 2]) -> Option<Self> {
+    fn create([width, height]: [u32; 2], scale: f32) -> Option<Self> {
         let (nonce, channel) = Mailbox::create([width, height])?;
         Some(Self {
             key: EditorStream {
@@ -52,34 +56,66 @@ impl Live {
                 width,
                 height,
             },
+            scale,
             channel,
-            texture: None,
             bytes: vec![],
             sequence: 0,
+            presented: false,
             input: Gesture::default(),
         })
     }
 
-    fn draw(&mut self, ui: &mut Ui, rect: Rect) {
+    fn update(&mut self, ctx: &Context, texture: &mut Option<TextureHandle>) {
         if let Some(seq) = self.channel.read(self.sequence, &mut self.bytes) {
-            self.sequence = seq;
             let colors = self
                 .bytes
                 .chunks_exact(4)
                 .map(|p| Color32::from_rgb(p[2], p[1], p[0]))
                 .collect();
             let image = egui::ColorImage::new(self.channel.size().map(|n| n as usize), colors);
-            if let Some(tex) = &mut self.texture {
+            if let Some(tex) = texture.as_mut().filter(|_| self.sequence != 0) {
                 tex.set(image, TextureOptions::LINEAR);
             } else {
-                self.texture = Some(ui.ctx().load_texture(
-                    "Plug-in editor",
-                    image,
-                    TextureOptions::LINEAR,
-                ));
+                *texture = Some(ctx.load_texture("Plug-in editor", image, TextureOptions::LINEAR));
             }
+            self.sequence = seq;
         }
-        if let Some(tex) = &self.texture {
+    }
+
+    fn cancel(&mut self) {
+        if self.input.focused || self.input.buttons != 0 || self.input.hover {
+            self.channel.cancel();
+        }
+        self.input = Gesture::default();
+    }
+}
+
+impl Client {
+    pub(super) fn reset_input(&mut self) {
+        // Leaving Native also revokes the old writer. Reopening the same
+        // instance at the same size must wait for its own first frame.
+        *self = Self::default();
+    }
+
+    pub(super) fn paint(&mut self, ui: &mut Ui, rect: Rect, r: &Response, size: [u32; 2]) {
+        self.pass = None;
+        self.requested = None;
+        if ui.is_sizing_pass() || !ui.is_rect_visible(rect) {
+            return;
+        }
+        let limit = ui.ctx().input(|i| i.max_texture_side);
+        if size.iter().any(|&n| n as usize > limit) {
+            return;
+        }
+        self.requested = Some(size);
+        let mut live = self
+            .live
+            .as_mut()
+            .filter(|live| live.channel.size() == size);
+        if let Some(live) = live.as_deref_mut() {
+            live.update(ui.ctx(), &mut self.image);
+        }
+        if let Some(tex) = &self.image {
             ui.painter().image(
                 tex.id(),
                 rect,
@@ -93,50 +129,10 @@ impl Live {
             );
         }
         ui.ctx().request_repaint_after(Duration::from_millis(16));
-    }
-
-    fn cancel(&mut self) {
-        if self.input.focused || self.input.buttons != 0 || self.input.hover {
-            self.channel.cancel();
-        }
-        self.input = Gesture::default();
-    }
-}
-
-impl Client {
-    pub(super) fn reset_input(&mut self) {
-        self.pass = None;
-        if let Some(live) = &mut self.live {
-            live.cancel()
-        }
-    }
-
-    pub(super) fn paint(&mut self, ui: &mut Ui, rect: Rect, r: &Response, size: [u32; 2]) {
-        if ui.is_sizing_pass() || !ui.is_rect_visible(rect) {
-            return;
-        }
-        let limit = ui.ctx().input(|i| i.max_texture_side);
-        if size.iter().any(|&n| n as usize > limit) {
-            self.failed = true;
-            return;
-        }
-        if self
-            .live
-            .as_ref()
-            .is_none_or(|live| live.channel.size() != size)
-        {
-            self.live = None;
-            self.live = Live::create(size);
-        }
-        let Some(live) = &mut self.live else {
-            self.failed = true;
+        // Events in the first upload pass were aimed at the previous image.
+        let Some(live) = live.filter(|live| live.presented) else {
             return;
         };
-        live.draw(ui, rect);
-        if live.texture.is_none() {
-            self.pass = None;
-            return;
-        }
         let hover = r.contains_pointer();
         let held = live.input.buttons != 0;
         if hover && ui.input(|i| i.pointer.any_pressed()) {
@@ -195,8 +191,6 @@ impl Client {
             (input.pointer.interact_pos(), input.modifiers, input.time)
         });
         if overflow {
-            self.pass = None;
-            live.cancel();
             return;
         }
         self.pass = Some(Pass {
@@ -219,18 +213,42 @@ impl Client {
         surface: Option<&mut EditorSurface>,
         active: bool,
     ) -> bool {
-        if std::mem::take(&mut self.failed) {
-            return false;
-        }
-        let pass = self.pass.take();
-        let Some(live) = self.live.as_mut() else {
+        let requested = self.requested.take();
+        let mut pass = self.pass.take();
+        let Some(surface) = surface.filter(|_| active) else {
+            self.reset_input();
             return true;
         };
-        let Some(surface) = surface.filter(|s| s.visible && active) else {
-            live.cancel();
+        surface.stream = None;
+        if !surface.visible {
+            // A painted modal backdrop may keep the image. A missing tab
+            // cannot carry an old picture or queued events into its next use.
+            self.live = None;
+            if requested.is_none() {
+                self.image = None;
+            }
             return true;
+        }
+        let Some(size) = requested else {
+            return false;
+        };
+        // Bind only the final placement. A zoom can change the content before
+        // new metrics arrive, including when the pixel dimensions stay equal.
+        if self
+            .live
+            .as_ref()
+            .is_none_or(|live| live.channel.size() != size || live.scale != surface.scale)
+        {
+            // Release the old section before reserving its replacement.
+            self.live = None;
+            self.live = Live::create(size, surface.scale);
+            pass = None;
+        }
+        let Some(live) = &mut self.live else {
+            return false;
         };
         surface.stream = Some(live.key);
+        live.presented = live.sequence != 0;
         let Some(pass) = pass else {
             live.cancel();
             return true;
@@ -249,9 +267,12 @@ impl Client {
             .unwrap_or_default();
         let full = transform * pass.rect;
         let scale = ctx.pixels_per_point();
+        let pixel = |pos| super::geometry::pixel_position(pos, scale);
+        let image = Rect::from_min_max(pixel(full.min), pixel(full.max));
         let inside = |pos: Pos2| {
-            let p = pos * scale;
-            full.contains(pos)
+            let p = pixel(pos);
+            (image.left()..image.right()).contains(&p.x)
+                && (image.top()..image.bottom()).contains(&p.y)
                 && ctx.layer_id_at(pos) == Some(pass.layer)
                 && p.x >= surface.x as f32
                 && p.y >= surface.y as f32
@@ -267,7 +288,7 @@ impl Client {
         let hovered = pass.hover && pass.pointer.is_some_and(inside);
         let input = &mut live.input;
         let send = |kind: u8, code: u16, mods: Modifiers, pos: Pos2| {
-            let Some([x, y]) = coordinates(full, pos, live.channel.size()) else {
+            let Some([x, y]) = coordinates(image, pixel(pos), live.channel.size()) else {
                 return false;
             };
             live.channel.send(Input {
@@ -394,10 +415,14 @@ fn coordinates(rect: Rect, pos: Pos2, size: [u32; 2]) -> Option<[i16; 2]> {
     if !rect.is_finite() || !rect.is_positive() || !pos.is_finite() {
         return None;
     }
-    let uv = (pos - rect.min) / rect.size();
+    // Divide last so integer pixel boundaries survive the round trip, even
+    // when a layer transform also scales the image.
+    let axis = |p: f32, min: f32, extent: f32, pixels: u32| {
+        (f64::from(p - min) * f64::from(pixels) / f64::from(extent)).floor() as i16
+    };
     Some([
-        (uv.x * size[0] as f32).floor() as i16,
-        (uv.y * size[1] as f32).floor() as i16,
+        axis(pos.x, rect.min.x, rect.width(), size[0]),
+        axis(pos.y, rect.min.y, rect.height(), size[1]),
     ])
 }
 

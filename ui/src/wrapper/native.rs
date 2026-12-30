@@ -1,6 +1,9 @@
 //! The vendor's client and the Wrapper viewport have independent sizes.
-use super::{frame::NativeFit, geometry::Geometry};
-use egui::{ScrollArea, Sense, Ui};
+use super::{
+    frame::NativeFit,
+    geometry::{Geometry, pixel_position},
+};
+use egui::{ScrollArea, Sense, Ui, scroll_area};
 use serde::Deserialize;
 use serde_json::Value;
 use velto_protocol::editor_surface::{EditorMetrics, ScaleStatus};
@@ -38,23 +41,38 @@ pub(super) fn show(
         return;
     }
     let size = fit.client();
+    let widget = ui.make_persistent_id(("native-client", id));
     let mut register = |ui: &mut Ui| {
-        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        let (_, slot) = ui.allocate_space(size);
+        // The frame reserves room for rounding. Snap the origin just once and
+        // keep the full client pixel count for both the texture and its hits.
+        let pixels = ui.ctx().pixels_per_point();
+        let origin = pixel_position(slot.min, pixels).to_vec2().ceil();
+        let end = origin + (size * pixels).round();
+        let point = |v: egui::Vec2| egui::pos2(v.x / pixels, v.y / pixels);
+        let rect = egui::Rect::from_min_max(point(origin), point(end));
+        let response = ui.interact(rect, widget, Sense::click_and_drag());
         paint(ui, rect, &response);
         geometry.register(ui, id, rect, scale);
     };
     if size.x <= available.width() && size.y <= available.height() {
         register(ui);
     } else {
-        // Keep scrollbar hit targets outside the captured client.
+        // Drags on the image belong to the editor. Reserve the bars for scrolling.
         ui.spacing_mut().scroll.floating = false;
+        let mut scroll = scroll_area::ScrollSource::default();
+        scroll.drag = scroll_area::DragScroll::Never;
         ScrollArea::both()
             .id_salt(("native-editor", id))
+            .scroll_source(scroll)
             .content_margin(0.)
             .min_scrolled_width(0.)
             .min_scrolled_height(0.)
             .auto_shrink(false)
-            .show(ui, register);
+            .show_viewport(ui, |ui, viewport| {
+                ui.shrink_clip_rect(viewport.translate(ui.max_rect().min.to_vec2()));
+                register(ui);
+            });
     }
 }
 
