@@ -2,14 +2,17 @@ use super::*;
 use egui::{Event, RawInput, Shape};
 
 impl Page {
+    pub(super) fn draft_info(&self, dirty: bool, can_submit: bool) -> Value {
+        json!({
+            "revision": self.doc.revision, "actor_id":"actor-a", "dirty":dirty,
+            "base_revision":11, "shared_revision":11, "can_submit":can_submit,
+            "workspace":"independent","behind":false,"can_save":false,
+            "can_tag":false,"can_restore":false
+        })
+    }
+
     fn draft_status(&mut self, dirty: bool, can_submit: bool) {
-        self.reply(
-            "draft_status",
-            json!({
-                "revision": self.doc.revision, "actor_id":"actor-a", "dirty":dirty,
-                "base_revision":11, "shared_revision":11, "can_submit":can_submit
-            }),
-        );
+        self.reply("draft_status", self.draft_info(dirty, can_submit));
         assert_eq!(self.frame(), Some(json!({"op":"list_proposals"})));
     }
 
@@ -36,7 +39,7 @@ impl Page {
         })
     }
 
-    fn labels(&mut self, events: Vec<Event>) -> Vec<String> {
+    pub(super) fn labels(&mut self, events: Vec<Event>) -> Vec<String> {
         let mut output = self.ctx.run_ui(
             RawInput {
                 events,
@@ -56,6 +59,91 @@ impl Page {
             })
             .collect()
     }
+}
+
+#[test]
+fn newest_proposal_version_is_required_for_review_update_and_withdrawal() {
+    let mut test = Page::new();
+    let mut row = test.draft_row();
+    row["version"] = json!(2);
+    row["versions"] = json!([
+        {"version":1,"title":"Earlier","shared_revision":10,"diff":"-old\n+first"},
+        {"version":2,"title":"Balance keys","shared_revision":11,"diff":row["diff"]}
+    ]);
+    test.inbox(json!([row]));
+    assert_eq!(test.click("Previous version 1 · Earlier · r10"), None);
+    assert_eq!(test.click("-old\n+first"), None);
+    assert_eq!(test.click("Review proposal"), None);
+    assert_eq!(
+        test.click("Reject proposal"),
+        Some(json!({"op":"resolve_proposal","proposal_id":"p1",
+            "revision":test.doc.revision,"version":2,"accept":false}))
+    );
+    test.reply("resolve_proposal", json!({}));
+    assert_eq!(test.frame(), Some(json!({"op":"list_proposals"})));
+    assert_eq!(test.click("My draft"), Some(json!({"op":"draft_status"})));
+    test.draft_status(true, true);
+    test.inbox(json!([row]));
+    assert_eq!(test.click("Update proposal…"), None);
+    assert_eq!(
+        test.click("Confirm update"),
+        Some(json!({"op":"update_draft_proposal","proposal_id":"p1",
+            "revision":test.doc.revision,"version":2,"title":"Balance keys"}))
+    );
+    test.reply("update_draft_proposal", json!({"version":3}));
+    assert_eq!(test.frame(), Some(json!({"op":"draft_status"})));
+    test.draft_status(false, false);
+    row["version"] = json!(3);
+    row["stale"] = json!(true);
+    test.inbox(json!([row]));
+    assert_eq!(test.click("Withdraw proposal…"), None);
+    assert_eq!(test.click("Cancel"), None);
+    assert_eq!(test.click("Withdraw proposal…"), None);
+    assert_eq!(
+        test.click("Confirm withdrawal"),
+        Some(json!({"op":"withdraw_draft_proposal","proposal_id":"p1",
+            "revision":test.doc.revision,"version":3}))
+    );
+    test.reply(
+        "withdraw_draft_proposal",
+        json!({"withdrawn":true,"changed":false}),
+    );
+    assert_eq!(test.frame(), Some(json!({"op":"draft_status"})));
+}
+
+#[test]
+fn shared_workspace_hides_personal_discard_and_sync_preserves_the_preview_revision() {
+    let mut test = Page::new();
+    assert_eq!(test.click("My draft"), Some(json!({"op":"draft_status"})));
+    let mut status = test.draft_info(true, false);
+    status["workspace"] = json!("shared");
+    status["shared_revision"] = json!(12);
+    status["behind"] = json!(true);
+    test.reply("draft_status", status);
+    assert_eq!(test.frame(), Some(json!({"op":"list_proposals"})));
+    test.inbox(json!([]));
+    let labels = test.labels(vec![]);
+    assert!(labels.iter().any(|s| s == "Shared workspace"));
+    assert!(!labels.iter().any(|s| s == "Discard my draft…"));
+    assert_eq!(
+        test.click("Preview sync"),
+        Some(json!({"op":"sync_workspace","revision":test.doc.revision,"preview":true}))
+    );
+    test.reply(
+        "sync_workspace",
+        json!({"revision":test.doc.revision,
+        "diff":"-saved\n+latest","changed":true}),
+    );
+    assert_eq!(test.click("-saved\n+latest"), None);
+    assert_eq!(
+        test.click("Sync workspace"),
+        Some(json!({"op":"sync_workspace","revision":test.doc.revision,"preview":false}))
+    );
+    test.reply(
+        "sync_workspace",
+        json!({"revision":test.doc.revision+1,"changed":true}),
+    );
+    assert_eq!(test.frame(), Some(json!({"op":"draft_status"})));
 }
 
 #[test]

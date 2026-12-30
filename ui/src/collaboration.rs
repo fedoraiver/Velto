@@ -6,26 +6,43 @@ use serde_json::{Value, json};
 use velto_protocol::Document;
 
 mod draft;
-use draft::Draft;
+mod history;
+mod preview;
+use draft::{Draft, DraftStatus};
+use history::{Snapshots, Transaction};
+use preview::Preview;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     #[default]
     Proposals,
     Draft,
+    History,
+    Snapshots,
     Changes,
     Mode,
 }
 
 impl Tab {
-    fn query(self) -> &'static str {
+    fn query(self, managed: bool, has_status: bool) -> &'static str {
         match self {
-            Self::Proposals => "list_proposals",
-            Self::Draft => "draft_status",
+            Self::Draft if !has_status => "draft_status",
+            Self::History | Self::Snapshots if managed && !has_status => "draft_status",
+            Self::Proposals | Self::Draft => "list_proposals",
+            Self::History => "list_transactions",
+            Self::Snapshots => "list_commits",
             Self::Changes => "list_changes",
             Self::Mode => "realtime_status",
         }
     }
+}
+
+#[derive(Deserialize)]
+struct ProposalVersion {
+    version: u64,
+    title: String,
+    shared_revision: u64,
+    diff: String,
 }
 
 #[derive(Default, Deserialize, PartialEq, Eq)]
@@ -46,6 +63,9 @@ struct Proposal {
     project_id: String,
     revision: u64,
     shared_revision: Option<u64>,
+    version: Option<u64>,
+    #[serde(default)]
+    versions: Vec<ProposalVersion>,
     diff: String,
     edits: Vec<Value>,
     count: usize,
@@ -54,9 +74,32 @@ struct Proposal {
     stale: bool,
     can_accept: Option<bool>,
     can_reject: Option<bool>,
+    can_update: Option<bool>,
+    can_withdraw: Option<bool>,
 }
 
 impl Proposal {
+    fn show_versions(&self, ui: &mut Ui, zh: bool) {
+        let Some(version) = self.version else {
+            return;
+        };
+        ui.label(format!("{} · {version}", tr(zh, "Version")));
+        for old in self.versions.iter().rev().filter(|v| v.version < version) {
+            ui.collapsing(
+                format!(
+                    "{} {} · {} · r{}",
+                    tr(zh, "Previous version"),
+                    old.version,
+                    old.title,
+                    old.shared_revision
+                ),
+                |ui| {
+                    ui.monospace(&old.diff);
+                },
+            );
+        }
+    }
+
     fn complete(&self) -> bool {
         self.preview
             && self.changed
@@ -114,9 +157,12 @@ struct Realtime {
 enum View {
     #[default]
     Empty,
-    Pending(String),
+    Pending(Value, Option<Box<Preview>>),
     Failed(String),
     Proposals(Vec<Proposal>),
+    History(Vec<Transaction>),
+    Snapshots(Snapshots),
+    Preview(Preview),
     Changes(Vec<Change>),
     Mode(Realtime),
 }
@@ -130,6 +176,7 @@ pub(crate) struct Collaboration {
     view: View,
     reviewing: Option<String>,
     draft: Option<Draft>,
+    observed: Option<DraftStatus>,
 }
 
 impl Collaboration {
@@ -148,52 +195,93 @@ impl Collaboration {
         }
     }
 
+    // A shared save or a change in grants can leave the local revision unchanged.
+    pub(crate) fn observe_draft(&mut self, draft: &Value) {
+        let next = DraftStatus::read(draft);
+        let previous = self
+            .draft
+            .as_ref()
+            .map(|d| &d.status)
+            .or(self.observed.as_ref());
+        if previous.is_some() && previous != next.as_ref() {
+            self.invalidate();
+        }
+        self.observed = next;
+    }
+
     pub(crate) fn response(&mut self, op: &str, reply: &Value) {
-        // Access and package state can change without advancing the caller's revision.
-        let invalidates = match op {
-            "set_participant" => self.session_id.is_some(),
-            "save_package" | "keep_draft" | "discard_draft" | "submit_draft"
-            | "resolve_proposal" => {
-                matches!(self.tab, Tab::Draft | Tab::Proposals)
-            }
-            _ => false,
-        };
-        if invalidates && reply["ok"] == true {
+        if reply["ok"] == true
+            && matches!(
+                op,
+                "set_participant"
+                    | "bind_session"
+                    | "save_package"
+                    | "keep_draft"
+                    | "discard_draft"
+                    | "submit_draft"
+                    | "update_draft_proposal"
+                    | "withdraw_draft_proposal"
+                    | "resolve_proposal"
+                    | "set_snapshot_tag"
+                    | "undo"
+                    | "redo"
+                    | "undo_change"
+            )
+        {
             self.invalidate();
             return;
         }
-        if !matches!(&self.view, View::Pending(expected) if expected == op) {
+        if !matches!(&self.view, View::Pending(request, _) if request["op"] == op) {
             return;
         }
+        let View::Pending(request, retry) = std::mem::take(&mut self.view) else {
+            return;
+        };
         if reply["ok"] != true {
-            self.view = View::Failed(
-                reply["error"]
-                    .as_str()
-                    .unwrap_or("Collaboration request failed.")
-                    .into(),
-            );
+            let error = reply["error"]
+                .as_str()
+                .unwrap_or("Collaboration request failed.")
+                .to_owned();
+            if reply["code"] == "invalid"
+                && let Some(mut preview) = retry
+            {
+                preview.error = Some(error);
+                self.view = View::Preview(*preview);
+                return;
+            }
+            if op != "list_proposals" || reply["code"] == "denied" {
+                self.draft = None;
+            }
+            self.view = View::Failed(error);
             return;
         }
         let result = &reply["result"];
+        if (matches!(
+            op,
+            "draft_status" | "list_proposals" | "list_changes" | "list_transactions"
+        ) || request["preview"] == true)
+            && result["revision"] != self.revision
+        {
+            self.draft = None;
+            self.view = View::Failed(
+                "Project revision changed. Refresh to review the latest changes.".into(),
+            );
+            return;
+        }
         self.view = match op {
-            "draft_status" | "list_proposals" | "list_changes"
-                if result["revision"] != self.revision =>
-            {
-                self.draft = None;
-                Some(View::Failed(
-                    "Project revision changed. Refresh to review the latest changes.".into(),
-                ))
-            }
             "draft_status" => {
-                self.draft = Draft::deserialize(result)
-                    .ok()
-                    .filter(|draft| !draft.actor_id.is_empty());
+                self.draft = DraftStatus::read(result).map(Draft::new);
                 self.draft.as_ref().map(|_| View::Empty)
             }
-            "list_proposals" if contains_credential(&result["proposals"]) => None,
+            _ if contains_credential(result) => None,
             "list_proposals" => Vec::deserialize(&result["proposals"])
                 .ok()
                 .map(View::Proposals),
+            "list_transactions" => Vec::deserialize(&result["transactions"])
+                .ok()
+                .map(View::History),
+            "list_commits" => Snapshots::deserialize(result).ok().map(View::Snapshots),
+            _ if request["preview"] == true => Preview::read(request, result).map(View::Preview),
             "list_changes" => Vec::deserialize(&result["changes"]).ok().map(View::Changes),
             "realtime_status" | "set_realtime_mode" => {
                 Realtime::deserialize(result).ok().map(View::Mode)
@@ -204,6 +292,16 @@ impl Collaboration {
     }
 
     pub(crate) fn show(&mut self, ui: &mut Ui, doc: &Document, zh: bool) -> Option<Value> {
+        self.show_with_status(ui, doc, zh, &Default::default())
+    }
+
+    pub(crate) fn show_with_status(
+        &mut self,
+        ui: &mut Ui,
+        doc: &Document,
+        zh: bool,
+        status: &velto_protocol::Status,
+    ) -> Option<Value> {
         let t = |s: &str| tr(zh, s);
         let previous = self.tab;
         let mut refresh = false;
@@ -211,6 +309,8 @@ impl Collaboration {
             for (tab, label) in [
                 (Tab::Proposals, "Proposals"),
                 (Tab::Draft, "My draft"),
+                (Tab::History, "Workspace history"),
+                (Tab::Snapshots, "Git snapshots"),
                 (Tab::Changes, "Selective undo"),
                 (Tab::Mode, "Session mode"),
             ] {
@@ -225,37 +325,57 @@ impl Collaboration {
             self.revision = doc.revision;
             self.invalidate();
         }
-        let request = match &self.view {
-            // Load the caller's identity before matching pending submissions.
-            View::Empty if self.draft.is_some() => Some(json!({"op":"list_proposals"})),
-            View::Empty => Some(json!({"op":self.tab.query()})),
-            View::Pending(_) => {
+        let managed = self.session_id.is_some();
+        let request = match &mut self.view {
+            View::Empty => Some(json!({"op":self.tab.query(managed, self.draft.is_some())})),
+            View::Pending(..) => {
                 ui.weak(t("Waiting for a response…"));
                 None
             }
             View::Failed(message) => {
                 ui.colored_label(ui.visuals().error_fg_color, t(message));
-                self.draft.as_mut()?.show(ui, doc, zh, None)
+                if self.tab == Tab::Draft {
+                    self.draft.as_mut()?.show(ui, doc, zh, None)
+                } else {
+                    None
+                }
             }
             View::Proposals(rows) => match &mut self.draft {
                 Some(draft) => draft.show(ui, doc, zh, Some(rows)),
-                None => proposals(
-                    ui,
-                    doc,
-                    zh,
-                    rows,
-                    &mut self.reviewing,
-                    self.session_id.is_some(),
-                ),
+                None => proposals(ui, doc, zh, rows, &mut self.reviewing, managed),
             },
+            View::History(rows) => {
+                if let Some(draft) = &self.draft {
+                    draft.summary(ui, zh);
+                }
+                history::transactions(ui, doc, zh, rows, status)
+            }
+            View::Snapshots(snapshots) => snapshots.show(ui, doc, zh, self.draft.as_ref()),
+            View::Preview(preview) => {
+                let command = preview.show(ui, doc, zh);
+                if preview.cancelled {
+                    self.invalidate();
+                }
+                command
+            }
             View::Changes(rows) => changes(ui, doc, zh, rows),
             View::Mode(status) => status.show(ui, zh),
         }?;
         self.reviewing = None;
-        if request["op"] != "list_proposals" {
+        if request["preview"] != true
+            && !matches!(
+                request["op"].as_str(),
+                Some("list_proposals" | "list_transactions" | "list_commits")
+            )
+        {
             self.draft = None;
         }
-        self.view = View::Pending(request["op"].as_str()?.to_owned());
+        // Keep manual input editable when validation of a resolution fails.
+        let retry = match std::mem::take(&mut self.view) {
+            View::Preview(preview) if request["preview"] == true => Some(Box::new(preview)),
+            _ => None,
+        };
+        self.view = View::Pending(request.clone(), retry);
         Some(request)
     }
 }
@@ -279,6 +399,7 @@ fn proposals(
             let draft = row.kind == ProposalKind::Draft;
             if draft {
                 ui.label(format!("{} · {}", row.actor, t("Draft proposal")));
+                row.show_versions(ui, zh);
                 if let Some(shared) = row.shared_revision {
                     ui.label(format!("{} · r{shared}", t("Shared revision")));
                 }
@@ -337,8 +458,12 @@ fn proposals(
                             can_reject
                         };
                     if ui.add_enabled(enabled, Button::new(t(label))).clicked() {
-                        request = Some(json!({"op":"resolve_proposal","revision":doc.revision,
-                            "proposal_id":row.proposal_id,"accept":accept}));
+                        let mut command = json!({"op":"resolve_proposal","revision":doc.revision,
+                            "proposal_id":row.proposal_id,"accept":accept});
+                        if let Some(version) = row.version {
+                            command["version"] = version.into();
+                        }
+                        request = Some(command);
                     }
                 }
                 if ui.button(t("Cancel")).clicked() {
@@ -451,10 +576,12 @@ mod tests {
     use egui::Context;
 
     mod drafts;
+    mod history;
 
     struct Page {
         ctx: Context,
         doc: Document,
+        status: velto_protocol::Status,
         page: Collaboration,
     }
 
@@ -463,6 +590,7 @@ mod tests {
             let mut test = Self {
                 ctx: Context::default(),
                 doc: crate::arrangement::tests::document().0,
+                status: Default::default(),
                 page: Collaboration::default(),
             };
             test.page.sync(Some("first"));
@@ -474,9 +602,10 @@ mod tests {
         fn frame(&mut self) -> Option<Value> {
             let mut request = None;
             let mut output = self.ctx.run_ui(Default::default(), |ui| {
-                request = request
-                    .take()
-                    .or_else(|| self.page.show(ui, &self.doc, false));
+                request = request.take().or_else(|| {
+                    self.page
+                        .show_with_status(ui, &self.doc, false, &self.status)
+                });
             });
             output.textures_delta.clear();
             request
@@ -485,7 +614,10 @@ mod tests {
         fn click(&mut self, label: &str) -> Option<Value> {
             let mut request = None;
             click_input(&self.ctx, label, |ui| {
-                if let Some(cmd) = self.page.show(ui, &self.doc, false) {
+                if let Some(cmd) = self
+                    .page
+                    .show_with_status(ui, &self.doc, false, &self.status)
+                {
                     assert!(request.replace(cmd).is_none());
                 }
             });
