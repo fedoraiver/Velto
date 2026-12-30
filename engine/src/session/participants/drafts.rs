@@ -11,9 +11,27 @@ impl Participant {
         let grant = &self.grant;
         require(grant.role != "revoked")?;
         match command {
-            DraftStatus {} | SharedSnapshot {} | KeepDraft { .. } | DiscardDraft { .. } => Ok(()),
+            DraftStatus {}
+            | SharedSnapshot {}
+            | KeepDraft { .. }
+            | DiscardDraft { .. }
+            | WithdrawDraftProposal { .. }
+            | ListTransactions {}
+            | ListCommits {} => Ok(()),
+            SyncWorkspace { .. } => require(grant.has("edit")),
+            RevertTransaction { .. } | RevertCommit { .. } => grant.may_restore(),
+            SetSnapshotTag { .. } => require(grant.global() && grant.has("manage")),
+            RestoreSnapshot { .. } => require(
+                grant.global()
+                    && grant.has("manage")
+                    && grant.has("save")
+                    && grant.has("edit")
+                    && grant.has("files")
+                    && grant.has("plugins")
+                    && grant.has("structure"),
+            ),
             SavePackage { .. } => grant.may_publish(false),
-            SubmitDraft { .. } => grant.may_publish(true),
+            SubmitDraft { .. } | UpdateDraftProposal { .. } => grant.may_publish(true),
             Undo { .. } | Redo { .. } => grant.may_restore(),
             UndoChange { actor, .. } => {
                 require(actor.as_deref().is_none_or(|id| id == self.actor_id))?;
@@ -29,7 +47,7 @@ impl Grant {
         require(if proposal {
             self.has("propose")
         } else {
-            self.role != "contributor" && self.has("edit")
+            self.role != "contributor" && self.has("edit") && self.has("save")
         })
     }
 
@@ -108,6 +126,15 @@ impl Session {
             .check_source_rows(a, &before.source, b, &after.source)
     }
 
+    pub(in crate::session) fn check_reverse_text(&self, next: &Document) -> Outcome<()> {
+        let c = self.connection.ok_or_else(denied)?;
+        let grant = &self.participant(c).ok_or_else(denied)?.grant;
+        let (before, after) = (valid_project(&self.doc)?, valid_project(next)?);
+        self.check_draft_history(c, before, after)?;
+        grant
+            .delta_scope()
+            .check_source_rows(before, &self.doc.source, after, &next.source)
+    }
     fn draft_reviewer(&self, connection: u64) -> Outcome<DeltaScope<'_>> {
         let grant = &self.participant(connection).ok_or_else(denied)?.grant;
         grant.project(&self.doc)?;

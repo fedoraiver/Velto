@@ -91,6 +91,7 @@ fn persistence_is_one_local_edit_and_survives_a_move_and_restart() {
     assert!(again.get("change_id").is_none());
     assert_eq!(s.undo.len(), 1);
     s.execute(Command::Undo {
+        transaction_id: None,
         revision: revision + 1,
     })
     .unwrap();
@@ -98,6 +99,7 @@ fn persistence_is_one_local_edit_and_survives_a_move_and_restart() {
     assert_eq!(s.project().unwrap().id, id);
     assert!(!s.project().unwrap().id_persisted);
     s.execute(Command::Redo {
+        transaction_id: None,
         revision: s.doc.revision,
     })
     .unwrap();
@@ -148,6 +150,7 @@ fn preview_and_commit_preserve_selection_and_distinguish_source_and_occurrences(
     assert_eq!(p.tracks[1].clips[0].notes[0], other);
     assert_eq!(s.state.clip.as_deref(), Some("c"));
     s.execute(Command::Undo {
+        transaction_id: None,
         revision: s.doc.revision,
     })
     .unwrap();
@@ -176,6 +179,7 @@ fn invalid_headers_and_external_races_reject_even_no_op_writes() {
     })
     .unwrap();
     s.execute(Command::Undo {
+        transaction_id: None,
         revision: s.doc.revision,
     })
     .unwrap();

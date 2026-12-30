@@ -83,8 +83,16 @@ enum TagEdit {
 }
 
 #[derive(Deserialize)]
+struct Tag {
+    id: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
 pub(super) struct Snapshots {
     commits: Vec<Commit>,
+    #[serde(default)]
+    tags: Vec<Tag>,
     #[serde(skip)]
     message: String,
     #[serde(skip)]
@@ -125,6 +133,23 @@ impl Snapshots {
         } else {
             ui.weak(t("You do not have permission to save this workspace."));
         }
+        // The history page is bounded and can end at a shallow boundary.
+        // A protected tag can outlive its original position in that list.
+        for tag in self.tags.drain(..) {
+            if let Some(row) = self.commits.iter_mut().find(|c| c.id == tag.id) {
+                if !row.tags.contains(&tag.name) {
+                    row.tags.push(tag.name);
+                }
+            } else {
+                self.commits.push(Commit {
+                    id: tag.id,
+                    message: String::new(),
+                    author: String::new(),
+                    committer: String::new(),
+                    tags: vec![tag.name],
+                });
+            }
+        }
         if self.commits.is_empty() {
             ui.weak(t("No saved snapshots."));
         }
@@ -133,10 +158,16 @@ impl Snapshots {
         for row in &self.commits {
             ui.separator();
             ui.push_id(&row.id, |ui| {
-                ui.strong(&row.message);
+                if !row.message.is_empty() {
+                    ui.strong(&row.message);
+                }
                 ui.monospace(&row.id);
-                ui.label(format!("{} · {}", t("Author"), row.author));
-                ui.label(format!("{} · {}", t("Committer"), row.committer));
+                if !row.author.is_empty() {
+                    ui.label(format!("{} · {}", t("Author"), row.author));
+                }
+                if !row.committer.is_empty() {
+                    ui.label(format!("{} · {}", t("Committer"), row.committer));
+                }
                 let enabled = !row.id.trim().is_empty();
                 ui.horizontal_wrapped(|ui| {
                     for (op, label) in [
@@ -196,12 +227,13 @@ impl TagEdit {
                 ui.add(TextEdit::singleline(name).hint_text(t("Tag name")));
                 let tag = name.trim();
                 let present = |c: &Commit| c.tags.iter().any(|n| n == tag);
-                let label = if commits.iter().any(present) {
-                    "Move tag here"
+                let duplicate = commits.iter().any(present);
+                let label = if duplicate {
+                    "Tag already exists"
                 } else {
                     "Create tag"
                 };
-                let valid = !tag.is_empty() && !present(row) && !tag.chars().any(char::is_control);
+                let valid = !tag.is_empty() && !duplicate && !tag.chars().any(char::is_control);
                 if ui.add_enabled(valid, Button::new(t(label))).clicked() {
                     return Some(json!({"op":"set_snapshot_tag","name":tag,"commit":row.id}));
                 }

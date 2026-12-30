@@ -78,6 +78,12 @@ mod time_map;
 mod transaction;
 #[path = "audio/transport.rs"]
 mod transport;
+#[path = "session/version_git.rs"]
+mod version_git;
+#[path = "session/version_retention.rs"]
+mod version_retention;
+#[path = "session/versions.rs"]
+mod versions;
 
 use crate::{
     api::{self, Command},
@@ -157,6 +163,7 @@ pub struct Session {
     undo: Vec<history::Step>,
     redo: Vec<history::Step>,
     history_edit: Option<crate::model::history::Edit>,
+    transaction_name: Option<String>,
     realtime: realtime::Realtime,
     managed: Option<managed::Managed>,
     workspace: Option<crate::package_workspace::Workspace>,
@@ -232,6 +239,7 @@ impl Session {
             undo: vec![],
             redo: vec![],
             history_edit: None,
+            transaction_name: None,
             realtime: Default::default(),
             managed: Default::default(),
             workspace: Default::default(),
@@ -511,16 +519,22 @@ impl Session {
             self.managed.is_some(),
             edit,
         );
+        let action = self
+            .transaction_name
+            .clone()
+            .unwrap_or_else(|| history::operation_name(&edit));
         let previous = std::mem::replace(&mut self.doc.source, next.source);
         match change {
             Change::Edit | Change::Device | Change::Plugin { .. } | Change::ReusePlugin { .. } => {
                 self.redo.clear();
                 self.media.discard_redo();
                 if self.doc.error.is_none() {
-                    if self.undo.len() >= 20 {
-                        self.undo.remove(0);
-                    }
                     self.undo.push(history::Step {
+                        actor_id: self.actor_id.clone(),
+                        name: self
+                            .transaction_name
+                            .clone()
+                            .unwrap_or_else(|| history::operation_name(&edit)),
                         source: previous,
                         id: next.revision,
                         edit,
@@ -536,6 +550,7 @@ impl Session {
                 history::transfer(&mut self.redo, &mut self.undo, previous);
             }
         }
+        self.track_transaction(&action);
         self.sync_history();
         self.doc.revision += 1;
         self.refresh();
@@ -874,7 +889,19 @@ impl Session {
                     .automation
                     .cancel(job, client == "mcp" || origin.as_deref() == Some("mcp"));
             }
-            Transaction { revision, edits } => return self.transaction(revision, edits, false),
+            Transaction {
+                revision,
+                edits,
+                name,
+            } => {
+                if let Some(label) = &name {
+                    versions::label(label)?;
+                }
+                self.transaction_name = name;
+                let result = self.transaction(revision, edits, false);
+                self.transaction_name = None;
+                return result;
+            }
             PreviewTransaction { revision, edits } => {
                 return self.transaction(revision, edits, true);
             }
@@ -1216,13 +1243,15 @@ impl Session {
                 revision,
                 proposal_id,
                 accept,
+                version,
             } if self.private_view() && proposal_id.starts_with("draft-") => {
-                return self.resolve_draft_proposal(revision, &proposal_id, accept);
+                return self.resolve_draft_proposal(revision, &proposal_id, accept, version);
             }
             ResolveProposal {
                 revision,
                 proposal_id,
                 accept,
+                version: _,
             } => return self.resolve_proposal(revision, &proposal_id, accept),
             ListChanges {} => return self.list_changes(),
             UndoChange {
@@ -1279,8 +1308,48 @@ impl Session {
                 id,
                 action,
             } => return self.resolve_workspace_recovery(revision, &id, &action),
-            SavePackage { revision } if self.private_view() => return self.commit_draft(revision),
-            SavePackage { revision } => return self.save_package(revision),
+            SavePackage { revision, message } => {
+                if let Some(label) = &message {
+                    versions::label(label)?;
+                }
+                return if self.private_view() {
+                    self.commit_draft(revision, message.as_deref())
+                } else {
+                    self.save_package_named(revision, message.as_deref())
+                };
+            }
+            SyncWorkspace { revision, preview } => return self.sync_workspace(revision, preview),
+            ListTransactions {} => return self.workspace_transactions(),
+            ListCommits {} => return self.list_commits(),
+            RevertTransaction {
+                revision,
+                transaction_id,
+                preview,
+                resolutions,
+            } => return self.revert_step(revision, transaction_id, preview, resolutions),
+            RevertCommit {
+                revision,
+                commit,
+                preview,
+                resolutions,
+            } => return self.revert_version(revision, &commit, preview, resolutions),
+            RestoreSnapshot {
+                revision,
+                commit,
+                preview,
+            } => return self.restore_version(revision, &commit, preview),
+            SetSnapshotTag { name, commit } => return self.snapshot_tag(&name, &commit),
+            UpdateDraftProposal {
+                revision,
+                proposal_id,
+                version,
+                title,
+            } => return self.update_draft_proposal(revision, &proposal_id, version, &title),
+            WithdrawDraftProposal {
+                revision,
+                proposal_id,
+                version,
+            } => return self.withdraw_draft_proposal(revision, &proposal_id, version),
             RelinkMediaLink {
                 revision,
                 path,
@@ -1414,8 +1483,28 @@ impl Session {
                 }
                 self.save(self.doc.source.replacen(&from, &to, 1), Change::Edit)?;
             }
-            Undo { revision } | Redo { revision } => {
+            Undo {
+                revision,
+                transaction_id,
+            }
+            | Redo {
+                revision,
+                transaction_id,
+            } => {
                 self.check(revision)?;
+                let stack = if matches!(command, Redo { .. }) {
+                    &self.redo
+                } else {
+                    &self.undo
+                };
+                if let Some(expected) = transaction_id
+                    && stack.last().map(|s| s.id) != Some(expected)
+                {
+                    return Err((
+                        "conflict",
+                        "The workspace history target has changed.".into(),
+                    ));
+                }
                 return self.restore_step(matches!(command, Redo { .. }));
             }
             SetTempo { revision, tempo } => {

@@ -46,7 +46,7 @@
 | --- | --- |
 | `.veltopack` | 工程包的[工作目录](../../engine/src/package_workspace.rs)中有 `project.velto` 和位于 `.velto-resources` 的[资源池](../../engine/src/resource_pool.rs)。保留的音型和曲线版本、媒体引用、插件不透明状态和保护标记都应随工程保存。 |
 | [工作区恢复](../../engine/src/session/draft_store/journal.rs) | 预写日志（WAL）和周期性快照保护未保存的修改，不依赖撤销历史。可用 `keep_draft` 在本机保留受管草稿。 |
-| [本地 Git 历史](../../engine/src/session/version_git.rs) | 有修改时，保存会生成提交。`list_commits` 返回已保存的版本及其标签。`set_snapshot_tag` 按提交 ID 创建或移动标签，传入 `commit: null` 可删除标签。 |
+| [本地 Git 历史](../../engine/src/session/version_git.rs) | 有修改时，保存会生成提交。`list_commits` 返回已保存的版本及其标签。`set_snapshot_tag` 按提交 ID 创建新标签，传入 `commit: null` 可删除标签。 |
 | 素材 | 直接复制会把素材放入包内。通过链接引用的外部原件须在已授权的目录中保持可访问。引擎管理包内自有的生成素材无需通过命令行授权目录。原件移动后，用 `relink_media_link` 重新链接内容一致的原件。 |
 | [模板](../../engine/src/templates.rs) | `save_template` 在设置文件旁保存模板和资源。`new_from_template` 写入新的 `.veltopack`，返回 `created: true`、`revision` 和新包绝对路径 `project`。 |
 | [自动备份](../../engine/src/session/backups.rs) | 若设置文件为 `settings.json`，请保留同目录下完整的 `settings.backups` 目录。后台线程保存有效原文和资源，包括未使用的版本，最后写入元数据。备份不含草稿、会话历史和信任决定。 |

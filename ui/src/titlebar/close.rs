@@ -23,7 +23,7 @@ impl Choice {
                 json!({"op":"apply","revision":base,"source":source})
             }
             (Self::Commit, None) if dirty => json!({"op":"save_package","revision":revision}),
-            (Self::Keep, None) if dirty => json!({"op":"keep_draft","revision":revision}),
+            (Self::Keep, _) if dirty => json!({"op":"keep_draft","revision":revision}),
             (Self::Discard, _) if dirty || local.is_some() => {
                 json!({"op":"discard_draft","revision":revision})
             }
@@ -98,6 +98,8 @@ impl Studio {
             revision,
             self.collection.package["managed"].as_bool(),
             self.collection.package["dirty"].as_bool(),
+            self.collection.package["draft"]["workspace"].as_str(),
+            self.collection.package["draft"]["can_save"].as_bool(),
             self.draft.local_source(),
         ))
     }
@@ -180,6 +182,25 @@ impl Studio {
                     let source = Button::new(t("Review source"));
                     review = ui.add_enabled(!waiting, source).clicked();
                 });
+            }
+            if self.collection.package["draft"]["workspace"] == "shared" {
+                ui.label(t("Saving commits everyone's edits. Closing leaves the workspace available to collaborators."));
+                ui.horizontal_wrapped(|ui| {
+                    if local.is_none() && self.collection.package["draft"]["can_save"] == true
+                        && ui.add_enabled(enabled && package, Button::new(t("Commit to project"))).clicked() {
+                        choice = Some(Choice::Commit);
+                    }
+                    let label = if local.is_some() {
+                        "Discard local Source edits and leave workspace"
+                    } else {
+                        "Keep shared workspace and close"
+                    };
+                    if ui.add_enabled(enabled,Button::new(t(label))).clicked(){
+                        if package {choice=Some(Choice::Keep);} else {close_only=true;}
+                    }
+                    cancel = ui.button(t(if waiting { "Stay open" } else { "Cancel" })).clicked();
+                });
+                return;
             }
             ui.label(t(
                 "Commit writes to the shared project. Keeping or discarding affects only your draft, across all your connections.",

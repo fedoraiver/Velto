@@ -92,6 +92,76 @@ fn clearing_the_last_capability_is_an_explicit_override() {
 }
 
 #[test]
+fn save_workspace_is_opt_in_for_editors_and_part_of_owner_defaults() {
+    for (role, toggle, expected) in [
+        ("Editor", "Review proposals", false),
+        ("Editor", "Save workspace", true),
+        ("Owner", "Review proposals", true),
+        ("Owner", "Save workspace", false),
+    ] {
+        let mut test = Page::connected(listing());
+        for label in ["Edit access", role, toggle] {
+            assert_eq!(test.click(label), None);
+        }
+        let request = test.click("Apply access").unwrap();
+        assert_eq!(request["role"], role.to_lowercase());
+        let caps = request["capabilities"].as_array().unwrap();
+        assert_eq!(caps.contains(&json!("save")), expected);
+        assert!(caps.contains(&json!("edit")));
+    }
+}
+
+#[test]
+fn save_workspace_grants_survive_refresh_and_can_be_reset_or_revoked() {
+    let mut reply = listing();
+    for index in [1, 2] {
+        let row = &mut reply["result"]["participants"][index];
+        row["role"] = json!("editor");
+        row["capabilities"] = json!(["edit", "save"]);
+    }
+    for (toggle, expected) in [
+        ("Undo", Some(json!(["edit", "save", "undo"]))),
+        ("Save workspace", Some(json!(["edit"]))),
+        ("Use role defaults", None),
+    ] {
+        let mut test = Page::connected(reply.clone());
+        assert_eq!(test.click("Edit access"), None);
+        assert_eq!(test.click(toggle), None);
+        let request = test.click("Apply access").unwrap();
+        assert_eq!(request.get("capabilities"), expected.as_ref());
+    }
+}
+
+#[test]
+fn save_workspace_cannot_be_granted_to_other_roles() {
+    for role in ["Contributor", "Reviewer", "Viewer", "Revoked"] {
+        let mut test = Page::connected(listing());
+        for label in ["Edit access", "Editor", "Save workspace", role] {
+            assert_eq!(test.click(label), None);
+        }
+        if role != "Revoked" {
+            assert_eq!(test.click("Save workspace"), None);
+        }
+        if role == "Contributor" {
+            assert_eq!(test.click("Keys · keys"), None);
+        }
+        let request = test.click("Apply access").unwrap();
+        assert_eq!(request["role"], role.to_lowercase());
+        assert!(request.get("capabilities").is_none());
+    }
+
+    // A stale roster must not carry an ineligible grant into an explicit update.
+    let mut reply = listing();
+    for index in [1, 2] {
+        reply["result"]["participants"][index]["capabilities"] = json!(["review", "save"]);
+    }
+    let mut test = Page::connected(reply);
+    assert_eq!(test.click("Edit access"), None);
+    let request = test.click("Apply access").unwrap();
+    assert_eq!(request["capabilities"], json!(["review"]));
+}
+
+#[test]
 fn role_defaults_and_empty_or_missing_track_scopes_stay_distinct() {
     let mut test = Page::connected(listing());
     for label in ["Edit access", "Contributor", "Entire project"] {

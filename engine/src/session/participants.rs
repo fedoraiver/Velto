@@ -20,6 +20,7 @@ mod undo;
 #[derive(Default)]
 pub(super) struct Participants {
     connections: BTreeMap<u64, Participant>,
+    independent: BTreeSet<u64>,
     reconciliation_failed: bool,
     desktop_epoch: u64,
     pending_tracks: BTreeMap<String, BTreeSet<String>>,
@@ -61,6 +62,7 @@ const OWNER_CAPABILITIES: &[&str] = &[
     "devices",
     "transport",
     "undo",
+    "save",
 ];
 
 fn denied() -> (&'static str, String) {
@@ -105,7 +107,12 @@ impl Grant {
         let mut effective = BTreeSet::new();
         if let Some(requested) = capabilities {
             for key in requested {
-                let Some(capability) = defaults.iter().copied().find(|&name| name == key) else {
+                let Some(capability) = defaults
+                    .iter()
+                    .copied()
+                    .chain((role == "editor").then_some("save"))
+                    .find(|&name| name == key)
+                else {
                     return Err(invalid("Choose capabilities allowed by this role."));
                 };
                 if !effective.insert(capability) {
@@ -415,6 +422,22 @@ impl Session {
         .then_some(participant)
     }
 
+    pub(super) fn use_independent(&mut self, connection: u64, independent: bool) {
+        if independent {
+            self.participants.independent.insert(connection);
+        } else {
+            self.participants.independent.remove(&connection);
+        }
+    }
+
+    pub(super) fn shares_workspace(&self, connection: u64) -> bool {
+        self.participant(connection).is_some_and(|p| {
+            !self.participants.independent.contains(&connection)
+                && (p.desktop()
+                    || matches!(p.grant.role, "owner" | "editor") && p.grant.has("edit"))
+        })
+    }
+
     pub(super) fn participant_actor(&self, connection: u64) -> Option<&str> {
         Some(&self.participant(connection)?.actor_id)
     }
@@ -507,6 +530,7 @@ impl Session {
     }
 
     pub(super) fn drop_participant(&mut self, connection: u64) {
+        self.participants.independent.remove(&connection);
         self.participants.connections.remove(&connection);
     }
 }

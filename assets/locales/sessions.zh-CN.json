@@ -44,6 +44,8 @@
   "Change structure": "修改工程结构",
   "Propose edits": "提交修改提案",
   "Review proposals": "审核提案",
+  "Save workspace": "保存工作区",
+  "Saving writes the entire workspace, including other participants' unsaved edits.": "保存会写入整个工作区，包括其他参与者尚未保存的修改。",
   "Manage access": "管理权限",
   "Files": "文件",
   "Devices": "设备",

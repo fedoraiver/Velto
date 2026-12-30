@@ -251,7 +251,15 @@ impl Session {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn save_package(&mut self, revision: u64) -> Outcome<Value> {
+        self.save_package_named(revision, None)
+    }
+    pub(super) fn save_package_named(
+        &mut self,
+        revision: u64,
+        message: Option<&str>,
+    ) -> Outcome<Value> {
         self.check(revision)?;
         self.verify_source()?;
         if let Some(error) = &self.doc.error {
@@ -259,12 +267,29 @@ impl Session {
         }
         let workspace = self
             .workspace
-            .as_mut()
+            .as_ref()
             .ok_or_else(|| invalid("Open a package first."))?;
-        workspace.save_force().map_err(|e| ("conflict", e))?;
+        // Re-encoding a clean standalone project would strip an optional
+        // protected history member and manufacture a content-free commit.
+        if !workspace.dirty() {
+            workspace.verify_original().map_err(|e| ("conflict", e))?;
+            self.package_dirty = false;
+            self.drafts.pending = Default::default();
+            return Ok(json!({"revision":revision,"path":self.package_path,
+                "package":self.package_view(),"saved":true,"commit":null}));
+        }
+        let (before, after) = workspace.preview_save().map_err(|e| ("conflict", e))?;
+        let pending = self.prepare_version(&before, &after, None, message)?;
+        self.workspace
+            .as_mut()
+            .unwrap()
+            .save_previewed(&after)
+            .map_err(|e| ("conflict", e))?;
+        let commit = self.complete_version(pending);
+        self.drafts.pending = Default::default();
         self.package_dirty = false;
         Ok(
-            json!({"revision":revision,"path":self.package_path,"package":self.package_view(),"saved":true}),
+            json!({"revision":revision,"path":self.package_path,"package":self.package_view(),"saved":true,"commit":commit}),
         )
     }
 
@@ -446,6 +471,15 @@ impl Session {
                             | "keep_draft"
                             | "discard_draft"
                             | "submit_draft"
+                            | "update_draft_proposal"
+                            | "withdraw_draft_proposal"
+                            | "sync_workspace"
+                            | "list_transactions"
+                            | "list_commits"
+                            | "revert_transaction"
+                            | "revert_commit"
+                            | "set_snapshot_tag"
+                            | "restore_snapshot"
                             | "seek"
                             | "loop"
                             | "set_transport"
@@ -467,6 +501,7 @@ impl Session {
             session_id,
             actor,
             credential,
+            workspace,
         } = &command
         {
             if desktop || keyboard {
@@ -475,9 +510,21 @@ impl Session {
             if session_id != &id {
                 return Err(("stale_session", "Select the intended session again.".into()));
             }
-            return self.with_published_document(|s| {
+            if !matches!(workspace.as_deref(), None | Some("shared" | "independent")) {
+                return Err(invalid("Choose shared or independent workspace."));
+            }
+            let mut bound = self.with_published_document(|s| {
                 s.bind_session(connection, session_id, actor, credential.as_deref())
-            });
+            })?;
+            self.use_independent(connection, workspace.as_deref() == Some("independent"));
+            if self.private_view() {
+                bound["workspace"] = json!(if self.shares_workspace(connection) {
+                    "shared"
+                } else {
+                    "independent"
+                });
+            }
+            return Ok(bound);
         }
         if desktop {
             // Reading the catalog proves no ongoing right to act as this desktop.
@@ -526,7 +573,33 @@ impl Session {
                 s.set_participant(actor_id, role, tracks, capabilities.as_deref())
             });
         }
-        self.in_actor_view(&actor, |s| {
+        if self.private_view() {
+            match &command {
+                Undo {
+                    transaction_id: None,
+                    ..
+                }
+                | Redo {
+                    transaction_id: None,
+                    ..
+                } if !desktop => {
+                    return Err(invalid("Supply the expected workspace transaction_id."));
+                }
+                DiscardDraft { .. }
+                    if self.shares_workspace(connection)
+                        && !self.has_capability(connection, "manage") =>
+                {
+                    return Err(denied());
+                }
+                _ => {}
+            }
+        }
+        let workspace = if self.shares_workspace(connection) {
+            super::actors::DESKTOP_ID
+        } else {
+            &actor
+        };
+        self.in_actor_view(workspace, |s| {
             s.run_bound(connection, command, source, desktop, &id, &actor)
         })
     }

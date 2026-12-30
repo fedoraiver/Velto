@@ -15,7 +15,7 @@ pub(super) enum Role {
     Revoked,
 }
 
-const CAPABILITIES: [(&str, &str); 10] = [
+const CAPABILITIES: [(&str, &str); 11] = [
     ("edit", "Edit"),
     ("structure", "Change structure"),
     ("propose", "Propose edits"),
@@ -26,6 +26,7 @@ const CAPABILITIES: [(&str, &str); 10] = [
     ("devices", "Devices"),
     ("transport", "Transport"),
     ("undo", "Undo"),
+    ("save", "Save workspace"),
 ];
 
 impl Role {
@@ -40,7 +41,7 @@ impl Role {
         }
     }
 
-    fn allows(self, key: &str) -> bool {
+    fn grants_by_default(self, key: &str) -> bool {
         match self {
             Self::Owner => true,
             Self::Editor => matches!(key, "edit" | "structure" | "propose" | "review" | "undo"),
@@ -50,10 +51,14 @@ impl Role {
         }
     }
 
+    fn allows(self, key: &str) -> bool {
+        self.grants_by_default(key) || (self == Self::Editor && key == "save")
+    }
+
     fn defaults(self) -> Vec<String> {
         CAPABILITIES
             .iter()
-            .filter(|(key, _)| self.allows(key))
+            .filter(|(key, _)| self.grants_by_default(key))
             .map(|(key, _)| (*key).to_owned())
             .collect()
     }
@@ -102,9 +107,13 @@ pub(super) struct Draft {
 
 impl Draft {
     pub fn new(access: &Access) -> Self {
+        let mut access = access.clone();
+        if !access.role.allows("save") {
+            access.capabilities.retain(|key| key != "save");
+        }
         Self {
-            access: access.clone(),
             scoped: access.role == Role::Contributor || !access.tracks.is_empty(),
+            access,
             // The roster reports effective capabilities. Preserve them explicitly on scope edits.
             use_defaults: false,
         }
@@ -201,6 +210,11 @@ impl Draft {
                 }
             }
         });
+        if self.access.role.allows("save") {
+            ui.weak(t(
+                "Saving writes the entire workspace, including other participants' unsaved edits.",
+            ));
+        }
         if self.access.role == Role::Owner {
             ui.weak(t(
                 "File, plug-in, device and transport operations still require local authorization.",

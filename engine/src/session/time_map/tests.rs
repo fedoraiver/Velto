@@ -165,7 +165,11 @@ fn grouped_meter_preview_commit_and_undo_preserve_header_comments_and_points() {
         .0,
         "conflict"
     );
-    s.execute(Command::Undo { revision: rev + 1 }).unwrap();
+    s.execute(Command::Undo {
+        transaction_id: None,
+        revision: rev + 1,
+    })
+    .unwrap();
     assert_eq!(fs::read_to_string(&s.path).unwrap(), original);
     assert!(s.undo.is_empty());
 }
@@ -368,7 +372,11 @@ fn edits_are_atomic_and_restore_source_bytes_and_stable_ids() {
         .0,
         "conflict"
     );
-    s.execute(Command::Undo { revision: rev + 1 }).unwrap();
+    s.execute(Command::Undo {
+        transaction_id: None,
+        revision: rev + 1,
+    })
+    .unwrap();
     assert_eq!(fs::read_to_string(&s.path).unwrap(), original);
     assert_eq!(s.project().unwrap().time_map.tempos[0].id, "rise");
     assert!(s.undo.is_empty());

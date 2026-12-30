@@ -13,6 +13,11 @@ fn resolve<'a>(project: &'a Project, address: &str) -> Result<(&'a Track, Parame
     Parameter::resolve(project, address).ok_or_else(|| "Unknown parameter address.".into())
 }
 
+pub(crate) fn declares_solo(source: &str, track: &Track) -> bool {
+    track.solo
+        || (track.mute && &source[property_range(source, Some(track.line), "solo")] == "true")
+}
+
 fn switches(
     source: &mut String,
     track: &Track,

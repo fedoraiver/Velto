@@ -108,6 +108,7 @@ fn discarded_neighbor_cannot_reuse_an_inaccurate_edit_label() {
                 operation: Operation::SetTempo,
                 ..Edit::default()
             },
+            ..Step::default()
         })
         .collect();
     discard(

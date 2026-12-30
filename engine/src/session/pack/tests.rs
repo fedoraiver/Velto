@@ -304,6 +304,10 @@ fn package_session_guards_private_files_and_reopens_without_external_media() {
         assert!(s.package_dirty);
         s.save_package(s.doc.revision).unwrap();
         assert!(!s.package_dirty && !s.workspace.as_ref().unwrap().dirty());
+        let saved = fs::read(&package).unwrap();
+        let repeated = s.save_package(s.doc.revision).unwrap();
+        assert!(repeated["commit"].is_null());
+        assert_eq!(fs::read(&package).unwrap(), saved);
     }
     let s = open();
     assert!(s.doc.source.contains("Saved"));

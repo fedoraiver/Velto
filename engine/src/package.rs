@@ -26,6 +26,9 @@ pub(crate) const MAX_MEDIA: usize = 4096;
 pub(crate) const MAX_MEDIA_BYTES: u64 = 1024 * MIB;
 pub(crate) const MAX_LINKS: u64 = 8 * MIB;
 const PROJECT: &str = "project.velto";
+// This optional final member never enters the editable tree or its inventory.
+const HISTORY: &str = ".velto-workspace-history";
+const MAX_HISTORY: u64 = 512 * MIB;
 pub(crate) const LINKS: &str = ".velto-links.json";
 const RESOURCES: &str = ".velto-resources";
 type Index = BTreeMap<PathBuf, [u8; 32]>;
@@ -108,7 +111,7 @@ pub(crate) fn write_indexed(
     output: &mut fs::File,
     media_mode: &str,
 ) -> Result<Index, String> {
-    encode(root, output, media_mode, &|name| root.join(name))
+    encode(root, output, media_mode, None, &|name| root.join(name))
         .map_err(|e| format!("Could not write Velto package. {e}"))
 }
 
@@ -116,12 +119,13 @@ pub(crate) fn encode(
     root: &Path,
     output: &mut fs::File,
     mode: &str,
+    history: Option<&[u8]>,
     resolve: &impl Fn(&str) -> PathBuf,
 ) -> io::Result<Index> {
     if output.metadata()?.len() != 0 || output.stream_position()? != 0 {
         return Err(invalid("Expected an empty package output file."));
     }
-    encode_with(root, mode, resolve, |_| Ok(output)).map(|(_, index)| index)
+    encode_with(root, mode, history, resolve, |_| Ok(output)).map(|(_, index)| index)
 }
 
 /// Reserve the exact validated size. A growing buffer can otherwise double
@@ -129,9 +133,10 @@ pub(crate) fn encode(
 pub(crate) fn preview(
     root: &Path,
     mode: &str,
+    history: Option<&[u8]>,
     resolve: &impl Fn(&str) -> PathBuf,
 ) -> io::Result<(Vec<u8>, Index)> {
-    encode_with(root, mode, resolve, |size| {
+    encode_with(root, mode, history, resolve, |size| {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(size).map_err(io::Error::other)?;
         Ok(bytes)
@@ -141,12 +146,23 @@ pub(crate) fn preview(
 fn encode_with<W: Write>(
     root: &Path,
     mode: &str,
+    history: Option<&[u8]>,
     resolve: &impl Fn(&str) -> PathBuf,
     start: impl FnOnce(usize) -> io::Result<W>,
 ) -> io::Result<(W, Index)> {
     let _root = files::directory(root)?;
-    let (header, expected) = inventory::select_with_media(root, mode, None, resolve)?;
-    let payload = header.validate()?;
+    let (mut header, expected) = inventory::select_with_media(root, mode, None, resolve)?;
+    let mut payload = header.validate()?;
+    if let Some(data) = history {
+        if data.is_empty() || data.len() as u64 > MAX_HISTORY || header.files.len() >= MAX_FILES {
+            return Err(invalid("Package history exceeds the member limits."));
+        }
+        payload += data.len() as u64;
+        header.files.push(Member {
+            path: HISTORY.into(),
+            bytes: data.len() as u64,
+        });
+    }
     let prefix = prefix(&serde_json::to_vec(&header)?)?;
     let mut output = start(prefix.len() + payload as usize + 32)?;
     output.write_all(&prefix)?;
@@ -154,6 +170,12 @@ fn encode_with<W: Write>(
     let mut index = Index::new();
     let mut buffer = vec![0; 64 * 1024];
     for member in &header.files {
+        if member.path == HISTORY {
+            let data = history.ok_or_else(|| invalid("Missing history member."))?;
+            output.write_all(data)?;
+            digest.update(Sha256::digest(data));
+            continue;
+        }
         let mut file = files::open(&resolve(&member.path))?;
         let hash = transfer(&mut file, &mut output, member.bytes, &mut buffer)?;
         if file.read(&mut [0])? != 0 {
@@ -186,6 +208,42 @@ pub(crate) fn unpack_snapshot(mut input: &[u8], root: &Path) -> io::Result<(Stri
     decode(&mut input, len, root)
 }
 
+fn detach_history(header: &mut Header) -> io::Result<u64> {
+    if header.files.last().is_none_or(|m| m.path != HISTORY) {
+        return Ok(0);
+    }
+    let bytes = header.files.pop().unwrap().bytes;
+    if !(1..=MAX_HISTORY).contains(&bytes) || header.files.len() >= MAX_FILES {
+        return Err(invalid("Invalid package history member."));
+    }
+    Ok(bytes)
+}
+
+// Called only for the exact outer version already verified by the workspace.
+pub(crate) fn verified_history(bytes: &[u8]) -> io::Result<Option<&[u8]>> {
+    let size = u32::from_le_bytes(
+        bytes
+            .get(8..12)
+            .ok_or_else(|| invalid("Missing header."))?
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    let mut header: Header = serde_json::from_slice(
+        bytes
+            .get(12..12 + size)
+            .ok_or_else(|| invalid("Missing header."))?,
+    )?;
+    let len = detach_history(&mut header)? as usize;
+    if len == 0 {
+        return Ok(None);
+    }
+    let start = 12 + size + header.validate()? as usize;
+    if start + len + 32 != bytes.len() {
+        return Err(invalid("Invalid history boundary."));
+    }
+    Ok(Some(&bytes[start..start + len]))
+}
+
 fn decode(input: &mut impl Read, len: u64, root: &Path) -> io::Result<(String, Index)> {
     let mut prefix = [0; 12];
     input.read_exact(&mut prefix)?;
@@ -198,8 +256,9 @@ fn decode(input: &mut impl Read, len: u64, root: &Path) -> io::Result<(String, I
     }
     let mut bytes = vec![0; size];
     input.read_exact(&mut bytes)?;
-    let header: Header = serde_json::from_slice(&bytes)?;
-    let payload = header.validate()?;
+    let mut header: Header = serde_json::from_slice(&bytes)?;
+    let history = detach_history(&mut header)?;
+    let payload = header.validate()? + history;
     if len != 12 + size as u64 + payload + 32 {
         return Err(invalid("The package length does not match its header."));
     }
@@ -213,6 +272,9 @@ fn decode(input: &mut impl Read, len: u64, root: &Path) -> io::Result<(String, I
         let hash = transfer(input, &mut file, member.bytes, &mut buffer)?;
         digest.update(hash);
         index.insert(PathBuf::from(&member.path), hash);
+    }
+    if history != 0 {
+        digest.update(transfer(input, &mut io::sink(), history, &mut buffer)?);
     }
     let mut trailer = [0; 32];
     input.read_exact(&mut trailer)?;

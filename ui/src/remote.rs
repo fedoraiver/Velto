@@ -361,6 +361,9 @@ fn run_connection(
         }
         let status: Box<Status> =
             serde_json::from_value(result["status"].take()).map_err(|e| e.to_string())?;
+        if result["package"].is_object() && result["draft"].is_object() {
+            result["package"]["draft"] = result["draft"].clone();
+        }
         let state = (
             result["session_id"].as_str().map(str::to_owned),
             result["package"].take(),

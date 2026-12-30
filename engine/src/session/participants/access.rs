@@ -112,7 +112,7 @@ impl Grant {
         desktop: bool,
     ) -> Outcome<()> {
         require(self.has("edit"))?;
-        self.check_edit(self.project(doc)?, command, desktop)
+        self.check_edit(self.project(doc)?, &doc.source, command, desktop)
     }
 
     pub(super) fn check_edits(&self, doc: &Document, edits: &[Value]) -> Outcome<()> {
@@ -167,7 +167,7 @@ impl Grant {
                 }
                 _ => {}
             }
-            self.check_edit(project, &command, desktop)?;
+            self.check_edit(project, &doc.source, &command, desktop)?;
         }
         Ok(())
     }
@@ -197,7 +197,13 @@ impl Grant {
         )
     }
 
-    fn check_edit(&self, project: &Project, command: &Command, desktop: bool) -> Outcome<()> {
+    fn check_edit(
+        &self,
+        project: &Project,
+        source: &str,
+        command: &Command,
+        desktop: bool,
+    ) -> Outcome<()> {
         use Command::*;
         match command {
             EditNote(e) => {
@@ -236,8 +242,27 @@ impl Grant {
             SetKeyMap {
                 track, instance, ..
             } => require(self.covers(track) && (instance.is_none() || self.has("plugins"))),
-            SetTrack { track, solo, .. } => {
-                require(self.covers(track) && (solo.is_none() || self.global()))
+            SetTrack {
+                track, solo, mute, ..
+            } => {
+                let clears_solo = project.tracks.iter().any(|t| {
+                    t.id == *track
+                        && mute.is_some_and(|v| v != t.mute)
+                        && crate::edit::parameters::declares_solo(source, t)
+                });
+                require(self.covers(track) && (self.global() || solo.is_none() && !clears_solo))
+            }
+            SetParameter {
+                address,
+                value: crate::api::ParameterValue::Switch(value),
+                ..
+            } if Parameter::resolve(project, address).is_some_and(|(track, param)| {
+                param == Parameter::Mute
+                    && *value != track.mute
+                    && crate::edit::parameters::declares_solo(source, track)
+            }) =>
+            {
+                require(self.global() && self.has("edit"))
             }
             SetParameter { address, .. } if address.starts_with("plugin:") => {
                 require(desktop && self.global() && self.has("plugins"))

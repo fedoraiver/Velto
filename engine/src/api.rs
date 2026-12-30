@@ -183,7 +183,7 @@ pub enum Command {
         map: crate::model::key_map::KeyMap,
     },
     #[schemars(
-        description = "Set one or more mix parameters by track ID. Gain is in dB and pan ranges from -1 to 1."
+        description = "Set mix parameters by track ID. Enabling mute or solo clears the other on this track. Enabling both together is invalid. Gain is in dB and pan ranges from -1 to 1."
     )]
     SetTrack {
         revision: u64,
@@ -198,7 +198,7 @@ pub enum Command {
     )]
     GetParameter { address: String, beat: Option<f64> },
     #[schemars(
-        description = "Set a writable track, send, media clip or plugin address from query entity parameters. Use a number, integer, Boolean, enum choice, string, ordered curve [{id,x,y}], permutation of existing item IDs clip envelope [{id,seconds,gain_db,curve}] or warp [{id,seconds,source_seconds}] per descriptor. Only track gain (dB), pan (-1 to 1) and clip gain (dB) accept record_at in project beats. Batch plugin writes for one bound instance separately. Use current generation addresses for mapped VST3 controls."
+        description = "Set a writable track, send, media clip or plugin address from query entity parameters. Use a number, integer, Boolean, enum choice, string, ordered curve [{id,x,y}], permutation of existing item IDs clip envelope [{id,seconds,gain_db,curve}] or warp [{id,seconds,source_seconds}] per descriptor. Enabling mute or solo clears the other on this track. Only track gain (dB), pan (-1 to 1) and clip gain (dB) accept record_at in project beats. Batch plugin writes for one bound instance separately. Use current generation addresses for mapped VST3 controls."
     )]
     SetParameter {
         revision: u64,
@@ -284,13 +284,19 @@ pub enum Command {
     )]
     EditNote(NoteEdit),
     #[schemars(
-        description = "Undo the most recent project edit. Returns history with its original id, redo=false and edit summary. Positions are zero-based project beats."
+        description = "Undo the most recent project edit. Managed agents must supply transaction_id matching the stack top. Returns history with its original id, redo=false and edit summary. Positions are zero-based project beats."
     )]
-    Undo { revision: u64 },
+    Undo {
+        revision: u64,
+        transaction_id: Option<u64>,
+    },
     #[schemars(
-        description = "Redo the last undone project edit. Returns history with its original id, redo=true and edit summary. Positions are zero-based project beats."
+        description = "Redo the last undone project edit. Managed agents must supply transaction_id matching the stack top. Returns history with its original id, redo=true and edit summary. Positions are zero-based project beats."
     )]
-    Redo { revision: u64 },
+    Redo {
+        revision: u64,
+        transaction_id: Option<u64>,
+    },
     #[schemars(
         description = "Select a track by ID. Include a clip ID to select a clip on that track."
     )]
@@ -602,19 +608,20 @@ pub enum Command {
         action: String,
     },
     #[schemars(
-        description = "Bind one client to this session. Supply a private actor credential to reconnect, or omit it to register a new viewer. A display name grants no rights."
+        description = "Bind one client to this session. Supply a private actor credential to reconnect, or omit it to register a new viewer. Direct editors use the shared workspace by default. Specify independent to resume a separate workspace. A display name grants no rights."
     )]
     BindSession {
         session_id: String,
         actor: String,
         credential: Option<String>,
+        workspace: Option<String>,
     },
     #[schemars(
         description = "List session clients, their actor identities, effective capabilities, track scope and selection targets."
     )]
     ListParticipants {},
     #[schemars(
-        description = "Manage a project actor. Roles are owner, editor, contributor, reviewer, viewer or revoked. Omit capabilities for role defaults or supply a subset. Empty capabilities remove all grants. A contributor requires explicit track IDs."
+        description = "Manage a project actor. Roles are owner, editor, contributor, reviewer, viewer or revoked. Only owners have save by default. Explicitly grant save to allow an editor to publish a whole workspace. Omit capabilities for role defaults. Empty capabilities remove all grants. A contributor requires explicit track IDs."
     )]
     SetParticipant {
         actor_id: String,
@@ -659,6 +666,7 @@ pub enum Command {
         revision: u64,
         proposal_id: String,
         accept: bool,
+        version: Option<u64>,
     },
     #[schemars(
         description = "List recent transaction IDs, actors, revisions, dependencies and selective undo availability."
@@ -688,7 +696,7 @@ pub enum Command {
         media_mode: Option<String>,
     },
     #[schemars(
-        description = "Read the bound actor's private revision, pending changes, base revision and latest published revision."
+        description = "Read the current workspace revision, pending changes, base revision and latest published revision."
     )]
     DraftStatus {},
     #[schemars(
@@ -696,11 +704,11 @@ pub enum Command {
     )]
     SharedSnapshot {},
     #[schemars(
-        description = "Retain this actor's current private draft on this machine without publishing it."
+        description = "Retain this workspace locally without publishing it. Without a saved project ID only the shared workspace on this exact package can be resumed."
     )]
     KeepDraft { revision: u64 },
     #[schemars(
-        description = "Discard only the bound actor's draft at this revision and refresh from the latest commit."
+        description = "Discard this workspace at its exact revision. Only managers can discard the shared workspace."
     )]
     DiscardDraft { revision: u64 },
     #[schemars(
@@ -716,9 +724,69 @@ pub enum Command {
         action: String,
     },
     #[schemars(
-        description = "Commit the current actor's draft to the package. Recheck current authority, merge independent changes and refuse conflicting edits or an externally replaced package."
+        description = "Commit this entire workspace with an optional Git message. Requires save and edit. Recheck current authority, merge independent changes and refuse conflicting edits or an externally replaced package."
     )]
-    SavePackage { revision: u64 },
+    SavePackage {
+        revision: u64,
+        message: Option<String>,
+    },
+    #[schemars(
+        description = "Preview or merge the latest saved version into the workspace at revision. Preserve unrelated edits and refuse conflicts."
+    )]
+    SyncWorkspace { revision: u64, preview: bool },
+    #[schemars(
+        description = "Read retained transactions in workspace order, with stable IDs, actors, names and current undo state."
+    )]
+    ListTransactions {},
+    #[schemars(description = "Read local Git versions and snapshot tags for this project.")]
+    ListCommits {},
+    #[schemars(
+        description = "Preview or apply an inverse transaction to this workspace. Resolve conflicts by ID with current, original or an object containing manual text. No publication."
+    )]
+    RevertTransaction {
+        revision: u64,
+        transaction_id: u64,
+        preview: bool,
+        resolutions: Option<Value>,
+    },
+    #[schemars(
+        description = "Reverse a saved commit into the draft. Preview first and resolve conflicts by ID with current, original or an object containing manual text."
+    )]
+    RevertCommit {
+        revision: u64,
+        commit: String,
+        preview: bool,
+        resolutions: Option<Value>,
+    },
+    #[schemars(
+        description = "Create a snapshot tag at a full commit ID. Pass null explicitly to delete a tag. Requires management access."
+    )]
+    SetSnapshotTag { name: String, commit: Value },
+    #[schemars(
+        description = "Preview or restore a tagged or committed snapshot as a new commit. Finish unsaved edits first."
+    )]
+    RestoreSnapshot {
+        revision: u64,
+        commit: String,
+        preview: bool,
+    },
+    #[schemars(
+        description = "Replace your pending review with an immutable version of this workspace. Supply the currently reviewed version."
+    )]
+    UpdateDraftProposal {
+        revision: u64,
+        proposal_id: String,
+        version: u64,
+        title: String,
+    },
+    #[schemars(
+        description = "Withdraw your pending proposal at this version. Keep all workspace edits."
+    )]
+    WithdrawDraftProposal {
+        revision: u64,
+        proposal_id: String,
+        version: u64,
+    },
     #[schemars(
         description = "Repair a managed Media link using a permitted absolute source with identical bytes. Leaves the project and original media unchanged."
     )]
@@ -810,7 +878,11 @@ pub enum Command {
     #[schemars(
         description = "Commit ordered edit_track, edit_routing, edit_media, edit_clip, edit_note, edit_time_map, set_track, set_key_map, set_instrument_parts, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. A separate batch accepts one edit_plugin_device or set_parameter and edit_plugin_parameter edits for one bound instance. Supply op in each edit and revision once at the top level."
     )]
-    Transaction { revision: u64, edits: Vec<Value> },
+    Transaction {
+        revision: u64,
+        edits: Vec<Value>,
+        name: Option<String>,
+    },
     #[schemars(
         description = "Read 1 to 500 events after since or poll a subscription. Optional topics narrow the result. Resume at cursor. On truncated, refresh with get and use its cursor."
     )]

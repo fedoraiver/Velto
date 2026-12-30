@@ -162,6 +162,7 @@ fn publication_replaces_only_selected_uids_once_and_undo_preserves_both_files() 
     assert_eq!(events[2]["data"]["state"], "completed");
     let joined = s.doc.source.clone();
     s.execute(Command::Undo {
+        transaction_id: None,
         revision: revision + 1,
     })
     .unwrap();
@@ -176,6 +177,7 @@ fn publication_replaces_only_selected_uids_once_and_undo_preserves_both_files() 
         "published marker"
     );
     s.execute(Command::Redo {
+        transaction_id: None,
         revision: revision + 2,
     })
     .unwrap();

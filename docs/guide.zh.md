@@ -566,7 +566,9 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 
 从最新的 `get` 结果中读取 ID 和版本号。每个片段都有轨道内唯一的 `id` 和工程内唯一的 `uid`。跨轨移动时，即使目标轨道内有同名片段而必须更换局部 ID，UID 仍保持不变。调用 `edit_note` 或 `edit_clip` 时，传入当前轨道 ID 和任意一种片段标识符。
 
-**重排轨道。** 在编排中拖动轨道头，预览轨道头、片段和路由端口的新顺序。单击会选中轨道，拖动时选区仍跟随原来的轨道。在轨道区域内松开会提交一个 `transaction`，其中只含一条 `edit_track` 更新。例如，在 `edits` 中放入 `{"op":"edit_track","action":"update","track":"keys","position":0}` 可将 `keys` 移到首位。请在事务上提供当前 `revision`。撤销一次即可还原顺序。取消拖动、拖到区域外松开、放回原位或拖动期间收到新修订号，都不会提交重排。修订号变化会使框选范围失效。
+**移动窗口。** 拖动标题区域即可移动 Velto 的各个窗口和对话框。移动模态对话框时仍无法操作下层控件。系统文件选择器和厂商编辑器各自处理自己的控件。
+
+**重排轨道。** 在编排中拖动轨道头，预览轨道头、片段和路由端口的新顺序。关闭**设置 → 外观 → 配色 → 界面动效**后，轨道和面板会立即显示预览位置。单击会选中轨道，拖动时选区仍跟随原来的轨道。在轨道区域内松开会提交一个 `transaction`，其中只含一条 `edit_track` 更新。例如，在 `edits` 中放入 `{"op":"edit_track","action":"update","track":"keys","position":0}` 可将 `keys` 移到首位。请在事务上提供当前 `revision`。撤销一次即可还原顺序。取消拖动、拖到区域外松开、放回原位或拖动期间收到新修订号，都不会提交重排。修订号变化会使框选范围失效。
 
 - **轨道。** 使用 `action: add` 时省略 `track`。使用 `update`、`duplicate` 或 `delete` 时提供已有轨道的 ID。创建、修改或复制时可以设置名称、音色、颜色、位置和输出。删除总线前，先把接入它的轨道改接到其他输出。工程中至少要保留一条轨道。
 - **片段。** 使用 `add` 并省略 `clip` 来新建空片段，默认从第 0 拍开始，长度为一小节。`update` 或 `duplicate` 需要提供已有片段的 ID。`start` 从工程起点按拍计算。长度可用 `length` 指定拍数，或用 `bars` 指定整小节数，二选一。副本默认紧接原片段末尾。缩短片段会裁去新终点之后的音符。使用 `delete` 时，除操作类型和版本号外只需指定轨道与片段 ID。
@@ -601,6 +603,8 @@ if (-not $bus.ok) { throw $bus.error }
 '{"metronome":true,"loop_start":4,"loop_end":12,"master_gain":-3}' | & $velto set_transport -
 '{"enabled":true}' | & $velto loop -
 ```
+
+**静音与独奏。** 开启其中一项会在同一次编辑中关闭该轨道的另一项。关闭一项不会开启另一项。其他轨道的独奏状态保持不变。单条 `set_track` 请求同时开启两项会返回 `invalid`。同一事务内的多条编辑按顺序生效。若旧源码中两项都已开启，读取时静音优先，直到切换状态。撤销会恢复原文。
 
 静音总线会关闭经过它的路径，并行的直连输出仍然畅通。独奏总线时可听到接入它的轨道，但不会混入这些轨道并行输出的干声。独奏信号源会保留它的下游路径，排除接入同一总线的其他信号源。侧链接入独立端口，信号不会混入目标的主信号。
 
@@ -653,6 +657,8 @@ if (-not $bus.ok) { throw $bus.error }
 - **脚本。** 单独调用 `velto.prepare_media` 需要 `actions.invoke`、`project.read`、`media.read` 和 `files.read`，可在已完成任务的 `media` 中查看结果。预览和事务不能加载或卸载文件。检查可用性、打开工程或恢复布局都不会授予读取权限。
 
 ### 读取波形
+
+受管桌面需要全工程 `files` 权限才能查看波形。失去权限后会清除峰值缓存，`media_generation` 变为 `null`。较窄的片段等待时显示横线，不可用时显示叉号。缩放或滚动时只请求每个片段可见部分的峰值。
 
 点击**准备素材**后，编排区会显示可见片段的素材峰值，取自增益、淡入淡出和效果处理之前。即使缺少对应的处理器，波形仍会跟随速度图、裁剪、偏移、反向、伸缩和时间锚点。引擎在准备素材时为每份素材建立共享索引，整个解码池的索引最多额外占用 8 MiB。读取索引不会打开文件，也不会改变工程或撤销历史。
 
@@ -931,7 +937,7 @@ if ($read.result.error) { throw $read.result.error }
 {"op":"revert_transaction","revision":19,"transaction_id":12,"preview":false,"resolutions":{"CONFLICT_ID":"original"}}
 ```
 
-**备份一个版本。** 在受管会话中，除了 `can_save`，还要分别核对 `can_tag` 和 `can_restore`。用 `{"name":"before-mix","commit":"COMMIT_ID"}` 调用 `set_snapshot_tag`，其中提交 ID 取自 `list_commits`。使用已有标签名会移动该标签。请检查该提交的 `tags`。要删除此标签，请显式传入 `{"name":"before-mix","commit":null}`。
+**备份一个版本。** 在受管会话中，除了 `can_save`，还要分别核对 `can_tag` 和 `can_restore`。用 `{"name":"before-mix","commit":"COMMIT_ID"}` 调用 `set_snapshot_tag`，其中提交 ID 取自 `list_commits`。为保护已有快照，重复的标签名会被拒绝。请检查该提交的 `tags`。要删除此标签，请显式传入 `{"name":"before-mix","commit":null}`。
 
 **恢复整个版本。** 调用 `restore_snapshot`，将所选提交 ID 作为 `commit`，同时传入当前 `revision` 和 `preview: true`。核对差异并保留待保存的工作后，改传 `preview: false`，即可替换工作区内容。若要从自动备份另存副本，请用备份 ID 和新路径调用 `recover_backup`。
 

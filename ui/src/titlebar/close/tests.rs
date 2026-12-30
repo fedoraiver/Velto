@@ -346,3 +346,29 @@ fn failed_send_cancelled_wait_and_disconnect_never_reuse_a_ticket() {
     window.click("Discard my draft");
     assert_eq!(window.requests.len(), 2);
 }
+
+#[test]
+fn leaving_shared_edits_never_discards_another_actor_work() {
+    for local in [false, true] {
+        let mut w = Window::open(true, local);
+        w.studio.collection.package["draft"] = json!({"workspace":"shared","can_save":false});
+        w.frame(false, vec![]);
+        let frame = w.frame(false, vec![]);
+        assert!(
+            !frame
+                .shapes
+                .iter()
+                .any(|shape| matches!(&shape.shape,Shape::Text(t)
+            if matches!(t.galley.text(),"Discard my draft" | DISCARD_BOTH | "Commit to project")))
+        );
+        w.click(if local {
+            "Discard local Source edits and leave workspace"
+        } else {
+            "Keep shared workspace and close"
+        });
+        assert_eq!(w.requests.len(), 1);
+        assert_eq!(w.requests[0].1, json!({"op":"keep_draft","revision":7}));
+        w.reply(json!({"ok":true,"result":{"revision":7,"draft":{"dirty":true}}}));
+        assert!(has(&w.frame(false, vec![]), Close));
+    }
+}

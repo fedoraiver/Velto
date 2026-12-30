@@ -110,7 +110,7 @@ A managed Node.js client must supply the matching `status.undo_id` or `status.re
 
 - To reverse an applied step, preview `revertTransaction(revision, transactionId, true)`. For a saved version, inspect `commits` from `listCommits()`. Check `message`, `author`, `committer` and `tags`, then use the string `id` in `revertCommit(revision, commit, true)`. One commit can include several actors’ transactions.
 - Both previews return `revision`, `diff`, `changed` and `conflicts`. Compare `current` and `original` for each conflict. In the optional fourth argument `resolutions`, map each conflict’s `id` to `"current"`, `"original"` or `{ manual: "replacement text" }`. For `project:source` the choice covers the whole source. Preview again with those choices. Once the diff is correct and conflicts are clear, repeat with `false` at the same revision. A change adds one draft transaction. Save separately to publish it.
-- With the appropriate access, `setSnapshotTag(name, commit)` creates or moves a tag and `setSnapshotTag(name, null)` deletes it. To replace the workspace with a whole saved version, preserve pending work and review `restoreSnapshot(revision, commit, true)` before repeating with `false`. See the [operation guide](guide.md) for backup and recovery options.
+- With the appropriate access, `setSnapshotTag(name, commit)` creates a new tag and `setSnapshotTag(name, null)` deletes it. To replace the workspace with a whole saved version, preserve pending work and review `restoreSnapshot(revision, commit, true)` before repeating with `false`. See the [operation guide](guide.md) for backup and recovery options.
 
 ### Create a managed project without a desktop
 

@@ -184,8 +184,22 @@ impl Workspace {
         &self.mode
     }
 
+    pub(crate) fn matches_member(&self, path: &str, fingerprint: &str) -> bool {
+        self.contains_media(path)
+            && self.baseline.get(Path::new(path)).is_some_and(|hash| {
+                format!("{:x}", sha2::digest::Output::<sha2::Sha256>::from(*hash)) == fingerprint
+            })
+    }
+
     pub(crate) fn contains_media(&self, path: &str) -> bool {
         path.starts_with("Media/") && self.baseline.contains_key(Path::new(path))
+    }
+
+    pub(crate) fn saved_history(&self) -> Result<Option<Vec<u8>>, String> {
+        let original = self.original.verified_bytes(&self.package)?;
+        package::verified_history(&original)
+            .map(|o| o.map(Vec::from))
+            .map_err(|e| e.to_string())
     }
 
     pub(crate) fn verify_original(&self) -> Result<(), String> {
@@ -235,6 +249,7 @@ impl Workspace {
 
     /// An explicit save can request one rewrite. It grants no overwrite
     /// authority over an externally changed or replaced package.
+    #[cfg(test)]
     pub(crate) fn save_force(&mut self) -> Result<(), String> {
         self.commit(true, None)
     }
@@ -244,7 +259,7 @@ impl Workspace {
     pub(crate) fn preview_save(&self) -> Result<(Vec<u8>, Vec<u8>), String> {
         self.check_writer()?;
         let (bytes, written) =
-            package::preview(&self.root, &self.mode, &|name| self.root.join(name))
+            package::preview(&self.root, &self.mode, None, &|name| self.root.join(name))
                 .map_err(|e| e.to_string())?;
         self.verify_freezes(&written, None)?;
         self.check(&written).map_err(|e| e.to_string())?;

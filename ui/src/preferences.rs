@@ -1,3 +1,5 @@
+mod history;
+
 use crate::{
     actions::{self, Action, Keymap},
     arrangement::Gestures,
@@ -30,6 +32,7 @@ pub struct Desktop {
     pub piano_scale: crate::arrangement::PianoScale,
     pub piano_key_presets: velto_protocol::key_map::Presets,
     pub workspace: Workspace,
+    pub(crate) history: history::Settings,
     pub panels: Library,
     pub mixer: crate::music_controls::Options,
     pub(crate) titlebar: crate::titlebar::Preferences,
@@ -62,6 +65,7 @@ impl Default for Desktop {
             piano_scale: Default::default(),
             piano_key_presets: Default::default(),
             workspace: Default::default(),
+            history: Default::default(),
             panels: Default::default(),
             mixer: Default::default(),
             titlebar: Default::default(),
@@ -94,6 +98,7 @@ impl Desktop {
         let missing_keys = value.get("keys").is_none();
         let missing_mouse = value.get("mouse_bindings").is_none();
         let mut result: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        result.history.validate()?;
         result.keymaps.validate()?;
         if missing_keys {
             result.keys = result.keymaps.current()?;
@@ -137,6 +142,7 @@ const KEYBOARD: usize = 2;
 const MOUSE: usize = 4;
 const MIDI_PORTS: usize = 6;
 const AUDIO_DEVICES: usize = 8;
+const HISTORY_SETTINGS: usize = 12;
 const PAGES: &[(usize, &str)] = &[
     (0, "General"),
     (1, "Appearance"),
@@ -147,6 +153,7 @@ const PAGES: &[(usize, &str)] = &[
     (7, "Plug-ins"),
     (9, "Sessions"),
     (10, "Collaboration"),
+    (HISTORY_SETTINGS, "History settings"),
     (11, "Project packages"),
     (AUDIO_DEVICES, "Audio devices"),
 ];
@@ -165,6 +172,7 @@ pub struct Preferences {
     pub backup_error: Option<String>,
     backups: BackupSettings,
     pending_backups: BackupSettings,
+    history: Option<Box<history::Editor>>,
     pub keyboard: keyboard::Editor,
     pub ports: crate::midi_ports::Ports,
     pub devices: crate::devices::Editor,
@@ -496,6 +504,7 @@ impl Preferences {
         self.sessions.sync(id);
         self.sessions.package(package);
         self.collaboration.sync(id);
+        self.collaboration.observe_draft(&package["draft"]);
         self.packages.sync(package);
     }
     pub fn draw(
@@ -587,6 +596,7 @@ impl Preferences {
                         self.appearance.draw(ui,&mut d.theme,&d.panels,zh);
                     }
                     KEYBOARD | MOUSE => self.input(ui, d, extensions, project),
+                    HISTORY_SETTINGS => self.history_controls(ui, &mut d.history),
                     5=>request=extensions.settings(ui,d,zh),
                     MIDI_PORTS | AUDIO_DEVICES if !connected => {
                         ui.label(t("Reconnect to the engine to use device controls."));
@@ -596,7 +606,7 @@ impl Preferences {
                         ui.separator();
                         self.ports.picker(ui,project,zh);
                     }
-                    10=>{if let Some(doc)=document.filter(|_|connected){request=self.collaboration.show(ui,doc,zh);}}
+                    10=>{if let Some(doc)=document.filter(|_|connected){request=self.collaboration.show_with_status(ui,doc,zh,state);}}
                     11=>{request=self.packages.show(ui,document,zh);}
                     9=>{if let Some(doc)=document{request=self.sessions.show(ui,doc,zh);}}
                     7=>{
@@ -630,6 +640,7 @@ impl Preferences {
         });
         self.open = open;
         if !open {
+            self.history = None;
             self.keyboard.cancel();
             self.learn.cancel();
         }

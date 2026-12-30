@@ -58,9 +58,18 @@ fn receipts_follow_committed_steps_across_clients_and_branches() {
     assert_eq!(revision, original + 2);
     let noop = request(&mut s, json!({"op":"set_tempo","tempo":132.0}));
     assert_eq!(noop["revision"], revision);
-    assert!(s.execute(Command::Undo { revision: original }).is_err());
+    assert!(
+        s.execute(Command::Undo {
+            transaction_id: None,
+            revision: original
+        })
+        .is_err()
+    );
     assert_eq!(s.state.undo_id, Some(revision));
-    let cmd = Command::Undo { revision };
+    let cmd = Command::Undo {
+        transaction_id: None,
+        revision,
+    };
     let reply: Value = serde_json::from_str(&s.dispatch_from(23, cmd, "cli")).unwrap();
     assert_eq!(reply["ok"], true);
     let undone = &reply["result"];
@@ -123,7 +132,12 @@ fn failed_history_write_keeps_receipt_and_external_reload_clears_ids() {
     let id = s.doc.revision;
     let external = SOURCE.replace("110", "140");
     fs::write(&s.path, &external).unwrap();
-    let error = s.execute(Command::Undo { revision: id }).unwrap_err();
+    let error = s
+        .execute(Command::Undo {
+            transaction_id: None,
+            revision: id,
+        })
+        .unwrap_err();
     assert_eq!(error, super::super::conflict());
     assert_eq!(s.state.undo_id, Some(id));
     assert!(s.redo.is_empty());
@@ -133,6 +147,7 @@ fn failed_history_write_keeps_receipt_and_external_reload_clears_ids() {
     assert!(!s.state.can_undo && !s.state.can_redo);
     assert_eq!(
         s.execute(Command::Undo {
+            transaction_id: None,
             revision: s.doc.revision
         })
         .unwrap_err()

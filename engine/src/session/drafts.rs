@@ -1,9 +1,11 @@
 //! The package lease, published snapshot and grants stay with one engine.
-//! A bound actor borrows them for one command. Editable state never follows a socket.
+//! A connection selects a workspace. Authority always follows its authenticated actor.
 use super::*;
 use crate::package_workspace::Workspace;
 use std::{collections::BTreeMap, mem::swap};
 
+#[path = "drafts/journal.rs"]
+mod journal;
 #[path = "drafts/publish.rs"]
 mod publish;
 #[path = "drafts/recovery.rs"]
@@ -26,6 +28,8 @@ struct Head {
 #[derive(Default)]
 pub(super) struct Drafts {
     head: Option<Head>,
+    pub(super) policy: versions::Policy,
+    pub(super) pending: versions::Summary,
     base: Option<Document>,
     loaded: bool,
     retained: Option<u64>,
@@ -33,6 +37,7 @@ pub(super) struct Drafts {
     pub(super) submission: Option<u128>,
     seen: Option<u64>,
     isolated: bool,
+    adopt: bool,
     remote: bool,
     error: Option<String>,
     pub(super) reply_revision: Option<u64>,
@@ -86,6 +91,7 @@ impl Session {
         self.drafts.head.as_ref().ok_or_else(denied)
     }
     pub(super) fn begin_drafts(&mut self) {
+        self.drafts.policy = versions::Policy::read(self.settings.desktop());
         if self.managed.is_none() || self.workspace.is_none() {
             return;
         }
@@ -134,6 +140,7 @@ impl Session {
         view.temporary_id = self.temporary_id.clone();
         view.workspace = Some(workspace);
         view.drafts.remote = true;
+        view.drafts.policy = self.drafts.policy.clone();
         view.doc = head.document.clone();
         view.drafts.base = Some(head.document.clone());
         let (_, index) =
@@ -165,6 +172,9 @@ impl Session {
         }
         if actor == actors::DESKTOP_ID {
             self.refresh_draft()?;
+            if self.drafts.isolated && self.connection != self.desktop_connection {
+                return Err(denied());
+            }
             let result = f(self);
             self.finish_review();
             return result;
@@ -172,20 +182,7 @@ impl Session {
         let head = self.drafts.head.as_mut().unwrap();
         let mut view = match head.views.remove(actor) {
             Some(view) => view,
-            None => {
-                if head.views.len() >= 64 {
-                    let unused = head
-                        .views
-                        .iter()
-                        .find(|(_, s)| !s.package_dirty && s.undo.is_empty() && s.redo.is_empty())
-                        .map(|(id, _)| id.clone())
-                        .ok_or_else(|| {
-                            ("busy", "All private project views contain edits.".into())
-                        })?;
-                    head.views.remove(&unused);
-                }
-                self.remote_view(actor)?
-            }
+            None => self.remote_view(actor)?,
         };
         self.capture_desktop_selection();
         self.exchange_authority(&mut view);
@@ -217,7 +214,7 @@ impl Session {
         let Some((actor, ticket)) = head.approved.take() else {
             return;
         };
-        let author = if actor == actors::DESKTOP_ID {
+        let author = if self.drafts.submission == Some(ticket) || actor == actors::DESKTOP_ID {
             self
         } else {
             let Some(view) = head.views.get_mut(&actor) else {
@@ -232,7 +229,12 @@ impl Session {
         // same text. The next read adopts the published snapshot.
         if let Ok(p) = author.project()
             && p.id_persisted
-            && draft_store::remove(author.output_base(), &p.id, &actor).is_err()
+            && author
+                .drafts
+                .policy
+                .location()
+                .remove(author.output_base(), &p.id, author.workspace_key())
+                .is_err()
         {
             author.package_error =
                 Some("The proposal was published but the kept draft could not be removed.".into());
@@ -241,9 +243,12 @@ impl Session {
         author.drafts.submission = None;
         author.drafts.stored = false;
         author.package_dirty = false;
+        // An accepted independent proposal owns the published version, not
+        // a fresh, unrelated workspace. Adopt it on the author's next read.
+        author.drafts.adopt = true;
     }
 
-    fn parse_view(&self, source: String, revision: u64) -> Outcome<Document> {
+    pub(super) fn parse_view(&self, source: String, revision: u64) -> Outcome<Document> {
         let (project, _) = format::parse_document(&source, &self.temporary_id).map_err(invalid)?;
         let shared = self.shared_document();
         if shared.project.as_ref().is_none_or(|p| p.id != project.id) {
@@ -259,60 +264,32 @@ impl Session {
     }
     fn refresh_draft(&mut self) -> Outcome<()> {
         if !self.drafts.loaded {
-            let project = self
-                .head()?
-                .document
-                .project
-                .as_ref()
-                .ok_or_else(conflict)?;
-            if project.id_persisted
-                && let Some(data) =
-                    draft_store::load(self.output_base(), &project.id, &self.actor_id)?
-            {
-                let base = self.parse_view(data.base, data.base_revision)?;
-                let mut next = self.parse_view(data.source, data.revision)?;
-                let shared = &self.head()?.document;
-                if data.isolated || next.source != shared.source || !data.entries.is_empty() {
-                    let mut checkout = self.fork_current()?;
-                    let changed_resources = !data.entries.is_empty()
-                        && data.base_resources != checkout.base_resource_digest();
-                    checkout
-                        .restore_draft(&next.source, &data.entries)
-                        .map_err(changed)?;
-                    next.revision = next
-                        .revision
-                        .max(shared.revision)
-                        .checked_add(1)
-                        .ok_or_else(conflict)?;
-                    self.switch_checkout(checkout, next, base, true)?;
-                    self.drafts.isolated = data.isolated || changed_resources;
-                    self.drafts.retained = Some(self.doc.revision);
-                    self.drafts.stored = true;
-                } else {
-                    draft_store::remove(self.output_base(), &project.id, &self.actor_id)?;
-                }
-            }
+            self.load_workspace()?;
             self.drafts.loaded = true;
         }
-        let shared = &self.head()?.document;
-        if self
-            .drafts
-            .base
-            .as_ref()
-            .is_some_and(|d| d.revision != shared.revision)
-        {
-            if !self.package_dirty {
+        if self.behind() {
+            let shared = self.shared_document().clone();
+            // A read-only observer cannot request a merge. Advance an empty
+            // view without exposing uncommitted edits or losing retained work.
+            let observer = self.undo.is_empty()
+                && self.redo.is_empty()
+                && self
+                    .connection
+                    .is_some_and(|c| !self.has_capability(c, "edit"));
+            if !self.package_dirty && (!self.drafts.remote || self.drafts.adopt || observer) {
                 let mut next = shared.clone();
                 next.revision = next.revision.max(self.doc.revision.saturating_add(1));
-                self.switch_checkout(self.fork_current()?, next, shared.clone(), false)?;
-            } else if let (Some(w), Some(h)) = (&mut self.workspace, &self.drafts.head) {
-                // External replacement must not prevent the actor from reading
-                // an already open draft. Every publication checks again.
-                if self.drafts.seen != Some(h.document.revision)
-                    && w.refresh_draft_origin(&h.workspace).is_ok()
-                {
-                    self.drafts.seen = Some(h.document.revision);
+                let history = self.rebase_stacks(&next)?;
+                self.switch_checkout(self.fork_current()?, next, shared, false)?;
+                self.install_stacks(history);
+                if self.drafts.stored || !self.undo.is_empty() || !self.redo.is_empty() {
+                    self.checkpoint_workspace(false);
                 }
+            } else if let (Some(w), Some(h)) = (&mut self.workspace, &self.drafts.head)
+                && self.drafts.seen != Some(h.document.revision)
+                && w.refresh_draft_origin(&h.workspace).is_ok()
+            {
+                self.drafts.seen = Some(h.document.revision);
             }
         }
         Ok(())
@@ -341,6 +318,7 @@ impl Session {
             self.watcher = Watcher::start(self.path.clone());
         }
         self.drafts.base = Some(base);
+        self.drafts.adopt = false;
         self.drafts.seen = None;
         self.drafts.submission = None;
         self.drafts.retained = None;
@@ -353,7 +331,20 @@ impl Session {
         self.undo.clear();
         self.redo.clear();
         self.changes = Default::default();
-        self.media.clear();
+        self.drafts.pending = Default::default();
+        // Reuse only explicitly prepared bytes that still belong to the verified
+        // package. Changing checkouts must not reopen a link or undo an unload.
+        if !self.drafts.remote
+            && self
+                .desktop_connection
+                .is_some_and(|c| self.desktop_media_access(c))
+        {
+            let workspace = self.workspace.as_ref().unwrap();
+            self.media
+                .retain_members(|path, hash| workspace.matches_member(path, hash));
+        } else {
+            self.media.clear();
+        }
         self.sync_history();
         self.install(project);
         Ok(())
@@ -369,6 +360,11 @@ impl Session {
         Ok(
             json!({"actor_id":self.actor_id,"revision":self.doc.revision,"dirty":self.package_dirty,
             "base_revision":self.drafts.base.as_ref().ok_or_else(conflict)?.revision,
+            "workspace": if self.drafts.remote {"independent"} else {"shared"},
+            "behind": self.behind(),
+            "can_save": self.connection.is_some_and(|c|self.has_capability(c,"save") && self.has_capability(c,"edit")) && !self.drafts.isolated,
+            "can_tag": self.can_manage_versions(false),
+            "can_restore": self.can_manage_versions(true) && !self.package_dirty && !self.drafts.isolated,
             "shared_revision":self.shared_document().revision,"can_submit":can_submit,"isolated":self.drafts.isolated}),
         )
     }
@@ -389,62 +385,31 @@ impl Session {
             .base
             .as_ref()
             .is_some_and(|d| d.source == self.doc.source)
-            && !self.draft_has_resources()
+            && self.only_history_resources()
             && !self.drafts.isolated
         {
-            if self.drafts.stored {
-                let result = self
-                    .project()
-                    .and_then(|p| draft_store::remove(self.output_base(), &p.id, &self.actor_id));
-                if let Err((_, message)) = result {
-                    self.package_error = Some(message);
-                    self.package_dirty = true;
-                    return;
-                }
-                self.drafts.stored = false;
-            }
             self.package_dirty = false;
+            self.drafts.pending = Default::default();
         }
+        self.checkpoint_workspace(true);
     }
-    pub(super) fn draft_has_resources(&self) -> bool {
-        self.workspace
-            .as_ref()
-            .is_none_or(|w| !matches!(w.draft_entries(), Ok(entries) if entries.is_empty()))
+    fn only_history_resources(&self) -> bool {
+        self.workspace.as_ref().is_some_and(|w| {
+            w.draft_entries().is_ok_and(|entries| {
+                entries.is_empty()
+                    || self
+                        .resource_pool()
+                        .is_ok_and(|p| p.text_history_only(w.base_manifest(), &entries))
+            })
+        })
     }
     pub(super) fn keep_draft(&mut self, revision: u64) -> Outcome<Value> {
         self.require_private_view()?;
         self.check(revision)?;
         self.verify_source()?;
-        if self.package_dirty {
-            let project = self.project()?;
-            if !project.id_persisted {
-                return Err(invalid(
-                    "A persistent project ID is required to keep a draft.",
-                ));
-            }
-            let entries = self
-                .workspace
-                .as_ref()
-                .ok_or_else(conflict)?
-                .draft_entries()
-                .map_err(changed)?;
-            let base = self.drafts.base.as_ref().ok_or_else(conflict)?;
-            let data = draft_store::Stored {
-                base: base.source.clone(),
-                source: self.doc.source.clone(),
-                isolated: self.drafts.isolated,
-                base_resources: self
-                    .workspace
-                    .as_ref()
-                    .ok_or_else(conflict)?
-                    .base_resource_digest(),
-                base_revision: base.revision,
-                revision,
-                entries,
-            };
-            draft_store::save(self.output_base(), &project.id, &self.actor_id, &data)?;
+        if self.package_dirty || !self.undo.is_empty() || !self.redo.is_empty() {
+            self.store_workspace(false)?;
             self.drafts.retained = Some(revision);
-            self.drafts.stored = true;
         }
         Ok(json!({"revision":revision,"draft":self.draft_status()?}))
     }
@@ -473,7 +438,11 @@ impl Session {
                 ));
             }
             if self.project()?.id_persisted {
-                draft_store::remove(self.output_base(), &self.project()?.id, &self.actor_id)?;
+                self.drafts.policy.location().remove(
+                    self.output_base(),
+                    &self.project()?.id,
+                    self.workspace_key(),
+                )?;
             }
             self.switch_checkout(checkout, next, base, false)?;
             self.drafts.isolated = false;

@@ -250,3 +250,17 @@ fn retention_rejects_divergent_tags_and_merges() {
     assert_eq!(version_git::head(&repo).unwrap().unwrap(), merge);
     assert!(!repo.join("shallow").exists());
 }
+
+#[test]
+fn a_remote_allows_local_saves_but_never_automatic_trimming() {
+    let (_temp, repo, ids) = fixture(1);
+    let path = repo.join("config");
+    let mut config = std::fs::read_to_string(&path).unwrap();
+    config.push_str("[remote \"origin\"]\n\turl = https://example.invalid/unused.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n");
+    std::fs::write(path, config).unwrap();
+    let latest = save(&repo, 2);
+    assert!(maintain(&repo, Some(1), Some(1)).is_err());
+    assert_eq!(version_git::parent(&repo, &latest).unwrap(), ids[1]);
+    assert_eq!(version_git::snapshot(&repo, &ids[0]).unwrap(), package(0));
+    assert!(!repo.join("shallow").exists());
+}

@@ -10,12 +10,12 @@ fn publication_preview_matches_the_package_and_round_trips_media() {
         let entries = Entries::from([(PathBuf::from(NEW), MARKER.to_vec())]);
         let original = fs::read(&shared.package).unwrap();
         let (old, new) = shared
-            .preview_publication(&before, &after, &entries)
+            .preview_publication(&before, &after, &entries, None)
             .unwrap();
         assert_eq!(old, original);
         assert_eq!(
             shared
-                .preview_publication(&before, &after, &entries)
+                .preview_publication(&before, &after, &entries, None)
                 .unwrap()
                 .1,
             new
@@ -32,13 +32,17 @@ fn publication_preview_matches_the_package_and_round_trips_media() {
         assert_eq!(text(&shared), before);
         assert!(!shared.root.join(NEW).exists());
         assert!(!shared.dirty());
-        shared.publish_draft(&before, &after, &entries).unwrap();
+        shared
+            .publish_draft(&before, &after, &entries, None)
+            .unwrap();
         assert_eq!(fs::read(&shared.package).unwrap(), new);
         let (source, retained) = shared.snapshot_delta(&old).unwrap();
         assert_eq!(source, before);
         assert!(retained.keys().any(|key| manifest(key)));
         assert!(!retained.contains_key(Path::new(NEW)));
-        shared.publish_draft(&after, &source, &retained).unwrap();
+        shared
+            .publish_draft(&after, &source, &retained, None)
+            .unwrap();
         assert_eq!(text(&shared), before);
         assert_eq!(fs::read(shared.root.join(NEW)).unwrap(), MARKER);
     }
@@ -57,7 +61,7 @@ fn standalone_preview_matches_force_save_and_guards_the_prepared_bytes() {
     assert!(draft.preview_save().is_err());
     assert!(
         draft
-            .preview_publication(&before, &before, &Entries::new())
+            .preview_publication(&before, &before, &Entries::new(), None)
             .is_err()
     );
     assert!(draft.snapshot_delta(&original).is_err());
@@ -87,17 +91,21 @@ fn previews_reject_stale_heads_and_invalid_overlays_without_writing() {
     let (dir, shared) = fixture("copy", false);
     let before = fs::read(&shared.package).unwrap();
     let empty = Entries::new();
-    assert!(shared.preview_publication("stale", SOURCE, &empty).is_err());
     assert!(
         shared
-            .preview_publication(SOURCE, "invalid", &empty)
+            .preview_publication("stale", SOURCE, &empty, None)
+            .is_err()
+    );
+    assert!(
+        shared
+            .preview_publication(SOURCE, "invalid", &empty, None)
             .is_err()
     );
     for name in ["../outside", "Media/piano.wav", PROJECT, NEW] {
         let entries = Entries::from([(PathBuf::from(name), MARKER.to_vec())]);
         assert!(
             shared
-                .preview_publication(SOURCE, SOURCE, &entries)
+                .preview_publication(SOURCE, SOURCE, &entries, None)
                 .is_err()
         );
     }
@@ -106,7 +114,11 @@ fn previews_reject_stale_heads_and_invalid_overlays_without_writing() {
     let mut replacement = NamedTempFile::new_in(dir.path()).unwrap();
     replacement.write_all(&before).unwrap();
     replacement.persist(&shared.package).unwrap();
-    assert!(shared.preview_publication(SOURCE, SOURCE, &empty).is_err());
+    assert!(
+        shared
+            .preview_publication(SOURCE, SOURCE, &empty, None)
+            .is_err()
+    );
     assert!(shared.preview_save().is_err());
     assert!(shared.snapshot_delta(&before).is_err());
 }
@@ -201,7 +213,9 @@ fn snapshot_restores_only_missing_blobs_and_keeps_later_protection() {
         entries,
         Entries::from([(PathBuf::from(&blob), MARKER.to_vec())])
     );
-    shared.publish_draft(SOURCE, &source, &entries).unwrap();
+    shared
+        .publish_draft(SOURCE, &source, &entries, None)
+        .unwrap();
     assert!(shared.snapshot_delta(&snapshot).unwrap().1.is_empty());
 
     let owner = format!("{:x}", Sha256::digest("project:packaged"));
@@ -229,7 +243,9 @@ fn snapshot_restores_only_missing_blobs_and_keeps_later_protection() {
         (PathBuf::from(&block), pattern.to_vec()),
         (PathBuf::from(&name), archive(true).into_bytes()),
     ]);
-    shared.publish_draft(&source, &source, &entries).unwrap();
+    shared
+        .publish_draft(&source, &source, &entries, None)
+        .unwrap();
     let (_, retained) = shared.snapshot_delta(&historical).unwrap();
     let data = retained
         .get(Path::new(&name))

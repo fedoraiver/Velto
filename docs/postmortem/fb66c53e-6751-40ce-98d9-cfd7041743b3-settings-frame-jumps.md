@@ -17,3 +17,9 @@ A fixed center anchor kept reapplying the position. The selected page also parti
 Source · [preferences.rs](../../ui/src/preferences.rs) · `b269dff`
 
 Related cases · [The timecode border fills a tall Transport panel](fbb47d36-171f-4e42-8c67-fe41c611dee2-timecode-stretched-frame.md)
+
+## Follow-up for file dialogs and modal windows
+
+The requirement now covers every Velto window. **Open project** and **Save current package** had the same fixed anchor. [File dialogs](../../ui/src/workbench.rs) center only their initial rectangle. [Modal titles](../../ui/src/widgets/modal.rs) provide a drag surface on the modal layer, keeping the backdrop active. A drag ending over a confirmation button must require a new click. Native file pickers and controls inside a vendor's editor remain under their own window systems.
+
+The simulated input checks `open_project_title_drag_preserves_media_grants_and_corner_resize`, `save_current_package_title_drag_still_requires_a_separate_valid_click` and `modal_title_drag_keeps_the_backdrop_and_requires_a_new_restore_click` passed. Live window behavior remains unverified.

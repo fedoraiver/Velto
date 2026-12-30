@@ -262,6 +262,7 @@ pub(super) fn maintain(
         return Ok(json!({"status": "disabled"}));
     }
     let _guard = version_git::lock(repo)?;
+    let _local = version_git::local_only(repo)?;
     let refs = Refs::read(repo)?;
     let mut old = cleanup::boundaries(repo)?;
     let chain = history(repo, &refs.head)?;

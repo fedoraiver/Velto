@@ -98,6 +98,7 @@ fn recovery_rejects_live_and_retained_media_without_snapshot_bytes() {
     let now = Instant::now();
     let live = tick(&mut s, now).pop().unwrap();
     s.execute(Command::Undo {
+        transaction_id: None,
         revision: s.doc.revision,
     })
     .unwrap();
@@ -367,6 +368,7 @@ fn recovery_preserves_unknown_state_when_original_and_resources_are_gone() {
     tempo(&mut s, 151.);
     tempo(&mut s, 153.);
     s.execute(Command::Undo {
+        transaction_id: None,
         revision: s.doc.revision,
     })
     .unwrap();
@@ -506,6 +508,7 @@ fn retention_preserves_blobs_and_exposes_history_and_interrupted_copies() {
     tick(&mut s, now);
     let root = s.backup_root();
     s.execute(Command::Undo {
+        transaction_id: None,
         revision: s.doc.revision,
     })
     .unwrap();

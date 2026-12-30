@@ -256,3 +256,156 @@ fn viewer_reviewer_and_contributor_bind_outside_the_live_shared_workspace() {
     assert_mix(&view(&mut s, OWNER, true), -8., -4.);
     assert_mix(&shared(&mut s, OWNER), -8., -9.);
 }
+
+#[test]
+fn recovery_replays_a_complete_shared_draft_without_persisting_undo() {
+    let (pkg, mut s) = default_workspaces();
+    let original = fs::read(&pkg.path).unwrap();
+    s.drafts.policy.persisted_steps = Some(0);
+    gain(&mut s, EDITOR, "bass", -5);
+    assert!(view(&mut s, OWNER, true)["status"]["can_undo"] == true);
+    drop(s);
+    let mut s = open(&pkg.path, "reopened");
+    bind_in(&mut s, OWNER, "Producer", Some(&pkg.owner), None);
+    let restored = view(&mut s, OWNER, true);
+    assert_mix(&restored, -8., -5.);
+    assert_eq!(restored["status"]["can_undo"], false);
+    assert_eq!(restored["status"]["can_redo"], false);
+    assert_eq!(fs::read(&pkg.path).unwrap(), original);
+}
+
+#[test]
+fn a_saved_workspace_reopens_with_the_original_undo_target_and_actor() {
+    let (pkg, mut s) = default_workspaces();
+    gain(&mut s, EDITOR, "bass", -4);
+    let id = view(&mut s, OWNER, true)["status"]["undo_id"]
+        .as_u64()
+        .unwrap();
+    save(&mut s, OWNER);
+    drop(s);
+    let mut s = open(&pkg.path, "again");
+    bind_in(&mut s, OWNER, "Producer", Some(&pkg.owner), None);
+    assert_eq!(view(&mut s, OWNER, false)["status"]["undo_id"], id);
+    let rows = ok(&mut s, OWNER, json!({"op":"list_transactions"}));
+    assert_eq!(rows["transactions"][0]["actor_id"], pkg.editor["actor_id"]);
+    assert_eq!(history_step(&mut s, OWNER, "undo"), id);
+    assert_mix(&view(&mut s, OWNER, true), -8., -9.);
+    assert_mix(&shared(&mut s, OWNER), -8., -4.);
+}
+
+#[test]
+fn preview_conflicts_and_reverting_never_publish_or_erase_an_unrelated_change() {
+    let (pkg, mut s) = default_workspaces();
+    let disk = fs::read(&pkg.path).unwrap();
+    gain(&mut s, OWNER, "keys", -4);
+    let id = view(&mut s, OWNER, true)["status"]["undo_id"]
+        .as_u64()
+        .unwrap();
+    gain(&mut s, EDITOR, "bass", -2);
+    gain(&mut s, EDITOR, "keys", -1);
+    let mut reverse =
+        json!({"op":"revert_transaction","revision":null,"transaction_id":id,"preview":true});
+    let preview = ok(&mut s, EDITOR, reverse.clone());
+    let key = preview["conflicts"][0]["id"].as_str().unwrap().to_owned();
+    reverse["preview"] = json!(false);
+    fails(&mut s, EDITOR, reverse.clone(), "conflict");
+    assert_mix(&view(&mut s, OWNER, true), -1., -2.);
+    reverse["resolutions"] = json!({(key):"original"});
+    ok(&mut s, EDITOR, reverse);
+    assert_mix(&view(&mut s, OWNER, true), -8., -2.);
+    history_step(&mut s, OWNER, "undo");
+    assert_mix(&view(&mut s, EDITOR, true), -1., -2.);
+    assert_eq!(fs::read(&pkg.path).unwrap(), disk);
+}
+
+#[test]
+fn git_publication_is_attributed_and_snapshot_restore_adds_a_commit() {
+    let (pkg, mut s) = default_workspaces();
+    gain(&mut s, EDITOR, "bass", -3);
+    let saved = ok(
+        &mut s,
+        OWNER,
+        json!({"op":"save_package","revision":null,"message":"Bass level"}),
+    );
+    let id = saved["commit"].as_str().unwrap().to_owned();
+    let list = ok(&mut s, OWNER, json!({"op":"list_commits"}));
+    let top = &list["commits"][0];
+    assert_eq!(top["id"], id);
+    assert!(top["message"].as_str().unwrap().contains("Co-authored-by:"));
+    assert!(
+        top["author_email"]
+            .as_str()
+            .unwrap()
+            .starts_with(pkg.owner["actor_id"].as_str().unwrap())
+    );
+    save(&mut s, OWNER);
+    assert_eq!(
+        ok(&mut s, OWNER, json!({"op":"list_commits"}))["commits"],
+        list["commits"]
+    );
+    ok(
+        &mut s,
+        OWNER,
+        json!({"op":"set_snapshot_tag","name":"mix","commit":id}),
+    );
+    gain(&mut s, OWNER, "keys", -5);
+    save(&mut s, OWNER);
+    let disk = fs::read(&pkg.path).unwrap();
+    ok(
+        &mut s,
+        EDITOR,
+        json!({"op":"revert_commit","revision":null,"commit":id,"preview":false}),
+    );
+    assert_mix(&view(&mut s, OWNER, true), -5., -9.);
+    history_step(&mut s, OWNER, "undo");
+    ok(
+        &mut s,
+        OWNER,
+        json!({"op":"restore_snapshot","revision":null,"commit":"mix","preview":true}),
+    );
+    assert_eq!(fs::read(&pkg.path).unwrap(), disk);
+    let restored = ok(
+        &mut s,
+        OWNER,
+        json!({"op":"restore_snapshot","revision":null,"commit":"mix","preview":false}),
+    );
+    assert_ne!(restored["commit"], id);
+    assert_mix(&shared(&mut s, EDITOR), -8., -3.);
+    let latest = ok(&mut s, OWNER, json!({"op":"list_commits"}));
+    assert_eq!(latest["commits"].as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn package_history_round_trips_without_a_local_journal_or_extracted_member() {
+    let (pkg, mut s) = default_workspaces();
+    let policy =
+        crate::session::versions::Policy::read(Some(&json!({"history":{"storage":"package"}})));
+    s.drafts.policy = policy.clone();
+    gain(&mut s, EDITOR, "bass", -4);
+    let step = view(&mut s, OWNER, true)["status"]["undo_id"]
+        .as_u64()
+        .unwrap();
+    save(&mut s, OWNER);
+    let raw = fs::read(&pkg.path).unwrap();
+    assert!(crate::package::verified_history(&raw).unwrap().is_some());
+    let temp = tempfile::tempdir().unwrap();
+    crate::package::unpack_snapshot(&raw, temp.path()).unwrap();
+    assert!(!temp.path().join(".velto-workspace-history").exists());
+    let mut bad = raw.clone();
+    let ix = bad.len() - 33;
+    bad[ix] ^= 1;
+    let temp = tempfile::tempdir().unwrap();
+    assert!(crate::package::unpack_snapshot(&bad, temp.path()).is_err());
+    save(&mut s, OWNER);
+    assert_eq!(fs::read(&pkg.path).unwrap(), raw);
+    let id = s.project().unwrap().id.clone();
+    drop(s);
+    policy.location().remove(&pkg.path, &id, "shared").unwrap();
+    let mut s = open(&pkg.path, "packed");
+    s.drafts.policy = policy;
+    bind_in(&mut s, OWNER, "Producer", Some(&pkg.owner), None);
+    assert_eq!(view(&mut s, OWNER, false)["status"]["undo_id"], step);
+    assert_eq!(history_step(&mut s, OWNER, "undo"), step);
+    assert_mix(&view(&mut s, OWNER, true), -8., -9.);
+    assert_eq!(fs::read(&pkg.path).unwrap(), raw);
+}

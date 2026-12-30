@@ -438,7 +438,10 @@ fn inverses_recheck_structure_and_the_actual_note_changes() {
 #[test]
 fn global_history_needs_unrestricted_structure_and_undo_authority() {
     let doc = document();
-    let undo = Command::Undo { revision: 1 };
+    let undo = Command::Undo {
+        transaction_id: None,
+        revision: 1,
+    };
     let own = command(json!({"op":"undo_change","revision":1,"actor":"actor"}));
     let contributor = participant(&doc, "contributor", &["a"]);
     contributor.check(&doc, &own).unwrap();
@@ -574,7 +577,10 @@ fn private_commands_require_both_the_desktop_and_the_effective_capability() {
 fn saving_the_bound_package_requires_global_files_and_edit() {
     let doc = document();
     let mut client = participant(&doc, "owner", &["a"]);
-    let save = Command::SavePackage { revision: 1 };
+    let save = Command::SavePackage {
+        message: None,
+        revision: 1,
+    };
     assert!(client.check(&doc, &save).is_err());
     for keys in [&["edit"], &["files"]] {
         client.grant = grant(&doc, "owner", keys).unwrap();
@@ -693,4 +699,35 @@ fn instance_key_maps_require_plugins_for_direct_nested_and_inverse_changes() {
         .or_default();
     assert!(editor.grant.check_delta(&before, &after).is_err());
     owner.grant.check_delta(&before, &after).unwrap();
+}
+
+#[test]
+fn scoped_mute_cannot_implicitly_remove_global_solo() {
+    let mut doc = document();
+    doc.source = doc
+        .source
+        .replace("clip one", "mute true\nsolo true\nclip one");
+    doc.project = Some(crate::format::parse(&doc.source).unwrap());
+    let limited = participant(&doc, "editor", &["a"]);
+    for leaf in [
+        json!({"op":"set_track","track":"a","mute":false}),
+        json!({"op":"set_parameter","address":"track:a:mute","value":false}),
+    ] {
+        assert!(limited.grant.check_edits(&doc, &[leaf]).is_err());
+    }
+    let mut doc = document();
+    doc.project.as_mut().unwrap().tracks[0].solo = true;
+    let local = participant(&doc, "contributor", &["a"]);
+    let owner = participant(&doc, "owner", &[]);
+    for mut leaf in [
+        json!({"op":"set_track","track":"a","mute":true}),
+        json!({"op":"set_parameter","address":"track:a:mute","value":true}),
+    ] {
+        let batch = command(json!({"op":"transaction","revision":1,"edits":[leaf]}));
+        leaf["revision"] = json!(1);
+        for cmd in [command(leaf), batch] {
+            assert!(local.check(&doc, &cmd).is_err());
+            owner.check(&doc, &cmd).unwrap();
+        }
+    }
 }

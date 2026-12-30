@@ -160,9 +160,10 @@ impl Workspace {
         before: &str,
         after: &str,
         entries: &Entries,
+        history: Option<&[u8]>,
     ) -> Result<(Vec<u8>, Vec<u8>), String> {
         let (candidate, target) = self.publication_candidate(before, after, entries)?;
-        let (bytes, written) = package::preview(&candidate.root, &self.mode, &|name| {
+        let (bytes, written) = package::preview(&candidate.root, &self.mode, history, &|name| {
             candidate.member_root(name).join(name)
         })
         .map_err(error)?;
@@ -180,12 +181,17 @@ impl Workspace {
         expected: &str,
         source: &str,
         entries: &Entries,
+        history: Option<&[u8]>,
     ) -> Result<(), String> {
         let (candidate, accepted) = self.publication_candidate(expected, source, entries)?;
         let mut temp = NamedTempFile::new_in(self.package.parent().unwrap()).map_err(error)?;
-        let written = package::encode(&candidate.root, temp.as_file_mut(), &self.mode, &|name| {
-            candidate.member_root(name).join(name)
-        })
+        let written = package::encode(
+            &candidate.root,
+            temp.as_file_mut(),
+            &self.mode,
+            history,
+            &|name| candidate.member_root(name).join(name),
+        )
         .map_err(error)?;
         temp.as_file().sync_all().map_err(error)?;
         let name = temp.path().to_owned();

@@ -566,7 +566,9 @@ Both track and plugin rows report descriptor `version`, `provider`, `source`, `t
 
 Read the current `get` result for IDs and the revision. Each clip has a track-local `id` and a project-wide `uid`. A cross-track move keeps the UID even if a name collision changes the local ID. For `edit_note` and `edit_clip`, pass the current track ID and either clip identifier.
 
-**Reorder tracks.** Drag a track header in Arrangement to preview the new order of headers, clips and routing ports. A click selects the track. Dragging keeps the current selection on its original tracks. Drop inside the track area to send one `transaction` with an `edit_track` update, for example `{"op":"edit_track","action":"update","track":"keys","position":0}` in `edits` to move `keys` first. Supply the current `revision` on the transaction. One undo restores the order. Cancelling, dropping outside, returning to the original position or receiving a changed revision during the drag sends no reorder. A new revision invalidates the marquee.
+**Move a window.** Drag the title area of any Velto window or dialog. Modal dialogs keep blocking the controls underneath. System file pickers and vendor editors handle their own controls.
+
+**Reorder tracks.** Drag a track header in Arrangement to preview the new order of headers, clips and routing ports. Turn off **Settings → Appearance → Palette → Interface animations** for immediate track and panel previews. A click selects the track. Dragging keeps the current selection on its original tracks. Drop inside the track area to send one `transaction` with an `edit_track` update, for example `{"op":"edit_track","action":"update","track":"keys","position":0}` in `edits` to move `keys` first. Supply the current `revision` on the transaction. One undo restores the order. Cancelling, dropping outside, returning to the original position or receiving a changed revision during the drag sends no reorder. A new revision invalidates the marquee.
 
 - **Tracks.** For `action: add`, omit `track`. For `update`, `duplicate`, or `delete`, supply the existing track ID. Track names, sounds, colors, positions, and outputs can be set when creating, updating, or duplicating. Redirect incoming connections before deleting a bus. Keep at least one track.
 - **Clips.** Use `add` without `clip` for an empty clip, by default one bar at beat 0. Use `update` or `duplicate` with a clip ID. Set `start` in project beats and specify either `length` in beats or `bars` in whole bars. Copies default to the end of the original. A shorter length cuts off notes at the new end. For `delete`, supply just the track and clip IDs alongside the action and revision.
@@ -601,6 +603,8 @@ if (-not $bus.ok) { throw $bus.error }
 '{"metronome":true,"loop_start":4,"loop_end":12,"master_gain":-3}' | & $velto set_transport -
 '{"enabled":true}' | & $velto loop -
 ```
+
+**Mute and solo.** Enabling one clears the other on the same track in a single edit. Turning one off never enables the other. Other tracks keep their solo states. A single `set_track` that requests both as true fails with `invalid`. Separate edits in a transaction take effect in order. If older source enables both, mute takes priority until a switch changes. Undo restores the original text.
 
 Muting a bus closes paths through that bus. A parallel direct output stays open. Soloing a bus includes its inputs and excludes their parallel dry paths. Soloing a source keeps its downstream paths open and excludes sibling sources. A sidechain feeds a separate input and never sums into the destination's main signal.
 
@@ -653,6 +657,8 @@ In **Browser → Media**, choose a WAV or AIFF in an authorized folder. **Add at
 - **Scripts.** Invoke `velto.prepare_media` separately with `actions.invoke`, `project.read`, `media.read` and `files.read`. Read `media` on the completed job. Previews and transactions cannot load or unload files. Checking availability, opening projects and restoring layouts never grants read access.
 
 ### Reading a waveform
+
+For a managed desktop, waveform access requires the global `files` capability. Losing it clears the cached peaks and sets `media_generation` to `null`. Narrow clips show a line while waiting and a cross when unavailable. Zooming and scrolling request peaks only within the visible part of each clip.
 
 After **Prepare**, Arrangement shows each visible clip’s source peaks before gain, fades and effects. The display follows the tempo map, trim, offset, reverse, stretch and Warp anchors even when a processor is unavailable. Preparing a source builds one shared index with up to 8 MiB of extra storage across the decoded pool. Reading it opens no files and leaves the project and history unchanged.
 
@@ -931,7 +937,7 @@ For example, these WebSocket messages show how to resolve one conflict. Substitu
 {"op":"revert_transaction","revision":19,"transaction_id":12,"preview":false,"resolutions":{"CONFLICT_ID":"original"}}
 ```
 
-**Back up a version.** In a managed session, check `can_tag` and `can_restore` separately from `can_save`. Call `set_snapshot_tag` with `{"name":"before-mix","commit":"COMMIT_ID"}`, substituting a commit ID from `list_commits`. Reusing a tag name moves it. Check `tags` on the commit. To remove the tag, explicitly send `{"name":"before-mix","commit":null}`.
+**Back up a version.** In a managed session, check `can_tag` and `can_restore` separately from `can_save`. Call `set_snapshot_tag` with `{"name":"before-mix","commit":"COMMIT_ID"}`, substituting a commit ID from `list_commits`. An existing name is rejected to protect the tagged snapshot. Check `tags` on the commit. To remove the tag, explicitly send `{"name":"before-mix","commit":null}`.
 
 **Restore a whole version.** For `restore_snapshot`, pass the selected commit ID as `commit` with the current `revision` and `preview: true`. Check the diff and preserve pending work before repeating with `preview: false` to replace the workspace contents. For a separate copy from an automatic backup, use `recover_backup` with a backup ID and a new path.
 

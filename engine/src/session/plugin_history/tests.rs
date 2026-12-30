@@ -288,8 +288,20 @@ fn rejected_edits_and_failed_restore_preserve_both_sides_of_history() {
     for failure in [Fault::Capture, Fault::Stage, Fault::Readback, Fault::Drift] {
         fault.set(failure);
         assert!(s.edit_plugin_state(rev, EQ, bump).is_err());
-        assert!(s.execute(Command::Undo { revision: rev }).is_err());
-        assert!(s.execute(Command::Redo { revision: rev }).is_err());
+        assert!(
+            s.execute(Command::Undo {
+                transaction_id: None,
+                revision: rev
+            })
+            .is_err()
+        );
+        assert!(
+            s.execute(Command::Redo {
+                transaction_id: None,
+                revision: rev
+            })
+            .is_err()
+        );
         fault.set(Fault::None);
         assert_eq!(history(&s), before);
         assert_eq!(s.plugin_snapshot(rev, EQ).unwrap(), current);
@@ -351,6 +363,7 @@ fn unchanged_capture_and_rebind_keep_redo_until_a_real_edit() {
     assert!(!s.state.can_redo);
     assert!(
         s.execute(Command::Redo {
+            transaction_id: None,
             revision: s.doc.revision
         })
         .is_err()
@@ -372,7 +385,13 @@ fn missing_or_corrupt_bytes_block_only_the_affected_instance_and_history_step() 
     s.edit_plugin_state(s.doc.revision, EQ, bump).unwrap();
     fs::write(&old, [0; 4]).unwrap();
     let before = history(&s);
-    assert!(s.execute(Command::Undo { revision: before.0 }).is_err());
+    assert!(
+        s.execute(Command::Undo {
+            transaction_id: None,
+            revision: before.0
+        })
+        .is_err()
+    );
     assert_eq!(history(&s), before);
     assert_eq!(fs::read(&old).unwrap(), [0; 4]);
     fs::write(&old, eq().component).unwrap();
@@ -384,6 +403,7 @@ fn missing_or_corrupt_bytes_block_only_the_affected_instance_and_history_step() 
     );
     assert!(
         s.execute(Command::Redo {
+            transaction_id: None,
             revision: s.doc.revision
         })
         .is_err()
@@ -488,6 +508,7 @@ fn placeholders_require_matching_identity_version_and_explicit_binding() {
         assert!(serde_json::from_value::<Command>(input.clone()).is_err());
         assert!(
             s.execute(Command::Transaction {
+                name: None,
                 revision: rev,
                 edits: vec![input]
             })

@@ -110,7 +110,7 @@ async function undoReviewed(client, revision, transactionId) {
 
 - 要撤回已应用的步骤，请用 `revertTransaction(revision, transactionId, true)` 预演。对于已保存的版本，请查看 `listCommits()` 返回的 `commits`。核对 `message`、`author`、`committer` 和 `tags` 后，将字符串 `id` 传给 `revertCommit(revision, commit, true)`。一次提交可能包含多个参与者的多笔事务。
 - 两种预演都返回 `revision`、`diff`、`changed` 和 `conflicts`。逐项比较冲突中的 `current` 和 `original`。在可选的第四个参数 `resolutions` 中，将各冲突的 `id` 映射到 `"current"`、`"original"` 或 `{ manual: "replacement text" }`。对于 `project:source`，选择会作用于整个源文件。带上这些选择重新预演。确认差异正确且冲突已清除后，沿用同一修订号，将预演参数改为 `false` 再调用。有改动时，草稿会新增一笔事务。发布还需另行保存。
-- 有相应权限时，可用 `setSnapshotTag(name, commit)` 创建或移动标签，用 `setSnapshotTag(name, null)` 删除标签。若要用整个已保存版本替换工作区内容，请先保留待保存的修改，再用 `restoreSnapshot(revision, commit, true)` 预演。核对后改传 `false` 再调用。备份和恢复选项见[操作指南](guide.zh.md)。
+- 有相应权限时，可用 `setSnapshotTag(name, commit)` 创建新标签，用 `setSnapshotTag(name, null)` 删除标签。若要用整个已保存版本替换工作区内容，请先保留待保存的修改，再用 `restoreSnapshot(revision, commit, true)` 预演。核对后改传 `false` 再调用。备份和恢复选项见[操作指南](guide.zh.md)。
 
 ### 在无界面模式下新建受管工程
 

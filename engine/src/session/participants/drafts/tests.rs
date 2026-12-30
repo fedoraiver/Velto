@@ -19,7 +19,10 @@ fn with_source(source: String) -> Document {
 #[test]
 fn package_commands_distinguish_private_edits_proposals_and_publication() {
     let doc = document();
-    let save = Command::SavePackage { revision: 1 };
+    let save = Command::SavePackage {
+        message: None,
+        revision: 1,
+    };
     let submit = command(json!({"op":"submit_draft","revision":1,"title":"Pan"}));
     let mut author = participant(&doc, "contributor", &["a"]);
     let own = command(json!({"op":"set_track","revision":1,"track":"a","pan":0.3}));
@@ -29,6 +32,14 @@ fn package_commands_distinguish_private_edits_proposals_and_publication() {
     author.check_draft_command(&doc, &submit).unwrap();
     assert!(author.check_draft_command(&doc, &save).is_err());
     author.grant = Grant::new(&doc, "editor", &["a".into()], Some(&["edit".into()])).unwrap();
+    assert!(author.check_draft_command(&doc, &save).is_err());
+    author.grant = Grant::new(
+        &doc,
+        "editor",
+        &["a".into()],
+        Some(&["edit".into(), "save".into()]),
+    )
+    .unwrap();
     author.check_draft_command(&doc, &save).unwrap();
     assert!(author.check_draft_command(&doc, &submit).is_err());
     assert!(author.check_draft_command(&doc, &other).is_err());
@@ -42,7 +53,7 @@ fn revocation_blocks_draft_access_on_every_connection() {
     let mut clients = Participants::default();
     for id in [1, 2] {
         clients
-            .register(id, "test", identity("same", "editor", &[]), &doc)
+            .register(id, "test", identity("same", "owner", &[]), &doc)
             .unwrap();
     }
     let requests = [
@@ -51,8 +62,14 @@ fn revocation_blocks_draft_access_on_every_connection() {
         Command::KeepDraft { revision: 1 },
         Command::DiscardDraft { revision: 1 },
         command(json!({"op":"submit_draft","revision":1,"title":"Changes"})),
-        Command::SavePackage { revision: 1 },
-        Command::Undo { revision: 1 },
+        Command::SavePackage {
+            message: None,
+            revision: 1,
+        },
+        Command::Undo {
+            transaction_id: None,
+            revision: 1,
+        },
     ];
     for request in &requests {
         clients.connections[&1]
@@ -86,6 +103,8 @@ fn offline_author_uses_current_role_capabilities_and_remaining_tracks() {
     record.capabilities = Some(vec!["edit".into()]);
     assert!(Grant::draft_author(before, &record, true).is_err());
     record.role = "editor".into();
+    assert!(Grant::draft_author(before, &record, false).is_err());
+    record.capabilities = Some(vec!["edit".into(), "save".into()]);
     Grant::draft_author(before, &record, false).unwrap();
     record.tracks = vec!["missing".into()];
     assert!(Grant::draft_author(before, &record, false).is_err());
@@ -99,8 +118,14 @@ fn offline_author_uses_current_role_capabilities_and_remaining_tracks() {
 fn private_history_requires_edit_and_undo_and_never_targets_another_actor() {
     let doc = document();
     let mut client = participant(&doc, "contributor", &["a"]);
-    let undo = Command::Undo { revision: 1 };
-    let redo = Command::Redo { revision: 1 };
+    let undo = Command::Undo {
+        transaction_id: None,
+        revision: 1,
+    };
+    let redo = Command::Redo {
+        transaction_id: None,
+        revision: 1,
+    };
     let own = command(json!({"op":"undo_change","revision":1,"actor":"actor"}));
     for request in [&undo, &redo, &own] {
         client.check_draft_command(&doc, request).unwrap();

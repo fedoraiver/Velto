@@ -291,6 +291,7 @@ impl Collaboration {
         .unwrap_or_else(|| View::Failed("Invalid collaboration response.".into()));
     }
 
+    #[cfg(test)]
     pub(crate) fn show(&mut self, ui: &mut Ui, doc: &Document, zh: bool) -> Option<Value> {
         self.show_with_status(ui, doc, zh, &Default::default())
     }

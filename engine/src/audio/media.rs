@@ -182,6 +182,16 @@ impl Pool {
         self.current.0.clear();
     }
 
+    pub(crate) fn retain_members(&mut self, matches: impl Fn(&str, &str) -> bool) {
+        self.preview = None;
+        let before = self.current.0.len();
+        for pool in [&mut self.current, &mut self.redo] {
+            pool.0
+                .retain(|_, loaded| matches(&loaded.native.path, &loaded.fingerprint));
+        }
+        self.generation += u64::from(self.current.0.len() != before);
+    }
+
     pub(crate) fn discard_redo(&mut self) {
         self.redo.0.clear();
     }

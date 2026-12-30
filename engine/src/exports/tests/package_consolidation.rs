@@ -128,6 +128,7 @@ fn package_consolidation_reopens_without_external_access_in_both_modes() {
         let joined = s.doc.source.clone();
         assert!(!joined.contains("joined.wav"));
         s.execute(Command::Undo {
+            transaction_id: None,
             revision: revision + 1,
         })
         .unwrap();
@@ -135,6 +136,7 @@ fn package_consolidation_reopens_without_external_access_in_both_modes() {
         assert!(!s.media.prepared(&id));
         assert_eq!(fs::read(&external).unwrap(), MARKER);
         s.execute(Command::Redo {
+            transaction_id: None,
             revision: revision + 2,
         })
         .unwrap();

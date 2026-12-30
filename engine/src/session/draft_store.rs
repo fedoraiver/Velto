@@ -16,6 +16,10 @@ mod files;
 mod journal;
 #[path = "draft_store/platform.rs"]
 mod platform;
+
+pub(super) fn protect_history(bytes: &mut [u8], encrypt: bool) -> Outcome<Vec<u8>> {
+    platform::protect(bytes, encrypt)
+}
 #[cfg(test)]
 #[path = "draft_store/tests.rs"]
 mod tests;
@@ -286,6 +290,7 @@ pub(in crate::session) fn local_root() -> Outcome<PathBuf> {
     platform::local()
 }
 
+#[cfg(test)]
 pub(in crate::session) fn load(
     package: &Path,
     project_id: &str,
@@ -294,6 +299,7 @@ pub(in crate::session) fn load(
     Location::Local.load(package, project_id, actor)
 }
 
+#[cfg(test)]
 pub(in crate::session) fn save(
     package: &Path,
     project_id: &str,
@@ -303,6 +309,7 @@ pub(in crate::session) fn save(
     Location::Local.save(package, project_id, actor, data)
 }
 
+#[cfg(test)]
 pub(in crate::session) fn append(
     package: &Path,
     project_id: &str,
@@ -312,6 +319,7 @@ pub(in crate::session) fn append(
     Location::Local.append(package, project_id, actor, data)
 }
 
+#[cfg(test)]
 pub(in crate::session) fn remove(package: &Path, project_id: &str, actor: &str) -> Outcome<()> {
     Location::Local.remove(package, project_id, actor)
 }

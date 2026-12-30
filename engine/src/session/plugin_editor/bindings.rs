@@ -23,8 +23,14 @@ fn history_command(
     authorize: impl FnOnce(&Command) -> super::Outcome<()>,
 ) -> super::Outcome<Command> {
     let command = match action {
-        History::Undo => Command::Undo { revision },
-        History::Redo => Command::Redo { revision },
+        History::Undo => Command::Undo {
+            transaction_id: None,
+            revision,
+        },
+        History::Redo => Command::Redo {
+            transaction_id: None,
+            revision,
+        },
     };
     if managed {
         authorize(&command)?;
@@ -38,8 +44,19 @@ fn native_callback_authorizes_the_exact_history_command_before_dispatch() {
         let check = |command: &Command| {
             assert!(matches!(
                 (action, command),
-                (History::Undo, Command::Undo { revision: 81 })
-                    | (History::Redo, Command::Redo { revision: 81 })
+                (
+                    History::Undo,
+                    Command::Undo {
+                        transaction_id: None,
+                        revision: 81
+                    }
+                ) | (
+                    History::Redo,
+                    Command::Redo {
+                        transaction_id: None,
+                        revision: 81
+                    }
+                )
             ));
         };
         let result = history_command(action, 81, true, |command| {

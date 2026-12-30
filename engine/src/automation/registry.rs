@@ -105,6 +105,10 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "export_curve"
                 | "undo"
                 | "redo"
+                | "list_transactions"
+                | "list_commits"
+                | "revert_transaction"
+                | "revert_commit"
                 | "validate"
                 | "source_language"
                 | "get"
@@ -179,6 +183,7 @@ pub(in crate::session) fn builtin() -> Catalog {
             | "edit_plugin_parameter" => ("Edit", "project.write", "single"),
             "protect_resource" => ("Edit", "project.write", "none"),
             "purge_unused_data" => ("Edit", "resources.purge", "none"),
+            "revert_transaction" | "revert_commit" => ("History", "project.write", "single"),
             "undo" | "redo" => ("History", "project.write", "history"),
             "list_templates" => ("File", "templates.read", "none"),
             "list_backups" => ("File", "backups.read", "none"),

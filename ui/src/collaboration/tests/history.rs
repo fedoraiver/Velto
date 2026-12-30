@@ -222,3 +222,28 @@ fn stale_or_malformed_preview_cannot_apply_and_access_changes_cancel_review() {
         assert_eq!(test.frame(), Some(json!({"op":"draft_status"})));
     }
 }
+
+#[test]
+fn a_tag_outside_the_main_history_window_can_still_be_restored() {
+    let mut test = Page::new();
+    let mut status = test.draft_info(false, false);
+    status["can_restore"] = json!(true);
+    assert_eq!(
+        test.click("Git snapshots"),
+        Some(json!({"op":"draft_status"}))
+    );
+    test.reply("draft_status", status);
+    assert_eq!(test.frame(), Some(json!({"op":"list_commits"})));
+    test.reply(
+        "list_commits",
+        json!({"commits":[],"tags":[{"name":"saved-take","id":"older"}]}),
+    );
+    let labels = test.labels(vec![]);
+    assert!(labels.iter().any(|v| v == "saved-take"));
+    assert_eq!(
+        test.click("Preview restore"),
+        Some(
+            json!({"op":"restore_snapshot","revision":test.doc.revision,"commit":"older","preview":true})
+        )
+    );
+}

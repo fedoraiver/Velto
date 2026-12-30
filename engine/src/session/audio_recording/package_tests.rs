@@ -178,6 +178,7 @@ fn package_take_undo_redo_is_one_edit_and_restores_preparation() {
     stop(&mut s, &id).unwrap();
     let saved = s.doc.source.clone();
     s.execute(crate::api::Command::Undo {
+        transaction_id: None,
         revision: s.doc.revision,
     })
     .unwrap();
@@ -190,6 +191,7 @@ fn package_take_undo_redo_is_one_edit_and_restores_preparation() {
             .contains_freeze(&format!("Media/{id}.wav"))
     );
     s.execute(crate::api::Command::Redo {
+        transaction_id: None,
         revision: s.doc.revision,
     })
     .unwrap();

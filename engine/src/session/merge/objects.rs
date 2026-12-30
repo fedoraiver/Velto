@@ -137,6 +137,16 @@ impl<'a> Targets<'a> {
                 if let Some((track, parameter)) = Mix::resolve(project, address) {
                     self.selected.insert(Track(&track.id));
                     self.selected.insert(Parameter(&track.id, parameter.key()));
+                    if matches!(parameter, Mix::Mute | Mix::Solo) {
+                        self.selected.insert(Parameter(
+                            &track.id,
+                            if parameter == Mix::Mute {
+                                "solo"
+                            } else {
+                                "mute"
+                            },
+                        ));
+                    }
                 } else {
                     let (_, clip, _) = ClipParameter::resolve(project, address)?;
                     self.selected.insert(Clip(&clip.uid));
@@ -152,6 +162,10 @@ impl<'a> Targets<'a> {
             };
             match op {
                 "set_track" => {
+                    if edit["mute"].is_boolean() || edit["solo"].is_boolean() {
+                        self.selected.insert(Parameter(track, "solo"));
+                        self.selected.insert(Parameter(track, "mute"));
+                    }
                     for key in ["gain", "pan", "mute", "solo"] {
                         if !edit[key].is_null() {
                             self.selected.insert(Parameter(track, key));

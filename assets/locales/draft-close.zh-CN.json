@@ -1,4 +1,7 @@
 {
+  "Saving commits everyone's edits. Closing leaves the workspace available to collaborators.": "保存会提交所有人的修改。关闭后协作者仍可使用此工作区。",
+  "Discard local Source edits and leave workspace": "丢弃本地源码修改并离开工作区",
+  "Keep shared workspace and close": "保留共享工作区并关闭",
   "Close project?": "关闭工程？",
   "Commit writes to the shared project. Keeping or discarding affects only your draft, across all your connections.": "提交会更新共享工程。保留或丢弃只影响你自己的草稿，对你的所有连接生效。",
   "Commit to project": "提交到工程",

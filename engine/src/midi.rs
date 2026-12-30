@@ -192,6 +192,7 @@ mod tests {
         assert_eq!((n.midi, n.velocity, n.start, n.length), (60, 79, 1.5, 0.75));
         assert_eq!(s.doc.revision, revision + 1);
         s.execute(Command::Undo {
+            transaction_id: None,
             revision: revision + 1,
         })
         .unwrap();

@@ -168,7 +168,14 @@ impl Session {
             }
             _ => return Err(denied()),
         };
-        let mut result = self.command_events(Command::Transaction { revision, edits }, cause)?;
+        let mut result = self.command_events(
+            Command::Transaction {
+                name: None,
+                revision,
+                edits,
+            },
+            cause,
+        )?;
         if let Some(data) = payload {
             result["clipboard"] = json!(data);
         }

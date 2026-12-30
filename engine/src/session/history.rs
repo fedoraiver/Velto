@@ -19,11 +19,20 @@ use std::collections::VecDeque;
 #[path = "history/tests.rs"]
 mod tests;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Step {
+    pub actor_id: String,
+    pub name: String,
     pub source: String,
     pub id: u64,
     pub edit: Edit,
+}
+
+pub(super) fn operation_name(edit: &Edit) -> String {
+    serde_json::to_value(edit.operation)
+        .ok()
+        .and_then(|v| v.as_str().map(|s| s.replace('_', " ")))
+        .unwrap_or_else(|| "project edit".into())
 }
 
 pub(super) fn transfer(from: &mut Vec<Step>, to: &mut Vec<Step>, source: String) {
@@ -92,6 +101,22 @@ impl Session {
                 }
             }
             _ => {}
+        }
+        if matches!(edit.operation, SetTrack | SetParameter)
+            && let Some(before) = &self.doc.project
+        {
+            for (a, b) in before
+                .tracks
+                .iter()
+                .zip(&after.tracks)
+                .filter(|(a, b)| a.id == b.id)
+            {
+                for (name, changed) in [("mute", a.mute != b.mute), ("solo", a.solo != b.solo)] {
+                    if changed {
+                        target(&mut edit, &format!("track:{}:{name}", a.id));
+                    }
+                }
+            }
         }
         // Capture generated IDs only from the committed project. The edit's
         // resulting selection can point at an unrelated neighbor on deletion.

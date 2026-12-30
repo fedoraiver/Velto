@@ -435,8 +435,14 @@ fn saving_disjoint_tracks_merges_against_the_latest_package() {
         OWNER,
         json!({"op":"sync","since":first["revision"]}),
     );
-    assert_mix(&sync, -3., -4.);
+    assert_eq!(sync["draft"]["behind"], true);
     assert_eq!(sync["package"]["dirty"], false);
+    ok(
+        &mut s,
+        OWNER,
+        json!({"op":"sync_workspace","revision":null,"preview":false}),
+    );
+    assert_mix(&view(&mut s, OWNER, false), -3., -4.);
 
     // Undo after saving must change only the independent workspace.
     let disk = fs::read(&pkg.path).unwrap();

@@ -118,6 +118,7 @@ impl Preview {
     pub(super) fn show(&mut self, ui: &mut Ui, doc: &Document, zh: bool) -> Option<Value> {
         let t = |s: &str| tr(zh, s);
         let op = self.request["op"].as_str()?;
+        let syncing = op == "sync_workspace";
         let (label, hint) = match op {
             "restore_snapshot" => (
                 "Restore snapshot",
@@ -161,7 +162,7 @@ impl Preview {
                 .conflicts
                 .iter()
                 .all(|row| row.choice != Choice::Undecided)
-                && (self.changed || !self.conflicts.is_empty() || op == "sync_workspace")
+                && (self.changed || !self.conflicts.is_empty() || syncing)
                 && doc.error.is_none()
                 && doc.project.is_some();
             let action = if self.conflicts.is_empty() {

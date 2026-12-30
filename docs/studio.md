@@ -30,11 +30,11 @@ Click **TAP** in Transport to open **Tap tempo**. The opening click does not cou
 
 Click the signature beside BPM. Choose **Initial meter** or **From bar** and set the numerator and denominator. For 7/8, enter `2+2+3` in **Groups**. Leave **Accents** blank to follow those groups or enter your own grouping. **Apply time map** saves the change. Use **Time map** to edit several changes together or remove a change.
 
-In Arrangement, click a track header to select that track. **M** toggles mute and **S** toggles solo for that track. Hover over the header to read the full name and gain when space is tight. Drag the vertical divider beside the timeline grid to resize all track headers together. With the default bindings, double-click it to restore automatic width. Velto saves the width with the layout.
+In Arrangement, click a track header to select that track. **M** toggles mute and **S** toggles solo. Turning one on clears the other on that track, including in the Mixer. Turning one off leaves the other off. Several tracks can solo together. Hover over the header to read the full name and gain when space is tight. Drag the vertical divider beside the timeline grid to resize all track headers together. With the default bindings, double-click it to restore automatic width. Velto saves the width with the layout.
 
-Drag a header to preview the new order. Clips and routing ports move with their tracks. Dragging keeps the current track, clip, note and range selections. Press Esc or release outside the track area to cancel. Release at a new position to reorder in one undo step without changing the track’s output. As with other project edits, the new revision clears the Arrangement range.
+Drag a header to preview the new order. Neighboring rows slide aside as you cross an insertion point. Clips, highlights and routing ports move with their tracks. Dragging keeps the current track, clip, note and range selections. Press Esc or release outside the track area to cancel. Release at a new position to reorder in one undo step without changing the track’s output. As with other project edits, the new revision clears the Arrangement range.
 
-At low zoom, dense clips combine overlapping note marks of the same pitch in their thumbnails. Zoom in or open the piano roll to see individual notes. During playback, Arrangement and the piano roll draw the playhead between consecutive engine positions. This can put the line one update behind the position used for edits. Turn on **Reduce motion** to show the latest reported position directly.
+At low zoom, dense clips combine overlapping note marks of the same pitch in their thumbnails. Zoom in or open the piano roll to see individual notes. During playback, Arrangement and the piano roll draw the playhead between consecutive engine positions. This can put the line one update behind the position used for edits. Turn off **Interface animations** to show the latest reported position directly.
 
 ## Manage workspace changes and close the project
 
@@ -53,9 +53,13 @@ Apply local Source edits with **Save project** first. Choose **Refresh** and com
 
 To review a submission, open **Collaboration → Proposals → Review proposal**. Check the author, proposal version, saved revision and **Project diff**. An author can update or withdraw a pending draft proposal. If the version changes, read the new diff before deciding. **Accept proposal** publishes only the reviewed changes. **Reject proposal** leaves the package unchanged. An authorized reviewer can still reject an outdated proposal.
 
+Drag the title area of any Velto window or dialog, including **Open project** and **Save current package**, to move it. Modal dialogs keep blocking the underlying controls while you move them. System file pickers and plug-in editors use their own window controls.
+
 ### Close a managed project
 
-If **Close project?** reports local Source edits, choose **Review source** or **Apply to my draft** before keeping or committing. If the starting revision changed, copy your text before reloading and merging. **Discard my draft and local Source edits** drops both.
+In a shared workspace, **Keep shared workspace and close** lets collaborators continue. If you have local Source edits, you can discard just that text when leaving. **Commit to project** saves everyone’s workspace changes and requires save permission.
+
+In an independent workspace, if **Close project?** reports local Source edits, choose **Review source** or **Apply to my draft** before keeping or committing. If the starting revision changed, copy your text before reloading and merging. **Discard my draft and local Source edits** drops both.
 
 Choose **Commit to project** to publish the workspace changes, **Keep my draft** to resume later, **Discard my draft** to abandon the changes or **Cancel** to stay in the editor. Owners have save permission by default. Editors need an explicit `save` grant. Wait for confirmation. **Stay open** cannot cancel a request already sent to the engine. After a conflict, check your draft before retrying. If disconnected, reconnect first.
 
@@ -66,7 +70,7 @@ Open **Settings → Collaboration**. Choose **Workspace history** for a single t
 - **Undo or redo in order.** In **Workspace history**, check the transaction ID, participant and **Applied** or **Undone** state. **Undo latest** and **Redo next** appear on the corresponding steps. These can be someone else's edits.
 - **Save with a message.** In **Git snapshots**, enter a **Snapshot message (optional)** and choose **Save snapshot**. This saves the whole workspace to the package. When there are changes, Velto creates a Git commit and retains undo and redo.
 - **Reverse one change.** On an applied transaction or a commit, choose **Preview revert**. For each conflict, choose **Keep current**, **Use original** or **Edit manually**. A `project:source` conflict covers the whole project text. Choose **Preview resolutions** and inspect the full diff. Once no conflicts remain, **Apply revert** adds the reversal to the draft. Save separately to publish it.
-- **Mark a backup.** In **Git snapshots**, choose **Add tag…**, enter a name and choose **Create tag**. For an existing name, **Move tag here** points it at this commit. Check the target before using **Delete tag… → Confirm tag deletion**.
+- **Mark a backup.** In **Git snapshots**, choose **Add tag…**, enter a name and choose **Create tag**. Choose a new name. An existing tag keeps its original target. Check the target before using **Delete tag… → Confirm tag deletion**.
 - **Restore a version.** Preserve pending work first. Select the saved version and choose **Preview restore**. **Restore snapshot** replaces the current workspace contents with the selected version. To recover a separate package from an automatic backup, use **File → Recover backup**.
 
 ### Set workspace history limits
@@ -79,7 +83,7 @@ In **Settings → History settings**, enter limits under **Steps or commits** an
 | **Undo after closing** | `persisted_steps` | `persisted_bytes` | 20 steps, unlimited bytes |
 | **Local Git history** | `git_commits` | `git_bytes` | Both unlimited |
 
-Git limits apply only to repositories without remotes. Under **History storage**, the default is **Local app data** (`storage: "local"`). **Beside the project package** (`"adjacent"`) and **Custom folder** (`"custom"`) require authorization. For a custom folder, enter an absolute local path in `directory`. Choose **Apply history settings** and reopen the workspace. See the [operation guide](guide.md) for API access.
+Git limits apply only to repositories without remotes. Under **History storage**, the default is **Local app data** (`storage: "local"`). **Inside the project package** (`"package"`) includes the shared workspace’s retained undo and redo steps on save. Only the Windows account that saved them can restore them. Recovery logs and independent drafts stay local. **Beside the project package** (`"adjacent"`) and **Custom folder** (`"custom"`) require authorization. For a custom folder, enter an absolute local path in `directory`. Choose **Apply history settings** and reopen the workspace. See the [operation guide](guide.md) for API access.
 
 ### Recover an interrupted workspace
 
@@ -138,7 +142,7 @@ The desktop keeps up to 20 grid and snap changes locally. These steps leave the 
 5. Press **1** for Select. Drag a rectangle through several notes, Shift-click to toggle individual notes, or double-click a piano key to select all notes of that pitch with the default mouse bindings. **Q** quantizes selected starts to the current grid. With no notes selected it quantizes the entire clip. **3** selects Erase.
 6. With the default bindings, **Ctrl+Z** undoes a change and **Ctrl+Shift+Z** or **Ctrl+Y** redoes it. You can rebind or remove either redo shortcut independently. Existing saved bindings stay unchanged. A drag previews locally and commits once on release. In a direct session any connected client can undo the last project edit. In a managed session undo and redo follow workspace order within your current permissions. If another editor changed pan after you moved a note in the shared workspace, the next project undo reverses the pan adjustment. Save separately to publish the result.
 
-**Check what changed.** After a project undo or redo, the notification and **Messages** describe the confirmed edit, including targets or beats when available. When you undo or redo a local grid or snap change, the message shows the old and new values once the saved settings match. If saving fails, Velto restores the saved grid and clears those local steps. Repeated empty-history errors appear once per revision until a successful undo or redo resets the warning.
+**Check what changed.** After a project undo or redo, the notification and **Messages** describe the confirmed edit, including targets or beats when available. When you undo or redo a local grid or snap change, the message shows the old and new values once the saved settings match. If saving fails, Velto restores the saved grid and clears those local steps. When the undo stack is empty, each press of your configured Undo shortcut shows **No history available.** in a bubble and adds it to **Messages**. Repeated replies to the same request are suppressed.
 
 **Clear a selection or reset the loop.** With the default bindings, double-click the Arrangement ruler or choose **Deselect clip** in its context menu. This deselects a clip on the current track or clears a valid marquee from the current revision. The track stays selected and the loop range stays in place. You can rebind the gesture in mouse settings. The band on the ruler marks the loop range. With only that range, **Deselect clip** is disabled. Choose **Reset loop range** on the ruler or **Entire song** in the Loop menu to restore the full song without changing the selection or loop switch. Reset has no factory shortcut.
 
@@ -304,7 +308,7 @@ In **Settings → Input → Mouse**, set **Dragging notes** and **Dragging clips
 
 Changes preview immediately and save with the desktop. **Graphite**, **Paper** and **High contrast** change the base palette and keep your sizes and overrides. **Reset theme** restores all appearance defaults, including 100% interface zoom. It leaves layouts, shortcuts, script permissions and project history alone.
 
-1. In **Palette**, select a color swatch to edit it. **Interface zoom** scales the desktop from 75% to 200% without changing timeline zoom. **Reduce motion** removes control transitions, animated scrolling and cursor blinking.
+1. In **Palette**, select a color swatch to edit it. **Interface zoom** scales the desktop from 75% to 200% without changing timeline zoom. **Interface animations** (`desktop.theme.interface_animations`) is on by default. Turn it off to show track and panel positions immediately, skip control and scrolling transitions and stop cursor blinking. Insertion markers, drop targets and cancellation rules stay the same.
 2. In **Type**, change the base font size or set individual sizes for titles, parameters, values, units, timecodes and icons. Values default to monospace. The desktop uses an installed Chinese font for characters missing from its bundled fonts.
 3. In **Sizing**, adjust spacing, corners, stroke width, shadow blur, track and key heights, the velocity lane and mixer dimensions. Sizes are in logical points before interface zoom.
 4. In **Canvas**, choose the grid detail and adjust gaps between clips, notes, pads and mixer channels. Set the velocity lane height, stem width and pad height. Dense grid lines disappear as you zoom out. Ruler labels and snapping stay independent of grid visibility. Embedded curve lanes follow the timeline above them. **Drag guides and values** controls feedback such as the selection count, track positions during reordering, velocity and curve values. A shaded band marks the span of a curve stroke.

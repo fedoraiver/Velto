@@ -671,6 +671,7 @@ impl Session {
             let edits = targets.edits(self.project()?, action)?;
             return self.command_events(
                 Command::Transaction {
+                    name: None,
                     revision: self.doc.revision,
                     edits,
                 },
@@ -744,7 +745,14 @@ impl Session {
             }
             let edits = entry.edits.clone();
             check_plugin_edits(self, &info, &edits)?;
-            return self.command_events(Command::Transaction { revision, edits }, cause);
+            return self.command_events(
+                Command::Transaction {
+                    name: None,
+                    revision,
+                    edits,
+                },
+                cause,
+            );
         };
         let source = source.clone();
         let timeout = entry.timeout;
@@ -1004,6 +1012,61 @@ impl Session {
                     let target = self.automation.describe(action, t.cause.source == "mcp")?;
                     let op = target["handler"].as_str().ok_or_else(denied)?;
                     match op {
+                        "list_transactions" | "list_commits" | "undo" | "redo"
+                        | "revert_transaction" | "revert_commit"
+                            if target["kind"] == "builtin" =>
+                        {
+                            let reads = matches!(op, "list_transactions" | "list_commits");
+                            if !has(&t.info, "actions.invoke")
+                                || !has(&t.info, "project.read")
+                                || !reads && !has(&t.info, "project.write")
+                            {
+                                return Err(denied());
+                            }
+                            if t.status["preview"] == true || calls.len() != 1 || !edits.is_empty()
+                            {
+                                return Err(invalid(
+                                    "Run one history request separately. Use the reversal's preview flag to inspect it.",
+                                ));
+                            }
+                            let mut request =
+                                crate::model::command(op, arguments.clone()).map_err(invalid)?;
+                            if !reads {
+                                if request.get("revision").is_some_and(|v| v != revision) {
+                                    return Err(super::conflict());
+                                }
+                                request["revision"] = json!(revision);
+                                if matches!(op, "undo" | "redo")
+                                    && !request["transaction_id"].is_u64()
+                                {
+                                    return Err(invalid(
+                                        "Supply the expected workspace transaction_id.",
+                                    ));
+                                }
+                                // A history step can span device and media state. A script
+                                // must not inherit access to these through an opaque target.
+                                if !has(&t.info, "plugins.write")
+                                    || !has(&t.info, "plugins.read")
+                                    || !has(&t.info, "media.read")
+                                {
+                                    return Err(denied());
+                                }
+                            }
+                            let cmd = serde_json::from_value(request)
+                                .map_err(|e| invalid(e.to_string()))?;
+                            let previous = self.connection;
+                            if self.private_view() {
+                                self.connection = Some(self.desktop_connection.ok_or_else(denied)?);
+                            }
+                            let result = self.command_events(cmd, &t.cause);
+                            self.connection = previous;
+                            let mut history = result?;
+                            if let Some(row) = history.as_object_mut() {
+                                row.remove("repository");
+                            }
+                            t.status["history"] = history;
+                            return Ok(());
+                        }
                         "selection_edit" | "workspace" | "note_clipboard"
                             if target["kind"] == "builtin" =>
                         {
@@ -1358,7 +1421,14 @@ impl Session {
                     "Separate transport and export operations from project edits.",
                 ));
             }
-            self.command_events(Command::Transaction { revision, edits }, &t.cause)?;
+            self.command_events(
+                Command::Transaction {
+                    name: None,
+                    revision,
+                    edits,
+                },
+                &t.cause,
+            )?;
         }
         if let Some(cmd) = effect {
             let result = self.command_events(cmd, &t.cause)?;
@@ -1517,4 +1587,68 @@ impl Runtime {
             task.armed_connection = None;
         }
     }
+}
+
+#[test]
+fn script_history_requires_an_explicit_current_target_and_never_publishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.velto");
+    let text =
+        "velto 1\ntitle \"Test\"\ntempo 120\nmeter 4/4\nbars 1\ntrack keys \"Keys\"\nend\nfinish\n";
+    std::fs::write(&path, text).unwrap();
+    let mut s = Session::open(path.clone(), dir.path().join("settings.json"));
+    s.save(text.replace("tempo 120", "tempo 128"), super::Change::Edit)
+        .unwrap();
+    let id = s.undo.last().unwrap().id;
+    let mut invoke = |op: &str, arguments: Value, write: bool| {
+        let mut info = json!({"id":"user.history","kind":"script","permissions":["actions.invoke","project.read","plugins.read","plugins.write","media.read"]});
+        if write {
+            info["permissions"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("project.write"));
+        }
+        let mut task = Task {
+            targets: None,
+            armed_connection: None,
+            worker: None,
+            status: json!({"base_revision":s.doc.revision,"preview":false}),
+            cause: s.automation.action_cause("cli", &info).unwrap(),
+            info,
+            trigger: Trigger {
+                window: None,
+                sample: None,
+            },
+            catalog: 1,
+            stop_epoch: 0,
+        };
+        let mut reply =
+            json!({"edits":[],"actions":[{"id":format!("velto.{op}"),"arguments":arguments}]});
+        s.complete(&mut task, &mut reply)
+            .map(|_| task.status["history"].take())
+    };
+    assert_eq!(
+        invoke("list_transactions", json!({}), false).unwrap()["transactions"][0]["id"],
+        id
+    );
+    assert_eq!(
+        invoke("undo", json!({"transaction_id":id}), false)
+            .unwrap_err()
+            .0,
+        "denied"
+    );
+    assert_eq!(invoke("undo", json!({}), true).unwrap_err().0, "invalid");
+    assert_eq!(
+        invoke("undo", json!({"transaction_id":id+1}), true)
+            .unwrap_err()
+            .0,
+        "conflict"
+    );
+    invoke("undo", json!({"transaction_id":id}), true).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    invoke("redo", json!({"transaction_id":id}), true).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        text.replace("tempo 120", "tempo 128")
+    );
 }

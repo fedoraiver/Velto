@@ -11,7 +11,7 @@ mod tests;
 mod tree;
 
 pub(super) use history::{history, parent, snapshot};
-pub(super) use runner::{git, lock};
+pub(super) use runner::{git, local_only, lock};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,

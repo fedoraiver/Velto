@@ -321,10 +321,15 @@ mod tests {
             .unwrap();
         assert_eq!(s.doc.revision, revision);
         assert_eq!(s.plugin_snapshot(revision, target).unwrap(), updated);
-        s.execute(Command::Undo { revision }).unwrap();
+        s.execute(Command::Undo {
+            transaction_id: None,
+            revision,
+        })
+        .unwrap();
         assert_eq!(s.doc.source, placed);
         assert_eq!(s.plugin_snapshot(s.doc.revision, target).unwrap(), initial);
         s.execute(Command::Redo {
+            transaction_id: None,
             revision: s.doc.revision,
         })
         .unwrap();

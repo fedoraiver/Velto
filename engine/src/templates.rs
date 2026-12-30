@@ -394,6 +394,7 @@ mod tests {
         .unwrap();
         assert!(s.save_template(s.doc.revision, "Live").is_err());
         s.execute(Command::Undo {
+            transaction_id: None,
             revision: s.doc.revision,
         })
         .unwrap();

@@ -83,11 +83,13 @@ fn selective_undo_preserves_other_actors_and_is_one_global_edit() {
     assert_eq!(history["changes"][0]["can_undo"], false);
     let selective = s.doc.source.clone();
     s.execute(crate::api::Command::Undo {
+        transaction_id: None,
         revision: s.doc.revision,
     })
     .unwrap();
     assert_eq!(s.doc.source, both);
     s.execute(crate::api::Command::Redo {
+        transaction_id: None,
         revision: s.doc.revision,
     })
     .unwrap();

@@ -369,12 +369,14 @@ fn punch_counts_absolute_boundaries_through_ramp_and_meter_then_undo_retains_fil
     let uid = clip.uid.clone();
     assert!(command(&mut s, &c, stop).is_err());
     s.execute(super::super::Command::Undo {
+        transaction_id: None,
         revision: s.doc.revision,
     })
     .unwrap();
     assert_eq!(s.read().unwrap(), SOURCE);
     assert!(file.exists());
     s.execute(super::super::Command::Redo {
+        transaction_id: None,
         revision: s.doc.revision,
     })
     .unwrap();

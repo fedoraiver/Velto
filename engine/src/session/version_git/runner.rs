@@ -136,6 +136,58 @@ fn check_tree(repo: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// Accept Git's ordinary remote declarations for external clients. The engine
+// never contacts remotes. Keep executable options, includes, filters, and
+// object redirection outside this narrow boundary.
+fn remote_config(bytes: &[u8]) -> bool {
+    let Some(extra) = bytes.strip_prefix(CONFIG) else {
+        return false;
+    };
+    let Ok(text) = std::str::from_utf8(extra) else {
+        return false;
+    };
+    let mut remote = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(name) = line
+            .strip_prefix("[remote \"")
+            .and_then(|v| v.strip_suffix("\"]"))
+        {
+            if name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            {
+                return false;
+            }
+            remote = true;
+        } else {
+            let Some((key, value)) = line.split_once('=') else {
+                return false;
+            };
+            if !remote
+                || !matches!(key.trim(), "url" | "pushurl" | "fetch" | "push")
+                || value.is_empty()
+                || value.contains(['\\', '\0', '\r', '"'])
+            {
+                return false;
+            }
+        }
+    }
+    remote
+}
+
+pub(in crate::session) fn local_only(repo: &Path) -> Result<File, String> {
+    let file = control(&repo.join("config"), CONFIG)?;
+    if file.metadata().map_err(failed)?.len() != CONFIG.len() as u64 {
+        return Err("Remote repositories retain their complete history.".into());
+    }
+    Ok(file)
+}
+
 fn control(path: &Path, expected: &[u8]) -> Result<File, String> {
     let meta = path.symlink_metadata().map_err(failed)?;
     if !meta.is_file() || templates::linked(&meta) {
@@ -152,10 +204,14 @@ fn control(path: &Path, expected: &[u8]) -> Result<File, String> {
     access::check_published(&file, path).map_err(|_| UNSAFE)?;
     let mut bytes = Vec::new();
     (&file)
-        .take(expected.len() as u64 + 1)
+        .take(if expected == CONFIG {
+            65537
+        } else {
+            expected.len() as u64 + 1
+        })
         .read_to_end(&mut bytes)
         .map_err(failed)?;
-    if bytes != expected {
+    if bytes != expected && !(expected == CONFIG && bytes.len() <= 65536 && remote_config(&bytes)) {
         return Err(UNSAFE.into());
     }
     Ok(file)

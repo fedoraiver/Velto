@@ -256,6 +256,7 @@ fn add_controls_chases_start_filters_channels_and_undo_restores_exact_text() {
     let sources = s.retained_curve_ids().unwrap();
     assert_eq!(sources.len(), 3);
     s.execute(Command::Undo {
+        transaction_id: None,
         revision: revision + 1,
     })
     .unwrap();

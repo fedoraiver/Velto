@@ -17,3 +17,9 @@
 源码 · [preferences.rs](../../ui/src/preferences.rs) · `b269dff`
 
 相关案例 · [时间码边框撑满增高的传输栏](fbb47d36-171f-4e42-8c67-fe41c611dee2-timecode-stretched-frame.zh.md)
+
+## 文件对话框和模态窗口的后续修正
+
+用户将可拖动的要求扩展到全部 Velto 自有窗口。**打开工程**和**保存当前工程包**也使用了固定锚点。[文件对话框](../../ui/src/workbench.rs)改为仅在初次显示时居中。[模态窗口标题](../../ui/src/widgets/modal.rs)在模态层内接收拖动，移动时遮罩仍有效。即使拖动在确认按钮上结束，也必须重新点击才能执行。系统文件选择器和厂商编辑器内部控件仍由各自的窗口系统管理。
+
+模拟输入用例 `open_project_title_drag_preserves_media_grants_and_corner_resize`、`save_current_package_title_drag_still_requires_a_separate_valid_click` 和 `modal_title_drag_keeps_the_backdrop_and_requires_a_new_restore_click` 均已通过。尚未实机验证窗口行为。

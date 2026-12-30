@@ -122,6 +122,31 @@ fn decode(text: &str) -> Result<Settings, String> {
 }
 
 fn check_desktop(desktop: &Value) -> Result<(), String> {
+    if let Some(policy) = desktop.get("history") {
+        let Some(fields) = policy.as_object() else {
+            return Err("Expected workspace history settings.".into());
+        };
+        for (key, value) in fields {
+            match key.as_str() {
+                "runtime_steps" | "runtime_bytes" | "persisted_steps" | "persisted_bytes"
+                | "git_commits" | "git_bytes"
+                    if value.is_null() || value.is_u64() => {}
+                "storage"
+                    if matches!(
+                        value.as_str(),
+                        Some("local" | "custom" | "adjacent" | "package")
+                    ) => {}
+                "directory"
+                    if value
+                        .as_str()
+                        .is_some_and(|s| std::path::Path::new(s).is_absolute()) => {}
+                _ => return Err(format!("Invalid workspace history setting {key}.")),
+            }
+        }
+        if (policy["storage"] == "custom") != fields.contains_key("directory") {
+            return Err("Custom workspace storage requires an absolute local directory.".into());
+        }
+    }
     if let Some(value) = desktop.get("piano_key_presets") {
         use crate::model::key_map::{Presets, validate_presets};
         let presets: Presets = serde_json::from_value(value.clone())
