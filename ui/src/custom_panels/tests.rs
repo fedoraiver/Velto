@@ -837,10 +837,80 @@ fn track_parameter_bindings_survive_reload_and_never_fall_back_to_selection() {
 }
 
 #[test]
-fn inspector_opens_track_automation_in_curves_at_the_selected_address_and_project_beat() {
+fn inspector_keeps_track_and_device_tools_without_mixer_controls() {
     let ctx = Context::default();
     let mut s = track_studio();
     s.desktop.workspace.apply(Op::Show(Panel::Inspector));
+    locate(&ctx, &mut s, "Plug-in devices");
+    let (out, command) = frame(&ctx, &mut s, vec![]);
+    assert_eq!(command, None);
+    let visible = |name: &str| {
+        out.shapes
+            .iter()
+            .any(|shape| matches!(&shape.shape, Shape::Text(t) if t.galley.text() == name))
+    };
+    for name in [
+        "Duplicate",
+        "Delete",
+        "Sound",
+        "Plug-in devices",
+        "Loop range",
+    ] {
+        assert!(visible(name), "Missing {name}");
+    }
+    for name in [
+        "M",
+        "S",
+        "Gain (dB)",
+        "Pan",
+        "Automation",
+        "Gain curve",
+        "Pan curve",
+        "Output",
+        "Master",
+        "Sends and inserts",
+        "Add bus",
+        "Add insert",
+    ] {
+        assert!(!visible(name), "Unexpected {name} in Inspector");
+    }
+}
+
+#[test]
+fn narrow_floating_mixer_offers_bus_and_curve_actions_and_obeys_disabled_panels() {
+    let ctx = Context::default();
+    let mut s = track_studio();
+    s.desktop.workspace.apply(Op::Detach(Panel::Mixer));
+    let window = &mut s.desktop.workspace.windows[0];
+    window.size = vec2(280., 520.);
+    window.pinned = true;
+    s.desktop.workspace.disabled.push(Panel::Curves);
+    assert_eq!(click(&ctx, &mut s, "…"), None);
+    assert_eq!(click(&ctx, &mut s, "Gain curve"), None);
+    assert!(!s.desktop.workspace.active(Panel::Curves));
+    if !Popup::is_any_open(&ctx) {
+        assert_eq!(click(&ctx, &mut s, "…"), None);
+    }
+    assert_eq!(
+        click(&ctx, &mut s, "Add bus"),
+        Some(json!({"op":"edit_track","action":"add","revision":42,"name":"Bus"}))
+    );
+    s.desktop.workspace.disabled.clear();
+    if !Popup::is_any_open(&ctx) {
+        assert_eq!(click(&ctx, &mut s, "…"), None);
+    }
+    assert_eq!(click(&ctx, &mut s, "Gain curve"), None);
+    assert_eq!(s.focus, Some(Panel::Curves));
+    assert_eq!(s.desktop.workspace.windows.len(), 1);
+    assert_eq!(s.desktop.workspace.windows[0].panel, Panel::Mixer);
+    assert!(s.desktop.workspace.windows[0].pinned);
+}
+
+#[test]
+fn mixer_opens_track_automation_in_curves_at_the_selected_address_and_project_beat() {
+    let ctx = Context::default();
+    let mut s = track_studio();
+    s.desktop.workspace.apply(Op::Show(Panel::Mixer));
     s.state.beat = 3.25;
     assert!(click(&ctx, &mut s, "Pan curve").is_none());
     assert_eq!(s.focus, Some(Panel::Curves));

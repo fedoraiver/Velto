@@ -20,7 +20,7 @@
   "Remove effect…": "移除效果器…",
   "Remove this effect and its insert?": "移除此效果器及其插槽？",
   "Remove effect": "移除效果器",
-  "Disconnect sidechains and auxiliary sends in Inspector before removal.": "移除前，请先在检查器中断开侧链和辅助输出发送。",
+  "Disconnect sidechains and auxiliary sends in Mixer before removal.": "移除前，请先在混音台中断开侧链和辅助输出发送。",
   "Insert latency (frames)": "插入延迟（帧）",
   "Empty slots reserve latency and accept sidechains.": "空插入位可预留延迟并接收侧链信号。",
   "Disconnect incoming sidechains first.": "请先断开接入的侧链。",

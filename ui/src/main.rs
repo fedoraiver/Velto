@@ -975,15 +975,6 @@ impl Studio {
                                 self.draft.dirty || self.offline.is_some(),
                                 sp,
                                 &mut self.settings.plugins,
-                                |ui| {
-                                    self.curves.automation_links(
-                                        ui,
-                                        zh,
-                                        &self.desktop,
-                                        &self.extensions.hints,
-                                        action,
-                                    )
-                                },
                             );
                             if self.desktop.gestures.audition_edits
                                 && let Some(request) =
@@ -1020,7 +1011,27 @@ impl Studio {
                             if self.offline.is_some() {
                                 ui.disable();
                             }
-                            panels::mixer(ui, doc, s, zh, &t, sp, self.desktop.mixer)
+                            panels::mixer(
+                                ui,
+                                doc,
+                                s,
+                                music_controls::Controls {
+                                    theme: &t,
+                                    options: self.desktop.mixer,
+                                    sensitivity: sp,
+                                    zh,
+                                },
+                                &self.settings.plugins,
+                                |ui| {
+                                    self.curves.automation_links(
+                                        ui,
+                                        zh,
+                                        &self.desktop,
+                                        &self.extensions.hints,
+                                        action,
+                                    )
+                                },
+                            )
                         }
                         Panel::Steps => {
                             if self.offline.is_some() {

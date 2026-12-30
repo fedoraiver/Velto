@@ -10,7 +10,7 @@ use crate::{
 };
 use egui::*;
 use serde_json::{Value, json};
-use velto_protocol::{Document, Project, Status, Track};
+use velto_protocol::{Document, Status, Track};
 
 pub(crate) use mixer::mixer;
 
@@ -29,36 +29,6 @@ pub(crate) fn update(doc: &Document, track: &Track, prop: &str, value: Value) ->
     json!({"op":"edit_track","action":"update","track":track.id,"revision":doc.revision,(prop):value})
 }
 
-fn route(ui: &mut Ui, doc: &Document, p: &Project, track: &Track, zh: bool) -> Option<Value> {
-    let mut send = None;
-    let current = track.output.as_deref().unwrap_or("@master");
-    let title = p
-        .tracks
-        .iter()
-        .find(|t| t.id == current)
-        .map(|t| t.name.clone())
-        .unwrap_or_else(|| tr(zh, "Master"));
-    dropdown(
-        ui,
-        ComboBox::from_id_salt("output")
-            .width(ui.available_width().max(62.))
-            .selected_text(title)
-            .truncate(),
-        |ui| {
-            let targets = routing::destinations(p, track);
-            for (id, name) in std::iter::once(("@master", tr(zh, "Master"))).chain(
-                targets
-                    .into_iter()
-                    .map(|other| (other.id.as_str(), format!("{} · {}", other.name, other.id))),
-            ) {
-                if ui.selectable_label(current == id, name).clicked() && current != id {
-                    send = Some(update(doc, track, "output", json!(id)));
-                }
-            }
-        },
-    );
-    send
-}
 fn switches(ui: &mut Ui, doc: &Document, track: &Track, zh: bool, t: &Theme) -> Option<Value> {
     let mut out = None;
     for (state, name, key, desc) in [
@@ -90,7 +60,6 @@ pub fn inspector(
     freeze_blocked: bool,
     sensitivity: f32,
     plugins: &mut crate::plugins::Manager,
-    automation_links: impl FnOnce(&mut Ui),
 ) -> Option<Value> {
     let text = |k: &str| tr(zh, k);
     let project = doc.project.as_ref()?;
@@ -138,7 +107,6 @@ pub fn inspector(
             }
         });
         ui.horizontal_wrapped(|ui|{
-            if let Some(cmd)=switches(ui,doc,track,zh,t){out=Some(cmd);}
             for (label,action) in [("Duplicate","duplicate"),("Delete","delete")]{
                 if ui.add_enabled(action!="delete"||project.tracks.len()>1,Control::new(t, &text(label)).quiet()).clicked(){
                     out=Some(json!({"op":"edit_track","action":action,"revision":doc.revision,"track":track.id}));
@@ -152,18 +120,6 @@ pub fn inspector(
                 if ui.selectable_label(current==name,name).clicked(){out=Some(update(doc,track,"sound",json!(name)));}
             }
         });
-        for (label,key,value,range,speed) in [
-            ("Gain (dB)","gain",track.gain_db,-90.0..=12.,0.2),("Pan","pan",track.pan,-1.0..=1.,0.01)
-        ]{
-            ui.horizontal(|ui|{
-                if let Some(n)=number(ui,value.into(),range,speed*sp,2,""){out=Some(update(doc,track,key,json!(n)));}
-                ui.label(text(label));
-            });
-        }
-        automation_links(ui);
-        ui.colored_label(t.muted,text("Output"));
-        if let Some(v)=route(ui,doc,project,track,zh){out=Some(v);}
-        if let Some(v)=routing::inspector(ui,doc,project,track,zh,plugins){out=Some(v);}
         if let Some(v)=plugins.inspector(ui,doc,project,track,zh){out=Some(v);}
         if let Some(v)=crate::media::freeze::inspector(ui,doc,track,zh,collection,freeze_blocked){out=Some(v);}
         ui.separator();

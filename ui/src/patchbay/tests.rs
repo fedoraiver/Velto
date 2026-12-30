@@ -107,10 +107,24 @@ impl Panel {
             online: true,
         };
         let output = panel.idle(vec![]);
-        assert!(cables(&output).is_empty());
-        assert!(panel.click(label(&output, "Routing")).is_none());
+        panel.check_initial_routing(&output);
         panel.idle(vec![]);
         panel
+    }
+
+    fn check_initial_routing(&self, output: &FullOutput) {
+        match self.surface {
+            Surface::Arrangement => {
+                assert!(cables(output).is_empty());
+                assert!(self.click(label(output, "Routing")).is_none());
+            }
+            Surface::Mixer => {
+                assert_eq!(cables(output).len(), 3);
+                assert!(!output.shapes.iter().any(|s| {
+                    matches!(&s.shape, Shape::Text(t) if t.galley.text() == "Routing")
+                }));
+            }
+        }
     }
 
     fn rect(&self, row: usize) -> Rect {
@@ -153,7 +167,7 @@ impl Panel {
                     ui.disable();
                 }
                 let mut view = View::new(ui, &self.doc, &self.status, false, self.surface);
-                view.toggle(ui);
+                ui.horizontal(|ui| view.toolbar(ui));
                 let tracks = &self.doc.project.as_ref().unwrap().tracks;
                 view.selector(ui, &tracks[0], 100.);
                 if view.active() {
@@ -208,6 +222,29 @@ fn routing_drag_uses_themed_copy_forbidden_and_move_cursors() {
     assert_ne!(images[1], images[2]);
     let released = panel.idle(pointer(empty, false)).platform_output;
     assert_eq!(released.cursor_icon, CursorIcon::Default);
+}
+
+#[test]
+fn mixer_modes_stay_active_without_enabling_arrangement_routing() {
+    let mut panel = Panel::new(Surface::Mixer);
+    for (current, next) in [
+        ("Main output", "Parallel send"),
+        ("Parallel send", "Sidechain"),
+        ("Sidechain", "Main output"),
+    ] {
+        let open = label(&panel.idle(vec![]), &format!("{current}  ▼"));
+        assert_eq!(panel.click(open), None);
+        panel.idle(vec![]);
+        let choice = label(&panel.idle(vec![]), next);
+        assert_eq!(panel.click(choice), None);
+        label(&panel.idle(vec![]), &format!("{next}  ▼"));
+        panel.surface = Surface::Arrangement;
+        let frame = panel.idle(vec![]);
+        assert!(cables(&frame).is_empty());
+        label(&frame, "Routing");
+        panel.surface = Surface::Mixer;
+    }
+    assert_eq!(cables(&panel.idle(vec![])).len(), 3);
 }
 
 #[test]
@@ -323,8 +360,7 @@ fn other_viewports_panels_and_copies_do_not_receive_a_drag() {
         };
         other(&mut panel);
         let output = panel.idle(vec![]);
-        assert!(cables(&output).is_empty());
-        assert!(panel.click(label(&output, "Routing")).is_none());
+        panel.check_initial_routing(&output);
         panel.viewport = ViewportId::ROOT;
         panel.surface = Surface::Arrangement;
         panel.copy = 0;

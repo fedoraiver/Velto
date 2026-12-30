@@ -25,26 +25,27 @@ impl Editor {
         action: &mut Option<Action>,
     ) {
         let enabled = !desktop.workspace.disabled.contains(&Panel::Curves);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(tr(zh, "Automation"));
-            for (key, label) in [
-                (Parameter::Gain, "Gain curve"),
-                (Parameter::Pan, "Pan curve"),
-            ] {
-                if ui
-                    .add_enabled(enabled, Button::new(tr(zh, label)).small())
-                    .on_hover_text(
-                        hints.tooltip(Action::Curves.id(), tr(zh, "Edit track points in Curves")),
-                    )
-                    .on_disabled_hover_text(tr(zh, "Enable the Curves panel first."))
-                    .clicked()
-                {
-                    self.abort_transfer();
-                    self.open_track_points(key);
-                    *action = Some(Action::Curves);
+        ui.label(tr(zh, "Automation"));
+        for (key, label) in [
+            (Parameter::Gain, "Gain curve"),
+            (Parameter::Pan, "Pan curve"),
+        ] {
+            if ui
+                .add_enabled(enabled, Button::new(tr(zh, label)).small())
+                .on_hover_text(
+                    hints.tooltip(Action::Curves.id(), tr(zh, "Edit track points in Curves")),
+                )
+                .on_disabled_hover_text(tr(zh, "Enable the Curves panel first."))
+                .clicked()
+            {
+                self.abort_transfer();
+                self.open_track_points(key);
+                *action = Some(Action::Curves);
+                if egui::containers::menu::is_in_menu(ui) {
+                    ui.close();
                 }
             }
-        });
+        }
     }
 
     fn open_track_points(&mut self, key: Parameter) {

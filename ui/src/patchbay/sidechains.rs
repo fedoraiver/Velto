@@ -13,7 +13,7 @@ fn document_id(doc: &Document) -> Id {
     Id::new((&doc.file, doc.project.as_ref().map(|p| &p.id), doc.revision))
 }
 
-/// Share only the revision-matched metadata already used by Inspector.
+/// Share only the revision-matched metadata used by the send editor.
 /// Drawing a routing panel must never request a device or start a host.
 pub(crate) fn publish_inputs(ctx: &Context, doc: &Document, plugins: &Manager) {
     let inputs = doc
@@ -88,7 +88,7 @@ impl Inputs {
                     }
                     Some(_) => continue,
                 };
-                // Bus zero is the main input. Match Inspector's offline limits:
+                // Bus zero is the main input. Match the send editor's offline limits:
                 // one auxiliary input on an empty slot, up to three on VST3.
                 let limit = if instance.is_some() {
                     1 + AUX_INPUT_BUSES

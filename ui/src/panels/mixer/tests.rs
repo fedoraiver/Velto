@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::Theme;
 use velto_protocol::routing::Insert;
 
 struct Harness {
@@ -50,10 +51,14 @@ impl Harness {
                     ui,
                     &self.doc,
                     &self.status,
-                    false,
-                    &self.theme,
-                    1.,
-                    MusicOptions::default(),
+                    Controls {
+                        theme: &self.theme,
+                        options: Default::default(),
+                        sensitivity: 1.,
+                        zh: false,
+                    },
+                    &Manager::default(),
+                    |_| {},
                 );
             },
         );
@@ -75,6 +80,14 @@ impl Harness {
         };
         assert_eq!(self.frame(events(true)).1, None);
         self.frame(events(false)).1
+    }
+
+    fn label(&self, label: &str) -> Pos2 {
+        for _ in 0..3 {
+            assert_eq!(self.frame(vec![]).1, None);
+        }
+        locate(&self.frame(vec![]).0, |text, _| text == label)
+            .unwrap_or_else(|| panic!("Missing {label}"))
     }
 
     fn scroll(&self, pos: Pos2, delta: Vec2) -> FullOutput {
@@ -111,6 +124,74 @@ fn locate(output: &FullOutput, matches: impl Fn(&str, Pos2) -> bool) -> Option<P
 }
 
 #[test]
+fn mixer_switches_use_the_clicked_strip_even_when_a_different_track_is_selected() {
+    let h = Harness::new(vec2(375., 420.));
+    for (label, key) in [("M", "mute"), ("S", "solo")] {
+        let pos = h.label(label);
+        assert!(pos.x > h.theme.strip);
+        assert_eq!(
+            h.click(pos),
+            Some(json!({
+                "op":"set_parameter", "revision":3,
+                "address":format!("track:other:{key}"), "value":true,
+            }))
+        );
+    }
+}
+
+#[test]
+fn mixer_routing_editor_targets_its_strip_across_selection_and_revision_changes() {
+    let mut h = Harness::new(vec2(356., 490.));
+    let open = h.label("Sends and inserts");
+    assert!(open.x > h.theme.strip);
+    assert_eq!(h.click(open), None);
+    assert_eq!(h.click(h.label("Add send")), None);
+    assert_eq!(
+        h.click(h.label("Sidechain · keys:reserve")),
+        Some(json!({
+            "op":"edit_routing", "revision":3, "track":"other", "action":"add",
+            "kind":"send", "tap":"post", "target":"keys:reserve",
+        }))
+    );
+    h.doc.revision += 1;
+    h.status.track = None;
+    assert_eq!(
+        h.click(h.label("Add insert")),
+        Some(json!({
+            "op":"edit_routing", "revision":4, "track":"other", "action":"add", "kind":"insert",
+        }))
+    );
+    assert_eq!(h.click(h.label("Close")), None);
+    let frame = h.frame(vec![]).0;
+    assert!(locate(&frame, |text, _| text == "Add send").is_none());
+}
+
+#[test]
+fn mixer_bus_and_strip_edits_require_a_writable_project() {
+    for mode in ["online", "offline", "invalid"] {
+        let mut h = Harness::new(vec2(720., 490.));
+        h.online = mode != "offline";
+        h.status.track = None;
+        if mode == "invalid" {
+            h.doc.error = Some("Invalid source".into());
+        }
+        assert_eq!(
+            h.click(h.label("Add bus")),
+            (mode == "online").then(|| json!({
+                "op":"edit_track", "action":"add", "revision":3, "name":"Bus",
+            }))
+        );
+        assert_eq!(h.click(h.label("Sends and inserts")), None);
+        h.frame(vec![]);
+        let frame = h.frame(vec![]).0;
+        assert_eq!(
+            locate(&frame, |text, _| text == "Add insert").is_some(),
+            mode == "online"
+        );
+    }
+}
+
+#[test]
 fn mixer_output_uses_the_shared_edit_and_obeys_read_only_state() {
     for mode in ["online", "offline", "invalid"] {
         let mut harness = Harness::new(vec2(375., 540.));
@@ -144,13 +225,37 @@ fn mixer_output_uses_the_shared_edit_and_obeys_read_only_state() {
 }
 
 #[test]
+fn short_mixer_pins_ports_without_hiding_the_scrollable_channel_or_output() {
+    let h = Harness::new(vec2(375., 122.));
+    let cable = |frame: &FullOutput| {
+        frame
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::CubicBezier(curve) => Some(curve.points[0]),
+                _ => None,
+            })
+            .expect("Missing the selected track's cable")
+    };
+    let top = h.frame(vec![]).0;
+    let name = locate(&top, |text, _| text == "Keys").expect("Missing the first channel");
+    assert!(locate(&top, |text, _| text == "Stereo out").is_none());
+    let bottom = h.scroll(name, vec2(0., -600.));
+    assert!(locate(&bottom, |text, _| text == "Stereo out").is_some());
+    assert!((cable(&top).y - cable(&bottom).y).abs() < 2.);
+}
+
+#[test]
 fn mixer_routing_footer_stays_pinned_and_scrolls_with_its_channel() {
     let mut harness = Harness::new(vec2(375., 246.));
     let frame = harness.frame(vec![]).0;
-    let toggle = locate(&frame, |text, pos| pos.y < 25. && text.starts_with("Rout"))
-        .expect("Missing routing mode toggle");
-    assert_eq!(harness.click(toggle), None);
-    let frame = harness.frame(vec![]).0;
+    assert!(locate(&frame, |text, _| text == "Routing").is_none());
+    assert!(
+        frame
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::CubicBezier(_)))
+    );
     let master = |frame: &FullOutput| locate(frame, |text, _| text == "Stereo out");
     let track_name = |frame: &FullOutput| locate(frame, |text, _| text == "Keys");
     let initial = master(&frame).expect("Missing master output in the routing footer");

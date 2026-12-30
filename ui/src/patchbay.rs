@@ -73,7 +73,10 @@ impl<'a> View<'a> {
             surface,
             owner,
             snapshot,
-            mode: ui.data(|d| d.get_temp(owner)),
+            mode: ui.data(|d| d.get_temp(owner)).or(match surface {
+                Surface::Arrangement => None,
+                Surface::Mixer => Some(Mode::Output),
+            }),
             writable: ui.is_enabled() && project.is_some() && doc.error.is_none(),
             tracks: project
                 .into_iter()
@@ -94,20 +97,14 @@ impl<'a> View<'a> {
         self.mode.is_some()
     }
 
-    pub(crate) fn toggle(&mut self, ui: &mut Ui) {
-        if ui.layout().is_vertical() {
-            ui.horizontal(|ui| self.toolbar(ui));
-        } else {
-            self.toolbar(ui);
-        }
-    }
-
-    fn toolbar(&mut self, ui: &mut Ui) {
+    pub(crate) fn toolbar(&mut self, ui: &mut Ui) {
         let previous = self.mode;
-        let button = ui.add(Button::selectable(self.active(), tr(self.zh, "Routing")).small())
-            .on_hover_text(tr(self.zh, "Show connections for the selected track. Drag an output to an input to change the route."));
-        if button.clicked() {
-            self.mode = (!self.active()).then_some(Mode::Output);
+        if matches!(self.surface, Surface::Arrangement) {
+            let button = ui.add(Button::selectable(self.active(), tr(self.zh, "Routing")).small())
+                .on_hover_text(tr(self.zh, "Show connections for the selected track. Drag an output to an input to change the route."));
+            if button.clicked() {
+                self.mode = (!self.active()).then_some(Mode::Output);
+            }
         }
         if let Some(mode) = self.mode {
             let label = tr(self.zh, mode.label());

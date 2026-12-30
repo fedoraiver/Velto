@@ -40,7 +40,7 @@ fn toolbar(
     toggle.spacing_mut().item_spacing.x = 3.;
     toggle.spacing_mut().button_padding = vec2(3., 1.);
     toggle.spacing_mut().interact_size.y = 20.;
-    routes.toggle(&mut toggle);
+    routes.toolbar(&mut toggle);
     if title.width() >= 18. {
         let text = if title.width() >= 62. {
             format!("{}   {count}", tr(zh, "Tracks"))

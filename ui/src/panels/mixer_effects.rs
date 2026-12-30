@@ -2,6 +2,7 @@
 use super::*;
 use crate::plugins::placement::{self, Target};
 use velto_protocol::{
+    Project,
     plugins::{PluginCatalog, PluginDevice, PluginRole},
     routing::{Insert, MAX_INSERTS, Tap},
 };
@@ -235,7 +236,7 @@ impl Channel<'_> {
             if connected(self.project, self.track, slot) {
                 ui.weak(tr(
                     zh,
-                    "Disconnect sidechains and auxiliary sends in Inspector before removal.",
+                    "Disconnect sidechains and auxiliary sends in Mixer before removal.",
                 ));
             } else if ui.button(tr(zh, "Remove effect…")).clicked() {
                 ui.data_mut(|d| d.insert_temp(confirm, true));

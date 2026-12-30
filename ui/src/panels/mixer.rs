@@ -1,8 +1,9 @@
-use super::{color, mixer_effects, switches};
+use super::{color, mixer_effects, routing, switches};
 use crate::{
-    music_controls::{Controls, Number, Options as MusicOptions, ShapeKind},
+    music_controls::{Controls, Number, ShapeKind},
     patchbay::{Surface, View},
-    theme::{State, Theme},
+    plugins::Manager,
+    theme::State,
     tr,
     widgets::Control,
 };
@@ -20,26 +21,62 @@ pub(crate) fn mixer(
     ui: &mut Ui,
     doc: &Document,
     status: &Status,
-    zh: bool,
-    theme: &Theme,
-    sensitivity: f32,
-    options: MusicOptions,
+    controls: Controls<'_>,
+    plugins: &Manager,
+    automation_links: impl FnOnce(&mut Ui),
 ) -> Option<Value> {
     let project = doc.project.as_ref()?;
+    let zh = controls.zh;
     let mut routes = View::new(ui, doc, status, zh, Surface::Mixer);
-    routes.toggle(ui);
     let mixer = Mixer {
         doc,
         status,
         project,
-        controls: Controls {
-            theme,
-            options,
-            sensitivity,
-            zh,
-        },
+        controls,
+        plugins,
         effects_height: mixer_effects::height(ui, project),
     };
+    let mut command = None;
+    ui.horizontal(|ui| {
+        routes.toolbar(ui);
+        let writable = ui.is_enabled() && doc.error.is_none();
+        let tools = |ui: &mut Ui| {
+            let add = ui.push_id((&doc.file, &project.id, doc.revision), |ui| {
+                ui.add_enabled(writable, Button::new(tr(zh, "Add bus")).small())
+            });
+            if add.inner.clicked() {
+                command = Some(json!({
+                    "op":"edit_track", "action":"add", "revision":doc.revision, "name":tr(zh,"Bus")
+                }));
+                if egui::containers::menu::is_in_menu(ui) {
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if let Some(track) = project
+                .tracks
+                .iter()
+                .find(|t| Some(&t.id) == status.track.as_ref())
+            {
+                ui.push_id((&doc.file, &project.id, &track.id), |ui| {
+                    automation_links(ui);
+                });
+                let name = format!("{} · {}", track.name, track.id);
+                ui.add(Label::new(&name).truncate()).on_hover_text(name);
+            } else {
+                ui.weak(tr(zh, "Select a track"));
+            }
+        };
+        if ui.available_width() < ui.text_style_height(&TextStyle::Button) * 24. {
+            ui.menu_button("…", tools).response.on_hover_text(format!(
+                "{} · {}",
+                tr(zh, "Add bus"),
+                tr(zh, "Automation")
+            ));
+        } else {
+            tools(ui);
+        }
+    });
     ui.scope(|ui| {
         let scroll_style = ui.spacing().scroll;
         ui.spacing_mut().scroll.floating = false;
@@ -56,6 +93,7 @@ pub(crate) fn mixer(
             .inner
     })
     .inner
+    .or(command)
 }
 
 struct Mixer<'a> {
@@ -63,6 +101,7 @@ struct Mixer<'a> {
     status: &'a Status,
     project: &'a Project,
     controls: Controls<'a>,
+    plugins: &'a Manager,
     effects_height: f32,
 }
 
@@ -73,12 +112,19 @@ impl Mixer<'_> {
         let margin = (theme.padding + 1.).min(9.).round();
         let stride = theme.strip + gap;
         let width = self.project.tracks.len() as f32 * stride + theme.strip;
-        let port_height = if routes.active() { PORT_HEIGHT } else { 0. };
         let spacing = ui.spacing().item_spacing.y;
-        let footer_height = ui.spacing().interact_size.y
-            + 2. * (margin + theme.stroke.max(1.))
-            + port_height
-            + if routes.active() { spacing } else { 0. };
+        let row = ui.spacing().interact_size.y;
+        let stroke = theme.stroke.max(1.);
+        let full_height = row + 2. * (margin + stroke) + PORT_HEIGHT + spacing;
+        // When the pinned footer would hide the controls, only pin the ports.
+        // The output selector then scrolls with its fader.
+        let compact = viewport.height() < full_height + spacing + row;
+        let (port_height, footer_height) = if compact {
+            let height = (viewport.height() * 0.4).min(PORT_HEIGHT);
+            (height, height + 2. * stroke)
+        } else {
+            (PORT_HEIGHT, full_height)
+        };
         let body_height = (viewport.height() - footer_height - spacing).max(0.);
         let origin = ui.max_rect().min;
         let view = viewport.translate(origin.to_vec2());
@@ -124,6 +170,19 @@ impl Mixer<'_> {
                 ));
             let channel_width = theme.strip - 2. * (margin + stroke);
             let disabled = track.is_some() && self.doc.error.is_some();
+            let output = |ui: &mut Ui, routes: &mut View<'_>| {
+                if let Some(track) = track {
+                    routes.selector(ui, track, channel_width);
+                } else {
+                    ui.add_sized(
+                        vec2(channel_width, row),
+                        Label::new(
+                            RichText::new(tr(self.controls.zh, "Stereo out")).color(theme.muted),
+                        )
+                        .truncate(),
+                    );
+                }
+            };
             let mut channel = strip_ui(&mut body, key, left, origin.y, theme.strip, disabled);
             let peak = track.map_or(self.status.peaks, |_| {
                 self.status
@@ -139,26 +198,24 @@ impl Mixer<'_> {
                 if let Some(next) = self.channel(ui, track, lit, peak, bottom) {
                     command = Some(next);
                 }
+                if compact {
+                    output(ui, &mut routes);
+                }
             });
             content_height = content_height.max(channel.min_rect().bottom() - origin.y);
 
             let mut channel = strip_ui(&mut footer, key, left, footer_top, theme.strip, disabled);
+            let frame = if compact {
+                frame.inner_margin(Margin::symmetric(margin as i8, 0))
+            } else {
+                frame
+            };
             frame.show(&mut channel, |ui| {
                 ui.set_width(channel_width);
-                if routes.active() {
-                    let (_, rect) = ui.allocate_space(vec2(channel_width, PORT_HEIGHT));
-                    routes.ports(ui, track, rect);
-                }
-                if let Some(track) = track {
-                    routes.selector(ui, track, channel_width);
-                } else {
-                    ui.add_sized(
-                        vec2(channel_width, ui.spacing().interact_size.y),
-                        Label::new(
-                            RichText::new(tr(self.controls.zh, "Stereo out")).color(theme.muted),
-                        )
-                        .truncate(),
-                    );
+                let (_, rect) = ui.allocate_space(vec2(channel_width, port_height));
+                routes.ports(ui, track, rect);
+                if !compact {
+                    output(ui, &mut routes);
                 }
             });
         }
@@ -216,6 +273,11 @@ impl Mixer<'_> {
                     }
                 });
                 if let Some(next) =
+                    routing::channel(ui, self.doc, self.project, track, zh, self.plugins)
+                {
+                    command = Some(next);
+                }
+                if let Some(next) =
                     mixer_effects::strip(ui, self.doc, self.project, track, zh, self.effects_height)
                 {
                     command = Some(next);
@@ -226,7 +288,13 @@ impl Mixer<'_> {
                 )
             } else {
                 ui.strong(tr(zh, "Master"));
-                ui.add_space(ui.spacing().interact_size.y + 36. + theme.padding * 2.);
+                let switch_height = Control::new(theme, "M").size(ui).y;
+                ui.add_space(
+                    switch_height
+                        + 36.
+                        + ui.spacing().interact_size.y
+                        + 3. * ui.spacing().item_spacing.y,
+                );
                 ui.allocate_space(vec2(width, self.effects_height));
                 (Number::MasterGain, tr(zh, "Master gain (dB)"))
             };

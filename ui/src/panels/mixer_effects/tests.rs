@@ -1,5 +1,5 @@
 use super::*;
-use crate::music_controls::Options as MusicOptions;
+use crate::{music_controls::Controls, plugins::Manager};
 use velto_protocol::{plugins::PluginFormat, routing::SendRoute};
 
 fn fixture() -> Document {
@@ -42,10 +42,14 @@ fn frame(ctx: &Context, doc: &Document, events: Vec<Event>) -> (FullOutput, Opti
                 ui,
                 doc,
                 &Status::default(),
-                false,
-                &Theme::default(),
-                1.,
-                MusicOptions::default(),
+                Controls {
+                    theme: &Theme::default(),
+                    options: Default::default(),
+                    sensitivity: 1.,
+                    zh: false,
+                },
+                &Manager::default(),
+                |_| {},
             );
         },
     );

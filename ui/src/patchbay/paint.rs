@@ -7,7 +7,9 @@ fn wire(painter: &Painter, surface: Surface, mode: Mode, from: Pos2, to: Pos2, c
             [pos2(mid, from.y), pos2(mid, to.y)]
         }
         Surface::Mixer => {
-            let lift = ((to.x - from.x).abs() * 0.12 + 9.).min(22.);
+            let lift = ((to.x - from.x).abs() * 0.12 + 9.)
+                .min(22.)
+                .min(painter.clip_rect().height() * 0.55);
             [from - vec2(0., lift), to - vec2(0., lift)]
         }
     };

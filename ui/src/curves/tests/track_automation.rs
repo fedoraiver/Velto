@@ -34,12 +34,12 @@ fn legacy() -> Rig {
 }
 
 #[test]
-fn inspector_gain_link_focuses_the_existing_detached_curves_window() {
+fn mixer_gain_link_focuses_the_existing_detached_curves_window() {
     let mut r = legacy();
     r.ctx.set_embed_viewports(false);
     r.studio.desktop.workspace.apply(Op::Detach(Panel::Curves));
     r.studio.desktop.workspace.windows[0].pinned = true;
-    r.studio.focus = Some(Panel::Inspector);
+    r.studio.focus = Some(Panel::Mixer);
     let mut frame = |events| {
         let mut out = r.ctx.run_ui(
             RawInput {
@@ -49,18 +49,16 @@ fn inspector_gain_link_focuses_the_existing_detached_curves_window() {
             },
             |ui| {
                 let mut action = None;
-                r.studio.curves.automation_links(
-                    ui,
-                    false,
-                    &r.studio.desktop,
-                    &r.studio.extensions.hints,
-                    &mut action,
+                let doc = r.studio.doc.take().unwrap();
+                assert!(
+                    r.studio
+                        .panel(ui, Panel::Mixer, &doc, &mut action)
+                        .is_none()
                 );
                 if let Some(action) = action {
-                    let doc = r.studio.doc.take().unwrap();
                     assert!(r.studio.execute(action, &doc, ui.ctx()).is_none());
-                    r.studio.doc = Some(doc);
                 }
+                r.studio.doc = Some(doc);
             },
         );
         out.textures_delta.clear();

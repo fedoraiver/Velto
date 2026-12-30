@@ -7,7 +7,7 @@ use velto_protocol::{
     routing::{AUX_INPUT_BUSES, AUX_OUTPUT_BUSES, MAX_INSERT_FRAMES, MAX_INSERTS, MAX_SENDS, Tap},
 };
 
-pub(super) use crate::patchbay::routes::destinations;
+use crate::patchbay::routes::destinations;
 
 type Layout<'a> = &'a dyn Fn(&str) -> Option<(usize, usize)>;
 
@@ -46,7 +46,8 @@ fn target(
     );
     ComboBox::from_id_salt("send-target")
         .width(ui.available_width().max(64.))
-        .selected_text(label)
+        .selected_text(&label)
+        .truncate()
         .show_ui(ui, |ui| {
             for t in tracks {
                 let choices = std::iter::once((t.id.clone(), name(t))).chain(
@@ -71,7 +72,7 @@ fn target(
             }
         })
         .response
-        .on_hover_text(tr(zh, "Send destination"));
+        .on_hover_text(format!("{} · {label}", tr(zh, "Send destination")));
     result
 }
 
@@ -85,6 +86,7 @@ fn source(ui: &mut Ui, track: &Track, current: &Tap, zh: bool, layout: Layout<'_
     ComboBox::from_id_salt("send-source")
         .width(ui.available_width().max(64.))
         .selected_text(name(current))
+        .truncate()
         .show_ui(ui, |ui| {
             let outputs = track
                 .inserts
@@ -111,7 +113,7 @@ fn source(ui: &mut Ui, track: &Track, current: &Tap, zh: bool, layout: Layout<'_
     result
 }
 
-pub(super) fn inspector(
+pub(super) fn channel(
     ui: &mut Ui,
     doc: &Document,
     p: &Project,
@@ -120,26 +122,58 @@ pub(super) fn inspector(
     plugins: &crate::plugins::Manager,
 ) -> Option<Value> {
     let id = Id::new((
-        "routing",
+        "mixer-routing",
         &doc.file,
         &p.id,
         &track.id,
         ui.ctx().viewport_id(),
     ));
-    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-    if ui
-        .toggle_value(&mut open, tr(zh, "Sends and inserts"))
-        .changed()
-    {
-        ui.data_mut(|d| d.insert_temp(id, open));
-    }
-    if !open {
+    let title = tr(zh, "Sends and inserts");
+    let button = ui
+        .add_sized(
+            vec2(ui.available_width(), ui.spacing().interact_size.y),
+            Button::new(&title).truncate(),
+        )
+        .on_hover_text(&title);
+    if !button.enabled() || doc.error.is_some() {
+        ui.data_mut(|d| d.remove::<bool>(id));
         return None;
     }
-    ui.add_enabled_ui(doc.error.is_none(), |ui| {
-        editor(ui, doc, p, track, zh, &|id| plugins.buses(doc.revision, id))
-    })
-    .inner
+    if button.clicked() {
+        ui.data_mut(|d| d.insert_temp(id, true));
+    } else if !ui.data(|d| d.get_temp::<bool>(id)).unwrap_or_default() {
+        return None;
+    }
+    // Keep the editor on its source strip across revisions. A new revision
+    // invalidates pending gestures and menus without resetting the scroll.
+    let ctx = ui.ctx();
+    let modal = Modal::new(id).show(ctx, |ui| {
+        let room = ctx.content_rect().size();
+        ui.set_width((room.x - 40.).clamp(80., 360.));
+        ui.horizontal(|ui| {
+            if ui.small_button(tr(zh, "Close")).clicked() {
+                ui.close();
+            }
+            ui.add(Label::new(RichText::new(title).strong()).truncate());
+        });
+        let name = format!("{} · {}", track.name, track.id);
+        ui.add(Label::new(&name).truncate()).on_hover_text(name);
+        ScrollArea::vertical()
+            .max_height((room.y - 100.).clamp(36., 480.))
+            .min_scrolled_height(0.)
+            .show(ui, |ui| {
+                ui.push_id(doc.revision, |ui| {
+                    editor(ui, doc, p, track, zh, &|id| plugins.buses(doc.revision, id))
+                })
+                .inner
+            })
+            .inner
+    });
+    if modal.should_close() {
+        ui.data_mut(|d| d.remove::<bool>(id));
+        return None;
+    }
+    modal.inner
 }
 
 fn editor(
@@ -227,11 +261,6 @@ fn editor(
             }
         },
     );
-    if ui.small_button(text("Add bus")).clicked() {
-        request = Some(
-            json!({"op":"edit_track","action":"add","revision":doc.revision,"name":text("Bus")}),
-        );
-    }
     ui.separator();
     ui.small(text("Empty slots reserve latency and accept sidechains."));
     for (i, slot) in track.inserts.iter().enumerate() {
@@ -321,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn inspector_uses_public_edits_and_excludes_upstream_targets() {
+    fn mixer_editor_uses_public_edits_and_excludes_upstream_targets() {
         let track = |id: &str| {
             json!({
                 "id":id,"name":id,"sound":"sine","color":[10,20,30],"line":1,
