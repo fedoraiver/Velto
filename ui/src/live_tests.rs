@@ -133,6 +133,8 @@ fn recovery_menu_uses_snapshot_ids_and_keeps_unsaved_drafts() {
         ..Default::default()
     };
     studio.draft.dirty = true;
+    studio.desktop.titlebar =
+        serde_json::from_value(serde_json::json!({"compact_menu":false})).unwrap();
     let ctx = Context::default();
     assert!(click(&ctx, &mut studio, 0, "File").is_none());
     assert_eq!(
@@ -228,6 +230,8 @@ fn live_template_menu() {
     let id = project.id.clone();
     let source = doc.source.clone();
     let menu = |studio: &mut Studio, item| {
+        studio.desktop.titlebar =
+            serde_json::from_value(serde_json::json!({"compact_menu":false})).unwrap();
         assert!(click(&ctx, studio, port, "File").is_none());
         click(&ctx, studio, port, item)
     };

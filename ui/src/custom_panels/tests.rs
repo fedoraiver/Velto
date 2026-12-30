@@ -285,6 +285,7 @@ fn cursor_covers_every_panel_docked_maximized_and_detached() {
 fn create_configure_copy_and_delete_with_pointer_input() {
     let ctx = Context::default();
     let mut s = studio();
+    s.desktop.titlebar = serde_json::from_value(json!({"compact_menu":false})).unwrap();
     for label in [
         "View",
         "Manage panels",
@@ -439,6 +440,7 @@ fn menu_labels_update_after_rebinding_without_a_restart() {
     };
     assert!(frame(&ctx, &mut s, vec![original]).1.is_none());
     assert!(!s.desktop.workspace.visible(Panel::Piano));
+    s.desktop.titlebar = serde_json::from_value(json!({"compact_menu":false})).unwrap();
     assert!(click(&ctx, &mut s, "View").is_none());
     locate(&ctx, &mut s, "ctrl+k ctrl+j");
     s.desktop.keys[0].key = "ctrl+u".into();
@@ -703,6 +705,7 @@ fn plugin_picker_persists_the_exact_source_and_never_grants_writes() {
     track.inserts.push(serde_json::from_value(json!({
         "id":"slot","latency_frames":0,"device":{"instance_id":"fx","format":"vst3","class_id":"demo","bypassed":false}
     })).unwrap());
+    s.desktop.titlebar = serde_json::from_value(json!({"compact_menu":false})).unwrap();
     for label in [
         "View",
         "Manage panels",
@@ -762,6 +765,7 @@ fn plugin_picker_persists_the_exact_source_and_never_grants_writes() {
 fn choose_a_track_parameter_in_the_panel_editor() {
     let ctx = Context::default();
     let mut s = track_studio();
+    s.desktop.titlebar = serde_json::from_value(json!({"compact_menu":false})).unwrap();
     for label in [
         "View",
         "Manage panels",

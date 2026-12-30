@@ -124,7 +124,7 @@ fn docked(size: Vec2, dpi: f32, zh: bool, name: &str, pixels: &Option<Pixels>) -
     let frame = h.frame(vec![request(id, Action::Focus)], true);
     assert!(frame.command.is_none());
     assert_eq!(tree(&frame.output).focus, id);
-    let mut labels = vec![tr(zh, "File"), tr(zh, "Arrangement"), caption];
+    let mut labels = vec![tr(zh, "Menu"), tr(zh, "Arrangement"), caption];
     if pixels.is_some() {
         labels.extend(["Settings", "Inspector", "Browser"].map(|key| tr(zh, key)));
     }

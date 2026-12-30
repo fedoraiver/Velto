@@ -417,6 +417,7 @@ fn editor_persists_styles_and_read_only_bindings_without_installing_shortcuts() 
     s.desktop.keys.clear();
     s.desktop.layers.clear();
     s.state.track_peaks = vec![[0.2, 0.05]];
+    s.desktop.titlebar = serde_json::from_value(json!({"compact_menu":false})).unwrap();
     for label in [
         "View",
         "Manage panels",
