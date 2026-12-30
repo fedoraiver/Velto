@@ -236,7 +236,7 @@ Before confirming a replacement from the catalog in Browser, a track header, Mix
 
 **Only start plug-ins you trust.** On Windows x64, double-click an occupied instrument or effect button or a device name in Inspector to open or focus its [plug-in wrapper](plugin-wrapper.md). This factory `plugin.open_editor` gesture can start a stopped device. By default, placing a plug-in with a verified fingerprint from the local catalog requests startup and opens its editor. Change these options in **Settings → Plug-ins**.
 
-Drag the loading window by its title to position the floating wrapper. Closing it cancels only the opening request. Placement and background startup can still finish. In a floating **Native** view, drag a corner to change the requested zoom or an edge to resize the viewport. VST2 controls its own editor size.
+Drag the loading window by its title to position the floating wrapper. Closing it cancels only the opening request. Placement and background startup can still finish. In a floating **Native** view, drag a corner to change the requested zoom or an edge to resize the viewport. VST2 controls its own editor size. The editor image shares the wrapper layer. You can move Settings over one corner and keep the rest visible. For vendor popups or input that needs native focus, choose **External**.
 
 For VST2, CLAP and edits a VST3 plug-in does not report, use **Presets → Save plug-in state** when supported. Check that the new state appears in [project history](plugin-history.md) before stopping the host. Save the package separately.
 

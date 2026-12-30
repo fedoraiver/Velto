@@ -158,7 +158,7 @@ fn stroke(key: &str, physical: bool) -> Option<u32> {
     Some((modifiers << 10) | code)
 }
 
-fn virtual_key(name: &str) -> Option<u32> {
+pub(crate) fn virtual_key(name: &str) -> Option<u32> {
     Some(match name {
         "backspace" => 0x08,
         "tab" => 0x09,

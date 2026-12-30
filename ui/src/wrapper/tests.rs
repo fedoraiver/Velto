@@ -10,6 +10,11 @@ fn area(x: i32) -> EditorSurface {
         scroll_x: 0,
         scroll_y: 0,
         occlusions: Default::default(),
+        stream: Some(velto_protocol::editor_surface::EditorStream {
+            nonce: [7; 16],
+            width: 640,
+            height: 480,
+        }),
         scale: 1.0,
     }
 }

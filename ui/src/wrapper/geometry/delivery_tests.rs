@@ -12,6 +12,11 @@ fn visible(x: i32) -> EditorSurface {
         width: 300,
         height: 220,
         visible: true,
+        stream: Some(velto_protocol::editor_surface::EditorStream {
+            nonce: [7; 16],
+            width: 640,
+            height: 480,
+        }),
         ..HIDDEN
     }
 }

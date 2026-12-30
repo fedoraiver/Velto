@@ -524,7 +524,7 @@ Use `brush` to combine a stroke with the input. With `set_link`, two lanes can s
 
 ### Find and open a plug-in
 
-On Windows x64, use **Settings → Plug-ins** to check [search folders and scan results](plugin-discovery.md). Choose an instrument from a track header or an effect from its Mixer strip. Only start plug-ins you trust. With factory bindings, double-click the occupied slot to open the [plug-in wrapper](plugin-wrapper.md). Check **Inspector → Plug-in devices** for the instance and see [host groups and diagnostics](plugin-host.md) if startup fails.
+On Windows x64, use **Settings → Plug-ins** to check [search folders and scan results](plugin-discovery.md). Choose an instrument from a track header or an effect from its Mixer strip. Only start plug-ins you trust. With factory bindings, double-click the occupied slot to open the [plug-in wrapper](plugin-wrapper.md). Check **Inspector → Plug-in devices** for the instance and see [host groups and diagnostics](plugin-host.md) if startup fails. The embedded view composites the editor as a texture. Choose **External** if capture or interaction fails.
 
 ### Share one instrument across tracks
 

@@ -63,6 +63,103 @@ pub(super) fn plan(surface: EditorSurface, same_frame: bool, owner: Option<&WIND
     }
 }
 
+/// A rack admits at most 16 instances. Allow one full set of retiring
+/// sessions while a resize replaces them. A stuck driver must keep its
+/// permit until the thread actually exits.
+static THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(super) struct CapturePermit(());
+impl CapturePermit {
+    pub(super) fn acquire() -> Option<Self> {
+        use std::sync::atomic::Ordering::Relaxed;
+        THREADS
+            .try_update(Relaxed, Relaxed, |count| (count < 32).then_some(count + 1))
+            .ok()?;
+        Some(Self(()))
+    }
+}
+impl Drop for CapturePermit {
+    fn drop(&mut self) {
+        THREADS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Static editors need not emit duplicate frames. A capture that never
+/// starts, or stops advancing through repeated interactions, cannot be trusted
+/// to show the result of a gesture. Time spent on hidden tabs does not count.
+#[derive(Default)]
+pub(super) struct FrameWatch {
+    last: u64,
+    waiting: Option<std::time::Instant>,
+    repeated: bool,
+}
+
+impl FrameWatch {
+    pub(super) fn responsive(
+        &mut self,
+        now: std::time::Instant,
+        sequence: u64,
+        interacting: bool,
+    ) -> bool {
+        if self.last != sequence {
+            self.last = sequence;
+            self.waiting = None;
+            self.repeated = false;
+        }
+        if sequence == 0 || interacting {
+            if sequence != 0
+                && !self.repeated
+                && self
+                    .waiting
+                    .is_some_and(|t| now.duration_since(t) >= std::time::Duration::from_secs(3))
+            {
+                self.waiting = None;
+            }
+            self.repeated |= self.waiting.is_some();
+            self.waiting.get_or_insert(now);
+        }
+        self.waiting.is_none_or(|since| {
+            (sequence != 0 && !self.repeated)
+                || now.duration_since(since) < std::time::Duration::from_secs(3)
+        })
+    }
+}
+
+/// The transport carries semantic events only. A captured pointer may
+/// leave the client, but a new gesture must begin inside its own editor.
+pub(super) fn accepts(
+    event: velto_local::editor::Input,
+    [w, h]: [u32; 2],
+    held: bool,
+    focused: bool,
+) -> bool {
+    use velto_local::editor::Input;
+    let Input {
+        kind,
+        code,
+        modifiers,
+        x,
+        y,
+    } = event;
+    if modifiers & !7 != 0 {
+        return false;
+    }
+    let inside = (x as u32) < w && (y as u32) < h;
+    match kind {
+        Input::LEAVE => true,
+        Input::MODIFIERS => focused && code == 0,
+        Input::MOVE => inside || held,
+        Input::UP => held && code <= 2,
+        Input::DOWN | Input::DOUBLE => inside && code <= 2,
+        Input::WHEEL | Input::HORIZONTAL => inside && code != 0,
+        Input::CHAR => focused && code >= 32,
+        Input::KEY_DOWN | Input::KEY_UP => {
+            focused
+                && matches!(code,8|9|13|27|32..=40|45..=46|48..=57|65..=90|112..=135|186..=192|219..=222)
+        }
+        _ => false,
+    }
+}
+
 /// Cache refusals too. A move or scroll must not retry a plug-in callback
 /// on every UI pump. Hiding a tab keeps the last visible request intact.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -90,40 +187,82 @@ impl Negotiation {
     }
 }
 
-/// The popup keeps its actual size. Align the selected part of its client
-/// with the viewport and use the same bounds for painting and hit testing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Viewport {
-    pub origin: (i32, i32),
-    pub clip: (i32, i32, i32, i32),
-}
-
-pub(super) fn viewport(
-    surface: EditorSurface,
-    client: (i32, i32),
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-) -> Option<Viewport> {
-    if client.0 <= 0 || client.1 <= 0 || width <= 0 || height <= 0 {
-        return None;
-    }
-    let width = width.min(client.0);
-    let height = height.min(client.1);
-    // A delayed scroll may refer to the previous zoom or a larger client.
-    let left = (surface.scroll_x as i32).min(client.0 - width);
-    let top = (surface.scroll_y as i32).min(client.1 - height);
-    Some(Viewport {
-        origin: (x.checked_sub(left)?, y.checked_sub(top)?),
-        clip: (left, top, left + width, top + height),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use windows_sys::Win32::Foundation::RECT;
+
+    #[test]
+    fn texture_watch_distinguishes_static_clients_from_a_stalled_capture() {
+        use std::time::{Duration, Instant};
+        let mut watch = FrameWatch::default();
+        let t = Instant::now();
+        let later = t + Duration::from_secs(4);
+        assert!(watch.responsive(t, 0, false));
+        assert!(!watch.responsive(later, 0, false));
+        assert!(watch.responsive(later, 1, false));
+        assert!(watch.responsive(later, 1, true));
+        let idle = later + Duration::from_secs(90);
+        assert!(watch.responsive(idle, 1, false));
+        assert!(watch.responsive(idle, 1, true));
+        assert!(watch.responsive(idle, 2, true));
+        assert!(watch.responsive(idle, 2, true));
+        assert!(!watch.responsive(idle + Duration::from_secs(3), 2, false));
+        assert!(watch.responsive(idle + Duration::from_secs(3), 3, false));
+    }
+
+    #[test]
+    fn texture_input_never_starts_outside_or_accepts_arbitrary_messages() {
+        use velto_local::editor::Input;
+        let size = [800, 600];
+        let press = Input {
+            kind: Input::DOWN,
+            code: 0,
+            x: 799,
+            y: 599,
+            modifiers: Input::CTRL,
+        };
+        assert!(accepts(press, size, false, false));
+        for p in [Input { x: 800, ..press }, Input { y: -1, ..press }] {
+            assert!(!accepts(p, size, true, true));
+            for kind in [Input::MOVE, Input::UP] {
+                assert!(accepts(Input { kind, ..p }, size, true, false));
+                assert!(!accepts(Input { kind, ..p }, size, false, true));
+            }
+        }
+        for kind in [Input::KEY_DOWN, Input::KEY_UP, Input::CHAR] {
+            let key = Input {
+                kind,
+                code: 65,
+                ..press
+            };
+            assert!(!accepts(key, size, false, false));
+            assert!(accepts(key, size, false, true));
+        }
+        for malformed in [
+            Input { kind: 255, ..press },
+            Input { code: 255, ..press },
+            Input {
+                kind: Input::KEY_DOWN,
+                code: 65535,
+                ..press
+            },
+            Input {
+                modifiers: 128,
+                ..press
+            },
+        ] {
+            assert!(!accepts(malformed, size, true, true));
+        }
+    }
+
+    #[test]
+    fn texture_retiring_sessions_hold_a_bounded_per_worker_budget() {
+        let mut permits: Vec<_> = (0..32).map(|_| CapturePermit::acquire().unwrap()).collect();
+        assert!(CapturePermit::acquire().is_none());
+        permits.pop();
+        assert!(CapturePermit::acquire().is_some());
+    }
 
     fn studio_window() -> WINDOWINFO {
         WINDOWINFO {
@@ -148,6 +287,7 @@ mod tests {
             scroll_x: 0,
             scroll_y: 0,
             occlusions: Default::default(),
+            stream: None,
             scale: 1.5,
         }
     }
@@ -174,23 +314,6 @@ mod tests {
             last = Some(actual);
         }
         assert_eq!(calls, [(144, 1.25), (192, 1.25), (192, 0.75), (96, 1.0)]);
-    }
-
-    #[test]
-    fn scrolling_moves_the_full_popup_and_clips_in_client_pixels() {
-        let s = EditorSurface {
-            scroll_x: 500,
-            scroll_y: 150,
-            ..surface()
-        };
-        let visible = viewport(s, (1252, 730), -1400, 115, 600, 500).unwrap();
-        assert_eq!(visible.origin, (-1900, -35));
-        assert_eq!(visible.clip, (500, 150, 1100, 650));
-        let smaller = viewport(s, (700, 420), -1400, 115, 600, 500).unwrap();
-        assert_eq!(smaller.origin, (-1500, 115));
-        assert_eq!(smaller.clip, (100, 0, 700, 420));
-        assert!(viewport(s, (700, 420), i32::MIN, 0, 600, 500).is_none());
-        assert!(viewport(s, (0, 420), 0, 0, 600, 500).is_none());
     }
 
     #[test]

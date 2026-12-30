@@ -91,6 +91,25 @@ impl<'de> Deserialize<'de> for Occlusions {
     }
 }
 
+/// A fresh, desktop-created local section. Never persisted or sent to other clients.
+/// The nonce identifies exactly one editor lifetime and one client size.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditorStream {
+    pub nonce: [u8; 16],
+    pub width: u32,
+    pub height: u32,
+}
+
+impl EditorStream {
+    pub fn valid(self) -> bool {
+        self.nonce != [0; 16]
+            && (1..=MAX_CLIENT).contains(&self.width)
+            && (1..=MAX_CLIENT).contains(&self.height)
+            && self.width * self.height <= 16 * 1024 * 1024
+    }
+}
+
 /// Coordinates and sizes are physical pixels relative to the main client area.
 /// A hidden surface keeps the view alive. A null surface restores its own frame.
 #[derive(Debug, Copy, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -108,20 +127,28 @@ pub struct EditorSurface {
     pub scroll_y: u32,
     /// Wrapper zoom factor. The rectangle already includes desktop DPI scaling.
     pub scale: f32,
-    /// Exclude these rectangles inside the visible surface from painting and input.
+    /// Exclude these rectangles from input. The desktop composites its own layers.
     #[serde(default, skip_serializing_if = "Occlusions::is_empty")]
     #[schemars(with = "Vec<Occlusion>", length(max = MAX_OCCLUSIONS))]
     pub occlusions: Occlusions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<EditorStream>,
 }
 
 impl EditorSurface {
+    /// Only the final desktop pass can bind a visible slot to its private mailbox.
+    pub fn ready_for_worker(&self) -> bool {
+        self.is_valid() && (!self.visible || self.stream.is_some())
+    }
+
     /// Bound the complete rectangle before converting it to native coordinates.
     /// The worker also clips it against the live desktop client area.
     pub fn is_valid(&self) -> bool {
         let fits = |origin: i32, size: u32| {
             origin >= 0 && i64::from(origin) + i64::from(size) <= i64::from(u16::MAX)
         };
-        fits(self.x, self.width)
+        self.stream.is_none_or(EditorStream::valid)
+            && fits(self.x, self.width)
             && fits(self.y, self.height)
             && self.scroll_x <= MAX_CLIENT
             && self.scroll_y <= MAX_CLIENT
@@ -192,6 +219,48 @@ impl EditorMetrics {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn texture_stream_requires_a_nonzero_nonce_and_a_bounded_client() {
+        let good = EditorStream {
+            nonce: [1; 16],
+            width: 3840,
+            height: 2160,
+        };
+        let surface = EditorSurface {
+            stream: Some(good),
+            ..covered()
+        };
+        assert!(surface.ready_for_worker());
+        assert!(!covered().ready_for_worker());
+        assert_eq!(
+            serde_json::from_value::<EditorSurface>(json!(surface)).unwrap(),
+            surface
+        );
+        for bad in [
+            EditorStream {
+                nonce: [0; 16],
+                ..good
+            },
+            EditorStream { width: 0, ..good },
+            EditorStream {
+                height: u32::MAX,
+                ..good
+            },
+            EditorStream {
+                width: 8192,
+                ..good
+            },
+        ] {
+            assert!(
+                !EditorSurface {
+                    stream: Some(bad),
+                    ..surface
+                }
+                .is_valid()
+            );
+        }
+    }
 
     fn covered() -> EditorSurface {
         serde_json::from_value(json!({
@@ -281,6 +350,7 @@ mod tests {
         assert!(holes((40, 10, 40, 80)).is_empty());
         let clear = EditorSurface {
             occlusions: Occlusions::EMPTY,
+            stream: None,
             ..surface
         };
         assert_ne!(clear, surface);
@@ -310,6 +380,7 @@ mod tests {
             scroll_y: 49,
             scale: 1.5,
             occlusions: Occlusions::EMPTY,
+            stream: None,
         };
         let mut value = serde_json::to_value(surface).unwrap();
         assert_eq!(
@@ -380,6 +451,7 @@ mod tests {
             scroll_y: 0,
             scale: 1.0,
             occlusions: Occlusions::EMPTY,
+            stream: None,
         };
         assert!(surface.is_valid());
         surface.visible = true;

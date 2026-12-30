@@ -65,7 +65,7 @@ impl Slot {
         if !approved || !info.editor_supported || !info.editor_open {
             return Err("An approved open plugin editor is required".into());
         }
-        if request.desktop.pid == 0 || request.surface.is_some_and(|s| !s.is_valid()) {
+        if request.desktop.pid == 0 || request.surface.is_some_and(|s| !s.ready_for_worker()) {
             return Err("Invalid plugin editor surface".into());
         }
         if self
@@ -236,6 +236,11 @@ mod tests {
                 scroll_x: 0,
                 scroll_y: 0,
                 occlusions: Default::default(),
+                stream: Some(velto_protocol::editor_surface::EditorStream {
+                    nonce: [1; 16],
+                    width: 800,
+                    height: 600,
+                }),
                 scale: 1.0,
             }),
         }
@@ -251,6 +256,10 @@ mod tests {
         assert!(slot.queue(request(true), true, &info).is_err());
         info.editor_open = true;
         assert!(slot.queue(request(true), false, &info).is_err());
+        assert!(slot.pending.is_none());
+        let mut unbound = request(true);
+        unbound.surface.as_mut().unwrap().stream = None;
+        assert!(slot.queue(unbound, true, &info).is_err());
         assert!(slot.pending.is_none());
         slot.queue(request(true), true, &info).unwrap();
         slot.queue(request(false), true, &info).unwrap();

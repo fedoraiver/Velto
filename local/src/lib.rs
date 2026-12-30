@@ -4,6 +4,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod editor;
 pub mod project_lock;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod user_data;

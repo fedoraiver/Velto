@@ -485,7 +485,7 @@ impl Rack {
         if !fixture.info.editor_open
             || !fixture.info.editor_supported
             || desktop_pid == 0
-            || surface.is_some_and(|s| !s.is_valid())
+            || surface.is_some_and(|s| !s.ready_for_worker())
         {
             return Err("Invalid fixture editor placement".into());
         }

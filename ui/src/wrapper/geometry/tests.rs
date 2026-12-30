@@ -72,6 +72,7 @@ fn client_pixels_ignore_monitor_origin_and_native_focus_transfer() {
                 visible: true,
                 scale: 1.25,
                 occlusions: Occlusions::EMPTY,
+                stream: None,
             }
         );
     }
@@ -99,7 +100,7 @@ fn clips_to_both_the_ui_and_client_and_rejects_invalid_slots() {
 }
 
 #[test]
-fn late_narrow_floating_panel_blocks_only_the_intersected_instance() {
+fn late_narrow_floating_panel_keeps_both_textures_and_excludes_only_its_input() {
     let ctx = Context::default();
     let result = pass(&ctx, input(), |g, ui| {
         g.register(ui, "first", slot(), 1.);
@@ -107,7 +108,9 @@ fn late_narrow_floating_panel_blocks_only_the_intersected_instance() {
         let strip = Rect::from_min_max(pos2(76., 71.), pos2(200., 73.));
         floating(&ctx, "panel", strip, false, |_| {});
     });
-    assert_eq!(result["first"], HIDDEN);
+    assert!(result["first"].visible);
+    assert_eq!(result["first"].occlusions.as_slice().len(), 1);
+    assert!(result["second"].occlusions.is_empty());
     assert!(result["second"].visible);
     // A retained hit-test area no longer paints over the editor.
     let draw = |g: &mut Geometry, ui: &mut Ui| g.register(ui, "first", slot(), 1.);
@@ -216,14 +219,14 @@ fn overlapping_wrappers_follow_layer_order_and_ignore_their_own_frames() {
     };
     pass(&ctx, input(), draw);
     let result = pass(&ctx, input(), draw);
-    assert_eq!(result["back"], HIDDEN);
+    assert!(result["back"].visible && !result["back"].occlusions.is_empty());
     assert!(result["front"].visible);
     let raised = pass(&ctx, input(), |g, ui| {
         raise(&ctx, LayerId::new(Order::Background, Id::new("back")));
         draw(g, ui);
     });
     assert!(raised["back"].visible);
-    assert_eq!(raised["front"], HIDDEN);
+    assert!(raised["front"].visible && !raised["front"].occlusions.is_empty());
     assert_eq!(pass(&ctx, input(), draw), raised);
 }
 
@@ -282,6 +285,7 @@ fn measured_menu_clips_only_the_covered_editor_and_cannot_mask_a_modal() {
             assert_eq!(
                 EditorSurface {
                     occlusions: Occlusions::EMPTY,
+                    stream: None,
                     ..covered
                 },
                 clear["fx"]
@@ -358,7 +362,6 @@ fn fractional_menu_edges_round_outwards_inside_scrolled_and_transformed_slots() 
     let slot = Slot {
         instance: "fx".into(),
         layer,
-        dock: None,
         origin: pos2(-10., -12.),
         rect: Rect::from_min_max(pos2(20.25, 40.25), pos2(200.75, 160.75)),
         scale: 1.25,
@@ -412,9 +415,9 @@ fn fractional_menu_edges_round_outwards_inside_scrolled_and_transformed_slots() 
         s.client_occlusions((45, 78, 315, 258)).collect::<Vec<_>>(),
         [(45, 78, 102, 133), (100, 116, 315, 258)]
     );
-    // A higher non-menu area still blocks the whole editor.
+    // Ordinary panels and menus use the same input exclusion geometry.
     areas[2].menu = false;
-    assert!(slot.surface(&areas, client, 1.5).is_none());
+    assert_eq!(slot.surface(&areas, client, 1.5), Some(s));
     areas.truncate(1);
     for _ in 0..velto_protocol::editor_surface::MAX_OCCLUSIONS {
         areas.push(menu(Rect::from_min_size(pos2(40., 45.), vec2(10., 10.))));
@@ -425,7 +428,7 @@ fn fractional_menu_edges_round_outwards_inside_scrolled_and_transformed_slots() 
 }
 
 #[test]
-fn docked_control_drag_does_not_turn_every_root_drag_into_a_wrapper_drag() {
+fn texture_keeps_updating_during_unrelated_workspace_and_docked_drags() {
     let ctx = Context::default();
     let control = Id::new("toolbar-drag");
     let desktop = Id::new("workspace-drag");
@@ -448,12 +451,12 @@ fn docked_control_drag_does_not_turn_every_root_drag_into_a_wrapper_drag() {
             );
             ctx.set_dragged_id(id);
         });
-        assert_eq!(result["fx"].visible, id == control);
+        assert!(result["fx"].visible);
     }
 }
 
 #[test]
-fn desktop_popups_modals_and_drags_block_in_the_opening_pass() {
+fn desktop_popups_and_modals_block_input_but_unrelated_drags_do_not() {
     for action in ["popup", "modal", "drag"] {
         let ctx = Context::default();
         let result = pass(&ctx, input(), |g, ui| {
@@ -467,7 +470,7 @@ fn desktop_popups_modals_and_drags_block_in_the_opening_pass() {
                 _ => ctx.set_dragged_id(id),
             }
         });
-        assert_eq!(result["fx"], HIDDEN, "{action}");
+        assert_eq!(result["fx"].visible, action == "drag", "{action}");
     }
 }
 

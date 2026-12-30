@@ -70,7 +70,14 @@ impl Rig {
                     });
                     let fit = NativeFit::measure(ui, metrics, zoom);
                     if ui.is_enabled() && ui.is_visible() {
-                        crate::wrapper::native::show(ui, &mut geometry, id, zoom, fit);
+                        crate::wrapper::native::show(
+                            ui,
+                            &mut geometry,
+                            id,
+                            zoom,
+                            fit,
+                            |_, _, _| {},
+                        );
                     }
                     Some(fit)
                 },

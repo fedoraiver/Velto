@@ -25,20 +25,28 @@ pub(super) fn hint(metrics: Option<EditorMetrics>, scale: f32) -> Option<&'stati
     }
 }
 
-pub(super) fn show(ui: &mut Ui, geometry: &mut Geometry, id: &str, scale: f32, fit: NativeFit) {
+pub(super) fn show(
+    ui: &mut Ui,
+    geometry: &mut Geometry,
+    id: &str,
+    scale: f32,
+    fit: NativeFit,
+    mut paint: impl FnMut(&mut Ui, egui::Rect, &egui::Response),
+) {
     let available = ui.available_rect_before_wrap();
     if !available.is_positive() {
         return;
     }
     let size = fit.client();
     let mut register = |ui: &mut Ui| {
-        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        paint(ui, rect, &response);
         geometry.register(ui, id, rect, scale);
     };
     if size.x <= available.width() && size.y <= available.height() {
         register(ui);
     } else {
-        // A floating bar would be behind the native popup and unreachable.
+        // Keep scrollbar hit targets outside the captured client.
         ui.spacing_mut().scroll.floating = false;
         ScrollArea::both()
             .id_salt(("native-editor", id))
@@ -87,7 +95,7 @@ mod tests {
                     scale_status: ScaleStatus::Unsupported,
                 };
                 let fit = NativeFit::measure(ui, m, 1.25);
-                show(ui, &mut geometry, "fx", 1.25, fit);
+                show(ui, &mut geometry, "fx", 1.25, fit, |_, _, _| {});
                 last = geometry.finish(&ctx).remove("fx");
             })
             .drop_without_applying_deltas();

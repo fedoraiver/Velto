@@ -367,7 +367,7 @@ impl Controls {
                     ui.visuals().warn_fg_color,
                     tr(zh, "The editor needs a separate window."),
                 )
-                .on_hover_text(message);
+                .on_hover_text(tr(zh, message));
             } else if row["editor_supported"] == false {
                 ui.weak(tr(zh, "No native editor. Use the parameter controls."));
             }

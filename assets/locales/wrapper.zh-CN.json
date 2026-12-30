@@ -1,4 +1,6 @@
 {
+  "The plugin editor could not be positioned in the desktop.": "无法在工作室内显示插件编辑器，请改用独立窗口。",
+  "Editor capture unavailable. Use the separate editor window.": "无法获取编辑器画面，请使用独立编辑器窗口。",
   "The editor needs a separate window.": "此编辑器需要独立窗口。",
   "No native editor. Use the parameter controls.": "没有原生编辑器，请使用参数控件。",
   "Editor placement failed": "编辑器定位失败"

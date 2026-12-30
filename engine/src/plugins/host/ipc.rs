@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u32 = 14;
+const VERSION: u32 = 15;
 const LIMIT: usize = 1024 * 1024;
 // Module initialization and construction of the native view can each start
 // an entire sampler. Keep the normal control deadline for a responsive rack.
@@ -98,7 +98,9 @@ fn valid_placements(updates: &[Update], count: usize) -> bool {
         && updates.iter().all(|update| {
             update.index < count
                 && update.desktop_pid != 0
-                && update.surface.is_none_or(|surface| surface.is_valid())
+                && update
+                    .surface
+                    .is_none_or(|surface| surface.ready_for_worker())
         })
 }
 

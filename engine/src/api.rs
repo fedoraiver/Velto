@@ -520,7 +520,7 @@ pub enum Command {
         embed_ticket: Option<u64>,
     },
     #[schemars(
-        description = "Only the verified desktop can place an approved open editor. Supply a client rectangle in physical pixels, visibility, scale and at most eight optional occlusions in physical client pixels (left/top inclusive, right/bottom exclusive), or null to restore the separate window. A pending result acknowledges queuing only. No project edit."
+        description = "Only the verified desktop can place an approved open editor. For a visible texture supply a fresh desktop-owned stream per editor size and lifetime. Supply a client rectangle in physical pixels, visibility, scale and at most eight optional input exclusions in physical client pixels (left/top inclusive, right/bottom exclusive), or null to restore the separate window. A pending result acknowledges queuing only. No project edit."
     )]
     PlacePluginEditor {
         revision: u64,

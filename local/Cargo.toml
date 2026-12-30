@@ -8,7 +8,7 @@ publish.workspace = true
 sha2 = "0.10"
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Memory", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -1,7 +1,11 @@
 //! One ordered rack per process. A mixed chain shares the same mapping,
 // generation, approval, control thread and failure boundary.
+#[path = "capture.rs"]
+mod capture;
 #[path = "placement.rs"]
 mod placement;
+#[path = "relay.rs"]
+mod relay;
 #[path = "surface.rs"]
 mod surface;
 
@@ -219,8 +223,14 @@ impl Rack {
         if action == "close" {
             // The frame and its region are destroyed together.
             *placement = placement::Placement::default();
-        } else if action == "focus" && placement.hidden() {
-            return false;
+        } else if action == "focus" {
+            if placement.hidden() {
+                return false;
+            }
+            // Keyboard focus stays in the texture widget, never the cloaked frame.
+            if placement.attached().is_some() {
+                return true;
+            }
         }
         instance.editor(action)
     }

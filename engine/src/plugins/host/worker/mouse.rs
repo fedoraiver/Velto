@@ -10,7 +10,19 @@ use windows_sys::Win32::{
 
 thread_local! {
     static FRAME: Cell<HWND> = const { Cell::new(null_mut()) };
+    static RELAY_HELD: Cell<bool> = const { Cell::new(false) };
     static POINTER: Cell<Pointer> = Cell::default();
+}
+
+/// Synchronous child messages bypass WH_MOUSE. Only the selected instrument
+/// frame may renew the existing bounded activity signal.
+pub(super) fn relay(frame: HWND, down: bool) {
+    if !frame.is_null() && FRAME.get() == frame {
+        let mut pointer = POINTER.get();
+        pointer.button(Instant::now(), true, down);
+        POINTER.set(pointer);
+        RELAY_HELD.set(down);
+    }
 }
 
 fn belongs_to(frame: HWND, window: HWND) -> bool {
@@ -59,6 +71,7 @@ impl Observer {
             return;
         }
         POINTER.set(Pointer::default());
+        RELAY_HELD.set(false);
         // SAFETY: observe only this worker's own window thread. Failure
         // disables preview for this view and never blocks vendor input.
         unsafe {
@@ -75,17 +88,18 @@ impl Observer {
 
     pub(super) fn poll(&self) -> EditorActivity {
         let mut pointer = POINTER.get();
-        let captured = pointer.held() && {
-            let mut gui = GUITHREADINFO {
-                cbSize: size_of::<GUITHREADINFO>() as u32,
-                ..Default::default()
+        let captured = RELAY_HELD.get()
+            || pointer.held() && {
+                let mut gui = GUITHREADINFO {
+                    cbSize: size_of::<GUITHREADINFO>() as u32,
+                    ..Default::default()
+                };
+                // SAFETY: query capture on this UI thread only, with a sized buffer.
+                unsafe {
+                    GetGUIThreadInfo(GetCurrentThreadId(), &mut gui) != 0
+                        && belongs_to(FRAME.get(), gui.hwndCapture)
+                }
             };
-            // SAFETY: query capture on this UI thread only, with a sized buffer.
-            unsafe {
-                GetGUIThreadInfo(GetCurrentThreadId(), &mut gui) != 0
-                    && belongs_to(FRAME.get(), gui.hwndCapture)
-            }
-        };
         let activity = pointer.poll(Instant::now(), captured);
         POINTER.set(pointer);
         activity

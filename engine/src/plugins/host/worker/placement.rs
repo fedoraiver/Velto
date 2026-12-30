@@ -2,15 +2,15 @@
 //! never a parent of a plug-in child or a target for writes.
 use super::{
     Instance,
+    capture::{self, Capture},
+    relay::Relay,
     surface::{self, Negotiation, Plan},
 };
 use std::ptr::{from_mut, null_mut};
 use velto_protocol::editor_surface::{EditorMetrics, EditorSurface, ScaleStatus};
 use windows_sys::Win32::{
     Foundation::{GetLastError, HWND, LPARAM, RECT, SetLastError},
-    Graphics::Gdi::{
-        CombineRgn, CreateRectRgn, DeleteObject, GetWindowRgnBox, RGN_DIFF, RGN_ERROR, SetWindowRgn,
-    },
+    Graphics::Gdi::{GetWindowRgnBox, RGN_ERROR},
     System::Threading::GetCurrentThreadId,
     UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
 };
@@ -149,43 +149,10 @@ pub(super) struct Popup {
     style: u32,
     client: (u32, u32),
     negotiated: Option<Negotiation>,
-    clip: Option<Clip>,
-}
-
-type Edges = (i32, i32, i32, i32);
-
-struct Clip {
-    bounds: Edges,
-    holes: Vec<Edges>,
-}
-
-impl Clip {
-    fn apply(&self, window: HWND) -> bool {
-        let (left, top, right, bottom) = self.bounds;
-        // SAFETY: the worker owns this checked popup. Build the full difference
-        // before installing it, so even a failed subtraction cannot expose a menu.
-        unsafe {
-            let region = CreateRectRgn(left, top, right, bottom);
-            if region.is_null() {
-                return false;
-            }
-            let complete = self.holes.iter().all(|&(l, t, r, b)| {
-                let hole = CreateRectRgn(l, t, r, b);
-                if hole.is_null() {
-                    return false;
-                }
-                let result = CombineRgn(region, region, hole, RGN_DIFF);
-                DeleteObject(hole);
-                result != RGN_ERROR
-            });
-            // Windows takes ownership of the final region only on success.
-            if !complete || SetWindowRgn(window, region, 1) == 0 {
-                DeleteObject(region);
-                return false;
-            }
-            true
-        }
-    }
+    capture: Option<Capture>,
+    cloaked: bool,
+    relay: Relay,
+    waiting: Option<std::time::Instant>,
 }
 
 impl Placement {
@@ -208,7 +175,7 @@ impl Placement {
             .filter(|p| p.frame == window)
             .and_then(|p| p.negotiated);
         // SAFETY: the worker owns this frame. An embedded view follows the
-        // verified desktop DPI even if most of its scrolled area is offscreen.
+        // verified desktop DPI independently of its capture source.
         let metrics = EditorMetrics {
             width: width as u32,
             height: height as u32,
@@ -236,7 +203,7 @@ impl Placement {
         let Some(surface) = surface else {
             return self.restore(instance);
         };
-        if !surface.is_valid() {
+        if !surface.ready_for_worker() {
             return Err("Invalid editor surface.");
         }
         if self.wait_for_visible(surface.visible) {
@@ -245,7 +212,7 @@ impl Placement {
         if let Self::Attached(popup) = self {
             popup.surface = surface;
         } else {
-            let popup = match Popup::capture(instance, pid, surface) {
+            let mut popup = match Popup::capture(instance, pid, surface) {
                 Ok(popup) => popup,
                 Err(error) => {
                     self.restore(instance)?;
@@ -298,17 +265,11 @@ impl Placement {
             }
             Plan::Restore => {}
             Plan::Hide => {
-                if visibility(popup.frame, false) {
-                    return Ok(());
-                }
+                popup.suspend();
+                return Ok(());
             }
-            Plan::Show {
-                x,
-                y,
-                width,
-                height,
-            } => {
-                if popup.show(instance, x, y, width, height) {
+            Plan::Show { .. } => {
+                if popup.show(instance) {
                     return Ok(());
                 }
             }
@@ -356,18 +317,23 @@ impl Popup {
             style: details.dwStyle,
             client: (client.right as u32, client.bottom as u32),
             negotiated: None,
-            clip: None,
+            capture: None,
+            cloaked: false,
+            relay: Relay::default(),
+            waiting: None,
         })
     }
 
-    fn attach(&self, instance: &Instance) -> bool {
+    fn attach(&mut self, instance: &Instance) -> bool {
         let (_, popup) = surface::styles(self.style);
         // SAFETY: the worker replaces only the non-client chrome on its own
         // top-level window. The vendor's original child hierarchy stays intact.
         unsafe {
-            visibility(self.frame, false)
+            self.cloaked = visibility(self.frame, false)
                 && frame(instance) == Some(self.frame)
                 && studio(self.owner, self.pid)
+                && capture::cloak(self.frame, true);
+            self.cloaked
                 && set(self.frame, GWLP_HWNDPARENT, self.owner as isize)
                 && set(self.frame, GWL_STYLE, popup as isize)
                 && SetWindowPos(
@@ -382,7 +348,14 @@ impl Popup {
         }
     }
 
-    fn show(&mut self, instance: &mut Instance, x: i32, y: i32, width: i32, height: i32) -> bool {
+    fn suspend(&mut self) {
+        self.relay.cancel(self.frame);
+        if let Some(c) = &mut self.capture {
+            c.pause();
+        }
+    }
+
+    fn show(&mut self, instance: &mut Instance) -> bool {
         // SAFETY: refresh verified the desktop and the worker's own popup.
         let dpi = unsafe { GetDpiForWindow(self.owner) };
         if dpi == 0 {
@@ -403,42 +376,48 @@ impl Popup {
         if frame(instance) != Some(self.frame) {
             return false;
         }
-        let Some(current) = info(self.frame) else {
+        let Some(key) = self.surface.stream.filter(|s| s.valid()) else {
             return false;
         };
-        let Some(viewport) = client_size(self.frame)
-            .and_then(|client| surface::viewport(self.surface, client, x, y, width, height))
-        else {
+        // Never reposition the source under the desktop or park it off-screen.
+        // The visible wrapper moves and clips entirely within the egui layer.
+        if !capture::cloaked(self.frame)
+            || !visibility(self.frame, true)
+            || !capture::cloaked(self.frame)
+        {
+            return false;
+        }
+        if client_size(self.frame) != Some((key.width as i32, key.height as i32))
+            || self
+                .capture
+                .as_ref()
+                .is_some_and(|c| c.key == key && c.channel.closed())
+        {
+            self.suspend();
+            return self
+                .waiting
+                .get_or_insert_with(std::time::Instant::now)
+                .elapsed()
+                < std::time::Duration::from_secs(4);
+        }
+        self.waiting = None;
+        if self.capture.as_ref().is_none_or(|c| c.key != key) {
+            self.suspend();
+            self.capture = Capture::start(self.frame, self.pid, key);
+        }
+        let Some(capture) = &mut self.capture else {
             return false;
         };
-        let (x, y) = viewport.origin;
-        // Compare in frame coordinates. Moving a popup need not rebuild its
-        // region, but opening or dismissing a menu at the same position must.
-        let holes = || self.surface.client_occlusions(viewport.clip);
-        if self.clip.as_ref().is_none_or(|clip| {
-            clip.bounds != viewport.clip || !clip.holes.iter().copied().eq(holes())
-        }) {
-            let clip = Clip {
-                bounds: viewport.clip,
-                holes: holes().collect(),
-            };
-            if !clip.apply(self.frame) {
-                return false;
-            }
-            self.clip = Some(clip);
+        if !capture.active() {
+            return false;
         }
-        // SAFETY: the checked frame now clips both painting and hit testing.
-        unsafe {
-            if (current.rcWindow.left, current.rcWindow.top) != (x, y)
-                && SetWindowPos(self.frame, null_mut(), x, y, 0, 0, POSITION | SWP_NOSIZE) == 0
-            {
-                return false;
-            }
-            visibility(self.frame, true)
-        }
+        let interaction = self.relay.pump(self.frame, self.owner, &capture.channel);
+        capture.responsive(interaction)
     }
 
-    fn restore(&self, instance: &mut Instance) -> Result<(), &'static str> {
+    fn restore(&mut self, instance: &mut Instance) -> Result<(), &'static str> {
+        self.suspend();
+        self.capture = None;
         if frame(instance) != Some(self.frame) {
             return Err(LOST);
         }
@@ -459,8 +438,9 @@ impl Popup {
                 GWL_STYLE,
                 surface::styles(self.style).0 as isize,
             );
-            if self.clip.is_some() {
-                ok &= SetWindowRgn(self.frame, null_mut(), 1) != 0;
+            // Restore chrome while hidden. No captured frame can cover the UI.
+            if self.cloaked {
+                ok &= capture::cloak(self.frame, false);
             }
             ok &= SetWindowPos(
                 self.frame,

@@ -2,7 +2,7 @@
 
 [English](plugin-host.md) | 中文
 
-Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。可选的 VST3 桥接库使用 C ABI 7，须[按名称导出四个函数](../engine/src/plugins/host/bridge.rs)。[工作进程私有 IPC 协议第 14 版](../engine/src/plugins/host/ipc.rs)传递 VST2 声道声明、编辑器定位更新、客户区测量结果和乐器唤醒请求，在打开映射前核对共享内存大小，并支持[映射参数读取与暂存编辑](adapters.zh.md)。内置 [CLAP 宿主](../engine/src/plugins/host/clap/mod.rs)直接使用 [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。只有包含 VST3 的插件组需要桥接库。Windows x64 工作进程通过 Rust 直接托管 VST2。真实插件、音频与实际导出尚未验证。
+Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。可选的 VST3 桥接库使用 C ABI 7，须[按名称导出四个函数](../engine/src/plugins/host/bridge.rs)。[工作进程私有 IPC 协议第 15 版](../engine/src/plugins/host/ipc.rs)传递 VST2 声道声明、编辑器定位更新、客户区测量结果和乐器唤醒请求，在打开映射前核对共享内存大小，并支持[映射参数读取与暂存编辑](adapters.zh.md)。内置 [CLAP 宿主](../engine/src/plugins/host/clap/mod.rs)直接使用 [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。只有包含 VST3 的插件组需要桥接库。Windows x64 工作进程通过 Rust 直接托管 VST2。真实插件、音频与实际导出尚未验证。
 
 ## 启动和停止原生插件链
 
@@ -39,7 +39,11 @@ Velto 最多等待 120 秒让工作进程加载插件，打开原生编辑器另
 
 回复中的 `pending: true` 只表示请求已入队。请在 `list_plugin_devices` 的 `editors[instance]` 下核对当前 `generation`。`pending` 和 `error` 表示编辑器操作的状态。要确认定位完成，请等待后续报告同时显示 `editor_open: true`、`placement_pending: false` 和 `placement_error: null`。桌面端会丢弃过期回复，并在请求聚焦前再次核对当前可见的目标区域。[引擎](../engine/src/plugins/host/placement.rs)为每个实例保留一条可替换的待处理定位请求，丢弃过期移动，并在已验证连接断开时请求恢复独立窗口。定位不会授予编辑器访问权，也不会改变工程历史。
 
-[工作进程的界面线程](../engine/src/plugins/host/worker/placement.rs)根据已验证的进程 ID、顶层窗口类和标题查找工作室主窗口。它将自己的无边框窗口设为主窗口的从属窗口，按滚动偏移量移动该窗口，将绘制和鼠标命中检测限制在视口内。厂商子窗口仍留在工作进程中。公开请求不接受进程 ID 或窗口句柄。仅定位被拒时处理仍继续。若工作进程控制通道中断，则按宿主组故障处理。
+[工作进程的界面线程](../engine/src/plugins/host/worker/placement.rs)核对工作室进程、窗口类及标题。工作进程保留 VST2、VST3 或 CLAP 编辑器的外框和子窗口，用 DWM 隐藏外框，并通过 [Windows Graphics Capture](../engine/src/plugins/host/worker/capture.rs) 只采集该外框。公开接口无法通过屏幕坐标、进程 ID 或窗口句柄指定采集来源。内嵌失败时，工作进程会尝试恢复独立窗口，保持处理器运行。若工作进程控制通道中断，则按宿主组故障处理。
+
+桌面端为每次开窗及每种完整客户区尺寸创建[专用共享内存](../local/src/editor.rs)。可见区域的 `surface.stream` 包含 16 字节的随机 `nonce`、`width` 和 `height`。每边为 1–16,384 像素，单帧最多 16,777,216 像素，桌面端所有帧槽合计最多 256 MiB。采集线程逐行读回 D3D11 的 BGRA 数据，只保留最新一帧。[桌面端](../ui/src/wrapper/texture.rs)将更新上传到 egui 纹理，在本地完成移动、裁剪和图层合成。
+
+布局完成后，桌面端检查命中图层、裁剪、滚动和焦点。[输入转发模块](../engine/src/plugins/host/worker/relay.rs)核对前台工作室窗口，只向已验证的外框及其同线程子窗口发送按键、指针、滚轮和文本等本地窗口消息。失焦或 128 个事件的队列溢出会取消待处理输入。这些事件不会注入系统输入队列。
 
 对于已获准打开的视图，`editor_metrics` 可报告裁剪前完整客户区的 `width` 和 `height`（各为 1–16,384 物理像素）、`dpi`、请求的 `scale` 和 `scale_status`。状态值为 `unrequested`、`applied`、`unsupported` 或 `error`。即使不支持缩放或缩放失败，编辑器也可保持内嵌。容器倍率或桌面 DPI 变化时，工作进程会请求 VST3 和 CLAP 缩放内容。VST2 自行确定尺寸。[插件容器](plugin-wrapper.zh.md)根据实测尺寸安排布局和滚动区域。
 
@@ -124,7 +128,7 @@ Velto 最多等待 120 秒让工作进程加载插件，打开原生编辑器另
 
 [启动脚本](../tools/Velto-Bridge.ps1)和 [x64 桥接库检查](../engine/src/plugins/host/bridge.rs)都要求 ABI 7 按名称导出四个函数，即使不显示编辑器也一样。DLL 必须导出 `velto_vst3_api`、`velto_vst3_abi_7`、`velto_vst3_editor_window_v2` 和 `velto_vst3_editor_scale_v1`。[工作进程](../engine/src/plugins/host/native.rs)还会验证加载后的 API 表。桥接库必须提供缩放入口。厂商编辑器即使不支持缩放，也可以内嵌。
 
-**旧桥接库只要缺少任一必需导出，就须重新编译并部署**，即使它已标明 ABI 7。请使用当前桥接库源码，配套部署引擎和工作进程。IPC 版本不是 14 或共享内存大小不匹配时，启动握手会被拒绝。
+**旧桥接库只要缺少任一必需导出，就须重新编译并部署**，即使它已标明 ABI 7。请使用当前桥接库源码，配套部署引擎和工作进程。IPC 版本不是 15 或共享内存大小不匹配时，启动握手会被拒绝。
 
 常规 Cargo 构建无需 SDK。`Start-Velto.ps1` 默认在 Cargo 构建的引擎旁查找配套的 `velto_vst3.dll` 和 `VST3-SDK-LICENSE.txt`。脚本会检查 DLL 的 x64 格式和必需的导出函数，只有工作进程会加载 DLL。两份文件通过检查后，即使没有 SDK 也能复用。构建桥接库时，启动脚本优先使用显式设置的 `$env:VST3_SDK`。未设置时，共享 SDK 的默认位置为 `$env:LOCALAPPDATA\Velto\SDKs\vst3sdk-3.8.1-build-84`。
 

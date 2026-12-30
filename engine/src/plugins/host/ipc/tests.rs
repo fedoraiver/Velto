@@ -56,7 +56,7 @@ fn embedded_editor_waits_for_visible_placement_and_can_restore_before_it() {
     use crate::model::plugins::PluginFormat;
     use velto_protocol::editor_surface::EditorSurface;
     let visible: EditorSurface = serde_json::from_value(serde_json::json!({
-        "x": 12, "y": 30, "width": 500, "height": 300, "visible": true, "scale": 1.0
+        "x": 12, "y": 30, "width": 500, "height": 300, "visible": true, "scale": 1.0, "stream":{"nonce":vec![1;16],"width":640,"height":480}
     }))
     .unwrap();
     let mut offline = Rack::new(&[device("fx")], vec![None], 48000, true).unwrap();
@@ -143,6 +143,11 @@ fn placement_batch_checks_all_targets_before_touching_a_fixture_window() {
         scroll_x: 165,
         scroll_y: 42,
         occlusions: Default::default(),
+        stream: Some(velto_protocol::editor_surface::EditorStream {
+            nonce: [1; 16],
+            width: 800,
+            height: 600,
+        }),
         scale: 1.25,
     };
     let update = |index| Update {
@@ -156,6 +161,13 @@ fn placement_batch_checks_all_targets_before_touching_a_fixture_window() {
         update(2),
         Update {
             desktop_pid: 0,
+            ..update(1)
+        },
+        Update {
+            surface: Some(EditorSurface {
+                stream: None,
+                ..area
+            }),
             ..update(1)
         },
         Update {
@@ -226,6 +238,11 @@ fn pump_fallback_survives_idle_ticks_and_unrelated_placements() {
             scroll_x: 0,
             scroll_y: 0,
             occlusions: Default::default(),
+            stream: Some(velto_protocol::editor_surface::EditorStream {
+                nonce: [1; 16],
+                width: 800,
+                height: 600,
+            }),
             scale: 1.0,
         }),
     };

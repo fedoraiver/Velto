@@ -1,7 +1,5 @@
 //! Resolve native editor slots after the workspace, floating panels and menus have drawn.
-use egui::{
-    Context, LayerId, Order, Pos2, Rect, Ui, UiKind, ViewportId, containers::menu::MenuState,
-};
+use egui::{Context, LayerId, Order, Pos2, Rect, Ui, ViewportId, containers::menu::MenuState};
 use std::collections::HashMap;
 use velto_protocol::editor_surface::{EditorSurface, Occlusion, Occlusions};
 
@@ -20,6 +18,7 @@ const HIDDEN: EditorSurface = EditorSurface {
     visible: false,
     scale: 1.,
     occlusions: Occlusions::EMPTY,
+    stream: None,
 };
 
 #[derive(Default)]
@@ -30,7 +29,6 @@ pub(crate) struct Geometry {
 struct Slot {
     instance: String,
     layer: LayerId,
-    dock: Option<Rect>,
     origin: Pos2,
     rect: Rect,
     scale: f32,
@@ -57,11 +55,6 @@ impl Geometry {
         self.slots.push(Slot {
             instance: instance.to_owned(),
             layer: ui.layer_id(),
-            dock: ui
-                .stack()
-                .iter()
-                .find(|node| node.is_panel_ui() && node.kind() != Some(UiKind::CentralPanel))
-                .map(|node| node.max_rect),
             origin,
             rect,
             scale,
@@ -72,23 +65,11 @@ impl Geometry {
         if self.slots.is_empty() {
             return HashMap::new();
         }
-        // A floating Wrapper owns its layer. Docked controls share the root
-        // layer with the workspace, so also check the containing panel.
-        let other_drag = ctx.dragged_id().is_some_and(|id| {
-            ctx.read_response(id).is_none_or(|r| {
-                !self.slots.iter().any(|s| {
-                    s.layer == r.layer_id
-                        && (s.layer != LayerId::background()
-                            || s.dock
-                                .is_some_and(|rect| rect.contains_rect(r.interact_rect)))
-                })
-            })
-        });
+        // The editor image is part of the egui layer. Dragging another panel
+        // must not interrupt capture. Occlusions only suppress input.
         let blocked = ctx.viewport_id() != ViewportId::ROOT
             || ctx
                 .input(|i| i.viewport().visible() == Some(false) || i.viewport().close_requested())
-            || other_drag
-            || egui::DragAndDrop::has_any_payload(ctx)
             // A popup requested before layout has no safe bounds yet.
             || (egui::Popup::is_any_open(ctx) && !ctx.any_popup_open());
         let areas = if blocked { Vec::new() } else { layers(ctx) };
@@ -215,10 +196,7 @@ impl Slot {
             if !overlap.is_positive() {
                 continue;
             }
-            if !area.menu {
-                return None;
-            }
-            // Round menus outward, then clamp to the inward-rounded viewport.
+            // Round occluding panels and menus outwards, then clamp to the viewport.
             // A fractional overlap can lie entirely outside its native pixels.
             let hole = Occlusion {
                 left: ((overlap.left() * pixels).floor() as u16).max(surface.x as u16),
@@ -257,6 +235,7 @@ fn physical(rect: Rect, origin: Pos2, pixels: f32, scale: f32) -> Option<EditorS
         visible: true,
         scale,
         occlusions: Occlusions::EMPTY,
+        stream: None,
     };
     surface.is_valid().then_some(surface)
 }

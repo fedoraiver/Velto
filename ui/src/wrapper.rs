@@ -7,6 +7,8 @@ pub(crate) mod loading;
 mod native;
 #[cfg(test)]
 mod tests;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod texture;
 
 use crate::{Action, Document, Remote, Studio, plugins, tr};
 use egui::{Context, Id, Rect, Ui, UiBuilder};
@@ -81,6 +83,8 @@ struct Request {
 
 #[derive(Default)]
 struct View {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    texture: texture::Client,
     generation: u64,
     title: String,
     device: Option<PluginDevice>,
@@ -110,6 +114,10 @@ impl View {
     }
 
     fn set_mode(&mut self, mode: Mode) {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if mode != Mode::Native {
+            self.texture.reset_input();
+        }
         if !self.dismissing() {
             self.request = None;
             self.mode = mode;
@@ -330,6 +338,7 @@ impl View {
             scroll_x: 0,
             scroll_y: 0,
             occlusions: Default::default(),
+            stream: None,
             scale: 1.,
         };
         let surface = match self.mode {
@@ -361,6 +370,10 @@ impl View {
     }
 
     fn fallback(&mut self, error: &str) {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            self.texture = Default::default();
+        }
         if self.mode == Mode::Native {
             self.mode = Mode::External;
         }
@@ -673,6 +686,22 @@ impl Wrapper {
             return;
         }
         for (id, view) in &mut self.views {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            {
+                if !view.open || view.mode == Mode::External {
+                    view.texture = Default::default();
+                }
+                if !view.texture.finish(
+                    ctx,
+                    areas.get_mut(id),
+                    view.open && view.mode == Mode::Native && !view.dismissing(),
+                ) {
+                    view.fallback("Editor capture unavailable. Use the separate editor window.");
+                    // Even the very first allocation can fail while the native
+                    // frame is still waiting for its first placement.
+                    view.retry = Some(Instant::now());
+                }
+            }
             view.dispatch(id, revision, areas.remove(id), |cmd| {
                 self.serial += 1;
                 remote.wrapper(self.serial, cmd)?;
@@ -874,7 +903,22 @@ impl Studio {
                 }
                 let fit = frame::NativeFit::measure(ui, metrics, scale);
                 if ui.is_enabled() && ui.is_visible() {
-                    native::show(ui, &mut wrapper.geometry, id, scale, fit);
+                    native::show(
+                        ui,
+                        &mut wrapper.geometry,
+                        id,
+                        scale,
+                        fit,
+                        |_ui, _rect, _response| {
+                            #[cfg(all(windows, target_arch = "x86_64"))]
+                            view.texture.paint(
+                                _ui,
+                                _rect,
+                                _response,
+                                [metrics.width, metrics.height],
+                            );
+                        },
+                    );
                 }
                 Some(fit)
             },

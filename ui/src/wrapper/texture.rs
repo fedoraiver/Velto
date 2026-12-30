@@ -1,0 +1,427 @@
+//! Composite the captured client in the wrapper's own egui layer. Input is
+//! collected during layout, then checked against the complete layer stack.
+use egui::{
+    Color32, Context, Event, Id, Key, LayerId, Modifiers, MouseWheelUnit, PointerButton, Pos2,
+    Rect, Response, TextureHandle, TextureOptions, Ui, Vec2,
+};
+use std::time::Duration;
+use velto_local::editor::{CAPACITY, Input, Mailbox};
+use velto_protocol::editor_surface::{EditorStream, EditorSurface};
+
+#[derive(Default)]
+pub(super) struct Client {
+    live: Option<Live>,
+    pass: Option<Pass>,
+    failed: bool,
+}
+
+struct Live {
+    key: EditorStream,
+    channel: Mailbox,
+    texture: Option<TextureHandle>,
+    bytes: Vec<u8>,
+    sequence: u64,
+    input: Gesture,
+}
+
+struct Pass {
+    layer: LayerId,
+    rect: Rect,
+    id: Id,
+    hover: bool,
+    events: Vec<Event>,
+    pointer: Option<Pos2>,
+    modifiers: Modifiers,
+    time: f64,
+}
+
+#[derive(Default)]
+struct Gesture {
+    buttons: u8,
+    hover: bool,
+    focused: bool,
+    last: Option<(u16, Pos2, f64)>,
+}
+
+impl Live {
+    fn create([width, height]: [u32; 2]) -> Option<Self> {
+        let (nonce, channel) = Mailbox::create([width, height])?;
+        Some(Self {
+            key: EditorStream {
+                nonce,
+                width,
+                height,
+            },
+            channel,
+            texture: None,
+            bytes: vec![],
+            sequence: 0,
+            input: Gesture::default(),
+        })
+    }
+
+    fn draw(&mut self, ui: &mut Ui, rect: Rect) {
+        if let Some(seq) = self.channel.read(self.sequence, &mut self.bytes) {
+            self.sequence = seq;
+            let colors = self
+                .bytes
+                .chunks_exact(4)
+                .map(|p| Color32::from_rgb(p[2], p[1], p[0]))
+                .collect();
+            let image = egui::ColorImage::new(self.channel.size().map(|n| n as usize), colors);
+            if let Some(tex) = &mut self.texture {
+                tex.set(image, TextureOptions::LINEAR);
+            } else {
+                self.texture = Some(ui.ctx().load_texture(
+                    "Plug-in editor",
+                    image,
+                    TextureOptions::LINEAR,
+                ));
+            }
+        }
+        if let Some(tex) = &self.texture {
+            ui.painter().image(
+                tex.id(),
+                rect,
+                Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
+                Color32::WHITE,
+            );
+        } else {
+            ui.put(
+                Rect::from_center_size(rect.center(), Vec2::splat(18.)),
+                egui::Spinner::new(),
+            );
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(16));
+    }
+
+    fn cancel(&mut self) {
+        if self.input.focused || self.input.buttons != 0 || self.input.hover {
+            self.channel.cancel();
+        }
+        self.input = Gesture::default();
+    }
+}
+
+impl Client {
+    pub(super) fn reset_input(&mut self) {
+        self.pass = None;
+        if let Some(live) = &mut self.live {
+            live.cancel()
+        }
+    }
+
+    pub(super) fn paint(&mut self, ui: &mut Ui, rect: Rect, r: &Response, size: [u32; 2]) {
+        if ui.is_sizing_pass() || !ui.is_rect_visible(rect) {
+            return;
+        }
+        let limit = ui.ctx().input(|i| i.max_texture_side);
+        if size.iter().any(|&n| n as usize > limit) {
+            self.failed = true;
+            return;
+        }
+        if self
+            .live
+            .as_ref()
+            .is_none_or(|live| live.channel.size() != size)
+        {
+            self.live = None;
+            self.live = Live::create(size);
+        }
+        let Some(live) = &mut self.live else {
+            self.failed = true;
+            return;
+        };
+        live.draw(ui, rect);
+        if live.texture.is_none() {
+            self.pass = None;
+            return;
+        }
+        let hover = r.contains_pointer();
+        let held = live.input.buttons != 0;
+        if hover && ui.input(|i| i.pointer.any_pressed()) {
+            r.request_focus();
+        }
+        let focus = r.has_focus();
+        let mut events = Vec::new();
+        let mut budget = CAPACITY;
+        let mut overflow = false;
+        let mut collect = |event: &Event| {
+            let count = match event {
+                Event::Text(s) => s.encode_utf16().take(CAPACITY + 1).count(),
+                Event::MouseWheel { delta, .. } if delta.x != 0. && delta.y != 0. => 2,
+                _ => 1,
+            };
+            if count > budget {
+                overflow = true;
+                return;
+            }
+            budget -= count;
+            events.push(event.clone());
+        };
+        let (pointer, modifiers, time) = ui.input_mut(|input| {
+            let mut wheel = false;
+            input.events.retain(|event| {
+                let consume = match event {
+                    Event::PointerMoved(_) | Event::PointerButton { .. } | Event::PointerGone => {
+                        if hover || held || live.input.hover {
+                            collect(event);
+                        }
+                        return true;
+                    }
+                    Event::MouseWheel { .. } if hover => {
+                        wheel = true;
+                        true
+                    }
+                    Event::ModifiersChanged(_) if focus => {
+                        collect(event);
+                        return true;
+                    }
+                    Event::Text(_) | Event::Key { .. }
+                        if focus && (live.input.focused || hover) =>
+                    {
+                        true
+                    }
+                    _ => false,
+                };
+                if consume {
+                    collect(event);
+                }
+                !consume
+            });
+            if wheel {
+                input.smooth_scroll_delta = Vec2::ZERO;
+            }
+            (input.pointer.interact_pos(), input.modifiers, input.time)
+        });
+        if overflow {
+            self.pass = None;
+            live.cancel();
+            return;
+        }
+        self.pass = Some(Pass {
+            layer: r.layer_id,
+            rect,
+            id: r.id,
+            hover,
+            events,
+            pointer,
+            modifiers,
+            time,
+        });
+    }
+
+    /// Only the final pass can enqueue input. A replacement instance or a
+    /// closed view drops the entire previous mailbox, including late frames.
+    pub(super) fn finish(
+        &mut self,
+        ctx: &Context,
+        surface: Option<&mut EditorSurface>,
+        active: bool,
+    ) -> bool {
+        if std::mem::take(&mut self.failed) {
+            return false;
+        }
+        let pass = self.pass.take();
+        let Some(live) = self.live.as_mut() else {
+            return true;
+        };
+        let Some(surface) = surface.filter(|s| s.visible && active) else {
+            live.cancel();
+            return true;
+        };
+        surface.stream = Some(live.key);
+        let Some(pass) = pass else {
+            live.cancel();
+            return true;
+        };
+        let focus = ctx.memory(|m| m.has_focus(pass.id));
+        if !ctx.input(|i| i.focused)
+            || (live.input.focused && !focus)
+            || ctx.dragged_id().is_some_and(|id| id != pass.id)
+            || egui::DragAndDrop::has_any_payload(ctx)
+        {
+            live.cancel();
+            return true;
+        }
+        let transform = ctx
+            .layer_transform_to_global(pass.layer)
+            .unwrap_or_default();
+        let full = transform * pass.rect;
+        let scale = ctx.pixels_per_point();
+        let inside = |pos: Pos2| {
+            let p = pos * scale;
+            full.contains(pos)
+                && ctx.layer_id_at(pos) == Some(pass.layer)
+                && p.x >= surface.x as f32
+                && p.y >= surface.y as f32
+                && p.x < (surface.x + surface.width as i32) as f32
+                && p.y < (surface.y + surface.height as i32) as f32
+                && !surface.occlusions.as_slice().iter().any(|o| {
+                    p.x >= o.left as f32
+                        && p.x < o.right as f32
+                        && p.y >= o.top as f32
+                        && p.y < o.bottom as f32
+                })
+        };
+        let hovered = pass.hover && pass.pointer.is_some_and(inside);
+        let input = &mut live.input;
+        let send = |kind: u8, code: u16, mods: Modifiers, pos: Pos2| {
+            let Some([x, y]) = coordinates(full, pos, live.channel.size()) else {
+                return false;
+            };
+            live.channel.send(Input {
+                kind,
+                code,
+                modifiers: mod_bits(mods),
+                x,
+                y,
+            })
+        };
+        let mut ok = true;
+        for event in pass.events {
+            match event {
+                Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers,
+                } => {
+                    let button = match button {
+                        PointerButton::Primary => 0,
+                        PointerButton::Secondary => 1,
+                        PointerButton::Middle => 2,
+                        _ => continue,
+                    };
+                    let bit = 1 << button;
+                    if pressed {
+                        if !pass.hover || !inside(pos) || input.buttons & bit != 0 {
+                            continue;
+                        }
+                        let double = input.last.is_some_and(|(b, p, t)| {
+                            b == button
+                                && pass.time - t
+                                    < ctx.options(|o| o.input_options.max_double_click_delay)
+                                && p.distance(pos) < ctx.options(|o| o.input_options.max_click_dist)
+                        });
+                        input.last = (!double).then_some((button, pos, pass.time));
+                        input.buttons |= bit;
+                        input.focused = focus;
+                        ok = send(
+                            if double { Input::DOUBLE } else { Input::DOWN },
+                            button,
+                            modifiers,
+                            pos,
+                        );
+                    } else if input.buttons & bit != 0 {
+                        input.buttons &= !bit;
+                        ok = send(Input::UP, button, modifiers, pos);
+                    }
+                }
+                Event::PointerMoved(pos) if input.buttons != 0 || (hovered && inside(pos)) => {
+                    input.hover = true;
+                    ok = send(Input::MOVE, 0, pass.modifiers, pos);
+                }
+                Event::PointerGone if input.buttons != 0 => {
+                    ok = false;
+                }
+                Event::MouseWheel {
+                    unit,
+                    delta,
+                    modifiers,
+                    ..
+                } if hovered => {
+                    let factor = match unit {
+                        MouseWheelUnit::Point => 3.,
+                        MouseWheelUnit::Line => 120.,
+                        MouseWheelUnit::Page => 360.,
+                    };
+                    for (kind, d) in [(Input::WHEEL, delta.y), (Input::HORIZONTAL, delta.x)] {
+                        let ticks = (d * factor).round() as i16;
+                        if ticks != 0 {
+                            ok &= send(kind, ticks as u16, modifiers, pass.pointer.unwrap());
+                        }
+                    }
+                }
+                Event::ModifiersChanged(m) if focus && input.focused => {
+                    ok = send(Input::MODIFIERS, 0, m, full.min);
+                }
+                Event::Key {
+                    key,
+                    pressed,
+                    modifiers,
+                    ..
+                } if focus && input.focused => {
+                    if let Some(vk) = virtual_key(key) {
+                        ok = send(
+                            if pressed {
+                                Input::KEY_DOWN
+                            } else {
+                                Input::KEY_UP
+                            },
+                            vk,
+                            modifiers,
+                            full.min,
+                        );
+                    }
+                }
+                Event::Text(text) if focus && input.focused => {
+                    for ch in text.encode_utf16() {
+                        if !send(Input::CHAR, ch, pass.modifiers, full.min) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if !ok {
+                break;
+            }
+        }
+        if input.hover && !hovered && input.buttons == 0 {
+            input.hover = false;
+            ok &= send(Input::LEAVE, 0, pass.modifiers, full.min);
+        }
+        if !ok {
+            live.cancel();
+        }
+        true
+    }
+}
+
+fn coordinates(rect: Rect, pos: Pos2, size: [u32; 2]) -> Option<[i16; 2]> {
+    if !rect.is_finite() || !rect.is_positive() || !pos.is_finite() {
+        return None;
+    }
+    let uv = (pos - rect.min) / rect.size();
+    Some([
+        (uv.x * size[0] as f32).floor() as i16,
+        (uv.y * size[1] as f32).floor() as i16,
+    ])
+}
+
+fn mod_bits(m: Modifiers) -> u8 {
+    u8::from(m.shift) * Input::SHIFT | u8::from(m.ctrl) * Input::CTRL | u8::from(m.alt) * Input::ALT
+}
+
+fn virtual_key(key: Key) -> Option<u16> {
+    Some(match key {
+        Key::Escape => 27,
+        Key::Comma => 188,
+        Key::Period => 190,
+        Key::Minus => 189,
+        Key::Equals | Key::Plus => 187,
+        Key::Semicolon => 186,
+        Key::Slash => 191,
+        Key::Backtick => 192,
+        Key::OpenBracket => 219,
+        Key::Backslash => 220,
+        Key::CloseBracket => 221,
+        Key::Quote => 222,
+        _ => crate::plugins::editor_keys::virtual_key(&key.name().to_ascii_lowercase())? as u16,
+    })
+}
+
+#[cfg(test)]
+mod tests;
