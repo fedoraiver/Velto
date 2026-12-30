@@ -10,18 +10,17 @@ use windows_sys::Win32::{
 
 thread_local! {
     static FRAME: Cell<HWND> = const { Cell::new(null_mut()) };
-    static RELAY_HELD: Cell<bool> = const { Cell::new(false) };
-    static POINTER: Cell<Pointer> = Cell::default();
+    static RELAY: Cell<Pointer> = Cell::default();
+    static NATIVE: Cell<Pointer> = Cell::default();
 }
 
 /// Synchronous child messages bypass WH_MOUSE. Only the selected instrument
 /// frame may renew the existing bounded activity signal.
 pub(super) fn relay(frame: HWND, down: bool) {
     if !frame.is_null() && FRAME.get() == frame {
-        let mut pointer = POINTER.get();
+        let mut pointer = RELAY.get();
         pointer.button(Instant::now(), true, down);
-        POINTER.set(pointer);
-        RELAY_HELD.set(down);
+        RELAY.set(pointer);
     }
 }
 
@@ -51,10 +50,11 @@ unsafe extern "system" fn observe(code: i32, message: WPARAM, data: LPARAM) -> L
         )
     {
         let window = unsafe { (*(data as *const MOUSEHOOKSTRUCT)).hwnd };
-        let hit = belongs_to(FRAME.get(), window);
-        let mut pointer = POINTER.get();
-        pointer.button(Instant::now(), hit, message as u32 != WM_LBUTTONUP);
-        POINTER.set(pointer);
+        if belongs_to(FRAME.get(), window) {
+            let mut pointer = NATIVE.get();
+            pointer.button(Instant::now(), true, message as u32 != WM_LBUTTONUP);
+            NATIVE.set(pointer);
+        }
     }
     result
 }
@@ -70,8 +70,8 @@ impl Observer {
         if FRAME.replace(frame) == frame {
             return;
         }
-        POINTER.set(Pointer::default());
-        RELAY_HELD.set(false);
+        NATIVE.set(Pointer::default());
+        RELAY.set(Pointer::default());
         // SAFETY: observe only this worker's own window thread. Failure
         // disables preview for this view and never blocks vendor input.
         unsafe {
@@ -87,22 +87,27 @@ impl Observer {
     }
 
     pub(super) fn poll(&self) -> EditorActivity {
-        let mut pointer = POINTER.get();
-        let captured = RELAY_HELD.get()
-            || pointer.held() && {
-                let mut gui = GUITHREADINFO {
-                    cbSize: size_of::<GUITHREADINFO>() as u32,
-                    ..Default::default()
-                };
-                // SAFETY: query capture on this UI thread only, with a sized buffer.
-                unsafe {
-                    GetGUIThreadInfo(GetCurrentThreadId(), &mut gui) != 0
-                        && belongs_to(FRAME.get(), gui.hwndCapture)
-                }
+        let now = Instant::now();
+        // Native messages for other windows on this thread must neither
+        // shorten a relayed hold nor extend its independent 30-second cap.
+        let mut relay = RELAY.get();
+        let relayed = relay.poll(now, true);
+        RELAY.set(relay);
+        let mut pointer = NATIVE.get();
+        let captured = pointer.held() && {
+            let mut gui = GUITHREADINFO {
+                cbSize: size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
             };
-        let activity = pointer.poll(Instant::now(), captured);
-        POINTER.set(pointer);
-        activity
+            // SAFETY: query capture on this UI thread only, with a sized buffer.
+            unsafe {
+                GetGUIThreadInfo(GetCurrentThreadId(), &mut gui) != 0
+                    && belongs_to(FRAME.get(), gui.hwndCapture)
+            }
+        };
+        let activity = pointer.poll(now, captured);
+        NATIVE.set(pointer);
+        activity.max(relayed)
     }
 }
 

@@ -124,6 +124,12 @@ impl FrameWatch {
     }
 }
 
+// The test worker omits the native rack. Exercise its actual dispatcher
+// against simulated child windows next to the transport admission tests.
+#[cfg(test)]
+#[path = "input_policy.rs"]
+mod input_policy;
+
 /// The transport carries semantic events only. A captured pointer may
 /// leave the client, but a new gesture must begin inside its own editor.
 pub(super) fn accepts(
@@ -140,14 +146,14 @@ pub(super) fn accepts(
         x,
         y,
     } = event;
-    if modifiers & !7 != 0 {
+    if modifiers & !(Input::SHIFT | Input::CTRL | Input::ALT) != 0 {
         return false;
     }
     let inside = (x as u32) < w && (y as u32) < h;
     match kind {
-        Input::LEAVE => true,
+        Input::LEAVE => !held && code == 0,
         Input::MODIFIERS => focused && code == 0,
-        Input::MOVE => inside || held,
+        Input::MOVE => code == 0 && (inside || held),
         Input::UP => held && code <= 2,
         Input::DOWN | Input::DOUBLE => inside && code <= 2,
         Input::WHEEL | Input::HORIZONTAL => inside && code != 0,
@@ -239,6 +245,16 @@ mod tests {
             assert!(!accepts(key, size, false, false));
             assert!(accepts(key, size, false, true));
         }
+        for kind in [Input::MOVE, Input::LEAVE, Input::MODIFIERS] {
+            let event = Input { kind, ..press };
+            assert!(accepts(event, size, false, true));
+            assert!(!accepts(Input { code: 1, ..event }, size, false, true));
+        }
+        let leave = Input {
+            kind: Input::LEAVE,
+            ..press
+        };
+        assert!(!accepts(leave, size, true, true));
         for malformed in [
             Input { kind: 255, ..press },
             Input { code: 255, ..press },
