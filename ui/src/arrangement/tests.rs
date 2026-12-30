@@ -5,6 +5,7 @@ use velto_protocol::{Note, Sound};
 mod clip_handoff;
 mod drag_previews;
 mod empty_marquee;
+mod empty_track_menu;
 mod header_width;
 mod mouse_bindings;
 mod mute_solo;

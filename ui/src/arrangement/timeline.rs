@@ -273,7 +273,13 @@ impl View {
             } else {
                 self.secondary_press.take()
             }
-            .filter(|&(pos, _)| accepts(pos, false));
+            .filter(|&(pos, _)| {
+                // The track list has a menu even where there is no row to edit.
+                accepts(pos, false)
+                    || (!keep_center
+                        && (view.left()..body.left()).contains(&pos.x)
+                        && (body.top()..body.bottom()).contains(&pos.y))
+            });
             if self.menu.is_none() {
                 response.flags = egui::response::Flags::empty();
             }

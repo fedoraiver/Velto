@@ -593,8 +593,6 @@ impl Canvas {
             if !previewing_selection || t.gesture.is_some_and(|g| g.commit) {
                 m.draw(&t, theme, false, &order);
             }
-        } else if t.response.secondary_clicked() && !t.menu.is_some_and(|pos| t.on_ruler(pos)) {
-            self.clear_note_selection();
         }
         if let Some(pos) = t.menu {
             let target = displayed_hit(&t, &order, projection, pos);
@@ -603,6 +601,11 @@ impl Canvas {
             } else if t.on_ruler(pos) {
                 t.ruler_click(pos, status)
             } else {
+                let empty_header =
+                    pos.x < t.body.left() && pos.y >= t.body.top() && matches!(target, Hit::None);
+                if self.marquee.is_none() && !empty_header {
+                    self.clear_note_selection();
+                }
                 click_action(&t, target, pos, self.gestures.right_erase)
             };
             if dispatch != Dispatch::Unbound {
