@@ -4,6 +4,7 @@ use super::{Change, Document, Outcome, Project, Session, Value, format, invalid,
 use crate::model::history::{Edit, Operation, Receipt};
 use patch::Patch;
 pub(in crate::session) use rebase::rebase_draft;
+pub(in crate::session) use revert::reverse_edit;
 use rows::Rows;
 
 #[path = "changes/effects.rs"]
@@ -12,6 +13,8 @@ mod effects;
 mod patch;
 #[path = "changes/rebase.rs"]
 mod rebase;
+#[path = "changes/revert.rs"]
+mod revert;
 #[path = "changes/rows.rs"]
 mod rows;
 
