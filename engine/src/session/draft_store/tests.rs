@@ -23,6 +23,7 @@ fn fixture() -> (TempDir, PathBuf, Stored) {
         base_resources: [7; 32],
         base_revision: 3,
         revision: 7,
+        history: Vec::new(),
         entries: BTreeMap::from([
             (MEDIA.into(), vec![0, 1, 255]),
             (package::LINKS.into(), b"links".to_vec()),
@@ -197,14 +198,24 @@ fn a_busy_store_or_failed_publication_preserves_the_previous_manifest() {
     let (_dir, package, data) = fixture();
     save(&package, PROJECT, ACTOR, &data).unwrap();
     let scope = files::scope(&package, PROJECT, ACTOR).unwrap();
-    let store = files::Store::open(&scope, false).unwrap().unwrap();
+    let store = files::Store::open(&Location::Local, &package, &scope, false)
+        .unwrap()
+        .unwrap();
     assert!(load(&package, PROJECT, ACTOR).is_err());
     assert!(remove(&package, PROJECT, ACTOR).is_err());
     assert!(save(&package, PROJECT, ACTOR, &data).is_err());
-    let (original, _) = store.current().unwrap();
+    assert!(append(&package, PROJECT, ACTOR, &data).is_err());
+    let (original, journal) = store.current().unwrap();
     let (mut next, _) = Manifest::plan(scope, &data).unwrap();
     next.revision += 1;
-    assert!(store.publish(&next, true, || Err(unavailable())).is_err());
+    let update = journal
+        .prepare(original.as_deref(), &next, journal::Write::Transaction)
+        .unwrap();
+    assert!(
+        store
+            .publish(&update.bytes, true, || Err(unavailable()))
+            .is_err()
+    );
     store.verify(&original, &package, PROJECT, ACTOR).unwrap();
     let head = root(&package, ACTOR).join("manifest");
     fs::write(&head, b"replacement").unwrap();
@@ -294,6 +305,223 @@ fn links_cannot_redirect_a_package_scope_or_content() {
     assert!(save(&package, PROJECT, ACTOR, &data).is_err());
     symlink_dir(dir.path(), root(&package, OTHER)).unwrap();
     assert!(save(&package, PROJECT, OTHER, &data).is_err());
+    let redirected = Location::Custom(root(&package, OTHER));
+    assert!(redirected.append(&package, PROJECT, ACTOR, &data).is_err());
+    assert!(!dir.path().join("Velto").exists());
     assert!(!dir.path().join("lock").exists());
+    assert_eq!(fs::read(&package).unwrap(), b"opaque outer package");
+}
+
+#[test]
+fn wal_restores_a_complete_draft_with_or_without_undo_history() {
+    let (_dir, package, mut data) = fixture();
+    append(&package, PROJECT, ACTOR, &data).unwrap();
+    check(&package, ACTOR, &data);
+    let initial = part(&package, ACTOR, data.source.as_bytes());
+    data.base_revision += 1;
+    data.revision += 1;
+    data.source = "after edit".into();
+    data.history = vec![0, 255, 0, 128];
+    data.entries.remove(Path::new(MEDIA));
+    data.isolated = false;
+    append(&package, PROJECT, ACTOR, &data).unwrap();
+    check(&package, ACTOR, &data);
+    let history = part(&package, ACTOR, &data.history);
+    data.history.clear();
+    data.revision += 1;
+    data.entries.insert(MEDIA.into(), vec![42]);
+    append(&package, PROJECT, ACTOR, &data).unwrap();
+    check(&package, ACTOR, &data);
+    assert!(initial.exists() && history.exists());
+    save(&package, PROJECT, ACTOR, &data).unwrap();
+    assert!(!initial.exists() && !history.exists());
+    check(&package, ACTOR, &data);
+    data.source.push_str(" again");
+    data.history.push(99);
+    append(&package, PROJECT, ACTOR, &data).unwrap();
+    remove(&package, PROJECT, ACTOR).unwrap();
+    assert!(load(&package, PROJECT, ACTOR).unwrap().is_none());
+    assert_eq!(fs::read_dir(root(&package, ACTOR)).unwrap().count(), 1);
+    assert!(root(&package, ACTOR).join("lock").exists());
+}
+
+#[test]
+fn wal_torn_tail_preserves_the_previous_transaction_and_allows_a_new_append() {
+    let (_dir, package, mut data) = fixture();
+    save(&package, PROJECT, ACTOR, &data).unwrap();
+    let head = root(&package, ACTOR).join("manifest");
+    data.source.push_str(" one");
+    data.revision += 1;
+    data.history = vec![1, 2, 3];
+    append(&package, PROJECT, ACTOR, &data).unwrap();
+    let first = fs::read(&head).unwrap();
+    let mut next = data.clone();
+    next.source.push_str(" two");
+    next.revision += 1;
+    next.entries.clear();
+    next.history.push(4);
+    append(&package, PROJECT, ACTOR, &next).unwrap();
+    let complete = fs::read(&head).unwrap();
+    assert!(complete.starts_with(&first));
+    let scope = files::scope(&package, PROJECT, ACTOR).unwrap();
+    for cut in first.len()..complete.len() {
+        let journal = journal::Journal::read(&scope, Some(&complete[..cut])).unwrap();
+        assert_eq!(journal.latest.unwrap().revision, data.revision);
+    }
+    fs::write(&head, &complete[..complete.len() - 1]).unwrap();
+    check(&package, ACTOR, &data);
+    assert_eq!(fs::read(&head).unwrap(), &complete[..complete.len() - 1]);
+    data.source.push_str(" replacement");
+    data.revision += 1;
+    append(&package, PROJECT, ACTOR, &data).unwrap();
+    check(&package, ACTOR, &data);
+}
+
+#[test]
+fn wal_rejects_corruption_reordering_duplicates_and_cross_scope_replay() {
+    let (_dir, package, mut data) = fixture();
+    let head = root(&package, ACTOR).join("manifest");
+    let initial = data.clone();
+    save(&package, PROJECT, ACTOR, &data).unwrap();
+    let snapshot = fs::read(&head).unwrap();
+    for actor in [ACTOR, OTHER] {
+        data.revision += 1;
+        append(&package, PROJECT, actor, &data).unwrap();
+    }
+    let first = fs::read(&head).unwrap();
+    let foreign = fs::read(root(&package, OTHER).join("manifest")).unwrap();
+    data.revision += 1;
+    append(&package, PROJECT, ACTOR, &data).unwrap();
+    let both = fs::read(&head).unwrap();
+    let one = &first[snapshot.len()..];
+    let two = &both[first.len()..];
+    // Even a byte-identical checkpoint must start a distinct log generation.
+    save(&package, PROJECT, ACTOR, &initial).unwrap();
+    let fresh = fs::read(&head).unwrap();
+    assert_ne!(snapshot, fresh);
+    let mut bad = vec![
+        foreign,
+        snapshot[..snapshot.len() - 1].to_vec(),
+        [&snapshot[..], two, one].concat(),
+        [&first[..], one].concat(),
+        [&fresh[..], one].concat(),
+        [&both[..], b"garbage"].concat(),
+    ];
+    for index in [snapshot.len() + 4, first.len() - 1, both.len() - 1] {
+        let mut damaged = both.clone();
+        damaged[index] ^= 1;
+        bad.push(damaged);
+    }
+    for bytes in bad {
+        fs::write(&head, &bytes).unwrap();
+        assert!(load(&package, PROJECT, ACTOR).is_err());
+        assert!(append(&package, PROJECT, ACTOR, &data).is_err());
+        assert!(save(&package, PROJECT, ACTOR, &data).is_err());
+        assert!(remove(&package, PROJECT, ACTOR).is_err());
+        assert_eq!(fs::read(&head).unwrap(), bytes);
+    }
+    fs::write(&head, fresh).unwrap();
+    check(&package, ACTOR, &initial);
+}
+
+#[test]
+fn wal_rotates_to_a_snapshot_and_reclaims_only_retired_objects() {
+    let (_dir, package, mut data) = fixture();
+    let head = root(&package, ACTOR).join("manifest");
+    save(&package, PROJECT, ACTOR, &data).unwrap();
+    let snapshot = fs::read(&head).unwrap();
+    let obsolete = part(&package, ACTOR, data.source.as_bytes());
+    for i in 0..journal::INTERVAL {
+        data.source = format!("transaction {i}");
+        data.revision += 1;
+        append(&package, PROJECT, ACTOR, &data).unwrap();
+    }
+    assert!(fs::read(&head).unwrap().starts_with(&snapshot));
+    assert!(obsolete.exists());
+    let mut next = data.clone();
+    next.source.push_str(" rotated");
+    next.revision += 1;
+    append(&package, PROJECT, ACTOR, &next).unwrap();
+    check(&package, ACTOR, &next);
+    let rotated = fs::read(&head).unwrap();
+    assert!(!rotated.starts_with(&snapshot));
+    assert!(!obsolete.exists());
+    fs::write(&head, &rotated[..rotated.len() - 1]).unwrap();
+    check(&package, ACTOR, &data);
+}
+
+#[test]
+fn wal_history_is_bounded_and_protected_like_the_draft() {
+    let (_dir, package, mut data) = fixture();
+    data.history = vec![9; PART + 3];
+    append(&package, PROJECT, ACTOR, &data).unwrap();
+    check(&package, ACTOR, &data);
+    let tail = part(&package, ACTOR, &data.history[PART..]);
+    fs::write(tail, b"changed").unwrap();
+    assert!(load(&package, PROJECT, ACTOR).is_err());
+    assert!(append(&package, PROJECT, ACTOR, &data).is_err());
+    let scope = files::scope(&package, PROJECT, ACTOR).unwrap();
+    let (mut manifest, _) = Manifest::plan(scope.clone(), &data).unwrap();
+    manifest.history.bytes = MAX_HISTORY + 1;
+    manifest.history.parts = vec!["a".repeat(64); (MAX_HISTORY as usize / PART) + 1];
+    assert!(manifest.validate(&scope).is_err());
+}
+
+#[test]
+fn wal_upgrades_a_kept_draft_without_history_on_the_first_append() {
+    let (_dir, package, mut data) = fixture();
+    save(&package, PROJECT, ACTOR, &data).unwrap();
+    let head = root(&package, ACTOR).join("manifest");
+    let scope = files::scope(&package, PROJECT, ACTOR).unwrap();
+    let (manifest, _) = Manifest::plan(scope, &data).unwrap();
+    let mut legacy = serde_json::to_value(manifest).unwrap();
+    legacy.as_object_mut().unwrap().remove("history");
+    let mut bytes = serde_json::to_vec(&legacy).unwrap();
+    fs::write(&head, platform::protect(&mut bytes, true).unwrap()).unwrap();
+    check(&package, ACTOR, &data);
+    data.history = vec![4, 5];
+    data.revision += 1;
+    append(&package, PROJECT, ACTOR, &data).unwrap();
+    check(&package, ACTOR, &data);
+}
+
+#[test]
+fn wal_locations_are_explicit_local_and_confined_to_the_selected_root() {
+    let (_dir, package, mut data) = fixture();
+    let parent = package.parent().unwrap();
+    let custom = parent.join("custom");
+    fs::create_dir(&custom).unwrap();
+    let internal = parent.join("private.veltopack.workspace");
+    fs::create_dir(&internal).unwrap();
+    let mut traversal = custom.as_os_str().to_owned();
+    traversal.push(std::path::MAIN_SEPARATOR_STR);
+    traversal.push("..");
+    for root in [
+        PathBuf::from("relative"),
+        PathBuf::from(traversal),
+        parent.join("missing"),
+        parent.join("alternate:stream"),
+        internal,
+        package.clone(),
+    ] {
+        assert!(
+            Location::Custom(root)
+                .append(&package, PROJECT, ACTOR, &data)
+                .is_err()
+        );
+    }
+    let custom = Location::Custom(custom);
+    custom.save(&package, PROJECT, ACTOR, &data).unwrap();
+    let beside = Location::BesidePackage;
+    assert!(beside.load(&package, PROJECT, ACTOR).unwrap().is_none());
+    let mut other = data.clone();
+    other.source = "beside".into();
+    beside.append(&package, PROJECT, ACTOR, &other).unwrap();
+    data.history.push(11);
+    custom.append(&package, PROJECT, ACTOR, &data).unwrap();
+    assert!(custom.load(&package, PROJECT, ACTOR).unwrap() == Some(data));
+    assert!(load(&package, PROJECT, ACTOR).unwrap().is_none());
+    custom.remove(&package, PROJECT, ACTOR).unwrap();
+    assert!(beside.load(&package, PROJECT, ACTOR).unwrap() == Some(other));
     assert_eq!(fs::read(&package).unwrap(), b"opaque outer package");
 }

@@ -1,7 +1,8 @@
 //! The package lease serializes sessions. Keep a separate, non-replaced lock
 //! for the full read, publish or discard, including immutable object cleanup.
 use super::{
-    MAX_MANIFEST, Manifest, Outcome, Path, PathBuf, access, limit, part_id, platform, unavailable,
+    Location, Outcome, Path, PathBuf, access, journal, limit, local_root, part_id, platform,
+    unavailable,
 };
 use crate::{package_workspace, reload, session::templates};
 use sha2::{Digest, Sha256};
@@ -13,7 +14,7 @@ use tempfile::NamedTempFile;
 
 const HEAD: &str = "manifest";
 const LOCK: &str = "lock";
-const OVERHEAD: usize = 4096;
+pub(super) const OVERHEAD: usize = 4096;
 
 fn failed(_: io::Error) -> (&'static str, String) {
     ("io", "Cannot access the private draft store.".into())
@@ -119,13 +120,9 @@ fn read(path: &Path, max: usize) -> Outcome<Option<(File, Vec<u8>)>> {
     Ok(Some((file, bytes)))
 }
 
-fn temporary(root: &Path, plain: &mut [u8]) -> Outcome<NamedTempFile> {
-    let bytes = platform::protect(plain, true)?;
-    if bytes.len() > plain.len() + OVERHEAD {
-        return Err(limit());
-    }
+fn temporary(root: &Path, protected: &[u8]) -> Outcome<NamedTempFile> {
     let mut file = NamedTempFile::new_in(root).map_err(failed)?;
-    file.write_all(&bytes).map_err(failed)?;
+    file.write_all(protected).map_err(failed)?;
     file.as_file().sync_all().map_err(failed)?;
     access::check_published(file.as_file(), file.path()).map_err(failed)?;
     Ok(file)
@@ -139,8 +136,26 @@ pub(super) struct Store {
 }
 
 impl Store {
-    pub(super) fn open(scope: &str, create: bool) -> Outcome<Option<Self>> {
-        let mut root = platform::local()?;
+    pub(super) fn open(
+        location: &Location,
+        package: &Path,
+        scope: &str,
+        create: bool,
+    ) -> Outcome<Option<Self>> {
+        // An explicit location must never bypass the platform protection gate.
+        if !cfg!(any(test, all(windows, target_arch = "x86_64"))) {
+            return Err(unavailable());
+        }
+        let mut root = match location {
+            Location::Local => local_root()?,
+            Location::BesidePackage => std::path::absolute(package)
+                .map_err(failed)?
+                .parent()
+                .ok_or_else(unavailable)?
+                .to_owned(),
+            Location::Custom(path) => path.clone(),
+        };
+        templates::check_destination(&root)?;
         if !super::hex(scope) || !root.is_absolute() || package_workspace::internal(&root) {
             return Err(unavailable());
         }
@@ -186,20 +201,13 @@ impl Store {
     }
 
     fn head(&self) -> Outcome<Option<Vec<u8>>> {
-        Ok(read(&self.root.join(HEAD), MAX_MANIFEST + OVERHEAD)?.map(|(_, bytes)| bytes))
+        Ok(read(&self.root.join(HEAD), journal::MAX_HEAD)?.map(|(_, bytes)| bytes))
     }
 
-    pub(super) fn current(&self) -> Outcome<(Option<Vec<u8>>, Option<Manifest>)> {
-        let Some(original) = self.head()? else {
-            return Ok((None, None));
-        };
-        let bytes = platform::protect(&mut original.clone(), false)?;
-        if bytes.len() > MAX_MANIFEST {
-            return Err(unavailable());
-        }
-        let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-        manifest.validate(&self.scope)?;
-        Ok((Some(original), Some(manifest)))
+    pub(super) fn current(&self) -> Outcome<(Option<Vec<u8>>, journal::Journal)> {
+        let original = self.head()?;
+        let journal = journal::Journal::read(&self.scope, original.as_deref())?;
+        Ok((original, journal))
     }
 
     pub(super) fn verify(
@@ -239,22 +247,26 @@ impl Store {
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => return Err(failed(e)),
         }
-        let temp = temporary(&self.root, &mut [bytes, id.as_bytes()].concat())?;
+        let mut plain = [bytes, id.as_bytes()].concat();
+        let protected = platform::protect(&mut plain, true)?;
+        if protected.len() > plain.len() + OVERHEAD {
+            return Err(limit());
+        }
+        let temp = temporary(&self.root, &protected)?;
         temp.persist_noclobber(path).map_err(|e| failed(e.error))?;
         Ok(true)
     }
 
     pub(super) fn publish(
         &self,
-        next: &Manifest,
+        protected: &[u8],
         replace: bool,
         mut verify: impl FnMut() -> Outcome<()>,
     ) -> Outcome<()> {
-        let mut bytes = serde_json::to_vec(next).map_err(|_| unavailable())?;
-        if bytes.len() > MAX_MANIFEST {
+        if protected.is_empty() || protected.len() > journal::MAX_HEAD {
             return Err(limit());
         }
-        let temp = temporary(&self.root, &mut bytes)?;
+        let temp = temporary(&self.root, protected)?;
         let path = self.root.join(HEAD);
         let staged = temp.as_file().try_clone().map_err(failed)?;
         let name = temp.path().to_owned();

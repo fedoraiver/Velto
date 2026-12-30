@@ -1,6 +1,6 @@
-//! The session supplies an authenticated Actor ID and only the private delta.
-//! Never enumerate a package, read shared media or persist connection state here.
-//! One protected manifest commits all references for this Actor in one rename.
+//! The session supplies the authenticated workspace key, private delta and
+//! opaque history. Never enumerate a package or persist connection state here.
+//! One rename commits the protected snapshot and its bounded transaction log.
 use super::{Outcome, invalid};
 use crate::{media::access, package};
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,8 @@ use std::{
 
 #[path = "draft_store/files.rs"]
 mod files;
+#[path = "draft_store/journal.rs"]
+mod journal;
 #[path = "draft_store/platform.rs"]
 mod platform;
 #[cfg(test)]
@@ -22,6 +24,7 @@ const MIB: u64 = 1024 * 1024;
 const MAX_SOURCE: u64 = 4 * MIB;
 const MAX_ENTRIES: usize = 16_384;
 const MAX_TOTAL: u64 = 512 * MIB;
+const MAX_HISTORY: u64 = 512 * MIB;
 const MAX_MANIFEST: usize = 8 * MIB as usize;
 // Bound each call to current-user protection, including for newly imported media.
 const PART: usize = 4 * MIB as usize;
@@ -35,6 +38,7 @@ pub(in crate::session) struct Stored {
     pub(in crate::session) base_revision: u64,
     pub(in crate::session) revision: u64,
     pub(in crate::session) entries: BTreeMap<PathBuf, Vec<u8>>,
+    pub(in crate::session) history: Vec<u8>,
 }
 
 fn unavailable() -> (&'static str, String) {
@@ -95,6 +99,9 @@ struct Manifest {
     base_revision: u64,
     revision: u64,
     entries: Vec<Entry>,
+    // A kept draft written before journaling has no persisted undo steps.
+    #[serde(default)]
+    history: Blob,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -104,7 +111,7 @@ struct Entry {
     blob: Blob,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Blob {
     bytes: u64,
@@ -164,6 +171,7 @@ impl Manifest {
     fn plan<'a>(scope: String, data: &'a Stored) -> Outcome<(Self, Parts<'a>)> {
         if data.base.len() as u64 > MAX_SOURCE
             || data.source.len() as u64 > MAX_SOURCE
+            || data.history.len() as u64 > MAX_HISTORY
             || data.entries.len() > MAX_ENTRIES
         {
             return Err(limit());
@@ -190,6 +198,7 @@ impl Manifest {
         let manifest = Self {
             base: Blob::plan(&scope, data.base.as_bytes(), &mut parts),
             source: Blob::plan(&scope, data.source.as_bytes(), &mut parts),
+            history: Blob::plan(&scope, &data.history, &mut parts),
             scope,
             isolated: data.isolated,
             base_resources: data.base_resources,
@@ -207,6 +216,7 @@ impl Manifest {
         }
         self.base.check(MAX_SOURCE)?;
         self.source.check(MAX_SOURCE)?;
+        self.history.check(MAX_HISTORY)?;
         let mut remaining = MAX_TOTAL;
         let mut names = BTreeSet::new();
         let mut media = 0;
@@ -235,12 +245,10 @@ impl Manifest {
         Ok(())
     }
 
-    fn ids(&self) -> BTreeSet<&str> {
-        [&self.base, &self.source]
+    fn blobs(&self) -> impl Iterator<Item = &Blob> {
+        [&self.base, &self.source, &self.history]
             .into_iter()
             .chain(self.entries.iter().map(|entry| &entry.blob))
-            .flat_map(|blob| blob.parts.iter().map(String::as_str))
-            .collect()
     }
 
     fn restore(self, store: &files::Store) -> Outcome<Stored> {
@@ -259,8 +267,23 @@ impl Manifest {
             base_revision: self.base_revision,
             revision: self.revision,
             entries,
+            history: self.history.read(store)?,
         })
     }
+}
+
+/// The engine selects this once from trusted local configuration. Clients
+/// supply neither a directory nor a location override with an operation.
+#[derive(Clone, Default)]
+pub(in crate::session) enum Location {
+    #[default]
+    Local,
+    BesidePackage,
+    Custom(PathBuf),
+}
+
+pub(in crate::session) fn local_root() -> Outcome<PathBuf> {
+    platform::local()
 }
 
 pub(in crate::session) fn load(
@@ -268,14 +291,7 @@ pub(in crate::session) fn load(
     project_id: &str,
     actor: &str,
 ) -> Outcome<Option<Stored>> {
-    let scope = files::scope(package, project_id, actor)?;
-    let Some(store) = files::Store::open(&scope, false)? else {
-        return Ok(None);
-    };
-    let (original, manifest) = store.current()?;
-    let data = manifest.map(|m| m.restore(&store)).transpose()?;
-    store.verify(&original, package, project_id, actor)?;
-    Ok(data)
+    Location::Local.load(package, project_id, actor)
 }
 
 pub(in crate::session) fn save(
@@ -284,47 +300,126 @@ pub(in crate::session) fn save(
     actor: &str,
     data: &Stored,
 ) -> Outcome<()> {
-    let scope = files::scope(package, project_id, actor)?;
-    let (next, parts) = Manifest::plan(scope, data)?;
-    let store = files::Store::open(&next.scope, true)?.ok_or_else(unavailable)?;
-    let (original, previous) = store.current()?;
-    let old = previous.as_ref().map(Manifest::ids).unwrap_or_default();
-    let mut created = Vec::new();
-    let publish = (|| {
-        // Hold verified, read-only objects through the manifest rename. A
-        // failed publication releases the pins before removing staged files.
-        let mut pins = Vec::with_capacity(parts.len());
-        for (id, bytes) in &parts {
-            if store.stage(id, bytes)? {
-                created.push(id.as_str());
-            }
-            let (pin, _) = store.read_part(id, bytes.len())?;
-            pins.push(pin);
-        }
-        store.publish(&next, original.is_some(), || {
-            store.verify(&original, package, project_id, actor)
-        })
-    })();
-    if let Err(error) = publish {
-        if store.verify(&original, package, project_id, actor).is_ok() {
-            store.cleanup(created.into_iter().filter(|id| !old.contains(id)));
-        }
-        return Err(error);
-    }
-    store.cleanup(old.into_iter().filter(|id| !parts.contains_key(*id)));
-    Ok(())
+    Location::Local.save(package, project_id, actor, data)
+}
+
+pub(in crate::session) fn append(
+    package: &Path,
+    project_id: &str,
+    actor: &str,
+    data: &Stored,
+) -> Outcome<()> {
+    Location::Local.append(package, project_id, actor, data)
 }
 
 pub(in crate::session) fn remove(package: &Path, project_id: &str, actor: &str) -> Outcome<()> {
-    let scope = files::scope(package, project_id, actor)?;
-    let Some(store) = files::Store::open(&scope, false)? else {
-        return Ok(());
-    };
-    let (original, previous) = store.current()?;
-    if let Some(previous) = previous {
+    Location::Local.remove(package, project_id, actor)
+}
+
+impl Location {
+    pub(in crate::session) fn load(
+        &self,
+        package: &Path,
+        project_id: &str,
+        actor: &str,
+    ) -> Outcome<Option<Stored>> {
+        let scope = files::scope(package, project_id, actor)?;
+        let Some(store) = files::Store::open(self, package, &scope, false)? else {
+            return Ok(None);
+        };
+        let (original, journal) = store.current()?;
+        let data = journal.latest.map(|m| m.restore(&store)).transpose()?;
         store.verify(&original, package, project_id, actor)?;
-        store.remove_head()?;
-        store.cleanup(previous.ids());
+        Ok(data)
     }
-    Ok(())
+
+    pub(in crate::session) fn save(
+        &self,
+        package: &Path,
+        project_id: &str,
+        actor: &str,
+        data: &Stored,
+    ) -> Outcome<()> {
+        self.write(package, project_id, actor, data, journal::Write::Snapshot)
+    }
+
+    pub(in crate::session) fn append(
+        &self,
+        package: &Path,
+        project_id: &str,
+        actor: &str,
+        data: &Stored,
+    ) -> Outcome<()> {
+        self.write(
+            package,
+            project_id,
+            actor,
+            data,
+            journal::Write::Transaction,
+        )
+    }
+
+    fn write(
+        &self,
+        package: &Path,
+        project_id: &str,
+        actor: &str,
+        data: &Stored,
+        action: journal::Write,
+    ) -> Outcome<()> {
+        let scope = files::scope(package, project_id, actor)?;
+        let (next, parts) = Manifest::plan(scope, data)?;
+        let store =
+            files::Store::open(self, package, &next.scope, true)?.ok_or_else(unavailable)?;
+        let (original, journal) = store.current()?;
+        let update = journal.prepare(original.as_deref(), &next, action)?;
+        let mut created = Vec::new();
+        let publish = (|| {
+            // Keep all verified objects pinned through the rename, including
+            // retries. On failure, release the pins before removing staged files.
+            let mut pins = Vec::with_capacity(parts.len());
+            for (id, bytes) in &parts {
+                if store.stage(id, bytes)? {
+                    created.push(id.as_str());
+                }
+                let (pin, _) = store.read_part(id, bytes.len())?;
+                pins.push(pin);
+            }
+            store.publish(&update.bytes, original.is_some(), || {
+                store.verify(&original, package, project_id, actor)
+            })
+        })();
+        if let Err(error) = publish {
+            if store.verify(&original, package, project_id, actor).is_ok() {
+                store.cleanup(created.into_iter().filter(|id| !journal.ids.contains(*id)));
+            }
+            return Err(error);
+        }
+        store.cleanup(
+            update
+                .retired
+                .into_iter()
+                .filter(|id| !parts.contains_key(*id)),
+        );
+        Ok(())
+    }
+
+    pub(in crate::session) fn remove(
+        &self,
+        package: &Path,
+        project_id: &str,
+        actor: &str,
+    ) -> Outcome<()> {
+        let scope = files::scope(package, project_id, actor)?;
+        let Some(store) = files::Store::open(self, package, &scope, false)? else {
+            return Ok(());
+        };
+        let (original, journal) = store.current()?;
+        if original.is_some() {
+            store.verify(&original, package, project_id, actor)?;
+            store.remove_head()?;
+            store.cleanup(journal.ids.iter().map(String::as_str));
+        }
+        Ok(())
+    }
 }
