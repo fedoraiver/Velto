@@ -45,7 +45,7 @@ pub(super) struct Queue {
 
 struct Scheduled {
     id: u64,
-    script: Option<(String, u64)>,
+    script: Option<Script>,
     mcp: bool,
     start: u64,
     end: u64,
@@ -54,6 +54,34 @@ struct Scheduled {
     note: u8,
     velocity: u8,
     channel: u8,
+}
+
+struct Script {
+    id: String,
+    catalog: u64,
+    draft_epoch: u64,
+}
+
+impl Script {
+    fn approved(&self, catalog: u64, authority: Option<u64>) -> bool {
+        self.catalog == catalog && Some(self.draft_epoch) == authority
+    }
+}
+
+#[test]
+fn draft_authority_for_scheduled_scripts_expires_with_grant_or_catalog() {
+    let mut script = Script {
+        id: "schedule".into(),
+        catalog: 3,
+        draft_epoch: 9,
+    };
+    assert!(script.approved(3, Some(9)));
+    assert!(!script.approved(3, None));
+    assert!(!script.approved(3, Some(10)));
+    assert!(!script.approved(4, Some(9)));
+    script.draft_epoch = 0;
+    assert!(script.approved(3, Some(0)));
+    assert!(!script.approved(4, Some(0)));
 }
 
 impl Scheduled {
@@ -120,6 +148,10 @@ impl Session {
     }
 
     pub(in crate::session) fn poll_timed(&mut self, now: u64) {
+        if self.automation.timed.notes.is_empty() {
+            return;
+        }
+        let authority = self.draft_authority();
         let Some(audio) = &mut self.audio else { return };
         let catalog = self.automation.catalog;
         self.automation.timed.notes.retain_mut(|n| {
@@ -130,7 +162,9 @@ impl Session {
                 .and_then(|p| p.tracks.iter().find(|t| t.id == n.track));
             if now >= n.end
                 || track.is_none()
-                || n.script.as_ref().is_some_and(|(_, v)| *v != catalog)
+                || n.script
+                    .as_ref()
+                    .is_some_and(|s| !s.approved(catalog, authority))
             {
                 n.release(&mut audio.live);
                 return false;
@@ -197,7 +231,11 @@ impl Session {
             let end = start + args["duration_ms"].as_u64().unwrap_or(250) * 1000;
             pending.push(Scheduled {
                 id: 0,
-                script: script.map(|id| (id.to_owned(), self.automation.catalog)),
+                script: script.map(|id| Script {
+                    id: id.to_owned(),
+                    catalog: self.automation.catalog,
+                    draft_epoch: cause.draft_epoch,
+                }),
                 mcp,
                 start,
                 end,
@@ -216,7 +254,7 @@ impl Session {
             self.automation.timed.notes.retain(|n| {
                 if cancel.contains(&n.id)
                     && (!mcp || n.mcp)
-                    && script.is_none_or(|id| n.script.as_ref().is_some_and(|(name, _)| name == id))
+                    && script.is_none_or(|id| n.script.as_ref().is_some_and(|s| s.id == id))
                 {
                     if let Some(audio) = &mut self.audio {
                         n.release(&mut audio.live);

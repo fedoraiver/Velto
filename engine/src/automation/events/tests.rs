@@ -1,6 +1,87 @@
 use super::*;
 use crate::model::{ExportJob, ExportState};
 
+#[test]
+fn draft_authority_for_worker_reads_and_completion_is_independent_of_selection() {
+    let runtime = Runtime::default();
+    let mut cause = runtime
+        .action_cause("gui", &json!({"id":"observer"}))
+        .unwrap();
+    cause.draft_epoch = 7;
+    for selection in [None, Some(7), Some(91)] {
+        cause.context_connection = selection;
+        cause.check_epoch(Some(7)).unwrap();
+        // Revocation, switching out of managed mode and reauthorization all
+        // invalidate the pending request, even with the same selection.
+        for current in [None, Some(0), Some(8)] {
+            assert_eq!(cause.check_epoch(current).unwrap_err().0, "denied");
+        }
+    }
+}
+
+#[test]
+fn draft_authority_for_export_requires_original_epoch_and_current_command_grant() {
+    let mut runtime = Runtime::default();
+    let mut cause = runtime
+        .action_cause("gui", &json!({"id":"nested"}))
+        .unwrap();
+    cause.draft_epoch = 11;
+    for freeze in [false, true] {
+        let mut job = queued_job(4);
+        job.consolidation = Some(crate::model::Consolidation {
+            freeze_track: freeze.then(|| "keys".into()),
+            clips: vec!["keys:one".into()],
+            media_id: "take".into(),
+            media_path: "Media/take.wav".into(),
+            clip_uid: None,
+            committed_revision: None,
+            error: None,
+        });
+        runtime.submitting = Some(cause.clone());
+        runtime.export_event(&job);
+        runtime.submitting = None;
+        for current in [None, Some(0), Some(12)] {
+            let stale = runtime.check_replacement(&job, current, |_| panic!("stale grant"));
+            assert_eq!(stale.unwrap_err().0, "denied");
+        }
+        let rejected = runtime.check_replacement(&job, Some(11), |_| Err(denied()));
+        assert_eq!(rejected.unwrap_err().0, "denied");
+        runtime
+            .check_replacement(&job, Some(11), |command| {
+                match command {
+                    Command::FreezeTrack {
+                        revision: 4, track, ..
+                    } if freeze => assert_eq!(track, "keys"),
+                    Command::Consolidate {
+                        revision: 4,
+                        clips,
+                        path,
+                        ..
+                    } if !freeze => {
+                        assert_eq!(clips[0], "keys:one");
+                        assert_eq!(path, &job.path);
+                    }
+                    _ => panic!("Unexpected replacement command"),
+                }
+                Ok(())
+            })
+            .unwrap();
+        job.state = ExportState::Completed;
+        runtime.export_event(&job);
+        let duplicate = runtime.check_replacement(&job, Some(11), |_| Ok(()));
+        assert_eq!(duplicate.unwrap_err().0, "denied");
+    }
+
+    let direct = runtime.cause("client", "consolidate");
+    direct
+        .check_command(Some(0), || panic!("unmanaged session"))
+        .unwrap();
+    assert_eq!(
+        direct.check_command(Some(11), || Ok(())).unwrap_err().0,
+        "denied"
+    );
+}
+
 fn session() -> (tempfile::TempDir, Session) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("events.velto");
@@ -59,6 +140,32 @@ fn a_local_action_origin_cannot_request_an_export_prompt() {
     assert!(s.state.exports.is_empty());
 }
 
+fn queued_job(revision: u64) -> ExportJob {
+    ExportJob {
+        id: 1,
+        attempt: 1,
+        state: ExportState::Queued,
+        priority: 0,
+        project: "private project".into(),
+        revision,
+        source: None,
+        through_master: true,
+        master_gain: 0.,
+        start: 0.,
+        end: 1.,
+        sample_rate: 48000,
+        format: crate::model::ExportFormat::Wav,
+        bit_depth: 16,
+        first_frame: 0,
+        tail_frames: 0,
+        frames: 1,
+        written: 0,
+        path: "private path".into(),
+        error: None,
+        consolidation: None,
+    }
+}
+
 #[test]
 fn completion_uses_export_snapshot_and_emits_once() {
     // Supply terminal status directly. No renderer or audio device is started.
@@ -71,29 +178,7 @@ fn completion_uses_export_snapshot_and_emits_once() {
         let cause = s.automation.cause("cli", "export_wav");
         let revision = s.doc.revision;
         s.automation.submitting = Some(cause.clone());
-        let mut job = ExportJob {
-            id: 1,
-            attempt: 1,
-            state: ExportState::Queued,
-            priority: 0,
-            project: "private project".into(),
-            revision,
-            source: None,
-            through_master: true,
-            master_gain: 0.,
-            start: 0.,
-            end: 1.,
-            sample_rate: 48000,
-            format: crate::model::ExportFormat::Wav,
-            bit_depth: 16,
-            first_frame: 0,
-            tail_frames: 0,
-            frames: 1,
-            written: 0,
-            path: "private path".into(),
-            error: None,
-            consolidation: None,
-        };
+        let mut job = queued_job(revision);
         s.automation.export_event(&job);
         s.automation.submitting = None;
         s.doc.revision += 1;

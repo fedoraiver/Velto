@@ -154,6 +154,44 @@ fn has(info: &Value, permission: &str) -> bool {
         .is_some_and(|v| v.iter().any(|p| p == permission))
 }
 
+fn check_script_resource(info: &Value, command: &Command) -> Outcome<()> {
+    if let Command::ReuseResource {
+        instance: Some(api::ResourceInstance::Curve(instance)),
+        ..
+    } = command
+        && instance.target.starts_with("plugin:")
+        && !has(info, "plugins.write")
+    {
+        return Err(denied());
+    }
+    Ok(())
+}
+
+#[test]
+fn script_curve_reuse_requires_plugin_write_only_for_plugin_targets() {
+    let plain =
+        json!({"permissions":["actions.invoke","project.read","project.write","plugins.read"]});
+    let granted =
+        json!({"permissions":["actions.invoke","project.read","project.write","plugins.write"]});
+    let reuse = |target: &str| -> Command {
+        serde_json::from_value(json!({
+            "op":"reuse_resource","revision":9,"id":"curve_source:shape","version":"retained",
+            "instance":{"id":"lane","source":"shape","start":0,"length":2,"target":target,
+                "transform":{"id":"range","from":0,"to":1}}
+        }))
+        .unwrap()
+    };
+    for target in ["plugin:fx:vst3_42", "plugin:fx:clap_3", "plugin:fx:vst2_1"] {
+        let command = reuse(target);
+        assert_eq!(
+            check_script_resource(&plain, &command).unwrap_err().0,
+            "denied"
+        );
+        check_script_resource(&granted, &command).unwrap();
+    }
+    check_script_resource(&plain, &reuse("track:keys:gain")).unwrap();
+}
+
 fn check_plugin_edits(session: &Session, info: &Value, edits: &[Value]) -> Outcome<()> {
     if has(info, "plugins.write") {
         if !has(info, "windows.control") {
@@ -552,6 +590,12 @@ impl Session {
     pub(super) fn invoke(&mut self, input: Invocation) -> Outcome<Value> {
         let info = self.automation.describe(&input.id, input.origin == "mcp")?;
         let mut cause = self.automation.action_cause(&input.origin, &info)?;
+        cause.draft_epoch = if info["kind"] == "builtin" {
+            self.draft_epoch()
+        } else {
+            self.draft_authority()
+        }
+        .ok_or_else(denied)?;
         cause.context_connection = self.contexts.connection();
         let result = self.start_action(input, info, &cause);
         let (state, job) = match &result {
@@ -833,6 +877,7 @@ impl Session {
         Ok(status)
     }
     fn complete(&mut self, t: &mut Task, reply: &mut Value) -> Outcome<()> {
+        t.cause.check_epoch(self.draft_authority())?;
         let revision = t.status["base_revision"].as_u64().unwrap();
         let mut edits: Vec<Value> =
             serde_json::from_value(reply["edits"].take()).map_err(|e| invalid(e.to_string()))?;
@@ -1203,6 +1248,7 @@ impl Session {
                             request["revision"] = json!(revision);
                             let cmd = serde_json::from_value(request)
                                 .map_err(|e| invalid(e.to_string()))?;
+                            check_script_resource(&t.info, &cmd)?;
                             let reply = self.command_events(cmd, &t.cause)?;
                             if matches!(op, "collect_project" | "pack_project") {
                                 t.status["collection"] = reply;
@@ -1341,26 +1387,33 @@ impl Session {
         }
         self.poll_timed(self.midi_time_us());
         for i in 0..self.automation.jobs.len() {
-            let task = &mut self.automation.jobs[i];
-            let Some(worker) = &mut task.worker else {
+            if self.automation.jobs[i].worker.is_none() {
                 continue;
-            };
-            let result = if task.catalog != self.automation.catalog {
+            }
+            let authority = self.draft_authority();
+            let task = &mut self.automation.jobs[i];
+            let worker = task.worker.as_mut().unwrap();
+            // Reject queued reads and completed replies before touching their
+            // payloads, including logs and read-only observer results.
+            let result = if let Err(error) = task.cause.check_epoch(authority) {
                 worker.cancel();
-                Err("Action approval changed.".into())
+                Err(error)
+            } else if task.catalog != self.automation.catalog {
+                worker.cancel();
+                Err(("worker", "Action approval changed.".into()))
             } else if let Some(request) = worker.event_request() {
                 let info = task.info.clone();
                 let base = task.status["base_revision"].clone();
                 events::serve(self, &info, &base, request);
                 continue;
             } else if let Some(result) = worker.poll() {
-                result
+                result.map_err(|msg| ("worker", msg))
             } else {
                 continue;
             };
             let mut t = self.automation.jobs.remove(i).unwrap();
             t.worker = None;
-            let result = result.map_err(|msg| ("worker", msg)).and_then(|mut reply| {
+            let result = result.and_then(|mut reply| {
                 t.status["logs"] = reply["logs"].take();
                 self.with_deferred_client_context(t.cause.context_connection, |session| {
                     session.complete(&mut t, &mut reply)

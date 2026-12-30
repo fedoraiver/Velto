@@ -15,10 +15,34 @@ const MAX_SUBSCRIPTIONS: usize = 128;
 pub(super) struct Cause {
     pub id: u64,
     pub source: &'static str,
+    // The selection context can be absent or followed. Only the desktop
+    // grant captured at dispatch can authorize deferred work.
+    pub draft_epoch: u64,
     pub context_connection: Option<u64>,
     origin: String,
     operation: &'static str,
     private: bool,
+}
+
+impl Cause {
+    pub(super) fn check_epoch(&self, current: Option<u64>) -> Outcome<()> {
+        if current != Some(self.draft_epoch) {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
+    fn check_command(
+        &self,
+        current: Option<u64>,
+        authorize: impl FnOnce() -> Outcome<()>,
+    ) -> Outcome<()> {
+        self.check_epoch(current)?;
+        if self.draft_epoch != 0 {
+            authorize()?;
+        }
+        Ok(())
+    }
 }
 
 pub(super) struct Record {
@@ -55,6 +79,7 @@ impl Runtime {
         Cause {
             id: self.cursor + 1,
             source,
+            draft_epoch: 0,
             context_connection: None,
             origin: source.into(),
             operation,
@@ -451,6 +476,11 @@ impl Session {
         };
         let cause = Cause {
             context_connection: self.contexts.connection(),
+            draft_epoch: if matches!(cmd, Consolidate { .. } | FreezeTrack { .. }) {
+                self.draft_epoch().ok_or_else(denied)?
+            } else {
+                0
+            },
             ..self.automation.cause(source, op)
         };
         self.command_events(cmd, &cause)
@@ -458,6 +488,15 @@ impl Session {
 
     pub(super) fn command_events(&mut self, cmd: Command, cause: &Cause) -> Outcome<Value> {
         use Command::*;
+        // Resolve permissions on the leaf, including transactions produced by
+        // actions. Never refresh a script's epoch when it queues an export.
+        if cause.operation == "execute_action"
+            || matches!(cmd, Consolidate { .. } | FreezeTrack { .. })
+        {
+            cause.check_command(self.draft_epoch(), || {
+                self.check_participant(self.desktop_connection.ok_or_else(denied)?, &cmd)
+            })?;
+        }
         // A script launched from the desktop still carries its caller's origin.
         if cause.operation == "execute_action"
             && (matches!(&cmd,QueueExports(b) if b.request_plugin_hosts)
@@ -550,6 +589,16 @@ impl Session {
         )
     }
 
+    pub(in crate::session) fn check_export_authority(
+        &self,
+        job: &crate::model::ExportJob,
+    ) -> Outcome<()> {
+        self.automation
+            .check_replacement(job, self.draft_epoch(), |cmd| {
+                self.check_participant(self.desktop_connection.ok_or_else(denied)?, cmd)
+            })
+    }
+
     pub(in crate::session) fn commit_export_edits(
         &mut self,
         id: u64,
@@ -629,6 +678,37 @@ impl Session {
 }
 
 impl Runtime {
+    fn check_replacement(
+        &self,
+        job: &crate::model::ExportJob,
+        current: Option<u64>,
+        authorize: impl FnOnce(&Command) -> Outcome<()>,
+    ) -> Outcome<()> {
+        let cause = self.exports.get(&job.id).ok_or_else(denied)?;
+        cause.check_command(current, || {
+            // The outer operation may have been execute_action. Recover the
+            // actual command from the frozen job, never from its origin label.
+            let selection = job.consolidation.as_ref().ok_or_else(denied)?;
+            let command = if let Some(track) = &selection.freeze_track {
+                Command::FreezeTrack {
+                    revision: job.revision,
+                    track: track.clone(),
+                    sample_rate: Some(job.sample_rate),
+                }
+            } else {
+                Command::Consolidate {
+                    revision: job.revision,
+                    clips: selection.clips.clone(),
+                    start: job.start,
+                    end: job.end,
+                    path: job.path.clone(),
+                    sample_rate: Some(job.sample_rate),
+                }
+            };
+            authorize(&command)
+        })
+    }
+
     pub(in crate::session) fn export_event(&mut self, job: &crate::model::ExportJob) {
         // Keep the request's origin until this attempt reaches a terminal state.
         // Filenames, project paths and error details stay out of the event stream.

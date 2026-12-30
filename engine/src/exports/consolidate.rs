@@ -196,6 +196,8 @@ impl Session {
         job: &ExportJob,
         output: Option<wav::FreezeOutput>,
     ) -> Outcome<(u64, String)> {
+        // Check before reading the output or staging any package media.
+        self.check_export_authority(job)?;
         let edits = self.replacement(job)?;
         let selection = job.consolidation.as_ref().unwrap();
         let output = if let Some(workspace) = &self.workspace {
