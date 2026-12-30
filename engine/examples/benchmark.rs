@@ -19,13 +19,13 @@ mod engine {
     pub mod plugin_state;
     #[allow(unused_imports)]
     pub mod plugins;
-    pub mod project_lock;
     pub mod reload;
     pub mod resource_pool;
     pub mod scripts;
     pub mod settings;
+    pub use velto_local::project_lock;
     #[cfg(all(windows, target_arch = "x86_64"))]
-    pub mod user_data;
+    pub use velto_local::user_data;
 }
 #[path = "../src/session.rs"]
 #[allow(dead_code)]
