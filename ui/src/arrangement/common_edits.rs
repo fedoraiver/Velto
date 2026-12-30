@@ -57,6 +57,12 @@ impl Canvas {
         Some(json!({"op":"select","track":track.id}))
     }
 
+    pub(super) fn reset_range(ctx: &egui::Context, doc: &Document) -> Value {
+        let command = crate::actions::reset_loop_range();
+        crate::music_controls::stage_loop(ctx, doc, &command);
+        command
+    }
+
     pub(super) fn ruler_menu(
         &mut self,
         ui: &mut Ui,
@@ -76,16 +82,14 @@ impl Canvas {
             return self.deselect_clip(doc, status);
         }
         let (start, end) = crate::music_controls::loop_range(ui.ctx(), doc, status);
-        if start > 0. || end > 0. {
-            if !enabled {
-                ui.weak(tr(zh, "Only a loop range is set. No clip is selected."));
-            }
+        if (start > 0. || end > 0.) && !enabled {
+            ui.weak(tr(zh, "Only a loop range is set. No clip is selected."));
+        }
+        {
             let reset = Action::ResetLoopRange;
             let keys = mouse::ruler_hint(ui.ctx(), reset, hints.action(reset));
             if menu_item(ui, zh, reset.name(), keys) {
-                let command = crate::actions::reset_loop_range();
-                crate::music_controls::stage_loop(ui.ctx(), doc, &command);
-                return Some(command);
+                return Some(Self::reset_range(ui.ctx(), doc));
             }
         }
         None

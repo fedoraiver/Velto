@@ -80,7 +80,7 @@ fn eligible(
     // The resolver passes only "when" keys in context. The full view also
     // knows whether a local marquee or the session clip can be cleared.
     let can_deselect = view["canDeselectClip"] == true;
-    (target != Target::ArrangementRuler || !target.owns(&binding.command) || can_deselect)
+    (target != Target::ArrangementRuler || binding.command != Action::Deselect.id() || can_deselect)
         && available(ext, binding, context)
 }
 
@@ -310,6 +310,7 @@ pub(crate) enum Dispatch {
     Pending,
     Consumed,
     Local,
+    ResetLoop,
     LegacyErase,
 }
 
@@ -378,6 +379,14 @@ pub(crate) fn route(
     let Some((_, binding, _)) = winner else {
         return Dispatch::LegacyErase;
     };
+    if target == Target::ArrangementRuler {
+        if binding.command == Action::ResetLoopRange.id() {
+            return Dispatch::ResetLoop;
+        }
+        if binding.command == Action::Deselect.id() {
+            return Dispatch::Local;
+        }
+    }
     let local = target.owns(&binding.command);
     if !local || matches!(target, Target::MidiClip | Target::MediaClip) {
         mouse["x"] = json!(pos.x);

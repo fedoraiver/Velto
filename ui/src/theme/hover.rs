@@ -64,16 +64,20 @@ fn luminance(color: Color32) -> f32 {
     0.2126 * rgb.r() + 0.7152 * rgb.g() + 0.0722 * rgb.b()
 }
 
+pub(super) fn contrast(surface: Color32, ink: Color32) -> f32 {
+    let bg = luminance(surface) + 0.05;
+    let fg = luminance(surface.blend(ink)) + 0.05;
+    fg.max(bg) / fg.min(bg)
+}
+
 impl Theme {
     /// Keep the configured foreground if legible, including over translucent
     /// swatches. Otherwise choose the higher contrast of black and white.
     pub(crate) fn interaction_text(&self, fill: Color32, preferred: Color32) -> Color32 {
         let surface = self.panel.blend(fill);
-        let bg = luminance(surface) + 0.05;
-        let fg = luminance(surface.blend(preferred)) + 0.05;
-        if fg.max(bg) >= 4.5 * fg.min(bg) {
+        if contrast(surface, preferred) >= 4.5 {
             preferred
-        } else if bg / 0.05 > 1.05 / bg {
+        } else if contrast(surface, Color32::BLACK) > contrast(surface, Color32::WHITE) {
             Color32::BLACK
         } else {
             Color32::WHITE

@@ -484,7 +484,8 @@ impl Studio {
         };
         let rect = ui.available_rect_before_wrap();
         let mut top = rect;
-        let open = enabled && *show && rect.height() > 142.;
+        let was_shown = *show;
+        let open = enabled && was_shown && rect.height() > 142.;
         if open {
             top.max.y -= (rect.height() * 0.45).clamp(85., self.desktop.curves.lane_height + 32.);
         }
@@ -530,26 +531,32 @@ impl Studio {
                 self.desktop.grid,
                 t.row,
                 &mut self.desktop.workspace.track_header_width,
+                enabled.then_some(&mut *show),
                 hints,
             )
         };
         if !enabled {
             return cmd;
         }
-        let right = self
-            .canvas
-            .curve_ruler
-            .map_or(rect.left() + 64., |r| r.left);
-        let button = Rect::from_min_max(
-            pos2((right - 63.).max(rect.left()), rect.top() + 1.),
-            pos2(right - if piano { 2. } else { 5. }, rect.top() + 21.),
-        );
-        ui.painter().rect_filled(button, 0, t.panel);
-        let response = ui
-            .put(button, Button::selectable(*show, tr(zh, "Curves")))
-            .on_hover_text(tr(zh, "Toggle curve lanes"));
-        if response.clicked() {
-            *show = !*show;
+        if piano {
+            let right = self
+                .canvas
+                .curve_ruler
+                .map_or(rect.left() + 64., |r| r.left);
+            let button = Rect::from_min_max(
+                pos2((right - 63.).max(rect.left()), rect.top() + 1.),
+                pos2(right - 2., rect.top() + 21.),
+            );
+            ui.painter().rect_filled(button, 0, t.panel);
+            if ui
+                .put(button, Button::selectable(*show, tr(zh, "Curves")))
+                .on_hover_text(tr(zh, "Toggle curve lanes"))
+                .clicked()
+            {
+                *show = !*show;
+            }
+        }
+        if *show != was_shown {
             self.curves.cancel();
             self.curves.embedded = None;
         }

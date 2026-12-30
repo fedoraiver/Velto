@@ -317,7 +317,7 @@ fn ui_path_picker_hover_preserves_class_and_fingerprint_even_when_disabled() {
                 .shapes
                 .iter()
                 .any(|s| matches!(&s.shape, Shape::Text(t)
-            if t.galley.text() == expected)),
+            if t.galley.text().starts_with(&format!("{expected}\n")))),
             "Missing picker tooltip for {label}"
         );
         assert_eq!(index(&ctx).unwrap().catalog.modules[0].path, raw);

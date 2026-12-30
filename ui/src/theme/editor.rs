@@ -1,6 +1,6 @@
 use super::{
     Appearance, Component, GridDetail, KeyStyle, PanelOverride, State, TextRole, Theme,
-    ZOOM_PERCENT,
+    TrackSwitch, ZOOM_PERCENT,
 };
 use crate::{custom_panels::Library, icon, layout::Panel, tr};
 use egui::*;
@@ -214,6 +214,12 @@ impl Editor {
                     ("Error", &mut v.semantic.error, State::Error),
                 ] {
                     color(ui, t(key), value, parent.color(state));
+                }
+                for (key, value, switch) in [
+                    ("Mute", &mut v.semantic.mute, TrackSwitch::Mute),
+                    ("Solo", &mut v.semantic.solo, TrackSwitch::Solo),
+                ] {
+                    color(ui, t(key), value, switch.default_color());
                 }
                 ui.add(Slider::new(&mut v.disabled_alpha, 0.2..=0.9).text(t("Disabled opacity")));
             }
@@ -495,8 +501,13 @@ fn preview_strip(ui: &mut Ui, theme: &Theme, zh: bool, title: String) {
                             .color(theme.accent),
                     );
                     ui.weak(RichText::new("dB").font(theme.font_id(TextRole::Unit)));
-                    let _ = ui.button(tr(zh, "Mute"));
-                    let _ = ui.selectable_label(true, tr(zh, "Solo"));
+                    for (switch, name) in [(TrackSwitch::Mute, "Mute"), (TrackSwitch::Solo, "Solo")]
+                    {
+                        let size = crate::widgets::Control::new(theme, switch.label()).size(ui);
+                        let (_, response) = ui.allocate_exact_size(size, Sense::hover());
+                        switch.paint_on(theme, ui, &response);
+                        response.on_hover_text(tr(zh, name));
+                    }
                     ui.add_enabled(false, Button::new(tr(zh, "Off")));
                 });
             });

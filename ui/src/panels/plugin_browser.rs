@@ -204,7 +204,8 @@ fn row(
     );
     let hint = || {
         format!(
-            "{label}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}",
+            title.as_deref().unwrap_or(&label),
             class.vendor,
             class.cid,
             UiPath::new(&module.path),

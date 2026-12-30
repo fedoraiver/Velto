@@ -30,21 +30,45 @@ fn switches(
         (_, Some(true)) => (false, true),
         _ => (mute.unwrap_or(track.mute), solo.unwrap_or(track.solo)),
     };
-    if next == (track.mute, track.solo) {
-        return Ok(());
+    if next != (track.mute, track.solo) {
+        write_switches(source, track.line, next);
     }
+    Ok(())
+}
+
+fn write_switches(source: &mut String, line: usize, next: (bool, bool)) {
     for (key, enabled) in [("mute", next.0), ("solo", next.1)] {
         if enabled {
-            property(source, Some(track.line), key, "true");
+            property(source, Some(line), key, "true");
         } else {
             // Clear even a solo hidden by mute in older text. Never insert a default.
-            let range = property_range(source, Some(track.line), key);
+            let range = property_range(source, Some(line), key);
             if !range.is_empty() {
                 source.replace_range(range, "false");
             }
         }
     }
-    Ok(())
+}
+
+pub(crate) fn clear_switches(
+    project: &Project,
+    source: &str,
+    tracks: &[&str],
+) -> Result<Edit, String> {
+    let mut targets: std::collections::HashSet<_> = tracks.iter().copied().collect();
+    let mut text = Text::new(source, project);
+    for track in &project.tracks {
+        if targets.remove(track.id.as_str()) && (track.mute || track.solo) {
+            let range = track.line..text.end(track.line) + 1;
+            let mut block = text.lines[range.clone()].concat();
+            write_switches(&mut block, 1, (false, false));
+            text.patches.push((range, block));
+        }
+    }
+    if !targets.is_empty() {
+        return Err("Unknown track.".into());
+    }
+    Ok(text.finish(None))
 }
 
 fn base(

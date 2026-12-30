@@ -7,9 +7,11 @@ mod hover;
 mod hover_tests;
 #[cfg(test)]
 mod input_tests;
+mod mute_solo;
 mod style;
 mod window_title;
 
+pub(crate) use self::mute_solo::TrackSwitch;
 use crate::layout::Panel;
 pub use canvas::{CanvasStyle, GridDetail, KeyStyle};
 pub use editor::Editor;
@@ -126,6 +128,8 @@ pub struct Semantic {
     pub selected: Option<Color32>,
     pub focus: Option<Color32>,
     pub error: Option<Color32>,
+    pub mute: Option<Color32>,
+    pub solo: Option<Color32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]

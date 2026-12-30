@@ -210,7 +210,8 @@ fn check_plugin_edits(session: &Session, info: &Value, edits: &[Value]) -> Outco
     }
     if edits.iter().any(|edit| {
         edit["op"] == "set_instrument_parts"
-            || edit["op"] == "edit_network" || edit["op"] == "edit_plugin_device"
+            || edit["op"] == "edit_network"
+            || edit["op"] == "edit_plugin_device"
             || edit["op"] == "set_key_map" && !edit["instance"].is_null()
             || edit["op"] == "edit_plugin_parameter"
             || edit["op"] == "set_parameter"
@@ -645,7 +646,7 @@ impl Session {
         }
         if matches!(
             info["handler"].as_str(),
-            Some("workspace" | "selection_edit" | "note_clipboard")
+            Some("workspace" | "project_edit" | "selection_edit" | "note_clipboard")
         ) {
             registry::check_args(&info["inputSchema"], &arguments)?;
             let action = crate::model::keyboard::actions::resolve(&id).ok_or_else(denied)?;
@@ -657,6 +658,9 @@ impl Session {
                 }
                 self.automation.record(cause, "ui", event.clone());
                 return Ok(event);
+            }
+            if info["handler"] == "project_edit" {
+                return self.project_edit_request(action, ui.as_ref(), cause);
             }
             let targets = self.edit_targets(trigger.window.as_deref(), ui, selection, revision)?;
             if info["handler"] == "note_clipboard" {
@@ -1067,7 +1071,7 @@ impl Session {
                             t.status["history"] = history;
                             return Ok(());
                         }
-                        "selection_edit" | "workspace" | "note_clipboard"
+                        "project_edit" | "selection_edit" | "workspace" | "note_clipboard"
                             if target["kind"] == "builtin" =>
                         {
                             if !target["permissions"]
@@ -1100,7 +1104,9 @@ impl Session {
                                 }
                                 return Ok(());
                             }
-                            if op == "selection_edit" {
+                            if op == "project_edit" {
+                                edits.extend(self.project_edits(action)?);
+                            } else if op == "selection_edit" {
                                 let targets = t.targets.as_ref().ok_or_else(denied)?;
                                 edits.extend(targets.edits(self.project()?, action)?);
                             } else {
@@ -1356,7 +1362,8 @@ impl Session {
                         "edit_note"
                         | "edit_track"
                         | "edit_media"
-                        | "edit_network" | "edit_routing"
+                        | "edit_network"
+                        | "edit_routing"
                         | "set_instrument_parts"
                         | "edit_plugin_device"
                         | "edit_plugin_parameter"

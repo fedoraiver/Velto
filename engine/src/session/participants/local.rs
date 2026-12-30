@@ -150,7 +150,7 @@ impl Grant {
                     self.needs(&["edit", "structure"])?;
                 }
             }
-            "selection_edit" | "note_clipboard" => self.needs(&["edit"])?,
+            "project_edit" | "selection_edit" | "note_clipboard" => self.needs(&["edit"])?,
             "timed_midi" | "midi_input" => self.needs(&["devices"])?,
             op => {
                 let mut request =
@@ -172,5 +172,29 @@ impl Grant {
             }
         }
         Ok(None)
+    }
+}
+
+#[test]
+fn clear_mute_solo_requires_global_edit_access() {
+    let project = crate::format::parse(
+        "velto 1\ntitle \"Mix\"\ntempo 120\nmeter 4/4\nbars 1\ntrack a \"A\"\nend\nfinish",
+    )
+    .unwrap();
+    let info = crate::session::automation::Runtime::default()
+        .describe("velto.clear_mute_solo", false)
+        .unwrap();
+    for (role, tracks, allowed) in [
+        ("viewer", vec![], false),
+        ("contributor", vec!["a".to_owned()], false),
+        ("editor", vec![], true),
+    ] {
+        let grant = Grant::for_project(Some(&project), role, &tracks, None).unwrap();
+        let result = grant.action_command(&info, None, 1);
+        if allowed {
+            assert!(result.unwrap().is_none());
+        } else {
+            assert!(matches!(result, Err(("denied", _))));
+        }
     }
 }

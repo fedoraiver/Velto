@@ -179,7 +179,7 @@ mod tests {
         let mut project = raw.to_owned();
         open.directories = format!("{network}\n{local}");
         let frame = |open: &mut OpenProject, project: &mut String, events| {
-            ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     focused: true,
                     events,
@@ -189,7 +189,9 @@ mod tests {
                     widgets::path_field(ui, project, "", 500.);
                     widgets::path_list_field(ui, &mut open.directories).request_focus();
                 },
-            )
+            );
+            output.textures_delta.clear();
+            output
         };
         let out = frame(&mut open, &mut project, vec![]);
         for text in [

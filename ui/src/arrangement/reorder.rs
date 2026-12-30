@@ -1,13 +1,7 @@
-//! Arrangement and Mixer capture their own gestures and share the released order.
+//! Arrangement order follows a released drag until the matching edit settles.
 use super::*;
 use crate::{preview, theme::Transition};
 use std::sync::Arc;
-
-pub(crate) fn cancelled(input: &InputState) -> bool {
-    timeline::gesture_cancelled(input)
-        || input.pointer.secondary_down()
-        || input.pointer.middle_down()
-}
 
 fn key(doc: &Document) -> Id {
     Id::new((
@@ -119,10 +113,6 @@ pub(crate) struct Placement {
 }
 
 impl Placement {
-    pub(crate) fn slot(self, index: usize) -> usize {
-        destination(index, self.source, self.position)
-    }
-
     pub(crate) fn edge(self) -> usize {
         self.position + usize::from(self.position > self.source)
     }

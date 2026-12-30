@@ -27,12 +27,14 @@ fn document() -> Document {
 
 fn with_view(doc: &Document, check: impl Fn(&View<'_>, &Locks)) {
     let ctx = Context::default();
-    let _ = ctx.run_ui(RawInput::default(), |ui| {
+    ctx.run_ui(RawInput::default(), |ui| {
         let status = Status::default();
         let mut view = View::new(ui, doc, &status, false, Surface::Mixer);
         view.load_inputs(ui.ctx());
         check(&view, &Locks(mixer::managed(ui.ctx(), doc)));
-    });
+    })
+    .textures_delta
+    .clear();
 }
 
 #[test]
@@ -198,7 +200,7 @@ fn negotiated_buses_limit_add_and_rewire_and_keep_missing_inlets_visible() {
     project.tracks[0].sends[0].target = "fx:gate:3".into();
     let project = doc.project.as_ref().unwrap();
     let ctx = Context::default();
-    let _ = ctx.run_ui(RawInput::default(), |ui| {
+    ctx.run_ui(RawInput::default(), |ui| {
         let status = Status::default();
         let mut view = View::new(ui, &doc, &status, false, Surface::Mixer);
         view.inputs = Inputs::collect(
@@ -233,7 +235,9 @@ fn negotiated_buses_limit_add_and_rewire_and_keep_missing_inlets_visible() {
             .unwrap();
         assert_eq!(board.paths[1].last(), Some(&missing.at));
         assert!(!missing.accepts(&locks.choices(&view, &Line::new("a", Outlet::Add))));
-    });
+    })
+    .textures_delta
+    .clear();
 }
 
 #[test]

@@ -234,9 +234,11 @@ fn catalog_is_rechecked_after_preview_without_starting_any_plugin() {
     let ctx = Context::default();
     let mut manager = crate::plugins::Manager::default();
     let check = |ok: bool| {
-        let _ = ctx.run_ui(RawInput::default(), |ui| {
+        ctx.run_ui(RawInput::default(), |ui| {
             assert_eq!(catalog::check(ui, &draft.base, &draft.graph).is_ok(), ok);
-        });
+        })
+        .textures_delta
+        .clear();
     };
     check(false);
     for (pin, role, ok) in [
@@ -250,6 +252,7 @@ fn catalog_is_rechecked_after_preview_without_starting_any_plugin() {
             "list_plugins",
             &json!({"ok":true,"result":{"busy":false,"discovered":true,"modules":[row]}}),
         );
+        manager.receive("list_plugin_hosts",&json!({"ok":true,"result":{"revision":3,"hosts":[],"failed":[],"available":true,"formats":{"clap":true}}}));
         manager.publish_catalog(&ctx, true);
         check(ok);
     }
@@ -282,7 +285,7 @@ fn review_requires_an_explicit_apply_and_keeps_the_draft_after_dispatch() {
     let ctx = Context::default();
     let mut frame = |events| {
         let mut command = None;
-        let output = ctx.run_ui(
+        let mut output = ctx.run_ui(
             RawInput {
                 events,
                 focused: true,
@@ -295,6 +298,7 @@ fn review_requires_an_explicit_apply_and_keeps_the_draft_after_dispatch() {
                 }
             },
         );
+        output.textures_delta.clear();
         (output, command)
     };
     let (output, command) = frame(vec![]);

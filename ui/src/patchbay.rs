@@ -145,13 +145,18 @@ impl<'a> View<'a> {
     pub(crate) fn toolbar(&mut self, ui: &mut Ui) {
         let previous = self.mode;
         if matches!(self.surface, Surface::Arrangement) {
-            let button = ui.add(Button::selectable(self.active(), tr(self.zh, "Routing")).small())
+            let mut enabled = self.active();
+            let button = ui.checkbox(&mut enabled, tr(self.zh, "Routing"))
                 .on_hover_text(tr(self.zh, "Show connections for the selected track. Drag an output to an input to change the route."));
-            if button.clicked() {
-                self.mode = (!self.active()).then_some(Mode::Output);
+            if button.changed() {
+                self.mode = enabled.then_some(Mode::Output);
+                ui.close();
             }
-        }
-        if let Some(mode) = self.mode {
+            // The arrangement already hosts these options inside its context menu.
+            if let Some(mode) = self.mode {
+                self.mode_choices(ui, mode);
+            }
+        } else if let Some(mode) = self.mode {
             let label = tr(self.zh, mode.label());
             let caption = if ui.available_width() < 120. {
                 "▼".to_owned()
@@ -159,17 +164,7 @@ impl<'a> View<'a> {
                 format!("{label}  ▼")
             };
             let button = ui.small_button(caption).on_hover_text(label);
-            Popup::menu(&button).show(|ui| {
-                for &choice in Mode::ALL {
-                    if ui
-                        .selectable_label(choice == mode, tr(self.zh, choice.label()))
-                        .clicked()
-                    {
-                        self.mode = Some(choice);
-                        ui.close();
-                    }
-                }
-            });
+            Popup::menu(&button).show(|ui| self.mode_choices(ui, mode));
         }
         if self.mode != previous {
             if self.mode == Some(Mode::Sidechain) {
@@ -181,6 +176,18 @@ impl<'a> View<'a> {
                 }
                 None => d.remove::<Mode>(self.owner),
             });
+        }
+    }
+
+    fn mode_choices(&mut self, ui: &mut Ui, mode: Mode) {
+        for &choice in Mode::ALL {
+            if ui
+                .selectable_label(choice == mode, tr(self.zh, choice.label()))
+                .clicked()
+            {
+                self.mode = Some(choice);
+                ui.close();
+            }
         }
     }
 
@@ -200,7 +207,9 @@ impl<'a> View<'a> {
             .get(current)
             .map_or(master.as_str(), |t| t.name.as_str());
         let owned = crate::panels::mixer::managed(ui.ctx(), self.doc);
-        let enabled = self.writable && ui.is_enabled() && !crate::panels::mixer::network_output(ui.ctx(), self.doc, &source.id);
+        let enabled = self.writable
+            && ui.is_enabled()
+            && !crate::panels::mixer::network_output(ui.ctx(), self.doc, &source.id);
         ui.scope(|ui| {
             if !enabled {
                 ui.disable();
@@ -266,7 +275,8 @@ impl<'a> View<'a> {
         };
         let key = source.map_or(MASTER, |t| t.id.as_str());
         let owned = crate::panels::mixer::managed(ui.ctx(), self.doc);
-        let enabled = self.writable && ui.is_enabled() && !owned.invalid && !owned.internal.contains(key);
+        let enabled =
+            self.writable && ui.is_enabled() && !owned.invalid && !owned.internal.contains(key);
         let offset = vec2(rect.width() * 0.25, 0.);
         let input = if source.is_some() {
             rect.center() - offset

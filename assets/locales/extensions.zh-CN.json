@@ -1,6 +1,7 @@
 {
   "Extensions": "扩展",
   "Find an action": "查找操作",
+  "Clear all mute and solo": "取消所有轨道的静音和独奏",
   "No matching actions": "没有匹配的操作",
   "Only actions installed by the engine can run.": "只能运行引擎中已安装的操作。",
   "Menu": "菜单",

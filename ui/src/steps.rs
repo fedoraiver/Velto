@@ -849,7 +849,7 @@ mod tests {
             &doc.project.as_ref().unwrap().id,
             &clip.uid,
             doc.revision,
-            1usize,
+            doc.project.as_ref().unwrap().bar_position(clip.start).0 as usize,
             Page::new(clip).base,
             4usize,
         ));

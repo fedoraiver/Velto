@@ -77,7 +77,8 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "edit_routing"
                 | "list_plugin_devices"
                 | "set_instrument_parts"
-                | "edit_network" | "edit_plugin_device"
+                | "edit_network"
+                | "edit_plugin_device"
                 | "edit_clip"
                 | "edit_media"
                 | "check_media"
@@ -179,7 +180,8 @@ pub(in crate::session) fn builtin() -> Catalog {
             | "import_midi_controls" => ("Edit", "project.write", "single"),
             "reuse_resource"
             | "set_instrument_parts"
-            | "edit_network" | "edit_plugin_device"
+            | "edit_network"
+            | "edit_plugin_device"
             | "edit_plugin_parameter" => ("Edit", "project.write", "single"),
             "protect_resource" => ("Edit", "project.write", "none"),
             "purge_unused_data" => ("Edit", "resources.purge", "none"),
@@ -211,7 +213,10 @@ pub(in crate::session) fn builtin() -> Catalog {
         };
         let permissions = match op {
             "list_plugin_devices" => vec![permission, "plugins.read"],
-            "set_instrument_parts" | "edit_network" | "edit_plugin_device" | "edit_plugin_parameter" => {
+            "set_instrument_parts"
+            | "edit_network"
+            | "edit_plugin_device"
+            | "edit_plugin_parameter" => {
                 vec![permission, "plugins.write"]
             }
             "audio_recording" => vec![
@@ -286,6 +291,7 @@ pub(in crate::session) fn builtin() -> Catalog {
         .into_iter()
         .chain(timed_midi::descriptors())
         .chain(common_edits::descriptors())
+        .chain([common_edits::clear_mute_solo_descriptor()])
         .chain(common_edits::clipboard::descriptors())
     {
         entries.insert(
@@ -473,7 +479,7 @@ impl Runtime {
     pub(in crate::session) fn mcp_tools(&self) -> Value {
         let tools:Vec<_>=self.registry.values().map(|v|&v.info)
             .filter(|v|v["expose_to_mcp"]==true)
-            .filter(|v|v["kind"]!="builtin" || matches!(v["handler"].as_str(),Some("keyboard"|"timed_midi"|"workspace"|"selection_edit"|"note_clipboard")))
+            .filter(|v|v["kind"]!="builtin" || matches!(v["handler"].as_str(),Some("keyboard"|"timed_midi"|"workspace"|"project_edit"|"selection_edit"|"note_clipboard")))
             .map(|v|json!({"name":v["id"],"description":v["description"],"inputSchema":v["inputSchema"]}))
             .collect();
         json!(tools)

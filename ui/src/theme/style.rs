@@ -157,7 +157,7 @@ impl Theme {
         ctx.global_style_mut(|style| self.apply_style(style));
     }
 
-    fn dark(&self) -> bool {
+    pub(super) fn dark(&self) -> bool {
         self.bg.intensity() < self.text.intensity()
     }
 

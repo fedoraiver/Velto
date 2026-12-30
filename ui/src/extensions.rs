@@ -137,6 +137,12 @@ impl Extensions {
         if !b.enabled || crate::keyboard::check_args(b).is_err() {
             return false;
         }
+        // A binding with a track argument must never silently target the whole project.
+        if b.args.as_object().is_some_and(|args| !args.is_empty())
+            && b.command == Action::ClearMuteSolo.id()
+        {
+            return false;
+        }
         if Keyboard::local(&b.command) {
             return true;
         }
@@ -604,6 +610,48 @@ mod tests {
             ..Default::default()
         });
         (e, d)
+    }
+
+    #[test]
+    fn clear_mute_solo_uses_only_the_effective_chord_and_survives_removal() {
+        let mut e = Extensions::default();
+        let mut d = Desktop::default();
+        let action = Action::ClearMuteSolo;
+        assert!(d.keys.iter().all(|b| b.command != action.id()));
+        e.registry
+            .push(json!({"id":action.id(),"kind":"builtin","when":"hasProject"}));
+        d.keys = vec![Binding {
+            id: "clear-mix".into(),
+            key: "Ctrl+K Ctrl+J".into(),
+            command: action.id().into(),
+            when: "pianoRollFocus".into(),
+            ..Default::default()
+        }];
+        let mut saved = Desktop::load(json!(d)).unwrap();
+        assert_eq!(saved.keys, d.keys);
+        let chord = || {
+            vec![
+                key(Key::K, true, true, false),
+                key(Key::J, true, true, false),
+            ]
+        };
+        for field in ["hasProject", "pianoRollFocus", "windowFocus"] {
+            let mut view = input();
+            view[field] = json!(false);
+            assert_eq!(dispatch(&mut e, &saved, &view, chord()), None);
+            assert_eq!(e.hints.action(action), "");
+        }
+        assert_eq!(dispatch(&mut e, &saved, &input(), chord()), Some(action));
+        assert_eq!(e.hints.action(action), "ctrl+k ctrl+j");
+        saved.keys[0].args = json!({"track":"keys"});
+        assert_eq!(dispatch(&mut e, &saved, &input(), chord()), None);
+        assert_eq!(e.hints.action(action), "");
+        saved.keys.clear();
+        let cleared = Desktop::load(json!(saved)).unwrap();
+        assert!(cleared.keys.is_empty());
+        assert_eq!(dispatch(&mut e, &cleared, &input(), chord()), None);
+        assert_eq!(e.hints.action(action), "");
+        assert!(e.pending.is_none());
     }
 
     #[test]

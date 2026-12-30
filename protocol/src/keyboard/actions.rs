@@ -85,6 +85,7 @@ pub enum Action {
     ZoomSelection,
     ToggleMute,
     ToggleSolo,
+    ClearMuteSolo,
     OctaveUp,
     OctaveDown,
     WrapperParameters,
@@ -211,6 +212,11 @@ pub const CATALOG: &[(Action, &str, &str)] = &[
     (ZoomSelection, "Zoom to selection", "velto.zoom_selection"),
     (ToggleMute, "Toggle track mute", "velto.toggle_mute"),
     (ToggleSolo, "Toggle track solo", "velto.toggle_solo"),
+    (
+        ClearMuteSolo,
+        "Clear all mute and solo",
+        "velto.clear_mute_solo",
+    ),
     (OctaveUp, "Transpose up one octave", "velto.octave_up"),
     (OctaveDown, "Transpose down one octave", "velto.octave_down"),
     (

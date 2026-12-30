@@ -285,3 +285,35 @@ fn shipped_preset_gestures_reach_the_roll_after_settings_reload() {
         }
     }
 }
+
+#[test]
+fn fl_empty_click_clears_explicit_notes_before_creation() {
+    for detached in [true, false] {
+        for boxed in [false, true] {
+            let mut h = Harness::in_window(true, detached);
+            h.desktop.mouse_bindings = h.desktop.keymaps.switch_mouse("fl_studio").unwrap();
+            h.desktop = crate::Desktop::load(json!(h.desktop)).unwrap();
+            let y = h.middle_c();
+            if boxed {
+                let a = h.point(0.1, y - 20.);
+                let b = h.point(2.1, y + 20.);
+                assert_eq!(h.button(a, true), None);
+                assert_eq!(h.frame(vec![Event::PointerMoved(b)]), None);
+                assert_eq!(h.button(b, false), None);
+            } else {
+                h.canvas.select_all(&h.doc, &h.status);
+            }
+            assert!(h.canvas.selected_note(&h.doc, &h.status).is_some());
+            let empty = h.point(2.65, y);
+            assert_eq!(h.click(empty, Primary, Modifiers::NONE), None);
+            assert!(h.canvas.selected_note(&h.doc, &h.status).is_none());
+            for _ in 0..40 {
+                assert_eq!(h.frame(vec![]), None);
+            }
+            assert_eq!(
+                h.click(empty, Primary, Modifiers::NONE).unwrap()["action"],
+                "add"
+            );
+        }
+    }
+}

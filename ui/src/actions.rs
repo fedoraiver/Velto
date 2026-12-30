@@ -19,6 +19,16 @@ pub(crate) fn reset_loop_range() -> Value {
     json!({"op":"set_transport","loop_start":0,"loop_end":0})
 }
 
+pub(crate) fn clear_mute_solo(doc: &Document) -> Option<Value> {
+    let project = doc.project.as_ref()?;
+    if doc.error.is_some() || !project.tracks.iter().any(|t| t.mute || t.solo) {
+        return None;
+    }
+    Some(
+        json!({"op":"execute_action","id":ClearMuteSolo.id(),"origin":"gui","revision":doc.revision}),
+    )
+}
+
 pub fn toggle_panel(action: Action) -> Option<Panel> {
     Some(match action {
         ToggleArrangement => Panel::Arrangement,

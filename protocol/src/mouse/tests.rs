@@ -13,7 +13,7 @@ fn every_factory_command_has_exactly_one_target_and_respects_clearing() {
         let target = CATALOG.iter().find(|row| row.2 == key.command).unwrap().0;
         assert_eq!(CATALOG.iter().filter(|row| row.2 == key.command).count(), 1);
         let (row, gesture) = resolve(&keys, &view(), target, Modifiers::default(), |b, _| {
-            b.command == "velto.deselect"
+            b.command == "velto.reset_loop_range"
         })
         .unwrap();
         assert_eq!(row, key);
@@ -40,7 +40,7 @@ fn every_preset_binds_the_ruler_without_restricting_the_desktop_action() {
                 context,
                 ArrangementRuler,
                 Modifiers::default(),
-                |b, _| allowed && b.command == "velto.deselect",
+                |b, _| allowed && b.command == "velto.reset_loop_range",
             )
         };
         let context = view();

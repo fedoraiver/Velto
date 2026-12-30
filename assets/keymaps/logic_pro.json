@@ -329,7 +329,7 @@
     {
       "id": "arrangement-ruler",
       "key": "double_left",
-      "command": "velto.deselect",
+      "command": "velto.reset_loop_range",
       "when": "mouseTarget == arrangement_ruler"
     },
     {

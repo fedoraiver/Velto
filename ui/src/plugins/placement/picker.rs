@@ -235,15 +235,15 @@ pub(in crate::plugins) fn choose<'a>(
                     };
                     label.push_str(&format!(" · {}", tr(zh, role)));
                 }
+                if let Some(reason) = version.reason(zh) {
+                    label = format!("! {label} · {reason}");
+                }
                 let hint = format!(
                     "{label}\n{}\n{}\n{}",
                     class.cid,
                     crate::widgets::UiPath::new(&module.path),
                     version.details(zh)
                 );
-                if let Some(reason) = version.reason(zh) {
-                    label = format!("! {label} · {reason}");
-                }
                 let key = (
                     &doc.file,
                     &project.id,

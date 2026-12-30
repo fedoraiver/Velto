@@ -1,5 +1,6 @@
 use super::*;
 
+mod clear_mute_solo;
 mod note_clipboard;
 
 fn project() -> (tempfile::TempDir, Session) {

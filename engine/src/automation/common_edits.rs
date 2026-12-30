@@ -11,6 +11,15 @@ mod wrapper;
 
 const EDIT_GRANTS: &[&str] = &["actions.invoke", "selection.read", "project.write"];
 
+pub(super) fn clear_mute_solo_descriptor() -> Value {
+    let action = Action::ClearMuteSolo;
+    json!({"id":action.id(),"name":action.name(),"kind":"builtin","expose_to_mcp":true,
+        "handler":"project_edit","category":"Edit","when":"hasProject",
+        "description":"Turn off mute and solo on every track and bus in one undo step, regardless of selection. If all switches are off, nothing changes.",
+        "permissions":["actions.invoke","project.read","project.write"],"undo":"single",
+        "inputSchema":{"type":"object","additionalProperties":false,"properties":{}}})
+}
+
 pub(super) fn needs_targets(info: &Value) -> bool {
     has(info, "selection.read")
         && has(info, "actions.invoke")
@@ -185,6 +194,53 @@ fn check_input(view: &Value) -> Outcome<()> {
 }
 
 impl Session {
+    pub(super) fn project_edits(&self, action: Action) -> Outcome<Vec<Value>> {
+        if let Some(error) = &self.doc.error {
+            return Err(invalid(error));
+        }
+        match action {
+            Action::ClearMuteSolo => Ok(self
+                .project()?
+                .tracks
+                .iter()
+                .filter(|t| t.mute || t.solo)
+                .map(|t| json!({"op":"set_track","track":t.id,"mute":false,"solo":false}))
+                .collect()),
+            _ => Err(denied()),
+        }
+    }
+
+    pub(super) fn project_edit_request(
+        &mut self,
+        action: Action,
+        ui: Option<&Value>,
+        cause: &events::Cause,
+    ) -> Outcome<Value> {
+        let revision = self.doc.revision;
+        self.check(revision)?;
+        if let Some(view) = ui {
+            if view["revision"] != revision {
+                return Err(super::super::conflict());
+            }
+            check_input(view)?;
+        }
+        let edits = self.project_edits(action)?;
+        if edits.is_empty() {
+            self.verify_source()?;
+            return Ok(
+                json!({"revision":revision,"preview":false,"changed":false,"count":0,"status":self.state}),
+            );
+        }
+        self.command_events(
+            Command::Transaction {
+                name: Some(action.name().into()),
+                revision,
+                edits,
+            },
+            cause,
+        )
+    }
+
     pub(super) fn edit_targets(
         &self,
         window: Option<&str>,

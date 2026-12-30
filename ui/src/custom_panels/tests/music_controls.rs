@@ -373,7 +373,12 @@ fn mixer_drag_and_master_entry_use_distinct_commands() {
     s.desktop.workspace.apply(Op::Show(Panel::Mixer));
     s.state.peaks = [0.1, 0.35];
     s.state.track_peaks = vec![[0.05, 0.2]];
-    let knob = locate(&ctx, &mut s, "0.000") - vec2(44., 0.);
+    let readout = locate(&ctx, &mut s, "0.000");
+    let knob = readout
+        - vec2(
+            (s.desktop.theme.strip + 48. + s.desktop.theme.padding) * 0.5,
+            0.,
+        );
     assert_eq!(
         drag(&ctx, &mut s, knob, vec2(0., -25.)),
         [json!({

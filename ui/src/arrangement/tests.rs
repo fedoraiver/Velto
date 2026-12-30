@@ -3,13 +3,15 @@ use super::*;
 use velto_protocol::{Note, Sound};
 
 mod clip_handoff;
-mod empty_marquee;
 mod drag_previews;
+mod empty_marquee;
 mod header_width;
 mod mouse_bindings;
+mod mute_solo;
 mod piano_hover;
 mod reorder;
 mod routing;
+mod toolbar;
 
 pub(crate) fn document() -> (Document, Status) {
     let track = Track {
@@ -97,6 +99,8 @@ struct Harness {
     ctx: Context,
     desktop: crate::Desktop,
     canvas: Canvas,
+    hints: Hints,
+    curve_lanes: bool,
     piano: bool,
     detached: bool,
     menu_open: bool,
@@ -166,6 +170,8 @@ impl Harness {
             ctx: Context::default(),
             desktop: Default::default(),
             canvas: Canvas::default(),
+            hints: Hints::default(),
+            curve_lanes: false,
             piano,
             detached,
             menu_open: false,
@@ -241,7 +247,8 @@ impl Harness {
                     0.25,
                     60.,
                     &mut self.desktop.workspace.track_header_width,
-                    &Hints::default(),
+                    Some(&mut self.curve_lanes),
+                    &self.hints,
                 )
             };
             self.menu_open = Popup::is_any_open(ui.ctx());

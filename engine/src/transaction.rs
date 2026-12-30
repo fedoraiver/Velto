@@ -28,6 +28,20 @@ fn can_batch(e: &NoteEdit) -> bool {
             && (e.note_id.is_some() || e.note_ids.is_some()))
 }
 
+fn clear_switch_target(command: &Command) -> Option<&str> {
+    match command {
+        Command::SetTrack {
+            track,
+            mute: Some(false),
+            solo: Some(false),
+            gain: None,
+            pan: None,
+            ..
+        } => Some(track),
+        _ => None,
+    }
+}
+
 fn decode(revision: u64, edits: Vec<Value>) -> Outcome<VecDeque<Command>> {
     if !(1..=MAX_EDITS).contains(&edits.len()) {
         return Err(invalid("Use 1 to 8192 edits per transaction."));
@@ -118,9 +132,15 @@ impl Session {
         }) {
             return self.plugin_transaction(revision, queue, preview);
         }
-        if queue.iter().any(|cmd| matches!(cmd, Command::EditNetwork{..})) {
-            if queue.len()==1 && publication.is_none() && let Some(Command::EditNetwork{network,..})=queue.pop_front() {
-                return self.edit_network(revision,network,preview);
+        if queue
+            .iter()
+            .any(|cmd| matches!(cmd, Command::EditNetwork { .. }))
+        {
+            if queue.len() == 1
+                && publication.is_none()
+                && let Some(Command::EditNetwork { network, .. }) = queue.pop_front()
+            {
+                return self.edit_network(revision, network, preview);
             }
             return Err(invalid("Edit one mixer network separately."));
         }
@@ -207,6 +227,19 @@ impl Session {
                     ..
                 } => edit::key_map(project, &source, &track, instance.as_deref(), &map)
                     .map_err(invalid)?,
+                // Consecutive clears commute and never change track boundaries. Count
+                // them as one full pass while retaining every edit for checks and history.
+                command if clear_switch_target(&command).is_some() => {
+                    let tracks: Vec<_> = std::iter::once(&command)
+                        .chain(&queue)
+                        .map_while(clear_switch_target)
+                        .collect();
+                    let extra = tracks.len() - 1;
+                    let edit = edit::parameters::clear_switches(project, &source, &tracks)
+                        .map_err(invalid)?;
+                    queue.drain(..extra);
+                    edit
+                }
                 Command::SetTrack {
                     track,
                     mute,

@@ -354,6 +354,7 @@ impl Canvas {
         grid: f64,
         track_height: f32,
         header_width: &mut Option<f32>,
+        curve_lanes: Option<&mut bool>,
         hints: &Hints,
     ) -> Option<Value> {
         let pending = self.clip_drag.pending(ui.ctx(), doc, &mut self.tracks);
@@ -371,9 +372,11 @@ impl Canvas {
                 None
             };
         let (left, preview) = header_divider::width(ui, timeline.width(), automatic, header_width);
-        let compact =
-            project.sections.is_empty() && !routes.active() && left >= headers::TOOLBAR_WIDTH;
-        let top = if compact { 23. } else { 45. };
+        let top = if project.sections.is_empty() {
+            23.
+        } else {
+            45.
+        };
         let geometry = Geometry {
             header: vec2(left, top),
             footer: 0.,
@@ -448,6 +451,9 @@ impl Canvas {
                 "clip_uid":clip.map(|v|&v.uid),"x":pos.x,"y":pos.y});
         }
         let mut result = self.arrangement_transport(&t, doc, status, theme);
+        if let Some(command) = headers::toolbar(ui, &t, &order, theme, zh, hints) {
+            result = Some(command);
+        }
         if let Some(command) = headers::show(ui, &mut t, &order, displayed, theme, zh, &mut routes)
         {
             self.clear_note_selection();
@@ -484,7 +490,8 @@ impl Canvas {
             let selecting = self.tool == Tool::Select
                 && g.drag
                 && (matches!(target, Hit::Space(_))
-                    || (matches!(target, Hit::None) && t.body.contains(g.origin)
+                    || (matches!(target, Hit::None)
+                        && t.body.contains(g.origin)
                         && t.row_at(g.origin.y) >= project.tracks.len())
                     || g.modifiers.alt && matches!(target, Hit::Clip(..)));
             if !selecting && g.origin.y >= t.body.top() {
@@ -526,6 +533,14 @@ impl Canvas {
                         "track":track.id,"start":start,"length":length}),
                     );
                 }
+                Hit::None
+                    if !g.drag
+                        && g.commit
+                        && t.body.contains(g.origin)
+                        && self.tool == Tool::Select =>
+                {
+                    result = self.deselect_clip(doc, status);
+                }
                 Hit::Header(track) | Hit::Space(track) if !g.drag && g.commit => {
                     result = Some(json!({"op":"select","track":track.id}));
                 }
@@ -561,6 +576,9 @@ impl Canvas {
             };
             if dispatch != Dispatch::Unbound {
                 match (dispatch, target) {
+                    (Dispatch::ResetLoop, Hit::None) if t.on_ruler(pos) => {
+                        result = Some(Self::reset_range(ui.ctx(), doc));
+                    }
                     (Dispatch::Local, Hit::None) if t.on_ruler(pos) => {
                         result = self.deselect_clip(doc, status);
                     }
@@ -640,6 +658,14 @@ impl Canvas {
                             if menu_item(ui,zh,"Add track", hints.action(Action::AddTrack)) {
                                 result = Some(json!({"op":"edit_track","revision":doc.revision,"action":"add"}));
                             }
+                            ui.separator();
+                            if let Some(show) = curve_lanes
+                                && ui.checkbox(show, tr(zh, "Curves"))
+                                    .on_hover_text(tr(zh, "Toggle curve lanes")).changed()
+                            {
+                                ui.close();
+                            }
+                            routes.toolbar(ui);
                         }
                     }
                     if menu_item(ui,zh,"Fit timeline", hints.action(Action::Fit)) { self.tracks.fit(); }
@@ -773,6 +799,15 @@ fn draw_tracks(
     let project = order.project;
     let left = t.view.left();
     let top = t.view.top();
+    // Opaque lane colors go below the ruler's vertical grid and all clips.
+    let grid = t.p.with_clip_rect(t.body);
+    for (row, track) in order.visible(t) {
+        if let Some(switch) = crate::theme::TrackSwitch::active(track) {
+            let (_, fill) = switch.row(theme);
+            let lane = Rect::from_x_y_ranges(t.body.x_range(), row.top..=row.top + t.row);
+            grid.rect_filled(lane, 0, fill);
+        }
+    }
     t.ruler(theme, project, 0.);
     let sections = t.p.with_clip_rect(Rect::from_min_max(
         pos2(t.body.left(), top),
@@ -798,7 +833,6 @@ fn draw_tracks(
     }
     let rows =
         t.p.with_clip_rect(Rect::from_min_max(pos2(left, t.body.top()), t.view.max));
-    let grid = t.p.with_clip_rect(t.body);
     let audibility = project.audibility();
     for (row, track) in order.visible(t) {
         let y = row.top;
@@ -807,18 +841,12 @@ fn draw_tracks(
         }
         let color = track_color(track);
         let selected = status.track.as_ref() == Some(&track.id);
-        let lane = Rect::from_x_y_ranges(t.body.x_range(), y..=y + t.row);
         if row.lifted {
-            grid.rect_filled(lane, 0, theme.bg);
-        }
-        if selected {
-            grid.rect_filled(
-                lane,
-                0,
-                theme
-                    .color(crate::theme::State::Selected)
-                    .gamma_multiply(0.22),
-            );
+            // Cover clips crossing behind the lifted row during a reorder.
+            let lane = Rect::from_x_y_ranges(t.body.x_range(), y..=y + t.row);
+            let fill = crate::theme::TrackSwitch::active(track)
+                .map_or(theme.bg, |switch| switch.row(theme).1);
+            grid.rect_filled(lane, 0, fill);
         }
         rows.hline(t.view.x_range(), y + t.row, theme.grid_line(0.28));
         let audible = audibility[row.source];

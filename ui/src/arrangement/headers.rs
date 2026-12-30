@@ -2,52 +2,78 @@
 use super::*;
 use crate::{
     plugins::placement::{self, Target},
-    theme::TextRole,
+    theme::{TextRole, TrackSwitch},
     widgets::{Control, hint},
 };
 
 pub(super) const PORTS_WIDTH: f32 = 42.;
-// The embedded curve switch occupies the rightmost 64 points of the ruler.
-const CURVES_WIDTH: f32 = 64.;
-pub(super) const TOOLBAR_WIDTH: f32 = CURVES_WIDTH + 70.;
 
-fn toolbar(
+pub(super) fn toolbar(
     ui: &mut Ui,
     t: &Timeline,
-    count: usize,
+    order: &reorder::Rows<'_>,
     theme: &Theme,
     zh: bool,
-    routes: &mut patchbay::View<'_>,
-) {
-    let mut title = Rect::from_min_max(t.view.min, t.body.min);
-    let mut button = title;
-    if title.height() < 44. {
-        button.max.x -= CURVES_WIDTH;
-        button.min.x = button.right() - 68.;
-        title.max.x = button.left();
-    } else {
-        button.min.y += 22.;
-        title.max.y = button.top();
-        title.max.x -= CURVES_WIDTH;
+    hints: &Hints,
+) -> Option<Value> {
+    let header = Rect::from_min_max(t.view.min, t.body.min).shrink2(vec2(5., 0.));
+    let title = |text| {
+        t.p.layout_no_wrap(text, FontId::proportional(12.), theme.muted)
+    };
+    let count = order.project.tracks.len();
+    let number = title(count.to_string());
+    let available = header.width() - number.size().x - 4.;
+    let caption = tr(zh, "Clear M/S");
+    let mut button = Control::new(theme, &caption);
+    let mut width = button.size(ui).x;
+    if width > available {
+        button = Control::new(theme, "M/S");
+        width = button.size(ui).x;
     }
-    button.max.y = button.top() + 22.;
-    let mut toggle = crate::layout::child(
-        ui,
-        button.shrink(1.),
-        ui.id().with("routing-toggle"),
-        Layout::left_to_right(Align::Center),
+    let full = title(format!("{}   {count}", tr(zh, "Tracks")));
+    let text = if full.size().x + 4. + width <= header.width() {
+        full
+    } else {
+        number
+    };
+    let start = header.left_center() - vec2(0., text.size().y * 0.5);
+    t.p.with_clip_rect(header).galley(start, text, theme.muted);
+    if width > available {
+        return None;
+    }
+
+    let doc = order.doc;
+    let request = crate::actions::clear_mute_solo(doc);
+    let name = tr(zh, Action::ClearMuteSolo.name());
+    let rect = Rect::from_center_size(
+        header.right_center() - vec2(width * 0.5, 0.),
+        vec2(width, 20.),
     );
-    toggle.spacing_mut().item_spacing.x = 3.;
-    toggle.spacing_mut().button_padding = vec2(3., 1.);
-    toggle.spacing_mut().interact_size.y = 20.;
-    routes.toolbar(&mut toggle);
-    if title.width() >= 18. {
-        let text = if title.width() >= 62. {
-            format!("{}   {count}", tr(zh, "Tracks"))
-        } else {
-            count.to_string()
-        };
-        label(&t.p, title.shrink2(vec2(5., 0.)), text, 12., theme.muted);
+    // A release over a newer snapshot must not clear newly changed tracks.
+    let id = ui.id().with((
+        "clear-mute-solo",
+        &doc.file,
+        &order.project.id,
+        doc.revision,
+    ));
+    let response = ui
+        .scope(|ui| {
+            if request.is_none() {
+                ui.disable();
+            }
+            button.name(&name).at(ui, id, rect)
+        })
+        .inner;
+    let keys = hints.action(Action::ClearMuteSolo);
+    let tip = if keys.is_empty() {
+        name
+    } else {
+        format!("{name}   {keys}")
+    };
+    if hint(response, tip).clicked() {
+        request
+    } else {
+        None
     }
 }
 
@@ -137,20 +163,31 @@ pub(super) fn show(
     routes: &mut patchbay::View<'_>,
 ) -> Option<Value> {
     let doc = order.doc;
-    toolbar(ui, t, order.project.tracks.len(), theme, zh, routes);
     let strip = Rect::from_min_max(pos2(t.view.left(), t.body.top()), t.body.left_bottom());
     let headers_id = ui.id().with("headers");
     let mut ui = crate::layout::child(ui, strip, headers_id, Layout::top_down(Align::Min));
     let mut request = None;
+    let button_theme = theme;
     for (lane, track) in order.visible(t) {
         let y = lane.top;
         let row = Rect::from_min_size(pos2(strip.left(), y), vec2(strip.width(), t.row - 1.));
         if !row.intersects(strip) {
             continue;
         }
-        if lane.lifted {
+        let mut header = *theme;
+        header.semantic.selected = Some(Color32::TRANSPARENT);
+        if let Some(switch) = TrackSwitch::active(track) {
+            let (fill, _) = switch.row(theme);
+            ui.painter().rect_filled(row, 0, fill);
+            // Keep the switch tint under the control's hover and focus edges.
+            header.semantic.hover = Some(Color32::TRANSPARENT);
+            header.semantic.pressed = Some(Color32::TRANSPARENT);
+            header.text = theme.interaction_text(fill, theme.text);
+            header.muted = theme.interaction_text(fill, theme.muted);
+        } else if lane.lifted {
             ui.painter().rect_filled(row, 0, theme.panel);
         }
+        let theme = &header;
         let id = ui.id().with(&track.id);
         let selected = status.track.as_ref() == Some(&track.id);
         let gain_db = crate::music_controls::Number::Track(
@@ -160,8 +197,7 @@ pub(super) fn show(
         let description = format!("{}   {gain_db:.1} dB", track.name);
         let response = Control::new(theme, "")
             .name(&track.name)
-            .selected(selected)
-            .quiet()
+            .row(selected)
             .at(&ui, id, row)
             .on_hover_cursor(CursorIcon::Grab);
         let response = hint(response, &description);
@@ -280,41 +316,28 @@ pub(super) fn show(
                 request = Some(cmd);
             }
         }
-        let mut menu = response;
-        for (rect, label, field, value, name) in [
-            (mute, "M", "mute", track.mute, "Mute"),
-            (solo, "S", "solo", track.solo, "Solo"),
-        ] {
-            if !rect.intersects(strip) {
-                continue;
-            }
-            let text = format!("{}   {}", tr(zh, name), track.name);
-            let r = ui
-                .scope(|ui| {
-                    if doc.error.is_some() {
-                        ui.disable();
-                    }
-                    Control::new(theme, label).name(&text).selected(value).at(
-                        ui,
-                        id.with(field),
-                        rect,
-                    )
-                })
-                .inner;
-            let r = hint(r, text);
-            if r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
-                ui.data_mut(|d| d.insert_temp(r.id.with("revision"), doc.revision));
-            }
-            if r.clicked()
-                && (!r.clicked_by(PointerButton::Primary)
-                    || ui.data(|d| d.get_temp::<u64>(r.id.with("revision"))) == Some(doc.revision))
-            {
-                request = Some(crate::panels::update(doc, track, field, json!(!value)));
-            }
-            if r.secondary_clicked() || r.context_menu_opened() {
-                menu = r;
-            }
+        let (change, menu) = crate::panels::track_switches(
+            &mut ui,
+            doc,
+            track,
+            zh,
+            button_theme,
+            Some((id, [mute, solo])),
+        );
+        if change.is_some() {
+            request = change;
         }
+        if selected {
+            let bounds = Rect::from_min_max(strip.min, t.body.max);
+            let outline = Rect::from_x_y_ranges(bounds.x_range(), y..=y + t.row);
+            t.p.with_clip_rect(bounds).rect_stroke(
+                outline,
+                0,
+                button_theme.track_selection(track),
+                StrokeKind::Inside,
+            );
+        }
+        let menu = menu.unwrap_or(response);
         if dispatch == Dispatch::Unbound && (menu.secondary_clicked() || menu.context_menu_opened())
         {
             t.menu = Some(menu.rect.center());

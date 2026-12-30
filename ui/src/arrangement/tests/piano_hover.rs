@@ -77,7 +77,7 @@ fn hover_tracks_the_current_note_without_painting_selecting_or_editing() {
 }
 
 #[test]
-fn only_a_marquee_highlights_notes_and_outside_hover_cannot_replace_the_group() {
+fn explicit_selections_highlight_notes_and_outside_hover_cannot_replace_the_group() {
     let mut h = Harness::new(true);
     let clip = &mut h.doc.project.as_mut().unwrap().tracks[0].clips[0];
     let mut third = clip.notes[0].clone();
@@ -99,8 +99,13 @@ fn only_a_marquee_highlights_notes_and_outside_hover_cannot_replace_the_group() 
     );
     assert_eq!([a, b, c].map(|p| note_paint(&h, p)), before);
     h.canvas.select_all(&h.doc, &h.status);
-    h.frame(vec![]);
-    assert_eq!([a, b, c].map(|p| note_paint(&h, p)), before);
+    h.frame(vec![Event::PointerGone]);
+    for pos in [a, b, c] {
+        assert_eq!(
+            note_paint(&h, pos),
+            (h.theme.feedback(), Stroke::new(1., h.theme.text))
+        );
+    }
     assert_eq!(
         h.canvas.delete(&h.doc, &h.status).unwrap()["note_ids"],
         json!(["note-0", "note-1", "note-2"])

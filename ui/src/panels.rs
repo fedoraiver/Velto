@@ -30,21 +30,81 @@ pub(crate) fn update(doc: &Document, track: &Track, prop: &str, value: Value) ->
 }
 
 fn switches(ui: &mut Ui, doc: &Document, track: &Track, zh: bool, t: &Theme) -> Option<Value> {
-    let mut out = None;
-    for (state, name, key, desc) in [
-        (track.mute, "M", "mute", "Mute"),
-        (track.solo, "S", "solo", "Solo"),
+    track_switches(ui, doc, track, zh, t, None).0
+}
+
+/// Mixer strips allocate space in flow. Pinned headers supply the hit boxes
+/// and use the secondary click to anchor the track menu.
+pub(crate) fn track_switches(
+    ui: &mut Ui,
+    doc: &Document,
+    track: &Track,
+    zh: bool,
+    theme: &Theme,
+    header: Option<(Id, [Rect; 2])>,
+) -> (Option<Value>, Option<Response>) {
+    use crate::theme::TrackSwitch;
+
+    let active = TrackSwitch::active(track);
+    let mut request = None;
+    let mut menu = None;
+    for (index, switch, key, desc) in [
+        (0, TrackSwitch::Mute, "mute", "Mute"),
+        (1, TrackSwitch::Solo, "solo", "Solo"),
     ] {
-        if ui
-            .add(Control::new(t, name).name(&tr(zh, desc)).selected(state))
-            .on_hover_text(tr(zh, desc))
-            .clicked()
+        let on = active == Some(switch);
+        let control = Control::new(theme, switch.label());
+        let (id, rect) = if let Some((id, buttons)) = header {
+            if !buttons[index].intersects(ui.clip_rect()) {
+                continue;
+            }
+            (id.with(key), buttons[index])
+        } else {
+            let (id, rect) = ui.allocate_space(control.size(ui));
+            (id.with((&track.id, key)), rect)
+        };
+        let name = format!("{}   {}", tr(zh, desc), track.name);
+        let mut disabled;
+        let ui = if doc.error.is_some() {
+            disabled = ui.new_child(UiBuilder::new().max_rect(rect));
+            disabled.disable();
+            &disabled
+        } else {
+            &*ui
+        };
+        let r = if on {
+            let r = ui.interact(rect, id, Sense::click());
+            r.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, r.enabled(), true, &name));
+            if r.gained_focus() {
+                r.scroll_to_me(None);
+            }
+            if ui.is_rect_visible(rect) {
+                switch.paint_on(theme, ui, &r);
+            }
+            r.on_hover_cursor(CursorIcon::PointingHand)
+        } else {
+            control.name(&name).selected(false).at(ui, id, rect)
+        };
+        let r = crate::widgets::hint(r, name);
+        if r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
+            ui.data_mut(|d| d.insert_temp(id.with("revision"), doc.revision));
+        }
+        if r.enabled()
+            && r.clicked()
+            && (!r.clicked_by(PointerButton::Primary)
+                || ui.data(|d| d.get_temp::<u64>(id.with("revision"))) == Some(doc.revision))
         {
-            out = Some(update(doc, track, key, json!(!state)));
+            request = Some(update(doc, track, key, json!(!on)));
+        }
+        if header.is_some() && (r.secondary_clicked() || r.context_menu_opened()) {
+            menu = Some(r);
         }
     }
-    out
+    (request, menu)
 }
+
+#[cfg(test)]
+mod switches_tests;
 
 #[allow(clippy::too_many_arguments)]
 pub fn inspector(
@@ -85,8 +145,14 @@ pub fn inspector(
         return None;
     };
     let clip = track.clips.iter().find(|a| Some(&a.id) == s.clip.as_ref());
-    let preview_id=Id::new(("inspector-value",&doc.file,&project.id,doc.revision,&track.id));
-    let until=crate::preview::Until::Document(doc.revision);
+    let preview_id = Id::new((
+        "inspector-value",
+        &doc.file,
+        &project.id,
+        doc.revision,
+        &track.id,
+    ));
+    let until = crate::preview::Until::Document(doc.revision);
     let sp = sensitivity as f64;
     ScrollArea::vertical().id_salt(("inspector",doc.revision,&track.id,&s.clip,note)).show(ui,|ui|{
         ui.set_width(ui.available_width());

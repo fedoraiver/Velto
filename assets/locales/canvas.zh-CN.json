@@ -67,6 +67,7 @@
   "Channel gap": "通道间距",
   "Reset canvas": "重置画布",
   "Tracks": "轨道",
+  "Clear M/S": "全部关闭 M/S",
   "Add track": "添加轨道",
   "Duplicate track": "复制轨道",
   "Delete track": "删除轨道",
@@ -84,6 +85,7 @@
   "Duplicate notes": "复制音符",
   "Delete notes": "删除音符",
   "Quantize notes": "量化音符",
+  "Deselect notes": "取消选择音符",
   "Select all notes": "全选音符",
   "Fit piano roll": "适应钢琴卷帘",
   "Velocity": "力度"

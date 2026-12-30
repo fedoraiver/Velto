@@ -131,6 +131,7 @@ fn confirmed_transform_uses_the_preview_once_and_cancel_sends_nothing() {
     let target = origin + vec2(r.bounds().width() / 16., 0.);
     r.start(origin);
     assert!(r.frame(vec![press(origin, false)]).is_none());
+    r.settle();
     r.studio.curves.transform.shift = 1.;
     for apply in [false, true] {
         assert!(r.click("Edit").is_none());

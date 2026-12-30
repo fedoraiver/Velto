@@ -2,6 +2,44 @@ use super::*;
 use crate::arrangement::tests::document;
 
 #[test]
+fn clear_mute_solo_ignores_focus_and_skips_empty_or_invalid_projects() {
+    let (mut doc, state) = document();
+    let mut studio = Studio {
+        state,
+        ..Default::default()
+    };
+    let ctx = Context::default();
+    assert_eq!(
+        actions::resolve("velto.clear_mute_solo"),
+        Some(ClearMuteSolo)
+    );
+    assert_ne!(tr(true, ClearMuteSolo.name()), ClearMuteSolo.name());
+    assert!(studio.execute(ClearMuteSolo, &doc, &ctx).is_none());
+    let expected = json!({"op":"execute_action","origin":"gui",
+        "id":"velto.clear_mute_solo","revision":doc.revision});
+    for mute in [true, false] {
+        let other = &mut doc.project.as_mut().unwrap().tracks[1];
+        other.mute = mute;
+        other.solo = !mute;
+        assert_eq!(actions::clear_mute_solo(&doc).as_ref(), Some(&expected));
+        assert_eq!(
+            studio
+                .execute_at(ClearMuteSolo, &doc, &ctx, Some(&Status::default()))
+                .as_ref(),
+            Some(&expected)
+        );
+    }
+    assert_eq!(studio.state.track.as_deref(), Some("keys"));
+    assert_eq!(studio.state.clip.as_deref(), Some("a"));
+    assert!(!studio.workspace_event(&expected));
+    doc.error = Some("Invalid source".into());
+    assert!(studio.execute(ClearMuteSolo, &doc, &ctx).is_none());
+    doc.error = None;
+    doc.project = None;
+    assert!(studio.execute(ClearMuteSolo, &doc, &ctx).is_none());
+}
+
+#[test]
 fn wrapper_commands_wait_for_an_engine_target_in_the_focused_window() {
     let (doc, state) = document();
     let mut studio = Studio {

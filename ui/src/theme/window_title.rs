@@ -19,7 +19,7 @@ impl Plugin for TitleButtons {
         let Some(title) = ctx.read_response(layer.id.with("__title_click")) else {
             return;
         };
-        for id in ctx.interaction_snapshot(|s| s.hovered.clone()) {
+        for id in ctx.interaction_snapshot(|s| s.contains_pointer.clone()) {
             let Some(button) = ctx.read_response(id) else {
                 continue;
             };
@@ -33,7 +33,18 @@ impl Plugin for TitleButtons {
             if !close && button.rect.right() != title.rect.left() {
                 continue;
             }
-            if let Some(state) = pointer_state(&button) {
+            let state = if button.enabled()
+                && button.is_pointer_button_down_on()
+                && ctx
+                    .pointer_hover_pos()
+                    .is_some_and(|p| button.interact_rect.contains(p))
+                && !ctx.input(crate::widgets::pointer_cancelled)
+            {
+                Some(State::Pressed)
+            } else {
+                pointer_state(&button)
+            };
+            if let Some(state) = state {
                 highlight(&button, close, state, &ctx.global_style());
                 break;
             }

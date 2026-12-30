@@ -13,9 +13,68 @@ fn click_label(h: &mut Harness, label: &str) -> Option<Value> {
     h.button(pos, false)
 }
 
-fn toggle(h: &mut Harness) {
-    assert_eq!(click_label(h, "Routing"), None);
+fn open_ruler_menu(h: &mut Harness) {
+    let pos = pos2(
+        h.canvas.curve_ruler.unwrap().left + 65.,
+        h.viewport.top() + 12.,
+    );
+    for pressed in [true, false] {
+        assert_eq!(
+            h.frame(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Secondary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]),
+            None
+        );
+    }
+    assert!(h.menu_open);
+    for _ in 0..2 {
+        assert_eq!(h.frame(vec![]), None);
+    }
+}
+
+fn choose_view(h: &mut Harness, label: &str) {
+    open_ruler_menu(h);
+    assert_eq!(click_label(h, label), None);
     assert_eq!(h.frame(vec![]), None);
+    assert!(!h.menu_open);
+}
+
+#[test]
+fn arrangement_ruler_changes_routing_modes_without_editing_or_moving_tracks() {
+    let mut h = Harness::new(false);
+    let left = h.canvas.curve_ruler.unwrap().left;
+    choose_view(&mut h, "Curves");
+    assert!(h.curve_lanes);
+    choose_view(&mut h, "Routing");
+    for (label, legend) in [("Parallel send", "Send"), ("Sidechain", "SC")] {
+        choose_view(&mut h, label);
+        assert!(
+            h.labels
+                .iter()
+                .any(|(s, p)| s == legend && p.x < h.viewport.left() + headers::PORTS_WIDTH)
+        );
+        assert_eq!(
+            h.canvas.curve_ruler.unwrap().left,
+            left + headers::PORTS_WIDTH
+        );
+        assert!(h.cables.is_empty());
+    }
+    choose_view(&mut h, "Main output");
+    assert!(!h.cables.is_empty());
+    choose_view(&mut h, "Routing");
+    assert_eq!(h.canvas.curve_ruler.unwrap().left, left);
+    assert!(h.cables.is_empty());
+    assert!(h.curve_lanes);
+    choose_view(&mut h, "Curves");
+    assert!(!h.curve_lanes);
+    open_ruler_menu(&mut h);
+    assert!(!h.labels.iter().any(|(s, _)| s == "Parallel send"));
 }
 
 #[test]
@@ -47,13 +106,14 @@ fn output_menu_edits_the_clicked_track_without_selecting_or_reordering_it() {
 fn routing_drag_and_header_drag_have_separate_origins() {
     let mut h = Harness::in_window(false, true);
     let normal = h.canvas.curve_ruler.unwrap();
-    toggle(&mut h);
+    choose_view(&mut h, "Routing");
     let routed = h.canvas.curve_ruler.unwrap();
     assert_eq!(routed.left, normal.left + headers::PORTS_WIDTH);
     assert_eq!(routed.right, normal.right);
     let origin = h.viewport.min;
-    let outlet = origin + vec2(31.5, 75.);
-    let inlet = origin + vec2(10.5, 135.);
+    let outlet = origin + vec2(31.5, 53.);
+    let inlet = origin + vec2(10.5, 113.);
+    assert!(h.cables.contains(&(outlet, origin + vec2(21., 11.5))));
     assert_eq!(
         h.drag(outlet, inlet),
         json!({"op":"edit_track","action":"update","revision":3,
@@ -63,7 +123,7 @@ fn routing_drag_and_header_drag_have_separate_origins() {
     h.doc.revision += 1;
     assert_eq!(h.frame(vec![]), None);
     assert!(h.cables.contains(&(outlet, inlet)));
-    let header = origin + vec2(headers::PORTS_WIDTH + 55., 60.);
+    let header = origin + vec2(headers::PORTS_WIDTH + 55., 38.);
     let destination = inlet + vec2(80., 12.);
     let clip_y = |h: &Harness| h.labels.iter().find(|(s, _)| s == "a").unwrap().1.y;
     let before = clip_y(&h);
@@ -84,8 +144,8 @@ fn routing_drag_and_header_drag_have_separate_origins() {
         h.cables
             .contains(&(outlet + vec2(0., 60.), inlet - vec2(0., 60.)))
     );
-    let released=h.button(destination,false);
-    crate::preview::dispatch(&h.ctx,released.as_ref()).unwrap();
+    let released = h.button(destination, false);
+    crate::preview::dispatch(&h.ctx, released.as_ref()).unwrap();
     assert_eq!(
         released,
         Some(json!({"op":"transaction","revision":4,"edits":[
@@ -108,7 +168,7 @@ fn routing_drag_and_header_drag_have_separate_origins() {
     assert_eq!(h.button(outlet, true), None);
     assert_eq!(h.frame(vec![Event::PointerMoved(lane)]), None);
     assert_eq!(h.button(lane, false), None);
-    toggle(&mut h);
+    choose_view(&mut h, "Routing");
     assert_eq!(h.canvas.curve_ruler.unwrap().left, normal.left);
     assert!(h.cables.is_empty());
 }
@@ -130,7 +190,14 @@ fn selected_bus_inputs_follow_scrolled_rows_and_master_stays_pinned() {
     tracks[6].output = Some("bus".into());
     h.status.track = Some("bus".into());
     h.status.clip = None;
-    toggle(&mut h);
+    choose_view(&mut h, "Routing");
+    // The section strip is the only reason to reserve a second header row.
+    h.doc
+        .project
+        .as_mut()
+        .unwrap()
+        .sections
+        .push((2, "Pulse".into()));
     h.canvas.tracks.center(5.);
     assert_eq!(h.frame(vec![]), None);
     let center = (h.viewport.top() + 45. + h.viewport.bottom() - 8.) * 0.5;

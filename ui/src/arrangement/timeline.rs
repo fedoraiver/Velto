@@ -375,6 +375,7 @@ impl Canvas {
             match t.ruler_click(g.origin, status) {
                 Dispatch::Unbound => return transport,
                 Dispatch::Local => return self.deselect_clip(doc, status),
+                Dispatch::ResetLoop => return Some(Self::reset_range(ctx, doc)),
                 Dispatch::Pending => {
                     // The first release can still be a seek. Wait only when
                     // an eligible double-click binding owns this button.

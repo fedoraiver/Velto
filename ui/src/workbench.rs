@@ -257,7 +257,9 @@ impl Studio {
             if self.desktop.workspace.disabled.contains(&Panel::Curves) {
                 return None;
             }
-            return self.curves.command(ctx, action, doc, &mut self.desktop.curves);
+            return self
+                .curves
+                .command(ctx, action, doc, &mut self.desktop.curves);
         }
         if let Some(p) = actions::panel(action) {
             if self.desktop.workspace.disabled.contains(&p) {
@@ -278,6 +280,7 @@ impl Studio {
                 crate::music_controls::stage_loop(ctx, doc, &command);
                 return Some(command);
             }
+            ClearMuteSolo => return actions::clear_mute_solo(doc),
             Click => return Some(json!({"op":"set_transport","metronome":!s.metronome})),
             Undo | Redo => {
                 return self.replay_history(action, rev, Origin::capture(ctx));
@@ -420,9 +423,27 @@ impl Studio {
             (
                 "Edit",
                 &[
-                    Undo, Redo, CutNotes, CopyNotes, PasteNotes, AddTrack, AddClip, Duplicate,
-                    Delete, SplitClip, SplitNotes, SelectAll, Deselect, Quantize, Up, Down,
-                    OctaveUp, OctaveDown, ToggleMute, ToggleSolo,
+                    Undo,
+                    Redo,
+                    CutNotes,
+                    CopyNotes,
+                    PasteNotes,
+                    AddTrack,
+                    AddClip,
+                    Duplicate,
+                    Delete,
+                    SplitClip,
+                    SplitNotes,
+                    SelectAll,
+                    Deselect,
+                    Quantize,
+                    Up,
+                    Down,
+                    OctaveUp,
+                    OctaveDown,
+                    ToggleMute,
+                    ToggleSolo,
+                    ClearMuteSolo,
                 ][..],
             ),
             ("View", &[][..]),
@@ -456,6 +477,7 @@ impl Studio {
                         Undo | Redo => self.history_available(a),
                         CopyNotes | CutNotes | PasteNotes => self.note_view(a, doc).is_some(),
                         PersistProjectId => self.can_persist_project_id(doc),
+                        ClearMuteSolo => actions::clear_mute_solo(doc).is_some(),
                         _ => true,
                     };
                     if ui

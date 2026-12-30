@@ -143,7 +143,7 @@ impl Canvas {
             self.piano_focus = true;
             let rows = Pitches::new(&self.piano_scale, track).rows;
             let ids = visible_indices(clip, &rows);
-            self.selection.set(doc, track, clip, ids, false);
+            self.selection.set(doc, track, clip, ids, true);
         }
     }
 
@@ -402,6 +402,18 @@ impl Canvas {
                         }
                     }
                 }
+                // A selection-tool click releases explicit targets before a
+                // pointer-create binding can consume the same empty cell.
+                Target::Space
+                    if !g.drag
+                        && g.commit
+                        && self.tool == Tool::Select
+                        && !ids.is_empty()
+                        && matches!(dispatch, Dispatch::Local | Dispatch::Unbound)
+                        && g.modifiers == Modifiers::NONE =>
+                {
+                    self.deselect("piano")
+                }
                 Target::Space
                     if dispatch == Dispatch::Local
                         || (dispatch == Dispatch::Unbound && self.tool == Tool::Draw) =>
@@ -589,6 +601,15 @@ impl Canvas {
                             self.note_action = Some(action);
                             ui.close();
                         }
+                    }
+                    let enabled = !ids.is_empty();
+                    let mut clear = Button::new(tr(zh, "Deselect notes"));
+                    if enabled {
+                        clear = clear.shortcut_text(hints.action(Action::Deselect));
+                    }
+                    if ui.add_enabled(enabled, clear).clicked() {
+                        self.deselect("piano");
+                        ui.close();
                     }
                     if menu_item(ui, zh, "Select all notes", hints.action(Action::SelectAll)) {
                         self.select_all(doc, status);

@@ -29,7 +29,7 @@ impl NoteChange {
 pub(super) struct Marquee {
     pub revision: u64,
     pub(super) range: BeatRange,
-    lanes: std::ops::RangeInclusive<usize>,
+    pub(super) lanes: std::ops::RangeInclusive<usize>,
     groups: Vec<Group>,
 }
 
@@ -47,7 +47,7 @@ impl Marquee {
         g: timeline::Gesture,
     ) -> Option<Self> {
         let point = t.body.clamp(g.point);
-        let beat = |x| t.snapped(t.beat(x)).clamp(0., t.length);
+        let beat = |x| t.beat(x).clamp(0., t.length);
         let range = BeatRange {
             start: beat(g.origin.x.min(point.x)),
             end: beat(g.origin.x.max(point.x)),

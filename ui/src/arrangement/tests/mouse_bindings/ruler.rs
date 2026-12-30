@@ -17,6 +17,46 @@ fn menu_point(h: &mut Harness, label: &str) -> Pos2 {
     h.labels.iter().find(|(text, _)| text == label).unwrap().1
 }
 
+fn custom_deselect(d: &mut crate::Desktop) {
+    d.mouse_bindings
+        .iter_mut()
+        .find(|b| b.id == "arrangement-ruler")
+        .unwrap()
+        .command = Action::Deselect.id().into();
+}
+
+#[test]
+fn ruler_defaults_reset_without_changing_selection_or_loop_switch() {
+    for fl in [false, true] {
+        for selected in [false, true] {
+            let mut h = Harness::new(false);
+            if fl {
+                h.desktop.mouse_bindings = h.desktop.keymaps.switch_mouse("fl_studio").unwrap();
+            }
+            if !selected {
+                h.status.clip = None;
+            }
+            h.status.looping = selected;
+            h.status.loop_start = 1.;
+            h.status.loop_end = 5.;
+            h.frame(vec![]);
+            let at = ruler(&h, 4.);
+            assert_eq!(h.click(at, Primary, Modifiers::NONE), None);
+            assert_eq!(
+                h.click(at, Primary, Modifiers::NONE),
+                Some(crate::actions::reset_loop_range())
+            );
+            assert_eq!(h.click(at, Secondary, Modifiers::NONE), None);
+            menu_point(&mut h, "Reset loop range");
+            assert_eq!(
+                mouse::ruler_hint(&h.ctx, Action::ResetLoopRange, String::new()),
+                "double_left"
+            );
+            assert!(mouse::ruler_hint(&h.ctx, Action::Deselect, String::new()).is_empty());
+        }
+    }
+}
+
 #[test]
 fn ruler_handoff_keeps_one_region_in_project_and_clip_coordinates() {
     use crate::preview;
@@ -91,6 +131,7 @@ fn ruler_handoff_keeps_one_region_in_project_and_clip_coordinates() {
 fn ruler_loop_only_explains_disabled_deselect_and_resets_only_on_request() {
     for detached in [false, true] {
         let mut h = Harness::in_window(false, detached);
+        custom_deselect(&mut h.desktop);
         h.doc
             .project
             .as_mut()
@@ -151,14 +192,7 @@ fn ruler_reset_and_deselect_resolve_independent_user_bindings() {
         crate::actions::resolve("velto.reset_loop_range"),
         Some(reset)
     );
-    assert!(
-        !studio
-            .desktop
-            .keys
-            .iter()
-            .chain(&studio.desktop.mouse_bindings)
-            .any(|b| b.command == reset.id())
-    );
+    assert!(!studio.desktop.keys.iter().any(|b| b.command == reset.id()));
     studio.desktop.keys = serde_json::from_value(json!([
         {"key":"ctrl+k j","command":reset.id(),"when":"arrangementFocus"},
         {"key":"shift+y","command":deselect.id(),"when":"arrangementFocus"}
@@ -194,12 +228,13 @@ fn ruler_reset_and_deselect_resolve_independent_user_bindings() {
 #[test]
 fn ruler_checks_the_live_clip_including_remote_changes_while_the_menu_is_open() {
     let mut h = Harness::new(false);
+    custom_deselect(&mut h.desktop);
     let at = ruler(&h, 5.);
     h.status.clip = None;
     assert_eq!(h.click(at, Secondary, Modifiers::NONE), None);
     menu_point(&mut h, "Deselect clip");
     assert!(mouse::ruler_hint(&h.ctx, Action::Deselect, String::new()).is_empty());
-    assert!(!h.labels.iter().any(|(s, _)| s == "Reset loop range"));
+    assert!(h.labels.iter().any(|(s, _)| s == "Reset loop range"));
     h.status.clip = Some("missing".into());
     assert!(!h.canvas.clip_selection(&h.doc, &h.status).can_deselect());
     assert_eq!(h.canvas.deselect_clip(&h.doc, &h.status), None);
@@ -226,6 +261,7 @@ fn ruler_checks_the_live_clip_including_remote_changes_while_the_menu_is_open() 
 fn ruler_clears_a_current_multi_track_marquee_locally_once() {
     for menu in [false, true] {
         let mut h = Harness::new(false);
+        custom_deselect(&mut h.desktop);
         h.status.clip = None;
         let tracks = &mut h.doc.project.as_mut().unwrap().tracks;
         let mut other = tracks[0].clips[0].clone();
@@ -264,7 +300,7 @@ fn ruler_clears_a_current_multi_track_marquee_locally_once() {
 }
 
 #[test]
-fn ruler_single_click_seeks_drag_loops_and_double_click_only_deselects() {
+fn ruler_single_click_seeks_drag_loops_and_double_click_only_resets() {
     let mut h = Harness::new(false);
     let at = ruler(&h, 6.5);
     h.canvas.select_all(&h.doc, &h.status);
@@ -281,9 +317,9 @@ fn ruler_single_click_seeks_drag_loops_and_double_click_only_deselects() {
     assert_eq!(h.click(at, Primary, Modifiers::NONE), None);
     assert_eq!(
         h.click(at, Primary, Modifiers::NONE),
-        Some(json!({"op":"select","track":"keys"}))
+        Some(crate::actions::reset_loop_range())
     );
-    assert!(h.canvas.selected_note(&h.doc, &h.status).is_none());
+    assert!(h.canvas.selected_note(&h.doc, &h.status).is_some());
     for _ in 0..30 {
         assert_eq!(h.frame(vec![]), None);
     }
@@ -333,6 +369,7 @@ fn ruler_menu_survives_clearing_and_a_rebound_button_owns_its_release() {
             .iter_mut()
             .find(|b| b.id == "arrangement-ruler")
             .unwrap();
+        row.command = Action::Deselect.id().into();
         row.key = "alt+double_right".into();
         row.when = "mouseTarget == arrangement_ruler && window == detached:arrangement".into();
         h.desktop = crate::Desktop::load(json!(h.desktop)).unwrap();
@@ -356,6 +393,7 @@ fn ruler_actions_follow_the_embedded_window_even_with_piano_focus() {
         state,
         ..Default::default()
     };
+    custom_deselect(&mut studio.desktop);
     studio
         .desktop
         .workspace

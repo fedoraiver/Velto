@@ -51,8 +51,8 @@ pub const CATALOG: &[(Target, &str, &str, &str)] = &[
     (
         ArrangementRuler,
         "arrangement_ruler",
-        "velto.deselect",
-        "Deselect clip",
+        "velto.reset_loop_range",
+        "Reset loop range",
     ),
     (
         EmptyRoll,

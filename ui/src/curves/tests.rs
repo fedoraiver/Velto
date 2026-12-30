@@ -632,6 +632,56 @@ fn restart_retains_detached_pinned_curves_style_and_embedded_choices() {
     assert!(r.labels.iter().any(|(label, _)| label == "+ Target"));
 }
 
+fn open_arrangement_ruler(r: &mut Rig) {
+    let y = r.labels.iter().find(|(s, _)| s == "Clear M/S").unwrap().1.y;
+    let ruler = r.studio.canvas.curve_ruler.unwrap();
+    assert!(!r.labels.iter().any(|(s, p)| {
+        (s == "Curves" || s == "Routing") && p.x < ruler.left && (p.y - y).abs() < 12.
+    }));
+    let pos = pos2(ruler.left + 80., y);
+    for pressed in [true, false] {
+        assert!(
+            r.frame(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Secondary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ])
+            .is_none()
+        );
+    }
+    r.settle();
+    assert!(r.labels.iter().any(|(s, _)| s == "Routing"));
+}
+
+#[test]
+fn disabled_curves_keep_the_saved_arrangement_choice_out_of_the_ruler_menu() {
+    let mut r = Rig::new();
+    r.studio.desktop.workspace.apply(Op::Hide(Panel::Curves));
+    r.studio
+        .desktop
+        .workspace
+        .apply(Op::Show(Panel::Arrangement));
+    r.studio
+        .desktop
+        .workspace
+        .apply(Op::Maximize(Panel::Arrangement));
+    r.studio.desktop.workspace.disabled.push(Panel::Curves);
+    r.studio.desktop.curves.arrangement = true;
+    r.studio.focus = Some(Panel::Arrangement);
+    r.settle();
+    open_arrangement_ruler(&mut r);
+    assert!(
+        !r.labels
+            .iter()
+            .any(|(s, _)| s == "Curves" || s == "+ Target")
+    );
+    assert!(r.studio.desktop.curves.arrangement);
+}
+
 #[test]
 fn arrangement_and_piano_use_their_own_project_beat_windows() {
     for host in [Panel::Arrangement, Panel::Piano] {
@@ -641,8 +691,16 @@ fn arrangement_and_piano_use_their_own_project_beat_windows() {
         r.studio.desktop.workspace.apply(Op::Maximize(host));
         r.studio.focus = Some(host);
         r.settle();
-        r.click("Curves");
+        if host == Panel::Arrangement {
+            open_arrangement_ruler(&mut r);
+        }
+        assert!(r.click("Curves").is_none());
         r.settle();
+        assert_eq!(
+            r.studio.desktop.curves.arrangement,
+            host == Panel::Arrangement
+        );
+        assert_eq!(r.studio.desktop.curves.piano, host == Panel::Piano);
         assert!(r.labels.iter().any(|(s, _)| s == "+ Target"));
         let top = r.labels.iter().find(|(s, _)| s == "+ Target").unwrap().1.y;
         let first = *r.knots.iter().find(|p| p.y > top).unwrap();

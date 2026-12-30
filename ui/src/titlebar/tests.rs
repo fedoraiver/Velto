@@ -473,7 +473,7 @@ fn ui_path_caption_hover_includes_the_package_and_unsaved_marker() {
     let raw = r"\\?\C:\Studio\Sketch.veltopack";
     studio.collection.package = json!({"path":raw, "dirty":true});
     frame(&ctx, &mut studio, vec![], false);
-    let pos = control(&ctx, "caption").unwrap().rect.center();
+    let pos = control(&ctx, "project").unwrap().rect.center();
     frame(&ctx, &mut studio, vec![Event::PointerMoved(pos)], false);
     frame(&ctx, &mut studio, vec![], false);
     let hover = frame(&ctx, &mut studio, vec![], false);

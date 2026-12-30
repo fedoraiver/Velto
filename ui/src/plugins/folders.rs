@@ -292,9 +292,10 @@ mod tests {
         folders.add(Format::Clap, raw.into());
         let ctx = Context::default();
         for busy in [false, true] {
-            let out = ctx.run_ui(Default::default(), |ui| {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
                 assert!(folders.draw(ui, busy, false).is_none());
             });
+            out.textures_delta.clear();
             assert!(
                 out.shapes
                     .iter()

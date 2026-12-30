@@ -136,7 +136,7 @@
       "id": "fl_studio.deselect",
       "key": "ctrl+d",
       "command": "velto.deselect",
-      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus"
     },
     {
       "id": "fl_studio.split_clip",
@@ -307,7 +307,7 @@
     {
       "id": "arrangement-ruler",
       "key": "double_left",
-      "command": "velto.deselect",
+      "command": "velto.reset_loop_range",
       "when": "mouseTarget == arrangement_ruler"
     },
     {
