@@ -5,6 +5,7 @@ use velto_protocol::{Note, Sound};
 mod drag_previews;
 mod header_width;
 mod mouse_bindings;
+mod reorder;
 mod routing;
 
 pub(crate) fn document() -> (Document, Status) {
@@ -457,7 +458,8 @@ fn header_buttons_select_and_reorder_without_cross_triggering() {
     assert_eq!(
         h.drag(second, origin + vec2(65., 37.)),
         json!({
-            "op":"edit_track","action":"update","track":"other","revision":3,"position":0
+            "op":"transaction","revision":3,
+            "edits":[{"op":"edit_track","action":"update","track":"other","position":0}]
         })
     );
 }

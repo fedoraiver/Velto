@@ -54,7 +54,7 @@ fn toolbar(
 pub(super) fn finish(
     ui: &mut Ui,
     t: &Timeline,
-    project: &Project,
+    order: reorder::Rows<'_>,
     theme: &Theme,
     mut routes: patchbay::View<'_>,
     gutter: Option<f32>,
@@ -76,9 +76,7 @@ pub(super) fn finish(
     routes.ports(&rail, None, master);
     let clip = rail.clip_rect();
     rail.set_clip_rect(clip.intersect(Rect::from_min_max(master.left_bottom(), strip.max)));
-    let first = t.row_at(t.body.top());
-    let last = t.row_at(t.body.bottom()).saturating_add(1);
-    for (index, track) in project.tracks.iter().enumerate().take(last).skip(first) {
+    for (index, _, track) in order.visible(t) {
         // Retain the full row's center when a row is only partly visible.
         let row = Rect::from_min_size(pos2(x, t.y(index)), vec2(strip.width(), t.row));
         if rail.clip_rect().contains(row.center()) {
@@ -132,19 +130,19 @@ pub(super) fn over_button(t: &Timeline, index: usize, track: &Track, pos: Pos2) 
 pub(super) fn show(
     ui: &mut Ui,
     t: &mut Timeline,
-    doc: &Document,
+    order: reorder::Rows<'_>,
     status: &Status,
     theme: &Theme,
     zh: bool,
     routes: &mut patchbay::View<'_>,
 ) -> Option<Value> {
-    let project = doc.project.as_ref()?;
-    toolbar(ui, t, project.tracks.len(), theme, zh, routes);
+    let doc = order.doc;
+    toolbar(ui, t, order.project.tracks.len(), theme, zh, routes);
     let strip = Rect::from_min_max(pos2(t.view.left(), t.body.top()), t.body.left_bottom());
     let headers_id = ui.id().with("headers");
     let mut ui = crate::layout::child(ui, strip, headers_id, Layout::top_down(Align::Min));
     let mut request = None;
-    for (i, track) in project.tracks.iter().enumerate() {
+    for (i, _, track) in order.visible(t) {
         let y = t.y(i);
         let row = Rect::from_min_size(pos2(strip.left(), y), vec2(strip.width(), t.row - 1.));
         if !row.intersects(strip) {

@@ -59,13 +59,26 @@ fn routing_drag_and_header_drag_have_separate_origins() {
         json!({"op":"edit_track","action":"update","revision":3,
             "track":"keys","output":"other"})
     );
+    h.doc.project.as_mut().unwrap().tracks[0].output = Some("other".into());
+    h.doc.revision += 1;
     assert_eq!(h.frame(vec![]), None);
+    assert!(h.cables.contains(&(outlet, inlet)));
     let header = origin + vec2(headers::PORTS_WIDTH + 55., 60.);
-    assert_eq!(
-        h.drag(header, header + vec2(0., 60.)),
-        json!({"op":"edit_track","action":"update","revision":3,
-            "track":"keys","position":1})
+    let destination = inlet + vec2(80., 12.);
+    assert_eq!(h.button(header, true), None);
+    assert_eq!(h.frame(vec![Event::PointerMoved(destination)]), None);
+    assert!(
+        h.cables
+            .contains(&(outlet + vec2(0., 60.), inlet - vec2(0., 60.)))
     );
+    assert_eq!(
+        h.button(destination, false),
+        Some(json!({"op":"transaction","revision":4,"edits":[
+            {"op":"edit_track","action":"update","track":"keys","position":1}
+        ]}))
+    );
+    assert_eq!(h.frame(vec![]), None);
+    assert!(h.cables.contains(&(outlet, inlet)));
     h.canvas.tool = Tool::Draw;
     let lane = pos2(routed.left + 40., inlet.y);
     assert_eq!(h.button(outlet, true), None);

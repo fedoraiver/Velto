@@ -91,13 +91,25 @@ impl Marquee {
         })
     }
 
-    pub fn draw(&self, t: &Timeline, theme: &Theme, preview: bool) {
-        let rect = Rect::from_min_max(
-            pos2(t.x(self.range.start), t.y(*self.lanes.start())),
-            pos2(t.x(self.range.end), t.y(*self.lanes.end() + 1)),
-        );
+    pub fn draw(&self, t: &Timeline, theme: &Theme, preview: bool, order: reorder::Rows<'_>) {
         let p = t.p.with_clip_rect(t.body);
-        theme.outline(&p, rect, 0);
+        // A preview can separate selected tracks. Keep the stored selection
+        // in project order and outline each contiguous run of visible rows.
+        let mut rows = order
+            .visible(t)
+            .filter_map(|(row, source, _)| self.lanes.contains(&source).then_some(row))
+            .peekable();
+        while let Some(start) = rows.next() {
+            let mut end = start + 1;
+            while rows.next_if_eq(&end).is_some() {
+                end += 1;
+            }
+            let rect = Rect::from_min_max(
+                pos2(t.x(self.range.start), t.y(start)),
+                pos2(t.x(self.range.end), t.y(end)),
+            );
+            theme.outline(&p, rect, 0);
+        }
         if preview {
             t.range_guides(theme, self.range.start, self.range.end);
         }

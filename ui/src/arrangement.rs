@@ -6,6 +6,7 @@ mod headers;
 mod marquee;
 mod piano;
 mod previews;
+mod reorder;
 mod split;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -85,6 +86,7 @@ pub struct Canvas {
     hovered_panel: &'static str,
     zoom_factor: f32,
     tracks: View,
+    track_drag: Option<reorder::Drag>,
     previews: previews::Previews,
     pub(crate) waveforms: waveforms::Waveforms,
     roll: View,
@@ -383,9 +385,10 @@ impl Canvas {
             })
             .inner?;
         self.curve_ruler = Some(t.curve_ruler(0.));
+        let (order, drop_request) = self.track_order(&mut t, doc, project);
         draw_tracks(
             &t,
-            project,
+            order,
             status,
             theme,
             zh,
@@ -415,7 +418,7 @@ impl Canvas {
                 "clip_uid":clip.map(|v|&v.uid),"x":pos.x,"y":pos.y});
         }
         let mut result = self.arrangement_transport(&t, doc.revision, status, theme);
-        if let Some(command) = headers::show(ui, &mut t, doc, status, theme, zh, &mut routes) {
+        if let Some(command) = headers::show(ui, &mut t, order, status, theme, zh, &mut routes) {
             self.clear_note_selection();
             result = Some(command);
         }
@@ -459,20 +462,7 @@ impl Canvas {
                         self.clear_note_selection();
                         self.marquee = area;
                     } else if let Some(m) = area {
-                        m.draw(&t, theme, true);
-                    }
-                }
-                Hit::Header(track) if g.drag => {
-                    let index = project.tracks.iter().position(|v| v.id == track.id)?;
-                    let target = t.row_at(g.point.y).min(project.tracks.len() - 1);
-                    if target != index {
-                        let y = t.y(target + usize::from(target > index));
-                        t.p.hline(t.view.x_range(), y, (2., theme.accent));
-                        if g.commit {
-                            result =
-                                Some(json!({"op":"edit_track","action":"update","track":track.id,
-                                "revision":doc.revision,"position":target}));
-                        }
+                        m.draw(&t, theme, true, order);
                     }
                 }
                 Hit::Space(track) if self.tool == Tool::Draw || create => {
@@ -610,7 +600,7 @@ impl Canvas {
         }
         if let Some(m) = &self.marquee {
             if !previewing_selection || t.gesture.is_some_and(|g| g.commit) {
-                m.draw(&t, theme, false);
+                m.draw(&t, theme, false, order);
             }
         } else if t.response.secondary_clicked() && !t.menu.is_some_and(|pos| t.on_ruler(pos)) {
             self.clear_note_selection();
@@ -718,7 +708,9 @@ impl Canvas {
         }
         t.playhead(self.display_beat.unwrap_or(status.beat), theme);
         header_divider::show(ui, &t, theme, zh);
-        headers::finish(ui, &t, project, theme, routes, gutter).or(result)
+        let route = headers::finish(ui, &t, order, theme, routes, gutter);
+        order.highlight(ui, &t, theme, zh);
+        drop_request.or(route).or(result)
     }
 }
 
@@ -825,13 +817,14 @@ fn hit<'a>(t: &Timeline, project: &'a Project, pos: Pos2) -> Hit<'a> {
 
 fn draw_tracks(
     t: &Timeline,
-    project: &Project,
+    order: reorder::Rows<'_>,
     status: &Status,
     theme: &Theme,
     zh: bool,
     previews: &mut previews::Previews,
     waveforms: &mut waveforms::Waveforms,
 ) {
+    let project = order.project;
     let left = t.view.left();
     let top = t.view.top();
     t.ruler(theme, project, 0.);
@@ -861,9 +854,7 @@ fn draw_tracks(
         t.p.with_clip_rect(Rect::from_min_max(pos2(left, t.body.top()), t.view.max));
     let grid = t.p.with_clip_rect(t.body);
     let audibility = project.audibility();
-    let first = t.row_at(t.body.top());
-    let last = t.row_at(t.body.bottom()).saturating_add(1);
-    for (index, track) in project.tracks.iter().enumerate().take(last).skip(first) {
+    for (index, source, track) in order.visible(t) {
         let y = t.y(index);
         if y + t.row <= t.body.top() || y >= t.body.bottom() {
             continue;
@@ -881,7 +872,7 @@ fn draw_tracks(
             );
         }
         rows.hline(t.view.x_range(), y + t.row, theme.grid_line(0.28));
-        let audible = audibility[index];
+        let audible = audibility[source];
         let ink = if audible {
             color.lerp_to_gamma(theme.text, 0.10)
         } else {
