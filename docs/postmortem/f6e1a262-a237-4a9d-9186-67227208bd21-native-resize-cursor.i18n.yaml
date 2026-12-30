@@ -1,12 +1,12 @@
-/the-mixer-fader-or-a-horizontal-divider-shows-windows-resize-arrows:
-  en: 4e34c357771c1ce5
-  zh: 0fc7948eb224f673
-/the-mixer-fader-or-a-horizontal-divider-shows-windows-resize-arrows/symptoms-and-reproduction:
-  en: 702e00d56a08f63a
-  zh: 81f043d5995ef0bf
-/the-mixer-fader-or-a-horizontal-divider-shows-windows-resize-arrows/cause-and-fix:
-  en: def2a51278c0025f
-  zh: e3413cfbeb471cc8
-/the-mixer-fader-or-a-horizontal-divider-shows-windows-resize-arrows/checks-and-limits:
-  en: 94d5e82549b2c76b
-  zh: adde6009f416d6ed
+/the-mixer-fader-or-a-dock-divider-shows-windows-resize-arrows:
+  en: c9868efe4fc0684f
+  zh: 22fdc1e07fb3d26c
+/the-mixer-fader-or-a-dock-divider-shows-windows-resize-arrows/symptoms-and-reproduction:
+  en: dffda2e54cdcb737
+  zh: 715a151a76f75e36
+/the-mixer-fader-or-a-dock-divider-shows-windows-resize-arrows/cause-and-fix:
+  en: 58d2cdcd00bc4c80
+  zh: 86a3eaba548fce70
+/the-mixer-fader-or-a-dock-divider-shows-windows-resize-arrows/checks-and-limits:
+  en: 576403bc22bf3b2c
+  zh: caecef5b0c41f6a6
