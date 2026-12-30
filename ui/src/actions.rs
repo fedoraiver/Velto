@@ -453,6 +453,66 @@ mod tests {
         serde_json::from_str(&serde_json::to_string(keys).unwrap()).unwrap()
     }
     #[test]
+    fn fl_focus_partitions_dispatch_to_one_action_per_key() {
+        let desktop = crate::Desktop::default();
+        let keys = desktop.keymaps.preview("fl_studio", false).unwrap().keys;
+        for (panel, m, delete, all) in [
+            (
+                "piano",
+                "velto.import_midi",
+                "note.delete",
+                Some("velto.select_all"),
+            ),
+            ("arrangement", "velto.click", "clip.delete", None),
+            (
+                "curves",
+                "velto.click",
+                "curve.delete",
+                Some("curve.select_all"),
+            ),
+        ] {
+            let mut c = example();
+            c["panel"] = json!(panel);
+            c["hasProject"] = json!(true);
+            c["arrangementFocus"] = json!(panel == "arrangement");
+            c["pianoRollFocus"] = json!(panel == "piano");
+            for (key, id) in [
+                ("ctrl+m", Some(m)),
+                ("delete", Some(delete)),
+                ("ctrl+a", all),
+            ] {
+                assert_eq!(lookup(&keys, key, &c).as_deref(), id, "{panel} {key}");
+            }
+        }
+    }
+    #[test]
+    fn save_actions_use_the_same_effective_bindings_for_hints_and_dispatch() {
+        for map in velto_protocol::keyboard::presets::builtins() {
+            let mut view = example();
+            let hints = Shortcuts::new(vec![map.keys.clone()], &view).hints();
+            for (key, action) in [("ctrl+s", Save), ("ctrl+shift+s", SaveAs)] {
+                assert_eq!(resolve(action.id()), Some(action));
+                assert_eq!(hints.action(action), key, "{}", map.name);
+                assert_eq!(lookup(&map.keys, key, &view).as_deref(), Some(action.id()));
+                for guard in ["windowFocus", "textInputFocus", "terminalFocus"] {
+                    let old = view[guard].as_bool().unwrap();
+                    view[guard] = json!(!old);
+                    assert_eq!(lookup(&map.keys, key, &view), None);
+                    assert!(
+                        Shortcuts::new(vec![map.keys.clone()], &view)
+                            .hints()
+                            .action(action)
+                            .is_empty()
+                    );
+                    view[guard] = json!(old);
+                }
+            }
+            assert!(hints.action(Copy).is_empty());
+            assert!(!map.keys.iter().any(|binding| binding.command == Copy.id()));
+        }
+    }
+
+    #[test]
     fn longer_prefix_wins_and_continuation_is_consumed_once() {
         let mut state = Chords::default();
         let keys = test_keys();

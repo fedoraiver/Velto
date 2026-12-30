@@ -241,6 +241,7 @@ impl Session {
     }
 
     pub(super) fn store_workspace(&mut self, append: bool) -> Outcome<()> {
+        self.check_draft_identity()?;
         let (id, key) = self.journal_scope().ok_or_else(|| {
             invalid("Save a project ID before keeping an independent workspace across sessions.")
         })?;
@@ -306,12 +307,31 @@ impl Session {
     // Move every undo destination across the same unrelated changes as the
     // working document. An old snapshot must never erase another writer's edit.
     pub(super) fn rebase_stacks(&self, target: &Document) -> Outcome<(Vec<Step>, Vec<Step>)> {
+        let project = target.project.as_ref().ok_or_else(conflict)?;
+        let pin = project.id_persisted && self.unpinned_base();
+        let pinned;
+        let current = if pin {
+            pinned = pin::persisted(self.doc.clone(), &project.id)?;
+            &pinned
+        } else {
+            &self.doc
+        };
         let rebase = |stack: &[Step]| -> Outcome<Vec<Step>> {
             let mut result = stack.to_vec();
-            if target.source != self.doc.source {
+            if pin || target.source != current.source {
                 for step in &mut result {
-                    let old = self.parse_view(step.source.clone(), step.id)?;
-                    step.source = changes::rebase_draft(&self.doc, &old, target)?;
+                    let mut old = self.parse_view(std::mem::take(&mut step.source), step.id)?;
+                    if pin {
+                        old = pin::persisted(old, &project.id)?;
+                    }
+                    step.source = if target.source == current.source {
+                        old.source
+                    } else {
+                        changes::rebase_draft(current, &old, target)?
+                    };
+                }
+                if pin {
+                    pin::remove_empty_steps(&mut result, &target.source);
                 }
             }
             Ok(result)

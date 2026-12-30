@@ -31,6 +31,7 @@ Include the trigger and symptoms, root cause, fix, verification method and resul
 9. Keep real-time execution, data consistency and resource lifetimes under engine control. Ordinary scripts must never block the audio callback.
 10. Verify extensibility with real use cases. Avoid designing specialized interfaces for hypothetical requirements.
 11. Animate interface reordering, movement, docking and similar changes so users can follow each item. Honor the global interface animation setting. When animation is off, show the final position immediately. Keep hit testing, selection, cancellation and commits independent of intermediate frames. Give every Velto window and dialog a draggable title area. Keep modal windows modal while moving them.
+12. Scale the axes independently in Arrangement, the piano roll, standalone curves and Steps. Keep embedded time axes aligned to their host and node canvases proportional. Provide scrollbars with a draggable center and handles that resize the view while anchoring the opposite end. Allow users to rebind or clear wheel gestures and shortcuts. Support fitting content or a selection and resetting the view. Allow zooming out beyond Fit. Keep margins outside the editable domain. Retain the view per panel and honor the animation setting. Navigation must leave the project and its undo history unchanged.
 
 ## Code changes
 

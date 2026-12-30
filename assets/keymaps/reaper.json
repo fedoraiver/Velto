@@ -139,6 +139,18 @@
       "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && notesSelected"
     },
     {
+      "id": "reaper.save",
+      "key": "ctrl+s",
+      "command": "velto.save",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "reaper.save_as",
+      "key": "ctrl+shift+s",
+      "command": "velto.save_as",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
       "id": "reaper.copy_notes",
       "key": "ctrl+c",
       "command": "note.copy",

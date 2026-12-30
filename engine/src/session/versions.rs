@@ -166,13 +166,11 @@ impl Session {
             .as_deref()
             .ok_or_else(|| invalid("Open a package first."))?;
         let project = self.project()?;
+        // The first save stages Git before installing the persisted header.
+        // Its opening ID is already final and isolates unrelated files at this path.
         let scope = Sha256::new_with_prefix(package.as_os_str().as_encoded_bytes())
             .chain_update([0])
-            .chain_update(if project.id_persisted {
-                &project.id
-            } else {
-                ""
-            })
+            .chain_update(&project.id)
             .finalize();
         let mut root = draft_store::local_root()?;
         for component in ["Velto", "Versions"] {

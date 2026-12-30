@@ -14,4 +14,4 @@ When upgrading egui, check that the button rectangles still meet the edges of `_
 
 ## Verification
 
-Source inspection found seven native close buttons, three with a collapse arrow, and two callers using Velto's own close control. Targeted formatting and whitespace checks passed. The [window_title_buttons tests](../../ui/src/theme/hover_tests.rs) exercise entering and leaving each button, hover without activation, single clicks, dragging, keyboard focus, focus loss, disabled controls and popup occlusion. Execution of these in-memory tests is pending integration. Native display scaling and visual appearance remain unverified.
+Source inspection found seven native close buttons, three with a collapse arrow, and two callers using Velto's own close control. Targeted formatting and whitespace checks passed. The [window_title_buttons tests](../../ui/src/theme/hover_tests.rs) exercise entering and leaving each button, hover without activation, single clicks, dragging, keyboard focus, focus loss, disabled controls and popup occlusion. Both in-memory tests passed after integration. Native display scaling and visual appearance remain unverified.

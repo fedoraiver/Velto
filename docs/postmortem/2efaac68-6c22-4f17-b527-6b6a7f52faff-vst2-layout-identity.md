@@ -28,7 +28,7 @@ The [current host](../plugin-host.md) supports mono and odd channel counts, side
 
 ## Verification of the expanded limits
 
-Static review traced the channel mapping, role checks, worker status, routing and revalidation paths. The integrated checks below remain pending for the expanded limits.
+Static review traced the channel mapping, role checks, worker status, routing and revalidation paths. The integrated tests below passed with simulated declarations, routing graphs and catalog entries.
 
 - Use `vst2::layout::tests` for invalid counts, missing callbacks, MIDI refusal and unpaired channels. Check disconnected pins in the [callback tests](../../engine/src/plugins/host/vst2/callback.rs) and missing declarations or unavailable buses in the [IPC tests](../../engine/src/plugins/host/ipc/tests.rs). Check that [recovery](../../engine/src/plugins/host/tests.rs) rejects a changed role or a different declaration with the same bus counts.
 - Check first-slot restrictions, media and silent fallback with the [host plan](../../engine/src/plugins/host/plan.rs). Check sparse connections, invalid bus indices and cycles in [routing](../../protocol/src/routing.rs).

@@ -17,3 +17,9 @@ The menu checked for a clip ID or a marquee. The mouse resolver could still rese
 ## Verification and limits
 
 Static checks confirmed separate command paths and unchanged factory bindings. Targeted formatting and whitespace checks passed. The [in-memory ruler tests](../../ui/src/arrangement/tests/mouse_bindings/ruler.rs) cover the section strip, loop-only state, independent rebinding, a simulated status change while the menu is open and cross-track selection. The egui tests passed after integration. Live clients and native pointer input remain unverified.
+
+## Revised ruler and selection defaults
+
+The factory map and the eight bundled presets now bind a double left click on the Arrangement ruler to `velto.reset_loop_range`. It keeps looping enabled or disabled as before and preserves the clip selection. Deselect clips remains available from the menu and can be rebound. The FL Studio preset keeps the piano roll deselect shortcut. [Ruler simulations](../../ui/src/arrangement/tests/mouse_bindings/ruler.rs) passed with the effective bindings.
+
+A separate selection requirement allows a drag from below the last track. The [marquee](../../ui/src/arrangement/marquee.rs) uses continuous pointer beats in both directions. It intersects the rectangle with the actual lanes before enumerating clips. [Empty-grid tests](../../ui/src/arrangement/tests/empty_marquee.rs) passed for zero tracks, cancellation and sub-grid spans. Other edits retain their snap settings.

@@ -50,7 +50,7 @@ do {
 $task | ConvertTo-Json -Depth 6
 ```
 
-A job number confirms that work started. Check the final state, result, logs, and error. `base_revision` records the launch revision. On completion, `revision` reports the current project revision. To cancel a running job, send its number to `cancel_action`. On a revision conflict, read the selection and revision again before retrying. Edits update the working copy. To keep them, choose **File → Save current package** on the desktop. Stop the example engine with Ctrl+C in the first terminal.
+A job number confirms that work started. Check the final state, result, logs, and error. `base_revision` records the launch revision. On completion, `revision` reports the current project revision. To cancel a running job, send its number to `cancel_action`. On a revision conflict, read the selection and revision again before retrying. Edits update the working copy. To keep them, choose **File → Save** on the desktop. Stop the example engine with Ctrl+C in the first terminal.
 
 For a script preview, pass `preview: true` to `execute_action`. The trusted script runs once. The engine validates its project edits and returns them in the completed job's `edits` without saving. Preview rejects requests for transport or UI effects. It cannot prevent effects outside the SDK. For a nonempty proposal, pass the job's `revision` and `edits` to `preview_transaction` to inspect the text, then to `transaction` to commit the exact batch. Discarding a proposal requires no undo.
 

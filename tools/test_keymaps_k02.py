@@ -1,4 +1,4 @@
-"""Check the three Windows presets and their shortcut tables without starting Velto."""
+"""Check factory bindings, the Editing example and three Windows shortcut tables offline."""
 
 from collections import defaultdict
 import json
@@ -39,7 +39,7 @@ COMMANDS = {
     "note.copy", "note.cut", "note.paste", "note.delete", "clip.delete", "curve.select_all", "curve.delete",
     "curve.select", "curve.pencil", "curve.erase",
 } | {f"velto.{action}" for action in (
-    "new open copy export export_midi import_midi play stop loop click undo redo settings "
+    "new open save save_as export export_midi import_midi play stop loop click undo redo settings "
     "toggle_arrangement toggle_piano toggle_steps toggle_mixer toggle_browser toggle_inspector "
     "piano mixer browser tool_select draw erase toggle_draw toggle_snap toggle_solo toggle_mute "
     "add_clip add_track split_clip split_notes select_all deselect duplicate quantize up down "
@@ -68,6 +68,86 @@ def tables(filename):
     return [row.findall(section) for section in sections]
 
 
+class FactoryBindings(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.factory = read_json(ROOT / "assets/keyboard.json")
+
+    def test_save_actions_and_stable_ids(self):
+        # A binding ID can outlive the command that first used it.
+        for name in ("velto", *PRESETS, "reaper", "studio_one", "pro_tools", "logic_pro", "bitwig"):
+            with self.subTest(preset=name):
+                preset = self.factory if name == "velto" else read_json(ROOT / "assets/keymaps" / f"{name}.json")
+                suffix = "copy" if name in {"velto", "fl_studio", "cubase", "live"} else "save_as"
+                save_as = CONDITIONS["Outside Mixer"] if name == "fl_studio" else GUARD
+                rows = [
+                    row for row in preset["keys"]
+                    if row["key"] in {"ctrl+s", "ctrl+shift+s"}
+                    or row["command"] in {"velto.save", "velto.save_as", "velto.copy"}
+                ]
+                self.assertCountEqual(rows, [
+                    {"id": f"{name}.save", "key": "ctrl+s", "command": "velto.save", "when": GUARD},
+                    {"id": f"{name}.{suffix}", "key": "ctrl+shift+s",
+                     "command": "velto.save_as", "when": save_as},
+                ])
+
+    def test_editing_removes_save_as_and_inherits_save(self):
+        example = read_json(ROOT / "examples/keymaps/editing.json")
+        self.assertEqual(example["base"], {"id": "velto", "version": 1})
+        self.assertEqual(example["removed"], ["velto.copy"])
+        self.assertFalse(example.get("clear"))
+        self.assertCountEqual(example["keys"], [
+            {"id": "velto.new", "key": "ctrl+k ctrl+n", "command": "velto.new", "when": GUARD},
+            {"id": "editing.pick", "key": "ctrl+k ctrl+p", "command": "user.pick",
+             "args": {"mode": "lead"}, "when": GUARD + " && panel == piano"},
+        ])
+
+    def test_velto_zoom_shortcuts(self):
+        expected = [
+            ("velto.fit", "f", "velto.fit"),
+            ("velto.zoom_in", "ctrl+plus", "velto.zoom_in"),
+            ("zoom-in-shifted-plus", "ctrl+shift+plus", "velto.zoom_in"),
+            ("zoom-in-shifted-equals", "ctrl+shift+equals", "velto.zoom_in"),
+            ("zoom-in-equals", "ctrl+equals", "velto.zoom_in"),
+            ("velto.zoom_out", "ctrl+minus", "velto.zoom_out"),
+            ("velto.zoom_reset", "ctrl+0", "velto.zoom_reset"),
+        ]
+        keys = {key for _, key, _ in expected}
+        rows = [
+            row for row in self.factory["keys"]
+            if row["key"] in keys or row["command"].startswith("velto.zoom") or row["command"] == "velto.fit"
+        ]
+        self.assertEqual(rows, [
+            {"id": binding, "key": key, "command": command, "when": GUARD}
+            for binding, key, command in expected
+        ])
+
+    def test_shared_navigation_gestures(self):
+        content = "mouseTarget == content"
+        expected = [
+            ("scroll-content", "wheel", "view.scroll", content),
+            ("scroll-horizontal", "shift+wheel", "view.scroll_x", ""),
+            ("drag-content", "drag_middle", "view.pan", content),
+            ("zoom-content", "ctrl+wheel", "view.zoom_x", ""),
+            ("zoom-vertical", "ctrl+shift+wheel", "view.zoom_y", ""),
+            ("zoom-both", "ctrl+alt+wheel", "view.zoom_both", ""),
+            ("zoom-control", "wheel", "view.zoom_control", "mouseTarget != content"),
+            ("zoom-pinch", "pinch", "view.zoom_both", ""),
+        ]
+        self.assertEqual(self.factory["zoom_bindings"], [
+            {"id": binding, "key": key, "command": command, "when": when}
+            for binding, key, command, when in expected
+        ])
+        for filename in ("keymaps.md", "keymaps.zh.md"):
+            with self.subTest(document=filename):
+                guide = (ROOT / "docs" / filename).read_text(encoding="utf-8")
+                rows = re.findall(r"^\| `([^`]+)` \| ([^|]+) \| `(view\.\w+)` \|", guide, re.M)
+                self.assertCountEqual(rows, [
+                    (key, f"`{when}`" if when else "—", command)
+                    for _, key, command, when in expected
+                ])
+
+
 class WindowsKeymaps(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -90,13 +170,10 @@ class WindowsKeymaps(unittest.TestCase):
                     self.assertIn(row["command"], COMMANDS)
                     self.assertRegex(row["id"], rf"^{name}\.[a-z][a-z0-9_]*$")
                     self.assertRegex(row["key"], KEY)
-                    self.assertNotEqual(row["key"], "ctrl+s")
                     self.assertEqual(set(row) - {"physical"}, {"id", "command", "key", "when"})
                     self.assertIs(row.get("physical", False), row["key"] in {
                         "shift+4", "shift+5", "shift+equals",
                     })
-                    if row["command"] == "velto.copy":
-                        self.assertEqual(row["key"], "ctrl+shift+s")
                 for key, action, scope in [("c", "copy", "Notes"), ("x", "cut", "Notes"),
                                            ("v", "paste", "Piano clip")]:
                     self.assertEqual([(r["command"], r["when"]) for r in rows
@@ -125,16 +202,19 @@ class WindowsKeymaps(unittest.TestCase):
             by_id = {row["id"]: row for row in preset["keys"]}
             routes = {
                 "fl_studio": {"toggle_arrangement": "f5", "toggle_piano": "f7",
-                              "toggle_mixer": "f9", "split_clip": "insert", "split_notes": "ctrl+u"},
-                "cubase": {"toggle_snap": "j", "split_clip": "alt+x"},
-                "live": {"toggle_draw": "b", "split_clip": "ctrl+e", "split_notes": "ctrl+e"},
+                              "toggle_mixer": "f9", "split_clip": "insert", "split_notes": "ctrl+u",
+                              "deselect": "ctrl+d", "zoom_in": "pageup", "zoom_out": "pagedown"},
+                "cubase": {"toggle_snap": "j", "split_clip": "alt+x", "zoom_in": "h", "zoom_out": "g"},
+                "live": {"toggle_draw": "b", "split_clip": "ctrl+e", "split_notes": "ctrl+e",
+                         "zoom_in": "shift+equals", "zoom_out": "minus"},
             }[name]
             routes.update(undo="ctrl+z", redo="ctrl+y" if name == "live" else "ctrl+shift+z")
             for action, key in routes.items():
                 with self.subTest(preset=name, action=action):
                     row = by_id[f"{name}.{action}"]
                     scope = {"split_clip": "Clip", "split_notes": "Notes",
-                             "toggle_snap": "Editors", "toggle_draw": "Editors"}.get(action, "Window")
+                             "toggle_snap": "Editors", "toggle_draw": "Editors", "deselect": "Piano roll",
+                             "zoom_in": "Editors", "zoom_out": "Editors"}.get(action, "Window")
                     self.assertEqual(row["when"], CONDITIONS[scope])
                     self.assertEqual((row["key"], row["command"]), (key, f"velto.{action}"))
 

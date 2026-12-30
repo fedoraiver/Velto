@@ -313,3 +313,200 @@ fn package_session_guards_private_files_and_reopens_without_external_media() {
     assert!(s.doc.source.contains("Saved"));
     assert_eq!(fs::read(dir.path().join("take.wav")).unwrap(), b"opaque");
 }
+
+const LIVE: &str = "Media/0001-live.wav";
+const EARLIER: &str = "Media/0002-earlier.wav";
+
+fn managed(path: &Path) -> Session {
+    let lease = crate::project_lock::ProjectLock::acquire(path).unwrap();
+    let workspace = crate::package_workspace::Workspace::open(path).unwrap();
+    let mut session = Session::open(
+        workspace.project().to_owned(),
+        path.with_extension("settings.json"),
+    );
+    // Like engine startup, grant the shared directory before the desktop
+    // switches to its own checkout. Never grant the new draft directory.
+    session
+        .allow_media_dirs(vec![workspace.project().with_file_name("Media")])
+        .unwrap();
+    session.attach_project(
+        path.to_owned(),
+        lease,
+        Some(workspace),
+        Some(("test".into(), "private".into())),
+        0,
+    );
+    assert!(session.private_view());
+    session
+}
+
+fn managed_fixture() -> (TempDir, Session) {
+    let dir = tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("Working.veltopack");
+    let source = SOURCE
+        .replace(" id original", " // keep")
+        .replace("./take.wav", EARLIER)
+        .replace("take.wav", LIVE);
+    fs::write(root.join(collect::PROJECT), source).unwrap();
+    fs::create_dir(root.join("Media")).unwrap();
+    fs::write(root.join(LIVE), b"live").unwrap();
+    fs::write(root.join(EARLIER), b"earlier").unwrap();
+    package::encode(
+        &root,
+        &mut fs::File::create_new(&path).unwrap(),
+        "copy",
+        Some(b"private workspace history"),
+        &|name| root.join(name),
+    )
+    .unwrap();
+    let mut session = managed(&path);
+    let draft = session
+        .doc
+        .source
+        .replace("Package", "Draft")
+        .replace(&format!("media b \"{EARLIER}\" 2\n"), "");
+    session.save(draft, Change::Edit).unwrap();
+    session
+        .protect_resource(session.doc.revision, "media:b", true)
+        .unwrap();
+    (dir, session)
+}
+
+#[test]
+fn managed_copy_forks_the_draft_and_its_checkpoints_without_workspace_history() {
+    use crate::{plugin_state::Snapshot, session::plugin_history::Target};
+    let (dir, mut s) = managed_fixture();
+    let target = Target {
+        instance: "rack",
+        plugin: "offline",
+        version: 1,
+    };
+    let state = Snapshot {
+        component: b"component".to_vec(),
+        controller: Some(b"controller".to_vec()),
+    };
+    s.insert_plugin_state(s.doc.revision, target, state.clone())
+        .unwrap();
+    s.save(s.doc.source.replace("Draft", "Redo only"), Change::Edit)
+        .unwrap();
+    s.restore_step(false).unwrap();
+    assert!(s.package_dirty && !s.undo.is_empty() && !s.redo.is_empty());
+    assert!(!s.project().unwrap().id_persisted);
+    assert!(s.shared_document().source.contains("Package"));
+    assert!(s.media_dirs.read(&s.path, LIVE, None).is_err());
+    assert_eq!(s.read_project_media(LIVE, None).unwrap().0, b"live");
+    let original = fs::read(s.output_base()).unwrap();
+    assert!(package::verified_history(&original).unwrap().is_some());
+    let before = (s.undo.clone(), s.redo.clone(), s.doc.source.clone());
+    let id = s.project().unwrap().id.clone();
+    let revision = s.doc.revision;
+    let stamp = s.resource_pool().unwrap().manifest_stamp();
+    let plan = s.pack_project(revision, PACKAGE, None, "copy").unwrap();
+    assert_eq!(plan["created"], false);
+    assert!(plan.get("project_id").is_none());
+    assert_eq!(plan["media_bytes"], 11);
+    let files = plan["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    for member in [LIVE, EARLIER] {
+        assert!(
+            files
+                .iter()
+                .any(|f| f["source"] == member && f["path"] == member)
+        );
+    }
+    let path = dir.path().join(PACKAGE);
+    assert!(!path.exists());
+    let digest = Sha256::digest(&state.component);
+    let checkpoint = s
+        .path
+        .with_file_name(".velto-resources")
+        .join(format!("{digest:x}.blob"));
+    assert_eq!(fs::read(&checkpoint).unwrap(), state.component);
+    fs::write(&checkpoint, b"corrupted").unwrap();
+    assert!(
+        s.pack_project(revision, PACKAGE, plan["preview_id"].as_str(), "copy")
+            .is_err()
+    );
+    assert!(!path.exists());
+    fs::write(&checkpoint, &state.component).unwrap();
+    let plan = s.pack_project(revision, PACKAGE, None, "copy").unwrap();
+    let result = s
+        .pack_project(revision, PACKAGE, plan["preview_id"].as_str(), "copy")
+        .unwrap();
+    assert_eq!(result["created"], true);
+    for field in ["revision", "project", "path", "preview_id", "media_mode"] {
+        assert_eq!(result[field], plan[field]);
+    }
+    let bytes = fs::read(&path).unwrap();
+    assert!(package::verified_history(&bytes).unwrap().is_none());
+    let copy = managed(&path.canonicalize().unwrap());
+    let project = copy.project().unwrap();
+    assert_eq!(project.id, result["project_id"]);
+    assert!(project.id_persisted && project.id != id);
+    assert!(copy.undo.is_empty() && copy.redo.is_empty() && !copy.package_dirty);
+    let mut expected = before.2.clone();
+    identity::set(&mut expected, &project.id);
+    assert_eq!(copy.doc.source, expected);
+    assert_eq!(
+        copy.plugin_snapshot(copy.doc.revision, target).unwrap(),
+        state
+    );
+    assert_eq!(copy.read_project_media(LIVE, None).unwrap().0, b"live");
+    assert_eq!(
+        copy.read_project_media(EARLIER, None).unwrap().0,
+        b"earlier"
+    );
+    let rows = |session: &Session| session.resource_pool().unwrap().rows().collect::<Vec<_>>();
+    let copied = rows(&copy);
+    assert_eq!(copied, rows(&s));
+    let retained = copied.iter().find(|r| r["id"] == "media:b").unwrap();
+    assert_eq!(retained["protected"], true);
+    assert_eq!(retained["in_source"], false);
+    assert_eq!(fs::read(s.output_base()).unwrap(), original);
+    assert_eq!(s.doc.revision, revision);
+    assert_eq!(s.project().unwrap().id, id);
+    assert!(!s.project().unwrap().id_persisted && s.package_dirty);
+    assert_eq!(s.resource_pool().unwrap().manifest_stamp(), stamp);
+    assert!(s.media_dirs.read(&s.path, LIVE, None).is_err());
+    assert_eq!(s.undo, before.0);
+    assert_eq!(s.redo, before.1);
+    assert_eq!(s.doc.source, before.2);
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), before.2);
+}
+
+#[test]
+fn managed_copy_rejects_unlisted_and_replaced_members_and_a_vacated_original_path() {
+    let (dir, s) = managed_fixture();
+    let revision = s.doc.revision;
+    let original = fs::read(s.output_base()).unwrap();
+    let before = (s.undo.clone(), s.redo.clone(), s.doc.source.clone());
+    let extra = "Media/unlisted.wav";
+    fs::write(s.path.with_file_name(extra), b"unlisted").unwrap();
+    assert!(s.read_project_media(extra, None).is_err());
+    fs::remove_file(s.path.with_file_name(extra)).unwrap();
+    let plan = s.pack_project(revision, PACKAGE, None, "copy").unwrap();
+    let token = plan["preview_id"].as_str();
+    fs::write(s.path.with_file_name(EARLIER), b"changed").unwrap();
+    assert!(s.read_project_media(EARLIER, None).is_err());
+    assert!(s.pack_project(revision, PACKAGE, token, "copy").is_err());
+    assert!(!dir.path().join(PACKAGE).exists());
+    fs::write(s.path.with_file_name(EARLIER), b"earlier").unwrap();
+    let moved = dir.path().join("Moved.veltopack");
+    fs::rename(s.output_base(), &moved).unwrap();
+    assert!(
+        s.pack_project(revision, "Working.veltopack", None, "copy")
+            .is_err()
+    );
+    assert!(!s.output_base().exists());
+    let plan = s.pack_project(revision, PACKAGE, None, "copy").unwrap();
+    s.pack_project(revision, PACKAGE, plan["preview_id"].as_str(), "copy")
+        .unwrap();
+    assert!(!s.output_base().exists());
+    assert_eq!(fs::read(moved).unwrap(), original);
+    assert!(s.package_dirty);
+    assert_eq!(s.doc.revision, revision);
+    assert_eq!(s.undo, before.0);
+    assert_eq!(s.redo, before.1);
+    assert_eq!(s.doc.source, before.2);
+}

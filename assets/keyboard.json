@@ -13,9 +13,15 @@
       "when": "windowFocus && !textInputFocus && !terminalFocus"
     },
     {
+      "id": "velto.save",
+      "key": "ctrl+s",
+      "command": "velto.save",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
       "id": "velto.copy",
       "key": "ctrl+shift+s",
-      "command": "velto.copy",
+      "command": "velto.save_as",
       "when": "windowFocus && !textInputFocus && !terminalFocus"
     },
     {

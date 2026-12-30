@@ -72,6 +72,7 @@ impl Workspace {
         // From here on only Workspace's verified, non-recursive cleanup applies.
         let _ = temp.keep();
         Ok(Self {
+            origin: draft::Origin::read(&root, &baseline)?,
             package: package.to_owned(),
             original: original.into(),
             lease: Some(lease.into()),

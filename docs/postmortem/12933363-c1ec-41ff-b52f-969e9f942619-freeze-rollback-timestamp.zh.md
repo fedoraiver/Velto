@@ -21,3 +21,9 @@
 静态核对确认回滚采用重命名后的文件身份。这些用例无法强制触发时间戳隧道机制，本次未在 Windows 上重复运行验证。
 
 相关案例 · [轨道冻结后素材仍未准备](68547ab5-bba6-458e-9665-5e123cfa0d9c-unprepared-track-freeze.zh.md) · [Windows 拒绝替换已打开的工程包](7d5bb5fb-a2ff-4fa4-9160-ab62d93427c5-package-replacement-handle.zh.md)
+
+## 重复保存外层工程包
+
+同字节替换被拒绝后，即使已放回原包，第一次保存成功，下一次仍可能提示工程包冲突。[普通保存](../../engine/src/package_workspace.rs)和[草稿发布](../../engine/src/package_workspace/draft/publish.rs)都沿用了重命名前的创建时间。现在两条路径都在替换期间保留同一文件的副本句柄，随后把[发布后的身份](../../engine/src/package_workspace/storage.rs)与已核验的摘要一起记录。若最终元数据查询失败，仍按暂存时的凭据严格校验。
+
+[直连首次保存测试](../../engine/src/session/drafts/tests/save_identity.rs)在 Windows 上复现了第二次保存失败。修复后，未编辑和已编辑的工程包都通过了冲突拒绝、重试和无改动重复保存检查。真正的外部替换仍会被拒绝。测试没有强制模拟所有文件系统故障或断电。

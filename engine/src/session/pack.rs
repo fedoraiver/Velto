@@ -26,6 +26,15 @@ fn stale() -> (&'static str, String) {
 }
 
 impl Session {
+    fn verify_pack_resources(&self) -> Outcome<()> {
+        if let Some(workspace) = &self.workspace {
+            workspace
+                .verify_resource_owners()
+                .map_err(|reason| ("conflict", reason))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn pack_project(
         &self,
         revision: u64,
@@ -45,6 +54,17 @@ impl Session {
         }
         let target = collect::destination(self.output_base(), path)?;
         let name = local_name(&target)?;
+        // An external move can leave the original path vacant. A copy must
+        // never recreate it, even when the draft is the only surviving copy.
+        #[cfg(windows)]
+        let original = Path::new(&local_name(self.output_base())?.to_lowercase())
+            == Path::new(&name.to_lowercase());
+        #[cfg(not(windows))]
+        let original = self.output_base() == target;
+        if original {
+            return Err(invalid("Choose a different path for the new package."));
+        }
+        self.verify_pack_resources()?;
         self.with_package_access(&target, path, preview_id, media_mode, |preview_id| {
             // The collector previews a nonexistent destination without creating it.
             // Its internal token binds the inputs, independent of temporary names
@@ -93,6 +113,7 @@ impl Session {
                     return Err(stale());
                 }
                 output.as_file().sync_all().map_err(io_error)?;
+                self.verify_pack_resources()?;
                 self.verify_source()?;
                 if self.resource_pool()?.manifest_stamp() != manifest
                     || collect::destination(self.output_base(), path)? != target

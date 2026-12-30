@@ -258,7 +258,7 @@ impl DeclaredIo {
         let outputs = u32::try_from(self.outputs).ok()?.div_ceil(2);
         (inputs <= (AUX_INPUT_BUSES + 1) as u32
             && (1..=(AUX_OUTPUT_BUSES + 1) as u32).contains(&outputs))
-            .then_some((inputs, outputs))
+        .then_some((inputs, outputs))
     }
 }
 
@@ -318,8 +318,22 @@ mod tests {
             }
         }
         for n in [i32::MIN, i32::MAX] {
-            assert!(super::DeclaredIo { inputs: n, outputs: 2 }.vst2_buses().is_none());
-            assert!(super::DeclaredIo { inputs: 2, outputs: n }.vst2_buses().is_none());
+            assert!(
+                super::DeclaredIo {
+                    inputs: n,
+                    outputs: 2
+                }
+                .vst2_buses()
+                .is_none()
+            );
+            assert!(
+                super::DeclaredIo {
+                    inputs: 2,
+                    outputs: n
+                }
+                .vst2_buses()
+                .is_none()
+            );
         }
     }
 

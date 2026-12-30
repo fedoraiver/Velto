@@ -4,37 +4,46 @@ use super::project_open::OpenProject;
 use crate::{Document, Studio, actions::Action, sessions, tr, widgets};
 use egui::{Button, ScrollArea, Ui};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{collections::VecDeque, path::Path};
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) enum Output {
     #[default]
     Folder,
-    Package,
-    Current,
+    SaveAs,
+    Copy,
 }
 
 impl Output {
     pub(super) fn title(self) -> &'static str {
         match self {
             Self::Folder => "Collect project",
-            Self::Package => Action::Copy.name(),
-            Self::Current => "Save current package",
+            Self::SaveAs => Action::SaveAs.name(),
+            Self::Copy => Action::Copy.name(),
         }
     }
 
     pub(super) fn op(self) -> &'static str {
         match self {
             Self::Folder => "collect_project",
-            Self::Package => "pack_project",
-            Self::Current => "save_package",
+            Self::SaveAs | Self::Copy => "pack_project",
         }
     }
 }
 
 fn resolve(project: &str, path: &str) -> String {
-    let base = project.strip_prefix(r"\\?\").unwrap_or(project);
-    Path::new(base)
+    // The engine requires a local drive path for a new destination. Derive
+    // that base only for a verbatim drive, never rewrite an entered path.
+    #[cfg(windows)]
+    let project = match Path::new(project).components().next() {
+        Some(std::path::Component::Prefix(p))
+            if matches!(p.kind(), std::path::Prefix::VerbatimDisk(_)) =>
+        {
+            &project[4..]
+        }
+        _ => project,
+    };
+    Path::new(project)
         .with_file_name(path.trim())
         .display()
         .to_string()
@@ -43,6 +52,12 @@ fn resolve(project: &str, path: &str) -> String {
 #[derive(Default)]
 pub(crate) struct Collection {
     pub(crate) pending: bool,
+    pub(super) staged: Option<Value>,
+    // The command palette and Git snapshots share the same serial connection.
+    // Only a request submitted by this dialog can authorize a window switch.
+    sent: VecDeque<Option<(Output, Value)>>,
+    source_id: Option<String>,
+    not_opened: bool,
     pub(crate) package: Value,
     pub(super) output: Output,
     pub(super) open: OpenProject,
@@ -58,8 +73,18 @@ impl Collection {
         )
     }
 
+    pub(crate) fn sent(&mut self, command: &Value) {
+        let dialog = self.staged.take().filter(|request| request == command);
+        self.sent.push_back(dialog.map(|cmd| (self.output, cmd)));
+        self.pending = true;
+    }
+
     pub(crate) fn set_package(&mut self, package: Value) {
-        if self.package["path"] != package["path"] {
+        if self.package["path"] != package["path"]
+            || self.package["draft"]["workspace"] != package["draft"]["workspace"]
+            || self.package["draft"]["actor_id"] != package["draft"]["actor_id"]
+        {
+            self.source_id = None;
             self.preview = None;
             self.open.clear_grants();
         }
@@ -68,6 +93,9 @@ impl Collection {
 
     pub(crate) fn disconnect(&mut self) {
         self.pending = false;
+        self.sent.clear();
+        self.staged = None;
+        self.source_id = None;
         self.preview = None;
         self.open.clear_grants();
         self.package = Value::Null;
@@ -83,10 +111,20 @@ impl Collection {
         sessions::project_path(self.package["path"].as_str(), doc)
     }
 
-    pub(super) fn begin(&mut self, output: Output) {
+    fn begin(&mut self, doc: &Document, output: Output) {
         self.output = output;
+        self.source_id = doc.project.as_ref().map(|p| p.id.clone());
         self.symlink = false;
         self.preview = None;
+    }
+
+    fn current(&self, doc: &Document, revision: u64) -> bool {
+        doc.revision == revision
+            && doc.error.is_none()
+            && doc
+                .project
+                .as_ref()
+                .is_some_and(|p| self.source_id.as_ref() == Some(&p.id))
     }
 
     fn mode(&self) -> &'static str {
@@ -109,9 +147,8 @@ impl Collection {
 
     fn output_path(&self, path: &str) -> Option<String> {
         match self.output {
-            Output::Package => self.package_destination(path).ok(),
+            Output::SaveAs | Output::Copy => self.package_destination(path).ok(),
             Output::Folder => Some(self.destination(path)),
-            Output::Current => None,
         }
     }
 
@@ -128,9 +165,6 @@ impl Collection {
             return None;
         }
         let mut cmd = json!({"op":self.output.op(), "revision":revision});
-        if self.output == Output::Current {
-            return (self.package["path"] == path).then_some(cmd);
-        }
         cmd["path"] = json!(self.output_path(path)?);
         cmd["media_mode"] = json!(self.mode());
         if let Some(plan) = &self.preview {
@@ -141,57 +175,99 @@ impl Collection {
         }
         Some(cmd)
     }
+
+    fn saved_as<'a>(
+        &self,
+        command: &Value,
+        plan: &Value,
+        result: &'a Value,
+    ) -> Option<(&'a str, &'a str)> {
+        let project = result["project"].as_str()?;
+        let id = result["project_id"].as_str()?;
+        let preview = command["preview_id"].as_str()?;
+        (self.output == Output::SaveAs
+            && !package_access::requested(plan)
+            && !package_access::requested(result)
+            && !preview.is_empty()
+            && plan["preview_id"] == preview
+            && result["preview_id"] == preview
+            && plan["project"] == project
+            && Path::new(project).is_absolute()
+            && sessions::is_package(project)
+            && self.package["path"] != project
+            && velto_protocol::identifier(id)
+            && self.source_id.as_deref()? != id)
+            .then_some((project, id))
+    }
 }
 
 impl Studio {
-    pub(super) fn begin_collection(&mut self, revision: u64, output: Output) {
-        self.collection.begin(output);
+    pub(super) fn begin_collection(&mut self, doc: &Document, output: Output) {
+        self.collection.begin(doc, output);
         self.file_action = Some(Action::Collect);
-        self.file_revision = revision;
+        self.file_revision = doc.revision;
         self.file_path.clear();
-        if output == Output::Current {
-            self.file_path = self.collection.package["path"]
-                .as_str()
-                .unwrap_or_default()
-                .into();
-        }
     }
 
     pub(crate) fn collection_reply(&mut self, op: &str, reply: &Value) {
         if !matches!(op, "collect_project" | "pack_project" | "save_package") {
             return;
         }
+        if let Some((path, id)) = self.finish_collection(op, reply) {
+            self.open_saved_as(path, id);
+        }
+    }
+
+    fn finish_collection<'a>(&mut self, op: &str, reply: &'a Value) -> Option<(&'a str, &'a str)> {
         let state = &mut self.collection;
-        state.pending = false;
-        if self.file_action != Some(Action::Collect) || op != state.output.op() {
-            return;
-        }
-        state.preview = None;
-        if reply["ok"] != true {
-            return;
-        }
+        let sent = state.sent.pop_front().flatten();
+        state.pending = !state.sent.is_empty();
+        state.not_opened = false;
+        let (output, command) = sent?;
         let result = &reply["result"];
-        if state.output == Output::Current {
-            self.file_action = None;
-        } else if state.matches(result, self.file_revision, &self.file_path) {
-            if result["created"] == true {
-                self.file_action = None;
-            } else if result["created"] == false
-                && result["preview_id"]
-                    .as_str()
-                    .is_some_and(|id| !id.is_empty())
-                && result["media_bytes"].is_u64()
-                && result["files"].is_array()
-            {
-                state.preview = Some(result.clone());
-            }
+        state.not_opened = output == Output::SaveAs && result["created"] == true;
+        if self.file_action != Some(Action::Collect) || output != state.output || op != output.op()
+        {
+            return None;
         }
+        let plan = state.preview.take();
+        if reply["ok"] != true
+            || self.draft.dirty
+            || self.offline.is_some()
+            || !self
+                .doc
+                .as_deref()
+                .is_some_and(|doc| state.current(doc, self.file_revision))
+            || !state.matches(result, self.file_revision, &self.file_path)
+            || !state.matches(&command, self.file_revision, &self.file_path)
+        {
+            return None;
+        }
+        if result["created"] == true {
+            self.file_action = None;
+            let target = state.saved_as(&command, &plan?, result)?;
+            state.not_opened = false;
+            return Some(target);
+        } else if result["created"] == false
+            && result["preview_id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty())
+            && result["media_bytes"].is_u64()
+            && result["files"].is_array()
+        {
+            state.preview = Some(result.clone());
+        }
+        None
     }
 
     pub(crate) fn collection_notice(&self, op: &str, reply: &Value) -> Option<String> {
         let result = &reply["result"];
         let (label, path) = match op {
-            "save_package" => ("Package saved", &self.collection.package["path"]),
+            "save_package" if result["saved"] == true => ("Package saved", &result["path"]),
+            "pack_project" if result["created"] == true && self.collection.not_opened => (
+                "Package saved but not opened. The original project is still open.",
+                &result["path"],
+            ),
             "pack_project" if result["created"] == true => ("Package saved", &result["path"]),
             "collect_project" if result["created"] == true => (
                 if result["media_mode"] == "symlink" {
@@ -206,7 +282,7 @@ impl Studio {
         Some(format!(
             "{}  {}",
             tr(self.settings.zh, label),
-            widgets::display_path(path.as_str().unwrap_or_default())
+            widgets::UiPath::new(path.as_str().unwrap_or_default())
         ))
     }
 
@@ -215,135 +291,80 @@ impl Studio {
         let t = |key: &str| tr(zh, key);
         let warning = self.desktop.theme.warning;
         let state = &mut self.collection;
-        let current = state.output == Output::Current;
+        let stale = !state.current(doc, self.file_revision);
         let folder = state.output == Output::Folder;
-        if current {
-            ui.label(t("Replace this package with the saved project and its resources. The media mode stays the same."));
-            ui.strong(widgets::display_path(&self.file_path));
-            ui.label(t(if state.package["media_mode"] == "symlink" {
-                "Symbolic links"
-            } else {
-                "Direct copy"
-            }));
-            if let Some(error) = state.package["error"].as_str() {
-                ui.colored_label(warning, error);
-            }
+        ui.label(t("Read this project, its resources and approved media, including unused and protected versions."));
+        ui.strong(widgets::display_path(state.project_path(doc)));
+        ui.label(t(match state.output {
+            Output::Folder => "Collect project files and media in a new folder. To open a copy in Velto, choose File > Save As…",
+            Output::SaveAs => "Open the new package as an independent project with empty undo history. The original stays open with its unsaved changes.",
+            Output::Copy => "Save an independent package with empty undo history. Keep working in the original project.",
+        }));
+        ui.label(t(if folder {
+            "New folder"
         } else {
-            ui.label(t("Read this project, its resources and approved media, including unused and protected versions."));
-            ui.strong(widgets::display_path(state.project_path(doc)));
-            if folder {
-                ui.label(t("Collect project files and media in a new folder. To open a copy in Velto, choose File > Save copy."));
-            }
-            ui.label(t(if folder {
-                "New folder"
-            } else {
-                "New package (.veltopack)"
-            }));
-            ui.add_enabled_ui(!state.pending, |ui| {
-                ui.horizontal(|ui| {
-                    let hint = if folder {
-                        t("New folder")
-                    } else {
-                        "name.veltopack".into()
-                    };
-                    let width = ui.available_width() - 88.;
-                    if widgets::path_field(ui, &mut self.file_path, hint, width).changed() {
-                        state.preview = None;
-                    }
-                    #[cfg(windows)]
-                    if ui.button(t("Browse")).clicked() {
-                        let mut dialog = rfd::FileDialog::new();
-                        if let Some(parent) = Path::new(state.project_path(doc)).parent() {
-                            dialog = dialog.set_directory(parent);
-                        }
-                        let selected = if folder {
-                            dialog.pick_folder().map(|dir| dir.join(t("New folder")))
-                        } else {
-                            dialog.add_filter("veltopack", &["veltopack"]).save_file()
-                        };
-                        if let Some(path) = selected {
-                            self.file_path = path.display().to_string();
-                            state.preview = None;
-                        }
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .radio_value(&mut state.symlink, false, t("Direct copy"))
-                        .changed()
-                    {
-                        state.preview = None;
-                    }
-                    if ui
-                        .radio_value(&mut state.symlink, true, t("Symbolic links"))
-                        .changed()
-                    {
-                        state.preview = None;
-                    }
-                });
-            });
-            if state.symlink {
-                ui.colored_label(warning, t("Records original paths without copying media. Links require approved originals and a verified manifest. Moving or changing originals can break links."));
-            } else {
-                ui.label(t(
-                    "Copies each distinct media file once, preserving the original bytes.",
-                ));
-            }
-            if !self.file_path.trim().is_empty() {
-                ui.label(t(
-                    "Write to a new destination without replacing existing files.",
-                ));
-                if let Some(path) = state.output_path(&self.file_path) {
-                    ui.strong(widgets::display_path(&path));
+            "New package (.veltopack)"
+        }));
+        ui.add_enabled_ui(!state.pending, |ui| {
+            ui.horizontal(|ui| {
+                let hint = if folder {
+                    t("New folder")
                 } else {
-                    ui.colored_label(warning, t("Use the .veltopack extension."));
+                    "name.veltopack".into()
+                };
+                let width = ui.available_width() - 88.;
+                if widgets::path_field(ui, &mut self.file_path, hint, width).changed() {
+                    state.preview = None;
                 }
-            }
-            if let Some(plan) = &state.preview {
-                ui.separator();
-                if package_access::requested(plan) {
-                    let enabled = !state.pending
-                        && doc.revision == self.file_revision
-                        && !self.draft.dirty
-                        && self.offline.is_none()
-                        && state.matches(plan, doc.revision, &self.file_path);
-                    return ui
-                        .add_enabled_ui(enabled, |ui| package_access::confirm(ui, zh, plan))
-                        .inner
-                        .then(|| state.request(doc.revision, &self.file_path))
-                        .flatten();
-                }
-                let files = plan["files"].as_array()?;
-                ui.strong(format!(
-                    "{} {} · {} {} {}",
-                    files.len(),
-                    t("media files"),
-                    t("Source size"),
-                    plan["media_bytes"],
-                    t("bytes")
-                ));
-                for message in plan["warnings"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                {
-                    ui.colored_label(warning, message);
-                }
-                ScrollArea::vertical().max_height(145.).show(ui, |ui| {
-                    for file in files {
-                        ui.label(format!(
-                            "{} → {}  ·  {} {}",
-                            widgets::display_path(file["source"].as_str().unwrap_or_default()),
-                            widgets::display_path(file["path"].as_str().unwrap_or_default()),
-                            file["bytes"],
-                            t("bytes")
-                        ));
+                #[cfg(windows)]
+                if ui.button(t("Browse")).clicked() {
+                    let mut dialog = rfd::FileDialog::new();
+                    if let Some(parent) = Path::new(state.project_path(doc)).parent() {
+                        dialog = dialog.set_directory(parent);
                     }
-                });
+                    let selected = if folder {
+                        dialog.pick_folder().map(|dir| dir.join(t("New folder")))
+                    } else {
+                        dialog.add_filter("veltopack", &["veltopack"]).save_file()
+                    };
+                    if let Some(path) = selected {
+                        self.file_path = path.display().to_string();
+                        state.preview = None;
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .radio_value(&mut state.symlink, false, t("Direct copy"))
+                    .changed()
+                {
+                    state.preview = None;
+                }
+                if ui
+                    .radio_value(&mut state.symlink, true, t("Symbolic links"))
+                    .changed()
+                {
+                    state.preview = None;
+                }
+            });
+        });
+        if state.symlink {
+            ui.colored_label(warning, t("Records original paths without copying media. Links require approved originals and a verified manifest. Moving or changing originals can break links."));
+        } else {
+            ui.label(t(
+                "Copies each distinct media file once, preserving the original bytes.",
+            ));
+        }
+        if !self.file_path.trim().is_empty() {
+            ui.label(t(
+                "Write to a new destination without replacing existing files.",
+            ));
+            if let Some(path) = state.output_path(&self.file_path) {
+                ui.strong(widgets::display_path(&path));
+            } else {
+                ui.colored_label(warning, t("Use the .veltopack extension."));
             }
         }
-        let stale = doc.revision != self.file_revision;
         if stale {
             ui.colored_label(warning, t("Project changed. Reopen this dialog."));
         } else if self.draft.dirty {
@@ -352,10 +373,53 @@ impl Studio {
         if state.pending {
             ui.spinner();
         }
+        if let Some(plan) = &state.preview {
+            ui.separator();
+            if package_access::requested(plan) {
+                let enabled = !state.pending
+                    && !stale
+                    && !self.draft.dirty
+                    && self.offline.is_none()
+                    && state.matches(plan, doc.revision, &self.file_path);
+                return ui
+                    .add_enabled_ui(enabled, |ui| package_access::confirm(ui, zh, plan))
+                    .inner
+                    .then(|| state.request(doc.revision, &self.file_path))
+                    .flatten();
+            }
+            let files = plan["files"].as_array()?;
+            ui.strong(format!(
+                "{} {} · {} {} {}",
+                files.len(),
+                t("media files"),
+                t("Source size"),
+                plan["media_bytes"],
+                t("bytes")
+            ));
+            for message in plan["warnings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                ui.colored_label(warning, message);
+            }
+            ScrollArea::vertical().max_height(145.).show(ui, |ui| {
+                for file in files {
+                    ui.label(format!(
+                        "{} → {}  ·  {} {}",
+                        widgets::UiPath::new(file["source"].as_str().unwrap_or_default()),
+                        widgets::UiPath::new(file["path"].as_str().unwrap_or_default()),
+                        file["bytes"],
+                        t("bytes")
+                    ));
+                }
+            });
+        }
         let label = match state.output {
-            Output::Current => "Save current package",
             _ if state.preview.is_none() => "Preview",
-            Output::Package => "Create package",
+            Output::SaveAs => "Save and open",
+            Output::Copy => "Save a copy",
             Output::Folder if state.symlink => "Export folder with links",
             Output::Folder => "Export portable folder",
         };
@@ -367,6 +431,9 @@ impl Studio {
         None
     }
 }
+
+#[cfg(test)]
+mod save_actions;
 
 #[cfg(test)]
 mod tests {
@@ -381,11 +448,13 @@ mod tests {
             .collection
             .set_package(json!({"path":"Current.veltopack"}));
         for (action, op) in [
+            (Action::SaveAs, "pack_project"),
             (Action::Copy, "pack_project"),
             (Action::Collect, "collect_project"),
         ] {
             assert!(studio.execute(action, &doc, &ctx).is_none());
             assert_eq!(studio.collection.output.op(), op);
+            assert_eq!(studio.collection.output.title(), action.name());
             assert_eq!(studio.file_revision, doc.revision);
             assert!(studio.file_path.is_empty());
         }
@@ -402,7 +471,9 @@ mod tests {
         studio
             .collection
             .set_package(json!({"path":root.join("Song.veltopack")}));
-        studio.begin_collection(9, Output::Package);
+        let (mut doc, _) = crate::arrangement::tests::document();
+        doc.revision = 9;
+        studio.begin_collection(&doc, Output::Copy);
         let collection = &studio.collection;
         assert_eq!(collection.request(9, "copy.velto"), None);
         for name in ["copy", "copy.veltopack"] {
@@ -422,57 +493,66 @@ mod tests {
 
     #[test]
     fn collection_requires_a_matching_preview_for_each_output_and_mode() {
-        let mut studio = Studio::default();
+        let (mut doc, _) = crate::arrangement::tests::document();
+        doc.revision = 9;
+        let mut studio = Studio {
+            doc: Some(Box::new(doc.clone())),
+            ..Default::default()
+        };
         for (target, op, path) in [
             (Output::Folder, "collect_project", "Tour"),
-            (Output::Package, "pack_project", "Tour.veltopack"),
+            (Output::SaveAs, "pack_project", "Tour.veltopack"),
+            (Output::Copy, "pack_project", "Tour.veltopack"),
         ] {
             for mode in ["copy", "symlink"] {
-                studio.begin_collection(9, target);
+                studio.begin_collection(&doc, target);
                 studio.file_path = path.into();
                 assert_eq!(studio.collection.mode(), "copy");
                 studio.collection.symlink = mode == "symlink";
                 let mut command = json!({"op":op,"revision":9,"path":path,"media_mode":mode});
                 assert!(Collection::handles(&command));
                 assert_eq!(studio.collection.request(9, path), Some(command.clone()));
-                studio.collection.pending = true;
+                studio.collection.staged = Some(command.clone());
+                studio.collection.sent(&command);
                 assert_eq!(studio.collection.request(9, path), None);
                 let reply = json!({"ok":true,"result":{"revision":9,"path":path,
                     "media_mode":mode,"preview_id":"confirmed","created":false,
                     "files":[],"media_bytes":0}});
                 studio.collection_reply(op, &reply);
                 command["preview_id"] = json!("confirmed");
-                assert_eq!(studio.collection.request(9, path), Some(command));
+                assert_eq!(studio.collection.request(9, path), Some(command.clone()));
                 assert_eq!(studio.collection.request(10, path), None);
                 assert_eq!(studio.collection.request(9, "Other.veltopack"), None);
                 studio.collection.symlink = !studio.collection.symlink;
                 assert_eq!(studio.collection.request(9, path), None);
-                studio.collection_reply(op, &reply);
-                assert!(studio.collection.preview.is_none());
                 studio.collection.symlink = mode == "symlink";
-                studio.collection_reply(op, &reply);
+                studio.collection.staged = Some(command.clone());
+                studio.collection.sent(&command);
                 studio.collection_reply(op, &json!({"ok":false,"error":"conflict"}));
                 assert!(studio.collection.preview.is_none());
+                assert!(!studio.collection.pending);
+                assert_eq!(studio.file_action, Some(Action::Collect));
             }
         }
     }
 
     #[test]
     fn collection_saves_only_the_current_package_without_changing_mode() {
+        let (doc, _) = crate::arrangement::tests::document();
+        let ctx = egui::Context::default();
         let mut studio = Studio::default();
         studio
             .collection
             .set_package(json!({"path":"tour.veltopack","dirty":true,
             "media_mode":"symlink","error":null}));
-        studio.begin_collection(10, Output::Current);
         assert_eq!(
-            studio.collection.request(10, &studio.file_path),
-            Some(json!({"op":"save_package","revision":10}))
+            studio.execute(Action::Save, &doc, &ctx),
+            Some(json!({"op":"save_package","revision":doc.revision}))
         );
-        assert_eq!(studio.collection.request(10, "different.veltopack"), None);
+        assert_eq!(studio.file_action, None);
+        assert_eq!(studio.collection.package["dirty"], true);
         studio.collection.disconnect();
-        assert_eq!(studio.collection.request(10, &studio.file_path), None);
-        studio.begin_collection(10, Output::Package);
-        assert_eq!(studio.collection.request(10, "plain.velto"), None);
+        assert_eq!(studio.execute(Action::Save, &doc, &ctx), None);
+        assert!(studio.error);
     }
 }

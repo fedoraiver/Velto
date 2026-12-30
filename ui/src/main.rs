@@ -108,6 +108,8 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/wrapper-zoom.zh-CN.json"),
             include_str!("../../assets/locales/pw15.zh-CN.json"),
             include_str!("../../assets/locales/rt10.zh-CN.json"),
+            include_str!("../../assets/locales/save-as-handoff.zh-CN.json"),
+            include_str!("../../assets/locales/save-actions.zh-CN.json"),
             include_str!("../../assets/locales/zoom-bindings.zh-CN.json"),
             include_str!("../../assets/locales/rt13.zh-CN.json"),
             include_str!("../../assets/locales/plugin-placement.zh-CN.json"),
@@ -202,6 +204,10 @@ impl eframe::App for Application {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let s = &mut self.studio;
         s.receive(ui.ctx(), &self.remote);
+        #[cfg(windows)]
+        if self.editor_bindings.is_some() {
+            s.publish_project_window(_frame);
+        }
         if s.applied != Some(s.desktop.theme.base) {
             s.desktop.theme.apply(ui.ctx());
             ui.reset_style();
@@ -230,7 +236,7 @@ impl eframe::App for Application {
         if s.offline.is_none() {
             if let Some(cmd) = request {
                 let preparing = cmd["op"] == "prepare_media";
-                let collection = workbench::Collection::handles(&cmd);
+                let collection = workbench::Collection::handles(&cmd).then(|| cmd.clone());
                 let operation = cmd["op"].as_str().unwrap_or_default().to_owned();
                 let saving_paths = cmd["op"] == "set_plugin_paths";
                 if let Err(e) = s.send_ui_command(&self.remote, cmd, display) {
@@ -246,8 +252,8 @@ impl eframe::App for Application {
                     s.fail_from(e, Some(s.notifications.command_origin));
                 } else if preparing {
                     s.preparation.busy = true;
-                } else if collection {
-                    s.collection.pending = true;
+                } else if let Some(sent) = collection {
+                    s.collection.sent(&sent);
                 } else if saving_paths {
                     s.settings.plugins.saving_paths = true;
                 }
@@ -521,6 +527,9 @@ impl Studio {
                     if let Some(doc) = doc {
                         self.playhead = Default::default();
                         self.canvas.clear_previews();
+                        if let Some(previous) = self.doc.as_deref() {
+                            self.canvas.retain_mix_selection(previous, &doc);
+                        }
                         if self.doc.as_ref().is_some_and(|old| {
                             old.file != doc.file
                                 || old.project.as_ref().map(|p| &p.id)

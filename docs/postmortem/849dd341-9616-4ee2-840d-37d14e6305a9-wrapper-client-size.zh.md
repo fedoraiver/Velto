@@ -29,6 +29,6 @@
 
 保留小窗，直到编辑器已打开、定位不再处于待处理状态，且已取得有效的 `editor_metrics`。如果用户正在拖动或点击关闭，先处理完该操作。在 `7b699fe0` 中，`Frames::open_from` 用小窗最后的矩形确定浮动 Wrapper 的中心。在目标宽度下测量控件，不注册原生显示区域。将目标矩形限制在工作区内，用约 200 毫秒展开。关闭界面动效时跳过插值。停靠页保持共用尺寸。只有最终布局才能提供可见的定位区域。
 
-静态核对[启动测试](../../ui/src/plugin_launch/tests.rs)，确认 `tests/loading.rs` 中有 `both_entry_points_wait_for_the_exact_measured_client_and_cancel_before_handoff` 和 `failed_or_expired_editor_retries_only_the_same_live_generation`。窗框测试包括 `wrapper_sizing_expands_from_the_moved_placeholder_without_intermediate_slots`，以及关闭动效、停靠和无效尺寸等用例。本次未运行更新后的测试，也未测量真实编辑器的首次显示。
+静态核对[启动测试](../../ui/src/plugin_launch/tests.rs)，确认 `tests/loading.rs` 中有 `both_entry_points_wait_for_the_exact_measured_client_and_cancel_before_handoff` 和 `failed_or_expired_editor_retries_only_the_same_live_generation`。窗框测试包括 `wrapper_sizing_expands_from_the_moved_placeholder_without_intermediate_slots`，以及关闭动效、停靠和无效尺寸等用例。更新后的测试在集成后通过，未测量真实编辑器的首次显示。
 
 相关问题 · [原生编辑器在内嵌前闪现独立窗口](cde6e24a-ae3b-45dc-980b-93a436c1100d-embedded-editor-first-show.zh.md) · [从参数切回内嵌时 Wrapper 短暂出现空白](2540b656-ff07-4994-827b-687a586b82b0-wrapper-body-switch.zh.md) · [原生编辑器无法跟随 Wrapper 独立缩放](8148f051-07ed-4212-a1a9-1b42e6683647-native-wrapper-zoom.zh.md) · [恢复布局后浮动面板的标题栏仍在旧位置](1c961ee9-bd8e-4a4a-a839-9c27cafa9ad2-cached-title-position.zh.md)

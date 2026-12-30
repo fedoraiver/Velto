@@ -121,6 +121,18 @@
       "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
     },
     {
+      "id": "pro_tools.save",
+      "key": "ctrl+s",
+      "command": "velto.save",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "pro_tools.save_as",
+      "key": "ctrl+shift+s",
+      "command": "velto.save_as",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
       "id": "pro_tools.copy_notes",
       "key": "ctrl+c",
       "command": "note.copy",

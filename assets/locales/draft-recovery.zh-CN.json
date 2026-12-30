@@ -2,7 +2,7 @@
   "Recover an earlier workspace?": "要恢复旧工作区吗？",
   "An earlier shared workspace may contain changes from other people.": "旧的共享工作区可能包含他人的修改。",
   "This workspace cannot be restored. You can keep a backup and open the saved version, or cancel.": "无法恢复此工作区。你可以备份工作区并打开已保存的版本，也可以取消。",
-  "The original package version could not be verified. Recovery creates an isolated draft that cannot overwrite the package. Use File > Save copy to keep it as a new package.": "无法核实工作区基于哪个工程包版本。恢复后会生成隔离草稿，无法覆盖原工程包。请通过“文件 > 保存副本”另存为新工程包。",
+  "The original package version could not be verified. Recovery creates an isolated draft that cannot overwrite the package. Use File > Save a copy… to keep it as a new package.": "无法核实工作区基于哪个工程包版本。恢复后会生成隔离草稿，无法覆盖原工程包。请通过“文件 > 保存副本”另存为新工程包。",
   "Restoring puts the changes in your private draft and leaves the saved package unchanged.": "恢复后，修改会进入你的私有草稿，已保存的工程包保持不变。",
   "Waiting for workspace sync…": "正在等待工作区同步…",
   "Restore to my draft": "恢复到我的草稿",

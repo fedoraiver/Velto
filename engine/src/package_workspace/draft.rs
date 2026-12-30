@@ -1,11 +1,14 @@
 //! An actor's checkout holds mutable files and newly generated media.
 //! Shared media never becomes a grant to open arbitrary user files.
+mod identity;
 mod publish;
 mod snapshot;
 #[cfg(test)]
 mod tests;
 
 use super::*;
+use crate::resource_pool::PackagePool;
+pub(super) use identity::Origin;
 use sha2::{Digest, Sha256};
 use std::{io::Read, sync::Weak};
 use tempfile::TempDir;
@@ -18,7 +21,6 @@ pub(super) struct Draft {
     pub(super) sparse: bool,
     parent: Weak<Lease>,
     shared_root: PathBuf,
-    manifest: Option<Vec<u8>>,
     links: Option<package::links::Manifest>,
 }
 
@@ -117,7 +119,11 @@ impl Workspace {
             return Err("A draft must start from the shared workspace.".into());
         }
         self.verify_original()?;
-        let _tree = self.check(&self.baseline).map_err(error)?;
+        self.fork_indexed(desktop, &self.baseline, &self.baseline)
+    }
+
+    fn fork_indexed(&self, desktop: bool, index: &Index, physical: &Index) -> Result<Self, String> {
+        let _tree = self.check(physical).map_err(error)?;
         let mut builder = tempfile::Builder::new();
         builder
             .prefix(".velto-draft-")
@@ -135,9 +141,8 @@ impl Workspace {
         fs::create_dir(&root).map_err(error)?;
         lease.pin_tree().map_err(error)?;
         fs::create_dir(root.join("Media")).map_err(error)?;
-        let mut base_manifest = None;
         let mut links = None;
-        for (key, hash) in &self.baseline {
+        for (key, hash) in index {
             if !desktop && key.starts_with("Media") {
                 continue;
             }
@@ -159,9 +164,7 @@ impl Workspace {
             } else {
                 let data = read_member(&self.root, key, hash)?;
                 output.write_all(&data).map_err(error)?;
-                if manifest(key) {
-                    base_manifest = Some(data);
-                } else if key == Path::new(package::LINKS) {
+                if key == Path::new(package::LINKS) {
                     links = Some(serde_json::from_slice(&data).map_err(|e| e.to_string())?);
                 }
             }
@@ -176,15 +179,15 @@ impl Workspace {
             root,
             project,
             mode: self.mode.clone(),
-            baseline: self.baseline.clone(),
+            origin: self.origin.clone(),
+            baseline: index.clone(),
             _project_lock: lock,
             draft: Some(Draft {
                 home,
-                base: self.baseline.clone(),
+                base: index.clone(),
                 sparse: !desktop,
                 parent: Arc::downgrade(self.lease()),
                 shared_root: self.root.clone(),
-                manifest: base_manifest,
                 links,
             }),
         };
@@ -193,7 +196,8 @@ impl Workspace {
     }
 
     pub(crate) fn base_manifest(&self) -> Option<&[u8]> {
-        self.draft.as_ref()?.manifest.as_deref()
+        self.draft.as_ref()?;
+        self.origin.pool.as_deref().map(Vec::as_slice)
     }
 
     // A newly opened checkout has today's resource inventory, not necessarily
@@ -203,6 +207,14 @@ impl Workspace {
         let mut digest = Sha256::new();
         for (path, hash) in index {
             if path != Path::new(PROJECT) {
+                let (path, hash) = if manifest(path) {
+                    self.origin
+                        .canonical_pool
+                        .as_ref()
+                        .map_or((path, hash), |(key, hash)| (key, hash))
+                } else {
+                    (path, hash)
+                };
                 let name = path.as_os_str().as_encoded_bytes();
                 digest.update((name.len() as u64).to_le_bytes());
                 digest.update(name);
@@ -224,12 +236,8 @@ impl Workspace {
 
     pub(crate) fn can_rebase_resources(&self, shared: &Self) -> bool {
         self.fork_of(shared)
-            && self.draft.as_ref().is_some_and(|draft| {
-                draft.base.len() == shared.baseline.len()
-                    && draft.base.iter().all(|(key, hash)| {
-                        key == Path::new(PROJECT) || shared.baseline.get(key) == Some(hash)
-                    })
-            })
+            && self.origin.id == shared.origin.id
+            && self.base_resource_digest() == shared.base_resource_digest()
     }
 
     /// Advance only the outer file receipt. A stale actor still owns its
@@ -275,8 +283,17 @@ impl Workspace {
     }
 
     pub(super) fn draft_index(&self, accepted: &Index) -> Result<Index, String> {
-        let draft = self.draft.as_ref().ok_or("Expected a private draft.")?;
-        let parent = draft.parent().map_err(error)?;
+        self.draft.as_ref().ok_or("Expected a private draft.")?;
+        self.working_inventory(accepted).map(|(index, _)| index)
+    }
+
+    fn working_inventory(&self, accepted: &Index) -> Result<(Index, Index), String> {
+        let parent = self
+            .draft
+            .as_ref()
+            .map(Draft::parent)
+            .transpose()
+            .map_err(error)?;
         self.lease().verify().map_err(error)?;
         let index = package::draft_index(
             &self.root,
@@ -285,29 +302,41 @@ impl Workspace {
             accepted,
         )
         .map_err(error)?;
+        let physical = self.physical_inventory(&index)?;
         if accepted.iter().any(|(key, hash)| {
-            !index.contains_key(key)
+            !physical.contains_key(key)
                 || ((key.starts_with("Media") || key.extension().is_some_and(|ext| ext == "blob"))
                     && index.get(key) != Some(hash))
         }) {
             return Err("A retained draft member was changed or removed.".into());
         }
-        draft.check_links(&self.root, &index)?;
-        self.check(&index).map_err(error)?;
-        parent.verify().map_err(error)?;
-        Ok(index)
+        if let Some(draft) = &self.draft {
+            draft.check_links(&self.root, &index)?;
+            if !self.project_id_persisted() {
+                for (key, hash) in &index {
+                    if draft.borrowed(key) {
+                        storage::verify_member(&draft.shared_root, key, hash).map_err(error)?;
+                    }
+                }
+            }
+        }
+        self.check(&physical).map_err(error)?;
+        if let Some(parent) = parent {
+            parent.verify().map_err(error)?;
+        }
+        Ok((index, physical))
     }
 
     pub(crate) fn draft_entries(&self) -> Result<Entries, String> {
-        let index = self.draft_index(&self.baseline)?;
-        let base = &self.draft.as_ref().unwrap().base;
+        let base = &self.draft.as_ref().ok_or("Expected a private draft.")?.base;
+        let (index, physical) = self.working_inventory(&self.baseline)?;
         let mut entries = Entries::new();
         for (key, hash) in &index {
             if key != Path::new(PROJECT) && base.get(key) != Some(hash) {
                 entries.insert(key.clone(), read_member(&self.root, key, hash)?);
             }
         }
-        self.check(&index).map_err(error)?;
+        self.check(&physical).map_err(error)?;
         Ok(entries)
     }
 }

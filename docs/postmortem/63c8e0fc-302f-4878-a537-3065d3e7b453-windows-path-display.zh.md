@@ -20,4 +20,4 @@ Windows 上的 38 项定向 UI 测试全部通过。其中两项格式化测试�
 
 [CI 检查](../../tools/check_ui_paths.py)在原代码中检出了插件选择器、浏览器、失败模块列表、导出通知、恢复提示和曲线传输中绕过格式化的写法。修改后的 GUI 通过了检查，检查器的[正反例](../../tools/test_ui_paths.py)也已通过。语法检查可追踪常用名称和局部别名，无法推断任意字符串中是否包含路径。
 
-`ui_path_` 模拟测试覆盖[启用与禁用悬停](../../ui/src/plugins/placement/tests.rs)、[选择最近工程](../../ui/src/start_page/page.rs)、[备份恢复](../../ui/src/workbench/project_open/window_drag.rs)、[素材目录授权](../../ui/src/workbench/project_open.rs)和[消息历史与气泡](../../ui/src/notifications/tests.rs)。新增 Rust 测试尚未在 Windows 上执行，已安装桌面的实际显示也尚未目视复验。
+`ui_path_` 模拟测试覆盖[启用与禁用悬停](../../ui/src/plugins/placement/tests.rs)、[选择最近工程](../../ui/src/start_page/page.rs)、[备份恢复](../../ui/src/workbench/project_open/window_drag.rs)、[素材目录授权](../../ui/src/workbench/project_open.rs)和[消息历史与气泡](../../ui/src/notifications/tests.rs)。新增 Rust 模拟已在 Windows 上通过，路径检查器未报告违规。未目视复验已安装桌面的实际显示。

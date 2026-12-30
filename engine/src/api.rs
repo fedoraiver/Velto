@@ -253,10 +253,14 @@ pub enum Command {
         description = "Add, update or delete a send or insert. Tap pre, post or insert:bus at -90 to +12 dB. Target a track or track:insert[:bus] sidechain. Auxiliary stereo inputs 1 to 3 and outputs 1 to 15 require host support. VST2 pairs adjacent pins into buses, with a mono final bus for odd pin counts. No loading. Use stable IDs and zero-based insert positions. One undo step, also available in transactions."
     )]
     EditRouting(RoutingEdit),
-    #[schemars(description = "Replace one mixer network atomically, with stable id, source track, target track or null for master, nodes, edges and groups. Use input and output for the boundary ports. Split fans out and merge sums paths. Empty nodes, edges and groups remove an existing network. Requires global structure and plug-in permissions. Never launches a processor. One undo step.")]
+    #[schemars(
+        description = "Replace one mixer network atomically, with stable id, source track, target track or null for master, nodes, edges and groups. Use input and output for the boundary ports. Split fans out and merge sums paths. Empty nodes, edges and groups remove an existing network. Requires global structure and plug-in permissions. Never launches a processor. One undo step."
+    )]
     EditNetwork {
         revision: u64,
-        #[schemars(description = "A complete network including pinned instrument or effect devices and stable node, edge and group IDs. Read the current network from its # velto-network line in document.source.")]
+        #[schemars(
+            description = "A complete network including pinned instrument or effect devices and stable node, edge and group IDs. Read the current network from its # velto-network line in document.source."
+        )]
         network: Value,
     },
     #[schemars(
@@ -510,7 +514,9 @@ pub enum Command {
         instance: String,
         generation: u64,
         action: PluginEditorAction,
-        #[schemars(description = "A unique nonzero desktop ticket for an initially hidden embedded open. Use the same ticket to cancel that open before placement.")]
+        #[schemars(
+            description = "A unique nonzero desktop ticket for an initially hidden embedded open. Use the same ticket to cancel that open before placement."
+        )]
         embed_ticket: Option<u64>,
     },
     #[schemars(

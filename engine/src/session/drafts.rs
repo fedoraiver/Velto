@@ -6,6 +6,8 @@ use std::{collections::BTreeMap, mem::swap};
 
 #[path = "drafts/journal.rs"]
 mod journal;
+#[path = "drafts/pin.rs"]
+mod pin;
 #[path = "drafts/publish.rs"]
 mod publish;
 #[path = "drafts/recovery.rs"]
@@ -19,6 +21,7 @@ type Files = BTreeMap<PathBuf, Vec<u8>>;
 struct Head {
     workspace: Workspace,
     document: Document,
+    previous_recovery: Option<String>,
     // Only authenticated actors have entries. Views own no listener, worker
     // thread, desktop credentials or device authorization.
     approved: Option<(String, u128)>,
@@ -92,6 +95,9 @@ impl Session {
     }
     pub(super) fn begin_drafts(&mut self) {
         self.drafts.policy = versions::Policy::read(self.settings.desktop());
+        if let (Some(workspace), Some(project)) = (&mut self.workspace, &self.doc.project) {
+            workspace.bind_project_id(&project.id);
+        }
         if self.managed.is_none() || self.workspace.is_none() {
             return;
         }
@@ -111,6 +117,7 @@ impl Session {
         self.drafts.head = Some(Head {
             document: document.clone(),
             workspace,
+            previous_recovery: None,
             approved: None,
             views: Default::default(),
         });
@@ -170,15 +177,25 @@ impl Session {
         if !self.private_view() {
             return f(self);
         }
-        let previous = self.shared_document().revision;
         if actor == actors::DESKTOP_ID {
             self.refresh_draft()?;
             if self.drafts.isolated && self.connection != self.desktop_connection {
                 return Err(denied());
             }
             let result = f(self);
-            self.finish_review(previous);
+            self.finish_review();
             return result;
+        }
+        // An independent publisher can be the first caller after a reopen.
+        // Load any kept shared checkout while its original is still verifiable.
+        if !self.drafts.loaded
+            && !self.project_id_persisted()
+            && self
+                .connection
+                .is_some_and(|c| self.has_capability(c, "save") || self.has_capability(c, "review"))
+        {
+            // An independent caller cannot inspect a shared draft diagnostic.
+            self.refresh_draft().map_err(|_| conflict())?;
         }
         let head = self.drafts.head.as_mut().unwrap();
         let mut view = match head.views.remove(actor) {
@@ -196,7 +213,7 @@ impl Session {
             .unwrap()
             .views
             .insert(actor.to_owned(), view);
-        self.finish_review(previous);
+        self.finish_review();
         result
     }
 
@@ -208,27 +225,10 @@ impl Session {
 
     // Wait for the request to release the borrowed authority. Only then are
     // all actors (including a desktop author) in their normal locations.
-    fn finish_review(&mut self, previous: u64) {
+    fn finish_review(&mut self) {
         self.adopt_approval();
-        // A different workspace may have published while this shared checkout
-        // was parked. Its old local journal key names the superseded file.
-        if self.package_dirty
-            && self.shared_document().revision != previous
-            && self
-                .drafts
-                .base
-                .as_ref()
-                .and_then(|d| d.project.as_ref())
-                .is_some_and(|p| !p.id_persisted)
-        {
-            self.drafts.retained = None;
-            if let (Some(w), Some(head)) = (&mut self.workspace, &self.drafts.head) {
-                if let Err(message) = w.refresh_draft_origin(&head.workspace) {
-                    self.package_error = Some(message);
-                    return;
-                }
-                self.checkpoint_workspace(false);
-            }
+        if let Some(key) = self.drafts.head.as_mut().unwrap().previous_recovery.take() {
+            self.pin_parked_views(&key);
         }
     }
 
@@ -283,6 +283,12 @@ impl Session {
         if !self.drafts.loaded {
             self.load_workspace()?;
             self.drafts.loaded = true;
+        }
+        if let Err((_, reason)) = self.pin_parked_view() {
+            // The other workspace has already saved. Keep this checkout
+            // readable for diagnostics, repair, or an independent copy.
+            self.package_error = Some(reason);
+            return Ok(());
         }
         if self.behind() {
             let shared = self.shared_document().clone();

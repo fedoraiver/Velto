@@ -163,39 +163,68 @@ impl Session {
         )
     }
 
-    pub(in crate::session) fn edit_network(&mut self,revision:u64,network:Value,preview:bool)->Outcome<Value>{
-        use crate::model::network::{Kind,Network};
+    pub(in crate::session) fn edit_network(
+        &mut self,
+        revision: u64,
+        network: Value,
+        preview: bool,
+    ) -> Outcome<Value> {
+        use crate::model::network::{Kind, Network};
         self.check_plugin_revision(revision)?;
-        let network:Network=serde_json::from_value(network).map_err(|e|invalid(e.to_string()))?;
+        let network: Network =
+            serde_json::from_value(network).map_err(|e| invalid(e.to_string()))?;
         network.validate().map_err(invalid)?;
-        let project=self.project()?;
-        let existing=crate::model::network::read(&self.doc.source).map_err(invalid)?;
-        let previous=existing.iter().find(|n|n.id==network.id);
+        let project = self.project()?;
+        let existing = crate::model::network::read(&self.doc.source).map_err(invalid)?;
+        let previous = existing.iter().find(|n| n.id == network.id);
         for node in &network.nodes {
-            if let Some(device)=&node.device && !previous.is_some_and(|n|n.nodes.iter().any(|old| old.id==node.id && old.kind==node.kind && old.device==node.device))
-                && !self.discovery.network_role(device,node.kind==Kind::Instrument) {
-                return Err(invalid("A new network device must match the class, role and fingerprint of a successful scan."));
+            if let Some(device) = &node.device
+                && !previous.is_some_and(|n| {
+                    n.nodes.iter().any(|old| {
+                        old.id == node.id && old.kind == node.kind && old.device == node.device
+                    })
+                })
+                && !self
+                    .discovery
+                    .network_role(device, node.kind == Kind::Instrument)
+            {
+                return Err(invalid(
+                    "A new network device must match the class, role and fingerprint of a successful scan.",
+                ));
             }
         }
-        let candidate=edit::edit_network(project,&self.doc.source,network).map_err(invalid)?;
-        let source=candidate.source;
-        let changed=source!=self.doc.source;
-        let (after,states)=format::parse_document(&source,&self.temporary_id).map_err(invalid)?;
-        let before=locations(project);
-        let next=locations(&after);
-        if changed && (self.hosts.busy() || before.iter().any(|(id,location)|next.get(id)!=Some(location) && (self.hosts.running(id)||self.plugins.active.contains_key(*id)))) {
-            return Err(invalid("Stop the affected processor before changing this mixer network."));
+        let candidate = edit::edit_network(project, &self.doc.source, network).map_err(invalid)?;
+        let source = candidate.source;
+        let changed = source != self.doc.source;
+        let (after, states) =
+            format::parse_document(&source, &self.temporary_id).map_err(invalid)?;
+        let before = locations(project);
+        let next = locations(&after);
+        if changed
+            && (self.hosts.busy()
+                || before.iter().any(|(id, location)| {
+                    next.get(id) != Some(location)
+                        && (self.hosts.running(id) || self.plugins.active.contains_key(*id))
+                }))
+        {
+            return Err(invalid(
+                "Stop the affected processor before changing this mixer network.",
+            ));
         }
         if preview {
-            self.check_device_change(&after,&states,&Change::Device)?;
-            self.prepare_plugin_change(&states,&Change::Device)?;
+            self.check_device_change(&after, &states, &Change::Device)?;
+            self.prepare_plugin_change(&states, &Change::Device)?;
             self.verify_source()?;
-            return Ok(json!({"revision":revision,"preview":true,"changed":changed,"count":1,"source":source,"project":after,"status":self.state}));
+            return Ok(
+                json!({"revision":revision,"preview":true,"changed":changed,"count":1,"source":source,"project":after,"status":self.state}),
+            );
         }
-        self.save(source,Change::Device)?;
-        self.state.can_undo=!self.undo.is_empty();
-        self.state.can_redo=!self.redo.is_empty();
-        Ok(json!({"revision":self.doc.revision,"preview":false,"changed":changed,"count":1,"status":self.state}))
+        self.save(source, Change::Device)?;
+        self.state.can_undo = !self.undo.is_empty();
+        self.state.can_redo = !self.redo.is_empty();
+        Ok(
+            json!({"revision":self.doc.revision,"preview":false,"changed":changed,"count":1,"status":self.state}),
+        )
     }
 
     pub(in crate::session) fn edit_plugin_device(
@@ -280,11 +309,14 @@ mod tests {
         let row = json!({"format":"clap","id":"room","path":"dummy","fingerprint":pin,
             "source":"cache","duplicates":[],
             "classes":[{"cid":"org.example.room","name":"Room","vendor":"Test","role":"effect"}]});
-        for outcome in [None,Some("crash"),Some("success")] {
+        for outcome in [None, Some("crash"), Some("success")] {
             let mut module = row.clone();
-            module["scan"] = json!(outcome.map(|name|json!({"outcome":name})));
-            session.discovery.set_test_catalog(serde_json::from_value(json!({
-                "busy":false,"discovered":true,"modules":[module]})).unwrap());
+            module["scan"] = json!(outcome.map(|name| json!({"outcome":name})));
+            session.discovery.set_test_catalog(
+                serde_json::from_value(json!({
+                "busy":false,"discovered":true,"modules":[module]}))
+                .unwrap(),
+            );
             let result = session.edit_network(base, graph.clone(), true);
             if outcome == Some("success") {
                 assert_eq!(result.unwrap()["changed"], true);
@@ -295,8 +327,11 @@ mod tests {
             assert!(session.undo.is_empty());
             assert_eq!(fs::read_to_string(&path).unwrap(), text);
         }
-        let command = |revision| serde_json::from_value(json!({
-            "op":"edit_network","network":graph,"revision":revision})).unwrap();
+        let command = |revision| {
+            serde_json::from_value(json!({
+            "op":"edit_network","network":graph,"revision":revision}))
+            .unwrap()
+        };
         session.execute(command(base)).unwrap();
         let applied = session.doc.source.clone();
         assert!(applied.contains("# velto-network "));
@@ -306,9 +341,19 @@ mod tests {
         session.execute(command(revision)).unwrap();
         assert_eq!(session.doc.revision, revision);
         assert_eq!(session.undo.len(), 1);
-        session.execute(Command::Undo { revision, transaction_id:None }).unwrap();
+        session
+            .execute(Command::Undo {
+                revision,
+                transaction_id: None,
+            })
+            .unwrap();
         assert_eq!(session.doc.source, text);
-        session.execute(Command::Redo { revision:session.doc.revision, transaction_id:None }).unwrap();
+        session
+            .execute(Command::Redo {
+                revision: session.doc.revision,
+                transaction_id: None,
+            })
+            .unwrap();
         assert_eq!(session.doc.source, applied);
         assert_eq!(fs::read_to_string(path).unwrap(), applied);
     }

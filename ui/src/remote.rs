@@ -587,7 +587,14 @@ mod tests {
         drop(tx);
         let (events, rx) = mpsc::sync_channel(16);
         let views = Mutex::new(json!({"window":"main"}));
-        let result = run_connection(exchange, challenged, &requests, &events, &views, &mut Default::default());
+        let result = run_connection(
+            exchange,
+            challenged,
+            &requests,
+            &events,
+            &views,
+            &mut Default::default(),
+        );
         (result, rx.try_iter().collect())
     }
 

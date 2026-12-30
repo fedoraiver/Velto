@@ -95,6 +95,17 @@ class PresetTests(unittest.TestCase):
             actual = [(b["key"], b["command"], b["when"]) for b in data["keys"]]
             self.assertCountEqual(actual, expected[name], name)
 
+    def test_zoom_alternatives_are_editor_shortcuts(self):
+        for name, zoom_in, zoom_out in [
+            ("logic_pro", ["ctrl+right"], ["ctrl+left"]),
+            ("bitwig", ["plus", "shift+plus", "ctrl+plus", "ctrl+shift+plus"], ["minus", "ctrl+minus"]),
+        ]:
+            for action, keys in [("velto.zoom_in", zoom_in), ("velto.zoom_out", zoom_out)]:
+                with self.subTest(preset=name, action=action):
+                    rows = [row for row in self.presets[name]["keys"] if row["command"] == action]
+                    self.assertCountEqual([(row["key"], row["when"]) for row in rows],
+                                          [(key, PROJECT + " && " + EDITOR) for key in keys])
+
     def test_no_overlapping_keys_or_shadowed_shortcuts(self):
         states = dict(CONTEXTS.values())
         for name, data in self.presets.items():

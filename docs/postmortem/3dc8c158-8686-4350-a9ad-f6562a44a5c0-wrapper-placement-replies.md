@@ -26,6 +26,6 @@ In `caf42be5`, the [desktop connection](../../ui/src/remote.rs) replaces an unse
 
 Only the latest ticket can establish the queued target. Filter stale polls per instance so another editor can still settle. The host retains one move in flight and one replacement per slot. A successful move covers the replacement only if the desktop, revision and entire surface match. A failed move leaves the replacement pending. Focus still requires a later status and a visible current target.
 
-Static review traced these branches through the `placement_burst_` connection tests, the `drag_release_` host and delivery tests and `backpressure_on_release_invalidates_the_in_flight_hide_until_resubmission`. These simulations have not been run here. They check ordering and recovery. Measuring the visible gap during a real drag requires separate timing evidence.
+Static review traced these branches through the `placement_burst_` connection tests, the `drag_release_` host and delivery tests and `backpressure_on_release_invalidates_the_in_flight_hide_until_resubmission`. These simulations passed after integration. They check ordering and recovery. Measuring the visible gap during a real drag requires separate timing evidence.
 
 Related cases · [Moving a Wrapper or using its controls hides native editors](205477e4-d7af-421e-9b8e-707124191074-wrapper-occlusion.md) · [Native editor placement fails silently between requests](61477cdf-73df-4826-9e52-e9a50e87da2b-native-refresh-failure.md)

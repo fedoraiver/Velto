@@ -43,7 +43,11 @@ fn with<R>(ctx: &Context, f: impl FnOnce(&mut Previews) -> R) -> R {
 // Keep the actual outgoing JSON only until the desktop has arbitrated all
 // panels, shortcuts and dialogs. Never add presentation data to a command.
 pub(crate) fn stage<T: Clone + Send + Sync + 'static>(
-    ctx: &Context, key: Id, request: &Value, until: Until, value: T,
+    ctx: &Context,
+    key: Id,
+    request: &Value,
+    until: Until,
+    value: T,
 ) {
     let pass = ctx.cumulative_pass_nr();
     with(ctx, |p| {
@@ -52,16 +56,31 @@ pub(crate) fn stage<T: Clone + Send + Sync + 'static>(
             p.pass = pass;
         }
         p.staged.retain(|(_, d)| d.key != key);
-        p.staged.push((request.clone(), Display { key, until, value: Arc::new(value) }));
+        p.staged.push((
+            request.clone(),
+            Display {
+                key,
+                until,
+                value: Arc::new(value),
+            },
+        ));
     });
 }
 
 pub(crate) fn get<T: Clone + Send + Sync + 'static>(ctx: &Context, key: Id) -> Option<T> {
     let pass = ctx.cumulative_pass_nr();
     let value = with(ctx, |p| {
-        let staged = p.staged.iter().rev().map(|(_, d)| d).filter(|_| p.pass == pass);
+        let staged = p
+            .staged
+            .iter()
+            .rev()
+            .map(|(_, d)| d)
+            .filter(|_| p.pass == pass);
         let sent = p.sent.iter().rev().map(|s| &s.display);
-        staged.chain(sent).find(|d| d.key == key).map(|d| d.value.clone())
+        staged
+            .chain(sent)
+            .find(|d| d.key == key)
+            .map(|d| d.value.clone())
     })?;
     value.downcast_ref::<T>().cloned()
 }
@@ -86,7 +105,11 @@ pub(crate) fn dispatch(ctx: &Context, outgoing: Option<&Value>) -> Option<u64> {
             });
             // A newer gesture at the same address supersedes that view only.
             p.sent.retain(|s| s.display.key != display.key);
-            p.sent.push(Pending { ticket: id, display, accepted: None });
+            p.sent.push(Pending {
+                ticket: id,
+                display,
+                accepted: None,
+            });
         }
         ticket
     })
@@ -94,41 +117,51 @@ pub(crate) fn dispatch(ctx: &Context, outgoing: Option<&Value>) -> Option<u64> {
 
 pub(crate) fn reply(ctx: &Context, ticket: u64, reply: &Value) {
     let now = Instant::now();
-    with(ctx, |p| p.sent.retain_mut(|s| {
-        if s.ticket != ticket || s.accepted.is_some() {
-            return true;
-        }
-        if reply["ok"] != true {
-            return false;
-        }
-        // A transport edit changes status without changing the project.
-        if s.display.until != Until::Status && reply["result"]["changed"] == false {
-            return false;
-        }
-        if let Until::Document(base) = s.display.until
-            && reply["result"]["revision"].as_u64().is_some_and(|revision| revision <= base)
-        {
-            return false;
-        }
-        s.accepted = Some(now);
-        true
-    }));
+    with(ctx, |p| {
+        p.sent.retain_mut(|s| {
+            if s.ticket != ticket || s.accepted.is_some() {
+                return true;
+            }
+            if reply["ok"] != true {
+                return false;
+            }
+            // A transport edit changes status without changing the project.
+            if s.display.until != Until::Status && reply["result"]["changed"] == false {
+                return false;
+            }
+            if let Until::Document(base) = s.display.until
+                && reply["result"]["revision"]
+                    .as_u64()
+                    .is_some_and(|revision| revision <= base)
+            {
+                return false;
+            }
+            s.accepted = Some(now);
+            true
+        })
+    });
 }
 
 pub(crate) fn acknowledged(ctx: &Context, key: Id) -> Option<Instant> {
-    with(ctx, |p| p.sent.iter().rev().find(|s| s.display.key == key)?.accepted)
+    with(ctx, |p| {
+        p.sent.iter().rev().find(|s| s.display.key == key)?.accepted
+    })
 }
 
 pub(crate) fn document(ctx: &Context, revision: u64) {
-    with(ctx, |p| p.sent.retain(|s| {
-        !matches!(s.display.until, Until::Document(base) if revision > base)
-    }));
+    with(ctx, |p| {
+        p.sent
+            .retain(|s| !matches!(s.display.until, Until::Document(base) if revision > base))
+    });
 }
 
 pub(crate) fn status(ctx: &Context) {
     // Remote serializes exchange, reply, then a fresh sync on the same socket.
     // A sync queued before this command's reply must not consume its value.
-    with(ctx, |p| p.sent.retain(|s| s.display.until != Until::Status || s.accepted.is_none()));
+    with(ctx, |p| {
+        p.sent
+            .retain(|s| s.display.until != Until::Status || s.accepted.is_none())
+    });
 }
 
 pub(crate) fn offline(ctx: &Context) {
@@ -145,9 +178,17 @@ pub(crate) fn observe(ctx: &Context, event: &Event) {
         Event::Offline(_) => offline(ctx),
         Event::ProjectSession(id, package) => {
             let draft = &package["draft"];
-            let identity = Id::new((id, package["path"].as_str(), draft["workspace"].as_str(), draft["actor_id"].as_str()));
+            let identity = Id::new((
+                id,
+                package["path"].as_str(),
+                draft["workspace"].as_str(),
+                draft["actor_id"].as_str(),
+            ));
             with(ctx, |p| {
-                if p.session.replace(identity).is_some_and(|old| old != identity) {
+                if p.session
+                    .replace(identity)
+                    .is_some_and(|old| old != identity)
+                {
                     p.sent.clear();
                     p.staged.clear();
                 }
@@ -158,8 +199,11 @@ pub(crate) fn observe(ctx: &Context, event: &Event) {
             if let Some(doc) = doc {
                 let identity = Id::new((&doc.file, doc.project.as_ref().map(|p| &p.id)));
                 with(ctx, |p| {
-                    if p.project.replace(identity).is_some_and(|old| old != identity)
-                        || doc.error.is_some() || doc.project.is_none()
+                    if p.project
+                        .replace(identity)
+                        .is_some_and(|old| old != identity)
+                        || doc.error.is_some()
+                        || doc.project.is_none()
                     {
                         p.sent.clear();
                         p.staged.clear();

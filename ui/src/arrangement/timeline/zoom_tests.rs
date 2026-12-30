@@ -20,7 +20,7 @@ fn frame(ctx: &Context, view: &mut View, piano: bool, size: Vec2, events: Vec<Ev
         events,
         ..Default::default()
     };
-    let _ = ctx.run_ui(input, |ui| {
+    let mut output = ctx.run_ui(input, |ui| {
         crate::zoom_bindings::prepare(ui.ctx(), &Default::default());
         timeline = view.open(
             ui,
@@ -39,6 +39,7 @@ fn frame(ctx: &Context, view: &mut View, piano: bool, size: Vec2, events: Vec<Ev
             &theme(),
         );
     });
+    output.textures_delta.clear();
     timeline.unwrap()
 }
 
@@ -243,12 +244,13 @@ fn roll_frame(
         events,
         ..Default::default()
     };
-    let output = ctx.run_ui(input, |ui| {
+    let mut output = ctx.run_ui(input, |ui| {
         crate::zoom_bindings::prepare(ui.ctx(), &Default::default());
         let request = canvas.piano(ui, doc, status, false, theme, 0.25, &Default::default());
         assert_eq!(request, None);
         assert!(canvas.piano_input.is_none());
     });
+    output.textures_delta.clear();
     output
         .shapes
         .iter()

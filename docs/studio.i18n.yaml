@@ -1,18 +1,18 @@
 /studio-tour:
-  en: 2a066c632dfe8d88
-  zh: 5fb1d100c0408e57
+  en: c13a1723ff519cff
+  zh: 241b0916fc968dd6
 /studio-tour/set-up-the-workspace:
-  en: a919e26e10c1070e
-  zh: 75a80021a43a3889
+  en: 382be5564072af7a
+  zh: 0765e10d31be5f4c
 /studio-tour/manage-workspace-changes-and-close-the-project:
-  en: 6655ad0701cee0be
-  zh: 21b9e40866a16531
+  en: 1de02aa79a89b7db
+  zh: ffb5879f04ec2b18
 /studio-tour/manage-workspace-changes-and-close-the-project/keep-discard-or-submit-a-draft:
-  en: 9c5c03808bd8fd25
-  zh: 2df01f305400eafe
+  en: 7f89b07618e2f870
+  zh: dc5869a909f6137b
 /studio-tour/manage-workspace-changes-and-close-the-project/close-a-managed-project:
-  en: 19c0bd2c529afa2f
-  zh: b00ef78927f9f3f1
+  en: fe98c00fac24a02f
+  zh: ce9856a0df46801e
 /studio-tour/manage-workspace-changes-and-close-the-project/review-workspace-history-and-git-snapshots:
   en: 3ec912943735bfcc
   zh: ef0dd26fcbfd69ac
@@ -20,29 +20,38 @@
   en: de5ecf15de6f85d0
   zh: e7f31f559876448e
 /studio-tour/manage-workspace-changes-and-close-the-project/recover-an-interrupted-workspace:
-  en: 316c895cdf51acba
-  zh: 1d66fad9d069fbe1
+  en: 49664f427c6dfda5
+  zh: 5fcafb6e8eda6496
 /studio-tour/build-a-panel:
-  en: 03262e291a18b695
-  zh: 6d2815fe1c90fba5
+  en: 20fe60ffd11a8621
+  zh: d2c424341563e475
 /studio-tour/configure-mixer-controls:
   en: 7e291245b645c263
   zh: c9ad30e86751b20a
 /studio-tour/time-snapping:
   en: 4f369fe34686e879
   zh: 7f0b85d5cbe9a0d5
+/studio-tour/navigate-a-view:
+  en: bc966bd2f3fa169e
+  zh: 35e65ea7754df987
 /studio-tour/edit-a-clip-and-play-it-back:
-  en: e5196a270224eb63
-  zh: 542dd2e8780a8e0a
+  en: 9f903a1fd7860131
+  zh: d06df8593a345fd4
 /studio-tour/arrange-sequence-and-mix:
-  en: 46fec6c18043115e
-  zh: bb320426df5cd9a6
+  en: a4e555a157887fac
+  zh: 76ac00da4e56b71c
+/studio-tour/arrange-sequence-and-mix/select-across-tracks:
+  en: 25aca94ac9935dc4
+  zh: 8624c208771c1323
+/studio-tour/arrange-sequence-and-mix/connect-tracks-and-build-a-chain:
+  en: 2e27c6c530b3654c
+  zh: ffc9e1d7c05e209e
 /studio-tour/arrange-sequence-and-mix/edit-a-source-draft:
-  en: ee3bd332a15b2d7e
-  zh: da013c5cc166694e
+  en: d47569c254cd977b
+  zh: 0fdbc39e8bfb2de4
 /studio-tour/add-or-replace-an-instrument-or-effect:
-  en: 210d822d2573a1f6
-  zh: 9a56073972cafbbd
+  en: 74e682feb6a7a62a
+  zh: 9ce8cb8f526e0c75
 /studio-tour/arrange-media-and-reconnect-files:
   en: addb840d3d6cdd16
   zh: 55d29d105f327bfb
@@ -50,8 +59,8 @@
   en: baf543c636aa82ff
   zh: 61c921d9c566dec9
 /studio-tour/draw-and-edit-shared-curves:
-  en: 065c48cf0b7aacf2
-  zh: 499be9eb1d19a9f9
+  en: 1d101a8ed4e250a5
+  zh: 70be8aa8c0450eed
 /studio-tour/draw-and-edit-shared-curves/import-a-curve-or-save-a-brush:
   en: d15fc4c49fe3bec7
   zh: a0346ec9ba7be815
@@ -59,14 +68,14 @@
   en: d4a6eaac1dfbc028
   zh: 2bd6708b83f620aa
 /studio-tour/manage-files-and-preferences:
-  en: e0781521af42e542
-  zh: efd5e1945608817a
+  en: f202e71097fbdeb0
+  zh: 76d34feea2940299
 /studio-tour/mouse-actions:
   en: e29dc80e44501c6e
   zh: 10b22b223da0e1fb
 /studio-tour/customize-the-theme:
-  en: 2475f6025bee432c
-  zh: 71ffbad3dfcf2a70
+  en: 7832942bbc6c23e2
+  zh: 0c4076a0d08ee6f6
 /studio-tour/customize-shortcuts:
   en: 361324217d1dbf7f
   zh: 0d892cc2bd6c105c

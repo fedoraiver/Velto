@@ -57,7 +57,10 @@ impl<'a> Reader<'a> {
                 return Err("Line exceeds 16 KiB.".into());
             }
             self.rest = line.trim_start();
-            if !self.rest.is_empty() && !self.rest.starts_with("//") && !self.rest.starts_with(crate::model::network::PREFIX) {
+            if !self.rest.is_empty()
+                && !self.rest.starts_with("//")
+                && !self.rest.starts_with(crate::model::network::PREFIX)
+            {
                 return self.word("command").map(Some);
             }
         }
@@ -1009,9 +1012,11 @@ fn parse_detailed(source: &str, temporary_id: &str) -> Result<(Project, Index), 
     let project =
         read(&mut r, temporary_id, &mut states).map_err(|message| (r.at.max(1), message))?;
     if source.contains(crate::model::network::PREFIX) {
-        crate::edit::validate_networks(&project,source).map_err(|message| {
-            let line=source.lines().position(|line| line.trim_start().starts_with(crate::model::network::PREFIX));
-            (line.unwrap_or_default()+1,message)
+        crate::edit::validate_networks(&project, source).map_err(|message| {
+            let line = source
+                .lines()
+                .position(|line| line.trim_start().starts_with(crate::model::network::PREFIX));
+            (line.unwrap_or_default() + 1, message)
         })?;
     }
     Ok((project, states))

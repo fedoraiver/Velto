@@ -259,6 +259,12 @@ impl Session {
             .map_err(|e| format!("Could not reopen the desktop: {e}"))
     }
 
+    pub(in crate::session) fn managed_desktop_pid(&self) -> Option<u32> {
+        let process = self.editors.desktop_process.upgrade()?;
+        let mut child = process.try_lock().ok()?;
+        child.try_wait().ok()?.is_none().then(|| child.id())
+    }
+
     pub(crate) fn managed_desktop_open(&self) -> bool {
         self.editors.desktop.is_some() || self.editors.desktop_process.upgrade().is_some()
     }

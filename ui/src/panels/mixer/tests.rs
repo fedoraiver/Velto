@@ -449,12 +449,13 @@ fn uniform_fit_covers_negative_positions_and_leaves_room_to_zoom_out_in_tiny_vie
     let ctx = Context::default();
     let mut camera = viewport::Camera::default();
     let mut step = |view: Rect, mut command: Option<zoom::Command>| {
-        let _ = ctx.run_ui(RawInput::default(), |ui| {
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
             if let Some(action) = command.take() {
                 zoom::queue(ui.ctx(), "mixer", action);
             }
             camera.navigate(ui, Id::new("test"), "mixer", view, world, None, &theme);
         });
+        output.textures_delta.clear();
         camera
     };
     let fit = step(view, Some(zoom::Command::Fit));
@@ -561,7 +562,10 @@ fn uniform_network_focus_expires_when_the_editor_is_no_longer_drawn() {
     assert_eq!(h.frame(vec![]).1, None);
     assert_eq!(h.canvas().camera, mixer);
     for _ in 0..2 {
-        let _ = h.ctx.run_ui(RawInput::default(), |_| {});
+        h.ctx
+            .run_ui(RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
     }
     assert!(!network_focused(&h.ctx));
 }

@@ -95,7 +95,9 @@ impl Slot {
         // The first accepted placement transfers an embedded launch to this
         // slot. Preserve its owner even if a new revision invalidated the move
         // before the worker could receive it.
-        if self.owner.is_none() && let Some(request) = pending {
+        if self.owner.is_none()
+            && let Some(request) = pending
+        {
             self.owner = Some(request.desktop);
         }
         let request = if let Some(request) = pending

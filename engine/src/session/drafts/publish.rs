@@ -3,6 +3,7 @@ use super::*;
 impl Session {
     pub(in crate::session) fn draft_candidate(&self) -> Outcome<Document> {
         self.require_private_view()?;
+        self.check_draft_identity()?;
         self.verify_source()?;
         if self.drafts.isolated {
             return Err(invalid("Save recovered changes as a separate package."));
@@ -60,7 +61,7 @@ impl Session {
             )
             .map_err(changed)?
         };
-        let commit = if self.package_dirty {
+        let commit = if self.package_dirty || !self.project_id_persisted() {
             self.publish_candidate(candidate, entries, None, message, false)?
         } else {
             head.workspace.verify_original().map_err(changed)?;
@@ -201,6 +202,15 @@ impl Session {
         if head.document.revision != next.revision {
             return Err(conflict());
         }
+        // Authorization and resource merging above cover the actual edits.
+        // The engine may only add the ID already bound to this opening.
+        let original = head.document.project.as_ref().ok_or_else(conflict)?;
+        let previous_recovery = if !original.id_persisted {
+            next = pin::persisted(next, &original.id)?;
+            Some(head.workspace.local_recovery_key())
+        } else {
+            None
+        };
         let mut history = if restore {
             let mut undo = self.undo.clone();
             if next.source != self.doc.source {
@@ -219,7 +229,17 @@ impl Session {
             None
         };
         let project = next.project.as_ref().ok_or_else(conflict)?;
+        if !project.id_persisted || project.id != original.id {
+            return Err(conflict());
+        }
         let archive = self.package_history(&next, history.as_ref())?;
+        next.revision = next.revision.checked_add(1).ok_or_else(conflict)?;
+        let view_revision = if history.is_some() {
+            next.revision
+                .max(self.doc.revision.checked_add(1).ok_or_else(conflict)?)
+        } else {
+            next.revision
+        };
         let (before, after) = head
             .workspace
             .preview_publication(
@@ -230,8 +250,10 @@ impl Session {
             )
             .map_err(changed)?;
         let pending = self.prepare_version(&before, &after, author, message)?;
+        if history.is_some() {
+            self.verify_source()?;
+        }
         let head = self.drafts.head.as_mut().ok_or_else(denied)?;
-        next.revision = next.revision.checked_add(1).ok_or_else(conflict)?;
         head.workspace
             .publish_draft(
                 &head.document.source,
@@ -240,6 +262,7 @@ impl Session {
                 archive.as_deref(),
             )
             .map_err(changed)?;
+        head.previous_recovery = previous_recovery;
         // The outer package is durable. Never return a retryable edit error
         // after this point, including on a failed Git ref compare-and-swap.
         let commit = self.complete_version(pending);
@@ -250,7 +273,7 @@ impl Session {
         self.drafts.head.as_mut().unwrap().document = next.clone();
         if let Some(stacks) = history.take() {
             let mut view = next.clone();
-            view.revision = view.revision.max(self.doc.revision.saturating_add(1));
+            view.revision = view_revision;
             match self
                 .fork_current()
                 .and_then(|w| self.switch_checkout(w, view, next, false))

@@ -227,15 +227,21 @@ impl egui::Plugin for PaintCorners {
         "Velto zoom controls"
     }
 
-    fn on_end_pass(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx();
-        let id = overlays(ctx);
-        let entries = ctx.data_mut(|d| d.remove_temp::<Vec<Overlay>>(id));
-        for item in entries.into_iter().flatten() {
-            let p = ctx.layer_painter(item.layer).with_clip_rect(item.clip);
-            item.corner
-                .paint(&p, &item.theme, item.scale, item.hot, item.pressed);
-        }
+    fn setup(&mut self, ctx: &Context) {
+        // The per-frame plugin list is already frozen on first use. The
+        // built-in callback plugin can still paint this frame's overlay.
+        ctx.on_end_pass("Velto zoom controls", std::sync::Arc::new(paint_corners));
+    }
+}
+
+fn paint_corners(ui: &mut Ui) {
+    let ctx = ui.ctx();
+    let id = overlays(ctx);
+    let entries = ctx.data_mut(|d| d.remove_temp::<Vec<Overlay>>(id));
+    for item in entries.into_iter().flatten() {
+        let p = ctx.layer_painter(item.layer).with_clip_rect(item.clip);
+        item.corner
+            .paint(&p, &item.theme, item.scale, item.hot, item.pressed);
     }
 }
 

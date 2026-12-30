@@ -39,7 +39,7 @@ KEY = re.compile(
 SYMBOLS = {"equals": "=", "openbracket": "[", "closebracket": "]", "period": "."}
 ACTIONS = {"clip.delete", "note.copy", "note.cut", "note.paste", "note.delete", "curve.select_all", "midi.panic"} | {
     f"velto.{name}" for name in (
-        "new open settings export import_midi undo redo play stop loop click add_track duplicate "
+        "new open save save_as settings export import_midi undo redo play stop loop click add_track duplicate "
         "select_all deselect split_clip split_notes quantize up down octave_up octave_down piano "
         "toggle_piano toggle_mixer toggle_browser toggle_inspector toggle_mute toggle_solo toggle_snap "
         "tool_select draw erase zoom_in zoom_out fit zoom_selection"
@@ -108,10 +108,28 @@ class KeymapTests(unittest.TestCase):
                         self.assertIn(set(scopes), (
                             {"Selected clip", "Selected notes"}, {"Piano roll with clip", "Curves"},
                         ), key)
-                self.assertNotIn("ctrl+s", bindings)
+                self.assertEqual(bindings["ctrl+s"], {"Window": "velto.save"})
+                self.assertEqual(bindings["ctrl+shift+s"], {"Window": "velto.save_as"})
                 self.assertEqual(bindings["ctrl+c"], {"Selected notes": "note.copy"})
                 self.assertEqual(bindings["ctrl+x"], {"Selected notes": "note.cut"})
                 self.assertEqual(bindings["ctrl+v"], {"Piano roll with clip": "note.paste"})
+
+    def test_zoom_keys_stay_specific_to_each_preset(self):
+        for preset_id, zoom_in, zoom_out, scope in [
+            ("reaper", "up", "down", "Arrangement"),
+            ("studio_one", "e", "w", "Timeline"),
+            ("pro_tools", "ctrl+closebracket", "ctrl+openbracket", "Timeline"),
+        ]:
+            with self.subTest(preset=preset_id):
+                rows = {row["id"]: row for row in load_preset(preset_id)["keys"]}
+                for action, key in [("zoom_in", zoom_in), ("zoom_out", zoom_out)]:
+                    row = rows[f"{preset_id}.{action}"]
+                    self.assertEqual((row["key"], row["command"], CONTEXTS[row["when"]]),
+                                     (key, f"velto.{action}", scope))
+                if preset_id == "pro_tools":
+                    mixer = rows["pro_tools.mixer"]
+                    self.assertEqual((mixer["key"], mixer["command"], mixer["when"]),
+                                     ("ctrl+equals", "velto.toggle_mixer", WINDOW))
 
     def test_tables_match_every_binding(self):
         translations = {}

@@ -8,7 +8,7 @@ English | [中文](fl-external-fx.zh.md)
 
 [Image-Line's plugin manual](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/flstudio_vst_plugin.htm) describes MIDI control and transport synchronization from the host and up to 16 stereo outputs from FL Studio. Multi has no documented general-purpose host audio input. There is no supported way to feed a Velto clip, instrument output or bus into an FL effect through those pins. The [Mixer's external inputs](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/mixer_iorouting.htm) come from an audio device. Assigning a Mixer output cannot create an input.
 
-[Velto’s Windows x64 host](plugin-host.md) can load compatible VST2 DLLs directly. The [Multi setup](fl-studio.md) requires a MIDI instrument with zero audio inputs. VST2 effects can receive one stereo main input, but Velto offers no VST2 sidechain. Velto's [shared instrument parts](../engine/src/edit/parts.rs) associate MIDI tracks with instrument outputs. A Mixer insert number on a part supplies no such path.
+[Velto’s Windows x64 host](plugin-host.md) can load compatible VST2 DLLs directly. The [Multi setup](fl-studio.md) requires a MIDI instrument with zero audio inputs. VST2 devices may expose audio inputs, including sidechains. A connection requires actual input pins on the target instance. Velto's [shared instrument parts](../engine/src/edit/parts.rs) associate MIDI tracks with instrument outputs. A Mixer insert number on a part supplies no such path.
 
 ## Candidate stereo insert
 

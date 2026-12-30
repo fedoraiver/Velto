@@ -125,6 +125,11 @@ impl Session {
         {
             return Err(invalid("The project ID cannot change inside a package."));
         }
+        if !project.id_persisted && self.project_id_persisted() {
+            return Err(invalid(
+                "A saved project ID cannot be removed from a package.",
+            ));
+        }
         // History can retain a media path even when the user immediately undoes the edit.
         // The sole exception is the fresh ID of this engine-owned publication.
         if project.media.iter().any(|source| {
@@ -271,25 +276,25 @@ impl Session {
             .ok_or_else(|| invalid("Open a package first."))?;
         // Re-encoding a clean standalone project would strip an optional
         // protected history member and manufacture a content-free commit.
-        if !workspace.dirty() {
+        let commit = if !self.project_id_persisted() {
+            self.save_first_identity(message)?
+        } else if !workspace.dirty() {
             workspace.verify_original().map_err(|e| ("conflict", e))?;
-            self.package_dirty = false;
-            self.drafts.pending = Default::default();
-            return Ok(json!({"revision":revision,"path":self.package_path,
-                "package":self.package_view(),"saved":true,"commit":null}));
-        }
-        let (before, after) = workspace.preview_save().map_err(|e| ("conflict", e))?;
-        let pending = self.prepare_version(&before, &after, None, message)?;
-        self.workspace
-            .as_mut()
-            .unwrap()
-            .save_previewed(&after)
-            .map_err(|e| ("conflict", e))?;
-        let commit = self.complete_version(pending);
+            Value::Null
+        } else {
+            let (before, after) = workspace.preview_save().map_err(|e| ("conflict", e))?;
+            let pending = self.prepare_version(&before, &after, None, message)?;
+            self.workspace
+                .as_mut()
+                .unwrap()
+                .save_previewed(&after)
+                .map_err(|e| ("conflict", e))?;
+            self.complete_version(pending)
+        };
         self.drafts.pending = Default::default();
         self.package_dirty = false;
         Ok(
-            json!({"revision":revision,"path":self.package_path,"package":self.package_view(),"saved":true,"commit":commit}),
+            json!({"revision":self.doc.revision,"path":self.package_path,"package":self.package_view(),"saved":true,"commit":commit}),
         )
     }
 
@@ -301,8 +306,14 @@ impl Session {
         let m = self.managed.as_ref()?;
         let participants = self.participants.len();
         let active = self.managed_busy().is_some() || self.unshelved();
+        let doc = self.shared_document();
+        let project_id = doc
+            .project
+            .as_ref()
+            .filter(|p| p.id_persisted && doc.error.is_none())
+            .map(|p| &p.id);
         Some(
-            json!({"session_id":m.id,"project":m.project,"build":crate::model::build_info(),"port":m.port,"pid":std::process::id(),"desktop":self.managed_desktop_open(),"idle":!active && participants==0,"participants":participants,"active":active}),
+            json!({"session_id":m.id,"project":m.project,"project_id":project_id,"desktop_pid":self.managed_desktop_pid(),"build":crate::model::build_info(),"port":m.port,"pid":std::process::id(),"desktop":self.managed_desktop_open(),"idle":!active && participants==0,"participants":participants,"active":active}),
         )
     }
 

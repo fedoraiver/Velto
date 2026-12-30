@@ -3,6 +3,7 @@ use super::*;
 use crate::plugin_state::resources::Resource;
 
 mod history;
+mod identity;
 
 const SOURCE: &str = "velto 1 id packaged\ntitle \"Test\"\ntempo 120\nmeter 4/4\nbars 4\ntrack t \"T\"\nend\nfinish\n";
 const FREEZE: &str = "Media/freeze_0123456789abcdef0123456789abcdef.wav";
@@ -56,8 +57,16 @@ fn sparse_forks_share_only_verified_media_and_clean_up_independently() {
         fs::read(desktop.root.join("Media/piano.wav")).unwrap(),
         b"inert"
     );
-    assert_eq!(a.read_freeze(FREEZE, None).unwrap().0, MARKER);
-    assert!(a.read_freeze(FREEZE, Some(&"0".repeat(64))).is_err());
+    assert_eq!(a.read_media_member(FREEZE, None).unwrap().0, MARKER);
+    let (ordinary, pin) = a.read_media_member("Media/piano.wav", None).unwrap();
+    assert_eq!(ordinary, b"inert");
+    assert!(
+        desktop
+            .read_media_member("Media/piano.wav", Some(&pin))
+            .is_ok()
+    );
+    assert!(a.read_media_member("Media/other.wav", None).is_err());
+    assert!(a.read_media_member(FREEZE, Some(&"0".repeat(64))).is_err());
     let original = text(&shared);
     fs::write(a.project(), original.replace("Test", "Private")).unwrap();
     assert!(a.dirty());
@@ -71,15 +80,15 @@ fn sparse_forks_share_only_verified_media_and_clean_up_independently() {
     assert_eq!(text(&shared), original);
     assert_eq!(text(&b), original);
     fs::write(shared.root.join(FREEZE), b"tampered").unwrap();
-    assert!(b.read_freeze(FREEZE, None).is_err());
+    assert!(b.read_media_member(FREEZE, None).is_err());
     assert!(shared.fork_draft(false).is_err());
-    assert_eq!(desktop.read_freeze(FREEZE, None).unwrap().0, MARKER);
+    assert_eq!(desktop.read_media_member(FREEZE, None).unwrap().0, MARKER);
     fs::write(shared.root.join(FREEZE), MARKER).unwrap();
     drop(a);
     assert!(!home.exists());
     assert!(!shared.dirty());
     drop(shared);
-    assert!(b.read_freeze(FREEZE, None).is_err());
+    assert!(b.read_media_member(FREEZE, None).is_err());
 }
 
 #[test]
@@ -98,7 +107,7 @@ fn generated_media_stays_private_until_explicit_publication_in_both_modes() {
         assert!(!a.root.join(NEW).exists());
         a.save_freeze(NEW, MARKER, &source, None).unwrap();
         assert!(a.dirty());
-        assert_eq!(a.read_freeze(NEW, None).unwrap().0, MARKER);
+        assert_eq!(a.read_media_member(NEW, None).unwrap().0, MARKER);
         assert!(!b.contains_media(NEW));
         assert!(!shared.root.join(NEW).exists());
         receipt.verify(&package).unwrap();
@@ -110,22 +119,22 @@ fn generated_media_stays_private_until_explicit_publication_in_both_modes() {
         let mut restored = shared.fork_draft(false).unwrap();
         restored.restore_draft(&source, &delta).unwrap();
         assert_eq!(restored.draft_entries().unwrap(), delta);
-        assert_eq!(restored.read_freeze(NEW, None).unwrap().0, MARKER);
+        assert_eq!(restored.read_media_member(NEW, None).unwrap().0, MARKER);
         shared
             .publish_draft(&original, &source, &delta, None)
             .unwrap();
         assert!(!shared.dirty());
         assert!(receipt.verify(&package).is_err());
-        assert_eq!(shared.read_freeze(NEW, None).unwrap().0, MARKER);
+        assert_eq!(shared.read_media_member(NEW, None).unwrap().0, MARKER);
         assert!(!b.can_rebase_resources(&shared));
         b.refresh_draft_origin(&shared).unwrap();
         assert_eq!(text(&b), original);
         assert!(!b.contains_media(NEW));
-        assert_eq!(b.read_freeze(FREEZE, None).unwrap().0, MARKER);
+        assert_eq!(b.read_media_member(FREEZE, None).unwrap().0, MARKER);
         drop(shared);
         let reopened = Workspace::open(&package).unwrap();
         assert_eq!(text(&reopened), source);
-        assert_eq!(reopened.read_freeze(NEW, None).unwrap().0, MARKER);
+        assert_eq!(reopened.read_media_member(NEW, None).unwrap().0, MARKER);
     }
 }
 
@@ -246,7 +255,7 @@ fn reject_forged_members_hard_links_and_changed_originals() {
     let external = dir.path().join("external");
     fs::hard_link(a.root.join(NEW), &external).unwrap();
     assert!(a.draft_entries().is_err());
-    assert!(a.read_freeze(NEW, None).is_err());
+    assert!(a.read_media_member(NEW, None).is_err());
     let original = fs::read(&shared.package).unwrap();
     for name in [
         "../escape",

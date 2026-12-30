@@ -54,20 +54,26 @@ fn vst2_module() -> PluginModule {
 #[test]
 fn obsolete_vst2_failures_remain_failures_until_fresh_evidence() {
     for (inputs, reason) in [
-        (1,"VST2 needs zero or one stereo input and 1 to 16 stereo outputs"),
-        (2,"VST2 instruments with audio inputs are unsupported"),
+        (
+            1,
+            "VST2 needs zero or one stereo input and 1 to 16 stereo outputs",
+        ),
+        (2, "VST2 instruments with audio inputs are unsupported"),
     ] {
-        let mut module=vst2_module();
-        let mut previous=vst2_report(inputs,2,true);
-        previous.result=Err(reason.into());
-        previous.scan.as_mut().unwrap().outcome=ScanOutcome::UnsupportedLayout;
+        let mut module = vst2_module();
+        let mut previous = vst2_report(inputs, 2, true);
+        previous.result = Err(reason.into());
+        previous.scan.as_mut().unwrap().outcome = ScanOutcome::UnsupportedLayout;
         assert!(previous.valid(PluginFormat::Vst2));
-        install(&mut module,previous,PluginSource::Cache);
-        assert_eq!(module.error.as_deref(),Some(reason));
-        assert_eq!(module.scan.unwrap().declared_io.unwrap().inputs,inputs);
-        let fresh=vst2_report(inputs,2,true);
+        install(&mut module, previous, PluginSource::Cache);
+        assert_eq!(module.error.as_deref(), Some(reason));
+        assert_eq!(module.scan.unwrap().declared_io.unwrap().inputs, inputs);
+        let fresh = vst2_report(inputs, 2, true);
         assert!(fresh.valid(PluginFormat::Vst2));
-        assert_eq!(fresh.diagnostic(PluginFormat::Vst2).outcome,ScanOutcome::Success);
+        assert_eq!(
+            fresh.diagnostic(PluginFormat::Vst2).outcome,
+            ScanOutcome::Success
+        );
     }
 }
 
@@ -221,7 +227,15 @@ fn a_failed_factory_keeps_static_package_identity_for_display_only() {
 
 #[test]
 fn rejected_layout_keeps_identity_without_claiming_a_usable_duplicate() {
-    for (inputs, outputs, synth) in [(0, 1, true), (2, 32, false), (1, 2, false), (4, 2, false), (2, 3, false), (2, 2, true), (8, 32, true)] {
+    for (inputs, outputs, synth) in [
+        (0, 1, true),
+        (2, 32, false),
+        (1, 2, false),
+        (4, 2, false),
+        (2, 3, false),
+        (2, 2, true),
+        (8, 32, true),
+    ] {
         let report = vst2_report(inputs, outputs, synth);
         assert_eq!(report.scan.unwrap().outcome, ScanOutcome::Success);
         assert!(report.valid(PluginFormat::Vst2));

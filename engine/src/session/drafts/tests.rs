@@ -15,6 +15,8 @@ use tempfile::TempDir;
 
 #[path = "tests/close.rs"]
 mod close;
+#[path = "tests/save_identity.rs"]
+mod save_identity;
 #[path = "tests/workspace.rs"]
 mod workspace;
 

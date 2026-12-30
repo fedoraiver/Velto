@@ -14,15 +14,50 @@
 
 要使用 FL Studio 的鼠标手势，可以将 **FL Studio** 同时应用到键盘和鼠标，或仅应用到鼠标。保持默认的选择工具，左击钢琴卷帘空白处即可添加音符，右击音符只删除命中的实例，撤销一次即可还原。编排区右键不会继承这一擦除操作。可对照 [FL Studio、Cubase、Live 和 REAPER 的鼠标映射](keymaps/k13.zh.md)及 [Studio One、Pro Tools、Logic Pro 和 Bitwig 的鼠标映射](keymaps/k14.zh.md)。
 
-在 Velto 鼠标预设中，选中片段或存在有效框选范围时，标尺上的双击绑定（`double_left`，条件为 `mouseTarget == arrangement_ruler`）会执行 `velto.deselect`，保留循环范围。要单独重置循环范围，可另加一条鼠标绑定，例如 `{"key":"shift+left","command":"velto.reset_loop_range","when":"mouseTarget == arrangement_ruler"}`。这个桌面动作没有默认快捷键，执行后循环开关保持原状。标尺菜单会显示可用动作的生效绑定。
+所有出厂鼠标预设都用双击编排标尺将循环范围重置为全曲。绑定 `arrangement-ruler` 在 `mouseTarget == arrangement_ruler` 时响应 `double_left`，执行 `velto.reset_loop_range`，保留当前选择和循环开关状态。要清除已选片段或当前有效的框选范围并保留循环范围，请在标尺菜单中选择**取消选择片段**。也可以单独绑定 `velto.deselect`。菜单会显示生效的绑定。
 
-要基于 FL Studio 布局自定义混音器快捷键，先选 **FL Studio**。如果鼓层和混音器共用按键，保持**冲突时保留切层键**关闭即可使用混音器快捷键。开启后，切层键也会参与匹配。应用预设，输入 **My Studio** 并选择**另存为**。保持**保存完整副本**关闭即可只记录相对于基础预设的差异。在默认层查找 `velto.toggle_mixer`，录入新键并移除不需要的绑定。可以按 ID 恢复已删除的绑定，也可以重置键盘或鼠标的全部修改。
+要基于 FL Studio 布局自定义混音器快捷键，先选 **FL Studio**。如果鼓层和混音器共用按键，保持**冲突时保留切层键**关闭即可使用混音器快捷键。开启后，切层键也会参与匹配。应用预设，输入 **My Studio** 并选择**另存为**。保持**保存完整副本**关闭即可只记录相对于基础预设的差异。在默认层查找 `velto.toggle_mixer`，录入新键并移除不需要的绑定。
+
+未改过的预设绑定可随出厂配置更新。重启或升级后，自定义绑定、已移除的绑定和明确清空的列表都会保持原状。要恢复某个快捷键或点击手势，选中当前生效的预设，展开**还原键盘绑定**或**还原鼠标绑定**。将指针悬停在相应行上核对 ID，即可单独还原该行。**重置此预设**会清除这一输入类型的全部个人修改，恢复为所选预设的定义。
 
 选择**新建空预设**可从头配置。**复制预设 JSON** 会复制定义和修改。关联副本需要对应的基础预设，完整副本可以单独分享。在**导入预设**中粘贴，点击**预览导入**，核对后再应用。如果 ID 已占用，导入的副本会获得新 ID。未知动作必须完成注册和授权后才能使用。如果保存前其他客户端改动了设置，请在重新加载最新配置后再次应用修改。
 
+## 保存工程
+
+[Velto 键盘预设](../assets/keyboard.json)和八套 DAW 预设都使用以下快捷键。窗口须有焦点，且焦点位于文本框和终端之外。如果**工程源码 → 原始源码**中有草稿，保存工程包前请先将草稿应用到工作副本，或放弃草稿。绑定快捷键不会授予权限。
+
+- **Ctrl+S**（`velto.save`）直接调用 `save_package` 写回当前打开的 `.veltopack`。在共享工作区，这会保存**所有人的待保存修改**。托管会话需要 `edit` 和 `save` 权限。若原工程包尚未记录工程 ID，首次成功保存时会自动写入当前 ID。
+- **Ctrl+Shift+S**（`velto.save_as`）打开**另存为…**。在 FL Studio 预设中，此键仅在混音器以外生效。选择新位置，预览后点击**保存并打开**。Velto 会创建独立的工程包，分配新的工程 ID，撤销历史从空白开始，然后打开并聚焦新窗口。原工程保持打开，待保存的修改仍然保留。若新工程包创建成功，但打开或聚焦失败，请先在**设置 → 会话**中查找新工程，再决定是否重试。
+- **文件 → 保存副本…**（`velto.copy`）创建历史为空的独立工程包，之后继续编辑原工程。此动作没有出厂快捷键。**另存为模板**（`velto.save_template`）仍是独立动作。
+
+要确认按键的作用，请查看绑定的 `command`。如果自定义的 Ctrl+Shift+S 绑定到 `velto.copy`，按下后仍会保存副本。出厂预设的**另存为**命令是 `velto.save_as`。Velto、FL Studio、Cubase 和 Live 的绑定分别沿用 `velto.copy`、`fl_studio.copy`、`cubase.copy` 和 `live.copy` 这四个 ID。其余五套预设使用预设 ID 加 `.save_as`。当前键盘预设为 Velto 时，要单独还原**另存为**，可在 `set_keymap` 中将 `change` 设为 `{"action":"reset","scope":"keyboard","binding":"velto.copy"}`。
+
+## 缩放与平移
+
+在**设置 → 输入 → 键盘与层**中编辑当前预设的缩放快捷键。Velto 预设用 **Ctrl+Plus** 或 **Ctrl+Equals** 放大，两者都可以同时按住 Shift。**Ctrl+Minus** 缩小，**Ctrl+0** 重置缩放，**F** 让内容适配视图。每种按键组合都有独立绑定。各 DAW 预设保留各自的快捷键和条件。例如，Pro Tools 用 Ctrl+= 开关混音器。
+
+键盘缩放作用于有焦点的视图。在编排、钢琴卷帘、步进和独立的曲线面板中，`velto.zoom_in` 和 `velto.zoom_out` 同时缩放两个轴。要单独缩放横轴，可绑定 `velto.zoom_in_x` 和 `velto.zoom_out_x`。要单独缩放纵轴，可绑定 `velto.zoom_in_y` 和 `velto.zoom_out_y`。内嵌曲线跟随所在编辑器。混音器和路由画布等比缩放。**适配**（`velto.fit`）让当前画布显示完整内容，之后仍可继续缩小。**重置缩放**（`velto.zoom_reset`）恢复默认比例。
+
+在**原始源码**中，缩放只调整编辑器字号。适配和重置缩放都会恢复默认字号。普通滚轮操作仍可滚动文本。
+
+滚轮、拖动和双指捏合手势作用于指针下的面板和控件。所有预设共用 `desktop.zoom_bindings`，独立于键盘和鼠标点击列表。下表列出出厂绑定，破折号表示 `when` 为空。
+
+| 手势 | `when` | 命令 | 在分轴缩放画布上的效果 |
+| --- | --- | --- | --- |
+| `wheel` | `mouseTarget == content` | `view.scroll` | 随滚轮方向滚动 |
+| `shift+wheel` | — | `view.scroll_x` | 横向滚动 |
+| `drag_middle` | `mouseTarget == content` | `view.pan` | 拖动平移 |
+| `ctrl+wheel` | — | `view.zoom_x` | 横向缩放 |
+| `ctrl+shift+wheel` | — | `view.zoom_y` | 纵向缩放 |
+| `ctrl+alt+wheel` | — | `view.zoom_both` | 双轴缩放 |
+| `wheel` | `mouseTarget != content` | `view.zoom_control` | 缩放指针所在滚动条对应的轴 |
+| `pinch` | — | `view.zoom_both` | 双轴缩放 |
+
+打开**设置 → 输入 → 鼠标 → 缩放与平移手势**，在**当前生效的手势**中核对各面板的绑定。例如，要在钢琴卷帘的内容区用 Ctrl+滚轮缩放音高轴，可新增一行，将该手势绑定到 `view.zoom_y`，条件设为 `panel == piano && mouseTarget == content`，并提高该行的优先级。优先级相同时，靠后的行生效。**清空手势**会保存空列表，切换预设后仍为空。**恢复默认手势**只还原这份共享列表。
+
 ## 预览和导入
 
-用[指南](guide.zh.md)里的 CLI 试用[编辑预设](../examples/keymaps/editing.json)。它通过稳定的绑定 ID 把新建工程改为分步快捷键，移除另存副本的快捷键，并在钢琴卷帘中为一个可选动作绑定分步快捷键。先查看前五行命令的输出，再决定是否保存。如果已有 ID 为 `editing` 的预设，请换用新 ID。
+用[指南](guide.zh.md)里的 CLI 试用[编辑预设](../examples/keymaps/editing.json)。该预设将新建工程改为先按 Ctrl+K 再按 Ctrl+N，并在钢琴卷帘中为可选动作 `user.pick` 绑定先按 Ctrl+K 再按 Ctrl+P 的分步快捷键。`removed` 列出的是绑定 ID `velto.copy`，因此该预设移除了**另存为**的 Ctrl+Shift+S，仍继承**保存**的 Ctrl+S。先查看前五行命令的输出，再决定是否保存预设。如果已有 ID 为 `editing` 的预设，请换用新 ID。
 
 ```powershell
 $preset = Get-Content -Raw .\examples\keymaps\editing.json | ConvertFrom-Json
@@ -59,7 +94,7 @@ $saved = ($save | & $velto set_keymap - | ConvertFrom-Json).result
 | `rename` | `id`、`name` | 重命名用户预设，ID 不变。 |
 | `switch` | `id`、可选的 `scope` 和 `keep_switches` | 选择 `both`（默认）、`keyboard` 或 `mouse`。切换键盘时，省略 `keep_switches` 会沿用上次选择。首次遇到冲突时预设优先。设为 true 可让切层键也参与匹配。 |
 | `replace` | `keys` | 替换当前键盘基础层列表。传入空数组可清空，重启或升级后仍保持清空状态。 |
-| `replace_mouse` | `mouse` | 替换当前鼠标列表。传入空数组可清空手势，重启或升级后仍保持清空状态。 |
+| `replace_mouse` | `mouse` | 替换当前鼠标点击绑定。传入空数组可清空点击绑定，重启或升级后仍保持清空状态。共用的导航手势保持不变。 |
 | `reset` | 可选的 `binding` 和 `scope` | 按 ID 撤销一条个人修改，或撤销全部个人修改。范围可选 `keyboard`（默认）、`mouse` 或 `both`。 |
 
 已获批准的 Python 动作读取预设需要 `ui.read`，写入需要 `keyboard.write`。每次调用只提交一项修改，与预览、工程编辑和其他动作分开执行。

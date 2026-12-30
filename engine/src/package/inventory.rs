@@ -5,7 +5,7 @@ use crate::{
     media::access::MAX_BYTES,
     plugin_state,
     plugin_state::resources::Resource,
-    resource_pool::{Content, Pool},
+    resource_pool::{Content, PackagePool, Pool},
 };
 use std::collections::BTreeSet;
 
@@ -181,12 +181,7 @@ pub(super) fn select_with_media(
     }
     let stamp = Pool::open(&path, &project, text, &states)?.manifest_stamp();
     if let Some(stamp) = stamp {
-        let owner = if project.id_persisted {
-            format!("project:{}", project.id)
-        } else {
-            format!("file:{PROJECT}")
-        };
-        let name = format!("{RESOURCES}/pool-{:x}.json", Sha256::digest(owner));
+        let name = PackagePool::name(project.id_persisted.then_some(&project.id));
         let bytes = read(&root.join(&name), MAX_POOL)?;
         if Sha256::digest(&bytes)[..] != stamp {
             return Err(invalid("The package resource manifest changed."));

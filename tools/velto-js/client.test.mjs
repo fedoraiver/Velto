@@ -597,6 +597,15 @@ test("draft proposal updates, withdrawals and review target the inspected versio
   client.close();
 });
 
+test("network edits send a single graph at the specified revision", async t => {
+  const { client, socket } = await socketFixture(t);
+  const network = { id: "rack", source: "keys", target: null, nodes: [], edges: [], groups: [] };
+  await exchange(socket, client.editNetwork(9, network),
+    { op: "edit_network", revision: 9, network }, { revision: 10 });
+  assert.deepEqual(socket.sent, []);
+  client.close();
+});
+
 test("workspace history pins another actor's step and reverts only the requested draft changes", async t => {
   const sockets = mockSockets(t);
   const client = await bind(sockets, endpoint, "a");

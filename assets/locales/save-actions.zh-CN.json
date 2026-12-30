@@ -1,0 +1,17 @@
+{
+  "Save": "保存",
+  "Save As…": "另存为…",
+  "Save a copy…": "保存副本…",
+  "Save a copy": "保存副本",
+  "Save and open": "保存并打开",
+  "Save all pending changes in this workspace, including other editors’ changes.": "保存此工作区的全部未保存修改，包括其他编辑者的修改。",
+  "Open a project package before saving.": "请先打开工程包再保存。",
+  "Wait for the current file operation to finish.": "请等待当前文件操作完成。",
+  "Collect project files and media in a new folder. To open a copy in Velto, choose File > Save As…": "将工程文件和素材收集到新文件夹。要在 Velto 中打开副本，请选择“文件 > 另存为…”。",
+  "Open the new package as an independent project with empty undo history. The original stays open with its unsaved changes.": "保存后打开独立的新工程包，撤销历史从空白开始。原工程保持打开，未保存的修改会保留。",
+  "Save an independent package with empty undo history. Keep working in the original project.": "保存独立的工程包，副本不继承撤销历史。你将继续编辑原工程。",
+  "Package saved but not opened. The original project is still open.": "已保存新工程包，但未打开。原工程仍处于打开状态。",
+  "Finish recording before saving the project ID.": "请先结束录音，再保存工程 ID。",
+  "A saved project ID cannot be removed from a package.": "不能从工程包中移除已保存的工程 ID。",
+  "The project ID cannot change inside a package.": "不能更改工程包内的工程 ID。"
+}

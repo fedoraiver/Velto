@@ -17,3 +17,9 @@ FL 工作流在键盘预设之外新增了鼠标需求。复现时选中一个�
 核对位置 · [mouse_bindings.rs](../../ui/src/arrangement/tests/mouse_bindings.rs) · `4511174` · `9c528d2`
 
 相关案例 · [重启后已清空的快捷键又出现](d74f911f-34bf-4467-8e41-96e05d319522-cleared-shortcuts-return.zh.md) · [折叠音阶下拖动和弦破坏可见间隔](d69612d2-9d0f-4fa9-918f-d666c08ac9f7-folded-chord-drag.zh.md)
+
+## 显式选区和空白单击
+
+全选原先建立了隐式选区，移走指针后可能看不到高亮。FL Studio 的空白点击绑定还会在已有选区时创建音符。[钢琴卷帘](../../ui/src/arrangement/piano.rs)现在把全选记作显式选区，并在菜单提供取消选择音符。使用选择工具时，单击空白会先清除显式选区，不创建音符也不移动播放头。下一次独立单击按当前配置执行。悬停仍只提供隐式目标。
+
+[悬停测试](../../ui/src/arrangement/tests/piano_hover.rs)和[模拟点击](../../ui/src/arrangement/tests/mouse_bindings.rs)均已通过，包括停靠和分离视图中的菜单全选及取消选择。未测试原生指针输入。

@@ -85,9 +85,15 @@
       "when": "windowFocus && !textInputFocus && !terminalFocus"
     },
     {
+      "id": "live.save",
+      "key": "ctrl+s",
+      "command": "velto.save",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
       "id": "live.copy",
       "key": "ctrl+shift+s",
-      "command": "velto.copy",
+      "command": "velto.save_as",
       "when": "windowFocus && !textInputFocus && !terminalFocus"
     },
     {

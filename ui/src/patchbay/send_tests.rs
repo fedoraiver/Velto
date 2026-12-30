@@ -316,7 +316,11 @@ fn sidechain_targets_only_the_requested_supported_inlet() {
         {"id":"part","instance":"dev_rack","track":"keys","name":"Keys","midi_channel":1,"output":1}
     ]))
     .unwrap();
-    let counts = HashMap::from([("dev_fx".into(), 3), ("dev_stereo".into(), 1), ("dev_legacy".into(), 1)]);
+    let counts = HashMap::from([
+        ("dev_fx".into(), 3),
+        ("dev_stereo".into(), 1),
+        ("dev_legacy".into(), 1),
+    ]);
     let inputs = sidechains::Inputs::collect(project, &PluginCatalog::default(), &counts);
     let mut extended = counts.clone();
     extended.insert("dev_legacy".into(), 4);

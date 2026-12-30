@@ -155,7 +155,7 @@ fn restore_once_then_wait_for_the_package_snapshot() {
     let mut studio = snapshot(json!({"id":"a","can_restore":true,"base_verified":true}));
     let output = prompt(&ctx, &mut studio);
     assert!(find(&output, "your private draft").is_some());
-    assert!(find(&output, "Save copy").is_none());
+    assert!(find(&output, "Save a copy…").is_none());
     assert_eq!(
         click(&ctx, &mut studio, RESTORE).1,
         Some(json!({
@@ -180,7 +180,7 @@ fn unverified_base_warns_about_isolation_and_retries_with_the_current_revision()
     let mut studio = snapshot(json!({"id":"b","can_restore":true,"base_verified":false}));
     let output = prompt(&ctx, &mut studio);
     assert!(find(&output, "cannot overwrite").is_some());
-    assert!(find(&output, "File > Save copy").is_some());
+    assert!(find(&output, "File > Save a copy…").is_some());
     assert_eq!(
         click(&ctx, &mut studio, RESTORE).1.unwrap()["action"],
         "restore"

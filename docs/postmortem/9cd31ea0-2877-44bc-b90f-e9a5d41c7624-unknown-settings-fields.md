@@ -20,4 +20,4 @@ While desktop validation is pending, another operation can save a language or re
 
 A model simulation using the declared theme fields reproduced the rejected key with and without the current flag. Eight temporary-file cases preserved the current flag or its default, other settings and empty bindings across cleanup and reopen. Three malformed or invalid inputs, a concurrent edit and a simulated write failure retained the original or newer bytes. Targeted Rust formatting and Git whitespace checks passed.
 
-The Rust regressions use the `settings_cleanup_` filter in the protocol, engine and [desktop tests](../../ui/src/preferences/cleanup/tests.rs). Compilation, those tests and the connection wiring await integration verification. The simulation did not exercise Rust deserialization, a native window or a real user configuration.
+The Rust regressions use the `settings_cleanup_` filter in the protocol, engine and [desktop tests](../../ui/src/preferences/cleanup/tests.rs). The integrated tests passed with Rust deserialization and isolated settings. No native window or personal configuration was used.

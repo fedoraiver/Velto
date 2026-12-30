@@ -22,21 +22,21 @@ impl Workspace {
             .filter(|path| package::freeze_path(path))
     }
 
-    pub(crate) fn read_freeze(
+    pub(crate) fn read_media_member(
         &self,
         path: &str,
         pin: Option<&str>,
     ) -> io::Result<(Vec<u8>, String)> {
-        if !self.contains_freeze(path) {
+        if !self.contains_media(path) {
             return Err(io::Error::new(
                 ErrorKind::PermissionDenied,
-                "Unknown package freeze.",
+                "Unknown package media member.",
             ));
         }
         let hash = sha2::digest::Output::<Sha256>::from(self.baseline[Path::new(path)]);
         let expected = format!("{hash:x}");
         if pin.is_some_and(|pin| pin != expected) {
-            return Err(io::Error::other("The package freeze fingerprint changed."));
+            return Err(io::Error::other("The package media fingerprint changed."));
         }
         self.lease().verify()?;
         let lease = self.media_lease(path)?;

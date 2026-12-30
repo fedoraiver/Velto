@@ -62,8 +62,8 @@ fn freeze_commit_reopens_and_keeps_retained_bytes_in_both_modes() {
         assert!(!w.dirty());
         assert!(w.contains_freeze(FREEZE));
         assert!(w.check_freeze(FREEZE, 1).is_err());
-        assert!(w.read_freeze(FREEZE, Some(&"0".repeat(64))).is_err());
-        assert_eq!(w.read_freeze(FREEZE, None).unwrap().0, MARKER);
+        assert!(w.read_media_member(FREEZE, Some(&"0".repeat(64))).is_err());
+        assert_eq!(w.read_media_member(FREEZE, None).unwrap().0, MARKER);
         // Model undo: the source no longer declares the media, but the
         // portable pool still owns its unused historical version.
         fs::write(w.project(), original).unwrap();
@@ -72,11 +72,11 @@ fn freeze_commit_reopens_and_keeps_retained_bytes_in_both_modes() {
         assert!(!path.with_added_extension("workspace").exists());
         let mut w = Workspace::open(&path).unwrap();
         assert_eq!(w.mode(), mode);
-        assert_eq!(w.read_freeze(FREEZE, None).unwrap().0, MARKER);
+        assert_eq!(w.read_media_member(FREEZE, None).unwrap().0, MARKER);
         let target = w.root.join(FREEZE);
         let saved = fs::read(&path).unwrap();
         fs::write(&target, b"replacement").unwrap();
-        assert!(w.read_freeze(FREEZE, None).is_err());
+        assert!(w.read_media_member(FREEZE, None).is_err());
         assert!(w.save_force().is_err());
         assert_eq!(fs::read(&path).unwrap(), saved);
         fs::write(target, MARKER).unwrap();
@@ -143,7 +143,7 @@ fn substituted_freeze_links_never_authorize_reads_or_package_updates() {
         assert!(e.raw_os_error() == Some(1314) || e.kind() == ErrorKind::PermissionDenied);
         fs::hard_link(&external, &target).unwrap();
     }
-    assert!(w.read_freeze(FREEZE, None).is_err());
+    assert!(w.read_media_member(FREEZE, None).is_err());
     assert!(w.save_force().is_err());
     assert!(w.dirty());
     drop(w);

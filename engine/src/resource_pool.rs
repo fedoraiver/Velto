@@ -16,7 +16,7 @@ use crate::{
 };
 pub(crate) use draft::rebase_entries;
 use manifest::Manifest;
-pub(crate) use manifest::{FreezeIndex, rebind_draft_pool};
+pub(crate) use manifest::{FreezeIndex, PackagePool, rebind_draft_pool};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -413,7 +413,11 @@ impl<'a> Pool<'a> {
         let mut migration = None;
         let after = if let Some((p, text, states)) = next.filter(|(p, _, _)| previous.id == p.id) {
             if previous.id_persisted != p.id_persisted {
-                migration = Some(Manifest::open(path, p)?);
+                if crate::package_workspace::internal(path) {
+                    self.archive.prepare_owner(path, p)?;
+                } else {
+                    migration = Some(Manifest::open(path, p)?);
+                }
             }
             definitions(path, p, text, states, self.archive.portable)?
         } else {

@@ -21,3 +21,9 @@ In `72cea8a`, `save_freeze` passes the handle returned by `persist_noclobber` an
 Static inspection confirmed that rollback uses the post-rename identity. The tests do not force timestamp tunneling. A repeat run on Windows remains unverified here.
 
 Related cases · [A frozen track has no prepared media](68547ab5-bba6-458e-9665-5e123cfa0d9c-unprepared-track-freeze.md) · [Windows refuses to replace the open package](7d5bb5fb-a2ff-4fa4-9160-ab62d93427c5-package-replacement-handle.md)
+
+## Repeated saves of the outer package
+
+After a same-byte replacement was rejected and the original file restored, the first save could succeed but the next one reported a package conflict. Both [ordinary saves](../../engine/src/package_workspace.rs) and [draft publication](../../engine/src/package_workspace/draft/publish.rs) kept the creation timestamp taken before the rename. Each now retains a duplicate handle through replacement and uses [the published identity](../../engine/src/package_workspace/storage.rs) with the verified digest. Failure to query the final metadata leaves the stricter staged receipt in place.
+
+The [direct first-save test](../../engine/src/session/drafts/tests/save_identity.rs) reproduced the second-save failure on Windows. After the fix, both clean and edited packages passed the rejection, retry and unchanged-save checks. A real external replacement still fails verification. The test does not force every possible filesystem or power failure.

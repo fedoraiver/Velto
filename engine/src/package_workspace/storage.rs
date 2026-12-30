@@ -93,7 +93,7 @@ fn open(path: &Path, dir: bool, writable: bool) -> io::Result<File> {
     Ok(file)
 }
 
-pub(super) fn regular(path: &Path) -> io::Result<File> {
+pub(crate) fn regular(path: &Path) -> io::Result<File> {
     open(path, false, false)
 }
 
@@ -128,7 +128,17 @@ fn digest(file: &File) -> io::Result<[u8; 32]> {
     Ok(hash.finalize().into())
 }
 
-pub(super) struct Version {
+pub(super) fn verify_member(root: &Path, key: &Path, hash: &[u8; 32]) -> io::Result<()> {
+    let path = root.join(key);
+    let parent = path.parent().unwrap();
+    let guard = directory(parent)?;
+    if digest(&regular(&path)?)? != *hash {
+        return Err(io::Error::other("A borrowed package member changed."));
+    }
+    verify_directory(parent, &guard)
+}
+
+pub(crate) struct Version {
     // Windows cannot replace an open destination with MoveFileEx. Keep
     // its volume/file ID and creation stamp, and reopen only for verification.
     id: Id,
@@ -174,7 +184,7 @@ impl Version {
     // A same-name Windows rename may inherit a recently deleted file's
     // creation time. Capture it on the published handle, never by reopening
     // a potentially substituted path or by using the pre-rename timestamp.
-    pub(super) fn published(file: File, hash: [u8; 32]) -> io::Result<Self> {
+    pub(crate) fn published(file: File, hash: [u8; 32]) -> io::Result<Self> {
         Ok(Self {
             id: identity(&file)?,
             #[cfg(windows)]
@@ -185,7 +195,7 @@ impl Version {
         })
     }
 
-    pub(super) fn staged(temp: &tempfile::NamedTempFile) -> io::Result<Self> {
+    pub(crate) fn staged(temp: &tempfile::NamedTempFile) -> io::Result<Self> {
         let next = Self::read(temp.path())?;
         if next.id != identity(temp.as_file())? {
             return Err(unsafe_path());
@@ -193,7 +203,15 @@ impl Version {
         Ok(next)
     }
 
-    pub(super) fn verify(&self, path: &Path) -> Result<(), String> {
+    // The verified handle follows the staged file through the atomic rename.
+    // Windows may assign the destination's creation time at that point.
+    // Keep the pre-commit receipt if the metadata query fails, so that the
+    // next write will still check the original identity and digest.
+    pub(super) fn after_publish(self, file: File) -> Self {
+        Self::published(file, self.hash).unwrap_or(self)
+    }
+
+    pub(crate) fn verify(&self, path: &Path) -> Result<(), String> {
         self.verify_with(path, digest)
     }
 

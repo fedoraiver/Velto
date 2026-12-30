@@ -73,9 +73,15 @@
       "when": "windowFocus && !textInputFocus && !terminalFocus"
     },
     {
+      "id": "cubase.save",
+      "key": "ctrl+s",
+      "command": "velto.save",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
       "id": "cubase.copy",
       "key": "ctrl+shift+s",
-      "command": "velto.copy",
+      "command": "velto.save_as",
       "when": "windowFocus && !textInputFocus && !terminalFocus"
     },
     {

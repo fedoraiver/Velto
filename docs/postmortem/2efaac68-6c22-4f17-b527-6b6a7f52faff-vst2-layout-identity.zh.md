@@ -28,7 +28,7 @@
 
 ## 扩展后的验证范围
 
-已静态核对声道映射、角色检查、工作进程状态、路由和重新验证流程。针对新限制的以下检查仍待联编验证。
+已静态核对声道映射、角色检查、工作进程状态、路由和重新验证流程。联编后，以下检查使用模拟声明、路由图和目录条目，均已通过。
 
 - 用 `vst2::layout::tests` 检查非法数量、缺失回调、拒绝 MIDI 和未配对的声道。通过[回调测试](../../engine/src/plugins/host/vst2/callback.rs)检查未连接的引脚，通过 [IPC 测试](../../engine/src/plugins/host/ipc/tests.rs)检查缺失的声道声明和不可用的总线。检查[故障恢复](../../engine/src/plugins/host/tests.rs)能否拒绝角色变化或总线数相同但原始声明不同的实例。
 - 通过[宿主计划](../../engine/src/plugins/host/plan.rs)检查首个插入位限制、媒体输入和静音降级。通过[路由](../../protocol/src/routing.rs)检查非连续连接、非法总线编号和环路。

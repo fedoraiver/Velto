@@ -7,11 +7,25 @@ use std::{
     thread,
 };
 
+mod handoff;
+#[cfg(windows)]
+mod window;
+
+type Reply = Receiver<Result<Value, String>>;
+
+struct Pending {
+    reply: Reply,
+    saved_as: Option<String>,
+}
+
 #[derive(Default)]
 pub(super) struct OpenProject {
     directories: String,
-    pending: Option<Receiver<Result<Value, String>>>,
+    pending: Option<Pending>,
     created: VecDeque<Value>,
+    private_desktop: bool,
+    #[cfg(windows)]
+    window: Option<window::Published>,
 }
 
 impl OpenProject {
@@ -30,16 +44,19 @@ impl OpenProject {
         open_request(file, path, create, &dirs)
     }
 
-    fn start(&mut self, request: Value) -> Result<(), String> {
+    fn start(request: Value) -> Result<Reply, String> {
         let (tx, rx) = mpsc::channel();
         thread::Builder::new()
             .name("open-project".into())
             .spawn(move || {
-                let _ = tx.send(velto_protocol::manager::request(request));
+                let _ = tx.send(handoff::open(
+                    request,
+                    velto_protocol::manager::request,
+                    handoff::activate,
+                ));
             })
             .map_err(|e| e.to_string())?;
-        self.pending = Some(rx);
-        Ok(())
+        Ok(rx)
     }
 }
 
@@ -53,7 +70,7 @@ impl Studio {
         let zh = self.settings.zh;
         let t = |key: &str| tr(zh, key);
         let open = &mut self.collection.open;
-        if open.pending.is_some() {
+        if open.pending.is_some() || !open.created.is_empty() {
             ui.spinner();
             return false;
         }
@@ -101,8 +118,12 @@ impl Studio {
             .clicked()
             && let Ok(request) = request
         {
-            match self.collection.open.start(request) {
-                Ok(()) => {
+            match OpenProject::start(request) {
+                Ok(reply) => {
+                    self.collection.open.pending = Some(Pending {
+                        reply,
+                        saved_as: None,
+                    });
                     self.collection.open.clear_grants();
                     return true;
                 }
@@ -125,24 +146,56 @@ impl Studio {
         }
     }
 
+    // Only the confirmed Save As reply owns this handoff. It must not inherit
+    // permissions, the destination or any other state from a later dialog.
+    pub(super) fn open_saved_as(&mut self, path: &str, project_id: &str) {
+        if let Some(request) = self.saved_as_request(path, project_id) {
+            self.collection.open.created.push_back(request);
+            self.handoff_notice(path, Ok(handoff::OPENING));
+        } else {
+            self.handoff_notice(path, Err(handoff::MISMATCH));
+        }
+    }
+
     pub(super) fn poll_project_open(&mut self) {
+        self.poll_open_with(OpenProject::start);
+    }
+
+    fn poll_open_with(&mut self, start: impl FnOnce(Value) -> Result<Reply, String>) {
         let open = &mut self.collection.open;
-        let Some(rx) = &open.pending else {
-            if let Some(request) = open.created.pop_front()
-                && let Err(error) = open.start(request)
-            {
-                self.fail(error);
+        let Some(pending) = &open.pending else {
+            if let Some(request) = open.created.pop_front() {
+                let saved_as = request["expected_project_id"]
+                    .as_str()
+                    .and_then(|_| request["project"].as_str().map(str::to_owned));
+                match start(request) {
+                    Ok(reply) => open.pending = Some(Pending { reply, saved_as }),
+                    Err(error) => match saved_as {
+                        Some(path) => self.handoff_notice(&path, Err(handoff::UNCONFIRMED)),
+                        None => self.fail(error),
+                    },
+                }
             }
             return;
         };
-        let result = match rx.try_recv() {
+        let result = match pending.reply.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => {
-                Err("Project manager stopped before replying.".into())
+            Err(TryRecvError::Disconnected) => Err(if pending.saved_as.is_some() {
+                handoff::UNCONFIRMED
+            } else {
+                "Project manager stopped before replying."
             }
+            .into()),
         };
-        self.collection.open.pending = None;
+        if let Some(path) = open.pending.take().and_then(|p| p.saved_as) {
+            let notice = result
+                .as_ref()
+                .map(|_| handoff::FOCUSED)
+                .map_err(String::as_str);
+            self.handoff_notice(&path, notice);
+            return;
+        }
         match result {
             Ok(session) => {
                 self.error = false;
@@ -268,7 +321,10 @@ mod tests {
         }
         assert!(studio.collection.open.created.is_empty());
         let (_tx, rx) = mpsc::channel();
-        studio.collection.open.pending = Some(rx);
+        studio.collection.open.pending = Some(Pending {
+            reply: rx,
+            saved_as: None,
+        });
         studio.template_reply(&reply);
         studio.poll_project_open();
         assert_eq!(
@@ -317,7 +373,10 @@ mod tests {
     fn project_open_poll_keeps_the_ui_responsive_and_reports_manager_errors() {
         let mut studio = Studio::default();
         let (tx, rx) = mpsc::channel();
-        studio.collection.open.pending = Some(rx);
+        studio.collection.open.pending = Some(Pending {
+            reply: rx,
+            saved_as: None,
+        });
         studio.poll_project_open();
         assert!(studio.collection.open.pending.is_some());
         tx.send(Err("Media grants differ".into())).unwrap();

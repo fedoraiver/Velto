@@ -1,0 +1,7 @@
+{
+  "Opening the saved project in a separate window. This window still edits the original.": "正在独立窗口中打开另存的工程。此窗口仍编辑原工程。",
+  "Switched to the saved project in a separate window. This window still edits the original.": "已切换到另存工程的独立窗口。此窗口仍编辑原工程。",
+  "Project saved. Opening its window was not confirmed. Check Settings > Sessions before trying again. This window still edits the original.": "工程已另存，尚未确认窗口是否打开。请先在「设置 > 会话」中查看，再决定是否重试。此窗口仍编辑原工程。",
+  "Project saved. The new project's identity could not be verified. Check Settings > Sessions. This window still edits the original.": "工程已另存，无法核实新工程的身份。请在「设置 > 会话」中查看。此窗口仍编辑原工程。",
+  "Project saved. Could not confirm that its window is in front. Select it in Settings > Sessions. This window still edits the original.": "工程已另存，尚未确认新窗口是否位于前台。请在「设置 > 会话」中切换到该窗口。此窗口仍编辑原工程。"
+}

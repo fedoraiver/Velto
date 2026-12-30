@@ -26,6 +26,6 @@
 
 只有最新票号可以确认目标已入队。按实例过滤过期轮询结果，让其他编辑器仍能确认各自的状态。宿主为每个槽位保留一个正在执行的请求和一个替代请求。只有桌面身份、修订号和整个显示区域都一致时，前一个请求成功才可一并完成替代请求。前一个请求失败时，保留替代请求。聚焦仍需后续状态确认，且当前目标必须可见。
 
-静态核对在连接层的 `placement_burst_`、宿主和交付层的 `drag_release_` 用例以及 `backpressure_on_release_invalidates_the_in_flight_hide_until_resubmission` 中找到了对应分支。本次未运行这些模拟。它们检查顺序和恢复逻辑，实际拖动时可见的错位仍需单独测量。
+静态核对在连接层的 `placement_burst_`、宿主和交付层的 `drag_release_` 用例以及 `backpressure_on_release_invalidates_the_in_flight_hide_until_resubmission` 中找到了对应分支。这些模拟在集成后通过。它们检查顺序和恢复逻辑，实际拖动时可见的错位仍需单独测量。
 
 相关案例 · [移动 Wrapper 或操作内部控件会隐藏原生编辑器](205477e4-d7af-421e-9b8e-707124191074-wrapper-occlusion.zh.md) · [两次请求之间的原生编辑器定位失败没有反馈](61477cdf-73df-4826-9e52-e9a50e87da2b-native-refresh-failure.zh.md)

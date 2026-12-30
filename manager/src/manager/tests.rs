@@ -74,6 +74,10 @@ impl Backend for Mock {
             return Err(Error::new("busy", "A client just joined."));
         }
         let mut row = json!(entry.endpoint);
+        row["project_id"] = json!("created_project");
+        if action == Action::Show {
+            row["desktop_pid"] = json!(121);
+        }
         row["desktop"] = json!(action == Action::Show);
         row["idle"] = json!(!self.busy.get());
         row["active"] = json!(self.busy.get());
@@ -100,14 +104,18 @@ fn score() -> PathBuf {
 }
 
 fn claim_score(manager: &mut Directory<Mock>) -> Result<Value> {
-    manager.open(score(), false, ClaimOwner, None, vec![])
+    manager.open(score(), false, ClaimOwner, None, vec![], None)
 }
 
 #[test]
 fn serial_open_reuses_one_engine_and_never_publishes_secrets() {
     let mut manager = directory();
-    let first = manager.open(score(), false, Create, None, vec![]).unwrap();
-    let again = manager.open(score(), true, Open, None, vec![]).unwrap();
+    let first = manager
+        .open(score(), false, Create, None, vec![], None)
+        .unwrap();
+    let again = manager
+        .open(score(), true, Open, None, vec![], None)
+        .unwrap();
     let other = manager
         .open(
             r"C:\Music\Other.veltopack".into(),
@@ -115,6 +123,7 @@ fn serial_open_reuses_one_engine_and_never_publishes_secrets() {
             Open,
             None,
             vec![],
+            None,
         )
         .unwrap();
     assert_eq!(first["session_id"], again["session_id"]);
@@ -195,7 +204,9 @@ fn only_the_creator_reply_receives_the_owner_credential() {
 
     let saved: Value = serde_json::from_slice(&manager.backend.saved.borrow()).unwrap();
     let list = manager.handle(Request::ListSessions {}).unwrap();
-    let reused = manager.open(score(), false, Open, None, vec![]).unwrap();
+    let reused = manager
+        .open(score(), false, Open, None, vec![], None)
+        .unwrap();
     assert_eq!(reused["reused"], true);
     let shown = manager
         .handle(Request::ShowSession {
@@ -240,7 +251,9 @@ fn all_open_modes_require_an_external_package_path() {
 fn desktop_creation_shows_the_new_package_without_claiming_ownership() {
     let mut manager = directory();
     let mode = OpenMode::from_flags(true, true, false).unwrap();
-    let created = manager.open(score(), true, mode, None, vec![]).unwrap();
+    let created = manager
+        .open(score(), true, mode, None, vec![], None)
+        .unwrap();
     assert_eq!(created["project"], json!(score()));
     assert_eq!(created["desktop"], true);
     assert_eq!(created["reused"], false);
@@ -256,7 +269,9 @@ fn desktop_creation_shows_the_new_package_without_claiming_ownership() {
 fn package_creation_never_reuses_a_live_registration_or_retries_a_collision() {
     for (desktop, mode) in [(true, Create), (false, Create), (false, ClaimOwner)] {
         let mut manager = directory();
-        manager.open(score(), false, Open, None, vec![]).unwrap();
+        manager
+            .open(score(), false, Open, None, vec![], None)
+            .unwrap();
         manager.backend.calls.borrow_mut().clear();
         for target in [
             score(),
@@ -265,7 +280,7 @@ fn package_creation_never_reuses_a_live_registration_or_retries_a_collision() {
         ] {
             assert_eq!(
                 manager
-                    .open(target, desktop, mode, None, vec![])
+                    .open(target, desktop, mode, None, vec![], None)
                     .unwrap_err()
                     .code,
                 "already_exists"
@@ -278,7 +293,7 @@ fn package_creation_never_reuses_a_live_registration_or_retries_a_collision() {
         manager.backend.create_collision.set(true);
         assert_eq!(
             manager
-                .open(score(), desktop, mode, None, vec![])
+                .open(score(), desktop, mode, None, vec![], None)
                 .unwrap_err()
                 .code,
             "open_failed"
@@ -326,7 +341,9 @@ fn invalid_or_lost_owner_replies_are_private_and_never_retried() {
             claim_score(&mut manager).unwrap_err().code,
             "already_exists"
         );
-        let again = manager.open(score(), false, Open, None, vec![]).unwrap();
+        let again = manager
+            .open(score(), false, Open, None, vec![], None)
+            .unwrap();
         assert!(again.get("credential").is_none());
         assert_eq!(
             *manager.backend.calls.borrow(),
@@ -346,10 +363,10 @@ fn hard_links_reuse_only_with_identical_media_approvals() {
     let alias = PathBuf::from(r"C:\Music\Hardlink.veltopack");
     let roots = vec![PathBuf::from(r"D:\Recordings")];
     let first = manager
-        .open(score(), false, Open, None, roots.clone())
+        .open(score(), false, Open, None, roots.clone(), None)
         .unwrap();
     let reused = manager
-        .open(alias.clone(), false, Open, None, roots)
+        .open(alias.clone(), false, Open, None, roots, None)
         .unwrap();
     assert_eq!(first["reused"], false);
     let mut expected = first;
@@ -358,7 +375,7 @@ fn hard_links_reuse_only_with_identical_media_approvals() {
     for changed in [vec![], vec![PathBuf::from(r"D:\Other")]] {
         assert_eq!(
             manager
-                .open(alias.clone(), true, Open, None, changed)
+                .open(alias.clone(), true, Open, None, changed, None)
                 .unwrap_err()
                 .code,
             "permissions_mismatch"
@@ -401,20 +418,27 @@ fn restart_recovers_only_confirmed_engines_and_rechecks_settings() {
     let mut original = directory();
     let path = PathBuf::from(r"C:\Music\isolated.json");
     original
-        .open(score(), false, Open, Some(path.clone()), vec![])
+        .open(score(), false, Open, Some(path.clone()), vec![], None)
         .unwrap();
     let mut manager = directory();
     manager.entries = serde_json::from_slice(&original.backend.saved.borrow()).unwrap();
     assert_eq!(
         manager
-            .open(score(), false, Open, Some(path), vec![])
+            .open(score(), false, Open, Some(path), vec![], None)
             .unwrap()["pid"],
         1
     );
     assert!(manager.backend.launches.borrow().is_empty());
     assert_eq!(
         manager
-            .open(score(), false, Open, Some(r"C:\Other.json".into()), vec![])
+            .open(
+                score(),
+                false,
+                Open,
+                Some(r"C:\Other.json".into()),
+                vec![],
+                None
+            )
             .unwrap_err()
             .code,
         "settings_mismatch"
@@ -439,10 +463,16 @@ fn restart_recovers_only_confirmed_engines_and_rechecks_settings() {
 #[test]
 fn mismatched_identity_never_triggers_show_close_or_replacement() {
     let mut manager = directory();
-    manager.open(score(), false, Open, None, vec![]).unwrap();
+    manager
+        .open(score(), false, Open, None, vec![], None)
+        .unwrap();
     manager.backend.calls.borrow_mut().clear();
     manager.backend.stale.set(true);
-    assert!(manager.open(score(), true, Open, None, vec![]).is_err());
+    assert!(
+        manager
+            .open(score(), true, Open, None, vec![], None)
+            .is_err()
+    );
     assert!(
         manager
             .handle(Request::CloseSession {
@@ -463,7 +493,7 @@ fn mismatched_identity_never_triggers_show_close_or_replacement() {
     manager.backend.stale.set(false);
     assert_eq!(
         manager
-            .open(score(), true, Open, None, vec![])
+            .open(score(), true, Open, None, vec![], None)
             .unwrap_err()
             .code,
         "build_mismatch"
@@ -474,7 +504,9 @@ fn mismatched_identity_never_triggers_show_close_or_replacement() {
 #[test]
 fn close_requires_idle_and_a_fresh_engine_decision() {
     let mut manager = directory();
-    manager.open(score(), false, Open, None, vec![]).unwrap();
+    manager
+        .open(score(), false, Open, None, vec![], None)
+        .unwrap();
     let close = || Request::CloseSession {
         session_id: "s_1".into(),
     };
@@ -493,7 +525,11 @@ fn close_requires_idle_and_a_fresh_engine_decision() {
 fn a_failed_registration_cannot_escape_through_the_next_request() {
     let mut manager = directory();
     manager.backend.fail_save.set(true);
-    assert!(manager.open(score(), true, Open, None, vec![]).is_err());
+    assert!(
+        manager
+            .open(score(), true, Open, None, vec![], None)
+            .is_err()
+    );
     assert!(manager.handle(Request::ListSessions {}).is_err());
     assert!(manager.backend.calls.borrow().is_empty());
     manager.backend.fail_save.set(false);
@@ -526,4 +562,21 @@ fn public_requests_cannot_supply_launch_permissions_endpoints_or_force() {
     .unwrap();
     assert!(manager.handle(request).is_err());
     assert!(manager.backend.launches.borrow().is_empty());
+}
+
+#[test]
+fn saved_as_checks_identity_before_showing_the_new_or_reused_desktop() {
+    let mut manager = directory();
+    let mismatch = manager
+        .open(score(), true, Open, None, vec![], Some("replaced"))
+        .unwrap_err();
+    assert_eq!(mismatch.code, "project_mismatch");
+    assert_eq!(*manager.backend.calls.borrow(), [Action::Status]);
+    let opened = manager
+        .open(score(), true, Open, None, vec![], Some("created_project"))
+        .unwrap();
+    assert_eq!(opened["project_id"], "created_project");
+    assert_eq!(opened["desktop_pid"], 121);
+    assert_ne!(opened["desktop_pid"], opened["pid"]);
+    assert_eq!(opened["reused"], true);
 }

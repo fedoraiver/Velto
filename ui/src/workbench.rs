@@ -21,6 +21,26 @@ impl Studio {
             && doc.project.as_ref().is_some_and(|p| !p.id_persisted)
     }
 
+    fn save_blocker(&self, action: Action, doc: &Document) -> Option<&'static str> {
+        let package = &self.collection.package;
+        if self.draft.dirty {
+            Some("Save or discard the source draft first.")
+        } else if self.offline.is_some() || doc.error.is_some() || doc.project.is_none() {
+            Some("Connect to the engine and fix any project errors first.")
+        } else if !self.collection.has_package() {
+            Some("Open a project package before saving.")
+        } else if self.collection.pending {
+            Some("Wait for the current file operation to finish.")
+        } else if action == Save
+            && (package["draft"]["can_save"] == false
+                || (package["managed"] == true && package["draft"]["can_save"] != true))
+        {
+            Some("You do not have permission to save this workspace.")
+        } else {
+            None
+        }
+    }
+
     fn view_context(
         &self,
         ctx: &Context,
@@ -307,8 +327,23 @@ impl Studio {
                     json!({"op":"edit_clip","action":"add","revision":rev,"track":s.track.as_ref()?,"start":start,"length":length}),
                 );
             }
-            Collect => self.begin_collection(rev, Output::Folder),
-            Copy => self.begin_collection(rev, Output::Package),
+            Save | SaveAs | Copy => {
+                if let Some(reason) = self.save_blocker(action, doc) {
+                    self.fail(tr(self.settings.zh, reason));
+                } else if action == Save {
+                    return Some(json!({"op":"save_package","revision":rev}));
+                } else {
+                    self.begin_collection(
+                        doc,
+                        if action == SaveAs {
+                            Output::SaveAs
+                        } else {
+                            Output::Copy
+                        },
+                    );
+                }
+            }
+            Collect => self.begin_collection(doc, Output::Folder),
             New | Open | Export | ImportMidi | ExportMidi | SaveTemplate | NewFromTemplate
             | RecoverBackup => {
                 self.file_action = Some(action);
@@ -350,7 +385,7 @@ impl Studio {
     pub(super) fn header(&mut self, ui: &mut Ui, doc: &Document) -> Option<Action> {
         self.poll_project_open();
         let path = self.collection.project_path(doc);
-        let return_to_save = self.close_prompt(ui.ctx(), path, doc.revision);
+        let review_source = self.close_prompt(ui.ctx(), path, doc.revision);
         let caption = titlebar::Caption::new(
             doc,
             path,
@@ -363,19 +398,9 @@ impl Studio {
             Id::new("main_menus"),
             Layout::left_to_right(Align::Center),
         );
-        // The source draft must be applied before the package can include it.
-        // Reuse the normal save UI without submitting a write or closing the session.
-        let mut pending = bar.settings.then_some(Settings);
-        if return_to_save {
-            if self.draft.dirty {
-                pending = Some(Source);
-            } else if self.file_action.is_none()
-                && !self.collection.pending
-                && self.collection.has_package()
-            {
-                self.begin_collection(doc.revision, Output::Current);
-            }
-        }
+        let mut pending = review_source
+            .then_some(Source)
+            .or(bar.settings.then_some(Settings));
         if bar.compact {
             let title = tr(self.settings.zh, "Menu");
             widgets::menu(&mut menus, Control::new(&bar.theme, &title).quiet(), |ui| {
@@ -407,11 +432,12 @@ impl Studio {
                     New,
                     NewFromTemplate,
                     Open,
+                    Save,
+                    SaveAs,
                     Copy,
+                    SaveTemplate,
                     Collect,
                     RecoverBackup,
-                    SaveTemplate,
-                    PersistProjectId,
                     ImportMidi,
                     ExportMidi,
                     Export,
@@ -470,25 +496,25 @@ impl Studio {
             widgets::menu(ui, Control::new(&theme, &t(name)).quiet(), |ui| {
                 for &a in items {
                     let hint = self.extensions.hints.action(a);
+                    let blocker = match a {
+                        Save | SaveAs | Copy => self.save_blocker(a, doc),
+                        _ => None,
+                    };
                     let enabled = match a {
                         Undo | Redo => self.history_available(a),
                         CopyNotes | CutNotes | PasteNotes => self.note_view(a, doc).is_some(),
-                        PersistProjectId => self.can_persist_project_id(doc),
                         ClearMuteSolo => actions::clear_mute_solo(doc).is_some(),
-                        _ => true,
+                        _ => blocker.is_none(),
                     };
-                    if ui
-                        .add_enabled(enabled, Button::new(t(a.name())).shortcut_text(hint))
-                        .clicked()
-                    {
-                        pending = Some(a);
-                        ui.close();
+                    let mut item =
+                        ui.add_enabled(enabled, Button::new(t(a.name())).shortcut_text(hint));
+                    if let Some(reason) = blocker {
+                        item = item.on_disabled_hover_text(t(reason));
+                    } else if a == Save {
+                        item = item.on_hover_text(t("Save all pending changes in this workspace, including other editors’ changes."));
                     }
-                    if a == Collect
-                        && self.collection.has_package()
-                        && ui.button(t(Output::Current.title())).clicked()
-                    {
-                        self.begin_collection(doc.revision, Output::Current);
+                    if item.clicked() {
+                        pending = Some(a);
                         ui.close();
                     }
                 }
@@ -585,6 +611,7 @@ impl Studio {
     }
 
     pub(super) fn file_dialog(&mut self, ctx: &Context, doc: &Document) -> Option<Value> {
+        self.collection.staged = None;
         let a = self.file_action?;
         if a == Export {
             return self.export_dialog(ctx, doc);
@@ -814,6 +841,11 @@ impl Studio {
             });
         if !open || submitted || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.file_action = None;
+            if a == Collect {
+                return None;
+            }
+        } else if a == Collect {
+            self.collection.staged = request.clone();
         }
         request
     }

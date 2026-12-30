@@ -213,7 +213,7 @@ pub(crate) fn wheel(ctx: &Context, panel: &str, kind: Kind, hover: Option<Axis>)
                 return true;
             };
             let next = motion(op, kind, hover, delta);
-            result = Some(match (result, next) {
+            result = Some(match (result.take(), next) {
                 (None, value) => value,
                 (Some(Distance::Pan(a)), Distance::Pan(b)) => Distance::Pan(a + b),
                 (Some(Distance::Zoom(a)), Distance::Zoom(b)) => Distance::Zoom(a + b),

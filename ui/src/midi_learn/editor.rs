@@ -375,9 +375,7 @@ fn target(
                 ui.weak(t("One edit after 350 ms of inactivity."));
             });
             if !p.id_persisted {
-                ui.weak(t(
-                    "Use Save project ID to keep this target across restarts.",
-                ));
+                ui.weak(t("Save the project to keep this target across restarts."));
             }
             true
         }

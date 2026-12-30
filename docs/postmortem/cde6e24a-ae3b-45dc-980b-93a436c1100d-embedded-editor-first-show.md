@@ -20,6 +20,6 @@ The [session](../../engine/src/session/plugin_editor.rs) accepts an optional non
 
 Static review confirmed removal of the three early show calls. The [worker simulation](../../engine/src/plugins/host/ipc/tests.rs) `embedded_editor_waits_for_visible_placement_and_can_restore_before_it` checks hidden measurements, invalid and hidden placements, focus, explicit restoration and a second editor. The [session tests](../../engine/src/session/plugin_editor/tests.rs) prefixed `embedded_editor_` cover approval, stale cancellation, disconnection and a busy sibling.
 
-This review did not run those tests or verify the integrated bridge binary. First paint and foreground focus with real Windows plug-ins remain unverified.
+The embedded editor tests passed after integration. The native bridge binary was not exercised. First paint and foreground focus with real Windows plug-ins remain unverified.
 
 Related cases · [A Wrapper opens at the wrong client size](849dd341-9616-4ee2-840d-37d14e6305a9-wrapper-client-size.md) · [Refocusing a hidden editor leaves it invisible](7a11085d-114c-488e-9abe-ae00e5384986-hidden-editor-focus.md)

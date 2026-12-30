@@ -4,7 +4,7 @@ English | [中文](studio.zh.md)
 
 [Documentation](README.md) · [User guide](guide.md) · [Project home](../README.md)
 
-Follow the [quick start](../README.md) to open a copy of [Glass Tide](../assets/templates/Sketch.veltopack). In a managed session, check the active workspace before editing. In a shared workspace, other editors can see your edits before you save. **File → Save current package** can write everyone's pending changes in that workspace to the shared `.veltopack`. In a direct fixed-port session this saves the working copy shared by all clients. The shortcuts below assume the default key bindings.
+Follow the [quick start](../README.md) to open a copy of [Glass Tide](../assets/templates/Sketch.veltopack). In a managed session, check the active workspace before editing. Other editors in a shared workspace can see your changes before you save. **File → Save** writes everyone’s pending changes in that workspace to the shared `.veltopack`. In a direct fixed-port session it saves the working copy shared by all clients. The shortcuts below assume the Velto factory bindings.
 
 To start with a different project on Windows, double-click `target/use/velto-gui.exe`. Choose **New project**, **Open project** or one of up to ten **Recent projects**. The list combines successful selections on this computer with recent packages from the default settings. A recent entry never creates a missing file or grants access to its external media. If the Manager cannot open the project, retry or choose another file.
 
@@ -32,7 +32,9 @@ Click **TAP** in Transport to open **Tap tempo**. The opening click does not cou
 
 Click the signature beside BPM. Choose **Initial meter** or **From bar** and set the numerator and denominator. For 7/8, enter `2+2+3` in **Groups**. Leave **Accents** blank to follow those groups or enter your own grouping. **Apply time map** saves the change. Use **Time map** to edit several changes together or remove a change.
 
-In Arrangement, click a track header to select that track. **M** toggles mute and **S** toggles solo. Turning one on clears the other on that track, including in the Mixer. Turning one off leaves the other off. Several tracks can solo together. Hover over the header to read the full name and gain when space is tight. Drag the vertical divider beside the timeline grid to resize all track headers together. With the default bindings, double-click it to restore automatic width. Velto saves the width with the layout.
+In Arrangement, click a track header to select the track. Hover over the header to read the full name and gain when space is tight. Drag the vertical divider beside the timeline grid to resize all track headers together. With the default bindings, double-click it to restore automatic width. Velto saves the width with the layout.
+
+In Arrangement and Mixer, click **M** to mute a track or **S** to solo it. Turning one on clears the other on that track. Turning one off leaves both off. Several tracks can solo together. Clips muted or excluded by solo appear dim. To clear both states across the project in one undo step, click **Clear M/S** above the track headers (**M/S** when narrow) or choose **Edit → Clear all mute and solo**.
 
 Drag a header to preview the new order. Neighboring rows slide aside as you cross an insertion point. Clips, highlights and routing ports move with their tracks. Dragging keeps the current track, clip, note and range selections. Press Esc or release outside the track area to cancel. Release at a new position to reorder in one undo step without changing the track’s output. As with other project edits, the new revision clears the Arrangement range.
 
@@ -40,7 +42,7 @@ At low zoom, dense clips combine overlapping note marks of the same pitch in the
 
 ## Manage workspace changes and close the project
 
-A dot beside the minimize button means this window has unapplied **Source** text or your working copy has unsaved changes. Hover over the dot for **Unsaved changes**. The system window title also ends in `*`.
+The center of the title bar shows the project name followed by the package filename when it differs and there’s room. Hover over the title to check the full path. A dot to the right of the text means this window has unapplied **Source** text or the working copy has unsaved changes. Hover over the dot for **Unsaved changes**. The system window title also ends in `*`.
 
 ### Keep, discard or submit a draft
 
@@ -55,7 +57,7 @@ Apply local Source edits with **Save project** first. Choose **Refresh** and com
 
 To review a submission, open **Collaboration → Proposals → Review proposal**. Check the author, proposal version, saved revision and **Project diff**. An author can update or withdraw a pending draft proposal. If the version changes, read the new diff before deciding. **Accept proposal** publishes only the reviewed changes. **Reject proposal** leaves the package unchanged. An authorized reviewer can still reject an outdated proposal.
 
-Drag the title area of any Velto window or dialog, including **Open project** and **Save current package**, to move it. Modal dialogs keep blocking the underlying controls while you move them. System file pickers and plug-in editors use their own window controls.
+Drag the title area of any Velto window or dialog, including **Open project** and **Save As…**, to move it. Modal dialogs keep blocking the underlying controls while you move them. System file pickers and plug-in editors use their own window controls.
 
 ### Close a managed project
 
@@ -63,7 +65,7 @@ In a shared workspace, **Keep shared workspace and close** lets collaborators co
 
 In an independent workspace, if **Close project?** reports local Source edits, choose **Review source** or **Apply to my draft** before keeping or committing. If the starting revision changed, copy your text before reloading and merging. **Discard my draft and local Source edits** drops both.
 
-Choose **Commit to project** to publish the workspace changes, **Keep my draft** to resume later or **Discard my draft** to abandon the changes. Owners have save permission by default. Editors need an explicit `save` grant. **Stay open** returns to the editor and cannot cancel a request already sent to the engine. After a conflict, check your draft before retrying. If disconnected, reconnect first.
+Choose **Commit to project** to publish the workspace changes, **Keep my draft** to resume later or **Discard my draft** to abandon the changes. **Stay open** returns to the editor and cannot cancel a request already sent to the engine. After a conflict, check your draft before retrying. If disconnected, reconnect first.
 
 ### Review workspace history and Git snapshots
 
@@ -91,7 +93,7 @@ Git limits apply only to repositories without remotes. Under **History storage**
 
 Velto records unsaved workspace edits in a write-ahead log (WAL) and takes periodic snapshots. Draft recovery is independent of the undo limits. For example, setting `persisted_steps` to `0` still allows draft recovery. Check the recovered contents before saving.
 
-Only the verified desktop can respond to the **Recover an earlier workspace?** prompt. The workspace may include other people's changes. **Restore to my draft** leaves the saved package untouched. If Velto cannot verify the original package version, the recovered draft is isolated. You cannot commit it to the original or submit it for review. Choose **File → Save copy** and a new package path to save it as a project.
+Only the verified desktop can respond to the **Recover an earlier workspace?** prompt. The workspace may include other people's changes. **Restore to my draft** leaves the saved package untouched. If Velto cannot verify the original package version, the recovered draft is isolated. You cannot commit it to the original or submit it for review. Choose **File → Save a copy…** and a new package path to save it as a project.
 
 Choose **Back up the workspace and open the saved version** to preserve a separate backup and continue from the saved package. If restoration is unavailable, you can still take this option or cancel.
 
@@ -104,7 +106,7 @@ Open **View → Manage panels**. Select **New panel** to start empty, or select 
 3. For a script button, select an action installed through the [trusted manifest](automation.md). Adjust its arguments and optionally enter a `when` condition and **Panel shortcut** such as `ctrl+k ctrl+j`. The shortcut works while the panel has focus. The action's own condition still applies. A missing action, invalid arguments or a false condition disables the button. Loading a panel never authorizes a script.
 4. Add a **Fader** for tempo or master gain, a **Switch** for Loop or Metronome, or **Read-only status** for the selected track, beat or another context value. Select a numbered control to change its label, size, text color or order. Leave **Text color** off to follow the theme.
 5. Choose **Track parameter** to bind a Number, Knob or Fader to track gain or pan, or a Switch to mute or solo. Controls read and write base values by track ID in the current project. A missing ID shows **Unavailable** and preserves your binding.
-6. Choose **+ Plug-in parameter → Choose parameter**. Expand a placed device and pick a field. The control follows the [offline adapter](adapters.md) across track moves, undo and edits by other clients. It saves the project ID, address, class and parameter source. If the project ID is temporary, persist it before saving a layout you want to reuse after restarting. A missing device or changed source shows **Unavailable**. A read-only field stays disabled.
+6. Choose **+ Plug-in parameter → Choose parameter**. Expand a placed device and pick a field. The control follows the [offline adapter](adapters.md) across track moves, undo and edits by other clients. It saves the project ID, address, class and parameter source. If the project ID is temporary, choose **File → Save** to keep the ID across restarts. A missing device or changed source shows **Unavailable**. A read-only field stays disabled.
 
 **Visible** hides or shows a panel. Turn off **Enabled** to remove it from **View** and prevent it from reopening in this workspace. You can disable all built-in panels. Double-click a custom tab to detach it and turn on **Always on top** in that window. The desktop saves the arrangement, window positions, sizes and individual pin settings locally for the next launch.
 
@@ -134,23 +136,33 @@ Desktop **Undo** and **Redo** follow the order of project edits and changes to g
 
 The desktop keeps up to 20 grid and snap changes locally. These steps leave the project revision and engine history untouched. A new grid choice cuts off redo on this desktop only. Switching projects or sessions, disconnecting or loading a conflicting grid setting clears the local steps.
 
+## Navigate a view
+
+Point at a canvas to scroll with the wheel, scroll horizontally with **Shift+wheel** or pan by dragging with the middle button. For keyboard commands, focus the panel first. Press **Ctrl+=** to zoom in, **Ctrl+−** to zoom out or **Ctrl+0** to reset the scale. Press **F** to fit the content. You can zoom out past **Fit** to leave space around it without adding beats, rows or steps. In Arrangement or Piano roll, choose **Tools → Zoom to selection** to frame a clip, notes or a range.
+
+- **Arrangement, Piano roll, Steps and Curves.** Use **Ctrl+wheel** for time or step columns and **Ctrl+Shift+wheel** for tracks, pitches or curve values. **Ctrl+Alt+wheel** or a pinch zooms both axes around the pointer. Drag the middle of a scrollbar thumb to pan. Drag either end to zoom while keeping the opposite end fixed, or roll the wheel over the bar to zoom that axis. Double-click an end to reset that axis.
+- **Mixer and Module network.** Zoom keeps the proportions of the nodes and cables. Use the **−** and **+** controls in the lower right or click the percentage to reset.
+- **Source → Raw source.** **Ctrl+wheel** scales only the editor font, including highlighted syntax. The readable view and interface scale stay unchanged.
+
+In **Settings → Input → Mouse → Zoom and pan gestures**, expand **Effective gestures** and choose a panel to check its bindings. Presets share these gestures. **Clear gestures** leaves the list empty until you add bindings or choose **Reset gestures**. Customize shortcuts separately in **Keyboard & Layers**. Each preset keeps its own shortcuts and conditions, including your changes and removals.
+
 ## Edit a clip and play it back
 
 1. In **Arrangement**, click the first clip, `Ripple`, on **Glass Keys**. **Browser** also lets you select tracks and clips, or jump to a section by name.
-2. Click the ruler to seek. Drag along it to set the loop range, or right-click **Loop** in Transport (also in **More controls**) and edit **From** and **To** in beats. With a clip selected, choose **Use clip** to set the range to that clip. Setting the range leaves the loop switch unchanged. Click **Loop** or press **L** to toggle looping. Press **Space** for play or pause, **Home** to stop and rewind, and **M** for the metronome.
-3. In **Transport**, choose **Grid**. Values are in beats, so **1/4** divides each beat into four steps. Hold Shift while dragging to bypass snapping. Use the wheel to scroll, Shift+wheel to scroll horizontally, Ctrl+wheel to zoom under the pointer, or drag with the middle button to pan. Press **F** to fit the timelines.
+2. Click the Arrangement ruler to seek. Drag along it to set the loop range using the current snap mode, or right-click **Loop** in Transport (also in **More controls**) and edit **From** and **To** in beats. With a clip selected, choose **Use clip** to set the range to that clip. Setting the range leaves the loop switch unchanged. Click **Loop** or press **L** to toggle looping. Press **Space** for play or pause, **Home** to stop and rewind, and **M** for the metronome.
+3. In **Transport**, choose **Grid**. Values are in beats, so **1/4** divides each beat into four steps. Hold Shift while dragging to bypass snapping.
 4. Press **2** for Draw. In **Piano roll** (F2), click an empty cell to insert a note, or drag across cells to choose its length. Drag a note to move it and drag its right edge to change its length. In the velocity lane, drag from empty space to enclose the tips of several stems. Drag one of those stems vertically to adjust the group. Release to commit one undo step.
    Drag the top edge of **Velocity** to resize the lane. Double-click the edge to restore automatic sizing. Click the **Velocity** label to collapse the lane or reopen it at its previous height. If the label is missing, make the panel taller and check **Settings → Appearance → Sizing**.
-5. Press **1** for Select. Drag a rectangle through several notes, Shift-click to toggle individual notes, or double-click a piano key to select all notes of that pitch with the default mouse bindings. **Q** quantizes selected starts to the current grid. With no notes selected it quantizes the entire clip. **3** selects Erase.
+5. Press **1** for Select. Drag a rectangle through several notes, Shift-click to toggle individual notes, or double-click a piano key to select all notes of that pitch with the default mouse bindings. **Q** quantizes selected starts to the current grid. To quantize the whole clip, show all pitches and press **Ctrl+A** in Piano roll before **Q**. **3** selects Erase.
 6. With the default bindings, **Ctrl+Z** undoes a change and **Ctrl+Shift+Z** or **Ctrl+Y** redoes it. You can rebind or remove either redo shortcut independently. Existing saved bindings stay unchanged. A drag previews locally and commits once on release. In a direct session any connected client can undo the last project edit. In a managed session undo and redo follow workspace order within your current permissions. If another editor changed pan after you moved a note in the shared workspace, the next project undo reverses the pan adjustment. Save separately to publish the result.
 
 **Check what changed.** After a project undo or redo, the notification and **Messages** describe the confirmed edit, including targets or beats when available. When you undo or redo a local grid or snap change, the message shows the old and new values once the saved settings match. If saving fails, Velto restores the saved grid and clears those local steps. When the undo stack is empty, each press of your configured Undo shortcut shows **No history available.** in a bubble and adds it to **Messages**. Repeated replies to the same request are suppressed.
 
-**Clear a selection or reset the loop.** With the default bindings, double-click the Arrangement ruler or choose **Deselect clip** in its context menu. This deselects a clip on the current track or clears a valid marquee from the current revision. The track stays selected and the loop range stays in place. You can rebind the gesture in mouse settings. The band on the ruler marks the loop range. With only that range, **Deselect clip** is disabled. Choose **Reset loop range** on the ruler or **Entire song** in the Loop menu to restore the full song without changing the selection or loop switch. Reset has no factory shortcut.
+**Reset the loop or clear the selection.** The band on the Arrangement ruler shows the loop range. Double-click the ruler to reset the range to the whole song without seeking, changing the selection or switching looping on or off. **Reset loop range** in the ruler menu and **Entire song** in the Loop menu do the same. To clear a selected clip or the current Arrangement range and keep the track and loop, right-click the ruler and choose **Deselect clip**. A loop range alone leaves that command disabled. You can bind the two ruler actions separately.
 
-In the piano roll, point at a note to target it for a bound action such as Copy or Delete, or drag to move it. Hovering leaves the note's appearance unchanged and moving away releases the target. Drag a marquee around several notes to highlight them. Passing over other notes preserves that selection and bulk actions still apply to the group.
+**Target notes in Piano roll.** With no selection, point at a note to target it for Copy or Delete. Moving away releases the target. Hovering, clicking a note or dragging it alone leaves no selection highlight. Drag a box or use **Ctrl+A** to highlight notes and their velocity stems. Moving over another note keeps the group selected. With **Select**, a plain click in an empty cell first clears selected notes without seeking or drawing, even if the preset normally draws on one click.
 
-With the default bindings, select notes and press **Ctrl+X** to move a phrase. Use **Ctrl+C** to leave the originals in place. Open the target MIDI clip and choose the **Select** tool. Click empty space in the piano roll to position the playhead, then press **Ctrl+V**. A time selection places the first note at its start. Leave room for the entire phrase. The **Edit** menu and the piano roll context menu offer the same actions. The [note clipboard](guide.md) stays inside Velto, including in detached windows.
+With the default bindings, select notes and press **Ctrl+X** to move a phrase. Use **Ctrl+C** to leave the originals in place. Open the target MIDI clip and choose the **Select** tool. Once the selection is clear, click empty space to position the playhead and press **Ctrl+V**. To paste at the start of a time selection, keep the range and paste directly. Leave room for the entire phrase. The **Edit** menu and the piano roll context menu offer the same actions. The [note clipboard](guide.md) stays inside Velto, including in detached windows.
 
 Press a piano key to audition the selected clip's track instrument, including an authorized instrument plug-in. Slide across the keys to change pitch. Releasing the pointer, leaving the keys, changing tracks or losing window focus ends the note. Every key uses velocity 100 across its width. Turn on **Settings → Input → Mouse → Audition note edits** to hear notes at their own velocity while drawing, moving, resizing or editing them. Auditions stay out of the project, undo history and MIDI takes.
 
@@ -170,24 +182,32 @@ Right-click the piano roll and open **Piano roll scale**, or go to **Settings �
 | --- | --- |
 | Arrangement | **Ctrl+T** adds a track. Draw in an empty lane to add a clip, or double-click empty space with Select. Drag a clip across tracks to move it, Ctrl-drag to copy, or drag its right edge to resize on the beat grid. Right-click inside a clip to split it or trim either end at the snapped position. Hold Shift to bypass snapping with the default gestures. |
 | Curves → Track points | Click a track name in Mixer. Under **Automation** in the Mixer toolbar, choose **Gain curve** or **Pan curve** to focus Curves, even when detached. If the buttons are disabled, enable Curves in **View → Manage panels**. You can edit track points without creating a shared curve. Use **Add point at playhead** or the configured `automation.add_point` gesture. Select a point to edit its beat, value or interpolation (linear or hold), or delete it. **Read** shows the effective value and source. In shaded regions a shared curve takes priority. Open **Shared curves** to edit that layer. **Write** changes only the track points. Release the fader to commit one undo step with up to 64 sampled beat positions. |
-| Inspector | Edit the selected track's name, color and sound, or duplicate or delete the track. Adjust a MIDI clip’s start, length in bars or beats and transposition. Select a note in Piano roll to edit pitch, velocity, start or length. |
-| Mixer → Sends and inserts | Open this on the source strip and check the track name and ID. Under **Add send**, choose a track for a parallel mix or an insert for a sidechain. Adjust the level and choose pre-fader, post-fader or an available auxiliary output. Use **Add insert** for an empty slot. Set latency in frames and move empty slots with **Earlier** or **Later**. See the [guide](guide.md) for delay compensation. |
+| Inspector | Edit the selected track's name, color and sound, or duplicate or delete the track. Adjust a MIDI clip’s start, length in bars or beats and transposition. Box-select a note in Piano roll to edit pitch, velocity, start or length. |
+| Mixer → Sends and inserts | Open this on the source node and check the track name and ID. Under **Add send**, choose a track for a parallel mix or an insert for a sidechain. Adjust the level and choose pre-fader, post-fader or an available auxiliary output. Use **Add insert** for an empty slot. Set latency in frames and move empty slots with **Earlier** or **Later**. See the [guide](guide.md) for delay compensation. |
 | Steps (F4) | Choose a project bar covered by the clip, steps per beat and lowest MIDI key for the 12 rows. The first and last pages stop at the clip edges. Click a pad to add or remove a note. Right-click for an accent. Drag horizontally from an empty pad to fill gaps or from an occupied pad to clear on-grid notes in that row. Release to commit one undo step. A dot marks an off-grid onset that toggling the pad preserves. |
-| Mixer (F3) | **M** mutes a track and **S** solos it. Drag the pan knob or gain fader. Double-click either to reset it to zero. Route a track to another track or the master output. The master fader affects playback and files exported through the master. |
+| Mixer (F3) | Drag a track, bus or Master by its title. Expand the node and zoom in to reach the controls. Drag the pan knob or gain fader. Double-click either to reset it to zero. The master fader affects playback and files exported through the master. |
 | Source (F5) | The default **Readable view** lists devices in track and slot order, including bypass status and shared parts. It uses the last valid project and cached names, without scanning or loading plug-ins. Use **Device source** on a device row to jump to its declaration. When the local name is missing or ambiguous, a valid adjacent comment can supply a name alongside a warning. Open **Technical details** to copy identifiers or jump to a saved state. **Add plug-in comment** requires a clean draft, a ready catalog, a matching pinned device and no valid comment yet. |
 | Actions (F6) | Choose an engine operation, edit its JSON arguments and click **Run**. **Load current values** replaces the arguments with a fresh template. The other columns show the schema and response. |
 
-Choose a track’s main output in its Arrangement header or Mixer strip. Mixer always shows routing ports and starts in **Main output** mode. When you scroll vertically, the ports and output selectors stay at the bottom. In a short panel only the ports stay there, so scroll past the fader to find the selector. In Arrangement, turn on **Routing** to show its ports. Each panel has its own mode menu (**▼**).
+### Select across tracks
 
-In the Mixer toolbar, choose **Add bus**. In a narrow Mixer, open **…** for this command and the automation controls. In **Main output** mode, drag the output of **Low Kick** to the highlighted input on **Bus**. Repeat for **Soft Hats**, then select **Bus** to see both incoming lines. Release over blank space or press Esc to cancel. Self-connections and feedback loops are unavailable. Each completed connection takes one undo step.
+With **Select**, drag from an empty part of a lane or start below the last track and drag up into the tracks. You can also Alt-drag from inside a clip. Dragging entirely below the tracks selects nothing. In both Arrangement and Piano roll, the edges of the box follow the pointer in either direction without snapping, even within a single grid step. Drawing and moving still use the snap mode.
 
-In the routing menu, choose **Parallel send** to keep the main output and add a second path. Drag between square ports or click the output port for the send menu. New sends start at 0 dB after the fader. Change the level or tap there or in **Mixer → Sends and inserts**. The port menu leaves auxiliary returns read-only.
-
-For **Sidechain**, drag between diamond ports to feed an effect. Select the insert and auxiliary input when there is more than one choice. A running VST3 effect can expose up to three auxiliary inputs. **Offline input** marks a proposed connection whose actual bus layout is unknown. Empty inserts allow input 1 only. Known instruments, shared instruments, VST2 and CLAP devices do not appear as sidechain targets.
-
-With **Select**, drag from empty space in Arrangement across lanes or Alt-drag from inside a clip. The rectangle selects notes that overlap the highlighted beats on those tracks. Delete and transpose affect the complete notes, including sustained notes that cross an edge. Duplication shifts them by the range width within each original clip. A change that would exceed any clip boundary fails for the entire selection. Each edit takes one undo step. The arrangement range clears on a new project revision.
+In Arrangement, the rectangle selects notes that overlap the highlighted beats on the enclosed tracks. Delete and transpose affect the complete notes, including sustained notes that cross an edge. Duplication shifts them by the range width within each original clip. A change that would exceed any clip boundary fails for the entire selection. Each edit takes one undo step. The arrangement range clears on a new project revision.
 
 In the arrangement or piano roll, **Ctrl+D** duplicates the selection, **Delete** removes it and the up and down arrows transpose by semitones. The piano roll follows selected notes by ID when edits change their order. Deleted notes drop out of the selection.
+
+### Connect tracks and build a chain
+
+In **Mixer**, drag a box from empty space, then drag a selected title to move several nodes together. Positions and collapsed states stay in the desktop layout for this project. Moving nodes leaves track order, wiring and project history unchanged. Use **Fit all** to find a missing node.
+
+Choose **Add bus** (under **…** when narrow). Drag the round output of **Low Kick** to the bus’s round input to change its main output. Drag the square **+** on **Soft Hats** to the same input for a parallel send, or to a diamond insert input for a sidechain. Both sends keep the main output and start at 0 dB post-fader. Click a send cable to adjust it. Release over blank space to cancel a connection. Feedback paths are blocked. Each accepted wiring change takes one undo step.
+
+If a diamond offers several inputs, choose the insert and bus. VST2 and VST3 can expose up to three sidechain inputs. On a four-input VST2 device, channels 1–2 receive the main signal and 3–4 receive sidechain 1. **Offline input** reserves a route without confirming the [plug-in’s layout](plugin-host.md). Empty inserts offer only input 1. The canvas excludes CLAP devices, shared instruments and identified VST3 instruments as sidechain targets. Changing active buses stops the affected group. Start it again to approve the new wiring.
+
+In Arrangement, right-click the ruler to show **Routing** and choose **Main output**, **Parallel send** or **Sidechain**. Mixer shows all three types of cable together.
+
+Open **Mixer → Chains** (**FX** when narrow) to edit a track’s [module network](mixer-network.md). With no cable selected, choose **Add in series** to append an effect. Select a connected effect and choose **Add in parallel** to create a branch. Use **Preview changes** to check the tracks, inserts and sends. **Apply** submits the draft as one project edit.
 
 ### Edit a Source draft
 
@@ -195,7 +215,7 @@ In **Source → Raw source**, hover over a keyword to see its syntax or over an 
 
 After you pause typing, click the first reported error to select its location. For drafts over 256 KiB, highlighting, hover help, completion and live diagnostics pause. Use **Validate** to check the draft manually. Set colors for keywords, identifiers, numbers and pitches, quoted text and comments in **Settings → Appearance → Source syntax**.
 
-**Save project** applies the text at its starting revision. In a managed session this updates the active workspace. Other participants sharing that workspace can now see the edit. With save permission, use **File → Save current package** to publish. If the revision changed, copy your edits before discarding the local text and merging into the new version.
+**Save project** applies the text at its starting revision. In a managed session this updates the active workspace. Other participants sharing that workspace can now see the edit. Use **File → Save** separately to write the package. If the revision changed, copy your edits before discarding the local text and merging into the new version.
 
 ## Add or replace an instrument or effect
 
@@ -207,12 +227,18 @@ In Browser and the plug-in picker, expand the arrow beside a format count to see
 
 To link matching versions yourself, open **Settings → Plug-ins → Group plug-in formats**. Check the product, vendor and role, select one class per format for at least two formats, then click **Link selected formats**. **Remove mapping** removes a manual link. Grouping changes new choices only. Existing devices retain their format.
 
-- **Instrument.** Choose a source track with no media clips or incoming audio. In the Arrangement track header, click **Instrument** beside **M** and **S** and choose a plug-in, or drag an instrument from Browser onto that button. It goes before the effects. To replace an instrument, click its name or drop another instrument on it.
+- **Instrument.** Choose a source track with no media clips or incoming audio. In the Arrangement track header, click **Instrument** beside **M** and **S** and choose a plug-in, or drag an instrument from Browser onto that button. It goes before the effects. To replace an instrument, click its name or drop another instrument on it. Once a running VST2 instrument reports an audio input, you can add media or route audio to it.
 - **Effect.** In Mixer, choose a plug-in under **Add effect** on the track’s channel or drop an effect there to append it. Click an effect’s name or drop another effect on it to replace it. Open the numbered menu for **Bypass** or **Remove effect…**. Removal also deletes the insert. Disconnect its sidechains and auxiliary sends in **Mixer → Sends and inserts** first.
 - **Double-click in Browser** to place an instrument or append an effect on the selected track. You cannot drag entries under **Unknown plug-in type**. Double-click one, choose **Place as instrument** or **Append as effect** and confirm the choice. You can also choose an unknown type from either slot menu.
 - **Check the first insert** if its type is unknown. To keep it as an effect, choose **Insert instrument before it** when adding an instrument. To manage it in Mixer, open **1?** and choose **Treat as effect**.
 
-Before confirming a replacement from the catalog in Browser, a track header, Mixer or Inspector, check the track and instance ID. The new instance keeps the slot and routing but starts without the old state or key map. Each placement takes one [undo step](plugin-history.md). With the factory mouse bindings, double-clicking an occupied instrument or effect button or the device name in Inspector sends a request to open or focus its [plug-in editor](plugin-wrapper.md). This gesture follows the active `plugin.open_editor` binding.
+Before confirming a replacement from the catalog in Browser, a track header, Mixer or Inspector, check the track and instance ID. The new instance keeps the slot and routing but starts without the old state or key map. Each placement takes one [undo step](plugin-history.md).
+
+**Only start plug-ins you trust.** On Windows x64, double-click an occupied instrument or effect button or a device name in Inspector to open or focus its [plug-in wrapper](plugin-wrapper.md). This factory `plugin.open_editor` gesture can start a stopped device. By default, placing a plug-in with a verified fingerprint from the local catalog requests startup and opens its editor. Change these options in **Settings → Plug-ins**.
+
+Drag the loading window by its title to position the floating wrapper. Closing it cancels only the opening request. Placement and background startup can still finish. In a floating **Native** view, drag a corner to change the requested zoom or an edge to resize the viewport. VST2 controls its own editor size.
+
+For VST2, CLAP and edits a VST3 plug-in does not report, use **Presets → Save plug-in state** when supported. Check that the new state appears in [project history](plugin-history.md) before stopping the host. Save the package separately.
 
 In **Inspector → Plug-in devices**, choose **Add plug-in**. For catalog entries, an instrument goes first on an eligible source track and a new effect goes last. If an instrument already occupies the first slot, review the proposed replacement. For an unknown type, choose **Use as instrument** or **Use as effect**. **Use placeholder** creates an offline entry without starting a plug-in.
 
@@ -244,7 +270,7 @@ When the clip parameter list includes **Pitch**, **Stretch ratio** or **Warp anc
 
 ## Draw and edit shared curves
 
-Open **View → Curves**, or use **Curves** at the left of the ruler in Arrangement or Piano roll. The embedded lanes follow the timeline above them. Piano roll adds the clip start so both editors show project beats. The separate panel has its own **Zoom → Fit instance**. It supports the same docking, pinning and saved layouts as the other panels.
+Open **View → Curves** for a separate panel with its own **Zoom → Fit instance**, docking, pinning and saved layouts. To show embedded lanes, right-click the Arrangement ruler and choose **Curves**, or click **Curves** to the left of the Piano roll ruler. Embedded lanes follow the timeline above them. Piano roll adds the clip start so both editors show project beats.
 
 1. Choose **+ Target**, a track and a parameter. Set the start and duration in project beats. **New source** creates a shape and binds it in one step. Choose an existing source to link another target. **Binding** changes the mapping or placement. Reverse the two native endpoints to invert a mapping. **Edit → Make independent** copies the source for this instance.
 2. Check the instances to display under **Lanes**. Click a name to focus it. **Overlay** stacks the shapes on one normalized scale. **Focused only** edits one source. **Edit together** draws into the checked sources with each target's own mapping. Linked instances share one edit, using the focused mapping first.
@@ -283,13 +309,21 @@ Open **View → Resource Manager**. You can dock, split, detach or pin it like o
 
 ## Manage files and preferences
 
-- **File** lets you create or open `.veltopack` files, revisit recent projects and save copies. New projects open in separate sessions. Opening an active project focuses its session. Relative paths start beside the current package.
-- To share a project with its media, choose **File → Save copy** and **Direct copy**. Preview the files, including unused and protected versions, then choose **Create package**. **File → Collect project** exports a folder for inspection and archiving. Open the `.veltopack` in Velto. See the [package guide](project-packages.md) for permissions and limits.
-- Choose **File → Save project ID** to keep a project's temporary ID across restarts and file moves. This adds one undo step. The command is available for a valid project with no saved ID and no unsaved Source draft. New projects and copies get their own IDs automatically.
-- Choose **File → Save as template** to save a snapshot. Choose **File → New from template**, select a name, enter an unused `.veltopack` path and click **Create project**. Template and backup snapshots omit media bytes. For projects with active or retained media, use **Save copy**.
-- After a crash, choose **File → Recover backup** to [save a recovered copy](guide.md) under a new name. The current project stays open. Change the interval and number of copies in **Settings → General → Automatic backups**, then click **Apply backup settings**.
-- **Import MIDI** replaces the current arrangement and can be undone. **Export MIDI** writes note data.
+Use **File** to create or open a `.veltopack` or revisit recent projects. New projects open in separate sessions. Opening an active project focuses its session. Relative paths start beside the current package.
 
+Before saving, apply or discard any local **Source** draft. To use the shortcuts, move focus out of text fields and the terminal.
+
+| File command | What happens |
+| --- | --- |
+| **Save** (**Ctrl+S**) | Writes the entire active workspace directly to the original package. Managed sessions require `edit` and `save`. Owners have save permission by default. Editors need an explicit `save` grant. The first successful save makes a temporary project ID permanent, even with no other changes. Saving preserves undo and redo without adding a step. |
+| **Save As…** (**Ctrl+Shift+S**) | Choose an unused `.veltopack` path, click **Preview**, then **Save and open**. Velto creates an independent project with a new ID and empty history, opens it in a separate window and brings it to the front. The original stays open with its pending changes. |
+| **Save a copy…** (no factory shortcut) | Choose a new path, click **Preview**, then **Save a copy**. The copy also gets a new ID and empty history. You stay in the original project. |
+
+Check **Messages** for confirmation. If a save fails, review the error before retrying. If the package was created but Velto could not confirm opening or focusing the new window, check **Settings → Sessions** first. The original window still edits the original package.
+
+- To share media with either new package, choose **Direct copy** and review the files, including unused and protected versions. **File → Collect project** exports a folder for inspection and archiving. Open the `.veltopack` in Velto. See the [package guide](project-packages.md) for permissions and limits.
+- Choose **File → Save as template** to save a snapshot. Choose **File → New from template**, select a name, enter an unused `.veltopack` path and click **Create project**. Template and backup snapshots omit media bytes. For projects with active or retained media, use **Save a copy…**.
+- After a crash, choose **File → Recover backup** to [save a recovered copy](guide.md) under a new name. The current project stays open. Change the interval and number of copies in **Settings → General → Automatic backups**, then click **Apply backup settings**.
 - In **Import MIDI**, choose **Add controls only** to add curves at the playhead on the selected track. **Replace arrangement** imports notes, controls and timing together. Either edit takes one undo. **Export MIDI** writes all three.
 - **Export audio** opens the [export queue](guide.md). Choose the full mix or select tracks and buses. Set the [format and bit depth](export-formats.md), sample rate, folder, names, beat range and signal path, then click **Add to queue**. Reopen this window to check paths and progress, cancel a job or retry a failure under a new name.
 - Open **Settings → Appearance** to customize the theme.
@@ -314,7 +348,7 @@ Changes preview immediately and save with the desktop. **Graphite**, **Paper** a
 2. In **Type**, change the base font size or set individual sizes for titles, parameters, values, units, timecodes and icons. Values default to monospace. The desktop uses an installed Chinese font for characters missing from its bundled fonts.
 3. In **Sizing**, adjust spacing, corners, stroke width, shadow blur, track and key heights, the velocity lane and mixer dimensions. Sizes are in logical points before interface zoom.
 4. In **Canvas**, choose the grid detail and adjust gaps between clips, notes, pads and mixer channels. Set the velocity lane height, stem width and pad height. Dense grid lines disappear as you zoom out. Ruler labels and snapping stay independent of grid visibility. Embedded curve lanes follow the timeline above them. **Drag guides and values** controls feedback such as the selection count, track positions during reordering, velocity and curve values. A shaded band marks the span of a curve stroke.
-5. In **States**, edit hover, pressed, selected, focus and error colors or disabled opacity. In **Components**, customize controls, tabs or the timecode. Check a property to override it or edit its swatch or slider directly. Uncheck it to follow the theme again.
+5. In **States**, edit hover, pressed, selected, focus and error colors or disabled opacity. **Mute** and **Solo** set the active colors in both Arrangement and Mixer. In **Components**, customize controls, tabs or the timecode. Check a property to override it or edit its swatch or slider directly. Uncheck it to follow the theme again.
 6. In **Panels**, select a built-in or custom panel. Its text and corner overrides take precedence over component values inside that panel. The same settings follow the panel when detached. **Reset panel style** clears only the selected panel's overrides.
 
 The compact **Cursors** toolbar has 11 thin-line shapes. New settings default to 18 logical points. Existing sizes and custom designs are preserved. Set the size (16–48 logical points), opacity (20–100%) and optional color. Clear **Cursor color** to follow the text color. Hover over a sample to try it and click to edit it. In **Edit cursor shape**, click the grid to set the hotspot, the point that lands on the target. Drag to add a line. Check **Replace shape on next drag** to start a new design. **Reset this cursor** restores its shape and hotspot. **Reset cursors** restores the whole set.

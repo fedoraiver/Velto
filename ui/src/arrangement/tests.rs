@@ -362,7 +362,7 @@ fn velocity_divider_previews_then_restores_the_saved_height_without_editing_note
     let has_footer = |h: &Harness, height: f32| {
         h.rectangles.iter().any(|(r, color)| {
             *color == h.theme.bg
-                && (r.bottom() - (bottom - height)).abs() < 0.1
+                && (r.bottom() - (bottom - height - crate::zoom::BAR - 4.)).abs() < 0.1
                 && r.width() > h.viewport.width() * 0.8
         })
     };
@@ -599,6 +599,33 @@ fn arrangement_marquee_publishes_exact_ids_and_submits_one_transaction() {
     h.doc.revision += 1;
     assert!(h.canvas.delete(&h.doc, &h.status).is_none());
     assert!(h.canvas.context(&h.doc, &h.status)["range"].is_null());
+}
+
+#[test]
+fn clear_mute_solo_preserves_the_marquee_only_for_unchanged_occurrences() {
+    let mut h = Harness::new(false);
+    h.doc.project.as_mut().unwrap().tracks[0].mute = true;
+    let a = h.point(3.75, 50.);
+    let b = h.point(5., 113.);
+    assert!(h.button(a, true).is_none());
+    assert!(h.frame(vec![Event::PointerMoved(b)]).is_none());
+    assert!(h.button(b, false).is_none());
+    let mut next = h.doc.clone();
+    next.revision += 1;
+    next.project.as_mut().unwrap().tracks[0].mute = false;
+    let mut moved = next.clone();
+    moved.project.as_mut().unwrap().tracks[0].clips[0].start += 1.;
+    h.canvas.retain_mix_selection(&h.doc, &moved);
+    assert!(h.canvas.context(&moved, &h.status)["range"].is_null());
+    h.canvas.retain_mix_selection(&h.doc, &next);
+    assert_eq!(
+        h.canvas.context(&next, &h.status)["clip_uids"],
+        json!(["test-clip"])
+    );
+    assert_eq!(
+        h.canvas.delete_notes(&next, &h.status).unwrap()["revision"],
+        next.revision
+    );
 }
 
 #[test]

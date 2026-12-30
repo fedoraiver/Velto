@@ -211,10 +211,20 @@ fn selected_bus_inputs_follow_scrolled_rows_and_master_stays_pinned() {
     assert_eq!(h.canvas.curve_ruler.unwrap().left, moved.x);
     let input = pos2(x + 10.5, center + 120.);
     for y in [center, center + 60.] {
-        assert!(h.cables.contains(&(pos2(x + 31.5, y), input)));
+        assert!(
+            h.cables
+                .iter()
+                .any(|(a, b)| a.distance(pos2(x + 31.5, y)) < 0.01 && b.distance(input) < 0.01),
+            "{:?} {input:?} {y}",
+            h.cables
+        );
     }
     let master = h.viewport.min + vec2(21., 22.5);
-    assert!(h.cables.contains(&(pos2(x + 31.5, input.y), master)));
+    assert!(
+        h.cables
+            .iter()
+            .any(|(a, b)| a.distance(pos2(x + 31.5, input.y)) < 0.01 && b.distance(master) < 0.01)
+    );
     assert_eq!(
         h.drag(pos2(x + 31.5, center), master),
         json!({"op":"edit_track","action":"update","revision":3,

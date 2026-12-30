@@ -15,5 +15,5 @@
     "CC threshold": "CC 阈值",
     "Check the action and its arguments.": "请检查动作及其参数。",
     "One edit after 350 ms of inactivity.": "停止操作 350 毫秒后提交一次编辑。",
-    "Use Save project ID to keep this target across restarts.": "请使用“保存工程 ID”，以便重启后继续使用此目标。"
+    "Save the project to keep this target across restarts.": "请保存工程，以便重启后继续使用此目标。"
 }

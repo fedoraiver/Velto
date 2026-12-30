@@ -35,7 +35,7 @@ fn guidance(ui: &mut egui::Ui, zh: bool, can_restore: bool, verified: bool) {
     let warning = if !can_restore {
         "This workspace cannot be restored. You can keep a backup and open the saved version, or cancel."
     } else if !verified {
-        "The original package version could not be verified. Recovery creates an isolated draft that cannot overwrite the package. Use File > Save copy to keep it as a new package."
+        "The original package version could not be verified. Recovery creates an isolated draft that cannot overwrite the package. Use File > Save a copy… to keep it as a new package."
     } else {
         ui.label(tr(
             zh,

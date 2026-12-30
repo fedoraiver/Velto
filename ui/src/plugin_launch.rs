@@ -123,8 +123,8 @@ impl Studio {
         let sent = remote.send_from(cmd, Some(self.notifications.command_origin), ticket);
         if sent.is_ok() {
             self.grid_history.sent();
-        } else if let (Some(ticket),Err(error)) = (placement,&sent) {
-            launches.reject_placement(ticket,error.clone());
+        } else if let (Some(ticket), Err(error)) = (placement, &sent) {
+            launches.reject_placement(ticket, error.clone());
         }
         sent
     }
@@ -186,7 +186,10 @@ impl Studio {
             match remote.send_from(
                 request,
                 Some(self.notifications.command_origin),
-                Some(crate::remote::CommandTicket { placement: Some(ticket), preview: None }),
+                Some(crate::remote::CommandTicket {
+                    placement: Some(ticket),
+                    preview: None,
+                }),
             ) {
                 Ok(()) => self.grid_history.sent(),
                 Err(error) => launches.reject_placement(ticket, error),

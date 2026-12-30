@@ -59,6 +59,12 @@ def load_mouse(preset):
 class MousePresetTests(unittest.TestCase):
     def test_complete_mouse_arrays(self):
         factory = load_json(ASSETS / "mouse.json")
+        self.assertEqual([row for row in factory if row["id"] == "arrangement-ruler"], [{
+            "id": "arrangement-ruler",
+            "key": "double_left",
+            "command": "velto.reset_loop_range",
+            "when": "mouseTarget == arrangement_ruler",
+        }])
         for preset, (_, added) in EXPECTED.items():
             with self.subTest(preset=preset):
                 expected = [

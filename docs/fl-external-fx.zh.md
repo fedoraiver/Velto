@@ -8,7 +8,7 @@
 
 根据 [Image-Line 插件手册](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/flstudio_vst_plugin.htm)，宿主可以发送 MIDI 控制消息、同步播放状态和速度，FL Studio 则向宿主提供最多 16 路立体声输出。Multi 没有文档所列的通用宿主音频输入。官方接口不支持通过这些输出端口把 Velto 片段、乐器输出或总线信号送进 FL 效果器。[混音器的外部输入](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/mixer_iorouting.htm)来自音频设备。分配混音器输出不会增加输入。
 
-[Velto 的 Windows x64 宿主](plugin-host.zh.md)可以直接加载兼容的 VST2 DLL。[Multi 配置](fl-studio.zh.md)要求使用没有音频输入的 MIDI 乐器。VST2 效果器可以接收一路立体声主输入，但 Velto 不提供 VST2 侧链。Velto 的[共享乐器声部](../engine/src/edit/parts.rs)将 MIDI 轨道与乐器输出关联起来。声部上记录的混音器插入轨编号也不提供这条通路。
+[Velto 的 Windows x64 宿主](plugin-host.zh.md)可以直接加载兼容的 VST2 DLL。[Multi 配置](fl-studio.zh.md)要求使用没有音频输入的 MIDI 乐器。VST2 设备可提供音频输入，包括侧链。接线要求目标实例实际提供相应的输入引脚。Velto 的[共享乐器声部](../engine/src/edit/parts.rs)将 MIDI 轨道与乐器输出关联起来。声部上记录的混音器插入轨编号也不提供这条通路。
 
 ## 立体声插入效果候选方案
 

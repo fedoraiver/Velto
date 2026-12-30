@@ -1,5 +1,5 @@
 //! Drive the file window without opening a package or connecting to the manager.
-use crate::{Document, Studio, actions::Action, tr, workbench::Output};
+use crate::{Document, Studio, actions::Action, tr};
 use egui::*;
 use serde_json::{Value, json};
 
@@ -57,15 +57,12 @@ impl Dialog {
     fn new(zh: bool) -> Self {
         let ctx = Context::default();
         ctx.global_style_mut(|s| s.animation_time = 0.);
-        let doc = Document {
-            file: "Current.veltopack".into(),
-            revision: 7,
-            project: None,
-            source: String::new(),
-            error: None,
-        };
+        let (mut doc, _) = crate::arrangement::tests::document();
+        doc.file = "Current.veltopack".into();
+        doc.revision = 7;
         let mut studio = Studio::default();
         studio.settings.zh = zh;
+        studio.doc = Some(Box::new(doc.clone()));
         studio.collection.set_package(json!({"path":doc.file}));
         Self {
             ctx,
@@ -176,26 +173,68 @@ fn open_project_title_drag_preserves_media_grants_and_corner_resize() {
 }
 
 #[test]
-fn save_current_package_title_drag_still_requires_a_separate_valid_click() {
-    for stale in [false, true] {
-        let mut d = Dialog::new(false);
-        d.studio.begin_collection(d.doc.revision, Output::Current);
-        let key = "Save current package";
-        d.move_title(key);
-        assert_eq!(d.studio.file_action, Some(Action::Collect));
-        assert_eq!(d.studio.file_path, d.doc.file);
-        if stale {
-            d.doc.revision += 1;
-        }
-        let positions = d.labels(key);
-        assert_eq!(positions.len(), 2);
-        d.button(positions[1], true);
-        assert!(d.requests.is_empty());
-        d.button(positions[1], false);
-        if stale {
+fn save_actions_title_drag_requires_separate_preview_and_confirmation_clicks() {
+    for (action, confirm) in [
+        (Action::SaveAs, "Save and open"),
+        (Action::Copy, "Save a copy"),
+    ] {
+        for stale in [false, true] {
+            let mut d = Dialog::new(stale);
+            assert!(d.studio.execute(action, &d.doc, &d.ctx).is_none());
+            d.studio.file_path = "Next".into();
+            d.move_title(action.name());
+            assert_eq!(d.studio.file_path, "Next");
+            let preview = d.labels("Preview")[0];
+            d.button(preview, true);
             assert!(d.requests.is_empty());
-        } else {
-            assert_eq!(d.requests, [json!({"op":"save_package","revision":7})]);
+            d.button(preview, false);
+            let mut command = json!({"op":"pack_project","revision":7,
+                "path":"Next.veltopack","media_mode":"copy"});
+            assert_eq!(d.requests, [command.clone()]);
+            d.studio.collection.sent(&command);
+            d.studio.collection_reply(
+                "pack_project",
+                &json!({"ok":true,"result":{
+                    "revision":7,"path":"Next.veltopack","media_mode":"copy","created":false,
+                    "preview_id":"reviewed","files":[],"media_bytes":0
+                }}),
+            );
+            d.requests.clear();
+            if stale {
+                d.doc.revision += 1;
+            }
+            let pos = d.labels(confirm)[0];
+            d.button(pos, true);
+            assert!(d.requests.is_empty());
+            d.button(pos, false);
+            if stale {
+                assert!(d.requests.is_empty());
+            } else {
+                command["preview_id"] = json!("reviewed");
+                assert_eq!(d.requests, [command]);
+            }
         }
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn ui_path_save_as_shows_friendly_paths_but_previews_the_original_destination() {
+    let mut d = Dialog::new(false);
+    let current = r"\\?\C:\Tour\Current.veltopack";
+    let destination = r"\\?\D:\Copies\New.veltopack";
+    d.studio.collection.set_package(json!({"path":current}));
+    assert!(d.studio.execute(Action::SaveAs, &d.doc, &d.ctx).is_none());
+    d.studio.file_path = destination.into();
+    assert!(!d.labels(r"C:\Tour\Current.veltopack").is_empty());
+    assert!(!d.labels(r"D:\Copies\New.veltopack").is_empty());
+    let pos = d.labels("Preview")[0];
+    d.button(pos, true);
+    d.button(pos, false);
+    assert_eq!(
+        d.requests,
+        [json!({"op":"pack_project","revision":7,
+        "path":destination,"media_mode":"copy"})]
+    );
+    assert_eq!(d.studio.collection.package["path"], current);
 }

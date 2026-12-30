@@ -99,7 +99,8 @@ pub(super) fn decode(
                     ScanOutcome::Success
                 }
                 Err(e)
-                    if identity.is_some() && declared_io.and_then(layout_error) == Some(e.as_str()) =>
+                    if identity.is_some()
+                        && declared_io.and_then(layout_error) == Some(e.as_str()) =>
                 {
                     ScanOutcome::UnsupportedLayout
                 }

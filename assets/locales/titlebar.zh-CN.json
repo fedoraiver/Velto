@@ -16,7 +16,7 @@
   "Close": "关闭",
   "Close without saving?": "不保存就关闭吗？",
   "Choose Raw source in Source and save your draft before closing.": "请在关闭前打开“工程源码”面板，选择“原始源码”并保存草稿。",
-  "Use File > Save current package before closing to keep package changes.": "要保留工程包中的修改，请在关闭前选择“文件 > 保存当前工程包”。",
+  "Use File > Save before closing to keep package changes.": "要保留工程包中的修改，请在关闭前选择“文件 > 保存”。",
   "Return to save": "返回保存",
   "Close without saving": "不保存并关闭"
 }

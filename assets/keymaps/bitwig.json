@@ -145,6 +145,18 @@
       "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
     },
     {
+      "id": "bitwig.save",
+      "key": "ctrl+s",
+      "command": "velto.save",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "bitwig.save_as",
+      "key": "ctrl+shift+s",
+      "command": "velto.save_as",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
       "id": "bitwig.copy_notes",
       "key": "ctrl+c",
       "command": "note.copy",

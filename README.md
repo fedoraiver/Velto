@@ -6,7 +6,7 @@ English | [中文](README.zh.md)
 
 Velto is a digital audio workstation prototype written in Rust. Open a `.veltopack` project and edit its arrangement in the Source panel or the customizable egui workspace. You can dock and detach panels. The desktop, CLI and AI assistants using MCP can join the same [engine session](docs/codebase/ARCHITECTURE.md).
 
-To share a project and its media as one file, choose **File → Save copy → Direct copy**. A [project package](docs/project-packages.md) can also link to external originals on the same computer.
+To share a project and its media as one file, choose **File → Save a copy… → Direct copy**. A [project package](docs/project-packages.md) can also link to external originals on the same computer.
 
 ## Try Velto on Windows
 
@@ -24,11 +24,11 @@ Without `-Project`, the launcher opens Glass Tide at `%LOCALAPPDATA%\Velto\Proje
 
 By default the launcher opens a [managed session](docs/collaboration.md) and returns when the Manager responds. Owners and Editors with direct editing rights share pending edits by default. Undo follows workspace order, so the next step may be someone else’s edit. A dot beside the window buttons marks unapplied Source edits or unsaved workspace changes.
 
-- Review everyone’s pending edits before choosing **File → Save current package**. Saving writes the whole workspace to the `.veltopack` and records a Git commit when there are changes. Owners can save by default. Editors need an explicit save grant.
+- Review everyone’s pending edits before choosing **File → Save**. Saving writes the whole workspace to the `.veltopack` and records a Git commit when there are changes. Owners can save by default. Editors need an explicit save grant.
 - To request review, open **Settings → Collaboration → My draft**, enter a proposal title and choose **Submit for review**. Acceptance publishes the reviewed changes. Contributors use this route.
 - When closing, choose **Apply to my draft** first if you have local Source edits. Choose **Commit to project** to publish or **Keep my draft** to resume locally. Keeping a draft requires a persistent project ID. Reopen the same package on this computer with the same authorized identity and workspace. [History limits](docs/studio.md) determine how much undo and redo history is retained.
 
-If offered **Restore to my draft**, review the recovered changes before saving a copy. An earlier shared workspace may contain other people's edits. If Velto cannot verify the original package version, use **File → Save copy** to save the isolated draft as a new package.
+If offered **Restore to my draft**, review the recovered changes before saving a copy. An earlier shared workspace may contain other people's edits. If Velto cannot verify the original package version, use **File → Save a copy…** to save the isolated draft as a new package.
 
 If the package is missing but its `.workspace` directory remains, the launcher stops so you can [recover your work](docs/project-packages.md). An explicit `-Project` opens the path you choose and skips Sketch setup. To keep working on an earlier repository copy, pass its path explicitly. The launcher leaves that copy and its recovery directory in place.
 

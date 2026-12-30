@@ -4,7 +4,7 @@ mod draft;
 mod freeze;
 pub(crate) mod recovery;
 mod storage;
-pub(crate) use storage::creation_receipt;
+pub(crate) use storage::{Version as MemberVersion, creation_receipt, regular as regular_member};
 
 use crate::{media::access::Directories, package, reload};
 use std::{
@@ -30,6 +30,7 @@ pub(crate) struct Workspace {
     project: PathBuf,
     mode: String,
     baseline: Index,
+    origin: draft::Origin,
     _project_lock: crate::project_lock::ProjectLock,
     draft: Option<draft::Draft>,
 }
@@ -142,6 +143,7 @@ impl Workspace {
             lease.verify().map_err(|e| recovery(&home, e))?;
         }
         Ok(Self {
+            origin: draft::Origin::read(&root, &baseline)?,
             package: path,
             original: Arc::new(original),
             lease: Some(Arc::new(lease)),
@@ -240,7 +242,8 @@ impl Workspace {
             package::preview(&self.root, &self.mode, None, &|name| self.root.join(name))
                 .map_err(|e| e.to_string())?;
         self.verify_freezes(&written, None)?;
-        self.check(&written).map_err(|e| e.to_string())?;
+        self.check(&self.physical_inventory(&written)?)
+            .map_err(|e| e.to_string())?;
         Ok((self.original.verified_bytes(&self.package)?, bytes))
     }
 
@@ -275,25 +278,29 @@ impl Workspace {
             NamedTempFile::new_in(self.package.parent().unwrap()).map_err(|e| e.to_string())?;
         let written = package::write_indexed(&self.root, temp.as_file_mut(), &self.mode)?;
         self.verify_freezes(&written, freeze)?;
+        let origin = self.origin.updated(&self.root, &written)?;
         temp.as_file().sync_all().map_err(|e| e.to_string())?;
         let staged = temp.path().to_owned();
         let next = Version::staged(&temp).map_err(|e| e.to_string())?;
         if expected.is_some_and(|bytes| !next.matches_bytes(bytes)) {
             return Err("The package changed after the save preview.".into());
         }
-        reload::replace(
-            temp,
-            &self.package,
-            || {
-                // The writer selects referenced files. Never certify an
-                // omitted file or a concurrent edit as safely persisted.
-                self.check(&written).map_err(|e| e.to_string())?;
-                next.verify(&staged)?;
-                self.original.verify(&self.package)
-            },
-            |e| e.to_string(),
-        )?;
-        self.original = Arc::new(next);
+        let published = temp.as_file().try_clone().map_err(|e| e.to_string())?;
+        self.commit_inventory(&written, || {
+            reload::replace(
+                temp,
+                &self.package,
+                || {
+                    // Never certify an omitted file or a concurrent edit.
+                    self.check(&written).map_err(|e| e.to_string())?;
+                    next.verify(&staged)?;
+                    self.original.verify(&self.package)
+                },
+                |e| e.to_string(),
+            )
+        })?;
+        self.original = Arc::new(next.after_publish(published));
+        self.origin = origin;
         self.baseline = written;
         Ok(())
     }

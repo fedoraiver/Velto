@@ -169,6 +169,18 @@
       "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && ((arrangementFocus && !clipSelected) || (pianoRollFocus && !notesSelected))"
     },
     {
+      "id": "logic_pro.save",
+      "key": "ctrl+s",
+      "command": "velto.save",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "logic_pro.save_as",
+      "key": "ctrl+shift+s",
+      "command": "velto.save_as",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
       "id": "logic_pro.copy_notes",
       "key": "ctrl+c",
       "command": "note.copy",

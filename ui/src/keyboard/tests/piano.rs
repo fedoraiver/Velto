@@ -62,7 +62,11 @@ impl Roll {
                 false,
             );
             let bounds = ui.available_rect_before_wrap();
-            self.origin = bounds.min + vec2(0., 22. + (bounds.height() * 0.82 - 30.) * 0.5);
+            self.origin = bounds.min
+                + vec2(
+                    0.,
+                    22. + (bounds.height() * 0.82 - 26. - crate::zoom::BAR) * 0.5,
+                );
             command = self.canvas.piano(
                 ui,
                 &self.doc,

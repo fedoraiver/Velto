@@ -153,8 +153,14 @@ impl Plan {
             }
             let original = link.map_or(source, |file| file.source.as_str());
             let frozen = package::freeze_path(source);
+            // A managed checkout can move without changing any media grants.
+            // Only its indexed members may be read as embedded files.
+            let member = session.workspace.as_ref().filter(|_| link.is_none());
             let mut approved = None;
-            let canonical = if frozen && session.workspace.is_some() {
+            let canonical = if let Some(workspace) = member {
+                if !workspace.contains_media(source) {
+                    return Err(stale());
+                }
                 session.path.with_file_name(source)
             } else {
                 match session.media_dirs.checked_path(&session.path, original) {
@@ -182,7 +188,10 @@ impl Plan {
                     }
                 }
             };
-            if symlink && !frozen && crate::package_workspace::internal(&canonical) {
+            if symlink
+                && !frozen
+                && (member.is_some() || crate::package_workspace::internal(&canonical))
+            {
                 return Err(invalid(
                     "A link cannot depend on temporary package media. Collect a direct copy in a permanent folder first.",
                 ));
@@ -210,7 +219,7 @@ impl Plan {
             if result.bytes > package::MAX_MEDIA_BYTES {
                 return Err(invalid("Collected media exceeds 1 GiB."));
             }
-            let path = if frozen {
+            let path = if frozen || member.is_some() {
                 source.to_owned()
             } else {
                 numbered += 1;

@@ -80,6 +80,7 @@ enum Request {
     ListSessions {},
     OpenSession {
         project: PathBuf,
+        expected_project_id: Option<String>,
         desktop: bool,
         #[serde(default)]
         create: bool,
@@ -112,6 +113,8 @@ struct Endpoint {
 struct Status {
     #[serde(flatten)]
     endpoint: Endpoint,
+    project_id: Option<String>,
+    desktop_pid: Option<u32>,
     desktop: bool,
     idle: bool,
     participants: u64,
@@ -320,6 +323,7 @@ impl<B: Backend> Directory<B> {
             }
             Request::OpenSession {
                 project,
+                expected_project_id,
                 desktop,
                 create,
                 claim_owner,
@@ -327,6 +331,15 @@ impl<B: Backend> Directory<B> {
                 media_dirs,
             } => {
                 let mode = OpenMode::from_flags(desktop, create, claim_owner)?;
+                if expected_project_id
+                    .as_ref()
+                    .is_some_and(|id| !desktop || create || !crate::model::identifier(id))
+                {
+                    return Err(Error::new(
+                        "bad_request",
+                        "An expected project ID requires opening an existing package on the desktop.",
+                    ));
+                }
                 if settings.as_ref().is_some_and(|path| {
                     !path.is_absolute()
                         || !path
@@ -344,9 +357,10 @@ impl<B: Backend> Directory<B> {
                     mode,
                     settings,
                     media_roots(media_dirs)?,
+                    expected_project_id.as_deref(),
                 )
             }
-            Request::ShowSession { session_id } => self.show(self.find(&session_id)?),
+            Request::ShowSession { session_id } => self.show(self.find(&session_id)?, None),
             Request::CloseSession { session_id } => {
                 let entry = self.find(&session_id)?;
                 let status = self.status(entry, Action::Status)?;
@@ -381,9 +395,26 @@ impl<B: Backend> Directory<B> {
         Ok(status)
     }
 
-    fn show(&self, entry: &Registration) -> Result<Value> {
-        self.status(entry, Action::Status)?;
-        Ok(json!(self.status(entry, Action::Show)?))
+    fn show(&self, entry: &Registration, expected: Option<&str>) -> Result<Value> {
+        let verify = |status: &Status| -> Result<()> {
+            if expected.is_some() && status.project_id.as_deref() != expected {
+                return Err(Error::new(
+                    "project_mismatch",
+                    "The package no longer has the expected project ID.",
+                ));
+            }
+            Ok(())
+        };
+        verify(&self.status(entry, Action::Status)?)?;
+        let shown = self.status(entry, Action::Show)?;
+        verify(&shown)?;
+        if expected.is_some() && (!shown.desktop || shown.desktop_pid.unwrap_or(0) == 0) {
+            return Err(Error::new(
+                "desktop_unconfirmed",
+                "The new project window could not be confirmed.",
+            ));
+        }
+        Ok(json!(shown))
     }
 
     fn claim_owner(&self, entry: &Registration) -> Result<Value> {
@@ -413,6 +444,7 @@ impl<B: Backend> Directory<B> {
         mode: OpenMode,
         settings: Option<PathBuf>,
         media_dirs: Vec<PathBuf>,
+        expected: Option<&str>,
     ) -> Result<Value> {
         let mut reused = false;
         let entry = if let Some(entry) = self.entries.iter().find(|entry| {
@@ -459,7 +491,7 @@ impl<B: Backend> Directory<B> {
             self.entries.last().unwrap()
         };
         let mut result = if desktop {
-            self.show(entry)?
+            self.show(entry, expected)?
         } else {
             json!(self.status(entry, Action::Status)?)
         };

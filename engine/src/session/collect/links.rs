@@ -211,10 +211,10 @@ impl Session {
         pin: Option<&str>,
     ) -> io::Result<(Vec<u8>, String)> {
         if link.is_none()
-            && package::freeze_path(name)
+            && name.starts_with("Media/")
             && let Some(workspace) = &self.workspace
         {
-            return workspace.read_freeze(name, pin);
+            return workspace.read_media_member(name, pin);
         }
         if let Some(file) = link {
             // Project paths accept both separators. A native symlink must use
@@ -272,7 +272,7 @@ impl Session {
                 return Ok(data);
             }
         }
-        self.media_dirs.read(&self.path, name, pin)
+        self.read_original(name, None, pin)
     }
 
     // Omit original absolute paths and content hashes from the link picker.

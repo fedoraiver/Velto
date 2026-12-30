@@ -7,6 +7,7 @@ fn bodies(h: &Harness) -> Vec<Rect> {
         .iter()
         .filter_map(|&(r, fill)| {
             (r.left() >= h.point(0., 0.).x
+                && r.bottom() <= h.viewport.top() + 2. * h.middle_c() - 22. + 0.1
                 && (r.height() - (h.theme.piano_row - h.theme.canvas.note_gap)).abs() < 0.1
                 && fill != Color32::TRANSPARENT
                 && fill != h.theme.feedback().gamma_multiply(0.14))

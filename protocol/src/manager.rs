@@ -192,6 +192,7 @@ fn dispatch(
     }
     let open = value["op"] == "open_session";
     let created = (value["create"] == true).then(|| value["project"].clone());
+    let expected = value.get("expected_project_id").cloned();
     let claim = value["claim_owner"] == true;
     let reply = envelope(invoke("--request", Some(value), Duration::from_secs(30))?)?;
     let result = &reply["result"];
@@ -210,6 +211,13 @@ fn dispatch(
                 .as_str()
                 .is_some_and(|s| !s.trim().is_empty())
             || !result["reused"].is_boolean()
+            || expected.as_ref().is_some_and(|id| {
+                result["project_id"] != *id
+                    || result["desktop"] != true
+                    || !result["desktop_pid"]
+                        .as_u64()
+                        .is_some_and(|pid| (1..=u32::MAX as u64).contains(&pid))
+            })
             || created
                 .is_some_and(|project| result["reused"] != false || result["project"] != project)
             || claim != result.get("credential").is_some()
@@ -252,6 +260,15 @@ fn validate(value: &Value) -> Result<(), String> {
             {
                 return Err("open_session expects an absolute .veltopack path, a desktop boolean, optional create boolean and absolute settings and media_dirs paths if supplied.".into());
             }
+            if value.get("expected_project_id").is_some_and(|id| {
+                !id.as_str().is_some_and(crate::identifier)
+                    || value["create"] == true
+                    || value["desktop"] != true
+            }) {
+                return Err(
+                    "Expected a project ID for opening an existing package on the desktop.".into(),
+                );
+            }
             if value.get("claim_owner").is_some_and(|v| !v.is_boolean())
                 || (value["claim_owner"] == true
                     && (value["create"] != true || value["desktop"] != false))
@@ -260,6 +277,7 @@ fn validate(value: &Value) -> Result<(), String> {
             }
             &[
                 "project",
+                "expected_project_id",
                 "desktop",
                 "create",
                 "claim_owner",
@@ -440,6 +458,43 @@ mod tests {
         });
         assert_eq!(timeout.unwrap_err(), "timed out");
         assert_eq!(flags, ["--build-info", "--request"]);
+    }
+
+    #[test]
+    fn saved_as_requires_the_expected_identity_and_a_desktop_process() {
+        let path = env::current_dir().unwrap().join("Independent.veltopack");
+        let request = json!({"op":"open_session","project":path,"desktop":true,"expected_project_id":"independent"});
+        let reply = json!({"project":path,"project_id":"independent","desktop":true,"desktop_pid":751,
+            "pid":501,"session_id":"b","port":41,"build":crate::build_info(),"reused":false});
+        let run = |row: Value| {
+            dispatch(request.clone(), |flag, input, _| {
+                if flag == "--build-info" {
+                    return Ok(crate::build_info());
+                }
+                assert_eq!(input.as_ref(), Some(&request));
+                Ok(json!({"ok":true,"result":row}))
+            })
+        };
+        assert!(run(reply.clone()).is_ok());
+        for (field, wrong) in [
+            ("project_id", json!("original")),
+            ("desktop", json!(false)),
+            ("desktop_pid", json!(0)),
+            ("desktop_pid", Value::Null),
+        ] {
+            let mut bad = reply.clone();
+            bad[field] = wrong;
+            assert!(run(bad).is_err());
+        }
+        for (field, wrong) in [
+            ("create", json!(true)),
+            ("desktop", json!(false)),
+            ("expected_project_id", json!("")),
+        ] {
+            let mut bad = request.clone();
+            bad[field] = wrong;
+            assert!(validate(&bad).is_err());
+        }
     }
 
     #[test]

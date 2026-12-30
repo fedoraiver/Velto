@@ -70,8 +70,18 @@ fn status_and_plugin_values_have_distinct_confirmation_sources() {
     reply(&ctx, first, &ok);
     status(&ctx);
     assert_eq!(get::<u64>(&ctx, key()), Some(2));
-    observe(&ctx, &Event::Response("set_transport".into(), ok.clone(), None,
-        Some(CommandTicket{preview:Some(latest),placement:None})));
+    observe(
+        &ctx,
+        &Event::Response(
+            "set_transport".into(),
+            ok.clone(),
+            None,
+            Some(CommandTicket {
+                preview: Some(latest),
+                placement: None,
+            }),
+        ),
+    );
     assert_eq!(get::<u64>(&ctx, key()), Some(2));
     status(&ctx);
     assert_eq!(get::<u64>(&ctx, key()), None);
@@ -89,8 +99,12 @@ fn status_and_plugin_values_have_distinct_confirmation_sources() {
 #[test]
 fn equal_revisions_do_not_leak_across_workspaces_or_reconnections() {
     let ctx = Context::default();
-    let session = |workspace, dirty| Event::ProjectSession(Some("session".into()),
-        json!({"path":"a","dirty":dirty,"draft":{"actor_id":"me","workspace":workspace}}));
+    let session = |workspace, dirty| {
+        Event::ProjectSession(
+            Some("session".into()),
+            json!({"path":"a","dirty":dirty,"draft":{"actor_id":"me","workspace":workspace}}),
+        )
+    };
     observe(&ctx, &session("shared", false));
     let id = send(&ctx, Until::Document(1), 1);
     observe(&ctx, &session("shared", true));

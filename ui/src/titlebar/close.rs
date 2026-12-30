@@ -190,7 +190,7 @@ impl Studio {
                     ui.label(t("Choose Raw source in Source and save your draft before closing."));
                 }
                 if package {
-                    ui.label(t("Use File > Save current package before closing to keep package changes."));
+                    ui.label(t("Use File > Save before closing to keep package changes."));
                 }
                 ui.horizontal_wrapped(|ui| {
                     if local.is_some() {

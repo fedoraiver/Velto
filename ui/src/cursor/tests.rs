@@ -553,21 +553,16 @@ fn arrangement_cursor_covers_empty_grid_and_releases_the_clip() {
         modifiers: Modifiers::NONE,
     };
     run(Tool::Select, Event::PointerMoved(Pos2::ZERO));
-    for pos in [
-        blank,
-        pos2(146., 291.),
-        pos2(391., 291.),
-        pos2(396., 240.),
-        pos2(300., 296.),
-    ] {
+    for pos in [blank, pos2(155., 278.), pos2(380., 278.)] {
         let out = run(Tool::Draw, Event::PointerMoved(pos));
         assert!(out.cursor_image.is_some(), "Empty grid at {pos:?}");
-        assert_eq!(out.cursor_icon, CursorIcon::Default);
+        assert_eq!(out.cursor_icon, CursorIcon::Default, "{pos:?}");
     }
     for (pos, icon) in [
-        (pos2(140., 291.), CursorIcon::ResizeHorizontal),
+        (pos2(142., 291.), CursorIcon::ResizeHorizontal),
+        (pos2(386., 291.), CursorIcon::ResizeHorizontal),
         (pos2(300., 50.), CursorIcon::Crosshair),
-        (pos2(264., 50.), CursorIcon::ResizeHorizontal),
+        (pos2(261., 50.), CursorIcon::ResizeHorizontal),
         (clip, CursorIcon::Grab),
     ] {
         let out = run(Tool::Draw, Event::PointerMoved(pos));
@@ -638,7 +633,7 @@ fn piano_hover_uses_the_existing_note_edges_and_velocity_lane() {
         ),
         (
             Tool::Draw,
-            pos2(180., 238.),
+            pos2(180., 300. - 300. * 0.18),
             CursorIcon::ResizeVertical,
             Kind::Velocity,
         ),

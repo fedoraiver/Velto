@@ -179,6 +179,43 @@ impl Canvas {
         self.previews = Default::default();
     }
 
+    // A clear-all edit changes the project revision but leaves the selected
+    // occurrences in place. Reuse indices only after checking their identities.
+    pub(crate) fn retain_mix_selection(&mut self, before: &Document, after: &Document) {
+        let Some(area) = self.marquee.as_mut() else {
+            return;
+        };
+        if area.revision != before.revision
+            || after.revision <= before.revision
+            || before.file != after.file
+            || before.error.is_some()
+            || after.error.is_some()
+        {
+            return;
+        }
+        let (Some(old), Some(new)) = (&before.project, &after.project) else {
+            return;
+        };
+        if old.id == new.id
+            && old.tracks.len() == new.tracks.len()
+            && old.tracks.iter().any(|t| t.mute || t.solo)
+            && old.tracks.iter().zip(&new.tracks).all(|(a, b)| {
+                !b.mute
+                    && !b.solo
+                    && a.id == b.id
+                    && a.clips.len() == b.clips.len()
+                    && a.clips.iter().zip(&b.clips).all(|(x, y)| {
+                        x.uid == y.uid
+                            && x.start == y.start
+                            && x.length == y.length
+                            && x.notes == y.notes
+                    })
+            })
+        {
+            area.revision = after.revision;
+        }
+    }
+
     pub(crate) fn media_targets<'a>(
         &'a self,
         doc: &'a Document,

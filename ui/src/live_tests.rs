@@ -190,8 +190,8 @@ fn save_project_id_uses_the_visible_revision_and_guards_drafts() {
     };
     let save = |studio: &mut Studio| {
         let ctx = Context::default();
-        assert!(click(&ctx, studio, 0, "File").is_none());
-        click(&ctx, studio, 0, "Save project ID")
+        let doc = studio.doc.clone().unwrap();
+        studio.execute(crate::Action::PersistProjectId, &doc, &ctx)
     };
     studio.draft.dirty = true;
     assert!(save(&mut studio).is_none());
@@ -308,7 +308,8 @@ fn shortcut_roundtrip(studio: &mut Studio, port: u16, remote: &Remote) {
     assert_eq!(studio.extensions.waiting(), Some("ctrl+k"));
     assert!(press(&ctx, studio, port, Key::Escape, Modifiers::NONE).is_none());
     assert!(studio.extensions.waiting().is_none());
-    assert!(press(&ctx, studio, port, Key::S, ctrl).is_none());
+    let save = press(&ctx, studio, port, Key::S, ctrl);
+    assert!(save.is_none_or(|cmd| cmd["op"] == "save_package"));
     assert!(press(&ctx, studio, port, Key::K, ctrl).is_none());
     let chord = press(&ctx, studio, port, Key::S, ctrl).unwrap();
     assert_eq!(chord["id"], "user.humanize_notes");

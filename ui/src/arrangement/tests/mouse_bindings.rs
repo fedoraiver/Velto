@@ -317,3 +317,25 @@ fn fl_empty_click_clears_explicit_notes_before_creation() {
         }
     }
 }
+
+#[test]
+fn roll_menu_select_all_and_deselect_leave_the_open_clip_untouched() {
+    for detached in [false, true] {
+        let mut h = Harness::in_window(true, detached);
+        let empty = h.point(2.7, h.middle_c());
+        for (label, selected) in [("Select all notes", true), ("Deselect notes", false)] {
+            assert_eq!(h.click(empty, Secondary, Modifiers::NONE), None);
+            h.frame(vec![]);
+            h.frame(vec![]);
+            let point = h.labels.iter().find(|(text, _)| text == label).unwrap().1;
+            h.frame(vec![Event::PointerMoved(point)]);
+            assert_eq!(h.click(point, Primary, Modifiers::NONE), None);
+            h.frame(vec![Event::PointerMoved(empty)]);
+            assert_eq!(
+                h.canvas.selected_note(&h.doc, &h.status).is_some(),
+                selected
+            );
+            assert!(h.status.clip.is_some());
+        }
+    }
+}

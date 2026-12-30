@@ -14,15 +14,50 @@ Open **Settings → Input**. Check which preset is active for each input. Previe
 
 To try FL Studio gestures with the default Select tool, apply **FL Studio** to both inputs or just the mouse. Left-click empty space in the piano roll to add a note. Right-click one note to delete just that occurrence, then undo once to restore it. Right-clicking the arrangement does not inherit this erase action. Compare the [FL Studio, Cubase, Live and REAPER mouse mappings](keymaps/k13.md) and [Studio One, Pro Tools, Logic Pro and Bitwig mouse mappings](keymaps/k14.md).
 
-In the Velto mouse preset, `double_left` with `mouseTarget == arrangement_ruler` runs `velto.deselect` when a clip or a current marquee is selected. It keeps the loop range. To reset the range independently, add a separate mouse binding such as `{"key":"shift+left","command":"velto.reset_loop_range","when":"mouseTarget == arrangement_ruler"}`. This desktop action has no factory shortcut. It keeps looping on or off as before. The ruler menu shows the effective bindings for available actions.
+In every factory mouse preset, double-clicking the Arrangement ruler resets the loop range to the entire song. The `arrangement-ruler` binding runs `velto.reset_loop_range` on `double_left` when `mouseTarget == arrangement_ruler`. It preserves the selection and the loop switch. To clear a selected clip or a current marquee while keeping the loop range, choose **Deselect clip** in the ruler menu. You can bind `velto.deselect` separately. The menu shows the effective bindings.
 
-To use the FL Studio layout with a personal mixer key, choose **FL Studio**. If the drum layer shares its mixer key, leave **Keep conflicting layer shortcuts** off to use the mixer. Turn it on to keep the layer binding in contention. Apply, enter **My Studio** and choose **Save as**. Keep **Full copy instead of differences** off for a linked preset. In the default layer, find `velto.toggle_mixer`, record a new key and remove any unwanted binding. You can restore a removed binding by ID or reset the edits for a whole input.
+To use the FL Studio layout with a personal mixer key, choose **FL Studio**. If the drum layer shares its mixer key, leave **Keep conflicting layer shortcuts** off to use the mixer. Turn it on to keep the layer binding in contention. Apply, enter **My Studio** and choose **Save as**. Keep **Full copy instead of differences** off for a linked preset. In the default layer, find `velto.toggle_mixer`, record a new key and remove any unwanted binding.
+
+Unmodified preset rows can follow factory updates. Personal bindings, removals and explicitly empty lists survive restarts and upgrades. To recover a shortcut or click, select the active preset and expand **Restore keyboard bindings** or **Restore mouse bindings**. Hover over a row to check its ID and restore just that row. **Reset this preset** discards all personal edits for that input and returns to the selected preset's definition.
 
 Choose **New empty preset** to start from scratch. **Copy preset JSON** copies the definition and your changes. A linked copy needs its base. A full copy can travel on its own. Paste it into **Import preset**, choose **Preview import** and apply after review. An ID already in use gets a new ID for the imported copy. Unknown actions stay unavailable until registered and authorized. If another client changes settings before a save, reload the current values and reapply the edit.
 
+## Saving a project
+
+The [Velto keyboard](../assets/keyboard.json) and all eight DAW presets use these shortcuts in a focused window outside text fields and terminals. If you have a draft in **Source → Raw source**, apply it to the working copy or discard it before saving the package. A key binding grants no permissions.
+
+- **Ctrl+S** (`velto.save`) calls `save_package` to write directly to the open `.veltopack`. In a shared workspace this saves **everyone's pending edits**. Managed sessions require `edit` and `save`. The first successful save also records the current project ID if the package lacks one.
+- **Ctrl+Shift+S** (`velto.save_as`) opens **Save As…**. In FL Studio this shortcut works only outside Mixer. Choose a new destination, preview it and select **Save and open**. Velto creates an independent package with a new project ID and empty undo history, then opens and focuses its window. The original stays open with its pending edits. If opening or focusing fails after creation, check **Settings → Sessions** for the new project before trying again.
+- **File → Save a copy…** (`velto.copy`) creates an independent package with empty history and leaves you in the original. It has no factory shortcut. **Save as template** (`velto.save_template`) remains a separate action.
+
+Check the binding's `command` to see what a key does. A custom Ctrl+Shift+S bound to `velto.copy` still saves a copy. The factory **Save As** command is `velto.save_as`. Its binding ID is `velto.copy`, `fl_studio.copy`, `cubase.copy` or `live.copy` in Velto, FL Studio, Cubase and Live respectively. The other five use their preset ID followed by `.save_as`. To restore just **Save As** in the active Velto preset, use `{"action":"reset","scope":"keyboard","binding":"velto.copy"}` as the `change` in `set_keymap`.
+
+## Zoom and pan
+
+In **Settings → Input → Keyboard & Layers**, edit zoom keys for the active preset. In Velto, **Ctrl+Plus** or **Ctrl+Equals** zooms in, with or without Shift. **Ctrl+Minus** zooms out, **Ctrl+0** resets zoom and **F** fits the content. Each alternative has its own binding. DAW presets keep their own keys and conditions. For example, Ctrl+= toggles Mixer in Pro Tools.
+
+Keyboard zoom targets the focused view. In Arrangement, Piano roll, Steps and the standalone Curves panel, `velto.zoom_in` and `velto.zoom_out` change both axes. For horizontal zoom, bind `velto.zoom_in_x` and `velto.zoom_out_x`. For vertical zoom, use `velto.zoom_in_y` and `velto.zoom_out_y`. Embedded curves follow their host editor. Mixer and the routing canvas zoom uniformly. **Fit** (`velto.fit`) frames the current canvas and still lets you zoom out farther. **Reset zoom** (`velto.zoom_reset`) restores the default scale.
+
+In **Raw source**, zoom changes only the editor font. Fit and Reset zoom both restore its default size. The editor keeps ordinary wheel scrolling.
+
+Wheel, drag and pinch gestures use the panel and control under the pointer. All presets share `desktop.zoom_bindings`, separate from keyboard and mouse click lists. The factory rows below use a dash for an empty `when`.
+
+| Gesture | `when` | Command | Effect on a canvas with independent axes |
+| --- | --- | --- | --- |
+| `wheel` | `mouseTarget == content` | `view.scroll` | Scroll in the wheel direction |
+| `shift+wheel` | — | `view.scroll_x` | Scroll horizontally |
+| `drag_middle` | `mouseTarget == content` | `view.pan` | Drag to pan |
+| `ctrl+wheel` | — | `view.zoom_x` | Zoom horizontally |
+| `ctrl+shift+wheel` | — | `view.zoom_y` | Zoom vertically |
+| `ctrl+alt+wheel` | — | `view.zoom_both` | Zoom both axes |
+| `wheel` | `mouseTarget != content` | `view.zoom_control` | Zoom the axis of the hovered scrollbar |
+| `pinch` | — | `view.zoom_both` | Zoom both axes |
+
+Open **Settings → Input → Mouse → Zoom and pan gestures**. Use **Effective gestures** to check a panel. For example, add a Ctrl+wheel row for `view.zoom_y` with `panel == piano && mouseTarget == content` and higher priority to zoom pitches over the piano roll. Later rows win ties. **Clear gestures** saves an empty list. Switching presets leaves it empty. **Reset gestures** restores only this shared list.
+
 ## Preview and import
 
-Use the CLI from the [guide](guide.md) to try the [Editing preset](../examples/keymaps/editing.json). Its stable binding IDs change New Project to a chord, remove Save Copy and bind a piano-roll chord to an optional action. Review the first five lines’ output before saving. Choose a new preset ID if you already have a preset with ID `editing`.
+Use the CLI from the [guide](guide.md) to try the [Editing preset](../examples/keymaps/editing.json). It changes New Project to Ctrl+K then Ctrl+N and assigns Ctrl+K then Ctrl+P to the optional piano-roll action `user.pick`. Its `removed` list names the binding ID `velto.copy`, so the preset omits Ctrl+Shift+S for **Save As** and inherits Ctrl+S for **Save**. Review the first five lines’ output before saving the preset. Choose a new preset ID if you already have a preset with ID `editing`.
 
 ```powershell
 $preset = Get-Content -Raw .\examples\keymaps\editing.json | ConvertFrom-Json
@@ -59,7 +94,7 @@ Supply the returned `settings_version` and one `change` object to `set_keymap`. 
 | `rename` | `id`, `name` | Rename a user preset without changing its ID. |
 | `switch` | `id`, optional `scope`, `keep_switches` | Select `both` (default), `keyboard` or `mouse`. For keys, omit `keep_switches` to reuse the last choice. Initially the preset takes precedence over conflicting layer keys. Set it to true to keep those keys in contention. |
 | `replace` | `keys` | Replace the active base keyboard list. An empty array clears it across restarts and upgrades. |
-| `replace_mouse` | `mouse` | Replace the active mouse list. An empty array keeps gestures cleared across restarts and upgrades. |
+| `replace_mouse` | `mouse` | Replace the active click bindings. An empty array keeps them cleared across restarts and upgrades. The shared navigation gestures stay unchanged. |
 | `reset` | optional `binding`, `scope` | Revert one binding ID or all personal edits for `keyboard` (default), `mouse` or `both`. |
 
 In an approved Python action, reads need `ui.read` and writes need `keyboard.write`. Submit one change per invocation, separately from previews, project edits and other actions.

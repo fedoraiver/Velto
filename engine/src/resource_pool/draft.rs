@@ -16,7 +16,7 @@ impl Pool<'_> {
         }
         let before = match base {
             None => Entries::new(),
-            Some(bytes) => match self.archive.decode(bytes) {
+            Some(bytes) => match self.archive.decode_base(bytes) {
                 Ok((_, entries)) => entries,
                 Err(_) => return false,
             },
@@ -164,7 +164,7 @@ pub(crate) fn rebase_entries(
     let (next, next_states) = format::parse_document(candidate, project_id)?;
     if previous.id != project_id
         || next.id != project_id
-        || previous.id_persisted != next.id_persisted
+        || (previous.id_persisted && !next.id_persisted)
     {
         return Err("Cannot rebase resources across project identities.".into());
     }
@@ -181,14 +181,34 @@ pub(crate) fn rebase_entries(
     .map_err(|e| e.to_string())?;
     let known = dependencies(&pool.archive.entries, &states);
     let media: BTreeSet<_> = pool.media_paths().map(str::to_owned).collect();
-    let decode = |bytes: &[u8]| {
-        pool.archive
-            .decode(bytes)
-            .map(|(_, entries)| entries)
-            .map_err(|e| e.to_string())
+    let base = base_manifest
+        .map(|bytes| pool.archive.decode_base(bytes).map(|(_, entries)| entries))
+        .transpose()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    // Another workspace can pin this same ID while a draft is still based
+    // on the original header. Validate the name and owner as a pair.
+    let file = PackagePool::path(None);
+    let pinned = PackagePool::path(Some(project_id));
+    let incoming_name = if next.id_persisted && draft.contains_key(&pinned) {
+        &pinned
+    } else {
+        &file
     };
-    let base = base_manifest.map(decode).transpose()?.unwrap_or_default();
-    let incoming = draft.get(&name).map(|bytes| decode(bytes)).transpose()?;
+    if previous.id_persisted
+        && draft.contains_key(&file)
+        && !base_manifest.is_some_and(|bytes| PackagePool::read(None, bytes).is_ok())
+    {
+        return Err("A file-owned delta requires its original resource base.".into());
+    }
+    let incoming = draft
+        .get(incoming_name)
+        .map(|bytes| {
+            PackagePool::read((incoming_name == &pinned).then_some(project_id), bytes)
+                .map(PackagePool::into_entries)
+        })
+        .transpose()
+        .map_err(|e| e.to_string())?;
     for id in base.keys() {
         if !pool.archive.entries.contains_key(id) && after.contains_key(id) {
             return Err(format!(
@@ -208,7 +228,7 @@ pub(crate) fn rebase_entries(
     }
     let mut blobs = BTreeMap::new();
     for (path, bytes) in draft {
-        if path.as_os_str() == name.as_os_str() {
+        if path == incoming_name {
             continue;
         }
         if path == Path::new(crate::package::LINKS) || path.starts_with("Media") {
