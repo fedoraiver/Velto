@@ -4,12 +4,15 @@
 /discover-vst2-vst3-and-clap-plug-ins-on-windows-x64/find-a-processor:
   en: c8560df8d4ed693b
   zh: 4cba433b1384d7d3
+/discover-vst2-vst3-and-clap-plug-ins-on-windows-x64/choose-a-format-for-a-new-device:
+  en: 93d7d2f2e1d0ddc5
+  zh: 0c51ec37d606d5e0
 /discover-vst2-vst3-and-clap-plug-ins-on-windows-x64/from-a-catalog-entry-to-an-editor:
   en: 9f8521bc4fdff52e
   zh: 5e15df97cf751f4d
 /discover-vst2-vst3-and-clap-plug-ins-on-windows-x64/scan-pending-modules:
-  en: e2a813c909f4c2d0
-  zh: e3bf878260c69a98
+  en: dbc5fd78a1cab750
+  zh: f83d22ebf5d4de08
 /discover-vst2-vst3-and-clap-plug-ins-on-windows-x64/choose-search-folders:
   en: 2cdd4f40f2e6607a
   zh: f443c492a86cfdb9
@@ -17,5 +20,11 @@
   en: b28f4ff485d373cd
   zh: 90f62672f1bcd7b6
 /discover-vst2-vst3-and-clap-plug-ins-on-windows-x64/public-operations:
-  en: 807a958c9ce4afbb
-  zh: 3818e476eb1c7c18
+  en: f6305e3a7d295d78
+  zh: f75f44ae663189cd
+/discover-vst2-vst3-and-clap-plug-ins-on-windows-x64/read-scan-results:
+  en: 5a1c6b468336d88a
+  zh: 164c5b851d9355cd
+/discover-vst2-vst3-and-clap-plug-ins-on-windows-x64/reuse-cached-results:
+  en: cbf0a5222f08b67d
+  zh: 06d3712f24aecdd8

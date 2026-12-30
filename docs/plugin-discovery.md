@@ -11,6 +11,17 @@ English | [中文](plugin-discovery.zh.md)
 3. For a trusted VST2 DLL, CLAP file or VST3 module without metadata, choose **Scan**. Use **Rescan** to repeat a native scan, including a cached failure. To scan several modules, filter the list and review the pending modules first. After replacing or removing files, choose **Discover plug-ins** again.
 4. Open **Browser → Plug-ins** to [add an instrument or effect](studio.md). Double-click a processor to target the selected track. For an unknown type, choose how to use it.
 
+## Choose a format for a new device
+
+The Browser, track and mixer slots and Inspector share the same choices. Click the arrow beside a product to see other matching formats, or search by format. Within each group, Velto lists usable matches first in this order — **VST3, CLAP, VST2**. For example, if the VST3 bridge is missing, a usable CLAP version can appear first.
+
+1. Velto checks the module error, then the class ID and binary fingerprint, then host availability from `list_plugin_hosts`. Unavailable versions show a reason and cannot be placed. If the host check fails, refresh the list. Look under **Unavailable plug-in modules** for errors without a class.
+2. Choose the version you want. Placement rechecks the exact format, class ID and fingerprint. If that choice becomes unavailable during a drag, choose again. Grouping and changes in availability never migrate existing instances or their saved state.
+
+All links require unique class IDs within each format and an exact match on nonblank vendor, full product name and known role. A similar name or path alone cannot establish a match. Velto automatically pairs VST2 and VST3 only when the complete VST3 replacement UID also matches the VST2 ID and encoded ASCII name.
+
+To include CLAP or pair other matching versions, open **Settings → Plug-ins → Group plug-in formats**. Verify the product and version, hover over each class ID to check the path, then select one ID per format for at least two formats and click **Link selected formats**. Use **Remove mapping** to undo a manual link. A link can extend an automatic pair. Duplicate IDs, conflicting links or mismatched metadata leave the affected choices separate. If a mapped format is missing, the remaining matches can still form a group of two or more.
+
 ## From a catalog entry to an editor
 
 A scan identifies processors. It cannot tell you whether a specific instance will run or offer a native view. On the verified desktop, check **Settings → Plug-ins** before placing an unfamiliar processor. By default, adding or replacing a fingerprinted catalog device also requests an isolated start and opens its [plug-in wrapper](plugin-wrapper.md). Disable automatic startup before placement to keep both steps manual. Turning off only automatic opening still allows the worker to load code.
@@ -19,11 +30,16 @@ If the class is listed but the device will not start, compare its format, class 
 
 ## Scan pending modules
 
-In **Settings → Plug-ins**, choose **Pending scan** to see files with a module ID and fingerprint but no processor classes or duplicates from static discovery (`file` or `module_info`). A metadata error can leave a module pending. Results from a previous scan (`factory` or `cache`) never enter the batch.
+Each native scan has a **30-second** limit. Only an explicit scan of a module whose last result was `timeout` gets **60 seconds**. Startup and static discovery never retry a scan. Use **Rescan** for one trusted module, including after a crash or other failure.
 
-On the verified desktop, narrow the list by path and check the count on **Scan visible pending modules**. Clicking it fixes the batch to all pending matches, including rows outside the viewport. Changing the filter or closing Settings leaves the batch running. The desktop sends one `scan_plugin` request at a time and polls `list_plugins` while the engine is busy. **Cancel scan** prevents further requests to scan modules and lets the current scan finish.
+For a batch, filter **Settings → Plug-ins** on the verified desktop and check the count on the button before clicking.
 
-- Expand **Scan failures** to see paths and errors. A module error or **No processors found** counts as a failure and the batch continues. **Scan complete** can include failures.
+- **Scan visible pending modules** includes only **Pending scan** entries with an ID and fingerprint but no classes or duplicates from static discovery (`file` or `module_info`). A metadata error can leave a module pending. Previous native results (`factory` or `cache`) are excluded.
+- **Retry visible timeouts** includes only matching `factory` or `cache` failures with an ID, fingerprint and `scan.outcome` of `timeout`. Clear **Pending scan** to see them. Crashes, unsupported layouts and other failures stay out of this batch.
+
+Both buttons capture all matching targets, including rows outside the viewport. Changing the filter or closing Settings leaves the batch running. The desktop rechecks each target, sends one `scan_plugin` at a time and polls `list_plugins` while busy. **Cancel scan** stops further scan requests and asks the engine to stop the current scan. You can also cancel a single scan. If the engine accepts cancellation before it begins committing the result, it stops the scanner and preserves the previous catalog and cache entry. Completed results stand.
+
+- Expand **Scan timeouts**, **Unexpected scanner exits**, **Unsupported layouts** or **Scan failures** for paths and diagnostics. A module error or **No processors found** counts as a failure and the batch continues. **Scan complete** can include failures.
 - **Scan stopped** means the desktop could not continue, for example because the engine rejected a request or the next module changed. Check the reason, refresh the list and review the remaining targets before starting another batch.
 - Choose **Problems** to see errors, **Cannot scan** entries missing an ID or fingerprint, and scans that returned neither processors nor duplicates. A module can appear under both **Problems** and **Pending scan**.
 
@@ -58,11 +74,12 @@ The GUI, [CLI and MCP](guide.md) share the operations in `describe`. Check `list
 | Operation | Arguments | Result |
 | --- | --- | --- |
 | `discover_plugins` | Optional `paths_version` | Start a static refresh without loading modules. The verified desktop sends the displayed folder version when searching from Settings. A mismatch returns `conflict` before discovery. |
-| `scan_plugin` | `id`, `fingerprint` from the same entry | Request a fresh native scan of that module. The engine and child recheck the binary before loading. |
+| `scan_plugin` | `id`, `fingerprint` from the same entry | Request one native scan. Save the `scan_id` returned only in the acceptance reply. The engine and child recheck the binary before loading. |
+| `cancel_plugin_scan` | `scan_id` | Request cancellation on the same direct local GUI or CLI connection. Poll `list_plugins` until idle even after `cancelled: true`. |
 | `list_plugins` | None | Poll until `busy` is false. Check `discovered`, the job-level `error` and each entry in `modules`. |
 | `set_plugin_paths` | `paths_version`, `paths`, optional `reset`, `discover` | Only the verified desktop can replace local folder preferences. Return the updated catalog and folder list. |
 
-Only the verified desktop receives `search_paths`, `paths_version` and `can_discover` from `list_plugins`. In a managed session, only the verified desktop can list or refresh the catalog. It needs project-wide `plugins` to list entries and project-wide `files` as well to search. The engine checks access again on each request.
+Only the verified desktop receives `search_paths`, `paths_version` and `can_discover` from `list_plugins`. In a managed session, only the verified desktop can list or refresh the catalog. It needs project-wide `plugins` to list entries and project-wide `files` as well to search, change folders, scan or cancel. The engine checks access again on each request.
 
 Send the current version and the complete list of up to 256 `{format, path, enabled}` rows. Omit the read-only `source` (`default`, `launch` or `custom`). Use absolute local folders below a drive root. Duplicate format and path pairs are invalid. `paths: []` disables all folders, including after restart. Add `reset: true` to that empty list to restore the defaults or launch list. `discover: true` starts a static refresh after saving. On `busy`, wait for the job. On `conflict`, reload the list and reconcile changes before retrying.
 
@@ -72,11 +89,32 @@ Access depends on the request.
 - A separately started GUI or the CLI can prompt locally for access to the default folders for this session. Each native scan from either requires fresh confirmation. A search from the verified desktop leaves this permission unchanged. For other clients, saved choices can only narrow the original search. Only a desktop search includes enabled custom folders.
 - MCP and ordinary remote clients can list results and refresh folders authorized at launch or through the session prompt. Supplying `paths_version` returns `forbidden` even for approved folders. Without that field, unauthorized searches and all native scans return `denied`. The Node client reads results with `listPlugins()`. Scripts with `plugins.read` receive an immutable `ctx.plugins` snapshot.
 
-While a job runs, replies have `busy: true` and an empty `modules` array. A second job returns `busy`. Unsupported platforms return `unsupported` and unknown or stale scan arguments on an authorized request return `invalid`.
+While a job runs, catalog replies have `busy: true` and an empty `modules` array. A second job returns `busy`. Unsupported platforms return `unsupported` and unknown or stale scan arguments on an authorized request return `invalid`. Acceptance can precede local confirmation. If permission is refused, check the job-level `error`.
 
-Each entry has `format` (`vst2`, `vst3` or `clap`), `path`, `id`, `fingerprint`, `source` (`file`, `module_info`, `factory` or `cache`), `classes` (`cid`, `plugin_id`, `name`, `vendor`, `role`), `duplicates` and `error`. An unavailable binary has a null fingerprint. A crash or a 10-second timeout affects only the scanned entry. Static discovery checks up to 100,000 paths, 8,192 modules and 16,384 class records. Each module allows up to 4,096 classes and 4 MiB of metadata.
+Another connection, even after reconnecting, receives `denied` if it tries to cancel an active scan. MCP and ordinary remote clients cannot cancel scans. On the initiating connection, `cancelled: false` means there was no active scan, the ID did not match, cancellation was already requested or the result was already committing. A scan ID cannot cancel static discovery or a later scan of the same file.
 
-The engine caches scan results and failures for all three formats beside the active settings file, for example in `settings.vst3-cache-v1` for `settings.json`. The cache version is independent of the Velto build. Keep the same settings path across updates. For example, `-Settings C:\Music\Studio.json` selects `C:\Music\Studio.vst3-cache-v1`. A refresh checks the format, canonical path ID and binary fingerprint separately for each module. Replacing one binary leaves the other cache entries usable. A file without usable class information may need a manual scan.
+## Read scan results
+
+Each entry has `format` (`vst2`, `vst3` or `clap`), `path`, `id`, `fingerprint`, `source` (`file`, `module_info`, `factory` or `cache`), `classes` (`cid`, `plugin_id`, `name`, `vendor`, `role`), `duplicates` and `error`. An unavailable binary has a null fingerprint. Static discovery checks up to 100,000 paths, 8,192 modules and 16,384 class records. Each module allows up to 4,096 classes and 4 MiB of metadata.
+
+Only native results include `scan`. A timeout or crash affects the scanned entry. Check the module's `error` even if `classes` contains a name.
+
+| Field in `scan` | Meaning |
+| --- | --- |
+| `outcome` | `success`, `timeout`, `crash` (unexpected exit), `unsupported_layout` or `failed`. A successful enumeration can still return no processors. |
+| `stage` | Last observed stage, one of `starting`, `verifying`, `loading`, `initializing`, `factory`, `enumerating`, `checking_layout`, `unloading` or `complete`. The stage alone cannot identify the cause of a failure. |
+| `elapsed_ms`, `limit_ms` | Measured scan time and the limit for that attempt, in milliseconds. |
+| `declared_io` | Raw VST2 channel counts in `inputs` and `outputs` when reported. Zero is a measured count. |
+
+Older cache records can identify a timeout without recording a stage. Missing stages, times, limits and channel declarations are `null` (unknown). Only a new authorized scan can supply missing native observations.
+
+VST2 instruments must accept MIDI and have no audio inputs. Effects need two input channels. Both need 1–16 stereo output pairs. A longer timeout cannot fix an unsupported layout.
+
+A failed scan can retain the VST2 identity reported before the layout check or class information from VST3 package metadata. Classes on a module with an error are for display only. They cannot displace a usable duplicate, be placed from the catalog or resolve a host request. The engine also rejects a new pin to a known unsupported VST2 layout on add, place or replace. Existing instances, undo and unpinned offline placeholders remain available.
+
+## Reuse cached results
+
+The engine caches native results and failures for all three formats beside the active settings file. The cache version is independent of the Velto build. Keep the same settings path across updates. A refresh checks the format, canonical path ID and binary fingerprint separately for each module. Replacing one binary leaves the other cache entries usable. A file without usable class information may need a manual scan.
 
 Without a desktop, the engine only restores the catalog automatically when you supply explicit plug-in folders and the settings profile already has a cache directory. This search respects disabled rows and excludes desktop-only custom folders.
 
