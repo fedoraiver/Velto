@@ -158,9 +158,12 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             #[cfg(windows)]
             icon::install_taskbar_icon(cc);
-            window_frame::install(cc);
+            let window_frame = window_frame::install(cc);
             style(&cc.egui_ctx);
-            let mut studio = Studio::default();
+            let mut studio = Studio {
+                window_frame,
+                ..Default::default()
+            };
             #[cfg(windows)]
             studio
                 .settings
@@ -195,10 +198,7 @@ impl eframe::App for Application {
             .frame(Frame::new().fill(s.desktop.theme.bg))
             .show(ui, |ui| s.draw(ui, self.remote.port))
             .inner;
-        window_frame::update(
-            ui.ctx(),
-            titlebar::hit_regions(ui.ctx()).map(|r| r.maximize),
-        );
+        s.window_frame.update(ui);
         if let Some(pipe) = &self.editor_bindings {
             pipe.poll(ui.ctx(), s);
         }
@@ -296,6 +296,7 @@ impl eframe::App for Application {
 }
 #[derive(Default)]
 struct Studio {
+    window_frame: window_frame::Mode,
     controller: midi_learn::Controller,
     panel_editor: custom_panels::Editor,
     extensions: extensions::Extensions,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::window_frame::Mode;
 use serde_json::json;
 
 fn pointer(pos: Pos2, pressed: bool) -> Vec<Event> {
@@ -13,9 +14,34 @@ fn pointer(pos: Pos2, pressed: bool) -> Vec<Event> {
     ]
 }
 
-fn frame(ctx: &Context, studio: &Studio, events: Vec<Event>, maximized: bool) -> FullOutput {
+fn custom_window() -> Studio {
+    let mut studio = Studio {
+        window_frame: Mode::Client,
+        ..Default::default()
+    };
+    studio.draft.dirty = true;
+    studio
+}
+
+fn control(ctx: &Context, key: &str) -> Option<Response> {
+    ctx.read_response(Id::new("header").with(key))
+}
+
+fn frame(ctx: &Context, studio: &mut Studio, events: Vec<Event>, maximized: bool) -> FullOutput {
+    let doc = Document {
+        file: "Project.veltopack".into(),
+        source: String::new(),
+        project: None,
+        error: None,
+        revision: 1,
+    };
+    let size = if maximized {
+        vec2(1360., 850.)
+    } else {
+        vec2(1024., 690.)
+    };
     let mut input = RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1024., 600.))),
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
         focused: true,
         events,
         ..Default::default()
@@ -26,22 +52,34 @@ fn frame(ctx: &Context, studio: &Studio, events: Vec<Event>, maximized: bool) ->
         .or_default()
         .maximized = Some(maximized);
     let mut out = ctx.run_ui(input, |ui| {
-        let rect = Rect::from_min_size(Pos2::ZERO, vec2(1024., 32.));
-        let mut bar = layout::child(
-            ui,
-            rect,
-            Id::new("header"),
-            Layout::left_to_right(Align::Center),
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(size.x, 32.));
+        let mut bar = ui.new_child(
+            UiBuilder::new()
+                .id(Id::new("header"))
+                .max_rect(rect)
+                .layout(Layout::left_to_right(Align::Center)),
         );
-        studio.draw_titlebar(
-            &mut bar,
-            Some(Caption {
-                name: "Project",
-                path: "project.velto",
-                dirty: true,
-            }),
-            true,
-        );
+        bar.set_clip_rect(rect);
+        if let Some(action) = studio.header(&mut bar, &doc) {
+            assert_eq!(action, Action::Settings);
+            assert!(studio.execute(action, &doc, ui.ctx()).is_none());
+        }
+        if studio.settings.open {
+            assert!(
+                studio
+                    .settings
+                    .draw(
+                        ui.ctx(),
+                        &mut studio.desktop,
+                        &mut studio.extensions,
+                        &studio.state,
+                        Some(&doc),
+                        false,
+                    )
+                    .is_none()
+            );
+        }
+        studio.window_frame.update(ui);
     });
     out.textures_delta.clear();
     out
@@ -148,7 +186,10 @@ fn desktop_discovery_prefix_survives_unsaved_edits() {
 #[test]
 fn compact_header_elides_the_package_name_but_not_its_unsaved_state() {
     let ctx = Context::default();
-    let mut studio = Studio::default();
+    let mut studio = Studio {
+        window_frame: Mode::Client,
+        ..Default::default()
+    };
     studio.desktop.titlebar.compact_menu = true;
     let name = format!("{}.veltopack", "Long project name ".repeat(10));
     studio.collection.package = json!({"path": format!("folder/{name}"), "dirty": true});
@@ -179,24 +220,22 @@ fn compact_header_elides_the_package_name_but_not_its_unsaved_state() {
 }
 
 #[test]
-fn version_popup_keeps_build_details_out_of_the_window_title_and_suspends_snap() {
+fn version_popup_keeps_build_details_out_of_the_window_title() {
     let ctx = Context::default();
     let mut engine = velto_protocol::build_info();
     engine["id"] = "other".into();
     engine["commit"] = "engine-commit".into();
-    let studio = Studio {
-        engine_build: Some(engine),
-        ..Default::default()
-    };
-    let run = |events| frame(&ctx, &studio, events, false);
+    let mut studio = custom_window();
+    studio.engine_build = Some(engine);
+    let mut run = |events| frame(&ctx, &mut studio, events, false);
     let out = run(vec![]);
     assert!(has_command(
         &out,
-        ViewportCommand::Title("Velto · Project *".into())
+        ViewportCommand::Title("Velto · Project.veltopack *".into())
     ));
     assert!(has_text(&out, "Build mismatch"));
     assert!(!has_text(&out, "engine-commit"));
-    assert!(hit_regions(&ctx).is_some());
+    assert!(!Popup::is_any_open(&ctx));
     let logo = pos2(18., 16.);
     run(pointer(logo, true));
     run(pointer(logo, false));
@@ -206,25 +245,23 @@ fn version_popup_keeps_build_details_out_of_the_window_title_and_suspends_snap()
         &details,
         velto_protocol::build_info()["built_at"].as_str().unwrap()
     ));
-    assert!(hit_regions(&ctx).is_none());
+    assert!(Popup::is_any_open(&ctx));
 }
 
 #[test]
 fn drag_double_click_and_window_buttons_have_separate_targets() {
     for maximized in [false, true] {
         let ctx = Context::default();
-        let studio = Studio::default();
-        let run = |events| frame(&ctx, &studio, events, maximized);
+        let mut studio = custom_window();
+        let mut run = |events| frame(&ctx, &mut studio, events, maximized);
         run(vec![]);
-        let regions = hit_regions(&ctx).unwrap();
-        let center = regions.drag.center();
-        let click = |pos| {
-            run(pointer(pos, true));
-            run(pointer(pos, false))
-        };
-        click(center);
+        let drag = control(&ctx, "caption").unwrap().rect;
+        let center = drag.center();
+        run(pointer(center, true));
+        run(pointer(center, false));
+        run(pointer(center, true));
         assert!(has_command(
-            &click(center),
+            &run(pointer(center, false)),
             ViewportCommand::Maximized(!maximized)
         ));
         run(pointer(center, true));
@@ -233,27 +270,130 @@ fn drag_double_click_and_window_buttons_have_separate_targets() {
             ViewportCommand::StartDrag
         ));
         run(pointer(center + vec2(24., 0.), false));
-        let max = regions.maximize.center();
-        let step = vec2(regions.maximize.width(), 0.);
-        for start in [
-            pos2(18., 16.),
-            regions.drag.right_center() + vec2(10., 0.),
-            max,
-        ] {
+        let maximize = control(&ctx, "Maximize").unwrap().rect;
+        let max = maximize.center();
+        let step = vec2(maximize.width(), 0.);
+        run(pointer(maximize.left_center() + vec2(1., 0.), true));
+        let outside = run(pointer(maximize.left_center() - vec2(1., 0.), false));
+        assert!(window_actions(&outside).is_empty());
+        for start in [pos2(18., 16.), drag.right_center() + vec2(10., 0.), max] {
             run(pointer(start, true));
             let out = run(vec![Event::PointerMoved(center)]);
             assert!(!has_command(&out, ViewportCommand::StartDrag));
-            run(pointer(center, false));
+            let released = run(pointer(center, false));
+            assert!(!has_command(
+                &released,
+                ViewportCommand::Maximized(!maximized)
+            ));
         }
         for (pos, cmd) in [
             (max - step, ViewportCommand::Minimized(true)),
             (max, ViewportCommand::Maximized(!maximized)),
             (max + step, ViewportCommand::Close),
         ] {
-            let out = click(pos);
+            run(pointer(pos, true));
+            let out = run(pointer(pos, false));
             assert!(has_command(&out, cmd));
             assert!(!has_command(&out, ViewportCommand::StartDrag));
         }
+    }
+}
+
+fn window_actions(out: &FullOutput) -> Vec<ViewportCommand> {
+    out.viewport_output[&ViewportId::ROOT]
+        .commands
+        .iter()
+        .filter(|cmd| {
+            matches!(
+                cmd,
+                ViewportCommand::Maximized(_)
+                    | ViewportCommand::Minimized(_)
+                    | ViewportCommand::Close
+                    | ViewportCommand::BeginResize(_)
+                    | ViewportCommand::StartDrag
+            )
+        })
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn settings_stays_open_while_maximize_highlights_and_toggles_once_on_release() {
+    for mode in [Mode::Client, Mode::Subclass(0)] {
+        let ctx = Context::default();
+        let mut studio = custom_window();
+        studio.window_frame = mode;
+        frame(&ctx, &mut studio, vec![], false);
+        let settings = control(&ctx, "settings").unwrap().rect.center();
+        frame(&ctx, &mut studio, pointer(settings, true), false);
+        frame(&ctx, &mut studio, pointer(settings, false), false);
+        assert!(studio.settings.open);
+        ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.);
+        for maximized in [false, true] {
+            frame(&ctx, &mut studio, vec![], maximized);
+            let ready = frame(&ctx, &mut studio, vec![], maximized);
+            assert!(has_text(&ready, "General"));
+            let area = || ctx.memory(|m| m.area_rect(Id::new("preferences"))).unwrap();
+            let settings_rect = area();
+            let button = control(&ctx, "Maximize").unwrap().rect;
+            let pos = button.center();
+            assert!(!settings_rect.contains(pos));
+            let mut run = |events| frame(&ctx, &mut studio, events, maximized);
+            assert!(window_actions(&run(vec![Event::PointerMoved(pos)])).is_empty());
+            assert!(window_actions(&run(vec![])).is_empty());
+            let hover = run(vec![]);
+            assert!(window_actions(&hover).is_empty());
+            let fill = Theme::default().color(State::Hover);
+            assert!(
+                hover
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, Shape::Rect(r)
+                if r.rect == button && r.fill == fill))
+            );
+            assert!(!has_text(
+                &hover,
+                if maximized { "Restore" } else { "Maximize" }
+            ));
+            assert!(!Popup::is_any_open(&ctx));
+            let pressed = run(pointer(pos, true));
+            assert!(window_actions(&pressed).is_empty());
+            assert!(
+                control(&ctx, "Maximize")
+                    .unwrap()
+                    .is_pointer_button_down_on()
+            );
+            let released = run(pointer(pos, false));
+            assert_eq!(
+                window_actions(&released),
+                [ViewportCommand::Maximized(!maximized)]
+            );
+            assert!(window_actions(&run(vec![])).is_empty());
+            assert!(studio.settings.open && studio.draft.dirty);
+            assert_eq!(area(), settings_rect);
+        }
+    }
+}
+
+#[test]
+fn native_frame_keeps_settings_and_title_without_duplicate_caption_controls() {
+    for maximized in [false, true] {
+        let ctx = Context::default();
+        let mut studio = custom_window();
+        studio.window_frame = Mode::Native;
+        studio.settings.open = true;
+        frame(&ctx, &mut studio, vec![], maximized);
+        let out = frame(&ctx, &mut studio, vec![], maximized);
+        assert!(has_command(
+            &out,
+            ViewportCommand::Title("Velto · Project.veltopack *".into())
+        ));
+        assert!(!has_text(&out, "Project.veltopack"));
+        assert!(has_text(&out, "General") && control(&ctx, "settings").is_some());
+        for key in ["caption", "Minimize", "Maximize", "Restore"] {
+            assert!(control(&ctx, key).is_none());
+        }
+        assert!(window_actions(&out).is_empty());
     }
 }
 

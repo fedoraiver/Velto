@@ -1,4 +1,4 @@
-//! The root title bar shares one layout between paint, egui input and native hit testing.
+//! The root title bar uses the same client rectangles for paint and input.
 mod close;
 mod geometry;
 mod preferences;
@@ -12,7 +12,6 @@ use crate::{
     theme::{Component, State, TextRole, Theme, pointer_state},
     tr,
     widgets::{self, Control},
-    window_frame,
 };
 use egui::*;
 use geometry::Geometry;
@@ -30,43 +29,6 @@ fn sync_window_title(ui: &Ui, title: &str) {
 
 pub(super) fn confirming_close(ctx: &Context) -> bool {
     close::pending(ctx)
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct HitRegions {
-    pub(crate) maximize: Rect,
-    pub(crate) drag: Rect,
-    layer: LayerId,
-}
-
-fn hit_id() -> Id {
-    Id::new("main_titlebar_regions")
-}
-
-/// Read this after drawing the root viewport, including dialogs and popups.
-pub(crate) fn hit_regions(ctx: &Context) -> Option<HitRegions> {
-    let regions = ctx.data(|data| data.get_temp::<HitRegions>(hit_id()))?;
-    let r = regions.maximize;
-    if !r.is_positive()
-        || confirming_close(ctx)
-        || Popup::is_any_open(ctx)
-        || ctx.memory(|m| m.top_modal_layer().is_some())
-        || [
-            r.center(),
-            r.left_center(),
-            r.right_center(),
-            r.center_top(),
-            r.center_bottom(),
-        ]
-        .into_iter()
-        .any(|p| {
-            ctx.layer_id_at(p)
-                .is_some_and(|layer| layer != regions.layer)
-        })
-    {
-        return None;
-    }
-    Some(regions)
 }
 
 #[derive(Clone, Copy)]
@@ -96,7 +58,6 @@ impl<'a> Caption<'a> {
     }
 
     fn paint(self, ui: &Ui, g: &Geometry, theme: &Theme, zh: bool, response: Response) {
-        sync_window_title(ui, &self.window_title());
         let mut tip = format!("{}\n{}", self.name, self.path);
         if self.dirty {
             tip.push_str(&format!("\n{}", tr(zh, "Unsaved")));
@@ -151,11 +112,7 @@ impl Studio {
     }
 
     pub(super) fn titlebar(&self, ui: &mut Ui, caption: Option<Caption<'_>>) -> Bar {
-        let controls = window_frame::active(ui.ctx());
-        self.draw_titlebar(ui, caption, controls)
-    }
-
-    fn draw_titlebar(&self, ui: &mut Ui, caption: Option<Caption<'_>>, controls: bool) -> Bar {
+        let controls = self.window_frame.custom_titlebar(ui.ctx());
         let prefs = &self.desktop.titlebar;
         let theme = prefs.theme(self.desktop.theme.base);
         let zh = self.settings.zh;
@@ -219,25 +176,15 @@ impl Studio {
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| build_info::details(ui, zh, self.engine_build.as_ref()));
 
-        let regions = HitRegions {
-            maximize: g.maximize,
-            drag: g.drag,
-            layer: ui.layer_id(),
-        };
-        ui.data_mut(|data| data.insert_temp(hit_id(), regions));
-        let drag = ui.interact(
-            regions.drag,
-            ui.id().with("caption"),
-            if controls {
-                Sense::click_and_drag()
-            } else {
-                Sense::hover()
-            },
-        );
         if let Some(caption) = caption {
-            caption.paint(ui, &g, &theme, zh, drag.clone());
+            sync_window_title(ui, &caption.window_title());
         }
+        // A decorated window already has a caption, drag target and system buttons.
         if controls {
+            let drag = ui.interact(g.drag, ui.id().with("caption"), Sense::click_and_drag());
+            if let Some(caption) = caption {
+                caption.paint(ui, &g, &theme, zh, drag.clone());
+            }
             window_buttons(ui, &theme, &g, zh, &drag);
         }
         let settings = if caption.is_some() {
@@ -282,27 +229,22 @@ fn foreground(theme: &Theme, ink: Color32, state: Option<State>) -> Color32 {
 
 fn window_buttons(ui: &mut Ui, theme: &Theme, g: &Geometry, zh: bool, drag: &Response) {
     let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
-    let button = |rect: Rect, key: &str| {
-        let label = tr(zh, key);
-        let response = Control::new(theme, "")
-            .quiet()
-            .name(&label)
-            .at(ui, ui.id().with(key), rect);
-        response.on_hover_text(label)
-    };
-    let minimize = button(g.minimize, "Minimize");
-    let maximize = button(g.maximize, if maximized { "Restore" } else { "Maximize" });
+    let minimize_label = tr(zh, "Minimize");
+    let minimize = Control::new(theme, "")
+        .quiet()
+        .name(&minimize_label)
+        .at(ui, ui.id().with("Minimize"), g.minimize)
+        .on_hover_text(minimize_label);
+    // Keep the accessible name, but hovering this button should only highlight it.
+    let maximize = Control::new(theme, "")
+        .quiet()
+        .name(&tr(zh, if maximized { "Restore" } else { "Maximize" }))
+        .at(ui, ui.id().with("Maximize"), g.maximize);
     let style = theme.component(Component::Controls);
-    let mut hover = pointer_state(&maximize);
-    if hover.is_none() && window_frame::maximize_hovered(ui.ctx()) && !maximize.has_focus() {
-        hover = Some(State::Hover);
-        ui.painter()
-            .rect_filled(g.maximize, style.radius, theme.color(State::Hover));
-    }
     let ink = foreground(theme, style.text, pointer_state(&minimize));
     let c = g.minimize.center();
     ui.painter().hline(c.x - 5. ..=c.x + 5., c.y, (1.3, ink));
-    let stroke = Stroke::new(1.3, foreground(theme, style.text, hover));
+    let stroke = Stroke::new(1.3, foreground(theme, style.text, pointer_state(&maximize)));
     let c = g.maximize.center();
     if maximized {
         let back = Rect::from_center_size(c + vec2(1.5, -1.5), Vec2::splat(8.));
@@ -338,11 +280,19 @@ fn window_buttons(ui: &mut Ui, theme: &Theme, g: &Geometry, zh: bool, drag: &Res
     );
     close_ui.visuals_mut().override_text_color = Some(style.text);
     let close = widgets::close_button_at(&mut close_ui, g.close).on_hover_text(tr(zh, "Close"));
+    // A short movement across the boundary can still be an egui click.
+    // Only pointer activation needs a release position.
+    let toggle = maximize.clicked()
+        && ui.input(|i| i.focused)
+        && (!maximize.clicked_by(PointerButton::Primary)
+            || maximize
+                .interact_pointer_pos()
+                .is_some_and(|p| maximize.interact_rect.contains(p)));
     let cmd = if close.clicked() {
         Some(ViewportCommand::Close)
     } else if minimize.clicked() {
         Some(ViewportCommand::Minimized(true))
-    } else if maximize.clicked() || drag.double_clicked_by(PointerButton::Primary) {
+    } else if toggle || drag.double_clicked_by(PointerButton::Primary) {
         Some(ViewportCommand::Maximized(!maximized))
     } else if drag.drag_started_by(PointerButton::Primary)
         && ui.input(|i| i.pointer.press_origin().is_some_and(|p| g.drag.contains(p)))

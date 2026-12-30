@@ -1,4 +1,4 @@
-use egui::{Rect, ResizeDirection};
+use egui::{CursorIcon, Rect, ResizeDirection, Sense, Ui, ViewportCommand};
 
 /// WM_NCHITTEST packs signed screen coordinates, including on monitors to the left or above.
 pub(super) fn screen_point(lparam: isize) -> [i32; 2] {
@@ -8,7 +8,6 @@ pub(super) fn screen_point(lparam: isize) -> [i32; 2] {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Hit {
     Client,
-    Maximize,
     Resize(ResizeDirection),
 }
 
@@ -18,16 +17,10 @@ pub(super) struct Layout {
     size: [i32; 2],
     dpi: u32,
     scale: f32,
-    maximize: Option<[i32; 4]>,
 }
 
 impl Layout {
-    pub(super) fn new(
-        viewport: Rect,
-        scale: f32,
-        native_scale: f32,
-        maximize: Option<Rect>,
-    ) -> Option<Self> {
+    pub(super) fn new(viewport: Rect, scale: f32, native_scale: f32) -> Option<Self> {
         if !viewport.is_finite()
             || !viewport.is_positive()
             || !scale.is_finite()
@@ -38,18 +31,10 @@ impl Layout {
             return None;
         }
         let px = |v: f32| (v * scale).round() as i32;
-        let maximize = maximize
-            .filter(|r| r.is_finite() && r.is_positive())
-            .map(|r| {
-                let min = r.min - viewport.min;
-                let max = r.max - viewport.min;
-                [px(min.x), px(min.y), px(max.x), px(max.y)]
-            });
         Some(Self {
             size: [px(viewport.width()), px(viewport.height())],
             dpi: (96. * native_scale).round() as u32,
             scale,
-            maximize,
         })
     }
 }
@@ -58,32 +43,27 @@ pub(super) struct Window {
     pub size: [i32; 2],
     pub dpi: u32,
     pub can_resize: bool,
-    pub can_maximize: bool,
 }
 
 impl Window {
+    fn edge(&self, layout: Option<Layout>) -> i32 {
+        // During a resize or monitor change Windows can ask before egui has laid out again.
+        let layout = layout.filter(|l| l.size == self.size && l.dpi == self.dpi);
+        // Stay inside the four points reserved by the title bar, even when zoomed out.
+        let native = self.dpi as f32 / 96.;
+        let scale = layout.map_or(native, |l| native.min(l.scale));
+        (4. * scale).round().max(1.) as i32
+    }
+
     pub(super) fn hit(&self, [x, y]: [i32; 2], layout: Option<Layout>) -> Option<Hit> {
         let [w, h] = self.size;
         if !(0..w).contains(&x) || !(0..h).contains(&y) {
             return None;
         }
-        // During a resize or monitor change Windows can ask before egui has laid out again.
-        let layout = layout.filter(|l| l.size == self.size && l.dpi == self.dpi);
-        if self.can_maximize
-            && let Some([left, top, right, bottom]) = layout.and_then(|l| l.maximize)
-            && (left..right).contains(&x)
-            && (top..bottom).contains(&y)
-        {
-            return Some(Hit::Maximize);
-        }
         if !self.can_resize {
             return Some(Hit::Client);
         }
-
-        // Stay inside the four points reserved by the title bar, even when zoomed out.
-        let native = self.dpi as f32 / 96.;
-        let scale = layout.map_or(native, |l| native.min(l.scale));
-        let edge = (4. * scale).round().max(1.) as i32;
+        let edge = self.edge(layout);
         let right = w - 1 - x;
         let bottom = h - 1 - y;
         if x.min(right).min(y).min(bottom) >= edge {
@@ -104,5 +84,71 @@ impl Window {
                 _ => South,
             },
         ))
+    }
+}
+
+/// Without a subclass, claim just the resize strips. Let egui arbitrate
+/// overlapping widgets and keep each gesture with the target of its press.
+pub(super) fn resize_from_client(ui: &Ui) {
+    let (rect, scale, native, maximized) = ui.input(|i| {
+        let v = i.viewport();
+        (
+            i.viewport_rect(),
+            i.pixels_per_point(),
+            v.native_pixels_per_point.unwrap_or(i.pixels_per_point()),
+            v.maximized.unwrap_or(false),
+        )
+    });
+    if maximized {
+        return;
+    }
+    let Some(layout) = Layout::new(rect, scale, native) else {
+        return;
+    };
+    let window = Window {
+        size: layout.size,
+        dpi: layout.dpi,
+        can_resize: true,
+    };
+    let edge = window.edge(Some(layout)) as f32 / scale;
+    let strips = [
+        rect.with_max_y(rect.top() + edge),
+        rect.with_min_y(rect.bottom() - edge),
+        rect.with_max_x(rect.left() + edge),
+        rect.with_min_x(rect.right() - edge),
+    ];
+    let mut start = false;
+    let mut hover = None;
+    for (index, strip) in strips.into_iter().enumerate() {
+        let target = ui.interact(
+            strip,
+            ui.id().with(("window-edge", index)),
+            Sense::CLICK | Sense::DRAG,
+        );
+        start |= target.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed());
+        hover = hover.or_else(|| target.hover_pos());
+    }
+    let pos = if start {
+        ui.input(|i| i.pointer.press_origin())
+    } else {
+        hover
+    };
+    let Some(pos) = pos else { return };
+    let p = (pos - rect.min) * scale;
+    let Some(Hit::Resize(direction)) =
+        window.hit([p.x.round() as i32, p.y.round() as i32], Some(layout))
+    else {
+        return;
+    };
+    use ResizeDirection::*;
+    ui.ctx().set_cursor_icon(match direction {
+        North | South => CursorIcon::ResizeVertical,
+        East | West => CursorIcon::ResizeHorizontal,
+        NorthEast | SouthWest => CursorIcon::ResizeNeSw,
+        NorthWest | SouthEast => CursorIcon::ResizeNwSe,
+    });
+    if start {
+        ui.ctx()
+            .send_viewport_cmd(ViewportCommand::BeginResize(direction));
     }
 }

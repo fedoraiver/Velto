@@ -1,19 +1,25 @@
-use super::hit_test::{Hit, Layout, Window, screen_point};
-use egui::{Context, Id, Rect, ResizeDirection, ViewportId};
+use super::{
+    Mode,
+    hit_test::{Hit, Layout, Window, screen_point},
+};
+use egui::{Context, ResizeDirection};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{cell::Cell, ptr::null_mut};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-    Graphics::Gdi::ScreenToClient,
+    Graphics::Gdi::{
+        ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow,
+        ScreenToClient,
+    },
     System::Threading::GetCurrentThreadId,
     UI::{
         HiDpi::GetDpiForWindow,
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            GWL_STYLE, GetClientRect, GetCursorPos, GetWindowLongW, GetWindowRect,
-            GetWindowThreadProcessId, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT,
-            HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsZoomed, WM_NCDESTROY,
-            WM_NCHITTEST, WS_CHILD, WS_MAXIMIZEBOX, WS_THICKFRAME, WindowFromPoint,
+            GWL_STYLE, GetClientRect, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+            HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTNOWHERE, HTRIGHT, HTTOP,
+            HTTOPLEFT, HTTOPRIGHT, IsZoomed, WM_NCDESTROY, WM_NCHITTEST, WS_CHILD, WS_MAXIMIZEBOX,
+            WS_THICKFRAME,
         },
     },
 };
@@ -32,55 +38,74 @@ thread_local! {
 
 const SUBCLASS: usize = 1;
 
-fn key() -> Id {
-    Id::new("velto-main-window-frame")
-}
-
 /// Called once in the root app creator, with the default decorations still enabled.
-pub(crate) fn install(cc: &eframe::CreationContext<'_>) {
+pub(crate) fn install(cc: &eframe::CreationContext<'_>) -> Mode {
     let Some(window) = cc.winit_window() else {
-        return;
+        return Mode::Native;
     };
     let Ok(RawWindowHandle::Win32(handle)) = cc.window_handle().map(|w| w.as_raw()) else {
-        return;
+        return Mode::Native;
     };
     let hwnd = handle.hwnd.get() as HWND;
     let required = WS_THICKFRAME | WS_MAXIMIZEBOX;
-    // SAFETY: cc owns the live root window. Subclass helpers require its owning thread.
+    // SAFETY: cc owns the live root window. Only change our own top-level frame.
     unsafe {
-        if ROOT.get().is_some()
-            || GetWindowThreadProcessId(hwnd, null_mut()) != GetCurrentThreadId()
+        if GetWindowThreadProcessId(hwnd, null_mut()) != GetCurrentThreadId()
             || GetWindowLongW(hwnd, GWL_STYLE) as u32 & (WS_CHILD | required) != required
-            || GetDpiForWindow(hwnd) == 0
-            || SetWindowSubclass(hwnd, Some(subclass), SUBCLASS, 0) == 0
         {
-            return;
+            return Mode::Native;
         }
     }
 
     // winit keeps the native sizing and maximize styles and handles WM_NCCALCSIZE,
     // including the work area of the destination monitor when maximized.
-    ROOT.set(Some(Root { hwnd, layout: None }));
-    window.set_decorations(false);
-    if window.is_decorated() || !client_covers_frame(hwnd) {
-        uninstall(hwnd);
-        window.set_decorations(true);
-        return;
+    Mode::configure(
+        |enabled| window.set_decorations(enabled),
+        || !window.is_decorated() && client_covers_frame(hwnd),
+        || install_resize(hwnd),
+    )
+}
+
+fn install_resize(hwnd: HWND) -> Option<isize> {
+    // SAFETY: The verified root is live and this is its owning thread.
+    unsafe {
+        if ROOT.get().is_some()
+            || GetDpiForWindow(hwnd) == 0
+            || SetWindowSubclass(hwnd, Some(subclass), SUBCLASS, 0) == 0
+        {
+            return None;
+        }
     }
-    cc.egui_ctx
-        .data_mut(|d| d.insert_temp(key(), hwnd as isize));
+    ROOT.set(Some(Root { hwnd, layout: None }));
+    Some(hwnd as isize)
 }
 
 fn client_covers_frame(hwnd: HWND) -> bool {
     let mut client = RECT::default();
-    let mut outer = RECT::default();
-    // SAFETY: Both rectangles are writable. Maximized frames extend beyond the work area.
+    let mut expected = RECT::default();
+    let mut origin = POINT::default();
+    // SAFETY: All outputs are local. Winit fits a maximized client to the
+    // monitor work area, while the outer frame can extend beyond it.
     unsafe {
+        if IsZoomed(hwnd) != 0 {
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
+                return false;
+            }
+            expected = info.rcWork;
+        } else if GetWindowRect(hwnd, &mut expected) == 0 {
+            return false;
+        }
         GetClientRect(hwnd, &mut client) != 0
-            && GetWindowRect(hwnd, &mut outer) != 0
-            && (IsZoomed(hwnd) != 0
-                || (client.right == outer.right - outer.left
-                    && client.bottom == outer.bottom - outer.top))
+            && ClientToScreen(hwnd, &mut origin) != 0
+            && origin.x == expected.left
+            && origin.y == expected.top
+            && client.right == expected.right - expected.left
+            && client.bottom == expected.bottom - expected.top
     }
 }
 
@@ -88,48 +113,21 @@ fn uninstall(hwnd: HWND) {
     if ROOT.get().is_some_and(|r| r.hwnd == hwnd) {
         ROOT.set(None);
     }
-    // SAFETY: Called on the window thread at rollback or WM_NCDESTROY. A callback
+    // SAFETY: Called on the window thread at WM_NCDESTROY. A callback
     // remaining after a failed removal has no snapshot and just forwards messages.
     unsafe { RemoveWindowSubclass(hwnd, Some(subclass), SUBCLASS) };
 }
 
-fn root(ctx: &Context) -> Option<Root> {
-    ROOT.get().filter(|r| {
-        ctx.viewport_id() == ViewportId::ROOT
-            && ctx.data(|d| d.get_temp::<isize>(key())) == Some(r.hwnd as isize)
-    })
-}
-
-pub(crate) fn active(ctx: &Context) -> bool {
-    root(ctx).is_some()
-}
-
-/// Publish after drawing the title bar. None clears the previous button target.
-pub(crate) fn update(ctx: &Context, maximize: Option<Rect>) {
-    if let Some(mut root) = root(ctx) {
+pub(super) fn update(hwnd: isize, ctx: &Context) {
+    if let Some(mut root) = ROOT.get().filter(|r| r.hwnd as isize == hwnd) {
         root.layout = ctx.input(|i| {
             Layout::new(
                 i.viewport_rect(),
                 i.pixels_per_point(),
                 i.viewport().native_pixels_per_point?,
-                maximize,
             )
         });
         ROOT.set(Some(root));
-    }
-}
-
-pub(crate) fn maximize_hovered(ctx: &Context) -> bool {
-    let Some(root) = root(ctx) else {
-        return false;
-    };
-    let mut point = POINT::default();
-    // SAFETY: A non-client mouse move bypasses egui. Query the pointer without
-    // synthesizing mouse events or highlighting through another window.
-    unsafe {
-        GetCursorPos(&mut point) != 0
-            && root.hit(point) == Some(Hit::Maximize)
-            && WindowFromPoint(point) == root.hwnd
     }
 }
 
@@ -141,17 +139,32 @@ impl Root {
             if ScreenToClient(self.hwnd, &mut point) == 0
                 || GetClientRect(self.hwnd, &mut client) == 0
             {
-                return None;
+                return Some(Hit::Client);
             }
             let style = GetWindowLongW(self.hwnd, GWL_STYLE) as u32;
             Window {
                 size: [client.right, client.bottom],
                 dpi: GetDpiForWindow(self.hwnd),
                 can_resize: style & WS_THICKFRAME != 0 && IsZoomed(self.hwnd) == 0,
-                can_maximize: style & WS_MAXIMIZEBOX != 0,
             }
         };
         window.hit([point.x, point.y], self.layout)
+    }
+}
+
+pub(super) fn hit_code(hit: Option<Hit>) -> u32 {
+    use ResizeDirection::*;
+    match hit {
+        None => HTNOWHERE,
+        Some(Hit::Client) => HTCLIENT,
+        Some(Hit::Resize(North)) => HTTOP,
+        Some(Hit::Resize(NorthEast)) => HTTOPRIGHT,
+        Some(Hit::Resize(East)) => HTRIGHT,
+        Some(Hit::Resize(SouthEast)) => HTBOTTOMRIGHT,
+        Some(Hit::Resize(South)) => HTBOTTOM,
+        Some(Hit::Resize(SouthWest)) => HTBOTTOMLEFT,
+        Some(Hit::Resize(West)) => HTLEFT,
+        Some(Hit::Resize(NorthWest)) => HTTOPLEFT,
     }
 }
 
@@ -169,24 +182,9 @@ unsafe extern "system" fn subclass(
         && let Some(root) = ROOT.get().filter(|r| r.hwnd == hwnd)
     {
         let [x, y] = screen_point(lparam);
-        if let Some(hit) = root.hit(POINT { x, y }) {
-            use ResizeDirection::*;
-            let code = match hit {
-                Hit::Client => HTCLIENT,
-                Hit::Maximize => HTMAXBUTTON,
-                Hit::Resize(North) => HTTOP,
-                Hit::Resize(NorthEast) => HTTOPRIGHT,
-                Hit::Resize(East) => HTRIGHT,
-                Hit::Resize(SouthEast) => HTBOTTOMRIGHT,
-                Hit::Resize(South) => HTBOTTOM,
-                Hit::Resize(SouthWest) => HTBOTTOMLEFT,
-                Hit::Resize(West) => HTLEFT,
-                Hit::Resize(NorthWest) => HTTOPLEFT,
-            };
-            return code as LRESULT;
-        }
+        return hit_code(root.hit(POINT { x, y })) as LRESULT;
     }
-    // SAFETY: Forward the original message exactly once. Windows owns the native
-    // button clicks, Snap and resizing. winit still receives WM_CLOSE and DPI changes.
+    // SAFETY: Forward the original message exactly once, including WM_CLOSE
+    // and DPI changes. All title bar buttons receive ordinary client input.
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
 }
