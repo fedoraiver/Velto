@@ -16,6 +16,47 @@ use std::{
 
 const LEASE: Duration = Duration::from_millis(400);
 
+fn history_command(
+    action: History,
+    revision: u64,
+    managed: bool,
+    authorize: impl FnOnce(&Command) -> super::Outcome<()>,
+) -> super::Outcome<Command> {
+    let command = match action {
+        History::Undo => Command::Undo { revision },
+        History::Redo => Command::Redo { revision },
+    };
+    if managed {
+        authorize(&command)?;
+    }
+    Ok(command)
+}
+
+#[test]
+fn native_callback_authorizes_the_exact_history_command_before_dispatch() {
+    for action in [History::Undo, History::Redo] {
+        let check = |command: &Command| {
+            assert!(matches!(
+                (action, command),
+                (History::Undo, Command::Undo { revision: 81 })
+                    | (History::Redo, Command::Redo { revision: 81 })
+            ));
+        };
+        let result = history_command(action, 81, true, |command| {
+            check(command);
+            Err(super::denied())
+        });
+        assert!(matches!(result, Err(("denied", _))));
+        let allowed = history_command(action, 81, true, |command| {
+            check(command);
+            Ok(())
+        });
+        check(&allowed.unwrap());
+        let direct = history_command(action, 81, false, |_| panic!("No managed participant"));
+        check(&direct.unwrap());
+    }
+}
+
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 #[path = "binding_tests.rs"]
 mod tests;
@@ -307,6 +348,9 @@ impl Session {
             .approved
             .iter()
             .find(|t| self.hosts.editor_info(&t.instance, t.generation) == Some(true))?;
+        if !self.editors.grants.allows(t.generation, self.draft_epoch()) {
+            return None;
+        }
         Some(Query {
             instance: t.instance.clone(),
             generation: t.generation,
@@ -350,15 +394,14 @@ impl Session {
             }
             Ok(Some((q, action))) => {
                 let revision = q.revision;
-                let command = match action {
-                    History::Undo => Command::Undo { revision },
-                    History::Redo => Command::Redo { revision },
-                };
                 self.refresh();
                 if self.binding_query().as_ref() != Some(&q) {
                     return;
                 }
-                let result = self.run_command(command, "gui");
+                let result = history_command(action, revision, self.managed.is_some(), |command| {
+                    self.check_native_desktop(command)
+                })
+                .and_then(|command| self.run_command(command, "gui"));
                 // Native frames have no request socket. Only the verified
                 // desktop's next sync may consume these bounded receipts.
                 let feedback = match &result {

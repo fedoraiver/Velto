@@ -38,6 +38,38 @@ fn fixture() -> Value {
     }]}]})
 }
 
+#[test]
+fn native_callback_expired_editor_decisions_cannot_rearm_shortcuts_or_saving() {
+    let (target, _) = target(&fixture(), "fx", 3).unwrap();
+    for epoch in [None, Some(8)] {
+        let mut editors = Editors::default();
+        for (action, grant) in [
+            (Open, Grant::Open { shortcuts: true }),
+            (EnableAutoSave, Grant::AutoSave),
+        ] {
+            editors.pending = Some(Approval {
+                target: target.clone(),
+                action,
+                result: LocalDecision::TrustedDesktop(Some(grant)),
+                cancelled: false,
+            });
+            editors.expire_requests(epoch);
+            assert!(!editors.pending(&target));
+            assert!(editors.finish().is_none());
+            assert!(editors.pending.is_none());
+        }
+        editors.opening = Some(Opening {
+            target: target.clone(),
+            shortcuts: true,
+            cancelled: false,
+        });
+        editors.approved.push(target.clone());
+        editors.expire_requests(epoch);
+        assert!(editors.opening.unwrap().cancelled);
+        assert!(editors.approved.is_empty());
+    }
+}
+
 fn wait(editors: &mut Editors) -> Option<(Target, Grant)> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while editors

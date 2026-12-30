@@ -1,7 +1,11 @@
 //! Session control only. Client labels can suppress prompts but cannot
 //! approve code. No host command participates in a transaction or preview.
-use super::{Outcome, Session, Value, invalid};
-use crate::{api::PluginHostAction, plugin_state::resources::Store, plugins::host::SaveMode};
+use super::{Outcome, Session, Value, actors::DESKTOP_ID, invalid};
+use crate::{
+    api::{Command, PluginHostAction},
+    plugin_state::resources::Store,
+    plugins::host::SaveMode,
+};
 
 #[path = "plugin_host/signal.rs"]
 mod signal;
@@ -10,7 +14,83 @@ mod signal;
 #[path = "plugin_host/state_tests.rs"]
 mod state_tests;
 
+fn denied() -> (&'static str, String) {
+    (
+        "denied",
+        "The desktop is no longer authorized for this plugin request.".into(),
+    )
+}
+
+// A worker can report gestures without a window. Bind the entire chain to
+// the grant that started it, including the interval before its first reply.
+#[derive(Default)]
+pub(super) struct NativeGrants {
+    starting: Option<(String, u64)>,
+    running: Vec<(String, u64, u64)>,
+}
+
+impl NativeGrants {
+    fn start_allowed(&self, current: Option<u64>) -> bool {
+        current == Some(self.starting.as_ref().map_or(0, |(_, epoch)| *epoch))
+    }
+
+    fn ready(&mut self, generation: u64, current: Option<u64>) -> Outcome<()> {
+        let (instance, epoch) = self.starting.take().ok_or_else(denied)?;
+        if Some(epoch) != current {
+            return Err(denied());
+        }
+        self.running.push((instance, generation, epoch));
+        Ok(())
+    }
+
+    pub(super) fn allows(&self, generation: u64, epoch: Option<u64>) -> bool {
+        epoch == Some(0)
+            || self
+                .running
+                .iter()
+                .any(|(_, id, grant)| *id == generation && Some(*grant) == epoch)
+    }
+}
+
+fn desktop_owner<'a>(
+    connection: Option<u64>,
+    actor: impl FnOnce(u64) -> Option<&'a str>,
+) -> Outcome<u64> {
+    connection
+        .filter(|&id| actor(id) == Some(DESKTOP_ID))
+        .ok_or_else(denied)
+}
+
 impl Session {
+    pub(super) fn check_native_desktop(&self, command: &Command) -> Outcome<()> {
+        let connection = desktop_owner(self.desktop_connection, |id| self.participant_actor(id))?;
+        self.check_participant(connection, command)
+    }
+
+    // Use the same global plugins + edit requirement as an explicit save.
+    // No client label or ambient dispatch connection can authorize a callback.
+    fn native_write_epoch(&self, instance: &str, generation: Option<u64>) -> Outcome<u64> {
+        let epoch = self.draft_epoch().ok_or_else(denied)?;
+        if epoch != 0 {
+            self.check_native_desktop(&Command::ControlPluginHost {
+                revision: self.doc.revision,
+                action: PluginHostAction::SaveState,
+                instance: instance.into(),
+                isolated: false,
+                generation,
+            })?;
+        }
+        Ok(epoch)
+    }
+
+    pub(super) fn check_native_save(&self, instance: &str, generation: u64) -> Outcome<()> {
+        let epoch = self.native_write_epoch(instance, Some(generation))?;
+        if !self.editors.grants.allows(generation, Some(epoch)) {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
     pub(super) fn host_status(&self) -> Value {
         let mut status = self.hosts.list(self.doc.revision);
         if let Some(project) = &self.doc.project {
@@ -71,6 +151,7 @@ impl Session {
                 if self.hosts.busy() {
                     return Err(("busy", "A plugin start is already pending".into()));
                 }
+                let epoch = self.native_write_epoch(instance, generation)?;
                 self.verify_source()?;
                 let project = self
                     .doc
@@ -91,6 +172,7 @@ impl Session {
                         trusted_desktop,
                     )
                     .map_err(|e| ("denied", e))?;
+                self.editors.grants.starting = (epoch != 0).then(|| (instance.into(), epoch));
             }
         }
         Ok(self.host_status())
@@ -119,6 +201,9 @@ impl Session {
         generation: u64,
         mode: SaveMode,
     ) -> Outcome<()> {
+        if mode != SaveMode::Manual {
+            self.check_native_save(instance, generation)?;
+        }
         self.verify_source()?;
         let project = self
             .doc
@@ -155,7 +240,13 @@ impl Session {
             return;
         };
         if self.hosts.decided() {
-            let valid = self.doc.error.is_none() && self.verify_source().is_ok();
+            let current = match &self.editors.grants.starting {
+                Some((instance, _)) => self.native_write_epoch(instance, None).ok(),
+                None => self.draft_epoch(),
+            };
+            let valid = self.editors.grants.start_allowed(current)
+                && self.doc.error.is_none()
+                && self.verify_source().is_ok();
             let rate = self
                 .audio
                 .as_ref()
@@ -171,7 +262,25 @@ impl Session {
                 Store::beside(&self.path),
             );
         }
-        if self.hosts.poll(project) {
+        let changed = self.hosts.poll(project);
+        self.editors
+            .grants
+            .running
+            .retain(|(instance, generation, _)| self.hosts.contains(instance, *generation));
+        if let Some((instance, _)) = &self.editors.grants.starting
+            && !self.hosts.busy()
+        {
+            if let Some(generation) = self.hosts.running_generation(instance) {
+                let current = self.native_write_epoch(instance, Some(generation)).ok();
+                if let Err((_, reason)) = self.editors.grants.ready(generation, current) {
+                    self.hosts
+                        .retire_states(&[generation], &self.plugins.index, reason);
+                }
+            } else {
+                self.editors.grants.starting = None;
+            }
+        }
+        if changed {
             self.refresh();
             self.update_audio()
         }
@@ -181,9 +290,10 @@ impl Session {
             .as_ref()
             .and_then(|p| self.hosts.take_gesture(p, &self.plugins.index))
         {
-            let result = capture
-                .map_err(invalid)
-                .and_then(|c| self.commit_host_gesture(&c.instance, &c.reference, c.state));
+            let result = capture.map_err(invalid).and_then(|c| {
+                self.check_native_save(&c.instance, generation)?;
+                self.commit_host_gesture(&c.instance, &c.reference, c.state)
+            });
             if let Err((_, reason)) = result {
                 self.hosts
                     .retire_states(&[generation], &self.plugins.index, reason);
@@ -202,6 +312,56 @@ impl Session {
 mod tests {
     use crate::{api::Command, session::Session};
     use serde_json::{Value, json};
+
+    #[test]
+    fn native_callback_requires_the_registered_desktop_socket() {
+        let lookup = |id| match id {
+            17 => Some("desktop"),
+            23 => Some("another-actor"),
+            _ => None,
+        };
+        assert_eq!(super::desktop_owner(Some(17), lookup), Ok(17));
+        for socket in [None, Some(23), Some(42)] {
+            assert_eq!(
+                super::desktop_owner(socket, lookup).unwrap_err().0,
+                "denied"
+            );
+        }
+    }
+
+    #[test]
+    fn native_callback_rejects_expired_launch_and_late_ready_messages() {
+        for current in [None, Some(9)] {
+            let mut grants = super::NativeGrants {
+                starting: Some(("fx".into(), 7)),
+                ..Default::default()
+            };
+            assert!(grants.start_allowed(Some(7)));
+            assert!(!grants.start_allowed(current));
+            assert!(grants.ready(12, current).is_err());
+            assert!(grants.ready(12, Some(7)).is_err());
+            assert!(!grants.allows(12, current));
+            assert!(!grants.allows(12, Some(7)));
+        }
+    }
+
+    #[test]
+    fn native_callback_cannot_reuse_a_worker_after_reauthorization() {
+        let mut grants = super::NativeGrants::default();
+        assert!(grants.start_allowed(Some(0)));
+        assert!(grants.allows(12, Some(0)));
+        assert!(!grants.start_allowed(Some(7)));
+        grants.starting = Some(("fx".into(), 7));
+        grants.ready(12, Some(7)).unwrap();
+        assert!(grants.allows(12, Some(7)));
+        assert!(!grants.allows(12, None));
+        grants.starting = Some(("other".into(), 9));
+        grants.ready(13, Some(9)).unwrap();
+        assert!(grants.allows(13, Some(9)));
+        assert!(!grants.allows(12, Some(9)));
+        assert!(!grants.allows(13, Some(7)));
+    }
+
     #[test]
     fn host_operations_reject_implicit_approval_and_leave_history_untouched() {
         let dir = tempfile::tempdir().unwrap();

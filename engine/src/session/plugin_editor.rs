@@ -127,9 +127,23 @@ pub(super) struct Editors {
     desktop: Option<bindings::Desktop>,
     desktop_process: std::sync::Weak<std::sync::Mutex<std::process::Child>>,
     approved: Vec<Target>,
+    pub(super) grants: super::plugin_host::NativeGrants,
 }
 
 impl Editors {
+    fn expire_requests(&mut self, epoch: Option<u64>) {
+        // Cancel even while the dialog or the native constructor is busy.
+        // The eventual reply must still be drained, never applied later.
+        if let Some(p) = &mut self.pending {
+            p.cancelled |= !self.grants.allows(p.target.generation, epoch);
+        }
+        if let Some(o) = &mut self.opening {
+            o.cancelled |= !self.grants.allows(o.target.generation, epoch);
+        }
+        self.approved
+            .retain(|t| self.grants.allows(t.generation, epoch));
+    }
+
     fn pending(&self, target: &Target) -> bool {
         self.pending
             .as_ref()
@@ -317,6 +331,9 @@ impl Session {
                     .into(),
             ));
         }
+        if (action == Open && !open) || action == EnableAutoSave {
+            self.check_native_save(instance, generation)?;
+        }
         if action == DisableAutoSave {
             self.hosts
                 .set_auto_save(instance, generation, false)
@@ -372,6 +389,7 @@ impl Session {
     }
 
     fn poll_editor_requests(&mut self) {
+        self.editors.expire_requests(self.draft_epoch());
         if let Some(opening) = self.editors.opening.as_ref() {
             let t = &opening.target;
             if self.hosts.opening_editor(&t.instance, t.generation) {
@@ -382,6 +400,10 @@ impl Session {
                 shortcuts,
                 cancelled,
             } = self.editors.opening.take().unwrap();
+            let cancelled = cancelled
+                || self
+                    .check_native_save(&target.instance, target.generation)
+                    .is_err();
             target.revision = self.doc.revision;
             if !self.hosts.contains(&target.instance, target.generation) {
                 return;
@@ -434,6 +456,7 @@ impl Session {
             return;
         };
         let mut request = || -> Outcome<()> {
+            self.check_native_save(&t.instance, t.generation)?;
             let (current, open) = self.editor_target(t.revision, &t.instance, t.generation)?;
             if current != t {
                 return Err(denied());
@@ -516,7 +539,7 @@ type Prompt = fn(Lang, &Target, PluginEditorAction, bool) -> Option<Grant>;
 #[cfg(all(windows, target_arch = "x86_64", not(test)))]
 fn confirm(lang: Lang, t: &Target, action: PluginEditorAction, desktop: bool) -> Option<Grant> {
     if action == PluginEditorAction::EnableAutoSave {
-        return ask(lang, t, "Automatically save changed plug-in state to shared project history when this editor loses focus or you close it from Velto? Approval ends when the view closes.").then_some(Grant::AutoSave);
+        return ask(lang, t, "Automatically save plug-in state changes when this editor loses focus or you close it from Velto? Each save adds an undo step. Approval ends when the view closes.").then_some(Grant::AutoSave);
     }
     if !ask(
         lang,
@@ -531,7 +554,7 @@ fn confirm(lang: Lang, t: &Target, action: PluginEditorAction, desktop: bool) ->
             && ask(
                 lang,
                 t,
-                "Allow desktop Undo and Redo shortcuts in this window's Velto frame until it closes? These affect shared project history. Plug-in controls keep their keys.",
+                "Allow desktop Undo and Redo shortcuts in this window's Velto frame until it closes? These use your project undo history. Plug-in controls keep their keys.",
             ),
     })
 }
