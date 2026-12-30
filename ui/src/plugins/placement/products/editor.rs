@@ -1,6 +1,49 @@
 use super::*;
-use egui::{Button, CollapsingHeader, ScrollArea};
+use crate::widgets::{Control, dropdown};
+use egui::{Button, CollapsingHeader, ComboBox, ScrollArea};
 use serde_json::json;
+
+#[cfg(test)]
+mod tests;
+
+fn order_label(order: [PluginFormat; 3]) -> String {
+    order
+        .map(PluginFormat::key)
+        .join(" → ")
+        .to_ascii_uppercase()
+}
+
+fn format_priority(ui: &mut Ui, desktop: &mut crate::Desktop, zh: bool) {
+    let current = format_order(desktop);
+    ui.horizontal_wrapped(|ui| {
+        let name = ui.label(tr(zh, "Format priority"));
+        let mut selected = current;
+        let combo =
+            ComboBox::from_id_salt("plugin-format-order").selected_text(order_label(current));
+        dropdown(ui, combo, |ui| {
+            let default = format!("{} ({})", order_label(PRIORITY), tr(zh, "Default"));
+            ui.selectable_value(&mut selected, PRIORITY, default);
+            let [a, b, c] = PRIORITY;
+            for order in [[a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]] {
+                ui.selectable_value(&mut selected, order, order_label(order));
+            }
+        })
+        .labelled_by(name.id);
+        let reset = ui
+            .add(Control::new(&desktop.theme, &tr(zh, "Reset order")))
+            .clicked();
+        if reset || selected != current {
+            let order = if reset { PRIORITY } else { selected };
+            desktop
+                .extra
+                .insert("plugin_format_order".into(), json!(order));
+        }
+    });
+    ui.weak(tr(
+        zh,
+        "New devices use the first available format. Existing devices keep their format.",
+    ));
+}
 
 pub(in crate::plugins) fn settings(
     ui: &mut Ui,
@@ -8,6 +51,7 @@ pub(in crate::plugins) fn settings(
     catalog: &PluginCatalog,
     zh: bool,
 ) {
+    format_priority(ui, desktop, zh);
     CollapsingHeader::new(tr(zh, "Group plug-in formats"))
         .id_salt("plugin-products")
         .show(ui, |ui| {
