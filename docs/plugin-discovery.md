@@ -13,10 +13,10 @@ English | [中文](plugin-discovery.zh.md)
 
 ## Choose a format for a new device
 
-The Browser, track and mixer slots and Inspector share the same choices. Click the arrow beside a product to see other matching formats, or search by format. Within each group, Velto lists usable matches first in this order — **VST3, CLAP, VST2**. For example, if the VST3 bridge is missing, a usable CLAP version can appear first.
+Each verified product appears once in the Browser, track and mixer slots, Inspector and module network. **Settings → Plug-ins → Format priority** saves your order for new choices. **Reset order** restores **VST3 → CLAP → VST2**. If the VST3 bridge is missing, Velto tries the next available version. Searching by a different format, path or class ID finds the group and keeps your chosen priority. Settings still lists individual scans and errors.
 
 1. Velto checks the module error, then the class ID and binary fingerprint, then host availability from `list_plugin_hosts`. Unavailable versions show a reason and cannot be placed. If the host check fails, refresh the list. Look under **Unavailable plug-in modules** for errors without a class.
-2. Choose the version you want. Placement rechecks the exact format, class ID and fingerprint. If that choice becomes unavailable during a drag, choose again. Grouping and changes in availability never migrate existing instances or their saved state.
+2. Select the product. The row identifies the chosen format. Placement rechecks the exact format, class ID and fingerprint. If that choice becomes unavailable during a drag, choose again. Grouping and changes in availability never migrate existing instances or their saved state.
 
 All links require unique class IDs within each format and an exact match on nonblank vendor, full product name and known role. A similar name or path alone cannot establish a match. Velto automatically pairs VST2 and VST3 only when the complete VST3 replacement UID also matches the VST2 ID and encoded ASCII name.
 

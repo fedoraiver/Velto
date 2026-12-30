@@ -15,3 +15,11 @@ Reserve at least half the width of short clips for peaks. Keep the width limit o
 In an isolated three-frame simulation, missing generation and invalid text each produced zero labels before the fix and three afterward. A prepared control made one request and reused its fake peaks. Four [waveform tests](../../ui/src/arrangement/waveforms/tests.rs) passed with stand-in dependencies, covering embedded source identity, compact widths, clipping, scrolling, zoom, stale replies and recovery. This did not verify the user's package, actual decoding or on-screen output.
 
 Related cases include [access changes without an edit](8bc12ae4-6a9f-4b91-ba33-16704d03db97-waveform-grant-changes.md) and [rounding at a cut](672e04c2-db21-402a-98ed-a1074002f642-waveform-cut-roundoff.md).
+
+## Quiet peaks and wide clips
+
+A later screenshot showed a thin band along the center. It did not establish the source level. With synthetic peaks, a linear scale compressed quiet passages to nearly the same height as silence. Using a single response page as the resolution limit also merged columns on wide displays.
+
+[Waveform drawing](../../ui/src/arrangement/waveforms.rs) now applies a fixed signed logarithmic scale to both extrema. Zero stays on the centerline. Scrolling past a loud peak does not rescale its neighbors. Requests follow the visible physical width across pages within the shared 65,536-column budget. Neither gain nor the linear API values change.
+
+The eight [waveform tests](../../ui/src/arrangement/waveforms/tests.rs) inspect painted geometry, gaps, transients across page boundaries, cropping, stale replies and recovery for synthetic ordinary and frozen clips. All eight passed. No file decoding, audio processing or GPU rendering was exercised.

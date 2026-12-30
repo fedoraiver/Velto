@@ -672,7 +672,7 @@ In **Browser → Media**, choose a WAV or AIFF in an authorized folder. **Add at
 
 ### Reading a waveform
 
-For a managed desktop, waveform access requires the global `files` capability. Losing it clears the cached peaks and sets `media_generation` to `null`. Narrow clips show a line while waiting and a cross when unavailable. Zooming and scrolling request peaks only within the visible part of each clip.
+For a managed desktop, waveform access requires the global `files` capability. Losing it clears the cached peaks and sets `media_generation` to `null`. Narrow clips show a line while waiting and a cross when unavailable. Zooming and scrolling request peaks only within the visible part of each clip. The desktop draws signed peaks on a fixed logarithmic scale for both ordinary and frozen clips. The display transform preserves silence and never changes the linear peak values returned by the API.
 
 After **Prepare**, Arrangement shows each visible clip’s source peaks before gain, fades and effects. The display follows the tempo map, trim, offset, reverse, stretch and Warp anchors even when a processor is unavailable. Preparing a source builds one shared index with up to 8 MiB of extra storage across the decoded pool. Reading it opens no files and leaves the project and history unchanged.
 
@@ -874,7 +874,7 @@ Choose **Inspector → Freeze track** on a built-in instrument track. Follow the
 ```
 
 - **Scope.** The stereo 32-bit float WAV spans the whole project, with no extra tail. Choose 44100, 48000 (default) or 96000 Hz, up to 256 MiB. Gain, pan, their automation, mute and solo remain on the track. Use a direct master output. Media placements, sends, incoming routes, inserts (including bypassed devices) and instrument or MIDI curves prevent freezing. Freeze never launches a plug-in.
-- **Commit.** Find the job ID in `status.exports`. On success, `consolidation` reports `freeze_track`, the original `clips`, `committed_revision`, `media_id` and `clip_uid`. A failed or cancelled job leaves the track intact. Undo restores the instrument in one step.
+- **Commit.** Find the job ID in `status.exports`. On success, `consolidation` reports `freeze_track`, the original `clips`, `committed_revision`, `media_id` and `clip_uid`. A failed or cancelled job leaves the track intact. Undo restores the instrument in one step. The desktop labels generated audio with the track name and a localized frozen suffix. Continue to use the returned IDs and package paths for automation.
 - **Restore.** Each original `clip` becomes a `frozen_clip` with the same arguments and UID. These placements appear in `track.frozen_clips` and keep their patterns in use. Only the single `media_clip` in `track.clips` is active. Query `tracks` with `{"frozen":true}` to find frozen tracks. Choose **Thaw track** or call `thaw_track` with the current revision and track ID, even if the WAV is missing. This removes only the frozen placement, keeps current mix settings and restores the pattern references in one undo step. Explicit edits to a shared pattern also affect the restored clips.
 - **Trusted scripts.** Invoke `velto.freeze_track` or `velto.thaw_track` separately, outside previews and transactions. Both require `actions.invoke`, `project.read` and `project.write`. Freeze also requires `files.read`, `files.write`, `media.read` and `exports.write` and returns `export_jobs`.
 

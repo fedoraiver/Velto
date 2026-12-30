@@ -42,9 +42,9 @@ With transport stopped, a left mouse press inside a running instrument's native 
 
 ## Move, zoom and scroll
 
-**Layout** (or **…** in a narrow panel) lets you float inside the workspace or dock left, right or bottom. Drag a floating title to move it and a corner to resize it. **Always on top** keeps it above ordinary workspace panels, below dialogs. Instances docked on the same edge share tabs. The desktop remembers placement and zoom by instance. The limit is 128 open wrappers.
+**Layout** (or **…** in a narrow panel) lets you float inside the workspace or dock left, right or bottom. Drag a floating title to move it and a corner to resize it. **Always on top** keeps it above ordinary workspace panels, below dialogs. Instances docked on the same edge share tabs. The desktop remembers placement and zoom by instance. The limit is 128 open wrappers. The triangle before the title folds the panel to one line. Click it again to restore the same instance and view. A folded loading window keeps the request pending. Closing it still cancels the opening request.
 
-For a floating **Native** view, drag a corner and watch the percentage at the top right. Velto uses the width and height available below the toolbar to preview a zoom in 1-point steps from 50% to 200%. Release to apply and remember it. Drag an edge to resize the viewport without changing the zoom.
+Drag a corner of a floating **Native** view to scale the current image proportionally in the space below the toolbar. The percentage at the top right shows the requested zoom from 50% to 200%. Release to apply it. The preview stays read-only until the matching size and stream have arrived and a frame has been presented. Drag an edge to resize only the viewport.
 
 The percentage menu offers 50–200% in 25-point steps. **Parameters** scales its text and controls within this wrapper. In **Native**, the percentage shows the requested zoom. Velto combines it with the display scale for VST3 and CLAP. VST2 controls its own size. A scaling error or an unsupported zoom other than 100% produces a hint. The editor can stay embedded at its actual size. Use the horizontal or vertical scrollbar to reach clipped controls.
 
