@@ -38,14 +38,21 @@ impl Workspace {
         if pin.is_some_and(|pin| pin != expected) {
             return Err(io::Error::other("The package freeze fingerprint changed."));
         }
-        self.lease.verify()?;
-        let media = self.root.join("Media");
+        self.lease().verify()?;
+        let lease = self.media_lease(path)?;
+        lease.verify()?;
+        let root = self.member_root(path);
+        let media = root.join("Media");
         let guard = storage::directory(&media)?;
         // This temporary reader never changes the session's startup grants.
-        let data =
-            Directories::new(vec![media.clone()])?.read(&self.project, path, Some(&expected))?;
+        let data = Directories::new(vec![media.clone()])?.read(
+            &root.join(PROJECT),
+            path,
+            Some(&expected),
+        )?;
         storage::verify_directory(&media, &guard)?;
-        self.lease.verify()?;
+        lease.verify()?;
+        self.lease().verify()?;
         Ok(data)
     }
 
@@ -59,7 +66,7 @@ impl Workspace {
                 "Expected a new package freeze within 256 MiB.",
             ));
         }
-        self.lease.verify()?;
+        self.lease().verify()?;
         let guard = storage::directory(&self.root.join("Media"))?;
         match self.root.join(path).symlink_metadata() {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(guard),
@@ -74,7 +81,12 @@ impl Workspace {
         let _guard = self
             .freeze_destination(path, bytes)
             .map_err(|e| e.to_string())?;
-        package::check_freeze(&self.root, &self.mode, path, bytes).map_err(|e| e.to_string())?;
+        if self.draft.is_some() {
+            self.check_draft_freeze(path, bytes)?;
+        } else {
+            package::check_freeze(&self.root, &self.mode, path, bytes)
+                .map_err(|e| e.to_string())?;
+        }
         self.verify_original()
     }
 
@@ -102,15 +114,29 @@ impl Workspace {
             let mut temp = NamedTempFile::new_in(&media)?;
             temp.write_all(bytes)?;
             temp.as_file().sync_all()?;
-            self.lease.verify()?;
+            self.lease().verify()?;
             storage::verify_directory(&media, &guard)?;
             let file = temp.persist_noclobber(&target).map_err(|e| e.error)?;
             Version::published(file, pending.audio)
         };
         let version = stage().map_err(|e| e.to_string())?;
-        if let Err(reason) = self.write(true, Some(pending)) {
+        let result = if self.draft.is_some() {
+            let mut accepted = self.baseline.clone();
+            accepted.insert(PathBuf::from(path), pending.audio);
+            self.draft_index(&accepted).and_then(|index| {
+                self.verify_freezes(&index, Some(pending))?;
+                self.verify_original()?;
+                // Only the newly generated member becomes readable. The
+                // shared baseline and the draft's other changes stay intact.
+                self.baseline = accepted;
+                Ok(())
+            })
+        } else {
+            self.write(true, Some(pending))
+        };
+        if let Err(reason) = result {
             let rollback = || -> Result<(), String> {
-                self.lease.verify().map_err(|e| e.to_string())?;
+                self.lease().verify().map_err(|e| e.to_string())?;
                 storage::verify_directory(&media, &guard).map_err(|e| e.to_string())?;
                 version.verify(&target)?;
                 fs::remove_file(&target).map_err(|e| e.to_string())

@@ -156,6 +156,15 @@ pub(super) fn select(
     mode: &str,
     pending: Option<(&str, u64)>,
 ) -> io::Result<(Header, Index)> {
+    select_with_media(root, mode, pending, &|name| root.join(name))
+}
+
+pub(super) fn select_with_media(
+    root: &Path,
+    mode: &str,
+    pending: Option<(&str, u64)>,
+    media_path: &impl Fn(&str) -> PathBuf,
+) -> io::Result<(Header, Index)> {
     let path = root.join(PROJECT);
     let source = read(&path, MAX_PROJECT)?;
     let text = std::str::from_utf8(&source).map_err(|_| invalid("Invalid UTF-8 project."))?;
@@ -222,7 +231,7 @@ pub(super) fn select(
         }
         let len = match pending {
             Some((path, bytes)) if path == name => bytes,
-            _ => files::open(&root.join(&name))?.metadata()?.len(),
+            _ => files::open(&media_path(&name))?.metadata()?.len(),
         };
         if len > MAX_BYTES
             || (freeze_path(&name) && len == 0)

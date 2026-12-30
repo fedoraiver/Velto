@@ -108,15 +108,21 @@ pub(crate) fn write_indexed(
     output: &mut fs::File,
     media_mode: &str,
 ) -> Result<Index, String> {
-    encode(root, output, media_mode).map_err(|e| format!("Could not write Velto package. {e}"))
+    encode(root, output, media_mode, &|name| root.join(name))
+        .map_err(|e| format!("Could not write Velto package. {e}"))
 }
 
-fn encode(root: &Path, output: &mut fs::File, mode: &str) -> io::Result<Index> {
+pub(crate) fn encode(
+    root: &Path,
+    output: &mut fs::File,
+    mode: &str,
+    resolve: &impl Fn(&str) -> PathBuf,
+) -> io::Result<Index> {
     if output.metadata()?.len() != 0 || output.stream_position()? != 0 {
         return Err(invalid("Expected an empty package output file."));
     }
     let _root = files::directory(root)?;
-    let (header, expected) = inventory::select(root, mode, None)?;
+    let (header, expected) = inventory::select_with_media(root, mode, None, resolve)?;
     header.validate()?;
     let prefix = prefix(&serde_json::to_vec(&header)?)?;
     output.write_all(&prefix)?;
@@ -124,7 +130,7 @@ fn encode(root: &Path, output: &mut fs::File, mode: &str) -> io::Result<Index> {
     let mut index = Index::new();
     let mut buffer = vec![0; 64 * 1024];
     for member in &header.files {
-        let mut file = files::open(&root.join(&member.path))?;
+        let mut file = files::open(&resolve(&member.path))?;
         let hash = transfer(&mut file, output, member.bytes, &mut buffer)?;
         if file.read(&mut [0])? != 0 {
             return Err(invalid("A package source changed during collection."));
@@ -193,9 +199,95 @@ fn decode(input: &Path, root: &Path) -> io::Result<(String, Index)> {
 
 /// Check the projected inventory before the job has produced its bytes.
 pub(crate) fn check_freeze(root: &Path, mode: &str, path: &str, bytes: u64) -> io::Result<()> {
-    let (header, _) = inventory::select(root, mode, Some((path, bytes)))?;
+    check_draft_freeze(root, mode, path, bytes, &|name| root.join(name))
+}
+
+pub(crate) fn check_draft_freeze(
+    root: &Path,
+    mode: &str,
+    path: &str,
+    bytes: u64,
+    resolve: &impl Fn(&str) -> PathBuf,
+) -> io::Result<()> {
+    let (header, _) = inventory::select_with_media(root, mode, Some((path, bytes)), resolve)?;
     header.validate()?;
     prefix(&serde_json::to_vec(&header)?)?;
+    Ok(())
+}
+
+/// Select only live or retained members. A sparse checkout supplies the
+/// trusted media hashes separately and verifies its local tree afterwards.
+pub(crate) fn draft_index(
+    root: &Path,
+    mode: &str,
+    resolve: &impl Fn(&str) -> PathBuf,
+    media: &Index,
+) -> io::Result<Index> {
+    let _guard = files::directory(root)?;
+    let (header, expected) = inventory::select_with_media(root, mode, None, resolve)?;
+    header.validate()?;
+    prefix(&serde_json::to_vec(&header)?)?;
+    let mut index = Index::new();
+    for Member { path, bytes } in header.files {
+        let key = PathBuf::from(&path);
+        let hash = if path.starts_with("Media/") {
+            *media
+                .get(&key)
+                .ok_or_else(|| invalid("Unrecognized draft media."))?
+        } else if let Some(hash) = expected.get(&key) {
+            *hash
+        } else {
+            let mut hash = Sha256::new();
+            let file = files::open(&root.join(&path))?;
+            if io::copy(&mut file.take(bytes + 1), &mut hash)? != bytes {
+                return Err(invalid("A draft resource changed size."));
+            }
+            hash.finalize().into()
+        };
+        index.insert(key, hash);
+    }
+    inventory::verify(&expected, &index)?;
+    Ok(index)
+}
+
+/// Validate the delta before joining any supplied name to a writable root.
+/// Full quotas and membership are checked again on the resulting inventory.
+pub(crate) fn validate_draft(
+    mode: &str,
+    source: &str,
+    entries: &BTreeMap<PathBuf, Vec<u8>>,
+) -> io::Result<()> {
+    let mut files = vec![Member {
+        path: PROJECT.into(),
+        bytes: source.len() as u64,
+    }];
+    if mode == "symlink" && !entries.contains_key(Path::new(LINKS)) {
+        files.push(Member {
+            path: LINKS.into(),
+            bytes: 0,
+        });
+    }
+    for (key, data) in entries {
+        let name = key.to_str().ok_or_else(|| invalid("Invalid draft path."))?;
+        let path = if cfg!(windows) {
+            name.replace('\\', "/")
+        } else {
+            name.to_owned()
+        };
+        if !(path.starts_with(".velto-resources/") || path == LINKS || freeze_path(&path)) {
+            return Err(invalid("Unexpected draft entry."));
+        }
+        files.push(Member {
+            path,
+            bytes: data.len() as u64,
+        });
+    }
+    Header {
+        version: VERSION,
+        media_mode: mode.into(),
+        files,
+    }
+    .validate()?;
     Ok(())
 }
 

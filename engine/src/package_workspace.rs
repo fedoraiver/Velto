@@ -1,5 +1,6 @@
 //! Only an explicit package open may acquire a writable workspace. Its files
 //! survive an interrupted session, but never become the authority on reopen.
+mod draft;
 mod freeze;
 pub(crate) mod recovery;
 mod storage;
@@ -11,6 +12,7 @@ use std::{
     fs,
     io::{self, ErrorKind, Write},
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 use storage::{Lease, Version, verify_tree};
 use tempfile::NamedTempFile;
@@ -44,13 +46,14 @@ pub(crate) fn check_destination(path: &Path) -> Result<(), String> {
 
 pub(crate) struct Workspace {
     package: PathBuf,
-    original: Version,
-    lease: Lease,
+    original: Arc<Version>,
+    lease: Option<Arc<Lease>>,
     root: PathBuf,
     project: PathBuf,
     mode: String,
     baseline: Index,
     _project_lock: crate::project_lock::ProjectLock,
+    draft: Option<draft::Draft>,
 }
 
 fn package_path(path: &Path) -> io::Result<PathBuf> {
@@ -162,13 +165,14 @@ impl Workspace {
         }
         Ok(Self {
             package: path,
-            original,
-            lease,
+            original: Arc::new(original),
+            lease: Some(Arc::new(lease)),
             root,
             project,
             mode,
             baseline,
             _project_lock: project_lock,
+            draft: None,
         })
     }
 
@@ -191,13 +195,36 @@ impl Workspace {
     /// Includes resource and media changes independent of the text revision.
     /// This reads file contents and belongs on explicit save/close paths.
     pub(crate) fn dirty(&self) -> bool {
-        self.check(&self.baseline).is_err()
+        let base = self
+            .draft
+            .as_ref()
+            .map_or(&self.baseline, |draft| &draft.base);
+        self.check(base).is_err()
+    }
+
+    fn lease(&self) -> &Arc<Lease> {
+        self.lease
+            .as_ref()
+            .expect("The workspace owns its lease until drop")
     }
 
     fn check(&self, expected: &Index) -> io::Result<storage::Verified> {
-        self.lease.verify()?;
+        self.lease().verify()?;
+        let local;
+        let expected = if let Some(draft) = &self.draft
+            && draft.sparse
+        {
+            local = expected
+                .iter()
+                .filter(|(path, _)| !draft.borrowed(path))
+                .map(|(path, hash)| (path.clone(), *hash))
+                .collect();
+            &local
+        } else {
+            expected
+        };
         let tree = verify_tree(&self.root, expected, &self.mode)?;
-        self.lease.verify()?;
+        self.lease().verify()?;
         Ok(tree)
     }
 
@@ -218,7 +245,10 @@ impl Workspace {
     }
 
     fn write(&mut self, force: bool, freeze: Option<freeze::Pending<'_>>) -> Result<(), String> {
-        self.lease.verify().map_err(|e| e.to_string())?;
+        if self.draft.is_some() {
+            return Err("Only the shared workspace can write the package.".into());
+        }
+        self.lease().verify().map_err(|e| e.to_string())?;
         if !force && !self.dirty() {
             return self.original.verify(&self.package);
         }
@@ -241,7 +271,7 @@ impl Workspace {
             },
             |e| e.to_string(),
         )?;
-        self.original = next;
+        self.original = Arc::new(next);
         self.baseline = written;
         Ok(())
     }
@@ -268,10 +298,20 @@ impl Workspace {
 
 impl Drop for Workspace {
     fn drop(&mut self) {
+        if let Some(draft) = self.draft.as_mut() {
+            // The temporary directory is dropped after the lease and lock.
+            // Never recursively delete a replacement at the checkout path.
+            if self.lease.as_ref().unwrap().verify().is_err() {
+                draft.home.disable_cleanup(true);
+            }
+            return;
+        }
         // Never implicitly publish, discard a dirty tree or erase a recovery
         // directory just because the session is ending.
-        if self.cleanup().is_ok() {
-            self.lease.release();
+        if self.cleanup().is_ok()
+            && let Some(mut lease) = Arc::into_inner(self.lease.take().unwrap())
+        {
+            lease.release();
         }
     }
 }
