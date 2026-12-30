@@ -4,9 +4,11 @@ English | [中文](ARCHITECTURE.zh.md)
 
 [Documentation](../README.md) · [Module map](STRUCTURE.md) · [Client connections](INTEGRATIONS.md)
 
-The [Manager](../../engine/src/manager.rs) opens a `.veltopack` in a new session or reuses the matching session. An explicit port allows a direct connection to a package. In both modes the engine verifies the package and works in a private [workspace](../../engine/src/package_workspace.rs). Bare `.velto` files and directories cannot serve as project entry points.
+The [Manager](../../engine/src/manager.rs) opens a `.veltopack` in a new session or reuses the matching session. An explicit port allows a direct connection to a package. In both modes the engine verifies the package and manages the [working files](../../engine/src/package_workspace.rs). Bare `.velto` files and directories cannot serve as project entry points.
 
-One `velto-engine` process owns one open project. [Connection threads](../../engine/src/main.rs) decode WebSocket requests and send them through a bounded queue. One control thread polls file watchers, devices and jobs and dispatches requests to a single `Session`. Every client sees the same edit order. The audio callback consumes prepared plans independently.
+One `velto-engine` process owns one open project. [Connection threads](../../engine/src/main.rs) decode WebSocket requests and send them through a bounded queue. One control thread polls file watchers, devices and jobs and dispatches requests to a single `Session`. Clients in the same workspace see the same edit order. The audio callback consumes prepared plans independently.
+
+Direct clients share one working copy. In [managed sessions](../collaboration.md), each connection can request `"shared"` or `"independent"` at `bind_session`. Owners and Editors with direct editing rights default to the shared workspace. Contributors, Reviewers and Viewers stay isolated. The same Actor can use different workspaces on different authorized connections.
 
 The [desktop](../../ui/src/main.rs) runs in a separate process. A network worker polls `sync` while egui draws built-in and [custom panels](../../ui/src/custom_panels/editor.rs) from the latest snapshot. Detached panels share the same studio and connection. Users can dock, hide or pin panels and save layouts. Restoring a layout grants no script or device permissions.
 
@@ -16,13 +18,14 @@ The [command catalog](../../engine/src/api.rs) comes from the typed `Command` en
 
 | State | Owner and contents | When it changes |
 | --- | --- | --- |
-| Project package | `package.path` identifies the outer `.veltopack`. | After a source edit, `package.dirty` indicates changes awaiting [save_package](../../engine/src/session/managed.rs). Writing them back checks the workspace and original package and preserves the revision and undo history. |
-| Project text | The workspace holds `project.velto`. `Document.source` holds the latest text the engine could read. | An API save or a stable change to the working text updates the document. |
+| Project package | `package.path` identifies the outer `.veltopack`. In a managed session, `shared_snapshot` reads the saved document. | [Saving](../../engine/src/session/managed.rs) checks the working files and original package. Saving preserves workspace undo and redo. A direct save leaves the revision unchanged. A managed save with changes advances the saved revision. |
+| [Workspace](../../engine/src/session/drafts.rs) | The engine tracks the working document, revision and undo and redo stacks for each workspace. | An edit changes the workspace. `package.dirty` indicates pending changes. `sync_workspace` can merge a newer save into a managed draft. |
+| Project text | The working copy holds `project.velto`. `Document.source` holds the latest text the engine could read. | Applying an edit or accepting a stable external change to the working text updates the document. |
 | [Resource pool](../../engine/src/resource_pool.rs) | `.velto-resources` holds retained versions and protection flags. Media entries describe embedded or linked sources by path and bounds. | Removing a placement or expiring undo history leaves retained resources available. Changing protection advances `revision` without changing the text or undo stacks. |
 | Parsed arrangement | `Document.project` holds the last valid `Project`. `Document.error` reports a problem with the current file. | Successful parsing replaces the arrangement. A first load that fails leaves `project` null. |
-| Shared session | `Status` includes playback, loop bounds, metronome, master gain, meters, export progress, selection, and history availability. `Session` owns the undo and redo stacks. | Transport and selection can change without advancing the revision. Direct clients share a selection. Managed participants have independent selections and can follow the desktop. Restarting the engine resets this state. |
+| Session and connection | `Status` includes playback, loop bounds, metronome, master gain, meters, export progress, selection and the current workspace’s history availability. | Transport and selection can change without advancing the revision. Direct clients share a selection. Each managed connection has its own selection and can follow another connection. The playhead and selection reset on restart. |
 | Local preferences | [SettingsStore](../../engine/src/settings.rs) manages the UI language, workspace, device choices, backup policy and recent paths in `settings.json`. | Windows using the same settings file receive changes independently of project history. |
-| Window state | `Studio` holds the active tab, command arguments, and a `Draft` with its base revision. | Editing the draft affects only that window until a save succeeds. |
+| Window state | `Studio` holds the active tab, command arguments and a Source `Draft` with its base revision. | Unapplied Source edits stay in the window. Applying them updates the workspace. |
 
 ## Follow a mute click from the UI to disk
 
@@ -31,9 +34,17 @@ The [command catalog](../../engine/src/api.rs) comes from the typed `Command` en
 3. [Session::execute_from](../../engine/src/session.rs) checks the revision and document error. The [parameter editor](../../engine/src/edit/parameters.rs) resolves the address and checks the value against the [shared definition](../../protocol/src/parameters.rs). [edit::property](../../engine/src/edit.rs) replaces the value in a copy of the text or inserts the missing property just below the track header. Other lines and comments stay in place.
 4. `Session::save` removes a leading UTF-8 BOM and parses the candidate. If unchanged, it verifies the original and returns without advancing the revision. Otherwise it writes and syncs a temporary file beside the internal `project.velto`, checks the original, [preserves resource versions](../../engine/src/session/resources.rs) and rechecks the original just before replacement. A read failure or text mismatch returns `conflict`.
 5. For changed text, the session replaces the file, informs the watcher, clears redo, records the previous valid source for undo, and advances the revision. With an open stream, `refresh` converts the current playback position to beats using the old project. Then `install` applies the new project, clamps the beat to its length, reconciles the selection, and refreshes the audio plan if the stream is open.
-6. The immediate reply contains `revision` and `status`. The next `sync` with an older revision returns the updated document, so the GUI shows the new mute state. Other clients can read the same change with `get`.
+6. The immediate reply contains `revision` and `status`. The next `sync` with an older revision returns the updated document, so the GUI shows the new mute state. Other clients in that workspace can read the same change with `get`. The outer package still holds the last save.
 
-Undo and redo take a saved source string through the same validation and write path. A session retains up to 20 previous valid source texts. Global undo can reverse another client’s most recent edit. In [managed sessions](../collaboration.md), check `list_changes` for permissions and dependencies before requesting `undo_change` on a specific transaction. Repairing invalid text leaves no undo step back to the broken version.
+## Workspace history and saved versions
+
+Undo and redo follow workspace order across Actors. A managed client other than the verified desktop must send the workspace `revision` and the matching `status.undo_id` or `status.redo_id` as `transaction_id`. For managed undo and redo the engine checks `edit`, `undo` and current scope. Repairing invalid text leaves no undo step back to the broken version. [History settings](../studio.md) control retention.
+
+For selective undo, check `list_changes` for dependencies and eligibility before using `undo_change`. To reverse an earlier workspace transaction or saved Git commit, preview `revert_transaction` or `revert_commit` and resolve conflicts before applying. A [reversal](../../engine/src/session/changes/revert.rs) that changes content adds a draft transaction. It leaves saved commits intact.
+
+Managed `save_package` requires `edit` and `save` and covers the whole workspace. Owners have `save` by default. Editors need it explicitly. Contributors submit [proposals](../../engine/src/session/draft_proposals.rs). Accepting a draft proposal publishes the reviewed version’s diff and excludes later edits and the reviewer’s pending changes.
+
+The [Git history](../../engine/src/session/version_git.rs) stages a candidate commit before package replacement and advances the branch after the write succeeds. If the branch update fails, the candidate remains available for recovery. Check the saved package before retrying. The [write-ahead log and periodic snapshots](../../engine/src/session/draft_store/journal.rs) protect unsaved drafts independently of undo retention. Recovering a draft creates no Git commit.
 
 ## Editing and opening another package
 
@@ -43,7 +54,7 @@ A source can have many instances. A clip UID identifies one placement across tra
 
 Opening another package with `open_session` leaves existing clients on their original session. For a blank project, supply an unused absolute `.veltopack` path, `desktop` and `create: true`. For an independent copy, use `pack_project`. A [directory export](../../engine/src/session/collect.rs) with `collect_project` is an archive only. See [storage and recovery](INTEGRATIONS.md) for templates and backups.
 
-An ordinary [transaction](../../engine/src/transaction.rs) stages edits in order against one revision. `preview_transaction` returns a proposal. `transaction` validates the batch again and saves a changed result as one undo step. [Resource cleanup](../../engine/src/session/resources/purge.rs) has a separate preview. Purging is permanent and requires explicit confirmation to discard affected history states.
+An ordinary [transaction](../../engine/src/transaction.rs) stages edits in order against one revision. `preview_transaction` returns a preview. `transaction` accepts an optional `name`, validates the batch again and records a changed result as one workspace undo step. [Resource cleanup](../../engine/src/session/resources/purge.rs) has a separate preview. Purging is permanent and requires explicit confirmation to discard affected history states.
 
 ## Media edits and processing limits
 

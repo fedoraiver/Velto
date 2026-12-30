@@ -10,21 +10,24 @@
 /velto-for-node-js/connection-and-trust/join-a-managed-project:
   en: ad21639e32259c36
   zh: 67784ae031dc95a4
-/velto-for-node-js/connection-and-trust/read-and-keep-your-private-draft:
-  en: 0a764190280df35b
-  zh: d14b5e254c212ada
+/velto-for-node-js/connection-and-trust/choose-a-workspace-and-compare-saved-changes:
+  en: dd08efe530994628
+  zh: a98713983d6e9b73
 /velto-for-node-js/connection-and-trust/grant-access-and-review-edits:
-  en: 706767f5ccd7871b
-  zh: 1a3dca7f0fd1d049
+  en: 11afbeab275c0382
+  zh: 8ecffcbea0cf2692
+/velto-for-node-js/connection-and-trust/undo-a-workspace-step-or-reverse-an-earlier-change:
+  en: 509f1c5e7d36a161
+  zh: ed3c7247591033f6
 /velto-for-node-js/connection-and-trust/create-a-managed-project-without-a-desktop:
-  en: 326a143372824323
-  zh: 043b3deaeaaa4354
+  en: 4ea451027c76dc53
+  zh: f9115090b1ed7e68
 /velto-for-node-js/connection-and-trust/connect-to-an-ordinary-session:
-  en: 68a00e5fda6ee724
-  zh: 0a17aea8031d5f68
+  en: 27ccda748aa29a8f
+  zh: dad9ba314e57f3f0
 /velto-for-node-js/query-preview-and-undo:
-  en: 550e6c8b7a5d2002
-  zh: 0ce5f661418fbfde
+  en: 4bb4de08402c483f
+  zh: 118b98f151226ca4
 /velto-for-node-js/record-takes-and-read-media-pages:
   en: e755c015afe25696
   zh: f79340695753addc
@@ -35,8 +38,8 @@
   en: 87fa530738ef74fd
   zh: 9263c06b9786f4e4
 /velto-for-node-js/save-a-portable-package:
-  en: 190c50f8de4bc09e
-  zh: 76967f318a0b1064
+  en: 4f9adde65c1d7bb4
+  zh: cfde8c616d25b1cc
 /velto-for-node-js/discover-actions-and-follow-jobs:
   en: 96eaea56596fb938
   zh: e4a533aa093d6a02
@@ -47,5 +50,5 @@
   en: 8aa141e5ac1dce78
   zh: 9388d25410477adb
 /velto-for-node-js/verify-the-client:
-  en: 24e4a429a1954338
-  zh: 9524b25f0b0a6a36
+  en: 2697d945715ee5ac
+  zh: b4bfa0291306e845

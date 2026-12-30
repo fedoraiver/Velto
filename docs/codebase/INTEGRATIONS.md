@@ -10,14 +10,16 @@ By default the [Manager](../../engine/src/manager.rs) selects the port. Use `vel
 
 Only a new headless session (`create: true`, `desktop: false`) can request `claim_owner: true`. Store the returned `credential` privately. The Manager returns it once. Opening a session does not bind a participant. See [collaboration](../collaboration.md) for roles, track permissions and proposals.
 
-Connect to `ws://127.0.0.1:PORT/v1`. For a managed session, first call `describe` on that socket and match `result.session_id` and `result.project` against the Manager row before sending a credential with `bind_session`. Omit the credential to join as a new viewer. Direct sessions use the selected port (default `47351`) without a Manager binding. Check `get` → `result.package.path` before editing.
+Connect to `ws://127.0.0.1:PORT/v1`. For a managed session, first call `describe` on that socket and match `result.session_id` and `result.project` against the Manager row before sending a credential with `bind_session`. Omit the credential to join as a new viewer. Choose `workspace` per connection. Owners and Editors with direct editing rights default to `"shared"` and can request `"independent"`. Contributors, Reviewers and Viewers stay isolated.
+
+Direct sessions use the selected port (default `47351`) without a Manager binding. Check `get` → `result.package.path` before editing.
 
 | Client | Connection lifetime | Where results go |
 | --- | --- | --- |
 | [GUI](../../ui/src/remote.rs) | A background worker keeps one WebSocket open. It obtains the English `describe` catalog and calls `sync` before publishing the first snapshot. | `Event::Snapshot` updates the display. `Event::Response` supplies command output. `Event::Preferences` updates language and catalog. |
 | [CLI](../../cli/src/main.rs) | `velto session --manager` keeps participant connections and routes commands by `session_id`. For direct access, `velto <op>` opens one socket per call and `velto session` keeps one socket for newline-delimited JSON commands. | Check `ok` in each reply. A failed one-shot command exits with a nonzero code. |
 | [MCP](../../cli/src/mcp.rs) | `velto mcp --manager` routes JSON-RPC over stdio to managed sessions. Creation requires a local `--allow-create-in` grant. Direct `velto mcp` reuses a socket after the first live MIDI, arming or recording request. | `tools/list` reports available tools. `tools/call` returns the serialized reply in `result.content[0].text` and flags failures with `isError`. |
-| [Node.js SDK](../javascript.md) | Use `createManager({ enginePath })` and `openSession` to obtain a session row. `connect({ ...row, actor })` joins as a viewer over WebSocket. Pass `credential` explicitly to use an existing identity. | Read snapshots, preview and submit transactions, or poll [event subscriptions](../events.md). |
+| [Node.js SDK](../javascript.md) | Use `createManager({ enginePath })` and `openSession` to obtain a session row. `connect({ ...row, actor })` joins as a viewer over WebSocket. To reconnect independently, use `connect({ ...row, actor, credential, workspace: "independent" })`. | Read snapshots, preview and submit transactions, or poll [event subscriptions](../events.md). |
 
 The GUI Actions panel, one-shot CLI, and MCP bridge use [command](../../protocol/src/lib.rs) to insert the operation name as `op`. Supplying a second `op` inside the arguments is rejected. A direct WebSocket client includes `op` itself. The guide shows [the same seek request in each client](../guide.md).
 
@@ -27,10 +29,14 @@ Send a single JSON object per WebSocket text message. The [connection handler](.
 
 | Need | Request | Interpretation |
 | --- | --- | --- |
-| Full view | `get` | Read the parsed project, source, diagnostics, runtime state, and settings together. |
+| Workspace view | `get` | Read the working document, diagnostics and status. Direct sessions also return local settings. |
+| Managed draft | `draft_status` | Check `workspace`, `can_save`, `revision`, `dirty`, `behind`, `base_revision` and `shared_revision` directly in `result`. |
+| Saved document | `shared_snapshot` | Compare the last save with a managed draft without changing the workspace. Use the workspace revision for writes. |
 | Base for an edit | `source` | Keep the returned `source` and `revision` together. Check `error` before editing. |
 | Transport or selection | `status` | Inspect playback, selection, undo availability, and audio errors without fetching the arrangement. |
-| Repeated refresh | `sync` with `since` | A matching revision gives `document: null`. Keep the cached document and still apply `package`, `status`, `settings`, `settings_file`, `settings_error`, `backup_error` and `midi_ports`. Omit `since` for a full snapshot. |
+| Repeated refresh | `sync` with `since` | A matching revision gives `document: null`. Keep the cached document and update `package` and `status`. Check `draft.shared_revision` for managed participants. Direct sessions also return `settings`, `settings_file`, `settings_error`, `backup_error` and `midi_ports`. Omit `since` for a full snapshot. |
+
+To bring a newer save into a draft, preview `sync_workspace` with the workspace `revision` and `preview: true`. Review `diff` and `changed` before repeating with `preview: false` to merge while preserving draft edits. Use the returned `revision` for subsequent requests.
 
 With no pending commands the GUI worker waits up to 33 ms during playback or 100 ms while idle before polling again. Changes to preferences update UI translations, desktop settings and the recent project list.
 
@@ -38,10 +44,16 @@ With no pending commands the GUI worker waits up to 33 ms during playback or 100
 
 | What to keep | What the engine stores |
 | --- | --- |
-| `.veltopack` | The private [workspace](../../engine/src/package_workspace.rs) holds `project.velto` and the [resource pool](../../engine/src/resource_pool.rs) in `.velto-resources`. Keep retained pattern and curve versions, media references, opaque plug-in state and protection flags with the project. Check `package.dirty` and call `save_package` with the current `revision` to write back. |
+| `.veltopack` | The package’s [working directory](../../engine/src/package_workspace.rs) holds `project.velto` and the [resource pool](../../engine/src/resource_pool.rs) in `.velto-resources`. Keep retained pattern and curve versions, media references, opaque plug-in state and protection flags with the project. |
+| [Workspace recovery](../../engine/src/session/draft_store/journal.rs) | A write-ahead log (WAL) and periodic snapshots protect unsaved edits independently of undo history. Use `keep_draft` to retain a managed draft locally. |
+| [Local Git history](../../engine/src/session/version_git.rs) | A changed save records a commit. `list_commits` returns saved versions and their tags. `set_snapshot_tag` creates or moves a tag by commit ID. Pass `commit: null` to remove the tag. |
 | Media | A direct copy embeds the media. Linked external originals must remain accessible in approved folders. The engine manages its own generated media inside the package without a CLI directory grant. Use `relink_media_link` to repair a moved original with matching contents. |
 | [Templates](../../engine/src/templates.rs) | `save_template` stores a template and resources beside the settings file. `new_from_template` writes a new `.veltopack` and returns `created: true`, `revision` and its absolute path in `project`. |
 | [Automatic backups](../../engine/src/session/backups.rs) | For `settings.json` keep the entire sibling `settings.backups` directory. A worker saves valid text and resources, including unused versions, then publishes metadata. Drafts, session history and trust decisions stay out of backups. |
+
+Check `package.dirty` and use the current workspace `revision` for `save_package`. In managed sessions, direct publication requires `edit` and `save`. Owners have `save` by default. Editors need an explicit grant. Contributors publish through proposals. Check `can_save` and review everyone’s pending changes in the workspace before saving. An optional `message` describes the Git commit.
+
+To replace the workspace with a saved version, preserve pending work and preview `restore_snapshot` with the workspace `revision`, the string `commit` ID and `preview: true`. Inspect the diff before repeating with `preview: false`. To reverse only one commit, preview `revert_commit`. Applying a reversal that changes content adds a draft transaction and leaves Git history intact.
 
 To make an independent [package](../project-packages.md), preview `pack_project`, review the media and destination, then repeat the request with the returned `preview_id`. To recover a verified backup, use `recover_backup` with a new `.veltopack` destination. It returns `revision` and `path`. These operations and `new_from_template` leave the current session on its original package. Choose unused destinations and open the new package separately with `open_session`.
 
@@ -54,7 +66,7 @@ Use `collect_project` only to export an [archive directory](../../engine/src/ses
 - [User actions](../automation.md) come from a local `--actions` manifest. The engine checks script digests, grants and conditions. A [Python worker](../../engine/src/scripts.rs) receives a filtered snapshot and returns proposed edits or deferred requests. These checks govern the SDK. Python still runs with the user's operating-system privileges. MCP access to a user action requires `expose_to_mcp`.
 - The verified desktop can connect [MIDI ports](../midi-ports.md), prepare [audio input](../devices.md) and start recording on request. Other clients still need explicit startup grants. `--allow-midi` shares a named port, `--allow-audio-input` shares monitoring and `--allow-audio-recording` shares input and recording. Projects, templates, layouts and saved preferences grant no access. These sharing switches apply only to direct sessions. Track write access alone grants no device access.
 - For [MIDI recording](../midi-recording.md) keep the take on one socket. For an audio take, use the connection that directly armed the input. Saving creates a separate WAV and adds its media reference and clip in one undo step. Undo leaves the WAV in place.
-- Windows x64 supports [VST2, VST3 and CLAP discovery](../plugin-discovery.md). Native scans run native code in a child process with the user's privileges. Direct actions in the verified desktop can scan, start the [host](../plugin-host.md) and open supported editors without an extra Velto prompt. Other clients retain their existing restrictions. The worker checks module identity. [Offline adapters](../adapters.md) model state and parameter changes. When an instance reports `can_save_state: true`, **Save plug-in state** commits its state to the shared history. An independent GUI or CLI still needs local approval. MCP and scripts cannot launch hosts or operate editors.
+- Windows x64 supports [VST2, VST3 and CLAP discovery](../plugin-discovery.md). Native scans run native code in a child process with the user's privileges. Direct actions in the verified desktop can scan, start the [host](../plugin-host.md) and open supported editors without an extra Velto prompt. Other clients retain their existing restrictions. The worker checks module identity. [Offline adapters](../adapters.md) model state and parameter changes. When an instance reports `can_save_state: true`, **Save plug-in state** records its state in the current workspace’s history. An independent GUI or CLI still needs local approval. MCP and scripts cannot launch hosts or operate editors.
 
 ## Failure and recovery
 

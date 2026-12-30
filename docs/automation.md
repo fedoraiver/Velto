@@ -172,9 +172,11 @@ To match the desktop’s **Reset loop range** binding (`velto.reset_loop_range`)
 
 ## Automate a managed draft
 
-For a [managed session](collaboration.md), keep `velto session --manager` or `velto mcp --manager` running. Call `list_sessions` and `bind_session`, then refresh the MCP tool list. Each routed project request needs `session_id`. The binding identifies the Actor. Omit credentials and identity selectors from draft requests. The fixed-port example above uses a shared working copy and a trusted script manifest. The managed bridge does not expose `execute_action`.
+For a [managed session](collaboration.md), keep `velto session --manager` or `velto mcp --manager` running. Call `list_sessions` and `bind_session`, then refresh the MCP tool list. Each routed project request needs `session_id`. Supply credentials and choose `workspace` only at bind time. The fixed-port example above uses a shared working copy and a trusted script manifest. The managed bridge does not expose `execute_action`.
 
-These `tools/call` parameters read your draft status and the published document. Replace `SESSION` with your bound session ID.
+To work separately, request `"workspace":"independent"` on that connection. Owners and Editors with direct editing rights default to `"shared"`. Contributors, Reviewers and Viewers stay isolated. Connections with the same Actor credential can choose different workspaces if authorized.
+
+These `tools/call` parameters read the workspace status and the last saved document. Replace `SESSION` with your bound session ID.
 
 ```jsonl
 {"name":"draft_status","arguments":{"session_id":"SESSION"}}
@@ -187,16 +189,24 @@ For the same status check in the persistent CLI, send one line.
 {"op":"draft_status","session_id":"SESSION"}
 ```
 
-1. Read `get` and use your view's `result.revision` for an authorized edit or `transaction`. Check `ok` before using the reply. The desktop cannot publish your private changes by saving its own draft.
-2. Call `sync` with your last view revision as `since`. Keep the previous document when `result.document` is `null`. Still check `dirty`, `base_revision` and `shared_revision` in `result.draft`. The shared version can advance independently. Never substitute the revision from `shared_snapshot` for your view revision.
-3. Use the current view revision to `keep_draft` locally, `submit_draft` with a `title` for review, or `save_package` to publish with the required grant. A successful submission returns a `proposal_id` and leaves the package unchanged. To abandon your work across all connections for this Actor, call `discard_draft`.
-4. On `conflict`, reread your view and the shared snapshot before revising the request. On `denied`, check your current grant. To confirm publication, read `shared_snapshot` again.
+1. Check `ok` before using any reply. In the `draft_status` reply, read `workspace`, `can_save`, `behind`, `base_revision`, `shared_revision`, `revision` and `dirty` directly from `result`. Use `get` to inspect the workspace document. Send its `revision` with an edit or `transaction`. An optional `name` string identifies the batch in history.
+2. Poll `sync` with your last workspace revision as `since`. Keep the previous document when `result.document` is `null` and still check `result.draft.shared_revision`. Never use the saved revision from `shared_snapshot` as the workspace revision.
+3. If `behind` is true, call `sync_workspace` with the workspace `revision` and `preview: true`. Review `diff` and `changed`. Repeat at that revision with `preview: false` to merge saved changes while retaining draft edits. Use the returned `revision` for the next request.
+4. Choose how to handle pending changes. On `conflict`, compare `get` with `shared_snapshot` before revising the request. On `denied`, check the current grant.
 
-With the bound [Node.js client](javascript.md), use `draftStatus()`, `sharedSnapshot()`, `sync(since)`, `keepDraft(revision)`, `submitDraft(revision, title)`, `savePackage(revision)` and `discardDraft(revision)`. The client retains the binding. Managed `undo`, `redo` and `undo_change` affect only the caller's draft and never publish it.
+| Goal | Request with the current workspace `revision` |
+| --- | --- |
+| Save | Check `can_save` and review the entire workspace, including other actors’ edits. `save_package` takes an optional `message` string. Direct publication requires `edit` and `save`. Owners have `save` by default and Editors need it explicitly. Verify the result with `shared_snapshot`. |
+| Request review | Contributors publish through proposals. `submit_draft` with `title` returns a `proposal_id` and `version` without publishing. To update or withdraw a pending proposal, send both fields to `update_draft_proposal` or `withdraw_draft_proposal`. Only the update takes a new `title`. Reviewers should pass the inspected `version` to `resolve_proposal` for either decision. It is required after version 1. |
+| Resume or discard | `keep_draft` retains the draft locally for a project with a persistent ID. Reconnect under the same identity and workspace. `discard_draft` drops pending changes for everyone using that workspace. |
+
+Before a managed `undo` or `redo` through CLI or MCP, match the intended step in `list_transactions` with `get` at the same workspace `revision`. The next step may belong to another Actor. Send that revision and the exact `status.undo_id` or `status.redo_id` as `transaction_id`. Stop if the ID is `null` or the target has changed. Undo and redo change the workspace without publishing.
+
+With a bound [Node.js client](javascript.md), use `draftStatus()` to check the workspace and `syncWorkspace(revision, true)` to preview a merge. Pass the reviewed step ID to `undo(revision, status.undo_id)` or `redo(revision, status.redo_id)`. For earlier transactions or Git commits, see the [operation guide](guide.md).
 
 ## Use MCP
 
-For the example, select notes in the desktop and invoke the exposed `user.humanize_notes` tool with `amount` and `seed`. For explicit selection, call `execute_action` with the same fields as in the PowerShell request. Follow up with `get_actions_status`. MCP exposure lets a client invoke an approved action. Installing a new script still requires the local manifest.
+In the direct session used for the example, select notes in the desktop and invoke the exposed `user.humanize_notes` tool with `amount` and `seed`. For explicit selection, call `execute_action` with the same fields as in the PowerShell request. Follow up with `get_actions_status`. MCP exposure lets a client invoke an approved action. Installing a new script still requires the local manifest.
 
 To check an editor draft, call the built-in `source_language` tool directly. In a direct session, use these `tools/call` parameters for the [guide’s completion example](guide.md). The tool needs no script manifest. Send the full draft each time and keep the same UTF-8 bytes when applying a suggestion locally.
 
@@ -206,4 +216,4 @@ To check an editor draft, call the built-in `source_language` tool directly. In 
 
 Parse the JSON in the first text content item. Check `ok` and match `result.version` to the current draft before using `result.items`. Here the item is `{"start":8,"end":11,"text":"bars"}`. The suggestion leaves the project unchanged.
 
-For project `undo` or `redo`, pass the latest `revision` and check `result.history` for the confirmed edit. `result.status.undo_id` and `result.status.redo_id` refer to the next available project steps. Desktop grid and snap changes stay in local history. The input samples in `ctx.trigger.history` are separate from both.
+In a direct session, `undo` and `redo` require the current `revision` and accept an optional `transaction_id`. Check `result.history` for the confirmed edit and `result.status.undo_id` or `result.status.redo_id` for the next step. Desktop grid and snap changes stay in local history. The input samples in `ctx.trigger.history` are separate from both.

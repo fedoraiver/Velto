@@ -56,22 +56,24 @@ try {
 
 `reader.binding` describes the initial grant. For current access, match `client_id` in `(await reader.listParticipants()).participants`. The list includes verified desktop connections. While connected, pick a target row and call `reader.followSelection(true, target.client_id)` to follow its selection. Use `reader.followSelection(true)` for the verified desktop or `reader.followSelection(false)` to stop. Check `following` and `following_client_id` on your row.
 
-### Read and keep your private draft
+### Choose a workspace and compare saved changes
 
-Connections authenticated as the same `actor_id` share a private draft and its undo history. Each `client_id` starts with an independent selection. Following another connection shares only its selection. Neither its display name nor its public IDs give you access to its draft.
+Pass `workspace: "shared"` or `workspace: "independent"` to `connect` for each managed connection. Omit it to let the engine choose. Owners and Editors with direct editing rights default to `"shared"`. Contributors, Reviewers and Viewers stay isolated. Two connections with the same credential can choose different workspaces if authorized. Each `client_id` starts with its own selection. Following a selection leaves the workspace unchanged.
 
-Use `get()` for your document and `revision`. Edits, undo and draft commands take **your view's revision**. `draftStatus()` returns that revision, `dirty`, the draft's `base_revision` and the latest `shared_revision`. `sharedSnapshot()` reads the published document without switching views. Even when `sync(revision)` returns `document: null`, check `draft.shared_revision` for commits by other actors.
+Check `draftStatus()` after binding or a grant change. It returns `workspace`, `can_save`, `revision`, `dirty`, `base_revision`, `shared_revision` and `behind` at the top level. Use the **workspace revision** for edits, undo, review and saves. Read `get()` for the current document and `sharedSnapshot()` for the last saved one. Even when `sync(revision)` returns `document: null`, check `draft.shared_revision` for a newer save.
 
-- `keepDraft(revision)` retains unpublished changes on this computer. The project needs a persistent ID. Reopen the original package and reconnect with the same actor's valid credential to resume. Read the view again. The undo and redo stacks are not restored.
-- `discardDraft(revision)` drops this actor's draft, including its kept copy, and returns all its connections to the latest shared version. It cannot undo a publication.
+If `behind` is true, the latest save has advanced beyond `base_revision`. Call `syncWorkspace(revision, true)` and review `diff` and `changed`. Repeat with `syncWorkspace(revision, false)` at the reviewed revision to merge saved changes while retaining draft edits. Use the returned `revision` for the next operation.
+
+- `keepDraft(revision)` retains unpublished changes locally for a project with a persistent ID. Reopen the same package and reconnect with the same identity and workspace. The [history limits](studio.md) determine how much undo and redo history carries over.
+- `discardDraft(revision)` drops the workspace’s pending changes and reloads the latest save. Check with everyone using that workspace first. Other workspaces keep their drafts.
 
 ### Grant access and review edits
 
-With global `manage`, call `client.setParticipant(actorId, role, tracks, capabilities)` using the stable `actor_id`. A Contributor requires at least one existing track. Other roles span the project when `tracks` is omitted or `[]`. Omitting `capabilities` selects the role defaults. An explicit list must be a subset of those defaults. You can grant only capabilities you hold. `[]` removes all capabilities.
+With global `manage`, call `client.setParticipant(actorId, role, tracks, capabilities)` using the stable `actor_id`. A Contributor requires at least one existing track. Other roles span the project when `tracks` is omitted or `[]`. Omitting `capabilities` selects the role defaults. An explicit list replaces the defaults. Include every capability to keep. You can grant only capabilities you hold. `[]` removes all capabilities.
 
 | Role | Default capabilities |
 | --- | --- |
-| `owner` | `edit`, `structure`, `propose`, `review`, `manage`, `files`, `plugins`, `devices`, `transport`, `undo` |
+| `owner` | `edit`, `save`, `structure`, `propose`, `review`, `manage`, `files`, `plugins`, `devices`, `transport`, `undo` |
 | `editor` | `edit`, `structure`, `propose`, `review`, `undo` |
 | `contributor` | `edit`, `propose`, `undo` |
 | `reviewer` | `propose`, `review` |
@@ -80,14 +82,35 @@ With global `manage`, call `client.setParticipant(actorId, role, tracks, capabil
 
 For example, `await client.setParticipant(actorId, "contributor", ["keys"], ["propose"])` allows proposals on `keys` without direct edits. The engine rechecks capabilities and track scope for direct and nested operations. File, plugin, device and transport operations still require the applicable local grants, separate approvals, device ownership or private control channel.
 
-- With edit access, preview a merge using `mergeTransaction(revision, edits, { preview: true })`. Repeat with `{ base: preview.base }`, keeping the same revision and edits. Like `transaction`, this edits your draft.
-- With `edit` and `undo`, use `undo(revision)` and `redo(revision)` within your draft. For selective undo, inspect `objects`, `can_undo` and `blocked_reason` in `listChanges()`. Pass the returned revision to `undoChange(revision, { transaction_id })` for an eligible change of your own.
+Use `transaction(revision, edits, name)` to give a batch an optional name. To preview a merge, call `mergeTransaction(revision, edits, { preview: true })`. Repeat with `{ base: preview.base }`, keeping the same revision and edits. Both kinds of edits stay in the workspace until publication.
 
-An Owner or Editor with `edit` can call `savePackage(revision)` to publish the draft to the current package. The engine rechecks permissions and merges independent changes. To correct a published change, make and publish a new edit. On `conflict`, compare `get()` with `sharedSnapshot()` and check for external replacement of the package before retrying. A Contributor must go through review.
+**Save the workspace.** Direct publication requires `edit` and `save`. Owners have `save` by default. To give an Editor save access alongside the default capabilities, pass `["edit", "structure", "propose", "review", "undo", "save"]`. Check `can_save` and review the entire workspace before calling `savePackage(revision, message)`. A changed save creates a Git commit with an optional message and preserves undo and redo. It can include other actors’ edits. The engine rechecks permissions and merges independent changes. On `conflict`, compare `get()` with `sharedSnapshot()` and check for external replacement of the package before retrying.
 
-With `propose`, call `submitDraft(revision, title)` to share a fixed preview of the draft for this session. Later edits stay private. Draft proposals cannot include private resources or change media references. To propose a list of edits from a clean view of the latest shared version, use `proposeTransaction(revision, edits, title)` instead.
+**Submit for review.** Contributors publish through proposals. With `propose`, call `submitDraft(revision, title)` to capture a fixed text diff. Later edits stay out of that version. Draft proposals cannot include private resources or change media references. To propose a list of edits from a clean view of the latest save, use `proposeTransaction(revision, edits, title)`.
 
-With `review`, inspect the `diff` and `can_accept` in `listProposals()`. A draft proposal can have an empty `edits` array. Pass the list's revision, the chosen `proposal_id` and a boolean to `resolveProposal(revision, proposalId, accept)`. Acceptance rechecks the author's and reviewer's current access and publishes only the reviewed changes. Rejection leaves the package unchanged.
+- As the author, use the pending proposal’s `proposal_id` and current `version` in `updateDraftProposal(revision, proposalId, version, title)` or `withdrawDraftProposal(revision, proposalId, version)`. Updating captures a new version from the current draft.
+- With `review`, inspect `diff`, `stale`, `can_accept` and `can_reject` in `listProposals()`. For `kind: "draft"` the `edits` array is empty. Call `resolveProposal(revision, proposalId, accept, version)` with your workspace revision and the version you reviewed. You may omit `version` only for version 1 of a draft proposal, whether accepting or rejecting it. Acceptance rechecks both grants and publishes only the reviewed changes. Rejection leaves the package unchanged.
+
+### Undo a workspace step or reverse an earlier change
+
+Undo and redo require `edit`, `undo` and access to the affected scope. Inspect `{ revision, transactions }` from `listTransactions()`. Each row has a numeric `id`, `actor_id`, `name` and `applied` flag. Undo follows workspace order across actors. Pass the reviewed revision and step ID to this helper.
+
+```js
+async function undoReviewed(client, revision, transactionId) {
+  const view = await client.get();
+  if (view.revision !== revision || view.status.undo_id === null ||
+      view.status.undo_id !== transactionId) {
+    throw new Error("Review the current workspace history");
+  }
+  return client.undo(view.revision, view.status.undo_id);
+}
+```
+
+A managed Node.js client must supply the matching `status.undo_id` or `status.redo_id` from the same revision. For redo, read a fresh `{ revision, status }`, check the target and call `client.redo(revision, status.redo_id)`. Stop if the ID is `null` or the target changed. The protocol uses unsigned 64-bit integers for these IDs and proposal versions. The SDK accepts only nonnegative safe integers. The separate `listChanges()` API returns string IDs for `undoChange(revision, { transaction_id })`. Check `objects`, `can_undo` and `blocked_reason` before undoing an eligible change of your own.
+
+- To reverse an applied step, preview `revertTransaction(revision, transactionId, true)`. For a saved version, inspect `commits` from `listCommits()`. Check `message`, `author`, `committer` and `tags`, then use the string `id` in `revertCommit(revision, commit, true)`. One commit can include several actors’ transactions.
+- Both previews return `revision`, `diff`, `changed` and `conflicts`. Compare `current` and `original` for each conflict. In the optional fourth argument `resolutions`, map each conflict’s `id` to `"current"`, `"original"` or `{ manual: "replacement text" }`. For `project:source` the choice covers the whole source. Preview again with those choices. Once the diff is correct and conflicts are clear, repeat with `false` at the same revision. A change adds one draft transaction. Save separately to publish it.
+- With the appropriate access, `setSnapshotTag(name, commit)` creates or moves a tag and `setSnapshotTag(name, null)` deletes it. To replace the workspace with a whole saved version, preserve pending work and review `restoreSnapshot(revision, commit, true)` before repeating with `false`. See the [operation guide](guide.md) for backup and recovery options.
 
 ### Create a managed project without a desktop
 
@@ -100,18 +123,23 @@ async function createSong(project, saveCredential) {
   });
   if (!created.credential) throw new Error("No owner credential");
   await saveCredential(created.project, created.credential);
-  const owner = await connect({ ...created, actor: "Composer", credential: created.credential });
+  const owner = await connect({
+    ...created, actor: "Composer", credential: created.credential, workspace: "independent",
+  });
   try {
-    const { revision } = await owner.get();
-    const edit = await owner.transaction(revision, [{ op: "set_tempo", tempo: 108 }]);
-    await owner.savePackage(edit.revision);
+    const { revision, workspace } = await owner.draftStatus();
+    if (workspace !== "independent") throw new Error("Check workspace");
+    const edit = await owner.transaction(revision, [{ op: "set_tempo", tempo: 108 }], "Set tempo");
+    const draft = await owner.draftStatus();
+    if (!draft.can_save || draft.revision !== edit.revision) throw new Error("Review draft and save access");
+    await owner.savePackage(edit.revision, "Start at 108 BPM");
   } finally {
     owner.close();
   }
 }
 ```
 
-To keep the tempo private, replace the save call with `await owner.keepDraft(edit.revision)`. Closing the connection leaves the session running. To open the desktop for an existing package, call `manager.openSession({ project, desktop: true })` with its absolute path. The desktop has its own draft.
+To keep the independent draft locally without publishing, replace the save call with `await owner.keepDraft(edit.revision)`. Closing the connection leaves the session running. To open the desktop for an existing package, call `manager.openSession({ project, desktop: true })` with its absolute path. Check the desktop’s effective workspace before sharing edits.
 
 ### Connect to an ordinary session
 
@@ -135,7 +163,7 @@ try {
 }
 ```
 
-On an ordinary connection, `get()` always includes `build` and `midi_ports`. The latter lists locally approved ports and their connections and includes `desktop`, `auto_connect` and `remembered`. Every job in `status.exports` includes `tail_frames`. For a managed participant, `get()` includes `build`, `session_id`, `revision`, `document`, `status`, `cursor`, `draft` and `package.dirty`. Both `package.dirty` and `draft.dirty` describe your own unpublished changes.
+On an ordinary connection, `get()` always includes `build` and `midi_ports`. The latter lists locally approved ports and their connections and includes `desktop`, `auto_connect` and `remembered`. Every job in `status.exports` includes `tail_frames`. For a managed participant, `get()` includes `build`, `session_id`, `revision`, `document`, `status`, `cursor`, `draft` and `package.dirty`. Both `package.dirty` and `draft.dirty` indicate whether the workspace has unpublished changes.
 
 Calls return the engine's `result`. A rejected operation throws `VeltoError` with `code`, `message` and, when supplied, `revision`. Concurrent calls run in order on one socket. The default eight-second timeout covers opening and each in-flight request separately. Only ordinary connections retain the 30-second idle read timeout after setup. A timeout, disconnect or malformed reply stops the queue. Reconnect and read the state before repeating a write whose outcome is unknown. The client never retries it automatically.
 
@@ -178,11 +206,15 @@ The following example **writes to the copy and immediately undoes the batch**. `
 const { edits, preview } = await previewNote(client, 96);
 if (preview.changed) {
   const saved = await client.transaction(preview.revision, edits);
-  if (saved.changed) await client.undo(saved.revision);
+  if (saved.changed) {
+    const id = saved.status.undo_id;
+    if (id === null) throw new Error("The edit was applied but no undo step is available");
+    await client.undo(saved.revision, id);
+  }
 }
 ```
 
-`redo` takes the revision returned by `undo`. On `conflict`, fetch the current document and IDs, reconcile the change and preview again.
+In this direct session the transaction ID is optional. `redo` takes the revision returned by `undo`. On `conflict`, fetch the current document and IDs, reconcile the change and preview again.
 
 For read-only draft checks, call `client.sourceLanguage({ method: "initialize" })` to read the limits. Send the full `source` string and your draft `version` with `open`, `change` or `diagnostics`. Discard replies for older versions. For `completion` or `hover`, add an `offset` in UTF-8 bytes. For example, use `Buffer.byteLength(source.slice(0, cursor), "utf8")` for a JavaScript cursor index at a character boundary. The engine returns half-open byte ranges and counts lines from 1. These calls do not open files or change the project.
 
@@ -296,7 +328,11 @@ try {
   const { edits, preview } = await previewTrim(client, selection, 0.05);
   if (preview.changed) {
     const saved = await client.transaction(preview.revision, edits);
-    if (saved.changed) await client.undo(saved.revision);
+    if (saved.changed) {
+      const id = saved.status.undo_id;
+      if (id === null) throw new Error("The edit was applied but no undo step is available");
+      await client.undo(saved.revision, id);
+    }
   }
   console.log(await client.getChanges({ subscription }));
 } finally {
@@ -322,7 +358,7 @@ Use `client.freezeTrack(revision, { track: "keys" })` for a [built-in instrument
 
 ## Save a portable package
 
-Use `client.packProject` outside transactions to create a new [project package](project-packages.md). Choose an unused absolute path outside the private workspace. Use `copy` for a portable file or `symlink` to link external originals. Authorize access to external media, including retained versions. Try this with the Sketch copy, which needs no external audio.
+Use `client.packProject` outside transactions to create a new [project package](project-packages.md). Choose an unused absolute path outside the package’s working directory. Use `copy` for a portable file or `symlink` to link external originals. Authorize access to external media, including retained versions. Try this with the Sketch copy, which needs no external audio.
 
 Review the paths and total bytes before calling `await save()`. The preview writes nothing. Confirmation returns the new project's ID and package path and keeps the original open.
 
@@ -406,7 +442,7 @@ try {
 
 ## Verify the client
 
-After building the engine, run the [connection tests](../tools/velto-js/client.test.mjs) and [headless tests](../tools/velto-js/engine.test.mjs) from the repository root. The connection tests simulate WebSocket replies for managed drafts, including conflicts and denials. The headless tests start an ordinary engine with temporary project copies, settings and unused loopback ports. Only the job test needs Python on `PATH`. With TypeScript available, check the [type examples](../tools/velto-js/types.test.mts) using `tsc --strict --noEmit --module nodenext tools/velto-js/types.test.mts`.
+After building the engine, run the [connection tests](../tools/velto-js/client.test.mjs) and [headless tests](../tools/velto-js/engine.test.mjs) from the repository root. The connection tests simulate WebSocket replies for workspace selection, guarded undo, proposal versions, snapshot operations, conflicts and denials. The headless tests start an ordinary engine with temporary project copies, settings and unused loopback ports. Only the job test needs Python on `PATH`. With TypeScript available, check the [type examples](../tools/velto-js/types.test.mts) using `tsc --strict --noEmit --module nodenext tools/velto-js/types.test.mts`.
 
 ```powershell
 node --test tools/velto-js/client.test.mjs tools/velto-js/engine.test.mjs

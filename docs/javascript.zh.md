@@ -56,22 +56,24 @@ try {
 
 `reader.binding` 记录初始授权。要查看当前权限，请在 `(await reader.listParticipants()).participants` 中按 `client_id` 匹配。列表包含已验证的桌面连接。连接期间，从列表中选取目标记录，调用 `reader.followSelection(true, target.client_id)` 跟随其选区。调用 `reader.followSelection(true)` 跟随已验证的桌面，调用 `reader.followSelection(false)` 停止跟随。可在自己的记录中查看 `following` 和 `following_client_id`。
 
-### 查看和保留私有草稿
+### 选择工作区并对照已保存的修改
 
-经认证属于同一 `actor_id` 的多个连接共享一份私有草稿及其撤销历史。每个 `client_id` 默认有独立的选区。跟随其他连接时只会跟随其选区。仅凭显示名称或公开 ID 无法访问他人的草稿。
+每条受管连接都可以在调用 `connect` 时传入 `workspace: "shared"` 或 `workspace: "independent"`。省略时由引擎选择。可直接编辑的所有者和编辑者默认使用 `"shared"`。贡献者、审核者和查看者各自隔离。权限允许时，使用同一凭据的两条连接可以选择不同的工作区。每个 `client_id` 的初始选区独立，跟随选区不会切换工作区。
 
-用 `get()` 读取自己的文档和修订号 `revision`。编辑、撤销和草稿命令都使用**本人视图的修订号**。`draftStatus()` 返回该修订号、修改状态 `dirty`、草稿基于的修订号 `base_revision` 和最新共享修订号 `shared_revision`。`sharedSnapshot()` 可在不切换视图的情况下读取已发布的文档。即使 `sync(revision)` 返回 `document: null`，也要检查 `draft.shared_revision`，了解其他参与者是否有新提交。
+绑定后或授权变更后，请调用 `draftStatus()`。返回值的顶层包含 `workspace`、`can_save`、`revision`、`dirty`、`base_revision`、`shared_revision` 和 `behind`。编辑、撤销、审核和保存都使用**工作区修订号**。用 `get()` 读取当前文档，用 `sharedSnapshot()` 读取上次保存的文档。即使 `sync(revision)` 返回 `document: null`，也要检查 `draft.shared_revision`，了解是否有新保存的版本。
 
-- `keepDraft(revision)` 在本机保留尚未发布的修改。工程须有持久 ID。重新打开原工程包，用同一参与者的有效凭据重连，再次读取本人视图即可继续编辑。撤销栈和重做栈不会恢复。
-- `discardDraft(revision)` 丢弃本人的草稿及其已保留的副本，本人所有连接都会回到最新共享版本。此操作无法撤回已经发布的修改。
+若 `behind` 为真，最新保存版本已超过草稿的基础版本 `base_revision`。调用 `syncWorkspace(revision, true)` 查看 `diff` 和 `changed`。核对后沿用该修订号调用 `syncWorkspace(revision, false)`，即可在保留草稿修改的同时合入已保存的修改。下一步请使用返回的 `revision`。
+
+- 对于有持久 ID 的工程，`keepDraft(revision)` 会在本机保留尚未发布的修改。请重新打开原工程包，用同一身份重新连接并选择同一工作区。撤销和重做记录的保留量取决于[历史上限](studio.zh.md)。
+- `discardDraft(revision)` 丢弃当前工作区待保存的修改，重新载入最新保存版本。请先与共用此工作区的所有人确认。其他工作区保留各自的草稿。
 
 ### 授权与审核编辑
 
-具备全局 `manage` 后，可使用稳定的 `actor_id` 调用 `client.setParticipant(actorId, role, tracks, capabilities)`。Contributor 必须至少指定一条已有轨道。其他角色省略 `tracks` 或传入 `[]` 时范围为全工程。省略 `capabilities` 时使用角色默认能力。显式列表必须是默认能力的子集。只能授予自己拥有的能力。传入 `[]` 会移除全部能力。
+具备全局 `manage` 后，可使用稳定的 `actor_id` 调用 `client.setParticipant(actorId, role, tracks, capabilities)`。Contributor 必须至少指定一条已有轨道。其他角色省略 `tracks` 或传入 `[]` 时范围为全工程。省略 `capabilities` 时使用角色默认能力。显式列表会替换默认能力，须列出要保留的每一项。只能授予自己拥有的能力。传入 `[]` 会移除全部能力。
 
 | 角色 | 默认能力 |
 | --- | --- |
-| `owner` | `edit`、`structure`、`propose`、`review`、`manage`、`files`、`plugins`、`devices`、`transport`、`undo` |
+| `owner` | `edit`、`save`、`structure`、`propose`、`review`、`manage`、`files`、`plugins`、`devices`、`transport`、`undo` |
 | `editor` | `edit`、`structure`、`propose`、`review`、`undo` |
 | `contributor` | `edit`、`propose`、`undo` |
 | `reviewer` | `propose`、`review` |
@@ -80,14 +82,35 @@ try {
 
 例如，`await client.setParticipant(actorId, "contributor", ["keys"], ["propose"])` 允许该身份在 `keys` 轨道上提交提案，但不能直接编辑。引擎会对直接调用和嵌套操作重新检查能力和轨道范围。文件、插件、设备和播放控制操作仍须满足各自的本机授权、独立审批、设备归属或私有控制通道要求。
 
-- 有编辑权限时，用 `mergeTransaction(revision, edits, { preview: true })` 预览合并，再传入 `{ base: preview.base }`，沿用相同的修订号和编辑内容。和 `transaction` 一样，合并只修改本人的草稿。
-- 同时具备 `edit` 和 `undo` 能力时，可在本人的草稿中调用 `undo(revision)` 和 `redo(revision)`。要选择性撤销，请先在 `listChanges()` 的结果中核对 `objects`、`can_undo` 和 `blocked_reason`，再用返回的修订号调用 `undoChange(revision, { transaction_id })`，撤销本人符合条件的更改。
+用 `transaction(revision, edits, name)` 可为一批编辑指定可选名称。要预演合并，请调用 `mergeTransaction(revision, edits, { preview: true })`，再传入 `{ base: preview.base }`，沿用相同的修订号和编辑内容。两种编辑在发布前都留在工作区。
 
-具备 `edit` 能力的 Owner 或 Editor 可调用 `savePackage(revision)` 将草稿发布到当前工程包。引擎会复核权限并合并互不影响的修改。要修正已发布的内容，请重新编辑并发布。遇到 `conflict` 时，请先比较 `get()` 与 `sharedSnapshot()` 的结果，检查工程包是否被外部替换，再决定是否重试。Contributor 的修改须经审核才能发布。
+**保存工作区。** 直接发布需要 `edit` 和 `save`。所有者默认拥有 `save`。要在保留编辑者默认能力的同时授予保存权限，请传入 `["edit", "structure", "propose", "review", "undo", "save"]`。调用 `savePackage(revision, message)` 前，请检查 `can_save` 并核对整个工作区。有修改时，保存会生成 Git 提交并保留撤销、重做记录。提交说明可选，提交内容可能包含其他参与者的修改。引擎会复核权限并合并互不影响的修改。遇到 `conflict` 时，请先比较 `get()` 与 `sharedSnapshot()` 的结果，检查工程包是否被外部替换，再决定是否重试。
 
-具备 `propose` 能力时，可调用 `submitDraft(revision, title)` 在本会话中分享草稿的固定预览，供他人审核。后续编辑仍属私有。草稿提案不能包含私有资源，也不能更改媒体引用。若要基于最新共享版本提出一组编辑，请在本人视图没有未提交修改且已同步到该版本时调用 `proposeTransaction(revision, edits, title)`。
+**提交审核。** 贡献者通过提案发布修改。有 `propose` 权限时，可调用 `submitDraft(revision, title)` 固定一份文本差异，后续编辑不会进入该版本。草稿提案不能包含私有资源，也不能更改媒体引用。若要基于最新保存版本提出一组编辑，请在当前视图已同步到该版本且没有待保存修改时调用 `proposeTransaction(revision, edits, title)`。
 
-具备 `review` 能力时，请查看 `listProposals()` 返回的 `diff` 和 `can_accept`。草稿提案的 `edits` 数组可以为空。将列表的修订号、选中的 `proposal_id` 和表示是否接受的布尔值传给 `resolveProposal(revision, proposalId, accept)`。接受时会复核作者和审核者的当前权限，只发布审核过的修改。拒绝提案不会修改工程包。
+- 作者可用待审草稿提案的 `proposal_id` 和当前 `version` 调用 `updateDraftProposal(revision, proposalId, version, title)` 或 `withdrawDraftProposal(revision, proposalId, version)`。更新会根据当前草稿生成新版提案。
+- 有 `review` 权限时，请检查 `listProposals()` 返回的 `diff`、`stale`、`can_accept` 和 `can_reject`。对于 `kind: "draft"`，`edits` 数组为空。调用 `resolveProposal(revision, proposalId, accept, version)` 时，请传入自己的工作区修订号和已审核的提案版本。第 1 版之后，接受和拒绝都必须指定版本。接受时会复核双方授权，只发布审核过的修改。拒绝提案不会修改工程包。
+
+### 撤销工作区步骤或撤回较早的修改
+
+撤销和重做需要 `edit`、`undo` 和受影响范围的访问权限。请查看 `listTransactions()` 返回的 `{ revision, transactions }`。每行包含数字 `id`、`actor_id`、`name` 和 `applied` 标记。不同参与者的编辑按工作区顺序撤销。将核对过的修订号和步骤 ID 传给下面的函数。
+
+```js
+async function undoReviewed(client, revision, transactionId) {
+  const view = await client.get();
+  if (view.revision !== revision || view.status.undo_id === null ||
+      view.status.undo_id !== transactionId) {
+    throw new Error("Review the current workspace history");
+  }
+  return client.undo(view.revision, view.status.undo_id);
+}
+```
+
+受管 Node.js 客户端必须传入同一修订号下对应的 `status.undo_id` 或 `status.redo_id`。重做前，重新读取 `{ revision, status }`，核对目标后调用 `client.redo(revision, status.redo_id)`。若 ID 为 `null` 或目标有变，请停止操作。协议中的这些 ID 和提案版本是 64 位无符号整数。SDK 只接受非负安全整数。另一个接口 `listChanges()` 返回供 `undoChange(revision, { transaction_id })` 使用的字符串 ID。撤销本人符合条件的修改前，请核对 `objects`、`can_undo` 和 `blocked_reason`。
+
+- 要撤回已应用的步骤，请用 `revertTransaction(revision, transactionId, true)` 预演。对于已保存的版本，请查看 `listCommits()` 返回的 `commits`。核对 `message`、`author`、`committer` 和 `tags` 后，将字符串 `id` 传给 `revertCommit(revision, commit, true)`。一次提交可能包含多个参与者的多笔事务。
+- 两种预演都返回 `revision`、`diff`、`changed` 和 `conflicts`。逐项比较冲突中的 `current` 和 `original`。在可选的第四个参数 `resolutions` 中，将各冲突的 `id` 映射到 `"current"`、`"original"` 或 `{ manual: "replacement text" }`。对于 `project:source`，选择会作用于整个源文件。带上这些选择重新预演。确认差异正确且冲突已清除后，沿用同一修订号，将预演参数改为 `false` 再调用。有改动时，草稿会新增一笔事务。发布还需另行保存。
+- 有相应权限时，可用 `setSnapshotTag(name, commit)` 创建或移动标签，用 `setSnapshotTag(name, null)` 删除标签。若要用整个已保存版本替换工作区内容，请先保留待保存的修改，再用 `restoreSnapshot(revision, commit, true)` 预演。核对后改传 `false` 再调用。备份和恢复选项见[操作指南](guide.zh.md)。
 
 ### 在无界面模式下新建受管工程
 
@@ -100,18 +123,23 @@ async function createSong(project, saveCredential) {
   });
   if (!created.credential) throw new Error("No owner credential");
   await saveCredential(created.project, created.credential);
-  const owner = await connect({ ...created, actor: "Composer", credential: created.credential });
+  const owner = await connect({
+    ...created, actor: "Composer", credential: created.credential, workspace: "independent",
+  });
   try {
-    const { revision } = await owner.get();
-    const edit = await owner.transaction(revision, [{ op: "set_tempo", tempo: 108 }]);
-    await owner.savePackage(edit.revision);
+    const { revision, workspace } = await owner.draftStatus();
+    if (workspace !== "independent") throw new Error("Check workspace");
+    const edit = await owner.transaction(revision, [{ op: "set_tempo", tempo: 108 }], "Set tempo");
+    const draft = await owner.draftStatus();
+    if (!draft.can_save || draft.revision !== edit.revision) throw new Error("Review draft and save access");
+    await owner.savePackage(edit.revision, "Start at 108 BPM");
   } finally {
     owner.close();
   }
 }
 ```
 
-若要私下保留速度修改，请将保存调用换成 `await owner.keepDraft(edit.revision)`。断开连接后会话仍在运行。要为已有工程包打开桌面端，请将其绝对路径传给 `manager.openSession({ project, desktop: true })`。桌面端有自己的草稿。
+若要只在本机保留独立草稿，暂不发布，请将保存调用换成 `await owner.keepDraft(edit.revision)`。断开连接后会话仍在运行。要为已有工程包打开桌面端，请将其绝对路径传给 `manager.openSession({ project, desktop: true })`。共享修改前，请核对桌面端实际使用的工作区。
 
 ### 连接普通会话
 
@@ -135,7 +163,7 @@ try {
 }
 ```
 
-普通连接的 `get()` 快照必含 `build` 和 `midi_ports`。后者列出本机已批准的端口和连接状态，并始终提供 `desktop`、`auto_connect` 和 `remembered`。`status.exports` 中的每个导出任务都包含 `tail_frames`。受管参与者的 `get()` 包含 `build`、`session_id`、`revision`、`document`、`status`、`cursor`、`draft` 和 `package.dirty`。`package.dirty` 和 `draft.dirty` 都表示本人是否有尚未发布的修改。
+普通连接的 `get()` 快照必含 `build` 和 `midi_ports`。后者列出本机已批准的端口和连接状态，并始终提供 `desktop`、`auto_connect` 和 `remembered`。`status.exports` 中的每个导出任务都包含 `tail_frames`。受管参与者的 `get()` 包含 `build`、`session_id`、`revision`、`document`、`status`、`cursor`、`draft` 和 `package.dirty`。`package.dirty` 和 `draft.dirty` 都表示工作区是否有尚未发布的修改。
 
 调用返回引擎的 `result`。操作被拒绝时会抛出 `VeltoError`，其中包含 `code`、`message`，以及引擎提供的 `revision`（如有）。并发调用在同一条连接上依次执行。建立连接和每个已发送的请求分别计时，默认超时时间均为 8 秒。建立连接后，仅普通连接保留 30 秒空闲读取超时。超时、断连或回复格式错误会停止队列。若写入结果未知，请重新连接并读取当前状态，再决定是否重试。客户端不会自动重试。
 
@@ -178,11 +206,15 @@ console.log(context.selection.notes, context.events.cursor);
 const { edits, preview } = await previewNote(client, 96);
 if (preview.changed) {
   const saved = await client.transaction(preview.revision, edits);
-  if (saved.changed) await client.undo(saved.revision);
+  if (saved.changed) {
+    const id = saved.status.undo_id;
+    if (id === null) throw new Error("The edit was applied but no undo step is available");
+    await client.undo(saved.revision, id);
+  }
 }
 ```
 
-`redo` 接受 `undo` 返回的修订号。遇到 `conflict` 时，请获取当前文档和 ID，协调变更后重新预览。
+本例使用直连会话，事务 ID 可省略。`redo` 接受 `undo` 返回的修订号。遇到 `conflict` 时，请获取当前文档和 ID，协调变更后重新预览。
 
 只读检查草稿时，先调用 `client.sourceLanguage({ method: "initialize" })` 查看大小限制。使用 `open`、`change` 或 `diagnostics` 时，发送完整的 `source` 字符串和草稿的 `version`，丢弃旧版本的回复。使用 `completion` 或 `hover` 时，还要传入以 UTF-8 字节计的 `offset`。例如，JavaScript 光标索引位于字符边界时，可以用 `Buffer.byteLength(source.slice(0, cursor), "utf8")` 换算。引擎返回左闭右开的字节区间，行号从 1 开始。这些调用不会打开文件或修改工程。
 
@@ -296,7 +328,11 @@ try {
   const { edits, preview } = await previewTrim(client, selection, 0.05);
   if (preview.changed) {
     const saved = await client.transaction(preview.revision, edits);
-    if (saved.changed) await client.undo(saved.revision);
+    if (saved.changed) {
+      const id = saved.status.undo_id;
+      if (id === null) throw new Error("The edit was applied but no undo step is available");
+      await client.undo(saved.revision, id);
+    }
   }
   console.log(await client.getChanges({ subscription }));
 } finally {
@@ -322,7 +358,7 @@ const { jobs: [jobId] } = await client.consolidate(revision, {
 
 ## 保存便携工程包
 
-在事务之外调用 `client.packProject` 新建[工程包](project-packages.zh.md)。请选择私有工作区外尚未使用的绝对路径。用 `copy` 生成便携文件，或用 `symlink` 链接外部原件。请授权访问外部素材，包括保留的旧版本。可以用无需外部音频的 Sketch 副本试用。
+在事务之外调用 `client.packProject` 新建[工程包](project-packages.zh.md)。请选择工程包工作目录外尚未使用的绝对路径。用 `copy` 生成便携文件，或用 `symlink` 链接外部原件。请授权访问外部素材，包括保留的旧版本。可以用无需外部音频的 Sketch 副本试用。
 
 请先核对路径和总字节数，再调用 `await save()`。预览不会写入文件。确认后会返回新工程的 ID 和工程包路径，原工程保持打开。
 
@@ -406,7 +442,7 @@ try {
 
 ## 验证客户端
 
-构建引擎后，在仓库根目录运行[连接测试](../tools/velto-js/client.test.mjs)和[无界面测试](../tools/velto-js/engine.test.mjs)。连接测试模拟受管草稿操作的 WebSocket 回包，包括冲突和拒绝请求的情况。无界面测试使用临时工程副本、独立设置文件和空闲的回环端口启动普通会话引擎。只有任务测试要求 `PATH` 中有 Python。如果已安装 TypeScript，可运行 `tsc --strict --noEmit --module nodenext tools/velto-js/types.test.mts` 检查[类型示例](../tools/velto-js/types.test.mts)。
+构建引擎后，在仓库根目录运行[连接测试](../tools/velto-js/client.test.mjs)和[无界面测试](../tools/velto-js/engine.test.mjs)。连接测试模拟工作区选择、撤销目标校验、提案版本和快照操作的 WebSocket 回包，包括冲突和拒绝请求的情况。无界面测试使用临时工程副本、独立设置文件和空闲的回环端口启动普通会话引擎。只有任务测试要求 `PATH` 中有 Python。如果已安装 TypeScript，可运行 `tsc --strict --noEmit --module nodenext tools/velto-js/types.test.mts` 检查[类型示例](../tools/velto-js/types.test.mts)。
 
 ```powershell
 node --test tools/velto-js/client.test.mjs tools/velto-js/engine.test.mjs

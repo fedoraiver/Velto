@@ -4,9 +4,11 @@
 
 [文档首页](../README.zh.md) · [模块地图](STRUCTURE.zh.md) · [客户端连接](INTEGRATIONS.zh.md)
 
-[Manager](../../engine/src/manager.rs) 为 `.veltopack` 打开新会话，或复用匹配的会话。显式指定端口可直连工程包。两种方式下，引擎都校验工程包并在私有[工作副本](../../engine/src/package_workspace.rs)中操作。裸 `.velto` 文件和目录均不能作为工程入口。
+[Manager](../../engine/src/manager.rs) 为 `.veltopack` 打开新会话，或复用匹配的会话。显式指定端口可直连工程包。两种方式下，引擎都校验工程包并管理[工作文件](../../engine/src/package_workspace.rs)。裸 `.velto` 文件和目录均不能作为工程入口。
 
-一个 `velto-engine` 进程管理一份打开的工程。[连接线程](../../engine/src/main.rs)解析 WebSocket 请求，经有界队列交给控制线程。控制线程轮询文件监听器、设备和后台任务，把请求依次交给同一个 `Session` 执行。所有客户端看到相同的编辑顺序。音频回调独立读取准备好的播放计划。
+一个 `velto-engine` 进程管理一份打开的工程。[连接线程](../../engine/src/main.rs)解析 WebSocket 请求，经有界队列交给控制线程。控制线程轮询文件监听器、设备和后台任务，把请求依次交给同一个 `Session` 执行。同一工作区内的客户端看到相同的编辑顺序。音频回调独立读取准备好的播放计划。
+
+直连客户端共用一份工作副本。在[受管会话](../collaboration.zh.md)中，每条连接都可在 `bind_session` 时请求 `"shared"` 或 `"independent"`。可直接编辑的所有者和编辑者默认进入共享工作区。贡献者、审核者和查看者各自隔离。权限允许时，同一 Actor 的不同连接可使用不同的工作区。
 
 [桌面端](../../ui/src/main.rs)运行在独立进程中。网络线程轮询 `sync`，egui 根据最新快照绘制内置面板和[自定义面板](../../ui/src/custom_panels/editor.rs)。分离面板仍共用同一个工作站和连接。用户可以停靠、隐藏或置顶面板，保存布局。恢复布局不会授予脚本或设备权限。
 
@@ -16,13 +18,14 @@
 
 | 状态 | 管理者与内容 | 什么时候会变 |
 | --- | --- | --- |
-| 工程包 | `package.path` 标识外层 `.veltopack`。 | 编辑原文后，`package.dirty` 表示是否有改动待 [save_package](../../engine/src/session/managed.rs) 写回。写回时校验工作副本和原包，版本号和撤销历史保持不变。 |
-| 工程原文 | 工作副本中保存 `project.velto`。`Document.source` 保存引擎最近成功读取的文本。 | 接口保存或检测到工作副本原文的稳定变化时更新文档。 |
+| 工程包 | `package.path` 标识外层 `.veltopack`。在受管会话中，`shared_snapshot` 读取已保存的文档。 | [保存](../../engine/src/session/managed.rs)时校验工作文件和原工程包。保存会保留工作区的撤销和重做记录。直连会话的修订号不变。受管会话有修改时，保存会递增已保存版本的修订号。 |
+| [工作区](../../engine/src/session/drafts.rs) | 引擎分别维护每个工作区的文档、修订号、撤销栈和重做栈。 | 编辑会修改工作区。`package.dirty` 表示是否有待保存的修改。`sync_workspace` 可将较新保存的版本合入受管草稿。 |
+| 工程原文 | 工作副本中保存 `project.velto`。`Document.source` 保存引擎最近成功读取的文本。 | 应用编辑或接受工作副本原文的稳定外部变化时更新文档。 |
 | [资源池](../../engine/src/resource_pool.rs) | `.velto-resources` 保存资源版本和保护标记。媒体条目用路径和范围描述包内素材或链接的外部原件。 | 删除片段实例或淘汰旧的撤销记录后，仍可复用保留的资源。修改保护标记会递增 `revision`，原文和撤销、重做栈保持不变。 |
 | 解析后的编排 | `Document.project` 保留最近有效的 `Project`。`Document.error` 报告当前文件的问题。 | 解析成功才替换编排。首次加载失败时 `project` 为空。 |
-| 共享会话 | `Status` 包含播放状态、循环范围、节拍器、主输出增益、电平、导出进度、选区和历史可用性。撤销栈和重做栈由 `Session` 保存。 | 播放控制和选区可以在文档版本不变时更新。直连客户端共享选区。受管参与者有独立选区，也可跟随桌面选区。重启引擎会重置这些状态。 |
+| 会话与连接 | `Status` 包含播放状态、循环范围、节拍器、主输出增益、电平、导出进度、选区和当前工作区的历史可用性。 | 播放控制和选区可以在文档修订号不变时更新。直连客户端共享选区。每条受管连接有独立选区，也可跟随其他连接。重启后播放头和选区重置。 |
 | 本机偏好 | [SettingsStore](../../engine/src/settings.rs) 在 `settings.json` 中管理界面语言、工作区、设备选择、备份策略和最近使用的路径。 | 使用同一设置文件的窗口都会收到更新，工程历史不受影响。 |
-| 窗口状态 | `Studio` 保留当前标签、操作参数，以及带起始版本的 `Draft`。 | 草稿保存成功前，修改只在当前窗口可见。 |
+| 窗口状态 | `Studio` 保留当前标签、操作参数和带起始修订号的源码草稿 `Draft`。 | 未应用的源码修改只在当前窗口可见。应用后会更新工作区。 |
 
 ## 跟踪一次静音操作从点击到落盘
 
@@ -31,9 +34,17 @@
 3. [Session::execute_from](../../engine/src/session.rs) 检查版本和文档错误。[参数编辑器](../../engine/src/edit/parameters.rs)解析地址，按照[公共定义](../../protocol/src/parameters.rs)检查参数值。[edit::property](../../engine/src/edit.rs) 在原文副本中替换已有值，或在轨道声明下方插入缺少的属性，其余行和注释保留原样。
 4. `Session::save` 去掉开头的 UTF-8 BOM 并解析候选文本。若文本未变，核对原文件后直接返回，版本不变。若有变化，则在内部 `project.velto` 所在目录写入临时文件并同步到磁盘，核对原文件，[保留资源版本](../../engine/src/session/resources.rs)，在替换前再次核对原文件。读取失败或原文不符时返回 `conflict`。
 5. 文本有变化时，会话替换文件，通知监听线程，清空重做栈，将上一个有效版本的原文放入撤销栈，再递增版本。若音频流已打开，`refresh` 先按旧工程的拍长将当前播放位置换算成拍位。随后 `install` 载入新工程，将拍位限制在工程长度内，核对选区，并为已打开的音频流更新播放计划。
-6. 本次响应包含 `revision` 和 `status`。下次 `sync` 携带旧版本时会收到更新后的文档，界面随之显示静音状态。其他客户端通过 `get` 也能读到这次改动。
+6. 本次响应包含 `revision` 和 `status`。下次 `sync` 携带旧版本时会收到更新后的文档，界面随之显示静音状态。同一工作区的其他客户端通过 `get` 也能读到这次改动。外层工程包仍是上次保存的版本。
 
-撤销与重做都把历史原文送回同一条校验和写入路径。一个会话最多保留 20 份先前有效的原文。全局撤销可能撤回其他客户端最近提交的改动。在[受管会话](../collaboration.zh.md)中，先用 `list_changes` 核对权限和依赖，再用 `undo_change` 撤销指定事务。修复无效原文后，无法通过撤销回到出错的版本。
+## 工作区历史与已保存版本
+
+不同 Actor 的编辑按工作区顺序撤销和重做。除已验证的桌面端外，受管客户端必须传入工作区 `revision`，并将对应的 `status.undo_id` 或 `status.redo_id` 作为 `transaction_id` 发送。在受管会话中，撤销和重做时引擎会检查 `edit`、`undo` 和当前授权范围。修复无效原文后，无法通过撤销回到出错的版本。保留多少历史取决于[历史设置](../studio.zh.md)。
+
+选择性撤销前，请用 `list_changes` 核对依赖和撤销条件，再调用 `undo_change`。要撤回较早的工作区事务或已保存的 Git 提交，请先预演 `revert_transaction` 或 `revert_commit`，处理冲突后再应用。[撤回](../../engine/src/session/changes/revert.rs)产生实际修改时，会在草稿中新增一笔事务，已有提交保持不变。
+
+受管会话的 `save_package` 需要 `edit` 和 `save` 权限，保存范围是整个工作区。所有者默认拥有 `save`，编辑者须显式获授。贡献者通过[提案](../../engine/src/session/draft_proposals.rs)提交修改。接受草稿提案只发布审核过的版本差异，不包含作者后续的编辑或审核者待保存的修改。
+
+[Git 历史模块](../../engine/src/session/version_git.rs)在替换工程包前准备候选提交，写入成功后再更新分支。若分支更新失败，候选提交会保留以供恢复。重试前请先核对已保存的工程包。[预写日志和周期性快照](../../engine/src/session/draft_store/journal.rs)用于保护未保存的草稿，不依赖撤销记录的保留量。恢复草稿不会生成 Git 提交。
 
 ## 编辑与打开其他工程包
 
@@ -43,7 +54,7 @@
 
 用 `open_session` 打开其他工程包时，已有客户端仍留在原会话。新建空白工程需提供未使用的 `.veltopack` 绝对路径、`desktop` 和 `create: true`。独立副本用 `pack_project` 创建。`collect_project` [导出的目录](../../engine/src/session/collect.rs)仅供归档。模板和备份见[存储与恢复](INTEGRATIONS.zh.md)。
 
-普通[事务](../../engine/src/transaction.rs)以同一版本为基准，按顺序暂存编辑。`preview_transaction` 返回提案，`transaction` 重新校验整批编辑，有变化时保存为一个撤销步骤。[资源清理](../../engine/src/session/resources/purge.rs)有单独的预览流程。清理不可撤销，丢弃受影响的历史状态还需要明确确认。
+普通[事务](../../engine/src/transaction.rs)以同一版本为基准，按顺序暂存编辑。`preview_transaction` 返回预览。`transaction` 接受可选的 `name`，重新校验整批编辑，有变化时在工作区中记为一个撤销步骤。[资源清理](../../engine/src/session/resources/purge.rs)有单独的预览流程。清理不可撤销，丢弃受影响的历史状态还需要明确确认。
 
 ## 媒体编辑与处理边界
 

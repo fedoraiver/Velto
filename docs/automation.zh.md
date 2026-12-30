@@ -172,9 +172,11 @@ def run(ctx):
 
 ## 在受管会话中自动操作草稿
 
-使用[受管会话](collaboration.zh.md)时，请保持 `velto session --manager` 或 `velto mcp --manager` 运行。调用 `list_sessions` 和 `bind_session` 后刷新 MCP 工具列表。每次路由工程请求都要带上 `session_id`。Actor 身份由绑定决定，草稿请求中请省略凭据和身份选择字段。上面的固定端口示例使用共享工作副本和受信脚本清单。受管桥接程序不开放 `execute_action`。
+使用[受管会话](collaboration.zh.md)时，请保持 `velto session --manager` 或 `velto mcp --manager` 运行。调用 `list_sessions` 和 `bind_session` 后刷新 MCP 工具列表。每次路由工程请求都要带上 `session_id`。仅在绑定时提供凭据并选择 `workspace`。上面的固定端口示例使用共享工作副本和受信脚本清单。受管桥接程序不开放 `execute_action`。
 
-以下 `tools/call` 参数用于读取个人草稿状态和已发布的文档。把 `SESSION` 换成已绑定的会话 ID。
+若要单独工作，请为该连接指定 `"workspace":"independent"`。可直接编辑的所有者和编辑者默认使用 `"shared"`。贡献者、审核者和查看者各自隔离。权限允许时，使用同一 Actor 凭据的多条连接可以选择不同的工作区。
+
+以下 `tools/call` 参数用于读取工作区状态和上次保存的文档。把 `SESSION` 换成已绑定的会话 ID。
 
 ```jsonl
 {"name":"draft_status","arguments":{"session_id":"SESSION"}}
@@ -187,16 +189,24 @@ def run(ctx):
 {"op":"draft_status","session_id":"SESSION"}
 ```
 
-1. 调用 `get`，用本人视图的 `result.revision` 在授权范围内执行编辑或 `transaction`。使用回复前先检查 `ok`。桌面端保存自己的草稿时，无法一并发布你的私有修改。
-2. 调用 `sync`，将上次的视图版本号填入 `since`。若 `result.document` 为 `null`，请保留上次的文档。仍要检查 `result.draft` 下的 `dirty`、`base_revision` 和 `shared_revision`。共享版本可以独立更新。切勿用 `shared_snapshot` 返回的版本号代替视图版本号。
-3. 使用当前视图版本号调用 `keep_draft` 在本机保留草稿，或调用 `submit_draft` 并提供 `title` 提交审核，有发布权限时也可用 `save_package` 发布。提交审核成功后会返回 `proposal_id`，工程包保持不变。若要放弃该 Actor 所有连接上的修改，请调用 `discard_draft`。
-4. 若返回 `conflict`，请重新读取本人视图和共享快照，再调整请求。若返回 `denied`，请检查当前授权。要确认发布结果，请再次读取 `shared_snapshot`。
+1. 使用回复前先检查 `ok`。直接从 `draft_status` 的 `result` 中读取 `workspace`、`can_save`、`behind`、`base_revision`、`shared_revision`、`revision` 和 `dirty`。用 `get` 查看工作区文档，执行编辑或 `transaction` 时传入该文档的 `revision`。可用字符串 `name` 为这批编辑命名，方便在历史中查找。
+2. 轮询 `sync` 时，将上次的工作区修订号填入 `since`。若 `result.document` 为 `null`，请保留上次的文档，仍要检查 `result.draft.shared_revision`。切勿用 `shared_snapshot` 返回的已保存版本号代替工作区修订号。
+3. 若 `behind` 为真，调用 `sync_workspace` 时传入工作区 `revision` 和 `preview: true`。核对 `diff` 和 `changed` 后，沿用该修订号并改传 `preview: false`，即可在保留草稿修改的同时合入已保存的修改。下次请求请使用返回的 `revision`。
+4. 选择如何处理待保存的修改。若返回 `conflict`，请先对照 `get` 和 `shared_snapshot` 再调整请求。若返回 `denied`，请核对当前授权。
 
-使用已绑定的 [Node.js 客户端](javascript.zh.md)时，可调用 `draftStatus()`、`sharedSnapshot()`、`sync(since)`、`keepDraft(revision)`、`submitDraft(revision, title)`、`savePackage(revision)` 和 `discardDraft(revision)`。客户端会维持绑定。受管会话中的 `undo`、`redo` 和 `undo_change` 只影响调用者的草稿，均不会发布修改。
+| 目标 | 使用当前工作区 `revision` 的请求 |
+| --- | --- |
+| 保存 | 检查 `can_save`，核对整个工作区，包括其他参与者的修改。`save_package` 可接收字符串 `message`。直接发布需要 `edit` 和 `save`。所有者默认拥有 `save`，编辑者须显式获授。用 `shared_snapshot` 确认保存结果。 |
+| 提交审核 | 贡献者通过提案发布修改。调用 `submit_draft` 并提供 `title` 会返回 `proposal_id` 和 `version`，不会直接发布。更新或撤回待审提案时，请把这两个字段传给 `update_draft_proposal` 或 `withdraw_draft_proposal`。只有更新时要传入新的 `title`。无论接受还是拒绝，审核者都应在调用 `resolve_proposal` 时传入已审核的 `version`。第 1 版之后必须传入。 |
+| 保留或丢弃 | 对于有持久 ID 的工程，`keep_draft` 会在本机保留草稿。重连时请使用同一身份和工作区。`discard_draft` 会丢弃共用此工作区的所有人待保存的修改。 |
+
+通过 CLI 或 MCP 在受管会话中执行 `undo` 或 `redo` 前，请用同一工作区修订号 `revision` 下的 `list_transactions` 和 `get` 核对目标步骤。下一步可能来自其他 Actor。传入该修订号，将对应的 `status.undo_id` 或 `status.redo_id` 原样填入 `transaction_id`。若 ID 为 `null` 或目标有变，请停止操作。撤销和重做只修改工作区，不发布。
+
+使用已绑定的 [Node.js 客户端](javascript.zh.md)时，用 `draftStatus()` 检查工作区，用 `syncWorkspace(revision, true)` 预演合并。将核对过的步骤 ID 传给 `undo(revision, status.undo_id)` 或 `redo(revision, status.redo_id)`。撤回较早的事务或 Git 提交时，请参阅[操作指南](guide.zh.md)。
 
 ## 通过 MCP 调用
 
-运行示例时，在桌面端选中音符，调用已开放的 `user.humanize_notes` 工具，传入 `amount` 和 `seed`。需要显式指定选区时，使用上述 PowerShell 请求中的字段调用 `execute_action`。随后用 `get_actions_status` 查看进度。MCP 客户端可以调用已批准且对其开放的操作。安装新脚本仍需使用本机清单。
+在上述示例的直连会话中，在桌面端选中音符，调用已开放的 `user.humanize_notes` 工具，传入 `amount` 和 `seed`。需要显式指定选区时，使用上述 PowerShell 请求中的字段调用 `execute_action`。随后用 `get_actions_status` 查看进度。MCP 客户端可以调用已批准且对其开放的操作。安装新脚本仍需使用本机清单。
 
 要检查编辑器草稿，可直接调用内置工具 `source_language`，无需脚本清单。在直连会话中，将以下参数传给 `tools/call`，即可复现[指南中的补全示例](guide.zh.md)。每次都要发送完整草稿，在本地应用建议时应使用相同的 UTF-8 字节序列。
 
@@ -206,4 +216,4 @@ def run(ctx):
 
 解析第一个文本内容项中的 JSON。先检查 `ok`，确认 `result.version` 与当前草稿版本一致，再使用 `result.items`。本例中的建议为 `{"start":8,"end":11,"text":"bars"}`。补全建议不会改变工程。
 
-对工程调用 `undo` 或 `redo` 时，传入最新的 `revision`，从 `result.history` 查看实际撤销或重做的编辑。`result.status.undo_id` 和 `result.status.redo_id` 分别指向接下来可撤销或重做的工程编辑。桌面端调整网格和吸附的操作只进入本地历史。`ctx.trigger.history` 中的输入样本独立于这两种历史。
+在直连会话中，`undo` 和 `redo` 必须传入当前 `revision`，可选传入 `transaction_id`。从 `result.history` 查看实际撤销或重做的编辑，从 `result.status.undo_id` 或 `result.status.redo_id` 查看下一步。桌面端调整网格和吸附的操作只进入本地历史。`ctx.trigger.history` 中的输入样本独立于这两种历史。
