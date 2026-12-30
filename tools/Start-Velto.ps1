@@ -59,7 +59,6 @@ function Test-VeltoSketchPackage {
 function Get-VeltoSketchPackage {
     param([string] $Root)
 
-    . (Join-Path $PSScriptRoot 'Velto-Deploy.ps1')
     # IsPathRooted also accepts drive-relative and current-drive paths on Windows.
     $local = $env:LOCALAPPDATA
     if (!$local -or $local -notmatch '^[a-z]:[\\/][^\\/]' -or
@@ -109,28 +108,19 @@ function Get-VeltoSketchPackage {
 }
 
 function Invoke-VeltoManagedOpen {
-    param([string] $Engine, [hashtable] $Request)
+    param([string] $Manager, [hashtable] $Request)
 
-    $PSNativeCommandUseErrorActionPreference = $false
-    $previousEncoding = [Console]::OutputEncoding
-    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-    try {
-        [Console]::OutputEncoding = $OutputEncoding
-        $lines = @((ConvertTo-Json -InputObject $Request -Compress) | & $Engine --manage)
-        $exitCode = $LASTEXITCODE
-    } finally {
-        [Console]::OutputEncoding = $previousEncoding
-    }
+    $reply = Invoke-VeltoJsonProcess $Manager '--request' (ConvertTo-Json -InputObject $Request -Compress)
 
     $response = $null
-    if ($lines.Count -eq 1 -and $lines[0] -match '^\s*\{') {
-        try { $response = ConvertFrom-Json -InputObject $lines[0] }
+    if ($reply.Line -match '^\s*\{') {
+        try { $response = ConvertFrom-Json -InputObject $reply.Line }
         catch { throw 'Velto Manager returned invalid JSON.' }
     }
     if ($response.ok -is [bool] -and !$response.ok) {
         throw "Velto Manager could not open the project ($($response.code)). $($response.error)"
     }
-    if ($exitCode -ne 0) { throw "Velto Manager exited with code $exitCode." }
+    if ($reply.ExitCode -ne 0) { throw "Velto Manager exited with code $($reply.ExitCode). $($reply.Diagnostics)" }
     if ($response.ok -isnot [bool] -or !$response.result.session_id -or !$response.result.port) {
         throw 'Velto Manager returned an invalid open_session response.'
     }
@@ -186,7 +176,7 @@ try {
         if ($Create) { $request.create = $true }
         if ($Settings) { $request.settings = $settingsPath }
         if ($mediaPaths.Count) { $request.media_dirs = $mediaPaths }
-        $session = Invoke-VeltoManagedOpen -Engine $engine -Request $request
+        $session = Invoke-VeltoManagedOpen -Manager $resolvedBuild.Manager -Request $request
         Write-Host "Open project $projectPath"
         Write-Host "Velto session $($session.session_id) is listening on port $($session.port)."
         return

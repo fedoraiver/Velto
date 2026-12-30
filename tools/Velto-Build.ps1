@@ -1,13 +1,61 @@
+. (Join-Path $PSScriptRoot 'Velto-Deploy.ps1')
+
+function Invoke-VeltoJsonProcess {
+    param([string] $Path, [string] $Argument, [string] $Request)
+
+    # PowerShell can return immediately for GUI-subsystem binaries. Supply
+    # explicit pipes and wait for the process even for debug --build-info.
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    $start = [Diagnostics.ProcessStartInfo]::new($Path, $Argument)
+    $start.WorkingDirectory = $PWD.ProviderPath
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $PSBoundParameters.ContainsKey('Request')
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.StandardOutputEncoding = $utf8
+    $start.StandardErrorEncoding = $utf8
+    $previousEncoding = $null
+    if ($start.RedirectStandardInput) {
+        if ($start.PSObject.Properties['StandardInputEncoding']) {
+            $start.StandardInputEncoding = $utf8
+        } elseif ([Console]::InputEncoding.GetPreamble().Length) {
+            # The Framework pipe writer emits the console encoding's BOM on
+            # creation, even when we write UTF-8 directly to the base stream.
+            $previousEncoding = [Console]::InputEncoding
+            [Console]::InputEncoding = [Text.UnicodeEncoding]::new($false, $false)
+        }
+    }
+    try { $process = [Diagnostics.Process]::Start($start) }
+    finally { if ($previousEncoding) { [Console]::InputEncoding = $previousEncoding } }
+    try {
+        $output = $process.StandardOutput.ReadToEndAsync()
+        $diagnostics = $process.StandardError.ReadToEndAsync()
+        if ($start.RedirectStandardInput) {
+            $bytes = $utf8.GetBytes($Request + "`n")
+            try { $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length) }
+            finally { $process.StandardInput.Close() }
+        }
+        if (!$process.WaitForExit(60000) -or !$output.Wait(1000) -or !$diagnostics.Wait(1000)) {
+            throw "Timed out waiting for '$Path' $Argument."
+        }
+        if ($output.Result -notmatch '\A([^\r\n]*)(?:\r?\n)?\z') { throw 'Expected one JSON object.' }
+        [pscustomobject]@{
+            Line = $Matches[1]
+            ExitCode = $process.ExitCode
+            Diagnostics = $diagnostics.Result.Trim()
+        }
+    } finally { $process.Dispose() }
+}
+
 function Get-VeltoBuildInfo {
     param([string] $Path)
 
     try {
-        $lines = @(& $Path --build-info)
-        if ($LASTEXITCODE -ne 0) { throw "Exit code $LASTEXITCODE." }
-        if ($lines.Count -ne 1 -or $lines[0] -notmatch '^\s*\{') {
-            throw 'Expected one JSON object.'
-        }
-        $info = ConvertFrom-Json -InputObject $lines[0]
+        $reply = Invoke-VeltoJsonProcess $Path '--build-info'
+        if ($reply.ExitCode -ne 0) { throw "Exit code $($reply.ExitCode). $($reply.Diagnostics)" }
+        if ($reply.Line -notmatch '^\s*\{') { throw 'Expected one JSON object.' }
+        $info = ConvertFrom-Json -InputObject $reply.Line
         # Some PowerShell versions automatically parse RFC 3339 timestamps.
         if ($info.built_at -is [datetime]) {
             $info.built_at = $info.built_at.ToUniversalTime().ToString(
@@ -27,14 +75,16 @@ function Get-VeltoBuildInfo {
 function Get-VeltoProgramSet {
     param([string] $Directory, [string] $ExpectedId, [string] $LaunchDirectory = $Directory)
 
-    $engine = Join-Path $Directory 'velto-engine.exe'
-    $gui = Join-Path $Directory 'velto-ui.exe'
-    $cli = Join-Path $Directory 'velto.exe'
-    $build = Get-VeltoBuildInfo $engine
+    $build = Get-VeltoBuildInfo (Join-Path $Directory "$($veltoPrograms.Engine).exe")
     if ($ExpectedId -and $build.id -cne $ExpectedId) {
         throw "Velto build mismatch in '$Directory'. Expected '$ExpectedId', got '$($build.id)'."
     }
-    foreach ($path in $gui, $cli) {
+    $result = [ordered]@{}
+    foreach ($role in $veltoPrograms.Keys) {
+        $name = "$($veltoPrograms[$role]).exe"
+        $result[$role] = Join-Path $LaunchDirectory $name
+        if ($role -eq 'Engine') { continue }
+        $path = Join-Path $Directory $name
         $other = Get-VeltoBuildInfo $path
         foreach ($field in 'id', 'commit', 'built_at') {
             if ($other.$field -cne $build.$field) {
@@ -42,12 +92,8 @@ function Get-VeltoProgramSet {
             }
         }
     }
-    [pscustomobject]@{
-        Engine = Join-Path $LaunchDirectory 'velto-engine.exe'
-        Gui = Join-Path $LaunchDirectory 'velto-ui.exe'
-        Cli = Join-Path $LaunchDirectory 'velto.exe'
-        Build = $build
-    }
+    $result.Build = $build
+    [pscustomobject]$result
 }
 
 function Resolve-VeltoBuild {
@@ -78,7 +124,7 @@ function Resolve-VeltoBuild {
         }
 
         $paths = @{}
-        $names = 'velto-engine', 'velto-ui', 'velto'
+        $names = $veltoPrograms.Values
         $finished = $false
         foreach ($line in $messages) {
             # Ignore dependency metadata. Cargo reports executable paths even for fresh targets.
@@ -98,7 +144,7 @@ function Resolve-VeltoBuild {
         }
         if (!$finished) { throw "Cargo did not confirm a successful Velto build in '$Root'. $retry" }
 
-        # The engine finds velto-ui and the optional velto_vst3.dll beside its own executable.
+        # The Manager, engine, desktop, CLI and optional bridge share one directory.
         $directory = $null
         foreach ($name in $names) {
             $path = $paths[$name]
@@ -132,7 +178,6 @@ function Resolve-VeltoLaunch {
 
     $ErrorActionPreference = 'Stop'
     $PSNativeCommandUseErrorActionPreference = $false
-    . (Join-Path $PSScriptRoot 'Velto-Deploy.ps1')
     $Root = (Resolve-Path -LiteralPath $Root).ProviderPath
     $target = Join-Path $Root 'target'
     $use = Join-Path $target 'use'

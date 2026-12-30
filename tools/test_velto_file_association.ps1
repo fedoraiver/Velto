@@ -322,10 +322,13 @@ $test = Join-Path $base ('association test & ' + [Guid]::NewGuid().ToString('N')
 $use = Join-Path $test 'use'
 $deployment = Join-Path $test 'velto-file-association'
 $helper = Join-Path $deployment 'VeltoOpenPack.exe'
-$engine = Join-Path $use 'velto-engine.exe'
+$manager = Join-Path $use 'velto-manager.exe'
+$otherPrograms = @(foreach ($name in 'velto-engine.exe', 'velto-gui.exe', 'velto-cli.exe') { Join-Path $use $name })
 $harness = Join-Path $test 'harness.cs'
 try {
     [void][IO.Directory]::CreateDirectory($use)
+    foreach ($path in $otherPrograms) { [IO.File]::WriteAllText($path, 'fixture') }
+    Assert-Refused { Build-VeltoPackHelper $test $helper } 'velto-manager.exe'
     [IO.File]::WriteAllText($harness, @'
 using System;
 using System.Collections.Generic;
@@ -340,7 +343,7 @@ internal static class SilentManagerFixture
 
     private static int Main(string[] args)
     {
-        if (args.Length == 1 && args[0] == "--manage")
+        if (args.Length == 1 && args[0] == "--request")
         {
             var request = new MemoryStream();
             Console.OpenStandardInput().CopyTo(request);
@@ -355,7 +358,12 @@ internal static class SilentManagerFixture
             return 0;
         }
 
-        VeltoOpenPack.Open(typeof(SilentManagerFixture).Assembly.Location, Project);
+        var manager = typeof(SilentManagerFixture).Assembly.Location;
+        var start = VeltoOpenPack.ManagerStartInfo(manager);
+        if (start.FileName != manager || start.Arguments != "--request" || start.UseShellExecute ||
+            !start.CreateNoWindow || !start.RedirectStandardInput || !start.RedirectStandardOutput)
+            throw new Exception("Expected a hidden Manager request over standard pipes.");
+        VeltoOpenPack.Open(manager, Project);
         try
         {
             VeltoOpenPack.CheckReply("{\"ok\":false,\"code\":\"busy\",\"error\":\"Try again later.\"}");
@@ -378,10 +386,10 @@ internal static class SilentManagerFixture
     $source = Join-Path $PSScriptRoot 'VeltoOpenPack.cs'
     & $compiler /nologo /noconfig /target:winexe /platform:x64 /main:SilentManagerFixture `
         /r:System.dll /r:System.Core.dll /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll `
-        "/out:$engine" $harness $source
+        "/out:$manager" $harness $source
     Assert-Equal 0 $LASTEXITCODE
     $process = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{
-        FileName = $engine; UseShellExecute = $false; CreateNoWindow = $true
+        FileName = $manager; UseShellExecute = $false; CreateNoWindow = $true
     })
     try {
         if (!$process.WaitForExit(10000)) {
@@ -398,8 +406,11 @@ internal static class SilentManagerFixture
     Assert-Equal $previousHash (Get-VeltoFileHash $helper)
     Build-VeltoPackHelper $test $helper
     Assert-Equal 1 ([IO.Directory]::GetFiles($deployment).Length)
+    [IO.File]::WriteAllText($helper, 'unrelated')
+    Assert-Refused { Build-VeltoPackHelper $test $helper } 'unknown file'
+    Assert-Equal 'unrelated' ([IO.File]::ReadAllText($helper))
 } finally {
-    foreach ($file in $helper, $engine, $harness) { [IO.File]::Delete($file) }
+    foreach ($file in $otherPrograms + @($helper, $manager, $harness)) { [IO.File]::Delete($file) }
     foreach ($path in $deployment, $use, $test) {
         if ([IO.Directory]::Exists($path)) { [IO.Directory]::Delete($path) }
     }

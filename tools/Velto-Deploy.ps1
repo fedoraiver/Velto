@@ -1,6 +1,12 @@
-# Loaded in Resolve-VeltoLaunch's scope. Only these files belong to a deployment.
+# Cargo binary targets, in build verification and manifest order.
+$veltoPrograms = [ordered]@{
+    Engine = 'velto-engine'
+    Gui = 'velto-gui'
+    Cli = 'velto-cli'
+    Manager = 'velto-manager'
+}
 $manifestName = 'velto-launch.json'
-$programNames = 'velto-engine.exe', 'velto-ui.exe', 'velto.exe'
+$programNames = @($veltoPrograms.Values | ForEach-Object { "$_.exe" })
 $bridgeNames = 'velto_vst3.dll', 'VST3-SDK-LICENSE.txt'
 $runtimeNames = 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll',
     'msvcp140_2.dll', 'msvcp140_atomic_wait.dll', 'msvcp140_codecvt_ids.dll', 'concrt140.dll'
@@ -34,7 +40,7 @@ function Open-VeltoLaunchLock {
 }
 
 function Read-VeltoDeployment {
-    param([string] $Directory)
+    param([string] $Directory, [switch] $ForUpgrade)
 
     Assert-VeltoPlainPath $Directory -Directory -Optional
     if (![IO.Directory]::Exists($Directory)) { return }
@@ -48,14 +54,19 @@ function Read-VeltoDeployment {
     catch { throw "$advice $_" }
     if ($manifest.format -isnot [string] -or $manifest.format -cne 'velto-launch-v1' -or $manifest.id -isnot [string] -or
         [string]::IsNullOrWhiteSpace($manifest.id) -or $manifest.files -isnot [array]) { throw $advice }
-    $allowed = $programNames + $bridgeNames + $runtimeNames
+    # Only a complete, unmodified previous installation may be retired. Never
+    # launch it, probe its binaries, or allow a mixture of the two file sets.
+    $previousLayout = 'velto-ui.exe' -cin $manifest.files.name
+    $required = $programNames
+    if ($previousLayout) { $required = 'velto-engine.exe', 'velto-ui.exe', 'velto.exe' }
+    $allowed = $required + $bridgeNames + $runtimeNames
     $names = @()
     foreach ($file in $manifest.files) {
         if ($file.name -isnot [string] -or $file.name -cnotin $allowed -or $file.name -in $names -or
             $file.sha256 -isnot [string] -or $file.sha256 -notmatch '\A[0-9a-f]{64}\z') { throw $advice }
         $names += $file.name
     }
-    foreach ($name in $programNames) {
+    foreach ($name in $required) {
         if ($name -notin $names) { throw $advice }
     }
     if (($bridgeNames[0] -in $names) -ne ($bridgeNames[1] -in $names)) { throw $advice }
@@ -64,6 +75,12 @@ function Read-VeltoDeployment {
         if ([IO.Path]::GetFileName($entry) -cnotin ($names + $manifestName)) {
             throw "Unexpected file '$entry'. Move it aside before deploying Velto."
         }
+    }
+    if ($previousLayout) {
+        if (!$ForUpgrade) {
+            throw "Outdated Velto deployment in '$Directory'. Run Start-Velto.ps1 without -UseExisting to upgrade."
+        }
+        if (!(Test-VeltoDeployment $Directory $manifest)) { throw $advice }
     }
     return $manifest
 }
@@ -141,7 +158,7 @@ function Publish-VeltoDeployment {
     param([string] $Target, $Source, $Bridge)
 
     $use = Join-Path $Target 'use'
-    $current = Read-VeltoDeployment $use
+    $current = Read-VeltoDeployment $use -ForUpgrade
     $directory = [IO.Path]::GetDirectoryName($Source.Engine)
     $names = @(Get-VeltoDeploymentFiles $directory $Bridge)
     if ($current -and $current.id -ceq $Source.Build.id -and
@@ -150,7 +167,10 @@ function Publish-VeltoDeployment {
         return Get-VeltoProgramSet -Directory $use -ExpectedId $current.id
     }
 
-    $occupied = "Cannot replace '$use'. Save and close sessions using that copy, or run Start-Velto.ps1 -UseExisting to reuse it."
+    $occupied = "Cannot replace '$use'. Save and close sessions using that copy before retrying."
+    if ($current -and "$($veltoPrograms.Manager).exe" -in $current.files.name) {
+        $occupied += ' To reuse that build, run Start-Velto.ps1 -UseExisting.'
+    }
     $token = [guid]::NewGuid().ToString('N')
     $stage = Join-Path $Target ".velto-stage-$token"
     $backup = Join-Path $Target ".velto-previous-$token"
@@ -173,7 +193,7 @@ function Publish-VeltoDeployment {
         # Recheck ownership and open handles immediately before the swap. Windows
         # may allow renaming the parent directory of a running executable.
         Assert-VeltoPlainPath $Target -Directory
-        $previous = Read-VeltoDeployment $use
+        $previous = Read-VeltoDeployment $use -ForUpgrade
         $hadCopy = [IO.Directory]::Exists($use)
         if ($hadCopy) {
             foreach ($path in [IO.Directory]::GetFiles($use)) {

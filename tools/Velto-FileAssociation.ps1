@@ -230,17 +230,40 @@ function Get-VeltoPackStamp {
     return 'VeltoOpenPack:{0}:{1}' -f (Get-VeltoFileHash $script:VeltoPackSource), (Get-VeltoFileHash $script:VeltoPackIcon)
 }
 
+function Assert-VeltoPackPrograms {
+    param([string] $Target)
+    $use = Join-Path $Target 'use'
+    Assert-VeltoPlainPath $Target -Directory
+    Assert-VeltoPlainPath $use -Directory
+    foreach ($name in $programNames) {
+        $path = Join-Path $use $name
+        if (![IO.File]::Exists($path)) { throw "Velto is missing at '$path'. Deploy Velto before installing the association." }
+        Assert-VeltoPlainPath $path
+    }
+}
+
+function Get-VeltoPackHelperHash {
+    param([string] $Helper)
+    Assert-VeltoPlainPath $Helper -Optional
+    if (![IO.File]::Exists($Helper)) { return }
+    # csc records the unique staging name even for helpers predating the icon stamp.
+    $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($Helper)
+    if ($version.Comments -cnotmatch '\AVeltoOpenPack:[0-9A-F]{64}:[0-9A-F]{64}\z' -and
+        $version.OriginalFilename -cnotmatch '\A\.velto-open-[0-9a-f]{32}\.exe\z') {
+        throw "Refusing to replace an unknown file at '$Helper'."
+    }
+    return Get-VeltoFileHash $Helper
+}
+
 function Build-VeltoPackHelper {
     param([string] $Target, [string] $Helper, [scriptblock] $BeforePublish)
-    $engine = Join-Path $Target 'use\velto-engine.exe'
-    if (![IO.File]::Exists($engine)) { throw "Velto is missing at '$engine'. Deploy Velto before installing the association." }
+    Assert-VeltoPackPrograms $Target
     $compiler = Join-Path ([Environment]::GetFolderPath('Windows')) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     if (![IO.File]::Exists($compiler)) { throw 'The Windows .NET Framework compiler is required to install the Velto open helper.' }
     $stamp = Get-VeltoPackStamp
     $directory = Split-Path -Parent $Helper
-    Assert-VeltoPlainPath $Target -Directory
     Assert-VeltoPlainPath $directory -Directory -Optional
-    Assert-VeltoPlainPath $Helper -Optional
+    $previous = Get-VeltoPackHelperHash $Helper
     [void][IO.Directory]::CreateDirectory($directory)
 
     $staged = Join-Path $directory ('.velto-open-' + [Guid]::NewGuid().ToString('N') + '.exe')
@@ -255,9 +278,12 @@ function Build-VeltoPackHelper {
         if ($LASTEXITCODE -ne 0) { throw "Unable to build the Velto open helper. $($messages -join ' ')" }
         if (!(Test-VeltoPackReady $Target $staged)) { throw 'The Velto open helper is missing after installation.' }
         if ($BeforePublish) { & $BeforePublish }
-        Assert-VeltoPlainPath $Helper -Optional
-        if ([IO.File]::Exists($Helper)) { [IO.File]::Replace($staged, $Helper, [NullString]::Value) }
-        else { [IO.File]::Move($staged, $Helper) }
+        Assert-VeltoPlainPath $directory -Directory
+        if ($previous) {
+            if ((Get-VeltoPackHelperHash $Helper) -cne $previous) { throw "The Velto open helper changed during installation." }
+            [IO.File]::Open($Helper, 'Open', 'ReadWrite', 'None').Dispose()
+            [IO.File]::Replace($staged, $Helper, [NullString]::Value)
+        } else { [IO.File]::Move($staged, $Helper) }
     } finally {
         [IO.File]::Delete($metadata)
         [IO.File]::Delete($staged)
@@ -277,7 +303,8 @@ public static extern void SHChangeNotify(int eventId, uint flags, System.IntPtr 
 
 function Get-VeltoInstalledPackStamp {
     param([string] $Target, [string] $Helper)
-    if (![IO.File]::Exists($Helper) -or ![IO.File]::Exists((Join-Path $Target 'use\velto-engine.exe'))) { return }
+    if (![IO.File]::Exists($Helper)) { return }
+    Assert-VeltoPackPrograms $Target
     Assert-VeltoPlainPath (Split-Path -Parent $Helper) -Directory
     Assert-VeltoPlainPath $Helper
     return [Diagnostics.FileVersionInfo]::GetVersionInfo($Helper).Comments

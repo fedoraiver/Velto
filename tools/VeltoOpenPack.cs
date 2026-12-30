@@ -20,8 +20,8 @@ internal static class VeltoOpenPack
                 throw new ArgumentException("Select one Velto project pack to open.");
 
             var deployment = Directory.GetParent(AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'));
-            var engine = Path.Combine(deployment.FullName, "use", "velto-engine.exe");
-            Open(engine, args[0]);
+            var manager = Path.Combine(deployment.FullName, "use", "velto-manager.exe");
+            Open(manager, args[0]);
             return 0;
         }
         catch (Exception error)
@@ -43,11 +43,11 @@ internal static class VeltoOpenPack
         return new JavaScriptSerializer().Serialize(new { op = "open_session", project, desktop = true });
     }
 
-    internal static ProcessStartInfo ManagerStartInfo(string engine)
+    internal static ProcessStartInfo ManagerStartInfo(string manager)
     {
-        return new ProcessStartInfo(engine, "--manage")
+        return new ProcessStartInfo(manager, "--request")
         {
-            WorkingDirectory = Path.GetDirectoryName(engine),
+            WorkingDirectory = Path.GetDirectoryName(manager),
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardInput = true,
@@ -58,16 +58,16 @@ internal static class VeltoOpenPack
         };
     }
 
-    internal static void Open(string engine, string project)
+    internal static void Open(string manager, string project)
     {
         var request = Request(project);
-        if (!File.Exists(engine))
-            throw new FileNotFoundException("Velto is missing at " + engine + ". Deploy Velto and retry.");
+        if (!File.Exists(manager))
+            throw new FileNotFoundException("Velto Manager is missing at " + manager + ". Deploy Velto and retry.");
 
         // The Framework uses Console.InputEncoding for the pipe writer. Its BOM-free
         // Unicode setting works without a console. Write UTF-8 to the underlying stream.
         Console.InputEncoding = new UnicodeEncoding(false, false);
-        using (var process = Process.Start(ManagerStartInfo(engine)))
+        using (var process = Process.Start(ManagerStartInfo(manager)))
         {
             Task<string> reply = process.StandardOutput.ReadLineAsync();
             Task<string> diagnostics = process.StandardError.ReadToEndAsync();
@@ -91,7 +91,7 @@ internal static class VeltoOpenPack
             if (String.IsNullOrWhiteSpace(reply.Result))
             {
                 var detail = diagnostics.Wait(250) ? diagnostics.Result.Trim() : "";
-                throw new InvalidOperationException("Velto Manager returned no reply. Deploy a build that supports --manage. " + detail);
+                throw new InvalidOperationException("Velto Manager returned no reply. Redeploy Velto and retry. " + detail);
             }
 
             CheckReply(reply.Result);
@@ -107,7 +107,7 @@ internal static class VeltoOpenPack
         }
         catch (ArgumentException)
         {
-            throw new InvalidOperationException("Velto Manager returned an invalid reply. Deploy a build that supports --manage.");
+            throw new InvalidOperationException("Velto Manager returned an invalid reply. Redeploy Velto and retry.");
         }
 
         object ok, result, error, code;
@@ -121,6 +121,6 @@ internal static class VeltoOpenPack
                 throw new InvalidOperationException("Velto Manager could not open the project pack" + suffix + ".\n" + error);
             }
         }
-        throw new InvalidOperationException("Velto Manager returned an invalid reply. Deploy a build that supports --manage.");
+        throw new InvalidOperationException("Velto Manager returned an invalid reply. Redeploy Velto and retry.");
     }
 }
