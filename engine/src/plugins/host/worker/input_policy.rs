@@ -9,7 +9,7 @@ use windows_sys::Win32::{
 };
 
 pub(super) trait Windows {
-    fn active(&self) -> bool;
+    fn active_owner(&self) -> Option<HWND>;
     fn owns(&self, target: HWND) -> bool;
     fn usable(&self, target: HWND) -> bool;
     fn capture(&self) -> HWND;
@@ -72,21 +72,25 @@ impl Dispatch {
     /// Check even an empty batch. A vendor can change capture or destroy
     /// children during a synchronous message or between two pump calls.
     fn ready(&mut self, ui: &impl Windows) -> bool {
-        if !ui.active()
-            || (!self.focus.is_null() && (self.epoch != FOCUS.get() || !ui.usable(self.focus)))
-        {
+        let Some(owner) = ui.active_owner() else {
+            return false;
+        };
+        if !self.focus.is_null() && (self.epoch != FOCUS.get() || !ui.usable(self.focus)) {
             return false;
         }
         let capture = ui.capture();
-        if !capture.is_null() && !ui.usable(capture) {
+        // Ownership can attach the two input queues. While winit holds
+        // capture for the verified foreground studio, the worker can see
+        // the source of the gesture here. Never target or release it.
+        if capture.is_null() || capture == owner {
+            // Once a child took native capture, losing it cancels the drag
+            // even if capture went back to the studio.
+            return self.buttons == 0 || (self.captured.is_null() && ui.usable(self.pressed));
+        }
+        if !ui.usable(capture) {
             return false;
         }
         if self.buttons != 0 {
-            if capture.is_null() {
-                // Virtual capture lasts until release only if the plug-in
-                // never acquired native capture. Losing real capture cancels.
-                return self.captured.is_null() && ui.usable(self.pressed);
-            }
             self.captured = capture;
         }
         true

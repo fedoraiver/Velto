@@ -21,6 +21,8 @@ fn click(x: i16) -> [Input; 2] {
     [event(Input::DOWN, 0, x), event(Input::UP, 0, x)]
 }
 
+const STUDIO: usize = 100;
+
 struct Sim {
     first: usize,
     active: bool,
@@ -74,8 +76,8 @@ impl Sim {
 }
 
 impl Windows for Sim {
-    fn active(&self) -> bool {
-        self.active
+    fn active_owner(&self) -> Option<HWND> {
+        self.active.then_some(window(STUDIO))
     }
 
     fn owns(&self, target: HWND) -> bool {
@@ -132,6 +134,28 @@ impl Windows for Sim {
     fn preview(&mut self, down: bool) {
         self.pointer.button(self.now, true, down);
     }
+}
+
+#[test]
+fn texture_relay_studio_capture_keeps_the_gesture_on_the_pressed_child() {
+    let mut d = Dispatch::default();
+    let mut ui = Sim::new(1);
+    let [down, up] = click(10);
+    ui.capture = window(STUDIO);
+    assert!(ui.run(&mut d, &[down]));
+    assert!(ui.run(&mut d, &[event(Input::MOVE, 0, 80)]));
+    assert_eq!(ui.capture, window(STUDIO));
+    ui.capture = null_mut();
+    assert!(!ui.run(&mut d, &[Input { x: 80, ..up }]));
+    assert_eq!(
+        ui.sent,
+        [
+            (1, WM_LBUTTONDOWN, 1, packed([5, 2])),
+            (1, WM_MOUSEMOVE, 1, packed([75, 2])),
+            (1, WM_LBUTTONUP, 0, packed([75, 2])),
+        ]
+    );
+    assert!(!ui.reset && ui.released.is_empty() && !ui.pointer.held());
 }
 
 #[test]
@@ -271,7 +295,7 @@ fn texture_relay_inactive_or_invalid_target_never_starts_an_audition() {
 
 #[test]
 fn texture_relay_lost_capture_never_falls_back_to_a_stale_drag() {
-    for next in [null_mut(), window(3)] {
+    for next in [null_mut(), window(STUDIO), window(3)] {
         let mut d = Dispatch::default();
         let mut ui = Sim::new(1);
         assert!(ui.run(&mut d, &[click(10)[0]]));

@@ -56,15 +56,13 @@ impl Native<'_> {
 }
 
 impl Windows for Native<'_> {
-    fn active(&self) -> bool {
-        let Some(channel) = self.channel else {
-            return false;
-        };
+    fn active_owner(&self) -> Option<HWND> {
+        let channel = self.channel?;
         let mut client = RECT::default();
         // SAFETY: placement verified the studio PID, class and caption. Check
         // again after callbacks that can activate a dialog or resize the view
         // while the remaining events still refer to the old client pixels.
-        !channel.closed()
+        (!channel.closed()
             && channel.sequence() != 0
             && !self.owner.is_null()
             && self.usable(self.frame)
@@ -77,7 +75,8 @@ impl Windows for Native<'_> {
                     && IsIconic(self.frame) == 0
                     && GetClientRect(self.frame, &mut client) != 0
                     && [client.right as u32, client.bottom as u32] == channel.size()
-            }
+            })
+        .then_some(self.owner)
     }
 
     fn owns(&self, target: HWND) -> bool {
