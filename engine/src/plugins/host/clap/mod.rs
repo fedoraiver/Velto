@@ -303,6 +303,17 @@ impl Instance {
             .map_or(std::ptr::null_mut(), |frame| frame.hwnd)
     }
 
+    pub(super) fn scale_editor(
+        &mut self,
+        dpi: u32,
+        zoom: f32,
+    ) -> velto_protocol::editor_surface::ScaleStatus {
+        self.frame.as_mut().map_or(
+            velto_protocol::editor_surface::ScaleStatus::Error,
+            |frame| frame.scale_editor(dpi, zoom),
+        )
+    }
+
     pub(super) fn fit_editor(&mut self, width: u32, height: u32) -> bool {
         self.frame
             .as_mut()

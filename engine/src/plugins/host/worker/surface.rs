@@ -1,5 +1,5 @@
 //! Placement policy, shared with the silent worker tests. No Win32 calls.
-use velto_protocol::editor_surface::EditorSurface;
+use velto_protocol::editor_surface::{EditorSurface, ScaleStatus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     WINDOWINFO, WS_CLIPCHILDREN, WS_DISABLED, WS_MAXIMIZE, WS_MINIMIZE, WS_OVERLAPPEDWINDOW,
     WS_POPUP, WS_VISIBLE,
@@ -63,6 +63,63 @@ pub(super) fn plan(surface: EditorSurface, same_frame: bool, owner: Option<&WIND
     }
 }
 
+/// Cache refusals too. A move or scroll must not retry a plug-in callback
+/// on every UI pump. Hiding a tab keeps the last visible request intact.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Negotiation {
+    pub dpi: u32,
+    pub zoom: f32,
+    pub status: ScaleStatus,
+}
+
+impl Negotiation {
+    pub(super) fn update(
+        previous: Option<Self>,
+        dpi: u32,
+        zoom: f32,
+        apply: impl FnOnce(u32, f32) -> ScaleStatus,
+    ) -> Self {
+        if let Some(p) = previous.filter(|p| p.dpi == dpi && p.zoom == zoom) {
+            return p;
+        }
+        Self {
+            dpi,
+            zoom,
+            status: apply(dpi, zoom),
+        }
+    }
+}
+
+/// The popup keeps its actual size. Align the selected part of its client
+/// with the viewport and use the same bounds for painting and hit testing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Viewport {
+    pub origin: (i32, i32),
+    pub clip: (i32, i32, i32, i32),
+}
+
+pub(super) fn viewport(
+    surface: EditorSurface,
+    client: (i32, i32),
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) -> Option<Viewport> {
+    if client.0 <= 0 || client.1 <= 0 || width <= 0 || height <= 0 {
+        return None;
+    }
+    let width = width.min(client.0);
+    let height = height.min(client.1);
+    // A delayed scroll may refer to the previous zoom or a larger client.
+    let left = (surface.scroll_x as i32).min(client.0 - width);
+    let top = (surface.scroll_y as i32).min(client.1 - height);
+    Some(Viewport {
+        origin: (x.checked_sub(left)?, y.checked_sub(top)?),
+        clip: (left, top, left + width, top + height),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,8 +145,51 @@ mod tests {
             width: 600,
             height: 500,
             visible: true,
+            scroll_x: 0,
+            scroll_y: 0,
             scale: 1.5,
         }
+    }
+
+    #[test]
+    fn scale_negotiation_retries_only_on_zoom_or_dpi_change() {
+        use ScaleStatus::*;
+        let mut calls = Vec::new();
+        let mut last = None;
+        for (dpi, zoom, expected) in [
+            (144, 1.25, Applied),
+            (144, 1.25, Applied),
+            (192, 1.25, Unsupported),
+            (192, 1.25, Unsupported),
+            (192, 0.75, Error),
+            (192, 0.75, Error),
+            (96, 1.0, Applied),
+        ] {
+            let actual = Negotiation::update(last, dpi, zoom, |d, z| {
+                calls.push((d, z));
+                expected
+            });
+            assert_eq!(actual.status, expected);
+            last = Some(actual);
+        }
+        assert_eq!(calls, [(144, 1.25), (192, 1.25), (192, 0.75), (96, 1.0)]);
+    }
+
+    #[test]
+    fn scrolling_moves_the_full_popup_and_clips_in_client_pixels() {
+        let s = EditorSurface {
+            scroll_x: 500,
+            scroll_y: 150,
+            ..surface()
+        };
+        let visible = viewport(s, (1252, 730), -1400, 115, 600, 500).unwrap();
+        assert_eq!(visible.origin, (-1900, -35));
+        assert_eq!(visible.clip, (500, 150, 1100, 650));
+        let smaller = viewport(s, (700, 420), -1400, 115, 600, 500).unwrap();
+        assert_eq!(smaller.origin, (-1500, 115));
+        assert_eq!(smaller.clip, (100, 0, 700, 420));
+        assert!(viewport(s, (700, 420), i32::MIN, 0, 600, 500).is_none());
+        assert!(viewport(s, (0, 420), 0, 0, 600, 500).is_none());
     }
 
     #[test]

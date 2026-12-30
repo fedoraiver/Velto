@@ -7,6 +7,8 @@ fn area(x: i32) -> EditorSurface {
         width: 320,
         height: 240,
         visible: true,
+        scroll_x: 0,
+        scroll_y: 0,
         scale: 1.0,
     }
 }
@@ -229,28 +231,76 @@ fn focus_waits_for_a_visible_confirmed_surface_and_keeps_the_original_title() {
 }
 
 #[test]
-fn wrapper_zoom_defers_focus_until_the_separate_window_is_ready() {
+fn wrapper_zoom_waits_for_embedded_placement_before_focus() {
     let mut wrappers = opened();
     wrappers.focus("fx", 7, 10);
     let v = wrappers.views.get_mut("fx").unwrap();
-    assert!(!v.check_zoom(1.0));
-    assert!(v.check_zoom(1.25));
-    assert_eq!(v.mode, Mode::External);
-    v.failure = Some("Unable to restore editor".into());
-    assert!(!v.check_zoom(1.25));
-    assert_eq!(v.failure.as_deref(), Some("Unable to restore editor"));
-    v.failure = None;
-    let detach = send(v, 1, None).unwrap();
-    assert_eq!(detach["op"], "place_plugin_editor");
-    assert!(detach["surface"].is_null());
+    let surface = Some(EditorSurface {
+        scale: 1.25,
+        ..area(10)
+    });
+    let placed = send(v, 1, surface).unwrap();
+    assert_eq!(placed["op"], "place_plugin_editor");
+    assert_eq!(placed["surface"]["scale"], 1.25);
     v.acknowledge("fx", 1, &ack(10, true));
     v.observe(&status(true));
-    assert!(send(v, 2, None).is_none());
+    assert!(send(v, 2, surface).is_none());
     v.observe(&status(false));
-    assert_eq!(send(v, 3, None).unwrap()["action"], "focus");
+    assert_eq!(send(v, 3, surface).unwrap()["action"], "focus");
+    assert_eq!(v.mode, Mode::Native);
+    v.set_mode(Mode::External);
+    assert!(v.target(10, surface).surface.is_none());
     v.set_mode(Mode::Parameters);
-    assert!(!v.check_zoom(0.75));
-    assert_eq!(v.mode, Mode::Parameters);
+    assert!(!v.target(10, surface).surface.unwrap().visible);
+}
+
+#[test]
+fn scale_refusal_and_error_keep_the_view_and_ignore_stale_metrics() {
+    let mut wrappers = opened();
+    let v = wrappers.views.get_mut("fx").unwrap();
+    let mut manager = plugins::Manager::default();
+    manager.observe_wrapper_hosts(&json!({"ok":true,"result":{
+        "revision":10,"failed":[],"hosts":[{"generation":7,"instances":[{"instance":"fx"}]}]
+    }}));
+    let mut reply = status(false);
+    reply["editor_metrics"] = json!({
+        "width":1252,"height":730,"dpi":144,"scale":0.75,"scale_status":"unsupported"
+    });
+    let mut receive = |revision: u64, status: &Value| {
+        manager.observe_wrapper_editors(&json!({"ok":true,"result":{
+            "revision":revision,"editors":{"fx":status}
+        }}));
+        native::metrics(manager.wrapper_host(10, "fx").unwrap().1)
+    };
+    v.observe(&reply);
+    let metrics = receive(10, &reply);
+    let unsupported = native::hint(metrics, 0.75).unwrap();
+    assert_eq!(v.mode, Mode::Native);
+    assert!(v.failure.is_none());
+    assert!(native::hint(metrics, 1.25).is_none());
+    reply["editor_metrics"]["scale_status"] = json!("error");
+    reply["generation"] = json!(8);
+    assert_eq!(receive(10, &reply), metrics);
+    reply["generation"] = json!(7);
+    assert_eq!(receive(9, &reply), metrics);
+    reply["placement_pending"] = json!(true);
+    assert_eq!(receive(10, &reply), metrics);
+    reply["placement_pending"] = json!(false);
+    v.observe(&reply);
+    assert_ne!(
+        native::hint(receive(10, &reply), 0.75).unwrap(),
+        unsupported
+    );
+    assert_eq!(v.mode, Mode::Native);
+    assert!(v.failure.is_none());
+    reply["editor_metrics"]["scale_status"] = json!("applied");
+    assert!(native::hint(receive(10, &reply), 0.75).is_none());
+    reply["editor_open"] = json!(false);
+    v.observe(&reply);
+    assert!(receive(10, &reply).is_none());
+    v.set_mode(Mode::External);
+    wrappers.open("fx", 7, true);
+    assert_eq!(wrappers.views["fx"].mode, Mode::External);
 }
 
 #[test]

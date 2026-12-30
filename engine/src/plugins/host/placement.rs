@@ -29,23 +29,15 @@ pub(super) struct Update {
 pub(super) struct Slot {
     owner: Option<EditorDesktop>,
     pending: Option<EditorPlacement>,
-    in_flight: Option<Operation>,
+    in_flight: bool,
     error: Option<&'static str>,
 }
 
-#[derive(Clone, Copy)]
-enum Operation {
-    Place,
-    RestoreForZoom,
-}
-
 const UNAVAILABLE: &str = "The plugin editor could not be positioned in the desktop.";
-const ZOOM_UNSUPPORTED: &str =
-    "Native plugin editors only support 100% wrapper zoom. Use the separate editor window.";
 
 impl Slot {
     pub(super) fn in_flight(&self) -> bool {
-        self.in_flight.is_some()
+        self.in_flight
     }
 
     pub(super) fn valid_failures(slots: &[Self], failures: &[usize]) -> bool {
@@ -94,16 +86,8 @@ impl Slot {
             let previous = self.owner.filter(|owner| Some(*owner) != desktop)?;
             (previous.pid, None)
         };
-        // The physical rectangle already includes desktop DPI. None of the
-        // native adapters can guarantee independent wrapper zoom. Restore a
-        // previously attached frame before reporting the limitation.
-        let (surface, operation) = if surface.is_some_and(|s| s.visible && s.scale != 1.0) {
-            (None, Operation::RestoreForZoom)
-        } else {
-            (surface, Operation::Place)
-        };
         self.owner = surface.and(desktop);
-        self.in_flight = Some(operation);
+        self.in_flight = true;
         Some(Update {
             index,
             desktop_pid: pid,
@@ -117,14 +101,11 @@ impl Slot {
         } else if failed {
             // A pump may lose the surface between requests. Keep the error
             // through unrelated replies until a new placement succeeds.
-            self.in_flight = None;
+            self.in_flight = false;
             self.owner = None;
             self.error = Some(UNAVAILABLE);
-        } else if let Some(operation) = self.in_flight.take() {
-            self.error = match operation {
-                Operation::Place => None,
-                Operation::RestoreForZoom => Some(ZOOM_UNSUPPORTED),
-            };
+        } else if std::mem::take(&mut self.in_flight) {
+            self.error = None;
         }
     }
 }
@@ -218,6 +199,8 @@ mod tests {
                 width: 320,
                 height: 200,
                 visible,
+                scroll_x: 0,
+                scroll_y: 0,
                 scale: 1.0,
             }),
         }
@@ -294,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn wrapper_zoom_restores_the_frame_without_rescaling_physical_pixels() {
+    fn wrapper_zoom_preserves_ownership_and_physical_viewport_pixels() {
         let mut slot = Slot::default();
         for scale in [0.75, 1.5] {
             slot.pending = Some(request(true));
@@ -306,12 +289,12 @@ mod tests {
             let mut zoomed = request(true);
             zoomed.surface.as_mut().unwrap().scale = scale;
             slot.pending = Some(zoomed);
-            let restore = slot.take(0, Some(DESKTOP), 10).unwrap();
-            assert_eq!(restore.surface, None);
-            assert_eq!(restore.desktop_pid, DESKTOP.pid);
+            let placed = slot.take(0, Some(DESKTOP), 10).unwrap();
+            assert_eq!(placed.surface, zoomed.surface);
+            assert_eq!(placed.desktop_pid, DESKTOP.pid);
             slot.finish(true, false);
-            assert_eq!(slot.error, Some(ZOOM_UNSUPPORTED));
-            assert!(slot.owner.is_none());
+            assert_eq!(slot.error, None);
+            assert_eq!(slot.owner, Some(DESKTOP));
 
             zoomed.surface.as_mut().unwrap().visible = false;
             slot.pending = Some(zoomed);

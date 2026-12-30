@@ -2,10 +2,10 @@
 //! never a parent of a plug-in child or a target for writes.
 use super::{
     Instance,
-    surface::{self, Plan},
+    surface::{self, Negotiation, Plan},
 };
 use std::ptr::{from_mut, null_mut};
-use velto_protocol::editor_surface::EditorSurface;
+use velto_protocol::editor_surface::{EditorMetrics, EditorSurface, ScaleStatus};
 use windows_sys::Win32::{
     Foundation::{GetLastError, HWND, LPARAM, RECT, SetLastError},
     Graphics::Gdi::{CreateRectRgn, DeleteObject, GetWindowRgnBox, RGN_ERROR, SetWindowRgn},
@@ -98,6 +98,13 @@ pub(super) fn frame(instance: &Instance) -> Option<HWND> {
     }
 }
 
+fn client_size(window: HWND) -> Option<(i32, i32)> {
+    let mut r = RECT::default();
+    // SAFETY: only the checked frame is queried on its owning thread.
+    (unsafe { GetClientRect(window, &mut r) } != 0 && r.right > 0 && r.bottom > 0)
+        .then_some((r.right, r.bottom))
+}
+
 fn set(window: HWND, index: i32, value: isize) -> bool {
     // SAFETY: only applied to the instance's checked, worker-owned top-level
     // frame. For a top-level window GWLP_HWNDPARENT changes its owner.
@@ -140,11 +147,31 @@ struct Popup {
     original: WINDOWPLACEMENT,
     style: u32,
     client: (u32, u32),
-    fitted: Option<(u32, u32, u32)>,
-    clip: Option<(i32, i32)>,
+    negotiated: Option<Negotiation>,
+    clip: Option<(i32, i32, i32, i32)>,
 }
 
 impl Placement {
+    pub(super) fn metrics(&self, instance: &Instance) -> Option<EditorMetrics> {
+        let window = frame(instance)?;
+        let (width, height) = client_size(window)?;
+        let negotiated = self
+            .0
+            .as_ref()
+            .filter(|p| p.frame == window)
+            .and_then(|p| p.negotiated);
+        // SAFETY: the worker owns this frame. An embedded view follows the
+        // verified desktop DPI even if most of its scrolled area is offscreen.
+        let metrics = EditorMetrics {
+            width: width as u32,
+            height: height as u32,
+            dpi: negotiated.map_or_else(|| unsafe { GetDpiForWindow(window) }, |n| n.dpi),
+            scale: negotiated.map_or(1., |n| n.zoom),
+            scale_status: negotiated.map_or(ScaleStatus::Unrequested, |n| n.status),
+        };
+        metrics.is_valid().then_some(metrics)
+    }
+
     pub(super) fn hidden(&self) -> bool {
         // SAFETY: visibility queries also fail closed for destroyed windows.
         self.0
@@ -263,7 +290,7 @@ impl Popup {
             original,
             style: details.dwStyle,
             client: (client.right as u32, client.bottom as u32),
-            fitted: None,
+            negotiated: None,
             clip: None,
         })
     }
@@ -291,14 +318,41 @@ impl Popup {
     }
 
     fn show(&mut self, instance: &mut Instance, x: i32, y: i32, width: i32, height: i32) -> bool {
+        // SAFETY: refresh verified the desktop and the worker's own popup.
+        let dpi = unsafe { GetDpiForWindow(self.owner) };
+        if dpi == 0 {
+            return false;
+        }
+        self.negotiated = Some(Negotiation::update(
+            self.negotiated,
+            dpi,
+            self.surface.scale,
+            |dpi, zoom| match instance {
+                Instance::Vst2(_) => ScaleStatus::Unsupported,
+                Instance::Vst3(i) => i.scale_editor(dpi, zoom),
+                Instance::Clap(i) => i.scale_editor(dpi, zoom),
+            },
+        ));
+        // A scale refusal leaves a usable view. Only a lost frame or failed
+        // placement should restore the independent window.
+        if frame(instance) != Some(self.frame) {
+            return false;
+        }
         let Some(current) = info(self.frame) else {
             return false;
         };
-        // SAFETY: owner coordinates are physical pixels. Set the hit-test and
-        // paint region before moving. Windows owns the HRGN only on success.
+        let Some(viewport) = client_size(self.frame)
+            .and_then(|client| surface::viewport(self.surface, client, x, y, width, height))
+        else {
+            return false;
+        };
+        let (x, y) = viewport.origin;
+        // SAFETY: clip both painting and hit testing to the scrolled area.
+        // Windows takes ownership of the region only on success.
         unsafe {
-            if self.clip != Some((width, height)) {
-                let region = CreateRectRgn(0, 0, width, height);
+            if self.clip != Some(viewport.clip) {
+                let (left, top, right, bottom) = viewport.clip;
+                let region = CreateRectRgn(left, top, right, bottom);
                 if region.is_null() {
                     return false;
                 }
@@ -306,33 +360,12 @@ impl Popup {
                     DeleteObject(region);
                     return false;
                 }
-                self.clip = Some((width, height));
+                self.clip = Some(viewport.clip);
             }
             if (current.rcWindow.left, current.rcWindow.top) != (x, y)
                 && SetWindowPos(self.frame, null_mut(), x, y, 0, 0, POSITION | SWP_NOSIZE) == 0
             {
                 return false;
-            }
-            // Monitor DPI is authoritative for vendor APIs. A refused size is
-            // clipped once, never retried on every five-millisecond pump.
-            let fit = (
-                self.surface.width,
-                self.surface.height,
-                GetDpiForWindow(self.frame),
-            );
-            if fit.2 == 0 {
-                return false;
-            }
-            if self.fitted != Some(fit) {
-                let ok = match instance {
-                    Instance::Vst2(_) => true, // The vendor drives sizeWindow.
-                    Instance::Vst3(i) => i.editor_window(fit.0, fit.1) == self.frame,
-                    Instance::Clap(i) => i.fit_editor(fit.0, fit.1),
-                };
-                if !ok || frame(instance) != Some(self.frame) {
-                    return false;
-                }
-                self.fitted = Some(fit);
             }
             visibility(self.frame, true)
         }
@@ -376,7 +409,10 @@ impl Popup {
                 // sizeWindow may have changed the vendor's fixed size while docked.
                 Instance::Vst2(i) => i.restore_editor_size(),
                 Instance::Clap(i) => i.fit_editor(self.client.0, self.client.1),
-                Instance::Vst3(_) => true, // WM_SIZE negotiates the restored frame.
+                Instance::Vst3(i) => {
+                    i.scale_editor(GetDpiForWindow(self.frame), 1.);
+                    frame(instance) == Some(self.frame)
+                }
             };
             if !ok {
                 ShowWindow(self.frame, SW_SHOWNOACTIVATE);

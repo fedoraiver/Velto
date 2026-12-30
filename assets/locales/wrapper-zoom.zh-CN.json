@@ -1,3 +1,4 @@
 {
-  "At this zoom, the editor uses a separate window. Set zoom to 100% and select Native to embed it.": "当前缩放比例下，编辑器使用独立窗口。将缩放设为 100%，再选择“内嵌”即可。"
+  "This editor does not support the selected zoom. Scroll if needed.": "此编辑器不支持所选缩放比例。空间不足时可滚动查看。",
+  "The editor could not apply this zoom. Scroll if needed.": "编辑器应用缩放时出错。空间不足时可滚动查看。"
 }

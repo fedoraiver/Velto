@@ -18,6 +18,38 @@ fn device(id: &str) -> Device {
 }
 
 #[test]
+fn client_measurements_require_an_approved_open_view_and_valid_pixels() {
+    use velto_protocol::editor_surface::{EditorMetrics, ScaleStatus};
+    let metrics = EditorMetrics {
+        width: 1252,
+        height: 730,
+        dpi: 144,
+        scale: 1.25,
+        scale_status: ScaleStatus::Unsupported,
+    };
+    let mut info = Info {
+        editor_supported: true,
+        editor_open: true,
+        editor_metrics: Some(metrics),
+        ..Default::default()
+    };
+    let mut wire = Vec::new();
+    write_frame(&mut wire, &info).unwrap();
+    let reply: Info = read_frame(&mut wire.as_slice()).unwrap();
+    assert_eq!(reply.editor_metrics, Some(metrics));
+    assert!(reply.valid_editor_metrics(true));
+    assert!(!reply.valid_editor_metrics(false));
+    info.editor_open = false;
+    assert!(!info.valid_editor_metrics(true));
+    info.editor_open = true;
+    info.editor_supported = false;
+    assert!(!info.valid_editor_metrics(true));
+    info.editor_supported = true;
+    info.editor_metrics.as_mut().unwrap().width = u32::MAX;
+    assert!(!info.valid_editor_metrics(true));
+}
+
+#[test]
 fn placement_batch_checks_all_targets_before_touching_a_fixture_window() {
     use super::super::worker::Rack;
     use velto_protocol::editor_surface::EditorSurface;
@@ -36,7 +68,9 @@ fn placement_batch_checks_all_targets_before_touching_a_fixture_window() {
         width: 300,
         height: 200,
         visible: true,
-        scale: 1.0,
+        scroll_x: 165,
+        scroll_y: 42,
+        scale: 1.25,
     };
     let update = |index| Update {
         index,
@@ -116,6 +150,8 @@ fn pump_fallback_survives_idle_ticks_and_unrelated_placements() {
             width: 300,
             height: 200,
             visible: true,
+            scroll_x: 0,
+            scroll_y: 0,
             scale: 1.0,
         }),
     };

@@ -6,6 +6,11 @@ using namespace Steinberg;
 
 namespace {
 constexpr auto windowClass = L"Velto.VST3.Frame";
+constexpr float contentScale(UINT dpi, float zoom) {
+    return static_cast<float>(dpi) / 96.f * zoom;
+}
+static_assert(contentScale(144, 1.25f) == 1.875f && contentScale(192, 0.5f) == 1.f);
+
 bool textInput(HWND window) {
     const auto focus = GetFocus();
     if (!focus || focus == window || !IsChild(window, focus)) return false;
@@ -16,9 +21,34 @@ bool textInput(HWND window) {
 }
 }
 
-void Editor::scale(UINT dpi) {
-    if (auto v = U::cast<IPlugViewContentScaleSupport>(view))
-        v->setContentScaleFactor(static_cast<float>(dpi) / 96.f);
+int32_t Editor::scale(UINT dpi, float zoom) try {
+    if (!view || !hwnd || !dpi || !(zoom >= 0.25f && zoom <= 8.f)) return -1;
+    if (dpi == lastDpi && zoom == lastZoom) return scaleResult;
+    lastDpi = dpi;
+    lastZoom = zoom;
+    scaleResult = -1;
+
+    // A missing extension or an unimplemented method is a capability limit.
+    // A failed call on a supported view must remain distinguishable.
+    IPlugViewContentScaleSupport* raw = nullptr;
+    const auto queried = view->queryInterface(IPlugViewContentScaleSupport::iid,
+                                               reinterpret_cast<void**>(&raw));
+    if (queried == kNoInterface || queried == kNotImplemented) return scaleResult = 1;
+    if (queried != kResultOk || !raw) return -1;
+    auto support = owned(raw);
+    const auto before = resizeSerial;
+    const auto result = support->setContentScaleFactor(contentScale(dpi, zoom));
+    if (result == kNotImplemented || result == kResultFalse) return scaleResult = 1;
+    if (result != kResultOk || !view || !hwnd) return -1;
+
+    // A synchronous resizeView already established the new client. Avoid
+    // undoing it if the view updates its getSize result on the next pump.
+    Rect rect{};
+    if (attached && before == resizeSerial &&
+        (view->getSize(&rect) != kResultOk || !size(rect, false))) return -1;
+    return scaleResult = 0;
+} catch (...) {
+    return scaleResult = -1;
 }
 
 bool Editor::size(Rect rect, bool fromView) {
@@ -48,7 +78,9 @@ bool Editor::size(Rect rect, bool fromView) {
 }
 
 tresult PLUGIN_API Editor::resizeView(View* sender, Rect* rect) {
-    return sender == view.get() && rect && size(*rect, true) ? kResultOk : kResultFalse;
+    if (sender != view.get() || !rect || !size(*rect, true)) return kResultFalse;
+    ++resizeSerial;
+    return kResultOk;
 }
 
 LRESULT CALLBACK Editor::dispatch(HWND window, UINT msg, WPARAM w, LPARAM l) {
@@ -84,10 +116,13 @@ LRESULT CALLBACK Editor::dispatch(HWND window, UINT msg, WPARAM w, LPARAM l) {
             break;
         case WM_DPICHANGED: {
             const auto rect = *reinterpret_cast<const RECT*>(l);
-            self->scale(HIWORD(w));
+            // A scrolled popup may straddle monitors. Its verified desktop
+            // owner supplies the DPI and zoom together from the worker.
             if (GetWindowLongW(window, GWL_STYLE) & WS_POPUP) return 0;
-            SetWindowPos(window, nullptr, rect.left, rect.top, rect.right - rect.left,
-                         rect.bottom - rect.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            self->scale(HIWORD(w), 1.f);
+            if (self->hwnd == window)
+                SetWindowPos(window, nullptr, rect.left, rect.top, 0, 0,
+                             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             return 0;
         }
         case WM_SIZE:
@@ -126,14 +161,20 @@ bool Editor::open(Vst::IEditController* controller) {
     if (!hwnd) { view.reset(); return false; }
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     if (view->setFrame(this) != kResultOk) { close(); return false; }
-    scale(GetDpiForWindow(hwnd));
+    scale(GetDpiForWindow(hwnd), 1.f);
     Rect rect{};
-    if (view->getSize(&rect) != kResultOk || !size(rect, false) ||
-        view->attached(hwnd, kPlatformTypeHWND) != kResultOk) {
+    const auto before = resizeSerial;
+    if (!view || view->getSize(&rect) != kResultOk || !size(rect, false) ||
+        view->attached(hwnd, kPlatformTypeHWND) != kResultOk || !hwnd) {
         close();
         return false;
     }
     attached = true;
+    // A view can reject scaling until it has a parent.
+    if (scaleResult != 0) lastDpi = 0;
+    // Some views settle on a different size during attachment.
+    if (before == resizeSerial && view->getSize(&rect) == kResultOk) size(rect, false);
+    if (!attached || !hwnd) return false;
     ShowWindow(hwnd, SW_SHOW);
     return true;
 }
@@ -164,6 +205,7 @@ void Editor::close() {
     if (hwnd) SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
     if (attached) view->removed();
     attached = false;
+    lastDpi = 0;
     view->setFrame(nullptr);
     view.reset();
     if (hwnd) DestroyWindow(hwnd);

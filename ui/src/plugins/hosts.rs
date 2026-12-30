@@ -79,6 +79,11 @@ impl super::Manager {
                 continue;
             }
             let row = &mut group["instances"][row];
+            if view["editor_open"] == false {
+                row["editor_metrics"] = Value::Null;
+            } else if view["editor_open"] == true && view["placement_pending"] == false {
+                row["editor_metrics"] = view["editor_metrics"].clone();
+            }
             for field in ["editor_open", "editor_focused", "text_input"] {
                 if let Some(value) = view[field].as_bool() {
                     row[field] = value.into();

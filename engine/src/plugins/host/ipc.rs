@@ -131,6 +131,11 @@ fn check_transport(version: u32, mapping_bytes: u32) -> Result<(), String> {
 }
 
 impl Info {
+    fn valid_editor_metrics(&self, approved: bool) -> bool {
+        self.editor_metrics
+            .is_none_or(|m| approved && self.editor_supported && self.editor_open && m.is_valid())
+    }
+
     fn check_layout(&self, device: &Device) -> Result<(), String> {
         if self.instrument != (self.audio_inputs == 0) {
             return Err(format!(
@@ -462,6 +467,9 @@ impl Worker {
                         || s.editor_focused
                         || s.text_input
                         || !s.keys.is_empty()))
+                    || !s.valid_editor_metrics(
+                        self.approved_views[i] || (opening == Some(i) && accepted),
+                    )
                     || (device.format != PluginFormat::Vst3
                         && ((s.editor_open
                             && (!s.editor_supported

@@ -311,6 +311,112 @@ fn restored_preferences_never_open_instances_or_lose_geometry_on_small_screens()
 }
 
 #[test]
+fn floating_native_frame_has_room_for_the_entire_client_after_toolbar_reflow() {
+    use velto_protocol::editor_surface::{EditorMetrics, ScaleStatus};
+    let mut r = Rig::new();
+    r.frames.open("fx", "Editor");
+    let mut last = None;
+    let mut actual = Vec2::ZERO;
+    for _ in 0..6 {
+        let mut input = RawInput {
+            screen_rect: Some(r.work),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(1.5);
+        r.ctx
+            .run_ui(input, |ui| {
+                let mut next = None;
+                r.frames.show(ui, &mut r.layout, false, |ui, _, zoom| {
+                    ui.horizontal_wrapped(|ui| {
+                        for _ in 0..5 {
+                            ui.allocate_space(vec2(140., 22.));
+                        }
+                    });
+                    let m = EditorMetrics {
+                        width: 1252,
+                        height: 730,
+                        dpi: 144,
+                        scale: 1.,
+                        scale_status: ScaleStatus::Applied,
+                    };
+                    actual = ui.available_size() * ui.ctx().pixels_per_point();
+                    next = Some(NativeFit::measure(ui, m, zoom));
+                });
+                if let Some(next) = next {
+                    r.layout.fit_native("fx", &mut last, next);
+                }
+            })
+            .drop_without_applying_deltas();
+    }
+    let spare = actual - vec2(1252., 730.);
+    assert!(
+        spare.min_elem() >= 0. && spare.max_elem() < 6.,
+        "{actual:?}"
+    );
+}
+
+#[test]
+fn native_fit_uses_client_pixels_and_measured_controls_on_each_open() {
+    use velto_protocol::editor_surface::{EditorMetrics, ScaleStatus};
+    let ctx = Context::default();
+    let mut layout = Layout::default();
+    layout.windows.insert("a".into(), Placement::default());
+    let mut last = None;
+    for (pixels, width, height) in [(1., 780, 450), (1.5, 1252, 730), (2., 1560, 900)] {
+        let mut input = RawInput::default();
+        input
+            .viewports
+            .get_mut(&ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(pixels);
+        ctx.run_ui(input, |ui| {
+            let m = EditorMetrics {
+                width,
+                height,
+                dpi: (96. * pixels) as u32,
+                scale: 1.25,
+                scale_status: ScaleStatus::Applied,
+            };
+            let top = ui.available_rect_before_wrap().top();
+            ui.allocate_space(vec2(300., 42.));
+            let toolbar = ui.available_rect_before_wrap().top() - top;
+            let fit = NativeFit::measure(ui, m, 1.25);
+            let inner = fit.size()
+                - window_frame(ui.ctx()).total_margin().sum()
+                - vec2(0., toolbar + chrome::header_height(ui) + chrome::BODY_GAP);
+            let expected = vec2(width as f32, height as f32);
+            let spare = inner * pixels - expected;
+            assert!(spare.min_elem() >= 1. && spare.max_elem() < 4.);
+            assert!(layout.fit_native("a", &mut last, fit));
+            assert_eq!(layout.windows["a"].rect.size(), fit.size());
+            let small = Rect::from_min_size(pos2(100., 20.), vec2(360., 240.));
+            assert_eq!(layout.windows["a"].fit(small), small);
+            let manual = Rect::from_min_size(pos2(80., 60.), vec2(500., 300.));
+            layout.windows.get_mut("a").unwrap().rect = manual;
+            assert!(!layout.fit_native("a", &mut last, fit));
+            assert_eq!(layout.windows["a"].rect, manual);
+            // Closing drops the measurement, while the placement survives.
+            last = None;
+            assert!(layout.fit_native("a", &mut last, fit));
+            assert_eq!(layout.windows["a"].rect.min, manual.min);
+            assert_eq!(layout.windows["a"].rect.size(), fit.size());
+            let p = layout.windows.get_mut("a").unwrap();
+            p.dock = Some(Dock::Left);
+            p.rect = manual;
+            assert!(!layout.fit_native("a", &mut last, fit));
+            assert_eq!(layout.windows["a"].rect, manual);
+            assert!(last.is_none());
+            layout.windows.get_mut("a").unwrap().dock = None;
+        })
+        .drop_without_applying_deltas();
+    }
+}
+
+#[test]
 fn bounded_layout_discards_invalid_keys_and_keeps_live_windows() {
     let mut windows = BTreeMap::new();
     for i in 0..MAX_WINDOWS + 8 {

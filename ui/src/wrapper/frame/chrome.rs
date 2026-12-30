@@ -108,6 +108,12 @@ fn title_bar(ui: &mut Ui, w: &Opened, p: &mut Placement, zh: bool) -> bool {
     close
 }
 
+pub(super) fn header_height(ui: &Ui) -> f32 {
+    ui.spacing().interact_size.y.max(22.) + 6.
+}
+
+pub(super) const BODY_GAP: f32 = 4.;
+
 pub(super) fn contents(
     ui: &mut Ui,
     w: &Opened,
@@ -120,7 +126,7 @@ pub(super) fn contents(
         return false;
     }
     let mut header = rect;
-    header.max.y = (rect.top() + ui.spacing().interact_size.y.max(22.) + 6.).min(rect.bottom());
+    header.max.y = (rect.top() + header_height(ui)).min(rect.bottom());
     ui.painter()
         .rect_filled(header, 3, ui.visuals().faint_bg_color);
     let mut bar = ui.new_child(
@@ -134,7 +140,7 @@ pub(super) fn contents(
         return true;
     }
     let mut content = rect;
-    content.min.y = header.bottom() + 4.;
+    content.min.y = header.bottom() + BODY_GAP;
     if content.is_positive() {
         // Let the window drag on its title only. The body catches drags on
         // empty space before its own controls register more specific targets.

@@ -120,12 +120,14 @@ type Stage =
     unsafe extern "C" fn(Handle, State, State, *const MappedParameter, u32, Handle, Sink) -> i32;
 
 type ReadRange = unsafe extern "C" fn(Handle, *const u16, f64, f64, *mut f64) -> i32;
+type EditorScale = unsafe extern "C" fn(Handle, u32, f32) -> i32;
 type EditorWindow = unsafe extern "C" fn(Handle, u32, u32) -> windows_sys::Win32::Foundation::HWND;
 pub(super) struct Bridge(
     &'static Api,
     Option<(Version, Stage)>,
     Option<ReadRange>,
     EditorWindow,
+    EditorScale,
 );
 
 impl Bridge {
@@ -157,6 +159,8 @@ impl Bridge {
             let symbol = GetProcAddress(dll, bridge::API.as_ptr()).ok_or(incompatible)?;
             let window = GetProcAddress(dll, bridge::EDITOR_WINDOW.as_ptr()).ok_or(incompatible)?;
             let window = std::mem::transmute::<_, EditorWindow>(window);
+            let scale = GetProcAddress(dll, bridge::EDITOR_SCALE.as_ptr()).ok_or(incompatible)?;
+            let scale = std::mem::transmute::<_, EditorScale>(scale);
             let get: unsafe extern "C" fn() -> *const Api = std::mem::transmute(symbol);
             let ptr = get();
             if ptr.is_null()
@@ -181,7 +185,7 @@ impl Bridge {
                 });
             let range = GetProcAddress(dll, c"velto_vst3_read_range_v1".as_ptr().cast())
                 .map(|f| std::mem::transmute::<_, ReadRange>(f));
-            Ok(Self(&*ptr, mapping, range, window))
+            Ok(Self(&*ptr, mapping, range, window, scale))
         }
     }
     pub(super) fn pump(&self) {
@@ -251,6 +255,7 @@ impl Bridge {
             parameters: vec![],
             range: self.2,
             window: self.3,
+            scale: self.4,
             mapping: self.1.and_then(|(version, stage)| {
                 let mut bytes = [0; 32];
                 // SAFETY: the optional export writes at most the supplied capacity.
@@ -304,6 +309,7 @@ pub(super) struct Instance {
     mapping: Option<(String, Stage)>,
     range: Option<ReadRange>,
     window: EditorWindow,
+    scale: EditorScale,
     indices: std::collections::BTreeMap<u32, i32>,
 }
 impl Instance {
@@ -315,6 +321,20 @@ impl Instance {
         // SAFETY: this synchronous query/resize runs on the frame owner. No
         // native handle enters the public protocol or crosses the worker pipe.
         unsafe { (self.window)(self.ptr, width, height) }
+    }
+
+    pub(super) fn scale_editor(
+        &self,
+        dpi: u32,
+        zoom: f32,
+    ) -> velto_protocol::editor_surface::ScaleStatus {
+        use velto_protocol::editor_surface::ScaleStatus;
+        // SAFETY: the owning worker calls this synchronously on its UI thread.
+        match unsafe { (self.scale)(self.ptr, dpi, zoom) } {
+            0 => ScaleStatus::Applied,
+            1 => ScaleStatus::Unsupported,
+            _ => ScaleStatus::Error,
+        }
     }
 
     pub(super) fn window_value(
@@ -429,6 +449,7 @@ impl Instance {
             instrument: s.instrument != 0,
             editor_supported: !self.offline,
             editor_open: s.open != 0,
+            editor_metrics: None,
             editor_focused: s.focused != 0,
             text_input: s.text != 0,
             keys: s.keys[..s.count as usize]

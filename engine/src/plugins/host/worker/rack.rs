@@ -142,10 +142,17 @@ impl Rack {
     pub(in super::super) fn inspect(&mut self) -> Result<Vec<Info>, String> {
         self.instances
             .iter_mut()
-            .map(|i| match i {
-                Instance::Vst2(v) => v.inspect(),
-                Instance::Vst3(v) => v.inspect(),
-                Instance::Clap(v) => v.inspect(),
+            .zip(&self.placements)
+            .map(|(instance, placement)| {
+                let mut info = match instance {
+                    Instance::Vst2(v) => v.inspect(),
+                    Instance::Vst3(v) => v.inspect(),
+                    Instance::Clap(v) => v.inspect(),
+                }?;
+                if info.editor_open {
+                    info.editor_metrics = placement.metrics(instance);
+                }
+                Ok(info)
             })
             .collect()
     }

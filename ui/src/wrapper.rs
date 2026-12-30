@@ -3,6 +3,7 @@
 pub(crate) mod controls;
 pub(crate) mod frame;
 pub(crate) mod geometry;
+mod native;
 #[cfg(test)]
 mod tests;
 
@@ -83,6 +84,7 @@ struct View {
     title: String,
     device: Option<PluginDevice>,
     controls: controls::Controls,
+    fit: Option<frame::NativeFit>,
     mode: Mode,
     open: bool,
     failure: Option<String>,
@@ -95,21 +97,12 @@ struct View {
 }
 
 impl View {
-    fn check_zoom(&mut self, scale: f32) -> bool {
-        if !self.open || self.mode == Mode::Parameters || scale == 1.0 {
-            return false;
-        }
-        // The zoom belongs to the wrapper, independently of desktop DPI.
-        // Keep any focus request until the separate window is confirmed.
-        self.mode = Mode::External;
-        // A placement failure needs the warning and its diagnostic tooltip
-        // even at a zoom level that already requested a separate window.
-        self.failure.is_none()
-    }
-
     fn set_mode(&mut self, mode: Mode) {
         if !self.dismissing() {
             self.request = None;
+            if self.mode != mode {
+                self.fit = None;
+            }
             self.mode = mode;
         }
     }
@@ -254,6 +247,7 @@ impl View {
         }
         if closed {
             self.open = false;
+            self.fit = None;
             self.applied = None;
             self.confirmed = false;
             self.mode = Mode::Parameters;
@@ -280,6 +274,8 @@ impl View {
             width: 0,
             height: 0,
             visible: false,
+            scroll_x: 0,
+            scroll_y: 0,
             scale: 1.,
         };
         let surface = match self.mode {
@@ -379,7 +375,10 @@ impl Wrapper {
         } else if v.dismissing() {
             return;
         } else if native && !v.open {
-            v.mode = Mode::Native;
+            if v.mode != Mode::External {
+                v.mode = Mode::Native;
+            }
+            v.fit = None;
             v.applied = None;
             v.failure = None;
         }
@@ -683,6 +682,7 @@ impl Studio {
                 .id_salt("wrapper-workspace")
                 .max_rect(*work),
         );
+        let mut fits = Vec::new();
         let closed = wrapper.frames.show(
             &mut region,
             &mut self.desktop.wrapper_layout,
@@ -718,9 +718,8 @@ impl Studio {
                     return;
                 }
                 let t = |s: &'static str| tr(zh, s);
-                if view.check_zoom(scale) {
-                    ui.weak(t("At this zoom, the editor uses a separate window. Set zoom to 100% and select Native to embed it."));
-                } else if let Some(message) = &view.failure {
+                let metrics = native::metrics(row);
+                if let Some(message) = &view.failure {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
                         t("The editor needs a separate window."),
@@ -728,6 +727,11 @@ impl Studio {
                     .on_hover_text(message);
                 } else if row["editor_supported"] == false {
                     ui.weak(t("No native editor. Use the parameter controls."));
+                } else if view.mode == Mode::Native
+                    && view.open
+                    && let Some(hint) = native::hint(metrics, scale)
+                {
+                    ui.weak(t(hint));
                 }
                 if view.mode == Mode::Parameters {
                     parameter_zoom(ui, scale);
@@ -758,20 +762,29 @@ impl Studio {
                         if mode == Mode::Native {
                             view.failure = None;
                             view.applied = None;
-                            view.check_zoom(scale);
                         }
                     }
                     None => {}
                 }
                 if view.mode == Mode::Native && view.open && ui.is_enabled() {
-                    let rect = ui.available_rect_before_wrap();
-                    if rect.is_positive() {
-                        let _ = ui.allocate_rect(rect, egui::Sense::hover());
-                        wrapper.geometry.register(ui, id, rect, scale);
+                    let fit = metrics.map(|m| frame::NativeFit::measure(ui, m, scale));
+                    if let Some(fit) = fit {
+                        fits.push((id.to_owned(), fit));
                     }
+                    native::show(ui, &mut wrapper.geometry, id, scale, fit);
                 }
             },
         );
+        for (id, fit) in fits {
+            if let Some(view) = wrapper.views.get_mut(&id)
+                && self
+                    .desktop
+                    .wrapper_layout
+                    .fit_native(&id, &mut view.fit, fit)
+            {
+                ui.ctx().request_repaint();
+            }
+        }
         manager.parameters = parameters;
         *work = region.available_rect_before_wrap();
         for id in closed {

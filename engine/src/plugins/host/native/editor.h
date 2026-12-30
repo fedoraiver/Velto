@@ -15,13 +15,17 @@ class Editor final : public Steinberg::U::Implements<Steinberg::U::Directly<Stei
     Shortcuts shortcuts;
     bool composing = false;
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
-    void scale(UINT);
+    uint64_t resizeSerial = 0;
+    UINT lastDpi = 0;
+    float lastZoom = 1.f;
+    int32_t scaleResult = 1;
     bool size(Rect, bool);
     bool eligible() const;
     bool key(const MSG&);
 public:
     ~Editor() override { close(); }
     bool open(Steinberg::Vst::IEditController*);
+    int32_t scale(UINT dpi, float zoom);
     HWND window(uint32_t width, uint32_t height);
     void close();
     bool focus();

@@ -498,6 +498,7 @@ impl Session {
                     .filter(|(who, _)| *who == t)
                     .map(|(_, e)| e);
                 views.insert(id.into(),json!({"generation":generation,"editor_open":open,
+                    "editor_metrics":row["editor_metrics"],
                     "placement_pending":self.hosts.placement_pending(id, generation),
                     "placement_error":self.hosts.placement_error(id, generation),
                     "editor_focused":row["editor_focused"] == true,"text_input":row["text_input"] != false,

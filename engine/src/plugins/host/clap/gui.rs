@@ -246,11 +246,36 @@ impl Frame {
         }
     }
 
+    pub(super) fn scale_editor(
+        &mut self,
+        dpi: u32,
+        zoom: f32,
+    ) -> velto_protocol::editor_surface::ScaleStatus {
+        use velto_protocol::editor_surface::ScaleStatus;
+        self.dpi = dpi;
+        let Some(set) = self.api.scale else {
+            return ScaleStatus::Unsupported;
+        };
+        // SAFETY: the embedded view and GUI extension live on this thread.
+        unsafe {
+            if !set(self.plugin, f64::from(dpi) / 96. * f64::from(zoom)) {
+                return ScaleStatus::Unsupported;
+            }
+            let (mut w, mut h) = (0, 0);
+            if self.api.size.unwrap()(self.plugin, &mut w, &mut h) && self.resize(w, h) {
+                ScaleStatus::Applied
+            } else {
+                ScaleStatus::Error
+            }
+        }
+    }
+
     pub(super) fn fit(&mut self, width: u32, height: u32) -> bool {
         // SAFETY: the embedded view and GUI extension live on this thread.
         // A refused resize is normal. Keep the last accepted size and clip.
         unsafe {
-            if self.dpi != GetDpiForWindow(self.hwnd) && !self.scale() {
+            // Leaving a Wrapper also resets its zoom on the same monitor.
+            if !self.scale() {
                 return false;
             }
             let (mut w, mut h) = (width.min(8192), height.min(8192));
@@ -315,7 +340,10 @@ impl Frame {
             {
                 return false;
             }
-            if GetDpiForWindow(self.hwnd) != self.dpi && !self.scale() {
+            if GetWindowLongW(self.hwnd, GWL_STYLE) as u32 & WS_POPUP == 0
+                && GetDpiForWindow(self.hwnd) != self.dpi
+                && !self.scale()
+            {
                 return false;
             }
             let next = req.size.swap(0, Ordering::AcqRel);

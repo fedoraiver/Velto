@@ -56,6 +56,88 @@ pub(crate) struct Layout {
     docks: BTreeMap<Dock, u16>,
 }
 
+fn window_frame(ctx: &egui::Context) -> egui::Frame {
+    egui::Frame::window(&ctx.global_style()).inner_margin(4)
+}
+
+/// Measured after the toolbar has wrapped at this window's current width.
+/// The client is already scaled by the plug-in and needs only a pixel-to-point conversion.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct NativeFit {
+    client: Vec2,
+    dpi: u32,
+    pixels_per_point: f32,
+    zoom: f32,
+    chrome: Vec2,
+}
+
+impl NativeFit {
+    pub(super) fn measure(
+        ui: &Ui,
+        metrics: velto_protocol::editor_surface::EditorMetrics,
+        zoom: f32,
+    ) -> Self {
+        let pixels_per_point = ui.ctx().pixels_per_point();
+        let controls = ui.available_rect_before_wrap().top() - ui.max_rect().top();
+        let header = chrome::header_height(ui) + chrome::BODY_GAP + controls.max(0.);
+        Self {
+            // Both viewport edges round inward. Leave room for a fractional
+            // origin so that even the last row and column remain reachable.
+            client: (vec2(metrics.width as f32, metrics.height as f32) + Vec2::splat(1.5))
+                / pixels_per_point,
+            dpi: metrics.dpi,
+            pixels_per_point,
+            zoom,
+            chrome: window_frame(ui.ctx()).total_margin().sum() + vec2(0., header),
+        }
+    }
+
+    pub(super) fn client(self) -> Vec2 {
+        self.client
+    }
+
+    fn size(self) -> Vec2 {
+        (self.client + self.chrome).ceil().max(MIN_SIZE)
+    }
+}
+
+impl Layout {
+    pub(super) fn fit_native(
+        &mut self,
+        id: &str,
+        last: &mut Option<NativeFit>,
+        next: NativeFit,
+    ) -> bool {
+        let Some(p) = self.windows.get_mut(id) else {
+            return false;
+        };
+        if p.dock.is_some() {
+            // A dock shares its extent with the other tabs.
+            *last = None;
+            return false;
+        }
+        let previous = last.replace(next);
+        if previous.is_some_and(|old| {
+            // A manual resize can rewrap the toolbar. Preserve that resize
+            // until another open, zoom, DPI change or native size request.
+            old.client == next.client
+                && old.dpi == next.dpi
+                && old.pixels_per_point == next.pixels_per_point
+                && old.zoom == next.zoom
+                && (old.size() == next.size() || old.size() != p.rect.size())
+        }) {
+            return false;
+        }
+        let size = next.size();
+        if p.rect.size() == size {
+            return false;
+        }
+        // Placement::fit constrains both corners to the current workspace.
+        p.rect = Rect::from_min_size(p.rect.min, size);
+        true
+    }
+}
+
 fn valid_instance(instance: &str) -> bool {
     !instance.trim().is_empty() && instance.len() <= MAX_INSTANCE_BYTES
 }
@@ -279,7 +361,7 @@ fn floating(
         .title_bar(false)
         .fade_in(false)
         .fade_out(false)
-        .frame(egui::Frame::window(&ctx.global_style()).inner_margin(4))
+        .frame(window_frame(ctx))
         .constrain_to(work)
         .default_rect(rect)
         .min_size(MIN_SIZE.min(work.size()))

@@ -1,0 +1,12 @@
+/a-wrapper-opens-at-the-wrong-client-size:
+  en: 44005101b9e4ee6d
+  zh: 71fa0d5bbc56c393
+/a-wrapper-opens-at-the-wrong-client-size/symptoms-and-reproduction:
+  en: d5f4f2448ac1a95d
+  zh: f16c1be73a8fac03
+/a-wrapper-opens-at-the-wrong-client-size/cause-and-fix:
+  en: d33a219e8d9fdd12
+  zh: cb773031658621e2
+/a-wrapper-opens-at-the-wrong-client-size/checks-and-limits:
+  en: 8790023b589e1a7d
+  zh: 0c1cf229c9da9cb3

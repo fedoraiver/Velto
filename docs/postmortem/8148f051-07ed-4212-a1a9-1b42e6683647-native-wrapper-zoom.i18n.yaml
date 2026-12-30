@@ -1,12 +1,12 @@
 /native-editors-cannot-follow-independent-wrapper-zoom:
   en: ae365fc1ebec33cd
   zh: ec0d115f885e92f5
-/native-editors-cannot-follow-independent-wrapper-zoom/symptoms-and-reproduction:
-  en: ba57bb5be513c763
-  zh: f8c62b5cf06afe88
-/native-editors-cannot-follow-independent-wrapper-zoom/cause-and-fix:
-  en: d199e95aee224ea4
-  zh: fa5e80d137830cd2
+/native-editors-cannot-follow-independent-wrapper-zoom/symptoms-and-earlier-behavior:
+  en: 3bc3b09f0829fb7d
+  zh: 897c74962805927f
+/native-editors-cannot-follow-independent-wrapper-zoom/requirement-change:
+  en: 78e0f6251e6c6f85
+  zh: 924b879dc26dfc78
 /native-editors-cannot-follow-independent-wrapper-zoom/checks-and-limits:
-  en: 4f7a453e277d9023
-  zh: 518db56a27d6106a
+  en: d2a1b6f64228e1e6
+  zh: 8eca23d44b5fdc8c

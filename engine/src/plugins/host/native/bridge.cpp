@@ -531,6 +531,16 @@ extern "C" __declspec(dllexport) const Api* velto_vst3_api() {
     return &api;
 }
 
+// Required alongside the ABI 6 table. Report the view's content-scale
+// capability separately from whether its worker-owned frame can be placed.
+extern "C" __declspec(dllexport) int32_t velto_vst3_editor_scale_v1(
+    void* ptr, uint32_t dpi, float zoom) try {
+    if (!ptr) return -1;
+    auto& editor = static_cast<Device*>(ptr)->editor;
+    if (!editor || !editor->window(0, 0)) return -1;
+    return editor->scale(dpi, zoom);
+} catch (...) { return -1; }
+
 // Required alongside the unchanged ABI 6 table.
 // Borrow only our own frame on its UI thread. Zero dimensions query without resizing.
 extern "C" __declspec(dllexport) HWND velto_vst3_editor_window_v1(
