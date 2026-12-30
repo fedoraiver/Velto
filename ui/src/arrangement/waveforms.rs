@@ -35,6 +35,8 @@ struct Request {
 struct Entry {
     seen: bool,
     query: PeakQuery,
+    // A prefix can be extended only by the next page of this exact window.
+    // Never project an incomplete prefix over the whole placement.
     peaks: Option<Vec<[f32; 2]>>,
 }
 
@@ -102,7 +104,9 @@ impl Waveforms {
         let Some((_, request)) = self.pending.take_if(|(t, _)| *t == ticket) else {
             return;
         };
-        let query = request.query;
+        let mut query = request.query;
+        let offset = query.offset.take().unwrap_or(0);
+        let end = (offset + PeakQuery::PAGE_SIZE).min(query.columns);
         let page = page.filter(|p| {
             p.revision == query.revision
                 && Some(p.media_generation) == query.media_generation
@@ -111,12 +115,14 @@ impl Waveforms {
                 && BeatRange::same_beat(p.start, query.start)
                 && BeatRange::same_beat(p.end, query.end)
                 && p.columns == query.columns
-                && p.offset == 0
-                && p.next_offset.is_none()
+                && p.offset == offset
         });
-        if let Some(p) = &page
+        // A prepared first page cannot become unloaded in the same generation.
+        if offset == 0
+            && let Some(p) = &page
             && !p.prepared
             && p.peaks.is_empty()
+            && p.next_offset.is_none()
         {
             self.offline.insert(request.source);
             return;
@@ -124,12 +130,27 @@ impl Waveforms {
         let peaks = page
             .filter(|p| {
                 p.prepared
-                    && p.peaks.len() == query.columns as usize
+                    && p.next_offset == (end < query.columns).then_some(end)
+                    && p.peaks.len() == (end - offset) as usize
                     && p.peaks
                         .iter()
                         .all(|[lo, hi]| lo.is_finite() && hi.is_finite() && lo <= hi)
             })
             .map(|p| p.peaks);
+        if offset != 0 {
+            // The originating window may have scrolled out while in flight.
+            if let Some(entry) = self.visible.get_mut(&query.clip_uid)
+                && entry.query == query
+                && let Some(prefix) = &mut entry.peaks
+                && prefix.len() == offset as usize
+            {
+                match peaks {
+                    Some(page) => prefix.extend(page),
+                    None => entry.peaks = None,
+                }
+            }
+            return;
+        }
         self.visible.insert(
             query.clip_uid.clone(),
             Entry {
@@ -173,6 +194,7 @@ impl Waveforms {
             // clip duration changes. Never stretch peaks over a new extension.
             if let Some(entry) = self.visible.get_mut(&source.uid)
                 && let Some(peaks) = &entry.peaks
+                && peaks.len() == entry.query.columns as usize
                 && (entry.query.start <= start || BeatRange::same_beat(entry.query.start, start))
                 && (entry.query.end >= end || BeatRange::same_beat(entry.query.end, end))
                 && self.columns + entry.query.columns <= MAX_COLUMNS
@@ -255,24 +277,29 @@ impl Waveforms {
         if generation == 0 || self.offline.contains(source) {
             return Preview::Unloaded;
         }
-        let columns = (width.ceil() as u32).clamp(1, PeakQuery::PAGE_SIZE);
+        // PAGE_SIZE bounds each reply, not the resolution of a wide or HiDPI view.
+        let columns = (width.ceil() as u32).clamp(1, MAX_COLUMNS);
         if start >= end || self.columns + columns > MAX_COLUMNS {
             return Preview::Unavailable;
         }
         self.columns += columns;
         let full = self.visible.len() >= MAX_CLIPS;
-        if let Some(entry) = self.visible.get_mut(&clip.uid)
+        let offset = if let Some(entry) = self.visible.get_mut(&clip.uid)
             && (entry.query.start, entry.query.end, entry.query.columns) == (start, end, columns)
         {
             entry.seen = true;
-            return entry
-                .peaks
-                .as_deref()
-                .map_or(Preview::Unavailable, Preview::Ready);
-        }
-        if full {
+            let Some(peaks) = entry.peaks.as_deref() else {
+                return Preview::Unavailable;
+            };
+            if peaks.len() == columns as usize {
+                return Preview::Ready(peaks);
+            }
+            Some(peaks.len() as u32)
+        } else if full {
             return Preview::Unavailable;
-        }
+        } else {
+            None
+        };
         if self.wanted.is_none() && self.pending.is_none() {
             self.wanted = Some(Request {
                 source: source.clone(),
@@ -282,7 +309,7 @@ impl Waveforms {
                     start,
                     end,
                     columns,
-                    offset: None,
+                    offset,
                     limit: None,
                     media_generation: Some(generation),
                 },
@@ -320,11 +347,17 @@ fn mapped_columns(
     x: impl Fn(usize) -> f32,
 ) -> impl Iterator<Item = Rect> {
     let middle = inner.center().y;
-    let half = inner.height() / 2.;
     let radius = 0.5 / px;
+    let half = (inner.height() / 2. - radius).max(0.);
+    // A fixed signed log scale keeps quiet peaks visible at normal track
+    // heights. Zero stays centered and full scale reaches the clip edges.
+    // No surrounding peak or viewport change can alter the same level.
+    let y = move |level: f32| {
+        let magnitude = (1. + 255. * level.abs().min(1.)).log2() / 8.;
+        middle - magnitude.copysign(level) * half
+    };
     let mut left = x(0);
     peaks.iter().enumerate().map(move |(i, &[lo, hi])| {
-        let y = |level: f32| middle - level.clamp(-1., 1.) * half;
         let right = x(i + 1);
         let rect = Rect::from_min_max(pos2(left, y(hi) - radius), pos2(right, y(lo) + radius));
         left = right;
