@@ -27,3 +27,7 @@ The first joint run found seven failures. The [test transport](../../engine/src/
 The integrated Windows x64 build passed. All 10 last-client cases, 6 `idle_release_` cases, 4 `managed_exit_` cases, 7 managed desktop checks and 2 admission tests passed in both parallel and serial runs. Temporary test directories were isolated from user data.
 
 The reported deployment lock, Windows process timing, real plug-in state capture and slow vendor destructors remain unverified. Do not force-stop a session to clear a deployment lock. Reopen the existing project to inspect pending changes. See also [periodic backups and idle time](5a2e6d4f-648b-4832-9057-e36beea4007c-backup-resets-idle.md).
+
+## Compilation in the benchmark example
+
+The [benchmark example](../../engine/examples/benchmark.rs) nests engine modules under a separate module. Two absolute visibility paths in [idle release](../../engine/src/plugins/host/ipc/idle.rs) failed to resolve there. Relative paths now restrict both methods to the same enclosing host module in either crate. The example compiled alongside the filtered engine tests. No benchmark or plug-in ran for this check.

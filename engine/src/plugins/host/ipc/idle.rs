@@ -148,7 +148,7 @@ impl Hosts {
         true
     }
 
-    pub(in crate::plugins::host) fn release_workers(&mut self) -> bool {
+    pub(in super::super) fn release_workers(&mut self) -> bool {
         if !self.begin_idle_release() {
             return false;
         }
@@ -167,7 +167,7 @@ impl Hosts {
         }
     }
 
-    pub(in crate::plugins::host) fn reap_idle(&mut self) -> bool {
+    pub(in super::super) fn reap_idle(&mut self) -> bool {
         let before = self.releasing.len();
         self.releasing.retain_mut(|group| {
             let Ok(Some(status)) = group.worker.child.try_wait() else {
