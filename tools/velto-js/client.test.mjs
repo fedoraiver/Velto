@@ -442,7 +442,7 @@ test("a failed bind never exposes a client or falls back to the default port", a
   }
 });
 
-test("bound clients cannot start actions, switch sessions or request file and device operations", async t => {
+test("bound clients cannot start actions, switch sessions or request arbitrary file and device operations", async t => {
   const sockets = mockSockets(t);
   const client = await bind(sockets, endpoint, "a");
   const [socket] = sockets;
@@ -452,7 +452,7 @@ test("bound clients cannot start actions, switch sessions or request file and de
   for (const request of [
     client.executeAction("velto.set_participant"), client.getContext({ session_id: "s2" }),
     client.realtimeStatus(), client.setRealtimeMode("realtime"), client.setAudioInput({ armed: true }),
-    client.packProject(3, { path: "File.veltopack" }), client.savePackage(3), client.collectProject(3, {}),
+    client.packProject(3, { path: "File.veltopack" }), client.collectProject(3, {}),
     client.newFromTemplate(3, "template", "Draft.veltopack"), client.recoverBackup(3, "backup", "Recovered.veltopack"),
     client.relinkMediaLink(3, "Media/a", "D:\\Other"), client.editPluginDevice(3, {}),
   ]) await assert.rejects(request, { code: "forbidden" });
@@ -464,6 +464,69 @@ test("bound clients cannot start actions, switch sessions or request file and de
   await Promise.all([list, queued].map(p => assert.rejects(p, { code: "session_mismatch" })));
   assert.deepEqual(socket.sent, [{ op: "list_participants" }]);
   assert.equal(socket.closed, true);
+});
+
+test("two bindings for one actor use the draft revision independently of the shared snapshot", async t => {
+  const sockets = mockSockets(t);
+  const first = await bind(sockets, endpoint, "a");
+  const pending = connect({ ...endpoint, actor: "Peer", credential: first.binding.credential });
+  const [one, two] = sockets;
+  await probe(two, endpoint);
+  const peer = await exchange(two, pending,
+    { op: "bind_session", session_id: "s1", actor: "Peer", credential: secret },
+    { ...first.binding, actor: "Peer", client_id: "peer", role: "editor", capabilities: ["edit", "propose"] });
+  const draft = { dirty: true, base_revision: 2, shared_revision: 3 };
+  const view = { revision: 7, document: { source: "private" }, draft, package: { dirty: true } };
+  const snapshot = await exchange(one, first.get(), { op: "get" }, view);
+  assert.equal(snapshot.package.dirty, snapshot.draft.dirty);
+  const status = await exchange(two, peer.draftStatus(), { op: "draft_status" }, { revision: 7, ...draft });
+  assert.equal(status.revision, snapshot.revision);
+  const shared = await exchange(two, peer.sharedSnapshot(), { op: "shared_snapshot" },
+    { revision: 3, document: { source: "published" } });
+  assert.equal(shared.revision, status.shared_revision);
+  assert.notEqual(shared.document.source, snapshot.document.source);
+  const update = await exchange(one, first.sync(snapshot.revision), { op: "sync", since: 7 },
+    { ...view, document: null, draft: { ...draft, shared_revision: 4 } });
+  assert.equal(update.document, null);
+  assert.equal(update.draft.shared_revision, 4);
+  const kept = await exchange(one, first.keepDraft(update.revision),
+    { op: "keep_draft", revision: 7 }, { revision: 7, draft: update.draft });
+  first.close();
+  assert.deepEqual(one.sent, []);
+  const title = "Review the draft";
+  const proposal = await exchange(two, peer.submitDraft(kept.revision, title),
+    { op: "submit_draft", revision: 7, title }, { revision: 7, proposal_id: "review" });
+  assert.equal(proposal.proposal_id, "review");
+  const discarded = await exchange(two, peer.discardDraft(proposal.revision),
+    { op: "discard_draft", revision: 7 }, { revision: 8, draft: { dirty: false, base_revision: 4, shared_revision: 4 } });
+  assert.equal(discarded.draft.dirty, false);
+  peer.close();
+  assert.deepEqual(two.sent, []);
+});
+
+test("draft publication preserves engine denials and never retries or changes actor", async t => {
+  const sockets = mockSockets(t);
+  const client = await bind(sockets, endpoint, "a");
+  const [socket] = sockets;
+  await assert.rejects(client.submitDraft(5, " "), TypeError);
+  await assert.rejects(client.undoChange(5, { actor: "other" }), { code: "forbidden" });
+  await assert.rejects(client.editTrack(5, { actor_id: "other" }), { code: "forbidden" });
+  for (const code of ["denied", "conflict"]) {
+    const pending = client.savePackage(5);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(socket.sent.splice(0), [{ op: "save_package", revision: 5 }]);
+    socket.reply(JSON.stringify({ ok: false, code, error: "Cannot publish", revision: 6 }));
+    await assert.rejects(pending, { code, revision: 6 });
+  }
+  const view = await exchange(socket, client.sync(), { op: "sync" }, { revision: 6 });
+  const undone = await exchange(socket, client.undo(view.revision), { op: "undo", revision: 6 }, { revision: 7 });
+  const redone = await exchange(socket, client.redo(undone.revision), { op: "redo", revision: 7 }, { revision: 8 });
+  const draft = { dirty: false, base_revision: 9, shared_revision: 9 };
+  const saved = await exchange(socket, client.savePackage(redone.revision),
+    { op: "save_package", revision: 8 }, { revision: 9, draft });
+  assert.deepEqual(saved.draft, draft);
+  client.close();
+  assert.deepEqual(socket.sent, []);
 });
 
 test("managed edits retain the original merge base, proposal and selective undo identifiers", async t => {
@@ -506,7 +569,7 @@ test("managed edits retain the original merge base, proposal and selective undo 
   assert.equal(history.changes[1].blocked_reason, null);
   const { transaction_id, actor } = history.changes[1];
   await exchange(socket, client.undoChange(history.revision, { transaction_id, actor }),
-    { op: "undo_change", revision: 7, transaction_id, actor }, { revision: 8, undone: transaction_id });
+    { op: "undo_change", revision: 7, transaction_id }, { revision: 8, undone: transaction_id });
   await exchange(socket, client.undoChange(8), { op: "undo_change", revision: 8 }, { revision: 9 });
   client.close();
 });

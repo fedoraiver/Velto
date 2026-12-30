@@ -8,11 +8,12 @@ export { createManager } from "./manager.mjs";
 
 // The engine checks the current grant, track scope and nested edits on each request.
 const participantOperations = new Set([
-  "describe", "status", "get", "source_language", "get_context", "list_capabilities", "query", "get_parameter",
+  "describe", "status", "get", "source_language", "sync", "get_context", "list_capabilities", "query", "get_parameter",
+  "draft_status", "shared_snapshot", "keep_draft", "discard_draft", "submit_draft", "save_package",
   "convert_time", "select", "list_participants", "follow_selection", "set_participant",
   "set_tempo", "edit_track", "edit_clip", "edit_note", "edit_time_map", "resolve_proposal",
   "set_parameter", "preview_transaction", "transaction", "merge_transaction",
-  "propose_transaction", "list_proposals", "list_changes", "undo_change",
+  "propose_transaction", "list_proposals", "list_changes", "undo_change", "undo", "redo",
 ]);
 
 const roles = new Set(["owner", "editor", "contributor", "reviewer", "viewer", "revoked"]);
@@ -170,7 +171,8 @@ class Client {
     if (!args || typeof args !== "object" || Array.isArray(args) || "op" in args || "toJSON" in args) {
       throw new TypeError("Expected an options object without op or toJSON");
     }
-    if (this.#binding && (!participantOperations.has(op) || "session_id" in args)) {
+    if (this.#binding && (!participantOperations.has(op) || "session_id" in args || "actor" in args
+        || ("actor_id" in args && op !== "set_participant") || ("client_id" in args && op !== "follow_selection"))) {
       throw new VeltoError("forbidden", "Unavailable on a bound participant connection");
     }
     if ((op === "pack_project" || op === "new_from_template" || op === "recover_backup")
@@ -204,6 +206,18 @@ class Client {
 
   get() {
     return this.#request("get");
+  }
+
+  sync(since) {
+    return this.#request("sync", { since });
+  }
+
+  draftStatus() {
+    return this.#request("draft_status");
+  }
+
+  sharedSnapshot() {
+    return this.#request("shared_snapshot");
   }
 
   describe() {
@@ -383,6 +397,19 @@ class Client {
     return this.#request("recover_backup", { revision, id, path });
   }
 
+  keepDraft(revision) {
+    return this.#request("keep_draft", { revision });
+  }
+
+  discardDraft(revision) {
+    return this.#request("discard_draft", { revision });
+  }
+
+  async submitDraft(revision, title) {
+    if (!nonempty(title)) throw new TypeError("Expected a nonempty proposal title");
+    return this.#request("submit_draft", { revision, title });
+  }
+
   savePackage(revision) {
     return this.#request("save_package", { revision });
   }
@@ -495,7 +522,13 @@ class Client {
     return this.#request("list_changes");
   }
 
-  undoChange(revision, { transaction_id, actor } = {}) {
+  async undoChange(revision, { transaction_id, actor } = {}) {
+    if (this.#binding) {
+      if (actor !== undefined && actor !== this.#binding.actor_id) {
+        throw new VeltoError("forbidden", "Cannot undo another actor's draft");
+      }
+      return this.#request("undo_change", { revision, transaction_id });
+    }
     return this.#request("undo_change", { revision, transaction_id, actor });
   }
 

@@ -1,5 +1,5 @@
 // Compile with tsc --strict --noEmit --module nodenext. No engine is required.
-import type { Edit, PianoKeyMap, PluginFormat, PluginParameter, ProcessingCapability, VeltoClient } from "./index.mjs";
+import type { Edit, ParticipantClient, PianoKeyMap, PluginFormat, PluginParameter, ProcessingCapability, VeltoClient } from "./index.mjs";
 import { connect, createManager } from "./index.mjs";
 
 async function checkManagedSessions(enginePath: string, project: string, settings: string) {
@@ -33,8 +33,25 @@ async function checkManagedSessions(enginePath: string, project: string, setting
   snapshot.midi_ports;
   // @ts-expect-error Participant snapshots exclude the media generation.
   snapshot.media_generation;
-  // @ts-expect-error Participant snapshots exclude package details.
-  snapshot.package;
+  const dirty: boolean = snapshot.package.dirty;
+  const base: number = snapshot.draft.base_revision;
+  const update = await client.sync(snapshot.revision);
+  update.document?.source.trim();
+  const changed: boolean = update.package.dirty !== dirty || update.draft.base_revision !== base;
+  // @ts-expect-error Sync can omit an unchanged document.
+  update.document.source;
+  // @ts-expect-error Participant sync excludes local preferences.
+  update.settings;
+  // @ts-expect-error Only the engine chooses the caller's identity.
+  await client.draftStatus({ actor_id: me?.actor_id });
+  // @ts-expect-error The shared snapshot has no private draft.
+  (await client.sharedSnapshot()).draft;
+  // @ts-expect-error Discard requires the caller's revision.
+  await client.discardDraft();
+  // @ts-expect-error A draft proposal requires a title.
+  await client.submitDraft(revision);
+  // @ts-expect-error Publication takes no destination or identity override.
+  await client.savePackage(revision, { actor: "other", path: project });
   // @ts-expect-error Participants cannot inspect realtime device ownership.
   await client.realtimeStatus();
   const edits = [{ op: "set_track", track: "keys", pan: 0.2 }] as const;
@@ -79,6 +96,21 @@ async function checkManagedSessions(enginePath: string, project: string, setting
   await connect({ port: session.port, credential });
   client.close();
   await manager.closeSession(session.session_id);
+}
+
+async function checkDrafts(client: VeltoClient | ParticipantClient, action: "keep" | "discard" | "submit" | "save") {
+  const status = await client.draftStatus();
+  const shared = await client.sharedSnapshot();
+  if (status.shared_revision === shared.revision) shared.document.source.trim();
+  if (action === "submit") {
+    const proposed = await client.submitDraft(status.revision, "Review draft");
+    return proposed.proposal_id.toUpperCase();
+  }
+  const result = action === "keep" ? await client.keepDraft(status.revision)
+    : action === "discard" ? await client.discardDraft(status.revision)
+    : await client.savePackage(status.revision);
+  const published: number = result.draft.shared_revision;
+  return result.revision;
 }
 
 async function checkDesktopCreation(enginePath: string) {

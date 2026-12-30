@@ -111,7 +111,6 @@ fn agent_operation(op: &str) -> bool {
                 | "pack_project"
                 | "recover_backup"
                 | "save_template"
-                | "save_package"
                 | "relink_media_link"
                 | "import_midi"
                 | "import_midi_controls"
@@ -332,10 +331,20 @@ impl Sessions {
         reply
     }
 
-    fn call(&mut self, id: &str, request: Value) -> Value {
+    fn call(&mut self, id: &str, mut request: Value) -> Value {
         let Some(binding) = self.sockets.get_mut(id) else {
             return unbound();
         };
+        // An undo selector can narrow a request to the caller, never switch identities.
+        if request["op"] == "undo_change" && request["actor"] == binding.actor_id {
+            request.as_object_mut().unwrap().remove("actor");
+        }
+        if request.get("actor").is_some()
+            || (request.get("actor_id").is_some() && request["op"] != "set_participant")
+            || (request.get("client_id").is_some() && request["op"] != "follow_selection")
+        {
+            return error("bad_request", "The binding determines the caller.");
+        }
         let listing = request["op"] == "list_participants";
         let reply = match (binding.socket)(request) {
             Ok(reply) if reply["ok"].is_boolean() => reply,
@@ -596,6 +605,109 @@ mod tests {
             )["result"]["session_id"],
             "b"
         );
+    }
+
+    #[test]
+    fn draft_commands_use_only_the_bound_socket_and_preserve_engine_denials() {
+        let mut sessions = Sessions::default();
+        let save = json!({"op":"save_package","session_id":"a","revision":7});
+        assert_eq!(
+            local(&mut sessions, save.clone())["code"],
+            "session_mismatch"
+        );
+        let commands = [
+            json!({"op":"draft_status"}),
+            json!({"op":"shared_snapshot"}),
+            json!({"op":"keep_draft","revision":7}),
+            json!({"op":"submit_draft","revision":7,"title":"Review"}),
+            json!({"op":"discard_draft","revision":7}),
+            json!({"op":"undo_change","revision":7}),
+        ];
+        let mut expected = commands.clone().into_iter();
+        let bound = sessions.route(bind("a"), listing, |_| {
+            Ok(Box::new(move |request| {
+                if request == bind("a") {
+                    return Ok(participant("a", PROJECT_A));
+                }
+                if request == json!({"op":"save_package","revision":7}) {
+                    return Ok(error("denied", "Cannot publish."));
+                }
+                assert_eq!(Some(request), expected.next());
+                Ok(json!({"ok":true,"result":{}}))
+            }))
+        });
+        assert_eq!(bound["ok"], true);
+        for key in ["actor", "actor_id", "client_id", "credential"] {
+            let mut spoof = save.clone();
+            spoof[key] = json!("other");
+            assert_eq!(local(&mut sessions, spoof)["code"], "bad_request");
+        }
+        assert_eq!(local(&mut sessions, save)["code"], "denied");
+        for mut request in commands {
+            request["session_id"] = json!("a");
+            if request["op"] == "undo_change" {
+                request["actor"] = json!("other");
+                assert_eq!(local(&mut sessions, request.clone())["code"], "bad_request");
+                request["actor"] = json!("actor-a");
+            }
+            assert_eq!(local(&mut sessions, request)["ok"], true);
+        }
+    }
+
+    #[test]
+    fn managed_catalog_exposes_draft_commands_after_binding_only() {
+        let mut sessions = Sessions::default();
+        let initial = sessions.catalog();
+        let names = [
+            "draft_status",
+            "shared_snapshot",
+            "keep_draft",
+            "discard_draft",
+            "submit_draft",
+            "save_package",
+        ];
+        let bound = sessions.route(bind("a"), listing, |_| {
+            Ok(Box::new(move |request| {
+                if request == bind("a") {
+                    return Ok(participant("a", PROJECT_A));
+                }
+                assert_eq!(request, json!({"op":"describe"}));
+                let mut tools = names
+                    .map(|name| match name {
+                        "draft_status" | "shared_snapshot" => tool(name, "Read", json!({}), &[]),
+                        "submit_draft" => tool(
+                            name,
+                            "Submit",
+                            json!({"revision":{},"title":{}}),
+                            &["revision", "title"],
+                        ),
+                        _ => tool(name, "Write", json!({"revision":{}}), &["revision"]),
+                    })
+                    .to_vec();
+                tools.push(tool("save_copy", "Private", json!({}), &[]));
+                Ok(json!({"ok":true,"result":{"tools":tools}}))
+            }))
+        });
+        assert_eq!(bound["ok"], true);
+        let catalog = sessions.catalog();
+        let tools = catalog["result"]["tools"].as_array().unwrap();
+        assert!(!tools.iter().any(|tool| tool["name"] == "save_copy"));
+        for name in names {
+            assert!(
+                !initial["result"]["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|tool| tool["name"] == name)
+            );
+            let entry = tools.iter().find(|tool| tool["name"] == name).unwrap();
+            let expected = match name {
+                "draft_status" | "shared_snapshot" => json!(["session_id"]),
+                "submit_draft" => json!(["revision", "title", "session_id"]),
+                _ => json!(["revision", "session_id"]),
+            };
+            assert_eq!(entry["inputSchema"]["required"], expected);
+        }
     }
 
     #[test]

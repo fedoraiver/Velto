@@ -1177,15 +1177,32 @@ export interface RealtimeStatus {
 export interface PackageInfo {
   path: string;
   media_mode: MediaMode;
+  /** Whether the caller has unpublished changes. */
   dirty: boolean;
   error?: string | null;
   links?: Json;
 }
 
+export interface DraftInfo {
+  dirty: boolean;
+  base_revision: number;
+  shared_revision: number;
+}
+
+/** Use revision from the caller's view for edits, draft operations and publication. */
+export type DraftStatus = DraftInfo & { revision: number };
+export type DraftResult = { revision: number; draft: DraftInfo };
+export type SharedSnapshot = Pick<Snapshot, "revision" | "document">;
+export type SyncResult<T extends SharedSnapshot> = Omit<T, "document"> & {
+  /** Null when since matches the caller's revision. Draft metadata can still change. */
+  document: T["document"] | null;
+};
+
 export interface Snapshot extends Session {
   build: BuildInfo;
   session_id?: string | null;
   package?: PackageInfo | null;
+  draft: DraftInfo;
   media_generation: number;
   midi_ports: {
     desktop: boolean; auto_connect: boolean;
@@ -1202,9 +1219,10 @@ export interface Snapshot extends Session {
 }
 
 /** The engine returns only these snapshot fields to a bound participant. */
-export type ParticipantSnapshot = Pick<Snapshot, "revision" | "status" | "cursor" | "document"> & {
+export type ParticipantSnapshot = Pick<Snapshot, "revision" | "status" | "cursor" | "document" | "draft"> & {
   build: BuildInfo;
   session_id: string;
+  package: Pick<PackageInfo, "dirty">;
 };
 
 interface Batch extends Session {
@@ -1353,6 +1371,10 @@ export interface VeltoClient {
   sourceLanguage(request: SourceDraft & { method: "hover"; offset: number }): Promise<{
     version: number; hover: (SourceRange & { signature: string; declaration_line: number | null }) | null;
   }>;
+  sync(since?: number): Promise<SyncResult<Snapshot>>;
+  draftStatus(): Promise<DraftStatus>;
+  /** Read the published document without replacing the caller's draft. */
+  sharedSnapshot(): Promise<SharedSnapshot>;
   describe(): Promise<{ version: number; tools: Tool[]; extensions: Tool[] }>;
   status(): Promise<Session & { build: BuildInfo; engine_pid: number }>;
   select(track: string, clip?: string): Promise<Session>;
@@ -1412,7 +1434,12 @@ export interface VeltoClient {
   }>;
   /** Recover into a new .veltopack without replacing the open package. */
   recoverBackup(revision: number, id: string, path: string): Promise<{ revision: number; path: string }>;
-  savePackage(revision: number): Promise<{ revision: number; path: string; package: PackageInfo; saved: true }>;
+  keepDraft(revision: number): Promise<DraftResult>;
+  discardDraft(revision: number): Promise<DraftResult>;
+  /** Submit the caller's draft for review without publishing it. */
+  submitDraft(revision: number, title: string): Promise<{ revision: number; proposal_id: string }>;
+  /** Publish the caller's draft to the current package. */
+  savePackage(revision: number): Promise<DraftResult & { path: string; package: PackageInfo; saved: true }>;
   relinkMediaLink(revision: number, path: string, source: string): Promise<{
     revision: number; file: CollectionFile;
   }>;
@@ -1498,10 +1525,14 @@ export type ParticipantClient = Pick<VeltoClient,
   "close" | "describe" | "status" | "sourceLanguage" | "listCapabilities" | "getContext" | "query" |
   "getParameter" | "convertTime" | "select" | "editClip" | "editTrack" | "editNote" | "setTempo" | "editTimeMap" |
   "setParameter" | "previewTransaction" | "transaction" | "mergeTransaction" |
-  "proposeTransaction" | "listProposals" | "listChanges" | "undoChange"
+  "proposeTransaction" | "listProposals" | "listChanges" | "undoChange" | "undo" | "redo" |
+  "draftStatus" | "sharedSnapshot" | "keepDraft" | "discardDraft" | "submitDraft"
 > & {
   readonly binding: SessionBinding;
   get(): Promise<ParticipantSnapshot>;
+  sync(since?: number): Promise<SyncResult<ParticipantSnapshot>>;
+  /** Publish to the bound package with the current grant. */
+  savePackage(revision: number): Promise<DraftResult>;
   listParticipants(): Promise<{ session_id: string; participants: Participant[] }>;
   /** Omit capabilities for role defaults. An empty list explicitly clears them. */
   setParticipant(actorId: string, role: ParticipantRole, tracks?: readonly string[],
