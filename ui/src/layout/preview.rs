@@ -1,5 +1,6 @@
 //! Resolve drops against the last committed geometry. Only the proposed tree is painted.
 use super::*;
+use crate::theme::Transition;
 
 const EDGES: [(Side, &str); 4] = [
     (Side::Above, "Dock to window top"),
@@ -228,7 +229,7 @@ impl Interaction {
         work: Rect,
         workspace: &mut Workspace,
         zh: bool,
-        reduced: bool,
+        animate: bool,
     ) -> Option<Workspace> {
         let ctx = ui.ctx();
         self.zh = zh;
@@ -294,12 +295,14 @@ impl Interaction {
         }
         let preview = self.preview.as_mut().unwrap();
         let time = ui.input(|i| i.time);
-        if preview.target != target {
-            preview.target = target;
+        if !animate {
+            self.motion = None;
+        } else if preview.target != target {
             self.motion = target.map(|op| Motion::new(op, &self.zones, time));
         }
+        preview.target = target;
         if let Some(motion) = &mut self.motion {
-            if reduced || ui.style().animation_time <= 0. || !motion.advance(time) {
+            if !motion.advance(time) {
                 self.motion = None;
             } else {
                 ctx.request_repaint();
@@ -479,14 +482,13 @@ impl Motion {
     }
 
     fn advance(&mut self, now: f64) -> bool {
-        let duration = if matches!(self.side, Side::Tab(_) | Side::Center) {
-            0.16
+        let transition = if matches!(self.side, Side::Tab(_) | Side::Center) {
+            Transition::Reorder
         } else {
-            0.205
+            Transition::Split
         };
-        let t = ((now - self.start + 1. / 60.) / duration).clamp(0., 1.) as f32;
-        self.progress = 1. - (1. - t).powi(3);
-        t < 1.
+        self.progress = transition.progress(now - self.start);
+        self.progress < 1.
     }
 
     pub(super) fn group(&self, tabs: &[Panel], end: Rect) -> Rect {

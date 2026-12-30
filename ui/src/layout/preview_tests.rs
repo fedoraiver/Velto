@@ -21,7 +21,7 @@ impl Dock {
         let viewport = Rect::from_min_size(Pos2::ZERO, size);
         let work = Rect::from_min_max(viewport.min + vec2(0., 34.), viewport.max - vec2(0., 24.));
         let mut theme = Appearance::default();
-        theme.base.reduced_motion = true;
+        theme.base.interface_animations = false;
         let mut dock = Self {
             ctx: Context::default(),
             workspace: Workspace::default(),
@@ -274,6 +274,32 @@ fn reordering_tabs_makes_room_and_commits_once() {
 }
 
 #[test]
+fn disabling_interface_animations_settles_the_current_tab_preview() {
+    let mut dock = studio();
+    dock.theme.base.interface_animations = true;
+    let tab = dock.tab(Steps).center();
+    let mixer = dock.tab(Mixer);
+    let target = mixer.center() - vec2(12., 0.);
+    dock.point_at(tab);
+    dock.button(tab, PointerButton::Primary, true);
+    dock.frame(vec![Event::PointerMoved(target)]);
+    let moving = dock.tab(Mixer);
+    assert!(moving.left() > mixer.left());
+    dock.theme.base.interface_animations = false;
+    dock.frame(vec![]);
+    let settled = dock.tab(Mixer);
+    assert!(settled.left() > moving.left());
+    assert!(dock.interaction.motion.is_none());
+    dock.theme.base.interface_animations = true;
+    dock.frame(vec![]);
+    assert_eq!(dock.tab(Mixer), settled);
+    assert_eq!(dock.commits, 0);
+    dock.release(target);
+    assert_eq!(dock.tab(Mixer), settled);
+    assert_eq!(dock.commits, 1);
+}
+
+#[test]
 fn merging_groups_reflows_both_tab_strips_before_release() {
     let mut dock = studio();
     let original = dock.workspace.clone();
@@ -307,7 +333,7 @@ fn merging_groups_reflows_both_tab_strips_before_release() {
 #[test]
 fn drop_highlight_tracks_the_animated_split_and_clears_outside() {
     let mut dock = studio();
-    dock.theme.base.reduced_motion = false;
+    dock.theme.base.interface_animations = true;
     dock.theme.base.accent = Color32::RED;
     let tab = dock.tab(Steps).center();
     let target = dock.body(Arrangement).right_center() - vec2(16., 0.);

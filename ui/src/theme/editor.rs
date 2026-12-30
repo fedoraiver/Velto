@@ -141,13 +141,7 @@ impl Editor {
                         .suffix("%")
                         .text(t("Interface zoom")),
                 );
-                let mut animations = !v.reduced_motion;
-                if ui
-                    .checkbox(&mut animations, t("Interface animations"))
-                    .changed()
-                {
-                    v.reduced_motion = !animations;
-                }
+                ui.checkbox(&mut v.interface_animations, t("Interface animations"));
                 let columns = if width >= v.font * 24. { 2 } else { 1 };
                 Grid::new("palette")
                     .num_columns(2 * columns)

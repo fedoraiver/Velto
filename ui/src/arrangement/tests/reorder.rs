@@ -138,7 +138,7 @@ fn track_reorder_disabling_motion_finishes_immediately_without_replaying() {
         assert_eq!(h.frame(vec![Event::PointerMoved(end)]), None);
         assert!(label_y(&h, "Keys") < first + 120.);
         if by_theme {
-            h.theme.reduced_motion = true;
+            h.theme.interface_animations = false;
         } else {
             h.ctx.global_style_mut(|style| style.animation_time = 0.);
         }
@@ -146,7 +146,7 @@ fn track_reorder_disabling_motion_finishes_immediately_without_replaying() {
         assert_eq!(label_y(&h, "Keys"), first + 120.);
         assert_eq!(label_y(&h, "a"), clip + 120.);
         assert_eq!(label_y(&h, "Bass"), first);
-        h.theme.reduced_motion = false;
+        h.theme.interface_animations = true;
         h.ctx.global_style_mut(|style| style.animation_time = 0.12);
         assert_eq!(h.frame(vec![]), None);
         assert_eq!(label_y(&h, "Keys"), first + 120.);
@@ -159,7 +159,7 @@ fn track_reorder_disabling_motion_finishes_immediately_without_replaying() {
 #[test]
 fn track_reorder_holds_the_original_midpoint_and_skips_a_return_to_source() {
     let mut h = tracks();
-    h.theme.reduced_motion = true;
+    h.theme.interface_animations = false;
     let start = h.viewport.min + vec2(65., 97.);
     let first = label_y(&h, "Keys");
     assert_eq!(h.button(start, true), None);

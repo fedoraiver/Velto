@@ -711,7 +711,7 @@ impl Studio {
         self.canvas.display_beat = doc
             .project
             .as_ref()
-            .filter(|_| !self.desktop.theme.reduced_motion)
+            .filter(|_| self.desktop.theme.interface_animations)
             .and_then(|p| self.playhead.beat(Instant::now(), p));
         let zh = self.settings.zh;
         let t = self.desktop.theme.base;

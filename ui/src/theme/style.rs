@@ -185,7 +185,7 @@ impl Theme {
         );
         v.hyperlink_color = self.accent;
         v.text_cursor.stroke = focus;
-        v.text_cursor.blink = !self.reduced_motion;
+        v.text_cursor.blink = self.interface_animations;
         v.window_corner_radius = CornerRadius::same(self.radius);
         v.menu_corner_radius = CornerRadius::same(self.radius);
         v.window_shadow = if self.shadow == 0 {
@@ -231,11 +231,11 @@ impl Theme {
         v.widgets.noninteractive.bg_stroke = v.window_stroke;
         v.widgets.noninteractive.corner_radius = v.window_corner_radius;
         style.visuals = v;
-        style.animation_time = if self.reduced_motion { 0. } else { 0.12 };
-        style.scroll_animation = if self.reduced_motion {
-            style::ScrollAnimation::none()
-        } else {
+        style.animation_time = if self.interface_animations { 0.12 } else { 0. };
+        style.scroll_animation = if self.interface_animations {
             style::ScrollAnimation::default()
+        } else {
+            style::ScrollAnimation::none()
         };
         style.spacing.item_spacing = Vec2::splat(self.padding);
         style.spacing.button_padding = vec2(self.padding + 1., 4.);

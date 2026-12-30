@@ -20,7 +20,24 @@ pub use style::{State, TextRole, install_fonts};
 
 pub const ZOOM_PERCENT: std::ops::RangeInclusive<u16> = 75..=200;
 
-/// The original flat theme JSON remains valid, including partial settings.
+pub(crate) enum Transition {
+    Reorder,
+    Split,
+}
+
+impl Transition {
+    pub(crate) fn progress(self, elapsed_seconds: f64) -> f32 {
+        let duration = match self {
+            Self::Reorder => 0.16,
+            Self::Split => 0.205,
+        };
+        // Show the first step as soon as the pointer acquires a target.
+        let t = ((elapsed_seconds + 1. / 60.) / duration).clamp(0., 1.) as f32;
+        1. - (1. - t).powi(3)
+    }
+}
+
+/// Desktop appearance settings, including cursor and panel overrides.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Appearance {
@@ -189,7 +206,7 @@ pub struct Theme {
     pub fader: f32,
     pub stroke: f32,
     pub shadow: u8,
-    pub reduced_motion: bool,
+    pub interface_animations: bool,
     pub disabled_alpha: f32,
     pub typography: Typography,
     pub semantic: Semantic,
@@ -220,7 +237,7 @@ impl Default for Theme {
             fader: 22.,
             stroke: 1.,
             shadow: 12,
-            reduced_motion: false,
+            interface_animations: true,
             disabled_alpha: 0.55,
             typography: Typography::default(),
             semantic: Semantic::default(),
@@ -231,6 +248,10 @@ impl Default for Theme {
     }
 }
 impl Theme {
+    pub(crate) fn transitions_enabled(&self, ui: &Ui) -> bool {
+        self.interface_animations && ui.style().animation_time > 0.
+    }
+
     pub fn source_color(&self, kind: velto_protocol::source::Kind) -> Color32 {
         use velto_protocol::source::Kind;
         match kind {
@@ -346,6 +367,7 @@ mod tests {
     #[test]
     fn import_checks_scope_and_normalizes_all_layers() {
         for bad in [
+            r#"{"interface_animations":"off"}"#,
             r#"{"zoom_percent":100,"keys":[]}"#,
             r#"{"scripts":{"trusted":true}}"#,
             r#"{"components":{"controls":{"command":"run"}}}"#,

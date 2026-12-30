@@ -397,8 +397,8 @@ impl Canvas {
             })
             .inner?;
         self.curve_ruler = Some(t.curve_ruler(0.));
-        let animate = !theme.reduced_motion && ui.style().animation_time > 0.;
-        let (order, drop_request) = self.track_order(&mut t, doc, project, animate);
+        let (order, drop_request) =
+            self.track_order(&mut t, doc, project, theme.transitions_enabled(ui));
         draw_tracks(
             &t,
             &order,

@@ -148,12 +148,13 @@ fn presets_and_interface_animations_preview_in_both_languages_and_reopen() {
         let mut window = Window::open(zh, size, desktop.clone());
         assert!(!window.studio.can_save());
         window.click(preset);
-        assert!(!window.studio.desktop.theme.reduced_motion);
+        assert!(window.studio.desktop.theme.interface_animations);
         window.click("Interface animations");
         window.frame(vec![]);
         assert!(window.studio.can_save());
         let t = &window.studio.desktop.theme;
-        assert!(t.reduced_motion);
+        assert!(!t.interface_animations);
+        assert!(!t.for_panel(crate::Panel::Mixer).interface_animations);
         assert_ne!(t.bg, desktop.theme.bg);
         assert_eq!(t.zoom_percent, zoom);
         assert_eq!(t.panel_overrides, desktop.theme.panel_overrides);
@@ -165,7 +166,7 @@ fn presets_and_interface_animations_preview_in_both_languages_and_reopen() {
             preset != "Paper"
         );
         let saved = serde_json::to_value(&window.studio.desktop).unwrap();
-        assert_eq!(saved["theme"]["reduced_motion"], true);
+        assert_eq!(saved["theme"]["interface_animations"], false);
         let mut next = Window::open(zh, size, Desktop::load(saved).unwrap());
         assert!(next.studio.desktop == window.studio.desktop);
         assert_eq!(next.ctx.global_style().animation_time, 0.);
@@ -174,8 +175,8 @@ fn presets_and_interface_animations_preview_in_both_languages_and_reopen() {
         assert!(next.ctx.global_style().animation_time > 0.);
         assert!(next.ctx.global_style().visuals.text_cursor.blink);
         let saved = serde_json::to_value(&next.studio.desktop).unwrap();
-        assert_eq!(saved["theme"]["reduced_motion"], false);
-        assert!(!Desktop::load(saved).unwrap().theme.reduced_motion);
+        assert_eq!(saved["theme"]["interface_animations"], true);
+        assert!(Desktop::load(saved).unwrap().theme.interface_animations);
         next.studio.desktop.theme = desktop.theme.clone();
         assert!(next.studio.desktop == desktop);
     }

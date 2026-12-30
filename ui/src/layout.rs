@@ -744,7 +744,7 @@ impl Workspace {
         library: &Library,
         state: &mut Interaction,
     ) -> Vec<(Panel, Rect)> {
-        let mut proposal = state.prepare(ui, rect, self, zh, theme.reduced_motion);
+        let mut proposal = state.prepare(ui, rect, self, zh, theme.transitions_enabled(ui));
         let tree = proposal.as_mut().unwrap_or(self);
         if state.motion.is_some() {
             // Moving groups leave gaps where the dividers will settle.

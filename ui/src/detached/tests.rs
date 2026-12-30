@@ -20,7 +20,7 @@ impl Rig {
             })),
             ..Default::default()
         };
-        studio.desktop.theme.base.reduced_motion = true;
+        studio.desktop.theme.base.interface_animations = false;
         studio.desktop.workspace.apply(Op::Detach(Panel::Source));
         let window = &mut studio.desktop.workspace.windows[0];
         window.pos = Some(pos2(160., 140.));

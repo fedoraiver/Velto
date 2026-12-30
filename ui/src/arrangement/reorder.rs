@@ -1,5 +1,6 @@
 //! Hit-test the original rows. Only painting sees the proposed track positions.
 use super::*;
+use crate::theme::Transition;
 
 pub(super) struct Drag {
     snapshot: Id,
@@ -46,11 +47,8 @@ impl Motion {
         } else if self.progress == 1. {
             return false;
         }
-        // Match layout::preview::Motion for tab reordering, including the
-        // first frame's advance when a new target is acquired.
-        let t = ((now - self.start + 1. / 60.) / 0.16).clamp(0., 1.) as f32;
-        self.progress = 1. - (1. - t).powi(3);
-        t < 1.
+        self.progress = Transition::Reorder.progress(now - self.start);
+        self.progress < 1.
     }
 
     fn row(&self, index: usize, source: usize) -> f32 {
