@@ -368,8 +368,9 @@ impl Canvas {
                                 clip,
                                 &indices,
                             );
+                            let preview = DragPreview::new(theme, zh, self.gestures.note_drag);
                             let changed =
-                                preview_change(&t, clip, &indices, part, g, theme, &mut request);
+                                preview_change(&t, clip, &indices, part, g, preview, &mut request);
                             if let Some(input) = &mut piano_input {
                                 input.edit(&clip.notes[index], &request);
                             }
@@ -394,11 +395,12 @@ impl Canvas {
                         input.end = true;
                         piano_input = Some(input);
                     }
-                    ghost(&t, &note, theme);
-                    t.range_guides(theme, note.start, note.start + note.length);
                     if g.commit {
                         self.selection = Selection::default();
                         result = Some(add_note(doc.revision, track, clip, note));
+                    } else {
+                        ghost(&t, &note, theme);
+                        t.range_guides(theme, note.start, note.start + note.length);
                     }
                 }
                 Target::Space | Target::VelocityLane if g.drag => {
@@ -772,9 +774,10 @@ fn preview_change(
     indices: &[usize],
     part: Part,
     g: Gesture,
-    theme: &Theme,
+    preview: DragPreview<'_>,
     request: &mut Value,
 ) -> bool {
+    let theme = preview.theme;
     let anchor = &clip.notes[indices[0]];
     let dx = f64::from((g.point.x - g.origin.x) / t.scale);
     let mut dt = 0.;
@@ -821,13 +824,15 @@ fn preview_change(
         n.velocity = (i16::from(n.velocity) + dv) as u8;
         if part == Part::Velocity {
             stem(t, &n, theme.feedback(), true);
-        } else {
+        } else if !g.commit {
+            preview.source(t, note_rect(t, &clip.notes[i]), theme.radius.min(3));
             ghost(t, &n, theme);
         }
     }
     if part != Part::Velocity {
-        t.range_guides(
-            theme,
+        preview.range(
+            t,
+            anchor.start,
             anchor.start + dt,
             anchor.start + dt + anchor.length + dl,
         );

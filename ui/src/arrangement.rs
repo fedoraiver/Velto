@@ -1,5 +1,6 @@
 //! The two editors draw optimistic drag previews, then send one revisioned command on release.
 mod common_edits;
+mod drag_feedback;
 mod header_divider;
 mod headers;
 mod marquee;
@@ -20,6 +21,7 @@ use crate::{
     theme::Theme,
     tr,
 };
+use drag_feedback::{DragFeedback, DragPreview};
 use egui::*;
 use marquee::NoteChange;
 pub(crate) use piano::PianoScale;
@@ -44,6 +46,8 @@ pub struct Gestures {
     pub audition_edits: bool,
     pub right_erase: bool,
     pub shift_bypass_snap: bool,
+    pub note_drag: DragFeedback,
+    pub clip_drag: DragFeedback,
 }
 
 impl Default for Gestures {
@@ -53,6 +57,8 @@ impl Default for Gestures {
             audition_edits: false,
             right_erase: false,
             shift_bypass_snap: true,
+            note_drag: DragFeedback::default(),
+            clip_drag: DragFeedback::default(),
         }
     }
 }
@@ -473,18 +479,30 @@ impl Canvas {
                     preview_cursor(Kind::Pencil);
                     let (start, length) = new_clip(&t, project, g.origin.x, g.point.x);
                     let lane = t.row_at(g.origin.y);
-                    ghost(&t, lane, start, length, theme);
                     if g.commit {
                         result = Some(
                             json!({"op":"edit_clip","revision":doc.revision,"action":"add",
                             "track":track.id,"start":start,"length":length}),
                         );
+                    } else {
+                        ghost(&t, lane, start, length, theme);
+                        t.range_guides(theme, start, start + length);
                     }
                 }
                 Hit::Header(track) | Hit::Space(track) if !g.drag && g.commit => {
                     result = Some(json!({"op":"select","track":track.id}));
                 }
                 Hit::Clip(track, clip, edge) => {
+                    let preview = |lane, start, length| {
+                        if !g.commit {
+                            let feedback = DragPreview::new(theme, zh, self.gestures.clip_drag);
+                            let source =
+                                clip_rect(&t, t.row_at(g.origin.y), clip.start, clip.length);
+                            feedback.source(&t, source, theme.radius);
+                            ghost(&t, lane, start, length, theme);
+                            feedback.range(&t, clip.start, start, start + length);
+                        }
+                    };
                     if self.tool == Tool::Erase {
                         preview_cursor(Kind::Eraser);
                         if g.commit {
@@ -509,7 +527,7 @@ impl Canvas {
                             .clamp(0., project.beats());
                         let span = velto_protocol::BeatRange { start, end };
                         if target.trimmed(project, span).is_some() {
-                            ghost(&t, t.row_at(g.origin.y), start, end - start, theme);
+                            preview(t.row_at(g.origin.y), start, end - start);
                             if g.commit && (start != clip.start || end != clip.start + clip.length)
                             {
                                 let mut request = clip_request(doc.revision, "trim", track, clip);
@@ -545,7 +563,7 @@ impl Canvas {
                                 max,
                             );
                             request["length"] = json!(length);
-                            ghost(&t, t.row_at(g.origin.y), clip.start, length, theme);
+                            preview(t.row_at(g.origin.y), clip.start, length);
                             if g.commit && (clip.length - length).abs() > 1e-8 {
                                 result = Some(request);
                             }
@@ -574,7 +592,7 @@ impl Canvas {
                                 .as_ref()
                                 .and_then(|m| m.range(project, start))
                                 .map_or(clip.length, |r| r.end - r.start);
-                            ghost(&t, lane, start, length, theme);
+                            preview(lane, start, length);
                             if g.commit
                                 && (copy
                                     || start != clip.start
@@ -729,7 +747,6 @@ fn ghost(t: &Timeline, lane: usize, start: f64, length: f64, theme: &Theme) {
     let p = t.p.with_clip_rect(t.body);
     let r = clip_rect(t, lane, start, length);
     theme.outline(&p, r, theme.radius);
-    t.range_guides(theme, start, start + length);
 }
 
 #[derive(Clone, Copy)]

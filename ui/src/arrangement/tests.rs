@@ -2,6 +2,7 @@
 use super::*;
 use velto_protocol::{Note, Sound};
 
+mod drag_previews;
 mod header_width;
 mod mouse_bindings;
 mod routing;
@@ -96,6 +97,7 @@ struct Harness {
     detached: bool,
     menu_open: bool,
     viewport: Rect,
+    shapes: Vec<epaint::ClippedShape>,
     rectangles: Vec<(Rect, Color32)>,
     cables: Vec<(Pos2, Pos2)>,
     labels: Vec<(String, Pos2)>,
@@ -164,6 +166,7 @@ impl Harness {
             detached,
             menu_open: false,
             viewport: Rect::NOTHING,
+            shapes: Vec::new(),
             rectangles: Vec::new(),
             cables: Vec::new(),
             labels: Vec::new(),
@@ -264,6 +267,7 @@ impl Harness {
                 _ => None,
             })
             .collect();
+        self.shapes = output.shapes;
         command
     }
     fn point(&self, beat: f32, y: f32) -> Pos2 {
@@ -301,6 +305,7 @@ impl Harness {
 #[test]
 fn hidden_grid_keeps_clip_snapping_and_themed_preview_cancels_on_blur() {
     let mut h = Harness::new(false);
+    h.canvas.gestures.clip_drag.show_guides = true;
     let color = Color32::from_rgb(232, 172, 61);
     h.theme.canvas.feedback = Some(color);
     h.theme.canvas.clip_gap = 12.;
@@ -316,10 +321,14 @@ fn hidden_grid_keeps_clip_snapping_and_themed_preview_cancels_on_blur() {
                 && (rect.height() - 48.).abs() < 0.1
                 && rect.contains(to))
     );
-    assert!(h.labels.iter().any(|(s, _)| s == "6.000 … 10.000"));
+    assert!(
+        h.labels
+            .iter()
+            .any(|(s, _)| s == "Start beat 4.000 → 6.000 … 10.000")
+    );
     assert!(h.frame(vec![Event::WindowFocused(false)]).is_none());
     assert!(h.button(to, false).is_none());
-    h.theme.canvas.guides = false;
+    h.canvas.gestures.clip_drag.show_guides = false;
     assert!(h.button(from, true).is_none());
     assert!(h.frame(vec![Event::PointerMoved(to)]).is_none());
     assert!(!h.labels.iter().any(|(s, _)| s.contains('…')));

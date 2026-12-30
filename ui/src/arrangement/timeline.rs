@@ -420,18 +420,23 @@ impl Timeline {
         )
     }
 
+    pub(super) fn guide_lines(&self, theme: &Theme, start: f64, end: f64) {
+        let p = self.p.with_clip_rect(self.body);
+        for x in [self.x(start), self.x(end)] {
+            p.vline(
+                x,
+                self.body.y_range(),
+                (1., theme.feedback().gamma_multiply(0.6)),
+            );
+        }
+    }
+
     pub fn range_guides(&self, theme: &Theme, start: f64, end: f64) {
         if self.style.guides
             && let Some(g) = self.gesture.filter(|g| !g.commit)
         {
             let p = self.p.with_clip_rect(self.body);
-            for x in [self.x(start), self.x(end)] {
-                p.vline(
-                    x,
-                    self.body.y_range(),
-                    (1., theme.feedback().gamma_multiply(0.6)),
-                );
-            }
+            self.guide_lines(theme, start, end);
             theme.readout(
                 &p,
                 self.body.clamp(g.point),

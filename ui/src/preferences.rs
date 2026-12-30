@@ -390,6 +390,7 @@ impl Preferences {
                 ui.checkbox(&mut d.gestures.right_erase, t("Right-click erases"));
                 ui.checkbox(&mut d.gestures.shift_bypass_snap, t("Shift bypasses snap"));
                 ui.add(Slider::new(&mut d.sensitivity, 0.1..=4.).text(t("Drag sensitivity")));
+                d.gestures.drag_controls(ui, zh);
                 self.keyboard.draw_mouse(ui, d, zh, extensions);
             }
             _ => {}
