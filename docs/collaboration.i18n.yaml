@@ -1,27 +1,30 @@
 /collaborate-on-a-managed-project:
-  en: 80b20ffc965f6b48
-  zh: 3ad6ca877578f1f7
+  en: 22c0a11fc6126eef
+  zh: 97ca53ac8094ceef
 /collaborate-on-a-managed-project/1-authorize-creation-or-choose-an-existing-project:
   en: 788a0eb2b8f8768c
   zh: d6504ca8bfa2f2f5
 /collaborate-on-a-managed-project/2-bind-both-clients-and-open-the-desktop:
-  en: 9e844f2644b8f017
-  zh: 755c50e67928a08a
+  en: eaeb396e949f9f27
+  zh: 5e84c9bc7dc4aba8
 /collaborate-on-a-managed-project/3-grant-access-and-follow-a-selection:
-  en: db261ec4b9b70190
-  zh: 0605c9f3a9be58bb
-/collaborate-on-a-managed-project/4-edit-two-private-drafts:
-  en: a40bb3fdea6e7efb
-  zh: 15f0cd2832d4d810
+  en: 3093aac9cfcb416c
+  zh: afdeb9c2522eb9df
+/collaborate-on-a-managed-project/4-edit-two-independent-drafts:
+  en: 61174111162d914a
+  zh: 2fbe53db509fb34d
 /collaborate-on-a-managed-project/5-review-the-proposed-change:
-  en: 96c4319f1f0cfd4e
-  zh: f45b5a4ab33959c2
-/collaborate-on-a-managed-project/6-commit-the-independent-gain-change:
-  en: 52a641ae2f71c8a4
-  zh: d6d1c9179ba371e9
-/collaborate-on-a-managed-project/7-keep-discard-or-reconnect:
-  en: ad29be23f3eba185
-  zh: 03f9abd56ff2c0d8
+  en: f991fbd5614dea4b
+  zh: ba4ec211bb5ae852
+/collaborate-on-a-managed-project/6-sync-the-approved-pan-and-save-the-gain:
+  en: 31daea7a830801b9
+  zh: c05f26743e63675f
+/collaborate-on-a-managed-project/7-undo-in-a-shared-workspace:
+  en: df350a38b619cc8c
+  zh: f990f8a820c05b60
+/collaborate-on-a-managed-project/8-keep-discard-or-reconnect:
+  en: bffbd96bdd2321cd
+  zh: 535b3cee31cfffd8
 /collaborate-on-a-managed-project/other-ways-to-connect:
   en: d296d9b62c67be4c
   zh: 2ffa9b5b7e354c8e

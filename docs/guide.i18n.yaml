@@ -4,9 +4,9 @@
 /velto/start-velto-in-powershell:
   en: dc937f620cf230b3
   zh: 749f14127f163fed
-/velto/personal-drafts-in-managed-sessions:
-  en: 45f0f1c1aabf83a8
-  zh: d69edef5dec8d37b
+/velto/workspaces-in-managed-sessions:
+  en: cb4769e4ccbccd63
+  zh: 3a8d6b478a538cad
 /velto/local-settings:
   en: 3dda3ccbd19e15c0
   zh: 081d2cb5ed4d550b
@@ -17,8 +17,8 @@
   en: 0d1342f6683cbc22
   zh: dcf9ecbebd08fa7f
 /velto/one-operation-across-three-clients/operation-reference:
-  en: 39850225d022b362
-  zh: 5629ce5571ef03ae
+  en: 58537cc6c79177fd
+  zh: 357809094972c182
 /velto/one-operation-across-three-clients/check-a-source-draft:
   en: 35b2eae6a107475a
   zh: 56c5bac4c53ea032
@@ -83,8 +83,8 @@
   en: 35adff114eba9e5b
   zh: 663bd6adbda8ecf6
 /velto/one-operation-across-three-clients/previewing-and-committing-a-batch:
-  en: 135fbd7cda396388
-  zh: 118c2d9eb333fd5d
+  en: 900e830e2c19df13
+  zh: dc2746a95ed7bc0d
 /velto/one-operation-across-three-clients/playing-live-notes:
   en: a16b3c5868457275
   zh: 39d8ad21c8a9a952
@@ -98,8 +98,8 @@
   en: aaf0f3775bd1e731
   zh: 671054a92ab9f772
 /velto/one-operation-across-three-clients/automatic-backups-and-crash-recovery:
-  en: f4d3d9426675bd7f
-  zh: 62668bc078779e3a
+  en: 426517264a10ef44
+  zh: fb4b4ccebd65d291
 /velto/one-operation-across-three-clients/project-files-midi-and-audio:
   en: 000e7fd2f290b14c
   zh: 29cf81bbc6788f1f
@@ -113,11 +113,14 @@
   en: 220d3e8666cf2bc9
   zh: d398ceab29051c55
 /velto/one-operation-across-three-clients/saving-conflicts-and-hot-reload:
-  en: cbd19d989eb3c716
-  zh: 4f7be1a97a5f8caa
+  en: 01860d4cfc832947
+  zh: 746203822cfc8a1a
 /velto/one-operation-across-three-clients/read-an-undo-or-redo-result:
-  en: 3bdf4370c763c823
-  zh: f93f28d23fc6aa07
+  en: c7da8557e0a67766
+  zh: 58047aeb9d9622c1
+/velto/one-operation-across-three-clients/reverse-one-change-or-restore-a-saved-version:
+  en: 138dd539a2392f54
+  zh: 20662a1c7b048f32
 /velto/one-operation-across-three-clients/websocket-and-mcp:
   en: c63267fb80be2f12
   zh: f04a311542ee9c0d

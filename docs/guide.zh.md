@@ -65,18 +65,29 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 在**源码**布局中打开**工程源码 → 原始源码**，编辑 `tempo`，点击**保存到工程**将草稿应用到工作副本。重新调用 `get` 核对 `result.document.project.tempo`，再选择**文件 → 保存当前工程包**，或用最新修订号调用 `save_package`。`result.document.file` 指向二进制工程包，切勿向该路径写入纯文本。
 
-## 受管会话中的个人草稿
+## 受管会话中的工作区
 
-在[受管会话](collaboration.zh.md)中，桌面端和各个通过身份验证的 Actor 分别编辑同一工程包的私有草稿。绑定同一 Actor 的多个连接共用草稿和撤销历史，但可以各自选择不同的对象。仅凭相同的显示名无法访问以前的草稿。使用固定端口直连时，所有客户端仍共用一份工作副本、选区和撤销历史。
+在[受管会话](collaboration.zh.md)中，每次调用 `bind_session` 时都可以选择 `workspace`。可直接编辑的所有者和编辑者默认使用 `"shared"`，也可以选择 `"independent"`。贡献者、审核者和查看者各自隔离。显示名称不授予任何权限。使用固定端口直连时，所有客户端共用一份工作副本、选区和撤销历史。
 
-**确认正在编辑的版本。** 在已绑定的连接上调用 `get` 或 `sync`。编辑、撤销、操作草稿、保存和审核时都使用返回的 `result.revision`，它标识你的视图版本。比较 `result.draft.base_revision`（草稿所基于的共享版本）和 `result.draft.shared_revision`（最新提交的共享版本）。没有未提交修改时，刷新视图会载入最新提交。有修改的草稿仍由本人保留。即使视图未变，`sync` 返回 `document: null`，也要检查 `draft` 中的共享版本是否更新。用 `shared_snapshot` 可读取已发布的文档进行比较，无需切换视图。
+- **共享工作区。** 不同 Actor 可以看到相同的待保存修改，共用撤销和重做栈。每条连接有自己的选区。保存可能会发布整个工作区的修改。
+- **独立工作区。** 编辑和历史与共享工作区分开。要继续之前的编辑，请以同一 Actor 的身份通过验证，并选择同一工作区。权限允许时，使用相同凭据的另一条连接可以选择不同的工作区。
 
-**选择如何处理修改。** 应用源码或执行事务会更新个人草稿。只有明确调用 `save_package` 或审核者接受草稿提案，才会将修改发布到共享工程包。
+**核对修订号。** 在已绑定的连接上调用 `get` 或 `sync`。即使 `sync` 返回 `document: null`，也要检查 `draft` 中的已保存版本是否更新。单独调用 `draft_status` 时，下列字段直接位于 `result` 下。
 
-- 要稍后在本机继续编辑，请用 `keep_draft`。工程必须有持久化 ID。请从原路径重新打开同一工程包，并以同一 Actor 的身份通过验证。保留的草稿仍处于未提交状态（`dirty: true`）。继续编辑后，请再次保留草稿。
-- 要发布本人的修改，请选择**文件 → 保存当前工程包**或调用 `save_package`。引擎会复核你当前的权限，并在最新共享版本上合并相互独立的修改。例如，保存时可以保留另一位 Actor 对其他轨道增益的修改。若同一音符的修改发生冲突，或工程包已被外部程序替换，整次保存都会被拒绝，你的草稿仍可访问。请比较两个版本后再试。
-- 要请他人审核，请用 `submit_draft`。贡献者（Contributor）须经审核才能发布。获授权的审核者可以接受提案，不会把自己的草稿一并发布。审核和关闭选项见[界面导览](studio.zh.md)。
-- 要重新开始，请用 `discard_draft`。这会删除你保留的草稿，清空其历史，并让你的所有连接载入最新共享版本。其他 Actor 的草稿保持不变。
+| 字段 | 含义 |
+| --- | --- |
+| `workspace`、`can_save` | 实际使用的工作区及是否有权保存工程包。 |
+| `revision`、`dirty` | 当前工作区修订号及是否有未保存的修改。编辑、撤销、审核和保存时使用此修订号。 |
+| `base_revision`、`shared_revision`、`behind` | 草稿所基于的已保存版本、最新保存版本以及草稿是否落后。 |
+
+用 `shared_snapshot` 可读取已保存的文档进行比较，无需切换视图。若草稿落后，请用工作区 `revision` 和 `preview: true` 调用 `sync_workspace`。核对 `diff` 和 `changed` 后，沿用预演时的修订号，改传 `preview: false`，将最新保存版本合入工作区并保留草稿修改。下一步操作使用返回的 `revision`。遇到冲突时，请先比较两个版本再试。
+
+**处理待保存的修改。** 应用源码或执行事务会更新工作区。只有保存或接受并发布草稿提案，才会将这些修改写入共享工程包。
+
+- 要稍后在本机继续编辑，请用 `keep_draft`。工程必须有持久化 ID。请用同一身份从原路径重新打开同一工程包，选择同一工作区。有修改的草稿在保留后仍标记为 `dirty`。继续编辑后，请再次保留草稿。
+- 要发布修改，请选择**文件 → 保存当前工程包**或调用 `save_package`。所有者默认拥有 `save`，编辑者须显式获授这项能力。引擎会复核权限、影响范围和原工程包。互不影响的修改可以合并。若同一音符的修改发生冲突，或工程包已被外部程序替换，整次保存都会被拒绝，草稿仍可访问。有改动时保存会生成 Git 提交，并保留撤销和重做记录。可以用可选字符串 `message` 填写提交说明。
+- 要请他人审核，请用 `submit_draft`。贡献者通过这种方式发布。每个提案版本固定一份文本差异。作者可更新或撤回待审草稿提案。接受前请核对具体版本。接受时不会一并发布作者后续的编辑或审核者待保存的修改。审核和关闭选项见[界面导览](studio.zh.md)。
+- 要重新开始，先确认谁在使用该工作区，再调用 `discard_draft`。此操作会丢弃待保存的修改并重新载入最新保存版本。其他工作区保留各自的草稿。
 
 ## 本机设置
 
@@ -232,24 +243,33 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `set_settings` | `language?, desktop?, backups?, settings_version?` | 设置语言（`"en"` 或 `"zh"`）、桌面偏好或备份策略。替换桌面偏好时，若新旧任一配置包含键位预设，请传入 `settings_version`。返回与 `get_settings` 相同的字段 |
 | `collect_project` | `revision, path, media_mode?, preview_id?` | 预览包含直接复制或软链接素材的文件夹，用预览 ID 确认生成。 |
 | `pack_project` | `revision, path, media_mode?, preview_id?` | 预览新建 `.veltopack`。私有桌面复制外部素材时可能先收到 `package_access`。逐项核对后用该令牌换取实际预览，再以相同输入确认预览。 |
-| `draft_status` | — | 仅限受管会话。读取 `actor_id`、`revision`、`dirty`、`base_revision`、`shared_revision`、`can_submit` 和 `isolated`。 |
+| `draft_status` | — | 仅限受管会话。直接在 `result` 中读取 `workspace`、`can_save`、`behind`、`base_revision`、`shared_revision`、`revision` 和 `dirty`。另请核对 `actor_id`、`can_submit`、`can_tag`、`can_restore` 以及可能返回的 `isolated` 标记。 |
 | `shared_snapshot` | — | 仅限受管会话。读取已提交的 `document` 及其共享版本号 `revision`。 |
-| `keep_draft` | `revision` | 仅限受管会话。在本机保留个人草稿，不发布。 |
-| `discard_draft` | `revision` | 仅限受管会话。丢弃个人草稿，以最新提交刷新视图。 |
+| `sync_workspace` | `revision, preview` | 预演或将最新保存版本合入草稿。返回 `revision`、`diff` 和 `changed`。 |
+| `keep_draft` | `revision` | 仅限受管会话。在本机保留工作区草稿，不发布。 |
+| `discard_draft` | `revision` | 仅限受管会话。丢弃工作区待保存的修改并重新载入已保存版本。 |
 | `submit_draft` | `revision, title` | 仅限受管会话。提交一份固定的文本差异供审核，取得 `proposal_id`。 |
+| `update_draft_proposal` | `revision, proposal_id, version, title` | 用当前草稿更新自己的待审提案，形成新版本。 |
+| `withdraw_draft_proposal` | `revision, proposal_id, version` | 撤回自己指定版本的待审草稿提案。 |
 | `resolve_workspace_recovery` | `revision, id, action` | 仅限经验证的受管桌面端。使用当前的 `package.recovery.id`，允许恢复时可选 `restore`，或选 `discard` 备份工作区并打开已保存的版本。 |
-| `save_package` | `revision` | 复核外部变更后，将本人获准发布的草稿（受管）或共享工作副本（直连）写回原工程包。 |
+| `save_package` | `revision, message?` | 核验原工程包并写入获准保存的工作区修改。有改动时保存会生成 Git 提交。`message` 为字符串。 |
 | `relink_media_link` | `revision, path, source` | 将托管链接修复为已授权的同内容原件。 |
-| `bind_session` | `session_id, actor, credential?` | 创建新的 Viewer 身份并绑定，或出示凭据恢复 Actor 及其当前授权。详见[协作](collaboration.zh.md)。 |
+| `bind_session` | `session_id, actor, credential?, workspace?` | 以新查看者身份加入或用 Actor 凭据认证。每条连接可选择 `"shared"` 或 `"independent"`。详见[协作](collaboration.zh.md)。 |
 | `list_participants` | — | 读取在线参与者及授权范围。 |
-| `set_participant` | `actor_id, role, tracks?, capabilities?` | 管理授权或撤权。Contributor 至少要指定一条轨道。显式传入空能力列表会移除全部能力。 |
+| `set_participant` | `actor_id, role, tracks?, capabilities?` | 替换授权或撤权。贡献者至少要指定一条轨道。编辑者须显式获授 `save` 才能直接发布。空能力列表会移除全部能力。 |
 | `follow_selection` | `follow, client_id?` | 跟随指定的在线客户端，省略目标时跟随桌面，也可恢复独立选区。 |
 | `merge_transaction` | `revision, edits, preview?, base?` | 预演取得依赖令牌。提交时沿用原编辑、原修订和令牌。 |
 | `propose_transaction` | `revision, edits, title` | 保存提案与差异，工程保持不变。 |
-| `list_proposals` | — | 查看待审提案。对 `kind: "draft"` 的提案，请读取 `diff`、`shared_revision`、`stale`、`can_accept` 和 `can_reject`。`edits` 列表为空。 |
-| `resolve_proposal` | `revision, proposal_id, accept` | 使用审核者的视图版本号。接受草稿提案时，引擎会在发布前复核双方授权、共享版本、原文和差异。拒绝不会更改工程包。 |
+| `list_proposals` | — | 对 `kind: "draft"` 的提案，请读取 `version`、`diff`、`shared_revision`、`stale`、`can_accept` 和 `can_reject`。`edits` 列表为空。`versions` 数组列出你有权查看的提案版本。 |
+| `resolve_proposal` | `revision, proposal_id, accept, version?` | 使用审核者的工作区修订号。传入审阅过的提案 `version`（64 位无符号整数，草稿提案更新后必填）。接受时会复核双方授权、已保存版本、原文和差异。拒绝不会更改工程包。 |
 | `list_changes` | — | 查看作者、事务、受影响对象、依赖关系及阻止撤销的原因。 |
-| `undo_change` | `revision, transaction_id?, actor?` | 撤销一项符合条件的事务，保留其他无关编辑。受管会话中请省略 `actor`，对本人的草稿操作。`undone` 返回被撤销的事务 ID，`history` 描述原编辑。 |
+| `undo_change` | `revision, transaction_id?, actor?` | 撤销 `list_changes` 中一项符合条件的修改。`undone` 返回被撤销的事务 ID，`history` 描述原编辑。 |
+| `list_transactions` | — | 返回 `revision` 和 `transactions`。每行包含数字 `id`、`actor_id`、`name` 和布尔值 `applied`。 |
+| `list_commits` | — | 返回 `commits`，每行包含字符串 `id`、`message`、`author`、`committer` 和标签名数组 `tags`。 |
+| `revert_transaction` | `revision, transaction_id, preview, resolutions?` | 用数字 ID 指定工作区事务，预演或应用撤回。 |
+| `revert_commit` | `revision, commit, preview, resolutions?` | 用字符串 ID 指定已保存的 Git 提交，预演或应用撤回。两种撤回操作都返回 `revision`、`diff`、`conflicts` 和 `changed`。 |
+| `set_snapshot_tag` | `name, commit` | 用提交 ID 设置具名备份标签。传入 `commit: null` 可删除标签。 |
+| `restore_snapshot` | `revision, commit, preview` | 用 Git 提交 ID 预演或恢复该版本的快照。 |
 | `realtime_status` | — | 查看设备占用及阻止休眠的原因。 |
 | `set_realtime_mode` | `mode` | 选择 `foreground`、`background`、`realtime` 或 `sleeping`。 |
 | `list_backups` | 无 | 按从新到旧的顺序列出本机各工程的快照。`backups` 中每项包含 `id`、`file`、`project_id`、`id_persisted`、`revision` 和 `created_ms`（Unix 毫秒时间戳） |
@@ -291,8 +311,8 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?, media_id?, offset_seconds?, duration_seconds?, offset_frames?, duration_frames?, gain_db?, fade_in_seconds?, fade_out_seconds?, fade_in_shape?, fade_out_shape?, reverse?, envelope?, pitch_semitones?, stretch_ratio?, warp?, warp_edit?, other_clip?, shape?` | 新增、修改、复制、删除、裁剪或切分片段。媒体片段支持滑移和交叉淡化。通过 `target_track` 跨轨移动或复制。MIDI 片段以半音为单位移调。 |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?, range?` | 在片段实例或共享音型中新增、修改、复制、删除或量化音符。切分所选音符实例。 |
 | `preview_transaction` | `revision, edits` | 校验整批修改，返回拟写入的 `source` 和 `project`，不保存 |
-| `transaction` | `revision, edits` | 整批保存，支持一次撤销 |
-| `undo`、`redo` | `revision` | 撤销或重做一步工程编辑，返回 `revision`、`status` 和 `history`。 |
+| `transaction` | `revision, edits, name?` | 整批应用为一个可撤销的步骤。可用字符串 `name` 为历史中的这一步命名。 |
+| `undo`、`redo` | `revision, transaction_id?` | 撤销或重做一步。除经验证的桌面端外，受管客户端必须指定对应的 `status.undo_id` 或 `status.redo_id`。返回 `revision`、`status` 和 `history`。 |
 | `select` | `track, clip?` | 按 ID 选择轨道，也可同时选中该轨道上的片段。省略 `clip` 会清空片段选区 |
 | `play`、`pause`、`stop` | 无 | `play` 从当前位置播放，已到工程末尾时从头播放。`pause` 暂停并保留位置。`stop` 停止并回到开头 |
 | `seek` | `beat` | 移动到从工程起点算起的绝对拍位。范围从 0 到工程总拍数，含两端，支持分数拍 |
@@ -315,7 +335,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 
 当 `get`、`sync`、`get_settings` 或 `set_settings` 的返回值包含设置时，`result.settings.language` 给出当前语言，设置文件加载成功时 `result.settings_error` 为 `null`。
 
-工程编辑、选择和播放控制会在 `result.status` 中返回会话状态。除了 `beat`、`playing`、`looping`、`loop_start`、`loop_end`、`metronome`、`master_gain`、`track`、`clip` 和 `audio_error`，还可查看 `can_undo` 和 `can_redo` 判断工程历史中是否有可撤销或重做的操作。`undo_id` 和 `redo_id` 分别表示本会话中下一步可撤销或重做的编辑创建时的修订号，栈为空时对应值为 `null`。`peaks` 表示主总线的左右声道电平，`track_peaks` 按工程中的轨道顺序列出各轨左右声道电平。`document` 含文件路径 `file`、版本 `revision`、文本 `source`、最近一次有效的解析结果 `project` 和诊断 `error`。
+工程编辑、选择和播放控制会在 `result.status` 中返回会话状态。除了 `beat`、`playing`、`looping`、`loop_start`、`loop_end`、`metronome`、`master_gain`、`track`、`clip` 和 `audio_error`，还可查看 `can_undo` 和 `can_redo` 判断工程历史中是否有可撤销或重做的操作。`undo_id` 和 `redo_id` 分别表示当前工作区下一步可撤销或重做的事务 ID，栈为空时对应值为 `null`。`peaks` 表示主总线的左右声道电平，`track_peaks` 按工程中的轨道顺序列出各轨左右声道电平。`document` 含文件路径 `file`、版本 `revision`、文本 `source`、最近一次有效的解析结果 `project` 和诊断 `error`。
 
 在启动命令中添加 `-Actions <清单路径>`，或直接给引擎传入 `--actions <清单路径>`。请先审查代码。`describe` 的 `extensions` 列出允许 MCP 使用的扩展。桌面端通过 `sync.view` 发布各窗口的焦点和选区，`cursor` 与 `catalog` 用于获取增量。MCP 桥接程序固定来源为 `mcp`，禁止提交桌面快照。完整流程和限制见[脚本与自动化](automation.zh.md)。
 
@@ -701,7 +721,7 @@ if (-not $preview.ok) { throw $preview.error }
 $preview.result.source
 ```
 
-确认预览结果后，用 `$batch | & $velto transaction -` 提交相同的请求。两种响应都包含 `revision`、`preview`、`changed`、`count` 和 `status`。预览返回当前版本号，提交改变了文本的修改只递增一次版本号。若两次调用之间文件已变化，请先获取新快照再重试。
+确认预览结果后，用 `$batch | & $velto transaction -` 提交相同的请求。两种响应都包含 `revision`、`preview`、`changed`、`count` 和 `status`。预览返回当前版本号，提交改变了文本的修改只递增一次版本号。若两次调用之间文件已变化，请先获取新快照再重试。要给这一步命名，请在 `transaction` 请求的外层加上字符串 `name`，例如 `"name":"Balance the keys phrase"`。
 
 每次请求支持 1 至 8,192 项修改。将同一片段、同一作用范围内按 ID 修改音符的操作连续排列，引擎即可一次处理。暂存过程最多执行 128 轮，累计处理的源码不超过 64 MiB，各轮展开的音符合计不超过 200 万个。
 
@@ -789,6 +809,8 @@ $preview.result.source
 引擎把 `project-<id>.velto-template` 文件存放在当前设置文件旁的 `templates` 目录中。使用不同的设置目录即可隔离模板集合。引擎不会覆盖模板。若名称或目标路径已被占用，请换一个。版本过期、模板缺失或无效、写入失败时，当前工程保持打开。模板文件包含工程文本，引擎另行复制引用的[状态资源](plugin-history.zh.md)。模板不能授予权限或启动脚本。如需初始化，请在创建后另行运行[受信任的初始化动作](automation.zh.md)。 模板不保存素材字节。含在用素材或历史保留素材的工程请用 `pack_project`。
 
 ### 自动备份与崩溃恢复
+
+引擎使用预写日志（WAL）和周期性工作区快照恢复未保存的修改，不依赖撤销历史。这些恢复记录不会生成 Git 提交。
 
 若经验证的桌面端提示恢复意外中断的工作区，请先处理该提示。工作区可能包含他人的修改。未经身份验证的客户端无法恢复。若无法核实基准版本，恢复的内容会被隔离。要保留结果，请选择**文件 → 保存副本**并指定新的 `.veltopack` 路径。各选项见[界面导览](studio.zh.md)。也可以通过独立的自动备份功能恢复副本。
 
@@ -879,17 +901,39 @@ if ($read.result.error) { throw $read.result.error }
 - **并发写入。** 所有修改都通过同一个引擎提交。最后一次核对磁盘内容与重命名是两个独立步骤。请勿让其他工具改写私有工作区。若外层文件发生变化，请保留两个版本，参照[工程包恢复](project-packages.zh.md)处理。
 - **热重载。** 引擎约每 100 毫秒检查一次私有工作副本内的源码，连续两次读取结果一致后还会复核文件。这样可以识别等长修改和文件替换。读取时去除开头的 UTF-8 BOM，写回修改后的文本时也不带 BOM。外层 `.veltopack` 是二进制归档，切勿向其中写入纯文本。
 - **出错后恢复**时，先查看 `document.error`。语法错误会更新 `source`，但 `project` 保留最近一次有效的解析结果，从未成功加载时为 `null`。可以在**源码**中修复草稿，也可以通过 `apply` 或 `replace` 将其改为有效文本。修复前，`set_tempo` 和 `set_track` 会失败。读取失败时，引擎会保留上一次读到的原文，并阻止通过接口写入工程。请先让文件恢复可读，待引擎重新加载后再获取 `source`。
-- **会话状态**保存在内存里。直连客户端共享撤销历史，最多保留 20 个先前的有效版本。受管会话为每个 Actor 分别维护历史。保存相同文本不会改变版本号和历史。引擎接受外部变更（包括读取或语法错误）后，会递增版本号并清空撤销和重做历史。重启引擎后，播放位置、选区和历史都会重置，已保存的工程改动仍在磁盘上。
+- **会话状态。** 直连客户端共用一份历史。受管会话的撤销和重做记录归工作区所有，保存工程包会保留两个栈。引擎接受工作文本的外部变更（包括读取或语法错误）后，会递增修订号并清空撤销和重做记录。重启后播放位置和选区会重置。可在[工作区历史设置](studio.zh.md)中控制历史保留量。
 
 ### 读取撤销或重做结果
 
-调用 `undo`、`redo` 或 `undo_change` 时，传入当前工程修订号 `revision`。这些操作会更新工作副本，保留桌面端的网格设置。成功后，下次编辑请使用 `result.revision`。桌面通知会说明已确认的编辑。CLI 和 MCP 客户端可在 `result.history` 中读取相同的详情。
+调用 `get`，检查 `status.can_undo` 或 `status.can_redo`。在共享工作区中，下一步可能是其他 Actor 的编辑。请传入工作区当前的 `revision`。调用 `undo` 时将 `status.undo_id` 作为 `transaction_id`，调用 `redo` 时使用 `status.redo_id`。除经验证的桌面端外，受管客户端必须传入这个 64 位无符号整数 ID。经验证的桌面端和直连会话可以省略。ID 为 `null` 表示该方向没有可用步骤。若目标变化，请刷新并核对新的步骤，再决定是否继续。
 
-- `id` 是创建原编辑时的修订号，撤销和重做时保持不变。只有重做时 `redo` 才为真。例如，撤销在修订号 8 设置的速度，可能返回 `{"id":8,"redo":false,"edit":{"operation":"set_tempo","targets":[],"tempo":132.0}}`。其中的速度描述原编辑，要了解还原后的值，请读取工程。
+工程历史操作不会修改桌面网格。成功后，下次编辑请使用 `result.revision`。桌面通知会说明已确认的编辑。CLI 和 MCP 客户端可在 `result.history` 中读取相同的详情。
+
+- `id` 标识原编辑，撤销和重做时保持不变。只有重做时 `redo` 才为真。例如，撤销 ID 为 8 的速度修改，可能返回 `{"id":8,"redo":false,"edit":{"operation":"set_tempo","targets":[],"tempo":132.0}}`。其中的速度描述原编辑，要了解还原后的值，请读取工程。
 - `edit.operation` 标识编辑类型。`edit.targets` 最多列举四个对象或参数地址。可选字段 `count` 表示批次中的命令数。混合批次可在 `operations` 中按请求顺序列出最多四种不同的操作。可选字段 `start` 和 `end` 表示位置或左闭右开区间，按从 0 开始的工程拍位计。`tempo` 表示每分钟的四分音符数。
-- `undo_change` 以 `redo: false` 描述原事务，并将反向操作记为新的工程编辑。用 `list_changes` 查看依赖关系。在[受管会话](collaboration.zh.md)中，撤销、重做和选择性撤销只作用于本人的草稿，需要 `undo` 和 `edit` 权限，当前授权范围须覆盖受影响的内容。这些操作都不会发布修改。
+- `undo_change` 以 `redo: false` 描述原事务，并将反向操作记为新的工程编辑。用 `list_changes` 查看依赖关系。在[受管会话](collaboration.zh.md)中，撤销和重做需要 `undo` 和 `edit` 权限，当前授权范围须覆盖受影响的内容。这些操作更新工作区，不会发布修改。
 
 如果清理时移除了中间快照，一步操作可能跨越多项编辑，此时 `edit.operation` 可能为 `restore_snapshot`。历史栈为空时会返回 `No history available.`。在同一修订号下，桌面端会隐藏重复提示，直到撤销或重做成功。遇到修订冲突时，请先刷新工程，核对下一步操作再重试。
+
+### 撤回单项修改或恢复已保存版本
+
+用 `{}` 调用 `list_transactions`，按 `actor_id` 和 `name` 找到已应用的步骤。若要撤回较早的一步，请将该行的 64 位无符号整数 `id` 作为 `transaction_id` 传给 `revert_transaction`。若要撤回一次 Git 提交，请用 `{}` 调用 `list_commits`，检查提交说明、作者和提交者，将该行的字符串 `id` 作为 `commit` 传给 `revert_commit`。一次提交可能包含多个 Actor 的多笔事务。
+
+1. 传入当前工作区的 `revision` 和 `preview: true`。检查 `diff`、`changed` 和 `conflicts` 中的每一项。每项包含 `id`、当前内容 `current` 和所选修改发生前的原内容 `original`。
+2. 对每个冲突，用返回的 ID 原值作为 `resolutions` 的键。值为 `"current"` 表示保留当前内容，`"original"` 表示恢复原内容，也可用 `{"manual":"replacement text"}` 手动提供替换字符串。对于 `project:source` 冲突，选择会作用于整份工程源码。此时选择 `"original"` 可能覆盖后来无关的修改。选好后再次预演，确认 `conflicts` 为空。没有冲突时可省略 `resolutions`。
+3. 确认差异符合预期后，沿用修订号、目标和处理方式，改传 `preview: false`。若修订号变化，请重新预演。撤回产生实际修改时，会在草稿中新增一笔事务，已有 Git 提交保持不变。检查草稿后再保存或送审。
+
+下列 WebSocket 消息演示如何处理一个冲突。请替换为实际修订号、事务 ID 和返回的冲突 ID，每次发送一条消息。
+
+```jsonl
+{"op":"revert_transaction","revision":19,"transaction_id":12,"preview":true}
+{"op":"revert_transaction","revision":19,"transaction_id":12,"preview":true,"resolutions":{"CONFLICT_ID":"original"}}
+{"op":"revert_transaction","revision":19,"transaction_id":12,"preview":false,"resolutions":{"CONFLICT_ID":"original"}}
+```
+
+**备份一个版本。** 在受管会话中，除了 `can_save`，还要分别核对 `can_tag` 和 `can_restore`。用 `{"name":"before-mix","commit":"COMMIT_ID"}` 调用 `set_snapshot_tag`，其中提交 ID 取自 `list_commits`。使用已有标签名会移动该标签。请检查该提交的 `tags`。要删除此标签，请显式传入 `{"name":"before-mix","commit":null}`。
+
+**恢复整个版本。** 调用 `restore_snapshot`，将所选提交 ID 作为 `commit`，同时传入当前 `revision` 和 `preview: true`。核对差异并保留待保存的工作后，改传 `preview: false`，即可替换工作区内容。若要从自动备份另存副本，请用备份 ID 和新路径调用 `recover_backup`。
 
 ### WebSocket 与 MCP
 

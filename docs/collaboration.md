@@ -2,9 +2,9 @@
 
 English | [中文](collaboration.zh.md)
 
-On Windows x64, the Manager finds sessions for your Windows account. One engine manages the published package and a private draft for each authenticated actor. The [ordinary fixed-port workflow](guide.md) keeps its own access and selection rules.
+On Windows x64, the Manager finds sessions for your Windows account. One engine manages the saved package, a shared workspace and independent drafts. The [ordinary fixed-port workflow](guide.md) keeps its own access and selection rules.
 
-In this example A changes the gain and B adjusts the pan on the same track. The desktop reviews B’s proposal. A then commits the gain while preserving the approved pan.
+Use the shared workspace to edit together and undo changes in order. To try a mix separately, choose an independent workspace. In this example A works independently on gain while B proposes a pan adjustment on the same track. A brings the approved pan into the draft before saving.
 
 ## 1. Authorize creation or choose an existing project
 
@@ -39,11 +39,11 @@ Check `result.project`, `result.session_id` and `reused: false`. Only an explici
 
 Run `list_sessions` with `{}` in each client. Match the full path in `result.sessions` and replace `SESSION` with that row's `session_id`. Keep each bridge running. It holds one socket per bound session. Include `session_id` on every routed project call, even when only one project is open.
 
-1. In A, call `bind_session` with `session_id`, a nonempty `actor` such as `Producer` and the private `credential` from creation. Check for `role: "owner"`. Opening a session alone does not bind A. For an existing project, use A's saved credential or omit it to join as a new Viewer and request access from a participant with project-wide `manage`.
+1. In A, call `bind_session` with `session_id`, a nonempty `actor` such as `Producer`, `"workspace":"independent"` and the private `credential` from creation. Check for `role: "owner"`. Opening a session alone does not bind A. For an existing project, use A's saved credential or omit it to join as a new Viewer and request access from a participant with project-wide `manage`.
 2. In B, bind without a credential. Save the newly issued credential privately. Refresh `tools/list` after binding or changing access. Use `show_session` to open or focus the desktop.
 
 ```jsonl
-{"name":"bind_session","arguments":{"session_id":"SESSION","actor":"Keys arranger"}}
+{"name":"bind_session","arguments":{"session_id":"SESSION","actor":"Keys arranger","workspace":"independent"}}
 {"name":"show_session","arguments":{"session_id":"SESSION"}}
 {"name":"list_participants","arguments":{"session_id":"SESSION"}}
 ```
@@ -53,34 +53,38 @@ Check `session_id` and the canonical `project` path in each bind reply. Match bo
 | Field | How to use it |
 | --- | --- |
 | `actor` | Display name. Names can repeat or change on reconnect. |
-| `actor_id` | Stable identity for grants, authorship and undo. Share this ID to request access. |
+| `actor_id` | Stable identity for grants and authorship. Share this ID to request access. |
 | `client_id` | Identifies one connection for following. Two connections using the same credential share the actor and grants but have different client IDs. |
 | `role`, `tracks`, `capabilities` | Current effective access. Check it again before editing. |
 | `following`, `following_client_id` | Whether the connection follows another and, if so, its target. |
 
 Without a credential, every bind creates a new Viewer and returns a random credential of 64 lowercase hexadecimal characters. Supplying one requires verification and restores the actor's **current** grant without returning the secret again. An invalid or revoked credential fails. Neither a display name nor either public ID proves identity.
 
+Choose `workspace` on each bind. Owners and Editors with direct editing rights default to `"shared"`. They can request `"independent"` even when another connection with the same credential uses `"shared"`. Contributors, Reviewers and Viewers stay isolated. Contributors publish through proposals. Check the effective `workspace` in `draft_status` after binding or a grant change. Following a selection leaves the workspace unchanged.
+
 ## 3. Grant access and follow a selection
 
-**New project claimed by A.** In A, refresh `list_participants`. Wait for `actor_id: "desktop"` to appear as a Viewer and verify B's `actor_id`. Replace `B_ACTOR_ID` below. The first call lets B work on `keys`. The second gives the desktop only the project-wide capabilities needed to review proposals and save the package. A keeps sole control of grants.
+**New project claimed by A.** In A, refresh `list_participants`. Wait for `actor_id: "desktop"` to appear as a Viewer and verify B's `actor_id`. Replace `B_ACTOR_ID` below. The first call lets B work on `keys`. The second lets the desktop review proposals and save the package. A keeps sole control of grants.
 
 ```jsonl
 {"name":"set_participant","arguments":{"session_id":"SESSION","actor_id":"B_ACTOR_ID","role":"contributor","tracks":["keys"]}}
-{"name":"set_participant","arguments":{"session_id":"SESSION","actor_id":"desktop","role":"owner","tracks":[],"capabilities":["review","edit","files"]}}
+{"name":"set_participant","arguments":{"session_id":"SESSION","actor_id":"desktop","role":"owner","tracks":[],"capabilities":["review","edit","save","files"]}}
 ```
 
-**Existing project.** Check current grants before replacing any of them. Use actual track IDs from `get`. Ask an authorized participant to give A access to edit the gain, B access to contribute on `keys` and the desktop access to review and save. A desktop with the necessary management rights can grant B access under **Settings → Sessions → Edit access → Contributor → Selected tracks**.
+**Existing project.** Check current grants before replacing any of them. Use actual track IDs from `get`. Ask an authorized participant to let A edit and save the gain, B contribute on `keys` and the desktop review and save. A desktop with the necessary management rights can grant B access under **Settings → Sessions → Edit access → Contributor → Selected tracks**.
 
 | Role | Default capabilities |
 | --- | --- |
-| `owner` | `edit`, `structure`, `propose`, `review`, `manage`, `files`, `plugins`, `devices`, `transport`, `undo` |
+| `owner` | `edit`, `save`, `structure`, `propose`, `review`, `manage`, `files`, `plugins`, `devices`, `transport`, `undo` |
 | `editor` | `edit`, `structure`, `propose`, `review`, `undo` |
 | `contributor` | `edit`, `propose`, `undo` |
 | `reviewer` | `propose`, `review` |
 | `viewer` | Read access without any of the listed capabilities. |
 | `revoked` | No project access. Existing connections lose access and the credential cannot bind while revoked. |
 
-Each grant replaces the previous one for all connections of that actor. Omit `capabilities` for the role defaults. An explicit list can only narrow them. For example, adding `"capabilities":["propose"]` to B's grant permits proposals but removes direct edits and undo. `"capabilities":[]` removes every capability. Only use the desktop's explicit list above for the new project claimed by A. Keep B's Contributor defaults. On an existing project, preserve any grants needed for review, saving and management.
+Each grant replaces the previous one for all connections of that actor. Omit `capabilities` for the defaults. An explicit list must include every capability you intend to keep. Use `[]` to remove them all. Giving B only `["propose"]` removes editing and undo. Keep B's defaults for this example.
+
+**Saving requires a separate grant.** Owners have `save` by default. For an Editor, enable **Settings → Sessions → Edit access → Save workspace** or add `save` explicitly. To keep the default Editor capabilities too, use `"capabilities":["edit","structure","propose","review","undo","save"]`. Check `can_save` before saving. Saving writes the entire workspace, including other participants' pending edits.
 
 **A Contributor needs at least one explicit track ID.** For other roles, omitting `tracks` or sending `[]` gives project-wide scope. Use unique existing track IDs to limit operations. Participants can still read the rest of the project. Direct commands and edits inside batches are checked. A shared pattern change must cover every track using it. Removing the last authorized track reduces the actor to Viewer. Recreating the track does not restore the grant.
 
@@ -100,14 +104,14 @@ Each connection starts with its own selection. In B, use A's `client_id` to foll
 
 Following another actor shows only track and clip selections that exist in the published project. Connections of the same actor can also share view details. Following grants no control over the other connection. A successful `select`, disconnection or revocation ends the corresponding follow. Self-following and cycles are rejected.
 
-## 4. Edit two private drafts
+## 4. Edit two independent drafts
 
-In each client, read `get` and check the package path and any document error. Replace each example revision with that caller’s current `result.revision`. Connections with the same credential share edits and private history. Each has its own selection. `shared_snapshot` reads the published document without replacing your draft.
+In each client, read `get` and check the package path and any document error. Check that `draft_status` reports `workspace: "independent"` in both. Replace each example revision with that caller's current `result.revision`. Use `shared_snapshot` to read the last saved version without replacing the draft. For an existing project, adapt the track and starting values to the copy you opened.
 
-In A, raise the gain on `keys` from −9 to −8 dB. Check that the package still contains −9 dB.
+In A, name the transaction and raise the gain on `keys` from −9 to −8 dB. Check that `dirty` is true and the saved version still contains −9 dB.
 
 ```jsonl
-{"name":"set_track","arguments":{"session_id":"SESSION","revision":7,"track":"keys","gain":-8}}
+{"name":"transaction","arguments":{"session_id":"SESSION","revision":7,"name":"Raise keys by 1 dB","edits":[{"op":"set_track","track":"keys","gain":-8}]}}
 {"name":"draft_status","arguments":{"session_id":"SESSION"}}
 {"name":"shared_snapshot","arguments":{"session_id":"SESSION"}}
 ```
@@ -121,31 +125,56 @@ In B, move the pan slightly right. B still sees the original gain. Use B’s lat
 
 ## 5. Review the proposed change
 
-A Contributor submits a proposal for publication. In **Proposals**, check the author, project and diff. Accept only the pan change. An authorized reviewer can also call the following operations using the reviewer's current revision and the actual proposal ID.
+B's submission captures a fixed text diff. Further edits stay in B's draft. Private media and binary changes cannot be submitted this way. To replace a pending submission, B calls `update_draft_proposal` with the current draft `revision`, `proposal_id`, the proposal's current `version` and a `title`. To withdraw it, use `withdraw_draft_proposal` with the same identifiers and omit `title`.
+
+In **Proposals**, check the author, project, version and diff. Accept only the pan change. An authorized reviewer using the API should read `list_proposals` first. Check `stale`, `can_accept` and `can_reject`. Replace the example ID and version with the ones reviewed, and use the reviewer's own workspace revision.
 
 ```jsonl
 {"name":"list_proposals","arguments":{"session_id":"SESSION"}}
-{"name":"resolve_proposal","arguments":{"session_id":"SESSION","revision":7,"proposal_id":"PROPOSAL_ID","accept":true}}
+{"name":"resolve_proposal","arguments":{"session_id":"SESSION","revision":7,"proposal_id":"PROPOSAL_ID","version":1,"accept":true}}
 ```
 
-A draft proposal freezes the reviewed text difference. Acceptance checks the shared version and both grants again, then publishes that difference. Later private edits stay private. Rejection leaves the package unchanged. Review `can_accept`, `can_reject` and `stale` before deciding. Private media and binary changes cannot be submitted as a text difference.
+A draft proposal starts at `version: 1`. Omitting `version` on `resolve_proposal` works only for that initial version. After an update, review the new diff and pass its version explicitly. Both acceptance and rejection check the version. Acceptance rechecks the saved version and both grants, then publishes only the reviewed difference. Rejection leaves the package unchanged.
 
-## 6. Commit the independent gain change
+## 6. Sync the approved pan and save the gain
 
-In A, compare `base_revision` and `shared_revision` in `draft_status`. Use the personal `revision` to commit. Read back the shared version and check for both −8 dB and pan 0.2.
+In A, check `behind`. Compare `base_revision` with `shared_revision`, the latest saved revision. If behind, preview `sync_workspace` and inspect `diff` and `changed`. To merge the saved changes while keeping A's edits, repeat with `preview: false` at the same workspace `revision`. Stop on a conflict or an unexpected diff.
 
 ```jsonl
 {"name":"draft_status","arguments":{"session_id":"SESSION"}}
-{"name":"save_package","arguments":{"session_id":"SESSION","revision":8}}
+{"name":"sync_workspace","arguments":{"session_id":"SESSION","revision":8,"preview":true}}
+{"name":"sync_workspace","arguments":{"session_id":"SESSION","revision":8,"preview":false}}
+```
+
+Check `get` for both −8 dB and pan 0.2. Confirm `can_save` in `draft_status` and use the **updated** `revision` to save. A changed save creates a Git commit with an optional `message` and preserves undo and redo. Verify the saved document and look for the message in `commits`.
+
+```jsonl
+{"name":"save_package","arguments":{"session_id":"SESSION","revision":9,"message":"Raise keys after pan review"}}
 {"name":"shared_snapshot","arguments":{"session_id":"SESSION"}}
+{"name":"list_commits","arguments":{"session_id":"SESSION"}}
 ```
 
 The engine checks the affected objects, current scope and original package before replacing it. If both actors changed the same note, or the dependencies cannot be verified, the whole commit fails. Compare the two versions before revising your draft. A failed commit retains it.
 
-## 7. Keep, discard or reconnect
+## 7. Undo in a shared workspace
 
-- **[Close the project](project-packages.md).** Apply local Source edits first. Choose commit, keep, discard or cancel. With a persistent project ID, `keep_draft` retains your draft locally for the same package and identity. `discard_draft` drops your own draft across its connections. Both take your current `revision`. Ordinary undo and redo operate on your own draft and never publish a reversal.
-- **Reconnect.** Use `unbind_session` with `session_id` to release one bridge connection. Other projects stay bound. After a disconnect, find the current session with `list_sessions` and verify the path. Bind with the saved credential and use the new `client_id`. Grants are local to the project path and identity. A temporary project ID cannot carry them across restarts. Check the project and history before retrying a write with an unknown outcome.
+When two authorized editors bind to `"shared"`, they see the same draft and transaction history. If A adjusts gain and another editor then changes pan, the next project undo targets pan for either editor. Each connection keeps its own selection. Check `list_transactions` for the name, `actor_id` and `applied` state.
+
+On a managed connection other than the verified desktop, pass the current `revision` and the exact `status.undo_id` as `transaction_id`. Read the new status before using `status.redo_id` for redo. Stop if the ID is `null` or the target changed. The numbers below illustrate one undo followed by a redo.
+
+```jsonl
+{"name":"list_transactions","arguments":{"session_id":"SESSION"}}
+{"name":"get","arguments":{"session_id":"SESSION"}}
+{"name":"undo","arguments":{"session_id":"SESSION","revision":14,"transaction_id":12}}
+{"name":"redo","arguments":{"session_id":"SESSION","revision":15,"transaction_id":12}}
+```
+
+To reverse an earlier edit while keeping later work, preview `revert_transaction` or `revert_commit` as described in the [operation guide](guide.md). Applying the reversal adds a draft transaction. Save separately to publish it.
+
+## 8. Keep, discard or reconnect
+
+- **[Close the project](project-packages.md).** Apply local Source edits first. Check the workspace before choosing commit, keep, discard or cancel. With a persistent project ID, `keep_draft` retains the draft locally. Use `discard_draft` only if everyone using that workspace can lose the pending edits. Both take the current workspace `revision`.
+- **Reconnect.** Use `unbind_session` with `session_id` to release one bridge connection. Other projects stay bound. After a disconnect, find the current session with `list_sessions` and verify the path. Bind with the saved credential, choose the same workspace and use the new `client_id`. Grants are local to the project path and identity. A temporary project ID cannot carry them across restarts. Check the project and history before retrying a write with an unknown outcome.
 - **Close for everyone.** Finish active work, close the desktop, release the clients and call `close_session` with `session_id`. On `busy` check `desktop`, `participants` and `active` in the session list. There is no force-close option.
 
 ## Other ways to connect

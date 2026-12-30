@@ -4,7 +4,7 @@ English | [中文](studio.zh.md)
 
 [Documentation](README.md) · [User guide](guide.md) · [Project home](../README.md)
 
-Follow the [quick start](../README.md) to open a copy of [Glass Tide](../assets/templates/Sketch.veltopack). In a managed session, edits go into your personal draft. **File → Save current package** commits your changes to the shared `.veltopack`. In a direct fixed-port session this saves the working copy shared by all clients. The shortcuts below assume the default key bindings.
+Follow the [quick start](../README.md) to open a copy of [Glass Tide](../assets/templates/Sketch.veltopack). In a managed session, check the active workspace before editing. In a shared workspace, other editors can see your edits before you save. **File → Save current package** can write everyone's pending changes in that workspace to the shared `.veltopack`. In a direct fixed-port session this saves the working copy shared by all clients. The shortcuts below assume the default key bindings.
 
 ## Set up the workspace
 
@@ -36,27 +36,54 @@ Drag a header to preview the new order. Clips and routing ports move with their 
 
 At low zoom, dense clips combine overlapping note marks of the same pitch in their thumbnails. Zoom in or open the piano roll to see individual notes. During playback, Arrangement and the piano roll draw the playhead between consecutive engine positions. This can put the line one update behind the position used for edits. Turn on **Reduce motion** to show the latest reported position directly.
 
-## Manage your draft and close the project
+## Manage workspace changes and close the project
 
 A dot beside the minimize button means this window has unapplied **Source** text or your working copy has unsaved changes. Hover over the dot for **Unsaved changes**. The system window title also ends in `*`.
 
 ### Keep, discard or submit a draft
 
-In a managed session, open **Settings → Collaboration → My draft**. Check **Actor ID** and compare **Draft base** with **Shared revision**. If they differ, someone has committed since you started. Use **Refresh** to check again. Apply any local Source edits with **Save project** first.
+In a managed session, open **Settings → Collaboration → My draft**. Check **Actor ID** and the workspace. Owners and Editors with direct editing rights default to the shared workspace. An independent workspace keeps a separate draft and history. A [connected client](collaboration.md) chooses its workspace when binding. Contributors work independently and submit proposals.
 
-- **Keep my draft** saves your current draft on this machine for the same Actor and package. It stays uncommitted, so the dot can remain visible.
-- **Discard my draft… → Confirm discard** drops your uncommitted changes on every connection using your Actor ID and reloads the latest shared version.
+Apply local Source edits with **Save project** first. Choose **Refresh** and compare **Draft base** with **Shared revision**. If the draft is behind, choose **Preview sync** and check the diff. **Sync workspace** merges the latest saved version while keeping your draft edits. Other workspaces' unsaved edits stay out.
+
+- **Keep my draft** retains the workspace draft locally without publishing. The dot can remain visible.
+- **Discard my draft… → Confirm discard** drops pending changes and reloads the latest saved version. Check who else is using this workspace before discarding.
 - When **Submit for review** is available, enter a single-line **Proposal title** of 1 to 256 UTF-8 bytes. The proposal shares a fixed text diff. Later edits leave it unchanged. Draft proposals cannot include private resources or changes to media references. Check **My drafts pending review** for the title, ID and any warning.
+- In **My drafts pending review**, choose **Update proposal…**, check the title and select **Confirm update** to submit your current draft as a new version. **Withdraw proposal… → Confirm withdrawal** ends review and keeps your draft.
 
-To review a submission, open **Collaboration → Proposals → Review proposal**. Check the author, shared revision and **Project diff**. **Accept proposal** publishes only the reviewed changes, leaving your own draft out. **Reject proposal** leaves the package unchanged. An authorized reviewer can still reject an outdated proposal.
+To review a submission, open **Collaboration → Proposals → Review proposal**. Check the author, proposal version, saved revision and **Project diff**. An author can update or withdraw a pending draft proposal. If the version changes, read the new diff before deciding. **Accept proposal** publishes only the reviewed changes. **Reject proposal** leaves the package unchanged. An authorized reviewer can still reject an outdated proposal.
 
 ### Close a managed project
 
 If **Close project?** reports local Source edits, choose **Review source** or **Apply to my draft** before keeping or committing. If the starting revision changed, copy your text before reloading and merging. **Discard my draft and local Source edits** drops both.
 
-Choose **Commit to project** to publish your changes, **Keep my draft** to resume privately, **Discard my draft** to abandon them or **Cancel** to stay in the editor. Wait for confirmation. **Stay open** cannot cancel a request already sent to the engine. After a conflict, check your draft before retrying. If disconnected, reconnect first.
+Choose **Commit to project** to publish the workspace changes, **Keep my draft** to resume later, **Discard my draft** to abandon the changes or **Cancel** to stay in the editor. Owners have save permission by default. Editors need an explicit `save` grant. Wait for confirmation. **Stay open** cannot cancel a request already sent to the engine. After a conflict, check your draft before retrying. If disconnected, reconnect first.
+
+### Review workspace history and Git snapshots
+
+Open **Settings → Collaboration**. Choose **Workspace history** for a single transaction or **Git snapshots** for a saved version. Check the actor and transaction name or the commit message, author and committer. A saved version can include several people's work.
+
+- **Undo or redo in order.** In **Workspace history**, check the transaction ID, participant and **Applied** or **Undone** state. **Undo latest** and **Redo next** appear on the corresponding steps. These can be someone else's edits.
+- **Save with a message.** In **Git snapshots**, enter a **Snapshot message (optional)** and choose **Save snapshot**. This saves the whole workspace to the package. When there are changes, Velto creates a Git commit and retains undo and redo.
+- **Reverse one change.** On an applied transaction or a commit, choose **Preview revert**. For each conflict, choose **Keep current**, **Use original** or **Edit manually**. A `project:source` conflict covers the whole project text. Choose **Preview resolutions** and inspect the full diff. Once no conflicts remain, **Apply revert** adds the reversal to the draft. Save separately to publish it.
+- **Mark a backup.** In **Git snapshots**, choose **Add tag…**, enter a name and choose **Create tag**. For an existing name, **Move tag here** points it at this commit. Check the target before using **Delete tag… → Confirm tag deletion**.
+- **Restore a version.** Preserve pending work first. Select the saved version and choose **Preview restore**. **Restore snapshot** replaces the current workspace contents with the selected version. To recover a separate package from an automatic backup, use **File → Recover backup**.
+
+### Set workspace history limits
+
+In **Settings → History settings**, enter limits under **Steps or commits** and **Bytes**. Leave a field blank for no limit. Enter `0` to retain no earlier entries for that limit. The fields below belong to `desktop.history`.
+
+| History | Count limit | Size limit | Defaults |
+| --- | --- | --- | --- |
+| **Undo while open** | `runtime_steps` | `runtime_bytes` | 20 steps, unlimited bytes |
+| **Undo after closing** | `persisted_steps` | `persisted_bytes` | 20 steps, unlimited bytes |
+| **Local Git history** | `git_commits` | `git_bytes` | Both unlimited |
+
+Git limits apply only to repositories without remotes. Under **History storage**, the default is **Local app data** (`storage: "local"`). **Beside the project package** (`"adjacent"`) and **Custom folder** (`"custom"`) require authorization. For a custom folder, enter an absolute local path in `directory`. Choose **Apply history settings** and reopen the workspace. See the [operation guide](guide.md) for API access.
 
 ### Recover an interrupted workspace
+
+Velto records unsaved workspace edits in a write-ahead log (WAL) and takes periodic snapshots. Draft recovery is independent of the undo limits. For example, setting `persisted_steps` to `0` still allows draft recovery. Check the recovered contents before saving.
 
 Only the verified desktop can respond to the **Recover an earlier workspace?** prompt. The workspace may include other people's changes. **Restore to my draft** leaves the saved package untouched. If Velto cannot verify the original package version, the recovered draft is isolated. You cannot commit it to the original or submit it for review. Choose **File → Save copy** and a new package path to save it as a project.
 
@@ -109,7 +136,7 @@ The desktop keeps up to 20 grid and snap changes locally. These steps leave the 
 4. Press **2** for Draw. In **Piano roll** (F2), click an empty cell to insert a note, or drag across cells to choose its length. Drag a note to move it and drag its right edge to change its length. In the velocity lane, drag from empty space to enclose the tips of several stems. Drag one of those stems vertically to adjust the group. Release to commit one undo step.
    Drag the top edge of **Velocity** to resize the lane. Double-click the edge to restore automatic sizing. Click the **Velocity** label to collapse the lane or reopen it at its previous height. If the label is missing, make the panel taller and check **Settings → Appearance → Sizing**.
 5. Press **1** for Select. Drag a rectangle through several notes, Shift-click to toggle individual notes, or double-click a piano key to select all notes of that pitch with the default mouse bindings. **Q** quantizes selected starts to the current grid. With no notes selected it quantizes the entire clip. **3** selects Erase.
-6. With the default bindings, **Ctrl+Z** undoes a change and **Ctrl+Shift+Z** or **Ctrl+Y** redoes it. You can rebind or remove either redo shortcut independently. Existing saved bindings stay unchanged. A drag previews locally and commits once on release. In a direct session any connected client can undo the last project edit. In a managed session undo and redo affect only your draft, within your current permissions. Neither publishes changes.
+6. With the default bindings, **Ctrl+Z** undoes a change and **Ctrl+Shift+Z** or **Ctrl+Y** redoes it. You can rebind or remove either redo shortcut independently. Existing saved bindings stay unchanged. A drag previews locally and commits once on release. In a direct session any connected client can undo the last project edit. In a managed session undo and redo follow workspace order within your current permissions. If another editor changed pan after you moved a note in the shared workspace, the next project undo reverses the pan adjustment. Save separately to publish the result.
 
 **Check what changed.** After a project undo or redo, the notification and **Messages** describe the confirmed edit, including targets or beats when available. When you undo or redo a local grid or snap change, the message shows the old and new values once the saved settings match. If saving fails, Velto restores the saved grid and clears those local steps. Repeated empty-history errors appear once per revision until a successful undo or redo resets the warning.
 
@@ -162,7 +189,7 @@ In **Source → Raw source**, hover over a keyword to see its syntax or over an 
 
 After you pause typing, click the first reported error to select its location. For drafts over 256 KiB, highlighting, hover help, completion and live diagnostics pause. Use **Validate** to check the draft manually. Set colors for keywords, identifiers, numbers and pitches, quoted text and comments in **Settings → Appearance → Source syntax**.
 
-**Save project** applies the text at its starting revision. In a managed session this updates your personal draft. Use **File → Save current package** to publish it. If the revision changed, copy your edits before discarding the local text and merging into the new version.
+**Save project** applies the text at its starting revision. In a managed session this updates the active workspace. Other participants sharing that workspace can now see the edit. With save permission, use **File → Save current package** to publish. If the revision changed, copy your edits before discarding the local text and merging into the new version.
 
 ## Add or replace an instrument or effect
 

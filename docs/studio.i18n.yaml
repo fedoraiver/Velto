@@ -1,21 +1,27 @@
 /studio-tour:
-  en: 830c51932cde21eb
-  zh: 6a636e59b6e3a8fe
+  en: 399b4e713dde874d
+  zh: 71d0737470bac8f5
 /studio-tour/set-up-the-workspace:
   en: a13edec4fd688fb6
   zh: 429c78b6d5abd950
-/studio-tour/manage-your-draft-and-close-the-project:
-  en: f2b7ba9908052146
-  zh: ada9419bc43a097c
-/studio-tour/manage-your-draft-and-close-the-project/keep-discard-or-submit-a-draft:
-  en: b51a5722e555d3c6
-  zh: 6b355664b77c94c0
-/studio-tour/manage-your-draft-and-close-the-project/close-a-managed-project:
-  en: ad0d49decf327d3f
-  zh: 7cdcc52167f913de
-/studio-tour/manage-your-draft-and-close-the-project/recover-an-interrupted-workspace:
-  en: 26e4bfd351bf1ff7
-  zh: 00f8a4cb1d2747dd
+/studio-tour/manage-workspace-changes-and-close-the-project:
+  en: 6655ad0701cee0be
+  zh: 21b9e40866a16531
+/studio-tour/manage-workspace-changes-and-close-the-project/keep-discard-or-submit-a-draft:
+  en: 52416db974a71deb
+  zh: 66569046a9c20cdb
+/studio-tour/manage-workspace-changes-and-close-the-project/close-a-managed-project:
+  en: 45b36649cd133303
+  zh: 007558f69d0b43ab
+/studio-tour/manage-workspace-changes-and-close-the-project/review-workspace-history-and-git-snapshots:
+  en: aa0b11224a498e0b
+  zh: bb72fd2c3d54a01b
+/studio-tour/manage-workspace-changes-and-close-the-project/set-workspace-history-limits:
+  en: 700d3615f527eccd
+  zh: 37ed66fb0dcfc01b
+/studio-tour/manage-workspace-changes-and-close-the-project/recover-an-interrupted-workspace:
+  en: 316c895cdf51acba
+  zh: 1d66fad9d069fbe1
 /studio-tour/build-a-panel:
   en: 03262e291a18b695
   zh: 6d2815fe1c90fba5
@@ -26,14 +32,14 @@
   en: 4f369fe34686e879
   zh: 7f0b85d5cbe9a0d5
 /studio-tour/edit-a-clip-and-play-it-back:
-  en: 2884432da2d6b427
-  zh: 8cee3cde44f0f097
+  en: 6e0b3e3216230f4b
+  zh: 1d78904e657f0177
 /studio-tour/arrange-sequence-and-mix:
   en: 46fec6c18043115e
   zh: bb320426df5cd9a6
 /studio-tour/arrange-sequence-and-mix/edit-a-source-draft:
-  en: 77cf4da13dd3c1ef
-  zh: 68d337e6499313b7
+  en: ee3bd332a15b2d7e
+  zh: da013c5cc166694e
 /studio-tour/add-or-replace-an-instrument-or-effect:
   en: 210d822d2573a1f6
   zh: 9a56073972cafbbd

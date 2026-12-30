@@ -65,18 +65,29 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 In the **Code** layout, open **Source → Raw source**. Edit `tempo` and choose **Save project** to apply the draft to the working copy. Check `result.document.project.tempo` in a fresh `get`, then choose **File → Save current package** or send `save_package` with the latest revision. `result.document.file` identifies the binary package. Never save plain text to that path.
 
-## Personal drafts in managed sessions
+## Workspaces in managed sessions
 
-In a [managed session](collaboration.md), the desktop and each authenticated Actor edit private drafts of the same package. Connections bound to the same Actor share a draft and its undo history, but can select different objects. A matching display name gives no access to a previous draft. In a direct fixed-port session, all clients still share one working copy, selection and undo history.
+Choose `workspace` on each `bind_session` call in a [managed session](collaboration.md). Owners and Editors who can edit directly default to `"shared"` and can opt into `"independent"`. Contributors, Reviewers and Viewers stay isolated. A display name grants no access. In a direct fixed-port session, all clients share a working copy, selection and undo history.
 
-**Check which version you are editing.** Read `get` or `sync` on your bound connection. Use its `result.revision` for edits, undo, draft operations, saving and review. This revision identifies your view. Compare `result.draft.base_revision` (the shared version your draft started from) with `result.draft.shared_revision` (the latest commit). A clean view follows new commits on refresh. A draft with changes stays private. Even when `sync` returns `document: null` for an unchanged view, check `draft` for a new shared revision. Read `shared_snapshot` to compare the published document without switching views.
+- **Shared workspace.** Participants see the same pending edits and use the same undo and redo stacks, even across Actors. Each connection has its own selection. Saving can publish the whole workspace's changes.
+- **Independent workspace.** Edits and history stay separate from the shared workspace. To resume, authenticate as the same Actor and choose the same workspace. Another connection using that credential can choose a different workspace if authorized.
 
-**Decide what to do with your edits.** Applying Source text or a transaction updates your draft. Only an explicit `save_package` or acceptance of a draft proposal publishes changes to the shared package.
+**Check your revision.** Use `get` or `sync` on the bound connection. Even when `sync` returns `document: null`, check `draft` for a new saved revision. A separate `draft_status` request returns these fields directly under `result`.
 
-- To resume later on this machine, use `keep_draft`. Velto needs a persistent project ID. Reopen the same package at the same path and authenticate as the same Actor. The retained draft remains uncommitted (`dirty: true`). Keep it again after further edits.
-- To publish your own changes, choose **File → Save current package** or call `save_package`. The engine rechecks your current permissions and merges independent edits against the latest shared version. For example, another Actor's gain edit on a different track can survive your save. A conflicting edit to the same note or an externally replaced package blocks the whole save and leaves your draft available. Compare both versions before retrying.
-- To request review, use `submit_draft`. Contributors need this route to publish. An authorized reviewer can accept the submitted changes without including their own draft. See the [studio tour](studio.md) for review and close options.
-- To start over, use `discard_draft`. This removes your retained draft, clears its history and loads the latest shared version across your connections. Other Actors keep their drafts.
+| Field | Meaning |
+| --- | --- |
+| `workspace`, `can_save` | Effective workspace and whether you can save the package. |
+| `revision`, `dirty` | Current workspace revision and whether there are unsaved changes. Use this revision for edits, undo, review and saves. |
+| `base_revision`, `shared_revision`, `behind` | Saved revision the draft is based on, latest saved revision and whether the draft has fallen behind. |
+
+Read `shared_snapshot` to compare the saved document without switching views. If behind, call `sync_workspace` with the workspace `revision` and `preview: true`. Check `diff` and `changed`. Repeat with `preview: false` at the reviewed revision to merge the latest saved version while preserving draft edits. Use the returned `revision` for the next operation. On conflict, inspect both versions before retrying.
+
+**Choose what happens to pending edits.** Applying Source text or a transaction changes the workspace. Only a save or publication of an accepted draft proposal writes those edits to the shared package.
+
+- To resume later on this machine, use `keep_draft`. Velto needs a persistent project ID. Reopen the same package at the same path under the same identity and workspace. A retained draft with edits stays `dirty`. Keep it again after further edits.
+- To publish, choose **File → Save current package** or call `save_package`. Owners have `save` by default. Editors need an explicit grant. The engine rechecks permissions, the affected scope and the original package. Independent changes can merge. Conflicting edits to the same note or an external package replacement block the entire save and leave the draft available. A save with changes creates a Git commit and preserves both undo and redo. Supply an optional string `message` to describe the commit.
+- To request review, use `submit_draft`. Contributors publish this way. Each proposal version freezes one text diff. The author can update or withdraw a pending draft proposal. Review the exact version before accepting it. Acceptance excludes later edits and the reviewer's pending changes. See the [studio tour](studio.md) for review and close options.
+- To start over, check who uses the workspace before calling `discard_draft`. It drops pending changes and reloads the latest saved version. Other workspaces keep their drafts.
 
 ## Local settings
 
@@ -232,24 +243,33 @@ Read `result.tools` from `describe` for the current catalog, English description
 | `set_settings` | `language?, desktop?, backups?, settings_version?` | Set the language (`"en"` or `"zh"`), desktop preferences or backup policy. Include `settings_version` when replacing a desktop that contains or already has saved keymaps. Returns the same fields as `get_settings`. |
 | `collect_project` | `revision, path, media_mode?, preview_id?` | Preview a folder with copied or linked media. Repeat with the preview ID to publish it. |
 | `pack_project` | `revision, path, media_mode?, preview_id?` | Preview a new `.veltopack`. A private desktop copying external media may first receive `package_access`. Review each file and exchange that token for the actual preview. Confirm the preview with identical inputs. |
-| `draft_status` | — | Managed only. Read `actor_id`, `revision`, `dirty`, `base_revision`, `shared_revision`, `can_submit` and `isolated`. |
+| `draft_status` | — | Managed only. Read `workspace`, `can_save`, `behind`, `base_revision`, `shared_revision`, `revision` and `dirty` directly in `result`. Check `actor_id`, `can_submit`, `can_tag`, `can_restore` and any `isolated` flag. |
 | `shared_snapshot` | — | Managed only. Read the committed `document` and its shared `revision`. |
-| `keep_draft` | `revision` | Managed only. Retain your draft locally without publishing. |
-| `discard_draft` | `revision` | Managed only. Drop your draft and refresh your view from the latest commit. |
+| `sync_workspace` | `revision, preview` | Preview or merge the latest saved version into the draft. Returns `revision`, `diff` and `changed`. |
+| `keep_draft` | `revision` | Managed only. Retain the workspace draft locally without publishing. |
+| `discard_draft` | `revision` | Managed only. Discard pending workspace changes and reload the saved version. |
 | `submit_draft` | `revision, title` | Managed only. Submit a fixed text diff for review and receive a `proposal_id`. |
+| `update_draft_proposal` | `revision, proposal_id, version, title` | Replace your pending proposal with a new version from the current draft. |
+| `withdraw_draft_proposal` | `revision, proposal_id, version` | Withdraw the specified version of your pending draft proposal. |
 | `resolve_workspace_recovery` | `revision, id, action` | Verified managed desktop only. Use the current `package.recovery.id` and `restore` when allowed, or `discard` to back up the workspace and open the saved version. |
-| `save_package` | `revision` | Check for external changes and write your authorized draft (managed) or the shared working copy (direct) to the original package. |
+| `save_package` | `revision, message?` | Check the original package and write the authorized workspace changes. A changed save creates a Git commit. `message` is a string. |
 | `relink_media_link` | `revision, path, source` | Repair a managed link to an authorized original with the same bytes. |
-| `bind_session` | `session_id, actor, credential?` | Bind as a new Viewer or present a credential to resume an Actor with current grants. See [collaboration](collaboration.md). |
+| `bind_session` | `session_id, actor, credential?, workspace?` | Join as a new Viewer or authenticate with an Actor credential. Choose `"shared"` or `"independent"` per connection. See [collaboration](collaboration.md). |
 | `list_participants` | — | Read connected participants and their grants. |
-| `set_participant` | `actor_id, role, tracks?, capabilities?` | Manage a grant or revoke access. A Contributor must have at least one track. An explicit empty capability list removes all capabilities. |
+| `set_participant` | `actor_id, role, tracks?, capabilities?` | Replace a grant or revoke access. Contributors require at least one track. Editors need an explicit `save` grant to publish directly. An empty capability list removes all capabilities. |
 | `follow_selection` | `follow, client_id?` | Follow a connected client, defaulting to the desktop, or return to an independent selection. |
 | `merge_transaction` | `revision, edits, preview?, base?` | Preview for a dependency token. Commit the same edits and original revision with that token. |
 | `propose_transaction` | `revision, edits, title` | Save a proposed change and its diff without editing the project. |
-| `list_proposals` | — | Inspect pending proposals. For `kind: "draft"`, read `diff`, `shared_revision`, `stale`, `can_accept` and `can_reject`. The `edits` list is empty. |
-| `resolve_proposal` | `revision, proposal_id, accept` | Use the reviewer's view revision. Accepting a draft rechecks both grants, the shared revision, source and diff before publication. Rejection leaves the package unchanged. |
+| `list_proposals` | — | For `kind: "draft"`, read `version`, `diff`, `shared_revision`, `stale`, `can_accept` and `can_reject`. The `edits` list is empty. The `versions` array shows the revisions of the proposal you may inspect. |
+| `resolve_proposal` | `revision, proposal_id, accept, version?` | Use the reviewer's workspace revision. Pass the reviewed proposal `version` (unsigned 64-bit integer, required after the first draft version). Acceptance rechecks both grants, the saved revision, source and diff. Rejection leaves the package unchanged. |
 | `list_changes` | — | Inspect authors, transactions, affected objects, dependencies and reasons that prevent undo. |
-| `undo_change` | `revision, transaction_id?, actor?` | Reverse one eligible transaction while preserving unrelated edits. In managed sessions omit `actor` to target your own draft. Returns its transaction ID in `undone` and the original edit in `history`. |
+| `undo_change` | `revision, transaction_id?, actor?` | Reverse one eligible change from `list_changes`. Returns its transaction ID in `undone` and the original edit in `history`. |
+| `list_transactions` | — | Returns `revision` and `transactions`. Each row has a numeric `id`, `actor_id`, `name` and a Boolean `applied`. |
+| `list_commits` | — | Returns `commits` with a string `id`, `message`, `author`, `committer` and an array of tag names in `tags`. |
+| `revert_transaction` | `revision, transaction_id, preview, resolutions?` | Preview or apply a reversal of a workspace transaction by numeric ID. |
+| `revert_commit` | `revision, commit, preview, resolutions?` | Preview or apply a reversal of a saved Git commit by string ID. Both reversal operations return `revision`, `diff`, `conflicts` and `changed`. |
+| `set_snapshot_tag` | `name, commit` | Set a named backup tag to a commit ID. Use `commit: null` to delete the tag. |
+| `restore_snapshot` | `revision, commit, preview` | Preview or restore the snapshot at a Git commit ID. |
 | `realtime_status` | — | Inspect device ownership and sleep blockers. |
 | `set_realtime_mode` | `mode` | Select `foreground`, `background`, `realtime` or `sleeping`. |
 | `list_backups` | None | List local snapshots across projects, newest first. Each entry in `backups` has `id`, `file`, `project_id`, `id_persisted`, `revision` and `created_ms` (Unix milliseconds). |
@@ -291,8 +311,8 @@ Read `result.tools` from `describe` for the current catalog, English description
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?, media_id?, offset_seconds?, duration_seconds?, offset_frames?, duration_frames?, gain_db?, fade_in_seconds?, fade_out_seconds?, fade_in_shape?, fade_out_shape?, reverse?, envelope?, pitch_semitones?, stretch_ratio?, warp?, warp_edit?, other_clip?, shape?` | Add, update, duplicate, delete, trim or split a clip. Slip or crossfade media. Move or copy across tracks with `target_track`. Transpose MIDI clips in semitones. |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?, range?` | Add, update, duplicate, delete or quantize notes in a placement or shared pattern. Split selected note instances. |
 | `preview_transaction` | `revision, edits` | Validate a batch and return its proposed `source` and `project` without saving. |
-| `transaction` | `revision, edits` | Apply the whole batch as one undoable edit. |
-| `undo`, `redo` | `revision` | Reverse or reapply one project edit. Return `revision`, `status` and `history`. |
+| `transaction` | `revision, edits, name?` | Apply the batch as one undoable edit. The optional string `name` identifies the step in history. |
+| `undo`, `redo` | `revision, transaction_id?` | Reverse or reapply one step. Managed clients other than the verified desktop must specify the matching `status.undo_id` or `status.redo_id`. Returns `revision`, `status` and `history`. |
 | `select` | `track, clip?` | Selects a track and optionally a clip on it by ID. Omitting `clip` clears the clip selection. |
 | `play`, `pause`, `stop` | None | `play` starts at the current position or restarts from the beginning if the playhead is at the end. `pause` holds the position. `stop` stops playback and returns to the start. |
 | `seek` | `beat` | Moves to an absolute beat offset from 0 through the project length in beats, inclusive. Fractional beats are allowed. |
@@ -315,7 +335,7 @@ Read `result.tools` from `describe` for the current catalog, English description
 
 When `get`, `sync`, `get_settings` or `set_settings` includes settings, `result.settings.language` is the current language and `result.settings_error` is `null` when the settings file loaded successfully.
 
-Project edits, selections and playback commands include session state in `result.status`. Alongside `beat`, `playing`, `looping`, `loop_start`, `loop_end`, `metronome`, `master_gain`, `track`, `clip` and `audio_error`, check `can_undo` and `can_redo` for project history. `undo_id` and `redo_id` give the creation revision of the next step on each stack in this session, or `null` for an empty stack. Stereo levels appear in `peaks` for the master and `track_peaks` in project track order. The `document` object contains the file path in `file`, the `revision`, the text in `source`, the last valid project in `project`, and any diagnostic in `error`.
+Project edits, selections and playback commands include session state in `result.status`. Alongside `beat`, `playing`, `looping`, `loop_start`, `loop_end`, `metronome`, `master_gain`, `track`, `clip` and `audio_error`, check `can_undo` and `can_redo` for project history. `undo_id` and `redo_id` give the transaction IDs of the next steps in the current workspace, or `null` for an empty stack. Stereo levels appear in `peaks` for the master and `track_peaks` in project track order. The `document` object contains the file path in `file`, the `revision`, the text in `source`, the last valid project in `project`, and any diagnostic in `error`.
 
 Add `-Actions <manifest>` to the launcher or pass `--actions <manifest>` directly to the engine after reviewing the code. The `extensions` field of `describe` lists approved MCP tools. The desktop publishes focus and selection for each window via `sync.view` and requests changes using `cursor` and `catalog`. The MCP bridge sets the origin to `mcp` and rejects desktop snapshots. See [Automation](automation.md) for examples and limits.
 
@@ -701,7 +721,7 @@ if (-not $preview.ok) { throw $preview.error }
 $preview.result.source
 ```
 
-To accept the preview, send the same request with `$batch | & $velto transaction -`. Both responses include `revision`, `preview`, `changed`, `count`, and `status`. Preview reports the current revision. Committing changed text advances it once. If the file changes between calls, fetch a new snapshot before retrying.
+To accept the preview, send the same request with `$batch | & $velto transaction -`. Both responses include `revision`, `preview`, `changed`, `count`, and `status`. Preview reports the current revision. Committing changed text advances it once. If the file changes between calls, fetch a new snapshot before retrying. To label the step, add a string `name` to the outer `transaction` request, for example `"name":"Balance the keys phrase"`.
 
 A request accepts 1–8,192 edits. Group consecutive ID-based updates by clip and scope so the engine can apply them in one pass. Staging is limited to 128 passes, 64 MiB of cumulative source text, and two million expanded notes across passes.
 
@@ -789,6 +809,8 @@ After building the CLI and engine, run `python tools/collect_project_tests.py` t
 The engine stores `project-<id>.velto-template` files in the `templates` directory beside the active settings file. Choose another settings directory for a separate collection. The engine never overwrites a template. If a name or destination is taken, choose another. A stale revision, a missing or invalid template, or a failed write leaves the current project open. Template files contain project text. The engine copies referenced [state resources](plugin-history.md) separately. Templates cannot grant permissions or launch scripts. Run any [trusted initialization action](automation.md) separately after creation. Templates do not store media bytes. Use `pack_project` for projects with current or retained media.
 
 ### Automatic backups and crash recovery
+
+The engine uses a write-ahead log (WAL) and periodic workspace snapshots to recover unsaved edits independently of the undo history. These recovery records do not create Git commits.
 
 If the verified desktop offers recovery of an interrupted workspace, resolve it first. It may contain other people's changes. Unauthenticated clients cannot restore it. With no verifiable base, recovery is isolated. To keep the result, use **File → Save copy** with a new `.veltopack` path. The [studio tour](studio.md) explains the choices. Automatic backups are a separate way to recover a copy.
 
@@ -879,17 +901,39 @@ if ($read.result.error) { throw $read.result.error }
 - **Concurrent writes.** Submit all edits to the same engine. The last disk check and the rename are separate operations. Keep other tools out of the private workspace. If the outer package changes, preserve both versions and follow [package recovery](project-packages.md).
 - **Hot reload.** The engine watches the private working text about every 100 ms. After two matching reads it checks the file again. This can detect same-size changes and replacements. It removes a leading UTF-8 BOM on read and writes changed text without a BOM. The outer `.veltopack` is a binary archive. Never write plain text to it.
 - **Recovery.** Check `document.error`. A syntax error updates `source` but keeps the last valid `project`, or `null` if none has loaded. Repair the draft in **Source** or use `apply` or `replace` to produce valid source. Until then, `set_tempo` and `set_track` fail. A read error leaves the previous source in place and blocks all project writes through the API. Restore a readable file, wait for reload, then fetch `source` again.
-- **Session state.** Direct clients share an in-memory undo history of up to 20 previous valid versions. Managed sessions keep separate history for each Actor. Saving identical text leaves the revision and history unchanged. An accepted external change, including a read or syntax error, advances the revision and clears undo and redo. Restarting the engine resets the playhead, selection, and history. Saved project edits remain on disk.
+- **Session state.** Direct clients share one history. In managed sessions undo and redo belong to the workspace. Saving the package preserves both stacks. An accepted external change to the working text, including a read or syntax error, advances the revision and clears undo and redo. The playhead and selection reset on restart. The [workspace history settings](studio.md) control how much history to retain.
 
 ### Read an undo or redo result
 
-Send `undo`, `redo` or `undo_change` with the current project `revision`. These operations update the working copy and leave the desktop grid alone. On success, use `result.revision` for the next edit. The desktop notification describes the confirmed edit. CLI and MCP clients can read the same details in `result.history`.
+Read `get` and check `status.can_undo` or `status.can_redo`. In a shared workspace, the next step can belong to another Actor. Send the current workspace `revision`. For `undo`, pass `status.undo_id` as `transaction_id`. For `redo`, use `status.redo_id`. This unsigned 64-bit ID is required for managed clients other than the verified desktop. The verified desktop and direct sessions may omit it. If the ID is `null`, there is no step in that direction. If the target changes, refresh and check the new step before deciding whether to continue.
 
-- `id` is the original edit’s creation revision. Undo and redo keep this ID. `redo` is true only for a redo. For example, undoing a tempo change made at revision 8 can return `{"id":8,"redo":false,"edit":{"operation":"set_tempo","targets":[],"tempo":132.0}}`. The tempo describes the original change. Read the project for the restored value.
+Project history leaves the desktop grid alone. On success, use `result.revision` for the next edit. The desktop notification describes the confirmed edit. CLI and MCP clients can read the same details in `result.history`.
+
+- `id` identifies the original edit. Undo and redo keep this ID. `redo` is true only for a redo. For example, undoing a tempo change with ID 8 can return `{"id":8,"redo":false,"edit":{"operation":"set_tempo","targets":[],"tempo":132.0}}`. The tempo describes the original change. Read the project for the restored value.
 - `edit.operation` identifies the edit. `edit.targets` samples up to four object or parameter addresses. Optional `count` counts commands in a batch. A mixed batch can list up to four distinct `operations` in request order. Optional `start` and `end` describe a position or half-open interval in zero-based project beats. `tempo` is in quarter notes per minute.
-- `undo_change` describes the original transaction with `redo: false` and records the inverse as a new project edit. Use `list_changes` to check dependencies. In [managed sessions](collaboration.md), undo, redo and selective undo operate on your own draft and require `undo`, `edit` and current access to the affected scope. None publishes a change.
+- `undo_change` describes the original transaction with `redo: false` and records the inverse as a new project edit. Use `list_changes` to check dependencies. In [managed sessions](collaboration.md), undo and redo require `undo`, `edit` and current access to the affected scope. They update the workspace without publishing.
 
 If a purge removed an intermediate snapshot, `edit.operation` can be `restore_snapshot` because the step spans several edits. An empty stack returns `No history available.` The desktop suppresses repeats at the same revision until an undo or redo succeeds. On a revision conflict, refresh the project and check the next step before retrying.
+
+### Reverse one change or restore a saved version
+
+Use `list_transactions` with `{}` to find an applied step by `actor_id` and `name`. For an earlier step, pass its unsigned 64-bit `id` to `revert_transaction` as `transaction_id`. To reverse one Git commit instead, send `list_commits` with `{}`, check the message, author and committer, and pass its string `id` as `commit` to `revert_commit`. A commit can contain several transactions by different Actors.
+
+1. Send `preview: true` with the current workspace `revision`. Inspect `diff`, `changed` and every entry in `conflicts`. Each entry has an `id`, the `current` content and the `original` content from before the selected change.
+2. For each conflict, use its exact ID as a key in `resolutions`. Choose `"current"` to keep the current content, `"original"` to reinstate the original, or `{"manual":"replacement text"}` to supply a string. For `project:source`, the choice covers the entire source file. Choosing `"original"` here can replace unrelated later edits. Preview the choices again and check that `conflicts` is empty. Omit `resolutions` if there are no conflicts.
+3. When the diff is correct, repeat with the same revision, target and choices and `preview: false`. If the revision changed, preview again. A reversal that changes content creates one new draft transaction. Existing Git commits stay intact. Review the draft before saving or submitting it.
+
+For example, these WebSocket messages show how to resolve one conflict. Substitute the actual revision, transaction ID and returned conflict ID. Send one message at a time.
+
+```jsonl
+{"op":"revert_transaction","revision":19,"transaction_id":12,"preview":true}
+{"op":"revert_transaction","revision":19,"transaction_id":12,"preview":true,"resolutions":{"CONFLICT_ID":"original"}}
+{"op":"revert_transaction","revision":19,"transaction_id":12,"preview":false,"resolutions":{"CONFLICT_ID":"original"}}
+```
+
+**Back up a version.** In a managed session, check `can_tag` and `can_restore` separately from `can_save`. Call `set_snapshot_tag` with `{"name":"before-mix","commit":"COMMIT_ID"}`, substituting a commit ID from `list_commits`. Reusing a tag name moves it. Check `tags` on the commit. To remove the tag, explicitly send `{"name":"before-mix","commit":null}`.
+
+**Restore a whole version.** For `restore_snapshot`, pass the selected commit ID as `commit` with the current `revision` and `preview: true`. Check the diff and preserve pending work before repeating with `preview: false` to replace the workspace contents. For a separate copy from an automatic backup, use `recover_backup` with a backup ID and a new path.
 
 ### WebSocket and MCP
 
