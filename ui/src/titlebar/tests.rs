@@ -28,6 +28,22 @@ fn control(ctx: &Context, key: &str) -> Option<Response> {
 }
 
 fn frame(ctx: &Context, studio: &mut Studio, events: Vec<Event>, maximized: bool) -> FullOutput {
+    let size = if maximized {
+        vec2(1360., 850.)
+    } else {
+        vec2(1024., 690.)
+    };
+    frame_at(ctx, studio, events, maximized, size, 1.)
+}
+
+fn frame_at(
+    ctx: &Context,
+    studio: &mut Studio,
+    events: Vec<Event>,
+    maximized: bool,
+    size: Vec2,
+    dpi: f32,
+) -> FullOutput {
     let doc = Document {
         file: "Project.veltopack".into(),
         source: String::new(),
@@ -35,22 +51,15 @@ fn frame(ctx: &Context, studio: &mut Studio, events: Vec<Event>, maximized: bool
         error: None,
         revision: 1,
     };
-    let size = if maximized {
-        vec2(1360., 850.)
-    } else {
-        vec2(1024., 690.)
-    };
     let mut input = RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
         focused: true,
         events,
         ..Default::default()
     };
-    input
-        .viewports
-        .entry(ViewportId::ROOT)
-        .or_default()
-        .maximized = Some(maximized);
+    let viewport = input.viewports.entry(ViewportId::ROOT).or_default();
+    viewport.maximized = Some(maximized);
+    viewport.native_pixels_per_point = Some(dpi);
     let mut out = ctx.run_ui(input, |ui| {
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(size.x, 32.));
         let mut bar = ui.new_child(
@@ -137,7 +146,7 @@ fn narrow_and_wide_layouts_reserve_the_caption_and_resize_edges() {
                         Layout::left_to_right(Align::Center),
                     );
                     let menus = Geometry::menu_width(&bar, &theme, zh, true);
-                    let g = Geometry::new(
+                    let mut g = Geometry::new(
                         &bar,
                         &theme,
                         &prefs,
@@ -146,10 +155,15 @@ fn narrow_and_wide_layouts_reserve_the_caption_and_resize_edges() {
                         Some(menus),
                         Some("Build mismatch"),
                     );
+                    let slot = g.reserve_unsaved(left);
+                    assert_eq!(slot.width(), 20.);
+                    assert_eq!(slot.right(), g.minimize.left());
+                    assert!(g.settings.right() <= slot.left());
                     let caption = g.caption(rect.center().x, 10_000.);
                     assert!(caption.width() > 20.);
                     for r in [
-                        g.logo, g.warning, g.menus, g.settings, g.minimize, g.maximize, g.close,
+                        g.logo, g.warning, g.menus, g.settings, slot, g.minimize, g.maximize,
+                        g.close,
                     ] {
                         assert!(r.is_positive() && rect.contains_rect(r) && r.top() >= 4.);
                         assert!(r.right() <= caption.left() || r.left() >= caption.right());
@@ -181,6 +195,118 @@ fn desktop_discovery_prefix_survives_unsaved_edits() {
     assert_eq!(caption.window_title(), "Velto · Project");
     caption.dirty = true;
     assert_eq!(caption.window_title(), "Velto · Project *");
+}
+
+fn has_unsaved_dot(out: &FullOutput, zh: bool) -> bool {
+    let label = tr(zh, "Unsaved changes");
+    out.platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .any(|(_, node)| {
+            node.role() == accesskit::Role::Image
+                && node.label() == Some(label.as_str())
+                && !node.supports_action(accesskit::Action::Click)
+        })
+}
+
+#[test]
+fn unsaved_dot_tracks_only_the_callers_package_and_source() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let mut studio = custom_window();
+    let mut other = custom_window();
+    let package = |dirty: bool| json!({"path": "Project.veltopack", "dirty": dirty});
+    other.collection.set_package(package(true));
+    studio.collection.set_package(package(false));
+    studio.draft.dirty = false;
+    studio.desktop.titlebar.compact_menu = true;
+    let visible = |studio: &mut Studio| has_unsaved_dot(&frame(&ctx, studio, vec![], false), false);
+    assert!(visible(&mut other));
+    assert!(!visible(&mut studio));
+    studio.draft.dirty = true;
+    assert!(visible(&mut studio));
+    studio.collection.set_package(package(true));
+    assert!(visible(&mut studio));
+    studio.draft.dirty = false;
+    studio.collection.pending = true;
+    assert!(visible(&mut studio));
+    studio.collection.pending = false;
+    studio.error = true;
+    studio.notice = "Revision conflict".into();
+    assert!(visible(&mut studio));
+    studio.collection.set_package(package(false));
+    assert!(!visible(&mut studio));
+    studio.collection.disconnect();
+    studio.offline = Some("Disconnected".into());
+    assert!(!visible(&mut studio));
+    studio.draft.dirty = true;
+    assert!(visible(&mut studio));
+    let mut waiting = ctx.run_ui(RawInput::default(), |ui| studio.waiting_header(ui));
+    waiting.textures_delta.clear();
+    assert!(!has_unsaved_dot(&waiting, false));
+    assert!(has_command(
+        &waiting,
+        ViewportCommand::Title(INITIAL_TITLE.into())
+    ));
+}
+
+#[test]
+fn unsaved_dot_has_a_fixed_noninteractive_slot_at_high_dpi() {
+    for (dpi, zh, left) in [(1.5, false, false), (2., true, true)] {
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.);
+        let mut studio = custom_window();
+        studio.settings.zh = zh;
+        studio.desktop.titlebar.settings_left = left;
+        let color = Color32::from_rgb(197, 123, 37);
+        studio.desktop.theme.base.warning = color;
+        let run = |studio: &mut Studio, events| {
+            frame_at(&ctx, studio, events, false, vec2(390., 540.), dpi)
+        };
+        let targets = || {
+            ["caption", "settings", "Minimize", "Maximize"]
+                .map(|key| control(&ctx, key).unwrap().rect)
+        };
+        studio.draft.dirty = false;
+        let clean = run(&mut studio, vec![]);
+        let before = targets();
+        studio.draft.dirty = true;
+        let dirty = run(&mut studio, vec![]);
+        assert_eq!(dirty.pixels_per_point, dpi);
+        assert_eq!(targets(), before);
+        assert!(has_unsaved_dot(&dirty, zh));
+        let dot = control(&ctx, "unsaved").unwrap();
+        assert_eq!(dot.sense, Sense::hover());
+        assert_eq!(dot.rect.right(), before[2].left());
+        assert!(before[0].right() <= dot.rect.left() && before[1].right() <= dot.rect.left());
+        let pos = dot.rect.center();
+        let painted = |out: &FullOutput| {
+            out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, Shape::Circle(c) if c.center == pos && c.fill == color))
+        };
+        assert!(!painted(&clean) && painted(&dirty));
+        run(&mut studio, vec![Event::PointerMoved(pos)]);
+        run(&mut studio, vec![]);
+        assert!(has_text(
+            &run(&mut studio, vec![]),
+            &tr(zh, "Unsaved changes")
+        ));
+        for pressed in [true, false] {
+            assert!(window_actions(&run(&mut studio, pointer(pos, pressed))).is_empty());
+        }
+        assert!(!studio.settings.open);
+        let minimize = before[2].center();
+        run(&mut studio, pointer(minimize, true));
+        assert_eq!(
+            window_actions(&run(&mut studio, pointer(minimize, false))),
+            [ViewportCommand::Minimized(true)]
+        );
+    }
 }
 
 #[test]
@@ -379,6 +505,7 @@ fn settings_stays_open_while_maximize_highlights_and_toggles_once_on_release() {
 fn native_frame_keeps_settings_and_title_without_duplicate_caption_controls() {
     for maximized in [false, true] {
         let ctx = Context::default();
+        ctx.enable_accesskit();
         let mut studio = custom_window();
         studio.window_frame = Mode::Native;
         studio.settings.open = true;
@@ -389,6 +516,9 @@ fn native_frame_keeps_settings_and_title_without_duplicate_caption_controls() {
             ViewportCommand::Title("Velto · Project.veltopack *".into())
         ));
         assert!(!has_text(&out, "Project.veltopack"));
+        assert!(has_unsaved_dot(&out, false));
+        let slot = control(&ctx, "unsaved").unwrap().rect;
+        assert_eq!(slot.left(), control(&ctx, "settings").unwrap().rect.right());
         assert!(has_text(&out, "General") && control(&ctx, "settings").is_some());
         for key in ["caption", "Minimize", "Maximize", "Restore"] {
             assert!(control(&ctx, key).is_none());

@@ -4,6 +4,7 @@ mod geometry;
 mod preferences;
 #[cfg(test)]
 mod tests;
+mod unsaved;
 
 use crate::{
     Document, Studio,
@@ -63,9 +64,8 @@ impl<'a> Caption<'a> {
             tip.push_str(&format!("\n{}", tr(zh, "Unsaved")));
         }
         response.on_hover_text(tip);
-        let marker = if self.dirty { 12. } else { 0. };
         let inset = 8.;
-        let width = (g.drag.width() - marker - 2. * inset).max(0.);
+        let width = (g.drag.width() - 2. * inset).max(0.);
         let mut job = text::LayoutJob::simple_singleline(
             self.name.into(),
             theme.font_id(TextRole::Parameter),
@@ -74,19 +74,9 @@ impl<'a> Caption<'a> {
         job.wrap = text::TextWrapping::truncate_at_width(width);
         let painter = ui.painter_at(g.drag);
         let galley = painter.layout_job(job);
-        let rect = g.caption(
-            ui.max_rect().center().x,
-            galley.size().x + marker + 2. * inset,
-        );
+        let rect = g.caption(ui.max_rect().center().x, galley.size().x + 2. * inset);
         let origin = rect.left_center() + vec2(inset, -galley.size().y * 0.5);
         painter.galley(origin, galley, theme.text);
-        if self.dirty {
-            painter.circle_filled(
-                rect.right_center() - vec2(inset + 3., 0.),
-                3.,
-                theme.warning,
-            );
-        }
     }
 }
 
@@ -118,7 +108,7 @@ impl Studio {
         let zh = self.settings.zh;
         let warning = build_info::warning(self.engine_build.as_ref());
         let menus = caption.map(|_| Geometry::menu_width(ui, &theme, zh, self.has_script_menu()));
-        let g = Geometry::new(ui, &theme, prefs, zh, controls, menus, warning);
+        let mut g = Geometry::new(ui, &theme, prefs, zh, controls, menus, warning);
         ui.painter().rect_filled(ui.max_rect(), 0., theme.panel);
         ui.painter().hline(
             ui.max_rect().x_range(),
@@ -178,6 +168,10 @@ impl Studio {
 
         if let Some(caption) = caption {
             sync_window_title(ui, &caption.window_title());
+            let slot = g.reserve_unsaved(prefs.settings_left);
+            if caption.dirty {
+                unsaved::paint(ui, slot, &theme, zh);
+            }
         }
         // A decorated window already has a caption, drag target and system buttons.
         if controls {
