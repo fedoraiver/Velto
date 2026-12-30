@@ -10,6 +10,8 @@ export { createManager } from "./manager.mjs";
 const participantOperations = new Set([
   "describe", "status", "get", "source_language", "sync", "get_context", "list_capabilities", "query", "get_parameter",
   "draft_status", "shared_snapshot", "keep_draft", "discard_draft", "submit_draft", "save_package",
+  "sync_workspace", "update_draft_proposal", "withdraw_draft_proposal",
+  "list_transactions", "list_commits", "revert_transaction", "revert_commit", "set_snapshot_tag", "restore_snapshot",
   "convert_time", "select", "list_participants", "follow_selection", "set_participant",
   "set_tempo", "edit_track", "edit_clip", "edit_note", "edit_time_map", "resolve_proposal",
   "set_parameter", "preview_transaction", "transaction", "merge_transaction",
@@ -18,8 +20,44 @@ const participantOperations = new Set([
 
 const roles = new Set(["owner", "editor", "contributor", "reviewer", "viewer", "revoked"]);
 const capabilities = new Set([
-  "edit", "structure", "propose", "review", "manage", "files", "plugins", "devices", "transport", "undo",
+  "edit", "structure", "propose", "review", "manage", "files", "plugins", "devices", "transport", "undo", "save",
 ]);
+const workspaces = new Set(["shared", "independent"]);
+
+function requireId(value, field) {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new TypeError(`Expected a nonnegative safe integer for ${field}`);
+  }
+}
+
+function requirePreview(preview) {
+  if (typeof preview !== "boolean") throw new TypeError("Specify a boolean preview flag");
+}
+
+function requireProposal(proposal_id, version) {
+  if (!nonempty(proposal_id)) throw new TypeError("Expected a proposal ID");
+  requireId(version, "version");
+}
+
+function checkedResolutions(resolutions) {
+  if (resolutions === undefined) return;
+  if (!resolutions || typeof resolutions !== "object" || Array.isArray(resolutions)
+      || ![null, Object.prototype].includes(Object.getPrototypeOf(resolutions))) {
+    throw new TypeError("Expected resolutions keyed by conflict ID");
+  }
+  const result = Object.create(null);
+  for (const [id, choice] of Object.entries(resolutions)) {
+    if (choice === "current" || choice === "original") {
+      result[id] = choice;
+    } else if (choice && typeof choice === "object" && !Array.isArray(choice)
+        && Object.keys(choice).length === 1 && Object.hasOwn(choice, "manual") && typeof choice.manual === "string") {
+      result[id] = { manual: choice.manual };
+    } else {
+      throw new TypeError("Expected current, original or an object with manual text");
+    }
+  }
+  return result;
+}
 
 function validList(items, valid) {
   if (!Array.isArray(items)) return false;
@@ -38,14 +76,16 @@ function validGrant(row) {
 
 function validParticipant(row) {
   return validGrant(row) && nonempty(row.actor) && nonempty(row.client_id)
+    && (row.workspace === undefined || workspaces.has(row.workspace))
     && typeof row.following === "boolean"
     && (row.following_client_id == null || (row.following && nonempty(row.following_client_id)));
 }
 
 /** Pass { ...session, actor } for a new viewer. Supply credential explicitly to reconnect. */
 export async function connect(options = {}) {
-  const { session_id, actor, project, credential, timeoutMs = 8000 } = options;
-  const managed = "session_id" in options || "actor" in options || "project" in options || "credential" in options;
+  const { session_id, actor, project, credential, workspace, timeoutMs = 8000 } = options;
+  const managed = "session_id" in options || "actor" in options || "project" in options
+    || "credential" in options || "workspace" in options;
   const { port = managed ? undefined : 47351 } = options;
   if (!validPort(port)) {
     throw new RangeError("Expected a port from 1 to 65535");
@@ -60,8 +100,11 @@ export async function connect(options = {}) {
   if (credential !== undefined && !validCredential(credential)) {
     throw new TypeError("Expected a 64-character lowercase hexadecimal credential");
   }
+  if (workspace !== undefined && !workspaces.has(workspace)) {
+    throw new TypeError("Expected workspace shared or independent");
+  }
   const socket = new WebSocket(`ws://127.0.0.1:${port}/v1`);
-  return Client.open(socket, timeoutMs, managed ? { session_id, actor: actor.trim(), project, credential } : undefined);
+  return Client.open(socket, timeoutMs, managed ? { session_id, actor: actor.trim(), project, credential, workspace } : undefined);
 }
 
 class Client {
@@ -82,7 +125,7 @@ class Client {
     socket.onclose = () => client.#stop("transport", "Engine disconnected");
     await client.#exchange();
     if (binding) {
-      const { session_id, actor, project, credential } = binding;
+      const { session_id, actor, project, credential, workspace } = binding;
       try {
         // A manager port may have been reused. Probe this socket before sending any secret.
         const info = await client.describe();
@@ -90,7 +133,7 @@ class Client {
             || (project !== undefined && info.project !== project) || Object.hasOwn(info, "credential")) {
           throw new VeltoError("session_mismatch", "Unexpected session or project");
         }
-        const row = await client.#request("bind_session", { session_id, actor, credential });
+        const row = await client.#request("bind_session", { session_id, actor, credential, workspace });
         const fresh = credential === undefined;
         if (!validParticipant(row) || row.session_id !== session_id || row.actor !== actor
             || row.project !== info.project || row.following || row.role === "revoked"
@@ -171,7 +214,7 @@ class Client {
     if (!args || typeof args !== "object" || Array.isArray(args) || "op" in args || "toJSON" in args) {
       throw new TypeError("Expected an options object without op or toJSON");
     }
-    if (this.#binding && (!participantOperations.has(op) || "session_id" in args || "actor" in args
+    if (this.#binding && (!participantOperations.has(op) || "session_id" in args || "actor" in args || "workspace" in args
         || ("actor_id" in args && op !== "set_participant") || ("client_id" in args && op !== "follow_selection"))) {
       throw new VeltoError("forbidden", "Unavailable on a bound participant connection");
     }
@@ -180,7 +223,7 @@ class Client {
       throw new TypeError("Expected a new .veltopack destination");
     }
     if (!this.#binding && (op === "set_participant" || op === "resolve_proposal" || op === "follow_selection"
-        || op === "list_participants")) {
+        || op === "list_participants" || op === "update_draft_proposal" || op === "withdraw_draft_proposal")) {
       throw new VeltoError("forbidden", "A managed participant connection is required");
     }
     // Capture the arguments now. Replies have no request IDs, so send one at a time.
@@ -214,6 +257,11 @@ class Client {
 
   draftStatus() {
     return this.#request("draft_status");
+  }
+
+  async syncWorkspace(revision, preview) {
+    requirePreview(preview);
+    return this.#request("sync_workspace", { revision, preview });
   }
 
   sharedSnapshot() {
@@ -410,8 +458,20 @@ class Client {
     return this.#request("submit_draft", { revision, title });
   }
 
-  savePackage(revision) {
-    return this.#request("save_package", { revision });
+  async updateDraftProposal(revision, proposal_id, version, title) {
+    requireProposal(proposal_id, version);
+    if (!nonempty(title)) throw new TypeError("Expected a nonempty proposal title");
+    return this.#request("update_draft_proposal", { revision, proposal_id, version, title });
+  }
+
+  async withdrawDraftProposal(revision, proposal_id, version) {
+    requireProposal(proposal_id, version);
+    return this.#request("withdraw_draft_proposal", { revision, proposal_id, version });
+  }
+
+  async savePackage(revision, message) {
+    if (message !== undefined && typeof message !== "string") throw new TypeError("Expected a save message");
+    return this.#request("save_package", { revision, message });
   }
 
   relinkMediaLink(revision, path, source) {
@@ -494,8 +554,9 @@ class Client {
     return this.#request("preview_transaction", { revision, edits });
   }
 
-  transaction(revision, edits) {
-    return this.#request("transaction", { revision, edits });
+  async transaction(revision, edits, name) {
+    if (name !== undefined && typeof name !== "string") throw new TypeError("Expected a transaction name");
+    return this.#request("transaction", { revision, edits, name });
   }
 
   mergeTransaction(revision, edits, { preview, base }) {
@@ -511,11 +572,12 @@ class Client {
     return this.#request("list_proposals");
   }
 
-  async resolveProposal(revision, proposal_id, accept) {
+  async resolveProposal(revision, proposal_id, accept, version) {
     if (!nonempty(proposal_id) || typeof accept !== "boolean") {
       throw new TypeError("Expected a proposal ID and an acceptance flag");
     }
-    return this.#request("resolve_proposal", { revision, proposal_id, accept });
+    if (version !== undefined) requireId(version, "version");
+    return this.#request("resolve_proposal", { revision, proposal_id, accept, version });
   }
 
   listChanges() {
@@ -532,12 +594,47 @@ class Client {
     return this.#request("undo_change", { revision, transaction_id, actor });
   }
 
-  undo(revision) {
-    return this.#request("undo", { revision });
+  async undo(revision, transaction_id) {
+    if (this.#binding || transaction_id !== undefined) requireId(transaction_id, "status.undo_id");
+    return this.#request("undo", { revision, transaction_id });
   }
 
-  redo(revision) {
-    return this.#request("redo", { revision });
+  async redo(revision, transaction_id) {
+    if (this.#binding || transaction_id !== undefined) requireId(transaction_id, "status.redo_id");
+    return this.#request("redo", { revision, transaction_id });
+  }
+
+  listTransactions() {
+    return this.#request("list_transactions");
+  }
+
+  listCommits() {
+    return this.#request("list_commits");
+  }
+
+  async revertTransaction(revision, transaction_id, preview, resolutions) {
+    requireId(transaction_id, "transaction_id");
+    requirePreview(preview);
+    return this.#request("revert_transaction", { revision, transaction_id, preview, resolutions: checkedResolutions(resolutions) });
+  }
+
+  async revertCommit(revision, commit, preview, resolutions) {
+    if (!nonempty(commit)) throw new TypeError("Expected a commit ID");
+    requirePreview(preview);
+    return this.#request("revert_commit", { revision, commit, preview, resolutions: checkedResolutions(resolutions) });
+  }
+
+  async setSnapshotTag(name, commit) {
+    if (!nonempty(name) || (commit !== null && !nonempty(commit))) {
+      throw new TypeError("Expected a tag name and a commit ID or explicit null to delete");
+    }
+    return this.#request("set_snapshot_tag", { name, commit });
+  }
+
+  async restoreSnapshot(revision, commit, preview) {
+    if (!nonempty(commit)) throw new TypeError("Expected a commit ID or tag");
+    requirePreview(preview);
+    return this.#request("restore_snapshot", { revision, commit, preview });
   }
 
   subscribeEvents(options) {

@@ -228,6 +228,13 @@ mod tests {
         })
         .unwrap();
         assert_eq!(catalog["result"]["tools"][4]["name"], "bind_session");
+        let schema = &catalog["result"]["tools"][4]["inputSchema"];
+        assert_eq!(schema["required"], json!(["session_id", "actor"]));
+        assert_eq!(
+            schema["properties"]["workspace"]["enum"],
+            json!(["shared", "independent"])
+        );
+        assert!(schema["properties"]["workspace"].get("default").is_none());
         let describe =
             br#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"describe"}}"#;
         let failure = reply(describe, true, |request| {

@@ -1104,9 +1104,10 @@ export interface SessionManager {
 /** Supply the absolute path of the trusted installation's velto-engine.exe. */
 export function createManager(options: { enginePath: string }): SessionManager;
 
+export type Workspace = "shared" | "independent";
 export type ParticipantRole = "owner" | "editor" | "contributor" | "reviewer" | "viewer" | "revoked";
 export type ParticipantCapability = "edit" | "structure" | "propose" | "review" | "manage"
-  | "files" | "plugins" | "devices" | "transport" | "undo";
+  | "files" | "plugins" | "devices" | "transport" | "undo" | "save";
 
 export interface ParticipantGrant {
   actor_id: string;
@@ -1119,6 +1120,7 @@ export interface Participant extends ParticipantGrant {
   /** Display name only. */
   actor: string;
   client_id: string;
+  workspace?: Workspace;
   following: boolean;
   following_client_id?: string | null;
   session_id?: string;
@@ -1135,7 +1137,7 @@ export type SessionBinding = Readonly<Participant & {
   credential?: string;
 }>;
 
-export interface Proposal {
+interface ProposalInfo {
   proposal_id: string;
   revision: number;
   project_id: string;
@@ -1150,6 +1152,53 @@ export interface Proposal {
   can_accept: boolean;
   /** Managed sessions check dismissal separately, including for stale proposals. */
   can_reject?: boolean;
+}
+
+export interface DraftProposalVersion {
+  version: number;
+  title: string;
+  shared_revision: number;
+  diff: string;
+}
+
+export interface DraftProposal extends ProposalInfo, DraftProposalVersion {
+  kind: "draft";
+  versions: DraftProposalVersion[];
+}
+
+export type Proposal = DraftProposal | (ProposalInfo & {
+  kind?: "transaction"; shared_revision?: number; version?: never; versions?: never;
+});
+
+export type DraftProposalReceipt = Pick<DraftProposal,
+  "revision" | "shared_revision" | "proposal_id" | "version" | "versions"
+>;
+
+/** A workspace history entry. Its numeric ID is distinct from the string IDs in listChanges(). */
+export interface WorkspaceTransaction {
+  id: number;
+  actor_id: string;
+  name: string;
+  applied: boolean;
+}
+
+export interface SnapshotCommit {
+  id: string;
+  message: string;
+  author: string;
+  committer: string;
+  tags: string[];
+}
+
+export interface WorkspaceDiff {
+  revision: number;
+  diff: string;
+  changed: boolean;
+}
+
+export type ConflictResolutions = Readonly<Record<string, "current" | "original" | { manual: string }>>;
+export interface RevertResult extends WorkspaceDiff {
+  conflicts: { id: string; current: string; original: string }[];
 }
 
 export interface TransactionChange {
@@ -1187,10 +1236,21 @@ export interface DraftInfo {
   dirty: boolean;
   base_revision: number;
   shared_revision: number;
+  workspace?: Workspace;
+  can_save?: boolean;
+  behind?: boolean;
 }
 
 /** Use revision from the caller's view for edits, draft operations and publication. */
-export type DraftStatus = DraftInfo & { revision: number };
+export interface DraftStatus extends DraftInfo {
+  revision: number;
+  workspace: Workspace;
+  can_save: boolean;
+  behind: boolean;
+  actor_id: string;
+  can_submit: boolean;
+  isolated: boolean;
+}
 export type DraftResult = { revision: number; draft: DraftInfo };
 export type SharedSnapshot = Pick<Snapshot, "revision" | "document">;
 export type SyncResult<T extends SharedSnapshot> = Omit<T, "document"> & {
@@ -1373,6 +1433,8 @@ export interface VeltoClient {
   }>;
   sync(since?: number): Promise<SyncResult<Snapshot>>;
   draftStatus(): Promise<DraftStatus>;
+  /** Preview or merge the latest saved version into the workspace while retaining draft edits. */
+  syncWorkspace(revision: number, preview: boolean): Promise<WorkspaceDiff>;
   /** Read the published document without replacing the caller's draft. */
   sharedSnapshot(): Promise<SharedSnapshot>;
   describe(): Promise<{ version: number; tools: Tool[]; extensions: Tool[] }>;
@@ -1437,9 +1499,9 @@ export interface VeltoClient {
   keepDraft(revision: number): Promise<DraftResult>;
   discardDraft(revision: number): Promise<DraftResult>;
   /** Submit the caller's draft for review without publishing it. */
-  submitDraft(revision: number, title: string): Promise<{ revision: number; proposal_id: string }>;
+  submitDraft(revision: number, title: string): Promise<DraftProposal>;
   /** Publish the caller's draft to the current package. */
-  savePackage(revision: number): Promise<DraftResult & { path: string; package: PackageInfo; saved: true }>;
+  savePackage(revision: number, message?: string): Promise<DraftResult & { path: string; package: PackageInfo; saved: true }>;
   relinkMediaLink(revision: number, path: string, source: string): Promise<{
     revision: number; file: CollectionFile;
   }>;
@@ -1495,7 +1557,7 @@ export interface VeltoClient {
   listPluginHosts(): Promise<PluginHosts>;
   editPluginDevice(revision: number, edit: PluginDeviceChange): Promise<Commit & { instance_id: string }>;
   previewTransaction(revision: number, edits: readonly Edit[]): Promise<Preview>;
-  transaction(revision: number, edits: readonly Edit[]): Promise<Commit>;
+  transaction(revision: number, edits: readonly Edit[], name?: string): Promise<Commit>;
   mergeTransaction(revision: number, edits: readonly Edit[], options: {
     preview: true; base?: never;
   }): Promise<Preview & { base: string }>;
@@ -1509,8 +1571,18 @@ export interface VeltoClient {
   undoChange(revision: number, options?: { transaction_id?: string; actor?: string }): Promise<Session & {
     undone: string; history: HistoryReceipt;
   }>;
-  undo(revision: number): Promise<Session & { history: HistoryReceipt }>;
-  redo(revision: number): Promise<Session & { history: HistoryReceipt }>;
+  undo(revision: number, transactionId?: number): Promise<Session & { history: HistoryReceipt }>;
+  redo(revision: number, transactionId?: number): Promise<Session & { history: HistoryReceipt }>;
+  listTransactions(): Promise<{ revision: number; transactions: WorkspaceTransaction[] }>;
+  listCommits(): Promise<{ commits: SnapshotCommit[] }>;
+  /** Applying a revert creates a draft transaction. Publication requires a separate save. */
+  revertTransaction(revision: number, transactionId: number, preview: boolean,
+    resolutions?: ConflictResolutions): Promise<RevertResult>;
+  revertCommit(revision: number, commit: string, preview: boolean,
+    resolutions?: ConflictResolutions): Promise<RevertResult>;
+  /** Pass null explicitly to remove a tag. */
+  setSnapshotTag(name: string, commit: string | null): Promise<Fields>;
+  restoreSnapshot(revision: number, commit: string, preview: boolean): Promise<WorkspaceDiff>;
 
   subscribeEvents(options?: {
     topics?: readonly Topic[]; exclude_origin?: string; min_interval_ms?: number;
@@ -1525,22 +1597,33 @@ export type ParticipantClient = Pick<VeltoClient,
   "close" | "describe" | "status" | "sourceLanguage" | "listCapabilities" | "getContext" | "query" |
   "getParameter" | "convertTime" | "select" | "editClip" | "editTrack" | "editNote" | "setTempo" | "editTimeMap" |
   "setParameter" | "previewTransaction" | "transaction" | "mergeTransaction" |
-  "proposeTransaction" | "listProposals" | "listChanges" | "undoChange" | "undo" | "redo" |
-  "draftStatus" | "sharedSnapshot" | "keepDraft" | "discardDraft" | "submitDraft"
+  "proposeTransaction" | "listProposals" | "listChanges" | "undoChange" |
+  "listTransactions" | "listCommits" | "revertTransaction" | "revertCommit" | "setSnapshotTag" | "restoreSnapshot" |
+  "draftStatus" | "syncWorkspace" | "sharedSnapshot" | "keepDraft" | "discardDraft" | "submitDraft"
 > & {
   readonly binding: SessionBinding;
   get(): Promise<ParticipantSnapshot>;
   sync(since?: number): Promise<SyncResult<ParticipantSnapshot>>;
-  /** Publish to the bound package with the current grant. */
-  savePackage(revision: number): Promise<DraftResult>;
+  /** Publish the workspace with the current grant. Check can_save in draftStatus() first. */
+  savePackage(revision: number, message?: string): Promise<DraftResult>;
+  /** Pass status.undo_id for the workspace, including when another actor made the edit. */
+  undo(revision: number, transactionId: number): Promise<Session & { history: HistoryReceipt }>;
+  /** Pass status.redo_id from the same workspace revision. */
+  redo(revision: number, transactionId: number): Promise<Session & { history: HistoryReceipt }>;
   listParticipants(): Promise<{ session_id: string; participants: Participant[] }>;
   /** Omit capabilities for role defaults. An empty list explicitly clears them. */
   setParticipant(actorId: string, role: ParticipantRole, tracks?: readonly string[],
     capabilities?: readonly ParticipantCapability[]): Promise<ParticipantGrant & Partial<Participant>>;
   /** Omit clientId to follow the verified desktop. */
   followSelection(follow: boolean, clientId?: string): Promise<{ follow: boolean; client_id?: string | null }>;
-  resolveProposal(revision: number, proposalId: string, accept: boolean): Promise<
-    { proposal_id: string } & ((Commit & { accepted: true }) | { revision: number; accepted: false; changed: false })
+  updateDraftProposal(revision: number, proposalId: string, version: number, title: string): Promise<DraftProposal>;
+  withdrawDraftProposal(revision: number, proposalId: string, version: number): Promise<DraftProposalReceipt & {
+    withdrawn: true; changed: false;
+  }>;
+  resolveProposal(revision: number, proposalId: string, accept: boolean, version?: number): Promise<
+    | (DraftProposalReceipt & ({ accepted: true; changed: true } | { accepted: false; changed: false }))
+    | ({ proposal_id: string; version?: never; versions?: never } &
+        ((Commit & { accepted: true }) | { revision: number; accepted: false; changed: false }))
   >;
 };
 
@@ -1548,6 +1631,8 @@ interface ParticipantOptions {
   port: number;
   session_id: string;
   actor: string;
+  /** Per connection. Omit to let the engine choose from the current grant. */
+  workspace?: Workspace;
   /** If supplied, must match the absolute .veltopack path advertised by the session. */
   project?: string;
   timeoutMs?: number;
@@ -1561,5 +1646,5 @@ export function connect(options: ParticipantOptions & { credential?: never }): P
 export function connect(options: ParticipantOptions & { credential?: string }): Promise<ParticipantClient>;
 /** Connect to IPv4 loopback. The timeout applies to opening and to each in-flight request. */
 export function connect(options?: {
-  port?: number; timeoutMs?: number; session_id?: never; actor?: never; project?: never; credential?: never;
+  port?: number; timeoutMs?: number; session_id?: never; actor?: never; project?: never; credential?: never; workspace?: never;
 }): Promise<VeltoClient>;

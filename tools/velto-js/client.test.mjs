@@ -272,7 +272,7 @@ test("a reused port never receives credentials and a rejected login never retrie
 test("reconnect rejects echoed credentials, revoked roles and malformed live grants", async t => {
   const sockets = mockSockets(t);
   for (const changes of [{ credential: secret }, { role: "revoked" }, { role: "write" },
-    { capabilities: ["unknown"] }, { tracks: [null] }, { client_id: "" }]) {
+    { capabilities: ["unknown"] }, { tracks: [null] }, { client_id: "" }, { workspace: "other" }]) {
     const pending = connect({ ...endpoint, actor: "Agent", credential: secret });
     const socket = sockets.at(-1);
     await probe(socket, endpoint);
@@ -335,7 +335,8 @@ test("live grants preserve defaults, explicit clears, review decisions and revoc
   const current = { ...client.binding, role: "owner", capabilities: ["manage", "review"] };
   await exchange(socket, client.listParticipants(), { op: "list_participants" },
     { session_id: "s1", participants: [current] });
-  for (const grant of [{ role: "editor" }, { role: "contributor", tracks: ["lead"], capabilities: ["edit"] },
+  for (const grant of [{ role: "editor" }, { role: "editor", capabilities: ["edit", "save"] },
+    { role: "contributor", tracks: ["lead"], capabilities: ["edit"] },
     { role: "reviewer", capabilities: [] }, { role: "revoked" }]) {
     await exchange(socket, client.setParticipant(actor_id, grant.role, grant.tracks, grant.capabilities),
       { op: "set_participant", actor_id, ...grant }, { actor_id, tracks: [], capabilities: [], ...grant });
@@ -356,6 +357,8 @@ test("ordinary connections cannot issue participant commands", async t => {
   const { client, socket } = await socketFixture(t);
   await assert.rejects(client.setParticipant("a", "editor"), { code: "forbidden" });
   await assert.rejects(client.resolveProposal(3, "p", true), { code: "forbidden" });
+  await assert.rejects(client.updateDraftProposal(3, "p", 1, "Update"), { code: "forbidden" });
+  await assert.rejects(client.withdrawDraftProposal(3, "p", 1), { code: "forbidden" });
   await assert.rejects(client.followSelection(true), { code: "forbidden" });
   await assert.rejects(client.listParticipants(), { code: "forbidden" });
   assert.deepEqual(socket.sent, []);
@@ -466,14 +469,49 @@ test("bound clients cannot start actions, switch sessions or request arbitrary f
   assert.equal(socket.closed, true);
 });
 
+test("workspace selection is per socket and only the engine supplies defaults and save access", async t => {
+  const sockets = mockSockets(t);
+  for (const workspace of ["team", "", null, false, { toJSON: () => "shared" }]) {
+    await assert.rejects(connect({ ...endpoint, actor: "Agent", workspace }), TypeError);
+  }
+  await assert.rejects(connect({ port: endpoint.port, workspace: "independent" }), TypeError);
+  assert.equal(sockets.length, 0);
+  const clients = [];
+  for (const workspace of ["shared", "independent"]) {
+    const pending = connect({ ...endpoint, actor: "Agent", credential: secret, workspace });
+    const socket = sockets.at(-1);
+    await probe(socket, endpoint);
+    const client = await exchange(socket, pending,
+      { op: "bind_session", session_id: "s1", actor: "Agent", credential: secret, workspace },
+      { ...participant(endpoint, "same"), client_id: workspace, role: "editor", capabilities: ["edit"], workspace });
+    clients.push(client);
+    assert.equal(client.binding.workspace, workspace);
+    await assert.rejects(client.editTrack(7, { workspace: "shared" }), { code: "forbidden" });
+    const status = await exchange(socket, client.draftStatus(), { op: "draft_status" },
+      { revision: 7, workspace, can_save: false, behind: true, dirty: true, base_revision: 3, shared_revision: 5 });
+    assert.equal(status.workspace, workspace);
+    assert.equal(status.can_save, false);
+    assert.equal(status.behind, true);
+    const preview = await exchange(socket, client.syncWorkspace(status.revision, true),
+      { op: "sync_workspace", revision: 7, preview: true }, { revision: 7, changed: true, diff: "+saved" });
+    assert.equal(preview.diff, "+saved");
+    const merged = await exchange(socket, client.syncWorkspace(preview.revision, false),
+      { op: "sync_workspace", revision: 7, preview: false }, { revision: 8, changed: true, diff: preview.diff });
+    assert.equal(merged.revision, 8);
+    assert.deepEqual(socket.sent, []);
+  }
+  assert.equal(clients[0].binding.actor_id, clients[1].binding.actor_id);
+  for (const client of clients) client.close();
+});
+
 test("two bindings for one actor use the draft revision independently of the shared snapshot", async t => {
   const sockets = mockSockets(t);
   const first = await bind(sockets, endpoint, "a");
-  const pending = connect({ ...endpoint, actor: "Peer", credential: first.binding.credential });
+  const pending = connect({ ...endpoint, actor: "Peer", credential: first.binding.credential, workspace: "independent" });
   const [one, two] = sockets;
   await probe(two, endpoint);
   const peer = await exchange(two, pending,
-    { op: "bind_session", session_id: "s1", actor: "Peer", credential: secret },
+    { op: "bind_session", session_id: "s1", actor: "Peer", credential: secret, workspace: "independent" },
     { ...first.binding, actor: "Peer", client_id: "peer", role: "editor", capabilities: ["edit", "propose"] });
   const draft = { dirty: true, base_revision: 2, shared_revision: 3 };
   const view = { revision: 7, document: { source: "private" }, draft, package: { dirty: true } };
@@ -518,15 +556,144 @@ test("draft publication preserves engine denials and never retries or changes ac
     socket.reply(JSON.stringify({ ok: false, code, error: "Cannot publish", revision: 6 }));
     await assert.rejects(pending, { code, revision: 6 });
   }
-  const view = await exchange(socket, client.sync(), { op: "sync" }, { revision: 6 });
-  const undone = await exchange(socket, client.undo(view.revision), { op: "undo", revision: 6 }, { revision: 7 });
-  const redone = await exchange(socket, client.redo(undone.revision), { op: "redo", revision: 7 }, { revision: 8 });
+  const view = await exchange(socket, client.sync(), { op: "sync" }, { revision: 6, status: { undo_id: 41 } });
+  const undone = await exchange(socket, client.undo(view.revision, view.status.undo_id),
+    { op: "undo", revision: 6, transaction_id: 41 }, { revision: 7, status: { redo_id: 41 } });
+  const redone = await exchange(socket, client.redo(undone.revision, undone.status.redo_id),
+    { op: "redo", revision: 7, transaction_id: 41 }, { revision: 8 });
   const draft = { dirty: false, base_revision: 9, shared_revision: 9 };
-  const saved = await exchange(socket, client.savePackage(redone.revision),
-    { op: "save_package", revision: 8 }, { revision: 9, draft });
+  const saved = await exchange(socket, client.savePackage(redone.revision, "Publish reviewed changes"),
+    { op: "save_package", revision: 8, message: "Publish reviewed changes" }, { revision: 9, draft });
   assert.deepEqual(saved.draft, draft);
   client.close();
   assert.deepEqual(socket.sent, []);
+});
+
+test("draft proposal updates, withdrawals and review target the inspected version", async t => {
+  const sockets = mockSockets(t);
+  const client = await bind(sockets, endpoint, "a");
+  const [socket] = sockets;
+  const proposal_id = "draft-one";
+  const version = { version: 1, title: "First", diff: "+one", shared_revision: 2 };
+  const first = { kind: "draft", revision: 5, proposal_id, ...version, versions: [version] };
+  const submitted = await exchange(socket, client.submitDraft(5, "First"),
+    { op: "submit_draft", revision: 5, title: "First" }, first);
+  const next = { ...version, version: 2, title: "Revised", diff: "+two" };
+  const updated = await exchange(socket, client.updateDraftProposal(6, proposal_id, submitted.version, next.title),
+    { op: "update_draft_proposal", revision: 6, proposal_id, version: 1, title: next.title },
+    { ...first, revision: 6, ...next, versions: [version, next] });
+  assert.deepEqual(updated.versions.map(v => v.diff), ["+one", "+two"]);
+  const stale = client.resolveProposal(6, proposal_id, true, submitted.version);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(socket.sent.splice(0), [{ op: "resolve_proposal", revision: 6, proposal_id, accept: true, version: 1 }]);
+  socket.reply('{"ok":false,"code":"conflict","error":"Proposal changed","revision":6}');
+  await assert.rejects(stale, { code: "conflict", revision: 6 });
+  const withdrawn = await exchange(socket, client.withdrawDraftProposal(6, proposal_id, updated.version),
+    { op: "withdraw_draft_proposal", revision: 6, proposal_id, version: 2 },
+    { revision: 6, proposal_id, shared_revision: 2, version: 2, versions: updated.versions, withdrawn: true, changed: false });
+  assert.equal(withdrawn.withdrawn, true);
+  assert.deepEqual(withdrawn.versions, updated.versions);
+  assert.deepEqual(socket.sent, []);
+  client.close();
+});
+
+test("workspace history pins another actor's step and reverts only the requested draft changes", async t => {
+  const sockets = mockSockets(t);
+  const client = await bind(sockets, endpoint, "a");
+  const [socket] = sockets;
+  const edits = [{ op: "set_track", track: "keys", pan: 0.2 }];
+  await exchange(socket, client.transaction(4, edits, "Pan keys"),
+    { op: "transaction", revision: 4, edits, name: "Pan keys" }, { revision: 5 });
+  const history = await exchange(socket, client.listTransactions(), { op: "list_transactions" },
+    { revision: 6, transactions: [{ id: 42, actor_id: "peer", name: "Rename track", applied: true }] });
+  const [step] = history.transactions;
+  assert.notEqual(step.actor_id, client.binding.actor_id);
+  const view = await exchange(socket, client.status(), { op: "status" }, { revision: 6, status: { undo_id: step.id } });
+  const undone = await exchange(socket, client.undo(view.revision, view.status.undo_id),
+    { op: "undo", revision: 6, transaction_id: 42 }, { revision: 7, status: { redo_id: step.id } });
+  const redone = await exchange(socket, client.redo(undone.revision, undone.status.redo_id),
+    { op: "redo", revision: 7, transaction_id: 42 }, { revision: 8 });
+  const conflicts = [{ id: "line", current: "theirs", original: "ours" }];
+  const preview = await exchange(socket, client.revertTransaction(redone.revision, step.id, true),
+    { op: "revert_transaction", revision: 8, transaction_id: 42, preview: true },
+    { revision: 8, diff: "-theirs", conflicts, changed: true });
+  assert.deepEqual(preview.conflicts, conflicts);
+  const resolutions = { line: { manual: "combined" } };
+  const apply = client.revertTransaction(preview.revision, step.id, false, resolutions);
+  resolutions.line.manual = "mutated";
+  const reverted = await exchange(socket, apply, {
+    op: "revert_transaction", revision: 8, transaction_id: 42, preview: false, resolutions: { line: { manual: "combined" } },
+  }, { revision: 9, diff: "+combined", changed: true, conflicts: [] });
+  assert.equal(reverted.revision, 9);
+  assert.deepEqual(socket.sent, []);
+  client.close();
+});
+
+test("snapshot history forwards commit IDs, resolutions, explicit tag deletion and restore previews", async t => {
+  const sockets = mockSockets(t);
+  const client = await bind(sockets, endpoint, "a");
+  const [socket] = sockets;
+  const id = "a".repeat(40);
+  const { commits } = await exchange(socket, client.listCommits(), { op: "list_commits" },
+    { commits: [{ id, message: "Initial", author: "Writer", committer: "Owner", tags: ["first"] }] });
+  const commit = commits[0].id;
+  assert.deepEqual(commits[0].tags, ["first"]);
+  const preview = await exchange(socket, client.revertCommit(9, commit, true),
+    { op: "revert_commit", revision: 9, commit, preview: true },
+    { revision: 9, diff: "-saved", changed: true, conflicts: [
+      { id: "a", current: "1", original: "2" }, { id: "b", current: "3", original: "4" },
+    ] });
+  const resolutions = { a: "current", b: "original" };
+  const applied = await exchange(socket, client.revertCommit(preview.revision, commit, false, resolutions),
+    { op: "revert_commit", revision: 9, commit, preview: false, resolutions },
+    { revision: 10, diff: "-saved", changed: true, conflicts: [] });
+  for (const target of [commit, null]) {
+    await exchange(socket, client.setSnapshotTag("review", target),
+      { op: "set_snapshot_tag", name: "review", commit: target }, { name: "review", commit: target });
+  }
+  for (const preview of [true, false]) {
+    await exchange(socket, client.restoreSnapshot(applied.revision, commit, preview),
+      { op: "restore_snapshot", revision: 10, commit, preview },
+      { revision: preview ? 10 : 11, diff: "+snapshot", changed: true });
+  }
+  assert.deepEqual(socket.sent, []);
+  client.close();
+});
+
+test("workspace guards reject missing or imprecise IDs and ambiguous writes before sending", async t => {
+  const sockets = mockSockets(t);
+  const client = await bind(sockets, endpoint, "a");
+  const [socket] = sockets;
+  for (const value of [undefined, null, "3", -1, 1.25, Number.MAX_SAFE_INTEGER + 1]) {
+    await assert.rejects(client.undo(7, value), TypeError);
+    await assert.rejects(client.redo(7, value), TypeError);
+    await assert.rejects(client.revertTransaction(7, value, true), TypeError);
+    await assert.rejects(client.updateDraftProposal(7, "p", value, "New"), TypeError);
+    await assert.rejects(client.withdrawDraftProposal(7, "p", value), TypeError);
+    if (value !== undefined) await assert.rejects(client.resolveProposal(7, "p", true, value), TypeError);
+  }
+  for (const resolutions of [[], null, { a: "other" }, { a: { manual: false } }, { a: { manual: "", extra: true } }]) {
+    await assert.rejects(client.revertCommit(7, "base", false, resolutions), TypeError);
+  }
+  await assert.rejects(client.syncWorkspace(7), TypeError);
+  await assert.rejects(client.revertTransaction(7, 3, "false"), TypeError);
+  await assert.rejects(client.revertCommit(7, "", false), TypeError);
+  await assert.rejects(client.restoreSnapshot(7, "base"), TypeError);
+  await assert.rejects(client.setSnapshotTag("review"), TypeError);
+  await assert.rejects(client.setSnapshotTag("review", ""), TypeError);
+  await assert.rejects(client.transaction(7, [], { actor: "peer" }), TypeError);
+  await assert.rejects(client.savePackage(7, { path: second.project }), TypeError);
+  assert.deepEqual(socket.sent, []);
+  client.close();
+});
+
+test("direct history accepts optional undo and redo guards without a binding", async t => {
+  const { client, socket } = await socketFixture(t);
+  await exchange(socket, client.undo(3), { op: "undo", revision: 3 }, { revision: 4 });
+  await exchange(socket, client.redo(4, 2), { op: "redo", revision: 4, transaction_id: 2 }, { revision: 5 });
+  await exchange(socket, client.undo(5, 2), { op: "undo", revision: 5, transaction_id: 2 }, { revision: 6 });
+  await exchange(socket, client.redo(6), { op: "redo", revision: 6 }, { revision: 7 });
+  client.close();
 });
 
 test("managed edits retain the original merge base, proposal and selective undo identifiers", async t => {

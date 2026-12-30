@@ -45,7 +45,9 @@ fn run() -> Result<Option<Value>, String> {
             "manage":"Use list_sessions, open_session, show_session or close_session. Pass an absolute .veltopack path in project and a desktop boolean. Set create:true to create a new package without overwriting. Only local CLI management accepts an absolute settings path and explicit external media_dirs. Generated package media needs no directory grant.",
             "claim_owner":"To claim a new headless package, pass create:true, desktop:false and claim_owner:true to open_session. Keep the returned credential private. MCP creation requires a local --allow-create-in grant.",
             "session --manager":"Send one JSON command per line until EOF. Bind each session with actor and optionally credential. Without a credential you get a new viewer identity and private credential. Include session_id on every command. Use another process for a second client of the same session. After disconnect, bind again with your credential and check state before retrying.",
-            "lines":[{"op":"bind_session","session_id":"ID","actor":"Reviewer"},{"op":"list_participants","session_id":"ID"},{"op":"follow_selection","session_id":"ID","follow":true}]
+            "workspace":"Choose shared or independent on bind_session. Owners and Editors with direct editing access default to shared. Other participants work independently. Check draft_status for workspace, behind and can_save. Editors need an explicit save grant. Contributors submit drafts for review.",
+            "history":"Managed undo and redo require the current revision and transaction_id from status.undo_id or status.redo_id. Shared history can include other actors' edits. Use list_transactions and list_commits to inspect history.",
+            "lines":[{"op":"bind_session","session_id":"ID","actor":"Reviewer","workspace":"independent"},{"op":"draft_status","session_id":"ID"},{"op":"list_participants","session_id":"ID"},{"op":"follow_selection","session_id":"ID","follow":true}]
         }})));
     }
     if op == "manage" {

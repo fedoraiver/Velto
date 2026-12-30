@@ -63,6 +63,9 @@ fn valid_participant(row: &Value, returning: bool) -> bool {
     let nonempty = |v: &Value| v.as_str().is_some_and(|s| !s.trim().is_empty());
     if !nonempty(&row["actor_id"])
         || !nonempty(&row["client_id"])
+        || row
+            .get("workspace")
+            .is_some_and(|v| !matches!(v.as_str(), Some("shared" | "independent")))
         || row["following"] != false
         || !row["following_client_id"].is_null()
         || !row["tracks"]
@@ -194,6 +197,9 @@ impl Sessions {
         if request.get("credential").is_some() {
             return error("bad_request", "Only bind_session accepts a credential.");
         }
+        if request.get("workspace").is_some() {
+            return error("bad_request", "Choose a workspace only on bind_session.");
+        }
         if op == "unbind_session" {
             if request.as_object().unwrap().len() != 2 {
                 return error("bad_request", "unbind_session takes only session_id.");
@@ -234,12 +240,17 @@ impl Sessions {
             return error("bad_request", "Specify a nonempty actor display name.");
         };
         let credential = request.get("credential");
+        let workspace = request.get("workspace");
+        if workspace.is_some_and(|v| !matches!(v.as_str(), Some("shared" | "independent"))) {
+            return error("bad_request", "Expected workspace shared or independent.");
+        }
         if credential.is_some_and(|v| !manager::valid_credential(v))
-            || request.as_object().unwrap().len() != 3 + usize::from(credential.is_some())
+            || request.as_object().unwrap().len()
+                != 3 + usize::from(credential.is_some()) + usize::from(workspace.is_some())
         {
             return error(
                 "bad_request",
-                "Expected session_id, actor and optionally a 64-character lowercase hexadecimal credential.",
+                "Expected session_id, actor, optional workspace and optional 64-character lowercase hexadecimal credential.",
             );
         }
         let listing = manage(json!({"op":"list_sessions"}));
@@ -279,6 +290,9 @@ impl Sessions {
             Err(e) => return disconnected(e),
         };
         let mut bind = json!({"op":"bind_session","session_id":id,"actor":actor});
+        if let Some(workspace) = workspace {
+            bind["workspace"] = workspace.clone();
+        }
         if let Some(credential) = credential {
             // A manager listing can go stale before connect. Probe this same
             // socket before handing it a persistent bearer credential.
@@ -335,6 +349,20 @@ impl Sessions {
         let Some(binding) = self.sockets.get_mut(id) else {
             return unbound();
         };
+        if matches!(request["op"].as_str(), Some("undo" | "redo"))
+            && !request["transaction_id"].is_u64()
+        {
+            return error(
+                "bad_request",
+                "Pass transaction_id from status.undo_id for undo or status.redo_id for redo.",
+            );
+        }
+        if request["op"] == "set_snapshot_tag" && request.get("commit").is_none() {
+            return error(
+                "bad_request",
+                "Pass a commit ID or explicit null to delete a tag.",
+            );
+        }
         // An undo selector can narrow a request to the caller, never switch identities.
         if request["op"] == "undo_change" && request["actor"] == binding.actor_id {
             request.as_object_mut().unwrap().remove("actor");
@@ -418,7 +446,9 @@ impl Sessions {
                 "Join as a new viewer or authenticate with your private credential. Save any issued credential privately. Refresh tools/list and pass session_id on every call.",
                 json!({
                     "session_id":id, "actor":{"type":"string","minLength":1,"description":"Display name only. The engine assigns actor_id."},
-                    "credential":{"type":"string","pattern":"^[0-9a-f]{64}$","writeOnly":true}
+                    "credential":{"type":"string","pattern":"^[0-9a-f]{64}$","writeOnly":true},
+                    "workspace":{"type":"string","enum":["shared","independent"],
+                        "description":"Choose per connection. Owners and Editors with direct editing access default to shared. Others work independently. Check draft_status for the effective workspace and can_save."}
                 }),
                 &["session_id", "actor"],
             ),
@@ -466,7 +496,27 @@ impl Sessions {
                 if schema.get("required").is_none() {
                     schema["required"] = json!([]);
                 }
+                let guard = match name.as_str() {
+                    "undo" | "redo" => Some("transaction_id"),
+                    "set_snapshot_tag" => Some("commit"),
+                    _ => None,
+                };
+                if let Some(key) = guard {
+                    let Some(field) = schema["properties"][key].as_object_mut() else {
+                        continue;
+                    };
+                    // Require an explicit choice. Only a tag target can be null (deletion).
+                    field.remove("default");
+                    if key == "transaction_id" {
+                        field.insert("type".into(), json!("integer"));
+                    }
+                }
                 if let Some(required) = schema["required"].as_array_mut() {
+                    if let Some(key) = guard
+                        && !required.iter().any(|item| item == key)
+                    {
+                        required.push(json!(key));
+                    }
                     required.push(json!("session_id"));
                     if seen.insert(name) {
                         tools.push(descriptor);
@@ -608,6 +658,104 @@ mod tests {
     }
 
     #[test]
+    fn workspace_is_selected_per_binding_and_never_per_command() {
+        let mut sessions = Sessions::default();
+        for invalid in [json!(null), json!(false), json!("private"), json!("")] {
+            let mut request = bind("a");
+            request["workspace"] = invalid;
+            assert_eq!(local(&mut sessions, request)["code"], "bad_request");
+        }
+        let mut request = bind("a");
+        request["workspace"] = json!("independent");
+        let expected = request.clone();
+        let bound = sessions.route(request, listing, |_| {
+            Ok(Box::new(move |request| {
+                assert_eq!(request, expected);
+                Ok(participant("a", PROJECT_A))
+            }))
+        });
+        assert_eq!(bound["ok"], true);
+        let change = json!({"op":"draft_status","session_id":"a","workspace":"shared"});
+        assert_eq!(local(&mut sessions, change)["code"], "bad_request");
+        let unbind = json!({"op":"unbind_session","session_id":"a"});
+        assert_eq!(local(&mut sessions, unbind)["ok"], true);
+
+        for workspace in ["shared", "independent"] {
+            let mut resume = bind("a");
+            resume["workspace"] = json!(workspace);
+            resume["credential"] = json!("b".repeat(64));
+            let expected = resume.clone();
+            let bound = sessions.route(resume, listing, |_| {
+                let mut probed = false;
+                Ok(Box::new(move |request| {
+                    if !probed {
+                        probed = true;
+                        assert_eq!(request, json!({"op":"describe"}));
+                        return Ok(json!({"ok":true,"result":{"session_id":"a","project":PROJECT_A}}));
+                    }
+                    assert_eq!(request, expected);
+                    Ok(json!({"ok":true,"result":{"session_id":"a","project":PROJECT_A,
+                        "actor":"Reviewer","actor_id":"actor-a","client_id":"editor","role":"editor",
+                        "capabilities":["edit","save"],"tracks":[],"following":false,"workspace":workspace}}))
+                }))
+            });
+            assert_eq!(bound["result"]["workspace"], workspace);
+            let unbind = json!({"op":"unbind_session","session_id":"a"});
+            assert_eq!(local(&mut sessions, unbind)["ok"], true);
+        }
+    }
+
+    #[test]
+    fn workspace_history_requires_explicit_stack_ids_and_preserves_conflicts() {
+        let mut sessions = Sessions::default();
+        let calls = [
+            json!({"op":"list_transactions"}),
+            json!({"op":"undo","revision":8,"transaction_id":41}),
+            json!({"op":"redo","revision":9,"transaction_id":41}),
+            json!({"op":"list_commits"}),
+            json!({"op":"revert_transaction","revision":10,"transaction_id":40,"preview":true}),
+            json!({"op":"revert_commit","revision":10,"commit":"base","preview":false,
+                "resolutions":{"a":"current","b":"original","c":{"manual":"text"}}}),
+            json!({"op":"set_snapshot_tag","name":"review","commit":null}),
+            json!({"op":"restore_snapshot","revision":11,"commit":"base","preview":true}),
+        ];
+        let mut expected = calls.clone().into_iter();
+        let bound = sessions.route(bind("a"), listing, |_| {
+            Ok(Box::new(move |request| {
+                if request == bind("a") {
+                    return Ok(participant("a", PROJECT_A));
+                }
+                assert_eq!(Some(request.clone()), expected.next());
+                if request["op"] == "revert_commit" {
+                    return Ok(error("conflict", "Workspace changed."));
+                }
+                Ok(json!({"ok":true,"result":{}}))
+            }))
+        });
+        assert_eq!(bound["ok"], true);
+        let missing = json!({"op":"set_snapshot_tag","session_id":"a","name":"review"});
+        assert_eq!(local(&mut sessions, missing)["code"], "bad_request");
+        for op in ["undo", "redo"] {
+            let mut request = json!({"op":op,"revision":8,"session_id":"a"});
+            assert_eq!(local(&mut sessions, request.clone())["code"], "bad_request");
+            for id in [json!(null), json!(-1), json!("41"), json!(1.5)] {
+                request["transaction_id"] = id;
+                assert_eq!(local(&mut sessions, request.clone())["code"], "bad_request");
+            }
+        }
+        for mut request in calls {
+            request["session_id"] = json!("a");
+            let conflict = request["op"] == "revert_commit";
+            let response = local(&mut sessions, request);
+            if conflict {
+                assert_eq!(response["code"], "conflict");
+            } else {
+                assert_eq!(response["ok"], true);
+            }
+        }
+    }
+
+    #[test]
     fn draft_commands_use_only_the_bound_socket_and_preserve_engine_denials() {
         let mut sessions = Sessions::default();
         let save = json!({"op":"save_package","session_id":"a","revision":7});
@@ -618,8 +766,15 @@ mod tests {
         let commands = [
             json!({"op":"draft_status"}),
             json!({"op":"shared_snapshot"}),
+            json!({"op":"sync_workspace","revision":7,"preview":true}),
+            json!({"op":"set_participant","actor_id":"peer","role":"editor","capabilities":["edit","save"]}),
+            json!({"op":"transaction","revision":7,"edits":[],"name":"Review"}),
             json!({"op":"keep_draft","revision":7}),
             json!({"op":"submit_draft","revision":7,"title":"Review"}),
+            json!({"op":"update_draft_proposal","revision":7,"proposal_id":"p","version":1,"title":"Next"}),
+            json!({"op":"withdraw_draft_proposal","revision":7,"proposal_id":"p","version":2}),
+            json!({"op":"resolve_proposal","revision":7,"proposal_id":"q","version":2,"accept":false}),
+            json!({"op":"save_package","revision":7,"message":"Reviewed"}),
             json!({"op":"discard_draft","revision":7}),
             json!({"op":"undo_change","revision":7}),
         ];
@@ -665,6 +820,11 @@ mod tests {
             "discard_draft",
             "submit_draft",
             "save_package",
+            "undo",
+            "redo",
+            "list_transactions",
+            "list_commits",
+            "set_snapshot_tag",
         ];
         let bound = sessions.route(bind("a"), listing, |_| {
             Ok(Box::new(move |request| {
@@ -674,7 +834,21 @@ mod tests {
                 assert_eq!(request, json!({"op":"describe"}));
                 let mut tools = names
                     .map(|name| match name {
-                        "draft_status" | "shared_snapshot" => tool(name, "Read", json!({}), &[]),
+                        "draft_status" | "shared_snapshot" | "list_transactions" | "list_commits" => {
+                            tool(name, "Read", json!({}), &[])
+                        }
+                        "undo" | "redo" => tool(
+                            name,
+                            "History",
+                            json!({"revision":{},"transaction_id":{"type":["integer","null"],"minimum":0,"default":null}}),
+                            &["revision"],
+                        ),
+                        "set_snapshot_tag" => tool(
+                            name,
+                            "Tag",
+                            json!({"name":{},"commit":{"type":["string","null"],"default":null}}),
+                            &["name"],
+                        ),
                         "submit_draft" => tool(
                             name,
                             "Submit",
@@ -702,7 +876,23 @@ mod tests {
             );
             let entry = tools.iter().find(|tool| tool["name"] == name).unwrap();
             let expected = match name {
-                "draft_status" | "shared_snapshot" => json!(["session_id"]),
+                "draft_status" | "shared_snapshot" | "list_transactions" | "list_commits" => {
+                    json!(["session_id"])
+                }
+                "undo" | "redo" => {
+                    assert_eq!(
+                        entry["inputSchema"]["properties"]["transaction_id"],
+                        json!({"type":"integer","minimum":0})
+                    );
+                    json!(["revision", "transaction_id", "session_id"])
+                }
+                "set_snapshot_tag" => {
+                    assert_eq!(
+                        entry["inputSchema"]["properties"]["commit"],
+                        json!({"type":["string", "null"]})
+                    );
+                    json!(["name", "commit", "session_id"])
+                }
                 "submit_draft" => json!(["revision", "title", "session_id"]),
                 _ => json!(["revision", "session_id"]),
             };
@@ -849,6 +1039,7 @@ mod tests {
             ("actor_id", json!(" ")),
             ("client_id", json!(1)),
             ("role", json!("editor")),
+            ("workspace", json!("other")),
             ("capabilities", json!(["edit"])),
             ("credential", json!("bad")),
         ] {

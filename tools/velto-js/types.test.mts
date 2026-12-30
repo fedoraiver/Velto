@@ -10,7 +10,7 @@ async function checkManagedSessions(enginePath: string, project: string, setting
   const client = await connect({ ...session, actor: "Reviewer" });
   const reader: "viewer" = client.binding.role;
   const credential: string = client.binding.credential;
-  const peer = await connect({ ...session, actor: "Reviewer", credential });
+  const peer = await connect({ ...session, actor: "Reviewer", credential, workspace: "independent" });
   const { participants } = await client.listParticipants();
   const me = participants.find(p => p.client_id === client.binding.client_id);
   // @ts-expect-error A participant list never distributes credentials.
@@ -94,12 +94,23 @@ async function checkManagedSessions(enginePath: string, project: string, setting
   await connect({ port: session.port, session_id: session.session_id, actor: "Name", token: "private" });
   // @ts-expect-error Credentials require explicit managed routing.
   await connect({ port: session.port, credential });
+  // @ts-expect-error Workspace selection requires a managed binding.
+  await connect({ port: session.port, workspace: "shared" });
+  // @ts-expect-error A role is not a workspace.
+  await connect({ ...session, actor: "Reviewer", workspace: "editor" });
   client.close();
   await manager.closeSession(session.session_id);
 }
 
 async function checkDrafts(client: VeltoClient | ParticipantClient, action: "keep" | "discard" | "submit" | "save") {
   const status = await client.draftStatus();
+  const workspace: "shared" | "independent" = status.workspace;
+  const canSave: boolean = status.can_save;
+  const behind: boolean = status.behind;
+  if (behind) {
+    const plan = await client.syncWorkspace(status.revision, true);
+    if (plan.changed && plan.diff.length) return client.syncWorkspace(plan.revision, false);
+  }
   const shared = await client.sharedSnapshot();
   if (status.shared_revision === shared.revision) shared.document.source.trim();
   if (action === "submit") {
@@ -108,9 +119,77 @@ async function checkDrafts(client: VeltoClient | ParticipantClient, action: "kee
   }
   const result = action === "keep" ? await client.keepDraft(status.revision)
     : action === "discard" ? await client.discardDraft(status.revision)
-    : await client.savePackage(status.revision);
+    : await client.savePackage(status.revision, "Publish reviewed edits");
   const published: number = result.draft.shared_revision;
   return result.revision;
+}
+
+async function checkWorkspaceHistory(client: ParticipantClient, direct: VeltoClient) {
+  const { revision, status } = await client.status();
+  if (status.undo_id !== null) await client.undo(revision, status.undo_id);
+  if (status.redo_id !== null) await client.redo(revision, status.redo_id);
+  // @ts-expect-error Managed undo must identify the observed step.
+  await client.undo(revision);
+  // @ts-expect-error Managed redo must identify the observed step.
+  await client.redo(revision);
+  // @ts-expect-error An empty stack has no numeric transaction ID.
+  await client.undo(revision, null);
+  await direct.undo(revision);
+  await direct.redo(revision, 42);
+  const { transactions } = await client.listTransactions();
+  const step = transactions.find(row => row.applied && row.actor_id !== client.binding.actor_id);
+  if (step) {
+    step.name.trim();
+    const plan = await client.revertTransaction(revision, step.id, true);
+    const conflict = plan.conflicts[0];
+    if (conflict) {
+      const manual = conflict.original + conflict.current;
+      await client.revertTransaction(plan.revision, step.id, false, { [conflict.id]: { manual } });
+    }
+  }
+  const { commits } = await client.listCommits();
+  const commit = commits.find(row => row.tags.includes("review"));
+  if (commit) {
+    commit.message.trim();
+    const same: boolean = commit.author === commit.committer;
+    const plan = await client.revertCommit(revision, commit.id, true);
+    await client.revertCommit(plan.revision, commit.id, false, { a: "current", b: "original" });
+    await client.setSnapshotTag("approved", commit.id);
+    const restore = await client.restoreSnapshot(revision, commit.id, true);
+    if (restore.changed) restore.diff.trim();
+    await client.setSnapshotTag("approved", null);
+  }
+  // @ts-expect-error A preview flag is required to distinguish reads from writes.
+  await client.syncWorkspace(revision);
+  // @ts-expect-error Selective undo's string IDs cannot target a workspace transaction.
+  await client.revertTransaction(revision, "tx-1", true);
+  // @ts-expect-error Conflict choices require an explicit side or manual text.
+  await client.revertCommit(revision, "base", false, { line: "ours" });
+  // @ts-expect-error Tag deletion requires an explicit null target.
+  await client.setSnapshotTag("review");
+}
+
+async function checkProposalVersions(client: ParticipantClient) {
+  const { revision, proposals } = await client.listProposals();
+  for (const proposal of proposals) {
+    if (proposal.kind !== "draft") continue;
+    const { proposal_id, version } = proposal;
+    proposal.versions.map(entry => [entry.version, entry.title, entry.diff, entry.shared_revision]);
+    if (proposal.can_accept) {
+      const receipt = await client.resolveProposal(revision, proposal_id, true, version);
+      receipt.versions?.map(entry => entry.diff);
+    }
+  }
+  const submitted = await client.submitDraft(revision, "Review");
+  const updated = await client.updateDraftProposal(revision, submitted.proposal_id, submitted.version, "Update");
+  const result = await client.withdrawDraftProposal(revision, updated.proposal_id, updated.version);
+  const withdrawn: true = result.withdrawn;
+  const current: number = result.version;
+  result.versions.map(entry => entry.diff);
+  // @ts-expect-error Withdrawal requires the inspected proposal version.
+  await client.withdrawDraftProposal(revision, submitted.proposal_id);
+  // @ts-expect-error A draft version must be numeric.
+  await client.resolveProposal(revision, submitted.proposal_id, false, "1");
 }
 
 async function checkDesktopCreation(enginePath: string) {
@@ -130,11 +209,12 @@ async function checkHeadlessCreation(enginePath: string, project: string, actorI
   // @ts-expect-error Session listings never contain credentials.
   (await manager.listSessions()).sessions[0].credential;
   const session = await manager.openSession({ project, desktop: false, create: true, claim_owner: true });
-  const client = await connect({ ...session, actor: "Composer", credential: session.credential });
+  const client = await connect({ ...session, actor: "Composer", credential: session.credential, workspace: "shared" });
   const { revision } = await client.get();
   const commit = await client.transaction(revision, [
     { op: "set_tempo", tempo: 112 }, { op: "edit_track", action: "add", name: "Lead" },
-  ]);
+  ], "Add lead");
+  await client.setParticipant(actorId, "editor", [], ["edit", "undo", "save"]);
   const grant = await client.setParticipant(actorId, "contributor", ["keys"], ["edit"]);
   await client.setParticipant(grant.actor_id, "reviewer", undefined, []);
   const decision = await client.resolveProposal(commit.revision, "proposal", false);
