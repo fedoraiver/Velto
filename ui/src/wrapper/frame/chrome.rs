@@ -1,40 +1,36 @@
 use super::*;
 use egui::{Label, RichText, Sense};
 
-pub(super) fn tabs<'a>(
-    ui: &mut Ui,
-    tabs: &[&'a Opened],
-    selected: &mut String,
-    focus: Option<&str>,
-) -> &'a Opened {
-    let target = tabs
-        .iter()
-        .copied()
-        .find(|w| Some(w.instance.as_str()) == focus);
-    let mut active = target
-        .or_else(|| tabs.iter().copied().find(|w| w.instance == *selected))
-        .unwrap_or(tabs[0]);
-    if tabs.len() > 1 {
-        egui::ScrollArea::horizontal()
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for &tab in tabs {
-                        let clicked = ui
-                            .selectable_label(tab.instance == active.instance, tab.title.as_str())
-                            .on_hover_text(format!("{}\n{}", tab.title, tab.instance));
-                        if clicked.clicked() {
-                            active = tab;
-                        }
-                        if target.is_some() && tab.instance == active.instance {
-                            clicked.scroll_to_me(None);
-                        }
+#[derive(Default)]
+pub(super) enum Action {
+    #[default]
+    None,
+    Close,
+    Toggle,
+    Select(String),
+}
+
+pub(super) fn tabs(ui: &mut Ui, tabs: &[&Opened], active: &Opened, focused: bool) -> Action {
+    let mut action = Action::None;
+    egui::ScrollArea::horizontal()
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for &tab in tabs {
+                    let selected = tab.instance == active.instance;
+                    let response = ui
+                        .selectable_label(selected, tab.title.as_str())
+                        .on_hover_text(format!("{}\n{}", tab.title, tab.instance));
+                    if !selected && response.clicked() {
+                        action = Action::Select(tab.instance.clone());
                     }
-                });
+                    if selected && focused {
+                        response.scroll_to_me(None);
+                    }
+                }
             });
-    }
-    selected.clone_from(&active.instance);
-    active
+        });
+    action
 }
 
 fn zoom_menu(ui: &mut Ui, p: &mut Placement) {
@@ -48,7 +44,69 @@ fn zoom_menu(ui: &mut Ui, p: &mut Placement) {
     }
 }
 
-fn title_bar(ui: &mut Ui, w: &Opened, p: &mut Placement, zh: bool, preview: Option<u16>) -> bool {
+fn fold_button(ui: &mut Ui, w: &Opened, zh: bool) -> bool {
+    let label = tr(
+        zh,
+        if w.fold.collapsed {
+            "Expand wrapper"
+        } else {
+            "Collapse wrapper"
+        },
+    );
+    let (_, rect) = ui.allocate_space(button_size(ui));
+    let id = Id::new(("wrapper-fold", &w.instance));
+    let response = ui
+        .interact(rect, id, Sense::click_and_drag())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(&label);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), &label)
+    });
+    let cancelled = ui.input(crate::widgets::pointer_cancelled);
+    if response.dragged() && cancelled {
+        ui.ctx().stop_dragging();
+    }
+    if let Some(state) = crate::theme::pointer_state(&response) {
+        let widgets = &ui.visuals().widgets;
+        let style = if state == crate::theme::State::Pressed {
+            &widgets.active
+        } else {
+            &widgets.hovered
+        };
+        ui.painter()
+            .rect_filled(rect, style.corner_radius, style.bg_fill);
+    }
+    if response.has_focus() && response.enabled() {
+        ui.painter().rect_stroke(
+            rect,
+            ui.visuals().widgets.inactive.corner_radius,
+            ui.visuals().text_cursor.stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    let mut icon = response.clone();
+    icon.rect = Rect::from_center_size(rect.center(), Vec2::splat(ui.spacing().icon_width));
+    egui::collapsing_header::paint_default_icon(ui, 1. - w.fold.fraction, &icon);
+    response.clicked()
+        && !cancelled
+        && (!response.clicked_by(egui::PointerButton::Primary)
+            || response
+                .interact_pointer_pos()
+                .is_some_and(|pos| response.interact_rect.contains(pos)))
+}
+
+fn button_size(ui: &Ui) -> Vec2 {
+    Vec2::splat(ui.spacing().interact_size.y.max(24.))
+}
+
+fn title_bar(
+    ui: &mut Ui,
+    w: &Opened,
+    p: &mut Placement,
+    zh: bool,
+    preview: Option<u16>,
+    group: &[&Opened],
+) -> Action {
     let compact = ui.available_width() < 260.;
     let show_zoom = ui.available_width() >= 150. || preview.is_some();
     let menu = if compact {
@@ -57,7 +115,12 @@ fn title_bar(ui: &mut Ui, w: &Opened, p: &mut Placement, zh: bool, preview: Opti
         tr(zh, "Layout")
     };
     ui.spacing_mut().item_spacing.x = 4.;
-    let close = crate::widgets::close_button(ui)
+    let size = button_size(ui);
+    let slot = Rect::from_center_size(
+        ui.available_rect_before_wrap().right_center() - vec2(size.x / 2., 0.),
+        size,
+    );
+    let close = crate::widgets::close_button_at(ui, slot)
         .on_hover_text(tr(zh, "Close wrapper"))
         .clicked();
     ui.menu_button(menu, |ui| {
@@ -96,7 +159,17 @@ fn title_bar(ui: &mut Ui, w: &Opened, p: &mut Placement, zh: bool, preview: Opti
         .response
         .on_hover_text(tr(zh, "Zoom"));
     }
+    let mut action = if close { Action::Close } else { Action::None };
     ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+        if fold_button(ui, w, zh) {
+            action = Action::Toggle;
+        }
+        if w.fold.hides_body() && group.len() > 1 {
+            if let Action::Select(id) = tabs(ui, group, w, false) {
+                action = Action::Select(id);
+            }
+            return;
+        }
         if p.pinned && p.dock.is_none() {
             ui.colored_label(ui.visuals().selection.stroke.color, "◆")
                 .on_hover_text(tr(zh, "Always on top"));
@@ -108,7 +181,7 @@ fn title_bar(ui: &mut Ui, w: &Opened, p: &mut Placement, zh: bool, preview: Opti
         )
         .on_hover_text(format!("{}\n{}", w.title, w.instance));
     });
-    close
+    action
 }
 
 pub(super) fn header_height(ui: &Ui) -> f32 {
@@ -139,25 +212,33 @@ pub(super) fn contents(
     p: &mut Placement,
     zh: bool,
     preview: Option<u16>,
+    group: &[&Opened],
     body: &mut impl FnMut(&mut Ui, &str, f32),
-) -> bool {
+) -> Action {
     let rect = ui.available_rect_before_wrap();
     if !rect.is_positive() {
-        return false;
+        return Action::None;
     }
     let mut header = rect;
     header.max.y = (rect.top() + header_height(ui)).min(rect.bottom());
     ui.painter()
         .rect_filled(header, 3, ui.visuals().faint_bg_color);
+    let inset = if p.dock.is_none() {
+        let margin = window_frame(ui.ctx()).total_margin().sum().x / 2.;
+        (ui.style().interaction.resize_grab_radius_corner - margin).max(4.)
+    } else {
+        4.
+    };
     let mut bar = ui.new_child(
         UiBuilder::new()
             .id_salt(("wrapper-title", &w.instance))
-            .max_rect(header.shrink2(vec2(4., 0.)))
+            .max_rect(header.shrink2(vec2(inset, 0.)))
             .layout(egui::Layout::right_to_left(Align::Center)),
     );
     bar.shrink_clip_rect(header);
-    if title_bar(&mut bar, w, p, zh, preview) {
-        return true;
+    let action = title_bar(&mut bar, w, p, zh, preview, group);
+    if !matches!(action, Action::None) || w.fold.hides_body() {
+        return action;
     }
     let mut content = rect;
     content.min.y = header.bottom() + BODY_GAP;
@@ -175,5 +256,5 @@ pub(super) fn contents(
         child.shrink_clip_rect(content);
         body(&mut child, &w.instance, f32::from(p.zoom) / 100.);
     }
-    false
+    Action::None
 }

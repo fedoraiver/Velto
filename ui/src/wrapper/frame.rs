@@ -7,6 +7,7 @@ use velto_protocol::editor_surface::EditorMetrics;
 
 mod chrome;
 mod sizing;
+use chrome::Action;
 pub(super) use sizing::NativeFit;
 use sizing::Sizing;
 #[cfg(test)]
@@ -118,6 +119,37 @@ fn read_windows<'de, D: serde::Deserializer<'de>>(
 struct Opened {
     instance: String,
     title: String,
+    fold: Fold,
+}
+
+/// The title belongs to the open instance, independently of native sizing,
+/// the saved floating rectangle and the splitter shared by docked tabs.
+#[derive(Default)]
+struct Fold {
+    collapsed: bool,
+    fraction: f32,
+    last_tick: f64,
+}
+
+impl Fold {
+    fn advance(&mut self, now: f64, duration: f32) -> bool {
+        let step = if duration > 0. {
+            ((now - self.last_tick).max(0.) as f32 / duration).min(1.)
+        } else {
+            1.
+        };
+        self.last_tick = now;
+        self.fraction = if self.collapsed {
+            (self.fraction + step).min(1.)
+        } else {
+            (self.fraction - step).max(0.)
+        };
+        self.fraction != if self.collapsed { 1. } else { 0. }
+    }
+
+    fn hides_body(&self) -> bool {
+        self.collapsed || self.fraction > 0.
+    }
 }
 
 impl Opened {
@@ -166,11 +198,20 @@ impl Frames {
             self.opened.push(Opened {
                 instance: instance.into(),
                 title: title.into(),
+                fold: Fold::default(),
             });
         } else {
             return;
         }
         self.focus = Some(instance.into());
+    }
+
+    /// Only an explicit request to focus the editor needs its body visible.
+    /// Refreshing a title through `open` must leave the user's fold intact.
+    pub(super) fn reveal(&mut self, instance: &str) {
+        if let Some(w) = self.opened.iter_mut().find(|w| w.instance == instance) {
+            w.fold.collapsed = false;
+        }
     }
 
     pub(crate) fn close(&mut self, instance: &str) {
@@ -196,6 +237,14 @@ impl Frames {
             || ui.input(|i| i.viewport().minimized == Some(true))
         {
             return Vec::new();
+        }
+
+        let now = ui.input(|i| i.time);
+        let duration = ui.style().animation_time;
+        for w in &mut self.opened {
+            if w.fold.advance(now, duration) {
+                ui.ctx().request_repaint();
+            }
         }
 
         // Snapshot membership before drawing. A menu action can move a window
@@ -239,37 +288,69 @@ impl Frames {
             }
         }
         let mut closed = Vec::new();
-        let mut draw = |ui: &mut Ui, w: &Opened| {
+        let mut toggled = None;
+        let mut draw = |ui: &mut Ui, w: &Opened, tabs: &[&Opened]| {
             let p = layout.windows.get_mut(&w.instance).unwrap();
             let before = p.dock;
-            let close = if before.is_some() {
+            let action = if before.is_some() {
                 self.sizing.remove(&w.instance);
-                chrome::contents(ui, w, p, zh, None, &mut |ui, id, zoom| {
-                    body(ui, id, zoom);
-                })
+                if !w.fold.hides_body()
+                    && tabs.len() > 1
+                    && let Action::Select(id) =
+                        chrome::tabs(ui, tabs, w, focus.as_ref() == Some(&w.instance))
+                {
+                    Action::Select(id)
+                } else {
+                    chrome::contents(ui, w, p, zh, None, tabs, &mut |ui, id, zoom| {
+                        body(ui, id, zoom);
+                    })
+                }
             } else {
                 let raise = focus.as_ref() == Some(&w.instance);
                 let sizing = self.sizing.entry(w.instance.clone()).or_default();
                 let mut fit = None;
-                let transition = sizing.transition(ui, work, w, p, &mut body);
+                let hidden = w.fold.hides_body();
+                let transition = if hidden {
+                    None
+                } else {
+                    sizing.transition(ui, work, w, p, &mut body)
+                };
                 let saved = p.rect;
                 let previous = p.fit(work);
-                let close = floating(ui.ctx(), work, w, p, raise, transition, |ui, p| {
-                    let preview = sizing.preview(ui, previous);
-                    chrome::contents(ui, w, p, zh, preview, &mut |ui, id, zoom| {
+                let action = floating(ui, work, w, p, raise, transition, |ui, p| {
+                    let preview = if hidden {
+                        None
+                    } else {
+                        sizing.preview(ui, previous)
+                    };
+                    chrome::contents(ui, w, p, zh, preview, tabs, &mut |ui, id, zoom| {
                         fit = body(ui, id, zoom);
                     })
                 });
-                if !close && p.dock.is_none() && transition.is_none() {
-                    sizing.update(ui.ctx(), p, (p.rect != saved).then_some(previous), fit);
+                if matches!(action, Action::None) && p.dock.is_none() && transition.is_none() {
+                    if !hidden {
+                        sizing.update(ui.ctx(), p, (p.rect != saved).then_some(previous), fit);
+                    } else if p.rect != saved {
+                        // Clear the opening anchor without reporting a resize, even
+                        // when the workspace is smaller than the saved window.
+                        sizing.update(ui.ctx(), p, Some(saved), None);
+                    }
                 }
-                close
+                action
             };
-            if close {
-                closed.push(w.instance.clone());
-            } else if before != p.dock {
-                self.focus = Some(w.instance.clone());
-                ui.ctx().request_repaint();
+            match action {
+                Action::Close => closed.push(w.instance.clone()),
+                Action::Toggle => toggled = Some(w.instance.clone()),
+                Action::Select(id) => {
+                    self.focus = Some(id);
+                    ui.ctx().request_discard("Switch plug-in tabs");
+                    ui.ctx().request_repaint();
+                }
+                Action::None if before != p.dock => {
+                    self.focus = Some(w.instance.clone());
+                    ui.ctx().request_repaint();
+                }
+                Action::None => {}
             }
         };
         for edge in [Dock::Bottom, Dock::Left, Dock::Right] {
@@ -279,16 +360,30 @@ impl Frames {
                     .docks
                     .entry(edge)
                     .or_insert_with(|| edge.default_extent());
-                dock(ui, edge, extent, |ui| {
-                    let tab = chrome::tabs(ui, tabs, selected, focus.as_deref());
-                    draw(ui, tab);
-                });
+                let active = tabs
+                    .iter()
+                    .copied()
+                    .find(|w| focus.as_ref() == Some(&w.instance))
+                    .or_else(|| tabs.iter().copied().find(|w| w.instance == *selected))
+                    .unwrap_or(tabs[0]);
+                selected.clone_from(&active.instance);
+                dock(ui, edge, extent, &active.fold, |ui| draw(ui, active, tabs));
             }
         }
         if let Some(windows) = groups.get(&None) {
             for w in windows {
-                draw(ui, w);
+                draw(ui, w, &[]);
             }
+        }
+        if let Some(id) = toggled
+            && let Some(w) = self.opened.iter_mut().find(|w| w.instance == id)
+        {
+            w.fold.collapsed = !w.fold.collapsed;
+            if duration <= 0. {
+                ui.ctx()
+                    .request_discard("Apply the plug-in title height immediately");
+            }
+            ui.ctx().request_repaint();
         }
         for id in &closed {
             self.close(id);
@@ -315,23 +410,48 @@ impl Dock {
     }
 }
 
-fn dock(ui: &mut Ui, edge: Dock, extent: &mut u16, contents: impl FnOnce(&mut Ui)) {
+fn dock(ui: &mut Ui, edge: Dock, extent: &mut u16, fold: &Fold, contents: impl FnOnce(&mut Ui)) {
     let id = Id::new(("wrapper-dock", edge));
-    let (panel, axis) = match edge {
-        Dock::Left => (egui::Panel::left(id), 0),
-        Dock::Right => (egui::Panel::right(id), 0),
-        Dock::Bottom => (egui::Panel::bottom(id), 1),
-    };
     let (min, max, initial) = edge.extent(ui.available_size(), *extent);
+    let panel = |id: Id| match edge {
+        Dock::Left => egui::Panel::left(id),
+        Dock::Right => egui::Panel::right(id),
+        Dock::Bottom => egui::Panel::bottom(id),
+    };
+    if fold.hides_body() {
+        // A side panel would still reserve the entire column. Use a single
+        // horizontal row with a separate panel ID, leaving the splitter intact.
+        let row = id.with("title");
+        let height = chrome::header_height(ui);
+        let title = match edge {
+            Dock::Bottom => {
+                egui::Panel::bottom(row).exact_size(egui::lerp(initial..=height, fold.fraction))
+            }
+            Dock::Left | Dock::Right => egui::Panel::top(row).exact_size(height),
+        };
+        let frame = egui::Frame::NONE.fill(ui.visuals().panel_fill);
+        title.frame(frame).resizable(false).show(ui, contents);
+        if edge != Dock::Bottom && fold.fraction < 1. {
+            // Release the column below the title gradually. This temporary
+            // panel must never store its width under the real splitter's ID.
+            panel(row.with("space"))
+                .frame(frame)
+                .exact_size(initial * (1. - fold.fraction))
+                .resizable(false)
+                .show(ui, |_| {});
+        }
+        return;
+    }
     // The desktop can replace the layout while the panel is already visible.
     // Keep egui's splitter interaction, but use the desktop's preferred extent.
+    let axis = usize::from(edge == Dock::Bottom);
     if egui::PanelState::load(ui.ctx(), id)
         .is_some_and(|state| (state.size()[axis] - initial).abs() > 0.5)
     {
         ui.ctx()
             .data_mut(|data| data.remove::<egui::PanelState>(id));
     }
-    let panel = panel
+    let panel = panel(id)
         .default_size(initial)
         .size_range(min..=max)
         .resizable(true)
@@ -346,14 +466,15 @@ fn dock(ui: &mut Ui, edge: Dock, extent: &mut u16, contents: impl FnOnce(&mut Ui
 }
 
 fn floating(
-    ctx: &egui::Context,
+    ui: &Ui,
     work: Rect,
     w: &Opened,
     p: &mut Placement,
     raise: bool,
     transition: Option<Rect>,
-    contents: impl FnOnce(&mut Ui, &mut Placement) -> bool,
-) -> bool {
+    contents: impl FnOnce(&mut Ui, &mut Placement) -> Action,
+) -> Action {
+    let ctx = ui.ctx();
     let layer = w.layer();
     // Match the studio's floating panels. Dialogs and popup menus stay higher.
     if !p.pinned {
@@ -362,7 +483,19 @@ fn floating(
     if raise {
         super::geometry::raise(ctx, layer);
     }
-    let rect = transition.unwrap_or_else(|| p.fit(work));
+    let mut rect = transition.unwrap_or_else(|| p.fit(work));
+    let hidden = w.fold.hides_body();
+    if hidden {
+        let title = chrome::header_height(ui) + window_frame(ctx).total_margin().sum().y;
+        // Constrain the visible height, so even an editor taller than the
+        // workspace can be moved vertically while only its title is shown.
+        let height = egui::lerp(rect.height()..=title.min(rect.height()), w.fold.fraction);
+        rect = constrain(
+            Rect::from_min_size(p.rect.min, vec2(rect.width(), height)),
+            Vec2::ZERO,
+            work,
+        );
+    }
     let mut window = egui::Window::new(w.title.as_str())
         .id(layer.id)
         .order(layer.order)
@@ -376,27 +509,34 @@ fn floating(
         .max_size(work.size());
     let pixel = 1. / ctx.pixels_per_point();
     let changed = |r: Rect| r.min.distance(rect.min) > pixel || r.max.distance(rect.max) > pixel;
-    let correcting =
-        transition.is_some() || ctx.memory(|m| m.area_rect(layer.id)).is_none_or(changed);
-    if correcting {
-        // Override stale area state for one pass only, then allow edge resizing.
+    let correcting = !hidden
+        && (transition.is_some() || ctx.memory(|m| m.area_rect(layer.id)).is_none_or(changed));
+    if hidden || correcting {
         window = window
-            .constrain(false)
             .resizable(false)
-            // A movable title bar restores its cached pivot after positioning.
-            .fixed_pos(rect.min)
             .min_size(rect.size())
             .max_size(rect.size());
+    }
+    if hidden {
+        // The title remains draggable even as the bottom edge moves.
+        window = window.current_pos(rect.min);
+    } else if correcting {
+        // Override stale area state for one pass only, then allow edge resizing.
+        window = window.constrain(false).fixed_pos(rect.min);
     }
     let Some(result) = window.show(ctx, |ui| {
         ui.set_min_size(ui.available_size());
         if transition.is_some() {
             chrome::opening(ui, &w.title);
-            return false;
+            return Action::None;
         }
-        !ui.is_sizing_pass() && contents(ui, p)
+        if ui.is_sizing_pass() {
+            Action::None
+        } else {
+            contents(ui, p)
+        }
     }) else {
-        return false;
+        return Action::None;
     };
     // This titleless window uses the area's drag response. Its body has
     // a separate drag target, so only a window move reaches this branch.
@@ -405,7 +545,11 @@ fn floating(
     }
     let actual = result.response.rect;
     if !correcting && actual.is_finite() && actual.is_positive() && changed(actual) {
-        p.rect = actual;
+        if hidden && result.response.dragged() {
+            p.rect = Rect::from_min_size(actual.min, p.rect.size());
+        } else if !hidden {
+            p.rect = actual;
+        }
     }
-    result.inner.unwrap_or(false)
+    result.inner.unwrap_or_default()
 }

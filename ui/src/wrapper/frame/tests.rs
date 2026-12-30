@@ -4,6 +4,8 @@ use egui::{
 };
 use velto_protocol::editor_surface::ScaleStatus;
 
+mod fold;
+
 struct Rig {
     ctx: Context,
     frames: Frames,
@@ -17,6 +19,7 @@ struct Rig {
     time: Option<f64>,
     pixels: f32,
     registered: Vec<String>,
+    surfaces: std::collections::HashMap<String, velto_protocol::editor_surface::EditorSurface>,
 }
 
 impl Rig {
@@ -34,6 +37,7 @@ impl Rig {
             time: None,
             pixels: 1.,
             registered: Vec::new(),
+            surfaces: Default::default(),
         }
     }
 
@@ -82,9 +86,10 @@ impl Rig {
                     Some(fit)
                 },
             ));
-            for (id, surface) in geometry.finish(ui.ctx()) {
+            self.surfaces = geometry.finish(ui.ctx());
+            for (id, surface) in &self.surfaces {
                 if surface.visible {
-                    self.registered.push(id);
+                    self.registered.push(id.clone());
                 }
             }
             self.remaining = work.available_rect_before_wrap();
