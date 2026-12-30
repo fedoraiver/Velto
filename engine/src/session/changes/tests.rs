@@ -323,8 +323,8 @@ fn a_mixed_plugin_checkpoint_is_an_opaque_dependency() {
         3,
     );
     let mut history = Changes::default();
-    history.record("local", &original, &mix, false);
-    history.record("agent", &mix, &mixed, false);
+    history.record("local", &original, &mix, false, Edit::default());
+    history.record("agent", &mix, &mixed, false, Edit::default());
     let entries = history.current(&mixed, false);
     assert!(entries[1].patch.is_err());
     assert!(entries[1].overlap(&entries[0]).is_some());
@@ -345,8 +345,8 @@ fn replay(before: &str, after: String, unrelated: impl Fn(&str) -> String) {
     let edited = document(after, 2);
     let current = document(unrelated(&edited.source), 3);
     let mut history = Changes::default();
-    history.record("writer", &original, &edited, true);
-    history.record("other", &edited, &current, true);
+    history.record("writer", &original, &edited, true, Edit::default());
+    history.record("other", &edited, &current, true, Edit::default());
     let entries = history.current(&current, true);
     assert_eq!(entries[0].overlap(&entries[1]), None);
     let patch = entries[0].patch.as_ref().unwrap();
@@ -477,7 +477,7 @@ fn scoped_note_undo_rechecks_the_writer_and_preserves_the_global_stack() {
         s.doc.source,
         ARRANGEMENT.replace("E4 1 id last", "F4 1 id last")
     );
-    assert_eq!(s.undo.last(), Some(&both));
+    assert_eq!(s.undo.last().map(|s| &s.source), Some(&both));
     assert!(s.redo.is_empty());
     assert_eq!(s.undo.len(), 3);
     assert_eq!(s.list_changes().unwrap()["changes"][2]["actor"], actor);
@@ -501,8 +501,8 @@ fn device_bypass_and_checkpoint_use_the_same_instance_dependency() {
     let second = document(bypass.clone(), 2);
     let third = document(bypass.replace("finish", &checkpoint), 3);
     let mut history = Changes::default();
-    history.record("device", &first, &second, true);
-    history.record("state", &second, &third, true);
+    history.record("device", &first, &second, true, Edit::default());
+    history.record("state", &second, &third, true, Edit::default());
     let entries = history.current(&third, true);
     assert_eq!(entries[0].overlap(&entries[1]), Some("plugin:fx"));
 }
@@ -512,7 +512,7 @@ fn matching_revision_does_not_authorize_another_file_project_or_mode() {
     let first = document(ARRANGEMENT.into(), 1);
     let mut second = document(ARRANGEMENT.replace("tempo 110", "tempo 120"), 2);
     let mut history = Changes::default();
-    history.record("writer", &first, &second, true);
+    history.record("writer", &first, &second, true, Edit::default());
     assert_eq!(history.current(&second, true).len(), 1);
     assert!(history.current(&second, false).is_empty());
     second.file = "other.velto".into();
@@ -617,7 +617,7 @@ fn verified_desktop_rechecks_checkpoint_bytes_before_cross_actor_undo() {
     let ok = s.socket_reply(1, "gui", Some(1), request);
     assert_eq!(ok["ok"], true, "{ok}");
     assert_eq!(s.doc.source, SOURCE.replace("-6.00", "-4"));
-    assert_eq!(s.undo.last(), Some(&text));
+    assert_eq!(s.undo.last().map(|s| &s.source), Some(&text));
     assert!(s.plugins.index.is_empty());
     assert_eq!(fs::read(path).unwrap(), snapshot.component);
 }

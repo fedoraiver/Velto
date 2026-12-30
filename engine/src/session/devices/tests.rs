@@ -95,8 +95,16 @@ fn realtime_modes_are_lazy_and_preserve_recovery_state() {
     let (_dir, mut s, opens) = fixture();
     let revision = s.doc.revision;
     let source = s.doc.source.clone();
-    s.undo.push("previous".into());
-    s.redo.push("next".into());
+    s.undo.push(crate::session::history::Step {
+        source: "previous".into(),
+        id: 1,
+        ..Default::default()
+    });
+    s.redo.push(crate::session::history::Step {
+        source: "next".into(),
+        id: 2,
+        ..Default::default()
+    });
     s.state.beat = 3.25;
     let original = s.realtime_status();
     assert_eq!(original["mode"], "foreground");
@@ -117,8 +125,20 @@ fn realtime_modes_are_lazy_and_preserve_recovery_state() {
     assert_eq!(s.doc.source, source);
     assert_eq!(s.doc.revision, revision);
     assert_eq!(s.state.beat, 3.25);
-    assert_eq!(s.undo, ["previous"]);
-    assert_eq!(s.redo, ["next"]);
+    assert_eq!(
+        s.undo
+            .iter()
+            .map(|step| step.source.as_str())
+            .collect::<Vec<_>>(),
+        ["previous"]
+    );
+    assert_eq!(
+        s.redo
+            .iter()
+            .map(|step| step.source.as_str())
+            .collect::<Vec<_>>(),
+        ["next"]
+    );
     assert_eq!(opens.load(Relaxed), 0);
 }
 

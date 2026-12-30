@@ -4,6 +4,107 @@ use serde_json::json;
 
 const DEFAULT: Duration = Duration::from_millis(500);
 
+#[test]
+fn confirmed_history_reaches_messages_and_origin_bubble_once() {
+    let mut s = Studio::default();
+    let origin = Origin {
+        viewport: Panel::Piano.viewport(),
+        pointer: None,
+    };
+    let mut response = json!({"ok":true,"result":{"history":{
+        "id":5,"redo":false,"edit":{"operation":"split_note","targets":["track:keys","clip:lead"],
+        "start":2.25,"end":4.5,"count":2,"credential":"private"},"actor":"private_actor"
+    },"credential":"private"}});
+    assert!(s.history_response("undo", &response, Some(origin)));
+    let expected = "Undid · Split notes · Edits in batch 2 · Project beats [2.25, 4.5) · track:keys · clip:lead";
+    assert_eq!(s.notice, expected);
+    assert!(!s.error);
+    let n = &mut s.notifications;
+    assert_eq!(n.history.len(), 1);
+    assert_eq!(n.history[0].text, expected);
+    assert!(!n.history[0].warning);
+    n.advance(origin, false, Instant::now(), DEFAULT);
+    assert_eq!(n.visible[&origin.viewport].message.text, expected);
+    assert!(n.pending.is_empty());
+    response["result"]["history"]["redo"] = json!(true);
+    s.settings.zh = true;
+    assert!(s.history_response("redo", &response, None));
+    assert!(s.notice.starts_with(&tr(true, "Redid")));
+    assert!(s.notice.contains(&tr(true, "Split notes")));
+    assert!(s.notice.contains("clip:lead"));
+    assert!(!s.notice.contains("private"));
+    assert_eq!(s.notifications.history.len(), 2);
+    assert!(!s.history_response("undo", &response, None));
+    assert!(!s.history_response(
+        "redo",
+        &json!({"ok":true,"result":{"status":{"track":"wrong"}}}),
+        None
+    ));
+    assert_eq!(s.notifications.history.len(), 2);
+}
+
+#[test]
+fn empty_history_is_quiet_until_progress_and_other_errors_still_surface() {
+    let mut s = Studio::default();
+    let mut empty =
+        json!({"ok":false,"code":"invalid","error":"No history available.","revision":11});
+    for _ in 0..32 {
+        for op in ["undo", "redo", "execute_action"] {
+            assert!(s.history_response(op, &empty, None));
+        }
+    }
+    assert_eq!(s.notifications.history.len(), 1);
+    assert_eq!(s.notifications.pending.len(), 1);
+    let diagnostic = "Project changed. Read the latest source and revision, then merge your edits.";
+    let failure = json!({"ok":false,"code":"conflict","error":diagnostic,"revision":11,
+        "result":{"history":{"id":3,"redo":false,"edit":{"operation":"set_tempo","tempo":150.0}}}});
+    assert!(s.history_response("undo", &failure, None));
+    assert!(s.history_response("undo", &empty, None));
+    assert!(s.error);
+    assert_eq!(s.notice, diagnostic);
+    assert_eq!(s.notifications.history.len(), 2);
+    assert_eq!(s.notifications.history[0].text, diagnostic);
+    assert!(s.notifications.history[0].warning);
+    empty["revision"] = json!(12);
+    assert!(s.history_response("undo", &empty, None));
+    assert_eq!(s.notifications.history.len(), 3);
+    s.history_success(true, "Grid spacing", None);
+    assert!(!s.error);
+    assert_eq!(s.notice, "Redid · Grid spacing");
+    assert!(s.history_response("undo", &empty, None));
+    assert_eq!(s.notifications.history.len(), 5);
+}
+
+#[test]
+fn history_failure_retains_public_conflict_and_masks_managed_secrets() {
+    let mut s = Studio::default();
+    let tx = format!("tx_{}", "a".repeat(32));
+    let actor = format!("actor_{}", "b".repeat(32));
+    let secret = "f".repeat(64);
+    let message = format!("Later transaction {tx} depends on track:a:gain. {actor} {secret}");
+    let reply = json!({"ok":false,"code":"conflict","error":message});
+    assert!(s.history_response("undo_change", &reply, None));
+    assert!(s.notice.contains(&tx));
+    assert!(s.notice.contains("track:a:gain"));
+    assert!(!s.notice.contains(&actor));
+    assert!(!s.notice.contains(&secret));
+    assert_eq!(s.notifications.history[0].text, s.notice);
+}
+
+#[test]
+fn selective_and_native_history_use_the_same_confirmed_receipt() {
+    let mut s = Studio::default();
+    let receipt = json!({"ok":true,"result":{"history":{
+        "id":6, "redo":false, "edit":{"operation":"set_track","targets":["track:keys:gain"]}
+    }}});
+    for op in ["undo_change", "editor_history", "execute_action"] {
+        assert!(s.history_response(op, &receipt, None));
+        assert_eq!(s.notice, "Undid · Set track mix · track:keys:gain");
+    }
+    assert_eq!(s.notifications.history.len(), 3);
+    assert_eq!(s.notifications.pending.len(), 3);
+}
+
 fn invalid_document() -> Document {
     Document {
         file: "first.velto".into(),

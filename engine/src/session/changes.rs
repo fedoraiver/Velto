@@ -1,6 +1,7 @@
 //! Selective undo is a new, revision-checked edit. Global history still owns
 //! the source snapshots for undo and redo.
 use super::{Change, Document, Outcome, Project, Session, Value, format, invalid, json};
+use crate::model::history::{Edit, Operation, Receipt};
 use patch::Patch;
 use rows::Rows;
 
@@ -25,6 +26,7 @@ struct Entry {
     id: String,
     actor: String,
     revision: u64,
+    edit: Edit,
     patch: Result<Patch, &'static str>,
 }
 
@@ -62,7 +64,8 @@ impl Changes {
         before: &Document,
         after: &Document,
         managed: bool,
-    ) {
+        mut edit: Edit,
+    ) -> Edit {
         let project = after.project.as_ref().map_or("", |p| p.id.as_str());
         if self.current(before, managed).is_empty()
             || self.file != after.file
@@ -76,12 +79,22 @@ impl Changes {
         if self.entries.len() == LIMIT {
             self.entries.remove(0);
         }
+        let patch = Patch::identify(before, after, managed);
+        if edit.targets.is_empty()
+            && let Ok(patch) = &patch
+        {
+            for object in patch.effects.objects.iter().take(4) {
+                super::history::target(&mut edit, object);
+            }
+        }
         self.entries.push(Entry {
             id: format!("tx_{:032x}", rand::random::<u128>()),
             actor: actor.into(),
             revision: after.revision,
-            patch: Patch::identify(before, after, managed),
+            edit: edit.clone(),
+            patch,
         });
+        edit
     }
 }
 
@@ -228,11 +241,21 @@ impl Session {
         let rows = Rows::read(&self.doc, self.managed.is_some());
         let (source, change) = self.inverse(entry, &entries[index + 1..], rows.as_ref())?;
         let undone = entry.id.clone();
+        let history = Receipt {
+            id: entry.revision,
+            redo: false,
+            edit: entry.edit.clone(),
+        };
+        let edit = Edit {
+            operation: Operation::UndoChange,
+            targets: history.edit.targets.clone(),
+            ..Edit::default()
+        };
         self.verify_source()?;
-        self.save(source, change)?;
-        self.state.can_undo = !self.undo.is_empty();
-        self.state.can_redo = !self.redo.is_empty();
-        Ok(json!({"revision": self.doc.revision, "undone": undone, "status": self.state}))
+        self.with_history_edit(Some(edit), |s| s.save(source, change))?;
+        Ok(
+            json!({"revision": self.doc.revision, "undone": undone, "status": self.state, "history": history}),
+        )
     }
 }
 

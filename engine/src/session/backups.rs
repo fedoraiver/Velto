@@ -273,8 +273,8 @@ impl Session {
         if self.backups.worker.is_some() {
             return Err(("conflict", "Wait for the current backup to finish.".into()));
         }
-        for text in self.undo.iter().chain(&self.redo) {
-            visit(&self.path, text)?;
+        for step in self.undo.iter().chain(&self.redo) {
+            visit(&self.path, &step.source)?;
         }
         let root = self.backup_root();
         if let Err(e) = fs::symlink_metadata(&root)

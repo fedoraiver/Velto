@@ -123,6 +123,7 @@ pub(super) struct Editors {
     pending: Option<Approval>,
     opening: Option<Opening>,
     failure: Option<(Target, String)>,
+    pub(super) history: std::collections::VecDeque<Value>,
     desktop: Option<bindings::Desktop>,
     desktop_process: std::sync::Weak<std::sync::Mutex<std::process::Child>>,
     approved: Vec<Target>,

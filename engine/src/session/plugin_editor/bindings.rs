@@ -345,6 +345,7 @@ impl Session {
                 pipe.revoke(&mut self.hosts);
                 self.editors.desktop = None;
                 self.editors.approved.clear();
+                self.editors.history.clear();
                 self.release_desktop_devices();
             }
             Ok(Some((q, action))) => {
@@ -354,8 +355,25 @@ impl Session {
                     History::Redo => Command::Redo { revision },
                 };
                 self.refresh();
-                if self.binding_query().as_ref() == Some(&q)
-                    && let Err((_, error)) = self.run_command(command, "gui")
+                if self.binding_query().as_ref() != Some(&q) {
+                    return;
+                }
+                let result = self.run_command(command, "gui");
+                // Native frames have no request socket. Only the verified
+                // desktop's next sync may consume these bounded receipts.
+                let feedback = match &result {
+                    Ok(reply) => {
+                        serde_json::json!({"ok":true, "result":{"history":reply["history"]}})
+                    }
+                    Err((code, error)) => {
+                        serde_json::json!({"ok":false, "code":code, "error":crate::model::history::diagnostic(error), "revision":revision})
+                    }
+                };
+                if self.editors.history.len() == 20 {
+                    self.editors.history.pop_front();
+                }
+                self.editors.history.push_back(feedback);
+                if let Err((_, error)) = result
                     && let Some(t) = self
                         .editors
                         .approved
@@ -371,7 +389,10 @@ impl Session {
                     ));
                 }
             }
-            Ok(None) if pipe.challenge != previous => self.release_desktop_devices(),
+            Ok(None) if pipe.challenge != previous => {
+                self.editors.history.clear();
+                self.release_desktop_devices();
+            }
             Ok(None) => {}
         }
     }

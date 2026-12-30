@@ -26,6 +26,7 @@ pub enum Event {
         error: Option<String>,
     },
     Automation(Value),
+    EditorHistory(Value),
     MidiPorts(MidiPorts),
     MidiPortReply(Value),
     MidiRead(Instant, Value),
@@ -362,6 +363,13 @@ fn run_connection(
         {
             return Ok(());
         }
+        if let Some(items) = result["editor_history"].as_array_mut() {
+            for feedback in std::mem::take(items) {
+                if events.send(Event::EditorHistory(feedback)).is_err() {
+                    return Ok(());
+                }
+            }
+        }
         // A single action can save a new layer and activate it. Install
         // the matching settings and revision before applying UI requests.
         if (initial || changed) && events.send(Event::Automation(meta)).is_err() {
@@ -439,6 +447,31 @@ mod tests {
 
     fn snapshot() -> Value {
         json!({"ok":true,"result":{"revision":7,"status":Status::default()}})
+    }
+
+    #[test]
+    fn native_history_is_delivered_without_a_catalog_or_event_change() {
+        let feedback = json!({"ok":true,"result":{"history":{
+            "id":3,"redo":false,"edit":{"operation":"set_tempo","tempo":108.0}
+        }}});
+        let (result, events) =
+            simulate(true, None, |packet| match packet["op"].as_str().unwrap() {
+                "sync" => {
+                    let mut reply = snapshot();
+                    reply["result"]["editor_history"] = json!([feedback]);
+                    Ok(reply)
+                }
+                "describe" => Ok(json!({"ok":true,"result":{"tools":[]}})),
+                _ => panic!("Unexpected command"),
+            });
+        result.unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, Event::EditorHistory(reply) if reply == &feedback))
+                .count(),
+            1
+        );
     }
 
     #[test]

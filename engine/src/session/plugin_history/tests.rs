@@ -241,7 +241,15 @@ fn six_interleaved_edits_share_native_history_across_clients() {
     }
 }
 
-fn history(s: &Session) -> (u64, String, Vec<String>, Vec<String>, u64) {
+fn history(
+    s: &Session,
+) -> (
+    u64,
+    String,
+    Vec<crate::session::history::Step>,
+    Vec<crate::session::history::Step>,
+    u64,
+) {
     (
         s.doc.revision,
         s.doc.source.clone(),
@@ -347,7 +355,8 @@ fn unchanged_capture_and_rebind_keep_redo_until_a_real_edit() {
         })
         .is_err()
     );
-    assert_eq!(s.undo, [before.1]);
+    assert_eq!(s.undo.len(), 1);
+    assert_eq!(s.undo[0].source, before.1);
     assert!(files.iter().all(|path| path.exists()));
 }
 

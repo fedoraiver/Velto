@@ -120,7 +120,8 @@ fn managed_review_commits_once_as_the_author_without_granting_edit_access() {
     assert_eq!(s.list_changes().unwrap()["changes"][0]["actor"], actor);
     assert_eq!(accepted["accepted"], true);
     assert_eq!(accepted["revision"], rev + 1);
-    assert_eq!(s.undo, vec![SOURCE.replace('\n', "\r\n")]);
+    assert_eq!(s.undo.len(), 1);
+    assert_eq!(s.undo[0].source, SOURCE.replace('\n', "\r\n"));
     assert!(s.doc.source.contains("gain -6\r\n  pan 0.25\r\n"));
     assert_eq!(s.doc.source, fs::read_to_string(&s.path).unwrap());
     assert_eq!(s.list_proposals().unwrap()["proposals"], json!([]));
@@ -304,7 +305,8 @@ fn stale_revision_and_external_text_never_write_and_old_reviews_can_be_dismissed
     assert!(s.resolve_proposal(current, &id, true).is_err());
     s.resolve_proposal(current, &id, false).unwrap();
     assert_eq!(s.doc.revision, current);
-    assert_eq!(s.undo, vec![original]);
+    assert_eq!(s.undo.len(), 1);
+    assert_eq!(s.undo[0].source, original);
 }
 
 #[test]

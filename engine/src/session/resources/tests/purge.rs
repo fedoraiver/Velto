@@ -190,7 +190,7 @@ fn duplicate_owners_unknown_manifests_and_out_of_band_history_changes_are_refuse
     unused(&mut s);
     let source = s.doc.source.clone();
     let p = preview(&mut s, true, true);
-    s.undo[0].push_str("\r\n// unrelated text");
+    s.undo[0].source.push_str("\r\n// unrelated text");
     assert_eq!(confirm(&mut s, &p, true).unwrap_err().0, "conflict");
     let p = preview(&mut s, true, true);
     let duplicate = dir.path().join("manual.velto");

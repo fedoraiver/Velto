@@ -7,6 +7,7 @@ use std::{
 };
 use velto_protocol::{ExportState, Status};
 
+mod history;
 #[cfg(test)]
 mod tests;
 
@@ -55,6 +56,7 @@ pub(super) struct Notifications {
     file: String,
     current: BTreeMap<Diagnostic, String>,
     last_export: Option<(String, Option<String>, usize)>,
+    empty_history: Option<u64>,
     history: VecDeque<Message>,
     open: bool,
     pending: Vec<(Option<Origin>, Message)>,

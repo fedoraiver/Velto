@@ -276,7 +276,11 @@ fn deleting_references_and_discarding_history_keeps_original_files() {
         save(&mut s, json!({"op":"set_tempo","tempo":121+i}));
     }
     assert_eq!(s.undo.len(), 20);
-    assert!(s.undo.iter().all(|text| !text.contains("old file.wav")));
+    assert!(
+        s.undo
+            .iter()
+            .all(|step| !step.source.contains("old file.wav"))
+    );
     s.allow_media_dirs(vec![pool.clone()]).unwrap();
     let (_root, mut copy) = s.packed_test_copy("empty.veltopack");
     assert!(check(&mut copy).as_array().unwrap().is_empty());

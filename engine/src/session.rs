@@ -24,6 +24,8 @@ mod devices;
 mod exports;
 #[path = "files.rs"]
 mod files;
+#[path = "session/history.rs"]
+mod history;
 #[path = "session/managed.rs"]
 mod managed;
 #[path = "session/managed_desktop.rs"]
@@ -146,8 +148,9 @@ pub struct Session {
     trusted_plugin_request: bool,
     desktop_connection: Option<u64>,
     trusted_device_request: bool,
-    undo: Vec<String>,
-    redo: Vec<String>,
+    undo: Vec<history::Step>,
+    redo: Vec<history::Step>,
+    history_edit: Option<crate::model::history::Edit>,
     realtime: realtime::Realtime,
     managed: Option<managed::Managed>,
     workspace: Option<crate::package_workspace::Workspace>,
@@ -212,6 +215,7 @@ impl Session {
             trusted_device_request: false,
             undo: vec![],
             redo: vec![],
+            history_edit: None,
             realtime: Default::default(),
             managed: Default::default(),
             workspace: Default::default(),
@@ -282,6 +286,7 @@ impl Session {
         self.recordings.clear();
         self.undo.clear();
         self.redo.clear();
+        self.sync_history();
         self.media.discard_redo();
         self.doc.revision += 1;
         self.read_error = update.as_ref().err().cloned();
@@ -480,8 +485,14 @@ impl Session {
             project: Some(project),
             error: None,
         };
-        self.changes
-            .record(&self.actor_id, &self.doc, &next, self.managed.is_some());
+        let edit = self.committed_edit(&change, next.project.as_ref().unwrap());
+        let edit = self.changes.record(
+            &self.actor_id,
+            &self.doc,
+            &next,
+            self.managed.is_some(),
+            edit,
+        );
         let previous = std::mem::replace(&mut self.doc.source, next.source);
         match change {
             Change::Edit | Change::Device | Change::Plugin { .. } | Change::ReusePlugin { .. } => {
@@ -491,20 +502,23 @@ impl Session {
                     if self.undo.len() >= 20 {
                         self.undo.remove(0);
                     }
-                    self.undo.push(previous);
+                    self.undo.push(history::Step {
+                        source: previous,
+                        id: next.revision,
+                        edit,
+                    });
                 }
             }
             Change::Undo => {
                 self.media.undo_freezes(next.project.as_ref().unwrap());
-                self.undo.pop();
-                self.redo.push(previous);
+                history::transfer(&mut self.undo, &mut self.redo, previous);
             }
             Change::Redo => {
                 self.media.redo_freezes(next.project.as_ref().unwrap());
-                self.redo.pop();
-                self.undo.push(previous);
+                history::transfer(&mut self.redo, &mut self.undo, previous);
             }
         }
+        self.sync_history();
         self.doc.revision += 1;
         self.refresh();
         if let Some(output) = freeze {
@@ -597,8 +611,7 @@ impl Session {
     ) -> String {
         self.poll_exports();
         self.refresh();
-        self.state.can_undo = !self.undo.is_empty();
-        self.state.can_redo = !self.redo.is_empty();
+        self.sync_history();
         // Live control is scoped to this dispatch. Approved recording jobs
         // additionally check the original arm when their worker completes.
         self.connection = Some(connection);
@@ -607,6 +620,11 @@ impl Session {
         // adapter requests or later work dispatched on the control thread.
         self.trusted_plugin_request = self.desktop_plugin_request(&command, source, challenge);
         let desktop = source == "gui" && challenge.is_some_and(|nonce| self.desktop_matches(nonce));
+        let desktop_sync = desktop && matches!(&command, Command::Sync { .. });
+        let history_request = matches!(
+            &command,
+            Command::Undo { .. } | Command::Redo { .. } | Command::UndoChange { .. }
+        );
         let keyboard =
             source == "client" && challenge.is_some_and(|nonce| self.desktop_midi_matches(nonce));
         if desktop && self.desktop_connection != Some(connection) {
@@ -648,6 +666,9 @@ impl Session {
         self.state.devices.owns_input = false;
         self.connection = None;
         if let Ok(reply) = &mut result {
+            if desktop_sync && !self.editors.history.is_empty() {
+                reply["editor_history"] = json!(std::mem::take(&mut self.editors.history));
+            }
             if keyboard_probe {
                 reply["desktop_midi"] = json!(keyboard);
             }
@@ -665,6 +686,11 @@ impl Session {
         match result {
             Ok(result) => json!({"ok":true,"result":result}),
             Err((code, error)) => {
+                let error = if history_request {
+                    crate::model::history::diagnostic(&error)
+                } else {
+                    error
+                };
                 json!({"ok":false,"code":code,"error":error,"revision":self.doc.revision})
             }
         }
@@ -675,6 +701,11 @@ impl Session {
         self.run_command(command, "client")
     }
     fn execute_from(&mut self, command: Command, client: &'static str) -> Outcome<Value> {
+        self.with_history_edit(history::describe(&command), |s| {
+            s.execute_command(command, client)
+        })
+    }
+    fn execute_command(&mut self, command: Command, client: &'static str) -> Outcome<Value> {
         use Command::*;
         let current = self.doc.revision;
         self.check_realtime_command(&command)?;
@@ -1321,16 +1352,7 @@ impl Session {
             }
             Undo { revision } | Redo { revision } => {
                 self.check(revision)?;
-                let (stack, kind) = if matches!(command, Undo { .. }) {
-                    (&self.undo, Change::Undo)
-                } else {
-                    (&self.redo, Change::Redo)
-                };
-                let text = stack
-                    .last()
-                    .ok_or_else(|| invalid("No history available."))?
-                    .clone();
-                self.save(text, kind)?;
+                return self.restore_step(matches!(command, Redo { .. }));
             }
             SetTempo { revision, tempo } => {
                 self.check(revision)?;
@@ -1473,8 +1495,6 @@ impl Session {
                 }
             }
         }
-        self.state.can_undo = !self.undo.is_empty();
-        self.state.can_redo = !self.redo.is_empty();
         let mut result = json!({"revision":self.doc.revision,"status":self.state});
         if status_request {
             result["build"] = crate::model::build_info();

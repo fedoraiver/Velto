@@ -248,7 +248,25 @@ impl Session {
             None
         };
         let publication = self.publication(selection, output.as_ref());
-        let clip = self.commit_export_edits(job.id, job.revision, edits, publication)?;
+        let mut edit = crate::model::history::Edit {
+            operation: if selection.freeze_track.is_some() {
+                crate::model::history::Operation::FreezeTrack
+            } else {
+                crate::model::history::Operation::Consolidate
+            },
+            start: Some(job.start),
+            end: Some(job.end),
+            ..Default::default()
+        };
+        if let Some(track) = &job.source {
+            crate::session::history::target(&mut edit, &format!("track:{track}"));
+        }
+        for clip in selection.clips.iter().take(3) {
+            crate::session::history::target(&mut edit, &format!("clip:{clip}"));
+        }
+        let clip = self.with_history_edit(Some(edit), |s| {
+            s.commit_export_edits(job.id, job.revision, edits, publication)
+        })?;
         let uid = format!("{}:{clip}", job.source.as_deref().unwrap());
         Ok((self.doc.revision, uid))
     }

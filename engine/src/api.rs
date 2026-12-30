@@ -283,9 +283,13 @@ pub enum Command {
         description = "Edit notes by note_id or note_ids (or zero-based index or indices). Add requires start and midi. Instance scope uses displayed clip positions and pitches. Split selected instances at range boundaries in project beats or at each interior grid line relative to the clip start. The first piece keeps its ID. Pattern scope edits shared, untransposed source notes relative to the pattern. Batch updates use offsets from the first note."
     )]
     EditNote(NoteEdit),
-    #[schemars(description = "Undo the most recent edit saved through the API.")]
+    #[schemars(
+        description = "Undo the most recent project edit. Returns history with its original id, redo=false and edit summary. Positions are zero-based project beats."
+    )]
     Undo { revision: u64 },
-    #[schemars(description = "Redo the last undone edit.")]
+    #[schemars(
+        description = "Redo the last undone project edit. Returns history with its original id, redo=true and edit summary. Positions are zero-based project beats."
+    )]
     Redo { revision: u64 },
     #[schemars(
         description = "Select a track by ID. Include a clip ID to select a clip on that track."
@@ -661,7 +665,7 @@ pub enum Command {
     )]
     ListChanges {},
     #[schemars(
-        description = "Selectively undo an independent change at the current revision. Defaults to the current actor. Dependent changes are refused."
+        description = "Selectively undo an independent change at the current revision. Defaults to the current actor. Dependent changes are refused. Returns history describing the original edit."
     )]
     UndoChange {
         revision: u64,

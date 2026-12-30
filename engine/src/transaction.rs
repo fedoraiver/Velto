@@ -94,8 +94,23 @@ impl Session {
         if let Some(error) = &self.doc.error {
             return Err(invalid(error));
         }
-        let mut queue = decode(revision, edits)?;
+        let queue = decode(revision, edits)?;
         self.check_source_ids(&queue)?;
+        let edit = (!preview).then(|| {
+            super::history::batch(&queue, publication.as_ref(), self.history_edit.as_ref())
+        });
+        self.with_history_edit(edit, |s| {
+            s.stage_transaction(revision, queue, preview, publication)
+        })
+    }
+
+    fn stage_transaction(
+        &mut self,
+        revision: u64,
+        mut queue: VecDeque<Command>,
+        preview: bool,
+        publication: Option<Publication<'_>>,
+    ) -> Outcome<Value> {
         if queue.iter().any(|cmd| {
             matches!(cmd, Command::EditPluginParameter { .. })
                 || matches!(cmd, Command::SetParameter {address, ..} if address.starts_with("plugin:"))
@@ -278,8 +293,6 @@ impl Session {
             self.state.track = Some(track);
             self.state.clip = clip;
         }
-        self.state.can_undo = !self.undo.is_empty();
-        self.state.can_redo = !self.redo.is_empty();
         let mut reply = json!({"revision":self.doc.revision,"preview":false,"changed":changed,"count":count,"status":self.state});
         if let Some(version) = version {
             reply["resource_version"] = json!(version);

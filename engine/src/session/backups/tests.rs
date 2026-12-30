@@ -62,7 +62,15 @@ fn tempo(s: &mut Session, tempo: f64) {
     .unwrap();
 }
 
-fn history(s: &Session) -> (u64, PathBuf, String, Vec<String>, Vec<String>) {
+fn history(
+    s: &Session,
+) -> (
+    u64,
+    PathBuf,
+    String,
+    Vec<crate::session::history::Step>,
+    Vec<crate::session::history::Step>,
+) {
     (
         s.doc.revision,
         s.path.clone(),
@@ -221,7 +229,8 @@ fn purge_rechecks_backup_manifests_and_preserves_independent_recovery() {
     s.purge(s.doc.revision, plan["preview_id"].as_str().unwrap(), false)
         .unwrap();
     // Only the tempo edit remains. Undoing the added definition would be a no-op.
-    assert_eq!(s.undo, [initial]);
+    assert_eq!(s.undo.len(), 1);
+    assert_eq!(s.undo[0].source, initial);
     assert_eq!(fs::read(&path).unwrap(), saved);
     s.recover_backup(s.doc.revision, &first.info.id, "restored.veltopack")
         .unwrap();

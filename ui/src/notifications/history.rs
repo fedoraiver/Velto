@@ -1,0 +1,158 @@
+//! User feedback comes from the confirmed engine response, never the
+//! current selection, a guessed action or an untrusted request label.
+use super::{Origin, Studio, tr};
+use serde_json::Value;
+use velto_protocol::history::{Edit, Operation, Receipt, display_target};
+
+fn label(operation: Operation) -> &'static str {
+    use Operation::*;
+    match operation {
+        ProjectEdit => "Project edit",
+        Apply => "Apply project source",
+        Replace => "Replace project text",
+        SetTempo => "Set tempo",
+        SetKeyMap => "Set key map",
+        SetTrack => "Set track mix",
+        SetParameter => "Set parameter",
+        EditPluginParameter => "Edit plug-in parameter",
+        EditTimeMap => "Edit tempo and meter",
+        EditCurves => "Edit curves",
+        SetInstrumentParts => "Set instrument parts",
+        AddTrack => "Add track",
+        UpdateTrack => "Edit track",
+        DuplicateTrack => "Duplicate track",
+        DeleteTrack => "Delete track",
+        AddRoute => "Add routing",
+        UpdateRoute => "Edit routing",
+        DeleteRoute => "Delete routing",
+        AddMedia => "Add media",
+        RelinkMedia => "Relink media",
+        DeleteMedia => "Delete media",
+        AddClip => "Add clip",
+        UpdateClip => "Edit clip",
+        DuplicateClip => "Duplicate clip",
+        DeleteClip => "Delete clip",
+        SplitClip => "Split clip",
+        TrimClip => "Trim clip",
+        SlipClip => "Slip clip",
+        Crossfade => "Crossfade clips",
+        AddNote => "Add notes",
+        UpdateNote => "Edit notes",
+        DuplicateNote => "Duplicate notes",
+        DeleteNote => "Delete notes",
+        QuantizeNote => "Quantize notes",
+        SplitNote => "Split notes",
+        AddPoint => "Add automation point",
+        UpdatePoint => "Edit automation point",
+        DeletePoint => "Delete automation point",
+        ImportMidi => "Import MIDI",
+        ImportMidiControls => "Import MIDI controls",
+        MidiRecording => "Commit MIDI recording",
+        AudioRecording => "Commit audio recording",
+        AddPlugin => "Add plug-in",
+        PlacePlugin => "Place plug-in",
+        DeletePlugin => "Delete plug-in",
+        ReplacePlugin => "Replace plug-in",
+        MovePlugin => "Move plug-in",
+        CopyPlugin => "Copy plug-in",
+        BypassPlugin => "Set plug-in bypass",
+        PresetPlugin => "Apply plug-in preset",
+        AnnotatePlugin => "Update plug-in metadata",
+        PluginState => "Save plug-in state",
+        PersistProjectId => "Save project ID",
+        ReuseResource => "Reuse resource",
+        FreezeTrack => "Freeze track",
+        ThawTrack => "Thaw track",
+        Consolidate => "Consolidate clips",
+        Transaction => "Batch edit",
+        UndoChange => "Selective undo",
+        Undo => "Undo",
+        Redo => "Redo",
+        RestoreSnapshot => "Restore project snapshot",
+    }
+}
+
+fn detail(zh: bool, edit: &Edit) -> String {
+    let mut parts = vec![tr(zh, label(edit.operation))];
+    if edit.operation == Operation::Transaction {
+        parts.extend(edit.operations.iter().take(4).map(|op| tr(zh, label(*op))));
+    }
+    if let Some(tempo) = edit.tempo {
+        parts.push(format!("{tempo} BPM"));
+    }
+    if let Some(count) = edit.count {
+        parts.push(format!("{} {count}", tr(zh, "Edits in batch")));
+    }
+    if let Some(start) = edit.start {
+        parts.push(if let Some(end) = edit.end {
+            format!("{} [{start}, {end})", tr(zh, "Project beats"))
+        } else {
+            format!("{} {start}", tr(zh, "Project beat"))
+        });
+    }
+    parts.extend(
+        edit.targets
+            .iter()
+            .filter(|a| display_target(a))
+            .take(4)
+            .cloned(),
+    );
+    parts.join(" · ")
+}
+
+impl Studio {
+    // Settings history calls this only after the preferences write succeeds.
+    pub(crate) fn history_success(&mut self, redo: bool, detail: &str, origin: Option<Origin>) {
+        self.notifications.empty_history = None;
+        let verb = tr(self.settings.zh, if redo { "Redid" } else { "Undid" });
+        self.notice = format!("{verb} · {detail}");
+        self.error = false;
+        self.notifications.post(&self.notice, false, origin);
+    }
+
+    pub(crate) fn history_response(
+        &mut self,
+        op: &str,
+        reply: &Value,
+        origin: Option<Origin>,
+    ) -> bool {
+        let history = &reply["result"]["history"];
+        let direct = matches!(op, "undo" | "redo" | "undo_change");
+        if reply["ok"] == true {
+            if (direct || matches!(op, "execute_action" | "editor_history"))
+                && !history.is_null()
+                && let Ok(receipt) = serde_json::from_value::<Receipt>(history.clone())
+                && (!direct || (op == "redo") == receipt.redo)
+            {
+                self.history_success(
+                    receipt.redo,
+                    &detail(self.settings.zh, &receipt.edit),
+                    origin,
+                );
+                return true;
+            }
+            return false;
+        }
+        let Some(error) = reply["error"].as_str() else {
+            return false;
+        };
+        let empty = error == "No history available.";
+        if !direct && op != "editor_history" && !(op == "execute_action" && empty) {
+            return false;
+        }
+        if empty {
+            // A repeated shortcut or an already queued command can race a
+            // snapshot that disables the action. One diagnostic per revision.
+            let revision = reply["revision"]
+                .as_u64()
+                .or_else(|| self.doc.as_ref().map(|d| d.revision))
+                .unwrap_or_default();
+            if self.notifications.empty_history.replace(revision) != Some(revision) {
+                self.fail_from(tr(self.settings.zh, error), origin);
+            }
+        } else {
+            self.fail_from(velto_protocol::history::diagnostic(error), origin);
+        }
+        true
+    }
+}

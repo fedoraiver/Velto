@@ -174,8 +174,8 @@ impl Session {
         let before = grant.project(&self.doc)?;
         let replacement;
         let text = match command {
-            Undo { .. } => self.undo.last(),
-            Redo { .. } => self.redo.last(),
+            Undo { .. } => self.undo.last().map(|step| &step.source),
+            Redo { .. } => self.redo.last().map(|step| &step.source),
             Apply { source, .. } => Some(source),
             Replace { from, to, .. } => {
                 if from.is_empty() || !self.doc.source.contains(from) {

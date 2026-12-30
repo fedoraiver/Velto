@@ -4,6 +4,7 @@ pub mod curve_io;
 pub mod curves;
 pub mod devices;
 pub mod editor_surface;
+pub mod history;
 pub mod key_map;
 pub mod keyboard;
 pub mod live;
@@ -212,6 +213,11 @@ pub struct Status {
     pub clip: Option<String>,
     pub can_undo: bool,
     pub can_redo: bool,
+    /// Creation revisions of the top steps within this project session.
+    #[serde(default)]
+    pub undo_id: Option<u64>,
+    #[serde(default)]
+    pub redo_id: Option<u64>,
     pub audio_error: Option<String>,
     #[serde(default)]
     pub devices: devices::DeviceStatus,

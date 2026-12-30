@@ -104,6 +104,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/midi-learn.zh-CN.json"),
             include_str!("../../assets/locales/mouse.zh-CN.json"),
             include_str!("../../assets/locales/notifications.zh-CN.json"),
+            include_str!("../../assets/locales/history.zh-CN.json"),
             include_str!("../../assets/locales/routing.zh-CN.json"),
         ] {
             table.extend(
@@ -442,6 +443,9 @@ impl Studio {
                     }
                 }
                 Event::Automation(meta) => self.automation(meta),
+                Event::EditorHistory(reply) => {
+                    self.history_response("editor_history", &reply, None);
+                }
                 Event::MidiPorts(ports) => self.settings.ports.update(ports),
                 Event::MidiPortReply(reply) => self.settings.ports.port_reply(reply),
                 Event::MidiRead(at, reply) => self.controller.receive(at, reply),
@@ -616,6 +620,10 @@ impl Studio {
                     if let Some(tasks) = reply["result"]["tasks"].as_array() {
                         self.extensions.tasks = tasks.clone();
                     }
+                    self.palette.output = serde_json::to_string_pretty(&reply).unwrap_or_default();
+                    if self.history_response(&op, &reply, origin) {
+                        continue;
+                    }
                     self.error = reply["ok"] != true;
                     self.notice = if self.error {
                         devices::error_text(
@@ -645,7 +653,6 @@ impl Studio {
                         String::new()
                     };
                     self.notifications.post(&self.notice, self.error, origin);
-                    self.palette.output = serde_json::to_string_pretty(&reply).unwrap_or_default();
                 }
             }
         }

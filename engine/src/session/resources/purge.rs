@@ -2,6 +2,10 @@
 //! client-supplied deletion targets or a second copy of the history.
 use super::*;
 use crate::{
+    model::history::{Edit, Operation},
+    session::history::Step,
+};
+use crate::{
     plugin_state::resources::linked,
     reload,
     resource_pool::purge::{Plan, Recovery, history_ids},
@@ -63,19 +67,62 @@ fn stage(path: &Path, text: &str, bom: bool) -> Outcome<NamedTempFile> {
     Ok(file)
 }
 
-fn discard(stack: &mut Vec<String>, name: &str, affected: &BTreeSet<String>, current: &str) {
-    let mut position = stack.len();
-    stack.retain(|_| {
-        let keep = !affected.contains(&format!("{name}:{position}"));
-        position -= 1;
-        keep
-    });
-    // Purging a definition or an intervening state can make neighbors identical.
-    // Saving identical text is a no-op, so such a step would block the stack.
-    stack.dedup();
-    if stack.last().is_some_and(|text| text == current) {
-        stack.pop();
+fn discard(
+    stack: &mut Vec<Step>,
+    name: &str,
+    affected: &BTreeSet<String>,
+    current: &str,
+    mut gap: bool,
+) {
+    // The stack has at most 20 entries. Walk from the current document
+    // outward so each retained edge can be checked against its new neighbor.
+    let len = stack.len();
+    for i in (0..len).rev() {
+        let adjacent = stack.get(i + 1).map_or(current, |s| s.source.as_str());
+        if stack[i].source == adjacent {
+            stack.remove(i);
+            gap = false;
+        } else if affected.contains(&format!("{name}:{}", len - i)) {
+            stack.remove(i);
+            gap = true;
+        } else if gap {
+            // A step crossing a discarded state may now cover several edits.
+            stack[i].edit = Edit {
+                operation: Operation::RestoreSnapshot,
+                ..Default::default()
+            };
+            gap = false;
+        }
     }
+}
+
+#[test]
+fn discarded_neighbor_cannot_reuse_an_inaccurate_edit_label() {
+    let mut stack: Vec<_> = ["A", "B", "C", "D"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| Step {
+            id: i as u64 + 1,
+            source: text.into(),
+            edit: Edit {
+                operation: Operation::SetTempo,
+                ..Edit::default()
+            },
+        })
+        .collect();
+    discard(
+        &mut stack,
+        "undo",
+        &BTreeSet::from(["undo:2".into()]),
+        "E",
+        false,
+    );
+    assert_eq!(stack.iter().map(|s| s.id).collect::<Vec<_>>(), [1, 2, 4]);
+    assert_eq!(stack[1].edit.operation, Operation::RestoreSnapshot);
+    assert_eq!(stack[2].edit.operation, Operation::SetTempo);
+    discard(&mut stack, "undo", &BTreeSet::new(), "D", true);
+    assert_eq!(stack.len(), 2);
+    assert_eq!(stack[1].source, "B");
 }
 
 impl Session {
@@ -327,8 +374,22 @@ impl Session {
             }
             self.purge_preview = None;
             self.publish_purge(&mut plan, &inputs)?;
-            discard(&mut self.undo, "undo", &plan.affected_history, &plan.source);
-            discard(&mut self.redo, "redo", &plan.affected_history, &plan.source);
+            let changed = plan.source != self.doc.source;
+            discard(
+                &mut self.undo,
+                "undo",
+                &plan.affected_history,
+                &plan.source,
+                changed,
+            );
+            discard(
+                &mut self.redo,
+                "redo",
+                &plan.affected_history,
+                &plan.source,
+                changed,
+            );
+            self.sync_history();
             self.doc.revision += 1;
             self.package_dirty |= self.workspace.is_some();
             if plan.source != self.doc.source {
