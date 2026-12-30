@@ -145,11 +145,11 @@ pub(crate) fn slot(
                         ui.spinner();
                         return None;
                     }
-                    if !index.catalog.discovered || index.classes.is_empty() {
+                    if !index.catalog.discovered || index.catalog.modules.is_empty() {
                         ui.label(t("Use Settings → Plug-ins to discover processors."));
                         return None;
                     }
-                    let payload = choose(ui, &index, target, doc.revision, &project.id, zh)?;
+                    let (_, payload) = choose(ui, doc, track, &[target], false, zh)?;
                     ui.close();
                     place(ui, doc, track, target, payload, zh)
                 })
@@ -158,14 +158,23 @@ pub(crate) fn slot(
         .and_then(|r| r.inner)
 }
 
-fn choose(
+pub(in crate::plugins) fn choose<'a>(
     ui: &mut Ui,
-    index: &Index,
-    target: Target<'_>,
-    revision: u64,
-    project_id: &str,
+    doc: &Document,
+    track: &Track,
+    targets: &[Target<'a>],
+    inspector: bool,
     zh: bool,
-) -> Option<Payload> {
+) -> Option<(Target<'a>, Payload)> {
+    let index = index(ui.ctx())?;
+    let project = doc.project.as_ref()?;
+    let catalog = &index.catalog;
+    if !catalog.discovered || catalog.busy || catalog.error.is_some() {
+        return None;
+    }
+    if inspector {
+        ui.set_width((ui.ctx().content_rect().width() - 32.).clamp(150., 320.));
+    }
     let id = ui.id().with("filter");
     let mut query = ui
         .data_mut(|d| d.remove_temp::<String>(id))
@@ -178,35 +187,26 @@ fn choose(
     let needle = query.trim().to_lowercase();
     ui.data_mut(|d| d.insert_temp(id, query));
     let mut rows = Vec::new();
-    let mut eligible = 0;
-    for module in &index.catalog.modules {
-        let Some(hash) = &module.fingerprint else {
-            continue;
-        };
-        if module.error.is_some() {
-            continue;
-        }
-        let all = needle.is_empty() || module.path.to_lowercase().contains(&needle);
-        for class in &module.classes {
-            if !accepts(target, &class.role)
-                || index.find(module.format, &class.cid, hash).is_none()
-            {
-                continue;
-            }
-            eligible += 1;
-            if all
-                || [&class.name, &class.vendor, &class.cid]
-                    .iter()
-                    .any(|s| s.to_lowercase().contains(&needle))
-            {
-                rows.push((module, class, hash));
+    for version in index.rows(ui, &needle) {
+        for &target in targets {
+            if accepts(target, &version.class.role) {
+                rows.push((target, version));
             }
         }
     }
+    // Size the popup from the unfiltered inventory so typing cannot shrink
+    // its viewport permanently when the anchor is close to the screen edge.
+    let eligible = catalog
+        .modules
+        .iter()
+        .flat_map(|m| &m.classes)
+        .map(|class| targets.iter().filter(|&&t| accepts(t, &class.role)).count())
+        .sum::<usize>();
     let height = ui.spacing().interact_size.y;
     let gap = ui.spacing().item_spacing.y;
+    let limit = if inspector { 170. } else { 240. };
     let list_height = ((height + gap) * eligible.max(1) as f32 - gap)
-        .min(ui.available_height().clamp(height, 240.));
+        .min(ui.available_height().clamp(height, limit));
     let mut choice = None;
     ScrollArea::vertical()
         .min_scrolled_height(list_height)
@@ -217,34 +217,54 @@ fn choose(
                 ui.weak(tr(zh, "No matching plug-ins"));
                 return;
             }
-            for &(module, class, hash) in &rows[range] {
+            for &(target, version) in &rows[range] {
+                let (module, class) = (version.module, version.class);
                 let format = module.format.key().to_ascii_uppercase();
-                let role = if matches!(class.role, PluginRole::Unknown) {
-                    format!(" · {}", tr(zh, "Unknown plug-in type"))
-                } else {
-                    String::new()
-                };
-                let label = format!("{format}{role} · {} · {}", class.name, class.vendor);
+                let mut label = format!("{format} · {} · {}", class.name, class.vendor);
+                if class.role == PluginRole::Unknown {
+                    let role = if inspector {
+                        match target {
+                            Target::Instrument => "Use as instrument",
+                            Target::Effect(_) => "Use as effect",
+                        }
+                    } else {
+                        "Unknown plug-in type"
+                    };
+                    label.push_str(&format!(" · {}", tr(zh, role)));
+                }
+                if let Some(reason) = version.problem {
+                    label = format!("! {label} · {}", tr(zh, reason));
+                }
+                let key = (
+                    &doc.file,
+                    &project.id,
+                    doc.revision,
+                    &track.id,
+                    target,
+                    module.format,
+                    &module.id,
+                    &class.cid,
+                    &module.fingerprint,
+                );
                 let clicked = ui
-                    .push_id((module.format, &class.cid, hash), |ui| {
-                        ui.add_sized(
-                            [ui.available_width(), height],
-                            Button::new(label).truncate(),
-                        )
-                        .on_hover_text(format!("{}\n{}\n{}", class.name, class.cid, module.path))
-                        .clicked()
+                    .push_id(key, |ui| {
+                        version.show(ui, zh, |ui| {
+                            let hint = format!("{label}\n{}\n{}", class.cid, module.path);
+                            let button = Button::new(label)
+                                .min_size(vec2(ui.available_width(), height))
+                                .truncate();
+                            ui.add_enabled(version.problem.is_none(), button)
+                                .on_hover_text(&hint)
+                                .on_disabled_hover_text(hint)
+                                .clicked()
+                        })
                     })
                     .inner;
-                if clicked {
-                    choice = Some(Payload {
-                        format: module.format,
-                        class_id: class.cid.clone(),
-                        fingerprint: hash.clone(),
-                        revision,
-                        project_id: project_id.to_owned(),
-                    });
+                if clicked && let Some(payload) = version.payload(doc.revision, &project.id) {
+                    choice = Some((target, payload));
                 }
             }
         });
+    index.failures(ui, &needle, zh);
     choice
 }

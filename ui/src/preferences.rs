@@ -604,6 +604,7 @@ impl Preferences {
                             ui.checkbox(&mut d.auto_open_plugin_editors,t("Automatically open the editor after adding or replacing a plug-in"));
                         });
                         ui.separator();
+                        self.plugins.product_settings(ui,d,zh);
                         request=self.plugins.draw(ui,zh);
                     }
                     AUDIO_DEVICES=>request=self.devices.draw(ui,state,project,zh),

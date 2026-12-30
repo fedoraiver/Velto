@@ -32,6 +32,7 @@ impl super::Manager {
             return;
         }
         cache.revision = Some(revision);
+        self.formats.observe(result);
         cache.groups.clone_from(groups);
         cache.failed.clone_from(failed);
         cache.rows.clear();

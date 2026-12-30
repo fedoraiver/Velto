@@ -1,6 +1,7 @@
 //! Place an exact catalog entry with one revision-checked project edit.
 //! Display names, track sounds and browser drag labels never identify a processor.
 mod picker;
+mod products;
 #[cfg(test)]
 mod tests;
 
@@ -17,7 +18,10 @@ use velto_protocol::{
     routing::MAX_INSERTS,
 };
 
+pub(in crate::plugins) use picker::choose;
 pub(crate) use picker::slot;
+pub(crate) use products::Version;
+pub(super) use products::{Formats, settings};
 
 pub(crate) fn open_editor(
     response: &egui::Response,
@@ -59,13 +63,26 @@ pub(crate) struct Payload {
     pub project_id: String,
 }
 
-struct Index {
-    catalog: Arc<PluginCatalog>,
+#[derive(Default)]
+pub(crate) struct Index {
+    pub(crate) catalog: Arc<PluginCatalog>,
     classes: HashMap<PluginFormat, HashMap<String, (usize, usize)>>,
+    products: products::Products,
+    mappings: Option<Value>,
+    formats: Formats,
 }
 
 impl Index {
+    #[cfg(test)]
     fn new(catalog: Arc<PluginCatalog>) -> Self {
+        Self::with_options(catalog, None, &Formats::default())
+    }
+
+    fn with_options(
+        catalog: Arc<PluginCatalog>,
+        mappings: Option<&Value>,
+        formats: &Formats,
+    ) -> Self {
         let mut classes = HashMap::new();
         for (i, module) in catalog.modules.iter().enumerate() {
             if module.error.is_some()
@@ -82,7 +99,15 @@ impl Index {
                 }
             }
         }
-        Self { catalog, classes }
+        let mut index = Self {
+            catalog,
+            classes,
+            mappings: mappings.cloned(),
+            formats: formats.clone(),
+            products: Default::default(),
+        };
+        index.products = products::Products::build(&index);
+        index
     }
 
     fn find(&self, format: PluginFormat, id: &str, hash: &str) -> Option<&PluginClass> {
@@ -105,16 +130,32 @@ impl Index {
     }
 }
 
-fn index(ctx: &Context) -> Option<Arc<Index>> {
+pub(crate) fn index(ctx: &Context) -> Option<Arc<Index>> {
     ctx.data(|d| d.get_temp(Id::new("plugin-catalog")))
 }
 
-pub(super) fn publish(ctx: &Context, catalog: Option<&Arc<PluginCatalog>>) {
+#[cfg(test)]
+fn publish(ctx: &Context, catalog: Option<&Arc<PluginCatalog>>) {
+    publish_with_options(ctx, catalog, None, &Formats::default());
+}
+
+pub(super) fn publish_with_options(
+    ctx: &Context,
+    catalog: Option<&Arc<PluginCatalog>>,
+    mappings: Option<&Value>,
+    formats: &Formats,
+) {
     let id = Id::new("plugin-catalog");
     match (index(ctx), catalog) {
-        (Some(current), Some(next)) if Arc::ptr_eq(&current.catalog, next) => return,
+        (Some(current), Some(next))
+            if Arc::ptr_eq(&current.catalog, next)
+                && current.mappings.as_ref() == mappings
+                && &current.formats == formats =>
+        {
+            return;
+        }
         (_, Some(next)) => {
-            let next = Arc::new(Index::new(next.clone()));
+            let next = Arc::new(Index::with_options(next.clone(), mappings, formats));
             ctx.data_mut(|d| d.insert_temp(id, next));
         }
         (Some(_), None) => ctx.data_mut(|d| d.remove::<Arc<Index>>(id)),
@@ -220,7 +261,11 @@ fn check<'a>(
     if doc.error.is_some() || payload.revision != doc.revision || payload.project_id != project.id {
         return Err(STALE);
     }
-    if index.catalog.busy || !index.catalog.discovered || index.catalog.error.is_some() {
+    if index.catalog.busy
+        || !index.catalog.discovered
+        || index.catalog.error.is_some()
+        || index.formats.problem(payload.format).is_some()
+    {
         return Err(MISSING);
     }
     let track = project

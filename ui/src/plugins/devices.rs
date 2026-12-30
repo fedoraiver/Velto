@@ -4,11 +4,7 @@ use super::{Manager, hosts::Hosts, parts, placement, tr};
 use egui::{Button, Label, RichText, Sense, Ui};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
-use velto_protocol::{
-    Document, Project, Track,
-    plugins::{PluginFormat, PluginRole},
-    routing::MAX_INSERTS,
-};
+use velto_protocol::{Document, Project, Track, plugins::PluginFormat, routing::MAX_INSERTS};
 
 #[derive(Default)]
 pub(super) struct Devices {
@@ -78,69 +74,8 @@ fn choose(
         return None;
     }
     let targets = placement::inspector_targets(ui.ctx(), track, replace);
-    let catalog = placement::catalog(ui.ctx());
     ui.weak(t("Use Settings → Plug-ins to discover processors."));
-    let choice = egui::ScrollArea::vertical()
-        .max_height(170.)
-        .show(ui, |ui| {
-            for module in &catalog.modules {
-                let Some(hash) = module
-                    .fingerprint
-                    .as_ref()
-                    .filter(|_| module.error.is_none())
-                else {
-                    continue;
-                };
-                for class in &module.classes {
-                    for &target in &targets {
-                        if !placement::accepts(target, &class.role) {
-                            continue;
-                        }
-                        let mut label = format!(
-                            "{} · {} · {}",
-                            module.format.key().to_ascii_uppercase(),
-                            class.name,
-                            class.vendor
-                        );
-                        if class.role == PluginRole::Unknown {
-                            let role = match target {
-                                placement::Target::Instrument => "Use as instrument",
-                                placement::Target::Effect(_) => "Use as effect",
-                            };
-                            label.push_str(&format!(" · {}", t(role)));
-                        }
-                        let key = (
-                            &doc.file,
-                            doc.revision,
-                            &track.id,
-                            target,
-                            module.format,
-                            hash,
-                            &class.cid,
-                        );
-                        if ui
-                            .push_id(key, |ui| {
-                                ui.button(label).on_hover_text(&class.cid).clicked()
-                            })
-                            .inner
-                        {
-                            return Some((
-                                target,
-                                placement::Payload {
-                                    format: module.format,
-                                    class_id: class.cid.clone(),
-                                    fingerprint: hash.clone(),
-                                    revision: doc.revision,
-                                    project_id: project.id.clone(),
-                                },
-                            ));
-                        }
-                    }
-                }
-            }
-            None
-        })
-        .inner;
+    let choice = placement::choose(ui, doc, track, &targets, true, zh);
     if let Some((target, payload)) = choice {
         ui.close();
         return placement::place(ui, doc, track, target, payload, zh);
@@ -187,16 +122,18 @@ impl Manager {
         if std::mem::take(&mut self.devices.summary) {
             return Some(json!({"op":"list_plugin_devices"}));
         }
-        if !std::mem::take(&mut self.devices.poll) {
+        let check = self.check_formats && !self.catalog.busy && !self.batch.active();
+        if !std::mem::take(&mut self.devices.poll) && (!check || self.devices.editor_pending()) {
             return None;
         }
         if self.devices.editor_pending() {
             return Some(json!({"op":"list_plugin_devices"}));
         }
-        tools
-            .iter()
-            .any(|t| t["name"] == "list_plugin_hosts")
-            .then(|| json!({"op":"list_plugin_hosts"}))
+        if !tools.iter().any(|t| t["name"] == "list_plugin_hosts") {
+            return None;
+        }
+        self.check_formats = false;
+        Some(json!({"op":"list_plugin_hosts"}))
     }
 
     pub(super) fn host_status(&mut self, op: &str, reply: &Value) {

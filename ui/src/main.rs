@@ -629,9 +629,11 @@ impl Studio {
     }
     fn draw(&mut self, ui: &mut Ui, port: u16) -> Option<Value> {
         self.extensions.keyboard.poll();
-        self.settings
-            .plugins
-            .publish_catalog(ui.ctx(), self.offline.is_none() && self.doc.is_some());
+        self.settings.plugins.publish_for_desktop(
+            ui.ctx(),
+            self.offline.is_none() && self.doc.is_some(),
+            &self.desktop,
+        );
         let Some(doc) = self.doc.take() else {
             self.waiting_header(ui);
             ui.vertical_centered(|ui| {

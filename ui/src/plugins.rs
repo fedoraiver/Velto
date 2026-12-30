@@ -34,6 +34,8 @@ pub struct Manager {
     folders: folders::Folders,
     pub(crate) saving_paths: bool,
     devices: devices::Devices,
+    formats: placement::Formats,
+    check_formats: bool,
     wrapper_hosts: hosts::WrapperHosts,
     pub(crate) parameters: parameters::Editor,
     query: String,
@@ -44,8 +46,27 @@ pub struct Manager {
 }
 
 impl Manager {
+    #[cfg(test)]
     pub(crate) fn publish_catalog(&self, ctx: &egui::Context, online: bool) {
-        placement::publish(ctx, online.then_some(&self.catalog));
+        self.publish_for_desktop(ctx, online, &crate::Desktop::default());
+    }
+
+    pub(crate) fn publish_for_desktop(
+        &self,
+        ctx: &egui::Context,
+        online: bool,
+        desktop: &crate::Desktop,
+    ) {
+        placement::publish_with_options(
+            ctx,
+            online.then_some(&self.catalog),
+            desktop.extra.get("plugin_products"),
+            &self.formats,
+        );
+    }
+
+    pub(crate) fn product_settings(&self, ui: &mut Ui, desktop: &mut crate::Desktop, zh: bool) {
+        placement::settings(ui, desktop, &self.catalog, zh);
     }
 
     fn catalog_request(&mut self, tools: &[Value]) -> Option<Value> {
@@ -76,6 +97,11 @@ impl Manager {
 
     pub fn receive(&mut self, op: &str, reply: &Value) {
         if matches!(op, "list_plugin_hosts" | "control_plugin_host") {
+            if op == "list_plugin_hosts"
+                && (reply["ok"] != true || !reply["result"]["formats"].is_object())
+            {
+                self.formats.failed();
+            }
             self.observe_wrapper_hosts(reply);
             self.host_status(op, reply);
             return;
@@ -124,6 +150,15 @@ impl Manager {
                         current.error = None;
                     }
                 } else {
+                    self.check_formats = catalog.discovered
+                        && catalog.error.is_none()
+                        && catalog
+                            .modules
+                            .iter()
+                            .any(|m| !m.classes.is_empty() && m.error.is_none());
+                    if self.check_formats {
+                        self.formats.pending();
+                    }
                     self.catalog = Arc::new(catalog);
                     self.devices = Default::default();
                     self.parameters = Default::default();

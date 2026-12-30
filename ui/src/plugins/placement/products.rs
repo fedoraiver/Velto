@@ -1,0 +1,411 @@
+//! Product links affect only the list of choices. A selection always carries
+//! the original class, format and module fingerprint through placement.
+use super::{Index, Payload, PluginCatalog, PluginClass, PluginFormat, PluginRole, Value, tr};
+use egui::{Id, Ui};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use velto_protocol::plugins::PluginModule;
+
+mod editor;
+#[cfg(test)]
+mod tests;
+pub(in crate::plugins) use editor::settings;
+
+const PRIORITY: [PluginFormat; 3] = [PluginFormat::Vst3, PluginFormat::Clap, PluginFormat::Vst2];
+type Key = (PluginFormat, String);
+type Position = (usize, usize);
+
+#[derive(Default, Clone, PartialEq)]
+pub(in crate::plugins) struct Formats(HashMap<PluginFormat, String>);
+
+impl Formats {
+    pub(in crate::plugins) fn pending(&mut self) {
+        self.0 = PRIORITY
+            .into_iter()
+            .map(|format| (format, "Waiting for plug-in host availability.".to_owned()))
+            .collect();
+    }
+
+    pub(in crate::plugins) fn failed(&mut self) {
+        self.0 = PRIORITY
+            .into_iter()
+            .map(|format| {
+                (
+                    format,
+                    "Could not check plug-in hosts. Refresh the list.".to_owned(),
+                )
+            })
+            .collect();
+    }
+
+    pub(in crate::plugins) fn observe(&mut self, result: &Value) {
+        if !result["formats"].is_object() {
+            return;
+        }
+        self.0.clear();
+        for format in PRIORITY {
+            let key = format.key();
+            if result["available"] == false || result["formats"][key] != true {
+                let reason = result["format_diagnostics"][key]
+                    .as_str()
+                    .unwrap_or("Plug-in host unavailable.");
+                self.0.insert(format, reason.to_owned());
+            }
+        }
+    }
+
+    pub(super) fn problem(&self, format: PluginFormat) -> Option<&str> {
+        self.0.get(&format).map(String::as_str)
+    }
+}
+
+// An explicit correspondence names the class in each format. Vendor, full
+// product name (including any series) and role are guards against stale IDs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mapping {
+    vendor: String,
+    name: String,
+    role: PluginRole,
+    ids: HashMap<PluginFormat, String>,
+}
+
+impl Mapping {
+    fn matches(&self, class: &PluginClass) -> bool {
+        self.role == class.role && self.vendor == class.vendor && self.name == class.name
+    }
+
+    fn valid(&self) -> bool {
+        !self.vendor.trim().is_empty()
+            && !self.name.trim().is_empty()
+            && self.role != PluginRole::Unknown
+            && self.ids.len() >= 2
+            && self.ids.iter().all(|(format, cid)| format.valid_id(cid))
+    }
+
+    fn keys(&self) -> impl Iterator<Item = Key> + '_ {
+        self.ids.iter().map(|(&format, cid)| (format, cid.clone()))
+    }
+}
+
+fn mappings(value: Option<&Value>) -> impl Iterator<Item = Mapping> + '_ {
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| serde_json::from_value::<Mapping>(row.clone()).ok())
+        .filter(Mapping::valid)
+        .map(|mut mapping| {
+            for (format, cid) in &mut mapping.ids {
+                if *format != PluginFormat::Clap {
+                    cid.make_ascii_uppercase();
+                }
+            }
+            mapping
+        })
+}
+
+fn positions(
+    catalog: &PluginCatalog,
+) -> impl Iterator<Item = (Position, &PluginModule, &PluginClass)> {
+    catalog.modules.iter().enumerate().flat_map(|(i, module)| {
+        module
+            .classes
+            .iter()
+            .enumerate()
+            .map(move |(j, class)| ((i, j), module, class))
+    })
+}
+
+fn unique_ids(catalog: &PluginCatalog) -> HashMap<Key, Option<Position>> {
+    let mut ids = HashMap::new();
+    for (pos, module, class) in positions(catalog) {
+        ids.entry((module.format, class.cid.clone()))
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some(pos));
+    }
+    for module in &catalog.modules {
+        for cid in &module.duplicates {
+            ids.insert((module.format, cid.clone()), None);
+        }
+    }
+    ids
+}
+
+// Some VST3 processors declare a VST2 replacement UID: "VST", all four
+// uniqueID bytes and nine lower-case ASCII name bytes, zero-padded. Require
+// the complete UID AND matching metadata. Never infer a link from a prefix,
+// name, path, or arbitrary CLAP descriptor containing one of these strings.
+fn replacement_uid(class: &PluginClass) -> Option<String> {
+    use std::fmt::Write;
+    if !PluginFormat::Vst2.valid_id(&class.cid)
+        || !class.name.is_ascii()
+        || class.name.trim().is_empty()
+        || class.vendor.trim().is_empty()
+        || class.role == PluginRole::Unknown
+    {
+        return None;
+    }
+    let mut uid = format!("565354{}", class.cid);
+    for byte in class.name.bytes().chain(std::iter::repeat(0)).take(9) {
+        write!(uid, "{:02X}", byte.to_ascii_lowercase()).unwrap();
+    }
+    Some(uid)
+}
+
+#[derive(Default)]
+pub(super) struct Products(Vec<Vec<Position>>);
+
+impl Products {
+    pub(super) fn build(index: &Index) -> Self {
+        let catalog = &index.catalog;
+        let ids = unique_ids(catalog);
+        let mut groups = Vec::new();
+        let mut claimed = HashMap::new();
+        let mut conflicts = HashSet::new();
+        let mut links: Vec<_> = mappings(index.mappings.as_ref()).collect();
+        for (i, mapping) in links.iter().enumerate() {
+            for key in mapping.keys() {
+                if claimed.insert(key.clone(), i).is_some() {
+                    conflicts.insert(key);
+                }
+            }
+        }
+        for (_, module, class) in positions(catalog) {
+            if module.format != PluginFormat::Vst2 {
+                continue;
+            }
+            let Some(uid) = replacement_uid(class) else {
+                continue;
+            };
+            let vst3 = (PluginFormat::Vst3, uid);
+            let vst2 = (PluginFormat::Vst2, class.cid.clone());
+            let Some(&Some((i, j))) = ids.get(&vst3) else {
+                continue;
+            };
+            let modern = &catalog.modules[i].classes[j];
+            if modern.name != class.name
+                || modern.vendor != class.vendor
+                || modern.role != class.role
+                || !matches!(ids.get(&vst2), Some(Some(_)))
+            {
+                continue;
+            }
+            // A manual CLAP link may complete a verified pair. Conflicting
+            // claims for a format invalidate the affected groups together.
+            match (claimed.get(&vst2), claimed.get(&vst3)) {
+                (None, None) => links.push(Mapping {
+                    vendor: class.vendor.clone(),
+                    name: class.name.clone(),
+                    role: class.role,
+                    ids: HashMap::from([vst2, vst3]),
+                }),
+                (Some(a), Some(b)) if a != b => conflicts.extend([vst2, vst3]),
+                (Some(_), Some(_)) => (),
+                (Some(&i), None) | (None, Some(&i)) => {
+                    let (known, other) = if claimed.contains_key(&vst2) {
+                        (vst2, vst3)
+                    } else {
+                        (vst3, vst2)
+                    };
+                    if links[i].ids.contains_key(&other.0) {
+                        conflicts.insert(known);
+                    } else {
+                        links[i].ids.insert(other.0, other.1);
+                    }
+                }
+            }
+        }
+        let mut grouped = HashMap::new();
+        for mapping in links {
+            let mut members = Vec::new();
+            let valid = mapping.keys().all(|key| {
+                if conflicts.contains(&key) {
+                    return false;
+                }
+                match ids.get(&key) {
+                    None => true, // A mapped format may be absent from this installation.
+                    Some(None) => false,
+                    Some(&Some((i, j))) => {
+                        members.push((i, j));
+                        mapping.matches(&catalog.modules[i].classes[j])
+                    }
+                }
+            });
+            if !valid || members.len() < 2 {
+                continue;
+            }
+            members.sort_by_key(|&pos| {
+                let row = index.version(pos);
+                (
+                    row.problem.is_some(),
+                    PRIORITY.iter().position(|&f| f == row.module.format),
+                )
+            });
+            for &pos in &members {
+                grouped.insert(pos, groups.len());
+            }
+            groups.push(members);
+        }
+        let mut ordered = Vec::new();
+        for (pos, _, _) in positions(catalog) {
+            if let Some(&i) = grouped.get(&pos) {
+                if !groups[i].is_empty() {
+                    ordered.push(std::mem::take(&mut groups[i]));
+                }
+            } else {
+                ordered.push(vec![pos]);
+            }
+        }
+        Self(ordered)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Version<'a> {
+    pub(crate) module: &'a PluginModule,
+    pub(crate) class: &'a PluginClass,
+    pub(crate) problem: Option<&'a str>,
+    toggle: Option<(Id, bool, usize)>,
+    alternate: bool,
+}
+
+impl Version<'_> {
+    pub(crate) fn payload(&self, revision: u64, project_id: &str) -> Option<Payload> {
+        if self.problem.is_some() {
+            return None;
+        }
+        Some(Payload {
+            format: self.module.format,
+            class_id: self.class.cid.clone(),
+            fingerprint: self.module.fingerprint.clone()?,
+            revision,
+            project_id: project_id.to_owned(),
+        })
+    }
+
+    pub(crate) fn show<R>(&self, ui: &mut Ui, zh: bool, draw: impl FnOnce(&mut Ui) -> R) -> R {
+        if let Some((id, expanded, count)) = self.toggle {
+            ui.horizontal(|ui| {
+                let icon = if expanded { "▾" } else { "▸" };
+                if ui
+                    .push_id(id, |ui| ui.small_button(format!("{icon} {count}")))
+                    .inner
+                    .on_hover_text(tr(zh, "Show or hide other plug-in formats"))
+                    .clicked()
+                {
+                    ui.data_mut(|data| data.insert_temp(id, !expanded));
+                }
+                draw(ui)
+            })
+            .inner
+        } else if self.alternate {
+            ui.horizontal(|ui| {
+                ui.add_space(ui.spacing().indent);
+                draw(ui)
+            })
+            .inner
+        } else {
+            draw(ui)
+        }
+    }
+}
+
+impl Index {
+    fn version(&self, (i, j): Position) -> Version<'_> {
+        let module = &self.catalog.modules[i];
+        let class = &module.classes[j];
+        let problem = module
+            .error
+            .as_deref()
+            .or_else(|| {
+                let valid = self
+                    .classes
+                    .get(&module.format)
+                    .and_then(|ids| ids.get(&class.cid))
+                    == Some(&(i, j));
+                (!valid).then_some("Missing or invalid plug-in identity.")
+            })
+            .or_else(|| self.formats.problem(module.format));
+        Version {
+            module,
+            class,
+            problem,
+            toggle: None,
+            alternate: false,
+        }
+    }
+
+    pub(crate) fn rows(&self, ui: &Ui, needle: &str) -> Vec<Version<'_>> {
+        let mut rows = Vec::with_capacity(self.products.0.len());
+        for members in &self.products.0 {
+            let mut matched = members.iter().map(|&pos| self.version(pos)).filter(|v| {
+                needle.is_empty()
+                    || [&v.module.path, &v.class.name, &v.class.vendor, &v.class.cid]
+                        .iter()
+                        .any(|text| text.to_lowercase().contains(needle))
+                    || v.module.format.key().contains(needle)
+            });
+            let Some(mut first) = matched.next() else {
+                continue;
+            };
+            let Some(second) = matched.next() else {
+                rows.push(first);
+                continue;
+            };
+            let id = ui
+                .id()
+                .with(("plugin-versions", first.module.format, &first.class.cid));
+            let expanded = ui
+                .data(|data| data.get_temp::<bool>(id))
+                .unwrap_or_default();
+            first.toggle = Some((id, expanded, 2 + matched.clone().count()));
+            rows.push(first);
+            if expanded {
+                for mut alternate in std::iter::once(second).chain(matched) {
+                    alternate.alternate = true;
+                    rows.push(alternate);
+                }
+            }
+        }
+        rows
+    }
+
+    // A failed scan may have no processor ID at all. Keep its error searchable
+    // without attributing it to a product by file name.
+    pub(crate) fn failures(&self, ui: &mut Ui, needle: &str, zh: bool) {
+        let mut failures = self
+            .catalog
+            .modules
+            .iter()
+            .filter_map(|m| {
+                let problem = m.error.as_deref()?;
+                (m.classes.is_empty()
+                    && (needle.is_empty()
+                        || m.path.to_lowercase().contains(needle)
+                        || m.format.key().contains(needle)
+                        || problem.to_lowercase().contains(needle)))
+                .then_some((m, problem))
+            })
+            .peekable();
+        if failures.peek().is_none() {
+            return;
+        }
+        egui::CollapsingHeader::new(tr(zh, "Unavailable plug-in modules"))
+            .id_salt("plugin-module-failures")
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(120.)
+                    .show(ui, |ui| {
+                        for (module, problem) in failures {
+                            ui.label(format!(
+                                "{} · {}",
+                                module.format.key().to_ascii_uppercase(),
+                                module.path
+                            ));
+                            ui.colored_label(ui.visuals().warn_fg_color, tr(zh, problem));
+                        }
+                    });
+            });
+    }
+}

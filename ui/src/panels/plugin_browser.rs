@@ -1,15 +1,13 @@
 use crate::{
-    plugins::placement::{self, Payload, Target},
+    plugins::placement::{self, Index, Target, Version},
     theme::Theme,
     tr,
     widgets::Control,
 };
 use egui::{CollapsingHeader, PointerButton, Popup, Response, TextEdit, Ui};
 use serde_json::{Value, json};
-use velto_protocol::{
-    Document, Status,
-    plugins::{PluginCatalog, PluginClass, PluginModule, PluginRole},
-};
+use std::collections::HashMap;
+use velto_protocol::{Document, Status, plugins::PluginRole};
 
 #[cfg(test)]
 mod tests;
@@ -25,8 +23,8 @@ pub(super) fn draw(
     CollapsingHeader::new(tr(zh, "Plug-ins"))
         .id_salt("browser_plugins")
         .show(ui, |ui| {
-            let catalog = placement::catalog(ui.ctx());
-            draw_catalog(ui, doc, status, zh, theme, online, &catalog)
+            let index = placement::index(ui.ctx()).unwrap_or_default();
+            draw_catalog(ui, doc, status, zh, theme, online, &index)
         })
         .body_returned
         .flatten()
@@ -39,8 +37,9 @@ fn draw_catalog(
     zh: bool,
     theme: &Theme,
     online: bool,
-    catalog: &PluginCatalog,
+    index: &Index,
 ) -> Option<Value> {
+    let catalog = &index.catalog;
     let valid_project = doc.project.as_ref().filter(|_| doc.error.is_none());
     let ready = online && valid_project.is_some();
     let refresh = ui
@@ -78,24 +77,20 @@ fn draw_catalog(
         ui.data_mut(|data| data.insert_temp(query_id, query.clone()));
     }
     let filter = query.trim().to_lowercase();
-    let matches = |value: &str| filter.is_empty() || value.to_lowercase().contains(&filter);
     let selected_track = status.track.as_deref().and_then(|id| {
         valid_project.and_then(|project| project.tracks.iter().find(|track| track.id == id))
     });
     let can_place = ready && catalog.discovered && !catalog.busy && catalog.error.is_none();
-    let class_rows = catalog.modules.iter().flat_map(|module| {
-        let path_matches = matches(&module.path);
-        module
-            .classes
-            .iter()
-            .filter(move |class| {
-                path_matches
-                    || matches(&class.name)
-                    || matches(&class.vendor)
-                    || matches(&class.cid)
-            })
-            .map(move |class| (module, class))
-    });
+    let class_rows = index.rows(ui, &filter);
+    let mut labels = HashMap::new();
+    for version in &class_rows {
+        let key = (
+            version.class.role,
+            &version.class.name,
+            version.module.format,
+        );
+        *labels.entry(key).or_insert(0) += 1;
+    }
     let mut found = false;
     for (role, heading) in [
         (PluginRole::Instrument, "Instruments"),
@@ -103,40 +98,44 @@ fn draw_catalog(
         (PluginRole::Unknown, "Unknown plug-in type"),
     ] {
         let mut rows = class_rows
-            .clone()
-            .filter(|(_, class)| class.role == role)
+            .iter()
+            .filter(|row| row.class.role == role)
             .peekable();
         if rows.peek().is_none() {
             continue;
         }
         found = true;
         ui.strong(tr(zh, heading));
-        for (module, class) in rows {
-            let placeable = valid_project
-                .filter(|_| can_place)
-                .zip(valid_fingerprint(module, class));
+        for version in rows {
+            let (module, class) = (version.module, version.class);
             let draggable = role != PluginRole::Unknown;
-            let enabled = placeable.is_some() && (draggable || selected_track.is_some());
-            let row = row(ui, theme, module, class, doc, zh, enabled, draggable);
-            let Some((project, fingerprint)) = placeable else {
+            let enabled =
+                can_place && version.problem.is_none() && (draggable || selected_track.is_some());
+            let duplicate_label = labels[&(role, &class.name, module.format)] > 1;
+            let row = version.show(ui, zh, |ui| {
+                row(ui, theme, version, doc, zh, enabled, duplicate_label)
+            });
+            let Some(project) = valid_project.filter(|_| enabled) else {
                 continue;
             };
-            let payload = || Payload {
-                format: module.format,
-                class_id: class.cid.clone(),
-                fingerprint: fingerprint.to_owned(),
-                revision: doc.revision,
-                project_id: project.id.clone(),
-            };
+            let payload = || version.payload(doc.revision, &project.id);
             if draggable && row.drag_started_by(PointerButton::Primary) {
-                row.dnd_set_drag_payload(payload());
+                if let Some(payload) = payload() {
+                    row.dnd_set_drag_payload(payload);
+                }
                 continue;
             }
             if let Some(track) = selected_track {
                 let place = crate::mouse::hit(
                     &row,
                     crate::mouse::Target::PluginCatalog,
-                    (&track.id, &class.cid, fingerprint),
+                    (
+                        &track.id,
+                        module.format,
+                        &module.id,
+                        &class.cid,
+                        &module.fingerprint,
+                    ),
                     json!({"track":track.id,"module_id":module.id,"class_id":class.cid}),
                 );
                 let target = match role {
@@ -145,7 +144,8 @@ fn draw_catalog(
                     PluginRole::Effect => place.then_some(Target::Effect(None)),
                 };
                 if let Some(target) = target
-                    && let Some(command) = placement::place(ui, doc, track, target, payload(), zh)
+                    && let Some(payload) = payload()
+                    && let Some(command) = placement::place(ui, doc, track, target, payload, zh)
                 {
                     request = Some(command);
                 }
@@ -155,30 +155,29 @@ fn draw_catalog(
     if !found && catalog.discovered && !catalog.busy {
         ui.weak(tr(zh, "No matching plug-ins"));
     }
+    index.failures(ui, &filter, zh);
     request
-}
-
-fn valid_fingerprint<'a>(module: &'a PluginModule, class: &PluginClass) -> Option<&'a str> {
-    module.fingerprint.as_deref().filter(|fingerprint| {
-        module.error.is_none()
-            && module.format.valid_id(&class.cid)
-            && fingerprint.len() == 64
-            && fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit())
-    })
 }
 
 fn row(
     ui: &mut Ui,
     theme: &Theme,
-    module: &PluginModule,
-    class: &PluginClass,
+    version: &Version<'_>,
     doc: &Document,
     zh: bool,
     enabled: bool,
-    draggable: bool,
+    duplicate_label: bool,
 ) -> Response {
+    let (module, class) = (version.module, version.class);
+    let draggable = class.role != PluginRole::Unknown;
     let format = module.format.key().to_ascii_uppercase();
-    let label = format!("{} · {format}", class.name);
+    let mut label = format!("{} · {format}", class.name);
+    if duplicate_label {
+        label.push_str(&format!(" · {} · {}", class.vendor, class.cid));
+    }
+    if let Some(reason) = version.problem {
+        label = format!("! {label} · {}", tr(zh, reason));
+    }
     let id = ui.id().with((
         &doc.file,
         doc.project.as_ref().map(|project| &project.id),
@@ -214,7 +213,10 @@ fn row(
     if enabled {
         response.on_hover_text(hint)
     } else {
-        response.on_disabled_hover_text(module.error.as_deref().unwrap_or(&module.path))
+        response.on_disabled_hover_text(format!(
+            "{label}\n{}\n{}\n{}",
+            class.vendor, class.cid, module.path
+        ))
     }
 }
 

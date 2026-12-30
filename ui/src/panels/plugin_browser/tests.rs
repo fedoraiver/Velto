@@ -1,6 +1,7 @@
 use super::*;
+use crate::plugins::placement::Payload;
 use egui::{Context, DragAndDrop, Event, FullOutput, Modifiers, Pos2, RawInput, Rect, Shape, vec2};
-use velto_protocol::plugins::PluginFormat;
+use velto_protocol::plugins::{PluginCatalog, PluginFormat};
 
 const INSTRUMENT: &str = "Fixture Organ · CLAP";
 const EFFECT: &str = "Fixture Delay · CLAP";
@@ -55,6 +56,17 @@ impl Browser {
                 let view = json!({"window":"main","panel":"browser","track":self.status.track,
                     "windowFocus":true,"terminalFocus":false,"revision":self.doc.revision});
                 crate::mouse::prepare(ui.ctx(), &self.desktop, &Default::default(), &view, false);
+                let mut manager = crate::plugins::Manager::default();
+                manager.receive("list_plugins", &json!({"ok":true,"result":self.catalog}));
+                manager.receive(
+                    "list_plugin_hosts",
+                    &json!({"ok":true,"result":{
+                        "revision":self.doc.revision, "hosts":[], "failed":[],
+                        "formats":{"vst3":true,"vst2":true,"clap":true}
+                    }}),
+                );
+                manager.publish_for_desktop(ui.ctx(), self.online, &self.desktop);
+                let index = placement::index(ui.ctx()).unwrap_or_default();
                 request = draw_catalog(
                     ui,
                     &self.doc,
@@ -62,7 +74,7 @@ impl Browser {
                     false,
                     &Theme::default(),
                     self.online,
-                    &self.catalog,
+                    &index,
                 );
             },
         );
@@ -139,6 +151,84 @@ fn search_filters_the_shared_catalog_and_labels_unknown_types() {
     assert!(locate(&output, EFFECT).is_some());
     assert!(locate(&output, INSTRUMENT).is_none());
     assert!(locate(&output, UNKNOWN).is_none());
+}
+
+fn linked_browser() -> Browser {
+    let mut browser = Browser::default();
+    let mut vst3 = browser.catalog.modules[0].clone();
+    vst3.classes.truncate(1);
+    vst3.format = PluginFormat::Vst3;
+    vst3.classes[0].cid = "1".repeat(32);
+    vst3.path = "Organ.vst3".into();
+    vst3.id = "new".into();
+    vst3.fingerprint = Some("cd".repeat(32));
+    browser.catalog.modules.push(vst3);
+    browser.desktop.extra.insert(
+        "plugin_products".into(),
+        json!([{
+            "vendor":"Fixture Lab","name":"Fixture Organ","role":"instrument",
+            "ids":{"clap":"org.fixture.organ", "vst3":"1".repeat(32)}
+        }]),
+    );
+    browser
+}
+
+#[test]
+fn same_name_same_format_shows_the_vendor_and_exact_class_for_each_choice() {
+    let mut browser = Browser::default();
+    let classes = &mut browser.catalog.modules[0].classes;
+    let mut other = classes[0].clone();
+    other.cid = "org.another.organ".into();
+    other.vendor = "Another Lab".into();
+    classes.push(other);
+    browser.locate("Fixture Organ · CLAP · Fixture Lab · org.fixture.organ");
+    browser.locate("Fixture Organ · CLAP · Another Lab · org.another.organ");
+}
+
+#[test]
+fn linked_browser_defaults_to_vst3_and_expands_to_the_original_clap_drag() {
+    let browser = linked_browser();
+    let (output, request) = browser.frame(vec![]);
+    assert!(request.is_none());
+    assert!(locate(&output, INSTRUMENT).is_none());
+    let pos = browser.locate("Fixture Organ · VST3");
+    assert!(browser.click(pos).1.is_none());
+    let command = browser.click(pos).1.unwrap();
+    assert_eq!(command["format"], "vst3");
+    assert_eq!(command["class_id"], "1".repeat(32));
+    assert_eq!(command["fingerprint"], "cd".repeat(32));
+    let browser = linked_browser();
+    assert!(browser.click(browser.locate("▸ 2")).1.is_none());
+    check_drag(browser, INSTRUMENT, PluginFormat::Clap, "org.fixture.organ");
+}
+
+#[test]
+fn failed_variants_and_unidentified_modules_remain_visible_but_never_place() {
+    let mut browser = linked_browser();
+    browser
+        .ctx
+        .global_style_mut(|style| style.animation_time = 0.);
+    let vst3 = &mut browser.catalog.modules[1];
+    vst3.error = Some("Unsupported layout".into());
+    let mut failed = vst3.clone();
+    failed.classes.clear();
+    failed.id = "broken".into();
+    failed.path = "Other.vst3".into();
+    failed.error = Some("Scan timed out".into());
+    browser.catalog.modules.push(failed);
+    browser.locate(INSTRUMENT);
+    assert!(browser.click(browser.locate("▸ 2")).1.is_none());
+    let pos = browser.locate("! Fixture Organ · VST3 · Unsupported layout");
+    assert!(browser.click(pos).1.is_none());
+    assert!(browser.click(pos).1.is_none());
+    assert!(
+        browser
+            .click(browser.locate("Unavailable plug-in modules"))
+            .1
+            .is_none()
+    );
+    browser.frame(vec![]);
+    browser.locate("Scan timed out");
 }
 
 #[test]

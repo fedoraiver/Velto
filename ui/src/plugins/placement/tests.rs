@@ -1,10 +1,7 @@
 use super::*;
 use crate::{arrangement::tests::document, plugins::Manager};
 use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, vec2};
-use velto_protocol::{
-    plugins::{InstrumentPart, PluginModule, PluginSource},
-    routing::Insert,
-};
+use velto_protocol::{plugins::InstrumentPart, routing::Insert};
 
 fn fixture() -> Arc<PluginCatalog> {
     let class = |id: &str, role| PluginClass {
@@ -14,24 +11,20 @@ fn fixture() -> Arc<PluginCatalog> {
         vendor: "Test".into(),
         role,
     };
-    Arc::new(PluginCatalog {
-        discovered: true,
-        modules: vec![PluginModule {
-            format: PluginFormat::Clap,
-            id: "test".into(),
-            path: "Fixture.clap".into(),
-            source: PluginSource::Cache,
-            classes: vec![
-                class("Synth", PluginRole::Instrument),
-                class("Delay", PluginRole::Effect),
-                class("Legacy", PluginRole::Unknown),
-            ],
-            duplicates: vec![],
-            error: None,
-            fingerprint: Some("a".repeat(64)),
-        }],
-        ..Default::default()
-    })
+    Arc::new(
+        serde_json::from_value(json!({
+            "discovered":true, "busy":false, "modules":[{
+                "format":"clap", "id":"test", "path":"Fixture.clap", "source":"cache",
+                "classes":[
+                    class("Synth", PluginRole::Instrument),
+                    class("Delay", PluginRole::Effect),
+                    class("Legacy", PluginRole::Unknown)
+                ],
+                "duplicates":[], "fingerprint":"a".repeat(64)
+            }]
+        }))
+        .unwrap(),
+    )
 }
 
 fn payload(id: &str) -> Payload {
@@ -358,6 +351,12 @@ fn inspector_catalog_uses_slot_rules_and_reviews_unknown_roles_and_replacements(
             "list_plugins",
             &json!({"ok":true,"result":fixture().as_ref()}),
         );
+        manager.receive(
+            "list_plugin_hosts",
+            &json!({"ok":true,"result":{
+                "revision":3, "hosts":[], "failed":[], "formats":{"clap":true}
+            }}),
+        );
         manager.publish_catalog(&ctx, true);
         let (mut doc, _) = document();
         doc.project.as_mut().unwrap().tracks[0].inserts = vec![insert("slot", "Delay")];
@@ -586,6 +585,105 @@ fn clicking_a_filtered_instrument_row_places_only_that_processor() {
         draw(pointer(row, false)).1,
         Some(edit(&payload("Synth"), track, true, None))
     );
+}
+
+fn linked() -> (Arc<PluginCatalog>, Value) {
+    let mut catalog = fixture();
+    let modules = &mut Arc::make_mut(&mut catalog).modules;
+    let mut vst3 = modules[0].clone();
+    vst3.id = "v3".into();
+    vst3.path = "Synth.vst3".into();
+    vst3.format = PluginFormat::Vst3;
+    vst3.fingerprint = Some("b".repeat(64));
+    vst3.classes.truncate(1);
+    vst3.classes[0].cid = "1".repeat(32);
+    vst3.classes[0].plugin_id = PluginFormat::Vst3.plugin_id(&vst3.classes[0].cid);
+    modules.push(vst3);
+    let mapping = json!([{"vendor":"Test","name":"Synth","role":"instrument",
+        "ids":{"clap":"Synth","vst3":"1".repeat(32)}}]);
+    (catalog, mapping)
+}
+
+#[test]
+fn grouped_slot_and_inspector_choose_exact_versions_including_filtered_alternatives() {
+    let (catalog, mapping) = linked();
+    let (doc, _) = document();
+    let track = &doc.project.as_ref().unwrap().tracks[0];
+    for inspector in [true, false] {
+        for mode in ["default", "expand", "filter"] {
+            let ctx = Context::default();
+            publish_with_options(&ctx, Some(&catalog), Some(&mapping), &Formats::default());
+            let draw = |events| {
+                frame(&ctx, events, |ui| {
+                    let targets = [Target::Instrument, Target::Effect(None)];
+                    let (target, payload) = choose(
+                        ui,
+                        &doc,
+                        track,
+                        &targets[..if inspector { 2 } else { 1 }],
+                        inspector,
+                        false,
+                    )?;
+                    place(ui, &doc, track, target, payload, false)
+                })
+            };
+            let click = |label| {
+                let pos = locate(&draw(vec![]).0, label);
+                assert_eq!(draw(pointer(pos, true)).1, None);
+                draw(pointer(pos, false)).1
+            };
+            locate(&draw(vec![]).0, "VST3 · Synth · Test");
+            if mode == "expand" {
+                assert!(click("▸ 2").is_none());
+            } else if mode == "filter" {
+                assert!(click("Find name, path or class ID").is_none());
+                assert!(draw(vec![Event::Text("Fixture.clap".into())]).1.is_none());
+            }
+            if mode == "default" {
+                let cmd = click("VST3 · Synth · Test").unwrap();
+                assert_eq!(cmd["format"], "vst3");
+                assert_eq!(cmd["class_id"], "1".repeat(32));
+                assert_eq!(cmd["fingerprint"], "b".repeat(64));
+            } else {
+                assert_eq!(
+                    click("CLAP · Synth · Test"),
+                    Some(edit(&payload("Synth"), track, true, None))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn explicit_format_links_require_selection_and_survive_desktop_round_trip() {
+    let (catalog, expected) = linked();
+    let ctx = Context::default();
+    ctx.global_style_mut(|style| style.animation_time = 0.);
+    let mut desktop = crate::Desktop::default();
+    let click = |desktop: &mut crate::Desktop, label: &str| {
+        let mut draw = |events| {
+            frame(&ctx, events, |ui| {
+                settings(ui, desktop, &catalog, false);
+                None
+            })
+            .0
+        };
+        draw(vec![]);
+        let pos = locate(&draw(vec![]), label);
+        draw(pointer(pos, true));
+        draw(pointer(pos, false));
+    };
+    click(&mut desktop, "Group plug-in formats");
+    click(&mut desktop, "Synth · Test · Instrument");
+    click(&mut desktop, "CLAP · Synth");
+    click(&mut desktop, "Link selected formats");
+    assert!(!desktop.extra.contains_key("plugin_products"));
+    click(&mut desktop, &format!("VST3 · {}", "1".repeat(32)));
+    click(&mut desktop, "Link selected formats");
+    let mut restored = crate::Desktop::load(json!(desktop)).unwrap();
+    assert_eq!(restored.extra["plugin_products"], expected);
+    click(&mut restored, "Remove mapping");
+    assert_eq!(restored.extra["plugin_products"], json!([]));
 }
 
 #[test]
