@@ -44,6 +44,102 @@ fn confirmed_history_reaches_messages_and_origin_bubble_once() {
 }
 
 #[test]
+fn explicit_empty_undo_shortcuts_repeat_at_the_origin_without_writes() {
+    use crate::{Action, arrangement::tests::document, remote::Event as Reply};
+
+    let (doc, mut state) = document();
+    state.can_undo = true;
+    state.undo_id = Some(doc.revision);
+    let mut s = Studio {
+        doc: Some(Box::new(doc)),
+        state,
+        ..Default::default()
+    };
+    s.saved = Some(s.desktop.clone());
+    let ctx = Context::default();
+    let pointer = pos2(110., 90.);
+    let origin = Origin {
+        viewport: ViewportId::ROOT,
+        pointer: Some(pointer),
+    };
+    let press = |s: &mut Studio| {
+        let doc = s.doc.take().unwrap();
+        let mut request = None;
+        let mut events = vec![Event::PointerMoved(pointer)];
+        events.extend([true, false].map(|pressed| Event::Key {
+            key: Key::Z,
+            physical_key: Some(Key::Z),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::CTRL,
+        }));
+        let mut out = ctx.run_ui(
+            RawInput {
+                focused: true,
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                s.views.clear();
+                if let Some(action) = s.shortcut(ui.ctx(), &doc, Panel::Arrangement, "main") {
+                    assert_eq!(action, Action::Undo);
+                    request = s.execute(action, &doc, ui.ctx());
+                }
+            },
+        );
+        out.textures_delta.clear();
+        s.doc = Some(doc);
+        request
+    };
+    assert_eq!(press(&mut s), Some(json!({"op":"undo","revision":3})));
+    s.grid_history.sent();
+    assert_eq!(press(&mut s), None);
+    assert!(s.notifications.history.is_empty());
+    let mut doc = s.doc.clone().unwrap();
+    doc.revision = 4;
+    let state = Status {
+        can_redo: true,
+        redo_id: Some(3),
+        can_undo: false,
+        undo_id: None,
+        ..s.state.clone()
+    };
+    let reply = json!({"ok":true,"result":{"history":{
+        "id":3,"redo":false,"edit":{"operation":"set_tempo"}
+    }}});
+    s.receive_events([
+        Reply::Response("undo".into(), reply, Some(origin), None),
+        Reply::Snapshot(Instant::now(), Some(doc), Box::new(state), None),
+    ]);
+    s.notifications
+        .advance(origin, true, Instant::now(), DEFAULT);
+    assert_eq!(s.notifications.history[0].text, "Undid · Set tempo");
+
+    let empty = "No history available.";
+    for count in [2, 3] {
+        assert_eq!(press(&mut s), None);
+        assert!(s.error && s.notice == empty);
+        assert!(s.extensions.pending.is_none());
+        assert!(!s.can_save() && s.in_flight.is_none());
+        assert_eq!(s.doc.as_ref().unwrap().revision, 4);
+        assert_eq!(s.state.redo_id, Some(3));
+        let n = &mut s.notifications;
+        assert_eq!(n.history.len(), count);
+        assert!(n.history[0].warning && n.history[0].text == empty);
+        assert_eq!(n.pending.len(), 1);
+        assert_eq!(n.pending[0].0, Some(origin));
+        n.advance(origin, true, Instant::now(), DEFAULT);
+        assert_eq!(n.visible[&origin.viewport].message.text, empty);
+    }
+    let duplicate = json!({"ok":false,"error":empty,"revision":4});
+    for source in [Some(origin), None] {
+        assert!(s.history_response("undo", &duplicate, source));
+    }
+    assert_eq!(s.notifications.history.len(), 3);
+    assert!(s.notifications.pending.is_empty());
+}
+
+#[test]
 fn empty_history_is_quiet_until_progress_and_other_errors_still_surface() {
     let mut s = Studio::default();
     let mut empty =

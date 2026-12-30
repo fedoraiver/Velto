@@ -1,8 +1,10 @@
-//! User feedback comes from the confirmed engine response, never the
-//! current selection, a guessed action or an untrusted request label.
+//! Project edit details come from the confirmed engine response, never
+//! the current selection, a guessed action or an untrusted request label.
 use super::{Origin, Studio, tr};
 use serde_json::Value;
 use velto_protocol::history::{Edit, Operation, Receipt, display_target};
+
+const EMPTY_HISTORY: &str = "No history available.";
 
 fn label(operation: Operation) -> &'static str {
     use Operation::*;
@@ -101,6 +103,13 @@ fn detail(zh: bool, edit: &Edit) -> String {
 }
 
 impl Studio {
+    // Each explicit Undo gets feedback. Only replies check this revision,
+    // so a delayed duplicate cannot add another message for the same state.
+    pub(crate) fn report_empty_history(&mut self, revision: u64, origin: Option<Origin>) {
+        self.notifications.empty_history = Some(revision);
+        self.fail_from(tr(self.settings.zh, EMPTY_HISTORY), origin);
+    }
+
     // Settings history calls this only after the preferences write succeeds.
     pub(crate) fn history_success(&mut self, redo: bool, detail: &str, origin: Option<Origin>) {
         self.notifications.empty_history = None;
@@ -136,19 +145,17 @@ impl Studio {
         let Some(error) = reply["error"].as_str() else {
             return false;
         };
-        let empty = error == "No history available.";
+        let empty = error == EMPTY_HISTORY;
         if !direct && op != "editor_history" && !(op == "execute_action" && empty) {
             return false;
         }
         if empty {
-            // A repeated shortcut or an already queued command can race a
-            // snapshot that disables the action. One diagnostic per revision.
             let revision = reply["revision"]
                 .as_u64()
                 .or_else(|| self.doc.as_ref().map(|d| d.revision))
                 .unwrap_or_default();
-            if self.notifications.empty_history.replace(revision) != Some(revision) {
-                self.fail_from(tr(self.settings.zh, error), origin);
+            if self.notifications.empty_history != Some(revision) {
+                self.report_empty_history(revision, origin);
             }
         } else {
             self.fail_from(velto_protocol::history::diagnostic(error), origin);

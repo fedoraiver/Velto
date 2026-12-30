@@ -136,6 +136,8 @@ fn a_new_gesture_forks_only_the_local_redo_path() {
 fn edits_waiting_for_project_replies_keep_their_place_even_on_rejection() {
     let mut s = fixture();
     s.grid_history.sent();
+    assert_eq!(run(&mut s, Undo), None);
+    assert!(s.notice.is_empty());
     s.edit_grid(|d| d.grid = 0.5);
     s.grid_history.sent();
     assert!(!s.history_available(Undo));
@@ -179,6 +181,8 @@ fn older_saves_cannot_confirm_replay_and_a_rejection_restores_the_saved_grid() {
     assert!(s.notice.is_empty());
     saved(&mut s, "v2");
     assert!(s.notice.is_empty() && s.grid_history.awaiting_save());
+    assert_eq!(run(&mut s, Undo), None);
+    assert!(s.notice.is_empty());
     assert!(s.can_save());
     s.in_flight = Some(s.desktop.clone());
     s.receive_events([Reply::DeskSaved(
@@ -194,6 +198,26 @@ fn older_saves_cannot_confirm_replay_and_a_rejection_restores_the_saved_grid() {
     assert_eq!(s.desktop.snap_mode, SnapMode::Magnetic);
     assert!(!s.history_available(Undo) && !s.history_available(Redo));
     assert_eq!(s.doc.as_ref().unwrap().revision, 3);
+}
+
+#[test]
+fn unavailable_history_does_not_report_an_empty_undo_stack() {
+    let mut s = fixture();
+    assert_eq!(run(&mut s, Redo), None);
+    s.offline = Some("Disconnected".into());
+    assert_eq!(run(&mut s, Undo), None);
+    s.offline = None;
+    s.in_flight = Some(s.desktop.clone());
+    assert_eq!(run(&mut s, Undo), None);
+    s.in_flight = None;
+    s.state.undo_id = Some(3);
+    assert_eq!(run(&mut s, Undo), None);
+    s.state.undo_id = None;
+    s.edit_grid(|d| d.grid = 0.5);
+    s.settings.error = Some("Settings unavailable".into());
+    assert_eq!(run(&mut s, Undo), None);
+    assert_eq!(s.desktop.grid, 0.5);
+    assert!(s.notice.is_empty());
 }
 
 #[test]
@@ -372,7 +396,14 @@ fn a_detached_chord_uses_the_effective_bindings_and_empty_bindings_stay_empty() 
     assert_eq!(s.desktop.snap_mode, SnapMode::Grid);
     assert!(s.notice.contains(&tr(true, "Time snap")));
     assert!(s.notice.contains(&tr(true, "Magnetic")));
+    chord(&mut s);
+    assert!(s.error);
+    assert_eq!(s.notice, tr(true, "No history available."));
+    assert!(s.history_available(Redo));
     s.desktop.keys.clear();
+    s.notice.clear();
+    chord(&mut s);
+    assert!(s.notice.is_empty());
     s.edit_grid(|d| d.snap_mode = SnapMode::Relative);
     chord(&mut s);
     assert_eq!(s.desktop.snap_mode, SnapMode::Relative);
@@ -387,7 +418,7 @@ fn history_is_bounded_private_and_excludes_temporary_or_unrelated_preferences() 
     s.desktop.sensitivity = 1.5;
     s.desktop.gestures.shift_bypass_snap = false;
     assert_eq!(run(&mut s, Undo), None);
-    assert!(s.notice.is_empty());
+    assert_eq!(s.notice, "No history available.");
     let wire = json!(s.desktop);
     for _ in 0..LIMIT + 2 {
         assert_eq!(run(&mut s, ToggleSnap), None);

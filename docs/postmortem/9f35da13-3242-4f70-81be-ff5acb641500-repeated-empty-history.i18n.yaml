@@ -5,11 +5,14 @@
   en: dd3b6ee19b5d58be
   zh: 805ca9cbf468dcd4
 /empty-undo-history-crowds-out-real-diagnostics/fix:
-  en: 85f5339836f653be
-  zh: 2faf979afa4a2823
+  en: 1f2b5f5b77c03d04
+  zh: 9a46f983aa92fc70
 /empty-undo-history-crowds-out-real-diagnostics/requirement-change:
   en: 5872dbad0c4b588d
   zh: b9bfaf3de94b80dd
+/empty-undo-history-crowds-out-real-diagnostics/requirement-change-for-the-undo-shortcut:
+  en: 3e9b7c46dea98a13
+  zh: db5eb4674aec7aff
 /empty-undo-history-crowds-out-real-diagnostics/checks-and-limits:
-  en: b6d248787df86e9a
-  zh: bb2f8ec2b0c02b3f
+  en: bda9bac77c363476
+  zh: a299b048ad7db0bc

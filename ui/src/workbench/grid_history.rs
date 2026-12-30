@@ -162,6 +162,7 @@ impl GridHistory {
 enum Route {
     Grid,
     Project,
+    EmptyUndo,
 }
 
 impl Studio {
@@ -224,13 +225,19 @@ impl Studio {
         };
         if local {
             self.can_edit_grid().then_some(Route::Grid)
+        } else if project {
+            Some(Route::Project)
         } else {
-            project.then_some(Route::Project)
+            (action == Undo && s.undo_id.is_none() && self.in_flight.is_none())
+                .then_some(Route::EmptyUndo)
         }
     }
 
     pub(super) fn history_available(&self, action: Action) -> bool {
-        self.history_route(action).is_some()
+        matches!(
+            self.history_route(action),
+            Some(Route::Grid | Route::Project)
+        )
     }
 
     pub(crate) fn project_history_available(&self, action: Action) -> bool {
@@ -244,8 +251,15 @@ impl Studio {
         origin: Origin,
     ) -> Option<Value> {
         let redo = action == Redo;
-        if self.history_route(action)? == Route::Project {
-            return Some(json!({"op": if redo {"redo"} else {"undo"}, "revision":revision}));
+        match self.history_route(action)? {
+            Route::Project => {
+                return Some(json!({"op": if redo {"redo"} else {"undo"}, "revision":revision}));
+            }
+            Route::EmptyUndo => {
+                self.report_empty_history(revision, Some(origin));
+                return None;
+            }
+            Route::Grid => {}
         }
         let h = &mut self.grid_history;
         let (from, to) = if redo {
