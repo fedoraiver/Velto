@@ -1,24 +1,30 @@
 /create-open-and-save-project-packages:
-  en: 35a9ad467b8647a6
-  zh: c56b0adab68045f8
+  en: 58a97ff7f008cf3c
+  zh: 6bbb886b92ccf71c
 /create-open-and-save-project-packages/create-a-package-or-folder:
-  en: 4570fc6817e61eaf
-  zh: 8b83023de9856d43
+  en: 76d4cb5dcd2974f8
+  zh: eb5ed74c46d135cf
 /create-open-and-save-project-packages/open-and-save-changes:
-  en: ea5403b48a99f3ef
-  zh: e5afc43b0118862b
+  en: 4df9c0d0f88e9193
+  zh: b155e6a347f6445b
+/create-open-and-save-project-packages/work-with-a-personal-draft:
+  en: f39faf9d530da1c7
+  zh: d37588f104d76ba5
+/create-open-and-save-project-packages/work-with-a-personal-draft/close-a-managed-window:
+  en: 937438e2a5a2143f
+  zh: 60fb71712e26ffa9
 /create-open-and-save-project-packages/repair-a-moved-original:
-  en: cb29fe0e6fcdcdc1
-  zh: a6f166ebf6838f1e
+  en: 5ea6620614e063a5
+  zh: d2311ae395b4959a
 /create-open-and-save-project-packages/open-from-windows-explorer:
   en: 53f4db87b9727a50
   zh: 98919e4af7ad221f
 /create-open-and-save-project-packages/recover-unsaved-work:
-  en: 84a587b01a77048b
-  zh: 3659459225cfd2ea
+  en: a0dd126fe3a1e2cc
+  zh: 04c74ebf097c4b78
 /create-open-and-save-project-packages/api-examples:
-  en: 872b1ca7f4d19e3f
-  zh: d6ee4ceeba4d2e68
+  en: dc13afd21b1e5af6
+  zh: 9d9cc5647c345088
 /create-open-and-save-project-packages/contents-and-limits:
   en: 50bae76755301899
   zh: a2400c38e9fcd00a
