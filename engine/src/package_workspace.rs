@@ -230,25 +230,51 @@ impl Workspace {
 
     #[cfg(test)]
     pub(crate) fn save(&mut self) -> Result<(), String> {
-        self.commit(false)
+        self.commit(false, None)
     }
 
     /// An explicit save can request one rewrite. It grants no overwrite
     /// authority over an externally changed or replaced package.
     pub(crate) fn save_force(&mut self) -> Result<(), String> {
-        self.commit(true)
+        self.commit(true, None)
     }
 
-    fn commit(&mut self, force: bool) -> Result<(), String> {
-        self.write(force, None)
+    /// A standalone workspace may have unsaved edits directly in its tree.
+    /// Check the collected inventory against those files, not the old index.
+    pub(crate) fn preview_save(&self) -> Result<(Vec<u8>, Vec<u8>), String> {
+        self.check_writer()?;
+        let (bytes, written) =
+            package::preview(&self.root, &self.mode, &|name| self.root.join(name))
+                .map_err(|e| e.to_string())?;
+        self.verify_freezes(&written, None)?;
+        self.check(&written).map_err(|e| e.to_string())?;
+        Ok((self.original.verified_bytes(&self.package)?, bytes))
+    }
+
+    /// Refuse to publish a different working copy after Git preparation.
+    pub(crate) fn save_previewed(&mut self, expected: &[u8]) -> Result<(), String> {
+        self.commit(true, Some(expected))
+    }
+
+    fn commit(&mut self, force: bool, expected: Option<&[u8]>) -> Result<(), String> {
+        self.write(force, None, expected)
             .map_err(|reason| format!("{reason} Package workspace: '{}'.", self.root.display()))
     }
 
-    fn write(&mut self, force: bool, freeze: Option<freeze::Pending<'_>>) -> Result<(), String> {
+    fn check_writer(&self) -> Result<(), String> {
         if self.draft.is_some() {
             return Err("Only the shared workspace can write the package.".into());
         }
-        self.lease().verify().map_err(|e| e.to_string())?;
+        self.lease().verify().map_err(|e| e.to_string())
+    }
+
+    fn write(
+        &mut self,
+        force: bool,
+        freeze: Option<freeze::Pending<'_>>,
+        expected: Option<&[u8]>,
+    ) -> Result<(), String> {
+        self.check_writer()?;
         if !force && !self.dirty() {
             return self.original.verify(&self.package);
         }
@@ -259,6 +285,9 @@ impl Workspace {
         temp.as_file().sync_all().map_err(|e| e.to_string())?;
         let staged = temp.path().to_owned();
         let next = Version::staged(&temp).map_err(|e| e.to_string())?;
+        if expected.is_some_and(|bytes| !next.matches_bytes(bytes)) {
+            return Err("The package changed after the save preview.".into());
+        }
         reload::replace(
             temp,
             &self.package,

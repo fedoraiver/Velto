@@ -79,8 +79,8 @@ fn prefix(header: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 fn transfer(
-    input: &mut fs::File,
-    output: &mut fs::File,
+    input: &mut impl Read,
+    output: &mut impl Write,
     mut bytes: u64,
     buffer: &mut [u8],
 ) -> io::Result<[u8; 32]> {
@@ -121,17 +121,41 @@ pub(crate) fn encode(
     if output.metadata()?.len() != 0 || output.stream_position()? != 0 {
         return Err(invalid("Expected an empty package output file."));
     }
+    encode_with(root, mode, resolve, |_| Ok(output)).map(|(_, index)| index)
+}
+
+/// Reserve the exact validated size. A growing buffer can otherwise double
+/// in capacity while the other complete history image is still in memory.
+pub(crate) fn preview(
+    root: &Path,
+    mode: &str,
+    resolve: &impl Fn(&str) -> PathBuf,
+) -> io::Result<(Vec<u8>, Index)> {
+    encode_with(root, mode, resolve, |size| {
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(size).map_err(io::Error::other)?;
+        Ok(bytes)
+    })
+}
+
+fn encode_with<W: Write>(
+    root: &Path,
+    mode: &str,
+    resolve: &impl Fn(&str) -> PathBuf,
+    start: impl FnOnce(usize) -> io::Result<W>,
+) -> io::Result<(W, Index)> {
     let _root = files::directory(root)?;
     let (header, expected) = inventory::select_with_media(root, mode, None, resolve)?;
-    header.validate()?;
+    let payload = header.validate()?;
     let prefix = prefix(&serde_json::to_vec(&header)?)?;
+    let mut output = start(prefix.len() + payload as usize + 32)?;
     output.write_all(&prefix)?;
     let mut digest = Sha256::new_with_prefix(&prefix);
     let mut index = Index::new();
     let mut buffer = vec![0; 64 * 1024];
     for member in &header.files {
         let mut file = files::open(&resolve(&member.path))?;
-        let hash = transfer(&mut file, output, member.bytes, &mut buffer)?;
+        let hash = transfer(&mut file, &mut output, member.bytes, &mut buffer)?;
         if file.read(&mut [0])? != 0 {
             return Err(invalid("A package source changed during collection."));
         }
@@ -140,7 +164,7 @@ pub(crate) fn encode(
     }
     inventory::verify(&expected, &index)?;
     output.write_all(&digest.finalize())?;
-    Ok(index)
+    Ok((output, index))
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -149,11 +173,20 @@ pub(crate) fn unpack(input: &Path, root: &Path) -> Result<String, String> {
 }
 
 pub(crate) fn unpack_indexed(input: &Path, root: &Path) -> Result<(String, Index), String> {
-    decode(input, root).map_err(|e| format!("Could not open Velto package. {e}"))
+    let unpack = || {
+        let mut input = files::open(input)?;
+        let len = input.metadata()?.len();
+        decode(&mut input, len, root)
+    };
+    unpack().map_err(|e| format!("Could not open Velto package. {e}"))
 }
 
-fn decode(input: &Path, root: &Path) -> io::Result<(String, Index)> {
-    let mut input = files::open(input)?;
+pub(crate) fn unpack_snapshot(mut input: &[u8], root: &Path) -> io::Result<(String, Index)> {
+    let len = input.len() as u64;
+    decode(&mut input, len, root)
+}
+
+fn decode(input: &mut impl Read, len: u64, root: &Path) -> io::Result<(String, Index)> {
     let mut prefix = [0; 12];
     input.read_exact(&mut prefix)?;
     if &prefix[..8] != MAGIC {
@@ -167,7 +200,7 @@ fn decode(input: &Path, root: &Path) -> io::Result<(String, Index)> {
     input.read_exact(&mut bytes)?;
     let header: Header = serde_json::from_slice(&bytes)?;
     let payload = header.validate()?;
-    if input.metadata()?.len() != 12 + size as u64 + payload + 32 {
+    if len != 12 + size as u64 + payload + 32 {
         return Err(invalid("The package length does not match its header."));
     }
     let mut digest = Sha256::new_with_prefix(prefix);
@@ -177,7 +210,7 @@ fn decode(input: &Path, root: &Path) -> io::Result<(String, Index)> {
     let mut extraction = files::Extraction::start(root)?;
     for member in &header.files {
         let mut file = extraction.create(&member.path)?;
-        let hash = transfer(&mut input, &mut file, member.bytes, &mut buffer)?;
+        let hash = transfer(input, &mut file, member.bytes, &mut buffer)?;
         digest.update(hash);
         index.insert(PathBuf::from(&member.path), hash);
     }

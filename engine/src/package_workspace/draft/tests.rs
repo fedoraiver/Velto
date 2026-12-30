@@ -2,6 +2,8 @@
 use super::*;
 use crate::plugin_state::resources::Resource;
 
+mod history;
+
 const SOURCE: &str = "velto 1 id packaged\ntitle \"Test\"\ntempo 120\nmeter 4/4\nbars 4\ntrack t \"T\"\nend\nfinish\n";
 const FREEZE: &str = "Media/freeze_0123456789abcdef0123456789abcdef.wav";
 const NEW: &str = "Media/import_0123456789abcdef0123456789abcdef.aif";
@@ -210,7 +212,13 @@ fn relinking_preserves_the_original_fingerprint_and_never_opens_the_target() {
     fs::write(draft.root.join(package::LINKS), links.to_string()).unwrap();
     let delta = draft.draft_entries().unwrap();
     assert_eq!(delta.len(), 1);
+    let (old, moved) = shared
+        .preview_publication(&source, &source, &delta)
+        .unwrap();
+    assert!(shared.snapshot_delta(&old).unwrap().1.is_empty());
+    assert!(shared.snapshot_delta(&moved).is_err());
     shared.publish_draft(&source, &source, &delta).unwrap();
+    assert_eq!(fs::read(&package).unwrap(), moved);
     assert!(!draft.can_rebase_resources(&shared));
     links["files"][0]["fingerprint"] = "2".repeat(64).into();
     fs::write(draft.root.join(package::LINKS), links.to_string()).unwrap();

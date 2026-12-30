@@ -102,6 +102,10 @@ impl Workspace {
     /// Only a fresh fork may accept a saved, already authorized delta. Never
     /// derive a writable path or a media grant from project text alone.
     pub(crate) fn restore_draft(&mut self, source: &str, entries: &Entries) -> Result<(), String> {
+        self.restore_indexed(source, entries).map(|_| ())
+    }
+
+    fn restore_indexed(&mut self, source: &str, entries: &Entries) -> Result<Index, String> {
         let draft = self.draft.as_ref().ok_or("Expected a private draft.")?;
         if self.baseline != draft.base {
             return Err("Restore a draft into a fresh checkout.".into());
@@ -122,22 +126,51 @@ impl Workspace {
                 .map_err(error)?;
             Ok(target.clone())
         })?;
-        for (path, hash) in accepted {
+        for (path, hash) in &accepted {
             if path.starts_with("Media") {
-                self.baseline.insert(path, hash);
+                self.baseline.insert(path.clone(), *hash);
             }
         }
-        Ok(())
+        Ok(accepted)
     }
 
-    fn base_text(&self) -> Result<String, String> {
+    pub(super) fn base_text(&self) -> Result<String, String> {
         self.lease().verify().map_err(error)?;
-        let key = Path::new(PROJECT);
-        let data = read_member(&self.root, key, &self.baseline[key])?;
-        let bytes = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data);
-        std::str::from_utf8(bytes)
-            .map(str::to_owned)
-            .map_err(|e| e.to_string())
+        read_text(&self.root, &self.baseline)
+    }
+
+    fn publication_candidate(
+        &self,
+        expected: &str,
+        source: &str,
+        entries: &Entries,
+    ) -> Result<(Self, Index), String> {
+        if self.draft.is_some() || self.base_text()? != expected {
+            return Err("The shared package source changed.".into());
+        }
+        let mut candidate = self.fork_draft(false)?;
+        let target = candidate.restore_indexed(source, entries)?;
+        Ok((candidate, target))
+    }
+
+    /// Build the same candidate as publication in a private checkout. Compare
+    /// streamed bytes with the authorized delta, including borrowed media.
+    pub(crate) fn preview_publication(
+        &self,
+        before: &str,
+        after: &str,
+        entries: &Entries,
+    ) -> Result<(Vec<u8>, Vec<u8>), String> {
+        let (candidate, target) = self.publication_candidate(before, after, entries)?;
+        let (bytes, written) = package::preview(&candidate.root, &self.mode, &|name| {
+            candidate.member_root(name).join(name)
+        })
+        .map_err(error)?;
+        if written != target {
+            return Err("The proposed package changed during preview.".into());
+        }
+        self.check(&self.baseline).map_err(error)?;
+        Ok((self.original.verified_bytes(&self.package)?, bytes))
     }
 
     /// The session has authorized the actor and merged the text and pool.
@@ -148,11 +181,7 @@ impl Workspace {
         source: &str,
         entries: &Entries,
     ) -> Result<(), String> {
-        if self.draft.is_some() || self.base_text()? != expected {
-            return Err("The shared package source changed.".into());
-        }
-        let mut candidate = self.fork_draft(false)?;
-        candidate.restore_draft(source, entries)?;
+        let (candidate, accepted) = self.publication_candidate(expected, source, entries)?;
         let mut temp = NamedTempFile::new_in(self.package.parent().unwrap()).map_err(error)?;
         let written = package::encode(&candidate.root, temp.as_file_mut(), &self.mode, &|name| {
             candidate.member_root(name).join(name)
@@ -163,7 +192,7 @@ impl Workspace {
         let next = Version::staged(&temp).map_err(error)?;
         self.verify_original()?;
         self.install(source, entries, |target| {
-            if *target != written {
+            if *target != written || written != accepted {
                 return Err("The proposed package changed before publication.".into());
             }
             reload::replace(

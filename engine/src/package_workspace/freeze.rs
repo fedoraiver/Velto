@@ -132,7 +132,7 @@ impl Workspace {
                 Ok(())
             })
         } else {
-            self.write(true, Some(pending))
+            self.write(true, Some(pending), None)
         };
         if let Err(reason) = result {
             let rollback = || -> Result<(), String> {

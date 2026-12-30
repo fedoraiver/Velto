@@ -1,6 +1,7 @@
 //! An actor's checkout holds mutable files and newly generated media.
 //! Shared media never becomes a grant to open arbitrary user files.
 mod publish;
+mod snapshot;
 #[cfg(test)]
 mod tests;
 
@@ -72,6 +73,15 @@ fn error(e: io::Error) -> String {
 
 fn manifest(key: &Path) -> bool {
     key.starts_with(".velto-resources") && key.extension().is_some_and(|ext| ext == "json")
+}
+
+fn read_text(root: &Path, index: &Index) -> Result<String, String> {
+    let key = Path::new(PROJECT);
+    let data = read_member(root, key, &index[key])?;
+    let bytes = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data);
+    std::str::from_utf8(bytes)
+        .map(str::to_owned)
+        .map_err(|e| e.to_string())
 }
 
 // Reopen only selected, bounded members. A hash from the inventory must

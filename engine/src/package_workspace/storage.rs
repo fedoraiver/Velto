@@ -108,14 +108,23 @@ pub(super) fn verify_directory(path: &Path, pinned: &File) -> io::Result<()> {
     Ok(())
 }
 
-fn digest(file: &File) -> io::Result<[u8; 32]> {
+fn read_bounded<W: Write>(
+    file: &File,
+    start: impl FnOnce(usize) -> io::Result<W>,
+) -> io::Result<W> {
     let size = file.metadata()?.len();
-    let mut hash = Sha256::new();
-    if size > MAX_BYTES || io::copy(&mut file.take(size + 1), &mut hash)? != size {
-        return Err(io::Error::other(
-            "Package file changed or exceeds the package size limit.",
-        ));
+    if size > MAX_BYTES {
+        return Err(io::Error::other("Package file exceeds the size limit."));
     }
+    let mut output = start(size as usize)?;
+    if io::copy(&mut file.take(size + 1), &mut output)? != size {
+        return Err(io::Error::other("Package file changed during collection."));
+    }
+    Ok(output)
+}
+
+fn digest(file: &File) -> io::Result<[u8; 32]> {
+    let hash = read_bounded(file, |_| Ok(Sha256::new()))?;
     Ok(hash.finalize().into())
 }
 
@@ -166,6 +175,33 @@ impl Version {
     }
 
     pub(super) fn verify(&self, path: &Path) -> Result<(), String> {
+        self.verify_with(path, digest)
+    }
+
+    /// Hash the exact bytes handed to the history writer. A separate read
+    /// after verification could capture a substituted file.
+    pub(super) fn verified_bytes(&self, path: &Path) -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::new();
+        self.verify_with(path, |file| {
+            bytes = read_bounded(file, |size| {
+                let mut data = Vec::new();
+                data.try_reserve_exact(size + 1).map_err(io::Error::other)?;
+                Ok(data)
+            })?;
+            Ok(Sha256::digest(&bytes).into())
+        })?;
+        Ok(bytes)
+    }
+
+    pub(super) fn matches_bytes(&self, bytes: &[u8]) -> bool {
+        Sha256::digest(bytes)[..] == self.hash
+    }
+
+    fn verify_with(
+        &self,
+        path: &Path,
+        read: impl FnOnce(&File) -> io::Result<[u8; 32]>,
+    ) -> Result<(), String> {
         let matches = || -> io::Result<bool> {
             let id = self.id;
             let file = regular(path)?;
@@ -174,7 +210,7 @@ impl Version {
                 return Ok(false);
             }
             Ok(identity(&file)? == id
-                && digest(&file)? == self.hash
+                && read(&file)? == self.hash
                 && identity(&regular(path)?)? == id)
         };
         match matches() {
