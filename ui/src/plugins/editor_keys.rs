@@ -111,8 +111,14 @@ fn bindings(ctx: &Context, s: &Studio, q: &Query) -> Vec<Shortcut> {
             return;
         }
         let action = match actions::resolve(&b.command) {
-            Some(Action::Undo) if q.can_undo && s.state.can_undo => History::Undo,
-            Some(Action::Redo) if q.can_redo && s.state.can_redo => History::Redo,
+            // Native frames can only issue engine operations. Do not let a
+            // projected binding skip a local step or revive a discarded redo.
+            Some(Action::Undo) if q.can_undo && s.project_history_available(Action::Undo) => {
+                History::Undo
+            }
+            Some(Action::Redo) if q.can_redo && s.project_history_available(Action::Redo) => {
+                History::Redo
+            }
             _ => return,
         };
         let mut steps = [0; 8];

@@ -81,6 +81,28 @@ fn desktop_projects_only_winning_history_presses_and_preserves_the_source() {
 }
 
 #[test]
+fn editor_bindings_never_skip_local_grid_steps_or_revive_a_discarded_branch() {
+    let (mut s, mut q) = fixture();
+    let ctx = Context::default();
+    s.state.undo_id = Some(38);
+    s.state.redo_id = Some(40);
+    let doc = s.doc.take().unwrap();
+    assert!(s.execute(Action::ToggleSnap, &doc, &ctx).is_none());
+    s.doc = Some(doc);
+    s.saved = Some(s.desktop.clone());
+    assert!(bindings(&ctx, &s, &q).is_empty());
+    s.desktop.keys[0].command = Action::Redo.id().into();
+    s.saved = Some(s.desktop.clone());
+    assert!(bindings(&ctx, &s, &q).is_empty());
+    s.desktop.keys[0].command = Action::Undo.id().into();
+    s.saved = Some(s.desktop.clone());
+    q.revision += 1;
+    s.doc.as_mut().unwrap().revision = q.revision;
+    s.state.undo_id = Some(q.revision);
+    assert_eq!(bindings(&ctx, &s, &q).len(), 1);
+}
+
+#[test]
 fn local_text_focus_and_popups_veto_native_bindings() {
     let (s, q) = fixture();
     let ctx = Context::default();

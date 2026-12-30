@@ -5,12 +5,14 @@ use widgets::{Control, Icon};
 
 pub(crate) mod collection;
 mod common_edits;
+mod grid_history;
 mod note_clipboard;
 mod project_open;
 mod transport;
 
 pub(crate) use collection::Collection;
 use collection::Output;
+pub(crate) use grid_history::GridHistory;
 
 impl Studio {
     fn can_persist_project_id(&self, doc: &Document) -> bool {
@@ -243,7 +245,7 @@ impl Studio {
             ResetLoopRange => return doc.project.as_ref().map(|_| actions::reset_loop_range()),
             Click => return Some(json!({"op":"set_transport","metronome":!s.metronome})),
             Undo | Redo => {
-                return Some(json!({"op":if action==Undo{"undo"}else{"redo"},"revision":rev}));
+                return self.replay_history(action, rev, Origin::capture(ctx));
             }
             PersistProjectId => {
                 return self
@@ -416,8 +418,7 @@ impl Studio {
                 for &a in items {
                     let hint = self.extensions.hints.action(a);
                     let enabled = match a {
-                        Undo => self.state.can_undo,
-                        Redo => self.state.can_redo,
+                        Undo | Redo => self.history_available(a),
                         CopyNotes | CutNotes | PasteNotes => self.note_view(a, doc).is_some(),
                         PersistProjectId => self.can_persist_project_id(doc),
                         _ => true,

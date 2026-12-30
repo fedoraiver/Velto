@@ -86,9 +86,9 @@ impl Studio {
         let launches = &mut self.plugin_launches;
         let placement = launches.track(&cmd, &self.desktop);
         let sent = remote.send_from(cmd, Some(self.notifications.command_origin), placement);
-        if sent.is_err()
-            && let Some(ticket) = placement
-        {
+        if sent.is_ok() {
+            self.grid_history.sent();
+        } else if let Some(ticket) = placement {
             launches.edits.remove(&ticket);
         }
         sent

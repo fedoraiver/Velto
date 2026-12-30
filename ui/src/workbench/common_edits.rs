@@ -130,7 +130,7 @@ impl Studio {
                     Tool::Draw
                 }
             }
-            ToggleSnap => self.desktop.toggle_snap(),
+            ToggleSnap => self.edit_grid(Desktop::toggle_snap),
             ZoomSelection => {
                 if let Some(doc) = doc.or(self.doc.as_deref()) {
                     self.canvas.zoom_selection(doc, &self.state, panel);

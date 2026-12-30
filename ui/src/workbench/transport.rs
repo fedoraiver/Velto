@@ -3,7 +3,7 @@ use super::*;
 use crate::theme::{TextRole, Theme};
 use velto_protocol::time_snap::SnapMode;
 
-const GRID: [(f64, &str); 7] = [
+pub(super) const GRID: [(f64, &str); 7] = [
     (0.125, "1/8"),
     (0.25, "1/4"),
     (1. / 3., "1/3"),
@@ -13,7 +13,7 @@ const GRID: [(f64, &str); 7] = [
     (4., "4"),
 ];
 
-fn mode_label(mode: SnapMode) -> &'static str {
+pub(super) fn mode_label(mode: SnapMode) -> &'static str {
     match mode {
         SnapMode::Grid => "Grid",
         SnapMode::Relative => "Relative",
@@ -320,8 +320,7 @@ impl Studio {
                     _ => button,
                 };
                 let enabled = match a {
-                    Undo => online && self.state.can_undo,
-                    Redo => online && self.state.can_redo,
+                    Undo | Redo => self.history_available(*a),
                     Play | Stop | Loop | Click => online && doc.project.is_some(),
                     TapTempo => editable && self.extensions.available(a.id(), view),
                     PersistProjectId => online && self.can_persist_project_id(doc),
@@ -386,18 +385,27 @@ impl Studio {
             Item::Clock(at) => theme.timecode(ui, at),
             Item::Grid(label) => {
                 let choose = |ui: &mut Ui| {
+                    if !self.can_edit_grid() {
+                        ui.disable();
+                    }
                     ui.label(t("Time snap"));
                     for mode in SnapMode::ALL {
-                        ui.selectable_value(&mut self.desktop.snap_mode, mode, t(mode_label(mode)));
+                        if ui
+                            .selectable_label(self.desktop.snap_mode == mode, t(mode_label(mode)))
+                            .clicked()
+                        {
+                            self.edit_grid(|d| d.snap_mode = mode);
+                        }
                     }
                     ui.separator();
                     ui.label(t("Grid spacing (beats)"));
                     ui.horizontal_wrapped(|ui| {
                         for (value, label) in GRID {
                             if ui
-                                .selectable_value(&mut self.desktop.grid, value, label)
+                                .selectable_label(self.desktop.grid == value, label)
                                 .clicked()
                             {
+                                self.edit_grid(|d| d.grid = value);
                                 ui.close();
                             }
                         }

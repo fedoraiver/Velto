@@ -228,11 +228,12 @@ impl Studio {
                 Dispatch::Local(action) => self.execute(action, &doc, ctx),
                 Dispatch::Request(request) => Some(request),
             };
-            if let Some(request) = request
-                && let Err(error) = remote.send(request)
-            {
-                self.fail(error);
-                break;
+            if let Some(request) = request {
+                if let Err(error) = remote.send(request) {
+                    self.fail(error);
+                    break;
+                }
+                self.grid_history.sent();
             }
             if self.settings.open || self.file_action.is_some() {
                 break;

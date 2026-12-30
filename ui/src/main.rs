@@ -287,11 +287,16 @@ impl eframe::App for Application {
             s.canvas.waveforms.request(&self.remote);
             if s.can_save()
                 && !ui.input(|i| i.pointer.any_down())
-                && self.last_save.elapsed() > Duration::from_millis(350)
+                && (s.grid_history.awaiting_save()
+                    || self.last_save.elapsed() > Duration::from_millis(350))
             {
                 let desired = s.desktop.clone();
                 match self.remote.save_desktop(&desired, &s.settings_version) {
                     Ok(()) => s.in_flight = Some(desired),
+                    Err(e) if s.grid_history.awaiting_save() => {
+                        let origin = s.reject_grid();
+                        s.fail_from(e, origin);
+                    }
                     Err(e) => s.fail(e),
                 }
                 self.last_save = Instant::now();
@@ -320,6 +325,7 @@ struct Studio {
     views: Vec<Value>,
     settings: Preferences,
     desktop: Desktop,
+    grid_history: workbench::GridHistory,
     saved: Option<Desktop>,
     desktop_id: Option<u64>,
     settings_version: String,
@@ -365,7 +371,10 @@ impl Studio {
             && self.saved.as_ref().is_some_and(|d| *d != self.desktop)
     }
     fn receive(&mut self, remote: &Remote) {
-        while let Some(event) = remote.receive() {
+        self.receive_events(std::iter::from_fn(|| remote.receive()));
+    }
+    fn receive_events(&mut self, events: impl IntoIterator<Item = Event>) {
+        for event in events {
             match event {
                 Event::Preferences {
                     tools,
@@ -385,6 +394,9 @@ impl Studio {
                         self.palette.tools = tools;
                     }
                     self.settings.zh = zh;
+                    if self.settings.file != file || error.is_some() {
+                        self.reject_grid();
+                    }
                     self.settings_version = settings_version;
                     self.settings.file = file;
                     self.settings.recent = recent;
@@ -395,6 +407,7 @@ impl Studio {
                     match Desktop::load(desktop) {
                         Ok(d) => {
                             if self.saved.as_ref() != Some(&d) && self.in_flight.is_none() {
+                                self.grid_reload(&d);
                                 if self.saved.as_ref().is_some_and(|old| *old != self.desktop)
                                     && self.desktop != d
                                 {
@@ -420,6 +433,7 @@ impl Studio {
                             }
                         }
                         Err(e) => {
+                            self.reject_grid();
                             self.extensions.keyboard.reload();
                             self.extensions.clear_pending();
                             self.settings.error = Some(e);
@@ -433,6 +447,8 @@ impl Studio {
                 Event::MidiRead(at, reply) => self.controller.receive(at, reply),
                 Event::Offline(msg) => {
                     self.draft.language_retry();
+                    self.reject_grid();
+                    self.grid_history = Default::default();
                     self.engine_build = None;
                     self.canvas.waveforms = Default::default();
                     self.collection.disconnect();
@@ -458,11 +474,14 @@ impl Studio {
                     self.in_flight = None;
                 }
                 Event::ProjectSession(id, package) => {
+                    self.grid_history.session(id.as_deref());
                     self.settings.sync_session(id.as_deref(), &package);
                     self.collection.set_package(package);
                 }
                 Event::Snapshot(received, doc, status, generation) => {
                     self.offline = None;
+                    self.grid_history
+                        .snapshot(self.doc.as_deref(), doc.as_deref(), &status);
                     self.state = *status;
                     if let Some(doc) = doc {
                         self.playhead = Default::default();
@@ -502,14 +521,17 @@ impl Studio {
                             self.settings_version = version.to_owned();
                         }
                         self.saved = sent;
+                        self.confirm_grid();
                     } else {
                         self.resources.cancel_review();
+                        let origin = self.reject_grid();
                         self.saved = None;
-                        self.fail(
+                        self.fail_from(
                             reply["error"]
                                 .as_str()
                                 .unwrap_or("Preferences were not saved")
                                 .to_owned(),
+                            origin,
                         );
                         self.settings.error = Some(
                             reply["error"]
@@ -537,6 +559,7 @@ impl Studio {
                 Event::MediaQuery(reply) => self.preparation.receive(&reply),
                 Event::MediaPeaks(ticket, page) => self.canvas.waveforms.receive(ticket, page),
                 Event::Response(op, reply, origin, placement) => {
+                    self.grid_history.response(reply["ok"] == true);
                     if let Some(ticket) = placement {
                         self.plugin_launches
                             .edited(ticket, self.doc.as_deref(), &reply);
