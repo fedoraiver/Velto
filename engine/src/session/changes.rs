@@ -3,12 +3,15 @@
 use super::{Change, Document, Outcome, Project, Session, Value, format, invalid, json};
 use crate::model::history::{Edit, Operation, Receipt};
 use patch::Patch;
+pub(in crate::session) use rebase::rebase_draft;
 use rows::Rows;
 
 #[path = "changes/effects.rs"]
 mod effects;
 #[path = "changes/patch.rs"]
 mod patch;
+#[path = "changes/rebase.rs"]
+mod rebase;
 #[path = "changes/rows.rs"]
 mod rows;
 

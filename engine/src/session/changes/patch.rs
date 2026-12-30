@@ -9,6 +9,7 @@ pub(super) struct Patch {
     insertions: Vec<Insertion>,
 }
 
+#[derive(PartialEq)]
 struct Replacement {
     key: String,
     expected: String,
@@ -91,7 +92,7 @@ impl Patch {
         Ok(patch)
     }
 
-    fn between(old: &Rows<'_>, new: &Rows<'_>) -> Self {
+    pub(super) fn between(old: &Rows<'_>, new: &Rows<'_>) -> Self {
         let mut patch = Self::default();
         let keep = stationary(old, new);
         let mut i = 0;
@@ -134,6 +135,19 @@ impl Patch {
             });
         }
         patch
+    }
+
+    // Independent insertions can share a gap, changing its immediate anchors.
+    // Check the actual inserted bytes and the resolved objects on both sides.
+    pub(super) fn same_edits(&self, target: &Rows<'_>, from: &Rows<'_>) -> bool {
+        let actual = Self::between(target, from);
+        self.effects == actual.effects
+            && self.replacements == actual.replacements
+            && self
+                .insertions
+                .iter()
+                .map(|gap| &gap.text)
+                .eq(actual.insertions.iter().map(|gap| &gap.text))
     }
 
     // Valid syntax alone cannot prove a removed line went back into the right

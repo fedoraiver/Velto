@@ -11,10 +11,10 @@ pub(super) struct Effects {
     pub devices: BTreeSet<String>,
     pub files: bool,
     pub blocked: Option<&'static str>,
-    reads: BTreeSet<String>,
+    pub(super) reads: BTreeSet<String>,
     // A source edit affects its placements. Distinct placements and distinct
     // source events should not collide merely because they share a source.
-    members: BTreeSet<String>,
+    pub(super) members: BTreeSet<String>,
     placements: BTreeSet<String>,
 }
 
