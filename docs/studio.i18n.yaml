@@ -2,8 +2,8 @@
   en: 71527791698ec664
   zh: 19d0cd13766ae020
 /studio-tour/set-up-the-workspace:
-  en: d6504f33aeb4deba
-  zh: cb8a513396f268cb
+  en: 7b7586da3f113aa5
+  zh: f776830e66993a8c
 /studio-tour/build-a-panel:
   en: 03262e291a18b695
   zh: 6d2815fe1c90fba5
@@ -11,17 +11,20 @@
   en: 7e291245b645c263
   zh: c9ad30e86751b20a
 /studio-tour/time-snapping:
-  en: c2973cfeef7ea871
-  zh: 631ce54b4db9da22
+  en: 4f369fe34686e879
+  zh: 7f0b85d5cbe9a0d5
 /studio-tour/edit-a-clip-and-play-it-back:
-  en: b889991f248445ed
-  zh: 8ad2c5a587a7396c
+  en: 23c6aa7db0f9d274
+  zh: 511fc4d6938e6a9b
 /studio-tour/arrange-sequence-and-mix:
-  en: 02861de7dc0cd185
-  zh: 20626401660ed34e
+  en: 46fec6c18043115e
+  zh: bb320426df5cd9a6
+/studio-tour/arrange-sequence-and-mix/edit-a-source-draft:
+  en: 056d0fb93019ae1f
+  zh: 82ae41618b8ea070
 /studio-tour/add-or-replace-an-instrument-or-effect:
-  en: 8c140c82b02e05be
-  zh: c865562f0a984251
+  en: 210d822d2573a1f6
+  zh: 9a56073972cafbbd
 /studio-tour/arrange-media-and-reconnect-files:
   en: addb840d3d6cdd16
   zh: 55d29d105f327bfb
@@ -38,14 +41,14 @@
   en: d4a6eaac1dfbc028
   zh: 2bd6708b83f620aa
 /studio-tour/manage-files-and-preferences:
-  en: 5b70e2651bed5f68
-  zh: e5500176a86e7f6f
+  en: e0781521af42e542
+  zh: efd5e1945608817a
 /studio-tour/mouse-actions:
-  en: cc3a9b7a9e9d6ed7
-  zh: d8c57b220ed36c06
+  en: e29dc80e44501c6e
+  zh: 10b22b223da0e1fb
 /studio-tour/customize-the-theme:
-  en: a71bc2443c99fcd9
-  zh: 36dc12009490e05e
+  en: f70e9a2221ac5b17
+  zh: bee99a4874ebcff0
 /studio-tour/customize-shortcuts:
   en: 361324217d1dbf7f
   zh: 0d892cc2bd6c105c
