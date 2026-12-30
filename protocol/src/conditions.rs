@@ -1,5 +1,9 @@
 //! Shared conditions for command availability and user key bindings.
 use serde_json::Value;
+use std::sync::LazyLock;
+
+mod overlap;
+pub(crate) use overlap::KeyboardCondition;
 
 pub const KEYS: &[&str] = &[
     "windowFocus",
@@ -25,11 +29,15 @@ pub const KEYS: &[&str] = &[
 /// Parse every branch, including branches whose value cannot affect the result.
 /// Unknown keys and malformed expressions must never turn into truth via negation.
 pub fn evaluate(rule: &str, context: &Value) -> Result<bool, String> {
+    parse(rule, context)
+}
+
+fn parse<'a, E: Expression<'a>>(rule: &'a str, context: &Value) -> Result<E, String> {
     if rule.len() > 4096 {
         return Err("A condition can contain at most 4096 bytes.".into());
     }
     if rule.trim().is_empty() {
-        return Ok(true);
+        return Ok(E::constant(true));
     }
     let mut parser = Parser {
         source: rule,
@@ -44,6 +52,10 @@ pub fn evaluate(rule: &str, context: &Value) -> Result<bool, String> {
 }
 
 pub fn validate(rule: &str) -> Result<(), String> {
+    evaluate(rule, &VALIDATION_CONTEXT).map(|_| ())
+}
+
+static VALIDATION_CONTEXT: LazyLock<Value> = LazyLock::new(|| {
     let mut context = serde_json::json!({});
     for &key in KEYS {
         context[key] = match key {
@@ -54,16 +66,59 @@ pub fn validate(rule: &str) -> Result<(), String> {
             _ => Value::Bool(false),
         };
     }
-    evaluate(rule, &context).map(|_| ())
+    context
+});
+
+#[derive(Clone, Copy, PartialEq)]
+enum Literal<'a> {
+    Bool(bool),
+    Text(&'a str),
+    Number(f64),
 }
 
-struct Parser<'a> {
+// Dispatch evaluates directly, while previews use the same grammar and typed
+// comparisons to reason about all possible contexts.
+trait Expression<'a>: Sized {
+    fn constant(value: bool) -> Self;
+    fn equals(key: &'a str, actual: &Value, expected: Literal<'a>) -> Self;
+    fn negate(self) -> Self;
+    fn and(self, other: Self) -> Self;
+    fn or(self, other: Self) -> Self;
+}
+
+impl<'a> Expression<'a> for bool {
+    fn constant(value: bool) -> Self {
+        value
+    }
+
+    fn equals(_: &'a str, actual: &Value, expected: Literal<'a>) -> Self {
+        match expected {
+            Literal::Bool(b) => actual.as_bool() == Some(b),
+            Literal::Text(s) => actual.as_str() == Some(s),
+            Literal::Number(n) => actual.as_f64() == Some(n),
+        }
+    }
+
+    fn negate(self) -> Self {
+        !self
+    }
+
+    fn and(self, other: Self) -> Self {
+        self && other
+    }
+
+    fn or(self, other: Self) -> Self {
+        self || other
+    }
+}
+
+struct Parser<'a, 'c> {
     source: &'a str,
     rest: &'a str,
-    context: &'a Value,
+    context: &'c Value,
 }
 
-impl<'a> Parser<'a> {
+impl<'a> Parser<'a, '_> {
     fn error(&self, message: &str) -> String {
         format!(
             "{message} at byte {}",
@@ -96,28 +151,28 @@ impl<'a> Parser<'a> {
         Ok(word)
     }
 
-    fn or(&mut self, depth: u8) -> Result<bool, String> {
-        let mut value = self.and(depth)?;
+    fn or<E: Expression<'a>>(&mut self, depth: u8) -> Result<E, String> {
+        let mut value = self.and::<E>(depth)?;
         while self.take("||") {
-            value |= self.and(depth)?;
+            value = value.or(self.and(depth)?);
         }
         Ok(value)
     }
 
-    fn and(&mut self, depth: u8) -> Result<bool, String> {
-        let mut value = self.unary(depth)?;
+    fn and<E: Expression<'a>>(&mut self, depth: u8) -> Result<E, String> {
+        let mut value = self.unary::<E>(depth)?;
         while self.take("&&") {
-            value &= self.unary(depth)?;
+            value = value.and(self.unary(depth)?);
         }
         Ok(value)
     }
 
-    fn unary(&mut self, depth: u8) -> Result<bool, String> {
+    fn unary<E: Expression<'a>>(&mut self, depth: u8) -> Result<E, String> {
         if depth >= 48 {
             return Err(self.error("Condition is nested too deeply"));
         }
         if self.take("!") {
-            return Ok(!self.unary(depth + 1)?);
+            return Ok(self.unary::<E>(depth + 1)?.negate());
         }
         if self.take("(") {
             let result = self.or(depth + 1)?;
@@ -128,8 +183,8 @@ impl<'a> Parser<'a> {
         }
         let key = self.word()?;
         match key {
-            "true" => return Ok(true),
-            "false" => return Ok(false),
+            "true" => return Ok(E::constant(true)),
+            "false" => return Ok(E::constant(false)),
             _ if !KEYS.contains(&key) => return Err(format!("Unknown context key '{key}'")),
             _ => (),
         }
@@ -150,9 +205,10 @@ impl<'a> Parser<'a> {
         } else if self.take("!=") {
             false
         } else {
-            return actual
-                .as_bool()
-                .ok_or_else(|| format!("'{key}' requires a comparison"));
+            if !actual.is_boolean() {
+                return Err(format!("'{key}' requires a comparison"));
+            }
+            return Ok(E::equals(key, actual, Literal::Bool(true)));
         };
         let literal = if self.take("'") || self.take("\"") {
             let quote = self.source.as_bytes()[self.source.len() - self.rest.len() - 1] as char;
@@ -168,24 +224,24 @@ impl<'a> Parser<'a> {
         } else {
             self.word()?
         };
-        let matches = match actual {
-            Value::String(s) => s == literal,
-            Value::Bool(b) => {
-                *b == literal
+        let expected = match actual {
+            Value::String(_) => Literal::Text(literal),
+            Value::Bool(_) => Literal::Bool(
+                literal
                     .parse::<bool>()
-                    .map_err(|_| self.error("Expected true or false"))?
-            }
-            Value::Number(n) => {
-                let rhs = literal
+                    .map_err(|_| self.error("Expected true or false"))?,
+            ),
+            Value::Number(_) => Literal::Number(
+                literal
                     .parse::<f64>()
                     .ok()
                     .filter(|n| n.is_finite())
-                    .ok_or_else(|| self.error("Expected a finite number"))?;
-                n.as_f64() == Some(rhs)
-            }
+                    .ok_or_else(|| self.error("Expected a finite number"))?,
+            ),
             _ => return Err(format!("Invalid value for context key '{key}'")),
         };
-        Ok(matches == equal)
+        let matches = E::equals(key, actual, expected);
+        Ok(if equal { matches } else { matches.negate() })
     }
 }
 

@@ -25,7 +25,7 @@ fn clone_edit_remove_share_and_upgrade() {
     s.save(example()).unwrap();
     s.switch("fl_fixture", false).unwrap();
     let preview = s.preview("fl_fixture", false).unwrap();
-    assert!(preview.conflicts.iter().any(|c| c.reason == "conditional"));
+    assert!(preview.conflicts.is_empty());
     assert_eq!(preview.sources["arrange"], "fl_fixture");
     s.clone_as("fl_fixture", "mine", "My shortcuts", true)
         .unwrap();
@@ -60,6 +60,103 @@ fn clone_edit_remove_share_and_upgrade() {
             .any(|b| b.id == "piano")
     );
     assert_eq!(restored.reset(None).unwrap()[0].key, "f5");
+}
+
+#[test]
+fn preview_excludes_the_five_disjoint_fl_studio_pairs_without_removing_bindings() {
+    let mut maps = Presets::default();
+    let preview = maps.preview("fl_studio", false).unwrap();
+    assert_eq!(maps.switch("fl_studio", false).unwrap(), preview.keys);
+    for (key, count) in [("ctrl+m", 2), ("delete", 3), ("ctrl+a", 2)] {
+        let rows: Vec<_> = preview.keys.iter().filter(|b| b.key == key).collect();
+        assert_eq!(rows.len(), count, "{key}");
+        for panel in ["piano", "arrangement", "curves", "mixer"] {
+            let context = json!({
+                "panel": panel, "pianoRollFocus": panel == "piano",
+                "arrangementFocus": panel == "arrangement", "windowFocus": true,
+                "textInputFocus": false, "terminalFocus": false, "notesSelected": true,
+                "clipSelected": true, "hasProject": true
+            });
+            let active: Vec<_> = rows
+                .iter()
+                .filter(|b| crate::conditions::evaluate(&b.when, &context).unwrap())
+                .map(|b| b.command.as_str())
+                .collect();
+            let expected = match (key, panel) {
+                ("ctrl+m", "piano") => Some("velto.import_midi"),
+                ("ctrl+m", _) => Some("velto.click"),
+                ("delete", "piano") => Some("note.delete"),
+                ("delete", "arrangement") => Some("clip.delete"),
+                ("delete", "curves") => Some("curve.delete"),
+                ("ctrl+a", "piano") => Some("velto.select_all"),
+                ("ctrl+a", "curves") => Some("curve.select_all"),
+                _ => None,
+            };
+            assert_eq!(active, expected.as_slice(), "{key} in {panel}");
+        }
+        assert!(
+            !preview.conflicts.iter().any(|c| {
+                rows.iter().any(|b| b.id == c.binding) && rows.iter().any(|b| b.id == c.other)
+            }),
+            "{key}: {:?}",
+            preview.conflicts
+        );
+    }
+}
+
+#[test]
+fn preview_rechecks_edited_chords_and_respects_an_explicit_clear() {
+    let mut maps = Presets::default();
+    maps.save(example()).unwrap();
+    let mut keys = maps.switch("fl_fixture", false).unwrap();
+    keys.truncate(2);
+    keys[0].key = "Ctrl+K".into();
+    keys[1].key = "ctrl+k ctrl+a".into();
+    keys[1].when = "pianoRollFocus".into();
+    maps.capture(&keys).unwrap();
+    assert!(
+        maps.preview("fl_fixture", false)
+            .unwrap()
+            .conflicts
+            .is_empty()
+    );
+
+    keys[1].when = "pianoRollFocus || clipSelected".into();
+    maps.capture(&keys).unwrap();
+    let mut restored = reload(&maps);
+    let preview = restored.preview("fl_fixture", false).unwrap();
+    assert_eq!(preview.keys, keys);
+    assert_eq!(preview.conflicts.len(), 1);
+    assert_eq!(preview.conflicts[0].reason, "chord_prefix");
+    assert_eq!(restored, maps);
+    restored.capture(&vec![]).unwrap();
+    let empty = reload(&restored).preview("fl_fixture", false).unwrap();
+    assert!(empty.keys.is_empty() && empty.conflicts.is_empty());
+}
+
+#[test]
+fn conflicts_keep_overlaps_unknowns_and_reason_precedence() {
+    let mut keys = example().keys;
+    keys.truncate(2);
+    keys[0].when = "pianoRollFocus && notesSelected".into();
+    keys[1].when = "panel == 'piano' && clipSelected".into();
+    assert_eq!(conflicts(&keys)[0].reason, "conditional");
+    keys[1].physical = true;
+    assert_eq!(conflicts(&keys)[0].reason, "physical_logical");
+    keys[1].when = "panel != piano".into();
+    assert!(conflicts(&keys).is_empty());
+    keys[1].physical = false;
+    keys[1].when = "arrangementFocus && missing".into();
+    assert_eq!(conflicts(&keys)[0].reason, "conditional");
+    keys[1].when = keys[0].when.clone();
+    assert_eq!(conflicts(&keys)[0].reason, "last_row");
+    keys[1].priority = 5;
+    assert_eq!(conflicts(&keys)[0].reason, "priority");
+    keys[1].trigger = Trigger::Release;
+    assert!(conflicts(&keys).is_empty());
+    keys[1].trigger = Trigger::Press;
+    keys[0].enabled = false;
+    assert!(conflicts(&keys).is_empty());
 }
 
 #[test]

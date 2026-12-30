@@ -256,7 +256,11 @@ fn preview_switch_query_and_restart_preserve_the_desktop() {
     call(&mut s, json!({"op":"set_settings","desktop":desktop})).unwrap();
     let preview = call(&mut s, json!({"op":"get_keymaps","preset":preset()})).unwrap();
     assert_eq!(preview["unavailable"], json!(["pick"]));
-    assert_eq!(preview["preview"]["conflicts"][0]["reason"], "conditional");
+    assert_eq!(preview["preview"]["conflicts"], json!([]));
+    let mut overlapping = preset();
+    overlapping["keys"][1]["when"] = json!("windowFocus");
+    let overlap = call(&mut s, json!({"op":"get_keymaps","preset":overlapping})).unwrap();
+    assert_eq!(overlap["preview"]["conflicts"][0]["reason"], "conditional");
     assert_eq!(s.settings.desktop(), Some(&desktop));
     change(&mut s, json!({"action":"save","preset":preset()})).unwrap();
     change(&mut s, json!({"action":"switch","id":"mine"})).unwrap();

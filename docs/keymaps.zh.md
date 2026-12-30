@@ -80,7 +80,7 @@ $saved = ($save | & $velto set_keymap - | ConvertFrom-Json).result
 
 - `presets` 列出内置和本地定义。`active` 和 `active_mouse` 分别标明选中的键盘和鼠标预设。`preview.keys` 和 `mouse_preview.keys` 分别按生效顺序列出绑定。两份列表均可按 `binding`、`command` 或 `key` 筛选。可以试试 `{"command":"note.create_at_pointer"}`、`{"key":"double_left"}` 或完整的分步快捷键。查询会统一修饰键顺序和拼写。
 - 每份预览的 `sources` 将绑定 ID 映射到定义它的预设。个人修改标为 `user`，从另一套预设保留的键盘绑定标为 `retained`。`added`、`changed` 和 `removed` 按 ID 列出与当前列表的差异。
-- 每份 `conflicts` 最多列出 512 对冲突。较长的按键序列可能延迟较短的序列（`chord_prefix`）。物理键和逻辑键可能重合（`physical_logical`）。同一目标上的单击和双击若使用相同的鼠标按键与修饰键，就会争用第一次单击。不同条件（`conditional`）也可能互斥。两条绑定同时可用时，优先级高者生效（`priority`），同级时靠后的行生效（`last_row`）。已禁用的行不参与竞争。
+- 每份 `conflicts` 最多列出 512 对冲突。较长的按键序列可能延迟较短的序列（`chord_prefix`）。物理键和逻辑键可能重合（`physical_logical`）。同一目标上的单击和双击若使用相同的鼠标按键与修饰键，就会争用第一次单击。键盘预览会排除条件不可能同时成立的组合，例如要求不同编辑器同时获得焦点的绑定。条件有交集或检查器无法证明互斥时仍会提示，同键不同条件标为 `conditional`。两条绑定同时可用时，优先级高者生效（`priority`），同级时靠后的行生效（`last_row`）。已禁用的行不参与竞争。
 - 复制 `preset` 即可分享含个人修改的当前组合或指定预设。混合搭配的关联副本继承键盘预设，单独保存完整鼠标列表。指定 `flatten: true` 可让键鼠两套绑定都独立于基版。导入改过的内置预设前，请给它一个新 ID。
 
 ## 写入本地偏好

@@ -5,8 +5,10 @@ use super::{
     actions::{Binding, Keymap, Trigger},
     check_binding, identify, normalize,
 };
+use crate::conditions::KeyboardCondition;
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::OnceCell,
     collections::{BTreeMap, HashMap, HashSet},
     sync::LazyLock,
 };
@@ -427,13 +429,14 @@ fn same_event(a: &Binding, b: &Binding) -> bool {
 
 fn conflicts(keys: &Keymap) -> Vec<Conflict> {
     let mut result = vec![];
+    // Only matching events need condition analysis. Reuse it across pairs.
     let normalized: Vec<_> = keys
         .iter()
-        .map(|b| normalize(&b.key).unwrap_or_default())
+        .map(|b| (normalize(&b.key).unwrap_or_default(), OnceCell::new()))
         .collect();
     for (i, b) in keys.iter().enumerate() {
-        let key = &normalized[i];
-        for (other, prev) in keys[..i].iter().zip(&normalized) {
+        let (key, condition) = &normalized[i];
+        for (other, (prev, prior)) in keys[..i].iter().zip(&normalized) {
             if !same_event(b, other) {
                 continue;
             }
@@ -453,6 +456,11 @@ fn conflicts(keys: &Keymap) -> Vec<Conflict> {
             } else {
                 "last_row"
             };
+            let condition = condition.get_or_init(|| KeyboardCondition::parse(&b.when));
+            let prior = prior.get_or_init(|| KeyboardCondition::parse(&other.when));
+            if condition.disjoint(prior) {
+                continue;
+            }
             result.push(Conflict {
                 binding: b.id.clone(),
                 other: other.id.clone(),
