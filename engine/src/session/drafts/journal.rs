@@ -136,11 +136,14 @@ impl Session {
             return Err(conflict());
         }
         let mut seen = std::collections::BTreeSet::new();
+        let pool = self.resource_pool()?;
         for step in archive.undo.iter().chain(&archive.redo) {
             if step.id == 0 || step.id > archive.revision || !seen.insert(step.id) {
                 return Err(conflict());
             }
-            self.parse_view(step.source.clone(), step.id)?;
+            let destination = self.parse_view(step.source.clone(), step.id)?;
+            pool.check_archive_history(destination.project.as_ref().ok_or_else(conflict)?)
+                .map_err(io_error)?;
         }
         self.doc.revision = self
             .doc
@@ -225,11 +228,18 @@ impl Session {
             .max(current.revision)
             .checked_add(1)
             .ok_or_else(conflict)?;
+        let (project, states) =
+            format::parse_document(&next.source, &self.temporary_id).map_err(invalid)?;
+        let pool =
+            crate::resource_pool::Pool::open(checkout.project(), &project, &next.source, &states)
+                .map_err(io_error)?;
         for step in saved.undo.iter().chain(&saved.redo) {
             if step.id >= next.revision {
                 return Err(conflict());
             }
-            self.parse_view(step.source.clone(), step.id)?;
+            let destination = self.parse_view(step.source.clone(), step.id)?;
+            pool.check_archive_history(destination.project.as_ref().ok_or_else(conflict)?)
+                .map_err(io_error)?;
         }
         self.switch_checkout(checkout, next, base, saved.dirty || data.isolated)?;
         self.drafts.isolated = data.isolated || (!data.entries.is_empty() && !same_resources);

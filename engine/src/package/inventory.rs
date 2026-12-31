@@ -9,7 +9,7 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
-const MAX_PROJECT: u64 = 4 * MIB;
+pub(super) const MAX_PROJECT: u64 = 4 * MIB;
 const MAX_POOL: u64 = 64 * MIB;
 
 fn hex(name: &str) -> bool {
@@ -111,7 +111,7 @@ impl Header {
             || names.contains(&LINKS.to_uppercase()) != (self.media_mode == "symlink")
             || media > MAX_MEDIA
             || media_bytes > MAX_MEDIA_BYTES
-            || blobs > 256 * MIB
+            || blobs > MAX_BLOBS
         {
             return Err(invalid("Missing required files or package quota exceeded."));
         }
@@ -141,8 +141,7 @@ pub(super) fn read(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
 }
 
 fn blob(files: &mut BTreeMap<String, u64>, key: &Resource) -> io::Result<()> {
-    let key_text = key.to_string();
-    let digest = key_text.rsplit(':').next().unwrap();
+    let digest = key.digest();
     let name = format!("{RESOURCES}/{digest}.blob");
     let len = key.len() as u64;
     if files.insert(name, len).is_some_and(|other| other != len) || files.len() > MAX_FILES {
@@ -179,7 +178,12 @@ pub(super) fn select_with_media(
     for key in plugin_state::referenced_resources(&states) {
         blob(&mut files, key)?;
     }
-    let stamp = Pool::open(&path, &project, text, &states)?.manifest_stamp();
+    let pool = Pool::open(&path, &project, text, &states)?;
+    for key in pool.live_archives() {
+        blob(&mut files, key)?;
+    }
+    let stamp = pool.manifest_stamp();
+    drop(pool);
     if let Some(stamp) = stamp {
         let name = PackagePool::name(project.id_persisted.then_some(&project.id));
         let bytes = read(&root.join(&name), MAX_POOL)?;

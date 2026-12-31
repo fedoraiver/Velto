@@ -22,6 +22,7 @@ const VERSION: u32 = 1;
 const MIB: u64 = 1024 * 1024;
 const MAX_HEADER: usize = 4 * MIB as usize;
 const MAX_FILES: usize = 16_384;
+const MAX_BLOBS: u64 = 256 * MIB;
 pub(crate) const MAX_MEDIA: usize = 4096;
 pub(crate) const MAX_MEDIA_BYTES: u64 = 1024 * MIB;
 pub(crate) const MAX_LINKS: u64 = 8 * MIB;
@@ -32,6 +33,41 @@ const MAX_HISTORY: u64 = 512 * MIB;
 pub(crate) const LINKS: &str = ".velto-links.json";
 const RESOURCES: &str = ".velto-resources";
 type Index = BTreeMap<PathBuf, [u8; 32]>;
+
+/// Pin the resource directory with the same ancestry checks as package extraction.
+pub(crate) fn resource_directory(project: &Path, create: bool) -> io::Result<fs::File> {
+    let parent = project
+        .parent()
+        .ok_or_else(|| invalid("Missing project directory."))?;
+    let _root = files::directory(parent)?;
+    let store = crate::plugin_state::resources::Store::beside(project);
+    files::directory(store.directory(create)?)
+}
+
+/// A captured version joins the retained set even after the user undoes it.
+/// Check the combined quota before publishing a new object in a live checkout.
+pub(crate) fn check_archive_capacity(
+    path: &Path,
+    incoming: &crate::plugin_state::resources::Resource,
+) -> io::Result<()> {
+    if !crate::package_workspace::internal(path) {
+        return Ok(());
+    }
+    let source = inventory::read(path, inventory::MAX_PROJECT)?;
+    let text = std::str::from_utf8(&source).map_err(|_| invalid("Invalid UTF-8 project."))?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let (project, states) = crate::format::parse_with_states(text).map_err(invalid)?;
+    let pool = crate::resource_pool::Pool::open(path, &project, text, &states)?;
+    let mut blobs = pool.stored_blobs();
+    blobs.insert(incoming);
+    if blobs.len() >= MAX_FILES || blobs.iter().map(|key| key.len() as u64).sum::<u64>() > MAX_BLOBS
+    {
+        return Err(invalid(
+            "The ARA capture would exceed the package resource quota.",
+        ));
+    }
+    Ok(())
+}
 
 /// Reserved layout for generated copies. The spelling alone grants no read access.
 pub(crate) fn freeze_path(path: &str) -> bool {

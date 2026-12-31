@@ -284,9 +284,11 @@ pub(crate) fn history_ids(
     for key in plugin_state::referenced_resources(states) {
         store.read(key)?;
     }
-    Ok(definitions(path, project, source, states, false)?
-        .into_keys()
-        .collect())
+    let rows = definitions(path, project, source, states, false, None)?;
+    for key in archive_keys(&rows) {
+        store.read(key)?;
+    }
+    Ok(rows.into_keys().collect())
 }
 
 #[cfg(test)]

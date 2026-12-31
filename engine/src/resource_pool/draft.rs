@@ -52,19 +52,19 @@ impl Pool<'_> {
 }
 
 fn blob_path(key: &Resource) -> PathBuf {
-    let key = key.to_string();
-    let hash = key.rsplit(':').next().unwrap();
+    let hash = key.digest();
     format!(".velto-resources/{hash}.blob").into()
 }
 
 // Live patterns and curves need no blob until they are retained. Plugin
 // declarations, on the other hand, always depend on stored bytes.
-fn dependencies(entries: &Entries, states: &Index) -> BTreeSet<Resource> {
+fn dependencies(entries: &Entries, states: &Index, live: &Definitions<'_>) -> BTreeSet<Resource> {
     entries
         .values()
         .flat_map(|entry| &entry.versions)
         .flat_map(Content::dependencies)
         .chain(plugin_state::referenced_resources(states))
+        .chain(archive_keys(live))
         .cloned()
         .collect()
 }
@@ -177,9 +177,10 @@ pub(crate) fn rebase_entries(
         candidate,
         &next_states,
         pool.archive.portable,
+        Some(draft),
     )
     .map_err(|e| e.to_string())?;
-    let known = dependencies(&pool.archive.entries, &states);
+    let known = dependencies(&pool.archive.entries, &states, &pool.current);
     let media: BTreeSet<_> = pool.media_paths().map(str::to_owned).collect();
     let base = base_manifest
         .map(|bytes| pool.archive.decode_base(bytes).map(|(_, entries)| entries))
@@ -262,7 +263,8 @@ pub(crate) fn rebase_entries(
     {
         return Err("Cannot rebase an unknown package media reference.".into());
     }
-    let required = dependencies(&pool.archive.entries, &next_states);
+    check_archives(&pool.archive.entries, &after).map_err(|e| e.to_string())?;
+    let required = dependencies(&pool.archive.entries, &next_states, &after);
     if !required.difference(&known).eq(blobs.keys()) {
         return Err("Missing or unreferenced draft resource blob.".into());
     }

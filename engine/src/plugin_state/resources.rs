@@ -45,6 +45,10 @@ impl Resource {
     pub fn len(&self) -> usize {
         self.len
     }
+
+    pub(crate) fn digest(&self) -> &str {
+        &self.digest
+    }
 }
 
 impl fmt::Display for Resource {

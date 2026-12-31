@@ -197,6 +197,9 @@ impl Session {
             .resolve(id, version)
             .ok_or_else(|| invalid("Unknown resource ID or version."))?;
         match resource {
+            Content::AraArchive { .. } => Err(invalid(
+                "An ARA archive can only be restored with its media clip.",
+            )),
             Content::Pattern { beats, .. } => {
                 if instance.is_some() {
                     return Err(invalid("Use track and start for a pattern."));

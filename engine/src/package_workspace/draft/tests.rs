@@ -2,6 +2,7 @@
 use super::*;
 use crate::plugin_state::resources::Resource;
 
+mod ara;
 mod history;
 mod identity;
 

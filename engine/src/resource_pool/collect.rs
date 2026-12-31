@@ -67,17 +67,7 @@ impl Pool<'_> {
             }
         }
         output.map_media(map)?;
-        let retained = output.entries.values().flat_map(|entry| &entry.versions);
-        let live_states = self
-            .current
-            .values()
-            .map(|d| &d.content)
-            .filter(|c| matches!(c, Content::PluginState { .. }));
-        let keys = retained
-            .chain(live_states)
-            .flat_map(Content::dependencies)
-            .collect();
-        plugin_state::copy_blobs(keys, origin, destination)?;
+        plugin_state::copy_blobs(self.stored_blobs(), origin, destination)?;
         output.save(|| self.archive.verify())
     }
 }

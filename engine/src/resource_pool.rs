@@ -7,6 +7,7 @@ mod manifest;
 pub(crate) mod purge;
 
 use crate::{
+    ara_archive::{self, Archive},
     edit, format, media,
     model::Project,
     plugin_state::{
@@ -23,7 +24,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -35,6 +36,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
 pub(crate) enum Content {
     Pattern { block: Resource, beats: u32 },
     PluginState { state: StateRef },
+    AraArchive { archive: Archive },
     Media { path: String, attributes: String },
     CurveSource { block: Resource },
 }
@@ -44,6 +46,7 @@ impl Content {
         match self {
             Self::Pattern { .. } => "pattern",
             Self::PluginState { .. } => "plugin_state",
+            Self::AraArchive { .. } => "ara_archive",
             Self::Media { .. } => "media",
             Self::CurveSource { .. } => "curve_source",
         }
@@ -53,6 +56,9 @@ impl Content {
         let canonical = match self {
             Self::Pattern { block, beats } => format!("pattern {beats} {block}"),
             Self::PluginState { state } => state.declaration("_"),
+            Self::AraArchive { archive } => {
+                format!("ara_archive {} {}", archive.data, archive.owner)
+            }
             Self::Media { path, attributes } => {
                 format!("media {} {attributes}", edit::quoted(path))
             }
@@ -80,6 +86,7 @@ impl Content {
             Self::PluginState { state } => {
                 format::identifier(&state.plugin) && state.version != 0 && id == self.preset().0
             }
+            Self::AraArchive { archive } => archive.valid_for(id),
             Self::Media { path, attributes } => {
                 id.strip_prefix("media:").is_some_and(format::identifier)
                     && media::validate_path(path).is_ok()
@@ -99,6 +106,7 @@ impl Content {
         let (first, second) = match self {
             Self::Pattern { block, .. } | Self::CurveSource { block } => (Some(block), None),
             Self::PluginState { state } => (Some(&state.component), state.controller.as_ref()),
+            Self::AraArchive { archive } => (Some(&archive.data), None),
             Self::Media { .. } => (None, None),
         };
         first.into_iter().chain(second)
@@ -110,6 +118,7 @@ impl Content {
         match self {
             Self::Pattern { .. }
             | Self::PluginState { .. }
+            | Self::AraArchive { .. }
             | Self::Media { .. }
             | Self::CurveSource { .. } => &[],
         }
@@ -131,6 +140,7 @@ struct Entry {
 impl Entry {
     fn valid_for(&self, id: &str, portable: bool) -> bool {
         !self.versions.is_empty()
+            && (!id.starts_with("ara_archive:") || self.versions.len() == 1)
             && self.versions.iter().all(|v| v.valid_for(id, portable))
             && self.recording_version.as_ref().is_none_or(|version| {
                 self.versions
@@ -184,6 +194,27 @@ impl<'a> Definition<'a> {
 
 type Definitions<'a> = BTreeMap<String, Definition<'a>>;
 
+fn archive_keys<'a>(rows: &'a Definitions<'_>) -> impl Iterator<Item = &'a Resource> {
+    rows.values().filter_map(|def| match &def.content {
+        Content::AraArchive { archive } => Some(&archive.data),
+        _ => None,
+    })
+}
+
+// A digest may be shared by forks, but can never acquire a different source
+// or processor during undo, snapshot restore or a three-way draft merge.
+fn check_archives(entries: &BTreeMap<String, Entry>, live: &Definitions<'_>) -> io::Result<()> {
+    for (id, entry) in entries {
+        if id.starts_with("ara_archive:")
+            && (entry.versions.len() != 1
+                || live.get(id).is_some_and(|d| d.content != *entry.head()))
+        {
+            return Err(invalid("Conflicting owners of one ARA document archive."));
+        }
+    }
+    Ok(())
+}
+
 fn words(line: &str) -> impl Iterator<Item = &str> {
     line.split("//").next().unwrap().split_whitespace()
 }
@@ -196,6 +227,7 @@ fn definitions<'a>(
     text: &'a str,
     states: &Index,
     portable: bool,
+    pending: Option<&BTreeMap<PathBuf, Vec<u8>>>,
 ) -> io::Result<Definitions<'a>> {
     let mut rows = Definitions::new();
     for source in &project.curves.sources {
@@ -321,6 +353,24 @@ fn definitions<'a>(
     }
     for track in &project.tracks {
         for clip in track.all_clips() {
+            if let Some(binding) = clip.media.as_ref().and_then(|r| r.edits.ara.as_ref())
+                && let Some(digest) = &binding.archive_digest
+            {
+                let entry = rows.entry(Archive::id(digest));
+                let def = match entry {
+                    std::collections::btree_map::Entry::Vacant(slot) => {
+                        let archive = Archive::reference(path, binding, pending)?;
+                        slot.insert(Definition::new(Content::AraArchive { archive }))
+                    }
+                    std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+                };
+                if !matches!(&def.content, Content::AraArchive { archive } if archive.matches(binding))
+                {
+                    return Err(invalid("Conflicting owners of one ARA document archive."));
+                }
+                def.references.push(json!({"track":track.id,"clip":clip.id,
+                    "instance":clip.uid,"line":clip.line,"modification_id":binding.modification_id}));
+            }
             let id = match &clip.media {
                 Some(region) => format!("media:{}", region.source),
                 None => format!("pattern:{}", clip.pattern),
@@ -358,8 +408,45 @@ impl<'a> Pool<'a> {
         states: &Index,
     ) -> io::Result<Self> {
         let archive = Manifest::open(path, p)?;
-        let current = definitions(path, p, text, states, archive.portable)?;
+        let current = definitions(path, p, text, states, archive.portable, None)?;
+        check_archives(&archive.entries, &current)?;
         Ok(Self { archive, current })
+    }
+
+    pub(crate) fn live_archives(&self) -> impl Iterator<Item = &Resource> {
+        archive_keys(&self.current)
+    }
+
+    pub(crate) fn stored_blobs(&self) -> BTreeSet<&Resource> {
+        let retained = self
+            .archive
+            .entries
+            .values()
+            .flat_map(|entry| &entry.versions);
+        let live = self.current.values().filter_map(|def| match &def.content {
+            content @ (Content::PluginState { .. } | Content::AraArchive { .. }) => Some(content),
+            _ => None,
+        });
+        retained
+            .chain(live)
+            .flat_map(Content::dependencies)
+            .collect()
+    }
+
+    /// Never adopt an undo destination just because its digest happens to
+    /// name some other blob in the checkout.
+    pub(crate) fn check_archive_history(&self, project: &Project) -> io::Result<()> {
+        for binding in ara_archive::bindings(project) {
+            let digest = binding.archive_digest.as_deref().unwrap();
+            let retained = self.resolve(&Archive::id(digest), None);
+            if !matches!(retained, Some(Content::AraArchive { archive }) if archive.matches(binding))
+            {
+                return Err(invalid(
+                    "Missing or mismatched ARA document in workspace history.",
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn store_block(store: &Store, key: &Resource, bytes: &[u8]) -> io::Result<()> {
@@ -375,7 +462,9 @@ impl<'a> Pool<'a> {
         let data = match &live.content {
             Content::Pattern { block, .. } => Some((block, live.source_rows().next().unwrap().1)),
             Content::CurveSource { block } => Some((block, live.curve_text.as_deref().unwrap())),
-            Content::Media { .. } | Content::PluginState { .. } => None,
+            Content::Media { .. } | Content::PluginState { .. } | Content::AraArchive { .. } => {
+                None
+            }
         };
         if let Some((block, text)) = data {
             write(&archive.store, block, text.as_bytes())?;
@@ -419,7 +508,7 @@ impl<'a> Pool<'a> {
                     migration = Some(Manifest::open(path, p)?);
                 }
             }
-            definitions(path, p, text, states, self.archive.portable)?
+            definitions(path, p, text, states, self.archive.portable, None)?
         } else {
             Definitions::new()
         };
@@ -438,7 +527,19 @@ impl<'a> Pool<'a> {
         } else {
             None
         };
+        // Both destinations of an undoable archive change must be usable
+        // before replacing the text. Ordinary edits need no archive reads.
+        for (old, new) in [(&self.current, &after), (&after, &self.current)] {
+            for (id, def) in old {
+                if let Content::AraArchive { archive } = &def.content
+                    && !new.contains_key(id)
+                {
+                    ara_archive::load(path, archive.data.digest()).map_err(invalid)?;
+                }
+            }
+        }
         self.retain_changes(&after, Self::store_block)?;
+        check_archives(&self.archive.entries, &after)?;
         if let Some((id, version)) = &take {
             self.archive.entries.get_mut(id).unwrap().recording_version = Some(version.clone());
         }
@@ -647,7 +748,9 @@ impl<'a> Pool<'a> {
                 }
                 text
             }
-            Content::PluginState { .. } => return Err(invalid("Expected a source declaration.")),
+            Content::PluginState { .. } | Content::AraArchive { .. } => {
+                return Err(invalid("Expected a source declaration."));
+            }
         };
         Ok(Some(text))
     }
@@ -697,6 +800,9 @@ pub(crate) fn manifest_digest(
     // Backups store anchored references even for a movable source folder.
     archive.anchor_media(path)?;
     if verify_blobs {
+        for key in ara_archive::references(path, project)? {
+            archive.store.read(&key)?;
+        }
         let keys: BTreeSet<_> = archive
             .entries
             .values()
@@ -738,6 +844,9 @@ pub(crate) fn copy_resources(
         keys.insert(&state.component);
         keys.extend(state.controller.iter());
     }
+    let mut archives = ara_archive::references(origin, &project)?;
+    archives.extend(ara_archive::references(origin, &target)?);
+    keys.extend(&archives);
     plugin_state::copy_blobs(keys, origin, destination)?;
     archive.verify()?;
     output.entries = std::mem::take(&mut archive.entries);
@@ -761,7 +870,7 @@ mod tests {
             "curve_point rise a 0 0 linear\r\nfinish"
         );
         let (project, states) = format::parse_with_states(text).unwrap();
-        let rows = definitions(&path, &project, text, &states, false).unwrap();
+        let rows = definitions(&path, &project, text, &states, false, None).unwrap();
         let curve = &rows["curve_source:rise"];
         let media = &rows["media:rise"];
         assert_eq!(curve.content.dependencies().count(), 1);
@@ -782,7 +891,7 @@ mod tests {
             .replace("2.0 // source", "2")
             .replace("\r\n", "\n");
         let (project, states) = format::parse_with_states(&reformatted).unwrap();
-        let changed = definitions(&path, &project, &reformatted, &states, false).unwrap();
+        let changed = definitions(&path, &project, &reformatted, &states, false, None).unwrap();
         for (id, row) in &rows {
             assert_eq!(row.content.version(), changed[id].content.version());
         }
