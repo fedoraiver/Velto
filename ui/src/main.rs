@@ -146,9 +146,19 @@ fn tr(zh: bool, key: &str) -> String {
     key.to_owned()
 }
 
+#[cfg(test)]
 fn style(ctx: &Context) {
     theme::install_fonts(ctx);
     theme::Theme::default().apply(ctx);
+}
+
+impl Studio {
+    fn install_startup_style(&mut self, ctx: &Context, fonts: theme::StartupFonts) {
+        fonts.install(ctx);
+        self.desktop.theme.apply(ctx);
+        // The first receive can replace this theme before the first draw.
+        self.applied = Some(self.desktop.theme.base);
+    }
 }
 
 fn main() -> eframe::Result {
@@ -171,6 +181,7 @@ fn main() -> eframe::Result {
             return Ok(());
         }
     };
+    let fonts = theme::StartupFonts::start();
     let options = eframe::NativeOptions {
         viewport: icon::viewport()
             .with_title(titlebar::INITIAL_TITLE)
@@ -185,11 +196,11 @@ fn main() -> eframe::Result {
             #[cfg(windows)]
             icon::install_taskbar_icon(cc);
             let window_frame = window_frame::install(cc);
-            style(&cc.egui_ctx);
             let mut studio = Studio {
                 window_frame,
                 ..Default::default()
             };
+            studio.install_startup_style(&cc.egui_ctx, fonts);
             #[cfg(windows)]
             studio
                 .settings

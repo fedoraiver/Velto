@@ -14,6 +14,7 @@ struct Page {
 
 #[cfg(windows)]
 pub(crate) fn run() -> eframe::Result {
+    let fonts = crate::theme::StartupFonts::start();
     let local = Local::load();
     // Leave the native draggable caption and window controls intact.
     let options = eframe::NativeOptions {
@@ -28,7 +29,7 @@ pub(crate) fn run() -> eframe::Result {
         options,
         Box::new(move |cc| {
             icon::install_taskbar_icon(cc);
-            crate::theme::install_fonts(&cc.egui_ctx);
+            fonts.install(&cc.egui_ctx);
             local.theme.apply(&cc.egui_ctx);
             Ok(Box::new(Page {
                 local,

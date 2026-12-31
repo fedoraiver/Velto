@@ -1,30 +1,6 @@
 use super::{Component, Theme, Typography};
 use egui::*;
 
-/// Keep egui's Latin, monospace and symbol fonts. Both families need CJK
-/// fallback, including code editors and numeric controls with translated units.
-pub fn install_fonts(ctx: &Context) {
-    let mut fonts = FontDefinitions::default();
-    if let Some(bytes) = [
-        "C:/Windows/Fonts/msyh.ttc",
-        "C:/Windows/Fonts/simhei.ttf",
-        "/System/Library/Fonts/PingFang.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-    ]
-    .iter()
-    .find_map(|path| std::fs::read(path).ok())
-    {
-        fonts
-            .font_data
-            .insert("CJK".into(), FontData::from_owned(bytes).into());
-        for family in [FontFamily::Proportional, FontFamily::Monospace] {
-            fonts.families.entry(family).or_default().push("CJK".into());
-        }
-        ctx.set_fonts(fonts);
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextRole {
     Title,
