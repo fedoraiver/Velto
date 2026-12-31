@@ -352,6 +352,7 @@ fn vst2_restart_requires_the_original_channels_and_instrument_role() {
     };
     let mut failed = Fallback {
         generation: 7,
+        error: None,
         chain: chain.clone(),
         latency: 0,
         instrument: info.instrument,
@@ -584,6 +585,7 @@ fn trusted_desktop_start_and_restart_still_require_current_devices_and_generatio
         .collect();
     hosts.failed.push(Fallback {
         generation: 7,
+        error: None,
         chain,
         latency: 0,
         instrument: false,

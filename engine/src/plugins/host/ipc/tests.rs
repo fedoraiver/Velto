@@ -679,6 +679,203 @@ fn worker_exit_and_stale_generation_cannot_complete_an_idle_call() {
     assert!(!mapping.healthy());
 }
 
+mod worker_recovery {
+    use super::*;
+    use crate::plugins::host::{Approval, Diagnostic, Index, LocalDecision, tests::fixture};
+
+    fn group(generation: u64, chain: Chain, dir: &tempfile::TempDir) -> Group {
+        let store = Store::beside(&dir.path().join("silent.velto"));
+        let mut worker = Worker::start(generation, 48000, &chain.devices, store).unwrap();
+        assert!(worker.wait().unwrap());
+        Group {
+            generation,
+            chain,
+            rate: 48000,
+            worker,
+        }
+    }
+
+    fn queue_error(worker: &mut Worker, generation: u64, error: &str) {
+        let token = Token {
+            generation,
+            ..worker.token.clone()
+        };
+        let (tx, rx) = mpsc::channel();
+        worker.rx = rx;
+        worker.deadline = Some(Instant::now() + DEADLINE);
+        assert!(tx.send((token, Err(error.into()))).is_ok());
+    }
+
+    #[test]
+    fn stale_wire_error_reports_the_token_mismatch_without_the_payload() {
+        let (_dir, mut worker) = start();
+        let token = worker.token.clone();
+        worker.send(Call::Stale, DEADLINE).unwrap();
+        assert_eq!(
+            worker.wait().unwrap_err(),
+            "Plugin control transfer failed: Unexpected plugin response token"
+        );
+        assert_eq!(worker.token, token);
+        assert!(worker.gesture.is_none() && !worker.approved_views.contains(&true));
+    }
+
+    #[test]
+    fn invalid_frame_reports_its_location_without_quoting_private_data() {
+        let mut frame = vec![];
+        write_frame(&mut frame, &"private worker content").unwrap();
+        let Err(error) = read_frame::<Wire>(&mut frame.as_slice()) else {
+            panic!("Accepted a string instead of a reply");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("line 1, column"));
+        assert!(!error.to_string().contains("private worker content"));
+    }
+
+    #[test]
+    fn exit_and_timeout_keep_separate_causes_and_require_new_consent() {
+        let (project, manager) = fixture();
+        let index = Index::new();
+        let dir = tempfile::tempdir().unwrap();
+        let mut hosts = Hosts::default();
+        for (generation, id) in [(7, "one"), (8, "two")] {
+            let chain = hosts.resolve(&project, &index, &manager, id, true).unwrap();
+            hosts.groups.push(group(generation, chain, &dir));
+        }
+        let exited = &mut hosts.groups[0].worker;
+        let old_map = exited.map.clone();
+        // Exit between requests, with no outstanding reply deadline.
+        let exit = (exited.token.clone(), Call::Exit);
+        assert!(exited.tx.try_send(exit).is_ok());
+        let end = Instant::now() + Duration::from_secs(10);
+        while exited.child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < end);
+            thread::sleep(Duration::from_millis(5));
+        }
+        let stalled = &mut hosts.groups[1].worker;
+        let stalled_map = stalled.map.clone();
+        stalled.send(Call::Stall, Duration::ZERO).unwrap();
+        assert!(hosts.poll(&project));
+        assert!(!old_map.healthy() && !stalled_map.healthy());
+        assert!(!hosts.busy() && !hosts.has_live_groups());
+        assert!(!hosts.poll(&project));
+        let list = hosts.list(5);
+        let failed = list["failed"].as_array().unwrap();
+        assert_eq!(failed.len(), 2);
+        for (row, generation, id, reason) in [
+            (&failed[0], 7, "one", "exited unexpectedly"),
+            (&failed[1], 8, "two", "control timeout"),
+        ] {
+            assert_eq!(row["generation"], generation);
+            assert_eq!(row["instances"], serde_json::json!([id]));
+            assert!(row["error"].as_str().unwrap().contains(reason));
+            assert_eq!(row["restartable"], true);
+            assert_eq!(row["fallback"], "dry");
+            assert!(
+                hosts
+                    .requested_chain(&project, &index, &manager, id, false, None)
+                    .is_err()
+            );
+        }
+        assert!(hosts.stop("two", Some(7)).is_err());
+        let chain = hosts
+            .requested_chain(&project, &index, &manager, "one", false, Some(7))
+            .unwrap();
+        hosts.approval = Some(Approval {
+            restart: Some(7),
+            revision: 5,
+            chain,
+            isolated: false,
+            instance: "one".into(),
+            decision: LocalDecision::Prompt(thread::spawn(|| false)),
+        });
+        let store = Store::beside(&dir.path().join("silent.velto"));
+        hosts.launch(true, &project, &index, &manager, 48000, store);
+        let denied = hosts.list(5);
+        assert_eq!(denied["error_kind"], "approval_denied");
+        assert_eq!(denied["failed"], list["failed"]);
+        assert!(!hosts.busy() && !hosts.has_live_groups());
+    }
+
+    #[test]
+    fn stale_restart_error_cannot_replace_the_original_fault_or_checkpoint() {
+        let (project, manager) = fixture();
+        let index = Index::new();
+        let dir = tempfile::tempdir().unwrap();
+        let mut hosts = Hosts::default();
+        let chain = hosts
+            .resolve(&project, &index, &manager, "two", false)
+            .unwrap();
+        let mut old = group(7, chain, &dir);
+        let original = "two: VST3 [stage=inspect reason=io_changed flags=0x0000000A] Bus change.";
+        let checkpoint = old.worker.infos[1].initial.clone().unwrap().bytes.unwrap();
+        queue_error(&mut old.worker, 7, original);
+        hosts.groups.push(old);
+        assert!(hosts.poll(&project));
+        let before = hosts.list(5);
+        assert_eq!(before["failed"][0]["error"], original);
+        assert_eq!(before["diagnostics"][0]["instance"], "two");
+        assert_eq!(before["diagnostics"][0]["flags"], 10);
+        let chain = hosts
+            .requested_chain(&project, &index, &manager, "two", false, Some(7))
+            .unwrap();
+        hosts.approval = Some(Approval {
+            restart: Some(7),
+            revision: 5,
+            chain,
+            isolated: false,
+            instance: "two".into(),
+            decision: LocalDecision::TrustedDesktop(true),
+        });
+        let store = Store::beside(&dir.path().join("silent.velto"));
+        hosts.launch(true, &project, &index, &manager, 48000, store);
+        let replacement = &mut hosts.groups[0].worker;
+        assert_ne!(replacement.token.generation, 7);
+        let stale = "one: VST3 [stage=create reason=exception flags=0x00000000] Stale.";
+        queue_error(replacement, 7, stale);
+        assert!(hosts.poll(&project));
+        let after = hosts.list(5);
+        assert_eq!(after["failed"], before["failed"]);
+        assert_eq!(after["error_kind"], "startup_failed");
+        assert_eq!(after["error"], "Expired or stale plugin reply");
+        assert!(!after.to_string().contains("Stale."));
+        let retained = hosts.failed[0].initial[1].as_ref().unwrap();
+        assert!(Arc::ptr_eq(&checkpoint, retained.bytes.as_ref().unwrap()));
+        assert!(!hosts.has_live_groups() && !hosts.busy());
+    }
+
+    #[test]
+    fn latched_processor_owns_the_fault_even_when_another_slot_reports_first() {
+        let (project, manager) = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let chain = Hosts::default()
+            .resolve(&project, &Index::new(), &manager, "one", false)
+            .unwrap();
+        let Group {
+            chain, mut worker, ..
+        } = group(7, chain, &dir);
+        let other = "one: VST3 [stage=inspect reason=io_changed flags=0x0000000A] Bus change.";
+        queue_error(&mut worker, 7, other);
+        let error = worker.poll_fault(1).unwrap_err();
+        let row = serde_json::to_value(Diagnostic::parse(&chain, 7, &error).unwrap()).unwrap();
+        assert_eq!(row["instance"], "two");
+        assert_eq!(row["reason"], "processing_failed");
+        assert_eq!(row["flags"], 0);
+        assert!(row["message"].as_str().unwrap().contains(other));
+
+        let own = "two: VST3 [stage=process reason=exception flags=0x00000001] Failed.";
+        queue_error(&mut worker, 7, own);
+        assert_eq!(worker.poll_fault(1).unwrap_err(), own);
+        let fallback = processing_error(&chain.devices, 1);
+        queue_error(&mut worker, 6, own);
+        assert_eq!(worker.poll_fault(1).unwrap_err(), fallback);
+        queue_error(&mut worker, 7, own);
+        worker.deadline = Some(Instant::now());
+        assert_eq!(worker.poll_fault(1).unwrap_err(), fallback);
+        assert_eq!(worker.token.seq, 1);
+        assert!(worker.gesture.is_none() && !worker.approved_views.contains(&true));
+    }
+}
+
 #[test]
 fn reject_invalid_frame_lengths_and_snapshot_bytes_before_loading() {
     for bytes in [

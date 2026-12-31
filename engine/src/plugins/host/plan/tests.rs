@@ -105,6 +105,7 @@ fn vst2_failed_input_instrument_keeps_silence_latency_and_auxiliary_routes() {
     let (inputs, outputs) = io.vst2_buses().unwrap();
     hosts.failed.push(Fallback {
         generation: 1,
+        error: None,
         chain: Chain {
             track: "keys".into(),
             devices: vec![device(&p)],

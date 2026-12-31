@@ -72,6 +72,8 @@ enum Call {
     Stall,
     #[cfg(test)]
     Exit,
+    #[cfg(test)]
+    Stale,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -99,6 +101,23 @@ fn processing_error(devices: &[Device], index: usize) -> String {
         Some(d) => format!("{}: Plugin processing failed", d.instance),
         None => "Invalid plugin processor index".into(),
     }
+}
+
+fn processing_report(devices: &[Device], index: usize, detail: String) -> String {
+    // The mapping latched the first failing processor. A pending call or
+    // whole-rack inspection can instead report a different slot first.
+    if let Some(device) = devices.get(index)
+        && detail
+            .split_once(": ")
+            .is_some_and(|(id, _)| id == device.instance)
+    {
+        return detail;
+    }
+    let mut error = processing_error(devices, index);
+    error.push_str(" Additional worker report: ");
+    // Leave room for the primary message in the 1024-byte VST3 diagnostic.
+    error.extend(detail.chars().take(200).filter(|c| !c.is_control()));
+    error
 }
 
 fn valid_placements(updates: &[Update], count: usize) -> bool {
@@ -281,7 +300,18 @@ fn read_frame<T: DeserializeOwned>(r: &mut impl Read) -> io::Result<T> {
     }
     let mut bytes = vec![0; size];
     r.read_exact(&mut bytes)?;
-    Ok(serde_json::from_slice(&bytes)?)
+    // Decoder messages can quote private frame contents.
+    serde_json::from_slice(&bytes).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "Invalid plugin control data ({:?}) at line {}, column {}",
+                error.classify(),
+                error.line(),
+                error.column()
+            ),
+        )
+    })
 }
 
 fn read_snapshot(r: &mut impl Read, reference: &StateRef) -> io::Result<Snapshot> {
@@ -345,7 +375,8 @@ fn transfer(
     mut r: impl Read,
     store: Store,
     incoming: mpsc::Receiver<(Token, Call)>,
-    outgoing: mpsc::Sender<Wire>,
+    outgoing: &mpsc::Sender<Wire>,
+    pending: &mut Token,
 ) -> io::Result<()> {
     #[cfg(test)]
     {
@@ -363,7 +394,8 @@ fn transfer(
         }
     }
     for (token, call) in incoming {
-        write_frame(&mut w, &(&token, &call))?;
+        *pending = token;
+        write_frame(&mut w, &(&*pending, &call))?;
         if let Call::Start {
             devices, initial, ..
         } = &call
@@ -393,7 +425,7 @@ fn transfer(
             break;
         }
         let mut response: Wire = read_frame(&mut r)?;
-        if response.0 != token {
+        if response.0 != *pending {
             return Err(io::Error::other("Unexpected plugin response token"));
         }
         if let Ok(reply) = &response.1 {
@@ -521,10 +553,18 @@ impl Worker {
             editor_error: None,
             next: Instant::now(),
         };
+        let mut pending = worker.token.clone();
         thread::Builder::new()
             .name("plugin-control".into())
             .spawn(move || {
-                let _ = transfer(input, output, store, incoming, outgoing);
+                if let Err(error) =
+                    transfer(input, output, store, incoming, &outgoing, &mut pending)
+                {
+                    // Only the outstanding local request can report a transfer
+                    // failure. Never forward a foreign token or its payload.
+                    let reason = format!("Plugin control transfer failed: {error}");
+                    let _ = outgoing.send((pending, Err(reason)));
+                }
             })
             .map_err(|e| e.to_string())?;
         worker.send(
@@ -823,33 +863,36 @@ impl Worker {
         Ok((values?, staged))
     }
 
-    pub(super) fn poll(&mut self) -> Result<(), String> {
-        if let Some(index) = self.map.failed_processor() {
-            // Never wait on the engine thread. A response queued before the
-            // fault cannot publish gestures, editor keys or approval changes.
-            let fallback = || processing_error(&self.devices, index);
-            if let Some(end) = self.deadline {
-                let end = end.min(Instant::now() + Duration::from_millis(250));
-                self.deadline = Some(end);
-                match self.rx.try_recv() {
-                    Ok((token, result)) if token == self.token && Instant::now() < end => {
-                        result?;
-                        if self.fault_requested {
-                            return Err(fallback());
-                        }
-                        self.token.seq += 1;
-                        self.deadline = None;
+    fn poll_fault(&mut self, index: usize) -> Result<(), String> {
+        // Never wait on the engine thread. A response queued before the
+        // fault cannot publish gestures, editor keys or approval changes.
+        let fallback = || processing_error(&self.devices, index);
+        if let Some(end) = self.deadline {
+            let end = end.min(Instant::now() + Duration::from_millis(250));
+            self.deadline = Some(end);
+            match self.rx.try_recv() {
+                Ok((token, result)) if token == self.token && Instant::now() < end => {
+                    result.map_err(|e| processing_report(&self.devices, index, e))?;
+                    if self.fault_requested {
+                        return Err(fallback());
                     }
-                    Err(mpsc::TryRecvError::Empty) if Instant::now() < end => return Ok(()),
-                    _ => return Err(fallback()),
+                    self.token.seq += 1;
+                    self.deadline = None;
                 }
+                Err(mpsc::TryRecvError::Empty) if Instant::now() < end => return Ok(()),
+                _ => return Err(fallback()),
             }
-            self.fault_requested = true;
-            return self
-                .send(Call::Idle(None), Duration::from_millis(250))
-                .map_err(|_| processing_error(&self.devices, index));
         }
+        self.fault_requested = true;
+        self.send(Call::Idle(None), Duration::from_millis(250))
+            .map_err(|e| processing_report(&self.devices, index, e))
+    }
+
+    pub(super) fn poll(&mut self) -> Result<(), String> {
         if !self.map.healthy() {
+            if let Some(index) = self.map.failed_processor() {
+                return self.poll_fault(index);
+            }
             return Err("Plugin worker stopped or lost synchronization".into());
         }
         if let Some(end) = self.deadline {
@@ -875,8 +918,8 @@ impl Worker {
                     .into());
                 }
             }
-        } else if self.child.try_wait().map_err(|e| e.to_string())?.is_some() {
-            return Err("Plugin worker exited unexpectedly".into());
+        } else if let Some(status) = self.child.try_wait().map_err(|e| e.to_string())? {
+            return Err(format!("Plugin worker exited unexpectedly: {status}"));
         } else if self.gesture.is_none() && Instant::now() >= self.next {
             self.send(Call::Idle(self.bindings.clone()), DEADLINE)?
         }
@@ -1503,6 +1546,12 @@ fn serve() -> io::Result<()> {
                     }
                     #[cfg(test)]
                     Call::Exit => return Ok(()),
+                    #[cfg(test)]
+                    Call::Stale => {
+                        token.generation = token.generation.wrapping_sub(1);
+                        let stale = Reply::Err("Stale payload".into());
+                        return write_frame(&mut output, &(token, stale));
+                    }
                 };
             }
         })();

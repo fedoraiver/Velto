@@ -3,6 +3,13 @@
 use super::{Chain, Fallback, Hosts, Index, Info, Manager, Project};
 
 impl Fallback {
+    pub(super) fn with_error(mut self, error: &str) -> Self {
+        // A control frame can be much larger than a diagnostic. Bound the
+        // retained copy for each failed group, including malformed replies.
+        self.error = Some(error.chars().take(2048).collect());
+        self
+    }
+
     pub(super) fn has_checkpoint(&self) -> bool {
         self.chain.devices.len() == self.initial.len()
             && self

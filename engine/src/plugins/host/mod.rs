@@ -416,6 +416,8 @@ impl GroupLatency {
 // This record owns no handle, mapping, editor binding or permission.
 struct Fallback {
     generation: u64,
+    // Keep the original worker fault through later requests and failed retries.
+    error: Option<String>,
     chain: Chain,
     latency: usize,
     instrument: bool,
@@ -451,6 +453,7 @@ impl Group {
     fn fallback(&self) -> Option<Fallback> {
         Some(Fallback {
             generation: self.generation,
+            error: None,
             chain: self.chain.clone(),
             latency: self.latency(false).total_frames(),
             instrument: self.worker.infos.first()?.instrument,
@@ -675,7 +678,7 @@ impl Hosts {
             .map(|f| {
                 json!({
                     "generation":f.generation,"track":f.chain.track,"latency_frames":f.latency,
-                    "tail_frames":f.tail_frames,"restartable":f.has_checkpoint(),
+                    "tail_frames":f.tail_frames,"restartable":f.has_checkpoint(),"error":f.error,
                     "instances":f.chain.devices.iter().map(|d|&d.instance).collect::<Vec<_>>(),
                     "fallback":if f.instrument {"silence"} else {"dry"}
                 })
@@ -1103,7 +1106,7 @@ impl Hosts {
                 }
                 Err(e) => {
                     if let Some(fallback) = g.fallback() {
-                        self.failed.push(fallback);
+                        self.failed.push(fallback.with_error(&e));
                     }
                     if let Some(mut detail) = Diagnostic::parse(&g.chain, g.generation, &e) {
                         // A rejected restart keeps its earlier checkpoint. Report the
