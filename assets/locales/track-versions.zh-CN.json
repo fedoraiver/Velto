@@ -1,0 +1,11 @@
+{
+  "Track versions": "轨道版本",
+  "Main": "主版本",
+  "Fix the project source before editing versions.": "请先修复工程源码，再编辑轨道版本。",
+  "Thaw the track before editing versions.": "请先解冻轨道，再编辑版本。",
+  "Version name": "版本名称",
+  "New empty version": "新建空白版本",
+  "Copy current version": "复制当前版本",
+  "Rename version": "重命名版本",
+  "Delete version": "删除版本"
+}
