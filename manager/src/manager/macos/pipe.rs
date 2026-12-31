@@ -50,6 +50,7 @@ pub fn run() -> Result<()> {
             if let Ok(dir) = &mut directory
                 && dir.dirty
                 && dir.refresh().is_err()
+                && !dir.entries.is_empty()
             {
                 idle = Instant::now();
             } else {
