@@ -161,6 +161,8 @@ fn time_snap_context_reflects_bypass_without_changing_local_settings() {
 }
 
 impl Harness {
+    const TRACK_HEIGHT: f32 = 60.;
+
     fn new(piano: bool) -> Self {
         Self::in_window(piano, false)
     }
@@ -247,7 +249,7 @@ impl Harness {
                     false,
                     &self.theme,
                     0.25,
-                    60.,
+                    Self::TRACK_HEIGHT,
                     &mut self.desktop.workspace.track_header_width,
                     &self.hints,
                 )
@@ -295,6 +297,12 @@ impl Harness {
                 left + beat * (self.viewport.width() - left - crate::zoom::BAR) / beats,
                 y,
             )
+    }
+    // Physical rows at the default Arrangement zoom, including automation slots.
+    fn row_point(&self, beat: f32, row: f32) -> Pos2 {
+        let project = self.doc.project.as_ref().unwrap();
+        let top = timeline::arrangement_header(!project.sections.is_empty());
+        self.point(beat, top + row * Self::TRACK_HEIGHT)
     }
     fn button(&mut self, pos: Pos2, pressed: bool) -> Option<Value> {
         self.frame(vec![

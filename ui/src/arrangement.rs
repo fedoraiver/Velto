@@ -687,6 +687,7 @@ impl Canvas {
                 });
             }
         }
+        // The playhead registers the divider with the handle excluded from its hit area.
         let seek = self.tracks.arrangement_playhead(
             ui,
             &t,
@@ -695,7 +696,6 @@ impl Canvas {
             theme,
             zh,
         );
-        header_divider::show(ui, &t, theme, zh);
         order.highlight(ui, &t, theme, zh);
         drop_request.or(seek).or(result).or(follow_up)
     }

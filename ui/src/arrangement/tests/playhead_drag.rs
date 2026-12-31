@@ -45,6 +45,18 @@ fn playhead_drag_captures_the_displayed_handle_and_seeks_once_on_release() {
         assert_eq!(h.button(b, false), None);
         let before = h.canvas.selection_context(&h.doc, &h.status);
         assert_eq!(before["clip_uids"], json!(["test-clip"]));
+        let band = |h: &Harness| {
+            let mut bands = h.rectangles.iter().filter(|(r, fill)| {
+                *fill == h.theme.accent.gamma_multiply(0.35) && r.height() == 10.
+            });
+            let rect = bands.next().expect("Missing active loop band").0;
+            assert!(bands.next().is_none());
+            rect
+        };
+        let original = band(&h);
+        near(original.left(), h.point(2., 0.).x);
+        near(original.right(), h.point(9., 0.).x);
+        near(original.bottom(), h.row_point(0., 0.).y - 1.);
         let start = h.point(6.125, 5.) + vec2(7., 0.);
         assert_eq!(h.frame(vec![Event::PointerMoved(start)]), None);
         assert_eq!(handle(&h).1, highlight);
@@ -55,16 +67,13 @@ fn playhead_drag_captures_the_displayed_handle_and_seeks_once_on_release() {
         assert_eq!(h.frame(vec![Event::PointerMoved(mid)]), None);
         near(handle(&h).0, mid.x);
         assert_eq!(h.cursor, CursorIcon::ResizeHorizontal);
-        assert!(h.rectangles.iter().any(|(r, fill)| {
-            *fill == h.theme.accent.gamma_multiply(0.12)
-                && (r.left() - h.point(2., 0.).x).abs() < 0.001
-                && (r.right() - h.point(9., 0.).x).abs() < 0.001
-        }));
+        assert_eq!(band(&h), original);
         let end = h.point(11.17, 120.);
         let seek = h.button(end, false).unwrap();
         assert_eq!(seek["op"], "seek");
         near(seek["beat"].as_f64().unwrap() as f32, 11.17);
         near(handle(&h).0, end.x);
+        assert_eq!(band(&h), original);
         let ticket = preview::dispatch(&h.ctx, Some(&seek)).unwrap();
         for _ in 0..3 {
             assert_eq!(h.frame(vec![]), None);
@@ -88,12 +97,33 @@ fn playhead_drag_from_zero_beats_the_divider_and_clamps_to_both_ends() {
         h.frame(vec![]);
         let start = h.point(beat as f32, 3.);
         let end = h.point(destination, 70.);
-        let seek = h.drag(start, end);
+        let left = h.canvas.curve_ruler.unwrap().left;
+        assert_eq!(h.button(start, true), None);
+        assert_eq!(h.frame(vec![Event::PointerMoved(end)]), None);
+        assert_eq!(h.canvas.curve_ruler.unwrap().left, left);
+        near(handle(&h).0, h.point(expected as f32, 0.).x);
+        let seek = h.button(end, false).expect("Missing playhead seek");
         assert_eq!(seek, json!({"op":"seek","beat":expected}));
         assert_eq!(h.desktop.workspace.track_header_width, None);
         near(handle(&h).0, h.point(expected as f32, 0.).x);
         assert_eq!(h.frame(vec![]), None);
     }
+}
+
+#[test]
+fn playhead_drag_from_displayed_zero_can_end_in_an_automation_lane() {
+    let mut h = Harness::in_window(false, true);
+    h.status.beat = 4.;
+    h.canvas.display_beat = Some(0.);
+    h.canvas.automation.open("keys", "track:keys:gain");
+    assert_eq!(h.frame(vec![]), None);
+    let start = h.point(0., 3.);
+    let end = h.row_point(6., 1.5);
+    near(handle(&h).0, start.x);
+    assert_eq!(h.drag(start, end), json!({"op":"seek","beat":6.}));
+    near(handle(&h).0, end.x);
+    assert_eq!(h.desktop.workspace.track_header_width, None);
+    assert_eq!(h.frame(vec![]), None);
 }
 
 #[test]
