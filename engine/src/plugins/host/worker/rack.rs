@@ -297,8 +297,7 @@ impl Rack {
         }
         if action == "close" {
             self.pending_mounts.remove(&index);
-            // Release captured input while the instance still owns the frame.
-            placement.before_close(instance);
+            return placement.close(instance).map(|()| true);
         } else if action == "focus" {
             if placement.hidden() {
                 return Err("The hidden plugin editor cannot receive focus.".into());
@@ -401,8 +400,8 @@ impl Rack {
         instance.archive()
     }
 
-    pub(super) fn restore(&self, index: usize, state: &Snapshot) -> Result<(), String> {
-        match &self.instances[index] {
+    pub(super) fn restore(&mut self, index: usize, state: &Snapshot) -> Result<(), String> {
+        match &mut self.instances[index] {
             Instance::Vst2(v) => v.restore(state),
             Instance::Vst3(v) => v
                 .restore(state)
