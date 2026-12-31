@@ -247,6 +247,8 @@ fn edit_menu_names_the_confirmed_target_and_uses_the_workspace_action() {
     ctx.global_style_mut(|style| style.animation_time = 0.);
     let (mut studio, mut doc) = fixture();
     gain(&mut studio, &ctx, &mut doc);
+    // Exercise the top-level Edit menu with the expanded title bar.
+    studio.desktop.titlebar = serde_json::from_value(json!({"compact_menu": false})).unwrap();
     let action = Action::AutomateLastParameter;
     let mut selected = None;
     let mut draw = |events| {
@@ -257,7 +259,15 @@ fn edit_menu_names_the_confirmed_target_and_uses_the_workspace_action() {
                     .shortcut(ui.ctx(), &doc, Panel::Arrangement, "main")
                     .is_none()
             );
-            if let Some(a) = studio.header(ui, &doc) {
+            let height = studio.desktop.titlebar.height(&studio.desktop.theme);
+            let rect = Rect::from_min_size(Pos2::ZERO, vec2(ui.available_width(), height));
+            let mut bar = crate::layout::child(
+                ui,
+                rect,
+                Id::new("header"),
+                egui::Layout::left_to_right(egui::Align::Center),
+            );
+            if let Some(a) = studio.header(&mut bar, &doc) {
                 selected = Some(a);
                 assert!(studio.execute(a, &doc, ui.ctx()).is_none());
             }
@@ -276,6 +286,8 @@ fn edit_menu_names_the_confirmed_target_and_uses_the_workspace_action() {
     }
     assert_eq!(selected, Some(action));
     assert!(!studio.error, "{}", studio.notice);
+    assert_eq!(studio.canvas.automation.count("keys"), 1);
+    assert_eq!(studio.canvas.automation.count("other"), 0);
     assert_ne!(tr(true, action.name()), action.name());
     assert_eq!(studio.doc.as_ref().unwrap().revision, doc.revision);
 }
