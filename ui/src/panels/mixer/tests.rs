@@ -201,7 +201,9 @@ fn mixer_routing_editor_targets_its_strip_across_selection_and_revision_changes(
             "op":"edit_routing", "revision":4, "track":"other", "action":"add", "kind":"insert",
         }))
     );
-    assert_eq!(h.click(h.label("Close")), None);
+    let layer = h.ctx.memory(|m| m.top_modal_layer()).unwrap();
+    let close = h.ctx.read_response(layer.id.with("modal-close")).unwrap();
+    assert_eq!(h.click(close.interact_rect.center()), None);
     let frame = h.frame(vec![]).0;
     assert!(locate(&frame, |text, _| text == "Add send").is_none());
 }
