@@ -1,0 +1,202 @@
+//! Metadata-only copies of the test executable. No native module, audio
+//! request, editor, project on disk or saved state is needed.
+use super::*;
+use crate::plugins::host::{Hosts, Index, Store, ipc::Worker, tests::fixture};
+use std::os::windows::io::{AsHandle, OwnedHandle};
+use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject};
+
+mod benchmark;
+
+const LIMIT: Duration = Duration::from_secs(10);
+
+// Wait outside the operation under test. Do not consume its readiness signal.
+fn published<T>(pending: &Pending, inspect: impl FnOnce(&mut Child) -> T) -> T {
+    let end = Instant::now() + LIMIT;
+    loop {
+        if let Some(empty) = pending.slot.lock().unwrap().as_mut() {
+            return inspect(empty.child.as_mut().unwrap());
+        }
+        assert!(Instant::now() < end, "Empty fixture was not published");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn handle(child: &mut Child) -> OwnedHandle {
+    child.as_handle().try_clone_to_owned().unwrap()
+}
+
+fn released(gate: &AtomicBool) {
+    let end = Instant::now() + LIMIT;
+    while gate.load(Ordering::Acquire) {
+        assert!(Instant::now() < end, "Prewarm reservation was not released");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn reaped(process: OwnedHandle, gate: &AtomicBool) {
+    released(gate);
+    // SAFETY: this duplicate stays valid even after the owner closed its handle.
+    let state = unsafe { WaitForSingleObject(process.as_raw_handle(), 0) };
+    assert_eq!(state, WAIT_OBJECT_0);
+}
+
+fn launch(
+    warm: Option<Pending>,
+    revalidate: impl FnMut() -> Result<(), String>,
+) -> Result<Worker, String> {
+    let (project, manager) = fixture();
+    let chain =
+        Hosts::default().requested_chain(&project, &Index::new(), &manager, "one", true, None)?;
+    let dir = tempfile::tempdir().unwrap();
+    Worker::launch_live(
+        17,
+        48000,
+        &chain.devices,
+        Store::beside(&dir.path().join("silent.velto")),
+        vec![],
+        warm,
+        revalidate,
+    )
+}
+
+#[test]
+fn dropping_an_approval_retires_the_process_and_next_request_gets_a_fresh_scope() {
+    static GATE: AtomicBool = AtomicBool::new(false);
+    let first = Pending::start(&GATE, LIMIT, spawn).unwrap();
+    let process = published(&first, handle);
+    assert!(Pending::start(&GATE, LIMIT, spawn).is_none());
+    drop(first);
+    reaped(process, &GATE);
+
+    let next = Pending::start(&GATE, LIMIT, spawn).unwrap();
+    let pid = published(&next, |child| child.id());
+    let mut checks = 0;
+    let mut warm = launch(Some(next), || {
+        checks += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(checks, 2);
+    assert_eq!(warm.child.id(), pid);
+    assert!(warm.wait().unwrap());
+    assert_eq!(warm.token.generation, 17);
+    assert_eq!(warm.token.seq, 1);
+    assert!(!GATE.load(Ordering::Acquire));
+    let mut cold = launch(None, || Ok(())).unwrap();
+    assert!(cold.wait().unwrap());
+    assert_ne!(cold.child.id(), pid);
+    assert_ne!(cold.token.scope, warm.token.scope);
+}
+
+#[test]
+fn switching_projects_during_checkout_rejects_even_an_identical_chain() {
+    static GATE: AtomicBool = AtomicBool::new(false);
+    let (original, manager) = fixture();
+    let mut replacement = original.clone();
+    replacement.id.push_str("-other");
+    let hosts = Hosts::default();
+    let states = Index::new();
+    let resolve = |project| hosts.requested_chain(project, &states, &manager, "one", true, None);
+    let approved = resolve(&original).unwrap();
+    assert!(approved == resolve(&replacement).unwrap());
+
+    let pending = Pending::start(&GATE, LIMIT, spawn).unwrap();
+    let process = published(&pending, handle);
+    let mut projects = [&original, &replacement].into_iter();
+    let result = launch(Some(pending), || {
+        let current = projects.next().unwrap();
+        if current.id != original.id || resolve(current)? != approved {
+            return Err("Request changed".into());
+        }
+        Ok(())
+    });
+    assert_eq!(result.err().as_deref(), Some("Request changed"));
+    reaped(process, &GATE);
+}
+
+#[test]
+fn revoked_request_before_or_after_checkout_never_retries() {
+    static GATE: AtomicBool = AtomicBool::new(false);
+    for warm in [false, true] {
+        for reject_at in [1, 2] {
+            let pending = warm.then(|| Pending::start(&GATE, LIMIT, spawn).unwrap());
+            let process = pending.as_ref().map(|p| published(p, handle));
+            let mut checks = 0;
+            let result = launch(pending, || {
+                checks += 1;
+                if checks == reject_at {
+                    return Err("Request no longer authorized".into());
+                }
+                Ok(())
+            });
+            assert_eq!(
+                result.err().as_deref(),
+                Some("Request no longer authorized")
+            );
+            assert_eq!(checks, reject_at);
+            if let Some(process) = process {
+                reaped(process, &GATE);
+            }
+        }
+    }
+}
+
+#[test]
+fn exit_and_lost_pipe_fall_back_only_before_start() {
+    static GATE: AtomicBool = AtomicBool::new(false);
+    for exited in [true, false] {
+        let pending = Pending::start(&GATE, LIMIT, spawn).unwrap();
+        let process = published(&pending, |child| {
+            let process = handle(child);
+            if exited {
+                child.kill().unwrap();
+                child.wait().unwrap();
+            } else {
+                drop(child.stdout.take());
+            }
+            process
+        });
+        let mut checks = 0;
+        let mut worker = launch(Some(pending), || {
+            checks += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(checks, 3, "The new cold process needs its own check");
+        reaped(process, &GATE);
+        assert!(worker.wait().unwrap());
+    }
+}
+
+#[test]
+fn expiry_and_failed_creation_free_the_slot_without_a_claim() {
+    static GATE: AtomicBool = AtomicBool::new(false);
+    let failed = Pending::start(&GATE, LIMIT, || Err(io::Error::other("fixture failure"))).unwrap();
+    released(&GATE);
+    assert!(failed.take(Duration::ZERO).is_none());
+
+    let expired = Pending::start(&GATE, LIFETIME, spawn).unwrap();
+    let process = published(&expired, handle);
+    reaped(process, &GATE);
+    assert!(expired.take(Duration::ZERO).is_none());
+}
+
+#[test]
+fn late_creation_cannot_replace_the_cold_worker_or_serve_another_request() {
+    static GATE: AtomicBool = AtomicBool::new(false);
+    let (started, process) = mpsc::channel();
+    let (resume, wait) = mpsc::channel();
+    let pending = Pending::start(&GATE, LIMIT, move || {
+        let mut child = spawn()?;
+        started.send(handle(&mut child)).unwrap();
+        let _ = wait.recv_timeout(LIMIT);
+        Ok(child)
+    })
+    .unwrap();
+    let process = process.recv_timeout(LIMIT).unwrap();
+    let mut worker = launch(Some(pending), || Ok(())).unwrap();
+    assert!(Pending::start(&GATE, LIMIT, spawn).is_none());
+    resume.send(()).unwrap();
+    reaped(process, &GATE);
+    assert!(worker.wait().unwrap());
+}

@@ -10,8 +10,7 @@ use crate::plugin_state::{Snapshot, StateRef, resources::Store};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     io::{self, Read, Write},
-    os::windows::process::CommandExt,
-    process::{Child, Command, Stdio},
+    process::Child,
     sync::{Arc, atomic::Ordering, mpsc},
     thread,
     time::{Duration, Instant},
@@ -28,6 +27,7 @@ const PING: Duration = Duration::from_millis(100);
 
 mod ara;
 mod idle;
+pub(super) mod prewarm;
 
 #[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -560,28 +560,47 @@ impl Worker {
         offline: bool,
         initial: Vec<Option<Checkpoint>>,
     ) -> Result<Self, String> {
-        let trace = if offline || cfg!(test) {
-            Trace::default()
-        } else {
-            Trace::engine(generation)
-        };
+        let (worker, bytes) = Self::spawn(generation, devices, store, offline)?;
+        worker.start_rack(rate, bytes, initial)
+    }
+
+    pub(super) fn launch_live(
+        generation: u64,
+        rate: u32,
+        devices: &[Device],
+        store: Store,
+        initial: Vec<Option<Checkpoint>>,
+        warm: Option<prewarm::Pending>,
+        revalidate: impl FnMut() -> Result<(), String>,
+    ) -> Result<Self, String> {
+        let trace = if cfg!(test) { Trace::default() } else { Trace::engine(generation) };
         let create = trace.span(Stage::HostCreate);
-        let (mut worker, mapping_bytes) =
-            trace.scope(|| Self::spawn(generation, devices, store, offline))?;
+        let (worker, bytes) = trace.scope(|| Self::spawn_checked(generation, devices, store, false, || {
+            prewarm::acquire(warm, revalidate)
+        }))?;
         create.finish(true);
-        trace.value(Stage::MappingBytes, u64::from(mapping_bytes));
-        worker.send(
+        trace.value(Stage::MappingBytes, u64::from(bytes));
+        worker.start_rack(rate, bytes, initial)
+    }
+
+    fn start_rack(
+        mut self,
+        rate: u32,
+        mapping_bytes: u32,
+        initial: Vec<Option<Checkpoint>>,
+    ) -> Result<Self, String> {
+        self.send(
             Call::Start {
                 mode: ara::Mode::Rack,
                 initial,
                 mapping_bytes,
                 rate,
-                offline,
-                devices: devices.to_vec(),
+                offline: self.offline,
+                devices: self.devices.clone(),
             },
             LOAD,
         )?;
-        Ok(worker)
+        Ok(self)
     }
 
     fn spawn(
@@ -590,8 +609,19 @@ impl Worker {
         store: Store,
         offline: bool,
     ) -> Result<(Self, u32), String> {
-        let scope = format!("{:032x}", rand::random::<u128>());
+        Self::spawn_checked(generation, devices, store, offline, prewarm::Empty::cold)
+    }
+
+    fn spawn_checked(
+        generation: u64,
+        devices: &[Device],
+        store: Store,
+        offline: bool,
+        create: impl FnOnce() -> Result<prewarm::Empty, String>,
+    ) -> Result<(Self, u32), String> {
         let layout = transport_layout(devices)?;
+        let empty = create()?;
+        let scope = format!("{:032x}", rand::random::<u128>());
         let map = Mapping::open(&scope, true, layout)?;
         let token = Token {
             version: VERSION,
@@ -599,31 +629,8 @@ impl Worker {
             generation,
             seq: 0,
         };
-        let mut cmd = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-        #[cfg(not(test))]
-        cmd.arg("--plugin-host");
-        #[cfg(test)]
-        cmd.args([
-            "--exact",
-            "plugins::host::ipc::fixture",
-            "--ignored",
-            "--nocapture",
-        ]);
         let trace = Trace::current();
-        if !trace.enabled() && std::env::var_os("VELTO_EDITOR_TIMELINE_DIR").is_some() {
-            // Offline work, fixtures and workers started after the bounded
-            // collection window must not open independent recording windows.
-            cmd.env_remove("VELTO_EDITOR_TIMELINE_DIR");
-        }
-        let spawn = trace.span(Stage::ProcessSpawn);
-        let mut child = cmd
-            .creation_flags(0x08000000)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        spawn.finish(true);
+        let mut child = empty.into_child();
         let input = child.stdin.take().unwrap();
         let output = child.stdout.take().unwrap();
         let (tx, incoming) = mpsc::sync_channel(1);
