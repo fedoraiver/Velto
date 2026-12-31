@@ -30,7 +30,7 @@ impl MediaBounds {
     // Apply the same grammar and limits to retained and live declarations.
     pub(crate) fn retained(attributes: &str) -> Parsed<Self> {
         let mut r = Reader {
-            lines: "".lines(),
+            remaining: "",
             at: 0,
             rest: attributes,
         };

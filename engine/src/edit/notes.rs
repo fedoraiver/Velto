@@ -117,7 +117,16 @@ impl Text<'_> {
         if copy || options || shared {
             return Ok(self.new_pattern(length, notes.iter().flatten()));
         }
-        self.write_pattern(clip, length, notes)?;
+        let header = clip.pattern_line;
+        let end = self.end(header);
+        let (_, rows) = format::pattern_data(&self.lines[header..=end].concat(), self.beats)?;
+        self.write_pattern(
+            clip,
+            length,
+            notes,
+            end,
+            rows.into_iter().map(|(_, row)| row),
+        );
         Ok(clip.pattern.clone())
     }
 
@@ -126,10 +135,10 @@ impl Text<'_> {
         clip: &Clip,
         length: f64,
         notes: &[Option<Note>],
-    ) -> Result<(), String> {
+        end: usize,
+        rows: impl Iterator<Item = usize>,
+    ) {
         let header = clip.pattern_line;
-        let end = self.end(header);
-        let (_, rows) = format::pattern_data(&self.lines[header..=end].concat(), self.beats)?;
         let resize = length != clip.length;
         if resize {
             self.replace(header, &self.pattern_header(&clip.pattern, length));
@@ -137,7 +146,7 @@ impl Text<'_> {
         // A chord or step can contribute multiple notes in non-contiguous sorted positions.
         // Expand only lines that actually changed, retaining their indentation and comments.
         let mut groups = BTreeMap::<usize, Vec<usize>>::new();
-        for (i, (_, row)) in rows.into_iter().enumerate() {
+        for (i, row) in rows.enumerate() {
             groups.entry(header + row - 1).or_default().push(i);
         }
         // An implicit ID is numbered among earlier implicit notes of the same
@@ -171,7 +180,6 @@ impl Text<'_> {
         for n in notes[clip.notes.len()..].iter().flatten() {
             self.insert(end, format!("  {}{}", self.note_body(n), self.newline));
         }
-        Ok(())
     }
 }
 
@@ -437,25 +445,36 @@ pub fn note_batch(
     }
     let mut text = Text::new(source, project);
     text.reserved = Some(reserved);
-    let mut pattern;
+    let pattern;
+    let mut pattern_rows = None;
     let target = match first.scope.as_deref().unwrap_or("instance") {
         "instance" => clip,
         "pattern" => {
-            let block = text.lines[clip.pattern_line..=text.end(clip.pattern_line)].concat();
+            let end = text.end(clip.pattern_line);
+            let block = text.lines[clip.pattern_line..=end].concat();
             let (length, rows) = format::pattern_data(&block, text.beats)?;
+            // Keep the stable sort's source rows for writing this same block.
+            let (notes, rows): (Vec<_>, Vec<_>) = rows
+                .into_iter()
+                .map(|(mut n, row)| {
+                    n.id = format!("{}:{}", clip.pattern, n.id);
+                    n.source_id = n.id.clone();
+                    (n, row)
+                })
+                .unzip();
+            pattern_rows = Some((end, rows));
             pattern = Clip {
                 length,
-                notes: rows
-                    .into_iter()
-                    .map(|(mut n, _)| {
-                        n.id = format!("{}:{}", clip.pattern, n.id);
-                        n.source_id = n.id.clone();
-                        n
-                    })
-                    .collect(),
-                ..clip.clone()
+                notes,
+                pattern: clip.pattern.clone(),
+                pattern_line: clip.pattern_line,
+                id: clip.id.clone(),
+                uid: clip.uid.clone(),
+                start: clip.start,
+                line: clip.line,
+                media: None,
             };
-            &mut pattern
+            &pattern
         }
         _ => return Err("Scope must be instance or pattern.".into()),
     };
@@ -481,8 +500,8 @@ pub fn note_batch(
         for n in notes.iter().flatten() {
             validate(n, target.length)?;
         }
-        if first.scope.as_deref() == Some("pattern") {
-            text.write_pattern(target, target.length, &notes)?;
+        if let Some((end, rows)) = pattern_rows {
+            text.write_pattern(target, target.length, &notes, end, rows.into_iter());
         } else {
             let pattern = text.revise_pattern(project, clip, target.length, &notes, false)?;
             if pattern != clip.pattern {

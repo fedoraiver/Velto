@@ -1,7 +1,9 @@
 //! Velto 1. Read one complete revision, then resolve references before publishing it.
 mod curves;
+mod incremental;
 mod key_map;
 mod media;
+pub(crate) use incremental::ParseCache;
 pub(crate) use media::MediaBounds;
 mod time_map;
 use crate::model::media::Region;
@@ -12,7 +14,7 @@ use crate::model::source::{self, Diagnostic};
 use crate::model::{BeatRange, Clip, Note, Project, Sound, Track};
 use crate::plugin_state::{Index, StateRef};
 use std::collections::{HashMap, HashSet};
-use std::str::{FromStr, Lines};
+use std::str::FromStr;
 
 pub(crate) const MAX_NOTES: usize = 100_000;
 type Parsed<T> = Result<T, String>;
@@ -36,12 +38,20 @@ fn validate_device_state(device: &PluginDevice, state: &StateRef) -> Parsed<()> 
 }
 
 struct Reader<'a> {
-    lines: Lines<'a>,
+    remaining: &'a str,
     at: usize,
     rest: &'a str,
 }
 
 impl<'a> Reader<'a> {
+    fn new(source: &'a str) -> Self {
+        Self {
+            remaining: source,
+            at: 0,
+            rest: "",
+        }
+    }
+
     fn more(&self) -> bool {
         !self.rest.is_empty() && !self.rest.starts_with("//")
     }
@@ -51,7 +61,16 @@ impl<'a> Reader<'a> {
         if self.more() {
             return Err("Unexpected trailing text. Put each command on its own line.".into());
         }
-        for line in self.lines.by_ref() {
+        while !self.remaining.is_empty() {
+            // Keep the unread slice available for exact block comparisons. Match
+            // str::lines, which strips a carriage return only before a newline.
+            let line = match self.remaining.split_once('\n') {
+                Some((line, tail)) => {
+                    self.remaining = tail;
+                    line.strip_suffix('\r').unwrap_or(line)
+                }
+                None => std::mem::take(&mut self.remaining),
+            };
             self.at += 1;
             if line.len() > source::MAX_LINE {
                 return Err("Line exceeds 16 KiB.".into());
@@ -191,18 +210,15 @@ fn pitch(name: &str) -> Parsed<u8> {
 }
 
 struct Pattern {
-    line: usize,
     length: f64,
+    // One-based within the definition so moving a cached block never leaves
+    // source coordinates from a previous document in its note table.
     notes: Vec<(Note, usize)>,
 }
 
 /// A detached block must never smuggle other commands into a project.
 pub(crate) fn validate_pattern_block(block: &str, id: &str, beats: u32) -> Parsed<()> {
-    let mut reader = Reader {
-        lines: block.lines(),
-        at: 0,
-        rest: "",
-    };
+    let mut reader = Reader::new(block);
     if reader.next()? != Some("pattern") || reader.id()? != id {
         return Err("Stored pattern has a different identity.".into());
     }
@@ -215,14 +231,16 @@ pub(crate) fn validate_pattern_block(block: &str, id: &str, beats: u32) -> Parse
 
 /// Use the parser's stable ordering to map piano-roll indices back to chord and step lines.
 pub fn pattern_data(block: &str, beats: u32) -> Parsed<(f64, Vec<(Note, usize)>)> {
-    let mut reader = Reader {
-        lines: block.lines(),
-        at: 0,
-        rest: "",
-    };
+    let mut reader = Reader::new(block);
     reader.next()?;
     reader.id()?;
-    let parsed = pattern(&mut reader, beats, &mut 0)?;
+    let leading = reader.at - 1;
+    let mut parsed = pattern(&mut reader, beats, &mut 0)?;
+    if leading != 0 {
+        for (_, row) in &mut parsed.notes {
+            *row += leading;
+        }
+    }
     Ok((parsed.length, parsed.notes))
 }
 
@@ -273,7 +291,7 @@ fn pattern(r: &mut Reader, beats: u32, count: &mut usize) -> Parsed<Pattern> {
                             velocity,
                             ..Default::default()
                         },
-                        r.at,
+                        r.at - line + 1,
                     ));
                 }
             }
@@ -293,7 +311,7 @@ fn pattern(r: &mut Reader, beats: u32, count: &mut usize) -> Parsed<Pattern> {
                                 velocity,
                                 ..Default::default()
                             },
-                            r.at,
+                            r.at - line + 1,
                         )),
                         '.' => (),
                         _ => {
@@ -352,11 +370,7 @@ fn pattern(r: &mut Reader, beats: u32, count: &mut usize) -> Parsed<Pattern> {
     }
     *count += notes.len();
     notes.sort_by(|(a, _), (b, _)| a.start.total_cmp(&b.start));
-    Ok(Pattern {
-        line,
-        length,
-        notes,
-    })
+    Ok(Pattern { length, notes })
 }
 
 struct Placement {
@@ -605,8 +619,13 @@ fn track(
     }
 }
 
-fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Project> {
-    let lines = r.lines.clone();
+fn read(
+    r: &mut Reader,
+    temporary_id: &str,
+    states: &mut Index,
+    patterns: &mut incremental::Patterns,
+) -> Parsed<Project> {
+    let lines = r.remaining.lines();
     if r.next()? != Some("velto") || r.word("version number")? != "1" {
         return Err("The first command must be 'velto 1'.".into());
     }
@@ -661,7 +680,7 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
     let beats = project.meter.0;
     let mut timing = time_map::Points::default();
     let mut curves = curves::Pending::default();
-    let (mut patterns, mut tracks) = (HashMap::new(), Vec::new());
+    let mut tracks = Vec::new();
     let mut sources = HashMap::new();
     let mut devices = HashMap::new();
     let mut instrument_keys = HashMap::new();
@@ -775,13 +794,7 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
                 }
                 project.sections.push((bar, r.text()?));
             }
-            Some("pattern") => {
-                let id = r.id()?;
-                if patterns.contains_key(&id) {
-                    return Err(format!("Duplicate pattern ID '{id}'."));
-                }
-                patterns.insert(id, pattern(r, beats, &mut note_count)?);
-            }
+            Some("pattern") => patterns.read(r, beats, &mut note_count)?,
             Some("track") => {
                 if tracks.len() >= 1024 {
                     return Err("Project exceeds the limit of 1,024 tracks.".into());
@@ -859,11 +872,12 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
                 });
                 continue;
             }
-            let src = patterns
-                .get(&p.pattern)
+            let definition = patterns
+                .get_mut(&p.pattern)
                 .ok_or_else(|| format!("Unknown pattern '{}'.", p.pattern))?;
+            let src = definition.pattern();
             let length = src.length * p.repeat as f64;
-            if start + length > project.beats() {
+            if start + length > end {
                 return Err(format!(
                     "Clip '{}' extends beyond the end of the project.",
                     p.id
@@ -875,6 +889,9 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
                 return Err("Expanding all clips would exceed 100,000 notes.".into());
             }
             let mut notes = Vec::with_capacity(count);
+            // Local tokens depend only on the pattern and repeat index. A
+            // shorter expansion is a prefix of one already checked.
+            let check_ids = p.repeat > definition.checked_repeats;
             let mut instances = HashSet::new();
             for i in 0..p.repeat {
                 for (n, _) in &src.notes {
@@ -885,18 +902,23 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
                             p.id
                         ));
                     }
-                    let token = if i == 0 {
-                        n.id.clone()
+                    let id = if i == 0 {
+                        format!("{}:{}", p.uid, n.id)
                     } else {
-                        format!("{}_r{i}", n.id)
+                        format!("{}:{}_r{i}", p.uid, n.id)
                     };
-                    if token.len() > 128 || !instances.insert(token.clone()) {
-                        return Err(
-                            "Expanded note IDs must be unique and at most 128 bytes.".into()
-                        );
+                    if check_ids {
+                        let token = &id[p.uid.len() + 1..];
+                        if token.len() > 128
+                            || (p.repeat > 1 && !instances.insert(token.to_owned()))
+                        {
+                            return Err(
+                                "Expanded note IDs must be unique and at most 128 bytes.".into()
+                            );
+                        }
                     }
                     notes.push(Note {
-                        id: format!("{}:{token}", p.uid),
+                        id,
                         source_id: format!("{}:{}", p.pattern, n.id),
                         start: n.start + src.length * i as f64,
                         midi: midi as u8,
@@ -905,6 +927,7 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
                     });
                 }
             }
+            definition.checked_repeats = definition.checked_repeats.max(p.repeat);
             let destination = if p.frozen {
                 &mut track.frozen_clips
             } else {
@@ -916,7 +939,7 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
                 media: None,
                 pattern: p.pattern,
                 line: p.line,
-                pattern_line: src.line,
+                pattern_line: definition.line,
                 start,
                 length,
                 notes,
@@ -990,28 +1013,29 @@ pub(crate) fn parse_with_states(source: &str) -> Parsed<(Project, Index)> {
 }
 
 pub(crate) fn parse_document(source: &str, temporary_id: &str) -> Parsed<(Project, Index)> {
-    parse_detailed(source, temporary_id)
+    parse_detailed(source, temporary_id, None)
         .map_err(|(line, message)| format!("Line {line}: {message}"))
 }
 
 pub(crate) fn diagnostic(source: &str) -> Option<Diagnostic> {
-    parse_detailed(source, "draft")
+    parse_detailed(source, "draft", None)
         .err()
         .map(|(line, message)| Diagnostic::new(source, line, message))
 }
 
-fn parse_detailed(source: &str, temporary_id: &str) -> Result<(Project, Index), (usize, String)> {
+fn parse_detailed(
+    source: &str,
+    temporary_id: &str,
+    cache: Option<&mut ParseCache>,
+) -> Result<(Project, Index), (usize, String)> {
     if source.len() > source::MAX_BYTES {
         return Err((1, "Project file exceeds 4 MiB.".into()));
     }
-    let mut r = Reader {
-        lines: source.strip_prefix('\u{feff}').unwrap_or(source).lines(),
-        at: 0,
-        rest: "",
-    };
+    let mut r = Reader::new(source.strip_prefix('\u{feff}').unwrap_or(source));
     let mut states = Index::new();
-    let project =
-        read(&mut r, temporary_id, &mut states).map_err(|message| (r.at.max(1), message))?;
+    let mut patterns = incremental::Patterns::new(cache);
+    let project = read(&mut r, temporary_id, &mut states, &mut patterns)
+        .map_err(|message| (r.at.max(1), message))?;
     if source.contains(crate::model::network::PREFIX) {
         crate::edit::validate_networks(&project, source).map_err(|message| {
             let line = source
@@ -1020,6 +1044,7 @@ fn parse_detailed(source: &str, temporary_id: &str) -> Result<(Project, Index), 
             (line.unwrap_or_default() + 1, message)
         })?;
     }
+    patterns.commit();
     Ok((project, states))
 }
 
