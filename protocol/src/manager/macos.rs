@@ -1,9 +1,11 @@
 //! Authenticate the established connection before sending credentials.
+use serde::{Deserialize, Serialize};
 use std::{
     io,
     net::{Ipv4Addr, TcpStream},
+    time::{Duration, Instant},
 };
-use velto_local::manager::{Program, verify};
+use velto_local::manager::{Program, Service, verify};
 
 unsafe extern "C" {
     fn velto_owns_connection(pid: i32, server: u16, client: u16) -> i32;
@@ -35,10 +37,70 @@ pub fn check_connection(stream: &TcpStream, pid: u32, created: Option<u64>) -> i
     Ok(())
 }
 
+/// Only the private desktop listens for this request. Save As needs an
+/// acknowledgement from a focused root editing the expected project.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Focus {
+    build: serde_json::Value,
+    pub expected: Option<String>,
+}
+
+impl Focus {
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let command: Self = serde_json::from_slice(bytes).ok()?;
+        (command.build == crate::build_info()
+            && command.expected.as_deref().is_none_or(crate::identifier))
+        .then_some(command)
+    }
+}
+
+pub fn focus(pid: u32, expected: Option<&str>) -> io::Result<bool> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    // A new window may still be initializing. Retry only discovery, never
+    // replay an activation or any request to create or open a package.
+    let mut channel = loop {
+        match Service::Desktop(pid).connect() {
+            Ok(channel) => break channel,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    let command = Focus {
+        build: crate::build_info(),
+        expected: expected.map(str::to_owned),
+    };
+    channel.send(
+        &serde_json::to_vec(&command)?,
+        deadline.saturating_duration_since(Instant::now()),
+    )?;
+    Ok(channel.receive(deadline.saturating_duration_since(Instant::now()))? == b"ok")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn only_matching_builds_and_project_ids_can_request_focus() {
+        let mut request = serde_json::json!({"build":crate::build_info(),"expected":"mix"});
+        let decode = |r: &serde_json::Value| Focus::decode(&serde_json::to_vec(r).unwrap());
+        assert_eq!(decode(&request).unwrap().expected.as_deref(), Some("mix"));
+        request["expected"] = "bad/id".into();
+        assert!(decode(&request).is_none());
+        request["expected"] = serde_json::Value::Null;
+        assert!(decode(&request).is_some());
+        request["build"] = serde_json::Value::Null;
+        assert!(decode(&request).is_none());
+    }
 
     #[test]
     fn accepted_loopback_pair_requires_both_ports_and_the_expected_engine_image() {

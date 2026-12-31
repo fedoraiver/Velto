@@ -151,7 +151,7 @@ fn peer_pid(stream: &UnixStream) -> io::Result<u32> {
     Ok(pid as u32)
 }
 
-pub fn private_directory(path: &Path) -> io::Result<()> {
+fn private_directory(path: &Path) -> io::Result<()> {
     if let Err(e) = DirBuilder::new().mode(0o700).create(path)
         && e.kind() != io::ErrorKind::AlreadyExists
     {
@@ -162,6 +162,20 @@ pub fn private_directory(path: &Path) -> io::Result<()> {
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(path)?;
     user_data::verify_private(&dir)
+}
+
+/// Open only an existing private regular file. Do not block on a FIFO or
+/// follow a replacement link while examining a registration.
+pub fn open_private(path: &Path) -> io::Result<File> {
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(denied());
+    }
+    user_data::verify_private(&file)?;
+    Ok(file)
 }
 
 pub fn directory() -> io::Result<PathBuf> {
@@ -206,7 +220,13 @@ impl Service {
                     .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
                     .open(directory()?.join("manager.lock"))?;
                 user_data::verify_private(&file)?;
-                file.try_lock().map_err(io::Error::from)?;
+                if !file.metadata()?.is_file() {
+                    return Err(denied());
+                }
+                file.try_lock().map_err(|err| match err {
+                    fs::TryLockError::WouldBlock => io::ErrorKind::AlreadyExists.into(),
+                    fs::TryLockError::Error(e) => e,
+                })?;
                 Some(file)
             }
             Self::Desktop(pid) if pid == std::process::id() => None,
