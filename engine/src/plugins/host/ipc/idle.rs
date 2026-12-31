@@ -1,7 +1,8 @@
-//! Only the last-user exit path can ask every live group to stop together.
-//! A refusal leaves the same workers available for an authorized save.
-use super::{Binding, Call, DEADLINE, Device, Duration, Instant, LOAD, Ordering, StateRef, thread};
-use crate::plugins::host::{Group, HostError, Hosts, worker::Rack};
+//! A desktop preflight never holds the worker. At last-client exit each
+//! verified group may stop independently, with ownership retained until exit.
+use super::{Binding, Call, DEADLINE, Device, Duration, Instant, LOAD, Ordering, StateRef};
+use crate::plugins::host::{Group, HostError, Hosts, idle::IdleReferences, worker::Rack};
+use std::process::{Child, ExitStatus};
 
 #[cfg(test)]
 mod tests;
@@ -11,171 +12,206 @@ pub(super) fn unchanged(
     devices: &[Device],
     bindings: &[Binding],
     expected: &[(String, Option<StateRef>)],
-) -> bool {
-    !devices.is_empty()
-        && devices.len() == expected.len()
-        && devices.len() == bindings.len()
-        && bindings
-            .iter()
-            .enumerate()
-            .all(|(i, binding)| binding.can_release(rack, i, &devices[i], &expected[i]))
+) -> Result<(), String> {
+    if devices.is_empty() || devices.len() != expected.len() || devices.len() != bindings.len() {
+        return Err("Plugin group [stage=readback] Incomplete plugin chain.".into());
+    }
+    for (i, device) in devices.iter().enumerate() {
+        bindings[i]
+            .can_release(rack, i, device, &expected[i])
+            .map_err(|reason| format!("{} [stage=readback] {reason}", device.instance))?;
+    }
+    Ok(())
 }
 
 impl Group {
-    fn idle_candidate(&self) -> bool {
-        let w = &self.worker;
-        self.ready()
-            && !w.offline
-            && !w.fault_requested
-            && w.opening.is_none()
-            && w.can_open()
-            && !w.map.pending_input()
-            && self.chain.devices.len() == w.infos.len()
-            && self.chain.devices.iter().enumerate().all(|(i, device)| {
-                let info = &w.infos[i];
-                let save = &w.auto_save[i];
-                info.history
-                    && (!info.editor_open || w.approved_views[i])
-                    && (w.bindings.is_none() || info.keys.is_empty())
-                    && !save.blocks_release()
-                    && (!save.enabled || self.can_auto_save(i))
-                    && device.state.as_ref().map_or_else(
-                        || {
-                            info.initial.as_ref().is_some_and(|c| {
-                                c.bytes.is_some() && device.state_matches(&c.reference)
-                            })
-                        },
-                        |s| device.state_matches(s),
-                    )
-            })
+    fn idle_error(&self, index: usize, stage: &str, reason: &str) -> String {
+        let instance = self
+            .chain
+            .devices
+            .get(index)
+            .map_or("Plugin group", |d| d.instance.as_str());
+        format!("{instance} [stage={stage}] {reason}")
     }
 
-    fn prepare_release(&mut self) -> bool {
+    fn idle_candidate(&self) -> Result<(), String> {
+        let w = &self.worker;
+        if let Some(i) = w.opening {
+            return Err(self.idle_error(i, "editor", "The plugin editor is opening."));
+        }
+        if !self.ready()
+            || w.offline
+            || w.fault_requested
+            || w.stopping
+            || self.chain.devices.len() != w.infos.len()
+        {
+            return Err(self.idle_error(0, "prepare", "Plugin worker is starting or unavailable."));
+        }
+        if let Some(gesture) = &w.gesture {
+            return Err(self.idle_error(gesture.index, "gesture", "A plugin edit is pending."));
+        }
+        if w.map.pending_input() {
+            return Err(self.idle_error(0, "prepare", "Plugin input is still pending."));
+        }
+        for (i, device) in self.chain.devices.iter().enumerate() {
+            let info = &w.infos[i];
+            let save = &w.auto_save[i];
+            if !info.history {
+                return Err(self.idle_error(i, "snapshot", "Plugin state is unavailable."));
+            }
+            if info.editor_open && !w.approved_views[i] {
+                return Err(self.idle_error(i, "approval", "The open editor is unverified."));
+            }
+            if w.bindings.is_some() && !info.keys.is_empty() {
+                return Err(self.idle_error(i, "editor", "An editor shortcut is pending."));
+            }
+            if save.blocks_release() || (save.enabled && !self.can_auto_save(i)) {
+                return Err(self.idle_error(
+                    i,
+                    "auto-save",
+                    "Editor auto-save is pending or failed.",
+                ));
+            }
+            let reference = device.state.as_ref().or_else(|| {
+                info.initial
+                    .as_ref()
+                    .filter(|c| c.bytes.is_some())
+                    .map(|c| &c.reference)
+            });
+            if !reference.is_some_and(|r| device.state_matches(r)) {
+                return Err(self.idle_error(i, "checkpoint", "Missing or invalid plugin state."));
+            }
+        }
+        Ok(())
+    }
+
+    fn receive_idle(&mut self, end: Instant, stage: &str) -> Result<(), String> {
+        let remaining = end.saturating_duration_since(Instant::now());
+        let mut reply =
+            self.worker.rx.recv_timeout(remaining).map_err(|_| {
+                self.idle_error(0, stage, "Plugin reply timed out or the pipe closed.")
+            })?;
+        let reason = reply.1.as_mut().ok().and_then(|r| r.release_error.take());
+        let accepted = self
+            .worker
+            .accept(reply)
+            .map_err(|_| self.idle_error(0, stage, "The plugin reply could not be verified."))?;
+        if !accepted {
+            return Err(
+                reason.unwrap_or_else(|| self.idle_error(0, stage, "Plugin request refused."))
+            );
+        }
+        Ok(())
+    }
+
+    fn prepare_release(&mut self, drain: Instant, hold: bool) -> Result<(), String> {
+        self.idle_candidate()?;
+        // A heartbeat can be in flight on every scheduled attempt. Accept
+        // its status but leave gestures and focus loss for Session to handle.
+        if self.worker.deadline.is_some() {
+            let late = self.worker.preparing_release;
+            self.receive_idle(drain, "drain")?;
+            if late {
+                self.resume();
+                return Err(self.idle_error(0, "drain", "A previous release reply arrived late."));
+            }
+            self.idle_candidate()?;
+        }
         let expected = self
             .chain
             .devices
             .iter()
             .map(|d| (d.instance.clone(), d.state.clone()))
             .collect();
-        // Limit the caller's wait separately. A slow readback must still be
-        // accepted by normal polling after this release attempt has ended.
+        // The caller has a shorter, shared budget. A late reply still
+        // belongs to this worker and must be accepted by ordinary polling.
         self.worker
-            .send(Call::PrepareRelease(expected), LOAD)
-            .is_ok()
-    }
-
-    fn accept_until(&mut self, end: Instant) -> bool {
-        let w = &mut self.worker;
-        let remaining = end.saturating_duration_since(Instant::now());
-        let Ok(reply) = w.rx.recv_timeout(remaining) else {
-            return false;
-        };
-        w.accept(reply) == Ok(true)
+            .send(Call::PrepareRelease { expected, hold }, LOAD)
+            .map_err(|_| self.idle_error(0, "prepare", "Cannot send the plugin state check."))
     }
 
     fn resume(&mut self) {
-        // This is the ordinary heartbeat, including its usual gesture and
-        // permission checks. A late reply resumes on the next poll instead.
         let w = &mut self.worker;
         let _ = w.send(Call::Idle(w.bindings.clone()), DEADLINE);
+    }
+
+    fn finish_release(&mut self, end: Instant, stop: bool) -> Result<(), String> {
+        self.receive_idle(end, "readback")?;
+        // A positive reply can also report a newly closed or blurred editor.
+        // Release the processing gate on every refusal after a positive vote.
+        if let Err(reason) = self.idle_candidate() {
+            if stop {
+                self.resume();
+            }
+            return Err(reason);
+        }
+        if stop {
+            let w = &mut self.worker;
+            if w.tx.try_send((w.token.clone(), Call::Stop)).is_err() {
+                self.resume();
+                return Err(self.idle_error(0, "stop", "Cannot send Stop to the plugin worker."));
+            }
+            w.stopping = true;
+            w.map.active.store(false, Ordering::Release);
+        }
+        Ok(())
     }
 }
 
 impl Hosts {
-    fn begin_idle_release(&mut self) -> bool {
-        if self.has_editor_surfaces()
-            || self
-                .groups
-                .iter()
-                .any(|g| !g.ready() || g.worker.opening.is_some())
-        {
-            return false;
-        }
-        // A heartbeat can be in flight on every scheduled attempt. Drain
-        // it without consuming the resulting gesture or focus-loss event.
-        let drain = Instant::now() + Duration::from_millis(30);
-        for group in &mut self.groups {
-            if group.worker.deadline.is_some() && !group.accept_until(drain) {
-                return false;
-            }
-        }
-        if !self.groups.iter().all(Group::idle_candidate) {
-            return false;
-        }
-
-        // Send all probes before waiting. Even a negative vote must drain
-        // the other replies and release every processing gate we acquired.
+    pub(in super::super) fn probe_idle(
+        &mut self,
+        release: Option<&IdleReferences<'_>>,
+    ) -> Result<(), String> {
+        let stop = release.is_some();
         let end = Instant::now() + DEADLINE;
-        let mut sent = 0;
-        for group in &mut self.groups {
-            if !group.prepare_release() {
-                break;
+        let drain = if stop {
+            Instant::now() + Duration::from_millis(30)
+        } else {
+            end
+        };
+        let mut pending = Vec::new();
+        let mut result = Ok(());
+        for (i, group) in self.groups.iter_mut().enumerate() {
+            let ready = release
+                .map_or(Ok(()), |r| r.verify(&group.chain))
+                .and_then(|()| group.prepare_release(drain, stop));
+            match ready {
+                Ok(()) => pending.push(i),
+                Err(reason) => result = result.and(Err(reason)),
             }
-            sent += 1;
         }
-        let mut prepared = Vec::with_capacity(sent);
-        for (i, group) in self.groups[..sent].iter_mut().enumerate() {
-            if group.accept_until(end) {
-                prepared.push(i);
-            }
+        // Dispatch all requests before waiting. A single deadline bounds
+        // the control thread wait independently of the number of workers.
+        for i in pending {
+            let reply = self.groups[i].finish_release(end, stop);
+            result = result.and(reply);
         }
-        // The status accompanying a vote can reveal a new focus loss or
-        // close. Only the session may consume it and publish a state edit.
-        if prepared.len() != self.groups.len() || !self.groups.iter().all(Group::idle_candidate) {
-            for i in prepared {
-                self.groups[i].resume();
-            }
-            return false;
+        if stop {
+            self.releasing
+                .extend(self.groups.extract_if(.., |g| g.worker.stopping));
         }
-
-        while let Some(mut group) = self.groups.pop() {
-            let worker = &mut group.worker;
-            if worker
-                .tx
-                .try_send((worker.token.clone(), Call::Stop))
-                .is_err()
-            {
-                self.groups.push(group);
-                for remaining in &mut self.groups {
-                    remaining.resume();
-                }
-                return false;
-            }
-            worker.stopping = true;
-            worker.map.active.store(false, Ordering::Release);
-            self.releasing.push(group);
-        }
-        true
-    }
-
-    pub(in super::super) fn release_workers(&mut self) -> bool {
-        if !self.begin_idle_release() {
-            return false;
-        }
-        // Give fast exits a single shared grace period. Slow destructors
-        // continue under engine ownership without falling through to kill.
-        let end = Instant::now() + Duration::from_millis(150);
-        loop {
-            self.reap_idle();
-            if self.releasing.is_empty() {
-                return !self.has_recovery_state();
-            }
-            if Instant::now() >= end {
-                return false;
-            }
-            thread::sleep(Duration::from_millis(3));
-        }
+        result
     }
 
     pub(in super::super) fn reap_idle(&mut self) -> bool {
+        self.reap_exits(Child::try_wait)
+    }
+
+    fn reap_exits(
+        &mut self,
+        mut check: impl FnMut(&mut Child) -> std::io::Result<Option<ExitStatus>>,
+    ) -> bool {
         let before = self.releasing.len();
         self.releasing.retain_mut(|group| {
-            let Ok(Some(status)) = group.worker.child.try_wait() else {
+            let Ok(Some(status)) = check(&mut group.worker.child) else {
                 return true;
             };
             if !status.success() {
-                self.error = Some(HostError::Other(format!(
-                    "Plugin shutdown failed: {status}"
+                self.error = Some(HostError::Other(group.idle_error(
+                    0,
+                    "exit",
+                    &format!("Plugin shutdown failed: {status}"),
                 )));
                 if let Some(fallback) = group.fallback() {
                     self.failed.push(fallback);

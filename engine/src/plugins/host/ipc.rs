@@ -46,7 +46,10 @@ enum Call {
         devices: Vec<Device>,
     },
     Idle(Option<Bindings>),
-    PrepareRelease(Vec<(String, Option<StateRef>)>),
+    PrepareRelease {
+        expected: Vec<(String, Option<StateRef>)>,
+        hold: bool,
+    },
     Mapped(super::mapped::Request),
     Capture(usize),
     CheckEditor {
@@ -75,6 +78,8 @@ enum Call {
 struct Response {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     editor_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release_error: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     placement_failures: Vec<usize>,
     mapped: Option<Result<Vec<(u32, f64)>, String>>,
@@ -368,6 +373,14 @@ fn transfer(
         if response.0 != token {
             return Err(io::Error::other("Unexpected plugin response token"));
         }
+        if let Ok(reply) = &response.1 {
+            let checking = matches!(call, Call::PrepareRelease { .. });
+            if reply.release_error.is_some() != (checking && !reply.accepted)
+                || checking && reply.gesture.is_some()
+            {
+                return Err(io::Error::other("Unexpected plugin release reply"));
+            }
+        }
         if matches!(call, Call::Start { offline: false, .. })
             && let Ok(reply) = &mut response.1
         {
@@ -405,6 +418,7 @@ pub(super) struct Worker {
     offline: bool,
     deadline: Option<Instant>,
     fault_requested: bool,
+    preparing_release: bool,
     stopping: bool,
     pub(super) opening: Option<usize>,
     editor_call: Option<usize>,
@@ -476,6 +490,7 @@ impl Worker {
             offline,
             deadline: None,
             fault_requested: false,
+            preparing_release: false,
             stopping: false,
             opening: None,
             editor_call: None,
@@ -505,6 +520,7 @@ impl Worker {
         if self.deadline.is_some() {
             return Err("Plugin control channel busy".into());
         }
+        let preparing = matches!(call, Call::PrepareRelease { hold: true, .. });
         let editor_call = match &call {
             Call::Editor { index, .. } => Some(*index),
             _ => None,
@@ -516,6 +532,7 @@ impl Worker {
         if editor_call.is_some() {
             self.editor_error = None;
         }
+        self.preparing_release = preparing;
         self.deadline = Some(Instant::now() + timeout);
         Ok(())
     }
@@ -545,6 +562,7 @@ impl Worker {
         }
         let Response {
             editor_error,
+            release_error: _,
             placement_failures,
             mapped,
             mut infos,
@@ -673,7 +691,11 @@ impl Worker {
         self.token.seq += 1;
         self.deadline = None;
         // A stream of moves must never postpone gesture or shortcut polling.
-        if !placing {
+        if std::mem::take(&mut self.preparing_release) && accepted {
+            // Outside the original release attempt a delayed vote must not
+            // keep the processing gate until the next periodic heartbeat.
+            self.next = Instant::now();
+        } else if !placing {
             self.next = Instant::now() + PING;
         }
         Ok(accepted)
@@ -809,7 +831,10 @@ impl Worker {
         if let Some(end) = self.deadline {
             match self.rx.try_recv() {
                 Ok(reply) => {
-                    self.accept(reply)?;
+                    let late_release = self.preparing_release;
+                    if self.accept(reply)? && late_release {
+                        self.send(Call::Idle(self.bindings.clone()), DEADLINE)?;
+                    }
                 }
                 Err(mpsc::TryRecvError::Empty) if Instant::now() < end => {}
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -1137,7 +1162,7 @@ fn serve() -> io::Result<()> {
             let mut mouse = super::mouse::Observer::default();
             let mut placement_failures = vec![false; devices.len()];
             let mut observe = false;
-            let mut release: Option<Vec<(String, Option<StateRef>)>> = None;
+            let mut release = None::<(Vec<_>, bool)>;
             let mut capture: Option<(usize, SaveMode)> = None;
             let mut mapping: Option<super::mapped::Request> = None;
             loop {
@@ -1159,13 +1184,21 @@ fn serve() -> io::Result<()> {
                     }
                     let mut gesture = None;
                     let mut mapped = None;
-                    if let Some(expected) = release.take() {
+                    let mut release_error = None;
+                    if let Some((expected, hold)) = release.take() {
                         let guard = exclusive.lock().map_err(|_| "Plugin processor failed")?;
-                        accepted = !offline
-                            && map.healthy()
-                            && !map.pending_input()
-                            && idle::unchanged(&mut rack, &devices, &bindings, &expected);
-                        if accepted {
+                        release_error = if offline || !map.healthy() || map.pending_input() {
+                            Some(format!(
+                                "{} [stage=prepare] Plugin worker is busy or unavailable.",
+                                devices[0].instance
+                            ))
+                        } else {
+                            idle::unchanged(&mut rack, &devices, &bindings, &expected).err()
+                        };
+                        accepted = release_error.is_none();
+                        // A desktop preflight must resume dispatch immediately,
+                        // even if the desktop never asks to close again.
+                        if hold && accepted {
                             prepared = Some(guard);
                         }
                     } else if let Some(request) = mapping.take() {
@@ -1205,6 +1238,7 @@ fn serve() -> io::Result<()> {
                     }
                     Ok(Response {
                         editor_error: editor_error.take(),
+                        release_error,
                         placement_failures: take_placement_failures(&mut placement_failures),
                         mapped,
                         infos,
@@ -1292,8 +1326,8 @@ fn serve() -> io::Result<()> {
                 }
                 observe = !offline && !matches!(call, Call::Restore { .. } | Call::PlaceEditors(_));
                 accepted = match call {
-                    Call::PrepareRelease(expected) => {
-                        release = Some(expected);
+                    Call::PrepareRelease { expected, hold } => {
+                        release = Some((expected, hold));
                         false
                     }
                     Call::Mapped(request) => {

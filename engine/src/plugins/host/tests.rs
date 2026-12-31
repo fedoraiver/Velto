@@ -6,8 +6,13 @@ const CID: &str = "0123456789ABCDEF0123456789ABCDEF";
 #[test]
 fn idle_release_preserves_approvals_and_ignores_a_failed_start_without_state() {
     let mut hosts = Hosts::default();
-    assert!(hosts.release_idle());
     let (project, manager) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::beside(&dir.path().join("silent.velto"));
+    let index = Index::new();
+    assert!(!hosts.needs_idle_check());
+    assert!(hosts.check_idle().is_ok());
+    assert!(hosts.release_idle(&project, &index, &store));
     let chain = hosts
         .resolve(&project, &Index::new(), &manager, "one", true)
         .unwrap();
@@ -19,11 +24,14 @@ fn idle_release_preserves_approvals_and_ignores_a_failed_start_without_state() {
         chain,
         decision: LocalDecision::TrustedDesktop(true),
     });
-    assert!(!hosts.release_idle());
+    assert!(hosts.needs_idle_check() && hosts.idle_release_busy());
+    assert!(hosts.check_idle().unwrap_err().contains("one"));
+    assert!(!hosts.release_idle(&project, &index, &store));
     assert!(hosts.decided());
     hosts.stop("one", None).unwrap();
     hosts.error = Some(HostError::Startup("Unavailable fixture".into()));
-    assert!(hosts.release_idle());
+    assert!(!hosts.needs_idle_check());
+    assert!(hosts.release_idle(&project, &index, &store));
     assert!(matches!(hosts.error, Some(HostError::Startup(_))));
 }
 

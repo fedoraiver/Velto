@@ -555,6 +555,7 @@ fn changed_bus_counts_are_rejected_after_start() {
                 worker.token.clone(),
                 Ok(Response {
                     editor_error: None,
+                    release_error: None,
                     placement_failures: vec![],
                     mapped: None,
                     infos,
@@ -655,6 +656,7 @@ fn worker_exit_and_stale_generation_cannot_complete_an_idle_call() {
     worker.send(Call::Exit, DEADLINE).unwrap();
     let reply = Ok(Response {
         editor_error: None,
+        release_error: None,
         placement_failures: vec![],
         mapped: None,
         infos: vec![Info::default()],
@@ -732,6 +734,7 @@ fn check_view_approval(format: PluginFormat, class_id: &str) {
     for invalid in [opened, injected, changed, stray] {
         let reply = Ok(Response {
             editor_error: None,
+            release_error: None,
             placement_failures: vec![],
             mapped: None,
             infos: vec![invalid],
@@ -763,6 +766,7 @@ fn clap_rejects_foreign_checkpoints_editors_and_extra_ports() {
     for invalid in [wrong, editor, info] {
         let reply = Ok(Response {
             editor_error: None,
+            release_error: None,
             placement_failures: vec![],
             mapped: None,
             infos: vec![invalid],
@@ -804,6 +808,7 @@ fn worker_metadata_cannot_approve_a_state_edit() {
     };
     let reply = Ok(Response {
         editor_error: None,
+        release_error: None,
         placement_failures: vec![],
         mapped: None,
         infos: worker.infos.clone(),

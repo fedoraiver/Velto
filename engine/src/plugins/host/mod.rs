@@ -19,6 +19,7 @@ mod bridge;
 mod buses;
 mod diagnostic;
 use diagnostic::Diagnostic;
+mod idle;
 mod mapped;
 #[cfg(all(windows, target_arch = "x86_64", not(test)))]
 #[path = "worker/mouse.rs"]
@@ -663,37 +664,14 @@ impl Hosts {
             "hosts":hosts,"diagnostics":self.diagnostics,"error":error,"error_kind":error_kind,"failed":failed,
             "retired_misses":self.missed,"busy":self.busy()})
     }
+    fn launch_pending(&self) -> bool {
+        self.approval.is_some() || self.groups.iter().any(|g| g.worker.infos.is_empty())
+    }
     pub(crate) fn busy(&self) -> bool {
-        self.approval.is_some()
-            || !self.releasing.is_empty()
-            || self.groups.iter().any(|g| g.worker.infos.is_empty())
+        self.launch_pending() || !self.releasing.is_empty()
     }
     pub(crate) fn has_live_groups(&self) -> bool {
         !self.groups.is_empty() || !self.releasing.is_empty()
-    }
-
-    /// Called only after the session has excluded clients and active work.
-    /// The ordinary status, sleep and discard checks never probe native state.
-    pub(crate) fn release_idle(&mut self) -> bool {
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        self.reap_idle();
-        if self.busy() || self.offline.is_some() || self.has_recovery_state() {
-            return false;
-        }
-        if self.groups.is_empty() {
-            return true;
-        }
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        return self.release_workers();
-        #[cfg(not(all(windows, target_arch = "x86_64")))]
-        false
-    }
-
-    fn has_recovery_state(&self) -> bool {
-        self.failed.iter().any(|failed| {
-            failed.chain.devices.iter().any(|d| d.state.is_some())
-                || failed.initial.iter().flatten().any(|c| c.bytes.is_some())
-        })
     }
 
     pub(crate) fn clear(&mut self) {

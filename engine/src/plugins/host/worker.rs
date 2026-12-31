@@ -89,20 +89,30 @@ impl Binding {
         index: usize,
         device: &Device,
         expected: &(String, Option<StateRef>),
-    ) -> bool {
+    ) -> Result<(), &'static str> {
         if !self.enabled || self.instance != expected.0 || self.current != expected.1 {
-            return false;
+            return Err("The plugin binding or saved state changed.");
         }
         let mode = if device.format == super::PluginFormat::Vst2 {
             0
         } else {
             2
         };
-        let Ok(Some(state)) = rack.capture(index, mode) else {
-            return false;
-        };
-        matches!(rack.capture(index, 2), Ok(Some(readback)) if readback == state)
-            && self.matches(&state)
+        let state = rack
+            .capture(index, mode)
+            .map_err(|_| "Cannot read the live plugin state.")?
+            .ok_or("The plugin has a pending edit or no readable snapshot.")?;
+        let readback = rack
+            .capture(index, 2)
+            .map_err(|_| "Cannot verify the plugin state readback.")?
+            .ok_or("The plugin state readback is pending or unavailable.")?;
+        if readback != state {
+            return Err("The plugin state is unstable across two reads.");
+        }
+        if !self.matches(&state) {
+            return Err("The plugin state changed. Save the current sound before closing.");
+        }
+        Ok(())
     }
 
     pub(super) fn mapped(
