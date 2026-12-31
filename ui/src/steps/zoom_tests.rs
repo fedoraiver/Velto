@@ -184,6 +184,24 @@ fn step_zoom_leaves_margins_inert_and_preserves_pitch_beat_and_accent() {
 }
 
 #[test]
+fn macos_editor_steps_pinch_keeps_the_accent_on_the_same_pad() {
+    let mut h = Harness::new();
+    let pos = h.point(3.5, 9.5);
+    let fit = h.view();
+    assert!(
+        h.frame(None, vec![Event::PointerMoved(pos), Event::Zoom(0.8)])
+            .is_none()
+    );
+    assert!(h.view().x.visible > fit.x.visible && h.view().y.visible > fit.y.visible);
+    assert!(h.point(3.5, 9.5).distance(pos) < 0.1);
+    assert!(h.button(pos, PointerButton::Secondary, true).is_none());
+    assert_eq!(
+        h.button(pos, PointerButton::Secondary, false),
+        Some(h.grid.edit(2, 3, true))
+    );
+}
+
+#[test]
 fn step_zoom_wheel_and_full_width_handle_keep_their_anchors_without_edits() {
     let mut h = Harness::new();
     let fit = h.view();
