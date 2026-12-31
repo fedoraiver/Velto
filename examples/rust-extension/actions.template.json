@@ -1,0 +1,21 @@
+{
+  "actions": [
+    {
+      "id": "user.rust_demo",
+      "name": "Rust demo",
+      "description": "Read the project title and selection or propose a track rename.",
+      "permissions": ["project.read", "selection.read", "project.write"],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track": {"type": "string", "description": "Current project track ID. Supply with name."},
+          "name": {"type": "string", "description": "New single-line name. Supply with track."}
+        },
+        "additionalProperties": false
+      },
+      "path": "velto_extension_example.wasm",
+      "sha256": "<replace-with-reviewed-binary-sha256>",
+      "rust": {"id": "org.velto.rust_demo", "version": "1.0.0", "abi": 1, "runtime": "wasm"}
+    }
+  ]
+}
