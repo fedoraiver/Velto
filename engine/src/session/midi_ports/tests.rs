@@ -1,5 +1,6 @@
 //! In-memory drivers only. The session has no device stream or renderer.
 mod recovery;
+mod timing;
 
 use super::*;
 use crate::{api::Command, audio::Audio};

@@ -12,6 +12,13 @@ use super::{Outcome, Session, Value, invalid, json, midi_ports::DRIVER};
 use crate::audio::Audio;
 use crate::model::live::{MidiAction, MidiInput};
 
+// Port callbacks share validation and delivery with client commands. Only a
+// client needs the resolved message serialized into a command reply.
+pub(super) enum Routed {
+    Started(MidiInput, bool),
+    Released(usize),
+}
+
 fn started(input: &MidiInput, repeated: bool) -> Value {
     let mut reply = json!(input);
     reply.as_object_mut().unwrap().retain(|key, value| {
@@ -93,7 +100,11 @@ impl Session {
         let connection = self
             .connection
             .ok_or_else(|| invalid("Live input requires a connection."))?;
-        self.route_midi(connection, input, self.trusted_device_request)
+        let routed = self.route_midi(connection, input, self.trusted_device_request)?;
+        Ok(match routed {
+            Routed::Started(input, repeated) => started(&input, repeated),
+            Routed::Released(released) => json!({"released":released}),
+        })
     }
 
     fn lift_midi(&mut self, connection: u64, input: &MidiInput) -> Outcome<usize> {
@@ -113,7 +124,7 @@ impl Session {
         connection: u64,
         mut input: MidiInput,
         desktop: bool,
-    ) -> Outcome<Value> {
+    ) -> Outcome<Routed> {
         input.validate().map_err(invalid)?;
         let now = self.midi_time_us();
         if input.action == MidiAction::Panic {
@@ -127,12 +138,12 @@ impl Session {
                 .release(|h| matches(h.connection, &h.input))
                 + self.ports.release(matches)?;
             self.recordings.input(connection, &input, now);
-            return Ok(json!({"released":released}));
+            return Ok(Routed::Released(released));
         }
         if input.action == MidiAction::NoteOff {
             let released = self.lift_midi(connection, &input)?;
             self.recordings.input(connection, &input, now);
-            return Ok(json!({"released":released}));
+            return Ok(Routed::Released(released));
         }
         let continuous = connection == DRIVER
             && matches!(input.action, MidiAction::PitchBend | MidiAction::Aftertouch);
@@ -142,7 +153,7 @@ impl Session {
                 .repeated(connection, &input)
                 .or_else(|| self.live_input().repeated(connection, &input))
         {
-            return Ok(started(&original, true));
+            return Ok(Routed::Started(original, true));
         }
 
         let ids = input
@@ -173,7 +184,7 @@ impl Session {
             return Err(e);
         }
         self.recordings.input(connection, &input, now);
-        Ok(started(&input, false))
+        Ok(Routed::Started(input, false))
     }
 
     pub(super) fn resolve_targets(

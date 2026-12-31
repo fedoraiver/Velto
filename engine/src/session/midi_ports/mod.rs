@@ -15,7 +15,8 @@ use crate::model::{
 use backend::{Backend, Native};
 use output::Output;
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque},
     rc::Rc,
     sync::mpsc::{Receiver, TryRecvError},
     time::{Duration, Instant},
@@ -25,6 +26,7 @@ use std::{
 pub(super) const DRIVER: u64 = 0;
 const HISTORY: usize = 1024;
 const MAX_PORTS: usize = 32;
+const POLL_BATCH: usize = 32;
 
 fn driver_error(error: String) -> (&'static str, String) {
     ("midi_port", error)
@@ -386,12 +388,14 @@ impl Session {
     fn close_input(&mut self, id: &str) {
         if let Some(input) = self.ports.inputs.remove(id) {
             self.recordings.lost_stream(input.number);
-            drop(input);
             self.live_input()
                 .release(|h| h.connection == DRIVER && h.input.source == id);
             let _ = self
                 .ports
                 .release(|owner, m| owner == DRIVER && m.source == id);
+            // The stream is already detached. Publish releases before a
+            // potentially slow driver close and discard its remaining packets.
+            drop(input);
         }
     }
 
@@ -641,9 +645,39 @@ impl Session {
         if self.recordings.following_port() {
             self.refresh();
         }
-        let ids: Vec<_> = self.ports.inputs.keys().cloned().collect();
-        for id in ids {
-            self.drain_midi_input(&id, Some(32));
+        // Driver clocks have unrelated origins. Merge FIFO heads by callback
+        // arrival, using port ID only to break ties. Lost streams go first.
+        let mut ready: BinaryHeap<_> = self
+            .ports
+            .inputs
+            .iter()
+            .filter_map(|(id, input)| {
+                let arrived = if input.active() {
+                    Some(input.stream.arrival()?)
+                } else {
+                    None
+                };
+                // Packets arriving during dispatch must compete with every
+                // other stream again on the next poll, including idle ones.
+                Some(Reverse((arrived, id.clone(), input.stream.pending())))
+            })
+            .collect();
+        // Share the bounded budget so a newer packet cannot overtake an
+        // older one simply because its stream hit a per-port batch boundary.
+        for remaining in (1..=ready.len() * POLL_BATCH).rev() {
+            let Some(Reverse((_, id, pending))) = ready.pop() else {
+                break;
+            };
+            if ready.is_empty() {
+                self.drain_midi_input(&id, Some(remaining.min(pending)));
+                break;
+            }
+            self.drain_midi_input(&id, Some(1));
+            if pending > 1
+                && let Some(arrived) = self.ports.inputs.get(&id).and_then(|i| i.stream.arrival())
+            {
+                ready.push(Reverse((Some(arrived), id, pending - 1)));
+            }
         }
     }
 
@@ -653,19 +687,10 @@ impl Session {
         };
         // Stop consumes the finite queue snapshot, even if more than one
         // normal poll's worth of packets arrived since the last poll.
-        let pending = limit.unwrap_or_else(|| input.stream.pending().max(1));
+        let pending = limit.unwrap_or_else(|| input.stream.pending());
         for _ in 0..pending {
             let input = self.ports.inputs.get_mut(id).unwrap();
-            if input.stream.disconnected() {
-                self.close_input(id);
-                self.ports
-                    .report_error(id, format!("MIDI input disconnected: {id}"));
-                break;
-            }
-            if input.stream.overflowed() {
-                self.close_input(id);
-                self.ports
-                    .report_error(id, format!("MIDI input queue overflow. Reconnect {id}."));
+            if !input.active() {
                 break;
             }
             let Some((arrived, event)) =
@@ -693,9 +718,32 @@ impl Session {
                 self.ports.report_error(id, error);
             }
         }
+        // Check even an empty stop snapshot and loss during the last send.
+        if let Some(input) = self.ports.inputs.get(id)
+            && !input.active()
+        {
+            let error = if input.stream.disconnected() {
+                format!("MIDI input disconnected: {id}")
+            } else {
+                format!("MIDI input queue overflow. Reconnect {id}.")
+            };
+            self.close_input(id);
+            self.ports.report_error(id, error);
+        }
     }
 
     pub(super) fn midi_port_poll_interval(&self) -> Duration {
-        Duration::from_millis(if self.ports.inputs.is_empty() { 25 } else { 2 })
+        if self.ports.inputs.is_empty() {
+            Duration::from_millis(25)
+        } else if self
+            .ports
+            .inputs
+            .values()
+            .any(|input| !input.active() || input.stream.pending() != 0)
+        {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(2)
+        }
     }
 }

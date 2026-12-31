@@ -47,6 +47,10 @@ pub(super) fn queue() -> (Sink, Stream) {
 
 impl Sink {
     pub fn receive(&mut self, timestamp_us: u64, data: &[u8]) {
+        self.receive_at(Instant::now(), timestamp_us, data);
+    }
+
+    pub(super) fn receive_at(&mut self, arrived: Instant, timestamp_us: u64, data: &[u8]) {
         use MidiAction::*;
         let Some((&status, payload)) = data.split_first() else {
             return;
@@ -69,7 +73,7 @@ impl Sink {
         if self
             .tx
             .try_push(Packet {
-                arrived: Instant::now(),
+                arrived,
                 timestamp_us,
                 action,
                 bytes,
@@ -94,6 +98,10 @@ impl Stream {
 
     pub fn pending(&self) -> usize {
         self.rx.occupied_len()
+    }
+
+    pub fn arrival(&self) -> Option<Instant> {
+        self.rx.first().map(|packet| packet.arrived)
     }
 
     pub fn pop(
