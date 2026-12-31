@@ -11,13 +11,16 @@ Use **Mixer** to arrange channels and connect tracks. Open **Chains** to build a
 - Drag the title of a track, bus or **Master**. To move several nodes, drag a box from empty space, then drag any selected title. Release inside the canvas to keep the positions. Moving outside the canvas or losing focus cancels the drag.
 - Scroll or drag the background with the middle mouse button to pan. **Pan view** lets you pan with the primary button. Turn it off to box-select again. Use **−** and **+** to zoom, **Focus selection** to return to the controls or **Fit all** to find a missing node.
 - Use the triangle on a title to collapse or expand a node. If controls are hidden, zoom in and expand it to see the meter, gain, pan, mute, solo and devices. Click a track title to select it for automation.
-- **Auto arrange** places upstream channels before their destinations, including sends and sidechains. **Single row** lays out tracks in Arrangement order followed by Master. In a narrow panel, look under **Mixer layout** or **…**. Both commands follow the interface animation setting.
+- **Auto arrange** groups tracks by their main destination. Each group wraps independently to suit the canvas and the size of its expanded and folded nodes. Buses collect their inputs from the left. Sends and sidechains help place related channels close together. You can still move any node by hand.
+- **Single row** puts the tracks in Arrangement order followed by Master. In a narrow panel, look for both layout commands under **Mixer layout** or **…**. Both follow the interface animation setting.
+
+For a large project, **Auto arrange** can leave part of the layout outside the view to keep the controls usable. Pan to reach other channels or click **Fit all** to see the whole signal path. Widen the panel and choose **Auto arrange** again to use the extra space. Resizing the panel alone preserves your layout.
 
 The desktop saves each node's position and folded state under `desktop.mixer_layouts[project.id]`, keyed by `track.id` or `@master`. Pan, zoom and box selection belong to the current view. To change project order, drag a track header in Arrangement. Canvas layout changes leave the project revision and undo history alone.
 
 ## Connect tracks
 
-Mixer shows all three kinds of cable together. Hover over a node to trace its inputs and outputs, or over a cable to check its endpoints. Arrangement has its own routing controls.
+Mixer shows all three kinds of cable together. Curves leave and enter the sockets horizontally and bend around other nodes when space allows. Hover over a node to trace its inputs and outputs. Hover over a curve to check its endpoints. Where cables cross, click the branch you want a little away from the crossing. Arrangement has its own routing controls.
 
 | To do this | Drag from | Drop on | Result |
 | --- | --- | --- | --- |
@@ -28,7 +31,7 @@ Mixer shows all three kinds of cable together. Hover over a node to trace its in
 For example, choose **Add bus** in the [Sketch project](../assets/templates/Sketch.veltopack). Drag the round output of **Low Kick** to the new bus. Drag **+** on **Soft Hats** to the same input. Of these two tracks, only **Soft Hats** still reaches Master directly. To return **Low Kick** to its original destination, drag its round output to Master.
 
 - Valid inputs light up and snap to the cable. Release over empty space to cancel. Choose an input after release if one diamond represents several ports. A sidechain address is `track:slot` for bus 1 or `track:slot:bus` for a specific bus. An offline port reserves a route without proving that a processor supports it. Check the available inputs in **Sends and inserts**.
-- Drag an existing cable to reconnect it, or click it and choose the route by source and send ID. New sends start at 0 dB post-fader. Click a send to change the level (−90 to +12 dB), switch between pre- and post-fader, or delete it. Each accepted change is one undo step. The public operations are `edit_track` for main outputs, `edit_routing` for sends and `set_parameter` for levels.
+- Drag an existing cable to reconnect it. Clicking a cable opens the nearest line. Check the source and send ID before editing. New sends start at 0 dB post-fader. Click a send to change the level (−90 to +12 dB), switch between pre- and post-fader, or delete it. Each accepted change is one undo step. The public operations are `edit_track` for main outputs, `edit_routing` for sends and `set_parameter` for levels.
 - Feedback paths are unavailable, including paths through muted sends or sidechains. Auxiliary output routes and network-owned wiring are read-only on this canvas. Use the controls that own those connections.
 
 ## Build a chain

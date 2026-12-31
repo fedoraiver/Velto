@@ -3,6 +3,8 @@ use crate::theme::Theme;
 use std::cell::RefCell;
 use velto_protocol::routing::Insert;
 
+mod arranged_cables;
+
 struct Harness {
     ctx: Context,
     layouts: RefCell<Layouts>,
