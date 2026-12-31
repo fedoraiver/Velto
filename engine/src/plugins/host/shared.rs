@@ -390,6 +390,7 @@ impl Mapping {
         if !self.inputs().pop(packet) {
             return false;
         }
+        packet.timings.begin(packet.submitted, self.tick_rate);
         if packet.plan != self.data().plan.load(Acquire) {
             return true;
         }
@@ -398,7 +399,6 @@ impl Mapping {
             return true;
         }
         let frames = packet.block.frames;
-        packet.timings.begin(packet.submitted, self.tick_rate);
         if !run(packet) || !self.outputs().push(packet) {
             self.fail();
         } else {
@@ -438,6 +438,15 @@ pub(crate) struct Endpoint {
 }
 
 impl Endpoint {
+    // Only private audio planes. Each worker's shared rings are charged
+    // separately, once per generation, regardless of the number of inserts.
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        [&self.request, &self.reply]
+            .into_iter()
+            .map(|packet| size_of::<Bus>() + std::mem::size_of_val(packet.aux.as_slice()))
+            .sum()
+    }
+
     pub(crate) fn fail(&self) {
         self.map.fail()
     }

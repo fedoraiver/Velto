@@ -306,6 +306,37 @@ fn preview_adopts_only_unclaimed_buffers_even_if_the_helper_finished_every_slot(
 }
 
 #[test]
+fn track_load_adopts_only_the_measured_pass_inside_the_accepted_prefix() {
+    let (mut graph, _) = metadata_graph();
+    let stages = [SOURCES, 1].map(|_| Stage::partition(&[2, 3, 4, 5], 1, 2, |_| true));
+    let mut batch = Batch::new(&stages, &graph.nodes.channels, 0, false);
+    for stage in [SOURCES, 1] {
+        for selected in [0, 1] {
+            let slot = batch.stages[stage][selected].0;
+            let track = graph.nodes.channels[slot].track;
+            graph.nodes.channels[slot].measured_ns = [11, 12];
+            let mut dispatch = Dispatch {
+                nodes: &mut graph.nodes,
+                offline: false,
+                fragment: Fragment {
+                    measured_track: Some(track),
+                    ..Default::default()
+                },
+                stage,
+            };
+            dispatch.prepare(&mut batch);
+            batch.stages[stage][selected].1.measured_ns = [21, 22];
+            dispatch.adopt(&mut batch, 1);
+            let mut expected = [11, 12];
+            if selected == 0 {
+                expected[stage] += 10;
+            }
+            assert_eq!(dispatch.nodes.channels[slot].measured_ns, expected);
+        }
+    }
+}
+
+#[test]
 fn compiled_slots_match_public_levels_and_protect_insert_ownership() {
     let (graph, expected) = metadata_graph();
     let channels = &graph.nodes.channels;

@@ -11,9 +11,11 @@ use std::{collections::BTreeMap, sync::Arc};
 mod dependencies;
 mod hosted;
 mod lane;
+mod metering;
 mod parts;
 mod schedule;
 use hosted::{Clock, LocalSource, Midi as HostMidi};
+pub(crate) use metering::{TrackMeters, annotate_track_load};
 use parts::NoteTarget;
 use schedule::Schedule;
 
@@ -114,6 +116,7 @@ pub(super) struct Channel {
     buffer: Box<Bus>,
     post: Box<Bus>,
     peak: Stereo,
+    measured_ns: [u64; 2],
     active: bool,
     fader: Option<Arc<Fader>>,
     latency: usize,
@@ -258,6 +261,7 @@ impl Channel {
             buffer: Box::new([[0.; 2]; BLOCK]),
             post: Box::new([[0.; 2]; BLOCK]),
             peak: [0.; 2],
+            measured_ns: [0; 2],
             active: false,
             // A processor retained only for other parts has no main strip to meter.
             fader: (route.channels[track] || route.sources[track]).then(|| Arc::new(fader)),

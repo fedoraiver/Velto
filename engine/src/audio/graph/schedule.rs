@@ -6,6 +6,7 @@ use super::{
     dependencies::Dependencies,
     lane::{Lane, Prefix},
     live,
+    metering::Sampler,
 };
 use std::sync::Arc;
 
@@ -102,14 +103,20 @@ struct Fragment {
     rate: f64,
     frames: usize,
     clock: Option<StripClock>,
+    measured_track: Option<usize>,
 }
 
 impl Fragment {
     fn run(self, channel: &mut Channel, stage: usize, host: Option<&Clock>) {
+        let started = (self.measured_track == Some(channel.track)).then(std::time::Instant::now);
         if stage == SOURCES {
             channel.source(self.start, self.rate, self.frames);
         } else {
             channel.process(self.frames, self.clock, host);
+        }
+        if let Some(started) = started {
+            channel.measured_ns[usize::from(stage != SOURCES)] =
+                started.elapsed().as_nanos().try_into().unwrap_or(u64::MAX);
         }
     }
 }
@@ -167,6 +174,7 @@ impl Channel {
             buffer: Box::new([[0.; 2]; super::BLOCK]),
             post: Box::new([[0.; 2]; super::BLOCK]),
             peak: [0.; 2],
+            measured_ns: [0; 2],
             active: false,
             fader: self.fader.clone(),
             latency: self.latency,
@@ -223,6 +231,11 @@ impl Work<Box<Batch>> for Dispatch<'_> {
         debug_assert!(!self.offline || count == jobs.len());
         for (i, job) in &mut jobs[..count] {
             let node = &mut self.nodes.channels[*i];
+            // A discarded speculative result must never replace local timing.
+            if self.fragment.measured_track == Some(node.track) {
+                let pass = usize::from(self.stage != SOURCES);
+                node.measured_ns[pass] = job.measured_ns[pass];
+            }
             if self.offline {
                 std::mem::swap(node, job);
             } else if self.stage == SOURCES {
@@ -247,6 +260,7 @@ pub(super) struct Schedule {
     stages: Vec<Stage>,
     lanes: Vec<Lane<Box<Batch>>>,
     offline: bool,
+    pub(super) sampler: Sampler,
 }
 
 impl Schedule {
@@ -306,7 +320,18 @@ impl Schedule {
             stages,
             lanes,
             offline,
+            sampler: Sampler::default(),
         }
+    }
+
+    pub(super) fn scratch_copies(&self, channels: usize) -> Vec<usize> {
+        let mut counts = vec![0; channels];
+        for stage in &self.stages {
+            for &slot in stage.remote.iter().take(self.lanes.len()).flatten() {
+                counts[slot] += 1;
+            }
+        }
+        counts
     }
 
     pub(super) fn run(
@@ -319,11 +344,13 @@ impl Schedule {
     ) {
         out.fill([0.; 2]);
         let frames = out.len();
+        let measured = self.sampler.select(frames);
         let fragment = Fragment {
             start,
             rate,
             frames,
             clock: nodes.clock,
+            measured_track: measured.map(|slot| nodes.channels[slot].track),
         };
         let Some(sources) = self.stages.first() else {
             return;
@@ -367,6 +394,10 @@ impl Schedule {
         }
         for &(source, edge) in &self.dependencies.master {
             nodes.channels[source].route(edge, None, out);
+        }
+        if let Some(slot) = measured {
+            self.sampler
+                .publish(slot, frames, nodes.channels[slot].measured_ns);
         }
         for node in &nodes.channels {
             let peak = &mut nodes.peaks[node.track];

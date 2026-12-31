@@ -94,3 +94,39 @@ fn rack_meter_readers_only_observe_complete_packets_under_contention() {
     });
     assert_eq!(meter.read(9, 3).unwrap().calls, 4096);
 }
+
+#[test]
+fn track_load_charges_one_mapping_and_one_frame_budget_per_rack() {
+    let first = RackMeter::default();
+    first.record(2, 48, &[999_999, 125_000, 250_000]);
+    let second = RackMeter::default();
+    second.record(1, 96, &[UNKNOWN, 500_000]);
+    let a = first.read(2, 3).unwrap();
+    let b = second.read(1, 2).unwrap();
+    let mut track = TrackLoad::default();
+    for _ in 0..2 {
+        track.include(2, 7000, 48_000, Some(&a));
+        track.include(1, 8000, 48_000, Some(&b));
+        let row = track.row();
+        assert_eq!(row["host_generations"], json!([1, 2]));
+        assert_eq!(row["host_mapping_bytes"], 15_000);
+        assert_eq!(row["hosted_processing"]["wall_ns"], 875_000);
+        assert_eq!(row["hosted_processing"]["sum_wall_over_audio"], 0.625);
+        assert!(row["graph_buffer_bytes"].is_null());
+        assert!(row["disk_read_bytes"].is_null());
+        assert!(row["disk_write_bytes"].is_null());
+    }
+    track.include(3, 4096, 48_000, None);
+    assert!(track.row()["hosted_processing"].is_null());
+    assert_eq!(track.row()["host_mapping_bytes"], 19_096);
+}
+
+#[test]
+fn track_load_does_not_publish_wrapped_or_partial_processing_totals() {
+    let meter = RackMeter::default();
+    meter.record(4, 7, &[9, u64::MAX - 8, 10]);
+    let mut track = TrackLoad::default();
+    track.include(4, 1024, 48_000, meter.read(4, 3).as_ref());
+    assert!(track.row()["hosted_processing"].is_null());
+    assert_eq!(track.row()["host_mapping_bytes"], 1024);
+}

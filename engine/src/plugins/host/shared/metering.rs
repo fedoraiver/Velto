@@ -2,6 +2,7 @@
 //! Consumers read absolute snapshots, never deltas accumulated by polling.
 use super::{Acquire, AtomicU64, Mapping, Relaxed, Release, STAGES};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::sync::atomic::fence;
 
 #[cfg(test)]
@@ -209,7 +210,7 @@ impl<const N: usize> Snapshot<N> {
     pub(crate) fn processing(&self, index: usize, rate: u32) -> Option<Value> {
         let reading = self.reading(index)?;
         Some(json!({
-            "calls": self.calls, "frames": self.frames,
+            "calls": self.calls, "frames": self.frames, "sample_rate": rate,
             "wall_ns": reading.total, "peak_wall_ns": reading.peak, "last_wall_ns": reading.last,
             "wall_over_audio": self.wall_ratio(reading.total, rate),
             "cpu_time_ns": null
@@ -223,6 +224,64 @@ impl Snapshot<{ STAGES + 1 }> {
         Some(json!({
             "packets": self.calls, "total_ns": wait.total, "peak_ns": wait.peak, "last_ns": wait.last
         }))
+    }
+
+    // Each stage saw the same frames. Charge the denominator once for the
+    // whole rack, leaving the queue and the engine's dry fallback outside.
+    fn rack_cost(&self, rate: u32) -> Option<(u64, f64)> {
+        if self.width < 2 {
+            return None;
+        }
+        let ns =
+            (1..self.width).try_fold(0u64, |sum, i| sum.checked_add(self.reading(i)?.total))?;
+        Some((ns, self.wall_ratio(ns, rate)?))
+    }
+}
+
+// Rebuilt from the ready groups in a single listing. A new worker on the
+// same track starts a new accounting period even when its instance ID survives.
+#[derive(Default)]
+pub(crate) struct TrackLoad {
+    generations: BTreeSet<u64>,
+    mapping_bytes: u64,
+    incomplete: bool,
+    wall_ns: u64,
+    ratios: f64,
+}
+
+impl TrackLoad {
+    pub(in crate::plugins::host) fn include(
+        &mut self,
+        generation: u64,
+        bytes: u32,
+        rate: u32,
+        timing: Option<&Snapshot<{ STAGES + 1 }>>,
+    ) {
+        if !self.generations.insert(generation) {
+            return;
+        }
+        self.mapping_bytes = self.mapping_bytes.saturating_add(u64::from(bytes));
+        let Some((ns, ratio)) = timing.and_then(|t| t.rack_cost(rate)) else {
+            self.incomplete = true;
+            return;
+        };
+        self.wall_ns = self.wall_ns.saturating_add(ns);
+        self.ratios += ratio;
+    }
+
+    pub(crate) fn row(&self) -> Value {
+        // Ratios cover each live generation's own frame history. They are
+        // neither simultaneous CPU measurements nor additive peak values.
+        let complete = !self.incomplete && !self.generations.is_empty() && self.wall_ns != UNKNOWN;
+        json!({
+            "host_generations": self.generations,
+            "hosted_processing": complete.then(|| json!({
+                "wall_ns": self.wall_ns, "sum_wall_over_audio": self.ratios, "cpu_time_ns": null
+            })),
+            "host_mapping_bytes": (self.mapping_bytes != UNKNOWN).then_some(self.mapping_bytes),
+            "graph_generation": null, "graph_buffer_bytes": null, "sampled_graph_processing": null,
+            "disk_read_bytes": null, "disk_write_bytes": null
+        })
     }
 }
 

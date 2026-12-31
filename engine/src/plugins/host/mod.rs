@@ -658,25 +658,49 @@ impl Hosts {
             Some(HostError::Other(e)) => (Some("host"), Some(e.as_str())),
             None => (None, None),
         };
-        let hosts:Vec<_>=self.groups.iter().filter(|g|g.ready()).map(|g|{
+        let mut tracks = std::collections::BTreeMap::<&str, shared::metering::TrackLoad>::new();
+        let mut hosts = Vec::with_capacity(self.groups.len());
+        for g in self.groups.iter().filter(|g| g.ready()) {
             let latency = g.latency(self.offline.is_some());
-            let timing = g.worker.map.processing(g.generation, g.chain.devices.len());
-            let instances: Vec<_> = g.chain.devices.iter().zip(&g.worker.infos).enumerate()
+            let map = &g.worker.map;
+            let timing = map.processing(g.generation, g.chain.devices.len());
+            tracks.entry(g.chain.track.as_str()).or_default().include(
+                g.generation,
+                map.mapping_bytes(),
+                g.rate,
+                timing.as_ref(),
+            );
+            let instances = g
+                .chain
+                .devices
+                .iter()
+                .zip(&g.worker.infos)
+                .enumerate()
                 .map(|(index, (device, info))| {
-                    let mut row = info.listing(device, g.can_auto_save(index), &g.worker.auto_save[index]);
-                    row["processing"] = timing.as_ref().and_then(|t| t.processing(index + 1, g.rate)).unwrap_or(Value::Null);
+                    let mut row =
+                        info.listing(device, g.can_auto_save(index), &g.worker.auto_save[index]);
+                    row["processing"] = timing
+                        .as_ref()
+                        .and_then(|t| t.processing(index + 1, g.rate))
+                        .unwrap_or(Value::Null);
                     row
                 })
                 .collect();
-            json!({"generation":g.generation,"track":g.chain.track,"instances":instances,"sample_rate":g.rate,
+            let mut group = json!({"generation":g.generation,"track":g.chain.track,"sample_rate":g.rate,
                 "latency_frames":latency.total_frames(),"pipeline_frames":latency.pipeline_frames,
                 "submit_to_dequeue":timing.as_ref().and_then(|t| t.queue_wait()),
-                "mapping_bytes":g.worker.map.mapping_bytes(),
-                "misses":g.worker.map.misses.load(Ordering::Relaxed),
-                "late_output_frames":g.worker.map.late_output_frames.load(Ordering::Relaxed),
-                "queued_arrangement_note_ons":g.worker.map.queued_arrangement_note_ons.load(Ordering::Relaxed),
-                "queued_live_note_ons":g.worker.map.queued_live_note_ons.load(Ordering::Relaxed)})
-        }).collect();
+                "mapping_bytes":map.mapping_bytes(),
+                "misses":map.misses.load(Ordering::Relaxed),
+                "late_output_frames":map.late_output_frames.load(Ordering::Relaxed),
+                "queued_arrangement_note_ons":map.queued_arrangement_note_ons.load(Ordering::Relaxed),
+                "queued_live_note_ons":map.queued_live_note_ons.load(Ordering::Relaxed)});
+            group["instances"] = Value::Array(instances);
+            hosts.push(group);
+        }
+        let track_load: serde_json::Map<_, _> = tracks
+            .into_iter()
+            .map(|(id, load)| (id.to_owned(), load.row()))
+            .collect();
         let failed: Vec<_> = self
             .failed
             .iter()
@@ -689,11 +713,14 @@ impl Hosts {
                 })
             })
             .collect();
-        json!({"revision":revision,"available":!hosts.is_empty() || vst3.is_none() || clap.is_none() || vst2.is_none(),
+        let mut status = json!({"revision":revision,"available":!hosts.is_empty() || vst3.is_none() || clap.is_none() || vst2.is_none(),
             "formats":{"vst3":vst3.is_none(), "clap":clap.is_none(), "vst2":vst2.is_none()},
             "format_diagnostics":{"vst3":vst3, "clap":clap, "vst2":vst2},
-            "hosts":hosts,"diagnostics":self.diagnostics,"error":error,"error_kind":error_kind,"failed":failed,
-            "retired_misses":self.missed,"busy":self.busy()})
+            "diagnostics":self.diagnostics,"error":error,"error_kind":error_kind,"failed":failed,
+            "retired_misses":self.missed,"busy":self.busy()});
+        status["hosts"] = Value::Array(hosts);
+        status["track_load"] = Value::Object(track_load);
+        status
     }
     fn launch_pending(&self) -> bool {
         self.approval.is_some() || self.groups.iter().any(|g| g.worker.infos.is_empty())
