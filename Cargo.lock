@@ -3223,6 +3223,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "velto-extension-example"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "velto-extension-sdk",
+]
+
+[[package]]
+name = "velto-extension-sdk"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "velto-local"
 version = "0.1.0"
 dependencies = [
