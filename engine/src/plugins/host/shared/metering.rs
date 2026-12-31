@@ -52,7 +52,7 @@ fn queue_ns(submitted: u64, received: u64, rate: u64) -> u64 {
 
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
 #[derive(Default)]
-pub(in crate::plugins::host) struct PacketTimings {
+pub(in super::super) struct PacketTimings {
     ns: [u64; STAGES + 1],
     len: usize,
 }
@@ -71,7 +71,7 @@ impl PacketTimings {
 
     // The ordered rack invokes each processor exactly once per packet, even
     // when its format adapter internally splits a block for automation.
-    pub(in crate::plugins::host) fn push(&mut self, duration: std::time::Duration) {
+    pub(in super::super) fn push(&mut self, duration: std::time::Duration) {
         if let Some(value) = self.ns.get_mut(self.len) {
             *value = duration.as_nanos().try_into().unwrap_or(UNKNOWN);
         }
@@ -219,7 +219,7 @@ impl<const N: usize> Snapshot<N> {
 }
 
 impl Snapshot<{ STAGES + 1 }> {
-    pub(in crate::plugins::host) fn queue_wait(&self) -> Option<Value> {
+    pub(in super::super) fn queue_wait(&self) -> Option<Value> {
         let wait = self.reading(0)?;
         Some(json!({
             "packets": self.calls, "total_ns": wait.total, "peak_ns": wait.peak, "last_ns": wait.last
@@ -250,7 +250,7 @@ pub(crate) struct TrackLoad {
 }
 
 impl TrackLoad {
-    pub(in crate::plugins::host) fn include(
+    pub(in super::super) fn include(
         &mut self,
         generation: u64,
         bytes: u32,
@@ -286,11 +286,11 @@ impl TrackLoad {
 }
 
 impl Mapping {
-    pub(in crate::plugins::host) fn mapping_bytes(&self) -> u32 {
+    pub(in super::super) fn mapping_bytes(&self) -> u32 {
         self.layout.bytes()
     }
 
-    pub(in crate::plugins::host) fn processing(
+    pub(in super::super) fn processing(
         &self,
         generation: u64,
         stages: usize,

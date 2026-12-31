@@ -41,10 +41,18 @@ static_assert(sizeof(AraClip) == 96 && offsetof(AraClip, source_rate) == 24 &&
 // separate from the component/controller streams for the same clip. Copies
 // and splits can reuse it with the same source and a new modification_id.
 using AraSink = int32_t (*)(void*, State);
+// Only the bridge exports these functions. The metadata test shares the
+// document implementation without linking the bridge entry points.
+#ifdef VELTO_ENABLE_ARA
+#define VELTO_ARA_EXPORT __declspec(dllexport)
+#else
+#define VELTO_ARA_EXPORT
+#endif
 extern "C" {
-int32_t velto_vst3_ara_probe_v1(const char* path, const char* cid);
-int32_t velto_vst3_ara_create_v1(
+VELTO_ARA_EXPORT int32_t velto_vst3_ara_probe_v1(const char* path, const char* cid);
+VELTO_ARA_EXPORT int32_t velto_vst3_ara_create_v1(
     const char* path, const char* cid, uint32_t rate, uint32_t stage, uint32_t offline,
     State main, State ui, const AraClip* clip, State archive, void** result);
-int32_t velto_vst3_ara_archive_v1(void* handle, void* context, AraSink sink);
+VELTO_ARA_EXPORT int32_t velto_vst3_ara_archive_v1(void* handle, void* context, AraSink sink);
 }
+#undef VELTO_ARA_EXPORT

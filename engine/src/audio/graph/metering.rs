@@ -83,7 +83,7 @@ impl Channel {
 
 impl Graph {
     // Called once on the control thread after attaching all live endpoints.
-    pub(in crate::audio) fn track_meters(&mut self, project: &Project) -> TrackMeters {
+    pub(in super::super) fn track_meters(&mut self, project: &Project) -> TrackMeters {
         let channels = &self.nodes.channels;
         let scratch = self.schedule.scratch_copies(channels.len());
         let tracks = channels
