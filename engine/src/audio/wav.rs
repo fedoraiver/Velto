@@ -1,6 +1,8 @@
 //! Offline rendering uses absolute project time and never opens a device.
 use super::{BLOCK, Playback, Project, Status, export_format::FileSpec, media::Loaded};
-use crate::model::{EXPORT_SAMPLE_RATES, ExportFormat, ExportJob, Routing, media::Source};
+use crate::model::{
+    EXPORT_SAMPLE_RATES, ExportFormat, ExportJob, Routing, loudness::ExportLoudness, media::Source,
+};
 use crate::plugins::host::{
     Hosts,
     offline::{self, Frozen},
@@ -142,6 +144,12 @@ pub(crate) fn write_hosted(
     if progress.cancelled() {
         return Err("Export cancelled.".into());
     }
+    if let Some(settings) = job.loudness {
+        if job.consolidation.is_some() || progress.package_freeze {
+            return Err("Loudness processing is limited to mix and stem exports.".into());
+        }
+        settings.validate_for_frames(job.frames)?;
+    }
     let path = Path::new(&job.path);
     let mut temp = if progress.package_freeze {
         None
@@ -253,6 +261,7 @@ pub(crate) fn write_hosted(
         job.sample_rate,
         job.format,
         job.bit_depth,
+        job.loudness,
         progress,
         job.tail_frames,
         &mut workers,
@@ -326,6 +335,7 @@ pub(super) fn render(
         rate,
         format,
         bits,
+        None,
         progress,
         0,
         &mut Hosts::default(),
@@ -339,6 +349,7 @@ fn render_range(
     rate: u32,
     format: ExportFormat,
     bits: u8,
+    loudness: Option<ExportLoudness>,
     progress: &Progress,
     tail: u32,
     workers: &mut Hosts,
@@ -349,6 +360,9 @@ fn render_range(
     let spec = FileSpec::new(format, bits, total)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     spec.header(&mut out, rate)?;
+    let mut pcm = super::loudness::Pcm::new(loudness, rate, bits, total, progress, |block| {
+        spec.write_block(&mut out, block)
+    })?;
     let mut block = [[0.; 2]; BLOCK];
     let mut written = 0;
     let mut verify = || {
@@ -390,9 +404,9 @@ fn render_range(
             n
         };
         verify()?;
-        spec.write_block(&mut out, &block[..frames])?;
+        pcm.write_block(&block[..frames])?;
         written += frames as u64;
-        progress.written.store(written, Ordering::Relaxed);
     }
+    pcm.finish()?;
     out.flush()
 }
