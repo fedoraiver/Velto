@@ -413,7 +413,7 @@ fn the_same_curve_moves_above_the_card_for_hover_and_selection_then_drops_back()
     let a = ports::outlet(cards["a"], true);
     let b = pos2(cards["bus"].left(), ports::outlet(cards["bus"], true).y);
     let frame = |hovered: bool, selected: bool| {
-        let output = ctx.run_ui(RawInput::default(), |ui| {
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
             let view = View::new(ui, &doc, &status, false, Surface::Mixer);
             let board = Board::new(ui, &view, &cards, &lines, TSTransform::IDENTITY, Vec::new());
             let line = &lines[0].line;
@@ -430,6 +430,7 @@ fn the_same_curve_moves_above_the_card_for_hover_and_selection_then_drops_back()
                 },
             );
         });
+        output.textures_delta.clear();
         let surface = output
             .shapes
             .iter()
