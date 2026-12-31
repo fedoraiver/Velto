@@ -127,12 +127,13 @@ impl Rack {
         Ok(Binaries { paths, locks })
     }
 
-    pub(in super::super) fn new(
+    pub(in super::super) fn start(
         devices: &[Device],
         states: Vec<Option<Snapshot>>,
         rate: u32,
         offline: bool,
         binaries: Binaries,
+        document: Option<super::super::ara::Opened>,
     ) -> Result<Self, String> {
         let Binaries { paths, locks } = binaries;
         let bridge = devices
@@ -151,6 +152,19 @@ impl Rack {
             bridge,
             _locks: locks,
         };
+        if let Some(opened) = document {
+            let ([device], [file], [state]) = (devices, paths.as_slice(), states.as_slice()) else {
+                return Err("An ARA worker must own exactly one VST3 companion.".into());
+            };
+            let instance = rack
+                .bridge
+                .as_ref()
+                .ok_or("ARA requires VST3.")?
+                .create_ara(file, device, rate, offline, state.as_ref(), opened)
+                .map_err(|e| format!("{}: {e}", device.instance))?;
+            rack.instances.push(Instance::Vst3(instance));
+            return Ok(rack);
+        }
         for ((device, file), state) in devices.iter().zip(paths).zip(states) {
             let stage = rack.instances.len();
             let instance = match device.format {
@@ -336,6 +350,17 @@ impl Rack {
                 .map_err(|e| format!("{}: {e}", self.ids[index])),
             Instance::Clap(v) => v.capture(mode),
         }
+    }
+
+    pub(in super::super) fn has_document(&self) -> bool {
+        matches!(self.instances.as_slice(), [Instance::Vst3(v)] if v.has_document())
+    }
+
+    pub(in super::super) fn archive(&self) -> Result<Vec<u8>, String> {
+        let [Instance::Vst3(instance)] = self.instances.as_slice() else {
+            return Err("Expected a single ARA companion.".into());
+        };
+        instance.archive()
     }
 
     pub(super) fn restore(&self, index: usize, state: &Snapshot) -> Result<(), String> {

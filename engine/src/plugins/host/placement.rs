@@ -50,7 +50,7 @@ pub(super) struct Update {
 #[derive(Default, Clone)]
 pub(super) struct Slot {
     owner: Option<EditorDesktop>,
-    pending: Option<EditorPlacement>,
+    pub(super) pending: Option<EditorPlacement>,
     in_flight: Option<EditorPlacement>,
     error: Option<&'static str>,
 }
@@ -62,7 +62,7 @@ impl Slot {
         self.in_flight.is_some()
     }
 
-    fn settled_error(&self) -> Option<&'static str> {
+    pub(super) fn settled_error(&self) -> Option<&'static str> {
         // A failure belongs to the previous move until its replacement settles.
         self.error
             .filter(|_| self.pending.is_none() && !self.in_flight())
@@ -78,7 +78,7 @@ impl Slot {
             })
     }
 
-    fn queue(
+    pub(super) fn queue(
         &mut self,
         request: EditorPlacement,
         approved: bool,
@@ -104,7 +104,7 @@ impl Slot {
         Ok(())
     }
 
-    fn take(
+    pub(super) fn take(
         &mut self,
         index: usize,
         desktop: Option<EditorDesktop>,

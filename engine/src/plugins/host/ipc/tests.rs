@@ -560,6 +560,7 @@ fn changed_bus_counts_are_rejected_after_start() {
             .accept((
                 worker.token.clone(),
                 Ok(Response {
+                    ara: None,
                     editor_error: None,
                     capture_error: None,
                     release_error: None,
@@ -665,6 +666,7 @@ fn worker_exit_and_stale_generation_cannot_complete_an_idle_call() {
     };
     worker.send(Call::Exit, DEADLINE).unwrap();
     let reply = Ok(Response {
+        ara: None,
         editor_error: None,
         capture_error: None,
         release_error: None,
@@ -941,6 +943,7 @@ fn check_view_approval(format: PluginFormat, class_id: &str) {
     stray.editor_focused = true;
     for invalid in [opened, injected, changed, stray] {
         let reply = Ok(Response {
+            ara: None,
             editor_error: None,
             capture_error: None,
             release_error: None,
@@ -974,6 +977,7 @@ fn clap_rejects_foreign_checkpoints_editors_and_missing_main_output() {
     worker.send(Call::Idle(None), DEADLINE).unwrap();
     for invalid in [wrong, editor, info] {
         let reply = Ok(Response {
+            ara: None,
             editor_error: None,
             capture_error: None,
             release_error: None,
@@ -1017,6 +1021,7 @@ fn worker_metadata_cannot_approve_a_state_edit() {
         controller: None,
     };
     let reply = Ok(Response {
+        ara: None,
         editor_error: None,
         capture_error: None,
         release_error: None,

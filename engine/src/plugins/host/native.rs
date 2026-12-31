@@ -14,6 +14,8 @@ use std::{
 };
 use windows_sys::Win32::System::LibraryLoader::*;
 
+mod ara;
+
 #[repr(C)]
 struct Parameter {
     value: f64,
@@ -111,6 +113,7 @@ pub(super) struct Bridge(
     Option<ReadRange>,
     EditorWindow,
     EditorScale,
+    Option<ara::Exports>,
 );
 
 impl Bridge {
@@ -168,7 +171,8 @@ impl Bridge {
                 });
             let range = GetProcAddress(dll, c"velto_vst3_read_range_v1".as_ptr().cast())
                 .map(|f| std::mem::transmute::<_, ReadRange>(f));
-            Ok(Self(&*ptr, mapping, range, window, scale))
+            let ara = ara::Exports::resolve(dll);
+            Ok(Self(&*ptr, mapping, range, window, scale, ara))
         }
     }
     pub(super) fn pump(&self) {
@@ -205,7 +209,21 @@ impl Bridge {
                 &mut ptr,
             )
         };
+        self.finish_create(device, offline, code, ptr, None)
+    }
+
+    fn finish_create(
+        &self,
+        device: &Device,
+        offline: bool,
+        code: i32,
+        ptr: Handle,
+        document: Option<ara::Document>,
+    ) -> Result<Instance, String> {
         if code != 0 || ptr.is_null() {
+            if document.is_some() {
+                return Err(ara::error("create", code));
+            }
             if code == -1 {
                 return Err(status::fault("create", 5, 0));
             }
@@ -242,6 +260,7 @@ impl Bridge {
         }
         let mut instance = Instance {
             ptr,
+            document,
             offline,
             api: self.0,
             runtime: Runtime::default(),
@@ -312,6 +331,7 @@ impl Source for Native {
 
 pub(super) struct Instance {
     ptr: Handle,
+    document: Option<ara::Document>,
     offline: bool,
     api: &'static Api,
     runtime: Runtime,
@@ -509,7 +529,11 @@ impl Instance {
 
 impl Drop for Instance {
     fn drop(&mut self) {
+        if let Some(document) = &self.document {
+            document.cancel();
+        }
         // SAFETY: all processing has joined before any instance is destroyed.
+        // The document still owns the callback context until release returns.
         unsafe { (self.api.release)(self.ptr) }
     }
 }

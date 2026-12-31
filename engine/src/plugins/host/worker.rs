@@ -363,6 +363,7 @@ enum CaptureFault {
 #[cfg(test)]
 struct Fixture {
     info: Info,
+    document: Option<FixtureDocument>,
     placement: Frame<(u32, velto_protocol::editor_surface::EditorSurface)>,
     lose_surface: bool,
     live: Snapshot,
@@ -374,6 +375,13 @@ struct Fixture {
     stale_controller: bool,
     slow_editor: bool,
     reject_next_open: bool,
+}
+
+#[cfg(test)]
+struct FixtureDocument {
+    _reader: std::sync::Arc<crate::audio::media::ara::Reader>,
+    archive: Vec<u8>,
+    refuse_once: bool,
 }
 
 #[cfg(test)]
@@ -403,12 +411,45 @@ impl Rack {
     pub(super) fn new(
         devices: &[Device],
         states: Vec<Option<Snapshot>>,
-        _: u32,
+        rate: u32,
         offline: bool,
     ) -> Result<Self, String> {
-        if devices
-            .iter()
-            .any(|d| !matches!(d.path.as_str(), "fixture" | "fixture-instrument"))
+        Self::start(devices, states, rate, offline, None)
+    }
+
+    pub(super) fn start(
+        devices: &[Device],
+        states: Vec<Option<Snapshot>>,
+        _: u32,
+        offline: bool,
+        opened: Option<super::ara::Opened>,
+    ) -> Result<Self, String> {
+        let mut document = if let Some(opened) = opened {
+            let [device] = devices else {
+                return Err("Expected one silent ARA fixture.".into());
+            };
+            if device.path != "fixture-ara" || device.format != PluginFormat::Vst3 {
+                return Err("The fixture does not implement ARA roles.".into());
+            }
+            let p = opened.clip.playback;
+            let mut frame = [f32::NAN; 2];
+            opened
+                .reader
+                .read(p.start_frame, 1, &mut frame[..p.channels as usize])?;
+            Some(FixtureDocument {
+                _reader: opened.reader,
+                archive: opened
+                    .archive
+                    .unwrap_or_else(|| b"silent document".to_vec()),
+                refuse_once: false,
+            })
+        } else {
+            None
+        };
+        if document.is_none()
+            && devices
+                .iter()
+                .any(|d| !matches!(d.path.as_str(), "fixture" | "fixture-instrument"))
         {
             return Err("Only silent fixtures are supported".into());
         }
@@ -417,6 +458,7 @@ impl Rack {
                 .into_iter()
                 .zip(devices)
                 .map(|(state, device)| Fixture {
+                    document: document.take(),
                     placement: Frame::default(),
                     lose_surface: false,
                     info: Info {
@@ -478,6 +520,18 @@ impl Rack {
                 .collect(),
         ))
     }
+    pub(super) fn has_document(&self) -> bool {
+        matches!(self.0.as_slice(), [fixture] if fixture.document.is_some())
+    }
+
+    pub(super) fn archive(&mut self) -> Result<Vec<u8>, String> {
+        let document = self.0[0].document.as_mut().ok_or("Missing ARA fixture.")?;
+        if std::mem::take(&mut document.refuse_once) {
+            return Err("Fixture archive unavailable.".into());
+        }
+        Ok(document.archive.clone())
+    }
+
     pub(super) fn inspect(&mut self) -> Result<Vec<Info>, String> {
         if self
             .0
@@ -532,6 +586,9 @@ impl Rack {
             return true;
         }
         match action {
+            "fail_archive" if f.document.is_some() => {
+                f.document.as_mut().unwrap().refuse_once = true;
+            }
             "slow_editor" => f.slow_editor = true,
             "close" | "dismiss" => {
                 f.placement = Frame::default();

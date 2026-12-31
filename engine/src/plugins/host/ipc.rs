@@ -25,6 +25,7 @@ const LOAD: Duration = crate::model::plugins::PLUGIN_LOAD_TIMEOUT;
 const DEADLINE: Duration = Duration::from_secs(2);
 const PING: Duration = Duration::from_millis(100);
 
+mod ara;
 mod idle;
 
 #[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Debug)]
@@ -39,11 +40,15 @@ struct Token {
 #[derive(Serialize, Deserialize)]
 enum Call {
     Start {
+        mode: ara::Mode,
         initial: Vec<Option<Checkpoint>>,
         mapping_bytes: u32,
         rate: u32,
         offline: bool,
         devices: Vec<Device>,
+    },
+    Archive {
+        checkpoint: bool,
     },
     Idle(Option<Bindings>),
     PrepareRelease {
@@ -82,6 +87,8 @@ enum Call {
 
 #[derive(Serialize, Deserialize)]
 struct Response {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ara: Option<ara::Reply>,
     #[serde(skip_serializing_if = "Option::is_none")]
     capture_error: Option<(usize, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -399,19 +406,25 @@ fn transfer(
             return Err(io::Error::other("Missing fixture banner"));
         }
     }
+    let mut document = false;
     for (token, call) in incoming {
         *pending = token;
         write_frame(&mut w, &(&*pending, &call))?;
         if let Call::Start {
-            devices, initial, ..
+            devices,
+            initial,
+            mode,
+            ..
         } = &call
         {
+            document = matches!(mode, ara::Mode::Ara(_));
             for device in devices {
                 if let Some(reference) = &device.state {
                     write_snapshot(&mut w, &reference.load(&store)?)?;
                 }
             }
             write_initial(&mut w, initial.iter().flatten())?;
+            mode.write_archive(&mut w)?;
         } else if let Call::Restore {
             after: Some(reference),
             ..
@@ -434,7 +447,14 @@ fn transfer(
         if response.0 != *pending {
             return Err(io::Error::other("Unexpected plugin response token"));
         }
-        if let Ok(reply) = &response.1 {
+        if let Ok(reply) = &mut response.1 {
+            ara::read_reply(&mut r, &call, reply)?;
+            if document
+                && reply.gesture.is_some()
+                && !matches!(call, Call::Archive { checkpoint: true })
+            {
+                return Err(io::Error::other("Unpaired ARA companion state."));
+            }
             if let Some((index, reason)) = &reply.capture_error {
                 let valid = match &call {
                     Call::Capture(i) | Call::CheckEditor { index: i, .. } => {
@@ -523,6 +543,27 @@ impl Worker {
         offline: bool,
         initial: Vec<Option<Checkpoint>>,
     ) -> Result<Self, String> {
+        let (mut worker, mapping_bytes) = Self::spawn(generation, devices, store, offline)?;
+        worker.send(
+            Call::Start {
+                mode: ara::Mode::Rack,
+                initial,
+                mapping_bytes,
+                rate,
+                offline,
+                devices: devices.to_vec(),
+            },
+            LOAD,
+        )?;
+        Ok(worker)
+    }
+
+    fn spawn(
+        generation: u64,
+        devices: &[Device],
+        store: Store,
+        offline: bool,
+    ) -> Result<(Self, u32), String> {
         let scope = format!("{:032x}", rand::random::<u128>());
         let layout = transport_layout(devices)?;
         let map = Mapping::open(&scope, true, layout)?;
@@ -553,7 +594,7 @@ impl Worker {
         let output = child.stdout.take().unwrap();
         let (tx, incoming) = mpsc::sync_channel(1);
         let (outgoing, rx) = mpsc::channel();
-        let mut worker = Self {
+        let worker = Self {
             child,
             tx,
             rx,
@@ -590,17 +631,7 @@ impl Worker {
                 }
             })
             .map_err(|e| e.to_string())?;
-        worker.send(
-            Call::Start {
-                initial,
-                mapping_bytes: layout.bytes(),
-                rate,
-                offline,
-                devices: devices.to_vec(),
-            },
-            LOAD,
-        )?;
-        Ok(worker)
+        Ok((worker, layout.bytes()))
     }
 
     fn send(&mut self, call: Call, timeout: Duration) -> Result<(), String> {
@@ -648,6 +679,7 @@ impl Worker {
             return Err("Expired or stale plugin reply".into());
         }
         let Response {
+            ara,
             capture_error,
             editor_error,
             release_error: _,
@@ -657,6 +689,9 @@ impl Worker {
             accepted,
             gesture,
         } = result?;
+        if ara.is_some() {
+            return Err("Unsolicited ARA control reply.".into());
+        }
         // Derive the target from the outstanding request, never from worker text.
         if let Some(detail) = editor_error {
             let Some(index) = self.editor_call.take() else {
@@ -1179,6 +1214,7 @@ fn serve() -> io::Result<()> {
     }
     let (mut token, start): (Token, Call) = read_frame(&mut input)?;
     let Call::Start {
+        mut mode,
         mut initial,
         mapping_bytes,
         rate,
@@ -1215,25 +1251,37 @@ fn serve() -> io::Result<()> {
     let overlap = !offline && initial.is_empty() && devices.iter().any(|d| d.state.is_some());
     let (states, binaries) = prepare_startup(
         overlap,
-        || read_startup(&mut input, &devices, &mut initial),
+        || {
+            let states = read_startup(&mut input, &devices, &mut initial)?;
+            mode.read_archive(&mut input)?;
+            Ok(states)
+        },
         #[cfg(not(test))]
         || super::worker::Rack::verify(&devices),
         #[cfg(test)]
         || Ok(()),
     )?;
-    let loaded = binaries.and_then(|verified| {
+    let loaded: Result<_, String> = binaries.and_then(|verified| {
+        let opened = mode.open(&devices, &initial, token.generation, rate)?;
+        let requested = opened.is_some();
         #[cfg(test)]
         let () = verified;
-        super::worker::Rack::new(
+        let rack = super::worker::Rack::start(
             &devices,
             states,
             rate,
             offline,
             #[cfg(not(test))]
             verified,
-        )
+            opened,
+        )?;
+        let bound = rack.has_document();
+        if requested != bound {
+            return Err("ARA companion binding was not confirmed.".into());
+        }
+        Ok((rack, bound))
     });
-    let mut rack = match loaded {
+    let (mut rack, is_ara) = match loaded {
         Ok(r) => r,
         Err(e) => return write_frame(&mut output, &(token, Reply::Err(e))),
     };
@@ -1336,6 +1384,8 @@ fn serve() -> io::Result<()> {
             let mut release = None::<(Vec<_>, bool)>;
             let mut capture: Option<(usize, SaveMode)> = None;
             let mut mapping: Option<super::mapped::Request> = None;
+            let mut document = is_ara.then_some(ara::Reply::Bound);
+            let mut checkpoint_edit = None;
             loop {
                 let mut prepared = None;
                 let inspected = exclusive
@@ -1353,7 +1403,7 @@ fn serve() -> io::Result<()> {
                             info.initial.clone_from(&binding.initial);
                         }
                     }
-                    let mut gesture = None;
+                    let mut gesture = checkpoint_edit.take();
                     let mut capture_error = None;
                     let mut mapped = None;
                     let mut release_error = None;
@@ -1405,6 +1455,12 @@ fn serve() -> io::Result<()> {
                                 continue;
                             }
                             match binding.gesture(&mut rack, index, None) {
+                                CaptureResult::Changed(g) if is_ara => {
+                                    // Drain the native notification without advancing the
+                                    // saved preimage. A document and its companion state
+                                    // are published only by an explicit paired checkpoint.
+                                    binding.finish_capture(&g, false)?;
+                                }
                                 CaptureResult::Changed(g) => gesture = Some(g),
                                 CaptureResult::Unreadable(e) => {
                                     capture_error = Some((index, e));
@@ -1431,6 +1487,7 @@ fn serve() -> io::Result<()> {
                         }
                     }
                     Ok(Response {
+                        ara: document.take(),
                         capture_error,
                         editor_error: editor_error.take(),
                         release_error,
@@ -1447,6 +1504,14 @@ fn serve() -> io::Result<()> {
                         .as_ref()
                         .is_ok_and(|r| r.infos.first().is_some_and(Info::open_instrument));
                 write_frame(&mut output, &(&token, &reply))?;
+                if let Ok(Response {
+                    ara: Some(ara::Reply::Saved { bytes, .. }),
+                    ..
+                }) = &reply
+                {
+                    output.write_all(bytes)?;
+                    output.flush()?;
+                }
                 if token.seq == 0
                     && !offline
                     && let Ok(first) = &reply
@@ -1465,6 +1530,8 @@ fn serve() -> io::Result<()> {
                 if reply.is_err() {
                     return Ok(());
                 }
+                // Do not retain the document and companion payloads while idle.
+                drop(reply);
                 token.seq += 1;
                 let ((request, call), state) = loop {
                     // A clean vote freezes processing and window dispatch until
@@ -1519,8 +1586,28 @@ fn serve() -> io::Result<()> {
                         .unwrap_or_else(|| processing_error(&devices, index));
                     return write_frame(&mut output, &(token, Reply::Err(error)));
                 }
+                ara::check_call(is_ara, offline, &call)?;
                 observe = !offline && matches!(call, Call::Idle(_) | Call::Editor { .. });
                 accepted = match call {
+                    Call::Archive { checkpoint } => {
+                        let result = {
+                            let _guard = exclusive
+                                .lock()
+                                .map_err(|_| io::Error::other("Plugin processor failed"))?;
+                            ara::capture(&mut rack, &mut bindings[0], checkpoint)
+                        };
+                        // Inspect again on the next pass before returning even
+                        // a recoverable refusal. A sticky fault retires the rack.
+                        let accepted = result.is_ok();
+                        document = Some(match result {
+                            Ok((bytes, edit)) => {
+                                checkpoint_edit = edit;
+                                ara::Reply::saved(bytes)
+                            }
+                            Err(reason) => ara::Reply::Refused(reason),
+                        });
+                        accepted
+                    }
                     Call::PrepareRelease { expected, hold } => {
                         release = Some((expected, hold));
                         false
