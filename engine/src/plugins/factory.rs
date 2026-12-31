@@ -253,3 +253,16 @@ fn extended_metadata_must_match_the_processor_and_identify_one_role() {
     info.sub_categories.fill(b'x');
     assert_eq!(info.role(&[1; 16]), PluginRole::Unknown);
 }
+
+#[test]
+fn vst3_native_class_ids_match_the_sdk_and_moduleinfo_spelling() {
+    #[cfg(windows)]
+    let bytes = [
+        0x33, 0x22, 0x11, 0, 0x55, 0x44, 0x77, 0x66, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+    ];
+    #[cfg(target_os = "macos")]
+    let bytes = [
+        0, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+    ];
+    assert_eq!(cid(bytes), "00112233445566778899AABBCCDDEEFF");
+}

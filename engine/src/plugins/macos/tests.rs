@@ -180,6 +180,8 @@ fn macos_thin_and_universal_images_require_a_bounded_native_slice() {
         (16, u32::MAX),
         (20, u32::MAX),
         (36, 0),
+        (64, 511),
+        (96, 1),
         (112, 2),
         (136, u32::MAX),
     ] {
@@ -223,6 +225,13 @@ fn macos_vst2_loader_uses_only_the_verified_direct_export() {
     bytes[288 + first + 5 + 1] = 16; // EXPORT_SYMBOL_FLAGS_STUB_AND_RESOLVER
     fs::write(&file, &bytes).unwrap();
     assert!(open_binary(&path).is_err());
+    bytes[288 + first + 1] = 0;
+    for (low, high) in [(0x84, 0), (0x81, 2)] {
+        // Reject executable header bytes and unaligned arm64 addresses.
+        bytes[288 + first + 2..288 + first + 4].copy_from_slice(&[low, high]);
+        fs::write(&file, &bytes).unwrap();
+        assert!(open_binary(&path).is_err());
+    }
 }
 
 #[test]
@@ -332,4 +341,46 @@ fn macos_approval_is_per_module_even_with_identical_executables() {
         manager.catalog.error.as_deref(),
         Some("Local permission was not granted")
     );
+}
+
+#[test]
+fn macos_universal_selects_only_a_unique_nonoverlapping_arm64_slice() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap().join("Synth.vst");
+    let file = bundle(&path);
+    let mut bytes = vec![0u8; 8192];
+    for (at, value) in [
+        (0, 0xcafe_babeu32),
+        (4, 2),
+        (8, 0x0100_0007),
+        (12, 3),
+        (16, 4096),
+        (20, 512),
+        (24, 12),
+        (28, 0x0100_000c),
+        (36, 8192),
+        (40, 512),
+        (44, 12),
+    ] {
+        bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
+    }
+    let mut intel = thin(&[b"VSTPluginMain"]);
+    intel[4] = 7;
+    intel[8] = 3;
+    bytes[4096..4608].copy_from_slice(&intel);
+    bytes.extend_from_slice(&thin(&[b"main_macho"]));
+    fs::write(&file, &bytes).unwrap();
+    assert_eq!(
+        open_binary(&path).unwrap().1.vst2_entry,
+        Some(c"main_macho")
+    );
+    for (at, value) in [(36, 4096u32), (36, 8191), (28, 0x0100_0007)] {
+        let mut invalid = bytes.clone();
+        invalid[at..at + 4].copy_from_slice(&value.to_be_bytes());
+        fs::write(&file, invalid).unwrap();
+        assert!(open_binary(&path).is_err());
+    }
+    bytes.copy_within(28..36, 8);
+    fs::write(&file, bytes).unwrap();
+    assert!(open_binary(&path).is_err());
 }

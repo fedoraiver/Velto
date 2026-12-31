@@ -129,24 +129,49 @@ impl Image {
                 0x19 if size >= 72 => {
                     // LC_SEGMENT_64
                     let address = wide(cmd, 24);
+                    let vm_size = wide(cmd, 32);
                     let offset = wide(cmd, 40);
                     let length = wide(cmd, 48);
-                    if offset
-                        .checked_add(length)
-                        .is_none_or(|end| end > image.end - image.start)
+                    let sections = u64::from(word(cmd, 64));
+                    if 72 + 80 * sections != size as u64
+                        || length > vm_size
+                        || offset
+                            .checked_add(length)
+                            .is_none_or(|end| end > image.end - image.start)
                     {
                         return Err(invalid());
                     }
-                    if offset == 0 && length > 0 {
-                        base = Some(address);
+                    let header_end = 32 + bytes.len() as u64;
+                    if offset == 0
+                        && length > 0
+                        && (length < header_end || base.replace(address).is_some())
+                    {
+                        return Err(invalid());
                     }
-                    if word(cmd, 60) & 4 != 0 {
-                        code.push(address..address.checked_add(length).ok_or_else(invalid)?);
+                    if word(cmd, 60) & 4 != 0 && length > 0 {
+                        // Even in an executable __TEXT segment the load
+                        // commands cannot be used as a function entry.
+                        let start = address
+                            .checked_add(header_end.saturating_sub(offset))
+                            .ok_or_else(invalid)?;
+                        let end = address.checked_add(length).ok_or_else(invalid)?;
+                        if start < end {
+                            code.push(start..end);
+                        }
                     }
                 }
-                0x8000_0033 if size == 16 => exports = Some((word(cmd, 8), word(cmd, 12))),
-                0x22 | 0x8000_0022 if size == 48 => exports = Some((word(cmd, 40), word(cmd, 44))),
-                0x19 | 0x8000_0033 | 0x22 | 0x8000_0022 => return Err(invalid()),
+                0x8000_0033 | 0x22 | 0x8000_0022 => {
+                    let at = match (word(cmd, 0), size) {
+                        (0x8000_0033, 16) => 8,
+                        (0x22 | 0x8000_0022, 48) => 40,
+                        _ => return Err(invalid()),
+                    };
+                    let region = (word(cmd, at), word(cmd, at + 4));
+                    if region.1 > 0 && exports.replace(region).is_some_and(|old| old != region) {
+                        return Err(invalid());
+                    }
+                }
+                0x19 => return Err(invalid()),
                 _ => {}
             }
         }
@@ -195,7 +220,8 @@ impl Image {
                 // absolute symbols, thread-local data and resolver stubs.
                 return leb(&mut terminal) == Some(0)
                     && leb(&mut terminal).is_some_and(|address| {
-                        address != 0 && self.code.iter().any(|range| range.contains(&address))
+                        address.is_multiple_of(4)
+                            && self.code.iter().any(|range| range.contains(&address))
                     })
                     && terminal.is_empty();
             }
