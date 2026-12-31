@@ -1,5 +1,6 @@
 //! Each explicit load owns an immutable source. Short plans retain sparse
 //! premixed runs. Longer plans publish a bounded window of the same runs.
+pub(crate) mod ara;
 mod decode;
 mod peaks;
 mod process;
@@ -93,6 +94,8 @@ impl<'a> Requirements<'a> {
 pub(crate) struct Loaded {
     pub fingerprint: String,
     pub native: Source,
+    // Resident decoding duplicates mono into both mixer channels.
+    channels: usize,
     declared: Source,
     generated: bool,
     samples: Samples,
@@ -127,6 +130,7 @@ impl Loaded {
             fingerprint,
             generated,
             layout.rate(),
+            layout.channels(),
             layout.frames,
             Samples::Resident(frames),
         )
@@ -141,6 +145,7 @@ impl Loaded {
             fingerprint,
             false,
             layout.rate(),
+            layout.channels(),
             layout.frames,
             Samples::Paged { pages, layout },
         )
@@ -151,6 +156,7 @@ impl Loaded {
         fingerprint: String,
         generated: bool,
         rate: u32,
+        channels: usize,
         frames: usize,
         samples: Samples,
     ) -> Result<Arc<Self>, String> {
@@ -161,6 +167,7 @@ impl Loaded {
         let mut loaded = Self {
             fingerprint,
             native,
+            channels,
             declared: source,
             generated,
             overview: Default::default(),
@@ -187,6 +194,7 @@ impl Loaded {
         Arc::new(Self {
             fingerprint: String::new(),
             native: source.clone(),
+            channels: 0,
             declared: source,
             generated,
             samples: Samples::Resident(Vec::new()),

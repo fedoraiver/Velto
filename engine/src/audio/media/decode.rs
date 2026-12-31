@@ -195,6 +195,10 @@ impl Layout {
         self.format.rate
     }
 
+    pub(super) fn channels(&self) -> usize {
+        self.format.channels
+    }
+
     pub(super) fn stride(&self) -> usize {
         self.format.channels * usize::from(self.format.bits / 8)
     }
