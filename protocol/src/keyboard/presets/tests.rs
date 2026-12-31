@@ -8,7 +8,10 @@ fn close_last_floating_window_is_a_single_reserved_press_in_all_factory_maps() {
     let mut maps = Presets::default();
     assert_eq!(builtins().len(), 9);
     for preset in builtins() {
-        let mut keys = maps.switch(&preset.id, false).unwrap();
+        // Switching can retain layer shortcuts from the previous layout.
+        // Reset must restore the effective defaults including those shortcuts.
+        let defaults = maps.switch(&preset.id, false).unwrap();
+        let mut keys = defaults.clone();
         let mut matched = keys
             .iter_mut()
             .filter(|b| b.key == "escape" || b.command == action.id());
@@ -29,7 +32,7 @@ fn close_last_floating_window_is_a_single_reserved_press_in_all_factory_maps() {
         assert_eq!(reload(&maps).current().unwrap(), keys);
         maps.capture(&vec![]).unwrap();
         assert!(reload(&maps).current().unwrap().is_empty());
-        assert_eq!(maps.reset(None).unwrap(), preset.keys);
+        assert_eq!(maps.reset(None).unwrap(), defaults);
     }
 }
 

@@ -327,8 +327,8 @@ fn stereo_bus_metadata_rejects_old_or_mismatched_transport() {
     let devices = std::slice::from_ref(&fx);
     let bytes = transport_layout(devices).unwrap().bytes();
     assert_ne!(bytes, base);
-    assert!(check_transport(19, bytes, devices).is_ok());
-    assert!(check_transport(18, bytes, devices).is_err());
+    assert!(check_transport(VERSION, bytes, devices).is_ok());
+    assert!(check_transport(VERSION - 1, bytes, devices).is_err());
     for wrong in [base, bytes - 1, bytes + 1, u32::MAX] {
         assert!(check_transport(VERSION, wrong, devices).is_err());
     }
