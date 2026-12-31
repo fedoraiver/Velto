@@ -95,6 +95,8 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 受管桌面正常关闭且最后一位参与者断开后，Velto 会[检查会话](collaboration.zh.md)，确认安全便释放该工程的插件宿主和引擎。其他工程和 Manager 仍可使用。独立引擎的直连方式沿用原有生命周期。
 
+关闭前，受管桌面可用 `check_plugin_exit` 和当前 `revision` 检查是否有插件阻止退出。`other_clients` 为真时会话继续运行。`blocker` 非空时，请保留窗口，按[插件宿主指南](plugin-host.zh.md)核实状态。检查不会停止宿主或写入工程。
+
 ## 本机设置
 
 在**设置 → 音频设备**中选择输入、输出、采样率、缓冲大小和通道。引擎启动的桌面可以直接准备输入、监听和[录音或切入录音](devices.zh.md)，无需启动参数。准备输入和录音均由你手动发起，系统的麦克风权限仍然生效。要向其他本机客户端开放输入，请用 `-AllowAudioInput` 或 `--allow-audio-input`。如还要开放录音，请改用 `-AllowAudioRecording` 或 `--allow-audio-recording`。
@@ -122,7 +124,7 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 可在 `capabilities.time_snap` 中查看模式和上下文字段。具有 `ui.read` 权限的脚本可读取 `ctx.ui.grid`、`ctx.ui.snap_mode`、`ctx.ui.snap`（当前面板的时间吸附是否生效）和 `ctx.ui.snap_bypassed`（是否临时绕过吸附）。这些字段也能用于 `when` 条件，例如 `snap && snap_mode == relative`。客户端可调用 `get_context` 并传入 `fields: ["ui"]`。没有可用窗口时，界面上下文可能为 null。
 
-在**设置 → 输入 → 鼠标**中分别配置**拖动音符**和**拖动片段**。对应字段是 `desktop.gestures.note_drag` 和 `desktop.gestures.clip_drag`。**显示起始位置**（`show_start`，默认 `true`）勾勒原位轮廓并显示起始拍位。**显示辅助线**（`show_guides`，默认 `false`）标出目标起点和终点，并显示两个拍位。音符的拍位从片段开头算起，片段的拍位从工程开头算起。这些设置只影响拖动预览。
+在**设置 → 键盘与鼠标 → 鼠标**中分别配置**拖动音符**和**拖动片段**。对应字段是 `desktop.gestures.note_drag` 和 `desktop.gestures.clip_drag`。**显示起始位置**（`show_start`，默认 `true`）勾勒原位轮廓并显示起始拍位。**显示辅助线**（`show_guides`，默认 `false`）标出目标起点和终点，并显示两个拍位。音符的拍位从片段开头算起，片段的拍位从工程开头算起。这些设置只影响拖动预览。
 
 有序列表 `desktop.mouse_bindings` 与键盘绑定共用 `key`、`command`、`when`、`enabled`、`priority` 和可选的 `args` 字段。例如，`{"key":"alt+double_left","command":"clip.open_piano","when":"mouseTarget == midi_clip && tool == select"}` 要求使用选择工具，按住 Alt 双击 MIDI 片段。冲突规则见[鼠标动作](studio.zh.md)，目标名称见[出厂绑定](../assets/mouse.json)。缺少列表时，Velto 会解析当前鼠标预设。只有没有保存过配置时才使用默认值。显式写入 `[]` 后，重启仍为空。
 
@@ -448,7 +450,7 @@ $revision = (& $velto get | ConvertFrom-Json).result.revision
 
 ### 点拍测速
 
-点击播放控制栏的**点拍**可打开**点拍测速**浮窗或将它置于前台，这次点击不计拍。在浮窗内，每个四分音符按一次大号**点拍**按钮。按默认快捷键 **T** 或点击自行添加到工具栏的**点拍测速**动作，都会打开浮窗并立即计一次拍。可在**设置 → 输入 → 键盘与层**中重新绑定 `velto.tap_tempo`。
+点击播放控制栏的**点拍**可打开**点拍测速**浮窗或将它置于前台，这次点击不计拍。在浮窗内，每个四分音符按一次大号**点拍**按钮。按默认快捷键 **T** 或点击自行添加到工具栏的**点拍测速**动作，都会打开浮窗并立即计一次拍。可在**设置 → 键盘与鼠标 → 键盘与层**中重新绑定 `velto.tap_tempo`。
 
 点两次即可看到估算值。以 500 毫秒的间隔连续点五次，结果为 120 BPM。**重新点拍**可清空估算值。关闭浮窗会丢弃尚未应用的点拍记录。点击**应用**设置初始速度，只有速度改变时才会增加一步工程撤销记录。
 
@@ -836,7 +838,7 @@ $preview.result.source
 
 1. 崩溃后，用同一份设置文件打开任意工程。即使工程有语法错误，也能使用**文件 → 从备份恢复**。根据文件名、备份时间和版本号选择一份备份，输入尚未使用的路径（如 `recovered.veltopack`），点击**保存恢复副本**。需要使用时再单独打开副本。恢复会保留当前工程、源码草稿、选区和撤销历史。
 2. 调用 API 时，使用 `list_backups` 返回的备份 `id` 和 `get` 返回的**当前会话版本号**。备份中的版本号用来识别保存的版本。相对路径从当前工程目录算起。请选择备份库以外的已有目录。引擎会拒绝原件路径、已存在的文件、上级目录跳转、链接和文件流。版本过期时返回 `conflict`。源码损坏或资源丢失、损坏时不会发布副本。
-3. 在**设置 → 常规 → 自动备份**中调整间隔与保留份数，点击**应用备份设置**保存。等效的 `set_settings` 参数为 `{"backups":{"enabled":true,"interval_seconds":300,"keep":10}}`。省略的字段采用这些默认值。间隔范围为 1–86400 秒，份数范围为 1–100。关闭自动备份后，已有备份仍可使用。
+3. 在**设置 → 备份与历史 → 自动备份**中调整间隔与保留份数，点击**应用备份设置**保存。等效的 `set_settings` 参数为 `{"backups":{"enabled":true,"interval_seconds":300,"keep":10}}`。省略的字段采用这些默认值。间隔范围为 1–86400 秒，份数范围为 1–100。关闭自动备份后，已有备份仍可使用。
 
 打开工程时，引擎会安排备份首个已保存的有效版本。之后若有改动，间隔到期时备份最新版本。即使工程正文未变，资源池中的闲置版本或保护标记等变化也会触发备份。连续快速编辑产生的中间版本可能没有快照。备份不包含未保存的草稿、会话状态和信任决定。工程或设置文件无效时暂停新增快照。备份失败后，可查看 `get`、`sync` 或 `list_backups` 中的 `backup_error`。引擎会重试，且不会增加撤销步骤。
 
@@ -981,8 +983,8 @@ MCP 桥接程序通过标准输入输出逐行收发 JSON-RPC 消息。工具请
 ## 当前限制
 
 - **音频**默认使用内置合成器。使用 [Windows x64 宿主](plugin-host.zh.md)（内置 VST2 和 CLAP，VST3 需可选桥接库）时，可在**检查器 → 插件设备**中对已放置的设备选择**启动插件链…**或**单独启动…**。经验证的桌面启动或重启本机插件时不弹出 Velto 确认框。其他 GUI 和 CLI 的启动请求需本机确认。请将已加载的素材与宿主乐器分轨放置。播放、内部轨道的现场演奏和监听会按需打开所选输出设备。可通过 `status.devices` 和 `status.audio_error` 查看流的详情和错误。
-- **[MIDI 端口](midi-ports.zh.md)。** 在**设置 → MIDI 端口**中刷新并连接所需端口。要为其他客户端共享指定端口，可在启动时使用 `-MidiPorts`。公开命令为 `list_midi_ports`、`connect_midi_port`、`read_midi_events` 和 `disconnect_midi_port`。
-- **[MIDI 学习](midi-ports.zh.md)**位于**设置 → MIDI 端口**，可将音符和 CC 映射到动作，也可将 CC 映射到轨道增益和声像。使用 `get_settings` 和 `set_settings` 读取和替换 `desktop.midi_bindings`。映射不会授予设备访问权限。
+- **[MIDI 端口](midi-ports.zh.md)。** 在**设置 → MIDI 端口与学习**中刷新并连接所需端口。要为其他客户端共享指定端口，可在启动时使用 `-MidiPorts`。公开命令为 `list_midi_ports`、`connect_midi_port`、`read_midi_events` 和 `disconnect_midi_port`。
+- **[MIDI 学习](midi-ports.zh.md)**位于**设置 → MIDI 端口与学习**，可将音符和 CC 映射到动作，也可将 CC 映射到轨道增益和声像。使用 `get_settings` 和 `set_settings` 读取和替换 `desktop.midi_bindings`。映射不会授予设备访问权限。
 - **工程大小**上限为单文件 4 MiB，单行 16 KiB。工程最多包含 1,024 条轨道、20,000 个片段。音型中的源音符和编排展开后的音符各自最多 100,000 个。
 - **持久化**涵盖工程原文、引用的资源、自动备份和本机设置。会话状态保存在内存中。如上文所述，外部写入仍可能与最终的文件替换发生冲突。
 

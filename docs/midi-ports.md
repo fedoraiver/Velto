@@ -8,9 +8,9 @@ Velto can route live input from a controller or a [keyboard layer](keyboard.md) 
 
 With no saved inputs and no input connected, the desktop connects automatically only if it recognizes exactly one performance input by name, such as `KL Essential 61 mk3 MIDI` or `USB MIDI Keyboard`. Select a track and play. Each note goes to the track selected at key-down. Changing the selection leaves queued notes and their releases on the original track.
 
-1. Check **Settings → MIDI ports**. If needed, click **Refresh**. For notes, choose the keyboard's MIDI input. The same device may also list a control surface or DIN input. If input names match, use the ID suffix to connect manually each time.
+1. Check **Settings → MIDI ports and Learn**. If needed, click **Refresh**. For notes, choose the keyboard's MIDI input. The same device may also list a control surface or DIN input. If input names match, use the ID suffix to connect manually each time.
 2. New inputs default to **Selected track**. Clear it to use a fixed track instead. You can check multiple tracks and outputs. Connect each output first and avoid targeting the same track twice. To monitor without forwarding, explicitly clear every destination, including **Selected track**. Click **Connect** or, for an open input, **Apply routes**. Changing routes releases the old input and opens a fresh stream.
-3. For computer keys, open **Settings → Input**, choose a layer and expand **Layer settings → Route to tracks and MIDI outputs**. Layer destinations are desktop preferences. Reconnect saved outputs each session.
+3. For computer keys, open **Settings → Keyboard & Mouse**, choose a layer and expand **Layer settings → Route to tracks and MIDI outputs**. Layer destinations are desktop preferences. Reconnect saved outputs each session.
 
 Monitoring and output-only routes do not open audio. A note targeting an internal track can open the audio device. There is no arrangement playback to MIDI ports. Connections, routes and incoming events leave project text, revision and undo history unchanged.
 
@@ -73,7 +73,7 @@ Each event includes `sequence`, `port`, `stream`, `timestamp_us`, `channel`, `ac
 
 ## Learn a controller
 
-1. Check the connected input in **Settings → MIDI ports**. For control only, clear every destination and click **Apply routes** or **Connect**. Opening Settings pauses mappings. Normal input routes keep forwarding notes and controllers, including during learning.
+1. Check the connected input in **Settings → MIDI ports and Learn**. For control only, clear every destination and click **Apply routes** or **Connect**. Opening Settings pauses mappings. Normal input routes keep forwarding notes and controllers, including during learning.
 2. Click **Learn control**. Wait for the prompt and press a key or move a knob. Velto captures the first new Note On or CC on a connected input. Check the device, channel (1–16) and note (0–127) or CC (0–119).
 3. Choose an action and its arguments, or choose a **Track parameter** for a CC. Optionally select an active [keyboard layer](keyboard.md) and enter a [condition](studio.md). Click **Apply mapping** and close Settings.
 4. Return here to uncheck **Enabled**, **Edit** a target, **Relearn** the source while editing, or **Remove** the row. Canceling a draft leaves the saved mapping alone. Mappings survive restarts in local settings and use the port ID. If the ID changes, relearn the source even if the input reconnects by name.

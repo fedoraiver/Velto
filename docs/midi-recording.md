@@ -4,7 +4,7 @@ English | [中文](midi-recording.zh.md)
 
 ## Record from the desktop
 
-Check **Settings → MIDI ports** for your controller. The desktop launched and verified by the engine [discovers and reconnects inputs](midi-ports.md) without startup flags. If your input is still disconnected, check its ID and routes, then click **Connect**. Connecting an input never starts or resumes a take. You can record the computer keyboard without a MIDI port.
+Check **Settings → MIDI ports and Learn** for your controller. The desktop launched and verified by the engine [discovers and reconnects inputs](midi-ports.md) without startup flags. If your input is still disconnected, check its ID and routes, then click **Connect**. Connecting an input never starts or resumes a take. You can record the computer keyboard without a MIDI port.
 
 1. Select a clip and open **Record MIDI** in the status bar. Check the track, clip and zero-based start beat. The start follows the playhead inside the selected clip. Otherwise it uses the clip start. This independent clock is the default.
 2. Arm one placement per track at that beat. For the internal [keyboard](guide.md), only messages routed to armed tracks are saved. Alternatively, pick one connected MIDI input to capture its messages before routing on every armed track. Selecting a different track while playing leaves the recording destinations unchanged. For silent capture, clear all input destinations, including **Selected track**, and click **Apply routes** before starting.

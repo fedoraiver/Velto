@@ -4,9 +4,11 @@ English | [中文](keymaps.zh.md)
 
 Choose one preset for the keyboard and mouse together or mix two presets. The engine saves the effective lists in `desktop.keys` and `desktop.mouse_bindings` for dispatch and hints. It keeps both selections, the library and each preset’s local edits in `desktop.keymaps`. Switching preserves [named layers](keyboard.md), extension preferences, project revision and undo history.
 
+Velto and all eight built-in presets bind `velto.close_last_floating_window` to a single `escape` by default. Rebinding or clearing the command preserves cancellation and performance safety. Only this action accepts bare Esc.
+
 ## Choose and edit a desktop preset
 
-Open **Settings → Input**. Check which preset is active for each input. Preview Velto or a DAW layout and compare additions, removals and possible conflicts before applying it. Choose both inputs, keyboard only or mouse only. To keep your current shortcuts while trying different piano roll gestures, switch only the mouse. Different `when` conditions can intentionally share a key or gesture.
+Open **Settings → Keyboard & Mouse**. Check which preset is active for each input. Preview Velto or a DAW layout and compare additions, removals and possible conflicts before applying it. Choose both inputs, keyboard only or mouse only. To keep your current shortcuts while trying different piano roll gestures, switch only the mouse. Different `when` conditions can intentionally share a key or gesture.
 
 - [FL Studio, Cubase and Ableton Live](keymaps/k02.md) include contextual switches and split commands.
 - [REAPER, Studio One and Pro Tools](keymaps/k03.md) use Windows layouts.
@@ -34,7 +36,7 @@ Check the binding's `command` to see what a key does. A custom Ctrl+Shift+S boun
 
 ## Zoom and pan
 
-In **Settings → Input → Keyboard & Layers**, edit zoom keys for the active preset. In Velto, **Ctrl+Plus** or **Ctrl+Equals** zooms in, with or without Shift. **Ctrl+Minus** zooms out, **Ctrl+0** resets zoom and **F** fits the content. Each alternative has its own binding. DAW presets keep their own keys and conditions. For example, Ctrl+= toggles Mixer in Pro Tools.
+In **Settings → Keyboard & Mouse → Keyboard & Layers**, edit zoom keys for the active preset. In Velto, **Ctrl+Plus** or **Ctrl+Equals** zooms in, with or without Shift. **Ctrl+Minus** zooms out, **Ctrl+0** resets zoom and **F** fits the content. Each alternative has its own binding. DAW presets keep their own keys and conditions. For example, Ctrl+= toggles Mixer in Pro Tools.
 
 Keyboard zoom targets the focused view. In Arrangement, Piano roll, Steps and the standalone Curves panel, `velto.zoom_in` and `velto.zoom_out` change both axes. For horizontal zoom, bind `velto.zoom_in_x` and `velto.zoom_out_x`. For vertical zoom, use `velto.zoom_in_y` and `velto.zoom_out_y`. Embedded curves follow their host editor. Mixer and the routing canvas zoom uniformly. **Fit** (`velto.fit`) frames the current canvas and still lets you zoom out farther. **Reset zoom** (`velto.zoom_reset`) restores the default scale.
 
@@ -53,7 +55,7 @@ Wheel, drag and pinch gestures use the panel and control under the pointer. All 
 | `wheel` | `mouseTarget != content` | `view.zoom_control` | Zoom the axis of the hovered scrollbar |
 | `pinch` | — | `view.zoom_both` | Zoom both axes |
 
-Open **Settings → Input → Mouse → Zoom and pan gestures**. Use **Effective gestures** to check a panel. For example, add a Ctrl+wheel row for `view.zoom_y` with `panel == piano && mouseTarget == content` and higher priority to zoom pitches over the piano roll. Later rows win ties. **Clear gestures** saves an empty list. Switching presets leaves it empty. **Reset gestures** restores only this shared list.
+Open **Settings → Keyboard & Mouse → Mouse → Zoom and pan gestures**. Use **Effective gestures** to check a panel. For example, add a Ctrl+wheel row for `view.zoom_y` with `panel == piano && mouseTarget == content` and higher priority to zoom pitches over the piano roll. Later rows win ties. **Clear gestures** saves an empty list. Switching presets leaves it empty. **Reset gestures** restores only this shared list.
 
 ## Preview and import
 

@@ -2,7 +2,7 @@
 
 [English](plugin-host.md) | 中文
 
-Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。可选的 VST3 桥接库使用 C ABI 7，须[按名称导出四个函数](../engine/src/plugins/host/bridge.rs)。[工作进程私有 IPC 协议第 17 版](../engine/src/plugins/host/ipc.rs)传递 VST2 声道声明、编辑器定位更新、客户区测量结果和乐器唤醒请求，在打开映射前核对共享内存大小，并支持[映射参数读取与暂存编辑](adapters.zh.md)。内置 [CLAP 宿主](../engine/src/plugins/host/clap/mod.rs)直接使用 [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。只有包含 VST3 的插件组需要桥接库。Windows x64 工作进程通过 Rust 直接托管 VST2。真实插件、音频与实际导出尚未验证。
+Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。可选的 VST3 桥接库使用 C ABI 8，须[按名称导出四个函数](../engine/src/plugins/host/bridge.rs)。[工作进程私有 IPC 协议第 19 版](../engine/src/plugins/host/ipc.rs)传递 VST2 声道声明、编辑器定位更新、客户区测量结果和乐器唤醒请求，在打开映射前核对共享内存大小，并支持[映射参数读取与暂存编辑](adapters.zh.md)。内置 [CLAP 宿主](../engine/src/plugins/host/clap/mod.rs)直接使用 [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。只有包含 VST3 的插件组需要桥接库。Windows x64 工作进程通过 Rust 直接托管 VST2。真实插件、音频与实际导出尚未验证。
 
 ## 启动和停止原生插件链
 
@@ -31,7 +31,7 @@ Velto 最多等待 120 秒让工作进程加载插件，打开原生编辑器另
 - 在实时图中，每个工作进程在原生延迟之外增加 1024 帧。计划替换所占插槽的预留延迟，并遵守现有路由上限。缺失输出时使用对齐的干声，乐器则输出静音。输入溢出、持续超时、工作进程故障或插件报告配置变化时，引擎会撤下工作进程。在 `failed` 中查看保留的延迟与降级方式 `fallback`（`dry` 或 `silence`）。可重试同一组，或停止该组以清除降级状态。离线导出需单独授权。托管处理器不代表具备 Warp 或保音高能力。
 - 对于 VST3，请将匹配的 `velto_vst3.dll` 安装到引擎所在目录。工作进程会拒绝旧版桥接库和大小不兼容的数据块。工作进程恢复版本 1 的组件数据流和可选控制器数据流，逐字节核对回读结果。每个实例报告 `state_version`（首次保存前为 null）和 `state_history`。值为 `notified_gestures` 时，已获授权的编辑器可以提交[通过校验的编辑](plugin-history.zh.md)。值为 `unavailable` 时，编辑只在本次运行中有效。对于插件未上报的编辑，请检查 `can_save_state`，并在关闭宿主前[手动保存快照](plugin-history.zh.md)。
 
-受管桌面正常退出后，最后一位参与者离开时无需手动逐个停止宿主。引擎会等待正在进行的工作结束，再把运行状态与已保存状态或经核实的启动快照进行比较。若工作进程报告差异或无法确认状态，请重新打开会话，检查相应实例。这项检查无权批准保存、丢弃修改或强制工作进程退出。
+受管桌面关闭前会检查插件状态。若显示实例和阻塞阶段，可选择保持打开，先在检查器保存该插件的音色，再保存工程。也可以再次检查，或只关闭工作室，由引擎复核并保留无法安全释放的状态。`stage=readback` 表示回读状态有变化、读数不稳定或核实失败。`stage=exit` 表示停止请求已发出，仍在等待工作进程真正退出。最后一位参与者离开后，已核实的组可分别退出。其他组有未保存的音色、无法核实的状态或仅存于内存的恢复快照时，请在**设置 → 会话**中重新打开原会话进行检查。
 
 ## 在桌面端定位已打开的编辑器
 
@@ -128,9 +128,9 @@ Velto 最多等待 120 秒让工作进程加载插件，打开原生编辑器另
 
 ## 构建可选桥接库
 
-[启动脚本](../tools/Velto-Bridge.ps1)和 [x64 桥接库检查](../engine/src/plugins/host/bridge.rs)都要求 ABI 7 按名称导出四个函数，即使不显示编辑器也一样。DLL 必须导出 `velto_vst3_api`、`velto_vst3_abi_7`、`velto_vst3_editor_window_v2` 和 `velto_vst3_editor_scale_v1`。[工作进程](../engine/src/plugins/host/native.rs)还会验证加载后的 API 表。桥接库必须提供缩放入口。厂商编辑器即使不支持缩放，也可以内嵌。
+[启动脚本](../tools/Velto-Bridge.ps1)和 [x64 桥接库检查](../engine/src/plugins/host/bridge.rs)都要求 ABI 8 按名称导出四个函数，即使不显示编辑器也一样。DLL 必须导出 `velto_vst3_api`、`velto_vst3_abi_8`、`velto_vst3_editor_window_v2` 和 `velto_vst3_editor_scale_v1`。[工作进程](../engine/src/plugins/host/native.rs)还会验证加载后的 API 表。桥接库必须提供缩放入口。厂商编辑器即使不支持缩放，也可以内嵌。
 
-**旧桥接库只要缺少任一必需导出，就须重新编译并部署**，即使它已标明 ABI 7。请使用当前桥接库源码，配套部署引擎和工作进程。IPC 版本不是 17 或共享内存大小不匹配时，启动握手会被拒绝。
+**旧桥接库只要缺少任一必需导出，就须重新编译并部署**，即使它已标明 ABI 8。请使用当前桥接库源码，配套部署引擎和工作进程。IPC 版本不是 19 或共享内存大小不匹配时，启动握手会被拒绝。
 
 常规 Cargo 构建无需 SDK。`Start-Velto.ps1` 默认在 Cargo 构建的引擎旁查找配套的 `velto_vst3.dll` 和 `VST3-SDK-LICENSE.txt`。脚本会检查 DLL 的 x64 格式和必需的导出函数，只有工作进程会加载 DLL。两份文件通过检查后，即使没有 SDK 也能复用。构建桥接库时，启动脚本优先使用显式设置的 `$env:VST3_SDK`。未设置时，共享 SDK 的默认位置为 `$env:LOCALAPPDATA\Velto\SDKs\vst3sdk-3.8.1-build-84`。
 

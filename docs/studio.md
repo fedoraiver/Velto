@@ -12,7 +12,13 @@ To start with a different project on Windows, double-click `target/use/velto-gui
 
 Errors and action feedback follow the pointer without blocking clicks. A message stays visible for 0.5 seconds by default. Set **Settings → General → Notification duration (seconds)** from 0 to 5.0 in tenths. Set it to 0 to hide all temporary bubbles immediately. Increasing it later shows only new messages. If the pointer is unavailable, look at the top center of the window. Open **Messages** on the status bar for the current project diagnostic and the last 20 messages in this session. Connection, recording and progress indicators remain visible.
 
-Use **View** to show a panel or focus its detached window. The default layout puts Transport at the top, Inspector and Browser on the left, Arrangement on the right, and the editors below Arrangement. Drag the Settings title bar to move the window. Scroll the page below its navigation tabs to reach more controls. Click the triangle at the left of a Velto window title to collapse or expand it. The title stays draggable. A collapsed confirmation dialog still blocks the workspace. The × button highlights across its whole slot and releases outside it cancel the click.
+Use **View** to show a panel or focus its detached window. The default layout puts Transport at the top, Inspector and Browser on the left, Arrangement on the right, and the editors below Arrangement. Drag the Settings title bar to move the window. Choose a category on the left and scroll the right pane independently. A narrow window keeps search visible and replaces the sidebar with a category picker. Click the triangle at the left of a Velto window title to collapse or expand it. The title stays draggable. A collapsed confirmation dialog still blocks the workspace. The × button highlights across its whole slot and releases outside it cancel the click.
+
+With the Velto defaults, press **Ctrl+Shift+F** to open and focus Settings search. Rebind or clear `velto.search_settings` in Keyboard & Mouse. Search in English, Chinese, pinyin initials or by an effective shortcut. Try “notifications” to edit the bubble duration, “buffer” to locate audio buffer settings or `Ctrl+S` to check the current binding. Open a detailed editor from a result and return to the same query and position. Searching never starts a scan or switches devices. Ordinary preferences save automatically. Apply backups, device changes and plug-in paths explicitly on their own pages.
+
+Use the modified filter to review changes. Reset an ordinary setting individually or confirm a reset for the current page, its group or all supported preferences. Presets, custom shortcuts, cleared bindings and permissions remain under their own editors.
+
+By default, **Esc** closes one floating window at a time, starting with the last one activated. Hovering, pinning a window or clicking the arrangement background leaves the order intact. Text editing, drag cancellation and menus take priority. A detached panel returns to its group. With no eligible floating window, the main window and docked tabs stay open.
 
 Drag empty title bar space to move the main window. Double-click there or click the maximize or restore button once, even with Settings open. Hovering over Velto's maximize button highlights it without opening Windows Snap Layouts. Click the Velto logo to compare GUI and engine builds. A mismatch also triggers a warning. Set the title bar height and controls in Settings. Hovering highlights an enabled control without activating it. The close button turns red. New desktops and **Reset title bar** use a 32-point bar, 36-point window buttons, the Velto wordmark and theme colors. **Menu** stays compact with **Settings** beside it. Saved choices take precedence.
 
@@ -24,7 +30,7 @@ Drag a panel tab to preview the layout. For Transport, drag the vertical dots on
 - **Detach and pin.** Double-click a tab or choose **Detach** from its context menu. The panel floats inside the main Velto window. **Always on top** pins it above ordinary floating panels within Velto. Releasing a dragged tab outside the main viewport also detaches it. The floating panel remains inside the workspace.
 - **Dock a floating panel.** Close the floating window or click **Dock** to return the tab to its original group. Velto uses the original neighbors still in that group, then the saved position if both are gone. If the group no longer exists, the first returning tab recreates it on its default side (top for Transport and Arrangement, left for Inspector and Browser, bottom for others). To choose a different destination, drag **Dock** to a tab bar, panel or workspace edge, or use **Layout** to choose a side or **As tab**.
 - **Move and resize.** Drag a title bar or resize a floating panel inside the main window. Floating panels cannot move independently to a second display or stay above other applications. To recover a panel, open **View → Manage panels**, select it and choose **Dock**.
-- **Save a layout.** Open **Layout**, enter a name and click **Save layout**. Choose a saved name or try **Compose**, **Mix** or **Code**. Use **Settings → General → Reset workspace** to recover the default arrangement of panels.
+- **Save a layout.** Open **Layout**, enter a name and click **Save layout**. Choose a saved name or try **Compose**, **Mix** or **Code**. Use **Settings → Workspace and Toolbar → Reset workspace** to recover the default arrangement of panels.
 
 Open **Menu** to reach the main menus. If you turn off the compact layout, the menus expand when space permits. Transport keeps playback and **TAP** near the left edge. The timecode frame fits one line of text and stays vertically centered as you resize the panel. Open **More controls** (the three horizontal dots) for any controls that no longer fit, including toolbar actions. Widening the panel brings them back in your saved order.
 
@@ -81,7 +87,7 @@ Open **Settings → Collaboration**. Choose **Workspace history** for a single t
 
 ### Set workspace history limits
 
-In **Settings → History settings**, enter limits under **Steps or commits** and **Bytes**. Leave a field blank for no limit. Enter `0` to retain no earlier entries for that limit. The fields below belong to `desktop.history`.
+In **Settings → Backups and History**, enter limits under **Steps or commits** and **Bytes**. Leave a field blank for no limit. Enter `0` to retain no earlier entries for that limit. The fields below belong to `desktop.history`.
 
 | History | Count limit | Size limit | Defaults |
 | --- | --- | --- | --- |
@@ -146,7 +152,7 @@ Point at a canvas to scroll with the wheel, scroll horizontally with **Shift+whe
 - **Mixer and Module network.** Zoom keeps the proportions of the nodes and cables. Use the **−** and **+** controls in the lower right or click the percentage to reset.
 - **Source → Raw source.** **Ctrl+wheel** scales only the editor font, including highlighted syntax. The readable view and interface scale stay unchanged.
 
-In **Settings → Input → Mouse → Zoom and pan gestures**, expand **Effective gestures** and choose a panel to check its bindings. Presets share these gestures. **Clear gestures** leaves the list empty until you add bindings or choose **Reset gestures**. Customize shortcuts separately in **Keyboard & Layers**. Each preset keeps its own shortcuts and conditions, including your changes and removals.
+In **Settings → Keyboard & Mouse → Mouse → Zoom and pan gestures**, expand **Effective gestures** and choose a panel to check its bindings. Presets share these gestures. **Clear gestures** leaves the list empty until you add bindings or choose **Reset gestures**. Customize shortcuts separately in **Keyboard & Layers**. Each preset keeps its own shortcuts and conditions, including your changes and removals.
 
 ## Edit a clip and play it back
 
@@ -166,7 +172,7 @@ In **Settings → Input → Mouse → Zoom and pan gestures**, expand **Effectiv
 
 With the default bindings, select notes and press **Ctrl+X** to move a phrase. Use **Ctrl+C** to leave the originals in place. Open the target MIDI clip and choose the **Select** tool. Once the selection is clear, click empty space to position the playhead and press **Ctrl+V**. To paste at the start of a time selection, keep the range and paste directly. Leave room for the entire phrase. The **Edit** menu and the piano roll context menu offer the same actions. The [note clipboard](guide.md) stays inside Velto, including in detached windows.
 
-Press a piano key to audition the selected clip's track instrument, including an authorized instrument plug-in. Slide across the keys to change pitch. Releasing the pointer, leaving the keys, changing tracks or losing window focus ends the note. Every key uses velocity 100 across its width. Turn on **Settings → Input → Mouse → Audition note edits** to hear notes at their own velocity while drawing, moving, resizing or editing them. Auditions stay out of the project, undo history and MIDI takes.
+Press a piano key to audition the selected clip's track instrument, including an authorized instrument plug-in. Slide across the keys to change pitch. Releasing the pointer, leaving the keys, changing tracks or losing window focus ends the note. Every key uses velocity 100 across its width. Turn on **Settings → Keyboard & Mouse → Mouse → Audition note edits** to hear notes at their own velocity while drawing, moving, resizing or editing them. Auditions stay out of the project, undo history and MIDI takes.
 
 In **Settings → Appearance → Canvas → Piano roll keys**, choose **Realistic**, **Flat** or **Minimal**. Adjust the keyboard width, corner radius, key colors and black key length (60% by default). Press the exposed end of a white key beside a black key to hear the white key's pitch. Visible pitches keep equal-height grid rows. These preferences live in `desktop.theme.canvas.piano_keys` and leave the project and undo history unchanged.
 
@@ -287,7 +293,7 @@ Open **View → Curves** for a separate panel with its own **Zoom → Fit instan
 - **Resample** reads the curve at a fixed interval between the selected endpoints, including held and Bézier segments. Select a contiguous range or the whole shape. The interval and offset apply independently of the two axis switches.
 - **Make staircase** changes outgoing interpolation to hold without inserting samples. See [quantization previews](quantize.md) for grid units and collision rules.
 
-A stroke previews locally and sends one revision-checked `edit_curves` on release. A confirmed preview also makes one request. Undo reverses the entire change, including edits to several targets. Losing focus during a stroke, cancelling it or receiving a newer revision discards the pending stroke. Configure the cancel action and other curve commands in **Settings → Input → Keyboard & Layers** with `panel == curves`. The desktop stores these bindings separately from the project.
+A stroke previews locally and sends one revision-checked `edit_curves` on release. A confirmed preview also makes one request. Undo reverses the entire change, including edits to several targets. Losing focus during a stroke, cancelling it or receiving a newer revision discards the pending stroke. Configure the cancel action and other curve commands in **Settings → Keyboard & Mouse → Keyboard & Layers** with `panel == curves`. The desktop stores these bindings separately from the project.
 
 ### Import a curve or save a brush
 
@@ -325,22 +331,22 @@ Check **Messages** for confirmation. If a save fails, review the error before re
 
 - To share media with either new package, choose **Direct copy** and review the files, including unused and protected versions. **File → Collect project** exports a folder for inspection and archiving. Open the `.veltopack` in Velto. See the [package guide](project-packages.md) for permissions and limits.
 - Choose **File → Save as template** to save a snapshot. Choose **File → New from template**, select a name, enter an unused `.veltopack` path and click **Create project**. Template and backup snapshots omit media bytes. For projects with active or retained media, use **Save a copy…**.
-- After a crash, choose **File → Recover backup** to [save a recovered copy](guide.md) under a new name. The current project stays open. Change the interval and number of copies in **Settings → General → Automatic backups**, then click **Apply backup settings**.
+- After a crash, choose **File → Recover backup** to [save a recovered copy](guide.md) under a new name. The current project stays open. Change the interval and number of copies in **Settings → Backups and History → Automatic backups**, then click **Apply backup settings**.
 - In **Import MIDI**, choose **Add controls only** to add curves at the playhead on the selected track. **Replace arrangement** imports notes, controls and timing together. Either edit takes one undo. **Export MIDI** writes all three.
 - **Export audio** opens the [export queue](guide.md). Choose the full mix or select tracks and buses. Set the [format and bit depth](export-formats.md), sample rate, folder, names, beat range and signal path, then click **Add to queue**. Reopen this window to check paths and progress, cancel a job or retry a failure under a new name.
 - Open **Settings → Appearance** to customize the theme.
-- **Settings → Toolbar** lets you add, remove and reorder actions. **Input → Mouse** controls zoom direction, right-click erase, mouse actions, Shift snap bypass and drag sensitivity.
+- **Settings → Workspace and Toolbar** lets you add, remove and reorder actions. **Input → Mouse** controls zoom direction, right-click erase, mouse actions, Shift snap bypass and drag sensitivity.
 - Desktop preferences save outside the project and its undo history. **Settings → General** switches the interface language. Engine diagnostics, command names and operation descriptions stay in English.
 
 ## Mouse actions
 
 With the factory bindings and Select, double-click a MIDI clip to select it and open Piano roll. Double-click a media clip to reveal its editor in Inspector. If the panel is detached, Velto focuses its window. Double-click an empty lane or an empty area of the piano roll to draw at the pointer. Double-click a track name to rename it, a knob or fader to reset it, or empty space in **Curves → Track points** to add a point at that beat and value.
 
-In **Settings → Input → Mouse**, edit the gesture, command and `when` condition. **Add binding** starts with a target's factory row. Choose a desktop action or a trusted action and keep the `mouseTarget` condition to restrict it to that object. Scripts receive the window, `ui.mouseTarget` and `ui.mouse` hit details. Their own conditions and permissions still apply.
+In **Settings → Keyboard & Mouse → Mouse**, edit the gesture, command and `when` condition. **Add binding** starts with a target's factory row. Choose a desktop action or a trusted action and keep the `mouseTarget` condition to restrict it to that object. Scripts receive the window, `ui.mouseTarget` and `ui.mouse` hit details. Their own conditions and permissions still apply.
 
 Use `left`, `double_left`, `right` or `double_right`, optionally with `ctrl+`, `alt+` and `shift+`. The highest priority eligible row owns both click counts for the same target and modifiers. Later rows win ties. The first click can still select an object. Dragging and text editing do not trigger click bindings. When a right click is bound to an action on a note, use an unbound modifier with the right click to open the menu. Remove individual rows or use **Clear mouse bindings** to remove them all. **Reset mouse bindings** restores the factory list.
 
-In **Settings → Input → Mouse**, set **Dragging notes** and **Dragging clips** separately. **Show starting position** is on by default. It outlines the originals and shows the starting beat. **Show guides** is off by default. Turn it on to see lines and beat values at the proposed start and end. For a group of notes, each original gets an outline and the beat readout follows the note you grabbed. Notes use beats within the clip and clips use project beats. These switches work independently of **Appearance → Canvas → Drag guides and values**.
+In **Settings → Keyboard & Mouse → Mouse**, set **Dragging notes** and **Dragging clips** separately. **Show starting position** is on by default. It outlines the originals and shows the starting beat. **Show guides** is off by default. Turn it on to see lines and beat values at the proposed start and end. For a group of notes, each original gets an outline and the beat readout follows the note you grabbed. Notes use beats within the clip and clips use project beats. These switches work independently of **Appearance → Canvas → Drag guides and values**.
 
 ## Customize the theme
 
@@ -379,7 +385,7 @@ The [local settings API](guide.md) stores this object under `desktop.theme`. Rea
 
 See [shortcut presets](keymaps.md) to compare DAW layouts, save a personal copy or share selected overrides.
 
-1. Open **Settings → Input → Keyboard & Layers** and search by name, command ID, key or condition. Choose **Add binding** or select an existing row and click **Duplicate binding**. See [Keyboard and layers](keyboard.md) for live playing and layer switches.
+1. Open **Settings → Keyboard & Mouse → Keyboard & Layers** and search by name, command ID, key or condition. Choose **Add binding** or select an existing row and click **Duplicate binding**. See [Keyboard and layers](keyboard.md) for live playing and layer switches.
 2. Type a key sequence, or choose **Record**, press the keys and click **Use keys**. Esc cancels recording. Separate up to eight combinations with spaces. For `ctrl+k ctrl+s`, press Ctrl+K, then Ctrl+S. You can keep Ctrl down or release it between steps.
 3. Edit `when` to limit where the shortcut works. Expand **Context keys** for the available names. Use `!`, `&&`, `||`, parentheses, `==` and `!=`. For example, `panel == piano && notesSelected && !playing` requires selected piano-roll notes and stopped or paused playback. An empty condition adds no restriction. An invalid expression or unknown key such as `!terminalFoucs` shows an error and disables that binding.
 4. Set **Priority** and click **Apply**. For identical sequences, the last matching binding at the highest priority wins. A longer enabled sequence takes priority over a shorter prefix. The status bar shows the pending keys.

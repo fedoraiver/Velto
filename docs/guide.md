@@ -95,6 +95,8 @@ Read `shared_snapshot` to compare the saved document without switching views. If
 
 After the managed desktop closes normally and the last participant disconnects, Velto [checks the session](collaboration.md) and releases the project's plug-in hosts and engine as soon as it is safe. Other projects and the Manager stay available. A direct connection to a standalone engine keeps its existing lifetime.
 
+Before closing, the managed desktop can call `check_plugin_exit` with the current `revision`. The session stays available when `other_clients` is true. If `blocker` contains a reason, keep Studio open and [check the plug-in state](plugin-host.md). This check does not stop workers or write to the project.
+
 ## Local settings
 
 In **Settings → Audio devices**, choose the input, output, sample rate, buffer and channels. The engine-launched desktop can arm, monitor and [record or punch in](devices.md) without startup flags. You decide when to arm and record. System microphone permissions still apply. To share input access with other local clients, use `-AllowAudioInput` or `--allow-audio-input`. To share input and recording, use `-AllowAudioRecording` or `--allow-audio-recording` instead.
@@ -122,7 +124,7 @@ Desktop **Undo** and **Redo** follow the order of project edits and local change
 
 Discover the modes and context keys in `capabilities.time_snap`. With `ui.read`, scripts can read `ctx.ui.grid`, `ctx.ui.snap_mode`, `ctx.ui.snap` (time snapping active in this panel) and `ctx.ui.snap_bypassed` (temporary bypass). The same keys work in `when` conditions such as `snap && snap_mode == relative`. Clients can request `get_context` with `fields: ["ui"]`. The UI context can be null when no window is available.
 
-Under **Settings → Input → Mouse**, configure **Dragging notes** and **Dragging clips** independently. In `desktop.gestures.note_drag` and `desktop.gestures.clip_drag`, **Show starting position** (`show_start`, default `true`) outlines the original placement and shows its start beat. **Show guides** (`show_guides`, default `false`) marks the proposed start and end and shows both beats. Notes use clip beats and clips use project beats. These settings change the preview only.
+Under **Settings → Keyboard & Mouse → Mouse**, configure **Dragging notes** and **Dragging clips** independently. In `desktop.gestures.note_drag` and `desktop.gestures.clip_drag`, **Show starting position** (`show_start`, default `true`) outlines the original placement and shows its start beat. **Show guides** (`show_guides`, default `false`) marks the proposed start and end and shows both beats. Notes use clip beats and clips use project beats. These settings change the preview only.
 
 The ordered list `desktop.mouse_bindings` uses the same `key`, `command`, `when`, `enabled`, `priority` and optional `args` fields as keyboard bindings. For example, `{"key":"alt+double_left","command":"clip.open_piano","when":"mouseTarget == midi_clip && tool == select"}` requires Alt and a double-click on a MIDI clip with Select. See [Mouse actions](studio.md) for the conflict rules and [factory bindings](../assets/mouse.json) for target names. If the list is missing, Velto resolves the active mouse preset. Defaults apply only when there is no saved configuration. An explicit `[]` stays empty across restarts.
 
@@ -448,7 +450,7 @@ The [quantization protocol](quantize.md) previews timing and native values indep
 
 ### Tap tempo
 
-Click **TAP** on the transport strip to open or raise the floating **Tap tempo** window. This click adds no tap. Press the large **TAP** inside once per quarter note. The factory **T** shortcut and a **Tap tempo** action added to the toolbar each open the window and count a tap immediately. Rebind `velto.tap_tempo` under **Settings → Input → Keyboard & Layers**.
+Click **TAP** on the transport strip to open or raise the floating **Tap tempo** window. This click adds no tap. Press the large **TAP** inside once per quarter note. The factory **T** shortcut and a **Tap tempo** action added to the toolbar each open the window and count a tap immediately. Rebind `velto.tap_tempo` under **Settings → Keyboard & Mouse → Keyboard & Layers**.
 
 The estimate appears after two taps. Five taps 500 ms apart give 120 BPM. **Restart tapping** clears the estimate. Closing the window discards pending taps. Choose **Apply** to set the initial tempo. Only a changed tempo adds a project undo step.
 
@@ -836,7 +838,7 @@ If the verified desktop offers recovery of an interrupted workspace, resolve it 
 
 1. After a crash, open any project with the same settings file. Even a project with a syntax error can show **File → Recover backup**. Select a saved version by file, age and revision, enter an unused path such as `recovered.veltopack` and choose **Save recovered copy**. Open the copy separately when ready. Recovery leaves the current project, Source draft, selection and undo history in place.
 2. In the API, use the backup `id` from `list_backups` and the **current session revision** from `get`. The backup revision identifies the saved version. Relative paths start in the active project folder. Choose an existing directory outside the backup store. Original paths, existing files, parent traversal, links and file streams are refused. Stale revisions return `conflict`. A damaged source or missing or corrupt resource prevents publication.
-3. **Settings → General → Automatic backups** controls the interval and number of copies. Select **Apply backup settings** to save. The equivalent `set_settings` argument is `{"backups":{"enabled":true,"interval_seconds":300,"keep":10}}`. These defaults apply when omitted. The interval accepts 1–86400 seconds and the count accepts 1–100. Disabling automatic backups leaves existing copies available.
+3. **Settings → Backups and History → Automatic backups** controls the interval and number of copies. Select **Apply backup settings** to save. The equivalent `set_settings` argument is `{"backups":{"enabled":true,"interval_seconds":300,"keep":10}}`. These defaults apply when omitted. The interval accepts 1–86400 seconds and the count accepts 1–100. Disabling automatic backups leaves existing copies available.
 
 The engine schedules the first valid saved version on opening, then takes the latest changed version at each eligible interval. A change to the resource pool, including an unused version or protection flag, counts even if the project text is unchanged. Rapid edits can fall between snapshots. Unsaved drafts, session state and trust decisions are excluded. An invalid project or settings file suspends new snapshots. Check `backup_error` in `get`, `sync` or `list_backups` after a failed attempt. The engine retries without adding an undo step.
 
@@ -981,8 +983,8 @@ The MCP bridge reads and writes one JSON-RPC message per line. Include a string 
 ## Current limits
 
 - **Audio** uses the built-in synthesizer by default. With the [Windows x64 host](plugin-host.md) (built-in VST2 and CLAP or optional VST3 bridge), choose **Start chain…** or **Start isolated…** on a placed device in **Inspector → Plug-in devices**. The verified desktop starts and restarts local plug-ins without a Velto prompt. Other GUI and CLI launch requests require local confirmation. Use prepared media on a separate track from hosted instruments. Playback, live notes on internal tracks and monitoring open the selected output on demand. Check `status.devices` and `status.audio_error` for stream details and errors.
-- **[MIDI ports](midi-ports.md).** Open **Settings → MIDI ports**, refresh, then connect the desired port. For other clients, share specific ports with `-MidiPorts` at launch. The public commands are `list_midi_ports`, `connect_midi_port`, `read_midi_events` and `disconnect_midi_port`.
-- **[MIDI Learn](midi-ports.md)** in **Settings → MIDI ports** maps notes and CCs to actions or CCs to track gain and pan. Read and replace `desktop.midi_bindings` with `get_settings` and `set_settings`. A mapping never grants device access.
+- **[MIDI ports](midi-ports.md).** Open **Settings → MIDI ports and Learn**, refresh, then connect the desired port. For other clients, share specific ports with `-MidiPorts` at launch. The public commands are `list_midi_ports`, `connect_midi_port`, `read_midi_events` and `disconnect_midi_port`.
+- **[MIDI Learn](midi-ports.md)** in **Settings → MIDI ports and Learn** maps notes and CCs to actions or CCs to track gain and pan. Read and replace `desktop.midi_bindings` with `get_settings` and `set_settings`. A mapping never grants device access.
 - **Project size** is limited to 4 MiB per file and 16 KiB per line. A project can hold up to 1,024 tracks and 20,000 clips. The source patterns and the expanded arrangement each have a limit of 100,000 notes.
 - **Persistence** covers project text, referenced resources, automatic backups and local settings. Session state lives in memory, and external writers can still race the final file replacement as described above.
 

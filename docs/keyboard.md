@@ -4,7 +4,7 @@ English | [中文](keyboard.zh.md)
 
 ## Change or remove a shortcut
 
-Open **Settings → Input** and select **Default** or a named layer. Edit the key or sequence, command, target layer, trigger and condition, then apply the change. For example, replace the Piano toggle with a two-step sequence, change its target to a layer you created, or use **Remove** to leave the keys free. A held layer ends on the original physical key's release or when the window loses focus.
+Open **Settings → Keyboard & Mouse** and select **Default** or a named layer. Edit the key or sequence, command, target layer, trigger and condition, then apply the change. For example, replace the Piano toggle with a two-step sequence, change its target to a layer you created, or use **Remove** to leave the keys free. A held layer ends on the original physical key's release or when the window loses focus.
 
 The [factory bindings](../assets/keyboard.json) and [key orders](../assets/keyboard-layouts.json) supply the initial configuration. Saved binding and layer lists each replace their defaults, including empty lists. Use **Restore defaults** to bring them back. The shortcuts in the table below describe the factory preset.
 
@@ -17,7 +17,7 @@ Select a track in the [studio](studio.md). Close Settings and click outside any 
 | F8 | Toggle Piano. Press A for MIDI note 60. The physical keys A W S E D F T G Y H U J K O L P play consecutive semitones. |
 | Z or X in Piano | Lower or raise the next notes by one octave. |
 | Hold F9 | Play Drums on channel 10 with A through L on the home row, starting at note 36. Release F9 to return to the previous layer. |
-| Esc | Cancel a pending sequence first. Otherwise return to Default and release notes. Clicking the layer name also resets the window. |
+| Esc | First cancel a sequence or current interaction, or reset an active performance layer and release its notes. Otherwise the factory binding closes the last active floating window. |
 
 Each window has its own layer stack. Two keys can play the same pitch. Releasing a key ends only the note that its original press started, even after changing layers, targets or octaves. Typing, switching focus, closing a window or replacing the configuration cancels held performance keys. Key repeats do not start additional voices.
 
@@ -25,7 +25,7 @@ Live input requires an engine with `midi_input`. The GUI uses a dedicated persis
 
 ## Edit the keyboard
 
-1. Open **Settings → Input**. Select Default or a named layer. **New layer** starts empty. **Copy layer** gives a copy a separate ID. Under **Layer settings**, change its name, icon, parent, fallback, condition or MIDI defaults. Deleting a layer removes switches that targeted it and detaches its children.
+1. Open **Settings → Keyboard & Mouse**. Select Default or a named layer. **New layer** starts empty. **Copy layer** gives a copy a separate ID. Under **Layer settings**, change its name, icon, parent, fallback, condition or MIDI defaults. Deleting a layer removes switches that targeted it and detaches its children.
 2. Select a key in the diagram, search or expand **All bindings**. **Add binding** also works for keys outside the diagram. Choose **Physical** for a fixed position or **Logical** for the key reported by your layout. **Record** captures up to eight combinations. Click **Use keys** or press Esc to cancel recording.
 3. Choose a command, edit its JSON arguments and set the trigger, priority, condition, label and color. For a layer switch, choose the destination from the list. Different conditions can share a key. Right-click a mapped note in the diagram to hear it, or click **Audition** to try the edited parameters. **Apply** saves the binding. **Duplicate binding** creates a draft with a separate ID.
 4. Use **Export to clipboard** for a backup. **Edit JSON** opens the current configuration. **Import JSON** opens a blank field for pasted data. **Apply JSON** replaces both lists after validation. **Restore defaults** resets both lists. Desktop preferences save independently of the project revision and undo history. Active layers and temporary MIDI adjustments reset on restart.
