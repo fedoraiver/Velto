@@ -19,6 +19,9 @@ pub(super) struct Preview {
     source: Workspace,
     zones: Vec<DropZone>,
     target: Option<Op>,
+    pub(super) proposal: Option<Workspace>,
+    #[cfg(test)]
+    pub(super) proposal_builds: usize,
 }
 
 impl DropZone {
@@ -294,22 +297,38 @@ impl Interaction {
                 zones: self.zones.clone(),
                 panel,
                 target: None,
+                proposal: None,
+                #[cfg(test)]
+                proposal_builds: 0,
             });
         }
         let preview = self.preview.as_mut().unwrap();
         let time = ui.input(|i| i.time);
         if !animate {
             self.motion = None;
-        } else if preview.target != target {
-            self.motion = target.map(|op| Motion::new(op, &self.zones, time));
         }
-        preview.target = target;
+        if preview.target != target {
+            preview.proposal = None;
+            preview.target = target;
+            if animate {
+                self.motion = target.map(|op| Motion::new(op, &self.zones, time));
+            }
+        }
         if let Some(motion) = &mut self.motion {
             if !motion.advance(time) {
                 self.motion = None;
             } else {
                 ctx.request_repaint();
             }
+        }
+        // Motion and pointer hit testing still advance every pass. Only the tree
+        // produced by applying the same operation to the frozen source is reusable.
+        if let Some(proposed) = preview.proposal.take() {
+            return Some(proposed);
+        }
+        #[cfg(test)]
+        {
+            preview.proposal_builds += 1;
         }
         let mut proposed = preview.source.clone();
         if let Some(op) = target {

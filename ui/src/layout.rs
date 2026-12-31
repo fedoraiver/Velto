@@ -250,6 +250,7 @@ impl Node {
                             p.x - rect.left()
                         };
                         *ratio = (v / span).clamp(low, high);
+                        state.tree_changed = true;
                     }
                     ui.painter().rect_filled(
                         divider,
@@ -353,6 +354,7 @@ impl Node {
                         zone.tabs.push((p, r.rect));
                         if r.clicked() {
                             *active = p;
+                            state.tree_changed = true;
                         }
                         if r.hovered() || r.clicked() {
                             state.tab = Some((p, r.clone()));
@@ -500,6 +502,7 @@ struct Render<'a> {
     jobs: Vec<(Panel, Rect)>,
     zones: &'a mut Vec<DropZone>,
     tab_items: &'a mut Vec<(Panel, String, Vec2)>,
+    tree_changed: bool,
     op: Option<Op>,
     tab: Option<(Panel, Response)>,
 }
@@ -770,6 +773,7 @@ impl Workspace {
             jobs: Vec::with_capacity(state.zones.len()),
             zones: &mut state.zones,
             tab_items: &mut state.tab_items,
+            tree_changed: false,
             op: None,
             tab: None,
         };
@@ -779,7 +783,7 @@ impl Workspace {
             {
                 group.paint(ui, rect, Id::new("maximized"), &mut render);
             } else {
-                tree.maximized = None;
+                render.tree_changed = tree.maximized.take().is_some();
                 root.paint(ui, rect, Id::new("root"), &mut render);
             }
         } else {
@@ -792,6 +796,12 @@ impl Workspace {
             );
         }
         render.zones.truncate(render.jobs.len());
+        // A tab click or a divider drag during preview belongs to this pass only.
+        if let Some(preview) = &mut state.preview
+            && !render.tree_changed
+        {
+            preview.proposal = proposal;
+        }
         if let Some(op) = render.op
             && !previewing
         {

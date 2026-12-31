@@ -296,6 +296,72 @@ fn dock_reuses_tab_storage_but_refreshes_hit_rectangles() {
 }
 
 #[test]
+fn dock_preview_builds_once_per_target_while_motion_advances() {
+    let mut dock = studio();
+    let original = dock.workspace.clone();
+    let builds = |dock: &Dock| dock.interaction.preview.as_ref().unwrap().proposal_builds;
+    dock.theme.base.interface_animations = true;
+    let tab = dock.tab(Steps).center();
+    let target = dock.body(Arrangement).right_center() - vec2(16., 0.);
+    dock.point_at(tab);
+    dock.button(tab, PointerButton::Primary, true);
+    dock.frame(vec![Event::PointerMoved(target)]);
+    let opening = dock.body(Steps);
+    assert_eq!(builds(&dock), 1);
+    dock.settle();
+    assert!(dock.body(Steps).width() > opening.width());
+    dock.point_at(target + vec2(0., 3.));
+    assert_eq!(builds(&dock), 1);
+    assert!(dock.interaction.motion.is_none());
+    dock.assert_preview(&original, 0);
+
+    dock.theme.base.interface_animations = false;
+    let bottom = dock.chrome_target(Side::Below);
+    dock.point_at(bottom);
+    assert_eq!(builds(&dock), 2);
+    dock.assert_window_dock(Steps, Side::Below);
+    dock.point_at(pos2(dock.viewport.left() - 20., target.y));
+    assert_eq!(builds(&dock), 3);
+    dock.assert_highlight(None);
+    dock.assert_preview(&original, 0);
+
+    // The release pass resolves its own target even without a preceding move there.
+    let top = dock.chrome_target(Side::Above);
+    dock.release(top);
+    assert_eq!(dock.commits, 1);
+    assert!(!dock.interaction.previewing());
+    dock.assert_window_dock(Steps, Side::Above);
+}
+
+#[test]
+fn dock_preview_discards_pass_local_tab_clicks_and_resized_sources() {
+    let mut dock = studio();
+    dock.workspace.apply(Op::Detach(Steps));
+    dock.settle();
+    let original = dock.workspace.clone();
+    let bottom = dock.chrome_target(Side::Below);
+    dock.detached_drag = Some((Steps, bottom, false));
+    dock.settle();
+    let browser = dock.tab(Browser).center();
+    dock.point_at(browser);
+    dock.button(browser, PointerButton::Primary, true);
+    dock.button(browser, PointerButton::Primary, false);
+    assert!(dock.jobs.iter().any(|&(p, _)| p == Browser));
+    dock.frame(vec![]);
+    assert!(dock.jobs.iter().any(|&(p, _)| p == Inspector));
+    let preview = dock.interaction.preview.as_ref().unwrap();
+    assert_eq!(preview.proposal_builds, 2);
+    dock.assert_preview(&original, 0);
+
+    dock.detached_drag = None;
+    dock.work.max.x -= 80.;
+    dock.frame(vec![]);
+    assert!(!dock.interaction.previewing());
+    assert!(!dock.jobs.iter().any(|&(p, _)| p == Steps));
+    dock.assert_preview(&original, 0);
+}
+
+#[test]
 fn reordering_tabs_makes_room_and_commits_once() {
     let mut dock = studio();
     let original = dock.workspace.clone();
