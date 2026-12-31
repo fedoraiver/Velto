@@ -1,7 +1,11 @@
 //! Only the worker knows which native control was hit. One generation
 //! publishes a coalesced wake request, never a key, position or HWND.
 use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[cfg(any(
+    test,
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
@@ -17,7 +21,11 @@ pub(crate) enum EditorActivity {
 pub(super) struct Signal(AtomicU64);
 
 impl Signal {
-    #[cfg(any(test, all(windows, target_arch = "x86_64")))]
+    #[cfg(any(
+        test,
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     pub(super) fn publish(&self, activity: EditorActivity) {
         if activity != EditorActivity::Idle {
             // A release in the same control tick must not erase a short tap.
@@ -37,14 +45,22 @@ impl Signal {
     }
 }
 
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[cfg(any(
+    test,
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[derive(Clone, Copy, Default)]
 pub(super) struct Pointer {
     pending: EditorActivity,
     held: Option<(Instant, Instant)>,
 }
 
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[cfg(any(
+    test,
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 impl Pointer {
     pub(super) fn button(&mut self, now: Instant, hit: bool, down: bool) {
         if down && hit {

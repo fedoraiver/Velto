@@ -357,6 +357,9 @@ fn idle_release_late_vote_resumes_on_poll_and_cannot_stop_a_reconnected_editor()
 
 #[test]
 fn idle_release_waits_through_slow_and_unknown_exits_and_retains_abnormal_recovery() {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
     use std::os::windows::process::ExitStatusExt;
 
     let (mut hosts, project, dir) = groups();

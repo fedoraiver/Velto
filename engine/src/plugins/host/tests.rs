@@ -121,7 +121,10 @@ finish",
     .unwrap()
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn vst2_automation_sends_each_offset_only_to_the_matching_stage() {
     let p = automated_for("vst2", "FEED0042");
@@ -166,7 +169,10 @@ fn standard_curve_addresses_resolve_only_placed_instances_and_canonical_ids() {
     }
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn silent_metadata_drives_only_the_addressed_stage_and_rejects_unknown_ids() {
     let (mut hosts, _, _, _dir) = silent_host();
@@ -670,7 +676,10 @@ fn denied_or_outdated_prompt_never_creates_a_worker() {
     }
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn silent_host() -> (Hosts, Project, Index, tempfile::TempDir) {
     let (p, catalog) = fixture();
     let dir = tempfile::tempdir().unwrap();
@@ -723,7 +732,10 @@ fn host_pipeline_scales_in_whole_blocks_with_a_fixed_ceiling() {
     }
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn host_pipeline_and_native_frames_share_the_group_insert_limit() {
     use crate::model::routing::MAX_INSERT_FRAMES;
@@ -750,7 +762,10 @@ fn host_pipeline_and_native_frames_share_the_group_insert_limit() {
     assert!(hosts.prepare(&p, 48_000).is_err());
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn silent_chain_latency_is_private_and_bypass_revokes_all_members() {
     let (mut hosts, mut p, index, _dir) = silent_host();
@@ -768,7 +783,10 @@ fn silent_chain_latency_is_private_and_bypass_revokes_all_members() {
     assert!(hosts.groups.is_empty() && !mapping.healthy());
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn retired_instrument_preserves_silence_and_latency_without_a_live_mapping() {
     let (mut hosts, p, _index, _dir) = silent_host();
@@ -921,7 +939,10 @@ fn routed_slots_split_chains_align_keys_and_exclude_later_stem_dependencies() {
     assert!(offline::required(&bypass, &route).unwrap().is_empty());
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 mod recovery {
     use super::*;
 

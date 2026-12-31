@@ -177,7 +177,10 @@ pub(super) fn confirm(lang: Lang, module: Option<&PluginModule>) -> bool {
     alert(lang, &message)
 }
 
+const OWNER: &str = "VELTO_PLUGIN_OWNER_PID";
+
 pub(super) fn prepare_child(command: &mut std::process::Command) {
+    command.env(OWNER, std::process::id().to_string());
     // A host process may have inherited developer loader overrides. Never
     // use them to redirect an approved absolute module or bridge path.
     for (name, _) in std::env::vars_os() {
@@ -185,6 +188,35 @@ pub(super) fn prepare_child(command: &mut std::process::Command) {
             command.env_remove(name);
         }
     }
+}
+
+// Pipe EOF handles normal shutdown. An independent observer also covers a
+// native initializer or destructor that never returns to the control loop.
+pub(super) fn watch_owner() -> Result<(), String> {
+    let owner = std::env::var(OWNER)
+        .ok()
+        .and_then(|s| s.parse::<libc::pid_t>().ok())
+        .filter(|&pid| pid > 1)
+        .ok_or("Missing plug-in worker owner")?;
+    // SAFETY: getppid has no memory arguments and signals no other process.
+    let orphaned = move || unsafe { libc::getppid() != owner };
+    if orphaned() {
+        return Err("Plug-in worker lost its owner".into());
+    }
+    thread::Builder::new()
+        .name("plugin-owner".into())
+        .spawn(move || {
+            loop {
+                thread::sleep(std::time::Duration::from_millis(250));
+                if orphaned() {
+                    // SAFETY: exit only this orphaned child, without invoking vendor
+                    // destructors or acquiring possibly abandoned application locks.
+                    unsafe { libc::_exit(1) }
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[cfg(test)]

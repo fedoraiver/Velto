@@ -1,11 +1,15 @@
 //! One ordered rack per process. A mixed chain shares the same mapping,
 // generation, approval, control thread and failure boundary.
+#[cfg(windows)]
 #[path = "capture.rs"]
 mod capture;
-#[path = "placement.rs"]
+#[cfg_attr(windows, path = "placement.rs")]
+#[cfg_attr(target_os = "macos", path = "placement_macos.rs")]
 mod placement;
+#[cfg(windows)]
 #[path = "relay.rs"]
 mod relay;
+#[cfg(windows)]
 #[path = "surface.rs"]
 mod surface;
 
@@ -330,9 +334,7 @@ impl Rack {
             .map_err(str::to_owned)
     }
 
-    pub(in super::super) fn instrument_frame(
-        &self,
-    ) -> Option<windows_sys::Win32::Foundation::HWND> {
+    pub(in super::super) fn instrument_frame(&self) -> Option<*mut std::ffi::c_void> {
         if self.placements.first()?.hidden() {
             return None;
         }

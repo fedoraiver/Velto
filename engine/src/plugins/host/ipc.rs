@@ -10,12 +10,14 @@ use crate::plugin_state::{Snapshot, StateRef, resources::Store};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     io::{self, Read, Write},
-    os::windows::process::CommandExt,
     process::{Child, Command, Stdio},
     sync::{Arc, atomic::Ordering, mpsc},
     thread,
     time::{Duration, Instant},
 };
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 const VERSION: u32 = 21;
 const LIMIT: usize = 1024 * 1024;
@@ -583,8 +585,14 @@ impl Worker {
             "--ignored",
             "--nocapture",
         ]);
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        #[cfg(target_os = "macos")]
+        {
+            crate::plugins::macos::prepare_child(&mut cmd);
+            map.inherit(&mut cmd).map_err(|e| e.to_string())?;
+        }
         let mut child = cmd
-            .creation_flags(0x08000000)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -1134,7 +1142,11 @@ impl Drop for Worker {
 }
 
 pub(crate) fn child() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    crate::plugins::macos::watch_owner()?;
+    #[cfg(windows)]
     use windows_sys::Win32::System::{Com::*, Diagnostics::Debug::*};
+    #[cfg(windows)]
     // SAFETY: only the private worker's owning thread initializes the UI apartment.
     unsafe {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
@@ -1144,7 +1156,10 @@ pub(crate) fn child() -> Result<(), String> {
     }
     let result = serve().map_err(|e| e.to_string());
     // SAFETY: serve has torn down all controller and view bindings.
-    unsafe { CoUninitialize() }
+    #[cfg(windows)]
+    unsafe {
+        CoUninitialize()
+    }
     result
 }
 

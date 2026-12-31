@@ -40,7 +40,17 @@ fn launch(
     let mut input = tempfile::tempfile()?;
     serde_json::to_writer(&mut input, &(path, hash))?;
     input.rewind()?;
+    #[cfg(windows)]
     let mut output = tempfile::tempfile()?;
+    #[cfg(windows)]
+    let sink = Stdio::from(output.try_clone()?);
+    #[cfg(target_os = "macos")]
+    let (mut output, sink) = {
+        use std::os::{fd::OwnedFd, unix::net::UnixStream};
+        let (reader, writer) = UnixStream::pair()?;
+        reader.set_nonblocking(true)?;
+        (reader, Stdio::from(OwnedFd::from(writer)))
+    };
     let mut command = Command::new(std::env::current_exe()?);
     #[cfg(not(test))]
     command.arg("--plugin-probe");
@@ -60,10 +70,18 @@ fn launch(
     super::macos::prepare_child(&mut command);
     let mut child = command
         .stdin(input)
-        .stdout(output.try_clone()?)
+        .stdout(sink)
         .stderr(Stdio::null())
         .spawn()?;
+    drop(command);
+    let mut bytes = Vec::new();
     let exit = loop {
+        #[cfg(target_os = "macos")]
+        if let Err(error) = drain(&mut output, &mut bytes) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
         match child.try_wait() {
             Ok(Some(exit)) if exit.success() => break ProbeExit::Normal,
             Ok(Some(exit)) => break ProbeExit::Crash(exit.to_string()),
@@ -82,10 +100,40 @@ fn launch(
             }
         }
     };
-    output.rewind()?;
-    let mut bytes = Vec::new();
-    output.take(MAX_REPLY + 1).read_to_end(&mut bytes)?;
+    #[cfg(windows)]
+    {
+        output.rewind()?;
+        output.take(MAX_REPLY + 1).read_to_end(&mut bytes)?;
+    }
+    #[cfg(target_os = "macos")]
+    drain(&mut output, &mut bytes)?;
     Ok((bytes, exit))
+}
+
+// A nonblocking socket bounds disk and memory use even if the probe writes
+// unrelated output or a vendor descendant retains its end of the socket.
+#[cfg(target_os = "macos")]
+fn drain(output: &mut impl Read, bytes: &mut Vec<u8>) -> io::Result<()> {
+    let mut buf = [0; 16384];
+    loop {
+        match output.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) if bytes.len() + n <= MAX_REPLY as usize => bytes.extend_from_slice(&buf[..n]),
+            Ok(_) => return Err(io::Error::other("Plug-in scan reply exceeds 4 MiB")),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_scan_output_stops_at_the_reply_limit() {
+    let mut bytes = vec![];
+    drain(&mut io::repeat(42).take(MAX_REPLY), &mut bytes).unwrap();
+    assert_eq!(bytes.len(), MAX_REPLY as usize);
+    assert!(drain(&mut &[1u8][..], &mut bytes).is_err());
+    assert_eq!(bytes.len(), MAX_REPLY as usize);
 }
 
 pub(super) fn progress(event: Progress) {
@@ -109,6 +157,8 @@ pub(crate) fn probe_child() -> Result<(), String> {
         use windows_sys::Win32::System::Diagnostics::Debug::*;
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     }
+    #[cfg(target_os = "macos")]
+    super::macos::watch_owner()?;
     stage(ScanStage::Verifying);
     let result = inspect();
     println!(

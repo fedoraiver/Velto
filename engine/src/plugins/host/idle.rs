@@ -136,9 +136,15 @@ impl Hosts {
         if self.offline.is_some() {
             return Err("Plugin hosting [stage=offline] An offline operation is active.".into());
         }
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        ))]
         self.probe_idle(None)?;
-        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        #[cfg(not(any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        )))]
         if !self.groups.is_empty() {
             return Err(super::UNAVAILABLE.into());
         }
@@ -154,14 +160,20 @@ impl Hosts {
         if self.idle_release_busy() || self.has_editor_surfaces() {
             return false;
         }
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        ))]
         self.reap_idle();
         if self.groups.is_empty() && (!self.releasing.is_empty() || self.check_recovery().is_err())
         {
             return false;
         }
         let references = IdleReferences::new(project, index, store);
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        ))]
         if !self.groups.is_empty() {
             let _ = self.probe_idle(Some(&references));
             // A new Stop always needs a later exit observation. Groups

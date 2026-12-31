@@ -37,7 +37,10 @@ pub(super) struct AutoSave {
 }
 
 impl AutoSave {
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     pub(super) fn blocks_release(&self) -> bool {
         self.blur || self.error.is_some()
     }
@@ -94,7 +97,10 @@ pub(crate) struct Capture {
     pub state: Snapshot,
 }
 
-#[cfg(not(all(windows, target_arch = "x86_64")))]
+#[cfg(not(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
 impl super::ipc::Worker {
     fn finish_capture(&mut self, _: super::Gesture, _: bool) -> Result<(), String> {
         Err(super::UNAVAILABLE.into())
@@ -427,7 +433,13 @@ impl Hosts {
     }
 }
 
-#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[cfg(all(
+    test,
+    any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )
+))]
 impl Hosts {
     pub(crate) fn silent_chain(
         &mut self,
