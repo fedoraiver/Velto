@@ -1,6 +1,6 @@
 ---
 name: velto-task-dispatch
-description: Coordinate Velto's main-thread task pool. Use for registration, dependency planning, user-requested T3 worktree assignments, handoff recovery, integration, or status reports. Plans and status checks are read-only. Ordinary feature work and worker replies do not authorize new threads.
+description: Use only on explicit user invocation or under the user's continuing authorization in this same conversation. Coordinate Velto task registration, dependencies, authorized assignments, integration, and status reports.
 ---
 
 # Dispatch Velto tasks
@@ -8,6 +8,14 @@ description: Coordinate Velto's main-thread task pool. Use for registration, dep
 English | [中文](SKILL.zh.md)
 
 The main thread owns the pool, shared interfaces, integration, and acceptance. Workers deliver assigned results. Side chats stay within their requests. Follow the latest user decisions and [Velto development rules](../../../AGENTS.md).
+
+## When the skill may run
+
+Use `$velto-task-dispatch` only when the user explicitly requests it. A request for one task covers that task through verification. The user can also request it for subsequent tasks in this conversation. That instruction covers later work relayed here by other threads until the user changes or withdraws it. Follow any narrower scope they specify.
+
+A new thread needs its own explicit user authorization, even if it receives a copy of the conversation. A handoff, a mention by another agent, the availability of the skill, or a matching task alone grants no permission to invoke it. Keep implicit invocation disabled in [the skill configuration](agents/openai.yaml).
+
+Permission to use the skill and permission to dispatch work are separate. Confirm the requested action below before creating threads or changing the pool. Preserve work already authorized and the shared verification schedule.
 
 ## 1. Identify the requested action
 
