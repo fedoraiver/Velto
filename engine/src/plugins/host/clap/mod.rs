@@ -1,42 +1,69 @@
 //! CLAP main-thread lifecycle in the same isolated worker as VST3.
 //! The rack owns the DLL until every instance and processing handle is gone.
 mod abi;
+mod buffers;
 mod gui;
 pub(super) use gui::pump_messages;
+mod ports;
 mod process;
 mod state;
 
-use super::{Info, Param, shared::FRAMES};
+use super::{Buses, Info, Param, shared::FRAMES};
 use crate::{plugin_state::Snapshot, plugins::clap::Module};
 use abi::*;
+use buffers::Buffers;
+use ports::NoteTarget;
 pub(super) use process::Processor;
 use std::{
     ffi::{CStr, c_char, c_void},
     ptr::null,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 #[derive(Default)]
 struct Requests {
-    restart: AtomicBool,
+    restart: Arc<AtomicBool>,
+    ports_fixed: AtomicBool,
     callback: AtomicBool,
     view: gui::Requests,
 }
+unsafe extern "C" fn dialects(_: *const Host) -> u32 {
+    ports::DIALECTS
+}
+unsafe extern "C" fn rescan_notes(host: *const Host, flags: u32) {
+    // Initialization and state restore precede our full port scan. Once it
+    // starts, only name changes leave the selected event address intact.
+    // SAFETY: the boxed request flags live through plugin.destroy.
+    let requests = unsafe { &*(*host).data.cast::<Requests>() };
+    if flags & !(1 << 1) != 0 && requests.ports_fixed.load(Ordering::Acquire) {
+        requests.restart.store(true, Ordering::Release);
+    }
+}
+static NOTE_PORTS: HostNotePorts = HostNotePorts {
+    supported: dialects,
+    rescan: rescan_notes,
+};
 unsafe extern "C" fn extension(_: *const Host, id: *const c_char) -> *const c_void {
+    if id.is_null() {
+        return null();
+    }
     // SAFETY: CLAP supplies a terminated extension ID.
-    if !id.is_null() && unsafe { CStr::from_ptr(id) } == c"clap.gui" {
+    let id = unsafe { CStr::from_ptr(id) };
+    if id == c"clap.gui" {
         gui::host()
+    } else if id == c"clap.note-ports" {
+        (&raw const NOTE_PORTS).cast()
     } else {
         null()
     }
 }
 unsafe extern "C" fn restart(host: *const Host) {
     // SAFETY: the boxed host and request flags live through plugin.destroy.
-    unsafe {
-        (*(*host).data.cast::<Requests>())
-            .restart
-            .store(true, Ordering::Release);
-    }
+    let requests = unsafe { &*(*host).data.cast::<Requests>() };
+    requests.restart.store(true, Ordering::Release);
 }
 unsafe extern "C" fn callback(host: *const Host) {
     // SAFETY: host_data is the stable allocation owned by the instance.
@@ -51,7 +78,6 @@ unsafe extern "C" fn request_process(_: *const Host) {
     // A plugin cannot start the transport or open a device.
 }
 
-#[derive(Clone)]
 struct Range {
     id: u32,
     min: f64,
@@ -68,7 +94,10 @@ pub(super) struct Instance {
     frame: Option<gui::Frame>,
     active: bool,
     stage: usize,
-    instrument: bool,
+    audio_inputs: u32,
+    audio_outputs: u32,
+    notes: Option<NoteTarget>,
+    buffers: Option<Buffers>,
     params: Vec<Param>,
     ranges: Vec<Range>,
 }
@@ -106,6 +135,7 @@ impl Instance {
         stage: usize,
         offline: bool,
         state: Option<&Snapshot>,
+        buses: Buses,
     ) -> Result<Self, String> {
         let requests = Box::<Requests>::default();
         let host = Box::new(Host {
@@ -133,7 +163,10 @@ impl Instance {
                 frame: None,
                 active: false,
                 stage,
-                instrument: false,
+                audio_inputs: 0,
+                audio_outputs: 0,
+                notes: None,
+                buffers: None,
                 params: vec![],
                 ranges: vec![],
             };
@@ -165,10 +198,7 @@ impl Instance {
             if let Some(snapshot) = state {
                 instance.restore(snapshot)?;
             }
-            instance.instrument = instance.check_ports()?;
-            if instance.instrument && stage != 0 {
-                return Err("A CLAP instrument must be the first processor".into());
-            }
+            instance.check_ports(buses)?;
             if !offline {
                 instance.gui = instance
                     .extension::<gui::Api>(c"clap.gui")
@@ -184,50 +214,64 @@ impl Instance {
         }
     }
 
-    fn check_ports(&self) -> Result<bool, String> {
+    fn check_ports(&mut self, buses: Buses) -> Result<(), String> {
+        self.requests.ports_fixed.store(true, Ordering::Release);
         // SAFETY: only on the main thread while inactive. The plugin writes
         // fixed-size port records, all borrowed strings stay inside this call.
         unsafe {
             let audio = self
                 .extension::<Ports<AudioPort>>(c"clap.audio-ports")
                 .ok_or("Missing CLAP audio ports")?;
-            let inputs = (audio.count)(self.handle, true);
-            if inputs > 1 || (audio.count)(self.handle, false) != 1 {
-                return Err(
-                    "CLAP requires one main stereo output and at most one stereo input".into(),
-                );
-            }
-            for input in [false, true] {
-                if input && inputs == 0 {
-                    continue;
-                }
-                let mut port: AudioPort = std::mem::zeroed();
-                if !(audio.get)(self.handle, 0, input, &mut port)
-                    || port.id == u32::MAX
-                    || port.flags & 1 == 0
-                    || port.channels != 2
-                    || (!port.kind.is_null() && CStr::from_ptr(port.kind) != c"stereo")
-                {
-                    return Err("Unsupported CLAP port. A main stereo pair is required".into());
-                }
-            }
-            let notes = self.extension::<Ports<NotePort>>(c"clap.note-ports");
+            let count = audio.count.ok_or("Missing CLAP audio port count")?;
+            let get = audio
+                .get
+                .ok_or("Missing CLAP audio port descriptor callback")?;
+            let inputs = count(self.handle, true);
+            let outputs = count(self.handle, false);
             let instrument = inputs == 0;
-            if notes.is_some_and(|n| (n.count)(self.handle, false) != 0)
-                || notes.map_or(0, |n| (n.count)(self.handle, true)) != u32::from(instrument)
-            {
-                return Err("CLAP effects require no note ports. Instruments require one note input and no note outputs".into());
+            if instrument && self.stage != 0 {
+                return Err("A CLAP instrument must be the first processor".into());
             }
-            if let Some(notes) = notes.filter(|_| instrument) {
-                let mut port: NotePort = std::mem::zeroed();
-                if !(notes.get)(self.handle, 0, true, &mut port)
-                    || port.id == u32::MAX
-                    || port.supported & 1 == 0
-                {
-                    return Err("CLAP instrument needs the CLAP note dialect".into());
+            let notes = if let Some(api) = self.extension::<Ports<NotePort>>(c"clap.note-ports") {
+                let count = api.count.ok_or("Missing CLAP note port count")?;
+                let get = api
+                    .get
+                    .ok_or("Missing CLAP note port descriptor callback")?;
+                NoteTarget::select(
+                    instrument,
+                    count(self.handle, true),
+                    count(self.handle, false),
+                    |index| {
+                        let mut port: NotePort = std::mem::zeroed();
+                        if !get(self.handle, index, true, &mut port) {
+                            return Err(format!("Cannot read CLAP note input {index}"));
+                        }
+                        Ok(port)
+                    },
+                )?
+            } else if instrument {
+                return Err("CLAP instrument has no note input".into());
+            } else {
+                None
+            };
+            let buffers = Buffers::new(inputs, outputs, buses, |input, index| {
+                let mut port: AudioPort = std::mem::zeroed();
+                if !get(self.handle, index, input, &mut port) {
+                    let side = ports::direction(input);
+                    return Err(format!("Cannot read CLAP {side} port {index}"));
                 }
-            }
-            Ok(instrument)
+                let kind = if port.kind.is_null() {
+                    c""
+                } else {
+                    CStr::from_ptr(port.kind)
+                };
+                port.validate(input, index, kind)
+            })?;
+            self.audio_inputs = inputs;
+            self.audio_outputs = outputs;
+            self.notes = notes;
+            self.buffers = Some(buffers);
+            Ok(())
         }
     }
 
@@ -366,9 +410,9 @@ impl Instance {
                 editor_focused: focused,
                 // No CLAP frame key forwarding. The plug-in owns its text input.
                 text_input: focused,
-                audio_inputs: u32::from(!self.instrument),
-                audio_outputs: 1,
-                instrument: self.instrument,
+                audio_inputs: self.audio_inputs,
+                audio_outputs: self.audio_outputs,
+                instrument: self.notes.is_some(),
                 latency_frames,
                 tail_frames: if tail >= i32::MAX as u32 {
                     u32::MAX
@@ -381,12 +425,16 @@ impl Instance {
         }
     }
 
-    pub(super) fn processor(&self) -> Processor {
+    pub(super) fn processor(&mut self) -> Processor {
         Processor::new(
             self.handle,
             self.stage,
-            self.instrument,
-            self.ranges.clone(),
+            self.notes,
+            self.buffers
+                .take()
+                .expect("one processor per CLAP instance"),
+            std::mem::take(&mut self.ranges),
+            self.requests.restart.clone(),
         )
     }
 }

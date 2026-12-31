@@ -1,12 +1,19 @@
 //! Per-stage conversion of a validated shared packet. All variable storage
 //! is reserved on the control thread, before this handle is published.
-use super::{Range, abi::*};
-use crate::plugins::host::shared::{Block, FRAMES, NOTES, POINTS};
-use std::ptr::{null, null_mut};
+use super::{Range, abi::*, buffers::Buffers, ports::NoteTarget};
+use crate::plugins::host::shared::{Block, NOTES, POINTS, Packet};
+use std::{
+    ptr::{null, null_mut},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 enum Event {
     Parameter(Value),
     Key(Note),
+    Midi(Midi),
 }
 impl Event {
     fn ptr(&self) -> *const Header {
@@ -14,23 +21,14 @@ impl Event {
         match self {
             Self::Parameter(v) => std::ptr::from_ref(v).cast(),
             Self::Key(n) => std::ptr::from_ref(n).cast(),
+            Self::Midi(m) => std::ptr::from_ref(m).cast(),
         }
     }
     fn header(&self) -> &Header {
         match self {
             Self::Parameter(v) => &v.header,
             Self::Key(n) => &n.header,
-        }
-    }
-}
-impl Header {
-    fn new<T>(kind: u16, time: u32) -> Self {
-        Self {
-            size: size_of::<T>() as u32,
-            time,
-            space: 0,
-            kind,
-            flags: 0,
+            Self::Midi(m) => &m.header,
         }
     }
 }
@@ -80,22 +78,12 @@ fn transport(b: &Block, stage: usize) -> Transport {
     }
 }
 
-impl Audio {
-    fn stereo(data: &mut [*mut f32; 2]) -> Self {
-        Self {
-            data32: data.as_mut_ptr(),
-            data64: null_mut(),
-            channels: 2,
-            latency: 0,
-            constant_mask: 0,
-        }
-    }
-}
-
 pub(in super::super) struct Processor {
     handle: Handle,
     stage: usize,
-    instrument: bool,
+    notes: Option<NoteTarget>,
+    buffers: Buffers,
+    restart: Arc<AtomicBool>,
     ranges: Vec<Range>,
     events: Events,
     running: bool,
@@ -108,11 +96,20 @@ pub(in super::super) struct Processor {
 unsafe impl Send for Processor {}
 
 impl Processor {
-    pub(super) fn new(handle: Handle, stage: usize, instrument: bool, ranges: Vec<Range>) -> Self {
+    pub(super) fn new(
+        handle: Handle,
+        stage: usize,
+        notes: Option<NoteTarget>,
+        buffers: Buffers,
+        ranges: Vec<Range>,
+        restart: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             handle,
             stage,
-            instrument,
+            notes,
+            buffers,
+            restart,
             ranges,
             events: Vec::with_capacity(POINTS + NOTES),
             running: false,
@@ -149,19 +146,13 @@ impl Processor {
                 }),
             ));
         }
-        if self.instrument {
+        if let Some(target) = self.notes {
             for note in &block.notes[..block.count as usize] {
-                self.events.push((
-                    self.events.len(),
-                    Event::Key(Note {
-                        header: Header::new::<Note>(if note.on == 1 { 0 } else { 1 }, note.offset),
-                        note_id: note.id,
-                        port: 0,
-                        channel: note.channel.into(),
-                        key: note.key.into(),
-                        velocity: f64::from(note.velocity) / 127.,
-                    }),
-                ));
+                let event = match target {
+                    NoteTarget::Clap(port) => Event::Key(Note::new(port, note)),
+                    NoteTarget::Midi(port) => Event::Midi(Midi::new(port, note)),
+                };
+                self.events.push((self.events.len(), event));
             }
         }
         self.events
@@ -179,22 +170,15 @@ impl Processor {
         }
     }
 
-    pub(in super::super) fn process(&mut self, block: &mut Block) -> bool {
-        if !self.prepare(block) {
+    pub(in super::super) fn process(&mut self, packet: &mut Packet) -> bool {
+        let block = &mut packet.block;
+        if self.restart.load(Ordering::Acquire) || !self.prepare(block) {
             return false;
         }
         let n = block.frames as usize;
-        let mut left = [0f32; FRAMES];
-        let mut right = [0f32; FRAMES];
-        for (i, sample) in block.samples[..n].iter().enumerate() {
-            [left[i], right[i]] = *sample;
-        }
-        let mut out_l = [0f32; FRAMES];
-        let mut out_r = [0f32; FRAMES];
-        let mut src = [left.as_mut_ptr(), right.as_mut_ptr()];
-        let mut dst = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
-        let input = Audio::stereo(&mut src);
-        let mut output = Audio::stereo(&mut dst);
+        let Some((inputs, outputs)) = self.buffers.prepare(n, &block.samples, &packet.aux) else {
+            return false;
+        };
         let events = Input {
             ctx: (&raw const self.events).cast(),
             size,
@@ -209,14 +193,18 @@ impl Processor {
             steady: self.steady,
             frames: block.frames,
             transport: &clock,
-            inputs: if self.instrument { null() } else { &input },
-            outputs: &mut output,
-            input_count: u32::from(!self.instrument),
-            output_count: 1,
+            inputs: if inputs.is_empty() {
+                null()
+            } else {
+                inputs.as_ptr()
+            },
+            outputs: outputs.as_mut_ptr(),
+            input_count: inputs.len() as u32,
+            output_count: outputs.len() as u32,
             events: &events,
             outgoing: &outgoing,
         };
-        // SAFETY: the plugin borrows the bounded local planes, event list and
+        // SAFETY: the plugin borrows the preallocated planes, event list and
         // clock only for this call. All audio-thread lifecycle calls stay here.
         unsafe {
             let plugin = &*self.handle;
@@ -230,16 +218,13 @@ impl Processor {
             }
             self.next = block.continuous + i64::from(block.frames);
             self.steady += i64::from(block.frames);
-            if !(1..=4).contains(&(plugin.process.unwrap())(self.handle, &process)) {
+            if self.restart.load(Ordering::Acquire)
+                || !(1..=4).contains(&(plugin.process.unwrap())(self.handle, &process))
+                || self.restart.load(Ordering::Acquire)
+            {
                 return false;
             }
         }
-        for (i, sample) in block.samples[..n].iter_mut().enumerate() {
-            if !out_l[i].is_finite() || !out_r[i].is_finite() {
-                return false;
-            }
-            *sample = [out_l[i], out_r[i]];
-        }
-        true
+        self.buffers.write(n, &mut block.samples, &mut packet.aux)
     }
 }

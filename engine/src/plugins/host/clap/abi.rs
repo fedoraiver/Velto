@@ -36,8 +36,13 @@ pub(super) struct Plugin {
 
 #[repr(C)]
 pub(super) struct Ports<T> {
-    pub count: unsafe extern "C" fn(Handle, bool) -> u32,
-    pub get: unsafe extern "C" fn(Handle, u32, bool, *mut T) -> bool,
+    pub count: Option<unsafe extern "C" fn(Handle, bool) -> u32>,
+    pub get: Option<unsafe extern "C" fn(Handle, u32, bool, *mut T) -> bool>,
+}
+#[repr(C)]
+pub(super) struct HostNotePorts {
+    pub supported: unsafe extern "C" fn(*const Host) -> u32,
+    pub rescan: unsafe extern "C" fn(*const Host, u32),
 }
 #[repr(C)]
 pub(super) struct AudioPort {
@@ -111,6 +116,18 @@ pub(super) struct Header {
     pub flags: u32,
 }
 
+impl Header {
+    pub(super) fn new<T>(kind: u16, time: u32) -> Self {
+        Self {
+            size: size_of::<T>() as u32,
+            time,
+            space: 0,
+            kind,
+            flags: 0,
+        }
+    }
+}
+
 #[repr(C)]
 pub(super) struct Note {
     pub header: Header,
@@ -119,6 +136,13 @@ pub(super) struct Note {
     pub channel: i16,
     pub key: i16,
     pub velocity: f64,
+}
+
+#[repr(C)]
+pub(super) struct Midi {
+    pub header: Header,
+    pub port: u16,
+    pub data: [u8; 3],
 }
 
 #[repr(C)]
@@ -163,6 +187,7 @@ pub(super) struct Output {
 }
 
 #[repr(C)]
+#[derive(Default)]
 pub(super) struct Audio {
     pub data32: *mut *mut f32,
     pub data64: *mut *mut f64,
@@ -187,6 +212,8 @@ const _: () = {
     assert!(size_of::<Host>() == 88 && size_of::<Plugin>() == 96);
     assert!(size_of::<ParamInfo>() == 1320 && size_of::<Params>() == 48);
     assert!(size_of::<AudioPort>() == 288 && size_of::<NotePort>() == 268);
+    assert!(size_of::<Ports<AudioPort>>() == 16 && size_of::<HostNotePorts>() == 16);
+    assert!(size_of::<Midi>() == 24 && std::mem::offset_of!(Midi, data) == 18);
     assert!(size_of::<Value>() == 56 && size_of::<Note>() == 40);
     assert!(size_of::<Transport>() == 104 && size_of::<Audio>() == 32);
     assert!(size_of::<Process>() == 64 && size_of::<Header>() == 16);
