@@ -90,7 +90,7 @@ pub(super) fn capabilities() -> Value {
     "midi":{"actions":["midi.play_note","midi.cancel"],"permission":"midi.write","clock":"time_us",
         "recording":{"action":"midi.recording","script_actions":["commit"],"overlap":["merge","replace"]},
         "max_notes":timed_midi::LIMIT,"max_delay_ms":timed_midi::MAX_MS,"max_duration_ms":timed_midi::MAX_MS},
-    "plugin_devices":{"formats":["vst3","clap","vst2"],"operations":["list_plugin_devices","edit_plugin_device","set_instrument_parts"],
+    "plugin_devices":{"formats":["vst3","clap","vst2"],"operations":["list_plugin_devices","list_plugin_editors","edit_plugin_device","set_instrument_parts"],
         "instrument_parts":{"channels":16,"output":"positive_u32","owner_output":1,"mixer_insert":"annotation","external_audio_input":false,
             "requires":["first_slot_instrument","midi_channels","available_outputs"]},
         "read":["project.read","plugins.read"],"write":["project.write","plugins.write"],
@@ -131,7 +131,7 @@ pub(super) fn capabilities() -> Value {
         "max_edits":super::plugin_history::parameters::MAX_EDITS},
     "piano_overlay":{"action":"ui.piano_overlay","permission":"ui.write","max_marks":crate::model::MAX_PIANO_MARKS},
     "limits":{"page":500,"edits":8192,"events":events::HISTORY,"event_reads":scripts::events::MAX_READS,
-        "script_event_page":scripts::events::MAX_PAGE,"concurrent_jobs":4,"export_jobs":crate::model::MAX_EXPORT_JOBS,"concurrent_exports":1,"live_voices":crate::audio::live::POLYPHONY},"workers":["python"]})
+        "script_event_page":scripts::events::MAX_PAGE,"concurrent_jobs":4,"export_jobs":crate::model::MAX_EXPORT_JOBS,"concurrent_exports":1,"live_voices":crate::audio::live::POLYPHONY},"workers":["python","rust_wasm","rust_native","rust_process"],"rust_extensions":{"abi":1,"activation":"on_action","approval":"local_manifest_sha256","native_in_process":cfg!(all(windows,target_arch="x86_64"))}})
 }
 
 #[test]
@@ -488,6 +488,7 @@ pub(super) struct Runtime {
     catalog: u64,
     pub(super) input_catalog: Option<u64>,
     registry_error: Option<String>,
+    rust_approval: Option<String>,
     reload_at: Instant,
     events: VecDeque<events::Record>,
     delta: Vec<(&'static str, Value)>,
@@ -512,6 +513,7 @@ impl Default for Runtime {
             catalog: 1,
             input_catalog: None,
             registry_error: None,
+            rust_approval: None,
             reload_at: Instant::now(),
             events: VecDeque::new(),
             delta: Vec::new(),
@@ -601,11 +603,27 @@ impl Session {
         self.automation
             .load_manifest(path.canonicalize().map_err(|e| e.to_string())?)
     }
+    pub(crate) fn trust_rust_actions(
+        &mut self,
+        path: PathBuf,
+        approval: String,
+    ) -> Result<(), String> {
+        let path = path.canonicalize().map_err(|e| e.to_string())?;
+        let previous = self.automation.rust_approval.replace(approval);
+        if let Err(error) = self.automation.load_manifest(path) {
+            self.automation.rust_approval = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
     #[cfg(all(windows, target_arch = "x86_64"))]
-    pub(crate) fn desktop_manifest_stamp(path: &std::path::Path) -> Result<String, String> {
+    pub(crate) fn desktop_manifest_stamp(
+        path: &std::path::Path,
+        approval: Option<&str>,
+    ) -> Result<String, String> {
         // Validate the current manifest and its pinned scripts in the helper.
         // Never reload or grant permissions as a side effect of reopening.
-        registry::load(path).map(|(_, stamp)| stamp)
+        registry::load_approved(path, approval).map(|(_, stamp)| stamp)
     }
     #[cfg(all(windows, target_arch = "x86_64"))]
     pub(super) fn desktop_manifest_matches(&self, requested: Option<&str>) -> bool {
@@ -772,7 +790,7 @@ impl Session {
         let mut ctx = self.snapshot(trigger.window.as_deref(), ui, selection, &origin, None)?;
         context::condition(&ctx, info["when"].as_str().unwrap_or_default())?;
         let entry = &self.automation.registry[&id];
-        let Some(source) = &entry.source else {
+        if entry.source.is_none() && entry.extension.is_none() {
             if !has(&info, "project.write") {
                 return Err(denied());
             }
@@ -787,7 +805,8 @@ impl Session {
                 cause,
             );
         };
-        let source = source.clone();
+        let source = entry.source.clone();
+        let extension = entry.extension.clone();
         let timeout = entry.timeout;
         if self
             .automation
@@ -895,7 +914,15 @@ impl Session {
             ctx["backups"] = self.list_backups()?["backups"].take();
         }
         ctx["trigger"]["id"] = json!(id);
-        let worker = scripts::launch(source, ctx, arguments, timeout).map_err(invalid)?;
+        let worker = if let Some(extension) = extension {
+            if has(&info, "events.read") {
+                ctx["events"]["page"] = events::extension_page(&self.automation, &info)?;
+            }
+            scripts::rust::launch(extension, id.clone(), ctx, arguments, timeout)
+        } else {
+            scripts::launch(source.ok_or_else(denied)?, ctx, arguments, timeout)
+        }
+        .map_err(invalid)?;
         self.automation.next += 1;
         let status = json!({"job":self.automation.next,"id":id,"state":"running",
             "revision":revision,"change_id":cause.id,"base_revision":revision,"preview":preview});

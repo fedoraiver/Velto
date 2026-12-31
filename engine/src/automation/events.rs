@@ -276,6 +276,17 @@ impl Filter<'_> {
     }
 }
 
+/// Bound the extension snapshot with the same permission filter as script reads.
+pub(super) fn extension_page(runtime: &Runtime, info: &Value) -> Outcome<Value> {
+    let limit = scripts::events::MAX_PAGE;
+    let since = runtime.cursor.saturating_sub(limit as u64);
+    let filter = Filter {
+        script: Some(info),
+        ..Default::default()
+    };
+    page(&runtime.events, runtime.cursor, since, limit, false, filter).map(|p| p.0)
+}
+
 fn page(
     events: &VecDeque<Record>,
     latest: u64,

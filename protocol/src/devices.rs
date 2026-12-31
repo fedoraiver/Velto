@@ -86,6 +86,10 @@ pub struct StreamInfo {
     pub route: Vec<u16>,
     pub requested_frames: Option<u32>,
     pub callback_frames: Option<u32>,
+    /// Buffer size reported by the open stream, in frames.
+    pub buffer_frames: Option<u32>,
+    /// One-way timestamp delta. Absent when the driver supplies no usable timestamps.
+    pub timestamp_latency_ns: Option<u64>,
     pub xruns: u64,
 }
 

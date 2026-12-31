@@ -30,7 +30,21 @@ impl Session {
         self.state.devices.input_allowed = allowed;
     }
 
-    pub(super) fn list_audio_devices(&self) -> Outcome<Value> {
+    pub(super) fn list_audio_devices(&mut self) -> Outcome<Value> {
+        #[cfg(all(target_os = "windows", feature = "asio"))]
+        if self.trusted_device_request
+            && self.trusted_desktop()
+            && self.audio.is_none()
+            && self.capture.is_none()
+            && self.realtime.can_auto_connect()
+        {
+            return self.realtime.enumerate(|| {
+                self.provider
+                    .refresh()
+                    .map(|list| json!(list))
+                    .map_err(|e| ("audio", e))
+            });
+        }
         let list = self.provider.list().map_err(|e| ("audio", e))?;
         Ok(json!(list))
     }

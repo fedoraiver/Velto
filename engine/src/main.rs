@@ -234,6 +234,7 @@ fn run() -> Result<(), String> {
     let mut file = None;
     let mut config = settings::default_path();
     let mut actions = None;
+    let mut rust_approval: Option<String> = None;
     let mut desktop = false;
     #[cfg(all(windows, target_arch = "x86_64"))]
     let mut reopen = None;
@@ -245,7 +246,7 @@ fn run() -> Result<(), String> {
     let mut adapter_plans = Vec::new();
     let mut host_adapters = Vec::new();
     let mut midi_ports = vec![];
-    const USAGE: &str = "velto-engine <project.veltopack> [--desktop] [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-audio-input | --allow-audio-recording] [--allow-midi ID]... [--media-dir directory]... [--vst3-dir directory]... [--clap-dir directory]... [--vst2-dir directory]... [--adapter-host store match.json sha256]... [--adapter-access store match.json sha256]... [--adapter-fixture store match.json]... [--adapter-runtime store plan.json sha256 [--adapter-editor instance]]...\nvelto-engine --list-midi-ports\nvelto-engine --build-info";
+    const USAGE: &str = "velto-engine <project.veltopack> [--desktop] [--port 47351] [--settings path/to/settings.json] [--actions trusted.json [--approve-rust-extensions manifest_sha256]] [--allow-audio-input | --allow-audio-recording] [--allow-midi ID]... [--media-dir directory]... [--vst3-dir directory]... [--clap-dir directory]... [--vst2-dir directory]... [--adapter-host store match.json sha256]... [--adapter-access store match.json sha256]... [--adapter-fixture store match.json]... [--adapter-runtime store plan.json sha256 [--adapter-editor instance]]...\nvelto-engine --list-midi-ports\nvelto-engine --build-info";
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -257,6 +258,13 @@ fn run() -> Result<(), String> {
             "--claim-owner" if !claim_owner => claim_owner = true,
             "--port" => port = args.next().and_then(|s| s.parse().ok()).ok_or(USAGE)?,
             "--actions" => actions = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
+            "--approve-rust-extensions" if rust_approval.is_none() => {
+                let digest = args.next().ok_or(USAGE)?;
+                if digest.len() != 64 || !digest.bytes().all(|v| v.is_ascii_hexdigit()) {
+                    return Err("Expected the SHA-256 of the reviewed action manifest.".into());
+                }
+                rust_approval = Some(digest.to_ascii_lowercase());
+            }
             "--adapter-host" | "--adapter-access" => host_adapters.push((
                 arg == "--adapter-access",
                 PathBuf::from(args.next().ok_or(USAGE)?),
@@ -342,6 +350,11 @@ fn run() -> Result<(), String> {
             );
         }
     };
+    if rust_approval.is_some() && (actions.is_none() || credentials.is_some()) {
+        return Err(
+            "Rust extension approval requires an explicit local --actions manifest.".into(),
+        );
+    }
     if claim_owner && (!create || credentials.is_none()) {
         return Err("Ownership requires a new managed project.".into());
     }
@@ -374,6 +387,7 @@ fn run() -> Result<(), String> {
             }
             let permissions = json!([
                 actions,
+                rust_approval,
                 allow_audio_input,
                 allow_audio_recording,
                 midi_ports,
@@ -386,7 +400,9 @@ fn run() -> Result<(), String> {
             let mut request = launch.ok_or("Unsupported desktop launch options.")?;
             request.manifest = actions
                 .as_deref()
-                .map(session::Session::desktop_manifest_stamp)
+                .map(|path| {
+                    session::Session::desktop_manifest_stamp(path, rust_approval.as_deref())
+                })
                 .transpose()?;
             return desktop::reopen(port, pid, request);
         }
@@ -442,7 +458,10 @@ fn run() -> Result<(), String> {
         session.bind_adapter_host(store, &path, &pin, access)?;
     }
     if let Some(path) = actions {
-        session.trust_actions(path)?;
+        match rust_approval {
+            Some(approval) => session.trust_rust_actions(path, approval)?,
+            None => session.trust_actions(path)?,
+        }
     }
     if desktop {
         session

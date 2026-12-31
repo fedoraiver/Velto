@@ -225,7 +225,7 @@ impl Session {
             plugins: Default::default(),
             state: Status::default(),
             audio: None,
-            provider: Box::new(crate::audio::devices::System),
+            provider: Box::new(crate::audio::devices::System::default()),
             capture: None,
             input_owner: None,
             take: None,
@@ -499,6 +499,7 @@ impl Session {
             }
             return Err((code, reason));
         }
+        self.hosts.confirm_capture(&states);
         if self.doc.error.is_some() {
             // A repaired external document cannot inherit a previous binding
             // just by repeating its instance ID and resource references.
@@ -678,6 +679,7 @@ impl Session {
             Command::MidiInput(_) | Command::MidiRecording(_) => desktop || keyboard,
             Command::Get {}
             | Command::Sync { .. }
+            | Command::ListAudioDevices {}
             | Command::ListMidiPorts {}
             | Command::ConnectMidiPort { .. }
             | Command::RememberMidiInput { .. }
@@ -1127,6 +1129,7 @@ impl Session {
                 );
             }
             ListPluginDevices {} => return self.list_plugin_devices(),
+            ListPluginEditors {} => return self.list_plugin_editors(),
             SetInstrumentParts {
                 revision,
                 instance,

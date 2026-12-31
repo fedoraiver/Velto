@@ -87,6 +87,8 @@ fn fixture() -> (TempDir, Session, Shared) {
         route: vec![1],
         requested_frames: None,
         callback_frames: None,
+        buffer_frames: None,
+        timestamp_latency_ns: None,
         xruns: 7,
     });
     (dir, s, Shared::default())

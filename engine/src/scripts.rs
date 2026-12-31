@@ -2,6 +2,7 @@
 //! authorizes actions before launch and validates their proposed edits on return.
 //! Interpreter isolation is for imports and process state, not a security sandbox.
 pub(crate) mod events;
+pub(crate) mod rust;
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -32,6 +33,7 @@ pub struct Job {
     cancelled: Arc<AtomicBool>,
     requests: Receiver<events::Request>,
     replies: Option<Receiver<Reply>>,
+    deadline: Option<Instant>,
 }
 
 impl Job {
@@ -39,6 +41,11 @@ impl Job {
         self.requests.try_recv().ok()
     }
     pub fn poll(&mut self) -> Option<Reply> {
+        if self.deadline.is_some_and(|end| Instant::now() >= end) && self.replies.is_some() {
+            self.cancel();
+            self.replies = None;
+            return Some(Err("Rust extension timed out.".into()));
+        }
         let reply = match self.replies.as_ref()?.try_recv() {
             Ok(reply) => reply,
             Err(TryRecvError::Empty) => return None,
@@ -101,6 +108,7 @@ pub fn launch(source: String, context: Value, args: Value, timeout_ms: u64) -> R
         cancelled,
         requests,
         replies: Some(receive),
+        deadline: None,
     })
 }
 
@@ -192,7 +200,10 @@ fn decode(output: &[u8]) -> Reply {
         let message = err["message"].as_str().unwrap_or("Python worker failed.");
         return Err(message.chars().take(1024).collect());
     }
-    let body = rpc["result"].take();
+    validate_batch(rpc["result"].take())
+}
+
+fn validate_batch(body: Value) -> Reply {
     if !body["edits"].as_array().is_some_and(|v| v.len() <= 4096)
         || !body["actions"].as_array().is_some_and(|v| v.len() <= 64)
         || !body["logs"].as_array().is_some_and(|logs| {

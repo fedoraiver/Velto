@@ -93,6 +93,8 @@ fn begin(s: &mut Session) -> String {
         route: vec![1],
         requested_frames: None,
         callback_frames: None,
+        buffer_frames: None,
+        timestamp_latency_ns: None,
         xruns: 0,
     });
     let request = json!({"action":"start","revision":s.doc.revision,

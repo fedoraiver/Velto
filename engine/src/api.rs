@@ -479,6 +479,10 @@ pub enum Command {
     )]
     ListPluginDevices {},
     #[schemars(
+        description = "Read current plug-in editor states, project identity, revision and host busy status without loading plug-ins or enumerating presets. Use list_plugin_hosts for the authoritative running generation."
+    )]
+    ListPluginEditors {},
+    #[schemars(
         description = "Replace the complete logical instrument track map for one first-slot instrument instance. Specify the owner on output 1 and distinct tracks, MIDI channels (1..16) and positive output numbers supported by the instrument. Each secondary output creates a managed send. An empty list detaches all parts. Mixer insert is a manual routing annotation. No plugin is loaded or reconfigured."
     )]
     SetInstrumentParts {

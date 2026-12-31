@@ -524,6 +524,7 @@ enum HostError {
 
 #[derive(Default)]
 pub(crate) struct Hosts {
+    pending_capture: Option<(u64, Gesture)>,
     groups: Vec<Group>,
     // Detached from discovery, editor commands and new audio plans as soon
     // as Stop is sent. Keep ownership until the child has actually exited.

@@ -71,6 +71,7 @@ impl Grant {
             | PlacePluginEditor { .. }
             | ListPlugins {}
             | ListPluginHosts {}
+            | ListPluginEditors {}
             | ListPluginDevices {} => self.needs(&["plugins"]),
             SetPluginPaths { .. }
             | DiscoverPlugins { .. }

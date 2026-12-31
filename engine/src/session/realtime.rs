@@ -154,6 +154,18 @@ impl Realtime {
             && (self.lease.is_some() || system::available())
     }
 
+    /// Enumeration may load a driver. Borrow the exclusive device slot only
+    /// for the duration of an explicit refresh, including early error returns.
+    #[cfg(all(target_os = "windows", feature = "asio"))]
+    pub(super) fn enumerate<T>(&self, refresh: impl FnOnce() -> Outcome<T>) -> Outcome<T> {
+        let _lease = if self.lease.is_none() {
+            Some(system::acquire()?)
+        } else {
+            None
+        };
+        refresh()
+    }
+
     pub(super) fn acquire(&mut self) -> Outcome<()> {
         if self.mode == Mode::Sleeping {
             return Err((
