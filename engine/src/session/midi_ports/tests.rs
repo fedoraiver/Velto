@@ -819,7 +819,24 @@ fn input_loss_overflow_and_route_changes_clean_up_only_their_source() {
 
 #[test]
 fn coremidi_duplex_preserves_channel_identity_and_drops_a_lost_route() {
+    use crate::audio::{capture::Capture, devices::Provider};
+    use crate::model::devices::{AudioSettings, DeviceList};
+
+    struct NoAudio;
+    impl Provider for NoAudio {
+        fn list(&self) -> Result<DeviceList, String> {
+            panic!("A MIDI cable must not enumerate audio devices")
+        }
+        fn input(&self, _: &AudioSettings) -> Result<Capture, String> {
+            panic!("A MIDI cable must not arm a microphone")
+        }
+        fn output(&self, _: &AudioSettings) -> Result<Audio, String> {
+            panic!("A MIDI cable must not start playback")
+        }
+    }
+
     let (_dir, mut s, fake) = fixture();
+    s.provider = Box::new(NoAudio);
     let revision = s.doc.revision;
     allow(&mut s);
     connect(&mut s, OUT, &[]);

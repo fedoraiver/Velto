@@ -1,6 +1,10 @@
 //! The OS grant is additional to Velto's session and connection checks.
 //! An asynchronous answer never retains or resumes an arm request.
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
+};
 
 // AVAuthorizationStatus is an NSInteger.
 const NOT_DETERMINED: isize = 0;
@@ -9,8 +13,8 @@ const DENIED: isize = 2;
 const AUTHORIZED: isize = 3;
 
 fn check_access(
-    status: isize,
     has_purpose: bool,
+    status: impl FnOnce() -> isize,
     pending: &AtomicBool,
     request: impl FnOnce(),
 ) -> Result<(), String> {
@@ -19,7 +23,7 @@ fn check_access(
             "This build lacks NSMicrophoneUsageDescription. Audio input cannot open.".into(),
         );
     }
-    match status {
+    match status() {
         AUTHORIZED => Ok(()),
         NOT_DETERMINED => {
             if !pending.swap(true, Ordering::AcqRel) {
@@ -31,6 +35,18 @@ fn check_access(
         DENIED => Err("Allow microphone access in System Settings > Privacy & Security > Microphone, then arm the input again.".into()),
         _ => Err("Cannot verify macOS microphone access.".into()),
     }
+}
+
+pub(super) fn revoked(
+    last: &Cell<Instant>,
+    now: Instant,
+    authorized: impl FnOnce() -> bool,
+) -> bool {
+    if now.duration_since(last.get()) < Duration::from_secs(1) {
+        return false;
+    }
+    last.set(now);
+    !authorized()
 }
 
 #[cfg(target_os = "macos")]
@@ -69,7 +85,7 @@ pub(super) mod system {
                 .objectForInfoDictionaryKey(ns_string!("NSMicrophoneUsageDescription"))
                 .and_then(|value| value.downcast::<NSString>().ok())
                 .is_some_and(|text| !text.to_string().trim().is_empty());
-            check_access(status(), has_purpose, &PENDING, || {
+            check_access(has_purpose, status, &PENDING, || {
                 // SAFETY: +requestAccessForMediaType:completionHandler: takes
                 // an NSString and a void (^)(BOOL). The block has static
                 // lifetime and touches only the process-wide pending flag.
@@ -92,23 +108,35 @@ mod tests {
         let pending = AtomicBool::new(false);
         let mut prompts = 0;
         for _ in 0..2 {
-            assert!(check_access(NOT_DETERMINED, true, &pending, || prompts += 1).is_err());
+            assert!(check_access(true, || NOT_DETERMINED, &pending, || prompts += 1).is_err());
         }
         assert_eq!(prompts, 1);
         pending.store(false, Ordering::Release);
-        assert!(check_access(AUTHORIZED, true, &pending, || panic!()).is_ok());
-        assert!(check_access(DENIED, true, &pending, || panic!()).is_err());
+        assert!(check_access(true, || AUTHORIZED, &pending, || panic!()).is_ok());
+        assert!(check_access(true, || DENIED, &pending, || panic!()).is_err());
     }
 
     #[test]
     fn coreaudio_never_prompts_for_restricted_denied_unknown_or_missing_purpose() {
         let pending = AtomicBool::new(false);
         for status in [RESTRICTED, DENIED, -1, 4] {
-            assert!(check_access(status, true, &pending, || panic!()).is_err());
+            assert!(check_access(true, || status, &pending, || panic!()).is_err());
         }
-        for status in [NOT_DETERMINED, AUTHORIZED] {
-            assert!(check_access(status, false, &pending, || panic!()).is_err());
-        }
+        assert!(check_access(false, || panic!(), &pending, || panic!()).is_err());
         assert!(!pending.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn coreaudio_detects_revocation_without_requesting_access_again() {
+        let start = Instant::now();
+        let last = Cell::new(start);
+        assert!(!revoked(&last, start, || panic!()));
+        assert!(!revoked(&last, start + Duration::from_secs(1), || true));
+        assert!(!revoked(
+            &last,
+            start + Duration::from_millis(1500),
+            || panic!()
+        ));
+        assert!(revoked(&last, start + Duration::from_secs(2), || false));
     }
 }
