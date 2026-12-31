@@ -1,6 +1,7 @@
 //! The Mixer exposes all routes simultaneously. Arrangement keeps its own
 //! mode and visibility. Only a completed gesture can produce a project edit.
 mod edits;
+mod hit;
 mod menu;
 mod paint;
 mod paths;
@@ -49,7 +50,7 @@ pub(crate) fn draw(
     let mut pending = preview::get::<Edit>(ctx, key);
     view.writable &= pending.is_none() && !locks.0.invalid && !ui.input(widgets::pointer_cancelled);
     let mut lines = cables(project, pending.as_ref());
-    let mut board = Board::new(ui, &view, rects, &lines, transform);
+    let mut board = Board::new(ui, &view, rects, &lines, transform, false);
     let hovered = interact(ui, &view, &locks, &board, &lines);
     let released = ui.input(|i| i.pointer.primary_released());
     let drag = DragAndDrop::payload::<Drag>(ctx)
@@ -78,9 +79,11 @@ pub(crate) fn draw(
     });
     let edit = if let Some(d) = drag.as_deref() {
         if !released {
+            let moving = animation.map(|r| Board::new(ui, &view, r, &lines, transform, true));
+            let shown = moving.as_ref().unwrap_or(&board);
             paint::world(ui, transform, |ui| {
-                paint::scene(ui, &view, &board, &lines, None, None);
-                paint::drag(ui, &view, &board, d, pin);
+                paint::scene(ui, &view, shown, &lines, None, None);
+                paint::drag(ui, &view, shown, &lines, d, pin);
             });
             return None;
         }
@@ -111,7 +114,14 @@ pub(crate) fn draw(
     // Reorder transitions affect only painting. Hit tests and the final
     // receipt always use the committed endpoints.
     if animation.is_some() || request.is_some() {
-        board = Board::new(ui, &view, animation.unwrap_or(rects), &lines, transform);
+        board = Board::new(
+            ui,
+            &view,
+            animation.unwrap_or(rects),
+            &lines,
+            transform,
+            animation.is_some(),
+        );
     }
     paint::world(ui, transform, |ui| {
         paint::scene(
@@ -179,56 +189,7 @@ fn interact(
     cables: &[Cable],
 ) -> Option<Line> {
     let transform = board.transform;
-    let mut hovered = None;
-    let mut hits = Vec::new();
-    let mut clicked = None;
-    let pointer = ui.input(|i| i.pointer.interact_pos());
-    for (c, path) in cables.iter().zip(board.paths.iter()) {
-        let Some(&rect) = board.rects.get(&c.line.source) else {
-            continue;
-        };
-        if !ports::interactive(transform * rect) {
-            continue;
-        }
-        let writable = view.writable && locks.allows(view.tracks[c.line.source.as_str()], &c.line);
-        let sense = if writable {
-            Sense::click_and_drag()
-        } else {
-            Sense::hover()
-        };
-        let mut hit = false;
-        for (i, segment) in path.windows(2).enumerate() {
-            let r = transform * Rect::from_two_pos(segment[0], segment[1]).expand(4.);
-            if !r.intersects(ui.clip_rect()) {
-                continue;
-            }
-            let id = view.snapshot.with(("wire", &c.line, i));
-            let response = ui.interact(r, id, sense);
-            hit |= ui.rect_contains_pointer(r);
-            if response.hovered() {
-                hovered = Some(c.line.clone());
-            }
-            if writable {
-                pickup(ui, view, locks, &c.line, &response);
-                if response.clicked() {
-                    clicked = pointer;
-                }
-            }
-            if response.hovered() {
-                response.on_hover_ui_at_pointer(|ui| {
-                    ui.label(c.label(view.zh));
-                });
-            }
-        }
-        if hit {
-            hits.push(c.line.clone());
-        }
-    }
-    if let Some(at) = clicked
-        && !hits.is_empty()
-    {
-        Menu::Lines(hits).open(ui, view, at);
-    }
+    let hovered = hit::wires(ui, view, locks, board, cables);
     for pin in &board.pins {
         if pin.enabled && ui.clip_rect().contains(transform * pin.at) {
             let hit = transform * Rect::from_center_size(pin.at, Vec2::splat(16.));
@@ -279,7 +240,7 @@ fn interact(
             if editable {
                 pickup(ui, view, locks, &line, &response);
                 if response.clicked() {
-                    Menu::Lines(vec![line]).open(ui, view, at);
+                    Menu::Line(line).open(ui, view, at);
                 }
                 response.on_hover_cursor(CursorIcon::Grab);
             }

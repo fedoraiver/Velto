@@ -1,0 +1,181 @@
+//! Clearance guides for the bends of a cable. The guides are never drawn.
+use super::*;
+use std::{cmp::Reverse, collections::BinaryHeap};
+
+pub(super) struct Guide {
+    blocks: Vec<Rect>,
+    gap: f32,
+    blocked: HashMap<(usize, u32), Vec<(f32, f32)>>,
+}
+
+impl Guide {
+    pub fn new(cards: &[Rect], gap: f32) -> Self {
+        let mut blocks: Vec<_> = cards.iter().map(|r| r.expand(gap)).collect();
+        blocks.sort_unstable_by(|a, b| a.top().total_cmp(&b.top()));
+        Self {
+            blocks,
+            gap,
+            blocked: HashMap::new(),
+        }
+    }
+
+    fn clear(&self, a: Pos2, b: Pos2) -> bool {
+        let span = Rect::from_two_pos(a, b);
+        self.blocks.iter().all(|r| {
+            span.right() <= r.left()
+                || span.left() >= r.right()
+                || span.bottom() <= r.top()
+                || span.top() >= r.bottom()
+        })
+    }
+
+    pub fn route(&mut self, from: Pos2, to: Pos2) -> Option<Vec<Pos2>> {
+        let a = from + vec2(self.gap, 0.);
+        let b = to - vec2(self.gap, 0.);
+        if !self.clear(a, a) || !self.clear(b, b) {
+            return None;
+        }
+        let mut points = vec![from];
+        points.extend(self.corridor(a, b).or_else(|| self.detour(a, b))?);
+        points.push(to);
+        points.dedup();
+        Some(points)
+    }
+
+    // Many searches cross the same rows and columns. Merge each scanline's
+    // blocked intervals once on demand, leaving the boundaries traversable.
+    fn open_edge(&mut self, a: Pos2, b: Pos2) -> bool {
+        let axis = usize::from(a.x == b.x);
+        let at = a[1 - axis];
+        let intervals = self.blocked.entry((axis, at.to_bits())).or_insert_with(|| {
+            let mut spans: Vec<_> = self
+                .blocks
+                .iter()
+                .filter(|r| r.min[1 - axis] < at && at < r.max[1 - axis])
+                .map(|r| (r.min[axis], r.max[axis]))
+                .collect();
+            spans.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            let mut merged: Vec<(f32, f32)> = Vec::new();
+            for (lo, hi) in spans {
+                if let Some(last) = merged.last_mut()
+                    && lo <= last.1
+                {
+                    last.1 = last.1.max(hi);
+                } else {
+                    merged.push((lo, hi));
+                }
+            }
+            merged
+        });
+        let lo = a[axis].min(b[axis]);
+        let hi = a[axis].max(b[axis]);
+        let i = intervals.partition_point(|&(_, end)| end <= lo);
+        intervals.get(i).is_none_or(|&(start, _)| start >= hi)
+    }
+
+    // In a long row (including hundreds of outputs to Master), find a
+    // common free height in a single sweep instead of searching the grid.
+    fn corridor(&self, a: Pos2, b: Pos2) -> Option<Vec<Pos2>> {
+        let mid = (a.y + b.y) * 0.5;
+        let mut above = mid;
+        let mut below = mid;
+        let mut top = f32::NEG_INFINITY;
+        let mut bottom = f32::NEG_INFINITY;
+        for r in &self.blocks {
+            if r.right() <= a.x.min(b.x) || r.left() >= a.x.max(b.x) {
+                continue;
+            }
+            if r.top() >= bottom {
+                top = r.top();
+            }
+            bottom = bottom.max(r.bottom());
+            if top < mid && mid < bottom {
+                above = top;
+                below = bottom;
+            }
+        }
+        let mut heights = [above, below];
+        if mid - above > below - mid {
+            heights.reverse();
+        }
+        for y in heights {
+            let left = pos2(a.x, y);
+            let right = pos2(b.x, y);
+            if self.clear(a, left) && self.clear(right, b) && self.clear(left, right) {
+                return Some(vec![a, left, right, b]);
+            }
+        }
+        None
+    }
+
+    // Search intersections of obstacle boundaries and the two escape points.
+    // Store only visited intersections. A turn costs a little extra to avoid
+    // staircases across a row of slightly misaligned cards.
+    fn detour(&mut self, a: Pos2, b: Pos2) -> Option<Vec<Pos2>> {
+        let axis = |x: bool| {
+            let mut values = if x { vec![a.x, b.x] } else { vec![a.y, b.y] };
+            for r in &self.blocks {
+                values.extend(if x {
+                    [r.left(), r.right()]
+                } else {
+                    [r.top(), r.bottom()]
+                });
+            }
+            values.sort_by(f32::total_cmp);
+            values.dedup();
+            values
+        };
+        let xs = axis(true);
+        let ys = axis(false);
+        let origin = (
+            xs.iter().position(|&x| x == a.x)?,
+            ys.iter().position(|&y| y == a.y)?,
+        );
+        let point = |(x, y): (usize, usize)| pos2(xs[x], ys[y]);
+        let mut queue = BinaryHeap::from([Reverse((0_u32, 0_u32, origin))]);
+        let mut visited = HashMap::from([(origin, (0_f32, origin))]);
+        let mut closed = HashSet::new();
+        while let Some(Reverse((_, _, here @ (x, y)))) = queue.pop() {
+            if !closed.insert(here) {
+                continue;
+            }
+            let start = point(here);
+            if start == b {
+                let mut route = vec![b];
+                let mut cur = here;
+                while cur != origin {
+                    let prev = visited[&cur].1;
+                    if prev == origin || (prev.0 == cur.0) != (visited[&prev].1.0 == prev.0) {
+                        route.push(point(prev));
+                    }
+                    cur = prev;
+                }
+                route.reverse();
+                return Some(route);
+            }
+            let (cost, previous) = visited[&here];
+            for next in [
+                (x.wrapping_sub(1), y),
+                (x + 1, y),
+                (x, y.wrapping_sub(1)),
+                (x, y + 1),
+            ] {
+                if next.0 >= xs.len() || next.1 >= ys.len() || closed.contains(&next) {
+                    continue;
+                }
+                let end = point(next);
+                let turn = here != origin && (previous.0 == x) != (next.0 == x);
+                let travel = cost + start.distance(end) + if turn { 12. } else { 0. };
+                if visited.get(&next).is_some_and(|&(best, _)| best <= travel)
+                    || !self.open_edge(start, end)
+                {
+                    continue;
+                }
+                visited.insert(next, (travel, here));
+                let left = (end.x - b.x).abs() + (end.y - b.y).abs();
+                queue.push(Reverse(((travel + left).to_bits(), left.to_bits(), next)));
+            }
+        }
+        None
+    }
+}

@@ -22,16 +22,34 @@ fn color(ui: &Ui, mode: Mode) -> Color32 {
     }
 }
 
-fn wire(ui: &Ui, path: &[Pos2], mode: Mode, ink: Color32, width: f32) {
+fn wire(ui: &Ui, path: &paths::Path, mode: Mode, ink: Color32, width: f32) {
+    let clip = ui.clip_rect().expand(width);
+    if !clip.intersects(path.bounds) {
+        return;
+    }
     let painter = ui.painter();
-    for segment in paths::visible(path, ui.clip_rect()) {
-        match mode {
-            Mode::Output => {
-                painter.line_segment(segment, (width, ink));
-            }
-            Mode::Send => painter.extend(Shape::dashed_line(&segment, (width, ink), 7., 4.)),
-            Mode::Sidechain => painter.extend(Shape::dotted_line(&segment, ink, 5., width * 0.78)),
+    let stroke = Stroke::new(width, ink);
+    let paint = |points: Vec<Pos2>| match mode {
+        Mode::Output => {
+            painter.add(Shape::line(points, stroke));
         }
+        Mode::Send => painter.extend(Shape::dashed_line(&points, stroke, 7., 4.)),
+        Mode::Sidechain => painter.extend(Shape::dotted_line(&points, ink, 5., width * 0.78)),
+    };
+    // Preserve dash phase and round joins across the sampled curves. Split
+    // only where the path actually left the viewport and came back in.
+    let mut run = Vec::new();
+    for [a, b] in path.visible(clip) {
+        if run.last() != Some(&a) {
+            if !run.is_empty() {
+                paint(std::mem::take(&mut run));
+            }
+            run.push(a);
+        }
+        run.push(b);
+    }
+    if !run.is_empty() {
+        paint(run);
     }
 }
 
@@ -143,7 +161,10 @@ pub(super) fn scene(
         let ink = color(ui, c.mode()).gamma_multiply(alpha);
         wire(ui, path, c.mode(), ink, 1.9 + 1.4 * weight);
         if staged || Some(index) == over {
-            for point in [path.first(), path.last()].into_iter().flatten() {
+            for point in [path.points.first(), path.points.last()]
+                .into_iter()
+                .flatten()
+            {
                 ui.painter().circle_stroke(*point, 9., (2., ink));
             }
         }
@@ -184,28 +205,44 @@ pub(super) fn scene(
     }
 }
 
-pub(super) fn drag(ui: &Ui, view: &View<'_>, board: &Board<'_>, drag: &Drag, pin: Option<&Pin>) {
+pub(super) fn drag(
+    ui: &Ui,
+    view: &View<'_>,
+    board: &Board<'_>,
+    cables: &[Cable],
+    drag: &Drag,
+    pin: Option<&Pin>,
+) {
     let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) else {
         return;
     };
-    let Some(from) = board.connected(&drag.line) else {
+    let Some(&source) = board.rects.get(&drag.line.source) else {
         return;
     };
+    let from = ports::outlet(source, drag.line.outlet == Outlet::Main);
     let pointer = board.transform.inverse() * pointer;
+    // Use the committed pin for legality and the picker. During a fold its
+    // addresses may already be distributed among different painted pins.
     let snapped = pin.filter(|p| p.accepts(&drag.choices));
-    let mode = drag.line.mode(snapped.map_or("", |p| &p.targets[0]));
+    let target = snapped.and_then(|p| p.targets.iter().find(|id| drag.choices.contains(*id)));
+    let shown = target.and_then(|id| board.pins.iter().find(|p| p.targets.contains(id)));
+    let mode = if let Some(id) = target {
+        drag.line.mode(id)
+    } else {
+        cables
+            .iter()
+            .find(|c| c.line == drag.line)
+            .map_or(Mode::Send, Cable::mode)
+    };
     let ink = if pin.is_some() && snapped.is_none() {
         ui.visuals().error_fg_color
     } else {
         color(ui, mode)
     };
-    let path = match snapped {
-        Some(p) => board.router.route(from, p.at, mode),
-        None => vec![from, pos2(pointer.x, from.y), pointer],
-    };
+    let path = board.preview(cables, &drag.line, from, shown.map_or(pointer, |p| p.at));
     wire(ui, &path, mode, ink, 3.);
     for p in board.pins.iter().filter(|p| p.accepts(&drag.choices)) {
-        let hot = snapped.is_some_and(|s| std::ptr::eq(s, p));
+        let hot = shown.is_some_and(|s| std::ptr::eq(s, p));
         let t = motion(ui, view.owner.with(("snap", &p.targets)), hot);
         let color = color(ui, drag.line.mode(&p.targets[0]));
         ui.painter()

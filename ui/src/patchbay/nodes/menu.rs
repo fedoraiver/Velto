@@ -3,8 +3,7 @@ use velto_protocol::routing::Tap;
 
 #[derive(Clone)]
 pub(super) enum Menu {
-    /// Several cables may share a segment or even both endpoints.
-    Lines(Vec<Line>),
+    Line(Line),
     Inputs(Line, Vec<String>),
 }
 
@@ -51,17 +50,11 @@ pub(super) fn show(ui: &Ui, view: &View<'_>, locks: &Locks, cables: &[Cable]) ->
                             }
                         }
                     }
-                    Menu::Lines(lines) => {
-                        for (index, line) in lines.iter().enumerate() {
-                            if index > 0 {
-                                ui.separator();
-                            }
-                            let cable = cables.iter().find(|c| &c.line == line);
-                            if line.outlet != Outlet::Add && cable.is_none() {
-                                continue;
-                            }
-                            ui.push_id((view.snapshot, line), |ui| {
-                                if let Some(change) = editor(ui, view, locks, line, cable) {
+                    Menu::Line(line) => {
+                        let cable = cables.iter().find(|c| c.line == line);
+                        if line.outlet == Outlet::Add || cable.is_some() {
+                            ui.push_id((view.snapshot, &line), |ui| {
+                                if let Some(change) = editor(ui, view, locks, &line, cable) {
                                     edit = Some(Edit {
                                         line: line.clone(),
                                         change,

@@ -5,6 +5,8 @@ use velto_protocol::{
     routing::{Insert, MAX_SENDS, SendRoute, Tap},
 };
 
+mod curves;
+
 fn document() -> Document {
     let track = |id: &str| {
         json!({
@@ -233,13 +235,14 @@ fn negotiated_buses_limit_add_and_rewire_and_keep_missing_inlets_visible() {
             &cards,
             &cables(project, None),
             TSTransform::IDENTITY,
+            false,
         );
         let missing = board
             .pins
             .iter()
             .find(|p| p.targets[0] == "fx:gate:3")
             .unwrap();
-        assert_eq!(board.paths[1].last(), Some(&missing.at));
+        assert_eq!(board.paths[1].points.last(), Some(&missing.at));
         assert!(!missing.accepts(&locks.choices(&view, &Line::new("a", Outlet::Add))));
     })
     .textures_delta
@@ -289,39 +292,11 @@ fn rects() -> HashMap<String, Rect> {
     ])
 }
 
-#[test]
-fn paths_avoid_cards_in_both_directions_and_clip_long_spans_before_dashing() {
-    let cards = rects();
-    let router = paths::Router::new(&cards);
-    for (from, to) in [("a", MASTER), (MASTER, "a"), ("fx", "bus")] {
-        let start = cards[from].right_center();
-        let end = cards[to].left_center();
-        let path = router.route(start, end, Mode::Send);
-        assert_eq!(path.first(), Some(&start));
-        assert_eq!(path.last(), Some(&end));
-        for pair in path.windows(2) {
-            let span = Rect::from_two_pos(pair[0], pair[1]);
-            assert!(span.width() == 0. || span.height() == 0.);
-            for card in cards.values() {
-                assert!(
-                    !span.intersects(card.shrink(0.1)),
-                    "{from} to {to}: {path:?}"
-                );
-            }
-        }
-    }
-    let path = [pos2(-100_000., 100.), pos2(100_000., 100.)];
-    let clip = Rect::from_min_max(Pos2::ZERO, pos2(900., 400.));
-    assert_eq!(
-        paths::visible(&path, clip).collect::<Vec<_>>(),
-        [[pos2(0., 100.), pos2(900., 100.)]]
-    );
-}
-
 struct Canvas {
     ctx: Context,
     doc: Document,
     rects: HashMap<String, Rect>,
+    animation: Option<HashMap<String, Rect>>,
     enabled: bool,
     transform: TSTransform,
 }
@@ -346,6 +321,7 @@ impl Canvas {
             ctx,
             doc: document(),
             rects: rects(),
+            animation: None,
             enabled: true,
             transform: TSTransform::IDENTITY,
         };
@@ -372,7 +348,7 @@ impl Canvas {
                     &Status::default(),
                     false,
                     &self.rects,
-                    None,
+                    self.animation.as_ref(),
                     self.transform,
                 ) {
                     assert!(command.replace(request).is_none());
@@ -561,7 +537,7 @@ fn stale_invalid_interrupted_and_overview_drops_never_commit() {
 #[test]
 fn click_a_parallel_line_edits_only_its_tap() {
     let canvas = Canvas::new();
-    let on_wire = pos2(220., 121.);
+    let on_wire = ports::outlet(canvas.rects["a"], false).lerp(pos2(360., 283.), 0.5);
     canvas.idle(pointer(on_wire, true));
     canvas.idle(pointer(on_wire, false));
     let button = canvas.label("Pre-fader");

@@ -61,11 +61,10 @@ pub(super) struct Board<'a> {
     pub rects: &'a HashMap<String, Rect>,
     pub transform: TSTransform,
     pub pins: Vec<Pin>,
-    pub router: paths::Router,
-    pub paths: Arc<Vec<Vec<Pos2>>>,
+    pub paths: Arc<Vec<paths::Path>>,
 }
 
-type Cache = (Id, Arc<Vec<Vec<Pos2>>>);
+type Cache = (Id, Arc<Vec<paths::Path>>);
 
 impl<'a> Board<'a> {
     pub fn new(
@@ -74,6 +73,7 @@ impl<'a> Board<'a> {
         rects: &'a HashMap<String, Rect>,
         cables: &[Cable],
         transform: TSTransform,
+        moving: bool,
     ) -> Self {
         let mut pins = Vec::new();
         let mut key = view.snapshot;
@@ -134,13 +134,15 @@ impl<'a> Board<'a> {
                 });
             }
         }
-        let router = paths::Router::new(rects);
-        let cache = view.owner.with("node-paths");
+        // A moving frame must not evict the committed hit geometry.
+        let cache = view.owner.with(("node-paths", moving));
         let paths = ui
             .data(|d| d.get_temp::<Cache>(cache))
             .filter(|(id, _)| *id == key)
             .map(|(_, p)| p)
             .unwrap_or_else(|| {
+                let mut router = paths::Router::new(rects);
+                let mut lanes = paths::Lanes::default();
                 let targets: HashMap<_, _> = pins
                     .iter()
                     .flat_map(|pin| pin.targets.iter().map(move |id| (id.as_str(), pin.at)))
@@ -152,9 +154,10 @@ impl<'a> Board<'a> {
                             let (Some(&rect), Some(&at)) =
                                 (rects.get(&c.line.source), targets.get(c.target.as_str()))
                             else {
-                                return Vec::new();
+                                return paths::Path::new(Vec::new());
                             };
-                            router.route(outlet(rect, c.mode() == Mode::Output), at, c.mode())
+                            let from = outlet(rect, c.mode() == Mode::Output);
+                            router.route(from, at, lanes.next(from, at))
                         })
                         .collect(),
                 );
@@ -165,9 +168,25 @@ impl<'a> Board<'a> {
             rects,
             transform,
             pins,
-            router,
             paths,
         }
+    }
+
+    pub fn preview(&self, cables: &[Cable], line: &Line, from: Pos2, to: Pos2) -> paths::Path {
+        // Rewiring keeps a send's place. An added send follows existing
+        // cables, just as it does in the staged receipt.
+        let mut lanes = paths::Lanes::default();
+        for (c, path) in cables.iter().zip(self.paths.iter()) {
+            if &c.line == line {
+                break;
+            }
+            if path.points.last() == Some(&to)
+                && let Some(&a) = path.points.first()
+            {
+                lanes.next(a, to);
+            }
+        }
+        paths::Router::new(self.rects).route(from, to, lanes.next(from, to))
     }
 
     pub fn nearest(&self, pointer: Pos2, clip: Rect) -> Option<&Pin> {
