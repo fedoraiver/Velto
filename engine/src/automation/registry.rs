@@ -76,6 +76,7 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "edit_track"
                 | "edit_routing"
                 | "list_plugin_devices"
+                | "list_plugin_editors"
                 | "set_instrument_parts"
                 | "edit_network"
                 | "edit_plugin_device"
@@ -212,7 +213,7 @@ pub(in crate::session) fn builtin() -> Catalog {
             _ => ("Read", "project.read", "none"),
         };
         let permissions = match op {
-            "list_plugin_devices" => vec![permission, "plugins.read"],
+            "list_plugin_devices" | "list_plugin_editors" => vec![permission, "plugins.read"],
             "set_instrument_parts"
             | "edit_network"
             | "edit_plugin_device"
