@@ -23,6 +23,7 @@ mod keyboard;
 mod lane_divider;
 mod last_automation;
 mod layout;
+mod locale;
 mod media;
 mod midi_learn;
 mod midi_ports;
@@ -70,9 +71,8 @@ use std::{
 use velto_protocol::{Document, Status};
 
 fn tr(zh: bool, key: &str) -> String {
-    static ZH: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
-        let mut table = HashMap::new();
-        for text in [
+    static ZH: LazyLock<locale::Table<'static>> = LazyLock::new(|| {
+        locale::load([
             include_str!("../../assets/locales/zh-CN.json"),
             include_str!("../../assets/locales/sessions.zh-CN.json"),
             include_str!("../../assets/locales/start-page.zh-CN.json"),
@@ -128,19 +128,14 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/notifications.zh-CN.json"),
             include_str!("../../assets/locales/history.zh-CN.json"),
             include_str!("../../assets/locales/routing.zh-CN.json"),
-        ] {
-            table.extend(
-                serde_json::from_str::<HashMap<String, String>>(text)
-                    .expect("Invalid locale resource"),
-            );
-        }
-        table
+        ])
+        .expect("Invalid locale resource")
     });
     if !zh {
         return key.to_owned();
     }
     if let Some(s) = ZH.get(key) {
-        return s.clone();
+        return s.to_string();
     }
     if let Some((action, reason)) = key.strip_suffix('.').and_then(|k| k.split_once(": "))
         && action.starts_with("VST3 editor ")
