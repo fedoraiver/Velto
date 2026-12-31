@@ -186,11 +186,20 @@ impl Board {
         let area = sizes.iter().map(|s| s.x * s.y).sum::<f32>();
         let mut candidates: Vec<(f32, Vec<Vec2>)> = Vec::new();
         let primary = graph.blocks(&graph.priority);
-        let neighbors = graph.blocks(&graph.neighbor_order());
-        for blocks in [&primary, &neighbors] {
+        let can_wrap = primary.iter().any(|blocks| blocks.len() > 1);
+        let neighbors = graph
+            .wires
+            .iter()
+            .any(|w| !w.flow)
+            .then(|| graph.blocks(&graph.neighbor_order()))
+            .filter(|blocks| blocks != &primary);
+        for blocks in std::iter::once(&primary).chain(neighbors.as_ref()) {
             // Stacked groups give every structural level a shared column.
             // The other candidates can wrap whole subtrees independently.
             for (aspect, wrap) in [(1., false), (1., true), (0.68, true), (1.45, true)] {
+                if !wrap && !can_wrap {
+                    continue;
+                }
                 let (size, at) = graph.place(&sizes, metrics, aspect, blocks, wrap);
                 if candidates.iter().any(|(_, previous)| *previous == at) {
                     continue;
@@ -201,9 +210,6 @@ impl Board {
                 let score = 0.35 * footprint(size, area, 1.) + 0.30 * layers + 0.35 * wiring;
                 candidates.push((score, at));
             }
-            if neighbors == primary {
-                break;
-            }
         }
 
         // Reconstruct the exact rectangles that will be read back from the
@@ -212,6 +218,11 @@ impl Board {
         let mut best = None;
         let mut lowest = f32::INFINITY;
         for (score, at) in candidates.into_iter().take(2) {
+            // Exact cable costs are nonnegative. Even perfectly clear
+            // wiring cannot improve a candidate already behind on layout.
+            if score >= lowest {
+                break;
+            }
             let nodes: Vec<_> = ids(project)
                 .zip(at)
                 .map(|(id, point)| Node {

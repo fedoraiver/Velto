@@ -6,6 +6,43 @@ mod visibility;
 use super::*;
 use guide::Guide;
 
+// Most sampled segments span a fraction of one column. Keep the furthest
+// right edge through each index so a wide card can overlap later columns.
+#[derive(Default)]
+pub(super) struct Obstacles {
+    interiors: Vec<Rect>,
+    right: Vec<f32>,
+}
+
+impl Obstacles {
+    pub(super) fn new(cards: &[Rect]) -> Self {
+        let mut interiors: Vec<_> = cards.iter().map(|r| r.shrink(0.01)).collect();
+        interiors.sort_unstable_by(|a, b| a.left().total_cmp(&b.left()));
+        let mut edge = f32::NEG_INFINITY;
+        let right = interiors
+            .iter()
+            .map(|r| {
+                edge = edge.max(r.right());
+                edge
+            })
+            .collect();
+        Self { interiors, right }
+    }
+
+    fn overlapping(&self, span: Rect) -> impl Iterator<Item = Rect> + '_ {
+        let first = self.right.partition_point(|&x| x < span.left());
+        self.interiors[first..]
+            .iter()
+            .copied()
+            .take_while(move |r| r.left() <= span.right())
+            .filter(move |r| span.intersects(*r))
+    }
+
+    fn intersects(&self, span: Rect) -> bool {
+        self.overlapping(span).next().is_some()
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Path {
     pub points: Vec<Pos2>,
@@ -29,15 +66,13 @@ impl Path {
         }
     }
 
-    fn blocked(&self, cards: &[Rect]) -> bool {
-        cards.iter().any(|rect| {
-            let inside = rect.shrink(0.01);
-            self.bounds.intersects(inside)
-                && self
-                    .points
-                    .windows(2)
-                    .any(|p| clip_segment(p[0], p[1], inside).is_some())
-        })
+    fn blocked(&self, cards: &Obstacles) -> bool {
+        cards.intersects(self.bounds)
+            && self.points.windows(2).any(|p| {
+                cards
+                    .overlapping(Rect::from_two_pos(p[0], p[1]))
+                    .any(|card| clip_overlap(p[0], p[1], card).is_some())
+            })
     }
 
     pub fn follow(&self, from: Pos2, to: Pos2) -> Self {
@@ -94,6 +129,10 @@ pub(super) fn clip_segment(a: Pos2, b: Pos2, clip: Rect) -> Option<[Pos2; 2]> {
     if !Rect::from_two_pos(a, b).intersects(clip) {
         return None;
     }
+    clip_overlap(a, b, clip)
+}
+
+fn clip_overlap(a: Pos2, b: Pos2, clip: Rect) -> Option<[Pos2; 2]> {
     if clip.contains(a) && clip.contains(b) {
         return Some([a, b]);
     }
@@ -204,13 +243,16 @@ pub(super) struct Lane {
 
 pub(super) struct Router {
     cards: Vec<Rect>,
+    obstacles: Obstacles,
     guides: HashMap<u32, Guide>,
 }
 
 impl Router {
     pub fn new(rects: &HashMap<String, Rect>) -> Self {
+        let cards: Vec<_> = rects.values().copied().collect();
         Self {
-            cards: rects.values().copied().collect(),
+            obstacles: Obstacles::new(&cards),
+            cards,
             guides: HashMap::new(),
         }
     }
@@ -218,11 +260,9 @@ impl Router {
     pub fn route(&mut self, from: Pos2, to: Pos2, lane: Lane) -> Path {
         // A free pointer can be inside a card. There is no unobstructed
         // endpoint to search for until it snaps to a socket.
-        if self.cards.iter().any(|r| {
-            let inside = r.shrink(0.01);
-            inside.contains(from) || inside.contains(to)
-        }) {
-            return attached(from, to).measure(&self.cards);
+        let covered = |p| self.obstacles.intersects(Rect::from_two_pos(p, p));
+        if covered(from) || covered(to) {
+            return attached(from, to).measure(&self.obstacles);
         }
 
         let mut best = None;
@@ -231,10 +271,10 @@ impl Router {
         let mut fallback = None;
         if to.x > from.x {
             let path = direct(from, to, lane.parallel);
-            if path.blocked(&self.cards) {
+            if path.blocked(&self.obstacles) {
                 fallback = Some(path);
             } else {
-                let path = path.measure(&[]);
+                let path = path.measure(&Obstacles::default());
                 if path.clear() {
                     return path;
                 }
@@ -242,7 +282,7 @@ impl Router {
             }
         }
         let mut consider = |path: Path| {
-            let path = path.measure(&self.cards);
+            let path = path.measure(&self.obstacles);
             if path.clear() {
                 return Some(path);
             }
@@ -291,7 +331,7 @@ impl Router {
         {
             return clear;
         }
-        best.unwrap_or_else(|| attached(from, to).measure(&self.cards))
+        best.unwrap_or_else(|| attached(from, to).measure(&self.obstacles))
     }
 }
 

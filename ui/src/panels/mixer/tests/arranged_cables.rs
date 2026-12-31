@@ -225,11 +225,14 @@ fn auto_arrange_click_to_first_layout_ms() {
         for (id, node) in &arranged.0 {
             assert_eq!(node.folded, original.0[id].folded);
         }
+        // Compare the first frame with the same controls and cached routes.
+        let idle = Instant::now();
         assert_eq!(h.frame(vec![]).1, None);
+        let idle_ms = idle.elapsed().as_secs_f64() * 1_000.;
         assert_eq!(arranged, h.board());
         assert_eq!(serde_json::to_value(&h.doc).unwrap(), document);
         eprintln!(
-            "{name} tracks={} sends={} click_to_first_layout_ms={:.3} press_to_frame_ms={:.3}",
+            "{name} tracks={} sends={} click_to_first_layout_ms={:.3} press_to_frame_ms={:.3} next_frame_ms={idle_ms:.3}",
             inputs + buses,
             inputs * sends,
             (first_frame - clicked).as_secs_f64() * 1_000.,

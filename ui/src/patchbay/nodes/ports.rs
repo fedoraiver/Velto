@@ -65,7 +65,18 @@ type Cache = (Id, Arc<Vec<paths::Path>>);
 
 pub(super) struct Sample {
     key: Id,
-    paths: HashMap<usize, paths::Path>,
+    router: paths::Router,
+    paths: Vec<paths::Path>,
+    pending: Vec<(usize, Pos2, Pos2, paths::Lane)>,
+}
+
+impl Sample {
+    fn finish(mut self) -> Vec<paths::Path> {
+        for (i, from, to, lane) in self.pending {
+            self.paths[i] = self.router.route(from, to, lane);
+        }
+        self.paths
+    }
 }
 
 impl<'a> Board<'a> {
@@ -139,34 +150,44 @@ impl<'a> Board<'a> {
     }
 
     fn routes(
+        key: Id,
         rects: &HashMap<String, Rect>,
         cables: &[Cable],
         pins: &[Pin],
         stride: usize,
-        mut reuse: HashMap<usize, paths::Path>,
-    ) -> impl Iterator<Item = (usize, paths::Path)> {
+    ) -> Sample {
         let mut router = paths::Router::new(rects);
         let mut lanes = paths::Lanes::default();
+        let mut paths = Vec::with_capacity(cables.len());
+        let mut pending = Vec::new();
         let targets: HashMap<_, _> = pins
             .iter()
             .flat_map(|pin| pin.targets.iter().map(move |id| (id.as_str(), pin.at)))
             .collect();
-        cables.iter().enumerate().filter_map(move |(i, c)| {
+        for (i, c) in cables.iter().enumerate() {
             let (Some(&rect), Some(&at)) =
                 (rects.get(&c.line.source), targets.get(c.target.as_str()))
             else {
-                return Some((i, paths::Path::new(Vec::new())));
+                paths.push(paths::Path::new(Vec::new()));
+                continue;
             };
             let from = outlet(rect, c.mode() == Mode::Output);
-            // Count every arrival, even between sampled cables.
+            // Resolve every lane in document order once. The winner keeps
+            // both the sampled paths and the router's clearance guides.
             let lane = lanes.next(from, at);
-            (i % stride == (i / stride) % stride).then(|| {
-                let path = reuse
-                    .remove(&i)
-                    .unwrap_or_else(|| router.route(from, at, lane));
-                (i, path)
-            })
-        })
+            if i % stride == (i / stride) % stride {
+                paths.push(router.route(from, at, lane));
+            } else {
+                pending.push((i, from, at, lane));
+                paths.push(paths::Path::new(Vec::new()));
+            }
+        }
+        Sample {
+            key,
+            router,
+            paths,
+            pending,
+        }
     }
 
     pub fn sample(
@@ -176,18 +197,18 @@ impl<'a> Board<'a> {
     ) -> (f32, Sample) {
         let (key, pins) = Self::sockets(view, rects, cables, TSTransform::IDENTITY);
         let stride = cables.len().div_ceil(48).max(1);
-        let mut paths = HashMap::new();
+        let sample = Self::routes(key, rects, cables, &pins, stride);
         let mut worst = 0_f32;
         let mut sum = 0.;
-        for (i, path) in Self::routes(rects, cables, &pins, stride, HashMap::new()) {
+        for path in &sample.paths {
             let cost = path.cost();
             worst = worst.max(cost);
             sum += cost;
-            paths.insert(i, path);
         }
         // Do not let many clear cables hide one deeply buried line.
-        let score = 0.6 * worst + 0.4 * sum / paths.len().max(1) as f32;
-        (score, Sample { key, paths })
+        let count = sample.paths.len() - sample.pending.len();
+        let score = 0.6 * worst + 0.4 * sum / count.max(1) as f32;
+        (score, sample)
     }
 
     pub fn new(
@@ -205,16 +226,11 @@ impl<'a> Board<'a> {
             .filter(|(id, _)| *id == key)
             .map(|(_, p)| p)
             .unwrap_or_else(|| {
-                let reuse = samples
+                let sample = samples
                     .into_iter()
                     .find(|s| s.key == key)
-                    .map(|s| s.paths)
-                    .unwrap_or_default();
-                let p: Arc<Vec<_>> = Arc::new(
-                    Self::routes(rects, cables, &pins, 1, reuse)
-                        .map(|(_, path)| path)
-                        .collect(),
-                );
+                    .unwrap_or_else(|| Self::routes(key, rects, cables, &pins, 1));
+                let p = Arc::new(sample.finish());
                 ui.data_mut(|d| d.insert_temp(cache, (key, Arc::clone(&p))));
                 p
             });

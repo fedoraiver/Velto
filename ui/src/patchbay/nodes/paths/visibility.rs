@@ -55,7 +55,7 @@ fn penetration(card: Rect, a: Pos2, b: Pos2) -> f32 {
 }
 
 impl Path {
-    pub(in crate::patchbay::nodes) fn measure(mut self, cards: &[Rect]) -> Self {
+    pub(in crate::patchbay::nodes) fn measure(mut self, cards: &Obstacles) -> Self {
         let Some((&from, &to)) = self.points.first().zip(self.points.last()) else {
             return self;
         };
@@ -64,11 +64,7 @@ impl Path {
         let mut first = f32::INFINITY;
         let mut last = f32::NEG_INFINITY;
         let mut run = 0.;
-        let candidates: Vec<_> = cards
-            .iter()
-            .map(|r| r.shrink(0.01))
-            .filter(|r| r.intersects(self.bounds))
-            .collect();
+        let check_cards = cards.intersects(self.bounds);
 
         for (index, pair) in self.points.windows(2).enumerate() {
             let [a, b] = [pair[0], pair[1]];
@@ -84,13 +80,12 @@ impl Path {
                 }
             }
             hidden.clear();
-            let span = Rect::from_two_pos(a, b);
-            for &card in &candidates {
-                if span.intersects(card)
-                    && let Some([start, end]) = clip_segment(a, b, card)
-                {
-                    hidden.push((a.distance(start), a.distance(end)));
-                    exposure.depth = exposure.depth.max(penetration(card, start, end));
+            if check_cards {
+                for card in cards.overlapping(Rect::from_two_pos(a, b)) {
+                    if let Some([start, end]) = clip_overlap(a, b, card) {
+                        hidden.push((a.distance(start), a.distance(end)));
+                        exposure.depth = exposure.depth.max(penetration(card, start, end));
+                    }
                 }
             }
             if !hidden.is_empty() {

@@ -21,20 +21,10 @@ impl Guide {
         }
     }
 
-    fn clear(&self, a: Pos2, b: Pos2) -> bool {
-        let span = Rect::from_two_pos(a, b);
-        self.blocks.iter().all(|r| {
-            span.right() <= r.left()
-                || span.left() >= r.right()
-                || span.bottom() <= r.top()
-                || span.top() >= r.bottom()
-        })
-    }
-
     pub fn route(&mut self, from: Pos2, to: Pos2, searches: &mut usize) -> Option<Vec<Pos2>> {
         let a = from + vec2(self.gap, 0.);
         let b = to - vec2(self.gap, 0.);
-        if !self.clear(a, a) || !self.clear(b, b) {
+        if !self.open_edge(a, a) || !self.open_edge(b, b) {
             return None;
         }
         let mut points = vec![from];
@@ -67,11 +57,15 @@ impl Guide {
                 .filter(|r| r.min[1 - axis] < at && at < r.max[1 - axis])
                 .map(|r| (r.min[axis], r.max[axis]))
                 .collect();
-            spans.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            // Vertical spans already follow the blocks' top-to-bottom order.
+            if axis == 0 {
+                spans.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            }
             let mut merged: Vec<(f32, f32)> = Vec::new();
             for (lo, hi) in spans {
+                // A socket lead can lie exactly between touching intervals.
                 if let Some(last) = merged.last_mut()
-                    && lo <= last.1
+                    && lo < last.1
                 {
                     last.1 = last.1.max(hi);
                 } else {
@@ -88,7 +82,7 @@ impl Guide {
 
     // In a long row (including hundreds of outputs to Master), find a
     // common free height in a single sweep instead of searching the grid.
-    fn corridor(&self, a: Pos2, b: Pos2) -> Option<Vec<Pos2>> {
+    fn corridor(&mut self, a: Pos2, b: Pos2) -> Option<Vec<Pos2>> {
         // The departure row usually has a clear lane all the way to the
         // edge of a bus group. Avoid jumping across intermediate rows.
         let mid = a.y;
@@ -96,8 +90,13 @@ impl Guide {
         let mut below = mid;
         let mut top = f32::NEG_INFINITY;
         let mut bottom = f32::NEG_INFINITY;
+        let lo = a.x.min(b.x);
+        let hi = a.x.max(b.x);
         for r in &self.blocks {
-            if r.right() <= a.x.min(b.x) || r.left() >= a.x.max(b.x) {
+            if r.top() >= mid && r.top() >= bottom {
+                break;
+            }
+            if r.right() <= lo || r.left() >= hi {
                 continue;
             }
             if r.top() >= bottom {
@@ -117,8 +116,13 @@ impl Guide {
         for y in heights {
             let left = pos2(a.x, y);
             let right = pos2(b.x, y);
-            if self.clear(a, left) && self.clear(right, b) && self.clear(left, right) {
+            // The sweep found a free horizontal boundary. Only the two
+            // vertical legs remain, on the columns cached for the leads.
+            if self.open_edge(a, left) && self.open_edge(right, b) {
                 return Some(vec![a, left, right, b]);
+            }
+            if above == below {
+                break;
             }
         }
         None
@@ -206,5 +210,19 @@ impl Guide {
             }
         }
         None
+    }
+}
+
+#[test]
+fn touching_clearance_boundaries_keep_the_lane_between_rows_open() {
+    let cards = [
+        Rect::from_min_max(pos2(10., 10.), pos2(110., 40.)),
+        Rect::from_min_max(pos2(10., 60.), pos2(110., 90.)),
+    ];
+    let mut guide = Guide::new(&cards, 10.);
+    let mut searches = 0;
+    for y in [49., 50., 51.] {
+        let route = guide.route(pos2(20., y), pos2(100., y), &mut searches);
+        assert_eq!(route.is_some(), y == 50.);
     }
 }

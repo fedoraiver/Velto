@@ -129,6 +129,19 @@ fn five_tall_strips_fill_two_rows_and_center_master_on_the_real_bounds() {
 }
 
 #[test]
+fn a_clear_first_choice_skips_routing_the_runner_up() {
+    let p = project(36);
+    let mut board = Board::default();
+    board.sync(&p);
+    let mut checked = 0;
+    assert!(board.arrange(&p, &HashSet::new(), METRICS, |_| {
+        checked += 1;
+        0.
+    }));
+    assert_eq!(checked, 1);
+}
+
+#[test]
 fn eighteen_inputs_choose_independent_wraps_for_each_destination() {
     for buses in [2, 3] {
         let mut p = project(18 + buses);

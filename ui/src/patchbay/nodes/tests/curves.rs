@@ -1,5 +1,5 @@
 use super::*;
-use paths::{Lanes, Path, Router};
+use paths::{Lanes, Obstacles, Path, Router};
 use std::sync::Arc;
 
 fn assert_detour(cards: &HashMap<String, Rect>, start: Pos2, end: Pos2, path: &Path) {
@@ -327,20 +327,60 @@ fn hundred_track_row_reuses_world_paths_across_zoom_and_animation() {
 }
 
 #[test]
+fn finishing_a_layout_sample_preserves_every_lane_endpoint_and_pickable_segment() {
+    let mut doc = document();
+    let project = doc.project.as_mut().unwrap();
+    let mut cards = rects();
+    let source = project.tracks[0].clone();
+    for i in 1..32 {
+        let mut track = source.clone();
+        track.id = format!("source_{i}");
+        let offset = vec2(-210. * (i % 8) as f32, 160. * (i / 8) as f32);
+        cards.insert(track.id.clone(), cards["a"].translate(offset));
+        project.tracks.push(track);
+    }
+    let lines = cables(project, None);
+    assert!(lines.len() > 48);
+    let ctx = Context::default();
+    ctx.run_ui(RawInput::default(), |ui| {
+        let status = Status::default();
+        let view = View::new(ui, &doc, &status, false, Surface::Mixer);
+        let (_, sample) = Board::sample(&view, &cards, &lines);
+        let transform = TSTransform::IDENTITY;
+        let arranged = Board::new(ui, &view, &cards, &lines, transform, vec![sample]);
+        // Evict the arranged paths before routing the same board from scratch.
+        Board::new(ui, &view, &rects(), &lines, transform, Vec::new());
+        let cold = Board::new(ui, &view, &cards, &lines, transform, Vec::new());
+        assert!(!Arc::ptr_eq(&arranged.paths, &cold.paths));
+        assert_eq!(arranged.paths.len(), lines.len());
+        for (path, reference) in arranged.paths.iter().zip(cold.paths.iter()) {
+            assert!(!path.points.is_empty());
+            assert_eq!(path.points, reference.points);
+            assert!(path.pickable().eq(reference.pickable()));
+        }
+    })
+    .textures_delta
+    .clear();
+}
+
+#[test]
 fn corner_grazes_score_better_than_deep_runs_and_short_port_leads() {
     let card = Rect::from_min_max(pos2(50., 50.), pos2(150., 150.));
-    let graze = Path::new(vec![pos2(0., 104.), pos2(104., 0.)]).measure(&[card]);
+    let one = Obstacles::new(&[card]);
+    let graze = Path::new(vec![pos2(0., 104.), pos2(104., 0.)]).measure(&one);
     assert!((5.5..5.8).contains(&graze.exposure.longest));
     assert!((1.9..2.1).contains(&graze.exposure.depth));
     assert!(graze.exposure.exit > 50. && graze.exposure.entry > 50.);
 
     // Merge consecutive samples and overlapping cards, but never sum two
     // disjoint hidden stretches when measuring the longest interruption.
-    let path = Path::new((0..=30).map(|i| pos2(10. * i as f32, 100.)).collect()).measure(&[
+    let obstacles = Obstacles::new(&[
         card,
         card.translate(vec2(50., 0.)),
         card.translate(vec2(200., 0.)),
     ]);
+    let path =
+        Path::new((0..=30).map(|i| pos2(10. * i as f32, 100.)).collect()).measure(&obstacles);
     assert!((path.exposure.longest - 150.).abs() < 0.1);
     assert!((path.exposure.depth - 50.).abs() < 0.1);
     assert!((path.exposure.exit - 50.).abs() < 0.1);
@@ -353,8 +393,23 @@ fn corner_grazes_score_better_than_deep_runs_and_short_port_leads() {
         (pos2(49., 55.), pos2(104., 0.)),
         (pos2(0., 104.), pos2(55., 49.)),
     ] {
-        let short = Path::new(vec![start, end]).measure(&[card]);
+        let short = Path::new(vec![start, end]).measure(&one);
         assert!(short.cost() > graze.cost());
+    }
+}
+
+#[test]
+fn occlusion_keeps_wide_cards_behind_narrower_overlapping_columns() {
+    let wide = Rect::from_min_max(pos2(10., 20.), pos2(390., 80.));
+    let mut cards: Vec<_> = (1..12)
+        .map(|i| Rect::from_min_size(pos2(30. * i as f32, 100.), vec2(16., 40.)))
+        .collect();
+    cards.push(wide);
+    let obstacles = Obstacles::new(&cards);
+    for x in [20., 360.] {
+        let path = Path::new(vec![pos2(x, 0.), pos2(x, 90.)]).measure(&obstacles);
+        assert!((path.exposure.longest - 60.).abs() < 0.1);
+        assert!(path.distance_sq(pos2(x, 50.)) > 29. * 29.);
     }
 }
 
@@ -389,7 +444,8 @@ fn covered_centerlines_never_win_picking_and_parallel_gaps_choose_the_nearest_li
         "fx".into(),
         Rect::from_min_size(pos2(232., 70.), vec2(70., 30.)),
     );
-    let center = |y| Path::new(vec![pos2(186., y), pos2(360., y)]).measure(&[cards["fx"]]);
+    let obstacles = Obstacles::new(&[cards["fx"]]);
+    let center = |y| Path::new(vec![pos2(186., y), pos2(360., y)]).measure(&obstacles);
     let board = Board {
         rects: &cards,
         transform: TSTransform::IDENTITY,
