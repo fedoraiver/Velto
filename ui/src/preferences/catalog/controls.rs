@@ -114,7 +114,10 @@ fn stepped<T: emath::Numeric>(
         let plus = ui
             .add_enabled(*value < *range.end(), Button::new("+"))
             .clicked();
-        let field = DragValue::new(value).range(range.clone()).speed(step);
+        let field = DragValue::new(value)
+            .range(range.clone())
+            .clamp_existing_to_range(false)
+            .speed(step);
         ui.add(if tenths {
             field.fixed_decimals(1)
         } else {

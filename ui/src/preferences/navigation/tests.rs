@@ -7,6 +7,7 @@ struct Window {
     desktop: Desktop,
     extensions: Extensions,
     size: Vec2,
+    connected: bool,
 }
 
 impl Default for Window {
@@ -24,6 +25,7 @@ impl Default for Window {
             desktop,
             extensions: Extensions::default(),
             size: vec2(1220., 840.),
+            connected: false,
         }
     }
 }
@@ -42,7 +44,7 @@ impl Window {
                 &mut self.extensions,
                 &Default::default(),
                 None,
-                false,
+                self.connected,
             );
             assert!(command.is_none(), "Navigation sent {command:?}");
         });
@@ -103,6 +105,74 @@ fn every_page_has_one_group_and_both_input_destinations_share_it() {
     }
     assert_eq!(page_name(MOUSE), page_name(KEYBOARD));
     assert_eq!(group_name(MOUSE), group_name(KEYBOARD));
+}
+
+#[test]
+fn settings_search_owns_paste_and_ime_without_running_the_previous_page() {
+    let mut w = Window::default();
+    w.settings.page = 5;
+    w.extensions.registry.push(json!({
+        "kind":"script", "name":"Local action", "id":"user.local",
+        "trusted":true, "enabled":true, "shortcut":"ctrl+alt+f11"
+    }));
+    w.settings.pending_backups.keep = 27;
+    let before = w.desktop.clone();
+    w.settings.focus_search();
+    w.settle();
+    w.frame(vec![Event::Paste("audio ".into())]);
+    assert_eq!(w.settings.navigation.query, "audio ");
+    w.frame(vec![Event::Ime(ImeEvent::Preedit {
+        text: "buffer".into(),
+        active_range_chars: None,
+    })]);
+    assert!(w.settings.navigation.composing);
+    assert!(!w.settings.search_can_clear(search_id()));
+    let term = tr(true, "Latency");
+    w.frame(vec![Event::Ime(ImeEvent::Commit(term.clone()))]);
+    assert_eq!(w.settings.navigation.query, format!("audio {term}"));
+    assert!(w.settings.search_can_clear(search_id()));
+    assert!(position(&w.settle(), "Buffer size").is_some());
+    assert!(w.extensions.pending.is_none());
+    assert!(w.desktop == before);
+    assert_eq!(w.settings.pending_backups.keep, 27);
+}
+
+#[test]
+fn settings_search_links_open_editors_without_discovery_or_configuration() {
+    for (query, page, label) in [
+        ("buffer", AUDIO_DEVICES, "Buffer size"),
+        ("Discover plug-ins", 7, "Discover plug-ins"),
+        ("Zoom and pan gestures", MOUSE, "Effective gestures"),
+    ] {
+        let mut w = Window {
+            connected: true,
+            ..Default::default()
+        };
+        let before = w.desktop.clone();
+        w.search(query);
+        w.click("Go to setting");
+        assert_eq!(w.settings.page, page);
+        assert!(position(&w.settle(), label).is_some(), "{query}");
+        assert!(w.desktop == before);
+        assert!(w.extensions.pending.is_none());
+    }
+}
+
+#[test]
+fn settings_search_preserves_backup_edits_until_explicit_discard() {
+    let mut w = Window::default();
+    let saved = w.settings.backups;
+    w.settings.pending_backups.keep = 29;
+    w.search("Copies per project");
+    w.click("Go to setting");
+    assert_eq!(w.settings.page, HISTORY_SETTINGS);
+    w.click("Back to results");
+    assert_eq!(w.settings.pending_backups.keep, 29);
+    assert_eq!(w.settings.backups, saved);
+    w.click("Go to setting");
+    w.click("Discard backup changes");
+    assert_eq!(w.settings.pending_backups, saved);
+    assert!(!w.settings.has_draft(&w.desktop));
 }
 
 #[test]

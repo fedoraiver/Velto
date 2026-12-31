@@ -6,7 +6,10 @@ use super::{
     search::{Index, Query},
     tr,
 };
-use crate::actions::{self, Binding, Keymap, Shortcuts};
+use crate::{
+    actions::{self, Action, Binding, Shortcuts},
+    extensions::registered,
+};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -42,59 +45,119 @@ fn by_command(d: &Desktop) -> BTreeMap<&str, Vec<(&str, &Binding)>> {
     rows
 }
 
-// A constant false condition never applies. A rule requiring a window or
-// panel, however, should remain discoverable outside its active context.
-fn possible(rule: &str) -> bool {
-    conditions::evaluate(rule, &Value::Null) != Ok(false)
+struct Shortcut<'a> {
+    key: String,
+    layer: &'a str,
 }
 
-fn shortcuts(
-    d: &Desktop,
+// A search field always owns text input. Search for bindings that could win
+// when the user returns to a desktop panel, across all eligible contexts.
+const DESKTOP: &str = "windowFocus && !textInputFocus && !terminalFocus";
+
+fn condition(ext: &Extensions, layer: &str, b: &Binding) -> Option<String> {
+    if b.command == Action::ClearMuteSolo.id()
+        && b.args.as_object().is_some_and(|args| !args.is_empty())
+    {
+        return None;
+    }
+    let mut guard = DESKTOP.to_owned();
+    let mut require = |rule: &str| {
+        if !rule.trim().is_empty() && rule != DESKTOP {
+            guard.push_str(&format!(" && ({rule})"));
+        }
+    };
+    require(layer);
+    require(&b.when);
+    if !keyboard::COMMANDS.contains(&b.command.as_str()) {
+        if let Some(action) = ext.registry.iter().find(|a| a["id"] == b.command) {
+            if !registered(action) {
+                return None;
+            }
+            if let Some(rule) = action.get("when") {
+                let rule = rule.as_str()?;
+                conditions::validate(rule).ok()?;
+                if rule != b.when {
+                    require(rule);
+                }
+            }
+        } else if b.command == Action::TapTempo.id() {
+            return None;
+        }
+    }
+    (guard == DESKTOP || !conditions::keyboard_disjoint(&guard, "true")).then_some(guard)
+}
+
+fn shortcuts<'a>(
+    d: &'a Desktop,
     ext: &Extensions,
     known: &BTreeSet<&str>,
-) -> BTreeMap<String, Vec<String>> {
-    let mut keys = BTreeMap::<String, Vec<String>>::new();
+) -> BTreeMap<String, Vec<Shortcut<'a>>> {
+    let mut keys = BTreeMap::<String, Vec<Shortcut<'a>>>::new();
     let mut base = ext.default_shortcuts(d);
     base.extend_from_slice(&d.keys);
     let layers = d
         .layers
         .iter()
-        .filter(|layer| possible(&layer.when))
+        .filter(|layer| conditions::validate(&layer.when).is_ok())
         .map(|layer| {
             let mut keys = layer
                 .mapping
                 .as_ref()
                 .map_or_else(Vec::new, |m| m.bindings());
             keys.extend_from_slice(&layer.bindings);
-            keys
+            (layer.id.as_str(), layer.when.as_str(), keys)
         });
-    for group in std::iter::once(base).chain(layers) {
-        // Resolve conflicts with the dispatcher's priority, trigger and prefix
-        // rules. Bindings for different panels or layers can each be effective.
-        let mut scopes = BTreeMap::<(String, bool), Keymap>::new();
+    for (layer, when, group) in std::iter::once((keyboard::BASE, "", base)).chain(layers) {
+        let mut strokes = BTreeMap::<_, Vec<_>>::new();
         for mut binding in group {
             if !binding.enabled
                 || !known.contains(binding.command.as_str())
-                || keyboard::check_binding(&binding).is_err()
-                || !possible(&binding.when)
+                || keyboard::check_args(&binding).is_err()
+                || conditions::validate(&binding.when).is_err()
                 || actions::resolve(&binding.command)
                     .and_then(actions::panel)
                     .is_some_and(|p| d.workspace.disabled.contains(&p))
             {
                 continue;
             }
-            scopes
-                .entry((std::mem::take(&mut binding.when), binding.physical))
+            let Ok(key) = keyboard::binding_key(&binding) else {
+                continue;
+            };
+            let Some(guard) = condition(ext, when, &binding) else {
+                continue;
+            };
+            binding.when.clear();
+            let first = key.split_whitespace().next().unwrap().to_owned();
+            strokes
+                .entry((first, binding.physical))
                 .or_default()
-                .push(binding);
+                .push((guard, binding));
         }
-        for rows in scopes.into_values() {
-            Shortcuts::new(vec![rows], &Value::Null).for_each_winner(|b| {
-                let bindings = keys.entry(b.command.clone()).or_default();
-                if !bindings.contains(&b.key) {
-                    bindings.push(b.key.clone());
-                }
-            });
+        for rows in strokes.into_values() {
+            // A more general binding competes in every narrower context.
+            // Preserve row order and let the dispatcher resolve prefixes,
+            // priority, tap/hold and release edges within each context.
+            let scopes: BTreeSet<_> = rows.iter().map(|(rule, _)| rule).collect();
+            for scope in scopes {
+                let competitors = rows
+                    .iter()
+                    .filter(|(rule, _)| {
+                        rule == DESKTOP
+                            || rule == scope
+                            || conditions::keyboard_disjoint(scope, &format!("!({rule})"))
+                    })
+                    .map(|(_, b)| b.clone())
+                    .collect();
+                Shortcuts::new(vec![competitors], &Value::Null).for_each_winner(|b| {
+                    let bindings = keys.entry(b.command.clone()).or_default();
+                    if !bindings.iter().any(|s| s.key == b.key) {
+                        bindings.push(Shortcut {
+                            key: b.key.clone(),
+                            layer,
+                        });
+                    }
+                });
+            }
         }
     }
     keys
@@ -140,13 +203,20 @@ pub(super) fn append(
             dynamic = command_index(id, name);
             &dynamic
         };
-        let Some(score) = query.score(index, bindings) else {
+        let labels: Vec<_> = bindings.iter().map(|s| s.key.as_str()).collect();
+        let Some(score) = query.score(index, &labels) else {
             continue;
         };
+        let layer = bindings
+            .iter()
+            .find(|s| query.exact_key(&s.key))
+            .or_else(|| bindings.first())
+            .map(|s| s.layer)
+            .or_else(|| current.get(id.as_str())?.first().map(|(layer, _)| *layer));
         let detail = if bindings.is_empty() {
             id.clone()
         } else {
-            format!("{}  ·  {id}", bindings.join("  /  "))
+            format!("{}  ·  {id}", labels.join("  /  "))
         };
         hits.push((
             score,
@@ -154,6 +224,7 @@ pub(super) fn append(
                 page: KEYBOARD,
                 id: format!("action:{id}"),
                 target: TARGET,
+                layer: layer.map(str::to_owned),
                 title: tr(zh, name),
                 detail,
                 modified: changed,

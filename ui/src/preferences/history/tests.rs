@@ -138,6 +138,22 @@ fn history_invalid_input_and_discard_leave_the_desktop_unchanged() {
 }
 
 #[test]
+fn settings_search_and_reopening_preserve_an_unapplied_history_draft() {
+    let mut studio = Studio::default();
+    studio.receive_events([preferences(json!({}), "v1")]);
+    click(&mut studio, "Beside the project package");
+    assert!(studio.settings.has_draft(&studio.desktop));
+    studio.settings.focus_search();
+    studio.settings.close();
+    studio.settings.focus_search();
+    assert!(studio.settings.has_draft(&studio.desktop));
+    assert_eq!(studio.desktop.history.storage, Storage::Local);
+    click(&mut studio, "Discard changes");
+    assert!(!studio.settings.has_draft(&studio.desktop));
+    assert_eq!(studio.desktop.history.storage, Storage::Local);
+}
+
+#[test]
 fn history_external_reload_and_version_conflict_cannot_replay_stale_edits() {
     let mut studio = Studio::default();
     studio.receive_events([preferences(json!({}), "v1")]);

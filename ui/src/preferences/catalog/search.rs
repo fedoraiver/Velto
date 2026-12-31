@@ -90,6 +90,14 @@ impl Index {
                 .any(|word| close(word.as_bytes(), term.as_bytes()))
         {
             Some(10)
+        } else if (term.is_ascii() && term.len() >= 5
+            || !term.is_ascii() && term.chars().count() >= 3)
+            && self.names.iter().any(|name| {
+                let mut letters = name.chars();
+                term.chars().all(|c| letters.any(|letter| letter == c))
+            })
+        {
+            Some(5)
         } else {
             None
         }
@@ -123,32 +131,45 @@ pub(super) struct Query {
 impl Query {
     pub(super) fn new(input: &str) -> Self {
         let input = input
-            .trim()
             .to_lowercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
             .replace(" +", "+")
             .replace("+ ", "+");
-        let chord = input
-            .contains('+')
+        let chord = (input.contains('+') || input.split_whitespace().nth(1).is_some())
             .then(|| actions::normalize(&input).ok())
             .flatten();
-        Self {
-            terms: input.split_whitespace().map(str::to_owned).collect(),
-            chord,
+        let mut terms: Vec<_> = input
+            .split([' ', '/'])
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if terms.is_empty() && !input.is_empty() {
+            terms.push(input);
         }
+        Self { terms, chord }
     }
 
-    pub(super) fn score(&self, index: &Index, keys: &[String]) -> Option<usize> {
+    pub(super) fn exact_key(&self, key: &str) -> bool {
+        self.chord.as_deref() == Some(key) || matches!(self.terms.as_slice(), [term] if term == key)
+    }
+
+    pub(super) fn score(&self, index: &Index, keys: &[&str]) -> Option<usize> {
         // An entire combination is a key lookup. A longer modifier name
         // starting with the same letter must not match the final key.
         if let Some(chord) = &self.chord {
-            return keys.iter().any(|k| k == chord).then_some(150);
+            return keys.contains(&chord.as_str()).then_some(150);
         }
         self.terms
             .iter()
             .map(|term| {
-                if keys.iter().any(|key| key == term) {
+                if keys.contains(&term.as_str()) {
                     Some(120)
-                } else if keys.iter().any(|key| key.contains(term)) {
+                } else if keys.iter().any(|key| {
+                    key.split_whitespace()
+                        .any(|stroke| stroke == term || stroke.split('+').any(|part| part == term))
+                }) {
                     Some(50)
                 } else {
                     index.score(term)

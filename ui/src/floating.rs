@@ -198,7 +198,14 @@ impl Studio {
         windows.repeated = windows.frame == Some(frame);
         if !windows.repeated {
             windows.frame = Some(frame);
-            windows.blocked = blocked || windows.widget.is_some() || windows.overlay;
+            let previous_owner = windows.widget.is_some_and(|id| {
+                // The focused search field may have just surrendered focus.
+                // Keep the normal shortcut resolver and all other input guards.
+                !self.settings.search_can_clear(id)
+                    || !matches!(windows.order.last(), Some((_, Target::Settings)))
+                    || ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Ime(_))))
+            });
+            windows.blocked = blocked || previous_owner || windows.overlay;
             let presses = ctx.input(|i| {
                 i.events
                     .iter()
@@ -283,7 +290,10 @@ impl Studio {
             return;
         }
         match target {
-            Target::Settings if self.settings.clear_search() => {}
+            Target::Settings if self.settings.clear_search() => {
+                ctx.request_repaint();
+                return;
+            }
             Target::Settings if !self.settings.has_draft(&self.desktop) => self.settings.close(),
             Target::Messages => self.notifications.close(),
             Target::Panels => self.panel_editor.close(),

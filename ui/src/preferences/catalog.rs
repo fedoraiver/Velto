@@ -47,6 +47,7 @@ pub(super) struct Item {
     pub page: usize,
     pub id: String,
     pub target: &'static str,
+    pub layer: Option<String>,
     title: String,
     detail: String,
     modified: bool,
@@ -86,6 +87,7 @@ pub(super) fn results(
                     id: setting.id.to_owned(),
                     page: setting.page,
                     target: setting.target,
+                    layer: None,
                     title: tr(zh, setting.label),
                     detail: tr(zh, setting.help),
                     modified: changed,
@@ -166,6 +168,12 @@ pub(super) fn row(ui: &mut Ui, d: &mut Desktop, item: &Item, zh: bool) -> bool {
         if item.target != page && tr(zh, item.target) != item.title {
             path.push_str("  ›  ");
             path.push_str(&tr(zh, item.target));
+        }
+        if let Some(layer) = &item.layer
+            && let Some(layer) = d.layers.iter().find(|l| l.id == *layer)
+        {
+            path.push_str("  ›  ");
+            path.push_str(layer.title());
         }
         let mut jump = false;
         ui.horizontal_wrapped(|ui| {

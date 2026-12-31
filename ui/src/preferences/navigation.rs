@@ -43,6 +43,7 @@ pub(super) struct State {
     query: String,
     modified: bool,
     focus: bool,
+    composing: bool,
     filter: Option<usize>,
     results_top: bool,
     destination: Option<Destination>,
@@ -86,6 +87,12 @@ fn search_id() -> Id {
     Id::new(("preferences", "search"))
 }
 
+fn search_uncovered(ctx: &Context) -> bool {
+    !Popup::is_any_open(ctx)
+        && !ctx.any_popup_open()
+        && ctx.memory(|m| m.top_modal_layer().is_none())
+}
+
 impl Preferences {
     pub(crate) fn focus_search(&mut self) {
         if self.navigation.reset.is_some() {
@@ -97,9 +104,22 @@ impl Preferences {
     }
 
     pub(super) fn expand_for_search(&self, ctx: &Context) {
-        if self.navigation.focus {
-            expand(ctx, Id::new("preferences").with("collapsing"));
+        if self.navigation.focus && search_uncovered(ctx) {
+            let window = Id::new("preferences");
+            expand(ctx, window.with("collapsing"));
+            ctx.move_to_top(LayerId::new(Order::Middle, window));
+            crate::floating::Target::Settings.activate(ctx);
         }
+    }
+
+    // egui relinquishes focus before dispatch for a cancelled single-line
+    // edit. Only the search field can pass that cancellation to its filter.
+    pub(crate) fn search_can_clear(&self, previous: Id) -> bool {
+        self.open
+            && previous == search_id()
+            && !self.navigation.composing
+            && self.navigation.reset.is_none()
+            && (!self.navigation.query.is_empty() || self.navigation.modified)
     }
 
     pub(crate) fn clear_search(&mut self) -> bool {
@@ -108,6 +128,7 @@ impl Preferences {
             return false;
         }
         nav.query.clear();
+        nav.composing = false;
         nav.modified = false;
         nav.filter(None);
         true
@@ -128,9 +149,9 @@ impl Preferences {
         } else if item.page == 10 {
             self.collaboration.select_section(&item.id);
         }
-        let action = item.id.strip_prefix("action:");
-        if let Some(command) = action {
-            self.keyboard.search_command(command);
+        if item.page == KEYBOARD {
+            self.keyboard
+                .reveal_setting(&item.id, item.layer.as_deref());
         }
         self.navigation.destination = Some(Destination {
             target: match item.id.as_str() {
@@ -142,7 +163,7 @@ impl Preferences {
                 "keys" => "All bindings",
                 _ => item.target,
             },
-            action: action.is_some(),
+            action: item.id == "keys" || item.id.starts_with("action:"),
             started: None,
         });
     }
@@ -153,12 +174,13 @@ impl Preferences {
         let mut clear = false;
         let mut changed = false;
         let mut focused = false;
+        let inline = compact && ui.available_width() >= 350.;
         let toggle = |ui: &mut Ui, modified: &mut bool| {
             ui.checkbox(modified, tr(zh, "Only modified")).changed()
         };
         ui.horizontal(|ui| {
             let hint = tr(zh, "Search settings");
-            let toggle_width = if compact {
+            let toggle_width = if inline {
                 let label = ui.painter().layout_no_wrap(
                     tr(zh, "Only modified"),
                     TextStyle::Button.resolve(ui.style()),
@@ -168,49 +190,74 @@ impl Preferences {
                     + ui.spacing().icon_width
                     + ui.spacing().icon_spacing
                     + ui.spacing().item_spacing.x
+                    + 2. * ui.spacing().button_padding.x
             } else {
                 0.
             };
             let field_id = search_id();
-            if nav.focus && !ui.is_sizing_pass() {
-                ui.memory_mut(|m| m.request_focus(field_id));
-                nav.focus = false;
+            let clear_width = ui.spacing().interact_size.y.max(24.);
+            let margin = Margin {
+                left: 23,
+                right: 4,
+                top: 5,
+                bottom: 5,
+            };
+            let reserved =
+                toggle_width + clear_width + ui.spacing().item_spacing.x + margin.sum().x;
+            let width = (ui.available_width() - reserved).max(32.);
+            // Inspect the composition before the native editor consumes it.
+            if ui.memory(|m| m.has_focus(field_id)) {
+                ui.input(|i| {
+                    for event in &i.events {
+                        match event {
+                            Event::Ime(ImeEvent::Preedit { text, .. }) => {
+                                nav.composing = !text.is_empty();
+                            }
+                            Event::Ime(_) => nav.composing = false,
+                            _ => {}
+                        }
+                    }
+                });
             }
-            let width = (ui.available_width() - toggle_width - 32.).max(32.);
             let input = widgets::text_field(
                 ui,
                 TextEdit::singleline(&mut nav.query)
                     .id(field_id)
                     .hint_text(&hint)
                     .desired_width(width)
-                    .margin(Margin {
-                        left: 23,
-                        right: 4,
-                        top: 5,
-                        bottom: 5,
-                    }),
+                    .margin(margin),
             );
+            // A printable shortcut can also emit a Text event. Give the field
+            // focus after it has processed this pass, so it won't type the key.
+            if nav.focus && !ui.is_sizing_pass() && search_uncovered(ui.ctx()) {
+                input.request_focus();
+                nav.focus = false;
+                focused = true;
+            }
             let brush = ui.painter_at(input.rect);
             let glass = input.rect.left_center() + vec2(10., -1.);
             let ink = Stroke::new(1.3, ui.visuals().weak_text_color());
             brush.circle_stroke(glass, 4., ink);
             brush.line_segment([glass + vec2(3., 3.), glass + vec2(6., 6.)], ink);
-            focused = input.gained_focus() || input.clicked();
+            focused |= input.gained_focus() || input.clicked();
             changed = input.changed();
+            if !input.has_focus() {
+                nav.composing = false;
+            }
             input.on_hover_text(extensions.hints.tooltip(Action::SearchSettings.id(), hint));
             if !nav.query.is_empty() {
                 clear = ui
-                    .small_button("×")
+                    .add_sized(vec2(clear_width, clear_width), Button::new("×").small())
                     .on_hover_text(tr(zh, "Clear search"))
                     .clicked();
-            } else if compact {
-                ui.add_space(20.);
+            } else if inline {
+                ui.add_space(clear_width + ui.spacing().item_spacing.x);
             }
-            if compact {
+            if inline {
                 changed |= toggle(ui, &mut nav.modified);
             }
         });
-        if !compact {
+        if !inline {
             changed |= toggle(ui, &mut nav.modified);
         }
         if focused || changed {
@@ -284,7 +331,19 @@ impl Preferences {
         let mut body = pane(ui, "settings-body", right.shrink2(vec2(margin, 0.)));
         self.breadcrumb(&mut body, d, &hits, compact);
         body.separator();
+        // Opening search must not initialize the last page's live editor.
+        if !self.navigation.active()
+            && (self.navigation.focus || ui.memory(|m| m.has_focus(search_id())))
+        {
+            body.weak(tr(self.zh, "Search by name, keyword or shortcut."));
+            return None;
+        }
         let results = self.navigation.results();
+        if results {
+            // A sidebar filter can leave the destination without using Back.
+            self.keyboard.cancel();
+            self.learn.cancel();
+        }
         let mut scroll = ScrollArea::both()
             .id_salt(("settings-content", (!results).then_some(self.page)))
             .auto_shrink([false, false])

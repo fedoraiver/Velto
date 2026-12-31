@@ -68,7 +68,6 @@ pub(super) fn card<R>(
             "Participants in this session",
             "Monitor through track",
             "Dragging notes and clips",
-            "All bindings",
         ]) {
             let rect = response.response.rect;
             ui.scroll_to_rect(
@@ -273,11 +272,6 @@ impl Preferences {
                 self.keyboard.destinations = self.ports.choices(project, zh);
                 let bindings = at("All bindings");
                 card(ui, bindings.or(at("Keyboard & Layers")), |ui| {
-                    open_header(
-                        ui,
-                        bindings,
-                        &format!("{} ({})", t("All bindings"), d.keys.len()),
-                    );
                     self.keyboard.draw(ui, d, zh, extensions)
                 });
             }

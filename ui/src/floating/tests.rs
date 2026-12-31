@@ -220,6 +220,92 @@ fn close_last_floating_window_respects_explicit_panel_focus_restore_and_desktop_
 }
 
 #[test]
+fn settings_search_yields_to_popups_and_clears_before_the_window_closes() {
+    let mut ui = DesktopUi::new();
+    ui.studio
+        .desktop
+        .keys
+        .retain(|b| b.command == Action::CloseLastFloatingWindow.id());
+    ui.studio.desktop.keys.push(Binding {
+        key: "f".into(),
+        command: Action::SearchSettings.id().into(),
+        ..Default::default()
+    });
+    ui.frame(vec![key(Key::F, true, false), Event::Text("f".into())]);
+    ui.frame(vec![key(Key::F, false, false)]);
+    ui.settle();
+    assert!(ui.ctx.egui_wants_keyboard_input());
+    assert!(!ui.studio.settings.clear_search());
+    ui.frame(vec![Event::Text("notifications".into())]);
+    assert!(click(&ui.ctx, &mut ui.studio, 0, "Reset").is_none());
+    assert!(Popup::is_any_open(&ui.ctx) || ui.ctx.any_popup_open());
+    ui.press(Key::Escape);
+    ui.settle();
+    assert!(ui.studio.settings.clear_search());
+    ui.studio.settings.focus_search();
+    ui.settle();
+    ui.frame(vec![Event::Paste("buffer".into())]);
+    ui.press(Key::Escape);
+    assert!(ui.studio.settings.open);
+    assert!(!ui.studio.settings.clear_search());
+    assert_eq!(ui.stack(), [Target::Settings]);
+    ui.press(Key::Escape);
+    assert!(!ui.studio.settings.open);
+}
+
+#[test]
+fn settings_search_clear_keeps_the_window_on_top_across_discarded_passes() {
+    let mut ui = DesktopUi::new();
+    ui.studio.settings.open = true;
+    ui.settle();
+    assert!(click(&ui.ctx, &mut ui.studio, 0, "Messages").is_none());
+    ui.settle();
+    ui.studio.desktop.keys = vec![
+        Binding {
+            key: "f10 f11".into(),
+            command: Action::SearchSettings.id().into(),
+            ..Default::default()
+        },
+        Binding {
+            key: "f12".into(),
+            command: Action::CloseLastFloatingWindow.id().into(),
+            ..Default::default()
+        },
+    ];
+    ui.press(Key::F10);
+    assert_eq!(ui.studio.extensions.waiting(), Some("f10"));
+    assert_eq!(
+        ui.studio.extensions.hints.action(Action::SearchSettings),
+        "f10 f11"
+    );
+    ui.press(Key::F11);
+    ui.settle();
+    let stack = [Target::Messages, Target::Settings];
+    assert_eq!(ui.stack(), stack);
+    assert!(ui.ctx.egui_wants_keyboard_input());
+    ui.frame(vec![Event::Paste("buffer".into())]);
+    ui.press(Key::Escape);
+    assert_eq!(ui.stack(), stack);
+    ui.settle();
+    let mut passes = 0;
+    ui.frame_with(vec![key(Key::F12, true, false)], |_, ui| {
+        passes += 1;
+        if passes == 1 {
+            ui.ctx().request_discard("Settings search clear");
+        }
+    });
+    assert!(passes > 1);
+    assert_eq!(ui.stack(), stack);
+    assert!(ui.studio.settings.open);
+    ui.frame(vec![key(Key::F12, true, true)]);
+    ui.frame(vec![key(Key::F12, false, false)]);
+    assert_eq!(ui.stack(), stack);
+    ui.press(Key::F12);
+    assert!(!ui.studio.settings.open);
+    assert_eq!(ui.stack(), [Target::Messages]);
+}
+
+#[test]
 fn close_last_floating_window_never_revives_a_cleared_or_shadowed_dialog_key() {
     let mut ui = DesktopUi::new();
     ui.studio.settings.open = true;

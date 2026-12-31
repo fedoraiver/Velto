@@ -390,7 +390,6 @@ impl Preferences {
     pub(crate) fn close(&mut self) {
         self.open = false;
         self.navigation = Default::default();
-        self.history = None;
         self.keyboard.cancel();
         self.learn.cancel();
     }
@@ -431,10 +430,24 @@ impl Preferences {
         if let Some(error) = &self.backup_error {
             ui.colored_label(ui.visuals().warn_fg_color, error);
         }
-        let changed = *policy != self.backups && self.error.is_none();
-        ui.add_enabled(changed, Button::new(t("Apply backup settings")))
-            .clicked()
-            .then(|| json!({"op":"set_settings","backups":policy}))
+        let changed = *policy != self.backups;
+        ui.horizontal_wrapped(|ui| {
+            let apply = ui
+                .add_enabled(
+                    changed && self.error.is_none(),
+                    Button::new(t("Apply backup settings")),
+                )
+                .clicked();
+            if ui
+                .add_enabled(changed, Button::new(t("Discard backup changes")))
+                .clicked()
+            {
+                *policy = self.backups;
+                return None;
+            }
+            apply.then(|| json!({"op":"set_settings","backups":policy}))
+        })
+        .inner
     }
 
     pub fn layouts(

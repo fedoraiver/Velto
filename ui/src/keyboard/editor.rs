@@ -40,6 +40,12 @@ impl Config {
         index.map_or(&self.keys, |i| &self.layers[i].bindings)
     }
 
+    fn targets(&self, zh: bool) -> Vec<(String, String)> {
+        std::iter::once((BASE.to_owned(), tr(zh, "Default")))
+            .chain(self.layers.iter().map(|l| (l.id.clone(), l.title().into())))
+            .collect()
+    }
+
     fn add(&mut self, copy: Option<usize>) -> usize {
         let mut layer = copy.map_or_else(Layer::default, |i| self.layers[i].clone());
         layer.id = (1..)
@@ -96,10 +102,16 @@ pub struct Editor {
     selected: Option<usize>,
     edit: Option<Edit>,
     search: String,
-    reveal_search: bool,
+    reveal: Option<Reveal>,
     json: Option<String>,
     message: String,
     pressed: HashSet<Key>,
+}
+
+enum Reveal {
+    Command { id: String, layer: String },
+    Bindings,
+    Layer,
 }
 
 struct Edit {
@@ -110,9 +122,15 @@ struct Edit {
 }
 
 impl Editor {
-    pub(crate) fn search_command(&mut self, id: &str) {
-        self.search = id.to_owned();
-        self.reveal_search = true;
+    pub(crate) fn reveal_setting(&mut self, item: &str, layer: Option<&str>) {
+        self.reveal = match item {
+            "keys" => Some(Reveal::Bindings),
+            "layers" => Some(Reveal::Layer),
+            _ => item.strip_prefix("action:").map(|id| Reveal::Command {
+                id: id.to_owned(),
+                layer: layer.unwrap_or(BASE).to_owned(),
+            }),
+        };
     }
 
     pub(crate) fn has_draft(&self, desktop: &Desktop) -> bool {
@@ -132,6 +150,7 @@ impl Editor {
     }
 
     pub fn cancel(&mut self) {
+        self.reveal = None;
         if let Some(edit) = &mut self.edit {
             edit.recording = None;
         }
@@ -139,6 +158,7 @@ impl Editor {
     }
 
     fn select(&mut self, index: Option<usize>) {
+        self.reveal = None;
         self.selected = index;
         self.edit = None;
         self.message.clear();
@@ -202,6 +222,31 @@ impl Editor {
     pub fn draw(&mut self, ui: &mut Ui, d: &mut Desktop, zh: bool, extensions: &mut Extensions) {
         let mut config = self.config.take().unwrap_or_else(|| Config::read(d));
         let t = |s: &str| tr(zh, s);
+        let mut reveal = self.reveal.take();
+        if let Some(target) = &reveal {
+            // An open binding draft owns its index in the selected layer.
+            // Never retarget that index to the same row in another layer.
+            let layer = match target {
+                Reveal::Command { layer, .. } => config.layers.iter().position(|l| l.id == *layer),
+                Reveal::Bindings => None,
+                Reveal::Layer => self
+                    .selected
+                    .or_else(|| (!config.layers.is_empty()).then_some(0)),
+            };
+            if self.edit.is_some() && layer != self.selected {
+                self.reveal = reveal.take();
+            } else {
+                self.selected = layer;
+                match target {
+                    Reveal::Command { id, .. } => self.search.clone_from(id),
+                    Reveal::Bindings => self.search.clear(),
+                    Reveal::Layer => {}
+                }
+            }
+        }
+        let reveal_search = matches!(reveal, Some(Reveal::Command { .. }));
+        let reveal_bindings = matches!(reveal, Some(Reveal::Bindings));
+        let reveal_layer = matches!(reveal, Some(Reveal::Layer));
         let mut commands = extensions.commands(zh);
         commands.extend(COMMANDS.iter().map(|c| (c.to_string(), c.to_string())));
         ui.horizontal_wrapped(|ui| {
@@ -252,9 +297,11 @@ impl Editor {
         });
         if let Some(i) = self.selected {
             ui.push_id(config.layers[i].id.clone(), |ui| {
-                ui.collapsing(t("Layer settings"), |ui| {
-                    layer_settings(ui, &mut config.layers, i, zh, &self.destinations)
-                });
+                CollapsingHeader::new(t("Layer settings"))
+                    .open(reveal_layer.then_some(true))
+                    .show(ui, |ui| {
+                        layer_settings(ui, &mut config.layers, i, zh, &self.destinations)
+                    });
                 mapping_settings(ui, &mut config.layers[i], zh);
             });
         } else {
@@ -280,15 +327,22 @@ impl Editor {
         }
         ui.horizontal_wrapped(|ui| {
             if ui.button(t("Add binding")).clicked() {
-                self.edit = Some(Edit::new(bindings, "", None));
+                let mut edit = Edit::new(bindings, "", None);
+                if commands.iter().any(|(id, _)| id == &self.search) {
+                    edit.b.command.clone_from(&self.search);
+                    edit.args = example(&self.search, &config.targets(zh));
+                }
+                self.edit = Some(edit);
             }
             let search = ui.add(
                 TextEdit::singleline(&mut self.search)
                     .desired_width(150.)
                     .hint_text(t("Find an action")),
             );
-            if std::mem::take(&mut self.reveal_search) {
+            if reveal_search || reveal_bindings {
                 search.scroll_to_me(Some(egui::Align::Center));
+            }
+            if reveal_search {
                 search.request_focus();
             }
             ui.collapsing(t("Context keys"), |ui| {
@@ -298,24 +352,22 @@ impl Editor {
         if !self.search.is_empty() {
             self.list(ui, bindings, &commands);
         } else {
-            ui.collapsing(
-                format!("{} ({})", t("All bindings"), bindings.len()),
-                |ui| self.list(ui, bindings, &commands),
-            );
+            CollapsingHeader::new(format!("{} ({})", t("All bindings"), bindings.len()))
+                .open(reveal_bindings.then_some(true))
+                .show(ui, |ui| self.list(ui, bindings, &commands));
         }
         if let Some(edit) = &mut self.edit {
-            let targets: Vec<_> = std::iter::once((BASE.to_owned(), t("Default")))
-                .chain(
-                    config
-                        .layers
-                        .iter()
-                        .map(|l| (l.id.clone(), l.title().into())),
-                )
-                .collect();
+            let targets = config.targets(zh);
             let bindings = self
                 .selected
                 .map_or(&mut config.keys, |i| &mut config.layers[i].bindings);
             ui.separator();
+            if self.reveal.is_some() {
+                ui.colored_label(
+                    d.theme.warning,
+                    t("Apply or cancel the current binding edit before switching layers."),
+                );
+            }
             if edit.draw(
                 ui,
                 bindings,
@@ -400,8 +452,9 @@ impl Editor {
 
     fn list(&mut self, ui: &mut Ui, bindings: &Keymap, commands: &[(String, String)]) {
         let term = self.search.to_lowercase();
+        let exact = commands.iter().any(|(id, _)| id == &self.search);
         ScrollArea::vertical()
-            .id_salt("bindings")
+            .id_salt(("bindings", self.selected, &self.search))
             .max_height(135.)
             .show(ui, |ui| {
                 for (i, b) in bindings.iter().enumerate() {
@@ -411,9 +464,13 @@ impl Editor {
                         .map_or(&b.command, |(_, n)| n);
                     let name = binding_title(b, name);
                     let label = format!("{}    {}    {}   {}", b.key, name, b.label, b.when);
-                    if !format!("{label} {} {}", b.command, b.id)
-                        .to_lowercase()
-                        .contains(&term)
+                    if exact && b.command != self.search {
+                        continue;
+                    }
+                    if !exact
+                        && !format!("{label} {} {}", b.command, b.id)
+                            .to_lowercase()
+                            .contains(&term)
                     {
                         continue;
                     }
@@ -1056,13 +1113,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn settings_search_reveals_the_matching_layer_without_retargeting_a_draft() {
+        let mut editor = Editor::default();
+        let mut desktop = Desktop::default();
+        let mut extensions = Extensions::default();
+        let ctx = Context::default();
+        let mut draw = |editor: &mut Editor| {
+            let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                editor.draw(ui, &mut desktop, false, &mut extensions)
+            });
+            out.textures_delta.clear();
+        };
+        editor.reveal_setting("action:velto.save", Some(BASE));
+        draw(&mut editor);
+        assert_eq!(editor.search, actions::Action::Save.id());
+        let config = editor.config.as_ref().unwrap();
+        let layer = config.layers[0].id.clone();
+        let before = config.keys[0].clone();
+        editor.edit = Some(Edit::new(&config.keys, "", Some(0)));
+        editor.reveal_setting("action:midi.note", Some(&layer));
+        draw(&mut editor);
+        assert_eq!(editor.selected, None);
+        assert_eq!(editor.edit.as_ref().unwrap().b, before);
+        assert_eq!(editor.search, actions::Action::Save.id());
+        editor.edit = None;
+        draw(&mut editor);
+        assert_eq!(editor.selected, Some(0));
+        assert_eq!(editor.search, "midi.note");
+        editor.reveal_setting("keys", None);
+        draw(&mut editor);
+        assert_eq!(editor.selected, None);
+        assert!(editor.search.is_empty());
+        assert!(desktop == Desktop::default());
+        assert!(extensions.pending.is_none());
+    }
+
+    #[test]
+    fn settings_search_add_binding_uses_the_requested_unbound_action_only_on_click() {
+        let mut editor = Editor::default();
+        let mut desktop = Desktop::load(json!({"keys":[],"layers":[]})).unwrap();
+        let mut extensions = Extensions::default();
+        let ctx = Context::default();
+        editor.reveal_setting("action:velto.save", None);
+        crate::preferences::click_input(&ctx, "Add binding", |ui| {
+            editor.draw(ui, &mut desktop, false, &mut extensions)
+        });
+        let edit = editor.edit.as_ref().unwrap();
+        assert_eq!(edit.b.command, actions::Action::Save.id());
+        assert!(edit.args.is_empty());
+        assert!(desktop.keys.is_empty());
+        assert!(desktop.keymaps.current().unwrap().is_empty());
+        assert!(extensions.pending.is_none());
+    }
+
+    #[test]
     fn close_last_floating_window_does_not_capture_the_recorders_cancel_key() {
         let mut studio = crate::Studio::default();
         let (doc, _) = crate::arrangement::tests::document();
         studio.doc = Some(Box::new(doc));
         let ctx = Context::default();
         studio.settings.open = true;
-        assert!(crate::editor::live_tests::click(&ctx, &mut studio, 0, "Input").is_none());
+        assert!(
+            crate::editor::live_tests::click(&ctx, &mut studio, 0, "Keyboard & Mouse").is_none()
+        );
         let mut edit = Edit::new(&studio.desktop.keys, "f12", None);
         edit.recording = Some(Vec::new());
         studio.settings.keyboard.edit = Some(edit);

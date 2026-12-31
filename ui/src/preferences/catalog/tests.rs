@@ -33,6 +33,7 @@ fn registry_covers_each_page_once_per_item_and_matches_both_languages() {
     for zh in [false, true] {
         for (term, id) in [
             ("bubble", "notification_seconds"),
+            ("ntfctn", "notification_seconds"),
             ("qp", "notification_seconds"),
             ("tzsc", "notification_seconds"),
             ("latency", "audio.buffer_frames"),
@@ -41,11 +42,13 @@ fn registry_covers_each_page_once_per_item_and_matches_both_languages() {
             ("audio buffer", "audio.buffer_frames"),
             ("hcq", "audio.buffer_frames"),
             ("VST3", "plugin_format_order"),
+            ("VST3/CLAP", "plugin_format_order"),
             ("CLAP", "plugin_format_order"),
             ("jmdh", "theme.base.interface_animations"),
             ("animation", "theme.base.interface_animations"),
             ("save", "action:velto.save"),
             ("tjgd", "action:velto.add_track"),
+            ("gbfdck", "action:velto.close_last_floating_window"),
         ] {
             assert_eq!(find(&d, term, false, zh)[0].id, id, "{term}");
         }
@@ -109,6 +112,102 @@ fn key_search_uses_current_bindings_competition_and_explicit_removals() {
     let save = &find(&d, "save", true, false)[0];
     assert_eq!(save.id, "action:velto.save");
     assert_eq!(save.detail, Action::Save.id());
+}
+
+#[test]
+fn key_search_resolves_contexts_registry_guards_and_whole_strokes() {
+    let binding = |key: &str, action: Action, when: &str| Binding {
+        key: key.into(),
+        command: action.id().into(),
+        when: when.into(),
+        ..Default::default()
+    };
+    let mut d = Desktop {
+        keys: vec![
+            binding("f10", Action::Save, "pianoRollFocus"),
+            binding("f10", Action::Stop, "arrangementFocus"),
+            binding("f11 f12", Action::Open, "hasProject"),
+            binding("ctrl+s", Action::Save, "textInputFocus"),
+        ],
+        layers: vec![],
+        ..Default::default()
+    };
+    assert!(find(&d, "f1", false, false).is_empty());
+    assert!(find(&d, "Ctrl + S", false, false).is_empty());
+    assert_eq!(find(&d, "F10", false, false).len(), 2);
+    assert_eq!(find(&d, "F11 F12", false, false)[0].id, "action:velto.open");
+    assert!(find(&d, "F12 F11", false, false).is_empty());
+
+    d.keys.push(binding("f10", Action::Play, ""));
+    let hits = find(&d, "F10", false, false);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, "action:velto.play");
+    d.keys.pop();
+    let mut ext = Extensions::default();
+    ext.registry = vec![
+        json!({"id":Action::Save.id(),"kind":"builtin","when":"arrangementFocus"}),
+        json!({"id":Action::Stop.id(),"kind":"builtin","enabled":false}),
+    ];
+    let hits = results(
+        &d,
+        "f10",
+        false,
+        false,
+        Sources {
+            extensions: &ext,
+            backups: &BackupSettings::default(),
+            status: &Status::default(),
+        },
+    );
+    assert!(hits.is_empty());
+    assert!(ext.pending.is_none());
+}
+
+#[test]
+fn catalog_actions_with_no_arguments_are_searchable_by_name_and_current_layer_key() {
+    let mut d = Desktop::default();
+    let layer = &mut d.layers[0];
+    layer.bindings.push(Binding {
+        key: "ctrl+alt+f11".into(),
+        command: Action::Save.id().into(),
+        ..Default::default()
+    });
+    let layer = layer.id.clone();
+    let save = &find(&d, "Control + Alt + F11", true, true)[0];
+    assert_eq!(save.id, "action:velto.save");
+    assert_eq!(save.layer.as_deref(), Some(layer.as_str()));
+    let base = &find(&d, "ctrl+s", false, false)[0];
+    assert_eq!(base.layer.as_deref(), Some(velto_protocol::keyboard::BASE));
+    let mut ext = Extensions::default();
+    let mut rows = vec![];
+    for (i, &(action, name, id)) in crate::actions::CATALOG.iter().enumerate() {
+        assert_eq!(action.id(), id);
+        ext.registry.push(json!({"kind":"builtin","id":id}));
+        rows.push(Binding {
+            key: format!("f{} f{}", i / 10 + 1, i % 10 + 1),
+            command: id.into(),
+            ..Default::default()
+        });
+        assert!(!name.is_empty());
+    }
+    d.keys = rows;
+    d.layers.clear();
+    let all = results(
+        &d,
+        "",
+        false,
+        false,
+        Sources {
+            extensions: &ext,
+            backups: &BackupSettings::default(),
+            status: &Status::default(),
+        },
+    );
+    for ((_, name, id), row) in crate::actions::CATALOG.iter().zip(&d.keys) {
+        let item = all.iter().find(|i| i.id == format!("action:{id}")).unwrap();
+        assert_eq!(item.title, *name);
+        assert!(item.detail.contains(&row.key), "{id}");
+    }
 }
 
 #[test]
