@@ -12,6 +12,7 @@ use std::{
         },
     },
 };
+pub(crate) mod metering;
 mod ring;
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 mod timing_tests;
@@ -115,6 +116,7 @@ impl Default for Block {
 pub(crate) struct Packet {
     generation: u64,
     plan: u64,
+    submitted: u64,
     // Rust-only timing for VST2 automation splits. The native bridge still
     // receives the ABI 8 Block and a separate borrowed array of buses.
     pub(crate) ramps: [Ramp; STAGES],
@@ -122,6 +124,9 @@ pub(crate) struct Packet {
     // Local storage only. The worker reads all inputs before reusing these
     // slots for outputs. Each direction has its own compact bus order.
     pub(crate) aux: Vec<Bus>,
+    // Only the worker writes these fields. They never cross either ring.
+    #[cfg(all(windows, target_arch = "x86_64", not(test)))]
+    pub(super) timings: metering::PacketTimings,
 }
 
 // End the wire prefix at the last scalar, regardless of any local fields added later.
@@ -129,8 +134,8 @@ const PREFIX: usize = offset_of!(Packet, block) + size_of::<Block>();
 const _: () = assert!(
     size_of::<Ramp>() == 32
         && size_of::<Bus>() == 1024
-        && offset_of!(Packet, block) == 528
-        && PREFIX == 12600
+        && offset_of!(Packet, block) == 536
+        && PREFIX == 12608
         && PREFIX == offset_of!(Packet, aux)
 );
 
@@ -146,8 +151,8 @@ impl Packet {
         aux.try_reserve_exact(count)
             .map_err(|_| "Insufficient memory for plugin auxiliary buffers")?;
         aux.resize(count, [[0.; 2]; FRAMES]);
-        // SAFETY: allocate the numeric prefix in place to keep it off the
-        // stack. Initialize the Vec before treating the allocation as a Packet.
+        // SAFETY: the prefix and local timings contain only numbers. Initialize
+        // the Vec before treating the zeroed allocation as a Packet.
         unsafe {
             let raw = std::alloc::alloc_zeroed(std::alloc::Layout::new::<Self>()).cast::<Self>();
             if raw.is_null() {
@@ -231,6 +236,8 @@ fn stereo_bus_metadata_rejects_cancelled_stale_and_invalid_replies() {
 pub(super) struct Mapping {
     ptr: NonNull<Shared>,
     layout: Layout,
+    #[cfg(all(windows, target_arch = "x86_64", not(test)))]
+    tick_rate: u64,
     #[cfg(all(windows, target_arch = "x86_64"))]
     _section: std::os::windows::io::OwnedHandle,
     pub(super) active: AtomicBool,
@@ -301,6 +308,8 @@ impl Mapping {
         let map = Arc::new(Self {
             ptr,
             layout,
+            #[cfg(not(test))]
+            tick_rate: metering::tick_rate(),
             _section: section,
             active: AtomicBool::new(true),
             misses: AtomicU64::new(0),
@@ -384,8 +393,18 @@ impl Mapping {
         if packet.plan != self.data().plan.load(Acquire) {
             return true;
         }
-        if !packet.valid(generation) || !run(packet) || !self.outputs().push(packet) {
+        if !packet.valid(generation) {
             self.fail();
+            return true;
+        }
+        let frames = packet.block.frames;
+        packet.timings.begin(packet.submitted, self.tick_rate);
+        if !run(packet) || !self.outputs().push(packet) {
+            self.fail();
+        } else {
+            self.data()
+                .processing
+                .record(generation, frames, packet.timings.values());
         }
         true
     }
@@ -465,6 +484,10 @@ impl Endpoint {
         let start = self.position - self.schedule.pipeline_frames as i64;
         self.position += out.len() as i64;
         let stop = start + out.len() as i64;
+        #[cfg(all(windows, target_arch = "x86_64", not(test)))]
+        {
+            self.request.submitted = metering::ticks();
+        }
         if !self.map.inputs().push(&self.request) {
             // Losing a request may lose a release. Retire this generation.
             self.map.misses.fetch_add(1, Relaxed);

@@ -83,6 +83,7 @@ pub(super) struct Shared {
     pub(super) editor: super::super::pointer::Signal,
     input_stride: AtomicU32,
     output_stride: AtomicU32,
+    pub(super) processing: super::metering::RackMeter,
 }
 
 impl Shared {
@@ -191,10 +192,40 @@ mod tests {
     use crate::plugins::host::Buses;
 
     #[test]
+    fn rack_meter_timestamp_and_plane_boundaries_survive_counter_wrap() {
+        let layout = Layout::new(1, 2).unwrap();
+        let mut storage = vec![MaybeUninit::uninit(); layout.bytes() as usize];
+        for slots in [layout.inputs, layout.outputs] {
+            let counters = Counters::default();
+            counters.write.store(u32::MAX - 1, Relaxed);
+            counters.read.store(u32::MAX - 1, Relaxed);
+            let ring = Ring {
+                counters: &counters,
+                slots,
+                base: storage.as_mut_ptr(),
+            };
+            let mut sent = layout.packet().unwrap();
+            let mut received = layout.packet().unwrap();
+            for i in 0..SLOTS {
+                sent.submitted = i as u64 + 10;
+                sent.aux[slots.count - 1][0][0] = i as f32;
+                assert!(ring.push(&sent));
+            }
+            assert!(!ring.push(&sent));
+            for i in 0..SLOTS {
+                assert!(ring.pop(&mut received));
+                assert_eq!(received.submitted, i as u64 + 10);
+                assert_eq!(received.aux[slots.count - 1][0][0], i as f32);
+            }
+            assert!(!ring.pop(&mut received));
+        }
+    }
+
+    #[test]
     fn stereo_bus_metadata_sizes_only_selected_planes_in_each_direction() {
         let plain = Layout::new(0, 0).unwrap();
         let header = size_of::<Shared>();
-        assert_eq!(plain.bytes() as usize, header + 2 * SLOTS * 12600);
+        assert_eq!(plain.bytes() as usize, header + 2 * SLOTS * 12608);
         assert!(Packet::allocate().aux.is_empty());
         let mut buses = Buses {
             inputs: vec![31],

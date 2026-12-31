@@ -660,13 +660,18 @@ impl Hosts {
         };
         let hosts:Vec<_>=self.groups.iter().filter(|g|g.ready()).map(|g|{
             let latency = g.latency(self.offline.is_some());
+            let timing = g.worker.map.processing(g.generation, g.chain.devices.len());
             let instances: Vec<_> = g.chain.devices.iter().zip(&g.worker.infos).enumerate()
                 .map(|(index, (device, info))| {
-                    info.listing(device, g.can_auto_save(index), &g.worker.auto_save[index])
+                    let mut row = info.listing(device, g.can_auto_save(index), &g.worker.auto_save[index]);
+                    row["processing"] = timing.as_ref().and_then(|t| t.processing(index + 1, g.rate)).unwrap_or(Value::Null);
+                    row
                 })
                 .collect();
             json!({"generation":g.generation,"track":g.chain.track,"instances":instances,"sample_rate":g.rate,
                 "latency_frames":latency.total_frames(),"pipeline_frames":latency.pipeline_frames,
+                "submit_to_dequeue":timing.as_ref().and_then(|t| t.queue_wait()),
+                "mapping_bytes":g.worker.map.mapping_bytes(),
                 "misses":g.worker.map.misses.load(Ordering::Relaxed),
                 "late_output_frames":g.worker.map.late_output_frames.load(Ordering::Relaxed),
                 "queued_arrangement_note_ons":g.worker.map.queued_arrangement_note_ons.load(Ordering::Relaxed),

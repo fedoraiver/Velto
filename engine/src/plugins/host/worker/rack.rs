@@ -56,11 +56,14 @@ impl Processor {
     }
 
     pub(in super::super) fn process(&mut self, packet: &mut Packet) -> bool {
-        match self {
+        let start = std::time::Instant::now();
+        let ok = match self {
             Self::Vst2(p) => p.process(packet),
             Self::Vst3(p) => p.process(packet),
             Self::Clap(p) => p.process(packet),
-        }
+        };
+        packet.timings.push(start.elapsed());
+        ok
     }
 
     pub(in super::super) fn stop(&mut self) {
