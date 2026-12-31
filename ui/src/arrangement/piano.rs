@@ -590,7 +590,7 @@ impl Canvas {
                     _ => (),
                 }
             } else {
-                t.response.context_menu(|ui| {
+                crate::widgets::context_menu(&t.response).show(|ui| {
                     let ids = self.selection.indices(doc, status);
                     let menu_note = match target {
                         Target::Note(index, Part::Move | Part::Length)

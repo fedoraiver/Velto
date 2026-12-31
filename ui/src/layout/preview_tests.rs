@@ -443,6 +443,53 @@ fn project_and_status_bars_preview_full_width_docking() {
 }
 
 #[test]
+fn tab_popup_retargets_on_the_same_tab_and_in_both_tree_directions() {
+    let mut dock = studio();
+    let original = dock.workspace.clone();
+    let tab = dock.tab(Arrangement);
+    let left = tab.left_center() + vec2(tab.width() * 0.25, 0.);
+    let steps = dock.tab(Steps).center();
+    for (panel, at) in [
+        (Arrangement, tab.center()),
+        (Arrangement, left),
+        (Steps, steps),
+        (Arrangement, left),
+        (Steps, steps),
+    ] {
+        dock.button(at, PointerButton::Secondary, true);
+        dock.button(at, PointerButton::Secondary, false);
+        let response = dock.ctx.read_response(tab_id(panel)).unwrap();
+        let id = Popup::default_response_id(&response);
+        assert!(Popup::is_id_open(&dock.ctx, id));
+        dock.frame(vec![]);
+        assert_eq!(Popup::position_of_id(&dock.ctx, id), Some(at));
+        dock.assert_preview(&original, 0);
+    }
+    let item = dock.menu_item("Maximize panel");
+    dock.point_at(item);
+    dock.button(item, PointerButton::Primary, true);
+    dock.assert_preview(&original, 0);
+    dock.release(item);
+    assert_eq!(dock.commits, 1);
+    assert_eq!(dock.workspace.maximized, Some(Steps));
+    assert!(!Popup::is_any_open(&dock.ctx));
+}
+
+#[test]
+fn tab_popup_retarget_cancels_on_focus_loss() {
+    let mut dock = studio();
+    let original = dock.workspace.clone();
+    dock.open_menu(Arrangement);
+    let tab = dock.tab(Steps).center();
+    dock.button(tab, PointerButton::Secondary, true);
+    dock.focused = false;
+    dock.button(tab, PointerButton::Secondary, false);
+    dock.frame(vec![]);
+    assert!(!Popup::is_any_open(&dock.ctx));
+    dock.assert_preview(&original, 0);
+}
+
+#[test]
 fn window_docking_menu_keeps_the_layout_until_each_side_is_clicked() {
     for (label, side) in [
         ("Dock to window top", Side::Above),

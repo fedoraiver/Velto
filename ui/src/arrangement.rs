@@ -615,7 +615,7 @@ impl Canvas {
                     _ => (),
                 }
             } else {
-                t.response.context_menu(|ui| {
+                crate::widgets::context_menu(&t.response).show(|ui| {
                     match target {
                         Hit::Clip(track,clip,_) => {
                             if menu_item(ui,zh,"Duplicate clip", hints.action(Action::Duplicate)) {

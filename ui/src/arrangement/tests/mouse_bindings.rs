@@ -2,6 +2,7 @@
 use super::*;
 use PointerButton::{Primary, Secondary};
 
+mod popup_retarget;
 mod ruler;
 
 fn editor(piano: bool, detached: bool) -> Harness {

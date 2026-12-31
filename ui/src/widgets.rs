@@ -11,6 +11,18 @@ pub use inputs::{dropdown, number, pointer_cancelled, text_field};
 pub(crate) use modal::{modal, modal_title};
 pub(crate) use path::{UiPath, display_path, path_field, path_list_field};
 
+/// Call after the widget has accepted the click and resolved custom bindings.
+pub(crate) fn context_menu(response: &egui::Response) -> egui::Popup<'_> {
+    let popup = egui::Popup::context_menu(response);
+    if response.secondary_clicked() {
+        // When reusing the popup ID, egui can also count the opening click
+        // as a dismissal. Keep normal click handling on subsequent frames.
+        popup.close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
+    } else {
+        popup
+    }
+}
+
 /// Allocate a square close button in the current layout. The owner decides
 /// what to close (and whether to prompt) on `clicked()`.
 #[cfg(test)]

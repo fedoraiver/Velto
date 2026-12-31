@@ -141,15 +141,18 @@ impl Interaction {
         {
             return None;
         }
+        let cancelled = ctx.input(widgets::pointer_cancelled);
+        // A newly clicked tab can come after the open menu's owner in the tree.
         let (panel, response) = self
             .zones
             .iter()
             .flat_map(|z| &z.tabs)
-            .find_map(|&(p, _)| {
+            .filter_map(|&(p, _)| {
                 let r = ctx.read_response(tab_id(p))?;
-                (r.secondary_clicked() || r.context_menu_opened()).then_some((p, r))
-            })?;
-        if ctx.input(widgets::pointer_cancelled) {
+                ((!cancelled && r.secondary_clicked()) || r.context_menu_opened()).then_some((p, r))
+            })
+            .max_by_key(|(_, r)| r.secondary_clicked())?;
+        if cancelled {
             Popup::close_id(ctx, Popup::default_response_id(&response));
             return None;
         }
@@ -158,7 +161,7 @@ impl Interaction {
         };
         let zh = self.zh;
         let mut clicked = None;
-        response.context_menu(|ui| {
+        widgets::context_menu(&response).show(|ui| {
             if tabs.len() > 1 {
                 let index = tabs.iter().position(|p| *p == panel).unwrap();
                 clicked = tab_order_menu(ui, zh, tabs, index);
