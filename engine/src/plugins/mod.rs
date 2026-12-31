@@ -641,8 +641,12 @@ fn scan_controlled(
         return Ok(());
     }
     let path = Path::new(&module.path);
-    let Some((_, _lock, current)) = discovery::open_binary(path)
-        .ok()
+    let identity_matches = discovery::module_id(&module.path) == module.id
+        && discovery::module_format(path) == Ok(module.format)
+        && module.fingerprint.as_ref() == Some(&fingerprint);
+    let Some((_, _lock, current)) = identity_matches
+        .then(|| discovery::open_binary(path).ok())
+        .flatten()
         .filter(|(_, _, hash)| *hash == fingerprint)
     else {
         let error = "Module changed or is unavailable. Discover again.".to_owned();
@@ -654,15 +658,15 @@ fn scan_controlled(
         return Ok(());
     }
     let report = probe(path, &current);
+    if !cancel.commit() {
+        return Ok(());
+    }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     if _lock.check(path).is_err() {
         let error = "Module changed during scan. Discover again.".to_owned();
         module.fingerprint = None;
         install(module, Err(error.clone()).into(), PluginSource::File);
         return Err(error);
-    }
-    if !cancel.commit() {
-        return Ok(());
     }
     let entry = Cached {
         version: CACHE_VERSION,

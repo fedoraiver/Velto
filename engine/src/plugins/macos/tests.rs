@@ -107,6 +107,7 @@ fn macos_bundle_discovery_pins_the_payload_and_stops_at_other_formats() {
     assert!(catalog.modules[3].fingerprint.is_none());
     let (actual, pin, hash) = open_binary(&path).unwrap();
     assert_eq!(actual, binary);
+    assert_eq!(pin.vst2_entry, Some(c"VSTPluginMain"));
     assert_eq!(
         hash,
         format!("{:x}", Sha256::digest(fs::read(&binary).unwrap()))
@@ -116,6 +117,10 @@ fn macos_bundle_discovery_pins_the_payload_and_stops_at_other_formats() {
     fs::rename(&binary, binary.with_file_name("Old")).unwrap();
     fs::write(&binary, thin(&[b"main_macho"])).unwrap();
     assert!(pin.check(&path).is_err());
+    assert_eq!(
+        open_binary(&path).unwrap().1.vst2_entry,
+        Some(c"main_macho")
+    );
     let mut stale = module.clone();
     assert!(
         scan_controlled(
@@ -200,4 +205,79 @@ fn macos_thin_and_universal_images_require_a_bounded_native_slice() {
         bytes[at..at + 4].fill(0xff);
         assert!(!accepts(&bytes));
     }
+}
+
+#[test]
+fn macos_vst2_loader_uses_only_the_verified_direct_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap().join("Echo.vst");
+    let file = bundle(&path);
+    let mut bytes = thin(&[b"VSTPluginMain", b"main_macho"]);
+    let first = bytes[288 + 2 + 1 + b"VSTPluginMain".len() + 1] as usize;
+    bytes[288 + first + 1] = 8; // EXPORT_SYMBOL_FLAGS_REEXPORT
+    fs::write(&file, &bytes).unwrap();
+    assert_eq!(
+        open_binary(&path).unwrap().1.vst2_entry,
+        Some(c"main_macho")
+    );
+    bytes[288 + first + 5 + 1] = 16; // EXPORT_SYMBOL_FLAGS_STUB_AND_RESOLVER
+    fs::write(&file, &bytes).unwrap();
+    assert!(open_binary(&path).is_err());
+}
+
+#[test]
+fn macos_scan_rejects_redirected_claims_and_replacement_before_cache_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let cache = Cache(root.join("cache"));
+    let path = root.join("One.clap");
+    let binary = bundle(&path);
+    let other = root.join("Two.clap");
+    bundle(&other);
+    let catalog = discovery::discover(&[(root, PluginFormat::Clap)], &cache);
+    let module = &catalog.modules[0];
+    let hash = module.fingerprint.clone().unwrap();
+    assert_eq!(module.fingerprint, catalog.modules[1].fingerprint);
+    for mut redirected in [
+        PluginModule {
+            path: other.to_str().unwrap().into(),
+            ..module.clone()
+        },
+        PluginModule {
+            format: PluginFormat::Vst3,
+            ..module.clone()
+        },
+    ] {
+        assert!(
+            scan_controlled(
+                &mut redirected,
+                &cache,
+                hash.clone(),
+                &Cancellation::default(),
+                |_, _| panic!("redirected authorization")
+            )
+            .is_err()
+        );
+        assert!(redirected.fingerprint.is_none());
+    }
+    let mut stale = module.clone();
+    let result = scan_controlled(
+        &mut stale,
+        &cache,
+        hash,
+        &Cancellation::default(),
+        |approved, _| {
+            assert_eq!(approved, path);
+            fs::rename(&binary, binary.with_file_name("Old")).unwrap();
+            fs::write(&binary, thin(&[b"VSTPluginMain"])).unwrap();
+            Ok(Scan {
+                classes: vec![],
+                discardable: false,
+            })
+            .into()
+        },
+    );
+    assert!(result.unwrap_err().contains("changed during scan"));
+    assert!(stale.fingerprint.is_none());
+    assert!(!cache.0.exists());
 }

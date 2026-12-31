@@ -188,7 +188,7 @@ fn inspect() -> Result<Scan, String> {
             stage(ScanStage::Unloading);
             Ok(result)
         }
-        PluginFormat::Vst2 => super::host::vst2::scan(&path, &binary).map(|classes| Scan {
+        PluginFormat::Vst2 => super::host::vst2::scan(&path, &binary, &_lock).map(|classes| Scan {
             classes,
             discardable: false,
         }),

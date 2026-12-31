@@ -23,6 +23,7 @@ use super::{Device, Info, Param};
 use crate::plugin_state::Snapshot;
 use crate::plugins::{
     diagnostics::{Progress, layout_error},
+    discovery::Pin,
     library::Library,
     probe,
 };
@@ -52,6 +53,7 @@ impl Drop for Component {
 impl Component {
     fn open(
         binary: &Path,
+        _pin: &Pin,
         rate: u32,
         buses: Buses,
         offline: bool,
@@ -63,15 +65,18 @@ impl Component {
             offline,
             ..Default::default()
         });
+        #[cfg(target_os = "macos")]
+        let entry = _pin
+            .vst2_entry
+            .ok_or("Missing verified macOS VST2 entry point")?;
         let library = Library::open(binary)?;
         #[cfg(windows)]
-        let legacy = c"main";
-        #[cfg(target_os = "macos")]
-        let legacy = c"main_macho";
         let symbol = library
             .get(c"VSTPluginMain")
-            .or_else(|| library.get(legacy))
-            .ok_or("Missing VST2 entry point")?;
+            .or_else(|| library.get(c"main"));
+        #[cfg(target_os = "macos")]
+        let symbol = library.get(entry);
+        let symbol = symbol.ok_or("Missing VST2 entry point")?;
         // SAFETY: only the probe and approved rack can open a verified image.
         // The component keeps its library loaded through effClose.
         unsafe {
@@ -160,8 +165,12 @@ impl Component {
     }
 }
 
-pub(crate) fn scan(path: &Path, binary: &Path) -> Result<Vec<PluginClass>, String> {
-    let plugin = Component::open(binary, 48_000, Buses::default(), true, || {
+pub(in crate::plugins) fn scan(
+    path: &Path,
+    binary: &Path,
+    pin: &Pin,
+) -> Result<Vec<PluginClass>, String> {
+    let plugin = Component::open(binary, pin, 48_000, Buses::default(), true, || {
         probe::stage(ScanStage::Initializing)
     })?;
     probe::stage(ScanStage::Enumerating);
@@ -232,6 +241,7 @@ impl Drop for Instance {
 impl Instance {
     pub(super) fn create(
         path: &Path,
+        pin: &Pin,
         device: &Device,
         rate: u32,
         stage: usize,
@@ -241,7 +251,7 @@ impl Instance {
         if device.format != PluginFormat::Vst2 || stage >= shared::STAGES || rate == 0 {
             return Err("Invalid VST2 setup".into());
         }
-        let plugin = Component::open(path, rate, device.buses.clone(), offline, || {})?;
+        let plugin = Component::open(path, pin, rate, device.buses.clone(), offline, || {})?;
         if !plugin.id().eq_ignore_ascii_case(&device.class_id) {
             return Err("VST2 uniqueID differs from the approved class".into());
         }

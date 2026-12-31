@@ -177,8 +177,16 @@ impl Rack {
             rack._locks[stage].check(Path::new(&device.path))?;
             let instance = match device.format {
                 PluginFormat::Vst2 => Instance::Vst2(
-                    vst2::Instance::create(&file, device, rate, stage, offline, state.as_ref())
-                        .map_err(|e| format!("{}: {e}", device.instance))?,
+                    vst2::Instance::create(
+                        &file,
+                        &rack._locks[stage],
+                        device,
+                        rate,
+                        stage,
+                        offline,
+                        state.as_ref(),
+                    )
+                    .map_err(|e| format!("{}: {e}", device.instance))?,
                 ),
                 PluginFormat::Vst3 => {
                     #[cfg(target_os = "macos")]

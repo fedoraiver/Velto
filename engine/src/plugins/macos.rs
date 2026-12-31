@@ -82,6 +82,7 @@ pub(super) struct Pin {
     file: File,
     identity: fs::Metadata,
     binary: PathBuf,
+    pub(super) vst2_entry: Option<&'static std::ffi::CStr>,
 }
 
 impl Pin {
@@ -106,12 +107,18 @@ pub(super) fn open_binary(path: &Path) -> io::Result<(PathBuf, Pin, String)> {
     let mut file = regular(&binary)?;
     let before = file.metadata()?;
     let image = image::Image::read(&mut file)?;
-    if discovery::module_format(path) == Ok(PluginFormat::Vst2)
-        && !image.function(b"VSTPluginMain")
-        && !image.function(b"main_macho")
-    {
-        return Err(io::Error::other("Missing macOS VST2 entry point"));
-    }
+    // Bind the loader to the exact direct export inspected in this slice.
+    // A re-exported preferred name must not shadow a verified main_macho.
+    let vst2_entry = if discovery::module_format(path) == Ok(PluginFormat::Vst2) {
+        Some(
+            [c"VSTPluginMain", c"main_macho"]
+                .into_iter()
+                .find(|name| image.function(name.to_bytes()))
+                .ok_or_else(|| io::Error::other("Missing macOS VST2 entry point"))?,
+        )
+    } else {
+        None
+    };
     file.rewind()?;
     let mut hash = Sha256::new();
     let bytes = io::copy(&mut (&mut file).take(before.len()), &mut hash)?;
@@ -124,6 +131,7 @@ pub(super) fn open_binary(path: &Path) -> io::Result<(PathBuf, Pin, String)> {
         Pin {
             file,
             identity: after,
+            vst2_entry,
             binary,
         },
         format!("{:x}", hash.finalize()),
