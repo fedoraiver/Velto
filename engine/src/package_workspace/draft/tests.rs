@@ -5,16 +5,16 @@ use crate::plugin_state::resources::Resource;
 mod history;
 mod identity;
 
-const SOURCE: &str = "velto 1 id packaged\ntitle \"Test\"\ntempo 120\nmeter 4/4\nbars 4\ntrack t \"T\"\nend\nfinish\n";
+pub(super) const SOURCE: &str = "velto 1 id packaged\ntitle \"Test\"\ntempo 120\nmeter 4/4\nbars 4\ntrack t \"T\"\nend\nfinish\n";
 const FREEZE: &str = "Media/freeze_0123456789abcdef0123456789abcdef.wav";
-const NEW: &str = "Media/import_0123456789abcdef0123456789abcdef.aif";
+pub(super) const NEW: &str = "Media/import_0123456789abcdef0123456789abcdef.aif";
 const MARKER: &[u8] = b"opaque package member";
 
-fn with_media(text: &str, id: &str, name: &str) -> String {
+pub(super) fn with_media(text: &str, id: &str, name: &str) -> String {
     text.replace("track t", &format!("media {id} \"{name}\" 1\ntrack t"))
 }
 
-fn fixture(mode: &str, media: bool) -> (TempDir, Workspace) {
+pub(super) fn fixture(mode: &str, media: bool) -> (TempDir, Workspace) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("input");
     fs::create_dir_all(root.join("Media")).unwrap();

@@ -128,14 +128,20 @@ fn digest(file: &File) -> io::Result<[u8; 32]> {
     Ok(hash.finalize().into())
 }
 
-pub(super) fn verify_member(root: &Path, key: &Path, hash: &[u8; 32]) -> io::Result<()> {
+pub(super) fn member_matches(root: &Path, key: &Path, hash: &[u8; 32]) -> io::Result<bool> {
     let path = root.join(key);
     let parent = path.parent().unwrap();
     let guard = directory(parent)?;
-    if digest(&regular(&path)?)? != *hash {
+    let matches = digest(&regular(&path)?)? == *hash;
+    verify_directory(parent, &guard)?;
+    Ok(matches)
+}
+
+pub(super) fn verify_member(root: &Path, key: &Path, hash: &[u8; 32]) -> io::Result<()> {
+    if !member_matches(root, key, hash)? {
         return Err(io::Error::other("A borrowed package member changed."));
     }
-    verify_directory(parent, &guard)
+    Ok(())
 }
 
 pub(crate) struct Version {

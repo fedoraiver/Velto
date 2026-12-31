@@ -1,49 +1,47 @@
 //! Validate the candidate in a sparse checkout before touching the shared
 //! tree. The only irreversible step is the final outer package replacement.
+mod staging;
+#[cfg(test)]
+mod tests;
+
 use super::*;
+use staging::{Preimage, Staging};
 
 fn digest(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
-fn staged(directory: &Path, bytes: &[u8]) -> Result<NamedTempFile, String> {
-    let mut temp = NamedTempFile::new_in(directory).map_err(error)?;
-    temp.write_all(bytes).map_err(error)?;
-    temp.as_file().sync_all().map_err(error)?;
-    Ok(temp)
-}
-
 struct Change {
     path: PathBuf,
-    previous: Option<Vec<u8>>,
+    previous: Option<Preimage>,
     receipt: Version,
 }
 
 impl Change {
     fn install(
         workspace: &Workspace,
+        stage: &Staging,
         base: &Index,
         key: &Path,
         bytes: &[u8],
+        hash: [u8; 32],
     ) -> Result<Self, String> {
         let path = workspace.root.join(key);
         let directory = path.parent().unwrap();
         let guard = storage::directory(directory).map_err(error)?;
-        let temp = staged(directory, bytes)?;
-        let receipt = Version::staged(&temp).map_err(error)?;
+        let (temp, receipt) = stage.write(bytes, hash)?;
         let name = temp.path().to_owned();
         let verify = || {
             workspace.lease().verify().map_err(error)?;
             storage::verify_directory(directory, &guard).map_err(error)?;
+            stage.verify()?;
             receipt.verify(&name)
         };
         let (previous, published) = if let Some(hash) = base.get(key) {
             if key != Path::new(PROJECT) && key != Path::new(package::LINKS) && !manifest(key) {
                 return Err("An immutable package member cannot be replaced.".into());
             }
-            let old = Version::published(storage::regular(&path).map_err(error)?, *hash)
-                .map_err(error)?;
-            let data = read_member(&workspace.root, key, hash)?;
+            let (previous, old) = Preimage::reserve(workspace, stage, key, hash)?;
             let published = temp.as_file().try_clone().map_err(error)?;
             reload::replace(
                 temp,
@@ -54,7 +52,7 @@ impl Change {
                 },
                 error,
             )?;
-            (Some(data), published)
+            (Some(previous), published)
         } else {
             verify()?;
             let file = temp.persist_noclobber(&path).map_err(|e| error(e.error))?;
@@ -62,7 +60,7 @@ impl Change {
         };
         // Windows can inherit the previous file's creation time. Only the
         // published handle can safely supply the post-rename timestamp.
-        let receipt = Version::published(published, digest(bytes)).unwrap_or(receipt);
+        let receipt = receipt.after_publish(published);
         Ok(Self {
             path,
             previous,
@@ -70,76 +68,48 @@ impl Change {
         })
     }
 
-    fn rollback(self, workspace: &Workspace) -> Result<(), String> {
+    fn rollback(&mut self, workspace: &Workspace, stage: &Staging) -> Result<(), String> {
+        if let Some(previous) = self.previous.take() {
+            return previous.restore(workspace, stage, Some(&self.receipt));
+        }
         workspace.lease().verify().map_err(error)?;
         let directory = self.path.parent().unwrap();
         let guard = storage::directory(directory).map_err(error)?;
-        let verify = || {
-            workspace.lease().verify().map_err(error)?;
-            storage::verify_directory(directory, &guard).map_err(error)?;
-            self.receipt.verify(&self.path)
-        };
-        if let Some(bytes) = self.previous {
-            let temp = staged(directory, &bytes)?;
-            let expected = Version::staged(&temp).map_err(error)?;
-            let name = temp.path().to_owned();
-            reload::replace(
-                temp,
-                &self.path,
-                || {
-                    expected.verify(&name)?;
-                    verify()
-                },
-                error,
-            )
-        } else {
-            verify()?;
-            fs::remove_file(&self.path).map_err(error)
-        }
-    }
-}
-
-struct Retired {
-    path: PathBuf,
-    bytes: Vec<u8>,
-    directory: fs::File,
-}
-
-impl Retired {
-    fn remove(workspace: &Workspace, key: &Path, hash: &[u8; 32]) -> Result<Self, String> {
-        let path = workspace.root.join(key);
-        let parent = path.parent().unwrap();
-        let directory = storage::directory(parent).map_err(error)?;
-        let old =
-            Version::published(storage::regular(&path).map_err(error)?, *hash).map_err(error)?;
-        let bytes = read_member(&workspace.root, key, hash)?;
         workspace.lease().verify().map_err(error)?;
-        storage::verify_directory(parent, &directory).map_err(error)?;
-        old.verify(&path)?;
-        fs::remove_file(&path).map_err(error)?;
-        Ok(Self {
-            path,
-            bytes,
-            directory,
-        })
+        storage::verify_directory(directory, &guard).map_err(error)?;
+        self.receipt.verify(&self.path)?;
+        fs::remove_file(&self.path).map_err(error)
     }
 
-    fn rollback(self, workspace: &Workspace) -> Result<(), String> {
-        let parent = self.path.parent().unwrap();
-        workspace.lease().verify().map_err(error)?;
-        storage::verify_directory(parent, &self.directory).map_err(error)?;
-        let temp = staged(parent, &self.bytes)?;
-        let receipt = Version::staged(&temp).map_err(error)?;
-        workspace.lease().verify().map_err(error)?;
-        storage::verify_directory(parent, &self.directory).map_err(error)?;
-        receipt.verify(temp.path())?;
-        temp.persist_noclobber(&self.path)
-            .map_err(|e| error(e.error))?;
-        Ok(())
+    fn metadata_may_remain(&self, workspace: &Workspace, target: &Index) -> bool {
+        let key = self.path.strip_prefix(&workspace.root).unwrap();
+        (key == Path::new(PROJECT) || key == Path::new(package::LINKS) || manifest(key))
+            && workspace
+                .lease()
+                .verify()
+                .and_then(|()| storage::member_matches(&workspace.root, key, &target[key]))
+                .unwrap_or(true)
     }
 }
 
 impl Workspace {
+    fn replace_package(&self, replace: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        #[cfg(unix)]
+        let parent = storage::directory(self.package.parent().unwrap()).map_err(error)?;
+        replace()?;
+        // The package has already changed. Returning an edit error here
+        // would roll back the workspace and abandon the prepared version.
+        #[cfg(unix)]
+        if let Err(e) = parent.sync_all() {
+            let _ = writeln!(
+                io::stderr(),
+                "Package '{}' was replaced but its directory could not be synchronized. {e}",
+                self.package.display()
+            );
+        }
+        Ok(())
+    }
+
     /// Direct member publication (including generated media) already has
     /// its final working text. Retire only a proven, redundant preimage.
     pub(in super::super) fn commit_inventory(
@@ -149,12 +119,13 @@ impl Workspace {
     ) -> Result<(), String> {
         let physical = self.physical_inventory(written)?;
         let Some((key, hash)) = physical.iter().find(|(key, _)| !written.contains_key(*key)) else {
-            return commit();
+            return self.replace_package(commit);
         };
         let _tree = self.check(&physical).map_err(error)?;
-        let old = Retired::remove(self, key, hash)?;
-        if let Err(reason) = commit() {
-            old.rollback(self).map_err(|detail| {
+        let stage = Staging::new(self)?;
+        let old = Preimage::retire(self, &stage, key, hash)?;
+        if let Err(reason) = self.replace_package(commit) {
+            old.restore(self, &stage, None).map_err(|detail| {
                 format!("{reason} Could not restore the original resource pool. {detail}")
             })?;
             return Err(reason);
@@ -297,16 +268,18 @@ impl Workspace {
                 return Err("The proposed package changed before publication.".into());
             }
             let origin = self.origin.updated(&self.root, target)?;
-            reload::replace(
-                temp,
-                &self.package,
-                || {
-                    self.check(target).map_err(error)?;
-                    next.verify(&name)?;
-                    self.original.verify(&self.package)
-                },
-                error,
-            )?;
+            self.replace_package(|| {
+                reload::replace(
+                    temp,
+                    &self.package,
+                    || {
+                        self.check(target).map_err(error)?;
+                        next.verify(&name)?;
+                        self.original.verify(&self.package)
+                    },
+                    error,
+                )
+            })?;
             Ok(origin)
         })?;
         self.original = Arc::new(next.after_publish(published));
@@ -335,6 +308,7 @@ impl Workspace {
     ) -> Result<T, String> {
         let _tree = self.check(base).map_err(error)?;
         let handoff = self.handoff(base, source, entries)?;
+        let stage = Staging::new(self)?;
         let mut changes = Vec::new();
         let mut retired = None;
         let mut target = base.clone();
@@ -354,7 +328,7 @@ impl Workspace {
             let mut write = |key: &Path, bytes: &[u8]| -> Result<(), String> {
                 let hash = digest(bytes);
                 if target.get(key) != Some(&hash) {
-                    changes.push(Change::install(self, base, key, bytes)?);
+                    changes.push(Change::install(self, &stage, base, key, bytes, hash)?);
                     target.insert(key.to_owned(), hash);
                 }
                 Ok(())
@@ -386,7 +360,7 @@ impl Workspace {
             write(project, text)?;
             if let Some(key) = &handoff.retire {
                 self.check(&target).map_err(error)?;
-                retired = Some(Retired::remove(self, key, &target[key])?);
+                retired = Some(Preimage::retire(self, &stage, key, &target[key])?);
                 target.remove(key);
             }
             self.check(&target).map_err(error)?;
@@ -396,17 +370,26 @@ impl Workspace {
             return result;
         };
         if let Some(old) = retired
-            && let Err(detail) = old.rollback(self)
+            && let Err(detail) = old.restore(self, &stage, None)
         {
             reason.push_str(&format!(
                 " Could not restore the original resource pool. {detail}"
             ));
         }
-        for change in changes.into_iter().rev() {
-            if let Err(detail) = change.rollback(self) {
+        let mut changes = changes.into_iter().rev();
+        while let Some(mut change) = changes.next() {
+            if let Err(detail) = change.rollback(self, &stage) {
                 reason.push_str(&format!(
                     " Could not roll back a workspace member. {detail}"
                 ));
+                // Earlier writes may still be referenced by this text or
+                // manifest. Leave the dependencies and their preimages intact.
+                if change.metadata_may_remain(self, &target) {
+                    for mut old in changes.filter_map(|change| change.previous) {
+                        reason.push_str(&old.retain());
+                    }
+                    break;
+                }
             }
         }
         if let Some(guard) = created
