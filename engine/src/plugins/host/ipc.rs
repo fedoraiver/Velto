@@ -16,6 +16,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use velto_protocol::editor_timeline::{Stage, Trace};
 
 const VERSION: u32 = 21;
 const LIMIT: usize = 1024 * 1024;
@@ -328,6 +329,11 @@ fn read_frame<T: DeserializeOwned>(r: &mut impl Read) -> io::Result<T> {
 }
 
 fn read_snapshot(r: &mut impl Read, reference: &StateRef) -> io::Result<Snapshot> {
+    receive_snapshot(r, reference, Trace::default())
+}
+
+fn receive_snapshot(r: &mut impl Read, reference: &StateRef, trace: Trace) -> io::Result<Snapshot> {
+    let receive = trace.span(Stage::StateReceive);
     let mut component = vec![0; reference.component.len()];
     r.read_exact(&mut component)?;
     let mut controller = reference.controller.as_ref().map(|key| vec![0; key.len()]);
@@ -338,9 +344,12 @@ fn read_snapshot(r: &mut impl Read, reference: &StateRef) -> io::Result<Snapshot
         component,
         controller,
     };
+    receive.finish(true);
+    let verify = trace.span(Stage::StateVerify);
     if StateRef::capture(&reference.plugin, reference.version, &state).as_ref() != Ok(reference) {
         return Err(io::Error::other("Plugin snapshot changed"));
     }
+    verify.finish(true);
     Ok(state)
 }
 
@@ -418,9 +427,16 @@ fn transfer(
         } = &call
         {
             document = matches!(mode, ara::Mode::Ara(_));
-            for device in devices {
+            for (index, device) in devices.iter().enumerate() {
                 if let Some(reference) = &device.state {
-                    write_snapshot(&mut w, &reference.load(&store)?)?;
+                    let trace = Trace::current().slot(index);
+                    let load = trace.span(Stage::StateLoad);
+                    let state = reference.load(&store)?;
+                    load.finish(true);
+                    let bytes =
+                        state.component.len() + state.controller.as_ref().map_or(0, Vec::len);
+                    trace.value(Stage::StateBytes, bytes as u64);
+                    write_snapshot(&mut w, &state)?;
                 }
             }
             write_initial(&mut w, initial.iter().flatten())?;
@@ -544,7 +560,16 @@ impl Worker {
         offline: bool,
         initial: Vec<Option<Checkpoint>>,
     ) -> Result<Self, String> {
-        let (mut worker, mapping_bytes) = Self::spawn(generation, devices, store, offline)?;
+        let trace = if offline || cfg!(test) {
+            Trace::default()
+        } else {
+            Trace::engine(generation)
+        };
+        let create = trace.span(Stage::HostCreate);
+        let (mut worker, mapping_bytes) =
+            trace.scope(|| Self::spawn(generation, devices, store, offline))?;
+        create.finish(true);
+        trace.value(Stage::MappingBytes, u64::from(mapping_bytes));
         worker.send(
             Call::Start {
                 mode: ara::Mode::Rack,
@@ -584,6 +609,13 @@ impl Worker {
             "--ignored",
             "--nocapture",
         ]);
+        let trace = Trace::current();
+        if !trace.enabled() && std::env::var_os("VELTO_EDITOR_TIMELINE_DIR").is_some() {
+            // Offline work, fixtures and workers started after the bounded
+            // collection window must not open independent recording windows.
+            cmd.env_remove("VELTO_EDITOR_TIMELINE_DIR");
+        }
+        let spawn = trace.span(Stage::ProcessSpawn);
         let mut child = cmd
             .creation_flags(0x08000000)
             .stdin(Stdio::piped())
@@ -591,6 +623,7 @@ impl Worker {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| e.to_string())?;
+        spawn.finish(true);
         let input = child.stdin.take().unwrap();
         let output = child.stdout.take().unwrap();
         let (tx, incoming) = mpsc::sync_channel(1);
@@ -623,8 +656,8 @@ impl Worker {
         thread::Builder::new()
             .name("plugin-control".into())
             .spawn(move || {
-                if let Err(error) =
-                    transfer(input, output, store, incoming, &outgoing, &mut pending)
+                if let Err(error) = trace
+                    .scope(|| transfer(input, output, store, incoming, &outgoing, &mut pending))
                 {
                     // Only the outstanding local request can report a transfer
                     // failure. Never forward a foreign token or its payload.
@@ -1075,6 +1108,11 @@ impl Worker {
             LOAD,
         )?;
         self.opening = Some(index);
+        // Only the engine sees both the approved desktop ticket and the
+        // current control sequence. No timestamp crosses this boundary.
+        Trace::current()
+            .slot(index)
+            .value(Stage::OpenDispatch, self.token.seq);
         Ok(())
     }
 
@@ -1207,11 +1245,11 @@ fn read_startup(
     initial: &mut [Option<Checkpoint>],
 ) -> io::Result<Vec<Option<Snapshot>>> {
     let mut states = Vec::with_capacity(devices.len());
-    for d in devices {
+    for (index, d) in devices.iter().enumerate() {
         states.push(
             d.state
                 .as_ref()
-                .map(|reference| read_snapshot(input, reference))
+                .map(|reference| receive_snapshot(input, reference, Trace::current().slot(index)))
                 .transpose()?,
         );
     }
@@ -1275,16 +1313,21 @@ fn serve() -> io::Result<()> {
         Ok(packet) => packet,
         Err(error) => return write_frame(&mut output, &(token, Reply::Err(error))),
     };
+    let trace = if offline || cfg!(test) || !matches!(mode, ara::Mode::Rack) {
+        Trace::default()
+    } else {
+        Trace::worker(token.generation)
+    };
     let overlap = !offline && initial.is_empty() && devices.iter().any(|d| d.state.is_some());
     let (states, binaries) = prepare_startup(
         overlap,
         || {
-            let states = read_startup(&mut input, &devices, &mut initial)?;
+            let states = trace.scope(|| read_startup(&mut input, &devices, &mut initial))?;
             mode.read_archive(&mut input)?;
             Ok(states)
         },
         #[cfg(not(test))]
-        || super::worker::Rack::verify(&devices),
+        || trace.scope(|| super::worker::Rack::verify(&devices)),
         #[cfg(test)]
         || Ok(()),
     )?;
@@ -1293,15 +1336,17 @@ fn serve() -> io::Result<()> {
         let requested = opened.is_some();
         #[cfg(test)]
         let () = verified;
-        let rack = super::worker::Rack::start(
-            &devices,
-            states,
-            rate,
-            offline,
-            #[cfg(not(test))]
-            verified,
-            opened,
-        )?;
+        let rack = trace.scope(|| {
+            super::worker::Rack::start(
+                &devices,
+                states,
+                rate,
+                offline,
+                #[cfg(not(test))]
+                verified,
+                opened,
+            )
+        })?;
         let bound = rack.has_document();
         if requested != bound {
             return Err("ARA companion binding was not confirmed.".into());
@@ -1312,6 +1357,7 @@ fn serve() -> io::Result<()> {
         Ok(r) => r,
         Err(e) => return write_frame(&mut output, &(token, Reply::Err(e))),
     };
+    let readback = trace.span(Stage::StateReadback);
     let mut bindings = match Binding::probe(&mut rack, &devices) {
         Ok(b) => b,
         Err(e) => return write_frame(&mut output, &(token, Reply::Err(e))),
@@ -1331,6 +1377,7 @@ fn serve() -> io::Result<()> {
             }
         }
     }
+    readback.finish(true);
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
         while let Ok(message) = read_frame::<(Token, Call)>(&mut input) {
@@ -1689,7 +1736,14 @@ fn serve() -> io::Result<()> {
                         #[cfg(test)]
                         let result = rack.fixture_editor(index, &action);
                         #[cfg(not(test))]
-                        let result = rack.editor(index, &action);
+                        let result = if action == "open_embedded" {
+                            trace
+                                .slot(index)
+                                .request(token.seq)
+                                .scope(|| rack.editor(index, &action))
+                        } else {
+                            rack.editor(index, &action)
+                        };
                         match result {
                             Ok(accepted) => accepted,
                             Err(detail) => {

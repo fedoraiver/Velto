@@ -8,8 +8,11 @@ use std::time::Duration;
 use velto_local::editor::{CAPACITY, Input, Mailbox};
 use velto_protocol::editor_surface::{EditorStream, EditorSurface};
 
+mod timeline;
+
 #[derive(Default)]
 pub(super) struct Client {
+    timeline: timeline::Observation,
     live: Option<Live>,
     // Only a displayed image survives a size change. Its mailbox and gesture
     // always retire together, even when the new size soon changes back.
@@ -65,9 +68,15 @@ impl Live {
         })
     }
 
-    fn update(&mut self, ctx: &Context, texture: &mut Option<TextureHandle>) {
+    fn update(
+        &mut self,
+        ctx: &Context,
+        texture: &mut Option<TextureHandle>,
+        timing: &mut timeline::Observation,
+    ) {
         let previous = if texture.is_some() { self.sequence } else { 0 };
         if let Some(update) = self.channel.read(previous, &mut self.bytes) {
+            let submit = timing.submission(self.bytes.len());
             let colors = self
                 .bytes
                 .chunks_exact(4)
@@ -86,6 +95,9 @@ impl Live {
                 ctx.request_repaint();
             }
             self.sequence = update.sequence;
+            if let Some(submit) = submit {
+                submit.finish(true);
+            }
         }
     }
 
@@ -126,6 +138,7 @@ impl Client {
     }
 
     fn draw(&mut self, ui: &mut Ui, rect: Rect, size: [u32; 2], response: Option<&Response>) {
+        self.timeline.painted = false;
         self.pass = None;
         self.requested = None;
         if ui.is_sizing_pass() {
@@ -150,7 +163,8 @@ impl Client {
             .as_mut()
             .filter(|live| live.channel.size() == size);
         if let Some(live) = live.as_deref_mut() {
-            live.update(ui.ctx(), &mut self.image);
+            live.update(ui.ctx(), &mut self.image, &mut self.timeline);
+            self.timeline.painted = response.is_some() && live.sequence != 0;
         }
         ui.ctx().request_repaint_after(Duration::from_millis(16));
         if let Some(tex) = &self.image {
@@ -254,11 +268,16 @@ impl Client {
 
     pub(super) fn prepare(&mut self, surface: Option<&EditorSurface>, active: bool) {
         let Some(surface) = surface.filter(|_| active) else {
+            let pending = (active && self.live.is_none()).then(|| std::mem::take(&mut self.timeline));
             self.reset_input();
+            if let Some(pending) = pending {
+                self.timeline = pending;
+            }
             return;
         };
         if !surface.visible {
             // A painted modal backdrop can keep the last image, never its input.
+            self.timeline.retire();
             self.live = None;
             self.pass = None;
             if self.requested.take().is_none() {
@@ -268,6 +287,7 @@ impl Client {
             self.requested != Some(live.channel.size()) || live.scale != surface.scale
         }) {
             // A zoom can change the content before new metrics arrive.
+            self.timeline.retire();
             self.live = None;
             self.pass = None;
         }
@@ -299,11 +319,13 @@ impl Client {
         let pass = self.pass.take();
         if self.live.is_none() {
             self.live = Live::create(size, surface.scale);
+            self.timeline.stream(self.live.is_some(), size);
         }
         let Some(live) = &mut self.live else {
             return false;
         };
         surface.stream = Some(live.key);
+        self.timeline.frame(live.sequence);
         live.presented = live.sequence != 0;
         let Some(pass) = pass else {
             live.cancel();
@@ -343,17 +365,20 @@ impl Client {
         };
         let hovered = pass.hover && pass.pointer.is_some_and(inside);
         let input = &mut live.input;
-        let send = |kind: u8, code: u16, mods: Modifiers, pos: Pos2| {
+        let mut accepted = false;
+        let mut send = |kind: u8, code: u16, mods: Modifiers, pos: Pos2| {
             let Some([x, y]) = coordinates(image, pixel(pos), live.channel.size()) else {
                 return false;
             };
-            live.channel.send(Input {
+            let sent = live.channel.send(Input {
                 kind,
                 code,
                 modifiers: mod_bits(mods),
                 x,
                 y,
-            })
+            });
+            accepted |= sent && self.timeline.wants_input(kind);
+            sent
         };
         let mut ok = true;
         for event in pass.events {
@@ -462,6 +487,9 @@ impl Client {
         }
         if !ok {
             live.cancel();
+        } else if accepted {
+            // Ignore pending pixels published before the batch was accepted.
+            self.timeline.accept(live.channel.sequence());
         }
         true
     }
