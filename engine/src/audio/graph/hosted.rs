@@ -42,7 +42,7 @@ fn prepare_fragment<'a>(
     Some(part)
 }
 
-pub(in crate::audio) struct Clock {
+pub(in super::super) struct Clock {
     project: Project,
     rate: f64,
     stopped: u64,
@@ -79,7 +79,7 @@ impl Clock {
         })
     }
 
-    pub(in crate::audio) fn contexts(
+    pub(in super::super) fn contexts(
         &self,
         packet: &mut Packet,
         delays: impl Iterator<Item = usize>,
@@ -238,7 +238,7 @@ impl Graph {
 }
 
 impl Clock {
-    pub(in crate::audio) fn new(project: Project, state: &Status, rate: f64) -> Self {
+    pub(in super::super) fn new(project: Project, state: &Status, rate: f64) -> Self {
         let cycle = state.looping.then(|| {
             let end = if state.loop_end == 0. {
                 project.beats()

@@ -85,7 +85,7 @@ impl Frozen {
         Ok(self)
     }
 
-    pub(in crate::audio) fn project_id(&self) -> Result<&str, String> {
+    pub(in super::super) fn project_id(&self) -> Result<&str, String> {
         self.placement
             .as_ref()
             .map(|p| p.project_id.as_str())
@@ -94,10 +94,10 @@ impl Frozen {
 }
 
 // A grant is consumed by one launch. Queued jobs and retries hold only Frozen.
-pub(in crate::audio) struct Approved<'a>(&'a Frozen);
+pub(in super::super) struct Approved<'a>(&'a Frozen);
 
 impl Approved<'_> {
-    pub(in crate::audio) fn launch(self, progress: &Progress) -> Result<Worker, String> {
+    pub(in super::super) fn launch(self, progress: &Progress) -> Result<Worker, String> {
         if progress.cancelled() {
             return Err("Export cancelled.".into());
         }
@@ -139,7 +139,7 @@ fn region<'a>(p: &'a Project, uid: &str) -> Result<&'a Region, String> {
 
 /// Recompute the stem and half-open input range before prompting, including
 /// on retries. An ordinary VST3 approval cannot authorize an ARA worker.
-pub(in crate::audio) fn authorize<'a>(
+pub(in super::super) fn authorize<'a>(
     frozen: Option<&'a Frozen>,
     project: &Project,
     job: &ExportJob,
