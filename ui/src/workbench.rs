@@ -88,7 +88,11 @@ impl Studio {
         view["cursor"] = json!({"beat":self.state.beat});
         view["layout"] = json!(self.desktop.workspace);
         if name == Panel::Curves.id() {
-            view["tool"] = json!(self.desktop.curves.describe_tool());
+            view["tool"] = json!(
+                self.desktop
+                    .curves
+                    .describe_tool(self.curves.embedded_host(ctx))
+            );
         }
         view
     }

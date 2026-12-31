@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use std::{sync::atomic::Ordering, thread::JoinHandle};
 use velto_protocol::plugins::DeclaredIo;
 
+pub(crate) mod ara;
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
 mod bridge;
 mod buses;

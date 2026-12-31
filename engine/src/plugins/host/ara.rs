@@ -18,6 +18,29 @@ pub(super) const ARCHIVE_LIMIT: u32 = 64 * 1024 * 1024;
 pub(crate) struct Device(super::Device);
 
 impl Device {
+    pub(crate) fn confirm(&self, lang: crate::i18n::Lang) -> bool {
+        super::confirm(lang, std::slice::from_ref(&self.0), None)
+    }
+    pub(crate) fn confirm_export(
+        &self,
+        language: crate::i18n::Lang,
+        job: &crate::model::ExportJob,
+    ) -> bool {
+        super::confirm(language, std::slice::from_ref(&self.0), Some(job))
+    }
+    pub(crate) fn state(&self) -> Option<&StateRef> {
+        self.0.state.as_ref()
+    }
+    pub(crate) fn with_state(mut self, state: StateRef) -> Result<Self, String> {
+        if !self.0.state_matches(&state) {
+            return Err("Invalid ARA companion state.".into());
+        }
+        self.0.state = Some(state);
+        Ok(self)
+    }
+    pub(crate) fn plugin_id(&self) -> String {
+        self.0.plugin_id()
+    }
     pub(crate) fn instance(&self) -> &str {
         &self.0.instance
     }
@@ -273,6 +296,9 @@ pub(crate) fn launch(_: Start, _: Store, _: &AtomicBool) -> Result<Worker, Strin
 }
 
 impl Worker {
+    pub(crate) fn can_open(&self) -> bool {
+        self.ready() && self.worker.can_open()
+    }
     pub(crate) fn instance(&self) -> &str {
         self.device.instance()
     }

@@ -211,6 +211,10 @@ struct ActiveScan {
 }
 
 impl Manager {
+    pub(crate) fn catalog(&self) -> &PluginCatalog {
+        &self.catalog
+    }
+
     pub(crate) fn with_background(background: crate::background::Scheduler) -> Self {
         Self {
             background,
