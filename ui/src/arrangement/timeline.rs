@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use velto_protocol::time_snap::{SnapMode, TimeSnap};
 use velto_protocol::{BeatRange, Document, Status};
 
+mod scrub;
 #[cfg(test)]
 mod zoom_tests;
 
@@ -26,6 +27,7 @@ pub(super) struct View {
     secondary_press: Option<(Pos2, u64)>,
     menu: Option<(Pos2, u64)>,
     pending_seek: Option<PendingSeek>,
+    scrub: Option<scrub::Drag>,
 }
 
 pub(super) struct Geometry {
@@ -65,6 +67,7 @@ pub(super) struct Timeline {
     division: f64,
     beat_offset: f32,
     first_row_y: f32,
+    scrub_point: Option<Pos2>,
 }
 
 pub(super) fn gesture_cancelled(input: &InputState) -> bool {
@@ -185,6 +188,7 @@ impl View {
         let mut response = ui.interact(view, ui.id().with("surface"), Sense::click_and_drag());
         let panel = if keep_center { "piano" } else { "arrangement" };
         let (mut x, mut y) = self.axes(&geometry, body.size());
+        let scrub_point = self.advance_scrub(&response, body, revision, &mut x);
         let selection = self.selection.take().and_then(|(rev, rect)| {
             (rev == revision && rect.right() <= x.total && rect.bottom() <= rows as f32)
                 .then_some(rect)
@@ -321,6 +325,7 @@ impl View {
             scale,
             beat_offset: x.offset,
             first_row_y: origin.y,
+            scrub_point,
             hover,
             press: self.press.map(|(origin, _)| origin),
             gesture,
@@ -552,10 +557,19 @@ impl Timeline {
     }
 
     pub fn playhead(&self, beat: f64, theme: &Theme) {
+        self.draw_playhead(beat, theme, false);
+    }
+
+    fn playhead_x(&self, beat: f64) -> Option<f32> {
         let x = self.x(beat);
-        if beat < 0. || beat > self.length || x < self.body.left() || x > self.body.right() {
+        let visible = x.clamp(self.body.left(), self.body.right());
+        ((0. ..=self.length).contains(&beat) && (visible - x).abs() < 0.001).then_some(visible)
+    }
+
+    fn draw_playhead(&self, beat: f64, theme: &Theme, highlight: bool) {
+        let Some(x) = self.playhead_x(beat) else {
             return;
-        }
+        };
         let top = self.view.top();
         self.p
             .vline(x, top..=self.body.bottom(), (1.2, theme.accent));
@@ -570,8 +584,16 @@ impl Timeline {
                 pos2(x, top + 9.),
                 pos2(x - 4., top + 5.),
             ],
-            theme.accent,
-            Stroke::NONE,
+            if highlight {
+                theme.feedback()
+            } else {
+                theme.accent
+            },
+            if highlight {
+                Stroke::new(1., theme.text)
+            } else {
+                Stroke::NONE
+            },
         ));
     }
 

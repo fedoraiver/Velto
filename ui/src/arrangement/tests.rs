@@ -10,6 +10,7 @@ mod header_width;
 mod mouse_bindings;
 mod mute_solo;
 mod piano_hover;
+mod playhead_drag;
 mod reorder;
 mod routing;
 mod toolbar;
@@ -105,6 +106,7 @@ struct Harness {
     piano: bool,
     detached: bool,
     menu_open: bool,
+    cursor: CursorIcon,
     viewport: Rect,
     shapes: Vec<epaint::ClippedShape>,
     rectangles: Vec<(Rect, Color32)>,
@@ -176,6 +178,7 @@ impl Harness {
             piano,
             detached,
             menu_open: false,
+            cursor: CursorIcon::Default,
             viewport: Rect::NOTHING,
             shapes: Vec::new(),
             rectangles: Vec::new(),
@@ -255,6 +258,7 @@ impl Harness {
             self.menu_open = Popup::is_any_open(ui.ctx());
         });
         output.textures_delta.clear();
+        self.cursor = output.platform_output.cursor_icon;
         self.cables = output
             .shapes
             .iter()

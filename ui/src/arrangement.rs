@@ -416,7 +416,9 @@ impl Canvas {
             keep_center: false,
             length: project.beats(),
         };
-        let builder = UiBuilder::new().id_salt("arrangement").max_rect(timeline);
+        let builder = UiBuilder::new()
+            .id_salt(("arrangement", &doc.file, &project.id))
+            .max_rect(timeline);
         // A wider grid can clamp zoom and scroll. Keep those changes local until release.
         let mut preview_view = preview.then(|| self.tracks.clone());
         let tracks = preview_view.as_mut().unwrap_or(&mut self.tracks);
@@ -707,11 +709,17 @@ impl Canvas {
                 });
             }
         }
-        t.playhead(self.display_beat.unwrap_or(status.beat), theme);
-        header_divider::show(ui, &t, theme, zh);
+        let seek = self.tracks.arrangement_playhead(
+            ui,
+            &t,
+            doc,
+            self.display_beat.unwrap_or(status.beat),
+            theme,
+            zh,
+        );
         let route = headers::finish(ui, &t, &order, theme, routes, gutter);
         order.highlight(ui, &t, theme, zh);
-        drop_request.or(route).or(result)
+        drop_request.or(route).or(seek).or(result)
     }
 }
 
