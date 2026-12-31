@@ -9,19 +9,15 @@ mod relay;
 #[path = "surface.rs"]
 mod surface;
 
+use super::binaries::{Binaries, Binary};
 use crate::{
     plugin_state::Snapshot,
     plugins::{
         clap::Module,
-        discovery,
         host::{Bindings, Device, Info, PluginFormat, clap, native, shared::Packet, vst2},
     },
 };
-use std::{
-    collections::HashMap,
-    fs::File,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashMap, path::PathBuf};
 use velto_protocol::editor_timeline::{Stage, Trace};
 
 enum Instance {
@@ -84,12 +80,7 @@ pub(in super::super) struct Rack {
     pending_mounts: HashMap<usize, Trace>,
     modules: HashMap<PathBuf, Module>,
     bridge: Option<native::Bridge>,
-    _locks: Vec<File>,
-}
-
-pub(in super::super) struct Binaries {
-    paths: Vec<PathBuf>,
-    locks: Vec<File>,
+    binaries: Vec<Binary>,
 }
 
 impl Drop for Rack {
@@ -107,31 +98,8 @@ impl Drop for Rack {
 impl Rack {
     // This part only reads and pins files. Loading a DLL, initializing COM
     // objects and restoring state all stay on the original control thread.
-    pub(in super::super) fn verify(devices: &[Device]) -> Result<Binaries, String> {
-        let mut locks = vec![];
-        let mut paths = vec![];
-        for (index, device) in devices.iter().enumerate() {
-            let trace = Trace::current().slot(index);
-            let verify = trace.span(Stage::BinaryVerify);
-            let path = Path::new(&device.path);
-            if !path.is_absolute()
-                || !path
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case(device.format.extension()))
-            {
-                return Err("Invalid module path or format".into());
-            }
-            let (binary, lock, hash) = trace
-                .scope(|| discovery::open_binary(path))
-                .map_err(|e| e.to_string())?;
-            if hash != device.fingerprint {
-                return Err("Plugin binary changed after approval".into());
-            }
-            locks.push(lock);
-            paths.push(binary);
-            verify.finish(true);
-        }
-        Ok(Binaries { paths, locks })
+    pub(in super::super) fn verify(devices: &[Device]) -> Result<Binaries<'_>, String> {
+        Binaries::verify(devices)
     }
 
     pub(in super::super) fn start(
@@ -139,10 +107,13 @@ impl Rack {
         states: Vec<Option<Snapshot>>,
         rate: u32,
         offline: bool,
-        binaries: Binaries,
+        binaries: Binaries<'_>,
         document: Option<super::super::ara::Opened>,
     ) -> Result<Self, String> {
-        let Binaries { paths, locks } = binaries;
+        let (binaries, _parents) = binaries.bind(devices)?;
+        if states.len() != devices.len() {
+            return Err("Plugin startup state count mismatch".into());
+        }
         let bridge = devices
             .iter()
             .any(|d| d.format == PluginFormat::Vst3)
@@ -158,23 +129,29 @@ impl Rack {
             modules: HashMap::new(),
             pending_mounts: HashMap::new(),
             bridge,
-            _locks: locks,
+            binaries,
         };
         if let Some(opened) = document {
-            let ([device], [file], [state]) = (devices, paths.as_slice(), states.as_slice()) else {
+            let ([device], [binary], [state]) =
+                (devices, rack.binaries.as_slice(), states.as_slice())
+            else {
                 return Err("An ARA worker must own exactly one VST3 companion.".into());
             };
+            binary.before_load(device)?;
             let instance = rack
                 .bridge
                 .as_ref()
                 .ok_or("ARA requires VST3.")?
-                .create_ara(file, device, rate, offline, state.as_ref(), opened)
+                .create_ara(&binary.path, device, rate, offline, state.as_ref(), opened)
                 .map_err(|e| format!("{}: {e}", device.instance))?;
+            binary.loaded_vst3()?;
             rack.instances.push(Instance::Vst3(instance));
             return Ok(rack);
         }
-        for ((device, file), state) in devices.iter().zip(paths).zip(states) {
+        for ((device, binary), state) in devices.iter().zip(&rack.binaries).zip(states) {
             let stage = rack.instances.len();
+            binary.before_load(device)?;
+            let file = &binary.path;
             let trace = Trace::current().slot(stage);
             // Several ABIs combine initialization, state and activation in
             // one call. Only report a separate restore when observed inside.
@@ -188,29 +165,33 @@ impl Rack {
                     trace
                         .scope(|| {
                             vst2::Instance::create(
-                                &file,
+                                file,
                                 device,
                                 rate,
                                 stage,
                                 offline,
                                 state.as_ref(),
+                                |dll| binary.loaded(dll),
                             )
                         })
                         .map_err(|e| format!("{}: {e}", device.instance))?,
                 ),
-                PluginFormat::Vst3 => Instance::Vst3(
-                    rack.bridge
+                PluginFormat::Vst3 => {
+                    let instance = rack
+                        .bridge
                         .as_ref()
                         .unwrap()
-                        .create(&file, device, rate, stage, offline, state.as_ref())
-                        .map_err(|e| format!("{}: {e}", device.instance))?,
-                ),
+                        .create(file, device, rate, stage, offline, state.as_ref())
+                        .map_err(|e| format!("{}: {e}", device.instance))?;
+                    binary.loaded_vst3()?;
+                    Instance::Vst3(instance)
+                }
                 PluginFormat::Clap => {
                     use std::collections::hash_map::Entry;
-                    let module = match rack.modules.entry(file) {
+                    let module = match rack.modules.entry(file.clone()) {
                         Entry::Occupied(entry) => entry.into_mut(),
                         Entry::Vacant(entry) => {
-                            let module = Module::open(entry.key())?;
+                            let module = Module::open(entry.key(), |dll| binary.loaded(dll))?;
                             entry.insert(module)
                         }
                     };

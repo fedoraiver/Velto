@@ -345,6 +345,7 @@ impl<P> Frame<P> {
     }
 }
 
+mod binaries;
 #[cfg(not(test))]
 mod rack;
 #[cfg(not(test))]

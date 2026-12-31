@@ -110,11 +110,22 @@ unsafe fn descriptor_role(features: *const *const c_char) -> PluginRole {
 
 impl Module {
     #[cfg(not(test))]
-    pub(super) fn open(file: &Path) -> Result<Self, String> {
-        Self::open_with_progress(file, |_| {})
+    pub(super) fn open(
+        file: &Path,
+        verify: impl FnOnce(HMODULE) -> Result<(), String>,
+    ) -> Result<Self, String> {
+        Self::load(file, |_| {}, verify)
     }
 
     pub(super) fn open_with_progress(file: &Path, stage: fn(ScanStage)) -> Result<Self, String> {
+        Self::load(file, stage, |_| Ok(()))
+    }
+
+    fn load(
+        file: &Path,
+        stage: fn(ScanStage),
+        verify: impl FnOnce(HMODULE) -> Result<(), String>,
+    ) -> Result<Self, String> {
         let path =
             CString::new(file.to_str().ok_or("Invalid CLAP path")?).map_err(|e| e.to_string())?;
         let wide: Vec<_> = file.as_os_str().encode_wide().chain([0]).collect();
@@ -137,6 +148,7 @@ impl Module {
                 deinit: None,
                 factory: std::ptr::null(),
             };
+            verify(dll)?;
             let symbol =
                 GetProcAddress(dll, c"clap_entry".as_ptr().cast()).ok_or("Missing clap_entry")?;
             let entry = &*(symbol as *const Entry);

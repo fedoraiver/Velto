@@ -69,7 +69,7 @@ impl Component {
         rate: u32,
         buses: Buses,
         offline: bool,
-        initializing: impl FnOnce(),
+        initializing: impl FnOnce(HMODULE) -> Result<(), String>,
     ) -> Result<Self, String> {
         let mut wide: Vec<_> = path.as_os_str().encode_wide().collect();
         if !path.is_absolute()
@@ -105,7 +105,7 @@ impl Component {
             let symbol = GetProcAddress(dll, c"VSTPluginMain".as_ptr().cast())
                 .or_else(|| GetProcAddress(dll, c"main".as_ptr().cast()))
                 .ok_or("Missing VST2 entry point")?;
-            initializing();
+            initializing(dll)?;
             let raw = host.create(std::mem::transmute::<_, Entry>(symbol));
             if raw.is_null() || !raw.is_aligned() || (*raw).magic != i32::from_be_bytes(*b"VstP") {
                 return Err("Invalid VST2 effect".into());
@@ -191,8 +191,9 @@ impl Component {
 }
 
 pub(crate) fn scan(path: &Path) -> Result<Vec<PluginClass>, String> {
-    let plugin = Component::open(path, 48_000, Buses::default(), true, || {
-        windows::stage(ScanStage::Initializing)
+    let plugin = Component::open(path, 48_000, Buses::default(), true, |_| {
+        windows::stage(ScanStage::Initializing);
+        Ok(())
     })?;
     windows::stage(ScanStage::Enumerating);
     let mut name = plugin.text(Op::Name, 0);
@@ -265,11 +266,12 @@ impl Instance {
         stage: usize,
         offline: bool,
         state: Option<&Snapshot>,
+        verify: impl FnOnce(HMODULE) -> Result<(), String>,
     ) -> Result<Self, String> {
         if device.format != PluginFormat::Vst2 || stage >= shared::STAGES || rate == 0 {
             return Err("Invalid VST2 setup".into());
         }
-        let plugin = Component::open(path, rate, device.buses.clone(), offline, || {})?;
+        let plugin = Component::open(path, rate, device.buses.clone(), offline, verify)?;
         if !plugin.id().eq_ignore_ascii_case(&device.class_id) {
             return Err("VST2 uniqueID differs from the approved class".into());
         }
