@@ -1,11 +1,12 @@
-//! Native VST2 in the x64 probe and approved worker only. The caller verifies
-//! and locks the binary. Each open owns a Windows loader reference through close.
+//! Native VST2 in the probe and approved worker only. The caller verifies
+//! and locks the binary. Each open owns a native loader reference through close.
 // Test workers use the scanner and ABI layout checks only.
 #[cfg_attr(test, allow(dead_code))]
 mod abi;
 mod automation;
 mod callback;
 #[cfg(not(test))]
+#[cfg_attr(target_os = "macos", path = "gui_macos.rs")]
 mod gui;
 mod layout;
 mod midi;
@@ -17,39 +18,25 @@ mod state;
 mod time;
 
 use super::{Buses, shared};
+#[cfg(not(test))]
+use super::{Device, Info, Param};
+#[cfg(not(test))]
+use crate::plugin_state::Snapshot;
 use crate::plugins::{
     diagnostics::{Progress, layout_error},
-    windows,
+    library::Library,
+    probe,
 };
 use abi::*;
 use callback::Host;
+#[cfg(not(test))]
+pub(super) use process::Processor;
 use std::{
-    os::windows::ffi::OsStrExt,
     path::Path,
     ptr::null_mut,
     sync::{Arc, atomic::Ordering},
 };
 use velto_protocol::plugins::{DeclaredIo, PluginClass, PluginFormat, PluginRole, ScanStage};
-use windows_sys::Win32::{
-    Foundation::{FreeLibrary, HMODULE},
-    System::LibraryLoader::*,
-};
-
-#[cfg(not(test))]
-use super::{Device, Info, Param};
-#[cfg(not(test))]
-use crate::plugin_state::Snapshot;
-#[cfg(not(test))]
-pub(super) use process::Processor;
-
-struct Library(HMODULE);
-
-impl Drop for Library {
-    fn drop(&mut self) {
-        // SAFETY: this balances one successful LoadLibraryExW.
-        unsafe { FreeLibrary(self.0) };
-    }
-}
 
 struct Component {
     handle: Handle,
@@ -65,46 +52,30 @@ impl Drop for Component {
 
 impl Component {
     fn open(
-        path: &Path,
+        binary: &Path,
         rate: u32,
         buses: Buses,
         offline: bool,
         initializing: impl FnOnce(),
     ) -> Result<Self, String> {
-        let mut wide: Vec<_> = path.as_os_str().encode_wide().collect();
-        if !path.is_absolute()
-            || wide.contains(&0)
-            || !path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case(PluginFormat::Vst2.extension()))
-        {
-            return Err("Expected an absolute VST2 DLL path".into());
-        }
-        wide.push(0);
         let host = Arc::new(Host {
             rate,
             buses,
             offline,
             ..Default::default()
         });
-        // SAFETY: the probe or rack holds the verified x64 DLL open. Its PE
-        // check requires direct code exports, including the legacy spelling.
+        let library = Library::open(binary)?;
+        #[cfg(windows)]
+        let legacy = c"main";
+        #[cfg(target_os = "macos")]
+        let legacy = c"main_macho";
+        let symbol = library
+            .get(c"VSTPluginMain")
+            .or_else(|| library.get(legacy))
+            .ok_or("Missing VST2 entry point")?;
+        // SAFETY: only the probe and approved rack can open a verified image.
+        // The component keeps its library loaded through effClose.
         unsafe {
-            let dll = LoadLibraryExW(
-                wide.as_ptr(),
-                null_mut(),
-                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
-            );
-            if dll.is_null() {
-                return Err(format!(
-                    "Cannot load VST2 module: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
-            let library = Library(dll);
-            let symbol = GetProcAddress(dll, c"VSTPluginMain".as_ptr().cast())
-                .or_else(|| GetProcAddress(dll, c"main".as_ptr().cast()))
-                .ok_or("Missing VST2 entry point")?;
             initializing();
             let raw = host.create(std::mem::transmute::<_, Entry>(symbol));
             if raw.is_null() || !raw.is_aligned() || (*raw).magic != i32::from_be_bytes(*b"VstP") {
@@ -190,11 +161,11 @@ impl Component {
     }
 }
 
-pub(crate) fn scan(path: &Path) -> Result<Vec<PluginClass>, String> {
-    let plugin = Component::open(path, 48_000, Buses::default(), true, || {
-        windows::stage(ScanStage::Initializing)
+pub(crate) fn scan(path: &Path, binary: &Path) -> Result<Vec<PluginClass>, String> {
+    let plugin = Component::open(binary, 48_000, Buses::default(), true, || {
+        probe::stage(ScanStage::Initializing)
     })?;
-    windows::stage(ScanStage::Enumerating);
+    probe::stage(ScanStage::Enumerating);
     let mut name = plugin.text(Op::Name, 0);
     if name.is_empty() {
         name = plugin.text(Op::Product, 0);
@@ -222,13 +193,13 @@ pub(crate) fn scan(path: &Path) -> Result<Vec<PluginClass>, String> {
         .role(|io, role| {
             let mut identity = class.clone();
             identity.role = role;
-            windows::progress(Progress::Declaration(io, identity));
+            probe::progress(Progress::Declaration(io, identity));
         })?
         .0;
     if class.cid != plugin.id() {
         return Err("VST2 uniqueID changed during scan".into());
     }
-    windows::stage(ScanStage::Unloading);
+    probe::stage(ScanStage::Unloading);
     Ok(vec![class])
 }
 
@@ -394,7 +365,7 @@ impl Instance {
         Processor::new(self)
     }
 
-    pub(super) fn editor_window(&self) -> windows_sys::Win32::Foundation::HWND {
+    pub(super) fn editor_window(&self) -> *mut std::ffi::c_void {
         self.frame.as_ref().map_or(null_mut(), |frame| frame.hwnd)
     }
 

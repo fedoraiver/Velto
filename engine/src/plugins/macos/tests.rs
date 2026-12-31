@@ -1,0 +1,203 @@
+//! Synthetic headers and byte arrays only. No loadable images or native calls.
+use super::*;
+use std::os::unix::fs::symlink;
+
+pub(in crate::plugins) fn thin(exports: &[&[u8]]) -> Vec<u8> {
+    // A tiny flat export trie. All offsets fit in a single ULEB byte.
+    let mut trie = vec![0, exports.len() as u8];
+    let mut patches = Vec::new();
+    for name in exports {
+        trie.push(b'_');
+        trie.extend_from_slice(name);
+        trie.push(0);
+        patches.push(trie.len());
+        trie.push(0);
+    }
+    for patch in patches {
+        assert!(trie.len() < 128);
+        trie[patch] = trie.len() as u8;
+        trie.extend_from_slice(&[3, 0, 0x80, 2, 0]); // direct function at 256
+    }
+    let mut bytes = vec![0; 512];
+    for (at, value) in [
+        (0, 0xfeed_facfu32),
+        (4, 0x0100_000c),
+        (12, 8),
+        (16, 3),
+        (20, 112),
+        (32, 0x19),
+        (36, 72),
+        (64, 512),
+        (80, 512),
+        (92, 5),
+        (104, 0x32),
+        (108, 24),
+        (112, 1),
+        (128, 0x8000_0033),
+        (132, 16),
+        (136, 288),
+        (140, trie.len() as u32),
+    ] {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    bytes[288..288 + trie.len()].copy_from_slice(&trie);
+    bytes
+}
+
+fn plist(name: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleExecutable</key><string>{name}</string></dict></plist>"#
+    )
+}
+
+pub(in crate::plugins) fn bundle(path: &Path) -> PathBuf {
+    let contents = path.join("Contents");
+    let file = contents.join("MacOS/Processor");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(contents.join("Info.plist"), plist("Processor")).unwrap();
+    fs::write(&file, thin(&[b"VSTPluginMain"])).unwrap();
+    file
+}
+
+#[test]
+fn macos_paths_and_formats_are_scoped_without_directory_access() {
+    use PluginFormat::*;
+    let paths = search_paths(
+        Some("/Users/mix".into()),
+        Some("/extra:relative::/extra:/Library/Audio/Plug-Ins/CLAP".into()),
+    );
+    assert_eq!(paths.len(), 7);
+    assert_eq!(
+        paths[0],
+        ("/Users/mix/Library/Audio/Plug-Ins/VST3".into(), Vst3)
+    );
+    assert_eq!(paths[5], ("/Library/Audio/Plug-Ins/VST".into(), Vst2));
+    assert_eq!(paths[6], ("/extra".into(), Clap));
+    for (path, format) in [("/fx.VsT", Vst2), ("/fx.vst3", Vst3), ("/fx.clap", Clap)] {
+        assert_eq!(discovery::module_format(Path::new(path)), Ok(format));
+    }
+    for path in ["relative.vst", "/fx.dll", "/fx.vst2", "/fx.component"] {
+        assert!(discovery::module_format(Path::new(path)).is_err());
+    }
+}
+
+#[test]
+fn macos_bundle_discovery_pins_the_payload_and_stops_at_other_formats() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let cache = Cache(root.join("cache"));
+    let path = root.join("Synth.VsT");
+    let binary = bundle(&path);
+    bundle(&path.join("Contents/hidden.vst3"));
+    bundle(&root.join("One.clap"));
+    bundle(&root.join("Two.vst3"));
+    fs::write(root.join("Other.dll"), b"MZ").unwrap();
+    fs::write(root.join("Windows.clap"), b"MZ").unwrap();
+    let roots =
+        [PluginFormat::Vst2, PluginFormat::Vst3, PluginFormat::Clap].map(|f| (root.clone(), f));
+    let catalog = discovery::discover(&roots, &cache);
+    assert_eq!(catalog.modules.len(), 4);
+    let module = &catalog.modules[0];
+    assert_eq!(module.path, path.to_str().unwrap());
+    assert_eq!(
+        module.id,
+        format!("{:x}", Sha256::digest(module.path.as_bytes()))
+    );
+    assert!(catalog.modules[3].fingerprint.is_none());
+    let (actual, pin, hash) = open_binary(&path).unwrap();
+    assert_eq!(actual, binary);
+    assert_eq!(
+        hash,
+        format!("{:x}", Sha256::digest(fs::read(&binary).unwrap()))
+    );
+    assert_eq!(module.fingerprint.as_ref(), Some(&hash));
+    assert!(pin.check(&path).is_ok());
+    fs::rename(&binary, binary.with_file_name("Old")).unwrap();
+    fs::write(&binary, thin(&[b"main_macho"])).unwrap();
+    assert!(pin.check(&path).is_err());
+    let mut stale = module.clone();
+    assert!(
+        scan_controlled(
+            &mut stale,
+            &cache,
+            hash,
+            &Cancellation::default(),
+            |_, _| panic!("stale scan")
+        )
+        .is_err()
+    );
+    assert!(stale.fingerprint.is_none());
+    assert!(!cache.0.exists());
+    fs::write(&binary, thin(&[b"main", b"VSTPluginMain2"])).unwrap();
+    assert!(open_binary(&path).is_err());
+}
+
+#[test]
+fn macos_plist_and_symlinks_cannot_redirect_the_executable() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("Effect.vst3");
+    let file = bundle(&path);
+    for bad in ["", ".", "..", "/tmp/x", "../escape", "a/b", "a:b", "a\\b"] {
+        assert!(cf::executable(plist(bad).as_bytes()).is_err());
+    }
+    assert!(cf::executable(b"not a property list").is_err());
+    let alias = root.join("Alias.vst3");
+    symlink(&path, &alias).unwrap();
+    assert!(open_binary(&alias).is_err());
+    let other = root.join("Other");
+    fs::rename(&file, &other).unwrap();
+    symlink(&other, file).unwrap();
+    assert!(open_binary(&path).is_err());
+    let contents = path.join("Contents");
+    fs::rename(contents.join("MacOS"), contents.join("Linked")).unwrap();
+    symlink(contents.join("Linked"), contents.join("MacOS")).unwrap();
+    assert!(open_binary(&path).is_err());
+}
+
+#[test]
+fn macos_thin_and_universal_images_require_a_bounded_native_slice() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap().join("Echo.clap");
+    let file = bundle(&path);
+    let accepts = |bytes: &[u8]| {
+        fs::write(&file, bytes).unwrap();
+        open_binary(&path).is_ok()
+    };
+    let thin = thin(&[]);
+    assert!(accepts(&thin));
+    for (offset, value) in [
+        (0, 0x5a4du32),
+        (4, 0x0100_0007),
+        (8, 2),
+        (12, 2),
+        (16, u32::MAX),
+        (20, u32::MAX),
+        (36, 0),
+        (112, 2),
+        (136, u32::MAX),
+    ] {
+        let mut bytes = thin.clone();
+        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        assert!(!accepts(&bytes), "{offset}");
+    }
+    for wide in [false, true] {
+        let mut bytes = vec![0; 4096];
+        let magic = if wide { 0xcafe_babfu32 } else { 0xcafe_babe };
+        bytes[..4].copy_from_slice(&magic.to_be_bytes());
+        bytes[4..8].copy_from_slice(&1u32.to_be_bytes());
+        bytes[8..12].copy_from_slice(&0x0100_000cu32.to_be_bytes());
+        let at = if wide { 20 } else { 16 };
+        let length = if wide { 28 } else { 20 };
+        bytes[at..at + 4].copy_from_slice(&4096u32.to_be_bytes());
+        bytes[length..length + 4].copy_from_slice(&512u32.to_be_bytes());
+        bytes.extend_from_slice(&thin);
+        assert!(accepts(&bytes));
+        assert!(!accepts(&bytes[..bytes.len() - 1]));
+        bytes[4096 + 4] = 7;
+        assert!(!accepts(&bytes));
+        bytes[at..at + 4].fill(0xff);
+        assert!(!accepts(&bytes));
+    }
+}

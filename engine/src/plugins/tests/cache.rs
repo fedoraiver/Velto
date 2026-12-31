@@ -77,7 +77,7 @@ fn reopening_custom_settings_restores_all_formats_and_only_invalidates_changed_i
     let config = dir.path().join("profiles").join("mix.local.json");
     stub(&root.join("Synth.clap"));
     stub(&root.join("Delay.vst3"));
-    fs::write(root.join("Echo.dll"), vst2_image(b"main")).unwrap();
+    vst2_stub(&root, "Echo");
     let roots = [PluginFormat::Vst2, PluginFormat::Vst3, PluginFormat::Clap]
         .map(|format| (root.clone(), format));
     let cache = Cache::for_settings(&SettingsStore::open(config.clone()));
@@ -112,7 +112,7 @@ fn reopening_custom_settings_restores_all_formats_and_only_invalidates_changed_i
     }
     assert_eq!(restored.modules[2].classes[0].cid, "org.example.MixedCase");
 
-    let path = root.join("Delay.vst3");
+    let path = payload(&root.join("Delay.vst3"));
     let mut bytes = fs::read(&path).unwrap();
     bytes[95] = 1;
     fs::write(path, bytes).unwrap();

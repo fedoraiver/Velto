@@ -19,7 +19,6 @@ use crate::{
 };
 use std::{
     collections::HashMap,
-    fs::File,
     path::{Path, PathBuf},
 };
 
@@ -82,12 +81,12 @@ pub(in super::super) struct Rack {
     placements: Vec<placement::Placement>,
     modules: HashMap<PathBuf, Module>,
     bridge: Option<native::Bridge>,
-    _locks: Vec<File>,
+    _locks: Vec<discovery::Pin>,
 }
 
 pub(in super::super) struct Binaries {
     paths: Vec<PathBuf>,
-    locks: Vec<File>,
+    locks: Vec<discovery::Pin>,
 }
 
 impl Drop for Rack {
@@ -110,10 +109,8 @@ impl Rack {
         let mut paths = vec![];
         for device in devices {
             let path = Path::new(&device.path);
-            if !path.is_absolute()
-                || !path
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case(device.format.extension()))
+            if discovery::module_format(path)? != device.format
+                || discovery::module_id(&device.path) != device.module_id
             {
                 return Err("Invalid module path or format".into());
             }
@@ -156,35 +153,45 @@ impl Rack {
             let ([device], [file], [state]) = (devices, paths.as_slice(), states.as_slice()) else {
                 return Err("An ARA worker must own exactly one VST3 companion.".into());
             };
+            #[cfg(target_os = "macos")]
+            let file = rack.verified_bundle(0, device, file)?;
             let instance = rack
                 .bridge
                 .as_ref()
                 .ok_or("ARA requires VST3.")?
                 .create_ara(file, device, rate, offline, state.as_ref(), opened)
                 .map_err(|e| format!("{}: {e}", device.instance))?;
+            #[cfg(target_os = "macos")]
+            rack._locks[0].check(file)?;
             rack.instances.push(Instance::Vst3(instance));
             return Ok(rack);
         }
         for ((device, file), state) in devices.iter().zip(paths).zip(states) {
             let stage = rack.instances.len();
+            #[cfg(target_os = "macos")]
+            rack._locks[stage].check(Path::new(&device.path))?;
             let instance = match device.format {
                 PluginFormat::Vst2 => Instance::Vst2(
                     vst2::Instance::create(&file, device, rate, stage, offline, state.as_ref())
                         .map_err(|e| format!("{}: {e}", device.instance))?,
                 ),
-                PluginFormat::Vst3 => Instance::Vst3(
-                    rack.bridge
-                        .as_ref()
-                        .unwrap()
-                        .create(&file, device, rate, stage, offline, state.as_ref())
-                        .map_err(|e| format!("{}: {e}", device.instance))?,
-                ),
+                PluginFormat::Vst3 => {
+                    #[cfg(target_os = "macos")]
+                    let file = rack.verified_bundle(stage, device, &file)?;
+                    Instance::Vst3(
+                        rack.bridge
+                            .as_ref()
+                            .unwrap()
+                            .create(&file, device, rate, stage, offline, state.as_ref())
+                            .map_err(|e| format!("{}: {e}", device.instance))?,
+                    )
+                }
                 PluginFormat::Clap => {
                     use std::collections::hash_map::Entry;
                     let module = match rack.modules.entry(file) {
                         Entry::Occupied(entry) => entry.into_mut(),
                         Entry::Vacant(entry) => {
-                            let module = Module::open(entry.key())?;
+                            let module = Module::open(Path::new(&device.path), entry.key())?;
                             entry.insert(module)
                         }
                     };
@@ -202,9 +209,24 @@ impl Rack {
                     )
                 }
             };
+            #[cfg(target_os = "macos")]
+            rack._locks[stage].check(Path::new(&device.path))?;
             rack.instances.push(instance);
         }
         Ok(rack)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn verified_bundle<'a>(
+        &self,
+        stage: usize,
+        device: &'a Device,
+        binary: &Path,
+    ) -> Result<&'a Path, String> {
+        let bundle = Path::new(&device.path);
+        crate::plugins::macos::cf::bundle(bundle, binary).map_err(|e| e.to_string())?;
+        self._locks[stage].check(bundle)?;
+        Ok(bundle)
     }
 
     // Only called on the control thread while the processor gate is held.

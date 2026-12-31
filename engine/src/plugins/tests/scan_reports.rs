@@ -281,7 +281,7 @@ fn rejected_layout_keeps_identity_without_claiming_a_usable_duplicate() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("modules");
     fs::create_dir_all(&root).unwrap();
-    fs::write(root.join("Fixture.dll"), vst2_image(b"main")).unwrap();
+    vst2_stub(&root, "Fixture");
     let cache = Cache(dir.path().join("cache"));
     let roots = [(root, PluginFormat::Vst2)];
     let mut module = discovery::discover(&roots, &cache).modules.pop().unwrap();

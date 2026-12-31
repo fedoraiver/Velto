@@ -15,7 +15,13 @@ fn plugin_folders_reject_duplicates_and_relative_or_unbounded_lists() {
     let p = dir.path().join("Instruments");
     let row = folder(p.clone(), PluginFormat::Vst2, true);
     let duplicate = folder(
-        dir.path().join("instruments").join(""),
+        dir.path()
+            .join(if cfg!(target_os = "macos") {
+                "Instruments"
+            } else {
+                "instruments"
+            })
+            .join(""),
         PluginFormat::Vst2,
         false,
     );
@@ -72,7 +78,10 @@ fn plugin_folders_custom_paths_are_only_used_by_the_verified_desktop() {
     assert!(cleared.is_empty());
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn plugin_folders_keep_cleared_launch_scopes_separate_after_reopen() {
     let dir = tempfile::tempdir().unwrap();

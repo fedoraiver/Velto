@@ -1,0 +1,191 @@
+//! Filesystem discovery never loads a bundle. Only a separately authorized
+//! child uses the dynamic loader and the SDK.
+use super::*;
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{self, Seek},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+};
+
+pub(super) mod cf;
+pub(super) mod image;
+
+pub(crate) fn default_search_paths() -> Vec<Root> {
+    search_paths(std::env::home_dir(), std::env::var_os("CLAP_PATH"))
+}
+
+fn search_paths(home: Option<PathBuf>, clap: Option<std::ffi::OsString>) -> Vec<Root> {
+    let mut roots = Vec::new();
+    for root in home.into_iter().chain([PathBuf::from("/")]) {
+        let base = root.join("Library/Audio/Plug-Ins");
+        roots.extend([
+            (base.join("VST3"), PluginFormat::Vst3),
+            (base.join("CLAP"), PluginFormat::Clap),
+            (base.join("VST"), PluginFormat::Vst2),
+        ]);
+    }
+    if let Some(value) = clap {
+        roots.extend(
+            std::env::split_paths(&value)
+                .filter(|p| p.is_absolute())
+                .map(|p| (p, PluginFormat::Clap)),
+        );
+    }
+    let mut seen = HashSet::new();
+    roots.retain(|root| seen.insert(root.clone()));
+    roots
+}
+
+pub(super) fn regular(path: &Path) -> io::Result<File> {
+    let meta = path.symlink_metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::other("Expected an unlinked regular file"));
+    }
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
+        .open(path)?;
+    let opened = file.metadata()?;
+    if !opened.is_file() || meta.dev() != opened.dev() || meta.ino() != opened.ino() {
+        return Err(io::Error::other("Plug-in file changed during inspection"));
+    }
+    Ok(file)
+}
+
+fn executable(path: &Path) -> io::Result<PathBuf> {
+    if !path.is_absolute()
+        || discovery::module_format(path).is_err()
+        || !path.symlink_metadata()?.is_dir()
+        || path.canonicalize()? != path
+    {
+        return Err(io::Error::other(
+            "Expected an absolute, unlinked macOS plug-in bundle",
+        ));
+    }
+    let contents = path.join("Contents");
+    let directory = contents.join("MacOS");
+    if !contents.symlink_metadata()?.is_dir() || !directory.symlink_metadata()?.is_dir() {
+        return Err(io::Error::other("Invalid macOS plug-in bundle directories"));
+    }
+    let mut plist = Vec::new();
+    regular(&contents.join("Info.plist"))?
+        .take(1024 * 1024 + 1)
+        .read_to_end(&mut plist)?;
+    if plist.len() > 1024 * 1024 {
+        return Err(io::Error::other("Plug-in Info.plist exceeds 1 MiB"));
+    }
+    Ok(directory.join(cf::executable(&plist)?))
+}
+
+pub(super) struct Pin {
+    file: File,
+    identity: fs::Metadata,
+    binary: PathBuf,
+}
+
+impl Pin {
+    // An open POSIX descriptor alone cannot pin a pathname. Re-resolve
+    // the declaration and compare both identities at the loader boundary.
+    pub(super) fn check(&self, path: &Path) -> Result<(), String> {
+        let valid = || -> io::Result<bool> {
+            Ok(executable(path)? == self.binary
+                && same_file(&self.identity, &self.file.metadata()?)
+                && same_file(&self.identity, &regular(&self.binary)?.metadata()?))
+        };
+        if valid().unwrap_or(false) {
+            Ok(())
+        } else {
+            Err("Plug-in changed after approval".into())
+        }
+    }
+}
+
+pub(super) fn open_binary(path: &Path) -> io::Result<(PathBuf, Pin, String)> {
+    let binary = executable(path)?;
+    let mut file = regular(&binary)?;
+    let before = file.metadata()?;
+    let image = image::Image::read(&mut file)?;
+    if discovery::module_format(path) == Ok(PluginFormat::Vst2)
+        && !image.function(b"VSTPluginMain")
+        && !image.function(b"main_macho")
+    {
+        return Err(io::Error::other("Missing macOS VST2 entry point"));
+    }
+    file.rewind()?;
+    let mut hash = Sha256::new();
+    let bytes = io::copy(&mut (&mut file).take(before.len()), &mut hash)?;
+    let after = file.metadata()?;
+    if bytes != before.len() || !same_file(&before, &after) {
+        return Err(io::Error::other("Plug-in changed during inspection"));
+    }
+    Ok((
+        binary.clone(),
+        Pin {
+            file,
+            identity: after,
+            binary,
+        },
+        format!("{:x}", hash.finalize()),
+    ))
+}
+
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    a.dev() == b.dev()
+        && a.ino() == b.ino()
+        && a.len() == b.len()
+        && a.ctime() == b.ctime()
+        && a.ctime_nsec() == b.ctime_nsec()
+        && a.mtime() == b.mtime()
+        && a.mtime_nsec() == b.mtime_nsec()
+}
+
+fn translate(lang: Lang, key: &str) -> String {
+    if lang == Lang::Zh {
+        let translations: Value =
+            serde_json::from_str(include_str!("../../../assets/locales/plugins.zh-CN.json"))
+                .unwrap();
+        if let Some(value) = translations[key].as_str() {
+            return value.to_owned();
+        }
+    }
+    key.to_owned()
+}
+
+pub(super) fn alert(lang: Lang, message: &str) -> bool {
+    cf::confirm(message, &translate(lang, "No"), &translate(lang, "Yes"))
+}
+
+pub(super) fn confirm(lang: Lang, module: Option<&PluginModule>) -> bool {
+    let mut message = translate(
+        lang,
+        if module.is_some() {
+            "Trust this plug-in for one scan? Its code will run with your macOS account privileges in a separate process. This is not a sandbox."
+        } else {
+            "Allow Velto to read the user and system VST2, VST3 and CLAP folders and CLAP_PATH and share discovery results with connected clients for this session? This will not run plug-in code."
+        },
+    );
+    if let Some(module) = module {
+        let Some(hash) = &module.fingerprint else {
+            return false;
+        };
+        message.push_str(&format!(
+            "\n\n{}\n\nSHA-256\n{hash}",
+            module.path.escape_debug()
+        ));
+    }
+    alert(lang, &message)
+}
+
+pub(super) fn prepare_child(command: &mut std::process::Command) {
+    // A host process may have inherited developer loader overrides. Never
+    // use them to redirect an approved absolute module or bridge path.
+    for (name, _) in std::env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"DYLD_") {
+            command.env_remove(name);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests;

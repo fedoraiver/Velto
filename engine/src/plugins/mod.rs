@@ -1,19 +1,50 @@
-//! Windows plug-in discovery is opt-in and independent of project, script and layout state.
-#[cfg(all(windows, target_arch = "x86_64"))]
+//! Native plug-in discovery is opt-in and independent of project, script and layout state.
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 mod clap;
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod library;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod macos;
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod probe;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use macos as platform;
 mod device_diagnostics;
 mod diagnostics;
 mod discovery;
 pub(crate) mod folders;
 pub(crate) mod host;
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 mod vst2_exports;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows;
-pub(crate) use windows::default_search_paths;
+pub(crate) use platform::default_search_paths;
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub(crate) use probe::probe_child;
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub(crate) use windows::probe_child;
-#[cfg(not(all(windows, target_arch = "x86_64")))]
-mod windows {
+use windows as platform;
+const SUPPORTED: bool = cfg!(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+));
+
+#[cfg(not(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
+mod platform {
     use super::*;
     pub(super) fn confirm(_: Lang, _: Option<&PluginModule>) -> bool {
         false
@@ -21,8 +52,15 @@ mod windows {
     pub(crate) fn default_search_paths() -> Vec<Root> {
         Vec::new()
     }
+}
+#[cfg(not(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
+mod probe {
+    use super::*;
     pub(super) fn probe(_: &Path, _: &str, _: std::time::Duration, _: &Cancellation) -> Report {
-        Err("Plug-in discovery requires Windows x64".into()).into()
+        Err("Plug-in discovery requires Windows x64 or macOS arm64".into()).into()
     }
 }
 
@@ -335,7 +373,7 @@ impl Manager {
     /// A headless launch authorizes only its explicit roots. Never prompt or
     /// include the desktop's custom folders when restoring this catalog.
     pub(crate) fn restore_launch_folders(&mut self, settings: &SettingsStore) {
-        if cfg!(all(windows, target_arch = "x86_64"))
+        if SUPPORTED
             && !self.roots.is_empty()
             && Cache::for_settings(settings).0.is_dir()
             && let Err((_, error)) = self.start(None, Requester::Client("startup"), settings)
@@ -403,7 +441,7 @@ impl Manager {
             requester,
             settings,
             default_search_paths,
-            windows::confirm,
+            platform::confirm,
         )
     }
 
@@ -472,10 +510,10 @@ impl Manager {
         default_roots: impl FnOnce() -> Vec<Root> + Send + 'static,
         confirm: fn(Lang, Option<&PluginModule>) -> bool,
     ) -> Result<Value, (&'static str, String)> {
-        if !cfg!(all(windows, target_arch = "x86_64")) {
+        if !SUPPORTED {
             return Err((
                 "unsupported",
-                "Plug-in discovery requires Windows x64".into(),
+                "Plug-in discovery requires Windows x64 or macOS arm64".into(),
             ));
         }
         if self.job.is_some() {
@@ -551,7 +589,7 @@ impl Manager {
                             fingerprint,
                             &cancel,
                             |path, hash| {
-                                let native = || windows::probe(path, hash, limit, &cancel);
+                                let native = || probe::probe(path, hash, limit, &cancel);
                                 #[cfg(test)]
                                 let mut report = mock_probe
                                     .map_or_else(native, |probe| probe(path, hash).into());
@@ -616,6 +654,13 @@ fn scan_controlled(
         return Ok(());
     }
     let report = probe(path, &current);
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if _lock.check(path).is_err() {
+        let error = "Module changed during scan. Discover again.".to_owned();
+        module.fingerprint = None;
+        install(module, Err(error.clone()).into(), PluginSource::File);
+        return Err(error);
+    }
     if !cancel.commit() {
         return Ok(());
     }

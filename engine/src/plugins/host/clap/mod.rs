@@ -2,6 +2,7 @@
 //! The rack owns the DLL until every instance and processing handle is gone.
 mod abi;
 mod buffers;
+#[cfg_attr(target_os = "macos", path = "gui_macos.rs")]
 mod gui;
 pub(super) use gui::pump_messages;
 mod ports;
@@ -341,7 +342,7 @@ impl Instance {
         Ok(())
     }
 
-    pub(super) fn editor_window(&self) -> windows_sys::Win32::Foundation::HWND {
+    pub(super) fn editor_window(&self) -> *mut std::ffi::c_void {
         self.frame
             .as_ref()
             .map_or(std::ptr::null_mut(), |frame| frame.hwnd)

@@ -25,6 +25,7 @@ fn scan_one(
     )
 }
 
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 fn stub(path: &Path) {
     let mut bytes = [0u8; 96];
     bytes[..2].copy_from_slice(b"MZ");
@@ -37,6 +38,7 @@ fn stub(path: &Path) {
 
 // File bytes only. The export tables and the target live in separate
 // sections with distinct raw offsets and RVAs. There is no runnable code.
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 fn vst2_image(name: &[u8]) -> Vec<u8> {
     let mut image = vec![0u8; 0x600];
     image[..2].copy_from_slice(b"MZ");
@@ -70,6 +72,7 @@ fn vst2_image(name: &[u8]) -> Vec<u8> {
     image
 }
 
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 #[test]
 fn vst2_discovery_requires_an_exact_direct_x64_code_export() {
     let dir = tempfile::tempdir().unwrap();
@@ -123,6 +126,7 @@ fn vst2_discovery_requires_an_exact_direct_x64_code_export() {
     assert!(!accepts(&both));
 }
 
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 #[test]
 fn vst2_roots_filter_support_dlls_and_cache_only_the_verified_module() {
     let dir = tempfile::tempdir().unwrap();
@@ -206,8 +210,31 @@ fn vst2_roots_filter_support_dlls_and_cache_only_the_verified_module() {
     assert!(read().modules.is_empty());
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn stub(path: &Path) {
+    macos::tests::bundle(path);
+}
+
+fn vst2_stub(root: &Path, name: &str) {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    stub(&root.join(format!("{name}.vst")));
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    fs::write(root.join(format!("{name}.dll")), vst2_image(b"main")).unwrap();
+}
+
+fn payload(path: &Path) -> PathBuf {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        path.join("Contents/MacOS/Processor")
+    } else {
+        path.to_owned()
+    }
+}
+
 fn package(root: &Path, name: &str) -> PathBuf {
     let contents = root.join(name).join("Contents");
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    stub(&root.join(name));
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     stub(&contents.join("x86_64-win").join(name));
     contents
 }
@@ -329,13 +356,18 @@ fn cache_cannot_select_a_path_or_authorize_replaced_deleted_or_volatile_code() {
         })
     })
     .unwrap();
-    let mut bytes = fs::read(&path).unwrap();
+    let binary = payload(&path);
+    let mut bytes = fs::read(&binary).unwrap();
     bytes[95] = 1;
-    fs::write(&path, bytes).unwrap();
+    fs::write(&binary, bytes).unwrap();
     assert!(scan_one(&mut m, &cache, hash, |_, _| panic!("stale consent")).is_err());
     assert!(m.fingerprint.is_none() && m.error.is_some());
     assert_eq!(read()[0].source, PluginSource::File);
-    fs::remove_file(path).unwrap();
+    if path.is_dir() {
+        fs::remove_dir_all(path).unwrap()
+    } else {
+        fs::remove_file(path).unwrap()
+    }
     assert!(read().is_empty());
 }
 
