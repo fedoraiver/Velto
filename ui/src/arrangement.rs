@@ -583,6 +583,7 @@ impl Canvas {
         if !previewing_selection && let Some(m) = &self.marquee {
             m.draw(&t, theme, &order);
         }
+        let group_editor = ui.id().with(("track-groups", &doc.file, &project.id));
         if let Some(pos) = t.menu {
             let target = displayed_hit(&t, &order, projection, pos);
             let dispatch = if !t.response.secondary_clicked() {
@@ -666,6 +667,14 @@ impl Canvas {
                             }
                         }
                         Hit::Header(track) | Hit::Toggle(track) => {
+                            let group = ui.push_id(("track-group", doc.revision, &track.id), |ui| {
+                                track_groups::menu(
+                                    ui, group_editor, doc, project, track, self.marquee.as_ref(), zh,
+                                )
+                            });
+                            if let Some(request) = group.inner {
+                                result = Some(request);
+                            }
                             if menu_item(ui,zh,"Duplicate track", "") {
                                 result = Some(json!({"op":"edit_track","revision":doc.revision,"action":"duplicate","track":track.id}));
                             }
@@ -688,6 +697,9 @@ impl Canvas {
                     self.extension_menu(ui, hints);
                 });
             }
+        }
+        if let Some(request) = track_groups::show(ui, group_editor, doc, project, zh) {
+            result = Some(request);
         }
         // The playhead registers the divider with the handle excluded from its hit area.
         let seek = self.tracks.arrangement_playhead(
