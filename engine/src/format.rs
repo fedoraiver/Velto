@@ -4,6 +4,7 @@ mod incremental;
 mod key_map;
 mod media;
 mod mix_snapshots;
+mod modulation;
 pub(crate) use incremental::ParseCache;
 pub(crate) use media::MediaBounds;
 mod time_map;
@@ -679,6 +680,7 @@ fn read(
         instrument_parts: Vec::new(),
         mix_snapshots: Vec::new(),
         curves: Default::default(),
+        modulation: Default::default(),
         sections: Vec::new(),
         media: Vec::new(),
         tracks: Vec::new(),
@@ -686,6 +688,7 @@ fn read(
     let beats = project.meter.0;
     let mut timing = time_map::Points::default();
     let mut curves = curves::Pending::default();
+    let mut modulation_line = None;
     let mut tracks = Vec::new();
     let mut sources = HashMap::new();
     let mut devices = HashMap::new();
@@ -803,6 +806,12 @@ fn read(
             }
             Some("pattern") => patterns.read(r, beats, &mut note_count)?,
             Some("track_group") => track_groups::read(r, &mut project)?,
+            Some("modulation") => {
+                if modulation_line.replace(r.at).is_some() {
+                    return Err("Use only one modulation declaration.".into());
+                }
+                modulation::read_line(r, &mut project)?;
+            }
             Some("track") => {
                 if tracks.len() >= 1024 {
                     return Err("Project exceeds the limit of 1,024 tracks.".into());
@@ -1006,6 +1015,12 @@ fn read(
                 )
             })
             .map_or(line, |i| line + i + 1);
+        return Err(reason);
+    }
+    if let Some(line) = modulation_line
+        && let Err(reason) = project.modulation.plan(&project)
+    {
+        r.at = line;
         return Err(reason);
     }
     Ok(project)

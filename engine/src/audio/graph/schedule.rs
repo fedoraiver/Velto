@@ -177,6 +177,7 @@ impl Channel {
             measured_ns: [0; 2],
             active: false,
             fader: self.fader.clone(),
+            modulated: self.modulated,
             latency: self.latency,
             source_delay: Default::default(),
             inserts: vec![],
@@ -264,8 +265,15 @@ pub(super) struct Schedule {
 }
 
 impl Schedule {
-    pub(super) fn compile(channels: &[Channel], offline: bool) -> Self {
-        let dependencies = Dependencies::compile(channels);
+    pub(super) fn compile(
+        channels: &[Channel],
+        offline: bool,
+        modulation: &super::Runtime,
+    ) -> Self {
+        let mut dependencies = Dependencies::compile(channels);
+        if !modulation.levels.is_empty() {
+            dependencies.levels.clone_from(&modulation.levels);
+        }
         let helpers = std::thread::available_parallelism()
             .map_or(0, |n| n.get() - 1)
             .min(MAX_HELPERS);
@@ -398,6 +406,12 @@ impl Schedule {
             }
             dispatch.stage = n + 1;
             self.stages[n + 1].execute(lanes, self.offline, &mut dispatch);
+            dispatch.nodes.modulation.finish(
+                n,
+                &mut dispatch.nodes.channels,
+                frames,
+                fragment.clock,
+            );
         }
         for &(source, edge) in &self.dependencies.master {
             nodes.channels[source].route(edge, None, out);
@@ -423,8 +437,13 @@ impl super::Graph {
     pub(in super::super) fn set_export_helpers_for_test(&mut self, count: usize) {
         assert!(self.schedule.offline);
         let channels = &self.nodes.channels;
-        self.schedule =
-            Schedule::with_helpers(channels, Dependencies::compile(channels), true, count);
+        let mut dependencies = Dependencies::compile(channels);
+        if !self.nodes.modulation.levels.is_empty() {
+            dependencies
+                .levels
+                .clone_from(&self.nodes.modulation.levels);
+        }
+        self.schedule = Schedule::with_helpers(channels, dependencies, true, count);
         assert_eq!(self.schedule.lanes.len(), count);
     }
 }

@@ -10,6 +10,7 @@ mod graph;
 mod graph_tests;
 pub(crate) mod live;
 pub(crate) mod media;
+mod modulation;
 pub(crate) mod wav;
 use graph::{BLOCK, Graph, Stereo};
 pub(crate) use graph::{annotate_track_load, channel_levels};
@@ -392,6 +393,8 @@ struct Report {
     editor_events: u64,
     peaks: Stereo,
     tracks: Vec<Stereo>,
+    modulation: Vec<f32>,
+    passive_connections: Vec<usize>,
 }
 
 impl Report {
@@ -411,6 +414,8 @@ fn idle_output_waits_for_the_last_live_event_and_its_tail() {
         editor_events: 0,
         peaks: [0.; 2],
         tracks: vec![],
+        modulation: vec![],
+        passive_connections: vec![],
     };
     assert!(!report.draining(0, 0));
     assert!(report.draining(0, 1));
@@ -515,6 +520,9 @@ impl Device {
             report.active = playback.playing || playback.drain.remaining > 0 || self.live.active();
             report.peaks = if report.active { self.peaks } else { [0.; 2] };
             report.tracks.copy_from_slice(playback.graph.peaks());
+            report
+                .modulation
+                .copy_from_slice(playback.graph.modulation());
             reports.publish();
         }
     }
@@ -698,6 +706,8 @@ impl Audio {
             editor_events: 0,
             peaks: [0.; 2],
             tracks: vec![[0.; 2]; p.tracks.len()],
+            modulation: playback.graph.modulation().to_vec(),
+            passive_connections: playback.graph.passive_connections().to_vec(),
         });
         self.reports = Some(reader);
         self.plans.write(Some(Plan {
@@ -746,8 +756,11 @@ impl Audio {
         }
         status.peaks = report.peaks;
         status.track_peaks.clear();
+        status.modulation.clear();
         if report.active {
             status.track_peaks.extend_from_slice(&report.tracks);
+            status.modulation.extend_from_slice(&report.modulation);
+            modulation::refresh(project, status, &report.passive_connections);
         }
         self.wraps = report.wraps;
         self.wraps
