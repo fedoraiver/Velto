@@ -1008,7 +1008,7 @@ pub struct RoutingEdit {
     )]
     pub target: Option<String>,
     #[schemars(
-        description = "Send tap, pre, post (default) or insert:bus for an additional stereo output (VST2 1 to 16, VST3 1 to 15)."
+        description = "Send tap, pre, post (default) or insert:bus for a positive auxiliary output number. The worker verifies that the selected bus is available."
     )]
     pub tap: Option<String>,
     #[schemars(description = "Send level in dB, -90 to +12. Default 0.")]

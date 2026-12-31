@@ -102,7 +102,7 @@ pub(super) fn capabilities() -> Value {
             "main":"stereo_f32","notes":"midi","event_output":false},
         "clap":{"api":"1.x","editor":cfg!(all(windows,target_arch="x86_64")),"editor_api":"win32_embedded",
             "dynamic_buses":true,"bus_layout":"clap_audio_ports","requires_bridge":false,"main":"stereo_f32",
-            "notes":"one_clap_input_for_instruments","offline":"requires_clap.render","state":"clap.state","event_output":false}},
+            "native_audio_channels_per_port":[1,2],"notes":"first_compatible_clap_note_or_midi1_input_for_instruments","offline":"requires_clap.render","state":"clap.state","event_output":false}},
         "operations":["list_plugin_hosts","control_plugin_host"],"native_load":"local_confirmation","trusted_desktop":["start","restart"],
         "actions":["start","stop","restart","save_state"],"routing":{"operation":"edit_routing",
             "auxiliary_address":"positive_u32","transport":"routed_buses_only","realtime_budget":"host_validated",
