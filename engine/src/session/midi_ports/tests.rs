@@ -818,6 +818,39 @@ fn input_loss_overflow_and_route_changes_clean_up_only_their_source() {
 }
 
 #[test]
+fn coremidi_duplex_preserves_channel_identity_and_drops_a_lost_route() {
+    let (_dir, mut s, fake) = fixture();
+    let revision = s.doc.revision;
+    allow(&mut s);
+    connect(&mut s, OUT, &[]);
+    connect(&mut s, SECOND, &[]);
+    connect(&mut s, IN, &[OUT]);
+    fake.emit(IN, &[0x90, 60, 80]);
+    fake.emit(IN, &[0x9f, 60, 90]);
+    fake.emit(IN, &[0x80, 60, 0]);
+    s.poll_midi_ports();
+    assert_eq!(
+        fake.take(OUT),
+        vec![vec![0x90, 60, 80], vec![0x9f, 60, 90], vec![0x80, 60, 0]]
+    );
+    // The next snapshot omits the offline destination. Its remaining hold
+    // must be released without transferring the route to a same-named cable.
+    fake.0.borrow_mut().ports.retain(|p| p.id != OUT);
+    s.refresh_midi_ports();
+    assert_eq!(fake.take(OUT), vec![vec![0x8f, 60, 0]]);
+    assert!(s.ports.inputs[IN].targets.is_empty());
+    fake.emit(IN, &[0x9f, 62, 100]);
+    s.poll_midi_ports();
+    assert!(fake.take(SECOND).is_empty());
+    let page = s.ports.events(0, 4, false).unwrap();
+    assert_eq!(page["events"][3]["channel"], 16);
+    assert_eq!(page["events"][3]["timestamp_us"], 1234);
+    assert!(s.audio.is_none() && s.capture.is_none());
+    assert_eq!(s.doc.revision, revision);
+    assert!(s.undo.is_empty());
+}
+
+#[test]
 fn hardware_controls_are_continuous_and_channel_panic_is_local() {
     let (_dir, mut s, fake) = fixture();
     allow(&mut s);
