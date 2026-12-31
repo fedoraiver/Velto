@@ -10,3 +10,6 @@
 /tests-compile-but-the-benchmark-example-cannot-dispatch/checks-and-limits:
   en: 90a959d7fb59ae2f
   zh: 5c5e55e728b4f999
+/tests-compile-but-the-benchmark-example-cannot-dispatch/visibility-inside-the-embedded-engine:
+  en: d1c80f782d9d4f06
+  zh: 8a13b539b64fe3de

@@ -17,3 +17,9 @@ The integrated `cargo check --workspace --all-targets --locked --offline -j 1` p
 Source · [benchmark.rs](../../engine/examples/benchmark.rs) · `1ca1e37`
 
 Related cases · [Isolated Cargo builds still wait on the same directory](5fafcd02-99bc-4299-b93c-7613e8afbe69-cargo-shared-intermediate-lock.md)
+
+## Visibility inside the embedded engine
+
+The ARA integration hit the same difference in module layout. The benchmark nests the engine under `engine`, so `pub(in crate::audio)` failed with E0433 even though the engine binary could resolve that path. The seven declarations in [offline authorization](../../engine/src/audio/ara/offline.rs) and [the hosted clock](../../engine/src/audio/graph/hosted.rs) now use `pub(in super::super)`. Both builds keep these helpers inside the audio module.
+
+On Windows x64, `cargo test --workspace --locked --offline --no-run` passed at `1c2c0955` with the engine development optimization level set to 0. The separate tests for ARA clip routing, worker startup, archive recovery and editor grants also passed with synthetic inputs. These checks did not measure benchmark performance or exercise a vendor plug-in.
