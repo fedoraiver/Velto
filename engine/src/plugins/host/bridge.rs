@@ -1,16 +1,24 @@
-//! Read only the packaged bridge's PE headers and named exports. This is a
+//! Read only the packaged bridge's native headers and named exports. This is a
 //! preflight check. The approved worker must still verify the actual API table.
 use std::{
-    fs::File,
-    io::{ErrorKind, Read, Seek, SeekFrom},
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
+
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+use std::fs::File;
+#[cfg(any(test, not(all(target_os = "macos", target_arch = "aarch64"))))]
+use std::io::{Read, Seek, SeekFrom};
 
 #[path = "native/status.rs"]
 pub(super) mod status;
 
 pub(super) const ABI: u32 = 8;
-// The worker resolves the same NUL-terminated names after loading the DLL.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(super) const FILE_NAME: &str = "velto_vst3.dylib";
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+pub(super) const FILE_NAME: &str = "velto_vst3.dll";
+// The worker resolves these names again after loading the bridge.
 pub(super) const API: &[u8] = b"velto_vst3_api\0";
 pub(super) const MARKER: &[u8] = b"velto_vst3_abi_8\0";
 pub(super) const EDITOR_SCALE: &[u8] = b"velto_vst3_editor_scale_v1\0";
@@ -29,6 +37,21 @@ use Problem::*;
 
 impl Problem {
     pub(super) fn message(self) -> &'static str {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        match self {
+            Missing => {
+                "Missing velto_vst3.dylib. Install the matching VST3 bridge beside the engine."
+            }
+            Unreadable => "Cannot read velto_vst3.dylib beside the engine. Check file access.",
+            Invalid => "Invalid velto_vst3.dylib. Replace it with the matching macOS arm64 bridge.",
+            Architecture => {
+                "Wrong architecture for velto_vst3.dylib. Install the macOS arm64 bridge."
+            }
+            Incompatible => {
+                "Incompatible velto_vst3.dylib. Install the matching ABI 8 bridge beside the engine."
+            }
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         match self {
             Missing => {
                 "Missing velto_vst3.dll. Install the matching VST3 bridge beside the engine."
@@ -47,18 +70,46 @@ impl Problem {
 
 pub(super) fn path() -> Result<PathBuf, Problem> {
     std::env::current_exe()
-        .map(|exe| exe.with_file_name("velto_vst3.dll"))
+        .map(|exe| exe.with_file_name(FILE_NAME))
         .map_err(|_| Unreadable)
 }
 
 pub(super) fn check(path: &Path) -> Result<(), Problem> {
-    let mut file = File::open(path).map_err(|e| match e.kind() {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let input = crate::plugins::macos::regular(path);
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    let input = File::open(path);
+    let mut file = input.map_err(|e| match e.kind() {
         ErrorKind::NotFound => Missing,
         _ => Unreadable,
     })?;
-    inspect(&mut file)
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    {
+        inspect(&mut file)
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        let image =
+            crate::plugins::macos::image::Image::read(&mut file).map_err(|err| {
+                match err.kind() {
+                    ErrorKind::Unsupported => Architecture,
+                    ErrorKind::UnexpectedEof | ErrorKind::InvalidData => Invalid,
+                    _ => Unreadable,
+                }
+            })?;
+        if !image.is_library() {
+            return Err(Invalid);
+        }
+        for name in [API, MARKER, EDITOR_WINDOW, EDITOR_SCALE] {
+            if !image.function(&name[..name.len() - 1]) {
+                return Err(if name == API { Invalid } else { Incompatible });
+            }
+        }
+        Ok(())
+    }
 }
 
+#[cfg(any(test, not(all(target_os = "macos", target_arch = "aarch64"))))]
 fn read<const N: usize>(file: &mut (impl Read + Seek), offset: u64) -> Result<[u8; N], Problem> {
     let mut bytes = [0; N];
     file.seek(SeekFrom::Start(offset))
@@ -70,14 +121,17 @@ fn read<const N: usize>(file: &mut (impl Read + Seek), offset: u64) -> Result<[u
     Ok(bytes)
 }
 
+#[cfg(any(test, not(all(target_os = "macos", target_arch = "aarch64"))))]
 fn word(bytes: &[u8], offset: usize) -> u16 {
     u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
 }
 
+#[cfg(any(test, not(all(target_os = "macos", target_arch = "aarch64"))))]
 fn dword(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
 }
 
+#[cfg(any(test, not(all(target_os = "macos", target_arch = "aarch64"))))]
 fn inspect(file: &mut (impl Read + Seek)) -> Result<(), Problem> {
     let dos = read::<64>(file, 0)?;
     let pe = u64::from(dword(&dos, 60));

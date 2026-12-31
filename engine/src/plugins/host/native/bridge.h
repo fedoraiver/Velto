@@ -2,6 +2,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef _WIN32
+#define VELTO_EXPORT __declspec(dllexport)
+#else
+#define VELTO_EXPORT __attribute__((visibility("default")))
+#endif
+
 // Version 8. Every pointer is borrowed for one call in the worker process.
 // The main thread owns instances and UI. Only ready and process run on the
 // processing thread. The worker serializes both against all status queries.

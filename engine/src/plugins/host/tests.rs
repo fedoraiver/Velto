@@ -35,6 +35,7 @@ fn idle_release_preserves_approvals_and_ignores_a_failed_start_without_state() {
     assert!(matches!(hosts.error, Some(HostError::Startup(_))));
 }
 
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 #[test]
 fn bridge_status_refreshes_without_loading_or_affecting_clap_or_vst2() {
     let dir = tempfile::tempdir().unwrap();
@@ -87,6 +88,53 @@ fn bridge_status_refreshes_without_loading_or_affecting_clap_or_vst2() {
     assert_eq!(status["revision"], 42);
     std::fs::remove_file(&file).unwrap();
     unavailable(bridge::Problem::Missing);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn macos_bridge_preflight_requires_arm64_dylib_and_each_abi_export() {
+    use crate::plugins::macos::tests::thin;
+    use bridge::Problem::*;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().canonicalize().unwrap().join("velto_vst3.dylib");
+    assert!(bridge::path().unwrap().ends_with("velto_vst3.dylib"));
+    assert_eq!(bridge::check(&file), Err(Missing));
+    let names = [
+        bridge::API,
+        bridge::MARKER,
+        bridge::EDITOR_WINDOW,
+        bridge::EDITOR_SCALE,
+    ]
+    .map(|name| &name[..name.len() - 1]);
+    let probe = |bytes: &[u8]| {
+        std::fs::write(&file, bytes).unwrap();
+        bridge::check(&file)
+    };
+    let mut bytes = thin(&names);
+    assert_eq!(probe(&bytes), Err(Invalid));
+    bytes[12] = 6;
+    assert_eq!(probe(&bytes), Ok(()));
+    bytes[4] = 7;
+    assert_eq!(probe(&bytes), Err(Architecture));
+    assert_eq!(probe(&bridge::tests::fixture()), Err(Architecture));
+    for i in 0..names.len() {
+        let mut omitted = names.to_vec();
+        omitted.remove(i);
+        let mut bytes = thin(&omitted);
+        bytes[12] = 6;
+        assert_eq!(
+            probe(&bytes),
+            Err(if i == 0 { Invalid } else { Incompatible })
+        );
+    }
+    let status = Hosts::default().list_with_formats(42, |format| match format {
+        PluginFormat::Vst2 | PluginFormat::Clap => Ok(()),
+        PluginFormat::Vst3 => bridge::check(&file).map_err(bridge::Problem::message),
+    });
+    assert_eq!(
+        status["formats"],
+        json!({"clap":true,"vst3":false,"vst2":true})
+    );
 }
 
 fn automated() -> Project {
