@@ -355,19 +355,22 @@ fn macos_editor_copy_drag_matches_windows_for_clips_and_notes() {
             assert_eq!(h.frame(vec![]), None);
             request
         };
-        let windows = duplicate(Modifiers::CTRL | Modifiers::COMMAND, false);
-        let mac = duplicate(Modifiers::MAC_CMD | Modifiers::COMMAND, true);
-        assert_eq!(mac, windows);
-        assert_eq!(mac["track"], "keys");
-        assert_eq!(mac["clip"], "a");
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        let cmd = Modifiers::MAC_CMD | Modifiers::COMMAND;
+        let expected = duplicate(ctrl, false);
+        assert_eq!(duplicate(ctrl, true), expected);
+        assert_eq!(duplicate(cmd, false), expected);
+        assert_eq!(duplicate(cmd, true), expected);
+        assert_eq!(expected["track"], "keys");
+        assert_eq!(expected["clip"], "a");
         if piano {
-            assert_eq!(mac["op"], "edit_note");
-            assert_eq!(mac["note_id"], "note-1");
-            assert_eq!(mac["start"], 3.);
+            assert_eq!(expected["op"], "edit_note");
+            assert_eq!(expected["note_id"], "note-1");
+            assert_eq!(expected["start"], 3.);
         } else {
-            assert_eq!(mac["op"], "edit_clip");
-            assert_eq!(mac["target_track"], "other");
-            assert_eq!(mac["start"], 9.);
+            assert_eq!(expected["op"], "edit_clip");
+            assert_eq!(expected["target_track"], "other");
+            assert_eq!(expected["start"], 9.);
         }
     }
 }

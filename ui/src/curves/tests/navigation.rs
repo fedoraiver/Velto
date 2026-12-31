@@ -43,7 +43,8 @@ fn curve_viewport_commands_keep_independent_axes_past_fit() {
 fn macos_editor_curves_pinch_keeps_project_beats_and_one_edit_on_release() {
     let mut r = Rig::new();
     let before = navigate(&mut r, Command::Fit);
-    let pivot = r.bounds().lerp_inside(vec2(0.375, 0.375));
+    // Choose a value off the existing segment so a missed edit cannot pass.
+    let pivot = r.bounds().lerp_inside(vec2(0.375, 0.75));
     assert!(
         r.frame(vec![Event::PointerMoved(pivot), Event::Zoom(0.8)])
             .is_none()
@@ -58,7 +59,7 @@ fn macos_editor_curves_pinch_keeps_project_beats_and_one_edit_on_release() {
     let change = r.frame(vec![press(pivot, false)]).unwrap();
     let edited = r.edited(&change);
     let value = edited.source("shared").unwrap().at(3., false).unwrap();
-    assert!((value - 0.625).abs() < 1e-5);
+    assert!((value - 0.25).abs() < 1e-5);
     assert!(r.frame(vec![]).is_none());
 }
 
