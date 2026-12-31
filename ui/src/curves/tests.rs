@@ -625,7 +625,6 @@ fn restart_retains_detached_pinned_curves_style_and_embedded_choices() {
     w.pos = Some(pos2(50., 100.));
     w.size = vec2(740., 330.);
     w.pinned = true;
-    r.studio.desktop.curves.arrangement = true;
     r.studio.desktop.curves.piano = true;
     r.studio.desktop.curves.spacing = 2.;
     r.studio.desktop.curves.grid.live = [true, false];
@@ -661,11 +660,11 @@ fn open_arrangement_ruler(r: &mut Rig) {
         );
     }
     r.settle();
-    assert!(r.labels.iter().any(|(s, _)| s == "Routing"));
+    assert!(!r.labels.iter().any(|(s, _)| s == "Routing"));
 }
 
 #[test]
-fn disabled_curves_keep_the_saved_arrangement_choice_out_of_the_ruler_menu() {
+fn arrangement_menu_omits_curve_and_routing_controls_when_curves_are_disabled() {
     let mut r = Rig::new();
     r.studio.desktop.workspace.apply(Op::Hide(Panel::Curves));
     r.studio
@@ -677,7 +676,6 @@ fn disabled_curves_keep_the_saved_arrangement_choice_out_of_the_ruler_menu() {
         .workspace
         .apply(Op::Maximize(Panel::Arrangement));
     r.studio.desktop.workspace.disabled.push(Panel::Curves);
-    r.studio.desktop.curves.arrangement = true;
     r.studio.focus = Some(Panel::Arrangement);
     r.settle();
     open_arrangement_ruler(&mut r);
@@ -686,55 +684,42 @@ fn disabled_curves_keep_the_saved_arrangement_choice_out_of_the_ruler_menu() {
             .iter()
             .any(|(s, _)| s == "Curves" || s == "+ Target")
     );
-    assert!(r.studio.desktop.curves.arrangement);
 }
 
 #[test]
-fn arrangement_and_piano_use_their_own_project_beat_windows() {
-    for host in [Panel::Arrangement, Panel::Piano] {
-        let mut r = Rig::new();
-        let view = &mut r.studio.curves.viewport;
-        view.time.visible = 2.;
-        view.time.offset = 12.;
-        view.values.visible = 0.1;
-        view.values.offset = 0.7;
-        let standalone = *view;
-        r.studio.desktop.workspace.apply(Op::Hide(Panel::Curves));
-        r.studio.desktop.workspace.apply(Op::Show(host));
-        r.studio.desktop.workspace.apply(Op::Maximize(host));
-        r.studio.focus = Some(host);
-        r.settle();
-        if host == Panel::Arrangement {
-            open_arrangement_ruler(&mut r);
-        }
-        assert!(r.click("Curves").is_none());
-        r.settle();
-        assert_eq!(
-            r.studio.desktop.curves.arrangement,
-            host == Panel::Arrangement
-        );
-        assert_eq!(r.studio.desktop.curves.piano, host == Panel::Piano);
-        assert!(r.labels.iter().any(|(s, _)| s == "+ Target"));
-        let top = r.labels.iter().find(|(s, _)| s == "+ Target").unwrap().1.y;
-        let first = *r.knots.iter().find(|p| p.y > top).unwrap();
-        let p = first + vec2(42., -30.);
-        r.start(p);
-        assert_eq!(r.studio.curves.embedded_host(&r.ctx), Some(host));
-        let cmd = r.frame(vec![press(p, false)]).unwrap();
-        assert_eq!(r.studio.curves.viewport, standalone);
-        let curves = r.edited(&cmd);
-        let new = curves.sources[0]
-            .points
-            .iter()
-            .find(|p| p.id.starts_with("knot"))
-            .unwrap();
-        if host == Panel::Piano {
-            assert!(new.beat > 2. && new.beat < 4.);
-        } else {
-            assert!(new.beat < 2.);
-        }
-        assert_eq!(r.studio.views[0]["panel"], "curves");
-    }
+fn piano_uses_its_own_project_beat_window() {
+    let host = Panel::Piano;
+    let mut r = Rig::new();
+    let view = &mut r.studio.curves.viewport;
+    view.time.visible = 2.;
+    view.time.offset = 12.;
+    view.values.visible = 0.1;
+    view.values.offset = 0.7;
+    let standalone = *view;
+    r.studio.desktop.workspace.apply(Op::Hide(Panel::Curves));
+    r.studio.desktop.workspace.apply(Op::Show(host));
+    r.studio.desktop.workspace.apply(Op::Maximize(host));
+    r.studio.focus = Some(host);
+    r.settle();
+    assert!(r.click("Curves").is_none());
+    r.settle();
+    assert!(r.studio.desktop.curves.piano);
+    assert!(r.labels.iter().any(|(s, _)| s == "+ Target"));
+    let top = r.labels.iter().find(|(s, _)| s == "+ Target").unwrap().1.y;
+    let first = *r.knots.iter().find(|p| p.y > top).unwrap();
+    let p = first + vec2(42., -30.);
+    r.start(p);
+    assert_eq!(r.studio.curves.embedded_host(&r.ctx), Some(host));
+    let cmd = r.frame(vec![press(p, false)]).unwrap();
+    assert_eq!(r.studio.curves.viewport, standalone);
+    let curves = r.edited(&cmd);
+    let new = curves.sources[0]
+        .points
+        .iter()
+        .find(|p| p.id.starts_with("knot"))
+        .unwrap();
+    assert!(new.beat > 2. && new.beat < 4.);
+    assert_eq!(r.studio.views[0]["panel"], "curves");
 }
 
 #[test]

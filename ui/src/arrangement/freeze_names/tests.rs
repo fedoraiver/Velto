@@ -55,7 +55,6 @@ fn titles(doc: &Document, status: &Status, zh: bool) -> Vec<String> {
             0.25,
             60.,
             &mut None,
-            None,
             &Hints::default(),
         );
         assert!(request.is_none());

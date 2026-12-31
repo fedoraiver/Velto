@@ -51,7 +51,6 @@ struct Panel {
     ctx: Context,
     doc: Document,
     status: Status,
-    surface: Surface,
     viewport: ViewportId,
     copy: u8,
     online: bool,
@@ -94,7 +93,7 @@ fn cables(output: &FullOutput) -> Vec<(Pos2, Pos2)> {
 }
 
 impl Panel {
-    fn new(surface: Surface) -> Self {
+    fn new() -> Self {
         let panel = Self {
             ctx: Context::default(),
             doc: document(),
@@ -102,7 +101,6 @@ impl Panel {
                 track: Some("bus".into()),
                 ..Default::default()
             },
-            surface,
             viewport: ViewportId::ROOT,
             copy: 0,
             online: true,
@@ -114,28 +112,18 @@ impl Panel {
     }
 
     fn check_initial_routing(&self, output: &FullOutput) {
-        match self.surface {
-            Surface::Arrangement => {
-                assert!(cables(output).is_empty());
-                assert!(self.click(label(output, "Routing")).is_none());
-            }
-            Surface::Mixer => {
-                assert_eq!(cables(output).len(), 3);
-                assert!(!output.shapes.iter().any(|s| {
-                    matches!(&s.shape, Shape::Text(t) if t.galley.text() == "Routing")
-                }));
-            }
-        }
+        assert_eq!(cables(output).len(), 3);
+        assert!(
+            !output
+                .shapes
+                .iter()
+                .any(|s| { matches!(&s.shape, Shape::Text(t) if t.galley.text() == "Routing") })
+        );
     }
 
     fn rect(&self, row: usize) -> Rect {
         let index = row as f32;
-        match self.surface {
-            Surface::Arrangement => {
-                Rect::from_min_size(pos2(50., 100. + 48. * index), vec2(42., 48.))
-            }
-            Surface::Mixer => Rect::from_min_size(pos2(20. + 90. * index, 150.), vec2(80., 42.)),
-        }
+        Rect::from_min_size(pos2(20. + 90. * index, 150.), vec2(80., 42.))
     }
 
     fn input(&self, row: usize) -> Pos2 {
@@ -167,7 +155,7 @@ impl Panel {
                 if !self.online {
                     ui.disable();
                 }
-                let mut view = View::new(ui, &self.doc, &self.status, false, self.surface);
+                let mut view = View::new(ui, &self.doc, &self.status, false, Surface::Mixer);
                 ui.horizontal(|ui| view.toolbar(ui));
                 let tracks = &self.doc.project.as_ref().unwrap().tracks;
                 view.selector(ui, &tracks[0], 100.);
@@ -208,7 +196,7 @@ impl Panel {
 
 #[test]
 fn routing_drag_uses_themed_copy_forbidden_and_move_cursors() {
-    let panel = Panel::new(Surface::Mixer);
+    let panel = Panel::new();
     let valid = panel.drag(2, panel.input(5)).platform_output;
     assert_eq!(valid.cursor_icon, CursorIcon::Copy);
     let invalid = panel
@@ -226,8 +214,8 @@ fn routing_drag_uses_themed_copy_forbidden_and_move_cursors() {
 }
 
 #[test]
-fn mixer_modes_stay_active_without_enabling_arrangement_routing() {
-    let mut panel = Panel::new(Surface::Mixer);
+fn mixer_modes_stay_active_across_frames() {
+    let panel = Panel::new();
     for (current, next) in [
         ("Main output", "Parallel send"),
         ("Parallel send", "Sidechain"),
@@ -239,57 +227,50 @@ fn mixer_modes_stay_active_without_enabling_arrangement_routing() {
         let choice = label(&panel.idle(vec![]), next);
         assert_eq!(panel.click(choice), None);
         label(&panel.idle(vec![]), &format!("{next}  ▼"));
-        panel.surface = Surface::Arrangement;
-        let frame = panel.idle(vec![]);
-        assert!(cables(&frame).is_empty());
-        label(&frame, "Routing");
-        panel.surface = Surface::Mixer;
     }
     assert_eq!(cables(&panel.idle(vec![])).len(), 3);
 }
 
 #[test]
-fn both_surfaces_draw_only_selected_inputs_and_output_then_commit_once() {
-    for surface in [Surface::Arrangement, Surface::Mixer] {
-        let panel = Panel::new(surface);
-        let wires = cables(&panel.idle(vec![]));
-        assert_eq!(wires.len(), 3);
-        for (from, to) in [(0, 2), (1, 2), (2, 6)] {
-            assert!(wires.contains(&(panel.output(from), panel.input(to))));
-        }
-        let to = panel.input(5);
-        let preview = panel.drag(2, to);
-        let highlighted: Vec<_> = preview
-            .shapes
-            .iter()
-            .filter_map(|s| match &s.shape {
-                Shape::Circle(c) if c.radius == 8. => Some(c.center),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(highlighted, vec![to]);
-        assert_eq!(
-            panel.frame(pointer(to, false)).1,
-            Some(json!({
-                "op":"edit_track","action":"update","revision":42,"track":"bus","output":"other"
-            }))
-        );
-        panel.idle(vec![]);
-        let master = panel.input(6);
-        panel.drag(0, master);
-        assert_eq!(
-            panel.frame(pointer(master, false)).1,
-            Some(json!({
-                "op":"edit_track","action":"update","revision":42,"track":"kick","output":"@master"
-            }))
-        );
-        panel.idle(vec![]);
+fn mixer_draws_only_selected_inputs_and_output_then_commits_once() {
+    let panel = Panel::new();
+    let wires = cables(&panel.idle(vec![]));
+    assert_eq!(wires.len(), 3);
+    for (from, to) in [(0, 2), (1, 2), (2, 6)] {
+        assert!(wires.contains(&(panel.output(from), panel.input(to))));
     }
+    let to = panel.input(5);
+    let preview = panel.drag(2, to);
+    let highlighted: Vec<_> = preview
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Circle(c) if c.radius == 8. => Some(c.center),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(highlighted, vec![to]);
+    assert_eq!(
+        panel.frame(pointer(to, false)).1,
+        Some(json!({
+            "op":"edit_track","action":"update","revision":42,"track":"bus","output":"other"
+        }))
+    );
+    panel.idle(vec![]);
+    let master = panel.input(6);
+    panel.drag(0, master);
+    assert_eq!(
+        panel.frame(pointer(master, false)).1,
+        Some(json!({
+            "op":"edit_track","action":"update","revision":42,"track":"kick","output":"@master"
+        }))
+    );
+    panel.idle(vec![]);
 }
 
 #[test]
-fn output_preview_replaces_the_old_wire_on_release_and_follows_the_track_across_panels() {
-    let mut panel = Panel::new(Surface::Arrangement);
+fn output_preview_replaces_the_old_wire_on_release_and_follows_the_track_across_viewports() {
+    let mut panel = Panel::new();
     panel.status.track = Some("kick".into());
     let to = panel.input(3);
     let last = panel.drag(0, to);
@@ -314,7 +295,6 @@ fn output_preview_replaces_the_old_wire_on_release_and_follows_the_track_across_
     let ticket = preview::dispatch(&panel.ctx, command.as_ref()).unwrap();
     for i in 0..12 {
         if i == 4 {
-            panel.surface = Surface::Mixer;
             panel.viewport = ViewportId::from_hash_of("detached");
         }
         if i == 8 {
@@ -351,7 +331,7 @@ fn output_preview_yields_to_rejection_conflict_and_invalid_endpoints() {
         "error",
         "project",
     ] {
-        let mut panel = Panel::new(Surface::Mixer);
+        let mut panel = Panel::new();
         panel.status.track = Some("kick".into());
         let to = panel.input(5);
         panel.drag(0, to);
@@ -394,7 +374,7 @@ fn output_preview_yields_to_rejection_conflict_and_invalid_endpoints() {
 
 #[test]
 fn menu_and_drag_identify_equal_names_by_id_and_use_the_same_edit() {
-    let panel = Panel::new(Surface::Mixer);
+    let panel = Panel::new();
     let to = panel.input(5);
     panel.drag(0, to);
     let drag = panel.frame(pointer(to, false)).1.unwrap();
@@ -409,7 +389,7 @@ fn menu_and_drag_identify_equal_names_by_id_and_use_the_same_edit() {
 #[test]
 fn invalid_targets_and_interrupted_drags_do_not_write() {
     for to in [Some(0), Some(2), Some(3), Some(4), None] {
-        let panel = Panel::new(Surface::Arrangement);
+        let panel = Panel::new();
         let at = to.map_or(pos2(420., 160.), |row| panel.input(row));
         panel.drag(2, at);
         panel.idle(pointer(at, false));
@@ -418,7 +398,7 @@ fn invalid_targets_and_interrupted_drags_do_not_write() {
     for reason in [
         "revision", "file", "project", "offline", "error", "gone", "focus", "escape", "missing",
     ] {
-        let mut panel = Panel::new(Surface::Mixer);
+        let mut panel = Panel::new();
         let to = panel.input(5);
         panel.drag(0, to);
         match reason {
@@ -456,19 +436,17 @@ fn invalid_targets_and_interrupted_drags_do_not_write() {
 }
 
 #[test]
-fn other_viewports_panels_and_copies_do_not_receive_a_drag() {
-    for scope in ["viewport", "surface", "copy"] {
-        let mut panel = Panel::new(Surface::Arrangement);
+fn other_viewports_and_copies_do_not_receive_a_drag() {
+    for scope in ["viewport", "copy"] {
+        let mut panel = Panel::new();
         let other = |panel: &mut Panel| match scope {
             "viewport" => panel.viewport = ViewportId::from_hash_of("detached"),
-            "surface" => panel.surface = Surface::Mixer,
             _ => panel.copy = 1,
         };
         other(&mut panel);
         let output = panel.idle(vec![]);
         panel.check_initial_routing(&output);
         panel.viewport = ViewportId::ROOT;
-        panel.surface = Surface::Arrangement;
         panel.copy = 0;
         panel.idle(vec![]);
         panel.drag(0, panel.input(5));

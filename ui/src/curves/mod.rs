@@ -64,7 +64,6 @@ pub(crate) struct Settings {
     tool: Tool,
     grid: GridOptions,
     overlay: bool,
-    arrangement: bool,
     piano: bool,
     width: f32,
     radius: f32,
@@ -87,7 +86,6 @@ impl Default for Settings {
             tool: Tool::Pencil,
             grid: Default::default(),
             overlay: false,
-            arrangement: false,
             piano: false,
             width: 2.,
             radius: 3.,
@@ -481,13 +479,27 @@ impl Studio {
     ) -> Option<Value> {
         let mut t = self.desktop.theme.for_panel(host);
         let zh = self.settings.zh;
-        let piano = host == Panel::Piano;
+        self.canvas.curve_ruler = None;
+        self.canvas.snap_mode = self.desktop.snap_mode;
+        let hints = &self.extensions.hints;
+        if host == Panel::Arrangement {
+            if self.offline.is_some() {
+                ui.disable();
+            }
+            return self.canvas.arrangement(
+                ui,
+                doc,
+                &self.state,
+                zh,
+                &t,
+                self.desktop.grid,
+                t.row,
+                &mut self.desktop.workspace.track_header_width,
+                hints,
+            );
+        }
         let enabled = !self.desktop.workspace.disabled.contains(&Panel::Curves);
-        let show = if piano {
-            &mut self.desktop.curves.piano
-        } else {
-            &mut self.desktop.curves.arrangement
-        };
+        let show = &mut self.desktop.curves.piano;
         let rect = ui.available_rect_before_wrap();
         let mut top = rect;
         let was_shown = *show;
@@ -501,66 +513,44 @@ impl Studio {
             ui.id().with("timeline"),
             Layout::top_down(Align::Min),
         );
-        self.canvas.curve_ruler = None;
-        self.canvas.snap_mode = self.desktop.snap_mode;
-        let hints = &self.extensions.hints;
-        let cmd = if piano {
-            let command = self.canvas.piano(
-                &mut main,
-                doc,
-                &self.state,
-                zh,
-                &mut t,
-                self.desktop.grid,
-                hints,
-            );
-            self.desktop.theme.base.canvas = t.canvas;
-            if self.desktop.piano_scale != self.canvas.piano_scale {
-                self.desktop
-                    .piano_scale
-                    .clone_from(&self.canvas.piano_scale);
-            }
-            self.canvas
-                .key_map
-                .show(ui, doc, zh, &mut self.desktop.piano_key_presets)
-                .or(command)
-        } else {
-            if self.offline.is_some() {
-                main.disable();
-            }
-            self.canvas.arrangement(
-                &mut main,
-                doc,
-                &self.state,
-                zh,
-                &t,
-                self.desktop.grid,
-                t.row,
-                &mut self.desktop.workspace.track_header_width,
-                enabled.then_some(&mut *show),
-                hints,
-            )
-        };
+        let command = self.canvas.piano(
+            &mut main,
+            doc,
+            &self.state,
+            zh,
+            &mut t,
+            self.desktop.grid,
+            hints,
+        );
+        self.desktop.theme.base.canvas = t.canvas;
+        if self.desktop.piano_scale != self.canvas.piano_scale {
+            self.desktop
+                .piano_scale
+                .clone_from(&self.canvas.piano_scale);
+        }
+        let cmd = self
+            .canvas
+            .key_map
+            .show(ui, doc, zh, &mut self.desktop.piano_key_presets)
+            .or(command);
         if !enabled {
             return cmd;
         }
-        if piano {
-            let right = self
-                .canvas
-                .curve_ruler
-                .map_or(rect.left() + 64., |r| r.left);
-            let button = Rect::from_min_max(
-                pos2((right - 63.).max(rect.left()), rect.top() + 1.),
-                pos2(right - 2., rect.top() + 21.),
-            );
-            ui.painter().rect_filled(button, 0, t.panel);
-            if ui
-                .put(button, Button::selectable(*show, tr(zh, "Curves")))
-                .on_hover_text(tr(zh, "Toggle curve lanes"))
-                .clicked()
-            {
-                *show = !*show;
-            }
+        let right = self
+            .canvas
+            .curve_ruler
+            .map_or(rect.left() + 64., |r| r.left);
+        let button = Rect::from_min_max(
+            pos2((right - 63.).max(rect.left()), rect.top() + 1.),
+            pos2(right - 2., rect.top() + 21.),
+        );
+        ui.painter().rect_filled(button, 0, t.panel);
+        if ui
+            .put(button, Button::selectable(*show, tr(zh, "Curves")))
+            .on_hover_text(tr(zh, "Toggle curve lanes"))
+            .clicked()
+        {
+            *show = !*show;
         }
         if *show != was_shown {
             self.curves.cancel();

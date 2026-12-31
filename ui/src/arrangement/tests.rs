@@ -102,7 +102,6 @@ struct Harness {
     desktop: crate::Desktop,
     canvas: Canvas,
     hints: Hints,
-    curve_lanes: bool,
     piano: bool,
     detached: bool,
     menu_open: bool,
@@ -174,7 +173,6 @@ impl Harness {
             desktop: Default::default(),
             canvas: Canvas::default(),
             hints: Hints::default(),
-            curve_lanes: false,
             piano,
             detached,
             menu_open: false,
@@ -251,7 +249,6 @@ impl Harness {
                     0.25,
                     60.,
                     &mut self.desktop.workspace.track_header_width,
-                    Some(&mut self.curve_lanes),
                     &self.hints,
                 )
             };

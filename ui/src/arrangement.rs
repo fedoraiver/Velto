@@ -20,7 +20,6 @@ use crate::{
     actions::Hints,
     cursor::{self, Kind},
     mouse::{self, Dispatch},
-    patchbay,
     theme::Theme,
     tr,
 };
@@ -385,23 +384,12 @@ impl Canvas {
         grid: f64,
         track_height: f32,
         header_width: &mut Option<f32>,
-        curve_lanes: Option<&mut bool>,
         hints: &Hints,
     ) -> Option<Value> {
         let pending = self.clip_drag.pending(ui.ctx(), doc, &mut self.tracks);
         let project = doc.project.as_ref()?;
-        let mut routes = patchbay::View::new(ui, doc, status, zh, patchbay::Surface::Arrangement);
-        // Reserve ports independently of the drag so the rail cannot jump underneath it.
-        let mut timeline = ui.available_rect_before_wrap();
+        let timeline = ui.available_rect_before_wrap();
         let automatic = header_divider::automatic(timeline.width());
-        let gutter =
-            if routes.active() && timeline.width() - automatic >= headers::PORTS_WIDTH + 24. {
-                let x = timeline.left();
-                timeline.min.x += headers::PORTS_WIDTH;
-                Some(x)
-            } else {
-                None
-            };
         let (left, preview) = header_divider::width(ui, timeline.width(), automatic, header_width);
         let top = timeline::arrangement_header(!project.sections.is_empty());
         let geometry = Geometry {
@@ -482,8 +470,7 @@ impl Canvas {
         if let Some(command) = headers::toolbar(ui, &t, &order, theme, zh, hints) {
             result = Some(command);
         }
-        if let Some(command) = headers::show(ui, &mut t, &order, displayed, theme, zh, &mut routes)
-        {
+        if let Some(command) = headers::show(ui, &mut t, &order, displayed, theme, zh) {
             self.clear_note_selection();
             result = Some(command);
         }
@@ -671,14 +658,6 @@ impl Canvas {
                             if menu_item(ui,zh,"Add track", hints.action(Action::AddTrack)) {
                                 result = Some(json!({"op":"edit_track","revision":doc.revision,"action":"add"}));
                             }
-                            ui.separator();
-                            if let Some(show) = curve_lanes
-                                && ui.checkbox(show, tr(zh, "Curves"))
-                                    .on_hover_text(tr(zh, "Toggle curve lanes")).changed()
-                            {
-                                ui.close();
-                            }
-                            routes.toolbar(ui);
                         }
                     }
                     if menu_item(ui,zh,"Fit timeline", hints.action(Action::Fit)) { crate::zoom::queue(ui.ctx(),"arrangement", crate::zoom::Command::Fit); }
@@ -694,9 +673,9 @@ impl Canvas {
             theme,
             zh,
         );
-        let route = headers::finish(ui, &t, &order, theme, routes, gutter);
+        header_divider::show(ui, &t, theme, zh);
         order.highlight(ui, &t, theme, zh);
-        drop_request.or(route).or(seek).or(result).or(follow_up)
+        drop_request.or(seek).or(result).or(follow_up)
     }
 }
 
@@ -783,7 +762,7 @@ fn displayed_hit<'a>(
         return Hit::None;
     };
     if pos.x < t.body.left() {
-        return if headers::over_button(t, t.y(index), track, pos) {
+        return if headers::over_button(t, t.y(index), pos) {
             Hit::Toggle(track)
         } else {
             Hit::Header(track)

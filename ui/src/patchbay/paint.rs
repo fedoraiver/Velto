@@ -1,18 +1,10 @@
 use super::*;
 
-fn wire(painter: &Painter, surface: Surface, mode: Mode, from: Pos2, to: Pos2, color: Color32) {
-    let [a, b] = match surface {
-        Surface::Arrangement => {
-            let mid = (from.x + to.x) * 0.5;
-            [pos2(mid, from.y), pos2(mid, to.y)]
-        }
-        Surface::Mixer => {
-            let lift = ((to.x - from.x).abs() * 0.12 + 9.)
-                .min(22.)
-                .min(painter.clip_rect().height() * 0.55);
-            [from - vec2(0., lift), to - vec2(0., lift)]
-        }
-    };
+fn wire(painter: &Painter, mode: Mode, from: Pos2, to: Pos2, color: Color32) {
+    let lift = ((to.x - from.x).abs() * 0.12 + 9.)
+        .min(22.)
+        .min(painter.clip_rect().height() * 0.55);
+    let [a, b] = [from - vec2(0., lift), to - vec2(0., lift)];
     let curve = epaint::CubicBezierShape::from_points_stroke(
         [from, a, b, to],
         false,
@@ -104,7 +96,7 @@ impl View<'_> {
         self.connections(ui.ctx(), mode, |id, from, to| {
             if let Some(at) = from.output {
                 let p = ui.painter_at(from.clip.union(to.clip));
-                wire(&p, self.surface, mode, at, to.input, self.color(id, accent));
+                wire(&p, mode, at, to.input, self.color(id, accent));
             }
         });
         if let Some(d) = drag
@@ -112,7 +104,7 @@ impl View<'_> {
             && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
         {
             let to = target.map_or(pointer, |id| self.ports[id].input);
-            wire(ui.painter(), self.surface, mode, from, to, accent);
+            wire(ui.painter(), mode, from, to, accent);
             if ui.input(|i| i.pointer.primary_down()) {
                 use crate::cursor::Kind;
                 let kind = if target.is_some() {

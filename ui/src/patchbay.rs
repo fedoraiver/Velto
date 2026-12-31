@@ -21,7 +21,6 @@ use velto_protocol::{Document, Status, Track};
 
 #[derive(Clone, Copy, Debug, Hash)]
 pub(crate) enum Surface {
-    Arrangement,
     Mixer,
 }
 
@@ -45,7 +44,6 @@ pub(crate) struct View<'a> {
     doc: &'a Document,
     status: &'a Status,
     zh: bool,
-    surface: Surface,
     owner: Id,
     project: Id,
     snapshot: Id,
@@ -72,14 +70,10 @@ impl<'a> View<'a> {
             doc,
             status,
             zh,
-            surface,
             owner,
             project: Id::new(("patchbay-routes", &doc.file, project.map(|p| &p.id))),
             snapshot,
-            mode: ui.data(|d| d.get_temp(owner)).or(match surface {
-                Surface::Arrangement => None,
-                Surface::Mixer => Some(Mode::Output),
-            }),
+            mode: Some(ui.data(|d| d.get_temp(owner)).unwrap_or(Mode::Output)),
             writable: ui.is_enabled() && project.is_some() && doc.error.is_none(),
             tracks: project
                 .into_iter()
@@ -96,7 +90,8 @@ impl<'a> View<'a> {
         view
     }
 
-    pub(crate) fn active(&self) -> bool {
+    #[cfg(test)]
+    fn active(&self) -> bool {
         self.mode.is_some()
     }
 
@@ -142,21 +137,10 @@ impl<'a> View<'a> {
         None
     }
 
-    pub(crate) fn toolbar(&mut self, ui: &mut Ui) {
+    #[cfg(test)]
+    fn toolbar(&mut self, ui: &mut Ui) {
         let previous = self.mode;
-        if matches!(self.surface, Surface::Arrangement) {
-            let mut enabled = self.active();
-            let button = ui.checkbox(&mut enabled, tr(self.zh, "Routing"))
-                .on_hover_text(tr(self.zh, "Show connections for the selected track. Drag an output to an input to change the route."));
-            if button.changed() {
-                self.mode = enabled.then_some(Mode::Output);
-                ui.close();
-            }
-            // The arrangement already hosts these options inside its context menu.
-            if let Some(mode) = self.mode {
-                self.mode_choices(ui, mode);
-            }
-        } else if let Some(mode) = self.mode {
+        if let Some(mode) = self.mode {
             let label = tr(self.zh, mode.label());
             let caption = if ui.available_width() < 120. {
                 "▼".to_owned()
@@ -179,6 +163,7 @@ impl<'a> View<'a> {
         }
     }
 
+    #[cfg(test)]
     fn mode_choices(&mut self, ui: &mut Ui, mode: Mode) {
         for &choice in Mode::ALL {
             if ui

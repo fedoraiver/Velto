@@ -103,7 +103,6 @@ fn ordinary_and_frozen_clips_show_quiet_passages_gaps_and_transients() {
                         0.25,
                         58.,
                         &mut None,
-                        None,
                         &Default::default(),
                     ),
                     None

@@ -539,7 +539,6 @@ fn arrangement_cursor_covers_empty_grid_and_releases_the_clip() {
                 0.25,
                 54.,
                 &mut None,
-                None,
                 &Hints::default(),
             );
         })

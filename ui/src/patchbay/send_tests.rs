@@ -70,11 +70,11 @@ impl Panel {
                     track: Some("room".into()),
                     ..Default::default()
                 };
-                let owner =
-                    ui.id()
-                        .with(("patchbay", ui.ctx().viewport_id(), Surface::Arrangement));
+                let owner = ui
+                    .id()
+                    .with(("patchbay", ui.ctx().viewport_id(), Surface::Mixer));
                 ui.data_mut(|d| d.insert_temp(owner, self.mode));
-                let mut view = View::new(ui, &self.doc, &status, false, Surface::Arrangement);
+                let mut view = View::new(ui, &self.doc, &status, false, Surface::Mixer);
                 for (i, track) in self.doc.project.as_ref().unwrap().tracks.iter().enumerate() {
                     let rect = Rect::from_min_size(pos2(40., 40. + i as f32 * 50.), vec2(42., 50.));
                     view.ports(ui, Some(track), rect);

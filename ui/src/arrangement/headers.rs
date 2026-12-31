@@ -6,8 +6,6 @@ use crate::{
     widgets::{Control, hint},
 };
 
-pub(super) const PORTS_WIDTH: f32 = 42.;
-
 pub(super) fn toolbar(
     ui: &mut Ui,
     t: &Timeline,
@@ -77,42 +75,6 @@ pub(super) fn toolbar(
     }
 }
 
-pub(super) fn finish(
-    ui: &mut Ui,
-    t: &Timeline,
-    order: &reorder::Rows<'_>,
-    theme: &Theme,
-    mut routes: patchbay::View<'_>,
-    gutter: Option<f32>,
-) -> Option<Value> {
-    let Some(x) = gutter else {
-        return routes.finish(ui);
-    };
-    let strip = Rect::from_min_max(pos2(x, t.view.top()), t.view.left_bottom());
-    let mut rail = crate::layout::child(
-        ui,
-        strip,
-        ui.id().with("routing-ports"),
-        Layout::top_down(Align::Min),
-    );
-    rail.painter().rect_filled(strip, 0, theme.panel);
-    rail.painter()
-        .vline(strip.right(), strip.y_range(), (1., theme.line));
-    let master = Rect::from_min_max(strip.min, pos2(strip.right(), t.body.top()));
-    routes.ports(&rail, None, master);
-    let clip = rail.clip_rect();
-    rail.set_clip_rect(clip.intersect(Rect::from_min_max(master.left_bottom(), strip.max)));
-    for (lane, track) in order.visible(t) {
-        // Retain the full row's center when a row is only partly visible.
-        let row = Rect::from_min_size(pos2(x, lane.top), vec2(strip.width(), t.row));
-        if t.row >= 38. && rail.clip_rect().contains(row.center()) {
-            routes.ports(&rail, Some(track), row);
-        }
-    }
-    rail.set_clip_rect(clip);
-    routes.finish(&rail)
-}
-
 fn toggles(t: &Timeline, top: f32) -> [Rect; 2] {
     let width = ((t.body.left() - t.view.left() - 14.) * 0.5).clamp(1., 26.);
     let height = (t.row * 0.42).clamp(16., 24.);
@@ -130,30 +92,12 @@ fn instrument(t: &Timeline, top: f32) -> Option<Rect> {
     (rect.width() >= 32.).then_some(rect)
 }
 
-fn title_and_output(t: &Timeline, top: f32, track: &Track) -> (Rect, Rect) {
-    let [mute, _] = toggles(t, top);
-    let mut title = Rect::from_min_max(
-        pos2(mute.left(), top + 1.),
-        pos2(t.body.left() - 4., mute.top()),
-    );
-    let width = if track.output.as_deref().is_none_or(|id| id == "@master") {
-        28.
-    } else {
-        (title.width() - 68.).clamp(28., 76.)
-    };
-    let size = vec2(width.min(title.width().max(0.)), title.height().min(22.));
-    let output = Rect::from_center_size(title.right_center() - vec2(size.x * 0.5, 0.), size);
-    title.max.x = (output.left() - 3.).max(title.left());
-    (title, output)
-}
-
-pub(super) fn over_button(t: &Timeline, top: f32, track: &Track, pos: Pos2) -> bool {
+pub(super) fn over_button(t: &Timeline, top: f32, pos: Pos2) -> bool {
     if t.row < 38. {
         return false;
     }
     toggles(t, top).iter().any(|r| r.contains(pos))
         || instrument(t, top).is_some_and(|r| r.contains(pos))
-        || title_and_output(t, top, track).1.contains(pos)
 }
 
 pub(super) fn show(
@@ -163,7 +107,6 @@ pub(super) fn show(
     status: &Status,
     theme: &Theme,
     zh: bool,
-    routes: &mut patchbay::View<'_>,
 ) -> Option<Value> {
     let doc = order.doc;
     let strip = Rect::from_min_max(pos2(t.view.left(), t.body.top()), t.body.left_bottom());
@@ -202,7 +145,7 @@ pub(super) fn show(
         if response.clicked()
             && !response
                 .interact_pointer_pos()
-                .is_some_and(|pos| over_button(t, y, track, pos))
+                .is_some_and(|pos| over_button(t, y, pos))
         {
             request = Some(json!({"op":"select","track":track.id}));
         }
@@ -230,18 +173,10 @@ pub(super) fn show(
             1,
             track_color(track),
         );
-        let (title, output) = title_and_output(t, y, track);
-        if output.is_positive() && output.intersects(strip) {
-            let mut selector = crate::layout::child(
-                &mut ui,
-                output,
-                id.with("output"),
-                Layout::top_down(Align::Min),
-            );
-            selector.spacing_mut().interact_size.y = output.height();
-            selector.spacing_mut().button_padding = vec2(2., 1.);
-            routes.selector(&mut selector, track, output.width());
-        }
+        let title = Rect::from_min_max(
+            pos2(mute.left(), y + 1.),
+            pos2(t.body.left() - 4., mute.top()),
+        );
         let mut unit = theme.font_id(TextRole::Unit);
         unit.size = unit.size.min(mute.height() - 3.);
         let edit = id.with(("rename", &doc.file, doc.revision));

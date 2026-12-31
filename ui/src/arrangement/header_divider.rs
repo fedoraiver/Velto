@@ -24,7 +24,6 @@ pub(super) fn width(
     saved: &mut Option<f32>,
 ) -> (f32, bool) {
     let id = id(ui);
-    // Keep the original automatic layout reachable even with the routing rail visible.
     let max = (available * 0.55)
         .min(480.)
         .max(automatic)
