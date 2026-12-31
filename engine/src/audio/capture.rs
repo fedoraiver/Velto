@@ -33,7 +33,7 @@ pub(crate) struct Capture {
     #[cfg(target_os = "macos")]
     access_checked: std::cell::Cell<std::time::Instant>,
     info: StreamInfo,
-    stats: Arc<Stats>,
+    pub(super) stats: Arc<Stats>,
     // The mixer uses the first feed. A worker can consume the same routed
     // input independently on the second feed, even with monitoring disabled.
     pub(crate) feeds: [Feed; 2],
@@ -41,7 +41,7 @@ pub(crate) struct Capture {
 
 pub(crate) struct Feed {
     writer: Input<Option<Subscription>>,
-    drops: Arc<AtomicU64>,
+    pub(super) drops: Arc<AtomicU64>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -376,10 +376,10 @@ impl Capture {
 }
 
 pub(crate) struct Monitor {
-    track: TrackId,
-    route: Option<usize>,
-    frames: HeapCons<Stereo>,
-    stats: Arc<Stats>,
+    pub(super) track: TrackId,
+    pub(super) route: Option<usize>,
+    pub(super) frames: HeapCons<Stereo>,
+    pub(super) stats: Arc<Stats>,
 }
 
 impl Monitor {

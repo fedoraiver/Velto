@@ -453,6 +453,7 @@ struct Plan {
 /// from the previous rendered frame without retaining or dropping the old graph.
 struct Device {
     route: (usize, Option<usize>),
+    realtime_export: realtime_export::Callback,
     plans: Output<Option<Plan>>,
     live: live::Voices,
     buffer: [Stereo; BLOCK],
@@ -482,6 +483,16 @@ impl Device {
         rate: f64,
     ) {
         for block in out.chunks_mut(BLOCK * channels) {
+            let monitor_changed = self.realtime_export.update(&mut self.live);
+            if !monitor_changed
+                && self
+                    .realtime_export
+                    .write(block, channels, rate, self.route, &mut self.live)
+            {
+                self.last = [0.; 2];
+                self.fade = 0.;
+                continue;
+            }
             let count = block.len() / channels;
             let release = (-6. * count as f32 / rate as f32).exp();
             self.peaks = self.peaks.map(|x| x * release);
@@ -499,7 +510,8 @@ impl Device {
                 self.from = self.last;
                 self.fade = if self.last == [0.; 2] { 0. } else { 1. };
             }
-            self.live.begin_block(&playback.graph, changed, rate);
+            self.live
+                .begin_block(&playback.graph, changed || monitor_changed, rate);
             if let Some(issued) = editor_events {
                 playback.drain.observe(
                     issued.load(Ordering::Acquire),
@@ -536,6 +548,7 @@ impl Device {
 
 pub struct Audio {
     _stream: Option<cpal::Stream>,
+    pub(crate) realtime_export: realtime_export::Port,
     plans: Input<Option<Plan>>,
     reports: Option<Output<Report>>,
     media_monitor: media::Monitor,
@@ -552,11 +565,13 @@ pub struct Audio {
 
 impl Audio {
     fn pair(rate: f64) -> (Self, Device) {
+        let (port, callback) = realtime_export::pair();
         let (plans, receiver) = TripleBuffer::default().split();
         let (monitor, subscriber) = TripleBuffer::default().split();
         let (live, voices) = live::queue(rate, subscriber);
         let audio = Self {
             _stream: None,
+            realtime_export: port,
             plans,
             reports: None,
             media_monitor: media::Monitor::default(),
@@ -572,6 +587,7 @@ impl Audio {
         };
         let device = Device {
             route: (0, Some(1)),
+            realtime_export: callback,
             plans: receiver,
             live: voices,
             buffer: [[0.; 2]; BLOCK],
@@ -737,6 +753,7 @@ impl Audio {
         });
         self.reports = Some(reader);
         self.active_bus_outputs = playback.graph.outputs.report(&state.devices.settings);
+        self.realtime_export.invalidate();
         self.plans.write(Some(Plan {
             playback,
             reports,
