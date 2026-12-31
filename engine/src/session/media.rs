@@ -71,6 +71,17 @@ impl Session {
         Ok(())
     }
 
+    pub(super) fn check_media_references(&mut self, id: Option<&str>) -> Outcome<Vec<Value>> {
+        let project = self
+            .doc
+            .project
+            .as_ref()
+            .ok_or_else(|| invalid("Fix the source before using this project."))?;
+        self.media_dirs
+            .check_references(&self.path, project, id)
+            .map_err(invalid)
+    }
+
     pub(super) fn prepare_media(
         &mut self,
         revision: u64,

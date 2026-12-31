@@ -1,6 +1,5 @@
 //! Local media references. Parsing project source never opens media files.
 use crate::model::Project;
-use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 pub(crate) mod access;
@@ -205,24 +204,4 @@ pub fn anchored(project: &Path, path: &str) -> Result<String, String> {
         .replace('\\', "/");
     validate_path(&name)?;
     Ok(name)
-}
-
-pub fn check(project: &Path, p: &Project, id: Option<&str>) -> Result<Vec<Value>, String> {
-    let mut items = Vec::new();
-    for source in &p.media {
-        if id.is_some_and(|id| id != source.id) {
-            continue;
-        }
-        let state = match resolve(project, &source.path).map(std::fs::metadata) {
-            Some(Ok(m)) if m.is_file() => "available",
-            Some(Ok(_)) => "not_file",
-            Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => "inaccessible",
-            _ => "missing",
-        };
-        items.push(json!({"id":source.id,"state":state}));
-    }
-    if id.is_some() && items.is_empty() {
-        return Err("Unknown media ID.".into());
-    }
-    Ok(items)
 }

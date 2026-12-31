@@ -1,4 +1,7 @@
 //! File authority comes only from startup, never from project text or clients.
+#[path = "browser.rs"]
+mod browser;
+
 use sha2::{Digest, Sha256};
 use std::{
     fs::{File, Metadata},
@@ -103,7 +106,10 @@ impl Prepared {
 }
 
 #[derive(Default)]
-pub(crate) struct Directories(Vec<PathBuf>);
+pub(crate) struct Directories {
+    roots: Vec<PathBuf>,
+    index: browser::Index,
+}
 
 fn denied() -> io::Error {
     io::Error::new(
@@ -238,26 +244,19 @@ impl Directories {
             }
             roots.push(root);
         }
-        Ok(Self(roots))
+        Ok(Self {
+            roots,
+            index: Default::default(),
+        })
     }
 
     fn checked(&self, path: &Path) -> io::Result<PathBuf> {
         let root = self
-            .0
+            .roots
             .iter()
             .find(|root| path.starts_with(root))
             .ok_or_else(denied)?;
-        let mut current = root.clone();
-        if !plain(&current)?.is_dir() || local(&current.canonicalize()?)? != *root {
-            return Err(denied());
-        }
-        for component in path.strip_prefix(root).map_err(|_| denied())?.components() {
-            if !matches!(component, Component::Normal(_)) {
-                return Err(denied());
-            }
-            current.push(component);
-            plain(&current)?;
-        }
+        let current = Self::check_components(root, path)?;
         if !plain(&current)?.is_file() {
             return Err(denied());
         }
@@ -268,7 +267,22 @@ impl Directories {
         Ok(canonical)
     }
 
-    pub(crate) fn checked_path(&self, project: &Path, name: &str) -> io::Result<PathBuf> {
+    fn check_components(root: &Path, path: &Path) -> io::Result<PathBuf> {
+        let mut current = root.to_owned();
+        if !plain(&current)?.is_dir() || local(&current.canonicalize()?)? != root {
+            return Err(denied());
+        }
+        for component in path.strip_prefix(root).map_err(|_| denied())?.components() {
+            if !matches!(component, Component::Normal(_)) {
+                return Err(denied());
+            }
+            current.push(component);
+            plain(&current)?;
+        }
+        Ok(current)
+    }
+
+    fn media_path(project: &Path, name: &str) -> io::Result<PathBuf> {
         super::validate_path(name).map_err(|_| denied())?;
         let path = local(&super::resolve(&local(project)?, name).ok_or_else(denied)?)?;
         if !path.extension().is_some_and(|ext| {
@@ -281,7 +295,11 @@ impl Directories {
                 "Choose a WAV or AIFF file.",
             ));
         }
-        self.checked(&path)
+        Ok(path)
+    }
+
+    pub(crate) fn checked_path(&self, project: &Path, name: &str) -> io::Result<PathBuf> {
+        self.checked(&Self::media_path(project, name)?)
     }
 
     pub(crate) fn read(
