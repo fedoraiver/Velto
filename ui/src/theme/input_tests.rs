@@ -22,6 +22,9 @@ impl Window {
         studio.settings.open = true;
         studio.settings.zh = zh;
         let mut window = Self { ctx, studio, size };
+        if size.x < 730. {
+            window.click("General");
+        }
         window.click("Appearance");
         window
     }

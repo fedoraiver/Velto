@@ -8,6 +8,7 @@ mod native;
 pub(crate) mod parameters;
 pub(crate) mod parts;
 pub(crate) mod placement;
+pub(crate) use placement::{format_priority, format_priority_changed};
 mod scan;
 use crate::tr;
 use egui::{Button, CollapsingHeader, TextEdit, Ui};

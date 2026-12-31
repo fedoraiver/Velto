@@ -1,5 +1,7 @@
+mod catalog;
 mod cleanup;
 mod history;
+mod navigation;
 
 pub(crate) use cleanup::SettingsCleanup;
 
@@ -159,16 +161,16 @@ const HISTORY_SETTINGS: usize = 12;
 const PAGES: &[(usize, &str)] = &[
     (0, "General"),
     (1, "Appearance"),
-    (KEYBOARD, "Input"),
-    (3, "Toolbar"),
-    (5, "Extensions"),
-    (MIDI_PORTS, "MIDI ports"),
+    (3, "Workspace and Toolbar"),
+    (AUDIO_DEVICES, "Audio devices"),
+    (MIDI_PORTS, "MIDI ports and Learn"),
     (7, "Plug-ins"),
+    (KEYBOARD, "Keyboard & Mouse"),
+    (5, "Extensions"),
+    (HISTORY_SETTINGS, "Backups and History"),
+    (11, "Project packages"),
     (9, "Sessions"),
     (10, "Collaboration"),
-    (HISTORY_SETTINGS, "History settings"),
-    (11, "Project packages"),
-    (AUDIO_DEVICES, "Audio devices"),
 ];
 
 #[derive(Default)]
@@ -191,6 +193,7 @@ pub struct Preferences {
     pub devices: crate::devices::Editor,
     pub learn: crate::midi_learn::Editor,
     page: usize,
+    navigation: navigation::State,
     pub layout_name: String,
     appearance: theme::Editor,
 }
@@ -238,7 +241,7 @@ fn settings_pages_keep_the_navigation_and_dragged_frame_in_place() {
     };
     let mut desktop = Desktop::default();
     let mut extensions = Extensions::default();
-    let screen = Rect::from_min_size(Pos2::ZERO, vec2(940., 690.));
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280., 820.));
     let mut frame = |page, events| {
         settings.page = page;
         let mut out = ctx.run_ui(
@@ -270,6 +273,7 @@ fn settings_pages_keep_the_navigation_and_dragged_frame_in_place() {
     frame(0, vec![]);
     let original = frame(0, vec![]);
     assert!(original.1.is_some() && screen.contains_rect(original.0));
+    assert_eq!(original.0.size(), vec2(960., 680.));
     for &(page, _) in PAGES {
         assert_eq!(frame(page, vec![]), original, "page {page}");
     }
@@ -340,7 +344,10 @@ pub(crate) fn click_input(ctx: &Context, label: &str, mut draw: impl FnMut(&mut 
 #[test]
 fn input_page_keeps_both_legacy_destinations_and_midi_learn_navigation() {
     assert_eq!(
-        PAGES.iter().filter(|(_, label)| *label == "Input").count(),
+        PAGES
+            .iter()
+            .filter(|(_, label)| *label == "Keyboard & Mouse")
+            .count(),
         1
     );
     assert!(!PAGES.iter().any(|(page, _)| *page == MOUSE));
@@ -374,51 +381,6 @@ fn input_page_keeps_both_legacy_destinations_and_midi_learn_navigation() {
 }
 
 impl Preferences {
-    fn input(
-        &mut self,
-        ui: &mut Ui,
-        d: &mut Desktop,
-        extensions: &mut Extensions,
-        project: Option<&velto_protocol::Project>,
-    ) {
-        let zh = self.zh;
-        let t = |s: &str| tr(zh, s);
-        self.keyboard
-            .draw_presets(ui, d, zh, extensions, self.page == MOUSE);
-        ui.horizontal_wrapped(|ui| {
-            for (page, label) in [(KEYBOARD, "Keyboard & Layers"), (MOUSE, "Mouse")] {
-                if ui
-                    .selectable_value(&mut self.page, page, t(label))
-                    .changed()
-                {
-                    self.keyboard.cancel();
-                }
-            }
-            if ui.button(t("MIDI Learn")).clicked() {
-                self.keyboard.cancel();
-                self.page = MIDI_PORTS;
-            }
-        });
-        ui.separator();
-        match self.page {
-            KEYBOARD => {
-                self.keyboard.destinations = self.ports.choices(project, zh);
-                self.keyboard.draw(ui, d, zh, extensions);
-            }
-            MOUSE => {
-                ui.checkbox(&mut d.gestures.reverse_zoom, t("Reverse wheel zoom"));
-                ui.checkbox(&mut d.gestures.audition_edits, t("Audition note edits"));
-                ui.checkbox(&mut d.gestures.right_erase, t("Right-click erases"));
-                ui.checkbox(&mut d.gestures.shift_bypass_snap, t("Shift bypasses snap"));
-                ui.add(Slider::new(&mut d.sensitivity, 0.1..=4.).text(t("Drag sensitivity")));
-                d.gestures.drag_controls(ui, zh);
-                crate::zoom_bindings::editor(ui, d, zh);
-                self.keyboard.draw_mouse(ui, d, zh, extensions);
-            }
-            _ => {}
-        }
-    }
-
     pub fn load_backups(&mut self, policy: BackupSettings) {
         if self.backups != policy {
             self.backups = policy;
@@ -430,13 +392,28 @@ impl Preferences {
         let zh = self.zh;
         let t = |s: &str| tr(zh, s);
         let policy = &mut self.pending_backups;
-        ui.checkbox(&mut policy.enabled, t("Automatic backups"));
-        ui.horizontal_wrapped(|ui| {
-            ui.label(t("Interval (seconds)"));
-            ui.add(DragValue::new(&mut policy.interval_seconds).range(1..=86400));
-            ui.label(t("Copies per project"));
-            ui.add(DragValue::new(&mut policy.keep).range(1..=100));
-        });
+        catalog::switch(
+            ui,
+            &mut policy.enabled,
+            &t("Automatic backups"),
+            &t("Keep recovery copies of each project."),
+        );
+        ui.separator();
+        catalog::number(
+            ui,
+            &mut policy.interval_seconds,
+            &t("Interval (seconds)"),
+            &t("Time between automatic backups."),
+            1..=86400,
+        );
+        ui.separator();
+        catalog::number(
+            ui,
+            &mut policy.keep,
+            &t("Copies per project"),
+            &t("Maximum number of automatic backups to keep."),
+            1..=100,
+        );
         if let Some(error) = &self.backup_error {
             ui.colored_label(ui.visuals().warn_fg_color, error);
         }
@@ -530,17 +507,15 @@ impl Preferences {
         document: Option<&velto_protocol::Document>,
         connected: bool,
     ) -> Option<Value> {
-        let project = document.and_then(|d| d.project.as_ref());
         let mut open = self.open;
-        let zh = self.zh;
-        let t = |s: &str| tr(zh, s);
         let mut request = None;
         let bounds = ctx.content_rect();
-        let available = (bounds.size() - vec2(36., 76.))
+        let available = (bounds.size() - vec2(24., 24.))
             .max(vec2(200., 140.))
             .min(bounds.size());
-        let initial = Rect::from_center_size(bounds.center(), vec2(610., 600.).min(available));
-        let window = egui::Window::new(t("Settings"))
+        let initial = Rect::from_center_size(bounds.center(), vec2(960., 680.).min(available));
+        self.expand_for_search(ctx);
+        let window = egui::Window::new(tr(self.zh, "Settings"))
             .id(Id::new("preferences"))
             .default_rect(initial)
             .min_size(vec2(420., 280.).min(available))
@@ -548,111 +523,13 @@ impl Preferences {
             .constrain_to(bounds);
         let frame = Frame::window(&ctx.global_style());
         crate::detached::show_window(ctx, window, frame, &mut open, |ui| {
-            // Navigation is part of the window, independent of each page's
-            // scroll position and minimum content width.
-            ui.horizontal_wrapped(|ui| {
-                for &(i, name) in PAGES {
-                    let selected = self.page == i || (self.page == MOUSE && i == KEYBOARD);
-                    let label = t(name);
-                    let tab = crate::widgets::Control::new(&d.theme, &label)
-                        .id(ui.id().with(("settings-page", i)))
-                        .selected(selected)
-                        .quiet();
-                    if ui.add(tab).clicked() && !selected {
-                        self.page = i;
-                        self.keyboard.cancel();
-                        self.learn.cancel();
-                    }
-                }
-            });
-            ui.separator();
-            ScrollArea::both().id_salt(("settings-content", self.page))
-                    .auto_shrink([false, false])
-                    .min_scrolled_height(0.)
-                    .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                match self.page {
-                    0=>{
-                        ui.horizontal(|ui|{
-                            ui.label(t("Language"));
-                            for (select,name) in [(false,"English".to_string()),(true,tr(true,"Simplified Chinese"))]{
-                                if ui.selectable_label(select==zh,name).clicked() && select!=zh {
-                                    request=Some(json!({"op":"set_settings","language":if select{"zh"}else{"en"}}));
-                                }
-                            }
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(t("Notification duration (seconds)"));
-                            if ui.add(DragValue::new(&mut d.notification_seconds)
-                                .speed(0.1)
-                                .fixed_decimals(1)
-                                .range(NOTIFICATION_SECONDS)).changed() {
-                                d.notification_seconds = notification_duration(d.notification_seconds);
-                            }
-                            ui.weak(t("Set to 0 to hide message bubbles."));
-                        });
-                        ui.separator();
-                        ui.label(t("Local settings file"));
-                        ui.monospace(crate::widgets::display_path(&self.file));
-                        if ui.button(t("Copy path")).clicked(){ui.ctx().copy_text(self.file.clone());}
-                        if let Some(e)=&self.error{ui.colored_label(d.theme.warning,e);}
-                        ui.separator();
-                        if let Some(cmd) = self.backup_controls(ui) {request = Some(cmd);}
-                        ui.separator();
-                        ui.label(t("Drag a tab to dock it. Double-click to detach. Close its window to dock again."));
-                        ui.label(t("Preferences save automatically. Commit project edits explicitly."));
-                        if ui.button(t("Reset workspace")).clicked(){d.workspace=Workspace::default();}
-                    }
-                    1=>{
-                        ui.collapsing(t("Piano roll scale"), |ui| d.piano_scale.editor(ui,zh));
-                        d.titlebar.ui(ui,zh);
-                        self.appearance.draw(ui,&mut d.theme,&d.panels,zh);
-                    }
-                    KEYBOARD | MOUSE => self.input(ui, d, extensions, project),
-                    HISTORY_SETTINGS => self.history_controls(ui, &mut d.history),
-                    5=>request=extensions.settings(ui,d,zh),
-                    MIDI_PORTS | AUDIO_DEVICES if !connected => {
-                        ui.label(t("Reconnect to the engine to use device controls."));
-                    }
-                    MIDI_PORTS=>{
-                        self.learn.draw(ui,d,extensions,project,&self.ports,zh);
-                        ui.separator();
-                        self.ports.picker(ui,project,zh);
-                    }
-                    10=>{if let Some(doc)=document.filter(|_|connected){request=self.collaboration.show_with_status(ui,doc,zh,state);}}
-                    11=>{request=self.packages.show(ui,document,zh);}
-                    9=>{if let Some(doc)=document{request=self.sessions.show(ui,doc,zh);}}
-                    7=>{
-                        ui.checkbox(&mut d.auto_start_plugins,t("Automatically start plug-ins after adding or replacing them"));
-                        ui.add_enabled_ui(d.auto_start_plugins,|ui|{
-                            ui.checkbox(&mut d.auto_open_plugin_editors,t("Automatically open the editor after adding or replacing a plug-in"));
-                        });
-                        ui.separator();
-                        self.plugins.product_settings(ui,d,zh);
-                        request=self.plugins.draw(ui,zh);
-                    }
-                    AUDIO_DEVICES=>request=self.devices.draw(ui,state,project,zh),
-                    3=>{
-                        if ui.button(t("Reset toolbar")).clicked(){d.toolbar=actions::toolbar();}
-                        for (i,a) in d.toolbar.clone().into_iter().enumerate(){
-                            ui.horizontal(|ui|{
-                                if ui.add_enabled(i>0,Button::new("↑")).clicked(){d.toolbar.swap(i,i-1);}
-                                if ui.add_enabled(i+1<d.toolbar.len(),Button::new("↓")).clicked(){d.toolbar.swap(i,i+1);}
-                                if ui.small_button("×").clicked(){d.toolbar.remove(i);}
-                                ui.label(t(a.name()));
-                            });
-                        }
-                        ui.separator();
-                        ui.horizontal_wrapped(|ui|{
-                            for &(a,name,_) in actions::CATALOG{if !d.toolbar.contains(&a)&&ui.button(format!("+ {}",t(name))).clicked(){d.toolbar.push(a);}}
-                        });
-                    }
-                    _ => self.page = 0,
-                }
-            });
+            request = self.contents(ui, d, extensions, state, document, connected);
         });
         self.open = open;
-        if !open {
+        if open {
+            self.confirm_reset(ctx, d);
+        } else {
+            self.navigation = Default::default();
             self.history = None;
             self.keyboard.cancel();
             self.learn.cancel();

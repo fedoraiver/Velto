@@ -154,6 +154,7 @@ impl Studio {
             return;
         }
         match action {
+            SearchSettings => self.settings.focus_search(),
             Deselect => self.canvas.deselect(panel),
             ToggleDraw => {
                 self.canvas.tool = if self.canvas.tool == Tool::Draw {

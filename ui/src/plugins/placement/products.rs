@@ -11,6 +11,11 @@ mod editor;
 #[cfg(test)]
 mod tests;
 pub(in crate::plugins) use editor::settings;
+pub(crate) use editor::format_priority;
+
+pub(crate) fn format_priority_changed(desktop: &crate::Desktop) -> bool {
+    format_order(desktop) != PRIORITY
+}
 
 pub(super) const PRIORITY: [PluginFormat; 3] =
     [PluginFormat::Vst3, PluginFormat::Clap, PluginFormat::Vst2];

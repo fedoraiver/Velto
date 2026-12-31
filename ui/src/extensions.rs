@@ -168,30 +168,37 @@ impl Extensions {
         }
     }
 
-    fn bindings(&self, d: &Desktop, context: &Value, group: &Keymap) -> Keymap {
+    pub(crate) fn default_shortcuts(&self, d: &Desktop) -> Keymap {
         let mut bindings = Vec::new();
-        if std::ptr::eq(group, &d.keys) {
-            for a in self.registry.iter().filter(|a| installed(a)) {
-                let command = text(a, "id");
-                if text(a, "shortcut").is_empty()
-                    || a.get("when").is_some_and(|v| !v.is_string())
-                    || !d
-                        .placements
-                        .get(command)
-                        .cloned()
-                        .unwrap_or_default()
-                        .use_default_shortcut
-                {
-                    continue;
-                }
-                bindings.push(Binding {
-                    command: command.into(),
-                    key: text(a, "shortcut").into(),
-                    when: text(a, "when").into(),
-                    ..Default::default()
-                });
+        for a in self.registry.iter().filter(|a| installed(a)) {
+            let command = text(a, "id");
+            if text(a, "shortcut").is_empty()
+                || a.get("when").is_some_and(|v| !v.is_string())
+                || !d
+                    .placements
+                    .get(command)
+                    .cloned()
+                    .unwrap_or_default()
+                    .use_default_shortcut
+            {
+                continue;
             }
+            bindings.push(Binding {
+                command: command.into(),
+                key: text(a, "shortcut").into(),
+                when: text(a, "when").into(),
+                ..Default::default()
+            });
         }
+        bindings
+    }
+
+    fn bindings(&self, d: &Desktop, context: &Value, group: &Keymap) -> Keymap {
+        let mut bindings = if std::ptr::eq(group, &d.keys) {
+            self.default_shortcuts(d)
+        } else {
+            Vec::new()
+        };
         bindings.extend(
             group
                 .iter()

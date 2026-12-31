@@ -90,6 +90,25 @@ impl Theme {
 }
 
 impl Editor {
+    const SECTIONS: [(Section, &'static str); 10] = [
+                (Section::Palette, "Palette"),
+                (Section::Source, "Source syntax"),
+                (Section::Type, "Type"),
+                (Section::Geometry, "Sizing"),
+                (Section::Canvas, "Canvas"),
+                (Section::Cursors, "Cursors"),
+                (Section::States, "States"),
+                (Section::Components, "Components"),
+                (Section::Panels, "Panels"),
+                (Section::Json, "JSON"),
+            ];
+
+    pub(crate) fn select_section(&mut self, label: &str) {
+        if let Some((section, _)) = Self::SECTIONS.into_iter().find(|(_, name)| *name == label) {
+            self.section = section;
+        }
+    }
+
     pub fn draw(&mut self, ui: &mut Ui, appearance: &mut Appearance, library: &Library, zh: bool) {
         let t = |s| tr(zh, s);
         let panel = self
@@ -117,18 +136,7 @@ impl Editor {
             preview_strip(ui, &preview, zh, title);
         }
         ui.horizontal_wrapped(|ui| {
-            for (id, name) in [
-                (Section::Palette, "Palette"),
-                (Section::Source, "Source syntax"),
-                (Section::Type, "Type"),
-                (Section::Geometry, "Sizing"),
-                (Section::Canvas, "Canvas"),
-                (Section::Cursors, "Cursors"),
-                (Section::States, "States"),
-                (Section::Components, "Components"),
-                (Section::Panels, "Panels"),
-                (Section::Json, "JSON"),
-            ] {
+            for (id, name) in Self::SECTIONS {
                 ui.selectable_value(&mut self.section, id, t(name));
             }
         });

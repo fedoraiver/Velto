@@ -180,6 +180,22 @@ pub(crate) struct Collaboration {
 }
 
 impl Collaboration {
+    pub(crate) fn select_section(&mut self, id: &str) {
+        let tab = match id {
+            "proposals" => Tab::Proposals,
+            "draft" => Tab::Draft,
+            "transactions" => Tab::History,
+            "commits" => Tab::Snapshots,
+            "undo_change" => Tab::Changes,
+            "session_mode" => Tab::Mode,
+            _ => return,
+        };
+        if self.tab != tab {
+            self.tab = tab;
+            self.invalidate();
+        }
+    }
+
     fn invalidate(&mut self) {
         self.reviewing = None;
         self.draft = None;

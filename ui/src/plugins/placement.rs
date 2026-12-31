@@ -2,6 +2,7 @@
 //! Display names, track sounds and browser drag labels never identify a processor.
 mod picker;
 mod products;
+pub(crate) use products::{format_priority, format_priority_changed};
 #[cfg(test)]
 mod tests;
 

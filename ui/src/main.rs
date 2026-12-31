@@ -102,6 +102,8 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/wrapper-controls.zh-CN.json"),
             include_str!("../../assets/locales/titlebar.zh-CN.json"),
             include_str!("../../assets/locales/draft-close.zh-CN.json"),
+            include_str!("../../assets/locales/settings-search.zh-CN.json"),
+            include_str!("../../assets/locales/settings-navigation.zh-CN.json"),
             include_str!("../../assets/locales/draft-recovery.zh-CN.json"),
             include_str!("../../assets/locales/hover.zh-CN.json"),
             include_str!("../../assets/locales/wrapper-frame.zh-CN.json"),
@@ -128,11 +130,18 @@ fn tr(zh: bool, key: &str) -> String {
         }
         table
     });
-    if zh && let Some(s) = ZH.get(key) {
-        s.clone()
-    } else {
-        key.to_owned()
+    if !zh {
+        return key.to_owned();
     }
+    if let Some(s) = ZH.get(key) {
+        return s.clone();
+    }
+    if let Some((action, reason)) = key.strip_suffix('.').and_then(|k| k.split_once(": "))
+        && action.starts_with("VST3 editor ")
+        && let (Some(label), Some(detail)) = (ZH.get(action), ZH.get(reason)) {
+        return format!("{label}，{detail}。");
+    }
+    key.to_owned()
 }
 
 fn style(ctx: &Context) {

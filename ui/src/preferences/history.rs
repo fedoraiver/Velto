@@ -44,6 +44,18 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub(super) fn retention_changed(&self) -> bool {
+        self != &Self {
+            storage: self.storage,
+            directory: self.directory.clone(),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn storage_changed(&self) -> bool {
+        self.storage != Storage::Local || self.directory.is_some()
+    }
+
     pub(super) fn validate(&self) -> Result<(), &'static str> {
         match &self.directory {
             None if self.storage != Storage::Custom => Ok(()),

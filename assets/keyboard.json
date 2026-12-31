@@ -343,6 +343,12 @@
       "when": "panel == curves && hasProject"
     },
     {
+      "id": "velto.search_settings",
+      "key": "ctrl+shift+f",
+      "command": "velto.search_settings",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
       "id": "velto.settings",
       "key": "ctrl+comma",
       "command": "velto.settings",

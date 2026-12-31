@@ -13,7 +13,7 @@ fn order_label(order: [PluginFormat; 3]) -> String {
         .to_ascii_uppercase()
 }
 
-fn format_priority(ui: &mut Ui, desktop: &mut crate::Desktop, zh: bool) {
+pub(crate) fn format_priority(ui: &mut Ui, desktop: &mut crate::Desktop, zh: bool) {
     let current = format_order(desktop);
     ui.horizontal_wrapped(|ui| {
         let name = ui.label(tr(zh, "Format priority"));

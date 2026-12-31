@@ -96,6 +96,7 @@ pub struct Editor {
     selected: Option<usize>,
     edit: Option<Edit>,
     search: String,
+    reveal_search: bool,
     json: Option<String>,
     message: String,
     pressed: HashSet<Key>,
@@ -109,6 +110,11 @@ struct Edit {
 }
 
 impl Editor {
+    pub(crate) fn search_command(&mut self, id: &str) {
+        self.search = id.to_owned();
+        self.reveal_search = true;
+    }
+
     pub fn cancel(&mut self) {
         if let Some(edit) = &mut self.edit {
             edit.recording = None;
@@ -260,11 +266,15 @@ impl Editor {
             if ui.button(t("Add binding")).clicked() {
                 self.edit = Some(Edit::new(bindings, "", None));
             }
-            ui.add(
+            let search = ui.add(
                 TextEdit::singleline(&mut self.search)
                     .desired_width(150.)
                     .hint_text(t("Find an action")),
             );
+            if std::mem::take(&mut self.reveal_search) {
+                search.scroll_to_me(Some(egui::Align::Center));
+                search.request_focus();
+            }
             ui.collapsing(t("Context keys"), |ui| {
                 ui.monospace(conditions::KEYS.join(", "));
             });

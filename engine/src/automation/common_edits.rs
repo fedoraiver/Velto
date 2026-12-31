@@ -43,6 +43,8 @@ pub(super) fn descriptors() -> impl Iterator<Item = Value> {
             Action::OctaveUp | Action::OctaveDown => "Shift selected notes or MIDI clips by 12 semitones in one undo step.",
             Action::ToggleMute | Action::ToggleSolo => "Invert each selected track's switch in one undo step.",
             Action::Deselect => "Clear the note or time selection and release the focused clip in Arrangement.",
+            Action::CloseLastFloatingWindow => "Close the most recently focused floating window on the active desktop, subject to the same cancellation and draft protections as its close button.",
+            Action::SearchSettings => "Open Settings and focus search without changing preferences or applying device choices.",
             Action::Fit => "Fit all content in the focused view. Zooming out further remains available.",
             Action::ZoomIn | Action::ZoomOut | Action::ZoomInX | Action::ZoomOutX
             | Action::ZoomInY | Action::ZoomOutY | Action::ZoomInBoth | Action::ZoomOutBoth =>

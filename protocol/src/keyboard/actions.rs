@@ -84,6 +84,7 @@ pub enum Action {
     CurveDetach,
     Resources,
     Settings,
+    SearchSettings,
     ToggleArrangement,
     TogglePiano,
     ToggleMixer,
@@ -129,6 +130,7 @@ pub const WORKSPACE_ACTIONS: &[Action] = &[
     ZoomResetX,
     ZoomResetY,
     ZoomSelection,
+    SearchSettings,
     WrapperParameters,
     WrapperNative,
     WrapperStandalone,
@@ -226,6 +228,7 @@ pub const CATALOG: &[(Action, &str, &str)] = &[
     (CurveDetach, "Make independent", "curve.detach"),
     (Resources, "Resource Manager", "velto.resources"),
     (Settings, "Settings", "velto.settings"),
+    (SearchSettings, "Search settings", "velto.search_settings"),
     (
         ToggleArrangement,
         "Toggle arrangement",

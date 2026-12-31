@@ -111,6 +111,7 @@ fn automatic_backup_settings_submit_only_the_local_policy() {
     };
     let ctx = Context::default();
     studio.settings.open = true;
+    assert!(click(&ctx, &mut studio, 0, "Backups and History").is_none());
     assert!(click(&ctx, &mut studio, 0, "Automatic backups").is_none());
     assert_eq!(
         click(&ctx, &mut studio, 0, "Apply backup settings"),
