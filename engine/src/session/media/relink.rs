@@ -1,0 +1,459 @@
+//! One explicit search per session. A successful poll returns opaque candidate
+//! numbers. Apply never takes file names, hashes or grants from that reply.
+use crate::{
+    edit,
+    media::access::relink::{Candidate, Progress, Report, Wanted},
+    package::{self, links::Manifest},
+    session::{Outcome, Session, collect::links, invalid, io_error},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::{Path, PathBuf},
+    sync::{Arc, Weak, atomic::Ordering},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+#[path = "relink/publication.rs"]
+mod publication;
+#[cfg(test)]
+#[path = "relink/tests.rs"]
+mod tests;
+
+const MAX_REFERENCES: usize = 128;
+const LIFETIME: Duration = Duration::from_secs(120);
+
+fn stale() -> (&'static str, String) {
+    (
+        "conflict",
+        "Media or search inputs changed. Preview the missing references again.".into(),
+    )
+}
+
+fn denied() -> (&'static str, String) {
+    (
+        "denied",
+        "Choose an authorized local media directory without links or traversal.".into(),
+    )
+}
+
+#[derive(PartialEq)]
+struct Row {
+    id: String,
+    path: String,
+    wanted: Wanted,
+    blocked: Option<&'static str>,
+    link_present: Option<bool>,
+    uses: usize,
+}
+
+impl Row {
+    fn accepts(&self, file: &Candidate) -> bool {
+        self.blocked.is_none() && self.wanted.accepts(file)
+    }
+}
+
+#[derive(PartialEq)]
+struct Inputs {
+    project: PathBuf,
+    revision: u64,
+    bom: bool,
+    resources: Option<[u8; 32]>,
+    links: Option<Manifest>,
+    descriptor: Option<Vec<u8>>,
+    rows: Vec<Row>,
+}
+
+struct Preview {
+    id: String,
+    owner: Option<u64>,
+    actor: String,
+    expires: Instant,
+    directory: PathBuf,
+    inputs: Inputs,
+    progress: Arc<Progress>,
+    worker: Option<JoinHandle<io::Result<Report>>>,
+    report: Option<Report>,
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        self.progress.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+#[derive(Default)]
+pub(in crate::session) struct RelinkState {
+    preview: Option<Preview>,
+    worker: Weak<Progress>,
+    history: BTreeMap<u64, publication::Repair>,
+}
+
+impl RelinkState {
+    pub(in crate::session) fn disconnect(&mut self, connection: u64) {
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.owner == Some(connection))
+        {
+            self.invalidate();
+        }
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.preview = None;
+    }
+}
+
+impl Preview {
+    fn reply(&self) -> Value {
+        let mut result = json!({
+            "revision":self.inputs.revision, "preview_id":self.id,
+            "visited":self.progress.visited.load(Ordering::Relaxed),
+            "verified":self.progress.verified.load(Ordering::Relaxed),
+            "state":"searching",
+        });
+        let Some(report) = &self.report else {
+            return result;
+        };
+        let mut candidates = BTreeMap::new();
+        let mut items = Vec::new();
+        for row in &self.inputs.rows {
+            let mut matches = Vec::new();
+            for (i, file) in report.files.iter().enumerate() {
+                if row.accepts(file) {
+                    let number = (i + 1) as u32;
+                    matches.push(number);
+                    candidates.entry(number).or_insert_with(|| {
+                        json!({"path":file.path,"bytes":file.bytes,"fingerprint":file.fingerprint})
+                    });
+                }
+            }
+            let state = row.blocked.unwrap_or(match matches.len() {
+                0 if report.conflicts.contains(&row.wanted.name) => "content_conflict",
+                0 => "unmatched",
+                1 if row.wanted.fingerprint.is_some() => "verified",
+                1 => "name_only",
+                _ => "ambiguous",
+            });
+            items.push(json!({
+                "id":row.id, "path":row.path, "uses":row.uses, "state":state,
+                "candidates":matches, "linked":row.link_present.is_some(),
+            }));
+        }
+        result["state"] = json!("ready");
+        result["limited"] = json!(report.limited);
+        result["skipped"] = json!(report.skipped);
+        result["items"] = json!(items);
+        result["candidates"] = json!(candidates);
+        result
+    }
+}
+
+impl Session {
+    fn relink_inputs(&mut self, revision: u64) -> Outcome<Inputs> {
+        self.check(revision)?;
+        let bom = self.collection_source()?;
+        if let Some(workspace) = &self.workspace {
+            workspace.verify_original().map_err(|_| stale())?;
+        }
+        if self.project()?.media.len() > package::MAX_MEDIA {
+            return Err(invalid("Check at most 4096 project media references."));
+        }
+        let states = self.check_media_references(None)?;
+        let pool = self.resource_pool()?;
+        pool.verify_dependencies().map_err(io_error)?;
+        let links = Manifest::load(self, &pool).map_err(io_error)?;
+        let descriptor = links
+            .as_ref()
+            .map(|_| publication::descriptor(&self.path.with_file_name(package::LINKS)))
+            .transpose()?;
+        if let Some(bytes) = &descriptor
+            && serde_json::from_slice::<Manifest>(bytes).ok().as_ref() != links.as_ref()
+        {
+            return Err(stale());
+        }
+        let project = self.project()?;
+        let mut pins = BTreeMap::new();
+        let mut blocked = BTreeSet::new();
+        let mut uses = BTreeMap::new();
+        for region in project
+            .tracks
+            .iter()
+            .flat_map(|t| t.all_clips())
+            .filter_map(|clip| clip.media.as_ref())
+        {
+            *uses.entry(&region.source).or_insert(0usize) += 1;
+            if region.edits.ara.is_some() {
+                blocked.insert(&region.source);
+            }
+        }
+        for item in &project.media {
+            if let Some(loaded) = self.media.loaded(&item.id)
+                && loaded.matches(item)
+                && pins
+                    .insert(&item.path, &loaded.fingerprint)
+                    .is_some_and(|pin| pin != &loaded.fingerprint)
+            {
+                return Err(stale());
+            }
+        }
+        let protected_links: BTreeSet<_> = project
+            .media
+            .iter()
+            .filter(|item| blocked.contains(&item.id))
+            .map(|item| &item.path)
+            .collect();
+        let mut rows = Vec::new();
+        for (source, status) in project.media.iter().zip(&states) {
+            if status["state"] != "missing" {
+                continue;
+            }
+            if rows.len() == MAX_REFERENCES {
+                return Err(invalid(
+                    "Locate at most 128 missing media references at once.",
+                ));
+            }
+            let path = &source.path;
+            let mut pin = pins.get(path).map(|s| s.to_string());
+            let mut reason = blocked.contains(&source.id).then_some("ara_bound");
+            let link = links.as_ref().and_then(|index| index.get(path));
+            let mut original_only = None;
+            let mut link_present = None;
+            if let Some(file) = link {
+                if protected_links.contains(path) {
+                    reason = Some("ara_bound");
+                }
+                if pin.as_ref().is_some_and(|p| p != &file.fingerprint) {
+                    return Err(stale());
+                }
+                pin = Some(file.fingerprint.clone());
+                let destination = links::destination_link(&self.path, file).map_err(io_error)?;
+                let present = links::matches_link(&destination, file).map_err(io_error)?;
+                link_present = Some(present);
+                // A missing transient link is not evidence that its original
+                // moved. Keep an accessible original at its verified location.
+                match self.media_dirs.checked_path(&self.path, &file.source) {
+                    Ok(original) => {
+                        original_only = Some(links::absolute_name(&original).map_err(io_error)?);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
+                    Err(_) => reason = Some("inaccessible"),
+                }
+            } else if self.workspace.is_some() || package::freeze_path(path) {
+                reason = Some("embedded");
+            }
+            rows.push(Row {
+                id: source.id.clone(),
+                path: path.clone(),
+                wanted: Wanted {
+                    name: link
+                        .map_or(path.as_str(), |file| &file.source)
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap_or_default()
+                        .into(),
+                    fingerprint: pin,
+                    bytes: link.map(|f| f.bytes),
+                    original_only,
+                },
+                blocked: reason,
+                link_present,
+                uses: uses.get(&source.id).copied().unwrap_or_default(),
+            });
+        }
+        Ok(Inputs {
+            project: self.path.clone(),
+            revision,
+            bom,
+            resources: pool.manifest_stamp(),
+            links,
+            descriptor,
+            rows,
+        })
+    }
+
+    pub(in crate::session) fn preview_media_relink(
+        &mut self,
+        revision: u64,
+        directory: &str,
+    ) -> Outcome<Value> {
+        self.check(revision)?;
+        if self.media_relink.preview.as_ref().is_some_and(|p| {
+            p.expires > Instant::now()
+                && p.inputs.revision == revision
+                && p.inputs.project == self.path
+                && (p.owner != self.connection || p.actor != self.actor_id)
+        }) {
+            return Err(("busy", "A media search is already open.".into()));
+        }
+        self.media_relink.invalidate();
+        if self.media_relink.worker.upgrade().is_some() {
+            return Err(("busy", "The previous media search is stopping.".into()));
+        }
+        let directory = Path::new(directory);
+        #[cfg(windows)]
+        if directory.components().any(|part| {
+            matches!(part, std::path::Component::Normal(s) if crate::session::backups::windows_alias(s))
+        }) {
+            return Err(denied());
+        }
+        let (grants, directory) = self
+            .media_dirs
+            .relink_scope(directory)
+            .map_err(|_| denied())?;
+        let inputs = self.relink_inputs(revision)?;
+        let wanted: Vec<_> = inputs
+            .rows
+            .iter()
+            .filter(|row| row.blocked.is_none())
+            .filter(|row| {
+                row.wanted
+                    .original_only
+                    .as_ref()
+                    .is_none_or(|p| Path::new(p).starts_with(&directory))
+            })
+            .map(|row| row.wanted.clone())
+            .collect();
+        let mut preview = Preview {
+            id: format!("{:032x}", rand::random::<u128>()),
+            owner: self.connection,
+            actor: self.actor_id.clone(),
+            expires: Instant::now() + LIFETIME,
+            directory: directory.clone(),
+            inputs,
+            progress: Arc::default(),
+            report: None,
+            worker: None,
+        };
+        if wanted.is_empty() {
+            preview.report = Some(Report::default());
+        } else {
+            let progress = preview.progress.clone();
+            let expires = preview.expires;
+            self.media_relink.worker = Arc::downgrade(&progress);
+            preview.worker = Some(
+                thread::Builder::new()
+                    .name("media-relink".into())
+                    .spawn(move || grants.search_missing(directory, &wanted, &progress, expires))
+                    .map_err(io_error)?,
+            );
+        }
+        let result = preview.reply();
+        self.media_relink.preview = Some(preview);
+        Ok(result)
+    }
+
+    fn take_relink_preview(&mut self, id: &str) -> Outcome<Preview> {
+        let preview = self.media_relink.preview.as_ref().ok_or_else(stale)?;
+        if preview.id != id || preview.owner != self.connection || preview.actor != self.actor_id {
+            return Err(stale());
+        }
+        let preview = self.media_relink.preview.take().unwrap();
+        if preview.expires <= Instant::now()
+            || preview.inputs.revision != self.doc.revision
+            || preview.inputs.project != self.path
+        {
+            return Err(stale());
+        }
+        Ok(preview)
+    }
+
+    pub(in crate::session) fn cancel_media_relink(&mut self, id: &str) -> Outcome<Value> {
+        drop(self.take_relink_preview(id)?);
+        Ok(json!({"preview_id":id,"state":"cancelled","revision":self.doc.revision}))
+    }
+
+    pub(in crate::session) fn poll_media_relink(&mut self, id: &str) -> Outcome<Value> {
+        let mut preview = self.take_relink_preview(id)?;
+        if preview.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+            let worker = preview.worker.take().unwrap();
+            let mut report = worker.join().map_err(|_| stale())?.map_err(io_error)?;
+            report.files.sort_by(|a, b| a.path.cmp(&b.path));
+            if self.relink_inputs(self.doc.revision)? != preview.inputs {
+                return Err(stale());
+            }
+            preview.report = Some(report);
+        }
+        let result = preview.reply();
+        self.media_relink.preview = Some(preview);
+        Ok(result)
+    }
+
+    pub(in crate::session) fn apply_media_relink(
+        &mut self,
+        revision: u64,
+        id: &str,
+        choices: BTreeMap<String, u32>,
+    ) -> Outcome<()> {
+        self.check(revision)?;
+        let preview = self.take_relink_preview(id)?;
+        let report = preview.report.as_ref().ok_or_else(stale)?;
+        if choices.is_empty() || choices.len() > preview.inputs.rows.len() {
+            return Err(invalid(
+                "Choose one candidate per selected missing reference.",
+            ));
+        }
+        if self.relink_inputs(revision)? != preview.inputs {
+            return Err(stale());
+        }
+        let mut paths = BTreeMap::new();
+        let mut verified = BTreeSet::new();
+        for (id, index) in &choices {
+            let row = preview.inputs.rows.iter().find(|row| &row.id == id);
+            let file = index
+                .checked_sub(1)
+                .and_then(|i| report.files.get(i as usize))
+                .ok_or_else(stale)?;
+            if !row.is_some_and(|r| r.accepts(file)) {
+                return Err(invalid(
+                    "The candidate does not match this missing reference.",
+                ));
+            }
+            if verified.insert(index) {
+                self.verify_relink_file(&preview.directory, file)?;
+            }
+            paths.insert(id.clone(), file.path.clone());
+        }
+        if preview.expires <= Instant::now() || self.relink_inputs(revision)? != preview.inputs {
+            return Err(stale());
+        }
+        if paths.keys().any(|id| {
+            preview
+                .inputs
+                .rows
+                .iter()
+                .any(|row| &row.id == id && row.link_present.is_some())
+        }) {
+            return self.publish_relink(&preview.inputs, &paths);
+        }
+        self.arrange(revision, |project, text| {
+            edit::batch_relink(project, text, &paths)
+        })
+    }
+
+    fn verify_relink_file(&self, directory: &Path, file: &Candidate) -> Outcome<()> {
+        self.media_dirs
+            .relink_directory(directory)
+            .map_err(|_| stale())?;
+        let canonical = self
+            .media_dirs
+            .checked_path(&self.path, &file.path)
+            .map_err(|_| stale())?;
+        let name = links::absolute_name(&canonical).map_err(|_| stale())?;
+        if name != file.path || !Path::new(&name).starts_with(directory) {
+            return Err(stale());
+        }
+        let (bytes, hash) = self
+            .media_dirs
+            .verify_original(&self.path, &name)
+            .map_err(|_| stale())?;
+        if file.bytes != bytes || file.fingerprint != hash {
+            return Err(stale());
+        }
+        Ok(())
+    }
+}

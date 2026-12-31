@@ -15,7 +15,7 @@ use std::{
 };
 
 #[path = "collect/links.rs"]
-mod links;
+pub(super) mod links;
 #[path = "package_access.rs"]
 pub(super) mod package_access;
 #[cfg(test)]
@@ -91,7 +91,7 @@ pub(super) fn destination(project: &Path, name: &str) -> Outcome<PathBuf> {
 // Neither std::fs::rename nor a separate existence check guarantees that a
 // competing empty directory survives. Use an exclusive rename on one volume.
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn publish(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn publish(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::MoveFileW;
     let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
@@ -104,7 +104,7 @@ fn publish(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn publish(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn publish(from: &Path, to: &Path) -> io::Result<()> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
 }
@@ -114,7 +114,7 @@ fn publish(from: &Path, to: &Path) -> io::Result<()> {
     target_os = "linux",
     target_os = "macos"
 )))]
-fn publish(_: &Path, _: &Path) -> io::Result<()> {
+pub(super) fn publish(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::Error::other(
         "Exclusive folder publication is unavailable on this platform.",
     ))
@@ -288,7 +288,7 @@ fn numbered_path(canonical: &Path, numbered: usize) -> String {
 }
 
 impl Session {
-    fn collection_source(&self) -> Outcome<bool> {
+    pub(super) fn collection_source(&self) -> Outcome<bool> {
         let meta = self.path.symlink_metadata().map_err(|_| conflict())?;
         if !meta.is_file() || templates::linked(&meta) {
             return Err(conflict());

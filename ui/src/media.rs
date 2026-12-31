@@ -3,6 +3,7 @@ mod edit;
 pub(crate) mod freeze;
 mod inspector;
 mod preparation;
+mod relink;
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) use edit::{Editor, Target};
@@ -106,6 +107,7 @@ pub(super) struct Browser {
     path: String,
     states: HashMap<String, String>,
     bound: Bound,
+    relink: relink::Relink,
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -117,6 +119,10 @@ enum Bound {
 }
 
 impl Browser {
+    pub fn receive_relink(&mut self, op: &str, reply: &Value) {
+        self.relink.receive(op, reply);
+    }
+
     pub fn receive(&mut self, result: &Value) {
         if self.revision.is_none() || result["revision"].as_u64() != self.revision {
             return;
@@ -210,6 +216,7 @@ impl Browser {
                 .and_then(|id| p.media.iter().find(|m| &m.id == id))
                 .map_or(String::new(), |m| m.path.clone());
         }
+        self.states.extend(self.relink.completed(doc.revision));
         let mut request = None;
         CollapsingHeader::new(text("Media")).default_open(!p.media.is_empty()).show(ui, |ui| {
             let names = FreezeNames::new(p, zh);
@@ -270,6 +277,11 @@ impl Browser {
             if unavailable != 0 {
                 ui.colored_label(ui.visuals().warn_fg_color, format!("{} · {unavailable}",text("Unavailable")));
             }
+            if !p.media.is_empty()
+                && let Some(cmd) = self.relink.draw(ui, doc, zh)
+            {
+                request = Some(cmd);
+            }
             if let Some(source) = selected && self.path == source.path
                 && let Some(cmd) = preparation.source(ui,doc,source,zh) {
                 request = Some(cmd);
@@ -301,6 +313,6 @@ impl Browser {
                 }
             });
         });
-        request
+        request.or_else(|| self.relink.poll_request(ui, doc.revision))
     }
 }

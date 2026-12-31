@@ -8,6 +8,9 @@ use std::{io::ErrorKind, path::PathBuf};
 mod peaks;
 #[path = "media/transients.rs"]
 mod transients;
+#[path = "media/relink.rs"]
+mod relink;
+pub(super) use relink::RelinkState;
 
 #[cfg(test)]
 #[path = "media/tests.rs"]
@@ -70,6 +73,7 @@ impl Session {
 
     pub(crate) fn allow_media_dirs(&mut self, roots: Vec<PathBuf>) -> Result<(), String> {
         self.media_dirs = Directories::new(roots).map_err(|e| e.to_string())?;
+        self.media_relink.invalidate();
         Ok(())
     }
 

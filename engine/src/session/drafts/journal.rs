@@ -94,6 +94,8 @@ impl Session {
         if !project.id_persisted {
             return Ok(None);
         }
+        self.media_relink.omit_repairs(&mut undo, &next.source);
+        self.media_relink.omit_repairs(&mut redo, &next.source);
         versions::trim(
             &mut undo,
             &mut redo,
@@ -275,6 +277,10 @@ impl Session {
             dirty: self.package_dirty,
             temporary_id: (!shared.id_persisted).then(|| shared.id.clone()),
         };
+        self.media_relink
+            .omit_repairs(&mut history.undo, &self.doc.source);
+        self.media_relink
+            .omit_repairs(&mut history.redo, &self.doc.source);
         versions::trim(
             &mut history.undo,
             &mut history.redo,

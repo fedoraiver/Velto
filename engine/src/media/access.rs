@@ -1,6 +1,8 @@
 //! File authority comes only from startup, never from project text or clients.
 #[path = "browser.rs"]
 mod browser;
+#[path = "relink.rs"]
+pub(crate) mod relink;
 
 use sha2::{Digest, Sha256};
 use std::{

@@ -67,6 +67,9 @@ impl Session {
             .last()
             .ok_or_else(|| invalid("No history available."))?;
         if step.source == self.doc.source {
+            if let Some(result) = self.restore_relink_step(redo) {
+                return result;
+            }
             return Err(invalid("The history step matches the current project."));
         }
         let history = Receipt {
@@ -392,6 +395,12 @@ pub(super) fn describe(command: &Command) -> Option<Edit> {
                 PointAction::Update => UpdateRoute,
                 PointAction::Delete => DeleteRoute,
             }
+        }
+        C::ApplyMediaRelink { choices, .. } => {
+            for id in choices.keys().take(4) {
+                target(&mut e, &format!("media:{id}"));
+            }
+            RelinkMedia
         }
         C::EditMedia(edit) => {
             target(&mut e, &format!("media:{}", edit.id));
