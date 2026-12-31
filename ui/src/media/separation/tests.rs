@@ -1,0 +1,186 @@
+//! Exercise the desktop controls without launching a process or playing audio.
+use super::*;
+use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, vec2};
+use serde_json::json;
+
+fn target() -> Target {
+    Target {
+        file: "project.velto".into(),
+        project: "song".into(),
+        revision: 3,
+        uid: "voice:verse".into(),
+        whole: BeatRange {
+            start: 4.,
+            end: 12.,
+        },
+        selection: Some(BeatRange {
+            start: 6.,
+            end: 10.,
+        }),
+    }
+}
+
+fn ready() -> Status {
+    Status {
+        job: "current".into(),
+        phase: Phase::Ready,
+        results_dir: None,
+        exited: true,
+        stems: Stem::FOUR.to_vec(),
+        seconds: 0.5,
+        duration_seconds: 2.,
+        playing: false,
+        can_mute: true,
+        error: None,
+    }
+}
+
+fn click(
+    label: &str,
+    mut draw: impl FnMut(&mut Ui) -> Option<Request>,
+) -> (Vec<String>, Option<Request>) {
+    let ctx = Context::default();
+    let mut request = None;
+    let mut labels = Vec::new();
+    let mut frame = |events| {
+        let output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(560., 650.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                if let Some(next) = draw(ui) {
+                    request = Some(next);
+                }
+            },
+        );
+        let mut found = None;
+        for shape in output.shapes {
+            if let Shape::Text(text) = shape.shape {
+                labels.push(text.galley.text().to_owned());
+                if text.galley.text() == label {
+                    found = Some(text.pos + text.galley.rect.center().to_vec2());
+                }
+            }
+        }
+        found
+    };
+    frame(vec![]);
+    let pos = frame(vec![]).unwrap_or_else(|| panic!("Missing control {label}"));
+    for pressed in [true, false] {
+        frame(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+    }
+    (labels, request)
+}
+
+#[test]
+fn separation_scope_change_clears_approval_and_preserves_raw_application_path() {
+    let mut panel = Panel::default();
+    panel.open(target());
+    let raw = r"\\?\C:\Apps\UVR6.exe";
+    panel.executable = raw.into();
+    panel.info = Some(Inspection {
+        executable: Some(raw.into()),
+        media_generation: 7,
+        fingerprint: Some("verified".into()),
+    });
+    let mut setup = |label| click(label, |ui| panel.setup(ui, false, &target()));
+    let (labels, command) = setup("Open UVR6");
+    assert!(command.is_none());
+    assert!(labels.iter().any(|s| s == display_path(raw).as_ref()));
+    setup("Allow this copy once");
+    setup("Whole clip");
+    assert!(setup("Open UVR6").1.is_none());
+    setup("Selected range");
+    setup("Allow this copy once");
+    let (
+        _,
+        Some(Request::Start {
+            executable,
+            selection,
+            media_generation,
+            fingerprint,
+            authorized,
+            ..
+        }),
+    ) = setup("Open UVR6")
+    else {
+        panic!("Expected one approved copy");
+    };
+    assert_eq!(executable, raw);
+    assert_eq!(selection, target().selection);
+    assert_eq!(media_generation, 7);
+    assert_eq!(fingerprint, "verified");
+    assert!(authorized);
+}
+
+#[test]
+fn separation_listening_does_not_select_and_later_preserves_checked_stems() {
+    let mut panel = Panel::default();
+    panel.open(target());
+    panel.job = Some(ready());
+    let mut review = |label| click(label, |ui| panel.review(ui, false, &target(), &ready())).1;
+    assert!(review("Import checked stems").is_none());
+    assert!(matches!(
+        review("Original clip"),
+        Some(Request::Audition {
+            listen: Some(Listen::Original),
+            seconds: None,
+            ..
+        })
+    ));
+    assert!(review("Import checked stems").is_none());
+    review("Drums");
+    review("Bass");
+    let Some(Request::Audition {
+        listen: Some(Listen::Stems { stems }),
+        seconds: None,
+        ..
+    }) = review("Listen to checked stems")
+    else {
+        panic!("Expected an in-place listen switch");
+    };
+    assert_eq!(stems, [Stem::Drums, Stem::Bass]);
+    let mut later = false;
+    click("Import later", |ui| {
+        panel.handoff(ui, false, &target(), &ready(), &mut later)
+    });
+    assert!(later);
+    panel.visible = false;
+    panel.open(target());
+    let (_, command) = click("Import checked stems", |ui| {
+        panel.review(ui, false, &target(), &ready())
+    });
+    let Some(Request::Import {
+        stems,
+        group,
+        mute_original,
+        ..
+    }) = command
+    else {
+        panic!("Expected a reviewed import");
+    };
+    assert_eq!(stems, [Stem::Drums, Stem::Bass]);
+    assert!(group && !mute_original);
+}
+
+#[test]
+fn separation_late_replies_cannot_populate_another_project() {
+    let mut panel = Panel::default();
+    panel.open(target());
+    panel.pending = Some(Request::Status {
+        job: "current".into(),
+    });
+    panel.clear();
+    panel.receive(&json!({"ok":true,"result":ready()}));
+    assert!(panel.job.is_none() && panel.target.is_none());
+}

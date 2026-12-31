@@ -8,7 +8,8 @@ mod staging;
 mod storage;
 pub(crate) use staging::{Staging, WriteGuard};
 pub(crate) use storage::{
-    Version as MemberVersion, creation_receipt, regular as regular_member, verify_directory,
+    Version as MemberVersion, creation_receipt, directory as pin_directory,
+    regular as regular_member, verify_directory,
 };
 
 use crate::{media::access::Directories, package, reload};
