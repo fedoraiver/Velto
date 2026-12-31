@@ -111,7 +111,7 @@ fn pending_owner_survives_keep_undo_redo_restore_and_publication() {
         assert_eq!(text(&shared), source);
         assert!(!shared.dirty());
         shared
-            .publish_draft(&source, &pinned, &entries, history)
+            .publish_draft(&source, &pinned, &entries, history, &preview.1)
             .unwrap();
         assert_eq!(fs::read(&shared.package).unwrap(), preview.1);
         assert_eq!(shared.saved_history().unwrap().as_deref(), history);
@@ -139,7 +139,9 @@ fn first_save_rekeys_the_base_or_an_edited_file_pool_without_losing_versions() {
         let (_, preview) = shared
             .preview_publication(&source, &next, &delta, None)
             .unwrap();
-        shared.publish_draft(&source, &next, &delta, None).unwrap();
+        shared
+            .publish_draft(&source, &next, &delta, None, &preview)
+            .unwrap();
         assert_eq!(fs::read(&shared.package).unwrap(), preview);
         assert_published(&shared, &next, if edit { 3 } else { 2 });
     }
@@ -153,9 +155,7 @@ fn owner_handoff_rebases_an_older_checkout_without_adopting_other_edits() {
     let next = pinned.replace("Test", "Private");
     transition(&other, &source, &pending);
     let old = other.base_resource_digest();
-    shared
-        .publish_draft(&source, &pinned, &Entries::new(), None)
-        .unwrap();
+    publish(&mut shared, &source, &pinned, &Entries::new());
     other.refresh_draft_origin(&shared).unwrap();
     other.pin_draft_identity(&pending, &next, ID).unwrap();
     assert_eq!(other.base_resource_digest(), old);
@@ -349,6 +349,9 @@ fn ambiguous_or_damaged_resource_handoffs_are_rejected_without_cleanup() {
     let valid = fs::read(&pending).unwrap();
     let outer = fs::read(&shared.package).unwrap();
     let plan = w.draft_entries().unwrap();
+    let (_, preview) = shared
+        .preview_publication(&source, &pinned, &plan, None)
+        .unwrap();
     for what in [
         "owner",
         "protection",
@@ -388,7 +391,7 @@ fn ambiguous_or_damaged_resource_handoffs_are_rejected_without_cleanup() {
             );
             assert!(
                 shared
-                    .publish_draft(&source, &pinned, &delta, None)
+                    .publish_draft(&source, &pinned, &delta, None, &preview)
                     .is_err(),
                 "{what}"
             );
@@ -401,7 +404,7 @@ fn ambiguous_or_damaged_resource_handoffs_are_rejected_without_cleanup() {
     assert_eq!(fs::read(&unexpected).unwrap(), valid);
     assert!(
         shared
-            .publish_draft(&source, &pinned.replace(ID, "other"), &plan, None)
+            .publish_draft(&source, &pinned.replace(ID, "other"), &plan, None, &preview)
             .is_err()
     );
     assert_eq!(fs::read(&shared.package).unwrap(), outer);

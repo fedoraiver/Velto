@@ -250,10 +250,18 @@ impl Workspace {
         source: &str,
         entries: &Entries,
         history: Option<&[u8]>,
+        preview: &[u8],
     ) -> Result<(), String> {
         let (candidate, accepted) = self.publication_candidate(expected, source, entries)?;
         let base = self.baseline.clone();
-        self.publish_checkout(&base, source, entries, history, (candidate, accepted), None)
+        self.publish_checkout(
+            &base,
+            source,
+            entries,
+            history,
+            (candidate, accepted),
+            preview,
+        )
     }
 
     pub(super) fn publish_checkout(
@@ -263,7 +271,7 @@ impl Workspace {
         entries: &Entries,
         history: Option<&[u8]>,
         (candidate, accepted): (Self, Index),
-        preview: Option<&[u8]>,
+        preview: &[u8],
     ) -> Result<(), String> {
         let mut temp = NamedTempFile::new_in(self.package.parent().unwrap()).map_err(error)?;
         let written = package::encode(
@@ -277,7 +285,9 @@ impl Workspace {
         temp.as_file().sync_all().map_err(error)?;
         let name = temp.path().to_owned();
         let next = Version::staged(&temp).map_err(error)?;
-        if written != accepted || preview.is_some_and(|bytes| !next.matches_bytes(bytes)) {
+        // The member index excludes saved history and the package envelope.
+        // Bind both to the exact image used for the prepared Git version.
+        if written != accepted || !next.matches_bytes(preview) {
             return Err("The package changed after the save preview.".into());
         }
         self.verify_original()?;

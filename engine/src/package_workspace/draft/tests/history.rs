@@ -33,19 +33,45 @@ fn publication_preview_matches_the_package_and_round_trips_media() {
         assert!(!shared.root.join(NEW).exists());
         assert!(!shared.dirty());
         shared
-            .publish_draft(&before, &after, &entries, None)
+            .publish_draft(&before, &after, &entries, None, &new)
             .unwrap();
         assert_eq!(fs::read(&shared.package).unwrap(), new);
         let (source, retained) = shared.snapshot_delta(&old).unwrap();
         assert_eq!(source, before);
         assert!(retained.keys().any(|key| manifest(key)));
         assert!(!retained.contains_key(Path::new(NEW)));
-        shared
-            .publish_draft(&after, &source, &retained, None)
-            .unwrap();
+        publish(&mut shared, &after, &source, &retained);
         assert_eq!(text(&shared), before);
         assert_eq!(fs::read(shared.root.join(NEW)).unwrap(), MARKER);
     }
+}
+
+#[test]
+fn managed_save_rejects_a_history_mismatch_before_installing_any_members() {
+    let (_dir, mut shared) = fixture("copy", false);
+    let source = with_media(SOURCE, "new", NEW);
+    let entries = Entries::from([(PathBuf::from(NEW), MARKER.to_vec())]);
+    let history = Some(b"prepared history".as_slice());
+    let (original, preview) = shared
+        .preview_publication(SOURCE, &source, &entries, history)
+        .unwrap();
+    let before = Version::read(shared.project()).unwrap();
+    for changed in [None, Some(b"modified history".as_slice())] {
+        let reason = shared
+            .publish_draft(SOURCE, &source, &entries, changed, &preview)
+            .unwrap_err();
+        assert!(reason.contains("save preview"), "{reason}");
+        shared.verify_original().unwrap();
+        before.verify(shared.project()).unwrap();
+        assert_eq!(fs::read(&shared.package).unwrap(), original);
+        assert!(!shared.root.join(NEW).exists());
+        assert!(!shared.dirty());
+    }
+    shared
+        .publish_draft(SOURCE, &source, &entries, history, &preview)
+        .unwrap();
+    assert_eq!(fs::read(&shared.package).unwrap(), preview);
+    assert_eq!(shared.saved_history().unwrap().as_deref(), history);
 }
 
 #[test]
@@ -213,9 +239,7 @@ fn snapshot_restores_only_missing_blobs_and_keeps_later_protection() {
         entries,
         Entries::from([(PathBuf::from(&blob), MARKER.to_vec())])
     );
-    shared
-        .publish_draft(SOURCE, &source, &entries, None)
-        .unwrap();
+    publish(&mut shared, SOURCE, &source, &entries);
     assert!(shared.snapshot_delta(&snapshot).unwrap().1.is_empty());
 
     let owner = format!("{:x}", Sha256::digest("project:packaged"));
@@ -243,9 +267,7 @@ fn snapshot_restores_only_missing_blobs_and_keeps_later_protection() {
         (PathBuf::from(&block), pattern.to_vec()),
         (PathBuf::from(&name), archive(true).into_bytes()),
     ]);
-    shared
-        .publish_draft(&source, &source, &entries, None)
-        .unwrap();
+    publish(&mut shared, &source, &source, &entries);
     let (_, retained) = shared.snapshot_delta(&historical).unwrap();
     let data = retained
         .get(Path::new(&name))

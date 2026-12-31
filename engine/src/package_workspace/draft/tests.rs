@@ -40,6 +40,16 @@ fn text(workspace: &Workspace) -> String {
     fs::read_to_string(workspace.project()).unwrap()
 }
 
+fn publish(shared: &mut Workspace, before: &str, after: &str, entries: &Entries) {
+    let (_, preview) = shared
+        .preview_publication(before, after, entries, None)
+        .unwrap();
+    shared
+        .publish_draft(before, after, entries, None, &preview)
+        .unwrap();
+    assert_eq!(fs::read(&shared.package).unwrap(), preview);
+}
+
 #[test]
 fn sparse_forks_share_only_verified_media_and_clean_up_independently() {
     let (_dir, shared) = fixture("copy", true);
@@ -72,8 +82,9 @@ fn sparse_forks_share_only_verified_media_and_clean_up_independently() {
     assert!(a.dirty());
     assert!(a.draft_entries().unwrap().is_empty());
     assert!(a.save_force().is_err());
+    let saved = fs::read(&shared.package).unwrap();
     assert!(
-        a.publish_draft(&original, &original, &Entries::new(), None)
+        a.publish_draft(&original, &original, &Entries::new(), None, &saved)
             .is_err()
     );
     assert!(a.fork_draft(false).is_err());
@@ -120,9 +131,7 @@ fn generated_media_stays_private_until_explicit_publication_in_both_modes() {
         restored.restore_draft(&source, &delta).unwrap();
         assert_eq!(restored.draft_entries().unwrap(), delta);
         assert_eq!(restored.read_media_member(NEW, None).unwrap().0, MARKER);
-        shared
-            .publish_draft(&original, &source, &delta, None)
-            .unwrap();
+        publish(&mut shared, &original, &source, &delta);
         assert!(!shared.dirty());
         assert!(receipt.verify(&package).is_err());
         assert_eq!(shared.read_media_member(NEW, None).unwrap().0, MARKER);
@@ -172,17 +181,13 @@ fn pool_and_plugin_blobs_round_trip_without_republishing_unchanged_members() {
     assert_eq!(entries.len(), 3);
     assert!(a.base_manifest().is_none());
     assert!(!shared.root.join(pool).exists());
-    shared
-        .publish_draft(SOURCE, &source, &entries, None)
-        .unwrap();
+    publish(&mut shared, SOURCE, &source, &entries);
     assert!(!stale.can_rebase_resources(&shared));
     let b = shared.fork_draft(false).unwrap();
     assert_eq!(b.base_manifest(), Some(entries[pool].as_slice()));
     assert!(b.draft_entries().unwrap().is_empty());
     let other = source.replace("Test", "Shared");
-    shared
-        .publish_draft(&source, &other, &Entries::new(), None)
-        .unwrap();
+    publish(&mut shared, &source, &other, &Entries::new());
     assert!(b.can_rebase_resources(&shared));
     assert_eq!(text(&b), source);
     assert_eq!(fs::read(shared.root.join(&component)).unwrap(), blob);
@@ -193,7 +198,7 @@ fn pool_and_plugin_blobs_round_trip_without_republishing_unchanged_members() {
     fs::write(b.root.join(pool), &changed).unwrap();
     let delta = b.draft_entries().unwrap();
     assert_eq!(delta, Entries::from([(pool.clone(), changed)]));
-    shared.publish_draft(&other, &other, &delta, None).unwrap();
+    publish(&mut shared, &other, &other, &delta);
     assert!(!b.can_rebase_resources(&shared));
     assert_eq!(b.base_manifest(), Some(entries[pool].as_slice()));
     fs::write(b.root.join(component), b"corrupt").unwrap();
@@ -231,7 +236,7 @@ fn relinking_preserves_the_original_fingerprint_and_never_opens_the_target() {
     assert!(shared.snapshot_delta(&old).unwrap().1.is_empty());
     assert!(shared.snapshot_delta(&moved).is_err());
     shared
-        .publish_draft(&source, &source, &delta, None)
+        .publish_draft(&source, &source, &delta, None, &moved)
         .unwrap();
     assert_eq!(fs::read(&package).unwrap(), moved);
     assert!(!draft.can_rebase_resources(&shared));
@@ -257,6 +262,9 @@ fn reject_forged_members_hard_links_and_changed_originals() {
     assert!(a.draft_entries().is_err());
     assert!(a.read_media_member(NEW, None).is_err());
     let original = fs::read(&shared.package).unwrap();
+    let (_, preview) = shared
+        .preview_publication(SOURCE, &source, &entries, None)
+        .unwrap();
     for name in [
         "../escape",
         PROJECT,
@@ -266,28 +274,32 @@ fn reject_forged_members_hard_links_and_changed_originals() {
         ".velto-resources/pool-invalid.json",
     ] {
         let forged = Entries::from([(PathBuf::from(name), MARKER.to_vec())]);
-        assert!(shared.publish_draft(SOURCE, SOURCE, &forged, None).is_err());
+        assert!(
+            shared
+                .publish_draft(SOURCE, SOURCE, &forged, None, &original)
+                .is_err()
+        );
     }
     assert!(
         shared
-            .publish_draft("stale", &source, &entries, None)
+            .publish_draft("stale", &source, &entries, None, &preview)
             .is_err()
     );
     assert!(
         shared
-            .publish_draft(SOURCE, SOURCE, &entries, None)
+            .publish_draft(SOURCE, SOURCE, &entries, None, &original)
             .is_err()
     );
     assert!(
         shared
-            .publish_draft(SOURCE, "invalid", &entries, None)
+            .publish_draft(SOURCE, "invalid", &entries, None, &preview)
             .is_err()
     );
     assert_eq!(fs::read(&shared.package).unwrap(), original);
     fs::write(shared.project(), b"external change").unwrap();
     assert!(
         shared
-            .publish_draft(SOURCE, &source, &entries, None)
+            .publish_draft(SOURCE, &source, &entries, None, &preview)
             .is_err()
     );
     assert_eq!(fs::read(shared.project()).unwrap(), b"external change");
@@ -297,7 +309,7 @@ fn reject_forged_members_hard_links_and_changed_originals() {
     replacement.persist(&shared.package).unwrap();
     assert!(
         shared
-            .publish_draft(SOURCE, &source, &entries, None)
+            .publish_draft(SOURCE, &source, &entries, None, &preview)
             .is_err()
     );
     assert!(!shared.root.join(NEW).exists());

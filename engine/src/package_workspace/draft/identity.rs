@@ -299,7 +299,7 @@ impl Workspace {
             &Entries::new(),
             None,
             (candidate, target),
-            Some(expected),
+            expected,
         )
     }
 }

@@ -260,6 +260,7 @@ impl Session {
                 &next.source,
                 &entries,
                 archive.as_deref(),
+                &after,
             )
             .map_err(changed)?;
         head.previous_recovery = previous_recovery;
