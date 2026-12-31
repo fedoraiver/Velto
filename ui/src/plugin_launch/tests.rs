@@ -1,6 +1,7 @@
 use super::*;
 
 mod loading;
+mod timing;
 
 const CID: &str = "0123456789ABCDEF0123456789ABCDEF";
 const VST2_CID: &str = "1234ABCD";
@@ -29,6 +30,10 @@ fn success() -> Value {
 fn hosts(busy: bool) -> Value {
     json!({"ok":true,"result":{"revision":42,"busy":busy,"available":true,"formats":{"vst3":true},
         "hosts":[],"failed":[]}})
+}
+
+fn starting(busy: bool) -> Value {
+    json!({"ok":true,"result":{"revision":42,"project_id":"project","busy":busy,"editors":{}}})
 }
 
 fn running(open: bool) -> Value {
@@ -148,6 +153,10 @@ fn start_once_then_open_the_exact_ready_generation_and_never_reopen_on_close() {
     );
     q.receive(start, "control_plugin_host", &hosts(true), false)
         .unwrap();
+    let (probe, cmd) = take(&mut q, &doc);
+    assert_eq!(cmd["op"], "list_plugin_editors");
+    q.receive(probe, "list_plugin_editors", &starting(false), false)
+        .unwrap();
     let (wait, cmd) = take(&mut q, &doc);
     assert_eq!(cmd, list);
     assert!(matches!(
@@ -169,9 +178,9 @@ fn start_once_then_open_the_exact_ready_generation_and_never_reopen_on_close() {
     )
     .unwrap();
     let (watch, cmd) = take(&mut q, &doc);
-    assert_eq!(cmd, json!({"op":"list_plugin_devices"}));
+    assert_eq!(cmd, json!({"op":"list_plugin_editors"}));
     assert!(
-        q.receive(watch, "list_plugin_devices", &editors(false, false), false)
+        q.receive(watch, "list_plugin_editors", &editors(false, false), false)
             .is_err()
     );
     assert_eq!(q.failed.len(), 1);
@@ -240,7 +249,10 @@ fn slow_plugin_phases_get_separate_bounded_budgets_after_leaving_the_queue() {
     let (wait, _) = q.next(&doc, now).unwrap();
     let host_end = q.jobs[0].deadline.unwrap();
     assert!(host_end > now + velto_protocol::plugins::PLUGIN_LOAD_TIMEOUT);
-    q.receive(wait, "list_plugin_hosts", &hosts(true), false)
+    q.receive(wait, "list_plugin_editors", &starting(true), false)
+        .unwrap();
+    let (settled, _) = q.next(&doc, host_end - POLL).unwrap();
+    q.receive(settled, "list_plugin_editors", &starting(false), false)
         .unwrap();
     let (last, _) = q.next(&doc, host_end - POLL).unwrap();
     assert_eq!(q.jobs[0].deadline, Some(host_end));
@@ -257,7 +269,7 @@ fn slow_plugin_phases_get_separate_bounded_budgets_after_leaving_the_queue() {
     let (check, _) = q.next(&doc, host_end).unwrap();
     let view_end = q.jobs[0].deadline.unwrap();
     assert!(view_end > host_end + velto_protocol::plugins::PLUGIN_LOAD_TIMEOUT);
-    q.receive(check, "list_plugin_devices",
+    q.receive(check, "list_plugin_editors",
         &json!({"ok":true,"result":{"revision":42,"project_id":"project","editors":{"fx":{"generation":9,"pending":true}}}}), false).unwrap();
     q.next(&doc, view_end - POLL).unwrap();
     assert_eq!(q.jobs[0].deadline, Some(view_end));
@@ -339,20 +351,20 @@ fn wrapper_waits_for_the_open_editor_and_coalesces_repeated_gestures() {
         let (poll, _) = take(&mut q, &doc);
         q.manual(&doc, device(&doc, "fx").unwrap().clone(), false);
         assert!(matches!(
-            q.receive(poll, "list_plugin_devices", &editors(false, true), false),
+            q.receive(poll, "list_plugin_editors", &editors(false, true), false),
             Ok(Progress::Next(Step::Opening { generation: 9 }))
         ));
         let (confirmed, request) = take(&mut q, &doc);
-        assert_eq!(request["op"], "list_plugin_devices");
+        assert_eq!(request["op"], "list_plugin_editors");
         assert!(matches!(
-            q.receive(confirmed, "list_plugin_devices", &editors(true, false), false),
+            q.receive(confirmed, "list_plugin_editors", &editors(true, false), false),
             Ok(Progress::Open { instance, generation: 9, native: true }) if instance == "fx"
         ));
         assert!(q.jobs.is_empty());
         assert!(matches!(
             q.receive(
                 confirmed,
-                "list_plugin_devices",
+                "list_plugin_editors",
                 &editors(true, false),
                 false
             ),
@@ -393,7 +405,7 @@ fn wrapper_ignores_stale_declined_or_cancelled_editor_replies() {
                 assert!(q.track(&close, &Desktop::default()).is_none());
             }
         }
-        let response = q.receive(ticket, "list_plugin_devices", &reply, false);
+        let response = q.receive(ticket, "list_plugin_editors", &reply, false);
         match case {
             "denied" | "error" => assert!(response.unwrap_err().contains(EDITOR_FAILED)),
             "close" => assert!(matches!(response, Ok(Progress::Ignored))),
@@ -409,6 +421,10 @@ fn wait_for_an_existing_start_and_ignore_late_replies_after_manual_close() {
     let (mut q, doc) = placed(&desktop);
     let (inspect, _) = take(&mut q, &doc);
     q.receive(inspect, "list_plugin_hosts", &hosts(true), false)
+        .unwrap();
+    let (probe, cmd) = take(&mut q, &doc);
+    assert_eq!(cmd["op"], "list_plugin_editors");
+    q.receive(probe, "list_plugin_editors", &starting(false), false)
         .unwrap();
     let (poll, cmd) = take(&mut q, &doc);
     assert_eq!(cmd, json!({"op":"list_plugin_hosts"}));
@@ -479,7 +495,7 @@ fn stale_host_replies_cannot_open_after_deletion_undo_switch_or_disconnect() {
         }
         q.snapshot(&doc);
         assert!(matches!(
-            q.receive(poll, "list_plugin_hosts", &running(false), false),
+            q.receive(poll, "list_plugin_editors", &starting(false), false),
             Ok(Progress::Ignored)
         ));
         assert!(q.jobs.is_empty());
@@ -789,7 +805,7 @@ fn two_local_adds_each_start_and_open_once_across_a_revision_change() {
     slots.push(slot);
     q.snapshot(&both);
     assert!(matches!(
-        q.receive(stale, "list_plugin_hosts", &running(false), false),
+        q.receive(stale, "list_plugin_editors", &starting(false), false),
         Ok(Progress::Ignored)
     ));
     let mut ready = running(false);
@@ -821,12 +837,12 @@ fn two_local_adds_each_start_and_open_once_across_a_revision_change() {
         q.receive(open, "control_plugin_editor", &opened, false)
             .unwrap();
         let (watch, cmd) = take(&mut q, &both);
-        assert_eq!(cmd["op"], "list_plugin_devices");
+        assert_eq!(cmd["op"], "list_plugin_editors");
         let status = json!({"ok":true,"result":{"revision":43,"project_id":"project",
             "editors":{(instance):{"generation":generation,"editor_open":true,"pending":false,
                 "placement_pending":false,"editor_metrics":metrics()}}}});
         assert!(matches!(
-            q.receive(watch, "list_plugin_devices", &status, false),
+            q.receive(watch, "list_plugin_editors", &status, false),
             Ok(Progress::Open { instance: id, generation: actual, native: true })
                 if id == instance && actual == generation
         ));

@@ -77,6 +77,8 @@ impl Live {
                 tex.set(image, TextureOptions::LINEAR);
             } else {
                 *texture = Some(ctx.load_texture("Plug-in editor", image, TextureOptions::LINEAR));
+                // Only a subsequent pass may collect events for this image.
+                ctx.request_repaint();
             }
             self.sequence = seq;
         }

@@ -135,17 +135,17 @@ fn both_entry_points_wait_for_the_exact_measured_client_and_cancel_before_handof
             ("placement_pending", json!(true)),
         ] {
             let (ticket, request) = take(&mut q, &doc);
-            assert_eq!(request["op"], "list_plugin_devices");
+            assert_eq!(request["op"], "list_plugin_editors");
             let mut reply = editors(true, false);
             reply["result"]["editors"]["fx"][field] = value;
             assert!(matches!(
-                q.receive(ticket, "list_plugin_devices", &reply, false),
+                q.receive(ticket, "list_plugin_editors", &reply, false),
                 Ok(Progress::Next(Step::Preparing { generation: 9 }))
             ));
             assert!(q.ready.is_empty());
         }
         let (ticket, _) = take(&mut q, &doc);
-        q.receive(ticket, "list_plugin_devices", &editors(true, false), false)
+        q.receive(ticket, "list_plugin_editors", &editors(true, false), false)
             .unwrap();
         assert_eq!(q.ready.len(), 1);
         q.act(window, Action::Close, &doc);
@@ -156,7 +156,7 @@ fn both_entry_points_wait_for_the_exact_measured_client_and_cancel_before_handof
             "action":"close","instance":"fx","generation":9,"revision":42,"embed_ticket":open})
         );
         assert!(matches!(
-            q.receive(ticket, "list_plugin_devices", &editors(true, false), false),
+            q.receive(ticket, "list_plugin_editors", &editors(true, false), false),
             Ok(Progress::Ignored)
         ));
     }
@@ -176,7 +176,7 @@ fn failed_or_expired_editor_retries_only_the_same_live_generation() {
             result["result"]["editors"]["fx"]["error"] = json!("Refused");
         }
         assert!(
-            q.receive(poll, "list_plugin_devices", &result, false)
+            q.receive(poll, "list_plugin_editors", &result, false)
                 .is_err()
         );
         assert!(q.jobs.is_empty());
@@ -189,7 +189,7 @@ fn failed_or_expired_editor_retries_only_the_same_live_generation() {
         q.act(window, Action::Retry, &doc);
         assert_eq!(q.jobs.len(), 1);
         assert!(matches!(
-            q.receive(poll, "list_plugin_devices", &editors(true, false), false),
+            q.receive(poll, "list_plugin_editors", &editors(true, false), false),
             Ok(Progress::Ignored)
         ));
         let (check, request) = take(&mut q, &doc);
@@ -241,7 +241,7 @@ fn cancellation_in_flight_does_not_affect_the_next_instance_or_project() {
     assert_eq!(q.jobs.len(), 1);
     assert_eq!(q.jobs[0].device.instance_id, "second");
     assert!(matches!(
-        q.receive(late, "list_plugin_devices", &editors(true, false), false),
+        q.receive(late, "list_plugin_editors", &editors(true, false), false),
         Ok(Progress::Ignored)
     ));
     doc.file = "other.velto".into();
@@ -331,7 +331,7 @@ fn first_paint_drag_and_close_keep_the_same_ticket_across_placement() {
     let (last, _) = take(&mut studio.plugin_launches, &doc);
     studio
         .plugin_launches
-        .receive(last, "list_plugin_devices", &editors(true, false), false)
+        .receive(last, "list_plugin_editors", &editors(true, false), false)
         .unwrap();
     assert_eq!(studio.plugin_launches.ready.len(), 1);
     frame(&ctx, &mut studio, &doc, button(close, false));
@@ -398,7 +398,7 @@ fn measured_status_hands_off_once_after_the_last_loading_frame() {
     let (poll, _) = take(&mut studio.plugin_launches, &doc);
     let mut unmeasured = editors(true, false);
     unmeasured["result"]["editors"]["fx"]["editor_metrics"] = Value::Null;
-    studio.plugin_launch_reply(poll, "list_plugin_devices", &unmeasured);
+    studio.plugin_launch_reply(poll, "list_plugin_editors", &unmeasured);
     let labels = frame(&ctx, &mut studio, &doc, vec![]);
     assert!(
         labels
@@ -411,7 +411,7 @@ fn measured_status_hands_off_once_after_the_last_loading_frame() {
             .focus_existing(&doc, &studio.settings.plugins, "fx")
     );
     let (poll, _) = take(&mut studio.plugin_launches, &doc);
-    studio.plugin_launch_reply(poll, "list_plugin_devices", &editors(true, false));
+    studio.plugin_launch_reply(poll, "list_plugin_editors", &editors(true, false));
     assert_eq!(studio.plugin_launches.ready.len(), 1);
     ctx.run_ui(RawInput::default(), |ui| {
         studio.show_plugin_loading(ui, ui.max_rect(), &doc);
@@ -423,7 +423,7 @@ fn measured_status_hands_off_once_after_the_last_loading_frame() {
             .wrapper
             .focus_existing(&doc, &studio.settings.plugins, "fx")
     );
-    studio.plugin_launch_reply(poll, "list_plugin_devices", &editors(true, false));
+    studio.plugin_launch_reply(poll, "list_plugin_editors", &editors(true, false));
     assert!(studio.plugin_launches.ready.is_empty());
     assert!(studio.plugin_launches.cancellation(&doc).is_none());
 }

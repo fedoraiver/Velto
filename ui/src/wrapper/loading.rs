@@ -70,6 +70,9 @@ impl Wrapper {
             return false;
         };
         view.set_mode(Mode::Native);
+        // The first sizing pass can be hidden. Give the visible placement
+        // priority over the periodic full device and preset page.
+        self.next = Some(std::time::Instant::now() + super::HANDOFF_PRIORITY);
         self.frames
             .open_from(instance, &window.title, origin, metrics);
         true

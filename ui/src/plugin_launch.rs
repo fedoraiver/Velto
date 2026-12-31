@@ -14,6 +14,7 @@ mod loading;
 mod tests;
 
 pub(crate) const POLL: Duration = Duration::from_millis(200);
+const FIRST_POLL: Duration = Duration::from_millis(16);
 // Allow one full engine deadline per phase plus a status round trip.
 const TIMEOUT: Duration =
     velto_protocol::plugins::PLUGIN_LOAD_TIMEOUT.saturating_add(Duration::from_secs(10));
@@ -68,16 +69,18 @@ struct Job {
     step: Step,
     ticket: Option<u64>,
     due: Instant,
+    backoff: Duration,
     deadline: Option<Instant>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Inspect,
     Catalog,
     Discover,
     Discovering,
     Start,
+    Waiting { started: bool },
     Starting,
     Show { generation: u64 },
     Opening { generation: u64 },
@@ -253,12 +256,21 @@ impl Studio {
         let plugins = &mut self.settings.plugins;
         match op {
             "list_plugin_hosts" if current.is_some() => plugins.observe_wrapper_hosts(reply),
-            "list_plugin_devices"
-                if current
-                    .and_then(|doc| doc.project.as_ref())
-                    .is_some_and(|project| reply["result"]["project_id"] == project.id) =>
-            {
-                plugins.observe_wrapper_editors(reply);
+            "list_plugin_editors" => {
+                // Only the launch being handed off owns this observation.
+                // Other windows may already have newer placements in flight.
+                if let Ok(Progress::Open { instance, .. }) = &progress
+                    && let Some(doc) = current
+                    && doc
+                        .project
+                        .as_ref()
+                        .is_some_and(|project| reply["result"]["project_id"] == project.id)
+                {
+                    let row = &reply["result"]["editors"][instance];
+                    plugins.observe_wrapper_editors(&json!({"ok":true,"result":{
+                        "revision":doc.revision,"editors":{(instance):row}
+                    }}));
+                }
             }
             "control_plugin_host" if current.is_some() => plugins.receive(op, reply),
             "control_plugin_editor" | "list_plugins" | "discover_plugins" if progress.is_ok() => {
@@ -528,6 +540,8 @@ impl Launches {
                         pending.step = Step::Discovering;
                     }
                     pending.step = match pending.step {
+                        Step::Waiting { started: true } => Step::Starting,
+                        Step::Waiting { started: false } => Step::Inspect,
                         Step::Start if pending.ticket.is_some() => Step::Starting,
                         Step::Start
                         | Step::Show { .. }
@@ -592,6 +606,7 @@ impl Launches {
             step: Step::Inspect,
             ticket: None,
             due: now,
+            backoff: Duration::ZERO,
             deadline: None,
         });
     }
@@ -631,6 +646,17 @@ impl Launches {
         reply: &Value,
         zh: bool,
     ) -> Result<Progress, String> {
+        self.receive_at(ticket, op, reply, zh, Instant::now())
+    }
+
+    fn receive_at(
+        &mut self,
+        ticket: u64,
+        op: &str,
+        reply: &Value,
+        zh: bool,
+        now: Instant,
+    ) -> Result<Progress, String> {
         let Some(job) = self
             .jobs
             .front()
@@ -638,7 +664,7 @@ impl Launches {
         else {
             return Ok(Progress::Ignored);
         };
-        if self.expired(Instant::now()) {
+        if self.expired(now) {
             let error = tr(zh, TIMED_OUT);
             self.fail_front(&error);
             return Err(error);
@@ -651,7 +677,7 @@ impl Launches {
             // replies must never keep an unresponsive operation alive forever.
             if matches!(
                 (job.step, step),
-                (Step::Start, Step::Starting)
+                (Step::Start, Step::Waiting { started: true })
                     | (Step::Show { .. }, Step::Opening { .. })
                     | (Step::Opening { .. }, Step::Preparing { .. })
             ) {
@@ -660,19 +686,15 @@ impl Launches {
             if let Step::Show { generation } = step {
                 job.generation = Some(generation);
             }
+            job.backoff = step.delay(job.step, job.backoff);
             job.step = step;
-            job.due = Instant::now()
-                + match step {
-                    Step::Inspect
-                    | Step::Discovering
-                    | Step::Starting
-                    | Step::Opening { .. }
-                    | Step::Preparing { .. } => POLL,
-                    _ => Duration::ZERO,
-                };
+            job.due = now + job.backoff;
         } else if let Err(error) = &progress {
             self.fail_front(error);
         } else if matches!(progress, Ok(Progress::Open { native: true, .. })) {
+            // Launch polling runs before Wrapper placement on the same
+            // connection. Keep an overdue background host page behind it.
+            self.next_check = self.next_check.max(Some(now + POLL));
             self.ready.push(self.jobs.pop_front().unwrap());
         } else if let Some(job) = self.jobs.pop_front()
             && matches!(progress, Ok(Progress::Done))
@@ -684,6 +706,23 @@ impl Launches {
 }
 
 impl Step {
+    // Short operations often finish in one frame. Back off while a vendor
+    // constructor is busy, and start fresh when the next phase begins.
+    fn delay(self, previous: Self, last: Duration) -> Duration {
+        let (first, limit) = match self {
+            Self::Waiting { .. } | Self::Opening { .. } | Self::Preparing { .. } => {
+                (FIRST_POLL, Duration::from_millis(100))
+            }
+            Self::Discovering => (Duration::from_millis(64), POLL),
+            _ => return Duration::ZERO,
+        };
+        if self == previous {
+            last.saturating_mul(2).clamp(first, limit)
+        } else {
+            first
+        }
+    }
+
     fn op(self) -> &'static str {
         match self {
             Self::Inspect | Self::Starting => "list_plugin_hosts",
@@ -691,7 +730,9 @@ impl Step {
             Self::Discover => "discover_plugins",
             Self::Start => "control_plugin_host",
             Self::Show { .. } => "control_plugin_editor",
-            Self::Opening { .. } | Self::Preparing { .. } => "list_plugin_devices",
+            Self::Waiting { .. } | Self::Opening { .. } | Self::Preparing { .. } => {
+                "list_plugin_editors"
+            }
         }
     }
 }
@@ -776,7 +817,7 @@ impl Job {
         }
         if reply["ok"] != true {
             if matches!(self.step, Step::Start) && reply["code"] == "busy" {
-                return Ok(Next(Step::Inspect));
+                return Ok(Next(Step::Waiting { started: false }));
             }
             if reply["code"] == "conflict" {
                 return Ok(Done);
@@ -796,6 +837,21 @@ impl Job {
             return Ok(Done);
         }
         match self.step {
+            Step::Waiting { started } => {
+                // Busy is only a wake-up signal. Always re-read the host to
+                // verify the instance, fingerprint, generation and capability.
+                if result["project_id"] != self.project || !result["busy"].is_boolean() {
+                    return Ok(Done);
+                }
+                if result["busy"] == true && result["editors"][id].is_null() {
+                    return Ok(Next(self.step));
+                }
+                return Ok(Next(if started {
+                    Step::Starting
+                } else {
+                    Step::Inspect
+                }));
+            }
             Step::Show { generation } => {
                 if result["instance"] != id
                     || result["generation"] != generation
@@ -879,10 +935,8 @@ impl Job {
             });
         }
         if result["busy"] == true {
-            return Ok(Next(if matches!(self.step, Step::Inspect) {
-                Step::Inspect
-            } else {
-                Step::Starting
+            return Ok(Next(Step::Waiting {
+                started: !matches!(self.step, Step::Inspect),
             }));
         }
         if result["busy"] != false || !result["hosts"].is_array() || !result["failed"].is_array() {

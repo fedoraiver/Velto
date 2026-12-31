@@ -240,7 +240,7 @@ fn workspace_detach_waits_for_the_worker_and_recovers_on_failure() {
 fn stale_detach_poll_and_revision_change_cannot_forget_the_editor() {
     let mut wrappers = opened();
     wrappers.dismiss("fx", 10, Operation::Detach);
-    wrappers.poll = Some((1, 10, false));
+    wrappers.poll = Some((1, 10, Poll::Devices));
     assert!(send(wrappers.views.get_mut("fx").unwrap(), 2, None).is_some());
     wrappers.receive(2, &ack(10, true), None, &mut plugins::Manager::default());
     assert!(wrappers.poll.is_none());

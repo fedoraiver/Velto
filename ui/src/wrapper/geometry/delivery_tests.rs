@@ -1,6 +1,6 @@
 //! Exercise the desktop placement queue with metadata only.
 use super::HIDDEN;
-use crate::wrapper::{Mode, Operation, View, Wrapper};
+use crate::wrapper::{Mode, Operation, Poll, View, Wrapper};
 use crate::{Document, plugins};
 use serde_json::{Value, json};
 use velto_protocol::editor_surface::EditorSurface;
@@ -225,6 +225,65 @@ fn document() -> Document {
 }
 
 #[test]
+fn editor_launch_probes_negotiated_size_before_the_regular_device_refresh() {
+    use std::time::{Duration, Instant};
+    let mut wrapper = Wrapper::default();
+    let doc = document();
+    let mut manager = plugins::Manager::default();
+    manager.observe_wrapper_hosts(&json!({"ok":true,"result":{"revision":10,"failed":[],
+        "hosts":[{"generation":7,"instances":[{"instance":"fx","editor_open":true}]}]}}));
+    wrapper.open("fx", 7, true);
+    let now = Instant::now();
+    wrapper.next = Some(now + Duration::from_millis(500));
+    let surface = visible(20);
+    send(wrapper.views.get_mut("fx").unwrap(), 1, surface).unwrap();
+    assert_eq!(wrapper.poll_due(now), Some(Poll::Editors));
+    wrapper.serial = 2;
+    wrapper.sent_poll(now, 10, Poll::Editors);
+    let next = now + Duration::from_millis(16);
+    assert_eq!(wrapper.poll_due(next), None);
+    wrapper.receive(1, &accepted(), Some(&doc), &mut manager);
+    let mut page = json!({"ok":true,"result":{"revision":10,"project_id":"project",
+        "editors":{"fx":status(true)}}});
+    wrapper.receive(2, &page, Some(&doc), &mut manager);
+    assert_eq!(wrapper.poll_due(now), None);
+    assert_eq!(wrapper.poll_due(next), Some(Poll::Editors));
+    assert!(!wrapper.views["fx"].can_focus(10, Some(surface)));
+    wrapper.serial = 3;
+    wrapper.sent_poll(next, 10, Poll::Editors);
+    let row = &mut page["result"]["editors"]["fx"];
+    row["placement_pending"] = false.into();
+    row["editor_metrics"] = json!({"width":960,"height":720,"dpi":144,
+        "scale":1.0,"scale_status":"applied"});
+    wrapper.receive(3, &page, Some(&doc), &mut manager);
+    assert_eq!(
+        manager.wrapper_host(10, "fx").unwrap().1["editor_metrics"]["width"],
+        960
+    );
+    let mut replacement = surface;
+    let stream = replacement.stream.as_mut().unwrap();
+    stream.width = 960;
+    stream.height = 720;
+    stream.nonce = [8; 16];
+    send(wrapper.views.get_mut("fx").unwrap(), 4, replacement).unwrap();
+    assert!(!wrapper.views["fx"].can_focus(10, Some(replacement)));
+    assert_eq!(
+        wrapper.poll_due(now + Duration::from_millis(32)),
+        Some(Poll::Editors)
+    );
+    assert_eq!(
+        wrapper.poll_due(now + Duration::from_millis(500)),
+        Some(Poll::Devices)
+    );
+    send(wrapper.views.get_mut("fx").unwrap(), 5, HIDDEN).unwrap();
+    assert_eq!(
+        wrapper.poll_due(now + Duration::from_millis(501)),
+        Some(Poll::Devices)
+    );
+    assert!(wrapper.handoff.is_none());
+}
+
+#[test]
 fn poll_overtaken_by_a_replacement_ack_still_settles_the_other_instance() {
     let doc = document();
     let mut manager = plugins::Manager::default();
@@ -240,7 +299,7 @@ fn poll_overtaken_by_a_replacement_ack_still_settles_the_other_instance() {
     reply["result"]["instance"] = json!("other");
     wrapper.receive(1, &reply, Some(&doc), &mut manager);
     send(wrapper.views.get_mut("fx").unwrap(), 2, HIDDEN).unwrap();
-    wrapper.poll = Some((3, 10, false));
+    wrapper.poll = Some((3, 10, Poll::Devices));
     send(wrapper.views.get_mut("fx").unwrap(), 4, visible(20)).unwrap();
     wrapper.receive(4, &accepted(), Some(&doc), &mut manager);
     let older = json!({"ok":true,"result":{"revision":10,"project_id":"project",
@@ -253,7 +312,7 @@ fn poll_overtaken_by_a_replacement_ack_still_settles_the_other_instance() {
     for id in ["fx", "other"] {
         assert_eq!(manager.wrapper_host(10, id).unwrap().1["editor_open"], true);
     }
-    wrapper.poll = Some((5, 10, false));
+    wrapper.poll = Some((5, 10, Poll::Devices));
     let mut latest = older;
     latest["result"]["editors"]["fx"] = status(false);
     wrapper.receive(5, &latest, Some(&doc), &mut manager);
@@ -299,7 +358,7 @@ fn stale_poll_before_ack_and_old_revision_failure_cannot_close_or_detach_a_new_p
     reply["result"]["instance"] = json!("other");
     reply["result"]["generation"] = json!(8);
     other.acknowledge("other", 1, &reply);
-    wrapper.poll = Some((2, 10, false));
+    wrapper.poll = Some((2, 10, Poll::Devices));
     send(wrapper.views.get_mut("fx").unwrap(), 3, visible(20)).unwrap();
     let older = json!({"ok":true,"result":{"revision":10,"project_id":"project",
         "editors":{"fx":{"generation":7,"editor_open":false,"pending":false},
@@ -309,7 +368,7 @@ fn stale_poll_before_ack_and_old_revision_failure_cannot_close_or_detach_a_new_p
     assert!(wrapper.views["fx"].open);
     assert!(wrapper.views["other"].can_focus(10, Some(visible(360))));
     // A poll with a newer ticket may also arrive before the placement reply.
-    wrapper.poll = Some((4, 10, false));
+    wrapper.poll = Some((4, 10, Poll::Devices));
     wrapper.receive(4, &older, Some(&doc), &mut manager);
     assert!(wrapper.views["fx"].open);
     assert_eq!(wrapper.views["fx"].pending.unwrap().0, 3);

@@ -153,6 +153,49 @@ impl Controls {
 }
 
 #[test]
+fn editor_launch_first_frame_to_interactive_benchmark() {
+    use std::time::Instant;
+    let mut scene = Scene::new();
+    let start = Instant::now();
+    let first = scene.frame(vec![]);
+    let worker = first.connect();
+    let placed = Instant::now();
+    let mut controls = Controls::default();
+    let [width, height] = scene.size;
+    let at = pos2(
+        (first.surface.x as f32 + (width / 4) as f32) / scene.pixels,
+        (first.surface.y as f32 + (height / 2) as f32) / scene.pixels,
+    );
+    let press = || vec![Event::PointerMoved(at), button(at, true)];
+    publish(&worker, 1);
+    let published = Instant::now();
+    let upload = scene.frame(press());
+    assert_eq!(upload.upload, Some(Color32::from_rgb(1, 0, 0)));
+    assert!(inputs(&worker).is_empty());
+    let presented = Instant::now();
+    scene.frame(vec![button(at, false)]);
+    assert!(inputs(&worker).iter().all(|e| e.kind != Input::UP));
+    scene.frame(press());
+    controls.pump(&worker);
+    assert!(controls.held.is_some());
+    let interactive = Instant::now();
+    scene.frame(vec![button(at, false)]);
+    controls.pump(&worker);
+    assert!(controls.lit && controls.held.is_none());
+    let feedback = scene.frame(vec![]);
+    assert_eq!(first.surface.stream, feedback.surface.stream);
+    assert_eq!(feedback.upload, Some(Color32::from_rgb(101, 0, 0)));
+    eprintln!(
+        "headless layout+mailbox={:?} synthetic publish={:?} upload={:?} release+accepted press={:?} response={:?}",
+        placed - start,
+        published - placed,
+        presented - published,
+        interactive - presented,
+        interactive.elapsed()
+    );
+}
+
+#[test]
 fn texture_floating_controls_change_the_next_frame_at_open_zoom_and_tab_return() {
     let mut w = Window::new();
     let mut previous: Option<Mailbox> = None;

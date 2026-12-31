@@ -28,7 +28,7 @@ impl Job {
             Step::Inspect | Step::Catalog | Step::Discover | Step::Discovering => {
                 "Waiting for the plug-in…"
             }
-            Step::Start | Step::Starting => "Starting plug-in host…",
+            Step::Start | Step::Waiting { .. } | Step::Starting => "Starting plug-in host…",
             Step::Show { .. } | Step::Opening { .. } => "Opening plug-in editor…",
             Step::Preparing { .. } => "Preparing the plug-in interface…",
         }
@@ -315,5 +315,17 @@ impl Studio {
             ui.ctx().request_repaint();
         }
         launches.draw(&mut feedback, doc);
+        if let Some(job) = launches.jobs.front()
+            && job.window.is_some()
+        {
+            // The network thread delivers replies through the frame queue.
+            // Wake for the next probe even when animated spinners are off.
+            let now = Instant::now();
+            if job.due > now {
+                ui.ctx().request_repaint_after(job.due - now);
+            } else if now.duration_since(job.due) < POLL {
+                ui.ctx().request_repaint_after(FIRST_POLL);
+            }
+        }
     }
 }

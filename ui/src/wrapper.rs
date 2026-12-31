@@ -105,6 +105,38 @@ struct View {
 }
 
 impl View {
+    fn waiting_for_stream(&self) -> bool {
+        if !self.open || self.mode != Mode::Native || self.dismissing() {
+            return false;
+        }
+        let Some(surface) = self
+            .pending
+            .as_ref()
+            .map(|(_, p)| p)
+            .or(self.queued.as_ref())
+            .or(self.applied.as_ref())
+            .and_then(|p| p.surface.as_ref())
+            .filter(|s| s.visible)
+        else {
+            return false;
+        };
+        let Some(stream) = surface.stream else {
+            return false;
+        };
+        let applied = self.applied.as_ref().and_then(|p| p.surface.as_ref());
+        if applied.and_then(|s| s.stream) != Some(stream) {
+            return true;
+        }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if !self
+            .texture
+            .presented([stream.width, stream.height], surface.scale)
+        {
+            return true;
+        }
+        false
+    }
+
     fn forget_placement(&mut self) {
         self.pending = None;
         self.queued = None;
@@ -419,15 +451,35 @@ impl View {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Poll {
+    Hosts,
+    Devices,
+    Editors,
+}
+
+const HANDOFF_PRIORITY: Duration = Duration::from_millis(160);
+
+impl Poll {
+    fn op(self) -> &'static str {
+        match self {
+            Self::Hosts => "list_plugin_hosts",
+            Self::Devices => "list_plugin_devices",
+            Self::Editors => "list_plugin_editors",
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Wrapper {
     frames: frame::Frames,
     geometry: geometry::Geometry,
     views: BTreeMap<String, View>,
     serial: u64,
-    poll: Option<(u64, u64, bool)>,
+    poll: Option<(u64, u64, Poll)>,
     next: Option<Instant>,
     hosts: bool,
+    handoff: Option<(Instant, Instant)>,
 }
 
 impl Wrapper {
@@ -581,7 +633,7 @@ impl Wrapper {
         doc: Option<&Document>,
         manager: &mut plugins::Manager,
     ) {
-        if let Some((expected, revision, hosts)) = self.poll
+        if let Some((expected, revision, kind)) = self.poll
             && expected == ticket
         {
             self.poll = None;
@@ -590,7 +642,7 @@ impl Wrapper {
                 || result["revision"] != revision
                 || !doc.is_some_and(|d| d.revision == revision)
             {
-                if !hosts {
+                if kind == Poll::Devices {
                     for view in self.views.values_mut() {
                         if view.request.is_some_and(|r| r.phase == Phase::Confirming) {
                             view.reject(reply["error"].as_str());
@@ -599,7 +651,7 @@ impl Wrapper {
                 }
                 return;
             }
-            if hosts {
+            if kind == Poll::Hosts {
                 manager.observe_wrapper_hosts(reply);
             } else if doc
                 .and_then(|d| d.project.as_ref())
@@ -628,7 +680,9 @@ impl Wrapper {
                     manager.observe_wrapper_editors(reply);
                 }
                 self.views.retain(|id, v| {
-                    v.controls.devices(result);
+                    if kind == Poll::Devices {
+                        v.controls.devices(result);
+                    }
                     if superseded(v) {
                         return true;
                     }
@@ -657,7 +711,7 @@ impl Wrapper {
                 }
                 if self
                     .poll
-                    .is_some_and(|(sent, _, hosts)| !hosts && sent < ticket)
+                    .is_some_and(|(sent, _, kind)| kind != Poll::Hosts && sent < ticket)
                 {
                     self.poll = None;
                 }
@@ -678,12 +732,47 @@ impl Wrapper {
         }
     }
 
+    fn poll_due(&mut self, now: Instant) -> Option<Poll> {
+        // The worker negotiates DPI and zoom only on the first visible
+        // placement. A changed client cannot publish into the old-size stream.
+        // Fetch its metrics promptly without rebuilding the preset catalog.
+        let regular = self.next.is_none_or(|t| now >= t);
+        if self.views.values().any(View::waiting_for_stream) {
+            let (since, due) = *self.handoff.get_or_insert((now, now));
+            let elapsed = now.saturating_duration_since(since);
+            if elapsed < HANDOFF_PRIORITY || (!regular && elapsed < Duration::from_secs(3)) {
+                return (self.poll.is_none() && now >= due).then_some(Poll::Editors);
+            }
+        } else {
+            self.handoff = None;
+        }
+        (regular && self.poll.is_none()).then_some(if self.hosts {
+            Poll::Hosts
+        } else {
+            Poll::Devices
+        })
+    }
+
+    fn sent_poll(&mut self, now: Instant, revision: u64, kind: Poll) {
+        self.poll = Some((self.serial, revision, kind));
+        if kind == Poll::Editors {
+            if let Some((since, due)) = &mut self.handoff {
+                let elapsed = now.saturating_duration_since(*since);
+                *due = now + elapsed.clamp(Duration::from_millis(16), Duration::from_millis(100));
+            }
+        } else {
+            self.next = Some(now + Duration::from_millis(500));
+            self.hosts = kind == Poll::Devices;
+        }
+    }
+
     fn flush(&mut self, ctx: &Context, revision: u64, remote: &Remote) {
         if ctx.will_discard() {
             return;
         }
         let mut areas = self.geometry.finish(ctx);
         if self.views.is_empty() {
+            self.handoff = None;
             return;
         }
         for (id, view) in &mut self.views {
@@ -717,17 +806,10 @@ impl Wrapper {
             }
         }
         let now = Instant::now();
-        if self.poll.is_none() && self.next.is_none_or(|t| now >= t) {
+        if let Some(kind) = self.poll_due(now) {
             self.serial += 1;
-            let op = if self.hosts {
-                "list_plugin_hosts"
-            } else {
-                "list_plugin_devices"
-            };
-            if remote.wrapper(self.serial, json!({"op":op})).is_ok() {
-                self.poll = Some((self.serial, revision, self.hosts));
-                self.next = Some(now + Duration::from_millis(500));
-                self.hosts = !self.hosts;
+            if remote.wrapper(self.serial, json!({"op":kind.op()})).is_ok() {
+                self.sent_poll(now, revision, kind);
             }
         }
     }
