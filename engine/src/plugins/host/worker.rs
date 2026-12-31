@@ -324,6 +324,7 @@ struct Fixture {
     unstable: bool,
     stale_controller: bool,
     slow_editor: bool,
+    reject_next_open: bool,
 }
 
 #[cfg(test)]
@@ -422,6 +423,7 @@ impl Rack {
                     unstable: false,
                     stale_controller: false,
                     slow_editor: false,
+                    reject_next_open: false,
                 })
                 .collect(),
         ))
@@ -434,6 +436,19 @@ impl Rack {
         }
         Ok(infos)
     }
+    pub(super) fn fixture_editor(&mut self, index: usize, action: &str) -> Result<bool, String> {
+        if let Some(fixture) = self.0.get_mut(index) {
+            if action == "reject_next_open" {
+                fixture.reject_next_open = true;
+                return Ok(true);
+            }
+            if Frame::initial(action).is_some() && std::mem::take(&mut fixture.reject_next_open) {
+                return Err("VST3 editor failed during attachment".into());
+            }
+        }
+        Ok(self.editor(index, action))
+    }
+
     pub(super) fn editor(&mut self, index: usize, action: &str) -> bool {
         let Some(f) = self.0.get_mut(index) else {
             return false;

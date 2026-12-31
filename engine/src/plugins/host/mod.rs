@@ -60,6 +60,7 @@ mod ipc {
         pub(super) map: std::sync::Arc<shared::Mapping>,
         pub(super) gesture: Option<Gesture>,
         pub(super) opening: Option<usize>,
+        pub(super) editor_error: Option<(usize, String)>,
         pub(super) bindings: Option<Bindings>,
         pub(super) approved_views: Vec<bool>,
         pub(super) placements: Vec<placement::Slot>,
@@ -828,6 +829,16 @@ impl Hosts {
             .is_some_and(|(g, i)| self.groups[g].worker.opening == Some(i))
     }
 
+    pub(crate) fn editor_failure(&self, instance: &str, generation: u64) -> Option<String> {
+        let (g, i) = self.editor_slot(instance, generation)?;
+        self.groups[g]
+            .worker
+            .editor_error
+            .as_ref()
+            .filter(|(index, _)| *index == i)
+            .map(|(_, detail)| detail.clone())
+    }
+
     pub(crate) fn begin_open_editor(
         &mut self,
         instance: &str,
@@ -871,7 +882,9 @@ impl Hosts {
         }
         match group.worker.editor(index, action) {
             Ok(true) => Ok(()),
-            Ok(false) => Err("Plugin editor unavailable".into()),
+            Ok(false) => Err(self
+                .editor_failure(instance, generation)
+                .unwrap_or_else(|| "Plugin editor unavailable".into())),
             Err(e) => {
                 group.worker.map.fail();
                 Err(e)

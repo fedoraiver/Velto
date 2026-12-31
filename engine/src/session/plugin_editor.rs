@@ -611,7 +611,11 @@ impl Session {
                     self.editors.failure = Some((target, e));
                 }
             } else if !cancelled && !open {
-                self.editors.failure = Some((target, "Plugin editor unavailable".into()));
+                let detail = self
+                    .hosts
+                    .editor_failure(&target.instance, target.generation)
+                    .unwrap_or_else(|| "Plugin editor unavailable".into());
+                self.editors.failure = Some((target, detail));
             } else if !cancelled && matches!(grant, Grant::Open { shortcuts: true }) {
                 self.editors.approved.push(target);
             }

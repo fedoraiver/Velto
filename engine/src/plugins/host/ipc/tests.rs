@@ -554,6 +554,7 @@ fn changed_bus_counts_are_rejected_after_start() {
             .accept((
                 worker.token.clone(),
                 Ok(Response {
+                    editor_error: None,
                     placement_failures: vec![],
                     mapped: None,
                     infos,
@@ -653,6 +654,7 @@ fn worker_exit_and_stale_generation_cannot_complete_an_idle_call() {
     };
     worker.send(Call::Exit, DEADLINE).unwrap();
     let reply = Ok(Response {
+        editor_error: None,
         placement_failures: vec![],
         mapped: None,
         infos: vec![Info::default()],
@@ -729,6 +731,7 @@ fn check_view_approval(format: PluginFormat, class_id: &str) {
     stray.editor_focused = true;
     for invalid in [opened, injected, changed, stray] {
         let reply = Ok(Response {
+            editor_error: None,
             placement_failures: vec![],
             mapped: None,
             infos: vec![invalid],
@@ -759,6 +762,7 @@ fn clap_rejects_foreign_checkpoints_editors_and_extra_ports() {
     worker.send(Call::Idle(None), DEADLINE).unwrap();
     for invalid in [wrong, editor, info] {
         let reply = Ok(Response {
+            editor_error: None,
             placement_failures: vec![],
             mapped: None,
             infos: vec![invalid],
@@ -799,6 +803,7 @@ fn worker_metadata_cannot_approve_a_state_edit() {
         controller: None,
     };
     let reply = Ok(Response {
+        editor_error: None,
         placement_failures: vec![],
         mapped: None,
         infos: worker.infos.clone(),
@@ -945,4 +950,28 @@ fn scoped_status_optional_probe_never_weakens_saved_state_verification() {
     assert!(Binding::startup_state(&d, Ok(Some(state.clone()))).is_ok());
     state.component[0] = 13;
     assert!(Binding::startup_state(&d, Ok(Some(state))).is_err());
+}
+
+#[test]
+fn editor_attachment_refusal_keeps_the_same_host_and_allows_embedded_retry() {
+    let (_dir, mut worker) = start();
+    let pid = worker.child.id();
+    assert!(worker.editor(0, "reject_next_open").unwrap());
+    worker.begin_open(0, true).unwrap();
+    assert!(!worker.wait().unwrap());
+    assert_eq!(
+        worker.editor_error,
+        Some((0, "VST3 editor failed during attachment".into()))
+    );
+    assert!(!worker.approved_views[0] && !worker.infos[0].editor_open);
+    assert!(worker.map.healthy());
+    worker.begin_open(0, true).unwrap();
+    assert!(worker.wait().unwrap());
+    assert!(worker.editor_error.is_none());
+    assert!(worker.approved_views[0] && worker.infos[0].editor_open);
+    assert!(worker.editor(0, "close").unwrap());
+    worker.begin_open(0, true).unwrap();
+    assert!(worker.wait().unwrap());
+    assert_eq!(worker.child.id(), pid);
+    assert!(worker.map.healthy());
 }

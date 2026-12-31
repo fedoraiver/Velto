@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u32 = 17;
+const VERSION: u32 = 18;
 const LIMIT: usize = 1024 * 1024;
 // Module initialization and construction of the native view can each start
 // an entire sampler. Keep the normal control deadline for a responsive rack.
@@ -73,6 +73,8 @@ enum Call {
 
 #[derive(Serialize, Deserialize)]
 struct Response {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    editor_error: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     placement_failures: Vec<usize>,
     mapped: Option<Result<Vec<(u32, f64)>, String>>,
@@ -405,6 +407,8 @@ pub(super) struct Worker {
     fault_requested: bool,
     stopping: bool,
     pub(super) opening: Option<usize>,
+    editor_call: Option<usize>,
+    pub(super) editor_error: Option<(usize, String)>,
     next: Instant,
 }
 
@@ -474,6 +478,8 @@ impl Worker {
             fault_requested: false,
             stopping: false,
             opening: None,
+            editor_call: None,
+            editor_error: None,
             next: Instant::now(),
         };
         thread::Builder::new()
@@ -499,9 +505,17 @@ impl Worker {
         if self.deadline.is_some() {
             return Err("Plugin control channel busy".into());
         }
+        let editor_call = match &call {
+            Call::Editor { index, .. } => Some(*index),
+            _ => None,
+        };
         self.tx
             .try_send((self.token.clone(), call))
             .map_err(|_| "Plugin control pipe closed")?;
+        self.editor_call = editor_call;
+        if editor_call.is_some() {
+            self.editor_error = None;
+        }
         self.deadline = Some(Instant::now() + timeout);
         Ok(())
     }
@@ -530,12 +544,29 @@ impl Worker {
             return Err("Expired or stale plugin reply".into());
         }
         let Response {
+            editor_error,
             placement_failures,
             mapped,
             mut infos,
             accepted,
             gesture,
         } = result?;
+        // Derive the target from the outstanding request, never from worker text.
+        if let Some(detail) = editor_error {
+            let Some(index) = self.editor_call.take() else {
+                return Err("Unsolicited plugin editor diagnostic".into());
+            };
+            if accepted
+                || index >= self.devices.len()
+                || detail.is_empty()
+                || detail.len() > 1024
+                || detail.chars().any(char::is_control)
+            {
+                return Err("Invalid plugin editor diagnostic".into());
+            }
+            self.editor_error = Some((index, detail));
+        }
+        self.editor_call = None;
         let placing = self.placements.iter().any(Slot::in_flight);
         if (placing && (!accepted || gesture.is_some()))
             || !Slot::valid_failures(&self.placements, &placement_failures)
@@ -1101,6 +1132,7 @@ fn serve() -> io::Result<()> {
         }
         let result = (|| {
             let mut accepted = true;
+            let mut editor_error = None;
             #[cfg(not(test))]
             let mut mouse = super::mouse::Observer::default();
             let mut placement_failures = vec![false; devices.len()];
@@ -1172,6 +1204,7 @@ fn serve() -> io::Result<()> {
                         }
                     }
                     Ok(Response {
+                        editor_error: editor_error.take(),
                         placement_failures: take_placement_failures(&mut placement_failures),
                         mapped,
                         infos,
@@ -1298,7 +1331,21 @@ fn serve() -> io::Result<()> {
                         rack.bindings(map.as_ref());
                         true
                     }
-                    Call::Editor { index, action } => !offline && rack.editor(index, &action),
+                    Call::Editor { .. } if offline => false,
+                    Call::Editor { index, action } => {
+                        #[cfg(test)]
+                        let result = rack.fixture_editor(index, &action);
+                        #[cfg(not(test))]
+                        let result = rack.editor(index, &action);
+                        match result {
+                            Ok(accepted) => accepted,
+                            Err(detail) => {
+                                // A view may fail to attach to a healthy processor.
+                                editor_error = Some(detail);
+                                false
+                            }
+                        }
+                    }
                     Call::PlaceEditors(updates) => {
                         apply_placements(&mut rack, updates, &mut placement_failures, offline)?;
                         true
