@@ -87,6 +87,7 @@ fn track_automation_double_click_creates_only_the_clicked_parameter_on_release()
     assert_eq!(i.transform.from, -1.);
     assert_eq!(source.points.len(), 2);
     assert!((source.points[1].beat - 4.).abs() < 0.001);
+    assert!((source.points[1].value - 0.3).abs() < 1e-5);
     assert_eq!(
         edited.sources[0],
         r.studio
@@ -99,6 +100,31 @@ fn track_automation_double_click_creates_only_the_clicked_parameter_on_release()
             .curves
             .sources[0]
     );
+}
+
+#[test]
+fn first_track_automation_click_uses_the_lane_tool_for_the_whole_gesture() {
+    let mut r = arrangement();
+    reveal(&mut r, "other", "track:other:pan").unwrap();
+    r.studio.canvas.tool = crate::arrangement::Tool::Draw;
+    r.studio.desktop.mouse_bindings = vec![Binding {
+        key: "left".into(),
+        command: "automation.add_point".into(),
+        when: "panel == curves && tool == select && mouseTarget == automation".into(),
+        ..Default::default()
+    }];
+    r.settle();
+    assert_eq!(r.studio.views[0]["tool"], "draw");
+    let pos = plot(&r, 1, 0).pos(4., 0.3);
+    r.start(pos);
+    assert_eq!(r.studio.views[0]["panel"], "curves");
+    assert_eq!(r.studio.views[0]["tool"], "select");
+    let request = r.frame(vec![press(pos, false)]).unwrap();
+    assert_eq!(r.studio.views[0]["tool"], "select");
+    let edited = r.edited(&request);
+    assert!(edited.active("track:other:pan", 4.).is_some());
+    assert_eq!(r.studio.desktop.curves.tool, Tool::Pencil);
+    assert_eq!(r.studio.canvas.tool, crate::arrangement::Tool::Draw);
 }
 
 #[test]

@@ -286,6 +286,20 @@ impl Rig {
             self.studio.curves.message
         );
     }
+    fn marquee_middle_knots(&mut self, padding: f32) {
+        // The lower-left corner can land on the rising segment into b and start a bend.
+        let bounds = Rect::from_two_pos(self.knots[1], self.knots[2]).expand(padding);
+        self.start(bounds.left_top());
+        let end = bounds.right_bottom();
+        assert!(
+            self.frame(vec![Event::PointerMoved(end), press(end, false)])
+                .is_none()
+        );
+        assert_eq!(
+            self.studio.curves.selected["shared"],
+            HashSet::from(["b".into(), "c".into()])
+        );
+    }
     fn command(&mut self, action: Action) -> Option<Value> {
         self.studio.curves.command(
             &self.ctx,
@@ -395,15 +409,7 @@ fn select_marquee_moves_multiple_knots_without_changing_ids() {
     let mut r = Rig::new();
     r.command(Action::CurveSelect);
     let b = r.knots[1];
-    let c = r.knots[2];
-    let start = b + vec2(-18., 18.);
-    let end = c + vec2(18., -18.);
-    r.start(start);
-    assert!(
-        r.frame(vec![Event::PointerMoved(end), press(end, false)])
-            .is_none()
-    );
-    assert_eq!(r.studio.curves.selected["shared"].len(), 2);
+    r.marquee_middle_knots(18.);
     r.start(b);
     let cmd = r.frame(vec![press(b + vec2(50., 20.), false)]).unwrap();
     let curves = r.edited(&cmd);
@@ -412,6 +418,30 @@ fn select_marquee_moves_multiple_knots_without_changing_ids() {
     assert_eq!(knots[2].id, "c");
     assert!(knots[1].beat > 2. && knots[1].value < 0.5);
     assert!((knots[2].beat - knots[1].beat - 2.).abs() < 1e-6);
+}
+
+#[test]
+fn select_drag_on_a_segment_bends_it_without_moving_the_knots() {
+    let mut r = Rig::new();
+    r.command(Action::CurveSelect);
+    let start = r.knots[1].lerp(r.knots[2], 0.5);
+    let end = start - vec2(0., 18.);
+    r.start(start);
+    assert!(r.frame(vec![Event::PointerMoved(end)]).is_none());
+    let cmd = r.frame(vec![press(end, false)]).unwrap();
+    let curves = r.edited(&cmd);
+    let points = &curves.source("shared").unwrap().points;
+    assert_eq!(points[1].curve, Interpolation::Bezier);
+    assert!(points[1].handles.is_some());
+    assert_eq!(
+        (points[1].id.as_str(), points[1].beat, points[1].value),
+        ("b", 2., 0.5)
+    );
+    assert_eq!(
+        (points[2].id.as_str(), points[2].beat, points[2].value),
+        ("c", 4., 0.75)
+    );
+    assert!(r.studio.curves.selected.is_empty());
 }
 
 #[test]
@@ -717,7 +747,10 @@ fn piano_uses_its_own_project_beat_window() {
     let p = first + vec2(42., -30.);
     r.start(p);
     assert_eq!(r.studio.curves.embedded_host(&r.ctx), Some(host));
+    assert_eq!(r.studio.views[0]["panel"], "curves");
+    assert_eq!(r.studio.views[0]["tool"], "pencil");
     let cmd = r.frame(vec![press(p, false)]).unwrap();
+    assert_eq!(r.studio.views[0]["tool"], "pencil");
     assert_eq!(r.studio.curves.viewport, standalone);
     let curves = r.edited(&cmd);
     let new = curves.sources[0]

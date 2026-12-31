@@ -38,6 +38,13 @@ fn same(a: f64, b: f64) -> bool {
     BeatRange::same_beat(a, b)
 }
 
+fn graph_active(response: &Response) -> bool {
+    response.enabled()
+        && (response.is_pointer_button_down_on()
+            || response.clicked()
+            || response.secondary_clicked())
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Debug, Serialize, Deserialize)]
 enum Tool {
     Select,
@@ -110,8 +117,13 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub(crate) fn describe_tool(&self) -> &str {
-        let action = TOOLS.iter().find(|(tool, _)| *tool == self.tool).unwrap().1;
+    pub(crate) fn describe_tool(&self, host: Option<Panel>) -> &str {
+        let active = if host == Some(Panel::Arrangement) {
+            self.track_tool
+        } else {
+            self.tool
+        };
+        let action = TOOLS.iter().find(|(tool, _)| *tool == active).unwrap().1;
         action.id().trim_start_matches("curve.")
     }
 
@@ -161,6 +173,7 @@ pub(crate) struct Editor {
     submitted: handoff::Submitted,
     message: String,
     embedded: Option<(Panel, ViewportId, Rect)>,
+    embedded_graphs: Vec<(Panel, Id)>,
     viewport: Viewport,
 }
 
@@ -211,6 +224,7 @@ impl Editor {
         }
         self.draft = None;
         self.shared_edit = None;
+        self.embedded_graphs.clear();
         let c = &project.curves;
         if let Some((revision, id)) = &self.pending_lane
             && *revision != doc.revision
@@ -272,6 +286,19 @@ impl Editor {
     }
 
     pub fn context_panel(&mut self, ctx: &Context, panel: Panel) -> Panel {
+        // Mouse bindings capture the tool before panels draw. Use egui's hit on
+        // the displayed graph so the first press already belongs to its lane.
+        if ctx.input(|i| i.pointer.any_pressed())
+            && let Some(graph) = self
+                .embedded_graphs
+                .iter()
+                .filter(|(host, _)| *host == panel)
+                .filter_map(|&(_, id)| ctx.read_response(id))
+                .find(graph_active)
+        {
+            self.embedded = Some((panel, ctx.viewport_id(), graph.interact_rect));
+        }
+        self.embedded_graphs.clear();
         if panel == Panel::Curves && ctx.input(|i| i.focused) {
             self.embedded = None;
             if self.draft.is_some() && self.drag.is_none() && self.preview.is_none() {

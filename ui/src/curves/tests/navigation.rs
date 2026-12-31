@@ -116,13 +116,7 @@ fn curve_viewport_uses_project_beats_for_selection_and_keeps_the_captured_knot()
     let mut r = Rig::new();
     let body = r.bounds();
     r.command(Action::CurveSelect);
-    let start = r.knots[1] + vec2(-12., 12.);
-    let end = r.knots[2] + vec2(12., -12.);
-    r.start(start);
-    assert!(
-        r.frame(vec![Event::PointerMoved(end), press(end, false)])
-            .is_none()
-    );
+    r.marquee_middle_knots(12.);
     let fitted = navigate(&mut r, Command::Selection);
     assert!(fitted.time.visible < 16. && fitted.values.visible < 1.);
     assert!(fitted.time.offset <= 4. && fitted.time.offset + fitted.time.visible >= 8.);

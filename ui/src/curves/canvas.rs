@@ -613,6 +613,7 @@ impl Editor {
         if available.height() < 32. || available.width() < 110. {
             return None;
         }
+        let embedded = ruler.is_some();
         let (ruler, values, header_end, navigating) = if let Some(ruler) = ruler {
             (ruler, None, ruler.left, false)
         } else {
@@ -722,6 +723,9 @@ impl Editor {
                         Rect::from_min_max(bounds.min, pos2(header_end - 4., bounds.bottom()));
                     let header = ui.interact(label, ui.id().with(("target", id)), Sense::click());
                     let response = ui.interact(plot.rect, graphs.with(id), Sense::click_and_drag());
+                    if embedded {
+                        self.embedded_graphs.push((Panel::Piano, response.id));
+                    }
                     if !navigating && header.clicked() {
                         self.focus_lane(&lane.i.id);
                     }

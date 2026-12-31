@@ -277,13 +277,11 @@ impl Studio {
             let area = Rect::from_x_y_ranges(left..=right, plot.rect.y_range());
             let id = ui.id().with((doc.revision, &segment.id));
             let response = ui.interact(area, id, Sense::click_and_drag());
-            let active = response.is_pointer_button_down_on()
-                || response.clicked()
-                || response.secondary_clicked();
             let owner = pressed == Some(segment.id.as_str());
             let editor = &mut self.curves;
+            editor.embedded_graphs.push((Panel::Arrangement, id));
             let allowed = editor.shared_allowed(doc, lane);
-            if active && owner && ui.input(|i| i.pointer.any_pressed()) && response.enabled() {
+            if owner && graph_active(&response) && ui.input(|i| i.pointer.any_pressed()) {
                 self.canvas.automation.highlight = Some(address.into());
                 segment.focus(editor);
                 editor.embedded = Some((
