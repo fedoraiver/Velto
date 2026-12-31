@@ -1,6 +1,7 @@
 use super::{Compiler, Lane};
 use crate::audio::graph::BLOCK;
 use crate::model::curves::{CurveInstance, CurveSource, Interpolation};
+use crate::model::midi_chain::{CONTROLLERS, Operation, Processor};
 use std::{collections::BTreeMap, ops::Range};
 
 mod notes;
@@ -217,6 +218,31 @@ pub(in super::super) struct Midi {
 }
 
 impl Midi {
+    /// Apply on the control thread after curve mapping and before dispatch.
+    /// Keep occurrence lanes separate, including each lane's reset to None.
+    pub(super) fn process_chain(&mut self, bindings: &mut Bindings, processors: &[Processor]) {
+        if !processors
+            .iter()
+            .any(|p| !p.bypassed && matches!(p.operation, Operation::ScaleCc { .. }))
+        {
+            return;
+        }
+        let global = self.channels.iter_mut().flat_map(|ch| &mut ch.lanes);
+        let local = bindings.values_mut().flat_map(|note| &mut note.lanes);
+        for lane in global.chain(local) {
+            if let Control::Cc(number) = lane.control
+                && CONTROLLERS.contains(&number)
+            {
+                for event in &mut lane.events {
+                    event.value =
+                        crate::audio::midi_chain::controller(processors, number, event.value)
+                            .map(i16::from);
+                }
+                lane.events.dedup_by_key(|event| event.value);
+            }
+        }
+    }
+
     pub(super) fn compile<'a>(
         c: &mut Compiler,
         lanes: BTreeMap<(u8, Control), Lane<'a>>,

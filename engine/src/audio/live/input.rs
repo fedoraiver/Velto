@@ -1,7 +1,9 @@
 //! Control-thread ownership and admission. One entry represents one resolved
 //! track. The device receives only prepared voices and bounded slot masks.
 use super::{Event, Input, Note, Overrides, POLYPHONY, Project, Sound, TrackId, Voice};
+use crate::audio::midi_chain::controller;
 use crate::model::live::{MidiAction, MidiInput};
+use crate::model::midi_chain;
 use ringbuf::traits::{Observer, Producer};
 
 const CONTROLS: usize = 128;
@@ -126,14 +128,15 @@ impl Input {
 
     fn state(&self, route: &Held) -> ChannelState {
         let mut state = ChannelState::default();
+        let chain = self.chains.track(route.input.target.as_deref().unwrap());
         for h in self.held.iter().filter(|h| h.same_route(route)) {
             let m = &h.input;
             state.slots |= h.slots;
             match m.action {
                 MidiAction::Cc => match m.controller {
-                    Some(1) => state.controls.modulation = m.value.map(|v| v as u8),
-                    Some(7) => state.controls.volume = m.value.map(|v| v as u8),
-                    Some(11) => state.controls.expression = m.value.map(|v| v as u8),
+                    Some(1) => state.controls.modulation = controller(chain, 1, m.value),
+                    Some(7) => state.controls.volume = controller(chain, 7, m.value),
+                    Some(11) => state.controls.expression = controller(chain, 11, m.value),
                     Some(64) => state.sustain = m.value >= Some(64),
                     _ => {}
                 },
@@ -238,6 +241,7 @@ impl Input {
                 continue;
             }
             let state = self.state(&entry);
+            let chain = self.chains.track(track);
             for &pitch in input.pitches() {
                 // Prefer a spare slot. At capacity only a released slot may be reused.
                 let busy = used | queued;
@@ -248,14 +252,8 @@ impl Input {
                 }
                 used |= 1 << slot;
                 entry.slots |= 1 << slot;
-                let note = Note::new(
-                    0,
-                    u64::MAX,
-                    pitch,
-                    input.velocity.unwrap(),
-                    state.sound(*sound),
-                    self.rate,
-                );
+                let (pitch, velocity) = midi_chain::note(chain, pitch, input.velocity.unwrap());
+                let note = Note::new(0, u64::MAX, pitch, velocity, state.sound(*sound), self.rate);
                 batch.push(Event::Start(
                     slot,
                     Voice {
@@ -360,12 +358,17 @@ impl Input {
     }
 
     pub(crate) fn reconcile(&mut self, project: &Project) {
+        let (switched, changed) = self.chains.update(project);
         if !self.held.is_empty() {
             self.release(|h| {
-                !project
-                    .tracks
-                    .iter()
-                    .any(|t| Some(&t.id) == h.input.target.as_ref())
+                let Some(id) = h.input.target.as_deref() else {
+                    return true;
+                };
+                // Cancel both sounding and deferred slots. Keep the raw
+                // controller stack for new attacks under the new mapping.
+                switched
+                    || !project.tracks.iter().any(|t| t.id == id)
+                    || (changed.contains(id) && (h.slots != 0 || h.controller() == Some(64)))
             });
         }
     }
@@ -377,6 +380,10 @@ impl Input {
         pending.held.append(&mut self.held);
     }
 }
+
+#[cfg(test)]
+#[path = "../midi_chain/live_tests.rs"]
+mod midi_chain_tests;
 
 #[cfg(test)]
 mod tests {

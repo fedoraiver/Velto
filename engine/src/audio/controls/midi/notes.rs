@@ -7,7 +7,7 @@ pub(in super::super) type Bindings<'a> = HashMap<&'a str, Box<NoteExpression>>;
 
 #[derive(Default)]
 pub(in super::super::super) struct NoteExpression {
-    lanes: Vec<Timeline>,
+    pub(super) lanes: Vec<Timeline>,
     pub(in super::super) pitch_origin: Option<f64>,
     pub(in super::super) release: Option<u64>,
 }

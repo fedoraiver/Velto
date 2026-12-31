@@ -568,7 +568,7 @@ impl Graph {
                         let mut voice = Note::new(
                             onset.start,
                             onset.end,
-                            note.midi,
+                            onset.midi,
                             onset.velocity,
                             t.sound,
                             rate,
