@@ -62,6 +62,12 @@ Include this rule in every implementation worker's first message.
 
 > **Breaking changes are welcome during Velto's early rapid iteration.** Design the interface that best fits the current requirements. Within scope, change or remove existing commands, fields, signatures, and formats as needed. Unless the user explicitly requires backward compatibility, remove obsolete paths and avoid aliases, wrappers, or fallback branches that serve only older versions. Tell the lead and affected workers promptly what changed and how callers should adapt.
 
+For each new feature, decide whether users need to see and try a new interface or choose how an interaction should work. If so, include the following instruction in the first message to the thread responsible for the design, whether it handles discussion or implementation.
+
+> During design, build an interactive HTML demo using sample data. Place the feature in a realistic Velto workspace alongside the existing controls and content it affects. Include the entry point, relevant elements, mouse interactions and visible results before and after each main operation. Use `html_preview` and then `html_render` to show it in this conversation. Verify that it is visible, tell the user what to try and invite feedback. If it fails to display, retry and report any remaining limitation.
+
+For example, show a chord track in Arrangement with the ruler, MIDI tracks and audio tracks. Let the user move and resize a chord block and see what changes on tracks that follow it. A capability that uses an existing workflow without a new interaction decision, such as adding formats to the export menu, needs no demo. Reuse an existing demo for the same decision. This instruction adds no separate assignment or approval step.
+
 Make each assignment self-contained.
 
 1. Give codes, goals, acceptance examples, and exclusions.
