@@ -232,6 +232,25 @@ fn routing_shows_reported_channels_and_only_offers_parts_for_instruments() {
 }
 
 #[test]
+fn sparse_wrapper_parts_follow_the_current_output_report_without_an_input_count() {
+    let mut r = Rig::new();
+    r.ctx.global_style_mut(|style| style.animation_time = 0.);
+    r.row["instrument"] = true.into();
+    r.row["audio_outputs"] = 64.into();
+    assert!(r.click("MIDI / I/O").is_none());
+    assert!(r.click("Instrument parts").is_none());
+    assert!(r.frame(vec![]).is_none());
+    assert!(r.has("Available outputs 64"));
+    r.row["audio_outputs"] = 32.into();
+    assert!(r.frame(vec![]).is_none());
+    assert!(r.has("Available outputs 32"));
+    r.row["audio_outputs"] = Value::Null;
+    assert!(r.frame(vec![]).is_none());
+    assert!(!r.has("Available outputs 32"));
+    assert!(r.has("Output layout unknown. Existing assignments are preserved."));
+}
+
+#[test]
 fn restart_requires_a_verified_failed_generation() {
     let mut r = Rig::new();
     r.row = Value::Null;

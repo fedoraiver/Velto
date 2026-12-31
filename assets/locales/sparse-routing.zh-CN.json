@@ -1,0 +1,8 @@
+{
+  "Bus number": "总线编号",
+  "Available outputs": "可用输出数",
+  "Unavailable output": "此输出不可用",
+  "Choose an available output before applying.": "请先选择可用的输出，再应用更改。",
+  "Output layout unknown. Existing assignments are preserved.": "输出布局未知。已保留原有输出分配。",
+  "Only known plug-in buses are listed. Existing routes are preserved.": "仅列出已知的插件总线。已保留原有路由。"
+}

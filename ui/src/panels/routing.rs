@@ -1,18 +1,50 @@
-use crate::{music_controls::Number, patchbay::routes::destinations, preview, tr, widgets::number};
+use crate::{
+    music_controls::Number,
+    patchbay::routes::destinations,
+    plugins::{
+        parts::{BusChoice, Declarations, inlet_address},
+        placement,
+    },
+    preview, tr,
+    widgets::number,
+};
 use egui::*;
 use serde_json::{Value, json};
 use velto_protocol::{
     Document, Project, Track,
     plugins::PluginDevice,
-    routing::{MAX_INSERT_FRAMES, MAX_INSERTS, MAX_SENDS, Tap},
+    routing::{Insert, MAX_INSERT_FRAMES, MAX_INSERTS, MAX_SENDS, Tap, input_bus_index},
 };
 
-type Layout<'a> = &'a dyn Fn(&str) -> Option<(usize, usize)>;
+type Layout<'a> = &'a dyn Fn(&PluginDevice) -> Option<(usize, usize)>;
 
-fn bus_counts(device: &PluginDevice, layout: Layout<'_>) -> (usize, usize) {
-    let (inputs, outputs) = device.format.auxiliary_buses();
-    let limit = (1 + inputs, 1 + outputs);
-    layout(&device.instance_id).map_or(limit, |(i, o)| (i.min(limit.0), o.min(limit.1)))
+fn output_available(track: &Track, tap: &Tap, layout: Layout<'_>) -> Option<bool> {
+    let Tap::Output { insert, bus } = tap else {
+        return Some(true);
+    };
+    track
+        .inserts
+        .iter()
+        .find(|s| s.id == *insert)
+        .and_then(|s| s.device.as_ref())
+        .and_then(layout)
+        .map(|(_, n)| *bus > 0 && *bus < n && u32::try_from(n).is_ok())
+}
+
+fn inputs(slot: &Insert, layout: Layout<'_>) -> Option<usize> {
+    match &slot.device {
+        Some(device) => layout(device).map(|(n, _)| n),
+        None => Some(2),
+    }
+}
+
+fn input_available(tracks: &[&Track], address: &str, layout: Layout<'_>) -> Option<bool> {
+    let (track, inlet) = address.split_once(':')?;
+    let (slot, suffix) = inlet.split_once(':').unwrap_or((inlet, "1"));
+    let bus = input_bus_index(suffix).ok()?;
+    let track = tracks.iter().find(|t| t.id == track)?;
+    let slot = track.inserts.iter().find(|s| s.id == slot)?;
+    inputs(slot, layout).map(|n| bus < n && u32::try_from(n).is_ok())
 }
 
 fn target(
@@ -39,29 +71,35 @@ fn target(
         .width(ui.available_width().max(64.))
         .selected_text(&label)
         .truncate()
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
             for t in tracks {
-                let choices = std::iter::once((t.id.clone(), name(t))).chain(
-                    t.inserts
-                        .iter()
-                        .filter(|slot| !managed.instrument(&t.id, &slot.id))
-                        .flat_map(|slot| {
-                            let inputs =
-                                slot.device.as_ref().map_or(2, |d| bus_counts(d, layout).0);
-                            (1..inputs).map(move |bus| {
-                                let mut id = format!("{}:{}", t.id, slot.id);
-                                if bus > 1 {
-                                    id.push_str(&format!(":{bus}"));
+                let selected = current == Some(t.id.as_str());
+                if ui.selectable_label(selected, name(t)).clicked() {
+                    ui.close();
+                    if !selected {
+                        result = Some(t.id.clone());
+                    }
+                }
+                for slot in &t.inserts {
+                    if managed.instrument(&t.id, &slot.id) {
+                        continue;
+                    }
+                    let Some(count) = inputs(slot, layout) else {
+                        continue;
+                    };
+                    for choice in BusChoice::auxiliary(count) {
+                        ui.push_id((&t.id, &slot.id, choice), |ui| {
+                            let bus = choice.number(ui, zh);
+                            let id = inlet_address(&t.id, &slot.id, bus);
+                            let selected = current == Some(id.as_str());
+                            if ui.selectable_label(selected, key(&id)).clicked() {
+                                ui.close();
+                                if !selected {
+                                    result = Some(id);
                                 }
-                                let label = key(&id);
-                                (id, label)
-                            })
-                        }),
-                );
-                for (id, label) in choices {
-                    let selected = current == Some(id.as_str());
-                    if ui.selectable_label(selected, label).clicked() && !selected {
-                        result = Some(id);
+                            }
+                        });
                     }
                 }
             }
@@ -82,22 +120,33 @@ fn source(ui: &mut Ui, track: &Track, current: &Tap, zh: bool, layout: Layout<'_
         .width(ui.available_width().max(64.))
         .selected_text(name(current))
         .truncate()
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
-            let outputs = track
-                .inserts
-                .iter()
-                .filter_map(|slot| {
-                    let d = slot.device.as_ref()?;
-                    let (_, n) = bus_counts(d, layout);
-                    Some((1..n).map(move |bus| Tap::Output {
-                        insert: slot.id.clone(),
-                        bus,
-                    }))
-                })
-                .flatten();
-            for tap in [Tap::Pre, Tap::Post].into_iter().chain(outputs) {
-                if ui.selectable_label(current == &tap, name(&tap)).clicked() && current != &tap {
-                    result = Some(tap);
+            let mut option = |ui: &mut Ui, tap: Tap| {
+                if ui.selectable_label(current == &tap, name(&tap)).clicked() {
+                    ui.close();
+                    if current != &tap {
+                        result = Some(tap);
+                    }
+                }
+            };
+            option(ui, Tap::Pre);
+            option(ui, Tap::Post);
+            for slot in &track.inserts {
+                let Some((_, outputs)) = slot.device.as_ref().and_then(layout) else {
+                    continue;
+                };
+                for choice in BusChoice::auxiliary(outputs) {
+                    ui.push_id((&slot.id, choice), |ui| {
+                        let bus = choice.number(ui, zh);
+                        option(
+                            ui,
+                            Tap::Output {
+                                insert: slot.id.clone(),
+                                bus,
+                            },
+                        );
+                    });
                 }
             }
         })
@@ -172,11 +221,22 @@ fn editor(
     p: &Project,
     track: &Track,
     zh: bool,
-    layout: Layout<'_>,
+    live: &dyn Fn(&str) -> Option<(usize, usize)>,
 ) -> Option<Value> {
     let mut request = None;
     let text = |s: &str| tr(zh, s);
     let managed = super::mixer::managed(ui.ctx(), doc);
+    let catalog = placement::catalog(ui.ctx());
+    let declared = Declarations::new(&catalog);
+    let layout: Layout<'_> = &|device| {
+        let (inputs, outputs) = live(&device.instance_id).or_else(|| declared.get(device))?;
+        let inputs = if placement::shared(p, &device.instance_id) {
+            0
+        } else {
+            inputs
+        };
+        Some((inputs, outputs))
+    };
     let mut destinations = destinations(p, track);
     destinations.retain(|t| !managed.internal.contains(&t.id));
     let has_outputs = track.inserts.iter().any(|s| s.device.is_some());
@@ -186,6 +246,16 @@ fn editor(
             .any(|t| t.inserts.iter().any(|s| s.device.is_some()))
     {
         ui.small(text("Changing active buses stops the affected group. Start it again to approve the new wiring."));
+        if std::iter::once(track)
+            .chain(destinations.iter().copied())
+            .flat_map(|t| &t.inserts)
+            .filter_map(|s| s.device.as_ref())
+            .any(|device| layout(device).is_none())
+        {
+            ui.weak(text(
+                "Only known plug-in buses are listed. Existing routes are preserved.",
+            ));
+        }
     }
     let edit = |kind: &str, action: &str, id: Option<&str>, mut args: Value| {
         args["op"] = json!("edit_routing");
@@ -209,8 +279,14 @@ fn editor(
             if has_outputs && let Some(tap) = source(ui, track, &send.tap, zh, layout) {
                 request = Some(edit("send", "update", Some(&send.id), json!({"tap":tap})));
             }
+            if output_available(track, &send.tap, layout) == Some(false) {
+                ui.weak(text("Unavailable output"));
+            }
             if let Some(id) = target(ui, &destinations, Some(&send.target), zh, layout, &managed) {
                 request = Some(edit("send", "update", Some(&send.id), json!({"target":id})));
+            }
+            if input_available(&destinations, &send.target, layout) == Some(false) {
+                ui.weak(text("Unavailable input"));
             }
             ui.horizontal_wrapped(|ui| {
                 let mut pre = send.tap == Tap::Pre;
@@ -248,7 +324,9 @@ fn editor(
                 tap = next;
                 ui.data_mut(|d| d.insert_temp(key, tap.clone()));
             }
-            if let Some(id) = target(ui, &destinations, None, zh, layout, &managed) {
+            if output_available(track, &tap, layout) != Some(true) {
+                ui.weak(text("Choose an available output before applying."));
+            } else if let Some(id) = target(ui, &destinations, None, zh, layout, &managed) {
                 request = Some(edit("send", "add", None, json!({"target":id,"tap":tap})));
             }
         },
@@ -357,21 +435,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vst2_routing_offers_all_offline_buses_and_only_reported_live_buses() {
-        use velto_protocol::plugins::PluginFormat;
-        let mut device =
-            PluginDevice::new(PluginFormat::Vst2, "fx".into(), "1234ABCD", None, false).unwrap();
-        assert_eq!(bus_counts(&device, &|_| None), (8, 17));
-        assert_eq!(bus_counts(&device, &|_| Some((8, 4))), (8, 4));
-        assert_eq!(bus_counts(&device, &|_| Some((0, 17))), (0, 17));
-        assert_eq!(bus_counts(&device, &|_| Some((0, 16))), (0, 16));
-        assert_eq!(bus_counts(&device, &|_| Some((1, 3))), (1, 3));
-        assert_eq!(bus_counts(&device, &|_| Some((4, 16))), (4, 16));
-        device.format = PluginFormat::Vst3;
-        assert_eq!(bus_counts(&device, &|_| None), (4, 16));
-        assert_eq!(bus_counts(&device, &|_| Some((8, 17))), (4, 16));
-        device.format = PluginFormat::Clap;
-        assert_eq!(bus_counts(&device, &|_| None), (1, 1));
+    fn sparse_mixer_choices_exclude_main_and_bound_large_reports() {
+        let ranges = |count| {
+            BusChoice::auxiliary(count)
+                .map(|c| (c.first, c.last))
+                .collect::<Vec<_>>()
+        };
+        assert!(ranges(0).is_empty());
+        assert!(ranges(1).is_empty());
+        assert_eq!(ranges(3), [(1, 1), (2, 2)]);
+        assert_eq!(ranges(32), [(1, 31)]);
+        assert_eq!(ranges(64), [(1, 63)]);
+        assert_eq!(ranges(u32::MAX as usize), [(1, u32::MAX as usize - 1)]);
+        if usize::BITS > 32 {
+            assert!(ranges(usize::MAX).is_empty());
+        }
     }
 
     fn document() -> Document {
@@ -396,6 +474,15 @@ mod tests {
     }
 
     fn frame(ctx: &Context, doc: &Document, events: Vec<Event>) -> (FullOutput, Option<Value>) {
+        frame_with_layout(ctx, doc, events, &|_| None)
+    }
+
+    fn frame_with_layout(
+        ctx: &Context,
+        doc: &Document,
+        events: Vec<Event>,
+        live: &dyn Fn(&str) -> Option<(usize, usize)>,
+    ) -> (FullOutput, Option<Value>) {
         let mut request = None;
         let mut output = ctx.run_ui(
             RawInput {
@@ -406,7 +493,7 @@ mod tests {
             },
             |ui| {
                 let p = doc.project.as_ref().unwrap();
-                request = editor(ui, doc, p, &p.tracks[1], false, &|_| None);
+                request = editor(ui, doc, p, &p.tracks[1], false, live);
             },
         );
         output.textures_delta.clear();
@@ -423,6 +510,64 @@ mod tests {
                 modifiers: Modifiers::NONE,
             },
         ]
+    }
+
+    #[test]
+    fn sparse_mixer_send_uses_the_selected_bus_and_rechecks_the_source() {
+        use std::cell::Cell;
+        use velto_protocol::plugins::PluginFormat;
+        let mut doc = document();
+        let project = doc.project.as_mut().unwrap();
+        project.tracks[1].sends.clear();
+        project.tracks[1].inserts[0].device = Some(
+            PluginDevice::new(PluginFormat::Vst2, "rack".into(), "11223344", None, false).unwrap(),
+        );
+        project.tracks[2].inserts.push(Insert {
+            id: "gate".into(),
+            latency_frames: 0,
+            device: Some(
+                PluginDevice::new(PluginFormat::Clap, "fx".into(), "org.fx", None, false).unwrap(),
+            ),
+        });
+        let ctx = Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.);
+        let outputs = Cell::new(64);
+        let frame = |events| {
+            frame_with_layout(&ctx, &doc, events, &|id| match id {
+                "rack" => Some((0, outputs.get())),
+                "fx" => Some((32, 1)),
+                _ => None,
+            })
+        };
+        let locate = |label: &str| {
+            assert_eq!(frame(vec![]).1, None);
+            let (view, request) = frame(vec![]);
+            assert_eq!(request, None);
+            view.shapes.iter().find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+        };
+        let click = |label: &str| {
+            let pos = locate(label).unwrap_or_else(|| panic!("Missing {label}"));
+            assert_eq!(frame(pointer(pos, true)).1, None);
+            frame(pointer(pos, false)).1
+        };
+        assert_eq!(click("Post-fader"), None);
+        assert_eq!(click("Auxiliary output · slot:63"), None);
+        outputs.set(32);
+        assert!(locate("Add send").is_none());
+        assert!(locate("Auxiliary output · slot:63").is_some());
+        outputs.set(64);
+        assert_eq!(click("Add send"), None);
+        assert_eq!(
+            click("Sidechain · bus:gate:31"),
+            Some(json!({"op":"edit_routing","revision":42,"track":"keys",
+                "action":"add","kind":"send","target":"bus:gate:31","tap":"slot:63"}))
+        );
+        assert!(doc.project.as_ref().unwrap().tracks[1].sends.is_empty());
     }
 
     #[test]

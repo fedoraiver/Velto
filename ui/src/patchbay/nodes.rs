@@ -151,10 +151,14 @@ fn drop_on(
         .collect();
     match choices.as_slice() {
         [] => None,
-        [target] if pin.targets.len() == 1 => Some(Edit {
-            line: drag.line.clone(),
-            change: Change::Connect(target.clone()),
-        }),
+        [target]
+            if pin.targets.len() == 1 && !view.inputs.pin(target).is_some_and(|p| p.grouped()) =>
+        {
+            Some(Edit {
+                line: drag.line.clone(),
+                change: Change::Connect(target.clone()),
+            })
+        }
         _ => {
             Menu::Inputs(drag.line.clone(), choices).open(ui, view, transform * pin.at);
             None

@@ -240,6 +240,9 @@ impl Target<'_> {
                 track,
                 id,
                 self.doc.revision,
+                self.row["audio_outputs"]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok()),
                 self.zh,
             )
             .map(Intent::Command);

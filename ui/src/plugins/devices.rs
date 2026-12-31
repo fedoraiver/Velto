@@ -339,7 +339,11 @@ impl Manager {
                 }
                 if plugin_format.is_some_and(PluginFormat::supports_instrument_parts) && row["position"] == 0
                     && let Some(parts) = &state.parts
-                    && let Some(cmd) = parts::editor(ui, parts, project, track, id, rev, zh)
+                    && let Some(cmd) = parts::editor(
+                        ui, parts, project, track, id, rev,
+                        state.hosts.buses(id).and_then(|(_, n)| u32::try_from(n).ok()),
+                        zh,
+                    )
                 {
                     request = Some(cmd);
                 }
@@ -750,6 +754,7 @@ mod tests {
     fn instrument_parts_summary_requests_metadata_once_and_hides_stale_results() {
         parts_summary(PluginFormat::Vst3, "0123456789ABCDEF0123456789ABCDEF");
         parts_summary(PluginFormat::Vst2, "1234ABCD");
+        parts_summary(PluginFormat::Clap, "org.example.Instrument");
     }
 
     fn parts_summary(format: PluginFormat, class_id: &str) {
@@ -792,6 +797,7 @@ mod tests {
     fn instrument_parts_template_edits_and_removal_require_explicit_apply() {
         parts_template("vst3");
         parts_template("vst2");
+        parts_template("clap");
     }
 
     fn parts_template(format: &str) {
@@ -811,6 +817,11 @@ mod tests {
         page["devices"][0]["format"] = format.into();
         page["parts"] = json!([{"id":"part_42_1","name":"Other","instance":"other","track":"taken","output":1,"midi_channel":1}]);
         manager.receive("list_plugin_devices", &json!({"ok":true,"result":page}));
+        let mut report = status();
+        report["result"]["hosts"] = json!([{"generation":7,"instances":[{
+            "instance":"fx","audio_inputs":0,"audio_outputs":64000
+        }]}]);
+        manager.receive("list_plugin_hosts", &report);
         let size = vec2(310., 1600.);
         let click = |manager: &mut Manager, doc: &Document, label: &str| {
             let frame =
@@ -830,6 +841,19 @@ mod tests {
                 {"id":"part_42_2","name":"Keys","instance":"fx","track":"keys","output":1,"midi_channel":1},
                 {"id":"part_42_3","name":"bass","instance":"fx","track":"bass","output":2,"midi_channel":2}
             ])
+        );
+        assert_eq!(click(&mut manager, &doc, "OUT 64000"), None);
+        let sparse = click(&mut manager, &doc, "Apply parts").unwrap();
+        assert_eq!(sparse["parts"].as_array().unwrap().len(), 2);
+        assert_eq!(sparse["parts"][1]["output"], 64000);
+        assert_eq!(sparse["parts"][1]["midi_channel"], 2);
+        report["result"]["hosts"][0]["instances"][0]["audio_outputs"] = 32.into();
+        manager.receive("list_plugin_hosts", &report);
+        assert_eq!(click(&mut manager, &doc, "Apply parts"), None);
+        assert_eq!(click(&mut manager, &doc, "OUT 32"), None);
+        assert_eq!(
+            click(&mut manager, &doc, "Apply parts").unwrap()["parts"][1]["output"],
+            32
         );
         assert_eq!(click(&mut manager, &doc, "Cancel"), None);
         assert_eq!(

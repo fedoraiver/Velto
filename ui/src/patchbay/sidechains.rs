@@ -1,10 +1,11 @@
 use super::*;
-use crate::plugins::{Manager, placement};
-use std::{collections::BTreeMap, sync::Arc};
-use velto_protocol::{
-    Project,
-    plugins::{PluginCatalog, PluginFormat, PluginRole},
+use crate::plugins::{
+    Manager,
+    parts::{BusChoice, Declarations, inlet_address},
+    placement,
 };
+use std::{collections::BTreeMap, sync::Arc};
+use velto_protocol::{Project, plugins::PluginCatalog, routing::input_bus_index};
 
 type Reported = (Id, Arc<HashMap<String, usize>>);
 
@@ -19,7 +20,6 @@ pub(crate) fn publish_inputs(ctx: &Context, doc: &Document, plugins: &Manager) {
         .project
         .iter()
         .flat_map(Project::plugin_devices)
-        .filter(|(_, _, _, d)| matches!(d.format, PluginFormat::Vst2 | PluginFormat::Vst3))
         .filter_map(|(_, _, _, d)| {
             let (count, _) = plugins.buses(doc.revision, &d.instance_id)?;
             Some((d.instance_id.clone(), count))
@@ -33,12 +33,24 @@ pub(crate) fn publish_inputs(ctx: &Context, doc: &Document, plugins: &Manager) {
 pub(super) struct Inlet {
     pub(super) address: String,
     instance: Option<String>,
-    bus: usize,
+    buses: BusChoice,
     offline: bool,
 }
 
 impl Inlet {
+    pub(super) fn grouped(&self) -> bool {
+        self.buses.first != self.buses.last
+    }
+
     pub(super) fn label(&self, zh: bool) -> String {
+        let mut label = self.label_at(zh, &self.address, self.buses.first);
+        if self.grouped() {
+            label.push_str(&format!("–{}", self.buses.last));
+        }
+        label
+    }
+
+    fn label_at(&self, zh: bool, address: &str, bus: usize) -> String {
         let name = self
             .instance
             .clone()
@@ -48,7 +60,22 @@ impl Inlet {
         } else {
             tr(zh, "Input")
         };
-        format!("{} · {name} · {status} {}", self.address, self.bus)
+        format!("{address} · {name} · {status} {bus}")
+    }
+
+    pub(super) fn button(&self, ui: &mut Ui, zh: bool) -> Option<String> {
+        ui.push_id((&self.address, self.buses), |ui| {
+            let bus = self.buses.number(ui, zh);
+            let address = if bus == self.buses.first {
+                self.address.clone()
+            } else {
+                format!("{}:{bus}", self.address)
+            };
+            ui.button(self.label_at(zh, &address, bus))
+                .clicked()
+                .then_some(address)
+        })
+        .inner
     }
 }
 
@@ -61,49 +88,50 @@ impl Inputs {
         catalog: &PluginCatalog,
         counts: &HashMap<String, usize>,
     ) -> Self {
-        let instruments: HashSet<_> = catalog
-            .modules
-            .iter()
-            .filter(|m| m.format == PluginFormat::Vst3 && m.error.is_none())
-            .flat_map(|m| {
-                m.classes
-                    .iter()
-                    .filter(|c| c.role == PluginRole::Instrument)
-                    .map(move |c| (m.fingerprint.as_deref(), c.cid.as_str()))
-            })
-            .collect();
+        let declared = Declarations::new(catalog);
         let mut inputs = Self::default();
         for track in &project.tracks {
             for slot in &track.inserts {
-                let (instance, count) = match &slot.device {
-                    None => (None, None),
-                    Some(d)
-                        if matches!(d.format, PluginFormat::Vst2 | PluginFormat::Vst3)
-                            && !placement::shared(project, &d.instance_id)
-                            && !instruments
-                                .contains(&(d.fingerprint.as_deref(), d.class_id.as_str())) =>
-                    {
-                        (Some(&d.instance_id), counts.get(&d.instance_id).copied())
+                let (instance, count, offline) = match &slot.device {
+                    None => (None, 2, true),
+                    Some(d) if !placement::shared(project, &d.instance_id) => {
+                        let live = counts.get(&d.instance_id).copied();
+                        let Some(count) = live.or_else(|| declared.get(d).map(|b| b.0)) else {
+                            continue;
+                        };
+                        (Some(&d.instance_id), count, live.is_none())
                     }
                     Some(_) => continue,
                 };
                 // Bus zero is main. Empty slots expose only the first sidechain.
-                let limit = slot
-                    .device
-                    .as_ref()
-                    .map_or(2, |d| 1 + d.format.auxiliary_buses().0);
-                for bus in 1..count.unwrap_or(limit).min(limit) {
-                    let mut address = format!("{}:{}", track.id, slot.id);
-                    if bus > 1 {
-                        address.push_str(&format!(":{bus}"));
-                    }
+                for buses in BusChoice::auxiliary(count) {
                     inputs.0.entry(track.id.clone()).or_default().push(Inlet {
-                        address,
+                        address: inlet_address(&track.id, &slot.id, buses.first),
                         instance: instance.cloned(),
-                        bus,
-                        offline: count.is_none(),
+                        buses,
+                        offline,
                     });
                 }
+            }
+        }
+        // Give connected buses their own pin without expanding the rest of
+        // a large declaration. Missing pins remain visible on the node board.
+        for send in project.tracks.iter().flat_map(|track| &track.sends) {
+            let Some((pin, bus)) = inputs.lookup(&send.target) else {
+                continue;
+            };
+            if bus != pin.buses.first {
+                let inlet = Inlet {
+                    address: send.target.clone(),
+                    instance: pin.instance.clone(),
+                    buses: BusChoice {
+                        first: bus,
+                        last: bus,
+                    },
+                    offline: pin.offline,
+                };
+                let (track, _) = send.target.split_once(':').unwrap();
+                inputs.0.get_mut(track).unwrap().push(inlet);
             }
         }
         inputs
@@ -113,12 +141,37 @@ impl Inputs {
         self.0.get(track).map_or(&[], Vec::as_slice)
     }
 
-    pub(super) fn resolve<'a>(&self, address: &'a str) -> Option<&'a str> {
+    pub(super) fn pin(&self, address: &str) -> Option<&Inlet> {
         let (track, _) = address.split_once(':')?;
-        self.on(track)
-            .iter()
-            .any(|p| p.address == address)
-            .then_some(track)
+        self.on(track).iter().find(|p| p.address == address)
+    }
+
+    fn lookup(&self, address: &str) -> Option<(&Inlet, usize)> {
+        if let Some(pin) = self.pin(address) {
+            return Some((pin, pin.buses.first));
+        }
+        let (base, suffix) = address.rsplit_once(':')?;
+        let pin = self.pin(base)?;
+        let bus = input_bus_index(suffix).ok()?;
+        (pin.grouped() && bus > 1 && bus <= pin.buses.last).then_some((pin, bus))
+    }
+
+    pub(super) fn choice(&self, address: &str) -> Option<&str> {
+        self.lookup(address).map(|(pin, _)| pin.address.as_str())
+    }
+
+    pub(super) fn label(&self, address: &str, zh: bool) -> Option<String> {
+        let (pin, bus) = self.lookup(address)?;
+        Some(if pin.address == address {
+            pin.label(zh)
+        } else {
+            pin.label_at(zh, address, bus)
+        })
+    }
+
+    pub(super) fn resolve<'a>(&self, address: &'a str) -> Option<&'a str> {
+        self.lookup(address)?;
+        Some(address.split_once(':')?.0)
     }
 }
 
@@ -153,8 +206,8 @@ impl View<'_> {
     ) -> Option<Value> {
         ui.label(format!("{} · {}", track.name, track.id));
         for inlet in self.inputs.on(&track.id) {
-            if ui.button(inlet.label(self.zh)).clicked() {
-                return Mode::Sidechain.connect(self.doc, source, &inlet.address, &self.inputs);
+            if let Some(address) = inlet.button(ui, self.zh) {
+                return Mode::Sidechain.connect(self.doc, source, &address, &self.inputs);
             }
         }
         None
@@ -163,7 +216,7 @@ impl View<'_> {
     pub(super) fn drop_sidechain(&mut self, ctx: &Context, source: &Track, track: &str) {
         match self.inputs.on(track) {
             [] => {}
-            [inlet] => {
+            [inlet] if !inlet.grouped() => {
                 self.request =
                     Mode::Sidechain.connect(self.doc, source, &inlet.address, &self.inputs);
             }
@@ -203,6 +256,7 @@ impl View<'_> {
         )
         .open_memory(None)
         .width(290.)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.strong(format!("{} · {}", tr(self.zh, "Sidechain"), source.id));
             ScrollArea::vertical().max_height(300.).show(ui, |ui| {

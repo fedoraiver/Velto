@@ -136,7 +136,12 @@ impl Locks {
                     );
                 }
             }
-            if let Some(send) = line.send(track) {
+            if let Some(send) = line.send(track)
+                && !view
+                    .inputs
+                    .pin(address(&send.target))
+                    .is_some_and(|p| p.grouped())
+            {
                 result.remove(address(&send.target));
             }
         }
@@ -151,7 +156,16 @@ impl Locks {
             return None;
         }
         if let Change::Connect(target) = &edit.change {
-            if !self.choices(view, line).contains(target) {
+            let choice = if target.contains(':') {
+                view.inputs.choice(target)?
+            } else {
+                target.as_str()
+            };
+            if !self.choices(view, line).contains(choice)
+                || line
+                    .send(track)
+                    .is_some_and(|s| address(&s.target) == target)
+            {
                 return None;
             }
             if !matches!(line.outlet, Outlet::Send(_)) {

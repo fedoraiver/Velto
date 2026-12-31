@@ -327,15 +327,27 @@ fn sidechain_targets_only_the_requested_supported_inlet() {
     let live = sidechains::Inputs::collect(project, &PluginCatalog::default(), &extended);
     assert_eq!(live.resolve("room:legacy:3"), Some("room"));
     assert_eq!(live.resolve("room:legacy:4"), None);
-    extended.insert("dev_legacy".into(), 8);
-    extended.insert("dev_fx".into(), 8);
+    extended.insert("dev_legacy".into(), 32);
+    extended.insert("dev_fx".into(), 64);
+    extended.insert("dev_clap".into(), u32::MAX as usize);
+    extended.insert("dev_rack".into(), 64);
     let wide = sidechains::Inputs::collect(project, &PluginCatalog::default(), &extended);
-    assert_eq!(wide.resolve("room:legacy:7"), Some("room"));
-    assert_eq!(wide.resolve("room:legacy:8"), None);
-    assert_eq!(wide.resolve("room:fx:4"), None);
+    assert_eq!(wide.on("room").len(), 4);
+    assert_eq!(wide.resolve("room:legacy:31"), Some("room"));
+    assert_eq!(wide.resolve("room:legacy:32"), None);
+    assert_eq!(wide.resolve("room:fx:63"), Some("room"));
+    assert_eq!(wide.resolve("room:fx:64"), None);
+    assert_eq!(wide.resolve("room:clap:4294967294"), Some("room"));
+    assert_eq!(wide.resolve("room:clap:4294967295"), None);
+    assert_eq!(wide.resolve("room:clap:031"), None);
+    assert_eq!(wide.resolve("room:clap:0"), None);
+    assert_eq!(wide.resolve("keys:rack:31"), None);
     let offline = sidechains::Inputs::collect(project, &PluginCatalog::default(), &HashMap::new());
-    assert_eq!(offline.resolve("room:legacy:7"), Some("room"));
-    assert_eq!(offline.resolve("room:fx:4"), None);
+    assert_eq!(offline.on("room").len(), 1);
+    assert_eq!(offline.resolve("room:duck"), Some("room"));
+    for target in ["room:legacy", "room:fx", "room:clap"] {
+        assert_eq!(offline.resolve(target), None);
+    }
     assert!(inputs.on("keys").is_empty());
     assert_eq!(inputs.on("room").len(), 3);
     let project = doc.project.as_ref().unwrap();
@@ -369,6 +381,70 @@ fn sidechain_targets_only_the_requested_supported_inlet() {
             .connect(&doc, &project.tracks[3], "room:fx", &inputs)
             .is_none()
     );
+}
+
+#[test]
+fn sparse_sidechains_prefer_live_counts_to_successful_pinned_declarations() {
+    let mut doc = fixture();
+    let project = doc.project.as_mut().unwrap();
+    let mut slot = device("legacy", PluginFormat::Vst2);
+    let hash = "c".repeat(64);
+    slot.device.as_mut().unwrap().fingerprint = Some(hash.clone());
+    project.tracks[2].inserts = vec![slot];
+    let catalog: PluginCatalog = serde_json::from_value(json!({
+        "busy":false,"discovered":true,"modules":[{
+            "format":"vst2","id":"mock","path":"mock","source":"cache","fingerprint":hash,
+            "classes":[{"cid":"DEADBEEF","name":"Mock","vendor":"Mock","role":"effect"}],
+            "duplicates":[],"scan":{"outcome":"success","declared_io":{"inputs":128,"outputs":2}}
+        }]
+    }))
+    .unwrap();
+    for (report, last) in [(None, 63), (Some(32), 31), (Some(1), 0), (Some(0), 0)] {
+        let counts = report
+            .map(|n| HashMap::from([("dev_legacy".into(), n)]))
+            .unwrap_or_default();
+        let inputs = sidechains::Inputs::collect(project, &catalog, &counts);
+        if last > 0 {
+            let target = format!("room:legacy:{last}");
+            assert_eq!(inputs.resolve(&target), Some("room"));
+            let label = inputs.label(&target, false).unwrap();
+            assert_eq!(label.contains("Offline input"), report.is_none());
+            assert_eq!(inputs.on("room").len(), 1);
+        } else {
+            assert!(inputs.on("room").is_empty());
+        }
+        assert_eq!(inputs.resolve(&format!("room:legacy:{}", last + 1)), None);
+    }
+}
+
+#[test]
+fn sparse_sidechain_drop_waits_for_a_bus_and_rechecks_the_layout() {
+    for stale in [false, true] {
+        let mut panel = Panel::new(Mode::Sidechain);
+        panel.doc.project.as_mut().unwrap().tracks[2].inserts =
+            vec![device("gate", PluginFormat::Clap)];
+        report(&panel, 64);
+        panel.idle(vec![]);
+        let to = pos2(50.5, 165.);
+        panel.drag(to);
+        panel.idle(pointer(to, false));
+        let last = panel.label("room:gate:63 · dev_gate · Input 63");
+        if stale {
+            report(&panel, 32);
+        }
+        let request = panel.click(last);
+        if stale {
+            assert_eq!(request, None);
+        } else {
+            assert_eq!(
+                request,
+                Some(
+                    json!({"op":"edit_routing","revision":7,"track":"keys","kind":"send",
+                    "action":"add","tap":"post","target":"room:gate:63","gain_db":0})
+                )
+            );
+        }
+    }
 }
 
 fn report(panel: &Panel, count: usize) {

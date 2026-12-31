@@ -250,6 +250,54 @@ fn negotiated_buses_limit_add_and_rewire_and_keep_missing_inlets_visible() {
 }
 
 #[test]
+fn sparse_node_choices_keep_wired_pins_and_validate_numbered_destinations() {
+    use crate::patchbay::sidechains::Inputs;
+    let mut doc = document();
+    let project = doc.project.as_mut().unwrap();
+    project.tracks[2].inserts[0].device = Some(
+        PluginDevice::new(PluginFormat::Clap, "gate".into(), "org.gate", None, false).unwrap(),
+    );
+    project.tracks[0].sends[0].target = "fx:gate:31".into();
+    let project = doc.project.as_ref().unwrap();
+    let ctx = Context::default();
+    ctx.run_ui(RawInput::default(), |ui| {
+        let status = Status::default();
+        let mut view = View::new(ui, &doc, &status, false, Surface::Mixer);
+        view.inputs = Inputs::collect(
+            project,
+            &Default::default(),
+            &HashMap::from([("gate".into(), 64)]),
+        );
+        let locks = Locks(mixer::managed(ui.ctx(), &doc));
+        assert_eq!(view.inputs.on("fx").len(), 2);
+        assert!(view.inputs.pin("fx:gate").unwrap().grouped());
+        assert!(!view.inputs.pin("fx:gate:31").unwrap().grouped());
+        let send = Line::new("a", Outlet::Send("wet".into()));
+        let command = |target: &str| {
+            locks.command(
+                &view,
+                &Edit {
+                    line: send.clone(),
+                    change: Change::Connect(target.into()),
+                },
+            )
+        };
+        for invalid in ["fx:gate:31", "fx:gate:64", "fx:gate:02", "a:gate:63"] {
+            assert_eq!(command(invalid), None);
+        }
+        assert_eq!(
+            command("fx:gate:63"),
+            Some(json!({"op":"edit_routing","track":"a","revision":17,
+                "kind":"send","id":"wet","action":"update","target":"fx:gate:63"}))
+        );
+        assert_eq!(command("fx:gate:17").unwrap()["target"], "fx:gate:17");
+        assert_eq!(project.tracks[0].sends[0].target, "fx:gate:31");
+    })
+    .textures_delta
+    .clear();
+}
+
+#[test]
 fn sidechain_dependencies_block_cycles_and_trace_only_the_two_directions() {
     let mut doc = document();
     doc.project.as_mut().unwrap().tracks[0].sends[0].target = "fx:gate:1".into();
@@ -549,6 +597,37 @@ fn click_a_parallel_line_edits_only_its_tap() {
             "op":"edit_routing","revision":17,"track":"a","kind":"send","id":"wet",
             "action":"update","tap":"post"
         }))
+    );
+}
+
+#[test]
+fn sparse_node_drop_opens_the_picker_for_a_single_grouped_pin() {
+    let mut canvas = Canvas::new();
+    canvas.doc.project.as_mut().unwrap().tracks[2].inserts[0].device = Some(
+        PluginDevice::new(PluginFormat::Clap, "gate".into(), "org.gate", None, false).unwrap(),
+    );
+    let mut plugins = crate::plugins::Manager::default();
+    plugins.receive(
+        "list_plugin_devices",
+        &json!({"ok":true,"result":{"revision":17}}),
+    );
+    plugins.receive("list_plugin_hosts", &json!({"ok":true,"result":{"revision":17,"available":true,
+        "hosts":[{"generation":3,"instances":[{"instance":"gate","audio_inputs":32,"audio_outputs":1}]}]
+    }}));
+    crate::patchbay::publish_inputs(&canvas.ctx, &canvas.doc, &plugins);
+    canvas.idle(vec![]);
+    let target = pos2(360., 306.);
+    canvas.drag(ports::outlet(canvas.rects["a"], false), target);
+    canvas.idle(pointer(target, false));
+    let last = canvas.label("fx:gate:31 · gate · Input 31");
+    canvas.idle(pointer(last, true));
+    let (_, request) = canvas.frame(pointer(last, false));
+    assert_eq!(
+        request,
+        Some(
+            json!({"op":"edit_routing","track":"a","revision":17,"action":"add",
+            "kind":"send","target":"fx:gate:31","tap":"post","gain_db":0})
+        )
     );
 }
 

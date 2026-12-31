@@ -50,10 +50,7 @@ pub(super) fn label(view: &View<'_>, target: &str) -> String {
         return format!("{} · {}", track.name, target);
     }
     view.inputs
-        .on(owner(target))
-        .iter()
-        .find(|pin| pin.address == target)
-        .map(|pin| pin.label(view.zh))
+        .label(target, view.zh)
         .unwrap_or_else(|| format!("{} · {target}", tr(view.zh, "Unavailable input")))
 }
 
@@ -79,7 +76,8 @@ impl<'a> Board<'a> {
         let mut key = view.snapshot;
         let mut unavailable: HashMap<&str, Vec<String>> = HashMap::new();
         for c in cables {
-            if c.mode() == Mode::Sidechain && view.inputs.resolve(&c.target).is_none() {
+            // A pending high bus has no committed pin yet.
+            if c.mode() == Mode::Sidechain && view.inputs.pin(&c.target).is_none() {
                 let missing = unavailable.entry(owner(&c.target)).or_default();
                 if !missing.contains(&c.target) {
                     missing.push(c.target.clone());

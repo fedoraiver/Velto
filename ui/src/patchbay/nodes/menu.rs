@@ -41,7 +41,8 @@ pub(super) fn show(ui: &Ui, view: &View<'_>, locks: &Locks, cables: &[Cable]) ->
                         let choices = locks.choices(view, &line);
                         for target in targets {
                             if choices.contains(&target)
-                                && ui.button(ports::label(view, &target)).clicked()
+                                && let Some(pin) = view.inputs.pin(&target)
+                                && let Some(target) = pin.button(ui, view.zh)
                             {
                                 edit = Some(Edit {
                                     line: line.clone(),
@@ -115,7 +116,13 @@ fn editor(
         }
         targets.sort_unstable();
         for id in targets {
-            if ui
+            if let Some(inlet) = view.inputs.pin(&id)
+                && inlet.grouped()
+            {
+                if let Some(address) = inlet.button(ui, zh) {
+                    change = Some(Change::Connect(address));
+                }
+            } else if ui
                 .selectable_label(false, ports::label(view, &id))
                 .clicked()
             {
