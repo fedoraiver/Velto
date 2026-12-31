@@ -1,4 +1,7 @@
 //! State and permissions only. The provider cannot start a stream or callback.
+#[path = "tests/lifetime.rs"]
+mod lifetime;
+
 use super::*;
 use crate::{
     audio::{Audio, capture::Capture, devices::Provider},
@@ -15,10 +18,20 @@ use std::{
     },
 };
 
+#[derive(Default, PartialEq)]
+enum Fault {
+    #[default]
+    None,
+    RefusedInput,
+    ChangedInput,
+    ExclusiveOutput,
+    DifferentRates,
+}
+
 #[derive(Default)]
 struct Fake {
     opens: Arc<AtomicUsize>,
-    fail: bool,
+    fault: Fault,
 }
 
 fn endpoint(id: &str, channels: u16) -> Endpoint {
@@ -38,24 +51,43 @@ fn endpoint(id: &str, channels: u16) -> Endpoint {
 }
 
 impl Provider for Fake {
+    #[cfg(all(target_os = "windows", feature = "asio"))]
+    fn refresh(&mut self) -> Result<DeviceList, String> {
+        let mut list = self.list()?;
+        list.warnings.push("Explicit refresh".into());
+        Ok(list)
+    }
+
     fn list(&self) -> Result<DeviceList, String> {
+        let mut mic = endpoint("mic", 6);
+        if self.fault == Fault::DifferentRates {
+            mic.default_rate = Some(44100);
+        }
         Ok(DeviceList {
             outputs: vec![endpoint("first", 2), endpoint("second", 8)],
-            inputs: vec![endpoint("mic", 6)],
+            inputs: vec![mic],
             warnings: vec![],
         })
     }
-    fn output(&self, _: &AudioSettings) -> Result<Audio, String> {
-        panic!("State checks must not start output")
+    fn output(&self, settings: &AudioSettings) -> Result<Audio, String> {
+        match self.fault {
+            Fault::ExclusiveOutput => Err("Output in exclusive use".into()),
+            Fault::DifferentRates => Ok(Audio::simulated_output(
+                Direction::Output.select(&self.list()?, settings)?,
+            )),
+            _ => panic!("Unexpected output request"),
+        }
     }
     fn input(&self, settings: &AudioSettings) -> Result<Capture, String> {
         self.opens.fetch_add(1, Relaxed);
-        if self.fail {
+        if self.fault == Fault::RefusedInput {
             return Err("Input refused".into());
         }
-        Ok(Capture::simulated(
-            Direction::Input.select(&self.list()?, settings)?,
-        ))
+        let mut info = Direction::Input.select(&self.list()?, settings)?;
+        if self.fault == Fault::ChangedInput {
+            info.id = "other".into();
+        }
+        Ok(Capture::simulated(info))
     }
 }
 
@@ -306,7 +338,7 @@ fn reopening_settings_and_layouts_never_authorizes_input() {
     );
     restored.provider = Box::new(Fake {
         opens: count.clone(),
-        fail: false,
+        ..Default::default()
     });
     assert_eq!(s.state.devices.settings, restored.state.devices.settings);
     assert!(restored.capture.is_none() && restored.audio.is_none());
@@ -536,7 +568,7 @@ fn explicit_device_grants_stay_in_the_originating_session_without_arming() {
     let (_root, mut second) = s.packed_test_copy("second.veltopack");
     second.provider = Box::new(Fake {
         opens: count.clone(),
-        fail: false,
+        ..Default::default()
     });
     let other = call(&mut second, status.clone(), "mcp");
     let devices = &other["result"]["status"]["devices"];
@@ -600,7 +632,7 @@ fn refused_input_and_reconfiguration_leave_no_stale_arm() {
     s.allow_audio_input(true);
     s.provider = Box::new(Fake {
         opens: count,
-        fail: true,
+        fault: Fault::RefusedInput,
     });
     assert_eq!(call(&mut s, arm(false), "cli")["code"], "audio");
     assert_eq!(

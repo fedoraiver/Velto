@@ -6,6 +6,8 @@ use crate::{audio::devices::Direction, model::devices::AudioSettings};
 #[path = "devices/tests.rs"]
 mod tests;
 
+const INPUT_DISCONNECTED: &str = "Audio input disconnected. Restore the device and arm again.";
+
 impl Session {
     pub(super) fn release_desktop_devices(&mut self) {
         if let Some(owner) = self.desktop_connection {
@@ -31,9 +33,12 @@ impl Session {
     }
 
     pub(super) fn list_audio_devices(&mut self) -> Outcome<Value> {
+        // Only direct, verified device requests may load drivers. The desktop
+        // plugin grant is scoped to a different set of commands.
         #[cfg(all(target_os = "windows", feature = "asio"))]
         if self.trusted_device_request
-            && self.trusted_desktop()
+            && self.connection.is_some()
+            && self.connection == self.desktop_connection
             && self.audio.is_none()
             && self.capture.is_none()
             && self.realtime.can_auto_connect()
@@ -123,6 +128,9 @@ impl Session {
     }
 
     pub(super) fn close_devices(&mut self) {
+        // An output plan can fail before the next driver poll. Preserve the
+        // take while its capture feed and last stream report are still live.
+        self.interrupt_take("Audio output stopped during recording.");
         self.recordings.lost_transport();
         self.disarm();
         self.stop_timed();
@@ -152,9 +160,14 @@ impl Session {
     }
 
     pub(super) fn poll_devices(&mut self) {
+        // A duplex driver can fail both streams in the same poll. Record both
+        // errors before closing output also releases the input.
+        let input_failed = self.capture.as_ref().is_some_and(|input| input.failed());
+        if input_failed {
+            self.state.devices.input_error = Some(INPUT_DISCONNECTED.into());
+        }
         if let Some(output) = &self.audio {
             if output.failed() {
-                self.interrupt_take("Audio output disconnected during recording.");
                 self.close_devices();
                 self.state.audio_error =
                     Some("Audio output disconnected. Restore the device and retry.".into());
@@ -163,11 +176,9 @@ impl Session {
             self.state.devices.output = output.stream_info();
         }
         if let Some(input) = &mut self.capture {
-            if input.failed() {
+            if input_failed {
                 self.interrupt_take("Audio input disconnected during recording.");
                 self.disarm();
-                self.state.devices.input_error =
-                    Some("Audio input disconnected. Restore the device and arm again.".into());
                 return;
             }
             input.report(&mut self.state.devices);
@@ -183,9 +194,8 @@ impl Session {
         monitor: Option<bool>,
         client: &str,
     ) -> Outcome<Value> {
-        if armed || self.capture.is_some() {
-            self.check_input_access()?;
-        }
+        // A disarm after a disconnect also clears the input diagnostic.
+        self.check_input_access()?;
         if !armed {
             if input.is_some() || track.is_some() || monitor == Some(true) {
                 return Err(invalid(
@@ -220,23 +230,19 @@ impl Session {
                 return Err(("busy", "Disarm the input before changing its owner.".into()));
             }
             let monitoring = monitor.unwrap_or(state.monitoring);
-            if let Err((code, message)) = self.arm(&track, monitoring) {
+            if let Err(error) = self.arm(&track, monitoring) {
                 if opening {
                     self.disarm();
                 }
-                self.state.devices.input_error = Some(message.clone());
-                return Err((code, message));
+                return Err(error);
             }
             if opening && (client == "gui" || self.recording_allowed()) {
                 self.input_owner = self.connection;
             }
-            if opening {
-                self.state.devices.recording_error = None;
-            }
+            // Only starting another take clears a previous recovery notice.
             self.state.devices.armed_track = Some(track);
             self.state.devices.monitoring_shared = shared;
             self.state.devices.monitoring = monitoring;
-            self.state.devices.input_error = None;
             self.poll_devices();
             if self.capture.is_none() {
                 return Err((
@@ -255,16 +261,31 @@ impl Session {
         )
     }
 
+    fn open_selected_input(&mut self) -> Outcome<()> {
+        self.realtime.acquire()?;
+        let state = &mut self.state.devices;
+        let mut input = self
+            .provider
+            .input(&state.settings)
+            .map_err(|e| ("audio", e))?;
+        input.report(state);
+        if input.failed() || state.input.as_ref().map(|i| &i.id) != state.settings.input.as_ref() {
+            return Err(("audio", INPUT_DISCONNECTED.into()));
+        }
+        self.capture = Some(input);
+        Ok(())
+    }
+
     fn arm(&mut self, track: &str, monitor: bool) -> Outcome<()> {
         if self.capture.is_none() {
-            self.realtime.acquire()?;
-            self.capture = Some(
-                self.provider
-                    .input(&self.state.devices.settings)
-                    .map_err(|e| ("audio", e))?,
-            );
+            self.open_selected_input().inspect_err(|(_, message)| {
+                self.state.devices.input_error = Some(message.clone());
+            })?;
         }
+        // An exclusive output failure is already reported in audio_error.
+        self.state.devices.input_error = None;
         if monitor != self.state.devices.monitoring {
+            let opening_output = self.audio.is_none();
             if monitor {
                 self.ensure_input()?;
             }
@@ -272,9 +293,12 @@ impl Session {
             let output = self.audio.as_mut().unwrap();
             if monitor {
                 if output.sample_rate() != input.sample_rate() {
-                    return Err(invalid(
-                        "Monitoring requires matching sample rates. Select a rate supported by both devices.",
-                    ));
+                    if opening_output {
+                        self.release_idle_output();
+                    }
+                    let message = "Monitoring requires matching sample rates. Select a rate supported by both devices.";
+                    self.state.devices.input_error = Some(message.into());
+                    return Err(invalid(message));
                 }
                 output.monitor.write(Some(input.monitor(track)));
             } else {
