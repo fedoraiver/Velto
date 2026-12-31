@@ -174,11 +174,15 @@ fn vst2_roots_filter_support_dlls_and_cache_only_the_verified_module() {
     assert_eq!(entry["classes"][0]["plugin_id"], "vst2_FABCD012");
     assert!(!manager.matches_processor(&id, &hash, "FABCD012"));
     assert_eq!(
-        manager.processor_status(PluginFormat::Vst2, "fabcd012", Some(&hash)),
+        manager
+            .processor_status(PluginFormat::Vst2, "fabcd012", Some(&hash))
+            .status,
         "unauthorized"
     );
     assert_eq!(
-        manager.processor_status(PluginFormat::Vst2, "FABCD012", Some("changed")),
+        manager
+            .processor_status(PluginFormat::Vst2, "FABCD012", Some("changed"))
+            .status,
         "fingerprint_mismatch"
     );
     let others = discovery::discover(
@@ -777,12 +781,16 @@ fn offline_device_status_never_grants_load_or_editor_permission() {
     let mut manager = Manager::default();
     let hash = "a".repeat(64);
     assert_eq!(
-        manager.processor_status(PluginFormat::Vst3, CID, Some(&hash)),
+        manager
+            .processor_status(PluginFormat::Vst3, CID, Some(&hash))
+            .status,
         "unknown"
     );
     manager.catalog.discovered = true;
     assert_eq!(
-        manager.processor_status(PluginFormat::Vst3, CID, Some(&hash)),
+        manager
+            .processor_status(PluginFormat::Vst3, CID, Some(&hash))
+            .status,
         "missing"
     );
     manager.catalog.modules.push(PluginModule {
@@ -803,15 +811,21 @@ fn offline_device_status_never_grants_load_or_editor_permission() {
         error: None,
     });
     assert_eq!(
-        manager.processor_status(PluginFormat::Vst3, CID, None),
+        manager
+            .processor_status(PluginFormat::Vst3, CID, None)
+            .status,
         "unpinned"
     );
     assert_eq!(
-        manager.processor_status(PluginFormat::Vst3, CID, Some(&"b".repeat(64))),
+        manager
+            .processor_status(PluginFormat::Vst3, CID, Some(&"b".repeat(64)))
+            .status,
         "fingerprint_mismatch"
     );
     assert_eq!(
-        manager.processor_status(PluginFormat::Vst3, CID, Some(&hash)),
+        manager
+            .processor_status(PluginFormat::Vst3, CID, Some(&hash))
+            .status,
         "unauthorized"
     );
     assert!(manager.job.is_none());
@@ -897,7 +911,8 @@ fn isolated_clap_factory_preserves_ids_roots_and_native_grants() {
         modules[1]["classes"][1]["plugin_id"]
     );
     assert_eq!(
-        m.processor_status(PluginFormat::Clap, "org.example.TEST", Some(&hash)),
+        m.processor_status(PluginFormat::Clap, "org.example.TEST", Some(&hash))
+            .status,
         "missing"
     );
     assert_eq!(

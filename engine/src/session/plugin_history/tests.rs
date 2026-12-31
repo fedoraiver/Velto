@@ -1266,6 +1266,77 @@ fn device_rejects_invalid_edits_paths_and_stale_writes_atomically() {
 }
 
 #[test]
+fn device_evidence_rechecks_the_original_pin_without_replacing_state_or_granting_access() {
+    let (_dir, mut s) = fixture();
+    let target = Target {
+        instance: "fx",
+        plugin: "vst3_0123456789ABCDEF0123456789ABCDEF",
+        version: 1,
+    };
+    s.insert_plugin_state(s.doc.revision, target, rack())
+        .unwrap();
+    let pin = "a".repeat(64);
+    device(
+        &mut s,
+        json!({"action":"place","instance":"fx","class_id":CLASS,"track":"keys","fingerprint":pin}),
+    );
+    let saved = history(&s);
+    let original = s.plugins.index.clone();
+    let mut module = json!({
+        "format":"vst3","id":"synthetic","path":"private","source":"cache",
+        "duplicates":[], "classes":[{"cid":CLASS,"name":"Echo","vendor":"Example","role":"effect"}],
+        "scan":{"outcome":"success"}
+    });
+    for (fingerprint, status, pinned, count) in [
+        ("b".repeat(64), "fingerprint_mismatch", "missing", 1),
+        (pin.clone(), "unauthorized", "scan_match", 0),
+        ("c".repeat(64), "fingerprint_mismatch", "missing", 1),
+    ] {
+        module["fingerprint"] = json!(fingerprint);
+        s.discovery.set_test_catalog(
+            serde_json::from_value(json!({"busy":false,"discovered":true,"modules":[module]}))
+                .unwrap(),
+        );
+        let page = s.execute(Command::ListPluginDevices {}).unwrap();
+        let row = &page["devices"][0];
+        let diagnostics = &row["diagnostics"];
+        assert_eq!(row["status"], status);
+        assert_eq!(row["fingerprint"], pin);
+        assert_eq!(row["state_version"], 1);
+        assert_eq!(diagnostics["pinned_module"], pinned);
+        assert_eq!(diagnostics["different_fingerprint_modules"], count);
+        assert_eq!(diagnostics["state"]["status"], "reference_match");
+        assert_eq!(
+            diagnostics["plugin_version"]["adapter_comparison"],
+            "unknown"
+        );
+        assert!(diagnostics["plugin_version"]["running"].is_null());
+        assert!(!diagnostics.to_string().contains("private"));
+        assert_eq!(row["bound"], false);
+        assert_eq!(row["load_authorized"], false);
+        assert_eq!(row["gui_authorized"], false);
+        if pinned == "scan_match" {
+            assert_eq!(diagnostics["class_fingerprint"], "match");
+            let adapter = Mock {
+                state: eq(),
+                fault: Rc::new(Cell::new(Fault::Readback)),
+            };
+            let error = s
+                .attach_plugin(s.doc.revision, target, &adapter)
+                .unwrap_err();
+            assert_eq!(error.0, "invalid");
+            assert!(error.1.contains("readback"));
+            assert!(s.plugins.active.is_empty());
+        } else {
+            assert_eq!(diagnostics["class_fingerprint"], "mismatch");
+        }
+        assert_eq!(history(&s), saved);
+        assert_eq!(s.plugins.index, original);
+        assert_eq!(s.plugin_snapshot(s.doc.revision, target).unwrap(), rack());
+    }
+}
+
+#[test]
 fn unknown_device_streams_and_protected_presets_survive_template_copies() {
     let (dir, mut s) = fixture();
     let target = Target {
@@ -1286,6 +1357,10 @@ fn unknown_device_streams_and_protected_presets_survive_template_copies() {
     let page = s.execute(Command::ListPluginDevices {}).unwrap();
     let row = &page["devices"][0];
     assert_eq!(row["state_version"], u32::MAX);
+    let evidence = &row["diagnostics"];
+    assert_eq!(evidence["state"]["status"], "state_version_mismatch");
+    assert_eq!(evidence["state"]["supported_state_version"], 1);
+    assert_eq!(evidence["plugin_version"]["adapter_comparison"], "unknown");
     assert_eq!(row["load_authorized"], false);
     assert_eq!(row["gui_authorized"], false);
     let id = row["preset"].as_str().unwrap();

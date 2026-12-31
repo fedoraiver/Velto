@@ -304,7 +304,9 @@ fn rejected_layout_keeps_identity_without_claiming_a_usable_duplicate() {
     assert_eq!(restored.classes[0].role, PluginRole::Instrument);
     assert!(manager.unsupported_vst2_layout(VST2_ID, &hash));
     assert_eq!(
-        manager.processor_status(PluginFormat::Vst2, VST2_ID, Some(&hash)),
+        manager
+            .processor_status(PluginFormat::Vst2, VST2_ID, Some(&hash))
+            .status,
         "missing"
     );
     let mut good = vst2_module();

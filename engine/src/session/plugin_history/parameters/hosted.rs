@@ -35,6 +35,21 @@ pub(in crate::session::plugin_history) struct HostGrant {
     parts: BTreeMap<u32, PartRoute>,
 }
 
+impl HostGrant {
+    /// The pinned adapter's target when bound, never a project version or a live grant.
+    pub(in crate::session::plugin_history) fn expected_plugin_version(
+        &self,
+        target: &MappingTarget,
+    ) -> Option<&str> {
+        let binding = &self.plan.binding;
+        (binding.instance_id == target.instance
+            && binding.class_id == target.class_id
+            && self.plan.module_id == target.module
+            && self.plan.fingerprint == target.fingerprint)
+            .then_some(binding.plugin_version.as_str())
+    }
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PartRoute {

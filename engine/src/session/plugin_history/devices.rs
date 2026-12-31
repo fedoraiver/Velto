@@ -112,13 +112,37 @@ impl Session {
         project.plugin_devices().map(|(track, position, slot, device)| {
             let id = &device.instance_id;
             let state = self.plugins.index.get(id);
+            let processor = self.discovery.processor_status(
+                device.format,
+                &device.class_id,
+                device.fingerprint.as_deref(),
+            );
+            let running = self.hosts.running(id);
+            // No parameter request or worker call. Only the current chain can
+            // supply this instance's product version.
+            let target = if running && device.format == PluginFormat::Vst3 && self.doc.error.is_none()
+            {
+                self.hosts.mapping_target(
+                    id,
+                    project,
+                    &self.plugins.index,
+                    &self.discovery,
+                    std::iter::empty(),
+                )
+            } else {
+                None
+            };
+            let expected = target.as_ref().and_then(|target| {
+                self.plugins.hosted.get(id)?.expected_plugin_version(target)
+            });
             let (resource, version) = state.map(|s| Content::PluginState { state: s.clone() }.preset()).unzip();
             json!({"instance_id":id, "track":track.id, "slot":slot.id, "position":position,
                 "format":device.format,"class_id":device.class_id,"fingerprint":device.fingerprint,
                 "bypassed":device.bypassed,"plugin_id":state.map(|s|s.plugin.clone()).unwrap_or_else(||device.plugin_id()),
                 "state_version":state.map(|s|s.version),"preset":resource,"preset_version":version,
-                "status":self.discovery.processor_status(device.format,&device.class_id,device.fingerprint.as_deref()),
-                "bound":self.plugins.active.contains_key(id), "load_authorized":self.hosts.running(id), "gui_authorized":false})
+                "status":processor.status,
+                "diagnostics":processor.diagnostics(device, state, target.as_ref(), expected),
+                "bound":self.plugins.active.contains_key(id), "load_authorized":running, "gui_authorized":false})
         }).collect()
     }
 

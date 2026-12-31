@@ -1,6 +1,7 @@
 //! Windows plug-in discovery is opt-in and independent of project, script and layout state.
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod clap;
+mod device_diagnostics;
 mod diagnostics;
 mod discovery;
 pub(crate) mod folders;
@@ -321,38 +322,6 @@ impl Manager {
                         .iter()
                         .any(|class| class.cid.eq_ignore_ascii_case(cid))
             })
-    }
-
-    /// Project reads consult the catalog in memory only.
-    pub(crate) fn processor_status(
-        &self,
-        format: PluginFormat,
-        cid: &str,
-        hash: Option<&str>,
-    ) -> &'static str {
-        if self.job.is_some() || !self.catalog.discovered || self.catalog.error.is_some() {
-            return "unknown";
-        }
-        let mut status = "missing";
-        for m in &self.catalog.modules {
-            if m.error.is_none()
-                && m.format == format
-                && m.classes.iter().any(|c| match format {
-                    PluginFormat::Vst2 | PluginFormat::Vst3 => c.cid.eq_ignore_ascii_case(cid),
-                    PluginFormat::Clap => c.cid == cid,
-                })
-            {
-                if hash.is_some() && m.fingerprint.as_deref() == hash {
-                    return "unauthorized";
-                }
-                status = if hash.is_none() {
-                    "unpinned"
-                } else {
-                    "fingerprint_mismatch"
-                };
-            }
-        }
-        status
     }
 
     pub fn set_roots(&mut self, roots: Vec<Root>) {

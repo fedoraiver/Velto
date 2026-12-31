@@ -415,6 +415,16 @@ fn controller_reads_detached_preview_and_global_history_share_the_same_instance(
     let s = start(&mut demo);
     let initial = s.doc.source.clone();
     let revision = s.doc.revision;
+    let page = s.list_plugin_devices().unwrap();
+    let version = &page["devices"][0]["diagnostics"]["plugin_version"];
+    assert_eq!(version["adapter_target"], "1.2.3");
+    assert_eq!(version["running"], "1.2.3");
+    assert_eq!(version["generation"], 7);
+    assert_eq!(version["adapter_comparison"], "match");
+    let other = &page["devices"][1]["diagnostics"]["plugin_version"];
+    assert_eq!(other["running"], "1.2.3");
+    assert!(other["adapter_target"].is_null());
+    assert_eq!(other["adapter_comparison"], "unknown");
     let fields = rows(s);
     assert_eq!(fields.len(), 4, "{fields:?}");
     let trim = fields.iter().find(|row| row["address"] == TRIM).unwrap();
@@ -642,6 +652,11 @@ fn match_pin_does_not_override_the_registry_or_the_approved_module() {
     wrong["module_id"] = json!("replacement");
     bind(&mut demo, &wrong).unwrap();
     let s = start(&mut demo);
+    let page = s.list_plugin_devices().unwrap();
+    let version = &page["devices"][0]["diagnostics"]["plugin_version"];
+    assert_eq!(version["running"], "1.2.3");
+    assert!(version["adapter_target"].is_null());
+    assert_eq!(version["adapter_comparison"], "unknown");
     assert_eq!(rows(s).len(), 2);
     assert_eq!(request(s, set(TRIM, json!(0)))["code"], "denied");
 }
