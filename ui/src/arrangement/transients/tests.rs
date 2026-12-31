@@ -1,0 +1,205 @@
+//! Synthetic pages and pointer input. No engine connection or file access.
+use super::*;
+use egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Shape, vec2};
+
+fn fixture() -> (Document, Clip, Transients) {
+    let (doc, _) = crate::media::tests::document();
+    let clip = doc.project.as_ref().unwrap().tracks[0].clips[0].clone();
+    let mut state = Transients::default();
+    state.sync(Some(&doc), Some(7));
+    state.begin(&clip);
+    (doc, clip, state)
+}
+
+fn next(state: &mut Transients, offset: u64) -> (Instant, TransientPage) {
+    let mut ticket = None;
+    state.enqueue(|at, body| {
+        assert_eq!(
+            body,
+            json!({
+                "op": "read_media_transients", "revision": 3, "media_generation": 7,
+                "clip_uid": "original:take", "threshold_dbfs": -72., "offset_frames": offset
+            })
+        );
+        ticket = Some(at);
+        true
+    });
+    state.enqueue(|_, _| panic!("A page is already in flight"));
+    let marker = |frame: u64, peak_dbfs: f32| {
+        let local = frame as f64 / 48_000.;
+        TransientMarker {
+            source_frame: 48_000 + frame,
+            source_seconds: 1. + local,
+            local_seconds: local,
+            beat: 4. + 2. * local,
+            peak_dbfs,
+            slice_candidate: frame > 0,
+        }
+    };
+    let (markers, continuation) = if offset == 0 {
+        (
+            vec![marker(0, -3.), marker(24_000, -6.), marker(48_000, -30.)],
+            Some(65_536),
+        )
+    } else {
+        (vec![marker(72_000, -12.)], None)
+    };
+    let page = TransientPage {
+        revision: 3,
+        media_generation: 7,
+        clip_uid: "original:take".into(),
+        id: "voice".into(),
+        fingerprint: "a".repeat(64),
+        sample_rate: 48_000,
+        channels: 2,
+        reverse: false,
+        source_start_frame: 48_000,
+        source_end_frame: 144_000,
+        start_beat: 4.,
+        end_beat: 8.,
+        duration_seconds: 2.,
+        threshold_dbfs: -72.,
+        offset_frames: offset,
+        end_offset_frames: continuation.unwrap_or(96_000),
+        next_offset_frames: continuation,
+        markers,
+    };
+    (ticket.unwrap(), page)
+}
+
+fn finish(state: &mut Transients) {
+    for offset in [0, 65_536] {
+        let (ticket, page) = next(state, offset);
+        state.receive(ticket, Some(page));
+    }
+    state.enqueue(|_, _| panic!("No requests after completion"));
+}
+
+fn click(state: &mut Transients, label: &str) -> Option<Value> {
+    let ctx = Context::default();
+    let frame = |state: &mut Transients, events| {
+        let mut request = None;
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900., 240.))),
+                events,
+                ..Default::default()
+            },
+            |ui| request = state.controls(ui, false),
+        );
+        output.textures_delta.clear();
+        let position = output.shapes.into_iter().find_map(|s| match s.shape {
+            Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        });
+        (request, position)
+    };
+    assert!(frame(state, vec![]).0.is_none());
+    let pos = frame(state, vec![])
+        .1
+        .unwrap_or_else(|| panic!("Missing {label}"));
+    let events = |pressed| {
+        vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            },
+        ]
+    };
+    assert!(frame(state, events(true)).0.is_none());
+    frame(state, events(false)).0
+}
+
+#[test]
+fn transient_review_filters_excludes_and_accepts_without_splitting() {
+    let (_, _, mut state) = fixture();
+    state.enqueue(|_, _| false);
+    finish(&mut state);
+    let review = state.preview.as_mut().unwrap();
+    assert_eq!(review.candidates(), 2);
+    review.threshold = -36.;
+    assert_eq!(review.candidates(), 3);
+    assert!(click(&mut state, "0.000 s").is_none());
+    assert!(click(&mut state, "1.000 s").is_none());
+    assert_eq!(state.preview.as_ref().unwrap().candidates(), 2);
+    assert!(click(&mut state, "Accept positions").is_none());
+    assert!(state.preview.is_none());
+    assert_eq!(state.accepted.as_ref().unwrap().markers().len(), 2);
+    assert_eq!(
+        click(&mut state, "1.500 s"),
+        Some(json!({"op":"seek","beat":7.}))
+    );
+    assert!(click(&mut state, "Clear").is_none());
+    assert!(state.accepted.is_none());
+}
+
+#[test]
+fn transient_cancel_ignores_late_pages_and_restores_accepted_positions() {
+    let (doc, clip, mut state) = fixture();
+    finish(&mut state);
+    state.accept();
+    state.begin(&clip);
+    let (ticket, page) = next(&mut state, 0);
+    assert!(click(&mut state, "Cancel").is_none());
+    state.receive(ticket, Some(page));
+    state.enqueue(|_, _| panic!("Cancelled review must stay idle"));
+    assert_eq!(state.accepted.as_ref().unwrap().candidates(), 2);
+    state.sync(Some(&doc), Some(8));
+    assert!(state.accepted.is_none());
+    state.begin(&clip);
+    state.sync(None, None);
+    assert!(state.preview.is_none());
+}
+
+#[test]
+fn transient_review_rejects_mixed_versions_gaps_and_out_of_range_markers() {
+    for fault in 0..8 {
+        let (_, _, mut state) = fixture();
+        let (ticket, page) = next(&mut state, 0);
+        state.receive(ticket, Some(page));
+        state.accept();
+        assert!(state.accepted.is_none());
+        let (ticket, mut page) = next(&mut state, 65_536);
+        match fault {
+            0 => page.fingerprint = "b".repeat(64),
+            1 => page.media_generation += 1,
+            2 => page.offset_frames += 1,
+            3 => page.markers[0].beat = 8.,
+            4 => page.markers[0].source_frame = 48_001,
+            5 => page.clip_uid = "keys:right".into(),
+            6 => page.markers[0].source_seconds = 1.5,
+            _ => page.revision += 1,
+        }
+        state.receive(ticket, Some(page));
+        let review = state.preview.as_ref().unwrap();
+        assert!(matches!(review.state, State::Failed(_)));
+        assert!(review.markers().is_empty());
+        state.enqueue(|_, _| panic!("Invalid prefix must be discarded"));
+    }
+}
+
+#[test]
+fn transient_review_accepts_descending_source_frames_and_discards_a_stale_revision() {
+    let (mut doc, mut clip, mut state) = fixture();
+    clip.media.as_mut().unwrap().edits.reverse = true;
+    state.begin(&clip);
+    for offset in [0, 65_536] {
+        let (ticket, mut page) = next(&mut state, offset);
+        page.reverse = true;
+        for m in &mut page.markers {
+            m.source_frame = 192_000 - m.source_frame;
+            m.source_seconds = 4. - m.source_seconds;
+        }
+        state.receive(ticket, Some(page));
+    }
+    state.accept();
+    assert_eq!(state.accepted.as_ref().unwrap().candidates(), 2);
+    doc.revision += 1;
+    state.sync(Some(&doc), Some(7));
+    assert!(state.accepted.is_none());
+}
