@@ -163,7 +163,7 @@ pub(super) struct Editors {
     failure: Option<(Target, String)>,
     pub(super) history: std::collections::VecDeque<Value>,
     desktop: Option<bindings::Desktop>,
-    desktop_process: std::sync::Weak<std::sync::Mutex<std::process::Child>>,
+    pub(super) desktop_process: std::sync::Weak<std::sync::Mutex<std::process::Child>>,
     approved: Vec<Target>,
     pub(super) grants: super::plugin_host::NativeGrants,
 }
@@ -386,6 +386,9 @@ impl Session {
         generation: u64,
         surface: Option<EditorSurface>,
     ) -> Outcome<Value> {
+        if instance.contains(':') {
+            return self.place_ara_editor(revision, instance, generation, surface);
+        }
         if !self.trusted_desktop() || self.connection != self.desktop_connection {
             return Err(denied());
         }
@@ -725,6 +728,29 @@ impl Session {
 }
 
 type Prompt = fn(Lang, &Target, PluginEditorAction, bool) -> Option<Grant>;
+
+pub(super) fn confirm_ara(
+    lang: Lang,
+    revision: u64,
+    instance: &str,
+    generation: u64,
+    binding: &crate::model::media::AraBinding,
+    desktop: bool,
+) -> Option<bool> {
+    let target = Target {
+        format: PluginFormat::Vst3,
+        revision,
+        instance: instance.into(),
+        generation,
+        module_id: binding.module_id.clone(),
+        class_id: binding.class_id.clone(),
+        fingerprint: binding.fingerprint.clone(),
+    };
+    match confirm(lang, &target, PluginEditorAction::Open, desktop)? {
+        Grant::Open { shortcuts } => Some(shortcuts),
+        _ => None,
+    }
+}
 
 #[cfg(all(windows, target_arch = "x86_64", not(test)))]
 fn confirm(lang: Lang, t: &Target, action: PluginEditorAction, desktop: bool) -> Option<Grant> {

@@ -1,10 +1,13 @@
 //! Private control-thread bridge. A child desktop can narrow an approved
 //! frame's map. Only a match returned by that frame can move project history.
+use super::super::ara::EditorKeys;
 use super::Session;
+#[cfg(test)]
+use crate::plugins::host::Hosts;
 use crate::{
     api::Command,
     model::keyboard::editor::{self, DesktopReply, History, Query, Shortcut},
-    plugins::host::{EditorDesktop, Hosts, Key},
+    plugins::host::{EditorDesktop, Key},
 };
 use std::{
     io,
@@ -234,7 +237,7 @@ fn placement_needs_the_verified_gui_socket_and_a_live_desktop_child() {
 impl Session {
     // The pipe identifies the socket. Only the engine's retained child handle
     // identifies the process. Never infer either identity from request fields.
-    pub(super) fn editor_desktop(&self) -> super::Outcome<Option<EditorDesktop>> {
+    pub(in super::super) fn editor_desktop(&self) -> super::Outcome<Option<EditorDesktop>> {
         let Some(connection) = self.desktop_connection else {
             return Ok(None);
         };
@@ -428,6 +431,9 @@ impl Session {
         if self.doc.error.is_some() || self.editors.pending.is_some() {
             return None;
         }
+        if let Some(query) = self.ara_binding_query() {
+            return Some(query);
+        }
         let t = self
             .editors
             .approved
@@ -469,9 +475,10 @@ impl Session {
             return;
         };
         let previous = pipe.challenge;
-        match pipe.poll(&mut self.hosts, query, Instant::now()) {
+        let mut editors = (&mut self.hosts, &mut self.ara);
+        match pipe.poll(&mut editors, query, Instant::now()) {
             Err(()) => {
-                pipe.revoke(&mut self.hosts);
+                pipe.revoke(&mut editors);
                 self.editors.desktop = None;
                 self.editors.approved.clear();
                 self.editors.history.clear();
@@ -527,14 +534,14 @@ impl Session {
 }
 
 impl Desktop {
-    pub(super) fn expire_bindings(&mut self, hosts: &mut Hosts) {
+    pub(super) fn expire_bindings(&mut self, hosts: &mut impl EditorKeys) {
         if let Some(pending) = &mut self.pending {
             pending.cancelled = true;
         }
         self.revoke(hosts);
     }
 
-    fn revoke(&mut self, hosts: &mut Hosts) {
+    fn revoke(&mut self, hosts: &mut impl EditorKeys) {
         if let Some(a) = self.active.take() {
             hosts.bind_editor(&a.query.instance, a.query.generation, 0, vec![]);
         }
@@ -542,7 +549,7 @@ impl Desktop {
 
     fn poll(
         &mut self,
-        hosts: &mut Hosts,
+        hosts: &mut impl EditorKeys,
         query: Option<Query>,
         now: Instant,
     ) -> Result<Option<(Query, History)>, ()> {
