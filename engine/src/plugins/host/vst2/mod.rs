@@ -9,6 +9,7 @@ mod callback;
 mod gui;
 mod layout;
 mod midi;
+mod pins;
 #[cfg(not(test))]
 mod process;
 #[cfg(not(test))]
@@ -82,8 +83,7 @@ impl Component {
         wide.push(0);
         let host = Arc::new(Host {
             rate,
-            inputs: buses.inputs | 1,
-            outputs: buses.outputs | 1,
+            buses,
             offline,
             ..Default::default()
         });
@@ -235,6 +235,8 @@ pub(crate) fn scan(path: &Path) -> Result<Vec<PluginClass>, String> {
 #[cfg(not(test))]
 pub(super) struct Instance {
     plugin: Component,
+    // The rack takes the prepared storage once, before starting its worker thread.
+    pins: std::cell::Cell<Option<pins::Pins>>,
     stage: usize,
     info: Info,
     automatable: Vec<bool>,
@@ -267,7 +269,7 @@ impl Instance {
         if device.format != PluginFormat::Vst2 || stage >= shared::STAGES || rate == 0 {
             return Err("Invalid VST2 setup".into());
         }
-        let plugin = Component::open(path, rate, device.buses, offline, || {})?;
+        let plugin = Component::open(path, rate, device.buses.clone(), offline, || {})?;
         if !plugin.id().eq_ignore_ascii_case(&device.class_id) {
             return Err("VST2 uniqueID differs from the approved class".into());
         }
@@ -286,8 +288,12 @@ impl Instance {
             .approved
             .set(approved)
             .map_err(|_| "VST2 configuration already set")?;
+        // Fail before restoring state, connecting pins or activating the effect.
+        let pins = pins::Pins::new(io)?;
+        plugin.check_configuration()?;
         let mut instance = Self {
             plugin,
+            pins: std::cell::Cell::new(Some(pins)),
             stage,
             info: Info {
                 instrument,

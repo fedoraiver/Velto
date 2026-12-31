@@ -1,5 +1,5 @@
-//! VST2 declares individual pins. Routing masks select whole Velto buses.
-use super::{Host, abi::*, callback::Configuration, layout_error, shared::FRAMES};
+//! VST2 declares individual pins. Each selected bus addresses a consecutive pair.
+use super::{Host, abi::*, callback::Configuration, layout_error};
 use velto_protocol::plugins::{DeclaredIo, PluginRole};
 
 impl Configuration {
@@ -56,43 +56,37 @@ impl Configuration {
     }
 }
 
-// Equal indices mean a single pin. Fold a stereo input onto it, or duplicate
-// that output into both sides of the bus. Never borrow the next bus's pin.
-pub(super) fn pair(channels: usize, mask: u32, bus: usize) -> Option<[usize; 2]> {
-    if bus >= channels.div_ceil(2) || mask & (1 << bus) == 0 {
-        return None;
-    }
-    let left = 2 * bus;
-    Some([left, (left + 1).min(channels - 1)])
-}
-
-// Rebuild the tables for each automation span. Even a zero-input instrument
-// receives a non-null table address for its zero-length slice.
-pub(super) fn pointers<const N: usize>(
-    planes: &mut [[f32; FRAMES]],
-    first: usize,
-    end: usize,
-) -> Option<[*mut f32; N]> {
-    if planes.len() > N || first >= end || end > FRAMES {
-        return None;
-    }
-    let mut table = [std::ptr::null_mut(); N];
-    for (entry, plane) in table.iter_mut().zip(planes) {
-        *entry = plane[first..end].as_mut_ptr();
-    }
-    Some(table)
+// Packet order is main (if present), then the selected auxiliary buses.
+// Equal indices mark a single pin. Keep an invalid route in its own slot.
+pub(super) fn pairs(
+    channels: usize,
+    selected: &[u32],
+) -> impl Iterator<Item = Option<[usize; 2]>> + '_ {
+    (channels != 0)
+        .then_some(0)
+        .into_iter()
+        .chain(selected.iter().copied())
+        .map(move |bus| {
+            if bus as usize >= channels.div_ceil(2) {
+                return None;
+            }
+            let left = 2 * bus as usize;
+            Some([left, (left + 1).min(channels - 1)])
+        })
 }
 
 impl Host {
     pub(super) fn connected(&self, io: DeclaredIo, output: bool, pin: i32) -> bool {
-        let (channels, mask) = if output {
-            (io.outputs, self.outputs)
+        let (channels, selected) = if output {
+            (io.outputs, &self.buses.outputs)
         } else {
-            (io.inputs, self.inputs)
+            (io.inputs, &self.buses.inputs)
         };
-        io.vst2_buses().is_some()
-            && (0..channels).contains(&pin)
-            && pair(channels as usize, mask, pin as usize / 2).is_some()
+        if io.vst2_buses().is_none() || !(0..channels).contains(&pin) {
+            return false;
+        }
+        let bus = pin as u32 / 2;
+        bus == 0 || selected.binary_search(&bus).is_ok()
     }
 }
 
@@ -119,6 +113,13 @@ mod tests {
             (16, 8, false, PluginRole::Effect, (8, 4)),
             (0, 34, true, PluginRole::Instrument, (0, 17)),
             (16, 34, true, PluginRole::Instrument, (8, 17)),
+            (17, 35, false, PluginRole::Effect, (9, 18)),
+            (17, 35, true, PluginRole::Instrument, (9, 18)),
+            (0, 128, true, PluginRole::Instrument, (0, 64)),
+            (64, 128, false, PluginRole::Effect, (32, 64)),
+            (128, 64, true, PluginRole::Instrument, (64, 32)),
+            (i32::MAX, 1, false, PluginRole::Effect, (1 << 30, 1)),
+            (0, i32::MAX, true, PluginRole::Instrument, (0, 1 << 30)),
         ] {
             let mut declared = None;
             let found = declaration(inputs, outputs, synth).role(
@@ -136,7 +137,7 @@ mod tests {
     #[test]
     fn vst2_midi_capability_and_audio_inputs_are_independent() {
         use PluginRole::{Effect, Instrument};
-        for inputs in 0..=16 {
+        for inputs in (0..=17).chain([64, 128]) {
             for (flag, category) in [(true, 1), (false, 2)] {
                 let config = declaration(inputs, 1, flag);
                 for midi in [0, 1] {
@@ -167,16 +168,7 @@ mod tests {
 
     #[test]
     fn vst2_rejections_preserve_raw_counts_and_require_a_replacing_callback() {
-        for (inputs, outputs) in [
-            (-1, 2),
-            (i32::MIN, 1),
-            (17, 32),
-            (i32::MAX, 1),
-            (0, -1),
-            (2, 0),
-            (3, 35),
-            (8, i32::MAX),
-        ] {
+        for (inputs, outputs) in [(-1, 2), (i32::MIN, 1), (0, -1), (2, 0), (8, i32::MIN)] {
             let mut reported = None;
             let result = declaration(inputs, outputs, true).role(
                 || panic!(),
@@ -204,40 +196,29 @@ mod tests {
     }
 
     #[test]
-    fn vst2_sparse_bus_indices_never_cross_an_odd_tail() {
-        assert_eq!(pair(32, u32::MAX, usize::MAX), None);
-        for channels in 0..=34 {
-            for mask in [1_u32, 0b1001, 1 | 1 << 16, u32::MAX] {
-                for bus in 0..=17 {
-                    let left = 2 * bus;
-                    let indices = pair(channels, mask, bus);
-                    if left >= channels || mask & (1 << bus) == 0 {
-                        assert_eq!(indices, None);
-                    } else {
-                        let [l, r] = indices.unwrap();
-                        assert_eq!(l, left);
-                        assert_eq!(r, if l + 1 == channels { l } else { l + 1 });
-                    }
-                }
-            }
-        }
+    fn vst2_sparse_routes_keep_packet_order_and_odd_tails() {
+        assert_eq!(pairs(0, &[]).next(), None);
+        assert!(pairs(1, &[]).eq([Some([0, 0])]));
+        assert!(pairs(17, &[1, 8]).eq([Some([0, 1]), Some([2, 3]), Some([16, 16])]));
+        assert!(pairs(35, &[17]).eq([Some([0, 1]), Some([34, 34])]));
+        assert!(pairs(64, &[31]).eq([Some([0, 1]), Some([62, 63])]));
+        assert!(pairs(128, &[32, 63]).eq([Some([0, 1]), Some([64, 65]), Some([126, 127])]));
+        assert!(pairs(128, &[64, u32::MAX]).eq([Some([0, 1]), None, None]));
     }
 
     #[test]
-    fn vst2_split_pointer_indices_cover_only_declared_planes() {
-        // Compare addresses only. No replacing callback or sample processing.
-        let mut planes = vec![[0.; FRAMES]; 34];
-        for count in [0, 1, 3, 8, 15, 16, 31, 32, 33, 34] {
-            for (first, end) in [(0, 17), (17, FRAMES), (FRAMES - 1, FRAMES)] {
-                let table = pointers::<34>(&mut planes[..count], first, end).unwrap();
-                for (pin, pointer) in table[..count].iter().enumerate() {
-                    assert_eq!(*pointer, std::ptr::addr_of_mut!(planes[pin][first]));
-                }
-                assert!(table[count..].iter().all(|p| p.is_null()));
-            }
+    fn vst2_unavailable_routes_do_not_invalidate_the_pin_declaration() {
+        let io = declaration(17, 35, false).io();
+        let (inputs, outputs) = io.vst2_buses().unwrap();
+        for (input, output) in [(8, 17), (9, 17), (8, 18)] {
+            let buses = super::super::Buses {
+                inputs: vec![input],
+                outputs: vec![output],
+            };
+            assert_eq!(
+                buses.check("vst2", inputs, outputs).is_ok(),
+                input == 8 && output == 17
+            );
         }
-        assert!(pointers::<16>(&mut planes[..17], 0, 1).is_none());
-        assert!(pointers::<8>(&mut planes[..8], 3, 3).is_none());
-        assert!(pointers::<34>(&mut planes, 1, FRAMES + 1).is_none());
     }
 }

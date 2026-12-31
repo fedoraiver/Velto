@@ -1,6 +1,6 @@
 //! The entry point can query the host before it returns an effect. Afterwards
 //! the host-reserved slot identifies the instance, including on editor threads.
-use super::{abi::*, automation::Writes, shared::FRAMES};
+use super::{Buses, abi::*, automation::Writes, shared::FRAMES};
 use std::{
     cell::Cell,
     ffi::c_void,
@@ -61,8 +61,7 @@ impl Configuration {
 #[derive(Default)]
 pub(super) struct Host {
     pub rate: u32,
-    pub inputs: u32,
-    pub outputs: u32,
+    pub buses: Buses,
     pub offline: bool,
     pub midi: AtomicBool,
     pub approved: OnceLock<Configuration>,
@@ -167,6 +166,12 @@ unsafe extern "C" fn callback(
                     outputs: (*effect).outputs,
                 }
             };
+            // Never advertise a pin outside the prepared tables, even if the
+            // plug-in queries its new layout before sending IOChanged.
+            if host.approved.get().is_some_and(|config| config.io() != io) {
+                host.changed.store(true, Ordering::Release);
+                return 1;
+            }
             isize::from(!host.connected(io, value != 0, index))
         }
         6 => {
@@ -215,10 +220,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vst2_pin_connected_checks_each_direction_mask_and_declared_pin() {
+    fn vst2_pin_connected_checks_sparse_routes_and_declared_pins_in_each_direction() {
         let host = Host {
-            inputs: 1 | 1 << 7,
-            outputs: 1 | 1 << 16,
+            buses: Buses {
+                inputs: vec![7, 8, 31, 48],
+                outputs: vec![16, 17, 32, 63],
+            },
             ..Default::default()
         };
         // SAFETY: only a simulated header is lent to the host's pin query.
@@ -240,18 +247,51 @@ mod tests {
             (16, 34),
             (17, 34),
             (16, 35),
+            (17, 35),
+            (64, 128),
+            (97, 127),
+            (128, 128),
+            (1, 0),
+            (-1, 2),
             (-1, -1),
         ] {
             effect.inputs = inputs;
             effect.outputs = outputs;
-            for pin in (-1..=34).chain([i32::MIN, i32::MAX]) {
-                let valid = (0..=16).contains(&inputs) && (1..=34).contains(&outputs);
-                let input = valid && pin < inputs && matches!(pin, 0 | 1 | 14 | 15);
-                let output = valid && pin < outputs && matches!(pin, 0 | 1 | 32 | 33);
+            for pin in (-1..=128).chain([i32::MIN, i32::MAX]) {
+                let valid = inputs >= 0 && outputs > 0;
+                let input =
+                    valid && pin < inputs && matches!(pin, 0 | 1 | 14..=17 | 62 | 63 | 96 | 97);
+                let output =
+                    valid && pin < outputs && matches!(pin, 0 | 1 | 32..=35 | 64 | 65 | 126 | 127);
                 assert_eq!(query(&mut effect, pin, 0), isize::from(!input));
                 assert_eq!(query(&mut effect, pin, 1), isize::from(!output));
             }
         }
+    }
+
+    #[test]
+    fn vst2_pin_query_cannot_connect_a_new_pin_in_an_approved_odd_pair() {
+        let host = Host {
+            buses: Buses {
+                inputs: vec![],
+                outputs: vec![17],
+            },
+            ..Default::default()
+        };
+        // SAFETY: only local scalar metadata is read by these pin queries.
+        let mut effect: Effect = unsafe { std::mem::zeroed() };
+        effect.host = &host;
+        effect.outputs = 35;
+        let approved = unsafe { Configuration::read(&mut effect) };
+        assert!(host.approved.set(approved).is_ok());
+        let query = |raw, pin| unsafe { callback(raw, 4, pin, 1, std::ptr::null_mut(), 0.) };
+        assert_eq!(query(&mut effect, 34), 0);
+        assert_eq!(query(&mut effect, 35), 1);
+        assert!(unsafe { host.configured(&mut effect) });
+        effect.outputs = 36;
+        assert_eq!(query(&mut effect, 35), 1);
+        effect.outputs = 35;
+        assert!(!unsafe { host.configured(&mut effect) });
     }
 
     #[test]
@@ -262,8 +302,8 @@ mod tests {
                 // SAFETY: this local header contains no native code.
                 let mut effect: Effect = unsafe { std::mem::zeroed() };
                 effect.host = &host;
-                effect.inputs = 7;
-                effect.outputs = 31;
+                effect.inputs = 17;
+                effect.outputs = 127;
                 let approved = unsafe { Configuration::read(&mut effect) };
                 assert!(host.approved.set(approved).is_ok());
                 effect.latency = 16;
@@ -279,8 +319,8 @@ mod tests {
                 let changed = unsafe { Configuration::read(&mut effect) };
                 assert_eq!(approved.io().vst2_buses(), changed.io().vst2_buses());
                 assert!(!unsafe { host.configured(&mut effect) });
-                effect.inputs = 7;
-                effect.outputs = 31;
+                effect.inputs = 17;
+                effect.outputs = 127;
                 assert!(!unsafe { host.configured(&mut effect) });
             }
         }

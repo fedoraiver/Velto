@@ -4,15 +4,11 @@ use super::{
     Host, Instance,
     abi::*,
     callback,
-    layout::{pair, pointers},
     midi::MidiBuffer,
-    shared::{Block, FRAMES, POINTS, Packet, Point},
+    pins::Pins,
+    shared::{Block, POINTS, Packet, Point},
 };
-use crate::model::routing::{AUX_INPUT_BUSES, AUX_OUTPUT_BUSES};
 use std::sync::Arc;
-
-const INPUTS: usize = 2 * (1 + AUX_INPUT_BUSES);
-const OUTPUTS: usize = 2 * (1 + AUX_OUTPUT_BUSES);
 
 pub(in super::super) struct Processor {
     handle: Handle,
@@ -21,8 +17,7 @@ pub(in super::super) struct Processor {
     automatable: Vec<bool>,
     changes: Vec<(usize, Point)>,
     midi: Option<Box<MidiBuffer>>,
-    inputs: Vec<[f32; FRAMES]>,
-    outputs: Vec<[f32; FRAMES]>,
+    pins: Pins,
     running: bool,
     next: i64,
     project: i64,
@@ -31,15 +26,12 @@ pub(in super::super) struct Processor {
 }
 
 // SAFETY: the rack transfers exactly one processing handle per component.
-// It gates state calls, joins this thread and only then closes the component.
+// The processor owns all planes and rebuilds the pointers before each call.
+// The rack gates state calls and joins this thread before closing the component.
 unsafe impl Send for Processor {}
 
 impl Processor {
     pub(super) fn new(instance: &Instance) -> Self {
-        let io = instance
-            .info
-            .declared_io
-            .expect("VST2 launch validated the pin counts");
         Self {
             handle: instance.plugin.handle,
             host: instance.plugin.host.clone(),
@@ -47,8 +39,10 @@ impl Processor {
             automatable: instance.automatable.clone(),
             changes: Vec::with_capacity(POINTS),
             midi: instance.info.instrument.then(MidiBuffer::new),
-            inputs: vec![[0.; FRAMES]; io.inputs as usize],
-            outputs: vec![[0.; FRAMES]; io.outputs as usize],
+            pins: instance
+                .pins
+                .take()
+                .expect("One VST2 processor per instance"),
             running: false,
             next: 0,
             project: 0,
@@ -63,7 +57,7 @@ impl Processor {
         unsafe { self.host.configured(self.handle.raw) }
     }
 
-    fn prepare(&mut self, block: &Block) -> bool {
+    fn prepare_changes(&mut self, block: &Block) -> bool {
         self.changes.clear();
         let mut previous = None;
         for (order, &point) in block.changes[..block.points as usize].iter().enumerate() {
@@ -83,30 +77,6 @@ impl Processor {
         }
         self.changes
             .sort_unstable_by_key(|(order, p)| (p.offset, *order));
-        let frames = block.frames as usize;
-        // The request and response reuse block.aux. Copy every routed input
-        // first and keep separate writable planes even for disconnected pins.
-        for plane in self.inputs.iter_mut().chain(&mut self.outputs) {
-            plane[..frames].fill(0.);
-        }
-        for (bus, source) in std::iter::once(&block.samples)
-            .chain(&block.aux[..AUX_INPUT_BUSES])
-            .enumerate()
-        {
-            let Some([left, right]) = pair(self.inputs.len(), self.host.inputs, bus) else {
-                continue;
-            };
-            if left == right {
-                for (i, &[l, r]) in source[..frames].iter().enumerate() {
-                    self.inputs[left][i] = l.midpoint(r);
-                }
-            } else {
-                for (i, &[l, r]) in source[..frames].iter().enumerate() {
-                    self.inputs[left][i] = l;
-                    self.inputs[right][i] = r;
-                }
-            }
-        }
         true
     }
 
@@ -114,7 +84,10 @@ impl Processor {
         // Mapping::consume validates all counts, offsets and normalized values.
         let block = &packet.block;
         let notes = &block.notes[..block.count as usize];
-        if !self.configured() || !self.prepare(block) || !notes.is_sorted_by_key(|n| n.offset) {
+        if !self.prepare_changes(block)
+            || !notes.is_sorted_by_key(|n| n.offset)
+            || !self.pins.prepare(packet, &self.host.buses)
+        {
             return false;
         }
         let ctx = block.contexts[self.stage];
@@ -137,6 +110,9 @@ impl Processor {
                 return false;
             };
             let end = callback::timed(self.handle, &time, || {
+                if !self.configured() {
+                    return None;
+                }
                 if !self.running {
                     self.handle.command(Op::Start, 0, 0);
                     self.running = true;
@@ -178,14 +154,14 @@ impl Processor {
                         return None;
                     }
                 }
-                if !self.configured() {
-                    return None;
-                }
-                let mut inputs = pointers::<INPUTS>(&mut self.inputs, first, end)?;
-                let mut outputs = pointers::<OUTPUTS>(&mut self.outputs, first, end)?;
+                let (inputs, outputs) = self.pins.pointers(first, end)?;
                 // SAFETY: each declared channel has a distinct plane and the
-                // validated half-open range is within the prepared block size.
+                // half-open range is within the prepared block. Recheck the
+                // live header after rebuilding even very wide tables.
                 unsafe {
+                    if !self.host.configured(self.handle.raw) {
+                        return None;
+                    }
                     let replace = (*self.handle.raw).replace?;
                     replace(
                         self.handle.raw,
@@ -199,24 +175,10 @@ impl Processor {
             let Some(end) = end else { return false };
             first = end;
         }
-        let block = &mut packet.block;
-        for (bus, dest) in std::iter::once(&mut block.samples)
-            .chain(&mut block.aux)
-            .chain(&mut packet.extra_outputs)
-            .enumerate()
-        {
-            let Some([left, right]) = pair(self.outputs.len(), self.host.outputs, bus) else {
-                dest[..frames].fill([0.; 2]);
-                continue;
-            };
-            for (i, out) in dest[..frames].iter_mut().enumerate() {
-                let pair = [self.outputs[left][i], self.outputs[right][i]];
-                if !pair.iter().all(|s| s.is_finite()) {
-                    return false;
-                }
-                *out = pair;
-            }
+        if !self.pins.write_outputs(packet, &self.host.buses) {
+            return false;
         }
+        let block = &packet.block;
         self.next = block.continuous + i64::from(block.frames);
         self.project = ctx
             .project
