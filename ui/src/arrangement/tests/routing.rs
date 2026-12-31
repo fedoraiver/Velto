@@ -68,18 +68,24 @@ fn automation_rows_exclude_clip_input_and_keep_real_track_indices() {
     h.canvas.automation.open("keys", "track:keys:gain");
     h.frame(vec![]);
     h.frame(vec![]);
-    assert_eq!(h.canvas.automation.rows[1].source, 1);
-    assert_eq!(h.canvas.automation.rows[1].top, h.viewport.top() + 203.);
-    let child = h.point(4.5, 113.);
-    h.canvas.tool = Tool::Draw;
-    assert_eq!(h.button(child, true), None);
-    assert_eq!(h.button(child, false), None);
-    h.canvas.tool = Tool::Select;
-    let source = h.point(4.5, 53.);
-    assert_eq!(h.button(source, true), None);
-    assert_eq!(h.frame(vec![Event::PointerMoved(child)]), None);
-    assert_eq!(h.button(child, false), None);
-    let request = h.drag(source, h.point(6.52, 233.));
+    assert_eq!(h.canvas.automation.rows.len(), 2);
+    for (index, slot) in [(0, 0.), (1, 3.)] {
+        let row = &h.canvas.automation.rows[index];
+        assert_eq!(row.source, index);
+        assert_eq!(row.top, h.row_point(0., slot).y);
+    }
+    let source = h.row_point(4.5, 0.5);
+    for slot in [1.5, 2.5] {
+        let child = h.row_point(4.5, slot);
+        h.canvas.tool = Tool::Draw;
+        assert_eq!(h.button(child, true), None);
+        assert_eq!(h.button(child, false), None);
+        h.canvas.tool = Tool::Select;
+        assert_eq!(h.button(source, true), None);
+        assert_eq!(h.frame(vec![Event::PointerMoved(child)]), None);
+        assert_eq!(h.button(child, false), None);
+    }
+    let request = h.drag(source, h.row_point(6.52, 3.5));
     assert_eq!(request["track"], "keys");
     assert_eq!(request["target_track"], "other");
 }

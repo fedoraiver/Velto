@@ -3,14 +3,14 @@ use super::*;
 use crate::preview;
 
 fn focused(h: &Harness, start: f32, end: f32, row: usize) {
-    let y = timeline::arrangement_header(false) + 60. * (row as f32 + 0.5);
-    let left = h.point(start, y).x + 1.;
-    let right = h.point(end, y).x - 1.;
+    let center = row as f32 + 0.5;
+    let left = h.row_point(start, center);
+    let right = h.row_point(end, center);
     let focus = Stroke::new(h.theme.stroke.max(1.4), h.theme.feedback());
     assert!(h.shapes.iter().any(|s| matches!(&s.shape, Shape::Rect(r)
-        if r.stroke == focus && (r.rect.left() - left).abs() < 0.1
-            && (r.rect.right() - right).abs() < 0.1
-            && (r.rect.center().y - h.point(start, y).y).abs() < 0.1)));
+        if r.stroke == focus && (r.rect.left() - (left.x + 1.)).abs() < 0.1
+            && (r.rect.right() - (right.x - 1.)).abs() < 0.1
+            && (r.rect.center().y - left.y).abs() < 0.1)));
 }
 
 fn released(h: &Harness) {
@@ -379,15 +379,16 @@ fn marquee_is_local_and_released_without_guides_or_a_ticket() {
             .unwrap()
             .0
     };
-    let area = extent(&h);
+    // The live box follows the pointer. The stored range covers the selected rows.
+    assert_eq!(extent(&h), Rect::from_two_pos(a, b));
+    let area = Rect::from_min_max(h.row_point(3.75, 0.), h.row_point(5., 2.));
     assert_eq!(h.button(b, false), None);
     assert_eq!(preview::dispatch(&h.ctx, None), None);
     for _ in 0..12 {
         assert_eq!(extent(&h), area);
-        assert_eq!(
-            h.canvas.context(&h.doc, &h.status)["clip_uids"],
-            json!(["test-clip"])
-        );
+        let selection = h.canvas.context(&h.doc, &h.status);
+        assert_eq!(selection["tracks"], json!(["keys", "other"]));
+        assert_eq!(selection["clip_uids"], json!(["test-clip"]));
         assert!(
             !h.shapes
                 .iter()
