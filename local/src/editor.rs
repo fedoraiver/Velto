@@ -1,7 +1,7 @@
 //! Private desktop/worker mailbox. One full BGRA image, no frame backlog.
 //! The capture thread and the desktop never wait for one another.
 use std::{
-    os::windows::io::{FromRawHandle, OwnedHandle},
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::NonNull,
     sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::*},
 };
@@ -72,14 +72,52 @@ struct Header {
     input: [AtomicU64; CAPACITY],
 }
 
+struct Reservation<'a> {
+    reserved: &'a AtomicUsize,
+    bytes: usize,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.reserved.fetch_sub(self.bytes, Relaxed);
+    }
+}
+
+struct Section<'a, H> {
+    // Field order closes the handle before returning the desktop's bytes.
+    handle: H,
+    desktop: Option<Reservation<'a>>,
+}
+
+impl<'a, H> Section<'a, H> {
+    fn open(
+        budget: Option<&'a AtomicUsize>,
+        bytes: usize,
+        open: impl FnOnce() -> Option<H>,
+    ) -> Option<Self> {
+        let desktop = if let Some(reserved) = budget {
+            reserved
+                .try_update(Relaxed, Relaxed, |used| {
+                    used.checked_add(bytes).filter(|&total| total <= LIMIT)
+                })
+                .ok()?;
+            Some(Reservation { reserved, bytes })
+        } else {
+            None
+        };
+        Some(Self {
+            handle: open()?,
+            desktop,
+        })
+    }
+}
+
 /// A section is created before its random name goes through the authenticated
 /// placement path. The worker can claim it only once. No OS handle crosses IPC.
 pub struct Mailbox {
     ptr: NonNull<Header>,
-    _section: OwnedHandle,
+    section: Section<'static, OwnedHandle>,
     size: [u32; 2],
-    bytes: usize,
-    desktop: bool,
 }
 
 // SAFETY: the mapped region lives as long as this object. All shared controls
@@ -131,9 +169,9 @@ impl Mailbox {
         )
         .encode_utf16()
         .collect();
-        // SAFETY: the view has a checked length, aligned, zeroed header and
-        // one fixed-size byte range. No size read from the peer is used for access.
-        let (ptr, section) = unsafe {
+        // SAFETY: the name is terminated. Each successful call returns one
+        // owned handle, including the rejected name-collision case.
+        let section = Section::open(desktop.then_some(&RESERVED), bytes, || unsafe {
             let raw = if desktop {
                 let handle = CreateFileMappingW(
                     INVALID_HANDLE_VALUE,
@@ -154,29 +192,23 @@ impl Mailbox {
             if raw.is_null() {
                 return None;
             }
-            let section = OwnedHandle::from_raw_handle(raw);
-            let view = MapViewOfFile(raw, FILE_MAP_WRITE, 0, 0, len);
-            (NonNull::new(view.Value.cast::<Header>())?, section)
-        };
-        let mut result = Self {
-            ptr,
-            _section: section,
+            Some(OwnedHandle::from_raw_handle(raw))
+        })?;
+        // SAFETY: the view has a checked length, aligned header and one
+        // fixed-size byte range. No size read from the peer is used for access.
+        let view =
+            unsafe { MapViewOfFile(section.handle.as_raw_handle(), FILE_MAP_WRITE, 0, 0, len) };
+        let result = Self {
+            ptr: NonNull::new(view.Value.cast::<Header>())?,
+            section,
             size,
-            bytes,
-            desktop: false,
         };
         let h = result.header();
         if desktop {
-            RESERVED
-                .try_update(Relaxed, Relaxed, |v| {
-                    (v + bytes <= LIMIT).then_some(v + bytes)
-                })
-                .ok()?;
             h.desktop.store(pid, Relaxed);
             h.width.store(size[0], Relaxed);
             h.height.store(size[1], Relaxed);
             h.magic.store(MAGIC, Release);
-            result.desktop = true;
         } else if h.magic.load(Acquire) != MAGIC
             || h.desktop.load(Relaxed) != pid
             || h.width.load(Relaxed) != size[0]
@@ -217,7 +249,7 @@ impl Mailbox {
     pub fn publish(&self, bgra: &[u8], pitch: usize) -> bool {
         let row = self.size[0] as usize * 4;
         let height = self.size[1] as usize;
-        if self.desktop
+        if self.section.desktop.is_some()
             || self.closed()
             || pitch < row
             || pitch
@@ -239,7 +271,11 @@ impl Mailbox {
     pub unsafe fn publish_mapped(&self, data: *const u8, pitch: usize) -> bool {
         let row = self.size[0] as usize * 4;
         let height = self.size[1] as usize;
-        if self.desktop || self.closed() || data.is_null() || !(row..=262144).contains(&pitch) {
+        if self.section.desktop.is_some()
+            || self.closed()
+            || data.is_null()
+            || !(row..=262144).contains(&pitch)
+        {
             return false;
         }
         // Some compositors supply a fully transparent black frame for an
@@ -271,10 +307,11 @@ impl Mailbox {
 
     pub fn read(&self, previous: u64, bytes: &mut Vec<u8>) -> Option<u64> {
         let seq = &self.header().sequence;
-        if !self.desktop || self.closed() || seq.load(Acquire) == previous {
+        let len = self.section.desktop.as_ref()?.bytes;
+        if self.closed() || seq.load(Acquire) == previous {
             return None;
         }
-        bytes.resize(self.bytes, 0);
+        bytes.resize(len, 0);
         let _lock = self.lock()?;
         let current = seq.load(Acquire);
         if current == 0 || current == previous {
@@ -282,7 +319,7 @@ impl Mailbox {
         }
         // SAFETY: the producer cannot overwrite this fixed-length slot until release.
         unsafe {
-            std::ptr::copy_nonoverlapping(self.pixels(), bytes.as_mut_ptr(), self.bytes);
+            std::ptr::copy_nonoverlapping(self.pixels(), bytes.as_mut_ptr(), len);
         }
         Some(current)
     }
@@ -295,7 +332,7 @@ impl Mailbox {
 
     pub fn send(&self, event: Input) -> bool {
         let h = self.header();
-        if !self.desktop || self.closed() || h.reset.load(Acquire) != 0 {
+        if self.section.desktop.is_none() || self.closed() || h.reset.load(Acquire) != 0 {
             return false;
         }
         let head = h.head.load(Relaxed);
@@ -309,7 +346,7 @@ impl Mailbox {
     }
 
     pub fn drain(&self, mut apply: impl FnMut(Option<Input>)) {
-        if self.desktop {
+        if self.section.desktop.is_some() {
             return;
         }
         let h = self.header();
@@ -337,9 +374,8 @@ impl Mailbox {
 
 impl Drop for Mailbox {
     fn drop(&mut self) {
-        if self.desktop {
+        if self.section.desktop.is_some() {
             self.header().closed.store(1, Release);
-            RESERVED.fetch_sub(self.bytes, Relaxed);
         }
         // SAFETY: no outstanding accesses through this local view remain.
         unsafe {
@@ -359,6 +395,57 @@ mod tests {
         let (nonce, ui) = Mailbox::create(SIZE).unwrap();
         let worker = Mailbox::connect(nonce, SIZE, std::process::id()).unwrap();
         (ui, worker)
+    }
+
+    #[test]
+    fn texture_lifetime_reserves_before_open_and_refunds_after_handle_close() {
+        struct Handle<'a>(&'a AtomicUsize);
+        impl Drop for Handle<'_> {
+            fn drop(&mut self) {
+                assert_eq!(self.0.load(Relaxed), LIMIT);
+            }
+        }
+
+        let used = AtomicUsize::new(0);
+        let frame = 64 * 1024 * 1024;
+        let slots: Vec<_> = (0..3)
+            .map(|_| Section::open(Some(&used), frame, || Some(())).unwrap())
+            .collect();
+        for _ in 0..64 {
+            let last = Section::open(Some(&used), frame, || {
+                assert_eq!(used.load(Relaxed), LIMIT);
+                Some(Handle(&used))
+            })
+            .unwrap();
+            assert!(Section::<()>::open(Some(&used), 4, || panic!("Over budget")).is_none());
+            let peer = Section::open(None, frame, || Some(())).unwrap();
+            assert!(peer.desktop.is_none());
+            drop(last);
+            assert_eq!(used.load(Relaxed), LIMIT - frame);
+            drop(peer);
+            assert_eq!(used.load(Relaxed), LIMIT - frame);
+        }
+        drop(slots);
+        assert_eq!(used.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn texture_lifetime_failed_open_and_failed_view_refund_only_their_own_bytes() {
+        let used = AtomicUsize::new(0);
+        let live = Section::open(Some(&used), 16, || Some(())).unwrap();
+        for _ in 0..64 {
+            assert!(Section::<()>::open(Some(&used), 32, || None).is_none());
+            assert_eq!(used.load(Relaxed), 16);
+            let failed_view = || -> Option<()> {
+                let _section = Section::open(Some(&used), 48, || Some(()))?;
+                assert_eq!(used.load(Relaxed), 64);
+                None
+            };
+            assert!(failed_view().is_none());
+            assert_eq!(used.load(Relaxed), 16);
+        }
+        drop(live);
+        assert_eq!(used.load(Relaxed), 0);
     }
 
     #[test]
