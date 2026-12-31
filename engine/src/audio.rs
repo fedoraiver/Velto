@@ -347,6 +347,7 @@ impl Playback {
             self.priming -= n;
             out = rest;
         }
+        self.graph.start_levels();
         while self.playing && !out.is_empty() {
             let (part, rest) = out.split_at_mut(self.fragment_len(out.len()));
             self.drain.schedule(
@@ -530,6 +531,7 @@ impl Device {
             report.active = playback.playing || playback.drain.remaining > 0 || self.live.active();
             report.peaks = if report.active { self.peaks } else { [0.; 2] };
             report.tracks.copy_from_slice(playback.graph.peaks());
+            playback.graph.publish_levels(report.active);
             reports.publish();
         }
     }
@@ -541,6 +543,7 @@ pub struct Audio {
     reports: Option<Output<Report>>,
     media_monitor: media::Monitor,
     pub(crate) track_meters: Option<graph::TrackMeters>,
+    levels: graph::LevelMeters,
     editor_events: Option<Arc<AtomicU64>>,
     wraps: u64,
     pub(crate) live: live::Input,
@@ -562,6 +565,7 @@ impl Audio {
             reports: None,
             media_monitor: media::Monitor::default(),
             track_meters: None,
+            levels: graph::LevelMeters::default(),
             editor_events: None,
             wraps: 0,
             live,
@@ -721,6 +725,9 @@ impl Audio {
         }
         let warning = playback.media_warning.take();
         self.track_meters = Some(playback.graph.track_meters(p));
+        playback
+            .graph
+            .attach_levels(&mut self.levels, p, self.rate as u32);
         self.media_monitor = playback.media_stream.monitor();
         self.live.reconcile(p);
         // Republish from the same playhead and pass, even when inputs are
@@ -787,6 +794,8 @@ impl Audio {
         if report.active {
             status.track_peaks.extend_from_slice(&report.tracks);
         }
+        self.levels
+            .refresh(&mut status.levels, project, report.active);
         self.wraps = report.wraps;
         self.wraps
     }

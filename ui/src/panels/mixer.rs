@@ -2,6 +2,7 @@
 //! controls and patch cables still issue the same revision-checked commands.
 mod board;
 mod canvas;
+mod levels;
 mod managed;
 mod mix_snapshots;
 mod network;
@@ -224,6 +225,7 @@ impl Mixer<'_> {
             + 36.
             + self.effects_height
             + 146.
+            + levels::height(ui)
             + 7. * ui.spacing().item_spacing.y;
         let size = vec2(theme.strip + 76., height);
         Metrics {
@@ -509,10 +511,11 @@ impl Mixer<'_> {
         if ui.available_height() < 12. * scale {
             return None;
         }
-        let (bar, _) = ui.allocate_exact_size(vec2(width, 12. * scale), Sense::hover());
+        let (row, _) = ui.allocate_exact_size(vec2(width, 12. * scale), Sense::hover());
+        let (bar, reset) = self.compact_levels(ui, track, row, scale);
         meter(ui, bar, peak, self.controls.options.hold, theme, name, zh);
         if ui.available_height() < 24. * scale {
-            return None;
+            return reset;
         }
         ui.horizontal(|ui| {
             let mut command = None;
@@ -527,6 +530,7 @@ impl Mixer<'_> {
             command
         })
         .inner
+        .or(reset)
     }
 
     fn channel(
@@ -605,7 +609,7 @@ impl Mixer<'_> {
             ui.add(Label::new(RichText::new(tr(zh, "Stereo out")).color(theme.muted)).truncate());
             (Number::MasterGain, tr(zh, "Master gain (dB)"))
         };
-        let height = ui.available_height().max(76. * scale);
+        let height = (ui.available_height() - levels::height(ui)).max(76. * scale);
         if let Some(reading) = gain.read(ui.ctx(), self.doc, self.status)
             && let Some(value) = controls.edit(
                 ui,
@@ -617,6 +621,6 @@ impl Mixer<'_> {
         {
             command = Some(gain.write(ui.ctx(), self.doc, value));
         }
-        command
+        self.level_readout(ui, track).or(command)
     }
 }

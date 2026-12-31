@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use velto_protocol::routing::Insert;
 
 mod arranged_cables;
+mod level_readings;
 
 struct Harness {
     ctx: Context,

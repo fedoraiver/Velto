@@ -11,11 +11,13 @@ use std::{collections::BTreeMap, sync::Arc};
 mod dependencies;
 mod hosted;
 mod lane;
+mod levels;
 mod metering;
 mod parts;
 mod schedule;
 pub(super) use hosted::Clock;
 use hosted::{LocalSource, Midi as HostMidi};
+pub(super) use levels::LevelMeters;
 pub(crate) use metering::{TrackMeters, annotate_track_load};
 use parts::NoteTarget;
 use schedule::Schedule;
@@ -420,7 +422,7 @@ impl Master {
                 .zip(start)
                 .map_or(0., |(c, frame)| c.sample(frame + i as u64, rate));
             let click = self.click_delay.push([click; 2])[0];
-            *frame = frame.map(|value| ((value + click) * self.gain).clamp(-1., 1.));
+            *frame = frame.map(|value| (value + click) * self.gain);
         }
     }
 }
@@ -440,6 +442,7 @@ pub(super) struct Graph {
     nodes: Nodes,
     schedule: Schedule,
     pub(super) outputs: super::channels::BusOutputs,
+    levels: Option<levels::Capture>,
     pub(super) routes: BTreeMap<live::TrackId, usize>,
 }
 
@@ -639,6 +642,7 @@ impl Graph {
             },
             schedule,
             outputs: Default::default(),
+            levels: None,
             routes,
         })
     }
@@ -705,11 +709,19 @@ impl Graph {
     ) {
         self.schedule.run(&mut self.nodes, start, rate, out, live);
         // The scheduler has joined all strips. Their post-fader buffers are
-        // independent of the gain and limiting already applied to the master.
+        // independent of master gain and the output clamp.
         self.outputs.capture(out.len(), |slot| {
             let channel = &self.nodes.channels[slot];
             (channel.active && channel.fader.is_some()).then_some(&channel.post[..out.len()])
         });
+        // The scheduler has adopted exactly one result for each strip. Meter
+        // the summed bus before the output clamp hides overloads.
+        if let Some(levels) = &mut self.levels {
+            levels.capture(&self.nodes.channels, out);
+        }
+        for frame in out {
+            *frame = frame.map(|sample| sample.clamp(-1., 1.));
+        }
     }
 
     pub(super) fn rewind(&mut self) {
