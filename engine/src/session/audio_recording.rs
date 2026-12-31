@@ -25,7 +25,6 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 use std::{
-    fs::File,
     io::{self, Read, Seek},
     time::{Duration, Instant},
 };
@@ -36,32 +35,39 @@ trait Writer {
     fn timing(&mut self) -> CaptureTiming {
         CaptureTiming::default()
     }
+    // Only a contiguous prefix can be returned, even after an overflow.
     fn pending(&self) -> usize;
     fn dropped(&self) -> u64;
     fn consume(&mut self, skip: usize, keep: usize) -> io::Result<()>;
-    fn finish(self: Box<Self>, frames: u64) -> io::Result<NamedTempFile>;
+    fn checkpoint(&mut self, _frames: u64, _ready: bool) -> io::Result<()> {
+        Ok(())
+    }
+    fn finish(self: Box<Self>, frames: u64) -> io::Result<Finished>;
 }
 
-struct Window {
+#[derive(Debug)]
+struct Finished {
+    temp: NamedTempFile,
+    hash: String,
+}
+
+struct Window<'a> {
+    take_id: &'a str,
     skip: u64,
     keep: u64,
 }
 
-// The package directory may have become read-only while recording. Copy
-// elsewhere only if moving the finalized file out of the workspace failed.
-fn rescue_take(temp: &mut NamedTempFile) -> io::Result<std::path::PathBuf> {
-    let mut copy = tempfile::Builder::new()
-        .prefix("velto-take-")
-        .suffix(".wav")
-        .tempfile()?;
-    let file = temp.as_file_mut();
-    let size = file.metadata()?.len();
-    file.rewind()?;
-    if io::copy(&mut file.take(size + 1), &mut copy)? != size {
-        return Err(io::Error::other("Recording changed during recovery."));
-    }
-    copy.as_file().sync_all()?;
-    copy.keep().map(|(_, path)| path).map_err(|e| e.error)
+// The handle originates in the authorized start request. No recovery
+// operation accepts a path from a client, project, or directory listing.
+fn retain(temp: &mut NamedTempFile) -> io::Result<String> {
+    temp.disable_cleanup(true);
+    access::check_published(temp.as_file(), temp.path())?;
+    Ok(temp
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned())
 }
 
 pub(super) struct Take {
@@ -99,12 +105,18 @@ impl Take {
         })
     }
 
-    fn advance(&mut self, project: &Project, xruns: u64) -> Result<(), String> {
+    fn advance(&mut self, project: &Project, xruns: impl FnOnce() -> u64) -> Result<(), String> {
         if self.status.ready {
             return Ok(());
         }
         // Snapshot once so even a continuously refilled ring bounds one poll.
         let available = self.writer.pending() as u64;
+        // Driver overruns do not identify a frame boundary. Sample their
+        // counter after the queue snapshot and reject that entire batch.
+        let overruns = xruns().wrapping_sub(self.xruns);
+        if overruns != 0 {
+            return Err(format!("Input interrupted by {overruns} driver overruns."));
+        }
         let lead = available.min(self.count_in.duration() - self.elapsed);
         let count = (available - lead).min(self.limit - self.next);
         if lead + count > 0 {
@@ -118,17 +130,17 @@ impl Take {
         } else if self.progress.elapsed() > self.timeout {
             return Err("The input stream stopped delivering frames.".into());
         }
-        let dropped = self.writer.dropped();
-        if dropped != 0 || xruns != self.xruns {
-            return Err(format!(
-                "Input interrupted: {dropped} dropped frames and {} driver overruns. Take discarded.",
-                xruns.wrapping_sub(self.xruns)
-            ));
-        }
         self.status.frames = self.next.saturating_sub(self.first);
         self.status.count_in_remaining = self.count_in.remaining(self.elapsed);
         self.status.waiting = self.status.count_in_remaining > 0 || self.next < self.first;
         self.status.ready = self.next == self.limit;
+        let dropped = self.writer.dropped();
+        if dropped != 0 {
+            return Err(format!("Input interrupted by {dropped} dropped frames."));
+        }
+        self.writer
+            .checkpoint(self.status.frames, self.status.ready)
+            .map_err(|e| format!("Cannot checkpoint the take: {e}"))?;
         // The inverse map cannot recover a fractional beat from a rounded
         // frame. Keep the exact anchors until the input clock advances.
         if count != 0 {
@@ -167,17 +179,51 @@ impl Session {
         }
     }
 
+    // Device failure can precede the regular control poll. Drain one last
+    // bounded snapshot before disarming, without attempting a project edit.
+    pub(super) fn interrupt_take(&mut self, reason: &str) {
+        self.poll_take();
+        self.recover_take(reason);
+    }
+
+    fn recover_take(&mut self, reason: &str) {
+        let Some(take) = self.take.take() else { return };
+        self.unsubscribe_take();
+        self.state.devices.recording = None;
+        let frames = take.status.frames;
+        let message = if frames == 0 {
+            format!("{reason} No complete frames to recover.")
+        } else {
+            match take
+                .writer
+                .finish(frames)
+                .and_then(|mut file| retain(&mut file.temp))
+            {
+                Ok(name) => format!(
+                    "{reason} Recover {frames} frames from '{name}' next to the project package."
+                ),
+                Err(e) => format!("{reason} Cannot finalize the interrupted take: {e}"),
+            }
+        };
+        self.state.devices.recording_error = Some(message);
+    }
+
     pub(super) fn poll_take(&mut self) {
         let Some(take) = &mut self.take else { return };
         if take.status.ready {
             return;
         }
-        let (Some(input), Some(project)) = (&self.state.devices.input, &self.doc.project) else {
-            self.abort_take("Recording input or project disappeared.");
+        let Some(project) = &self.doc.project else {
+            self.abort_take("Recording project disappeared.");
             return;
         };
-        if let Err(error) = take.advance(project, input.xruns) {
-            self.abort_take(&error);
+        let Some(input) = &self.state.devices.input else {
+            self.recover_take("Recording input disappeared.");
+            return;
+        };
+        let capture = self.capture.as_ref();
+        if let Err(error) = take.advance(project, || capture.map_or(input.xruns, |c| c.xruns())) {
+            self.recover_take(&error);
             return;
         }
         self.state.devices.recording = Some(take.status.clone());
@@ -193,7 +239,7 @@ impl Session {
     fn take_command(
         &mut self,
         request: AudioRecording,
-        open: impl FnOnce(&mut Self, u32, Window) -> io::Result<Box<dyn Writer>>,
+        open: impl FnOnce(&mut Self, u32, Window<'_>) -> io::Result<Box<dyn Writer>>,
     ) -> Outcome<Value> {
         use TakeAction::*;
         let AudioRecording {
@@ -326,7 +372,7 @@ impl Session {
             waiting: count_in.duration() > 0 || next < first,
             ready: false,
         };
-        let xruns = stream.xruns;
+        let xruns = self.capture.as_ref().map_or(stream.xruns, |c| c.xruns());
         let timeout = Duration::from_secs(5)
             + Duration::from_secs_f64(
                 stream
@@ -336,6 +382,7 @@ impl Session {
                     / rate as f64,
             );
         let window = Window {
+            take_id: &status.take_id,
             skip: count_in.duration() + (first - next),
             keep: limit - first,
         };
@@ -373,7 +420,8 @@ impl Session {
         ])
     }
 
-    fn embed_take(&mut self, s: &TakeStatus, path: &str, file: &mut File) -> Outcome<Value> {
+    fn embed_take(&mut self, s: &TakeStatus, path: &str, take: &mut Finished) -> Outcome<Value> {
+        let file = take.temp.as_file_mut();
         let edits = self.take_edits(s, path)?;
         let size = file.metadata().map_err(io_error)?.len();
         self.workspace
@@ -415,6 +463,11 @@ impl Session {
             line: 0,
         };
         let hash = format!("{:x}", Sha256::digest(&bytes));
+        // Preview and package checks can take time. Bind publication to the
+        // verified bytes even if an in-place edit preserved the file length.
+        if hash != take.hash {
+            return Err(conflict());
+        }
         let loaded = self
             .media
             .decode_embedded(source.clone(), &bytes, hash)
@@ -442,31 +495,11 @@ impl Session {
         &mut self,
         s: &TakeStatus,
         path: &str,
-        temp: NamedTempFile,
+        mut take: Finished,
     ) -> Outcome<Value> {
-        // The workspace must contain only package members during publication.
-        // Move the sole completed copy out before even checking the preview.
-        let name = format!("{}-{:032x}.wav", s.take_id, rand::random::<u128>());
-        let recovery = self.output_base().with_file_name(&name);
-        let mut file = temp.persist_noclobber(&recovery).map_err(|mut e| {
-            let fallback = rescue_take(&mut e.file).unwrap_or_else(|_| {
-                // If neither destination is writable, preserve the only copy.
-                // Workspace cleanup refuses to discard extra files.
-                e.file.disable_cleanup(true);
-                e.file.path().to_owned()
-            });
-            (
-                "io",
-                format!(
-                    "{} Recover the recording from '{}'.",
-                    e.error,
-                    fallback.display()
-                ),
-            )
-        })?;
-        let result = access::check_published(&file, &recovery)
-            .map_err(io_error)
-            .and_then(|()| self.embed_take(s, path, &mut file))
+        let name = retain(&mut take.temp).map_err(io_error)?;
+        let result = self
+            .embed_take(s, path, &mut take)
             .map_err(|(code, message)| {
                 (
                     code,
@@ -475,8 +508,9 @@ impl Session {
             })?;
         // A committed package stays successful even if the recovery file was
         // replaced or could not be removed. Never unlink a replacement.
-        if let Err(error) =
-            access::check_published(&file, &recovery).and_then(|()| std::fs::remove_file(&recovery))
+        let temp = take.temp;
+        if let Err(error) = access::check_published(temp.as_file(), temp.path())
+            .and_then(|()| std::fs::remove_file(temp.path()))
         {
             self.state.devices.recording_error = Some(format!(
                 "Recording saved. Could not clean up '{name}' next to the project package. {error}"
@@ -496,12 +530,12 @@ impl Session {
         let mut path = format!("{}.wav", s.take_id);
         let mut result = if self.workspace.is_some() {
             path = format!("Media/{path}");
-            let temp = take.writer.finish(s.frames).map_err(io_error)?;
-            self.save_package_take(&s, &path, temp)?
+            let finished = take.writer.finish(s.frames).map_err(io_error)?;
+            self.save_package_take(&s, &path, finished)?
         } else {
             let edits = self.take_edits(&s, &path)?;
             self.transaction(s.revision, edits.clone(), true)?;
-            let temp = take.writer.finish(s.frames).map_err(io_error)?;
+            let temp = take.writer.finish(s.frames).map_err(io_error)?.temp;
             let destination = self.path.with_file_name(&path);
             temp.persist_noclobber(&destination)
                 .map_err(|e| io_error(e.error))?;

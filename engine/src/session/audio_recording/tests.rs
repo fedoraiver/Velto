@@ -56,7 +56,7 @@ impl Writer for Fake {
         m.kept += keep;
         Ok(())
     }
-    fn finish(self: Box<Self>, frames: u64) -> io::Result<NamedTempFile> {
+    fn finish(self: Box<Self>, frames: u64) -> io::Result<Finished> {
         let m = self.0.borrow();
         assert_eq!(m.kept as u64, frames);
         if m.fail_close {
@@ -65,7 +65,10 @@ impl Writer for Fake {
         if let Some(path) = &m.race {
             fs::write(path, "external")?;
         }
-        Ok(self.1)
+        Ok(Finished {
+            temp: self.1,
+            hash: format!("{:x}", Sha256::digest([])),
+        })
     }
 }
 
@@ -533,6 +536,31 @@ fn project_edits_invalidate_the_original_take_without_an_extra_undo_step() {
     assert!(s.take.is_none() && s.state.devices.recording.is_none());
     assert!(s.project().unwrap().media.is_empty());
     assert_eq!(s.project().unwrap().tempo, 110.);
+}
+
+#[test]
+fn interruption_keeps_only_the_known_contiguous_prefix() {
+    for (cause, expected) in [("xrun", 17), ("write", 17), ("queue", 26), ("device", 26)] {
+        let (_dir, mut s, c) = fixture();
+        begin(&mut s, &c);
+        c.borrow_mut().pending = 17;
+        s.poll_take();
+        c.borrow_mut().pending = 9;
+        match cause {
+            "xrun" => s.state.devices.input.as_mut().unwrap().xruns += 1,
+            "write" => c.borrow_mut().fail_write = true,
+            "queue" => c.borrow_mut().drops = 2,
+            _ => {}
+        }
+        s.interrupt_take("Input disconnected.");
+        unchanged(&s);
+        assert_eq!(c.borrow().kept, expected, "{cause}");
+        let message = s.state.devices.recording_error.as_deref().unwrap();
+        assert!(
+            message.contains(&format!("Recover {expected} frames")),
+            "{message}"
+        );
+    }
 }
 
 #[test]

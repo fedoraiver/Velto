@@ -4,7 +4,7 @@ use crate::{
     audio::media::Loaded, model::devices::StreamInfo, package, package_workspace::Workspace,
 };
 use std::{
-    fs,
+    fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
 };
@@ -21,23 +21,27 @@ end
 finish
 "#;
 
-struct Marker(NamedTempFile);
+struct Marker(NamedTempFile, bool);
 
 impl Writer for Marker {
     fn pending(&self) -> usize {
-        480
+        if self.1 { 0 } else { 480 }
     }
     fn dropped(&self) -> u64 {
         0
     }
     fn consume(&mut self, skip: usize, keep: usize) -> io::Result<()> {
         assert_eq!((skip, keep), (0, 480));
+        self.1 = true;
         Ok(())
     }
-    fn finish(mut self: Box<Self>, frames: u64) -> io::Result<NamedTempFile> {
+    fn finish(mut self: Box<Self>, frames: u64) -> io::Result<Finished> {
         assert_eq!(frames, 480);
         self.0.write_all(MARKER)?;
-        Ok(self.0)
+        Ok(Finished {
+            temp: self.0,
+            hash: format!("{:x}", Sha256::digest(MARKER)),
+        })
     }
 }
 
@@ -100,10 +104,11 @@ fn begin(s: &mut Session) -> String {
     let request = json!({"action":"start","revision":s.doc.revision,
         "project_id":s.project().unwrap().id,"beat":1,"track":"keys","input":"input"});
     let status = s
-        .take_command(serde_json::from_value(request).unwrap(), |s, _, _| {
-            Ok(Box::new(Marker(NamedTempFile::new_in(
-                s.path.parent().unwrap(),
-            )?)))
+        .take_command(serde_json::from_value(request).unwrap(), |s, _, window| {
+            Ok(Box::new(Marker(
+                writer::temporary(s, window.take_id)?,
+                false,
+            )))
         })
         .unwrap();
     s.poll_take();
@@ -124,6 +129,92 @@ fn recoveries(path: &Path) -> Vec<PathBuf> {
         .map(|item| item.unwrap().path())
         .filter(|p| p.extension().is_some_and(|ext| ext == "wav"))
         .collect()
+}
+
+#[test]
+fn equal_length_edits_after_verification_cannot_enter_the_package() {
+    let (_dir, path) = fixture("copy");
+    let mut s = open(&path);
+    let before = fs::read(&path).unwrap();
+    let id = begin(&mut s);
+    let take = s.take.take().unwrap();
+    s.state.devices.recording = None;
+    let mut finished = take.writer.finish(take.status.frames).unwrap();
+    finished.temp.rewind().unwrap();
+    finished.temp.write_all(b"changed!!").unwrap();
+    assert_eq!(
+        finished.temp.as_file().metadata().unwrap().len(),
+        MARKER.len() as u64
+    );
+    let member = format!("Media/{id}.wav");
+    let (code, _) = s
+        .save_package_take(&take.status, &member, finished)
+        .unwrap_err();
+    assert_eq!(code, "conflict");
+    assert!(s.undo.is_empty() && s.project().unwrap().media.is_empty());
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn interrupted_take_keeps_one_identified_file_without_publishing_or_granting_access() {
+    for cause in ["device", "stall", "xrun"] {
+        let (_dir, path) = fixture("copy");
+        let mut s = open(&path);
+        let before = fs::read(&path).unwrap();
+        let revision = s.doc.revision;
+        let id = begin(&mut s);
+        assert!(!s.workspace.as_ref().unwrap().dirty());
+        match cause {
+            "device" => s.interrupt_take("Audio input disconnected during recording."),
+            "stall" => {
+                s.take.as_mut().unwrap().progress -= Duration::from_secs(10);
+                s.poll_take();
+            }
+            _ => {
+                s.state.devices.input.as_mut().unwrap().xruns += 1;
+                s.poll_take();
+            }
+        }
+        s.disarm();
+        assert!(s.take.is_none() && s.state.devices.recording.is_none());
+        assert_eq!(s.doc.revision, revision);
+        assert!(s.undo.is_empty() && !s.package_dirty);
+        assert!(s.project().unwrap().media.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        let files = recoveries(&path);
+        assert_eq!(files.len(), 1);
+        let name = files[0].file_name().unwrap().to_str().unwrap();
+        let error = s.state.devices.recording_error.as_deref().unwrap();
+        assert!(name.contains(&id) && error.contains(name), "{error}");
+        assert!(error.contains("480 frames") && !error.contains(&*path.to_string_lossy()));
+        assert!(s.read_project_media(name, None).is_err());
+        drop(s);
+        let reopened = open(&path);
+        assert!(reopened.project().unwrap().media.is_empty());
+        assert_eq!(fs::read(&files[0]).unwrap(), MARKER);
+    }
+}
+
+#[test]
+fn discard_and_revocation_remove_the_staging_file_even_after_progress() {
+    for cause in ["cancel", "disarm", "revoke", "owner"] {
+        let (_dir, path) = fixture("copy");
+        let mut s = open(&path);
+        let id = begin(&mut s);
+        assert_eq!(recoveries(&path).len(), 1);
+        match cause {
+            "cancel" => {
+                let args = json!({"action":"cancel","take_id":id});
+                s.audio_recording(serde_json::from_value(args).unwrap())
+                    .unwrap();
+            }
+            "disarm" => s.disarm(),
+            "revoke" => s.allow_audio_recording(false),
+            _ => s.disconnect(17),
+        }
+        assert!(recoveries(&path).is_empty(), "{cause}");
+        assert!(s.take.is_none() && s.undo.is_empty());
+    }
 }
 
 #[test]

@@ -192,6 +192,13 @@ impl Source {
                         sub.drops.fetch_add(1, Relaxed);
                     }
                     drops[i] += 1;
+                    if let Some(clock) = &mut sub.clock {
+                        // Preserve a contiguous prefix. Never enqueue a
+                        // post-gap frame even if the reader frees space now.
+                        drops[i] += (counts[i] - index - 1) as u64;
+                        counts[i] = 0;
+                        clock.limit = clock.frames;
+                    }
                 }
             }
         }
@@ -280,6 +287,10 @@ impl Capture {
     }
     pub(crate) fn failed(&self) -> bool {
         self.stats.failed.load(Relaxed)
+    }
+
+    pub(crate) fn xruns(&self) -> u64 {
+        self.stats.xruns.load(Relaxed)
     }
 
     pub(crate) fn report(&mut self, status: &mut DeviceStatus) {
