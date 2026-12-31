@@ -283,16 +283,15 @@ fn stream(hwnd: HWND, owner: u32, channel: &Mailbox, state: &Arc<State>) -> Resu
         if !live() || state.failed.load(Acquire) {
             break;
         }
-        if delivery.stage(read)
-            && publish(
+        if delivery.deliver(read, || {
+            publish(
                 &context,
                 staging.as_ref().ok_or_else(fail)?,
                 channel,
                 state,
                 epoch,
-            )?
-        {
-            delivery.published();
+            )
+        })? {
             state.published.fetch_add(1, Release);
             published = true;
         }
@@ -376,7 +375,16 @@ fn publish(
     channel: &Mailbox,
     state: &State,
     epoch: u64,
-) -> Result<bool> {
+) -> Result<Option<usize>> {
+    let current = || {
+        !state.stop.load(Acquire)
+            && !state.failed.load(Acquire)
+            && state.epoch.load(Acquire) == epoch
+            && !channel.closed()
+    };
+    if !current() {
+        return Ok(None);
+    }
     let mut map = D3D11_MAPPED_SUBRESOURCE::default();
     // SAFETY: the staging resource belongs to this context and matches the
     // mailbox. No driver pointer escapes the lifetime of this mapping.
@@ -388,9 +396,9 @@ fn publish(
         if map.pData.is_null() || !(row..=262144).contains(&pitch) {
             return Err(fail());
         }
-        Ok(!state.stop.load(Acquire)
-            && !state.failed.load(Acquire)
-            && state.epoch.load(Acquire) == epoch
-            && channel.publish_mapped(map.pData.cast(), pitch))
+        if !current() {
+            return Ok(None);
+        }
+        Ok(channel.publish_mapped(map.pData.cast(), pitch, current))
     }
 }

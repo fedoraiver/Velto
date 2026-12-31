@@ -174,7 +174,21 @@ impl Delivery {
         }
     }
 
-    pub fn stage(&mut self, read: Read) -> bool {
+    /// A fresh validated frame is a capture even if zero bytes changed. Only
+    /// new staging data or its single pending retry may reach the mapper.
+    pub fn deliver<E>(
+        &mut self,
+        read: Read,
+        map: impl FnOnce() -> Result<Option<usize>, E>,
+    ) -> Result<bool, E> {
+        if self.stage(read) && map()?.is_some() {
+            self.published();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn stage(&mut self, read: Read) -> bool {
         match read {
             Read::Copied => {
                 *self = Self::Retry;
@@ -192,7 +206,7 @@ impl Delivery {
         }
     }
 
-    pub fn published(&mut self) {
+    fn published(&mut self) {
         *self = Self::Idle;
     }
 
@@ -338,6 +352,40 @@ mod tests {
         assert!(watch.interact(idle + STALL, 2));
         assert!(watch.interact(idle + STALL, 2));
         assert_eq!(watch.check(idle + STALL * 2, 4, 2, false), Failed);
+    }
+
+    #[test]
+    fn texture_transfer_counts_fresh_identical_captures_but_never_replays_the_last_map() {
+        let mut delivery = Delivery::default();
+        let mut watch = Watch::default();
+        let start = Instant::now();
+        let mut maps = 0;
+        let mut captures = 0;
+        let mut poll = |read, bytes| {
+            delivery
+                .deliver(read, || {
+                    maps += 1;
+                    Ok::<_, ()>(bytes)
+                })
+                .unwrap()
+        };
+        assert!(!poll(Read::Empty, Some(0)));
+        assert_eq!(watch.check(start, 1, captures, false), Health::Starting);
+        for bytes in [16, 0] {
+            assert!(poll(Read::Copied, Some(bytes)));
+            captures += 1;
+            assert_eq!(watch.check(start, 2, captures, false), Health::Ready);
+            assert!(watch.interact(start, captures));
+            assert!(watch.interact(start, captures));
+        }
+        for _ in 0..64 {
+            assert!(!poll(Read::Empty, Some(0)));
+        }
+        assert_eq!(maps, 2);
+        assert_eq!(
+            watch.check(start + STALL, 66, captures, false),
+            Health::Failed
+        );
     }
 
     #[test]

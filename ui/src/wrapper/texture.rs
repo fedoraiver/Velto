@@ -66,21 +66,26 @@ impl Live {
     }
 
     fn update(&mut self, ctx: &Context, texture: &mut Option<TextureHandle>) {
-        if let Some(seq) = self.channel.read(self.sequence, &mut self.bytes) {
+        let previous = if texture.is_some() { self.sequence } else { 0 };
+        if let Some(update) = self.channel.read(previous, &mut self.bytes) {
             let colors = self
                 .bytes
                 .chunks_exact(4)
                 .map(|p| Color32::from_rgb(p[2], p[1], p[0]))
                 .collect();
-            let image = egui::ColorImage::new(self.channel.size().map(|n| n as usize), colors);
-            if let Some(tex) = texture.as_mut().filter(|_| self.sequence != 0) {
-                tex.set(image, TextureOptions::LINEAR);
+            let image = egui::ColorImage::new(update.size, colors);
+            if let Some(tex) = texture.as_mut().filter(|_| previous != 0) {
+                if update.size == self.channel.size().map(|n| n as usize) {
+                    tex.set(image, TextureOptions::LINEAR);
+                } else {
+                    tex.set_partial(update.origin, image, TextureOptions::LINEAR);
+                }
             } else {
                 *texture = Some(ctx.load_texture("Plug-in editor", image, TextureOptions::LINEAR));
                 // Only a subsequent pass may collect events for this image.
                 ctx.request_repaint();
             }
-            self.sequence = seq;
+            self.sequence = update.sequence;
         }
     }
 

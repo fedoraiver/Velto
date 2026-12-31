@@ -3,14 +3,17 @@
 use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::NonNull,
-    sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::*},
+    sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering::*},
 };
 use windows_sys::Win32::{Foundation::*, Security::Cryptography::*, System::Memory::*};
+
+mod transfer;
+pub use transfer::Update;
 
 const LIMIT: usize = 256 * 1024 * 1024;
 static RESERVED: AtomicUsize = AtomicUsize::new(0);
 pub const CAPACITY: usize = 128;
-const MAGIC: u32 = 0x5654_5801;
+const MAGIC: u32 = 0x5654_5802;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Input {
@@ -65,12 +68,18 @@ struct Header {
     height: AtomicU32,
     closed: AtomicU32,
     frame_lock: AtomicU32,
-    sequence: AtomicU64,
     head: AtomicU32,
     tail: AtomicU32,
     reset: AtomicU32,
+    sequence: AtomicU64,
+    // Under frame_lock, damage covers all changes since the desktop read base.
+    base: AtomicU64,
+    damage: [AtomicU16; 4],
     input: [AtomicU64; CAPACITY],
 }
+
+// The revision and damage bounds fit in the original control cache line.
+const _: () = assert!(size_of::<Header>() == 64 + CAPACITY * 8);
 
 struct Reservation<'a> {
     reserved: &'a AtomicUsize,
@@ -195,7 +204,7 @@ impl Mailbox {
             Some(OwnedHandle::from_raw_handle(raw))
         })?;
         // SAFETY: the view has a checked length, aligned header and one
-        // fixed-size byte range. No size read from the peer is used for access.
+        // fixed-size byte range. Only local dimensions determine its length.
         let view =
             unsafe { MapViewOfFile(section.handle.as_raw_handle(), FILE_MAP_WRITE, 0, 0, len) };
         let result = Self {
@@ -246,82 +255,9 @@ impl Mailbox {
         Some(FrameLock(lock))
     }
 
-    pub fn publish(&self, bgra: &[u8], pitch: usize) -> bool {
-        let row = self.size[0] as usize * 4;
-        let height = self.size[1] as usize;
-        if self.section.desktop.is_some()
-            || self.closed()
-            || pitch < row
-            || pitch
-                .checked_mul(height - 1)
-                .and_then(|n| n.checked_add(row))
-                .is_none_or(|n| n > bgra.len())
-        {
-            return false;
-        }
-        // SAFETY: all rows are within the initialized source slice.
-        unsafe { self.publish_mapped(bgra.as_ptr(), pitch) }
-    }
-
-    /// Publish a mapped BGRA texture without creating references to driver padding.
-    ///
-    /// # Safety
-    /// Each row must provide width * 4 initialized bytes at the given stride
-    /// for the lifetime of this call. The source must not overlap the section.
-    pub unsafe fn publish_mapped(&self, data: *const u8, pitch: usize) -> bool {
-        let row = self.size[0] as usize * 4;
-        let height = self.size[1] as usize;
-        if self.section.desktop.is_some()
-            || self.closed()
-            || data.is_null()
-            || !(row..=262144).contains(&pitch)
-        {
-            return false;
-        }
-        // Some compositors supply a fully transparent black frame for an
-        // unavailable source. Do not expose an invisible hit target. Never
-        // inspect mapped row padding, which can be uninitialized.
-        if (0..height).all(|y| {
-            // SAFETY: each complete row is initialized by the caller.
-            let pixels = unsafe { std::slice::from_raw_parts(data.add(y * pitch), row) };
-            pixels.iter().all(|&v| v == 0)
-        }) {
-            return false;
-        }
-        let Some(_lock) = self.lock() else {
-            return false;
-        };
-        for y in 0..height {
-            // SAFETY: the caller provides complete rows and the destination is tightly packed.
-            unsafe {
-                std::ptr::copy_nonoverlapping(data.add(y * pitch), self.pixels().add(y * row), row);
-            }
-        }
-        self.header().sequence.fetch_add(1, Release);
-        true
-    }
-
+    /// The first valid frame and each subsequent pixel change advance this value.
     pub fn sequence(&self) -> u64 {
         self.header().sequence.load(Acquire)
-    }
-
-    pub fn read(&self, previous: u64, bytes: &mut Vec<u8>) -> Option<u64> {
-        let seq = &self.header().sequence;
-        let len = self.section.desktop.as_ref()?.bytes;
-        if self.closed() || seq.load(Acquire) == previous {
-            return None;
-        }
-        bytes.resize(len, 0);
-        let _lock = self.lock()?;
-        let current = seq.load(Acquire);
-        if current == 0 || current == previous {
-            return None;
-        }
-        // SAFETY: the producer cannot overwrite this fixed-length slot until release.
-        unsafe {
-            std::ptr::copy_nonoverlapping(self.pixels(), bytes.as_mut_ptr(), len);
-        }
-        Some(current)
     }
 
     /// A cancelled gesture invalidates the entire pending batch. Subsequent
@@ -484,9 +420,97 @@ mod tests {
             data[16..28].fill(n + 1);
             assert!(worker.publish(&data, 16));
         }
-        assert_eq!(ui.read(0, &mut buf), Some(100));
+        assert_eq!(ui.read(0, &mut buf).unwrap().sequence, 100);
         assert_eq!(buf, [[99; 12], [100; 12]].concat());
         assert!(ui.read(100, &mut buf).is_none());
+    }
+
+    #[test]
+    fn texture_transfer_counts_padding_duplicates_and_coalesced_edits() {
+        let (ui, worker) = pair();
+        let mut bytes = Vec::new();
+        let mut frame = [17u8; 28];
+        let write = |frame: &[u8; 28]| {
+            // SAFETY: two 12-byte rows at stride 16, with no trailing padding.
+            unsafe { worker.publish_mapped(frame.as_ptr(), 16, || true).unwrap() }
+        };
+        let mut written = write(&frame);
+        let first = ui.read(0, &mut bytes).unwrap();
+        assert_eq!(
+            (first.origin, first.size, bytes.len()),
+            ([0, 0], [3, 2], 24)
+        );
+        let mut read = bytes.len();
+        for padding in 0..64 {
+            frame[12..16].fill(padding);
+            written += write(&frame);
+            assert!(ui.read(first.sequence, &mut bytes).is_none());
+        }
+        frame[4..8].fill(33);
+        written += write(&frame);
+        let lock = worker.lock().unwrap();
+        assert!(ui.read(first.sequence, &mut bytes).is_none());
+        drop(lock);
+        frame[24..28].fill(42);
+        written += write(&frame);
+        assert_eq!(write(&frame), 0);
+        let next = ui.read(first.sequence, &mut bytes).unwrap();
+        assert_eq!(next.sequence, first.sequence + 2);
+        assert_eq!((next.origin, next.size), ([1, 0], [2, 2]));
+        assert_eq!(bytes, [[33; 4], [17; 4], [17; 4], [42; 4]].concat());
+        read += bytes.len();
+        // Previously all 68 captures wrote a full slot. The desktop read a
+        // full slot for the first, every padded duplicate and the last frame.
+        assert_eq!((written, read), (24 + 2 * 4, 24 + 16));
+        assert!(written < 68 * 24 && read < 66 * 24);
+    }
+
+    #[test]
+    fn texture_transfer_cancel_and_rejection_preserve_the_pending_image() {
+        let (ui, worker) = pair();
+        let mut bytes = Vec::new();
+        let mut frame = [11; 24];
+        assert!(worker.publish(&frame, 12));
+        let first = ui.read(0, &mut bytes).unwrap();
+        frame[23] = 12;
+        assert!(worker.publish(&frame, 12));
+        // SAFETY: a complete packed image, cancelled after comparison.
+        unsafe {
+            assert_eq!(worker.publish_mapped([99; 24].as_ptr(), 12, || false), None);
+        }
+        assert!(!worker.publish(&[0; 24], 12));
+        let update = ui.read(first.sequence, &mut bytes).unwrap();
+        assert_eq!(update.sequence, first.sequence + 1);
+        assert_eq!((update.origin, update.size), ([2, 1], [1, 1]));
+        assert_eq!(bytes, [11, 11, 11, 12]);
+        assert!(worker.publish(&frame, 12));
+        assert!(ui.read(update.sequence, &mut bytes).is_none());
+        assert_eq!(ui.read(0, &mut bytes).unwrap().size, [3, 2]);
+        assert_eq!(bytes, frame);
+    }
+
+    #[test]
+    fn texture_transfer_stale_base_or_invalid_damage_reads_the_local_bounds() {
+        let (ui, worker) = pair();
+        let mut bytes = Vec::new();
+        let mut frame = [7; 24];
+        assert!(worker.publish(&frame, 12));
+        let first = ui.read(0, &mut bytes).unwrap();
+        frame[4] = 8;
+        assert!(worker.publish(&frame, 12));
+        let next = ui.read(first.sequence, &mut bytes).unwrap();
+        assert_eq!(next.size, [1, 1]);
+        frame[8] = 9;
+        assert!(worker.publish(&frame, 12));
+        let recovered = ui.read(first.sequence, &mut bytes).unwrap();
+        assert_eq!(recovered.size, [3, 2]);
+        assert_eq!(bytes, frame);
+        frame[0] = 10;
+        assert!(worker.publish(&frame, 12));
+        worker.header().damage[2].store(u16::MAX, Relaxed);
+        let fixed = ui.read(recovered.sequence, &mut bytes).unwrap();
+        assert_eq!((fixed.origin, fixed.size), ([0, 0], [3, 2]));
+        assert_eq!(bytes, frame);
     }
 
     #[test]

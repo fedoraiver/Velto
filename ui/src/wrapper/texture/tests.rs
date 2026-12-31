@@ -249,6 +249,80 @@ fn texture_frame_is_a_clipped_egui_image_with_one_reused_handle_and_no_native_su
 }
 
 #[test]
+fn texture_transfer_uploads_only_changed_client_pixels_on_the_same_clipped_mesh() {
+    let mut h = Harness::new();
+    let mut s = surface();
+    let mut frame = vec![127; 200 * 100 * 4];
+    let mut texture = None;
+    let mut uploads = Vec::new();
+    let clip = rect().shrink(5.);
+    for pass in 0..5 {
+        match pass {
+            0 => {} // Harness published the first complete image.
+            1 => assert!(h.worker.publish(&frame, 800)),
+            2 => {
+                // Two changes before layout, including one outside the clip.
+                for (x, y, red) in [(0usize, 0usize, 30), (10, 5, 40)] {
+                    let start = (y * 200 + x) * 4;
+                    frame[start..start + 4].copy_from_slice(&[1, 2, red, 0]);
+                    assert!(h.worker.publish(&frame, 800));
+                }
+            }
+            3 => {
+                frame[79_996..].copy_from_slice(&[5, 6, 7, 255]);
+                assert!(h.worker.publish(&frame, 800));
+            }
+            _ => assert!(h.worker.publish(&frame, 800)),
+        }
+        let out = h.ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(320., 240.))),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_clip_rect(clip);
+                let r = ui.interact(rect(), h.id, egui::Sense::click_and_drag());
+                h.client.paint(ui, rect(), &r, [200, 100]);
+                assert!(h.client.finish(ui.ctx(), Some(&mut s), true));
+            },
+        );
+        let id = h.client.image.as_ref().unwrap().id();
+        assert_eq!(*texture.get_or_insert(id), id);
+        assert_eq!(h.client.image_size(), Some([200, 100]));
+        assert!(out.shapes.iter().any(|shape| {
+            shape.clip_rect == clip
+                && matches!(&shape.shape, egui::Shape::Mesh(m) if m.texture_id == id && m.calc_bounds() == rect())
+        }));
+        if let Some(deltas) = out.textures_delta.set.get(&id) {
+            assert_eq!(deltas.len(), 1);
+            let delta = &deltas[0];
+            let egui::ImageData::Color(image) = &delta.image;
+            uploads.push((pass, delta.pos, image.size, image.pixels.len()));
+            if pass == 2 {
+                assert_eq!(image.pixels[0], Color32::from_rgb(30, 2, 1));
+                assert_eq!(image.pixels[1], Color32::from_rgb(127, 127, 127));
+                assert_eq!(image.pixels[65], Color32::from_rgb(40, 2, 1));
+            } else if pass == 3 {
+                assert_eq!(image.pixels[0], Color32::from_rgb(7, 6, 5));
+            }
+        }
+        out.drop_without_applying_deltas();
+    }
+    assert_eq!(
+        uploads,
+        [
+            (0, None, [200, 100], 20_000),
+            (2, Some([0, 0]), [11, 6], 66),
+            (3, Some([199, 99]), [1, 1], 1),
+        ]
+    );
+    // The previous path uploaded one full image per pass with a publication.
+    let pixels: usize = uploads.iter().map(|u| u.3).sum();
+    assert_eq!(pixels, 20_067);
+    assert!(pixels < 5 * 20_000);
+}
+
+#[test]
 fn texture_views_and_resizes_isolate_late_frames_and_input() {
     let mut h = Harness::new();
     let another = Harness::new();
