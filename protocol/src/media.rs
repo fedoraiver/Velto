@@ -7,10 +7,12 @@ use std::collections::BTreeMap;
 mod ara;
 mod parameters;
 mod peaks;
+mod transients;
 mod warp;
 pub use ara::{AraBinding, AraPlayback};
 pub use parameters::ClipParameter;
 pub use peaks::{PeakPage, PeakQuery};
+pub use transients::{TransientMarker, TransientPage, TransientQuery};
 pub use warp::WarpPoint;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
