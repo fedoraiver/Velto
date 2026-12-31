@@ -1,5 +1,9 @@
 //! Saved node positions are fractional column and row distances. Theme changes
 //! can resize strips and their gutters without changing a project's layout.
+mod arrange;
+#[cfg(test)]
+mod tests;
+
 use super::MASTER;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
@@ -51,35 +55,6 @@ impl Board {
             self.0.get_mut(id).unwrap().at = pos2(i as f32, 0.);
         }
     }
-
-    pub fn arrange(&mut self, project: &Project) -> bool {
-        // Include sends and sidechains, even on currently muted channels.
-        let Ok(plan) = project.routing() else {
-            return false;
-        };
-        let master = project.tracks.len();
-        let mut depth = vec![0usize; master + 1];
-        for &i in &plan.order {
-            for edge in &plan.edges[i] {
-                let j = edge.target.unwrap_or(master);
-                depth[j] = depth[j].max(depth[i] + 1);
-            }
-        }
-        let mut heights = vec![0usize; master + 1];
-        for &column in &depth {
-            heights[column] += 1;
-        }
-        let tallest = heights.iter().copied().max().unwrap_or(1);
-        let mut rows = heights
-            .iter()
-            .map(|&h| (tallest - h) as f32 * 0.5)
-            .collect::<Vec<_>>();
-        for (id, col) in ids(project).zip(depth) {
-            self.0.get_mut(id).unwrap().at = pos2(col as f32, rows[col]);
-            rows[col] += 1.;
-        }
-        true
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -90,15 +65,14 @@ pub(super) struct Metrics {
 }
 
 impl Metrics {
+    fn node_size(self, folded: bool) -> Vec2 {
+        vec2(self.size.x, if folded { self.folded } else { self.size.y })
+    }
+
     pub fn bounds(self, node: Node) -> Rect {
-        let height = if node.folded {
-            self.folded
-        } else {
-            self.size.y
-        };
         Rect::from_min_size(
             (node.at.to_vec2() * self.pitch).to_pos2(),
-            vec2(self.size.x, height),
+            self.node_size(node.folded),
         )
     }
 }

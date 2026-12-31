@@ -8,7 +8,6 @@ use super::{
 use crate::{
     theme::{Theme, Transition},
     widgets::pointer_cancelled,
-    zoom,
 };
 use egui::*;
 use std::collections::HashSet;
@@ -61,6 +60,7 @@ pub(super) struct Canvas {
 
 pub(super) struct Scene<'a> {
     pub project: &'a Project,
+    pub internal: &'a HashSet<String>,
     pub view: Rect,
     pub metrics: Metrics,
     pub snapshot: Id,
@@ -72,6 +72,30 @@ impl Scene<'_> {
         ids(self.project)
             .map(|id| (id.to_owned(), self.metrics.bounds(board.0[id])))
             .collect()
+    }
+
+    fn arranged_camera(&self, board: &Board, selected: &HashSet<String>) -> Camera {
+        let bounds = |id: &str| self.metrics.bounds(board.0[id]).expand(18.);
+        let all = ids(self.project)
+            .map(bounds)
+            .fold(Rect::NOTHING, |all, r| all.union(r));
+        // Mixer::channel hides routing and inserts below 88%. Keep some
+        // headroom for uniform zoom round trips. Fit can still go smaller.
+        let zoom = (self.view.size() / all.size()).min_elem().clamp(0.9, 1.);
+        let visible = self.view.size() / zoom;
+        let overflow = all.size() - visible;
+        let focus = ids(self.project)
+            .find(|&id| selected.contains(id))
+            .or_else(|| ids(self.project).next())
+            .map(bounds)
+            .unwrap_or(all);
+        // Center the axes that fit. On the others show the first inputs,
+        // panning just enough to keep a selected card accessible.
+        let shift = (focus.max - visible).min(focus.min) - all.min;
+        let origin = all.min
+            + shift.max(Vec2::ZERO).min(overflow.max(Vec2::ZERO))
+            + overflow.min(Vec2::ZERO) * 0.5;
+        Camera { origin, zoom }
     }
 }
 
@@ -130,12 +154,45 @@ impl Canvas {
         );
     }
 
-    fn begin_motion(&mut self, ui: &Ui, scene: &Scene<'_>, from: &Rects) {
-        if scene.animate {
-            self.motion = Some(Motion {
-                from: from.clone(),
-                start: ui.input(|i| i.time),
-            });
+    fn begin_motion(&mut self, ui: &Ui, from: Rects) {
+        self.motion = Some(Motion {
+            from,
+            start: ui.input(|i| i.time),
+        });
+    }
+
+    fn layout(&mut self, ui: &Ui, scene: &Scene<'_>, board: &mut Board, tool: Tool) {
+        self.drag = None;
+        let old = self.camera;
+        let from = scene.animate.then(|| scene.rects(board));
+        match tool {
+            Tool::Row => {
+                board.row(scene.project);
+                self.camera = Camera::default();
+            }
+            Tool::Arrange => {
+                if !board.arrange(
+                    scene.project,
+                    scene.internal,
+                    scene.metrics,
+                    scene.view.size(),
+                ) {
+                    return;
+                }
+                self.camera = scene.arranged_camera(board, &self.selected);
+            }
+        }
+        if let Some(mut from) = from {
+            // Project the old titles into the committed camera. Painting
+            // interpolates positions while hit tests use the final layout.
+            if old != self.camera {
+                let before = old.transform(scene.view);
+                let after = self.camera.transform(scene.view).inverse();
+                for rect in from.values_mut() {
+                    *rect = Rect::from_min_size(after * (before * rect.min), rect.size());
+                }
+            }
+            self.begin_motion(ui, from);
         }
     }
 
@@ -152,18 +209,7 @@ impl Canvas {
             self.motion = None;
         }
         if let Some(tool) = tool {
-            self.drag = None;
-            self.begin_motion(ui, scene, &scene.rects(board));
-            match tool {
-                Tool::Row => {
-                    board.row(scene.project);
-                    self.camera = Camera::default();
-                }
-                Tool::Arrange if board.arrange(scene.project) => {
-                    zoom::queue(ui.ctx(), "mixer", zoom::Command::Fit);
-                }
-                Tool::Arrange => {}
-            }
+            self.layout(ui, scene, board, tool);
         }
         let mut all = Rect::NOTHING;
         let mut selected = Rect::NOTHING;
@@ -259,8 +305,8 @@ impl Canvas {
                     self.motion = None;
                     return rects;
                 }
-                if !drag.started {
-                    self.begin_motion(ui, scene, &rects);
+                if !drag.started && scene.animate {
+                    self.begin_motion(ui, rects.clone());
                 }
                 for id in group {
                     let rect = rects.get_mut(id).unwrap();

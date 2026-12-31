@@ -402,12 +402,20 @@ fn auto_layout_respects_routes_and_single_row_preserves_folds() {
     board.0.get_mut("other").unwrap().folded = true;
     let row = board.clone();
     project.tracks[1].output = Some("keys".into());
-    assert!(board.arrange(project));
+    let metrics = Metrics {
+        size: vec2(168., 360.),
+        folded: 84.,
+        pitch: vec2(226., 398.),
+    };
+    let arrange = |board: &mut Board, project: &Project| {
+        board.arrange(project, &Default::default(), metrics, vec2(900., 470.))
+    };
+    assert!(arrange(&mut board, project));
     assert!(board.0["other"].at.x < board.0["keys"].at.x);
     assert!(board.0["keys"].at.x < board.0[MASTER].at.x);
     let stable = board.clone();
     project.tracks[0].output = Some("other".into());
-    assert!(!board.arrange(project));
+    assert!(!arrange(&mut board, project));
     assert_eq!(stable, board);
     board.row(project);
     assert_eq!(board, row);
@@ -420,13 +428,14 @@ fn toolbar_layout_changes_commit_immediately_and_zoom_only_changes_detail() {
     let keys = h.label("Keys");
     let row = h.board();
     assert_eq!(h.click(h.label("Auto arrange")), None);
-    let stacked = h.board();
-    assert!(stacked.0["keys"].at.y < stacked.0["other"].at.y);
-    assert!(h.label("Bus").y > h.label("Keys").y);
+    let arranged = h.board();
+    assert!(arranged.0["keys"].at.x < arranged.0["other"].at.x);
+    assert_eq!(h.label("Bus").y, h.label("Keys").y);
+    h.label("Sends and inserts");
     assert_eq!(h.click(h.label("Focus selection")), None);
     h.label("Sends and inserts");
     assert_eq!(h.click(h.label("Fit all")), None);
-    assert_eq!(h.board(), stacked);
+    assert_eq!(h.board(), arranged);
     assert_eq!(h.click(h.label("Single row")), None);
     assert_eq!(h.board(), row);
     assert_eq!(h.label("Keys"), keys);
@@ -436,6 +445,110 @@ fn toolbar_layout_changes_commit_immediately_and_zoom_only_changes_detail() {
     assert!(locate(&output, |s, _| s == "Sends and inserts").is_none());
     assert!(locate(&output, |s, _| s == "M").is_some());
     assert_eq!(h.board(), row);
+}
+
+#[test]
+fn auto_arrange_animates_only_paint_and_saves_the_final_layout_by_project() {
+    let mut result = None;
+    for animate in [false, true] {
+        let mut h = Harness::new(vec2(1320., 560.));
+        h.theme.interface_animations = animate;
+        let before = h.label("Keys");
+        let selected = h.canvas().selected;
+        let doc = serde_json::to_value(&h.doc).unwrap();
+        assert_eq!(h.click(h.label("Auto arrange")), None);
+        let saved = h.board();
+        let camera = h.canvas().camera;
+        let (early, command) = h.frame(vec![]);
+        assert_eq!(command, None);
+        let moving = locate(&early, |s, _| s == "Keys").unwrap();
+        for _ in 0..12 {
+            assert_eq!(h.frame(vec![]).1, None);
+            assert_eq!(h.board(), saved);
+            assert_eq!(h.canvas().selected, selected);
+        }
+        let finish = h.label("Keys");
+        assert!(finish.x > before.x);
+        if animate {
+            assert!(before.x < moving.x && moving.x < finish.x);
+        } else {
+            assert_eq!(moving, finish);
+        }
+        assert_eq!(h.canvas().camera, camera);
+        if let Some(expected) = &result {
+            assert_eq!(&saved, expected);
+        }
+        let desktop = crate::Desktop {
+            mixer_layouts: h.layouts.borrow().clone(),
+            ..Default::default()
+        };
+        let loaded = crate::Desktop::load(serde_json::to_value(desktop).unwrap()).unwrap();
+        assert_eq!(loaded.mixer_layouts["example"], saved);
+        assert_eq!(serde_json::to_value(&h.doc).unwrap(), doc);
+        result = Some(saved);
+    }
+}
+
+#[test]
+fn auto_arrange_keeps_large_boards_readable_until_an_explicit_uniform_fit() {
+    let (mut doc, _) = crate::arrangement::tests::document();
+    let project = doc.project.as_mut().unwrap();
+    let empty = project.tracks.pop().unwrap();
+    project.tracks = (0..128)
+        .map(|i| Track {
+            id: format!("track_{i}"),
+            ..empty.clone()
+        })
+        .collect();
+    let mut board = Board::default();
+    board.sync(project);
+    let theme = Theme {
+        interface_animations: false,
+        ..Theme::default()
+    };
+    let ctx = Context::default();
+    let mut canvas = Canvas::default();
+    canvas.selected.insert("track_127".into());
+    let view = Rect::from_min_size(pos2(40., 30.), vec2(940., 530.));
+    let scene = Scene {
+        project,
+        internal: &Default::default(),
+        view,
+        metrics: Metrics {
+            size: vec2(168., 360.),
+            folded: 84.,
+            pitch: vec2(226., 398.),
+        },
+        snapshot: Id::new("readable"),
+        animate: false,
+    };
+    let mut step = |mut tool: Option<Tool>, mut command: Option<zoom::Command>| {
+        ctx.run_ui(RawInput::default(), |ui| {
+            if let Some(command) = command.take() {
+                zoom::queue(ui.ctx(), "mixer", command);
+            }
+            canvas.navigate(ui, &scene, &mut board, tool.take(), scene.snapshot, &theme);
+        })
+        .textures_delta
+        .clear();
+        (canvas.camera, board.clone())
+    };
+    let (readable, saved) = step(Some(Tool::Arrange), None);
+    let rect = |id: &str| scene.metrics.bounds(saved.0[id]);
+    let world = board::ids(project)
+        .map(rect)
+        .fold(Rect::NOTHING, |all, r| all.union(r));
+    assert!(readable.zoom >= 0.88);
+    assert!(view.contains_rect(readable.transform(view) * rect("track_127")));
+    assert!(!view.contains_rect(readable.transform(view) * world));
+    let (fit, after) = step(None, Some(zoom::Command::Fit));
+    assert!(fit.zoom < 0.65);
+    assert!(view.contains_rect(fit.transform(view) * world));
+    assert_eq!(saved, after);
+    let (again, after) = step(Some(Tool::Arrange), None);
+    assert!((again.zoom - readable.zoom).abs() < 0.001);
+    assert!(again.origin.distance(readable.origin) < 0.01);
+    assert_eq!(after, saved);
 }
 
 #[test]

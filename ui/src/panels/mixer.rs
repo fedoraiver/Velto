@@ -245,8 +245,10 @@ impl Mixer<'_> {
         if !view.is_positive() {
             return None;
         }
+        let managed = managed(ui.ctx(), self.doc);
         let scene = Scene {
             project: self.project,
+            internal: &managed.internal,
             view,
             metrics: self.metrics(ui),
             snapshot: ui.id().with((
@@ -285,7 +287,6 @@ impl Mixer<'_> {
         if !canvas.pan {
             canvas.background(ui, &background, &scene);
         }
-        let managed = managed(ui.ctx(), self.doc);
         let mut routes = View::new(ui, self.doc, self.status, zh, Surface::Mixer);
         let audible = self.project.audibility();
         let mut command = None;
