@@ -259,7 +259,8 @@ impl Mixer<'_> {
             animate: theme.transitions_enabled(ui),
         };
         ui.painter().rect_filled(view, 0, theme.bg);
-        let navigating = canvas.navigate(ui, &scene, board, tool, id, theme);
+        let mut wiring = nodes::Wiring::new(ui, self.doc, self.status, zh)?;
+        let navigating = canvas.navigate(ui, &scene, board, tool, id, theme, &mut wiring);
         ui.set_clip_rect(ui.clip_rect().intersect(view));
         if navigating {
             ui.visuals_mut().disabled_alpha = 1.;
@@ -267,9 +268,32 @@ impl Mixer<'_> {
         }
         let target = canvas.preview(ui, &scene, board);
         let transform = canvas.camera.transform(view);
-        let scale = transform.scaling;
         let animation = canvas.display(ui, &target);
         let rects = animation.as_ref().unwrap_or(&target);
+        let background = ui.interact(view, scene.snapshot.with("space"), Sense::click_and_drag());
+        if !canvas.pan {
+            canvas.background(ui, &background, &scene);
+        }
+        nodes::draw(ui, wiring, &target, animation.as_ref(), transform, |ui| {
+            self.cards(ui, board, canvas, &scene, &target, rects)
+        })
+    }
+
+    fn cards(
+        &self,
+        ui: &mut Ui,
+        board: &mut Board,
+        canvas: &mut Canvas,
+        scene: &Scene<'_>,
+        target: &board::Rects,
+        rects: &board::Rects,
+    ) -> Option<Value> {
+        let theme = self.controls.theme;
+        let zh = self.controls.zh;
+        let view = scene.view;
+        let managed = managed(ui.ctx(), self.doc);
+        let transform = canvas.camera.transform(view);
+        let scale = transform.scaling;
         let base_style = ui.style().clone();
         let scaled = scaled_theme(ui, *theme, scale);
         let strips = Mixer {
@@ -283,10 +307,6 @@ impl Mixer<'_> {
             plugins: self.plugins,
             effects_height: self.effects_height * scale,
         };
-        let background = ui.interact(view, scene.snapshot.with("space"), Sense::click_and_drag());
-        if !canvas.pan {
-            canvas.background(ui, &background, &scene);
-        }
         let mut routes = View::new(ui, self.doc, self.status, zh, Surface::Mixer);
         let audible = self.project.audibility();
         let mut command = None;
@@ -355,12 +375,11 @@ impl Mixer<'_> {
                     r.right_top() + vec2(-35., 29.) * scale,
                 )
             };
-            ui.interact(rect, key.with("surface"), Sense::click_and_drag());
             let title = ui
                 .interact(header(rect), key.with("title"), Sense::click_and_drag())
                 .on_hover_cursor(CursorIcon::Grab)
                 .on_hover_text(format!("{name} · {id}"));
-            if canvas.title(ui, &title, &scene, id)
+            if canvas.title(ui, &title, scene, id)
                 && let Some(track) = track
                 && self.doc.error.is_none()
             {
@@ -453,7 +472,7 @@ impl Mixer<'_> {
             let hand = ui
                 .interact(view, scene.snapshot.with("pan"), Sense::click_and_drag())
                 .on_hover_cursor(CursorIcon::Grab);
-            canvas.background(ui, &hand, &scene);
+            canvas.background(ui, &hand, scene);
         }
         if let Some(id) = toggle {
             let node = board.0.get_mut(id).unwrap();
@@ -471,18 +490,7 @@ impl Mixer<'_> {
             );
         }
         ui.set_style(base_style);
-        let output = routes.finish(ui);
-        nodes::draw(
-            ui,
-            self.doc,
-            self.status,
-            zh,
-            &target,
-            animation.as_ref(),
-            transform,
-        )
-        .or(output)
-        .or(command)
+        routes.finish(ui).or(command)
     }
 
     fn summary(

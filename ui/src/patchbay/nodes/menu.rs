@@ -15,6 +15,17 @@ impl Menu {
     }
 }
 
+pub(super) fn selected(ui: &Ui, view: &View<'_>) -> Option<Line> {
+    let id = view.owner.with("node-menu");
+    if !Popup::is_id_open(ui.ctx(), id) {
+        return None;
+    }
+    let (snapshot, _, menu) = ui.data(|d| d.get_temp::<(Id, Pos2, Menu)>(id))?;
+    (snapshot == view.snapshot).then_some(match menu {
+        Menu::Line(line) | Menu::Inputs(line, _) => line,
+    })
+}
+
 pub(super) fn show(ui: &Ui, view: &View<'_>, locks: &Locks, cables: &[Cable]) -> Option<Edit> {
     let id = view.owner.with("node-menu");
     if !Popup::is_id_open(ui.ctx(), id) {

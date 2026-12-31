@@ -102,7 +102,8 @@ fn every_send_in_a_full_bank_is_pickable_and_keeps_its_lane_on_pickup() {
             let card = |x| Rect::from_min_size(pos2(x, 220.), vec2(150., 110.));
             for (x, y) in [(100., 490.), (490., 100.)] {
                 let cards = HashMap::from([("a".into(), card(x)), ("fx".into(), card(y))]);
-                let board = Board::new(ui, &view, &cards, &lines, TSTransform::IDENTITY, false);
+                let board =
+                    Board::new(ui, &view, &cards, &lines, TSTransform::IDENTITY, Vec::new());
                 for (i, cable) in lines.iter().enumerate().skip(1).take(MAX_SENDS) {
                     let points = &board.paths[i].points;
                     assert!(
@@ -303,23 +304,182 @@ fn hundred_track_row_reuses_world_paths_across_zoom_and_animation() {
     ctx.run_ui(RawInput::default(), |ui| {
         let status = Status::default();
         let view = View::new(ui, &doc, &status, false, Surface::Mixer);
-        let build = |rects: &HashMap<String, Rect>, scale, moving| {
+        let build = |rects: &HashMap<String, Rect>, scale| {
             let t = TSTransform {
                 scaling: scale,
                 translation: vec2(15., 10.),
             };
-            Board::new(ui, &view, rects, &lines, t, moving).paths
+            Board::new(ui, &view, rects, &lines, t, Vec::new()).paths
         };
-        let paths = build(&cards, 1., false);
+        let board = Board::new(ui, &view, &cards, &lines, TSTransform::IDENTITY, Vec::new());
+        let paths = Arc::clone(&board.paths);
         assert_eq!(paths.len(), 128);
         assert!(paths.iter().all(|p| !p.points.is_empty()));
         let mut moved = cards.clone();
         moved.insert(MASTER.into(), card(128).translate(vec2(0., 70.)));
-        let display = build(&moved, 1., true);
+        let display = board.moving(&view, &moved, &lines).paths;
         assert_ne!(display[0].points.last(), paths[0].points.last());
-        assert!(Arc::ptr_eq(&paths, &build(&cards, 0.4, false)));
-        assert!(!Arc::ptr_eq(&paths, &build(&moved, 1., false)));
+        assert!(Arc::ptr_eq(&paths, &build(&cards, 0.4)));
+        assert!(!Arc::ptr_eq(&paths, &build(&moved, 1.)));
     })
     .textures_delta
     .clear();
+}
+
+#[test]
+fn corner_grazes_score_better_than_deep_runs_and_short_port_leads() {
+    let card = Rect::from_min_max(pos2(50., 50.), pos2(150., 150.));
+    let graze = Path::new(vec![pos2(0., 104.), pos2(104., 0.)]).measure(&[card]);
+    assert!((5.5..5.8).contains(&graze.exposure.longest));
+    assert!((1.9..2.1).contains(&graze.exposure.depth));
+    assert!(graze.exposure.exit > 50. && graze.exposure.entry > 50.);
+
+    // Merge consecutive samples and overlapping cards, but never sum two
+    // disjoint hidden stretches when measuring the longest interruption.
+    let path = Path::new((0..=30).map(|i| pos2(10. * i as f32, 100.)).collect()).measure(&[
+        card,
+        card.translate(vec2(50., 0.)),
+        card.translate(vec2(200., 0.)),
+    ]);
+    assert!((path.exposure.longest - 150.).abs() < 0.1);
+    assert!((path.exposure.depth - 50.).abs() < 0.1);
+    assert!((path.exposure.exit - 50.).abs() < 0.1);
+    assert!(path.exposure.entry < 0.1);
+    assert!(path.cost() > graze.cost());
+    assert!(path.distance_sq(pos2(125., 100.)) > 70. * 70.);
+    assert!(path.distance_sq(pos2(220., 100.)) < 0.01);
+
+    for (start, end) in [
+        (pos2(49., 55.), pos2(104., 0.)),
+        (pos2(0., 104.), pos2(55., 49.)),
+    ] {
+        let short = Path::new(vec![start, end]).measure(&[card]);
+        assert!(short.cost() > graze.cost());
+    }
+}
+
+#[test]
+fn steep_cables_leave_clear_leads_at_both_crowded_sockets() {
+    let cards = HashMap::from([
+        (
+            "a".into(),
+            Rect::from_min_size(Pos2::ZERO, vec2(196., 396.)),
+        ),
+        (
+            "b".into(),
+            Rect::from_min_size(pos2(252., 850.), vec2(196., 396.)),
+        ),
+    ]);
+    let a = ports::outlet(cards["a"], true);
+    let b = cards["b"].left_top() + vec2(0., 60.);
+    let path = Router::new(&cards).route(a, b, Lanes::default().next(a, b));
+    assert!(!path.exposure.crowded);
+    assert!(path.exposure.exit >= 18. && path.exposure.entry >= 18.);
+    assert!(path.distance_sq(ports::outlet(cards["a"], false)) > 9. * 9.);
+    assert!(path.distance_sq(b - vec2(0., 24.)) > 9. * 9.);
+    assert_detour(&cards, a, b, &path);
+}
+
+#[test]
+fn covered_centerlines_never_win_picking_and_parallel_gaps_choose_the_nearest_line() {
+    let doc = document();
+    let lines = cables(doc.project.as_ref().unwrap(), None);
+    let mut cards = rects();
+    cards.insert(
+        "fx".into(),
+        Rect::from_min_size(pos2(232., 70.), vec2(70., 30.)),
+    );
+    let center = |y| Path::new(vec![pos2(186., y), pos2(360., y)]).measure(&[cards["fx"]]);
+    let board = Board {
+        rects: &cards,
+        transform: TSTransform::IDENTITY,
+        pins: Vec::new(),
+        paths: Arc::new(vec![center(87.), center(93.)]),
+    };
+    assert_eq!(hit::nearest(&board, &lines, pos2(260., 87.)), None);
+    assert_eq!(hit::nearest(&board, &lines, pos2(218., 89.)), Some(0));
+    assert_eq!(hit::nearest(&board, &lines, pos2(218., 91.)), Some(1));
+    assert_eq!(hit::nearest(&board, &lines, pos2(218., 90.)), Some(1));
+}
+
+#[test]
+fn the_same_curve_moves_above_the_card_for_hover_and_selection_then_drops_back() {
+    let doc = document();
+    let status = Status::default();
+    let mut cards = rects();
+    cards.insert("bus".into(), cards["bus"].translate(vec2(0., 60.)));
+    let ctx = Context::default();
+    let lines = cables(doc.project.as_ref().unwrap(), None);
+    let a = ports::outlet(cards["a"], true);
+    let b = pos2(cards["bus"].left(), ports::outlet(cards["bus"], true).y);
+    let frame = |hovered: bool, selected: bool| {
+        let output = ctx.run_ui(RawInput::default(), |ui| {
+            let view = View::new(ui, &doc, &status, false, Surface::Mixer);
+            let board = Board::new(ui, &view, &cards, &lines, TSTransform::IDENTITY, Vec::new());
+            let line = &lines[0].line;
+            let _ = paint::scene(
+                ui,
+                &view,
+                &board,
+                &lines,
+                hovered.then_some(line),
+                selected.then_some(line),
+                |ui| {
+                    ui.painter().rect_filled(cards["bus"], 0, Color32::RED);
+                    None
+                },
+            );
+        });
+        let surface = output
+            .shapes
+            .iter()
+            .position(|item| matches!(&item.shape, Shape::Rect(r) if r.fill == Color32::RED))
+            .unwrap();
+        let mut paths = output.shapes.iter().enumerate().filter_map(|(i, item)| {
+            let Shape::Path(p) = &item.shape else {
+                return None;
+            };
+            (p.points.first() == Some(&a) && p.points.last() == Some(&b))
+                .then(|| (i > surface, p.points.clone()))
+        });
+        let result = paths.next().unwrap();
+        assert!(paths.next().is_none());
+        result
+    };
+    let (raised, original) = frame(false, false);
+    assert!(!raised);
+    assert_eq!(frame(true, false), (true, original.clone()));
+    assert_eq!(frame(false, true), (true, original.clone()));
+    assert_eq!(frame(false, false), (false, original));
+}
+
+#[test]
+fn the_route_menu_keeps_one_cable_raised_and_modal_input_never_picks_it_up() {
+    let mut canvas = Canvas::new();
+    let a = ports::outlet(canvas.rects["a"], false);
+    let at = a.lerp(pos2(360., 283.), 0.5);
+    let away = pos2(15., 453.);
+    let raised = |output: &FullOutput| {
+        output
+            .shapes
+            .iter()
+            .any(|item| matches!(&item.shape, Shape::Circle(c) if c.center == a && c.radius == 9.))
+    };
+    canvas.idle(pointer(at, true));
+    canvas.idle(pointer(at, false));
+    assert!(Popup::is_any_open(&canvas.ctx));
+    assert!(raised(&canvas.idle(vec![Event::PointerMoved(away)])));
+    canvas.idle(pointer(away, true));
+    canvas.idle(pointer(away, false));
+    assert!(!raised(&canvas.idle(vec![])));
+    assert!(!Popup::is_any_open(&canvas.ctx));
+
+    canvas.modal = true;
+    canvas.idle(vec![]);
+    assert!(canvas.ctx.memory(|m| m.top_modal_layer().is_some()));
+    assert!(!raised(&canvas.idle(pointer(at, true))));
+    canvas.idle(vec![Event::PointerMoved(away)]);
+    assert!(!DragAndDrop::has_payload_of_type::<Drag>(&canvas.ctx));
+    canvas.idle(pointer(away, false));
+    assert!(!Popup::is_any_open(&canvas.ctx));
 }

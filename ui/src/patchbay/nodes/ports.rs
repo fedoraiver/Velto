@@ -5,7 +5,7 @@ pub(super) fn interactive(rect: Rect) -> bool {
     rect.width() >= 76. && rect.height() >= 42.
 }
 
-pub(super) fn outlet(rect: Rect, main: bool) -> Pos2 {
+pub(crate) fn outlet(rect: Rect, main: bool) -> Pos2 {
     let y = (rect.height() * 0.3).min(36.);
     let separation = (rect.height() * 0.45).min(34.);
     pos2(
@@ -63,15 +63,18 @@ pub(super) struct Board<'a> {
 
 type Cache = (Id, Arc<Vec<paths::Path>>);
 
+pub(super) struct Sample {
+    key: Id,
+    paths: HashMap<usize, paths::Path>,
+}
+
 impl<'a> Board<'a> {
-    pub fn new(
-        ui: &Ui,
+    fn sockets(
         view: &View<'_>,
-        rects: &'a HashMap<String, Rect>,
+        rects: &HashMap<String, Rect>,
         cables: &[Cable],
         transform: TSTransform,
-        moving: bool,
-    ) -> Self {
+    ) -> (Id, Vec<Pin>) {
         let mut pins = Vec::new();
         let mut key = view.snapshot;
         let mut unavailable: HashMap<&str, Vec<String>> = HashMap::new();
@@ -132,31 +135,84 @@ impl<'a> Board<'a> {
                 });
             }
         }
-        // A moving frame must not evict the committed hit geometry.
-        let cache = view.owner.with(("node-paths", moving));
+        (key, pins)
+    }
+
+    fn routes(
+        rects: &HashMap<String, Rect>,
+        cables: &[Cable],
+        pins: &[Pin],
+        stride: usize,
+        mut reuse: HashMap<usize, paths::Path>,
+    ) -> impl Iterator<Item = (usize, paths::Path)> {
+        let mut router = paths::Router::new(rects);
+        let mut lanes = paths::Lanes::default();
+        let targets: HashMap<_, _> = pins
+            .iter()
+            .flat_map(|pin| pin.targets.iter().map(move |id| (id.as_str(), pin.at)))
+            .collect();
+        cables.iter().enumerate().filter_map(move |(i, c)| {
+            let (Some(&rect), Some(&at)) =
+                (rects.get(&c.line.source), targets.get(c.target.as_str()))
+            else {
+                return Some((i, paths::Path::new(Vec::new())));
+            };
+            let from = outlet(rect, c.mode() == Mode::Output);
+            // Count every arrival, even between sampled cables.
+            let lane = lanes.next(from, at);
+            (i % stride == (i / stride) % stride).then(|| {
+                let path = reuse
+                    .remove(&i)
+                    .unwrap_or_else(|| router.route(from, at, lane));
+                (i, path)
+            })
+        })
+    }
+
+    pub fn sample(
+        view: &View<'_>,
+        rects: &HashMap<String, Rect>,
+        cables: &[Cable],
+    ) -> (f32, Sample) {
+        let (key, pins) = Self::sockets(view, rects, cables, TSTransform::IDENTITY);
+        let stride = cables.len().div_ceil(48).max(1);
+        let mut paths = HashMap::new();
+        let mut worst = 0_f32;
+        let mut sum = 0.;
+        for (i, path) in Self::routes(rects, cables, &pins, stride, HashMap::new()) {
+            let cost = path.cost();
+            worst = worst.max(cost);
+            sum += cost;
+            paths.insert(i, path);
+        }
+        // Do not let many clear cables hide one deeply buried line.
+        let score = 0.6 * worst + 0.4 * sum / paths.len().max(1) as f32;
+        (score, Sample { key, paths })
+    }
+
+    pub fn new(
+        ui: &Ui,
+        view: &View<'_>,
+        rects: &'a HashMap<String, Rect>,
+        cables: &[Cable],
+        transform: TSTransform,
+        samples: Vec<Sample>,
+    ) -> Self {
+        let (key, pins) = Self::sockets(view, rects, cables, transform);
+        let cache = view.owner.with("node-paths");
         let paths = ui
             .data(|d| d.get_temp::<Cache>(cache))
             .filter(|(id, _)| *id == key)
             .map(|(_, p)| p)
             .unwrap_or_else(|| {
-                let mut router = paths::Router::new(rects);
-                let mut lanes = paths::Lanes::default();
-                let targets: HashMap<_, _> = pins
-                    .iter()
-                    .flat_map(|pin| pin.targets.iter().map(move |id| (id.as_str(), pin.at)))
-                    .collect();
+                let reuse = samples
+                    .into_iter()
+                    .find(|s| s.key == key)
+                    .map(|s| s.paths)
+                    .unwrap_or_default();
                 let p: Arc<Vec<_>> = Arc::new(
-                    cables
-                        .iter()
-                        .map(|c| {
-                            let (Some(&rect), Some(&at)) =
-                                (rects.get(&c.line.source), targets.get(c.target.as_str()))
-                            else {
-                                return paths::Path::new(Vec::new());
-                            };
-                            let from = outlet(rect, c.mode() == Mode::Output);
-                            router.route(from, at, lanes.next(from, at))
-                        })
+                    Self::routes(rects, cables, &pins, 1, reuse)
+                        .map(|(_, path)| path)
                         .collect(),
                 );
                 ui.data_mut(|d| d.insert_temp(cache, (key, Arc::clone(&p))));
@@ -167,6 +223,40 @@ impl<'a> Board<'a> {
             transform,
             pins,
             paths,
+        }
+    }
+
+    // Only move the displayed centerline during a transition. This never
+    // searches the obstacle grid or evicts the committed hit geometry.
+    pub fn moving<'b>(
+        &self,
+        view: &View<'_>,
+        rects: &'b HashMap<String, Rect>,
+        cables: &[Cable],
+    ) -> Board<'b> {
+        let transform = self.transform;
+        let (_, pins) = Self::sockets(view, rects, cables, transform);
+        let targets: HashMap<_, _> = pins
+            .iter()
+            .flat_map(|pin| pin.targets.iter().map(move |id| (id.as_str(), pin.at)))
+            .collect();
+        let paths = cables
+            .iter()
+            .zip(self.paths.iter())
+            .map(|(c, path)| {
+                let (Some(&rect), Some(&at)) =
+                    (rects.get(&c.line.source), targets.get(c.target.as_str()))
+                else {
+                    return paths::Path::new(Vec::new());
+                };
+                path.follow(outlet(rect, c.mode() == Mode::Output), at)
+            })
+            .collect();
+        Board {
+            rects,
+            transform,
+            pins,
+            paths: Arc::new(paths),
         }
     }
 

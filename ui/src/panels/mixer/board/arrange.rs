@@ -1,7 +1,8 @@
 //! Layout runs only on request. All candidates use world points and project
 //! indices, including one final index for Master. Only the winner is saved.
-use super::{Board, Metrics, ids};
-use egui::{Vec2, vec2};
+use super::{Board, Metrics, Node, Rects, ids};
+use crate::patchbay::nodes::outlet;
+use egui::{Rect, Vec2, vec2};
 use std::collections::HashSet;
 use velto_protocol::{Project, routing::Routing};
 
@@ -18,6 +19,7 @@ struct Wire {
     from: usize,
     to: usize,
     flow: bool,
+    send: bool,
 }
 
 struct Graph {
@@ -64,6 +66,7 @@ impl Graph {
                     from: i,
                     to: j,
                     flow,
+                    send: edge.send.is_some(),
                 });
             }
             depth[i] = depth[parent[i]] + 1;
@@ -140,7 +143,7 @@ impl Board {
         project: &Project,
         internal: &HashSet<String>,
         metrics: Metrics,
-        view: Vec2,
+        mut verify: impl FnMut(&Rects) -> f32,
     ) -> bool {
         let Ok(plan) = project.routing() else {
             return false;
@@ -149,77 +152,119 @@ impl Board {
         let sizes: Vec<_> = ids(project)
             .map(|id| metrics.node_size(self.0[id].folded))
             .collect();
-        let view = (view - Vec2::splat(36.)).max(Vec2::splat(1.));
-        let mut best = None;
-        let mut lowest = f32::INFINITY;
+        let area = sizes.iter().map(|s| s.x * s.y).sum::<f32>();
+        let mut candidates: Vec<(f32, Vec<Vec2>)> = Vec::new();
         let neighbors = graph.neighbor_order();
         for order in [&graph.priority, &neighbors] {
-            // Stacking branches aligns every structural level. Wrapping
-            // whole groups can use a wide screen better. Each strip grid
-            // independently measures its own rows for each candidate.
-            for (width, wrap) in [(1., false), (1., true), (0.6, true), (1.7, true)] {
-                let space = vec2(view.x * width, view.y);
-                let (size, at) = graph.place(&sizes, metrics, space, order, wrap);
-                let score = footprint(size, view) + graph.wire_cost(&at, &sizes, metrics);
-                if score < lowest {
-                    best = Some(at);
-                    lowest = score;
+            // Stacked groups give every structural level a shared column.
+            // The other candidates can wrap whole subtrees independently.
+            for (aspect, wrap) in [(1., false), (1., true), (0.68, true), (1.45, true)] {
+                let (size, at) = graph.place(&sizes, metrics, aspect, order, wrap);
+                if candidates.iter().any(|(_, previous)| *previous == at) {
+                    continue;
                 }
+                let Some((layers, wiring)) = graph.estimate(&at, &sizes, metrics) else {
+                    continue;
+                };
+                let score = 0.35 * footprint(size, area, 1.) + 0.30 * layers + 0.35 * wiring;
+                candidates.push((score, at));
             }
             if neighbors == graph.priority {
                 break;
             }
         }
-        let Some(at) = best else {
+
+        // Reconstruct the exact rectangles that will be read back from the
+        // desktop layout. Even the final round trip matters to narrow lanes.
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut best = None;
+        let mut lowest = f32::INFINITY;
+        for (score, at) in candidates.into_iter().take(2) {
+            let nodes: Vec<_> = ids(project)
+                .zip(at)
+                .map(|(id, point)| Node {
+                    at: (point / metrics.pitch).to_pos2(),
+                    folded: self.0[id].folded,
+                })
+                .collect();
+            let rects = ids(project)
+                .zip(&nodes)
+                .map(|(id, &node)| (id.to_owned(), metrics.bounds(node)))
+                .collect();
+            let cost = score + 0.35 * verify(&rects);
+            if cost < lowest {
+                best = Some(nodes);
+                lowest = cost;
+            }
+        }
+        let Some(nodes) = best else {
             return false;
         };
-        for (id, point) in ids(project).zip(at) {
-            self.0.get_mut(id).unwrap().at = (point / metrics.pitch).to_pos2();
+        for (id, node) in ids(project).zip(nodes) {
+            self.0.get_mut(id).unwrap().at = node.at;
         }
         true
     }
 }
 
-// Compare the occupied spans in screenfuls. Penalize the first overflow
-// and wasted area, while still distinguishing layouts that all fit.
-fn footprint(size: Vec2, view: Vec2) -> f32 {
-    let span = size / view;
-    let longest = span.max_elem();
-    longest + (longest - 1.).max(0.) + 0.4 * (span.x * span.y).sqrt()
+// Every side touches a real card. Score both distortion and unoccupied
+// area, so adding empty columns or padding cannot improve compactness.
+fn footprint(size: Vec2, area: f32, aspect: f32) -> f32 {
+    let distortion = (size.x / (size.y * aspect)).ln().abs();
+    distortion + 0.65 * (size.x * size.y / area).ln()
 }
 
 impl Graph {
-    fn wire_cost(&self, at: &[Vec2], sizes: &[Vec2], metrics: Metrics) -> f32 {
-        let mut cost = 0.;
-        let mut lines = Vec::with_capacity(self.wires.len());
-        for wire in &self.wires {
+    fn estimate(&self, at: &[Vec2], sizes: &[Vec2], metrics: Metrics) -> Option<(f32, f32)> {
+        let mut layers = 0.;
+        let mut travel = 0.;
+        let mut weight = 0_f32;
+        let mut lines = Vec::new();
+        let stride = self.wires.len().div_ceil(64).max(1);
+        let rect = |i: usize| Rect::from_min_size(at[i].to_pos2(), sizes[i]);
+        for (index, wire) in self.wires.iter().enumerate() {
             let (i, j) = (wire.from, wire.to);
-            if wire.flow && at[j].x - at[i].x < metrics.pitch.x - 0.5 {
-                return f32::INFINITY;
+            let delta = (at[j] - at[i]) / metrics.pitch;
+            if wire.flow {
+                if delta.x < 1. - 0.5 / metrics.pitch.x {
+                    return None;
+                }
+                // Prefer columns of buses at the same depth. The leaves
+                // within a grid still have room to wrap in project order.
+                let group = &self.groups[i];
+                if !group.branches.is_empty() || !group.strips.is_empty() {
+                    layers += (delta.x - 1.).clamp(0., 3.);
+                }
             }
-            // Estimate crossings from the order of the endpoints. The
-            // patchbay owns detailed obstacle avoidance and port choice.
-            let a = at[i] + vec2(sizes[i].x, sizes[i].y * 0.5);
-            let b = at[j] + vec2(0., sizes[j].y * 0.5);
+            let a = outlet(rect(i), !wire.send).to_vec2();
+            let y = if j == self.parent.len() {
+                rect(j).center().y
+            } else {
+                outlet(rect(j), true).y
+            };
+            let b = vec2(at[j].x, y);
             let span = (b - a).abs() / metrics.pitch;
-            let weight = if wire.flow { 0.08 } else { 0.35 };
-            cost += weight * (span.x + span.y);
-            if b.x < a.x {
-                cost += 0.4;
+            let w = if wire.flow { 1. } else { 4. };
+            travel += w * ((1. + span.x + span.y).ln() + if b.x < a.x { 0.5 } else { 0. });
+            weight += w;
+            // Vary the offset to avoid sampling only the main outputs
+            // of tracks with identical send banks.
+            if index % stride == (index / stride) % stride {
+                lines.push((a, b));
             }
-            lines.push((a, b));
         }
-        // Sample across the graph on dense boards so distant groups also
-        // contribute. Common endpoints never cross.
-        let stride = lines.len().div_ceil(128).max(1);
+        // Bound both dimensions of the crossing estimate on dense boards.
+        let mut crossings = 0.;
         for (i, &(a, b)) in lines.iter().enumerate() {
-            for &(c, d) in lines[i + 1..].iter().step_by(stride) {
+            for &(c, d) in &lines[i + 1..] {
                 if a != c && b != d && crosses(a, b, c, d) {
-                    cost += 0.7;
+                    crossings += 1.;
                 }
             }
         }
-        cost / self.wires.len().max(1) as f32
+        let crossing_rate = crossings / (crossings + lines.len().max(1) as f32);
+        let wiring = 0.32 * travel / weight.max(1.) + 0.6 * crossing_rate;
+        Some((layers / self.parent.len().max(1) as f32, wiring))
     }
 }
 

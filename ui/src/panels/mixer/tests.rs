@@ -412,7 +412,7 @@ fn auto_layout_respects_routes_and_single_row_preserves_folds() {
         pitch: vec2(226., 398.),
     };
     let arrange = |board: &mut Board, project: &Project| {
-        board.arrange(project, &Default::default(), metrics, vec2(900., 470.))
+        board.arrange(project, &Default::default(), metrics, |_| 0.)
     };
     assert!(arrange(&mut board, project));
     assert!(board.0["other"].at.x < board.0["keys"].at.x);
@@ -504,6 +504,7 @@ fn auto_arrange_keeps_large_boards_readable_until_an_explicit_uniform_fit() {
             ..empty.clone()
         })
         .collect();
+    let project = doc.project.as_ref().unwrap();
     let mut board = Board::default();
     board.sync(project);
     let theme = Theme {
@@ -531,7 +532,17 @@ fn auto_arrange_keeps_large_boards_readable_until_an_explicit_uniform_fit() {
             if let Some(command) = command.take() {
                 zoom::queue(ui.ctx(), "mixer", command);
             }
-            canvas.navigate(ui, &scene, &mut board, tool.take(), scene.snapshot, &theme);
+            let status = Status::default();
+            let mut wiring = nodes::Wiring::new(ui, &doc, &status, false).unwrap();
+            canvas.navigate(
+                ui,
+                &scene,
+                &mut board,
+                tool.take(),
+                scene.snapshot,
+                &theme,
+                &mut wiring,
+            );
         })
         .textures_delta
         .clear();

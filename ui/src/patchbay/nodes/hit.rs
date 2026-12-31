@@ -5,6 +5,9 @@ const RADIUS: f32 = 6.;
 
 pub(super) fn nearest(board: &Board<'_>, cables: &[Cable], at: Pos2) -> Option<usize> {
     let point = board.transform.inverse() * at;
+    if board.rects.values().any(|r| r.contains(point)) {
+        return None;
+    }
     let radius = RADIUS / board.transform.scaling;
     let mut best = radius * radius;
     let mut found = None;
@@ -32,7 +35,16 @@ fn capture_rects(
     mut register: impl FnMut(Rect),
 ) {
     let mut span = Rect::NOTHING;
-    for [a, b] in path.visible(clip) {
+    let mut previous = None;
+    for [a, b] in path
+        .pickable()
+        .filter_map(|[a, b]| paths::clip_segment(a, b, clip))
+    {
+        if previous.is_some_and(|end| end != a) {
+            register(span.expand(RADIUS));
+            span = Rect::NOTHING;
+        }
+        previous = Some(b);
         let a = transform * a;
         let b = transform * b;
         let length = (b - a).abs().min_elem();
@@ -84,6 +96,7 @@ pub(super) fn wires(
             index += 1;
             if response.drag_started_by(PointerButton::Primary)
                 && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+                && ui.ctx().layer_id_at(origin) == Some(ui.layer_id())
                 && let Some(i) = nearest(board, cables, origin)
                 && writable(&cables[i].line)
             {

@@ -235,7 +235,7 @@ fn negotiated_buses_limit_add_and_rewire_and_keep_missing_inlets_visible() {
             &cards,
             &cables(project, None),
             TSTransform::IDENTITY,
-            false,
+            Vec::new(),
         );
         let missing = board
             .pins
@@ -346,6 +346,7 @@ struct Canvas {
     rects: HashMap<String, Rect>,
     animation: Option<HashMap<String, Rect>>,
     enabled: bool,
+    modal: bool,
     transform: TSTransform,
 }
 
@@ -371,6 +372,7 @@ impl Canvas {
             rects: rects(),
             animation: None,
             enabled: true,
+            modal: false,
             transform: TSTransform::IDENTITY,
         };
         canvas.idle(vec![]);
@@ -390,14 +392,18 @@ impl Canvas {
                 if !self.enabled {
                     ui.disable();
                 }
+                if self.modal {
+                    Modal::new(Id::new("block-nodes")).show(ui.ctx(), |ui| ui.label("Confirm"));
+                }
+                let status = Status::default();
+                let wiring = Wiring::new(ui, &self.doc, &status, false).unwrap();
                 if let Some(request) = draw(
                     ui,
-                    &self.doc,
-                    &Status::default(),
-                    false,
+                    wiring,
                     &self.rects,
                     self.animation.as_ref(),
                     self.transform,
+                    |_| None,
                 ) {
                     assert!(command.replace(request).is_none());
                 }

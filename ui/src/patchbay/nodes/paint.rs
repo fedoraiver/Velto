@@ -120,47 +120,60 @@ fn motion(ui: &Ui, id: Id, on: bool) -> f32 {
 }
 
 pub(super) fn scene(
-    ui: &Ui,
+    ui: &mut Ui,
     view: &View<'_>,
     board: &Board<'_>,
     cables: &[Cable],
     hovered: Option<&Line>,
-    pending: Option<&Edit>,
-) {
-    let over = hovered.and_then(|line| cables.iter().position(|c| &c.line == line));
-    let pointer = ui
-        .input(|i| i.pointer.hover_pos())
-        .filter(|p| ui.ctx().layer_id_at(*p) == Some(ui.layer_id()))
-        .map(|p| board.transform.inverse() * p);
-    let node = pointer
-        .filter(|p| ui.clip_rect().contains(*p))
-        .and_then(|p| board.rects.iter().find(|(_, r)| r.contains(p)));
-    let active = if let Some(i) = over {
-        let mut lit = trace(cables, &cables[i].line.source, owner(&cables[i].target));
+    selected: Option<&Line>,
+    cards: impl FnOnce(&mut Ui) -> Option<Value>,
+) -> Option<Value> {
+    let focus = selected
+        .or(hovered)
+        .and_then(|line| cables.iter().position(|c| &c.line == line));
+    let active = if let Some(i) = focus {
+        let mut lit = if selected.is_some() {
+            HashSet::new()
+        } else {
+            trace(cables, &cables[i].line.source, owner(&cables[i].target))
+        };
         lit.insert(i);
         Some(lit)
+    } else if selected.is_none()
+        && available(ui)
+        && !Popup::is_any_open(ui.ctx())
+        && ui.rect_contains_pointer(ui.clip_rect())
+    {
+        ui.input(|i| i.pointer.hover_pos())
+            .map(|p| board.transform.inverse() * p)
+            .and_then(|p| board.rects.iter().find(|(_, r)| r.contains(p)))
+            .map(|(id, _)| trace(cables, id, id))
     } else {
-        node.map(|(id, _)| trace(cables, id, id))
+        None
     };
-    for (index, (c, path)) in cables.iter().zip(board.paths.iter()).enumerate() {
-        let staged = pending.is_some_and(|e| e.line == c.line);
-        let lit = active.as_ref().is_some_and(|set| set.contains(&index)) || staged;
+    // A path changes paint order only. Even when raised it keeps the same
+    // centerline, dash phase, and pickable portions outside the cards.
+    let stroke = |ui: &Ui, index: usize, lit: bool| {
+        let c = &cables[index];
+        let path = &board.paths[index];
         let weight = motion(ui, view.owner.with(("emphasis", &c.line)), lit);
-        let selected = view
+        let current = view
             .status
             .track
             .as_ref()
             .is_some_and(|id| id == &c.line.source || id == owner(&c.target));
-        let alpha = if active.is_some() {
+        let alpha = if lit {
+            1.
+        } else if active.is_some() {
             0.25 + 0.75 * weight
-        } else if selected || staged {
+        } else if current {
             1.
         } else {
             0.82
         };
         let ink = color(ui, c.mode()).gamma_multiply(alpha);
         wire(ui, path, c.mode(), ink, 1.9 + 1.4 * weight);
-        if staged || Some(index) == over {
+        if Some(index) == focus {
             for point in [path.points.first(), path.points.last()]
                 .into_iter()
                 .flatten()
@@ -168,7 +181,32 @@ pub(super) fn scene(
                 ui.painter().circle_stroke(*point, 9., (2., ink));
             }
         }
-    }
+    };
+    world(ui, board.transform, |ui| {
+        for index in 0..cables.len() {
+            if !active.as_ref().is_some_and(|lit| lit.contains(&index)) {
+                stroke(ui, index, false);
+            }
+        }
+    });
+    let command = cards(ui);
+    world(ui, board.transform, |ui| {
+        if let Some(lit) = &active {
+            for index in 0..cables.len() {
+                if Some(index) != focus && lit.contains(&index) {
+                    stroke(ui, index, true);
+                }
+            }
+            if let Some(index) = focus {
+                stroke(ui, index, true);
+            }
+        }
+        sockets(ui, view, board);
+    });
+    command
+}
+
+fn sockets(ui: &Ui, view: &View<'_>, board: &Board<'_>) {
     for pin in &board.pins {
         let mode = pin.mode();
         let available = pin

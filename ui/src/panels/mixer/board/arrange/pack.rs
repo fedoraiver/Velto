@@ -8,7 +8,7 @@ impl Graph {
         &self,
         sizes: &[Vec2],
         metrics: Metrics,
-        view: Vec2,
+        aspect: f32,
         priority: &[usize],
         wrap: bool,
     ) -> (Vec2, Vec<Vec2>) {
@@ -25,10 +25,10 @@ impl Graph {
             // cards are folded. The step into a bus stays uniform so that
             // parallel arms of a split align at their common destination.
             let lanes = (group.cables.saturating_sub(1) as f32).sqrt().min(8.);
-            let gap = gutter + vec2(4., 3.) * lanes;
+            let gap = gutter + vec2(2., 5.) * lanes;
             let sink = vec2(metrics.pitch.x, sizes[i].y);
             let strips: Vec<_> = group.strips.iter().map(|&s| sizes[s]).collect();
-            let grid = pack(&strips, gap, sink, view, true);
+            let grid = pack(&strips, gap, sink, aspect, true);
             let mut blocks = group.branches.clone();
             // The destination's index denotes its own grid in this local
             // list. It never becomes another channel or a routing edge.
@@ -46,7 +46,7 @@ impl Graph {
                 .iter()
                 .map(|&b| if b == i { grid.size } else { boxes[b] })
                 .collect();
-            let inputs = pack(&branches, gap * 1.5, sink, view, wrap);
+            let inputs = pack(&branches, gap, sink, aspect, wrap);
             let height = inputs.size.y.max(sink.y);
             boxes[i] = vec2(inputs.size.x + sink.x, height);
             cards[i] = vec2(inputs.size.x + gutter.x, (height - sink.y) * 0.5);
@@ -84,40 +84,63 @@ fn row_size(row: &[Vec2], gap: f32) -> Vec2 {
     size
 }
 
-fn pack(items: &[Vec2], gap: Vec2, sink: Vec2, view: Vec2, wrap: bool) -> Packing {
+// Divide the remainder across the last rows. This keeps the first row
+// short by at most one card and avoids a lone tail on a large board.
+fn rows(items: &[Vec2], count: usize) -> impl Iterator<Item = &[Vec2]> {
+    let short = items.len() / count;
+    let extra = items.len() % count;
+    let start = move |i: usize| i * short + i.saturating_sub(count - extra);
+    (0..count).map(move |i| &items[start(i)..start(i + 1)])
+}
+
+fn pack(items: &[Vec2], gap: Vec2, sink: Vec2, aspect: f32, wrap: bool) -> Packing {
     if items.is_empty() {
         return Packing {
             size: Vec2::ZERO,
             offsets: Vec::new(),
         };
     }
-    let mut columns = 1;
+    // Solve for an approximate row count using this group's dimensions.
+    // Only measure a fixed neighborhood, even for hundreds of children.
+    let mut area = sink.x * sink.y;
+    let mut padded = 0.;
+    let mut height = 0.;
+    for item in items {
+        area += item.x * item.y;
+        padded += (item.x + gap.x) * (item.y + gap.y);
+        height += item.y + gap.y;
+    }
+    let ideal = ((padded / aspect).sqrt() * items.len() as f32 / height).round() as usize;
+    let limit = items.len();
+    let range = if wrap {
+        ideal.saturating_sub(2).clamp(1, limit)..=(ideal + 2).min(limit)
+    } else {
+        // The guaranteed layered candidate stacks all sibling subtrees
+        // vertically, so their sink cards share the same right edge.
+        limit..=limit
+    };
+    let mut count = limit;
     let mut size = Vec2::ZERO;
     let mut best = f32::INFINITY;
-    let limit = if wrap { items.len() } else { 1 };
-    for count in 1..=limit {
-        // For large groups sample the narrowest width for each row count.
-        if limit > 64 && count > 1 && limit.div_ceil(count) == limit.div_ceil(count - 1) {
-            continue;
-        }
+    for n in range {
         let mut extent = vec2(0., -gap.y);
-        for row in items.chunks(count) {
+        for row in rows(items, n) {
             let row = row_size(row, gap.x);
             extent.x = extent.x.max(row.x);
             extent.y += row.y + gap.y;
         }
-        let score = footprint(vec2(extent.x + sink.x, extent.y.max(sink.y)), view);
+        let total = vec2(extent.x + sink.x, extent.y.max(sink.y));
+        let score = footprint(total, area, aspect);
         if score < best {
-            columns = count;
+            count = n;
             size = extent;
             best = score;
         }
     }
 
-    // Right-align short rows to keep their cables close to the destination.
     let mut offsets = Vec::with_capacity(items.len());
     let mut y = 0.;
-    for row in items.chunks(columns) {
+    for row in rows(items, count) {
         let extent = row_size(row, gap.x);
         let mut x = size.x - extent.x;
         for item in row {

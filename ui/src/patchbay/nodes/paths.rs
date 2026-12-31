@@ -1,6 +1,7 @@
 //! Cubic cables in world points. Keep one flattened centerline for clipping,
 //! styling and picking, independent of the camera and the dash pattern.
 mod guide;
+mod visibility;
 
 use super::*;
 use guide::Guide;
@@ -9,6 +10,8 @@ use guide::Guide;
 pub(super) struct Path {
     pub points: Vec<Pos2>,
     pub bounds: Rect,
+    pub exposure: visibility::Exposure,
+    exposed: Option<Vec<[Pos2; 2]>>,
 }
 
 impl Path {
@@ -18,23 +21,58 @@ impl Path {
         for &point in &points {
             bounds.extend_with(point);
         }
-        Self { points, bounds }
+        Self {
+            points,
+            bounds,
+            exposure: visibility::Exposure::default(),
+            exposed: None,
+        }
     }
 
-    fn clear(&self, cards: &[Rect]) -> bool {
-        cards.iter().all(|&card| {
-            let card = card.shrink(0.01);
-            !card.intersects(self.bounds)
-                || self
+    fn blocked(&self, cards: &[Rect]) -> bool {
+        cards.iter().any(|rect| {
+            let inside = rect.shrink(0.01);
+            self.bounds.intersects(inside)
+                && self
                     .points
                     .windows(2)
-                    .all(|p| clip_segment(p[0], p[1], card).is_none())
+                    .any(|p| clip_segment(p[0], p[1], inside).is_some())
         })
     }
 
-    pub fn distance_sq(&self, point: Pos2) -> f32 {
-        self.points
+    pub fn follow(&self, from: Pos2, to: Pos2) -> Self {
+        let Some((&a, &b)) = self.points.first().zip(self.points.last()) else {
+            return attached(from, to);
+        };
+        if self.points.len() <= 2 || self.exposure.length <= 0. {
+            return attached(from, to);
+        }
+        let mut points = Vec::with_capacity(self.points.len());
+        points.push(from);
+        let mut distance = 0.;
+        for pair in self.points[..self.points.len() - 1].windows(2) {
+            distance += pair[0].distance(pair[1]);
+            let t = distance / self.exposure.length;
+            points.push(pair[1] + (from - a) * (1. - t) + (to - b) * t);
+        }
+        points.push(to);
+        Self::new(points)
+    }
+
+    pub fn pickable(&self) -> impl Iterator<Item = [Pos2; 2]> + '_ {
+        let points = if self.exposed.is_none() {
+            self.points.as_slice()
+        } else {
+            &[]
+        };
+        points
             .windows(2)
+            .map(|p| [p[0], p[1]])
+            .chain(self.exposed.iter().flatten().copied())
+    }
+
+    pub fn distance_sq(&self, point: Pos2) -> f32 {
+        self.pickable()
             .map(|p| {
                 let d = p[1] - p[0];
                 let t = ((point - p[0]).dot(d) / d.length_sq()).clamp(0., 1.);
@@ -52,7 +90,7 @@ impl Path {
 
 // Clamping both coordinates independently changes the slope of a diagonal.
 // Clip the parameter interval before generating any dots, dashes or hit areas.
-fn clip_segment(a: Pos2, b: Pos2, clip: Rect) -> Option<[Pos2; 2]> {
+pub(super) fn clip_segment(a: Pos2, b: Pos2, clip: Rect) -> Option<[Pos2; 2]> {
     if !Rect::from_two_pos(a, b).intersects(clip) {
         return None;
     }
@@ -119,7 +157,7 @@ fn smooth(guide: &[Pos2], limit: f32) -> Path {
     for (i, corner) in guide.windows(3).enumerate() {
         let [a, turn, b] = [corner[0], corner[1], corner[2]];
         let reach = |p: Pos2, end: bool| {
-            let fraction: f32 = if end { 1. } else { 0.5 };
+            let fraction: f32 = if end { 0.4 } else { 0.5 };
             turn.lerp(p, fraction.min(limit / turn.distance(p)))
         };
         let start = reach(a, i == 0);
@@ -178,43 +216,82 @@ impl Router {
     }
 
     pub fn route(&mut self, from: Pos2, to: Pos2, lane: Lane) -> Path {
-        // While dragging over a card or moving overlapping cards there
-        // may be no legal exit. Avoid searching every clearance for it.
+        // A free pointer can be inside a card. There is no unobstructed
+        // endpoint to search for until it snaps to a socket.
         if self.cards.iter().any(|r| {
             let inside = r.shrink(0.01);
             inside.contains(from) || inside.contains(to)
         }) {
-            return attached(from, to);
+            return attached(from, to).measure(&self.cards);
         }
+
+        let mut best = None;
+        // A direct cubic on a long row can cross hundreds of cards.
+        // Postpone detailed clipping until it could actually be chosen.
+        let mut fallback = None;
         if to.x > from.x {
             let path = direct(from, to, lane.parallel);
-            if path.clear(&self.cards) {
-                return path;
+            if path.blocked(&self.cards) {
+                fallback = Some(path);
+            } else {
+                let path = path.measure(&[]);
+                if path.clear() {
+                    return path;
+                }
+                best = Some(path);
             }
         }
-        // Start with odd clearances so halving in a tight passage never
-        // reproduces another parallel cable's clearance. Share each grid.
-        let mut gap = 7. + 8. * (lane.first + lane.parallel) as f32;
+        let mut consider = |path: Path| {
+            let path = path.measure(&self.cards);
+            if path.clear() {
+                return Some(path);
+            }
+            if best.as_ref().is_none_or(|p| path.cost() < p.cost()) {
+                best = Some(path);
+            }
+            None
+        };
+        // Reserve a horizontal lead at each socket, then fan out into
+        // separate lanes. Halving odd clearances keeps parallel lanes apart.
+        let mut gap = 13. + 2. * lane.first as f32 + 8. * lane.parallel as f32;
+        let mut searches = 2;
         while gap >= 0.5 {
             let guide = self
                 .guides
                 .entry(gap.to_bits())
                 .or_insert_with(|| Guide::new(&self.cards, gap));
-            if let Some(bends) = guide.route(from, to) {
-                // Keep corners local even if a row spans thousands of points.
-                let path = smooth(&bends, 72.);
-                if path.clear(&self.cards) {
-                    return path;
-                }
-                // A wide inside bend can cut the corner of a third card.
-                let tight = smooth(&bends, gap * 2.);
-                if tight.clear(&self.cards) {
-                    return tight;
-                }
+            if let Some(bends) = guide.route(from, to, &mut searches)
+                && let Some(path) =
+                    consider(smooth(&bends, 72.)).or_else(|| consider(smooth(&bends, gap * 1.5)))
+            {
+                return path;
             }
             gap *= 0.5;
         }
-        attached(from, to)
+        // A bounded search can run out of intersections on an irregular
+        // manual board. Compare both outside lanes before accepting a
+        // hidden run. Favor a shallow corner over cutting through a card.
+        let lead = vec2(13. + 2. * lane.first as f32, 0.);
+        let a = from + lead;
+        let b = to - lead;
+        let bounds = self
+            .cards
+            .iter()
+            .fold(Rect::from_two_pos(a, b), |r, &card| r.union(card));
+        for y in [bounds.top() - lead.x, bounds.bottom() + lead.x] {
+            let turns = [from, a, pos2(a.x, y), pos2(b.x, y), b, to];
+            if a.x != b.x
+                && let Some(path) = consider(smooth(&turns, 18.))
+            {
+                return path;
+            }
+        }
+        if let Some(path) = fallback
+            && let Some(clear) = consider(path)
+        {
+            return clear;
+        }
+        best.unwrap_or_else(|| attached(from, to).measure(&self.cards))
     }
 }
 

@@ -15,6 +15,7 @@ use edits::{Cable, Change, Edit, Line, Locks, Outlet, cables, owner};
 use egui::*;
 use emath::TSTransform;
 use menu::Menu;
+pub(crate) use ports::outlet;
 use ports::{Board, Pin};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -28,29 +29,65 @@ struct Drag {
     choices: HashSet<String>,
 }
 
+pub(crate) struct Wiring<'a> {
+    view: View<'a>,
+    locks: Locks,
+    key: Id,
+    pending: Option<Edit>,
+    lines: Vec<Cable>,
+    samples: Vec<ports::Sample>,
+}
+
+impl<'a> Wiring<'a> {
+    pub fn new(ui: &Ui, doc: &'a Document, status: &'a Status, zh: bool) -> Option<Self> {
+        let project = doc.project.as_ref()?;
+        let ctx = ui.ctx();
+        let mut view = View::new(ui, doc, status, zh, Surface::Mixer);
+        if view.mode != Some(Mode::Sidechain) {
+            view.load_inputs(ctx);
+        }
+        let locks = Locks(mixer::managed(ctx, doc));
+        let key = Id::new(("node-preview", &doc.file, &project.id, doc.revision));
+        let pending = preview::get::<Edit>(ctx, key);
+        let lines = cables(project, pending.as_ref());
+        Some(Self {
+            view,
+            locks,
+            key,
+            pending,
+            lines,
+            samples: Vec::new(),
+        })
+    }
+
+    pub fn verify(&mut self, rects: &HashMap<String, Rect>) -> f32 {
+        let (score, sample) = Board::sample(&self.view, rects, &self.lines);
+        self.samples.push(sample);
+        score
+    }
+}
+
 pub(crate) fn draw(
     ui: &mut Ui,
-    doc: &Document,
-    status: &Status,
-    zh: bool,
+    wiring: Wiring<'_>,
     rects: &HashMap<String, Rect>,
     animation: Option<&HashMap<String, Rect>>,
     transform: TSTransform,
+    cards: impl FnOnce(&mut Ui) -> Option<Value>,
 ) -> Option<Value> {
+    let Wiring {
+        mut view,
+        locks,
+        key,
+        mut pending,
+        mut lines,
+        samples,
+    } = wiring;
+    let doc = view.doc;
     let project = doc.project.as_ref()?;
     let ctx = ui.ctx();
-    let mut view = View::new(ui, doc, status, zh, Surface::Mixer);
-    if view.mode != Some(Mode::Sidechain) {
-        view.load_inputs(ctx);
-    }
-    let locks = Locks(mixer::managed(ctx, doc));
-    // A capture belongs to its surface. Once sent, the preview follows
-    // the document through zoom, panel reparenting and docking changes.
-    let key = Id::new(("node-preview", &doc.file, &project.id, doc.revision));
-    let mut pending = preview::get::<Edit>(ctx, key);
-    view.writable &= pending.is_none() && !locks.0.invalid && !ui.input(widgets::pointer_cancelled);
-    let mut lines = cables(project, pending.as_ref());
-    let mut board = Board::new(ui, &view, rects, &lines, transform, false);
+    view.writable &= available(ui) && pending.is_none() && !locks.0.invalid;
+    let mut board = Board::new(ui, &view, rects, &lines, transform, samples);
     let hovered = interact(ui, &view, &locks, &board, &lines);
     let released = ui.input(|i| i.pointer.primary_released());
     let drag = DragAndDrop::payload::<Drag>(ctx)
@@ -79,13 +116,13 @@ pub(crate) fn draw(
     });
     let edit = if let Some(d) = drag.as_deref() {
         if !released {
-            let moving = animation.map(|r| Board::new(ui, &view, r, &lines, transform, true));
+            let moving = animation.map(|r| board.moving(&view, r, &lines));
             let shown = moving.as_ref().unwrap_or(&board);
+            let edit = paint::scene(ui, &view, shown, &lines, None, Some(&d.line), cards);
             paint::world(ui, transform, |ui| {
-                paint::scene(ui, &view, shown, &lines, None, None);
                 paint::drag(ui, &view, shown, &lines, d, pin);
             });
-            return None;
+            return edit;
         }
         DragAndDrop::clear_payload(ctx);
         pin.and_then(|p| drop_on(ui, &view, d, p, transform))
@@ -113,27 +150,16 @@ pub(crate) fn draw(
     }
     // Reorder transitions affect only painting. Hit tests and the final
     // receipt always use the committed endpoints.
-    if animation.is_some() || request.is_some() {
-        board = Board::new(
-            ui,
-            &view,
-            animation.unwrap_or(rects),
-            &lines,
-            transform,
-            animation.is_some(),
-        );
+    if request.is_some() {
+        board = Board::new(ui, &view, rects, &lines, transform, Vec::new());
     }
-    paint::world(ui, transform, |ui| {
-        paint::scene(
-            ui,
-            &view,
-            &board,
-            &lines,
-            hovered.as_ref(),
-            pending.as_ref(),
-        );
-    });
-    request
+    if let Some(moving) = animation {
+        board = board.moving(&view, moving, &lines);
+    }
+    let selection = menu::selected(ui, &view);
+    let selected = pending.as_ref().map(|e| &e.line).or(selection.as_ref());
+    let command = paint::scene(ui, &view, &board, &lines, hovered.as_ref(), selected, cards);
+    request.or(command)
 }
 
 fn drop_on(
@@ -185,6 +211,12 @@ fn pickup(ui: &Ui, view: &View<'_>, locks: &Locks, line: &Line, response: &Respo
     }
 }
 
+fn available(ui: &Ui) -> bool {
+    ui.is_enabled()
+        && !ui.input(widgets::pointer_cancelled)
+        && ui.ctx().memory(|m| m.top_modal_layer().is_none())
+}
+
 fn interact(
     ui: &Ui,
     view: &View<'_>,
@@ -192,8 +224,23 @@ fn interact(
     board: &Board<'_>,
     cables: &[Cable],
 ) -> Option<Line> {
+    if !available(ui) || Popup::is_any_open(ui.ctx()) {
+        return None;
+    }
     let transform = board.transform;
     let hovered = hit::wires(ui, view, locks, board, cables);
+    // Let card surfaces cover wire capture rectangles before registering
+    // their sockets. Controls and titles are registered last by the Mixer.
+    for (id, &rect) in board.rects {
+        let rect = transform * rect;
+        if ui.is_rect_visible(rect) {
+            ui.interact(
+                rect,
+                view.snapshot.with(("surface", id)),
+                Sense::click_and_drag(),
+            );
+        }
+    }
     for pin in &board.pins {
         if pin.enabled && ui.clip_rect().contains(transform * pin.at) {
             let hit = transform * Rect::from_center_size(pin.at, Vec2::splat(16.));

@@ -119,3 +119,121 @@ fn hundred_channels_remain_editable_after_arrange_and_fit_is_explicit() {
     assert_eq!(h.board(), original);
     assert_eq!(serde_json::to_value(&h.doc).unwrap(), document);
 }
+
+fn synthetic_board(size: Vec2, inputs: usize, buses: usize, sends: usize, folded: bool) -> Harness {
+    use velto_protocol::routing::{SendRoute, Tap};
+
+    let mut h = Harness::new(size);
+    h.theme.interface_animations = false;
+    h.theme.strip = 120.;
+    let project = h.doc.project.as_mut().unwrap();
+    let template = project.tracks[1].clone();
+    let id = |i: usize| format!("channel_{i}");
+    project.tracks = (0..inputs + buses)
+        .map(|i| {
+            let mut t = Track {
+                id: id(i),
+                name: format!("Channel {i}"),
+                ..template.clone()
+            };
+            if buses > 0 && i < inputs {
+                t.output = Some(id(inputs + i % buses));
+                for j in 0..sends {
+                    let bus = id(inputs + (i + j + 1) % buses);
+                    t.sends.push(SendRoute {
+                        id: format!("send_{j}"),
+                        tap: Tap::Post,
+                        target: if j % 3 == 0 {
+                            format!("{bus}:key")
+                        } else {
+                            bus
+                        },
+                        gain_db: -6.,
+                    });
+                }
+            } else if i >= inputs {
+                if sends > 0 {
+                    t.inserts.push(Insert {
+                        id: "key".into(),
+                        latency_frames: 0,
+                        device: None,
+                    });
+                }
+                if i < inputs + buses / 2 {
+                    t.output = Some(id(i + buses / 2));
+                }
+            }
+            t
+        })
+        .collect();
+    let board = h.layouts.get_mut().entry(project.id.clone()).or_default();
+    board.sync(project);
+    if folded {
+        for i in 0..inputs {
+            board.0.get_mut(&id(i)).unwrap().folded = i % 4 != 0;
+        }
+    }
+    h
+}
+
+#[test]
+fn auto_arrange_uses_the_same_world_positions_in_wide_and_tall_views() {
+    for (count, buses) in [(5, 0), (24, 4)] {
+        let run = |size| {
+            let h = synthetic_board(size, count, buses, 0, false);
+            let row = h.board();
+            assert_eq!(h.click(h.label("Auto arrange")), None);
+            let arranged = h.board();
+            assert!(arranged.0.values().any(|node| node.at.y > 0.));
+            assert_eq!(h.click(h.label("Fit all")), None);
+            assert_eq!(h.board(), arranged);
+            assert_eq!(h.click(h.label("Single row")), None);
+            assert_eq!(h.board(), row);
+            arranged
+        };
+        assert_eq!(run(vec2(2600., 480.)), run(vec2(1220., 1800.)));
+    }
+}
+
+// Time through the first completed release frame, including cable geometry,
+// controls and painting. The press and release are consecutive synthetic
+// events with no wait or animation. No wall-clock limit is portable across CI.
+#[test]
+fn auto_arrange_click_to_first_layout_ms() {
+    use std::time::Instant;
+
+    for (name, inputs, buses, sends, folded) in [
+        ("five-direct", 5, 0, 0, false),
+        ("dozens", 36, 0, 0, false),
+        ("hundreds", 128, 0, 0, false),
+        ("nested-buses", 72, 6, 0, false),
+        ("dense-sends-and-keys", 48, 8, 7, false),
+        ("mixed-folds", 96, 6, 0, true),
+    ] {
+        let h = synthetic_board(vec2(1440., 800.), inputs, buses, sends, folded);
+        let at = h.label("Auto arrange");
+        let original = h.board();
+        let document = serde_json::to_value(&h.doc).unwrap();
+        let pressed = Instant::now();
+        h.button(at, PointerButton::Primary, true);
+        let clicked = Instant::now();
+        h.button(at, PointerButton::Primary, false);
+        let first_frame = Instant::now();
+        let arranged = h.board();
+        assert_ne!(arranged, original, "{name}");
+        assert!(arranged.0.values().any(|node| node.at.y > 0.));
+        for (id, node) in &arranged.0 {
+            assert_eq!(node.folded, original.0[id].folded);
+        }
+        assert_eq!(h.frame(vec![]).1, None);
+        assert_eq!(arranged, h.board());
+        assert_eq!(serde_json::to_value(&h.doc).unwrap(), document);
+        eprintln!(
+            "{name} tracks={} sends={} click_to_first_layout_ms={:.3} press_to_frame_ms={:.3}",
+            inputs + buses,
+            inputs * sends,
+            (first_frame - clicked).as_secs_f64() * 1_000.,
+            (first_frame - pressed).as_secs_f64() * 1_000.,
+        );
+    }
+}

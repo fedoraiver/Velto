@@ -6,6 +6,7 @@ use super::{
     viewport::Camera,
 };
 use crate::{
+    patchbay::nodes::Wiring,
     theme::{Theme, Transition},
     widgets::pointer_cancelled,
 };
@@ -161,7 +162,14 @@ impl Canvas {
         });
     }
 
-    fn layout(&mut self, ui: &Ui, scene: &Scene<'_>, board: &mut Board, tool: Tool) {
+    fn layout(
+        &mut self,
+        ui: &Ui,
+        scene: &Scene<'_>,
+        board: &mut Board,
+        tool: Tool,
+        wiring: &mut Wiring<'_>,
+    ) {
         self.drag = None;
         let old = self.camera;
         let from = scene.animate.then(|| scene.rects(board));
@@ -171,12 +179,9 @@ impl Canvas {
                 self.camera = Camera::default();
             }
             Tool::Arrange => {
-                if !board.arrange(
-                    scene.project,
-                    scene.internal,
-                    scene.metrics,
-                    scene.view.size(),
-                ) {
+                if !board.arrange(scene.project, scene.internal, scene.metrics, |rects| {
+                    wiring.verify(rects)
+                }) {
                     return;
                 }
                 self.camera = scene.arranged_camera(board, &self.selected);
@@ -204,12 +209,13 @@ impl Canvas {
         tool: Option<Tool>,
         id: Id,
         theme: &Theme,
+        wiring: &mut Wiring<'_>,
     ) -> bool {
         if !scene.animate || ui.input(|i| i.pointer.any_pressed()) {
             self.motion = None;
         }
         if let Some(tool) = tool {
-            self.layout(ui, scene, board, tool);
+            self.layout(ui, scene, board, tool, wiring);
         }
         let mut all = Rect::NOTHING;
         let mut selected = Rect::NOTHING;

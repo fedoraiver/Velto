@@ -5,6 +5,7 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 pub(super) struct Guide {
     blocks: Vec<Rect>,
     gap: f32,
+    axes: Option<[Vec<f32>; 2]>,
     blocked: HashMap<(usize, u32), Vec<(f32, f32)>>,
 }
 
@@ -15,6 +16,7 @@ impl Guide {
         Self {
             blocks,
             gap,
+            axes: None,
             blocked: HashMap::new(),
         }
     }
@@ -29,14 +31,25 @@ impl Guide {
         })
     }
 
-    pub fn route(&mut self, from: Pos2, to: Pos2) -> Option<Vec<Pos2>> {
+    pub fn route(&mut self, from: Pos2, to: Pos2, searches: &mut usize) -> Option<Vec<Pos2>> {
         let a = from + vec2(self.gap, 0.);
         let b = to - vec2(self.gap, 0.);
         if !self.clear(a, a) || !self.clear(b, b) {
             return None;
         }
         let mut points = vec![from];
-        points.extend(self.corridor(a, b).or_else(|| self.detour(a, b))?);
+        let corridor = self.corridor(a, b).or_else(|| {
+            let mut reverse = self.corridor(b, a)?;
+            reverse.reverse();
+            Some(reverse)
+        });
+        points.extend(corridor.or_else(|| {
+            if *searches == 0 {
+                return None;
+            }
+            *searches -= 1;
+            self.detour(a, b)
+        })?);
         points.push(to);
         points.dedup();
         Some(points)
@@ -76,7 +89,9 @@ impl Guide {
     // In a long row (including hundreds of outputs to Master), find a
     // common free height in a single sweep instead of searching the grid.
     fn corridor(&self, a: Pos2, b: Pos2) -> Option<Vec<Pos2>> {
-        let mid = (a.y + b.y) * 0.5;
+        // The departure row usually has a clear lane all the way to the
+        // edge of a bus group. Avoid jumping across intermediate rows.
+        let mid = a.y;
         let mut above = mid;
         let mut below = mid;
         let mut top = f32::NEG_INFINITY;
@@ -95,7 +110,8 @@ impl Guide {
             }
         }
         let mut heights = [above, below];
-        if mid - above > below - mid {
+        let travel = |y: f32| (a.y - y).abs() + (b.y - y).abs();
+        if travel(above) > travel(below) {
             heights.reverse();
         }
         for y in heights {
@@ -112,21 +128,29 @@ impl Guide {
     // Store only visited intersections. A turn costs a little extra to avoid
     // staircases across a row of slightly misaligned cards.
     fn detour(&mut self, a: Pos2, b: Pos2) -> Option<Vec<Pos2>> {
-        let axis = |x: bool| {
-            let mut values = if x { vec![a.x, b.x] } else { vec![a.y, b.y] };
-            for r in &self.blocks {
-                values.extend(if x {
-                    [r.left(), r.right()]
-                } else {
-                    [r.top(), r.bottom()]
-                });
+        // All cables at this clearance share the same sorted boundaries.
+        // Only the two socket coordinates vary from one search to the next.
+        let axes = self.axes.get_or_insert_with(|| {
+            [0_usize, 1].map(|i| {
+                let mut values: Vec<_> = self
+                    .blocks
+                    .iter()
+                    .flat_map(|r| [r.min[i], r.max[i]])
+                    .collect();
+                values.sort_unstable_by(f32::total_cmp);
+                values.dedup();
+                values
+            })
+        });
+        let [xs, ys] = [0_usize, 1].map(|i| {
+            let mut values = axes[i].clone();
+            for value in [a[i], b[i]] {
+                if let Err(index) = values.binary_search_by(|x| x.total_cmp(&value)) {
+                    values.insert(index, value);
+                }
             }
-            values.sort_by(f32::total_cmp);
-            values.dedup();
             values
-        };
-        let xs = axis(true);
-        let ys = axis(false);
+        });
         let origin = (
             xs.iter().position(|&x| x == a.x)?,
             ys.iter().position(|&y| y == a.y)?,
@@ -138,6 +162,11 @@ impl Guide {
         while let Some(Reverse((_, _, here @ (x, y)))) = queue.pop() {
             if !closed.insert(here) {
                 continue;
+            }
+            // Irregular manual layouts can have a quadratic grid. Bound
+            // the explored portion before trying a narrower clearance.
+            if closed.len() > 256 {
+                return None;
             }
             let start = point(here);
             if start == b {
