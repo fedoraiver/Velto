@@ -67,6 +67,25 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 In the **Code** layout, open **Source → Raw source**. Edit `tempo` and choose **Save project** to apply the draft to the working copy. Check `result.document.project.tempo` in a fresh `get`, then choose **File → Save** or send `save_package` with the latest revision. `result.document.file` identifies the binary package. Never save plain text to that path.
 
+## Connect directly on macOS with Apple Silicon
+
+Use the Xcode command line tools, Git on `PATH` and a recent stable Rust toolchain. Check that `rustc -vV` reports `aarch64-apple-darwin` as the host. From the repository root, build the engine and GUI together. This example uses the default Cargo output directory and a temporary project copy, settings file and home directory.
+
+```sh
+cargo build --locked -p velto-engine -p velto-ui --bins &&
+demo=$(mktemp -d) && demo=$(cd "$demo" && pwd -P) &&
+cp assets/templates/Sketch.veltopack "$demo/Sketch.veltopack" &&
+HOME="$demo" target/debug/velto-engine "$demo/Sketch.veltopack" --settings "$demo/settings.json" --port 47351
+```
+
+Wait for the engine to print its loopback address. In a second terminal at the repository root, connect to that port. If the engine cannot bind, choose an unused port in both commands. The Windows start page and Manager are outside this workflow.
+
+```sh
+target/debug/velto-gui --port 47351
+```
+
+Choose **File → Save** before closing the GUI and stopping the engine. Saving changes records Git history in `$HOME/Library/Application Support/Velto/Versions`. The engine checks that the home directory and each directory below it on this path belong to the current user and disallow group and other writes. It refuses symbolic links. The example keeps history under `$demo`. To reopen the copy with its history, use the same directory and repeat just the engine and GUI commands. The `--settings` option selects preferences independently of history.
+
 ## Workspaces in managed sessions
 
 Choose `workspace` on each `bind_session` call in a [managed session](collaboration.md). Owners and Editors who can edit directly default to `"shared"` and can opt into `"independent"`. Contributors, Reviewers and Viewers stay isolated. A display name grants no access. In a direct fixed-port session, all clients share a working copy, selection and undo history.

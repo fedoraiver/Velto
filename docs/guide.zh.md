@@ -67,6 +67,25 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 在**源码**布局中打开**工程源码 → 原始源码**，编辑 `tempo`，点击**保存到工程**将草稿应用到工作副本。重新调用 `get` 核对 `result.document.project.tempo`，再选择**文件 → 保存**，或用最新修订号调用 `save_package`。`result.document.file` 指向二进制工程包，切勿向该路径写入纯文本。
 
+## 在 Apple Silicon Mac 上直连引擎
+
+准备好 Xcode 命令行工具、可通过 `PATH` 找到的 Git 和近期稳定版 Rust 工具链。运行 `rustc -vV`，确认主机目标为 `aarch64-apple-darwin`。在仓库根目录一起构建引擎和 GUI。示例使用 Cargo 默认输出目录，工程副本、设置文件和主目录均为临时创建。
+
+```sh
+cargo build --locked -p velto-engine -p velto-ui --bins &&
+demo=$(mktemp -d) && demo=$(cd "$demo" && pwd -P) &&
+cp assets/templates/Sketch.veltopack "$demo/Sketch.veltopack" &&
+HOME="$demo" target/debug/velto-engine "$demo/Sketch.veltopack" --settings "$demo/settings.json" --port 47351
+```
+
+等引擎打印出本机回环地址后，在另一个终端进入仓库根目录，连接同一端口。如果引擎无法绑定端口，请将两条命令中的端口改为同一个空闲端口。此流程无需 Windows 启动页和管理器。
+
+```sh
+target/debug/velto-gui --port 47351
+```
+
+关闭 GUI 和停止引擎前，请先选择**文件 → 保存**。保存改动时，引擎会将本机 Git 历史写入 `$HOME/Library/Application Support/Velto/Versions`。引擎会检查主目录及其下这条路径中的各级目录是否都归当前用户所有，且组用户和其他用户都没有写权限。路径中不能有符号链接。示例中的历史保存在 `$demo` 下。若要在重开工程副本时保留历史，请沿用同一目录，只重新运行引擎和 GUI 命令。`--settings` 只指定偏好设置文件，历史位置与它无关。
+
 ## 受管会话中的工作区
 
 在[受管会话](collaboration.zh.md)中，每次调用 `bind_session` 时都可以选择 `workspace`。可直接编辑的所有者和编辑者默认使用 `"shared"`，也可以选择 `"independent"`。贡献者、审核者和查看者各自隔离。显示名称不授予任何权限。使用固定端口直连时，所有客户端共用一份工作副本、选区和撤销历史。
