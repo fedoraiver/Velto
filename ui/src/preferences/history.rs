@@ -174,11 +174,12 @@ impl Editor {
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 100.).max(80.);
                 widgets::path_field(ui, &mut self.directory, t("Absolute folder path"), width);
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 if ui.button(t("Browse")).clicked()
                     && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                    && let Some(path) = folder.to_str()
                 {
-                    self.directory = folder.to_string_lossy().into_owned();
+                    self.directory = path.to_owned();
                 }
             });
         }

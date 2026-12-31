@@ -14,19 +14,46 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use velto_protocol::{Document, Project, Status, media::Source};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", test))]
+fn picked_media_path(project: &str, file: &std::path::Path) -> Option<String> {
+    use std::path::Path;
+
+    #[cfg(windows)]
+    let project = match Path::new(project).components().next() {
+        Some(std::path::Component::Prefix(prefix))
+            if matches!(prefix.kind(), std::path::Prefix::VerbatimDisk(_)) =>
+        {
+            &project[4..]
+        }
+        _ => project,
+    };
+    let path = Path::new(project)
+        .parent()
+        .and_then(|base| file.strip_prefix(base).ok())
+        // A relative Media/ path names a package member, never a picked external file.
+        .filter(|relative| {
+            !relative
+                .iter()
+                .next()
+                .is_some_and(|s| s.eq_ignore_ascii_case("Media"))
+        })
+        .unwrap_or(file)
+        .to_str()?;
+    if cfg!(windows) {
+        Some(path.replace('\\', "/"))
+    } else {
+        // The engine treats backslashes as separators on every platform.
+        (!path.contains('\\')).then(|| path.to_owned())
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 fn browse(ui: &mut Ui, doc: &Document, path: &mut String, zh: bool) {
     if ui.small_button(tr(zh, "Browse…")).clicked()
         && let Some(file) = rfd::FileDialog::new().pick_file()
+        && let Some(picked) = picked_media_path(&doc.file, &file)
     {
-        let project = std::path::Path::new(doc.file.strip_prefix(r"\\?\").unwrap_or(&doc.file));
-        let relative = project
-            .parent()
-            .and_then(|base| file.strip_prefix(base).ok());
-        *path = relative
-            .unwrap_or(&file)
-            .to_string_lossy()
-            .replace('\\', "/");
+        *path = picked;
     }
 }
 
@@ -204,7 +231,7 @@ impl Browser {
                 });
             }
             ui.horizontal_wrapped(|ui| {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 browse(ui, doc, &mut self.path, zh);
                 if !p.media.is_empty() && ui.small_button(text("Check files")).clicked() {
                     request = Some(json!({"op":"check_media","revision":doc.revision}));
