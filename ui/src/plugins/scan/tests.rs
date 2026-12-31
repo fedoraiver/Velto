@@ -169,7 +169,12 @@ fn revalidation_keeps_historical_reasons_separate_from_current_channel_limits() 
         assert!(channels(entry.scan, false).ends_with(&format!("{inputs} / {outputs}")));
         assert!(problem(&entry) && !pending(&entry) && !timed_out(&entry));
     }
-    let current = "VST2 supports 0 to 16 input channels and 1 to 34 output channels.";
+    let legacy = "VST2 supports 0 to 16 input channels and 1 to 34 output channels.";
+    entry.error = Some(legacy.into());
+    assert_eq!(action(&entry), "Revalidate");
+    assert!(reason(&entry, legacy, false).contains("old VST2 limits"));
+    let current =
+        "VST2 requires a nonnegative input channel count and at least one output channel.";
     entry.error = Some(current.into());
     entry.scan = Some(
         serde_json::from_value(json!({

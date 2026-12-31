@@ -58,8 +58,8 @@ impl Processor {
     pub(in super::super) fn process(&mut self, packet: &mut Packet) -> bool {
         match self {
             Self::Vst2(p) => p.process(packet),
-            Self::Vst3(p) => p.process(&mut packet.block),
-            Self::Clap(p) => p.process(&mut packet.block),
+            Self::Vst3(p) => p.process(packet),
+            Self::Clap(p) => p.process(packet),
         }
     }
 
@@ -166,6 +166,7 @@ impl Rack {
                             stage,
                             offline,
                             state.as_ref(),
+                            device.buses.clone(),
                         )
                         .map_err(|e| format!("{}: {e}", device.instance))?,
                     )
@@ -206,9 +207,9 @@ impl Rack {
             .collect()
     }
 
-    pub(in super::super) fn processors(&self) -> Vec<Processor> {
+    pub(in super::super) fn processors(&mut self) -> Vec<Processor> {
         self.instances
-            .iter()
+            .iter_mut()
             .map(|i| match i {
                 Instance::Vst2(v) => Processor::Vst2(v.processor()),
                 Instance::Vst3(v) => Processor::Vst3(v.processor()),

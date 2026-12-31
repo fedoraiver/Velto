@@ -154,7 +154,7 @@ def check_rejections(path, cli, mcp, shared, stale_revision):
     invalid_parts = [
         [low, high],  # Missing the owner on output 1.
         [main, dict(low, output=0), high],
-        [main, low, dict(high, output=17)],
+        [main, low, dict(high, output=0)],
         [main, low, dict(high, output=low["output"])],
         [main, low, dict(high, midi_channel=low["midi_channel"])],
         [main, low, dict(high, midi_channel=17)],
@@ -183,7 +183,7 @@ def check_rejections(path, cli, mcp, shared, stale_revision):
     lead, = (track for track in preview["project"]["tracks"] if track["id"] == "lead")
     assert lead["pan"] == 0.5, lead
     assert read_project(path, cli) == shared
-    edits = [*prefix, dict(op=op, instance=INSTANCE, parts=[main, low, dict(high, output=17)])]
+    edits = [*prefix, dict(op=op, instance=INSTANCE, parts=[main, low, dict(high, output=0)])]
     for call, batch in ((cli, "preview_transaction"), (mcp, "transaction")):
         rejected = call(batch, success=False, revision=revision, edits=edits)
         assert rejected["code"] == "invalid", rejected
@@ -258,9 +258,10 @@ def verify_example(root):
         assert not cli("list_plugin_hosts")["hosts"]
         hosts = mcp("list_capabilities")["plugin_hosts"]
         vst3 = hosts["formats"]["vst3"]
-        assert (vst3["auxiliary_inputs"], vst3["auxiliary_outputs"]) == (3, 15)
-        for layout in [hosts["formats"]["vst2"], hosts["routing"]]:
-            assert (layout["auxiliary_inputs"], layout["auxiliary_outputs"]) == (7, 16)
+        assert vst3["bus_layout"] == "vst3_negotiated_buses"
+        for fmt in ("vst2", "vst3", "clap"):
+            assert hosts["formats"][fmt]["dynamic_buses"]
+        assert hosts["routing"]["auxiliary_address"] == "positive_u32"
 
         cleared = cli("set_instrument_parts", revision=devices["revision"],
                       instance=device["instance_id"], parts=[])
@@ -323,7 +324,7 @@ def verify(root):
         assert check_shared_device(cli, PARTS, fingerprint, "unauthorized") == device
         saved_source = path.read_bytes()
         cli("save_package", revision=cli("source")["revision"])
-    print("PASS: CLI and MCP preserve output 16 and reject output 17 without publishing edits")
+    print("PASS: CLI and MCP preserve output 16 and reject output zero without publishing edits")
     print("PASS: separate MIDI edits and the instrument mapping each undo and redo in one step")
 
     with session(package) as (_, cli, mcp):

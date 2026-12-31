@@ -57,6 +57,7 @@ fn historical_reason(m: &PluginModule) -> Option<&'static str> {
     }
     match m.error.as_deref()? {
         velto_protocol::plugins::PREVIOUS_VST2_LIMITS
+        | "VST2 supports 0 to 16 input channels and 1 to 34 output channels."
         | "VST2 needs zero or one stereo input and 1 to 16 stereo outputs" => {
             Some("The previous scan rejected the channel counts under the old VST2 limits.")
         }

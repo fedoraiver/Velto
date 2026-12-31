@@ -300,8 +300,8 @@ fn vst2_sidechains_and_output_seventeen_are_isolated_and_reject_foreign_state() 
     let chain = resolve(&p, &Index::new()).unwrap();
     assert_eq!(chain.devices.len(), 1);
     let device = &chain.devices[0];
-    assert_eq!(device.buses.outputs, 1 << 16);
-    assert_eq!(device.buses.inputs, 0b10000010);
+    assert_eq!(device.buses.outputs, [16]);
+    assert_eq!(device.buses.inputs, [1, 7]);
     assert!(device.buses.valid(1) && !device.buses.valid(2));
     assert!(device.buses.check("two", 8, 17).is_ok());
     assert!(device.buses.check("two", 7, 17).is_err());
@@ -775,7 +775,7 @@ finish"
 }
 
 #[test]
-fn stereo_bus_metadata_preserves_sparse_and_full_output_masks() {
+fn stereo_bus_metadata_preserves_sparse_and_full_output_addresses() {
     use crate::model::routing::Tap;
     let mut p = routed_project();
     let mut send = p.tracks[0].sends[0].clone();
@@ -785,8 +785,8 @@ fn stereo_bus_metadata_preserves_sparse_and_full_output_masks() {
     let route = p.routing().unwrap();
     assert_eq!(route.edges[0][1].output_bus, Some((1, 15)));
     assert_eq!(route.edges[1][2].input_bus, 3);
-    assert_eq!(route.timing[0].inserts[1].output_mask, 1 << 15);
-    assert_eq!(route.timing[0].inserts[1].input_mask, 0b1010);
+    assert_eq!(route.timing[0].inserts[1].output_buses, [15]);
+    assert_eq!(route.timing[0].inserts[1].input_buses, [1, 3]);
 
     for bus in 1..15 {
         send.id = format!("aux{bus}");
@@ -798,19 +798,26 @@ fn stereo_bus_metadata_preserves_sparse_and_full_output_masks() {
         .resolve(&p, &Index::new(), &catalog, "two", false)
         .unwrap();
     assert_eq!(chain.devices.len(), 1);
-    let buses = chain.devices[0].buses;
-    assert_eq!(buses.outputs, 0xfffe);
+    let buses = &chain.devices[0].buses;
+    assert_eq!(buses.outputs, (1..=15).collect::<Vec<_>>());
     assert!(buses.check("two", 4, 16).is_ok());
     assert!(buses.check("two", 4, 15).is_err());
     p.tracks[1].sends[1].target = "keys:b:4".into();
-    assert!(p.routing().unwrap_err().1.contains("input index"));
-    p.tracks[1].sends[1].target = "keys:b:3".into();
-    for bus in [0, 16, usize::MAX] {
+    p.tracks[0].sends[0].tap = Tap::parse("b:63").unwrap();
+    let selected = Buses::resolve(&p).unwrap();
+    let active = &selected["two"];
+    assert_eq!(active.inputs, [1, 4]);
+    assert_eq!(active.outputs.len(), 15);
+    assert_eq!(active.outputs.last(), Some(&63));
+    assert!(active.check("two", 5, 64).is_ok());
+    assert!(active.check("two", 4, 64).is_err());
+    assert!(active.check("two", 5, 63).is_err());
+    for bus in [0, usize::MAX] {
         p.tracks[0].sends[0].tap = Tap::Output {
             insert: "b".into(),
             bus,
         };
-        assert!(p.routing().unwrap_err().1.contains("output index"));
+        assert!(p.routing().is_err());
     }
 }
 
@@ -824,12 +831,12 @@ fn routed_slots_split_chains_align_keys_and_exclude_later_stem_dependencies() {
         let chain = hosts.resolve(&p, &index, &catalog, id, false).unwrap();
         assert_eq!(chain.devices.len(), 1);
         if id == "two" {
-            let buses = chain.devices[0].buses;
+            let buses = &chain.devices[0].buses;
             assert_eq!(
                 buses,
-                Buses {
-                    inputs: 6,
-                    outputs: 2
+                &Buses {
+                    inputs: vec![1, 2],
+                    outputs: vec![1]
                 }
             );
             assert!(buses.valid(1) && !buses.valid(2));

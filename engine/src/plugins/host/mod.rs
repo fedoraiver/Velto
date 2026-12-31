@@ -47,6 +47,9 @@ mod ipc;
 pub(crate) use ipc::child;
 #[cfg(all(windows, target_arch = "x86_64", not(test)))]
 mod clap;
+#[cfg(all(test, target_pointer_width = "64"))]
+#[path = "clap/tests.rs"]
+mod clap;
 #[cfg(all(windows, target_arch = "x86_64", not(test)))]
 mod native;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -913,9 +916,11 @@ impl Hosts {
             let d = slot.device.as_ref().unwrap();
             let requested = buses
                 .get(d.instance_id.as_str())
-                .copied()
+                .cloned()
                 .unwrap_or_default();
-            requested.check_format(d.format)?;
+            if !requested.valid(end - start) {
+                return Err("Invalid auxiliary port selection for this plugin chain.".into());
+            }
             let hash = d
                 .fingerprint
                 .as_ref()

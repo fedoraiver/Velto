@@ -1,6 +1,9 @@
 //! Worker-only bindings. No SDK object crosses the pipe. The processing
 //! thread borrows handles until it joins, then the owner detaches the views.
-use super::{Bindings, Device, Info, Key, Param, bridge, shared::Block};
+use super::{
+    Bindings, Device, Info, Key, Param, bridge,
+    shared::{Block, Bus, Packet},
+};
 use crate::plugin_state::Snapshot;
 use bridge::status::{self, Query, Runtime, Source, Status};
 use std::{
@@ -48,7 +51,9 @@ struct Api {
         u32,
         u32,
         u32,
+        *const u32,
         u32,
+        *const u32,
         u32,
         State,
         State,
@@ -57,7 +62,7 @@ struct Api {
     parameter: unsafe extern "C" fn(Handle, i32, *mut Parameter) -> i32,
     inspect: unsafe extern "C" fn(Handle, Query, *mut Status) -> i32,
     editor: unsafe extern "C" fn(Handle, u32) -> i32,
-    process: unsafe extern "C" fn(Handle, *mut Block) -> i32,
+    process: unsafe extern "C" fn(Handle, *mut Block, *mut Bus, u32) -> i32,
     release: unsafe extern "C" fn(Handle),
     pump: unsafe extern "C" fn(),
     capture: unsafe extern "C" fn(Handle, u32, Handle, Sink) -> i32,
@@ -191,8 +196,10 @@ impl Bridge {
                 rate,
                 stage as u32,
                 offline.into(),
-                device.buses.inputs,
-                device.buses.outputs,
+                device.buses.inputs.as_ptr(),
+                device.buses.inputs.len() as u32,
+                device.buses.outputs.as_ptr(),
+                device.buses.outputs.len() as u32,
                 State::of(state.map(|s| &s.component)),
                 State::of(state.and_then(|s| s.controller.as_ref())),
                 &mut ptr,
@@ -210,18 +217,22 @@ impl Bridge {
                 5 => "component handler",
                 6 => "stereo bus negotiation (check input and output indices and layouts)",
                 7 => "activation",
-                11 => {
-                    "bus count check (expected 0 to 4 stereo inputs and 1 to 16 stereo outputs including main)"
-                }
+                11 => "audio bus declaration check (invalid bus counts or metadata)",
                 12 | 13 => {
-                    let (direction, mask) = if code == 12 {
-                        ("input", device.buses.inputs)
+                    let (direction, ids) = if code == 12 {
+                        ("input", &device.buses.inputs)
                     } else {
-                        ("output", device.buses.outputs)
+                        ("output", &device.buses.outputs)
                     };
                     return Err(format!(
-                        "VST3 auxiliary {direction} {} is unavailable for '{}'. Check the plugin bus count including main.",
-                        mask.checked_ilog2().unwrap_or(0),
+                        "VST3 auxiliary {direction} routing is unavailable for '{}'. Check the selected ports up to {} against the current declaration.",
+                        device.instance,
+                        ids.last().copied().unwrap_or(0),
+                    ));
+                }
+                14 => {
+                    return Err(format!(
+                        "VST3 audio bus storage is unavailable for '{}'. Choose a smaller layout or freeze other instruments to free resources.",
                         device.instance
                     ));
                 }
@@ -518,12 +529,16 @@ impl Processor {
         // SAFETY: the null-block sentinel ends processing on its owning
         // thread. Main-thread release follows the join.
         unsafe {
-            (self.1.process)(self.0, null_mut());
+            (self.1.process)(self.0, null_mut(), null_mut(), 0);
         }
     }
 
-    pub(super) fn process(&mut self, block: &mut Block) -> bool {
-        // SAFETY: the DSP call borrows only the local block for its duration.
-        unsafe { (self.1.process)(self.0, block) == 0 }
+    pub(super) fn process(&mut self, packet: &mut Packet) -> bool {
+        let Ok(count) = u32::try_from(packet.aux.len()) else {
+            return false;
+        };
+        // SAFETY: the block and the compact planes are disjoint and stay
+        // borrowed until the bridge returns. The bridge checks the exact count.
+        unsafe { (self.1.process)(self.0, &mut packet.block, packet.aux.as_mut_ptr(), count) == 0 }
     }
 }

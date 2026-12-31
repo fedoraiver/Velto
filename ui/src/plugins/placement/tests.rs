@@ -155,7 +155,7 @@ fn shared_owners_and_returns_cannot_lose_their_instrument() {
             track: track.into(),
             name: track.into(),
             midi_channel: 1 + i as u8,
-            output: 1 + i as u8,
+            output: 1 + i as u32,
             mixer_insert: None,
         });
     }

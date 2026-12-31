@@ -66,10 +66,10 @@ def inspect_clients(cli, mcp):
         assert set(capabilities[capability]["formats"]) == {"vst2", "vst3", "clap"}
     hosts = capabilities["plugin_hosts"]
     v2 = hosts["formats"]["vst2"]
-    assert not v2["requires_bridge"] and v2["auxiliary_inputs"] == 7, v2
-    assert v2["auxiliary_outputs"] == 16 and "save_state" in hosts["actions"], hosts
+    assert not v2["requires_bridge"] and v2["dynamic_buses"], v2
+    assert v2["bus_layout"] == "vst2_pin_pairs" and "save_state" in hosts["actions"], hosts
     assert capabilities["plugin_editor"]["auto_save"]["formats"] == ["vst3"]
-    assert capabilities["plugin_devices"]["instrument_parts"]["outputs"] == 17
+    assert capabilities["plugin_devices"]["instrument_parts"]["output"] == "positive_u32"
     catalog = cli("list_plugins")
     assert mcp("list_plugins") == catalog
     assert not catalog["busy"] and not catalog["discovered"] and not catalog["modules"], catalog
@@ -163,10 +163,10 @@ def verify(root):
         assert row["preset_version"] == unplaced["preset_version"], row
         revision = placed["revision"]
         rejected = mcp("edit_routing", success=False, revision=revision, track="legacy", kind="send",
-                       action="add", target=f"keys:{INSTANCE}:8", tap="pre")
+                       action="add", target=f"keys:{INSTANCE}:4294967296", tap="pre")
         assert rejected["code"] == "invalid", rejected
         rejected = cli("set_instrument_parts", success=False, revision=revision, instance=INSTANCE,
-                       parts=[*PARTS[:-1], dict(PARTS[-1], output=18)])
+                       parts=[*PARTS[:-1], dict(PARTS[-1], output=0)])
         assert rejected["code"] == "invalid", rejected
         rejected = mcp("set_instrument_parts", success=False, revision=revision - 1,
                        instance=INSTANCE, parts=PARTS)

@@ -5,6 +5,11 @@ use std::sync::LazyLock;
 mod overlap;
 pub(crate) use overlap::KeyboardCondition;
 
+/// True only if the desktop can prove the two binding predicates cannot coincide.
+pub fn keyboard_disjoint(a: &str, b: &str) -> bool {
+    KeyboardCondition::parse(a).disjoint(&KeyboardCondition::parse(b))
+}
+
 pub const KEYS: &[&str] = &[
     "windowFocus",
     "panel",

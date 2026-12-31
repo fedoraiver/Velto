@@ -167,6 +167,17 @@ impl Studio {
             return;
         }
         match action {
+            AutomateLastParameter => {
+                let held = if doc.is_none() { self.doc.take() } else { None };
+                if let Some(document) = doc.or(held.as_deref())
+                    && let Err(message) = self.automate_last_parameter(document)
+                {
+                    self.fail(message);
+                }
+                if held.is_some() {
+                    self.doc = held;
+                }
+            }
             SearchSettings => {
                 self.settings.focus_search();
                 self.detached.floating.activate(floating::Target::Settings);

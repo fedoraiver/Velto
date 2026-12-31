@@ -42,7 +42,7 @@ fn device(p: &Project) -> Device {
         buses: Buses::resolve(p)
             .unwrap()
             .get("synth")
-            .copied()
+            .cloned()
             .unwrap_or_default(),
         instance: "synth".into(),
         class_id: "DEADBEEF".into(),
@@ -59,7 +59,8 @@ fn device(p: &Project) -> Device {
 fn vst2_only_an_input_instrument_can_share_media_and_main_routes() {
     let mut p = project();
     let mut first = device(&p);
-    assert_eq!((first.buses.inputs, first.buses.outputs), (1 << 7, 1 << 16));
+    assert_eq!(first.buses.inputs, [7]);
+    assert_eq!(first.buses.outputs, [16]);
     assert!(check_instrument_track(&p, 0, &first, 8).is_ok());
     first.position = 1;
     assert!(

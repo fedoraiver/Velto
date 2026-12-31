@@ -1,4 +1,4 @@
-//! Owner-thread policy for ABI 7. Tests provide only metadata, with no DLL,
+//! Owner-thread policy for ABI 8. Tests provide only metadata, with no DLL,
 //! editor, state stream or processing buffers.
 use super::super::Param;
 use std::collections::BTreeMap;
@@ -189,7 +189,7 @@ fn checked(stage: &str, result: (i32, Status), previous: u32) -> Result<Status, 
     if s.latency > 16_384 {
         return fail("latency_changed", "Latency exceeds the 16384-frame limit");
     }
-    if s.audio_inputs > 4 || !(1..=16).contains(&s.audio_outputs) {
+    if s.audio_inputs > i32::MAX as u32 || !(1..=i32::MAX as u32).contains(&s.audio_outputs) {
         return Err(fault(stage, 8, flags));
     }
     if s.count > 1

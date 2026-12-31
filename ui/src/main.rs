@@ -21,6 +21,7 @@ mod gui_benchmark;
 mod icon;
 mod keyboard;
 mod lane_divider;
+mod last_automation;
 mod layout;
 mod media;
 mod midi_learn;
@@ -99,6 +100,9 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/resources.zh-CN.json"),
             include_str!("../../assets/locales/midi-ports.zh-CN.json"),
             include_str!("../../assets/locales/plugins.zh-CN.json"),
+            include_str!("../../assets/locales/sparse-routing.zh-CN.json"),
+            include_str!("../../assets/locales/last-automation.zh-CN.json"),
+            include_str!("../../assets/locales/track-automation.zh-CN.json"),
             include_str!("../../assets/locales/wrapper.zh-CN.json"),
             include_str!("../../assets/locales/wrapper-controls.zh-CN.json"),
             include_str!("../../assets/locales/titlebar.zh-CN.json"),
@@ -139,7 +143,8 @@ fn tr(zh: bool, key: &str) -> String {
     }
     if let Some((action, reason)) = key.strip_suffix('.').and_then(|k| k.split_once(": "))
         && action.starts_with("VST3 editor ")
-        && let (Some(label), Some(detail)) = (ZH.get(action), ZH.get(reason)) {
+        && let (Some(label), Some(detail)) = (ZH.get(action), ZH.get(reason))
+    {
         return format!("{label}，{detail}。");
     }
     key.to_owned()
@@ -243,6 +248,11 @@ impl eframe::App for Application {
             .publish(&s.views[..s.views.len().min(MAX_SYNC_VIEWS)]);
         s.poll_draft_close(ui.ctx(), &self.remote, request.is_some());
         let display = preview::dispatch(ui.ctx(), request.as_ref().filter(|_| s.offline.is_none()));
+        s.automation_dispatched(
+            ui.ctx(),
+            request.as_ref().filter(|_| s.offline.is_none()),
+            display,
+        );
         if s.offline.is_none() {
             if let Some(cmd) = request {
                 let preparing = cmd["op"] == "prepare_media";
@@ -251,6 +261,7 @@ impl eframe::App for Application {
                 let saving_paths = cmd["op"] == "set_plugin_paths";
                 if let Err(e) = s.send_ui_command(&self.remote, cmd, display) {
                     if let Some(ticket) = display {
+                        s.last_automation.rejected(ticket);
                         preview::reply(ui.ctx(), ticket, &Value::Null);
                     }
                     if operation == "resolve_workspace_recovery" {
@@ -343,6 +354,7 @@ impl eframe::App for Application {
 }
 #[derive(Default)]
 struct Studio {
+    last_automation: last_automation::LastAutomation,
     window_frame: window_frame::Mode,
     controller: midi_learn::Controller,
     panel_editor: custom_panels::Editor,
@@ -420,6 +432,7 @@ impl Studio {
 
     fn receive_events_in(&mut self, ctx: &Context, events: impl IntoIterator<Item = Event>) {
         for event in events {
+            self.observe_automation_event(&event);
             match event {
                 Event::Preferences {
                     tools,

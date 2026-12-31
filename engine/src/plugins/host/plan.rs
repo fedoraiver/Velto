@@ -120,7 +120,7 @@ impl Hosts {
                 tails[i][device.position] = info.tail_frames as usize;
                 let requested = buses
                     .get(device.instance.as_str())
-                    .copied()
+                    .cloned()
                     .unwrap_or_default();
                 requested.check(&device.instance, info.audio_inputs, info.audio_outputs)?;
                 if requested != device.buses || !requested.valid(group.chain.devices.len()) {
@@ -130,7 +130,7 @@ impl Hosts {
                 }
                 slot.latency_frames = if device.position == first { latency } else { 0 };
             }
-            let mut endpoint = group.worker.map.endpoint(group.generation, instrument);
+            let mut endpoint = group.worker.map.endpoint(group.generation, instrument)?;
             endpoint.offline = self.offline.clone();
             endpoint.schedule = super::Schedule::prepare(p, group, &lanes, &mut budget)?;
             endpoints.insert((i, first), endpoint);

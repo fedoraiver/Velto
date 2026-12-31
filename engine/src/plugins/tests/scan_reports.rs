@@ -53,9 +53,12 @@ fn vst2_module() -> PluginModule {
 
 #[test]
 fn obsolete_vst2_failures_remain_failures_until_fresh_evidence() {
+    let prior = "VST2 supports 0 to 16 input channels and 1 to 34 output channels.";
     let old = "VST2 supports 0 to 8 input channels and 1 to 32 output channels.";
     for (inputs, outputs, synth, reason) in [
         (16, 8, false, old),
+        (17, 35, false, prior),
+        (0, 128, true, prior),
         (0, 34, true, old),
         (
             1,
@@ -250,20 +253,19 @@ fn vst2_reports_keep_declared_counts_for_valid_and_invalid_layouts() {
         (8, 32, true),
         (16, 8, false),
         (0, 34, true),
+        (17, 2, false),
+        (2, 35, false),
+        (2, 36, false),
+        (17, 2, true),
+        (64, 128, true),
+        // These are metadata only. Launch must budget native buffers separately.
+        (i32::MAX, 2, false),
     ] {
         let report = vst2_report(inputs, outputs, synth);
         assert_eq!(report.scan.unwrap().outcome, ScanOutcome::Success);
         assert!(report.valid(PluginFormat::Vst2));
     }
-    for (inputs, outputs, synth) in [
-        (-1, 2, false),
-        (17, 2, false),
-        (i32::MAX, 2, false),
-        (2, 0, false),
-        (2, 35, false),
-        (2, 36, false),
-        (17, 2, true),
-    ] {
+    for (inputs, outputs, synth) in [(-1, 2, false), (2, 0, false), (17, -1, true)] {
         let report = vst2_report(inputs, outputs, synth);
         let scan = report.scan.unwrap();
         assert_eq!(scan.outcome, ScanOutcome::UnsupportedLayout);
@@ -289,7 +291,7 @@ fn rejected_layout_keeps_identity_without_claiming_a_usable_duplicate() {
         &cache,
         hash.clone(),
         &Cancellation::default(),
-        |_, _| vst2_report(17, 2, true),
+        |_, _| vst2_report(17, 0, true),
     )
     .unwrap();
     let mut manager = Manager {
@@ -386,7 +388,7 @@ fn pinned_unsupported_layout_is_rejected_before_a_project_edit() {
     fs::write(&path, source).unwrap();
     let mut session = crate::session::Session::open(path.clone(), dir.path().join("settings.json"));
     let mut module = vst2_module();
-    install(&mut module, vst2_report(17, 2, true), PluginSource::Cache);
+    install(&mut module, vst2_report(17, 0, true), PluginSource::Cache);
     session.discovery.catalog.discovered = true;
     session.discovery.catalog.modules.push(module);
     let mut send = |request: Value| -> Value {

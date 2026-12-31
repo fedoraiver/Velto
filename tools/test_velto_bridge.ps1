@@ -51,7 +51,7 @@ function New-BridgeFixture([string] $Path, [int] $Version = 1) {
     Set-FixtureWord 0x302 1
     Set-FixtureWord 0x304 2
     Set-FixtureWord 0x306 3
-    [Text.Encoding]::ASCII.GetBytes('velto_vst3_abi_7').CopyTo($bytes, 0x260)
+    [Text.Encoding]::ASCII.GetBytes('velto_vst3_abi_8').CopyTo($bytes, 0x260)
     [Text.Encoding]::ASCII.GetBytes('velto_vst3_api').CopyTo($bytes, 0x280)
     [Text.Encoding]::ASCII.GetBytes('velto_vst3_editor_window_v2').CopyTo($bytes, 0x2a0)
     [Text.Encoding]::ASCII.GetBytes('velto_vst3_editor_scale_v1').CopyTo($bytes, 0x2c0)
@@ -158,7 +158,7 @@ try {
     foreach ($change in @(
         @(0x84, 0x4c), @(0x99, 1), @(0x97, 0), @(0x10b, 255), @(0x21b, 255),
         @(0x218, 3), @(0x304, 4), @(0x306, 4), @(0x2a0, 88), @(0x2c0, 88), @(0x24d, 0x10),
-        @(0x241, 0x10), @(0x1d7, 0x40), @(0x26f, 54), @(0x270, 65), @(0x280, 86)
+        @(0x241, 0x10), @(0x1d7, 0x40), @(0x26f, 55), @(0x270, 65), @(0x280, 86)
     )) {
         $bad = $original.Clone()
         $bad[$change[0]] = $change[1]

@@ -44,6 +44,7 @@ pub(super) fn descriptors() -> impl Iterator<Item = Value> {
             Action::ToggleMute | Action::ToggleSolo => "Invert each selected track's switch in one undo step.",
             Action::Deselect => "Clear the note or time selection and release the focused clip in Arrangement.",
             Action::CloseLastFloatingWindow => "Close the most recently focused floating window on the active desktop, subject to the same cancellation and draft protections as its close button.",
+            Action::AutomateLastParameter => "Open the automation editor for this desktop's last confirmed, automatable parameter change. Does not create points or change the project.",
             Action::SearchSettings => "Open Settings and focus search without changing preferences or applying device choices.",
             Action::Fit => "Fit all content in the focused view. Zooming out further remains available.",
             Action::ZoomIn | Action::ZoomOut | Action::ZoomInX | Action::ZoomOutX

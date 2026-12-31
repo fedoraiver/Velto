@@ -85,6 +85,7 @@ pub enum Action {
     Resources,
     Settings,
     SearchSettings,
+    AutomateLastParameter,
     CloseLastFloatingWindow,
     ToggleArrangement,
     TogglePiano,
@@ -135,6 +136,7 @@ pub const WORKSPACE_ACTIONS: &[Action] = &[
     ZoomResetY,
     ZoomSelection,
     SearchSettings,
+    AutomateLastParameter,
     WrapperParameters,
     WrapperNative,
     WrapperStandalone,
@@ -233,6 +235,11 @@ pub const CATALOG: &[(Action, &str, &str)] = &[
     (Resources, "Resource Manager", "velto.resources"),
     (Settings, "Settings", "velto.settings"),
     (SearchSettings, "Search settings", "velto.search_settings"),
+    (
+        AutomateLastParameter,
+        "Add automation for last adjusted parameter",
+        "velto.automate_last_parameter",
+    ),
     (
         CloseLastFloatingWindow,
         "Close last floating window",
