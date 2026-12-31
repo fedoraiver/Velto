@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import sys
 import time
 
@@ -19,10 +20,15 @@ SCRIPT_LIMIT = 256 * 1024
 BINARY_LIMIT = 64 * 1024 * 1024
 INDEX_LIMIT = 4 * 1024 * 1024
 TRUSTED = "trusted.json"
-RUST_SUFFIX = {"wasm": ".wasm", "native": ".dll", "process": ".exe"}
+RUST_SUFFIX = {
+    "wasm": ".wasm",
+    "native": ".dylib" if sys.platform == "darwin" else ".dll",
+    "process": ".exe",
+}
 RUST_RISK = {
     "wasm": "Community default: isolated WebAssembly without imports or WASI.",
-    "native": "The DLL runs inside the engine with unrestricted account access. "
+    "native": f"The {'dylib' if sys.platform == 'darwin' else 'DLL'} runs inside the engine "
+              "with unrestricted account access. "
               "It can read or corrupt engine memory and crash the engine. Confirm with --allow-native.",
     "process": "The separate executable runs with unrestricted operating system access "
                "as your account, including files and network. Confirm with --allow-process.",
@@ -103,6 +109,38 @@ def read(path, limit):
     return data
 
 
+def validate_dylib(data):
+    """Mirror the engine's Mach-O preflight without consulting the dynamic loader."""
+    invalid = "Expected a thin macOS arm64 Mach-O dynamic library."
+    dependency = "Native Rust extensions may only link macOS system libraries."
+    require(len(data) >= 32, invalid)
+    magic, cpu, subtype, kind, count, size = struct.unpack_from("<6I", data)
+    require((magic, cpu, subtype, kind) == (0xFEEDFACF, 0x0100000C, 0, 6)
+            and count <= size // 8 and size <= len(data) - 32, invalid)
+    pos, end = 32, 32 + size
+    macos = False
+    for _ in range(count):
+        require(pos + 8 <= end, invalid)
+        command, length = struct.unpack_from("<II", data, pos)
+        require(length >= 8 and length % 8 == 0 and pos + length <= end, invalid)
+        if command == 0x32:  # LC_BUILD_VERSION
+            require(not macos and length >= 24, invalid)
+            platform, tools = struct.unpack_from("<I8xI", data, pos + 8)
+            require(platform == 1 and tools == (length - 24) // 8, invalid)
+            macos = True
+        elif command in (0x0C, 0x80000018, 0x8000001F, 0x20, 0x80000023):
+            require(24 <= length <= 1024 + 32, dependency)
+            offset, = struct.unpack_from("<I", data, pos + 8)
+            require(24 <= offset < length, dependency)
+            name, terminated, _ = data[pos + offset:pos + length].partition(b"\0")
+            require(terminated and name.startswith((b"/usr/lib/", b"/System/Library/"))
+                    and b".." not in name.split(b"/"), dependency)
+        else:
+            require(command not in (0x24, 0x25, 0x2F, 0x30, 0x06, 0x0E, 0x27), invalid)
+        pos += length
+    require(macos and pos == end, invalid)
+
+
 @dataclass(frozen=True)
 class Binary:
     # Retain only the verified digest for installed images. A full store can
@@ -114,6 +152,8 @@ class Binary:
     def read(cls, path, *, incoming=False):
         data = read(path, BINARY_LIMIT)
         require(data, f"Empty Rust extension: {path}")
+        if path.suffix == ".dylib":
+            validate_dylib(data)
         return cls(digest(data), data if incoming else None)
 
 
@@ -397,7 +437,7 @@ def load(root):
     for name in names:
         if re.fullmatch("[0-9a-f]{64}[.]py", name):
             handlers[name] = read(root / name, SCRIPT_LIMIT)
-        elif re.fullmatch("[0-9a-f]{64}[.](wasm|dll|exe)", name):
+        elif re.fullmatch("[0-9a-f]{64}", name[:64]) and name[64:] in RUST_SUFFIX.values():
             handlers[name] = Binary.read(root / name)
     files = snapshot(packages, handlers)
     require(files.keys() == names and files[TRUSTED] == manifest and files[index_name(manifest)] == index,
