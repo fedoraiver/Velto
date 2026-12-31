@@ -45,7 +45,7 @@ pub(super) fn run(
         let directory = builder
             .tempdir()
             .map_err(|e| format!("Cannot create extension working directory: {e}"))?;
-        let (mut child, stdin, stdout) = platform::spawn(directory.path(), image, check)
+        let (child, stdin, stdout) = platform::spawn(directory.path(), image, check)
             .map_err(|e| format!("Cannot start Rust extension process: {e}"))?;
         let result = exchange(stdin, stdout, request, || child.exited(), check);
         drop(child);

@@ -17,7 +17,7 @@ READ = ("--allow", "project.read")
 MODES = {
     "wasm": ("velto_extension_example.wasm", (), "Community default"),
     "native": ("velto_extension_example.dll", ("--allow-native",), "inside the engine"),
-    "process": ("velto-extension-example.exe", ("--allow-process",), "operating system access"),
+    "process": ("velto-extension-process.exe", ("--allow-process",), "operating system access"),
 }
 
 

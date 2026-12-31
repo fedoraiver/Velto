@@ -5,6 +5,7 @@ mod paint;
 pub(crate) mod routes;
 #[cfg(test)]
 mod send_tests;
+#[cfg(test)]
 mod sends;
 mod sidechains;
 #[cfg(test)]
@@ -232,6 +233,7 @@ impl<'a> View<'a> {
         });
     }
 
+    #[cfg(test)]
     pub(crate) fn ports(&mut self, ui: &Ui, track: Option<&Track>, rect: Rect) {
         let Some(mode) = self.mode else { return };
         let clip = rect.intersect(ui.clip_rect());

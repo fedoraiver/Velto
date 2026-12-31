@@ -36,7 +36,7 @@ struct Permit;
 impl Permit {
     fn acquire() -> Result<Self, String> {
         ACTIVE
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < 4).then_some(n + 1)
             })
             .map(|_| Self)

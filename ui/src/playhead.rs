@@ -203,7 +203,7 @@ mod tests {
                 } else {
                     (r.width() * 0.19, 5.04 / 16.)
                 };
-                expected = r.left() + header + fraction * (r.width() - header - 8.);
+                expected = r.left() + header + fraction * (r.width() - header - crate::zoom::BAR);
                 let command = if piano {
                     canvas.piano(ui, &doc, &status, false, &mut theme, 0.25, &hints)
                 } else {

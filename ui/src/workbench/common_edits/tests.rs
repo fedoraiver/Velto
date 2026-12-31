@@ -213,18 +213,28 @@ fn focused_window_controls_the_target_and_ui_events_cannot_write_projects() {
 #[test]
 fn settings_search_binding_and_hint_follow_the_effective_map() {
     let (doc, state) = document();
-    let mut studio = Studio {state, ..Default::default()};
+    let mut studio = Studio {
+        state,
+        ..Default::default()
+    };
     let ctx = Context::default();
     let view = json!({"window":"main","panel":"arrangement","windowFocus":true,
         "textInputFocus":false,"terminalFocus":false});
     let original = studio.desktop.clone();
     let resolve = |desktop: &Desktop| {
-        actions::Shortcuts::new(vec![desktop.keys.clone()], &view).hints().action(SearchSettings)
+        actions::Shortcuts::new(vec![desktop.keys.clone()], &view)
+            .hints()
+            .action(SearchSettings)
     };
     assert_eq!(resolve(&studio.desktop), "ctrl+shift+f");
     assert!(studio.execute(SearchSettings, &doc, &ctx).is_none());
     assert!(studio.settings.open && studio.desktop == original);
-    let b = studio.desktop.keys.iter_mut().find(|b| b.command == SearchSettings.id()).unwrap();
+    let b = studio
+        .desktop
+        .keys
+        .iter_mut()
+        .find(|b| b.command == SearchSettings.id())
+        .unwrap();
     b.key = "ctrl+k shift+f".into();
     assert_eq!(resolve(&studio.desktop), "ctrl+k shift+f");
     studio.desktop.keys.clear();

@@ -91,17 +91,17 @@ impl Theme {
 
 impl Editor {
     const SECTIONS: [(Section, &'static str); 10] = [
-                (Section::Palette, "Palette"),
-                (Section::Source, "Source syntax"),
-                (Section::Type, "Type"),
-                (Section::Geometry, "Sizing"),
-                (Section::Canvas, "Canvas"),
-                (Section::Cursors, "Cursors"),
-                (Section::States, "States"),
-                (Section::Components, "Components"),
-                (Section::Panels, "Panels"),
-                (Section::Json, "JSON"),
-            ];
+        (Section::Palette, "Palette"),
+        (Section::Source, "Source syntax"),
+        (Section::Type, "Type"),
+        (Section::Geometry, "Sizing"),
+        (Section::Canvas, "Canvas"),
+        (Section::Cursors, "Cursors"),
+        (Section::States, "States"),
+        (Section::Components, "Components"),
+        (Section::Panels, "Panels"),
+        (Section::Json, "JSON"),
+    ];
 
     pub(crate) fn select_section(&mut self, label: &str) {
         if let Some((section, _)) = Self::SECTIONS.into_iter().find(|(_, name)| *name == label) {

@@ -43,6 +43,7 @@ pub(super) enum Mode {
 }
 
 impl Mode {
+    #[cfg(test)]
     pub(super) const ALL: &'static [Self] = &[Self::Output, Self::Send, Self::Sidechain];
 
     pub(super) fn label(self) -> &'static str {
@@ -53,6 +54,7 @@ impl Mode {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn short_label(self) -> &'static str {
         match self {
             Self::Output => "Main output",

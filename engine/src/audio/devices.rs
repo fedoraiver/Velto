@@ -16,6 +16,7 @@ mod tests;
 
 pub(crate) trait Provider {
     fn list(&self) -> Result<DeviceList, String>;
+    #[cfg(all(target_os = "windows", feature = "asio"))]
     /// Only an authorized, explicit refresh may load native drivers for discovery.
     fn refresh(&mut self) -> Result<DeviceList, String> {
         self.list()

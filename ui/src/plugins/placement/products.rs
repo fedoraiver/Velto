@@ -10,8 +10,8 @@ use velto_protocol::plugins::PluginModule;
 mod editor;
 #[cfg(test)]
 mod tests;
-pub(in crate::plugins) use editor::settings;
 pub(crate) use editor::format_priority;
+pub(in crate::plugins) use editor::settings;
 
 pub(crate) fn format_priority_changed(desktop: &crate::Desktop) -> bool {
     format_order(desktop) != PRIORITY

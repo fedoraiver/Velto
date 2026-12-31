@@ -499,7 +499,9 @@ impl Rack {
                 fixture.reject_next_open = true;
                 return Ok(true);
             }
-            if Frame::initial(action).is_some() && std::mem::take(&mut fixture.reject_next_open) {
+            if Frame::<()>::initial(action).is_some()
+                && std::mem::take(&mut fixture.reject_next_open)
+            {
                 return Err("VST3 editor failed during attachment".into());
             }
         }

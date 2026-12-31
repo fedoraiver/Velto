@@ -447,7 +447,7 @@ impl Hosts {
                     format: device.format,
                     buses: buses
                         .get(device.instance_id.as_str())
-                        .copied()
+                        .cloned()
                         .unwrap_or_default(),
                     instance: device.instance_id.clone(),
                     class_id: device.class_id.clone(),

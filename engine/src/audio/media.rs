@@ -732,7 +732,7 @@ impl Timeline {
         self.runs.is_empty() && self.paged.is_none()
     }
 
-    pub(in crate::audio) fn replayable(&self) -> bool {
+    pub(super) fn replayable(&self) -> bool {
         // Even a paged source is a read-only lookup. Only Playback advances
         // the window, after it has adopted or abandoned the helper's work.
         true

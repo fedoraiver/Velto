@@ -24,7 +24,7 @@ struct Failure {
 }
 
 #[derive(Default)]
-pub(in crate::audio) struct Monitor(Option<Arc<Failure>>);
+pub(in super::super) struct Monitor(Option<Arc<Failure>>);
 
 impl Failure {
     fn error(&self) -> Option<String> {
@@ -36,7 +36,7 @@ impl Failure {
 }
 
 impl Monitor {
-    pub(in crate::audio) fn error(&self) -> Option<String> {
+    pub(in super::super) fn error(&self) -> Option<String> {
         self.0.as_ref()?.error()
     }
 }
@@ -288,7 +288,7 @@ impl Worker {
 }
 
 #[derive(Default)]
-pub(in crate::audio) struct Stream(Option<Worker>);
+pub(in super::super) struct Stream(Option<Worker>);
 
 impl Stream {
     pub(super) fn start(
@@ -346,11 +346,11 @@ impl Stream {
         self.0.is_some()
     }
 
-    pub(in crate::audio) fn monitor(&self) -> Monitor {
+    pub(in super::super) fn monitor(&self) -> Monitor {
         Monitor(self.0.as_ref().map(|worker| worker.window.failure.clone()))
     }
 
-    pub(in crate::audio) fn check(&self) -> Result<(), String> {
+    pub(in super::super) fn check(&self) -> Result<(), String> {
         match self
             .0
             .as_ref()
@@ -362,7 +362,7 @@ impl Stream {
     }
 
     // Refill after control-thread latency compensation, before publication.
-    pub(in crate::audio) fn prime(&self, at: u64) -> Result<(), String> {
+    pub(in super::super) fn prime(&self, at: u64) -> Result<(), String> {
         let Some(worker) = &self.0 else { return Ok(()) };
         let w = &worker.window;
         self.wait(at, super::super::BLOCK)?;
@@ -375,7 +375,7 @@ impl Stream {
     }
 
     /// Control-thread priming and offline rendering only.
-    pub(in crate::audio) fn wait(&self, mut at: u64, n: usize) -> Result<(), String> {
+    pub(in super::super) fn wait(&self, mut at: u64, n: usize) -> Result<(), String> {
         let Some(worker) = &self.0 else { return Ok(()) };
         let w = &worker.window;
         if at >= w.range.end {
@@ -391,7 +391,7 @@ impl Stream {
     }
 
     /// Called once per graph fragment by the owner, never by a helper.
-    pub(in crate::audio) fn ready(&self, at: u64, n: usize) -> bool {
+    pub(in super::super) fn ready(&self, at: u64, n: usize) -> bool {
         let Some(worker) = &self.0 else { return true };
         let w = &worker.window;
         if w.failure.message.get().is_some() || w.failure.missed.load(Ordering::Acquire) {
@@ -406,7 +406,7 @@ impl Stream {
 
     // A fragment can include both the penultimate page and the entire
     // short final page. Retire the former before a wrap directly to page 0.
-    pub(in crate::audio) fn consumed(&self, at: u64, n: usize) {
+    pub(in super::super) fn consumed(&self, at: u64, n: usize) {
         let Some(worker) = &self.0 else { return };
         let last = at + n as u64 - 1;
         let w = &worker.window;

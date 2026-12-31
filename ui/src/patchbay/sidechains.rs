@@ -190,6 +190,7 @@ impl View<'_> {
         self.snapshot = self.snapshot.with(&self.inputs);
     }
 
+    #[cfg(test)]
     pub(super) fn choices(&self, mode: Mode, project: &Project, source: &Track) -> HashSet<String> {
         let mut choices = mode.choices(project, source);
         if mode == Mode::Sidechain {
