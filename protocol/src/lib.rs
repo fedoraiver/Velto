@@ -152,11 +152,18 @@ impl Client {
     }
 
     pub fn request(&mut self, request: Value) -> Result<Value, String> {
-        // Collection verifies and copies whole files synchronously. Keep the
-        // usual short timeout for subsequent requests on a persistent session.
+        // File operations and ARA edits can verify large resources synchronously.
+        // An ARA checkpoint alone can outlast the usual eight-second socket timeout.
+        // Keep status polling and subsequent requests on their ordinary budget.
         if matches!(
             request["op"].as_str(),
-            Some("collect_project" | "pack_project" | "save_package" | "relink_media_link")
+            Some(
+                "collect_project"
+                    | "pack_project"
+                    | "save_package"
+                    | "relink_media_link"
+                    | "edit_ara_clip"
+            )
         ) || (request["op"] == "execute_action" && request["id"] == "velto.collect_project")
         {
             let socket = self.0.get_ref();
@@ -184,6 +191,9 @@ impl Client {
         }
     }
 }
+
+#[cfg(test)]
+mod client_tests;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Document {
