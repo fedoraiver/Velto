@@ -1,10 +1,13 @@
 //! Composite the captured client in the wrapper's own egui layer. Input is
 //! collected during layout, then checked against the complete layer stack.
+mod gpu;
+pub(crate) use gpu::install_gpu;
+
 use egui::{
     Color32, Context, Event, Id, Key, LayerId, Modifiers, MouseWheelUnit, PointerButton, Pos2,
     Rect, Response, TextureHandle, TextureOptions, Ui, Vec2,
 };
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use velto_local::editor::{CAPACITY, Input, Mailbox};
 use velto_protocol::editor_surface::{EditorStream, EditorSurface};
 
@@ -17,6 +20,8 @@ pub(super) struct Client {
     // Only a displayed image survives a size change. Its mailbox and gesture
     // always retire together, even when the new size soon changes back.
     image: Option<TextureHandle>,
+    native: Option<gpu::Image>,
+    cpu_only: bool,
     requested: Option<[u32; 2]>,
     pass: Option<Pass>,
 }
@@ -24,7 +29,10 @@ pub(super) struct Client {
 struct Live {
     key: EditorStream,
     scale: f32,
-    channel: Mailbox,
+    channel: Arc<Mailbox>,
+    reader: Option<gpu::Reader>,
+    gpu_frame: bool,
+    restart_cpu: bool,
     bytes: Vec<u8>,
     sequence: u64,
     presented: bool,
@@ -60,7 +68,10 @@ impl Live {
                 height,
             },
             scale,
-            channel,
+            channel: Arc::new(channel),
+            reader: None,
+            gpu_frame: false,
+            restart_cpu: false,
             bytes: vec![],
             sequence: 0,
             presented: false,
@@ -68,12 +79,47 @@ impl Live {
         })
     }
 
+    fn has_frame(&self) -> bool {
+        !self.restart_cpu && (self.sequence != 0 || self.gpu_frame)
+    }
+
+    fn restart_on_cpu(&mut self) {
+        self.channel.retire_texture();
+        self.cancel();
+        self.presented = false;
+        self.restart_cpu = true;
+        self.reader = None;
+    }
+
     fn update(
         &mut self,
         ctx: &Context,
         texture: &mut Option<TextureHandle>,
         timing: &mut timeline::Observation,
+        native: &mut Option<gpu::Image>,
     ) {
+        if let Some(reader) = &mut self.reader {
+            match reader.update(ctx, &self.channel, native) {
+                gpu::Update::Cpu => self.reader = None,
+                gpu::Update::Idle => return,
+                gpu::Update::Shown => {
+                    *texture = None;
+                    if !self.gpu_frame {
+                        ctx.request_repaint();
+                    }
+                    self.gpu_frame = true;
+                    return;
+                }
+                gpu::Update::Restart => {
+                    // A static editor might never produce another frame on
+                    // this stream. Obtain a fresh CPU-only first frame.
+                    self.restart_on_cpu();
+                    *native = None;
+                    ctx.request_repaint();
+                    return;
+                }
+            }
+        }
         let previous = if texture.is_some() { self.sequence } else { 0 };
         if let Some(update) = self.channel.read(previous, &mut self.bytes) {
             let submit = timing.submission(self.bytes.len());
@@ -94,6 +140,8 @@ impl Live {
                 // Only a subsequent pass may collect events for this image.
                 ctx.request_repaint();
             }
+            *native = None;
+            self.gpu_frame = false;
             self.sequence = update.sequence;
             if let Some(submit) = submit {
                 submit.finish(true);
@@ -123,7 +171,10 @@ impl Client {
     }
 
     pub(super) fn image_size(&self) -> Option<[u32; 2]> {
-        self.image.as_ref().map(|tex| tex.size().map(|n| n as u32))
+        self.native
+            .as_ref()
+            .map(|tex| tex.size)
+            .or_else(|| self.image.as_ref().map(|tex| tex.size().map(|n| n as u32)))
     }
 
     /// Only the destination rectangle changes during a preview. Keep the
@@ -163,23 +214,31 @@ impl Client {
             .as_mut()
             .filter(|live| live.channel.size() == size);
         if let Some(live) = live.as_deref_mut() {
-            live.update(ui.ctx(), &mut self.image, &mut self.timeline);
-            self.timeline.painted = response.is_some() && live.sequence != 0;
+            live.update(ui.ctx(), &mut self.image, &mut self.timeline, &mut self.native);
+            self.timeline.painted = response.is_some() && live.has_frame();
         }
         ui.ctx().request_repaint_after(Duration::from_millis(16));
-        if let Some(tex) = &self.image {
+        let image = self
+            .native
+            .as_ref()
+            .map(|tex| (tex.id, tex.size))
+            .or_else(|| {
+                self.image
+                    .as_ref()
+                    .map(|tex| (tex.id(), tex.size().map(|n| n as u32)))
+            });
+        if let Some((id, [w, h])) = image {
             // During a handoff the retained image can have a different
             // aspect ratio from both the preview and the requested stream.
-            let retained = live.as_ref().is_none_or(|live| live.sequence == 0);
+            let retained = live.as_ref().is_none_or(|live| !live.has_frame());
             let destination = if response.is_none() || retained {
-                let [w, h] = tex.size();
                 let image = egui::vec2(w as f32, h as f32);
                 Rect::from_center_size(rect.center(), image * (rect.size() / image).min_elem())
             } else {
                 rect
             };
             ui.painter().image(
-                tex.id(),
+                id,
                 destination,
                 Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
                 Color32::WHITE,
@@ -282,10 +341,12 @@ impl Client {
             self.pass = None;
             if self.requested.take().is_none() {
                 self.image = None;
+                self.native = None;
             }
         } else if self.live.as_ref().is_none_or(|live| {
-            self.requested != Some(live.channel.size()) || live.scale != surface.scale
+            live.restart_cpu || self.requested != Some(live.channel.size()) || live.scale != surface.scale
         }) {
+            self.cpu_only |= self.live.as_ref().is_some_and(|live| live.restart_cpu);
             // A zoom can change the content before new metrics arrive.
             self.timeline.retire();
             self.live = None;
@@ -320,13 +381,15 @@ impl Client {
         if self.live.is_none() {
             self.live = Live::create(size, surface.scale);
             self.timeline.stream(self.live.is_some(), size);
+            if !self.cpu_only && let Some(live) = &mut self.live {
+                live.reader = gpu::Reader::offer(ctx, live.key.nonce, &live.channel);
+            }
         }
         let Some(live) = &mut self.live else {
             return false;
         };
         surface.stream = Some(live.key);
-        self.timeline.frame(live.sequence);
-        live.presented = live.sequence != 0;
+        live.presented = live.has_frame();
         let Some(pass) = pass else {
             live.cancel();
             return true;
@@ -364,6 +427,7 @@ impl Client {
                 })
         };
         let hovered = pass.hover && pass.pointer.is_some_and(inside);
+        if hovered { self.timeline.frame(live.sequence); }
         let input = &mut live.input;
         let mut accepted = false;
         let mut send = |kind: u8, code: u16, mods: Modifiers, pos: Pos2| {

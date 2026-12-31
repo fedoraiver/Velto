@@ -5,6 +5,70 @@ use velto_protocol::editor_surface::{EditorMetrics, Occlusion, Occlusions, Scale
 
 mod interaction;
 
+#[test]
+fn shared_texture_failure_rebinds_cpu_before_the_next_click_even_at_the_same_size() {
+    use velto_local::editor::shared::Slot;
+
+    let ctx = Context::default();
+    let size = [200, 100];
+    let mut live = Live::create(size, 1.).unwrap();
+    let old = live.key;
+    assert!(live.channel.offer_texture(1));
+    let worker = Mailbox::connect(old.nonce, size, std::process::id()).unwrap();
+    assert!(worker.accept_texture(1));
+    assert!(worker.publish_texture());
+    assert!(!live.has_frame());
+    assert!(live.channel.begin_texture_read());
+    live.gpu_frame = true;
+    live.presented = true;
+    live.input.buttons = 1;
+    assert!(live.has_frame());
+    live.restart_on_cpu();
+    assert!(!live.has_frame() && !live.presented);
+    assert!(!live.channel.finish_texture_read());
+    assert_eq!(live.input.buttons, 0);
+    let mut cancelled = vec![];
+    worker.drain(|event| cancelled.push(event));
+    assert_eq!(cancelled, [None]);
+    let mut client = Client {
+        live: Some(live),
+        requested: Some(size),
+        ..Default::default()
+    };
+    let mut surface = surface();
+    assert!(client.finish(&ctx, Some(&mut surface), true));
+    assert!(worker.closed());
+    let fresh = surface.stream.unwrap();
+    assert_ne!(old.nonce, fresh.nonce);
+    let cpu = Mailbox::connect(fresh.nonce, size, std::process::id()).unwrap();
+    assert_eq!(cpu.texture_slot(), Slot::Cpu);
+    assert!(!client.presented(size, 1.));
+    publish(&cpu, 11);
+    let p = rect().center();
+    ctx.run_ui(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400., 300.))),
+            focused: true,
+            events: vec![Event::PointerMoved(p), button(p, true)],
+            ..Default::default()
+        },
+        |ui| {
+            let r = ui.interact(
+                rect(),
+                Id::new("CPU fallback"),
+                egui::Sense::click_and_drag(),
+            );
+            client.paint(ui, rect(), &r, size);
+            assert!(client.finish(&ctx, Some(&mut surface), true));
+        },
+    )
+    .drop_without_applying_deltas();
+    assert!(client.presented(size, 1.));
+    assert_eq!(client.image_size(), Some(size));
+    assert_eq!(surface.stream, Some(fresh));
+    assert!(inputs(&cpu).is_empty());
+}
+
 fn surface() -> EditorSurface {
     EditorSurface {
         x: 10,
