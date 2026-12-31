@@ -58,6 +58,45 @@ pub trait Source {
     fn parameters(&mut self) -> Result<Vec<Param>, i32>;
 }
 
+// Api::editor has its own result codes. A view refusal must not latch a
+// processor fault or request a restart. See EditorResult in editor.h.
+pub fn editor_result(action: &str, code: i32) -> Result<(), String> {
+    let reason = match code {
+        0 => return Ok(()),
+        -1 => "the native bridge caught an exception",
+        10 => "the installed bridge declined the request and did not report the stage",
+        11 => "the component has no edit controller",
+        12 => "createView returned no editor and the controller exposes no IPlugView",
+        13 => "isPlatformTypeSupported did not accept HWND",
+        14 => "the worker could not register or verify the window class",
+        15 => "Windows could not create the hidden editor frame",
+        16 => "the worker could not bind the frame to this editor",
+        17 => "setFrame rejected the host frame",
+        18 => "attached rejected the hidden HWND",
+        19 => "getSize supplied no usable size before or after attachment",
+        20 => "getSize reported an invalid client extent after attachment",
+        21 => "the worker could not size the hidden frame before attachment",
+        22 => "the worker could not size the hidden frame after attachment",
+        23 => "the frame closed or lost its owner during attachment",
+        24 => "resizeView requested an invalid client extent",
+        25 => "the worker could not apply the resizeView client extent",
+        26 => "onSize rejected the synchronous resizeView request",
+        27 => "the editor is already open or opening",
+        28 => "the editor frame is hidden, closed or could not receive focus",
+        29 => "the call was outside the controller thread",
+        30 => "OLE initialization failed on the controller thread",
+        31 => "removed rejected editor detachment",
+        32 => "setFrame rejected clearing the host frame",
+        33 => "the bridge rejected the editor action",
+        _ => {
+            return Err(format!(
+                "VST3 editor {action} failed with unknown bridge code {code}."
+            ));
+        }
+    };
+    Err(format!("VST3 editor {action} failed: {reason}."))
+}
+
 pub fn diagnostic(stage: &str, reason: &str, flags: u32, detail: &str) -> String {
     let advice = match reason {
         "io_changed" | "routing_changed" => "Check bus layouts and connections before restarting.",

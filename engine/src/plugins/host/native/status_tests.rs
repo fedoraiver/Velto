@@ -1,5 +1,29 @@
 use super::*;
 
+#[test]
+fn vst3_editor_result_distinguishes_refusal_stages_and_legacy_bridges() {
+    assert_eq!(editor_result("open", 0), Ok(()));
+    let mut unique = std::collections::BTreeSet::new();
+    for code in 11..=33 {
+        let error = editor_result("open", code).unwrap_err();
+        assert!(!error.contains("unknown") && !error.contains("restart"));
+        assert!(unique.insert(error));
+    }
+    for (code, expected) in [
+        (10, "did not report the stage"),
+        (12, "createView"),
+        (17, "setFrame"),
+        (18, "attached"),
+        (19, "getSize"),
+        (26, "onSize"),
+        (99, "99"),
+    ] {
+        assert!(editor_result("open", code).unwrap_err().contains(expected));
+    }
+    assert!(editor_result("focus", 10).unwrap_err().contains("focus"));
+    assert!(editor_result("close", 31).unwrap_err().contains("removed"));
+}
+
 const IO_TITLES: u32 = 1 << 7;
 
 struct Fake {

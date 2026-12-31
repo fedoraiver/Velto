@@ -20,7 +20,7 @@ set(SMTG_ENABLE_VST3_PLUGIN_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(SMTG_ENABLE_VST3_HOSTING_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(SMTG_ENABLE_VSTGUI_SUPPORT OFF CACHE BOOL "" FORCE)
 add_subdirectory("${VST3_SDK}" sdk EXCLUDE_FROM_ALL)
-add_library(velto_vst3 SHARED bridge.cpp editor.cpp accessibility.cpp
+add_library(velto_vst3 SHARED bridge.cpp editor.cpp attachment.cpp accessibility.cpp
     "${VST3_SDK}/public.sdk/source/common/memorystream.cpp"
     "${VST3_SDK}/public.sdk/source/vst/hosting/module_win32.cpp"
     "${VST3_SDK}/public.sdk/source/vst/hosting/plugprovider.cpp")
@@ -29,5 +29,9 @@ target_compile_definitions(velto_vst3 PRIVATE UNICODE _UNICODE NOMINMAX)
 target_link_libraries(velto_vst3 PRIVATE sdk_hosting user32 ole32 oleaut32 shell32)
 add_executable(velto_shortcuts_test EXCLUDE_FROM_ALL shortcuts_test.cpp)
 target_compile_features(velto_shortcuts_test PRIVATE cxx_std_17)
+add_executable(velto_editor_test EXCLUDE_FROM_ALL editor_test.cpp attachment.cpp)
+target_compile_features(velto_editor_test PRIVATE cxx_std_17)
+target_compile_definitions(velto_editor_test PRIVATE UNICODE _UNICODE NOMINMAX)
+target_link_libraries(velto_editor_test PRIVATE sdk_hosting)
 install(TARGETS velto_vst3 RUNTIME DESTINATION .)
 install(FILES "${VST3_SDK}/LICENSE.txt" DESTINATION . RENAME VST3-SDK-LICENSE.txt)

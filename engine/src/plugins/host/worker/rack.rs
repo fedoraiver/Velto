@@ -30,12 +30,15 @@ enum Instance {
 }
 
 impl Instance {
-    fn editor(&mut self, action: &str) -> bool {
-        match self {
-            Self::Vst2(i) => i.editor(action),
-            Self::Vst3(i) => i.editor(action),
-            Self::Clap(i) => i.editor(action),
-        }
+    fn editor(&mut self, action: &str) -> Result<(), String> {
+        let (format, accepted) = match self {
+            Self::Vst2(i) => ("VST2", i.editor(action)),
+            Self::Vst3(i) => return i.editor(action),
+            Self::Clap(i) => ("CLAP", i.editor(action)),
+        };
+        accepted
+            .then_some(())
+            .ok_or_else(|| format!("{format} editor declined the {action} request."))
     }
 }
 
@@ -214,37 +217,49 @@ impl Rack {
             .collect()
     }
 
-    pub(in super::super) fn editor(&mut self, index: usize, action: &str) -> bool {
-        let Some(instance) = self.instances.get_mut(index) else {
-            return false;
-        };
+    pub(in super::super) fn editor(&mut self, index: usize, action: &str) -> Result<bool, String> {
+        let instance = self
+            .instances
+            .get_mut(index)
+            .ok_or("Unknown plugin instance.")?;
         let placement = &mut self.placements[index];
         if let Some(initial) = placement::Placement::initial(action) {
-            if placement::frame(instance).is_some() || !instance.editor("open") {
-                return false;
+            if placement::frame(instance).is_some() {
+                return Err("The plugin editor is already open.".into());
             }
+            instance.editor("open")?;
             // All formats construct an invisible frame. Only the worker
             // decides when the measured client can be shown.
             if !initial.present(instance) {
-                instance.editor("close");
-                return false;
+                let reason = if placement::frame(instance).is_none() {
+                    "The worker could not verify the new editor frame."
+                } else {
+                    "The worker could not show the separate editor window."
+                };
+                return match instance.editor("close") {
+                    Ok(()) => Err(reason.into()),
+                    Err(error) => Err(format!("{reason} {error}")),
+                };
             }
             *placement = initial;
-            return true;
+            return Ok(true);
         }
         if action == "close" {
             // Release captured input while the instance still owns the frame.
             placement.before_close(instance);
         } else if action == "focus" {
             if placement.hidden() {
-                return false;
+                return Err("The hidden plugin editor cannot receive focus.".into());
             }
             // Keyboard focus stays in the texture widget, never the cloaked frame.
             if placement.attached().is_some() {
-                return true;
+                return Ok(true);
             }
+        } else {
+            return Err("Unknown plugin editor action.".into());
         }
-        instance.editor(action)
+        instance.editor(action)?;
+        Ok(true)
     }
 
     pub(in super::super) fn place_editor(

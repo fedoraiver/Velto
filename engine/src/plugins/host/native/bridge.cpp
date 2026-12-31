@@ -6,6 +6,7 @@
 #include "public.sdk/source/vst/hosting/plugprovider.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
+#include <ole2.h>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -171,7 +172,18 @@ bool equal(const StateStream& stream, State expected) {
         (!expected.size || !std::memcmp(stream.getData(), expected.data, expected.size));
 }
 
+// The worker already owns a COM STA. Native editors can also use OLE
+// services such as drag and drop during controller or view construction.
+// Balance S_OK and S_FALSE after all of this device's SDK objects are gone.
+struct EditorApartment {
+    HRESULT result = E_FAIL;
+    ~EditorApartment() {
+        if (SUCCEEDED(result)) OleUninitialize();
+    }
+};
+
 struct Device {
+    EditorApartment apartment;
     Module::Ptr module;
     IPtr<Handler> handler = owned(new Handler);
     IPtr<Editor> editor = owned(new Editor);
@@ -541,6 +553,7 @@ int32_t create(const char* path, const char* cid, uint32_t rate, uint32_t stage,
     if ((inputMask & 1u) || (inputMask >> kMaxAudioInputs)) return 12;
     if ((outputMask & 1u) || (outputMask >> kMaxAudioOutputs)) return 13;
     auto device = std::make_unique<Device>();
+    if (!offline) device->apartment.result = OleInitialize(nullptr);
     device->stage = stage;
     device->inputMask = inputMask;
     device->outputMask = outputMask;
@@ -617,18 +630,23 @@ int32_t inspect(void* ptr, Query query, Status* status) try {
 }
 int32_t editor(void* ptr, uint32_t op) try {
     auto& d = *static_cast<Device*>(ptr);
+    if (!d.handler->onOwner()) return int32_t(EditorResult::WrongOwner);
     if (op == 1) {
-        if (!d.editor->open(d.controller)) return 10;
-        d.handler->muted = false;
-        return 0;
+        if (FAILED(d.apartment.result)) return int32_t(EditorResult::Ole);
+        const auto result = d.editor->open(d.controller);
+        if (result == EditorResult::NativeException) d.handler->fail(Exception);
+        if (result == EditorResult::Ok) d.handler->muted = false;
+        return int32_t(result);
     }
     if (op == 2) {
-        d.editor->close();
+        const auto result = d.editor->close();
+        if (result == EditorResult::NativeException) d.handler->fail(Exception);
         d.handler->muted = true;
         if (d.handler->editing) d.handler->fail(InvalidGesture);
-        return 0;
+        return int32_t(result);
     }
-    return op == 3 && d.editor->focus() ? 0 : 10;
+    if (op == 3) return d.editor->focus() ? 0 : int32_t(EditorResult::Focus);
+    return int32_t(EditorResult::InvalidAction);
 } catch (...) {
     static_cast<Device*>(ptr)->handler->fail(Exception);
     return -1;

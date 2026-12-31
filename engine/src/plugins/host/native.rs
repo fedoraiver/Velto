@@ -478,15 +478,18 @@ impl Instance {
         // SAFETY: the UI-thread call copies these fixed-size sequences before returning.
         unsafe { (self.api.bindings)(self.ptr, id, bindings.as_ptr(), bindings.len() as u32) }
     }
-    pub(super) fn editor(&self, action: &str) -> bool {
+    pub(super) fn editor(&self, action: &str) -> Result<(), String> {
+        if self.offline {
+            return Err("Offline VST3 instances cannot open or control editors.".into());
+        }
         let op = match action {
             "open" => 1,
             "close" => 2,
             "focus" => 3,
-            _ => return false,
+            _ => return Err("Unknown VST3 editor action.".into()),
         };
         // SAFETY: editor changes are serialized on the worker main thread.
-        unsafe { (self.api.editor)(self.ptr, op) == 0 }
+        status::editor_result(action, unsafe { (self.api.editor)(self.ptr, op) })
     }
     pub(super) fn processor(&self) -> Processor {
         Processor(self.ptr, self.api)
