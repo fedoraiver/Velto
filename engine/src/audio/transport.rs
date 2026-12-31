@@ -13,6 +13,7 @@ impl Session {
     }
 
     pub(super) fn update_audio(&mut self) {
+        let epoch = self.ara_epoch();
         if let (Some(audio), Some(project)) = (&mut self.audio, &self.doc.project) {
             self.hosts.reconcile_rate(audio.sample_rate());
             if !self.state.playing {
@@ -30,7 +31,10 @@ impl Session {
             {
                 self.state.beat = self.state.loop_start;
             }
-            match audio.update_hosted(project, &self.state, &self.hosts, &mut self.media) {
+            let ara = self
+                .ara
+                .worker(project, &self.media, audio.sample_rate(), epoch);
+            match audio.update_hosted(project, &self.state, &self.hosts, &mut self.media, ara) {
                 Ok(warning) => self.state.audio_error = warning,
                 Err(message) => {
                     self.state.playing = false;

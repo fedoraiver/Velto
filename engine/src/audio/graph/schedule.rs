@@ -373,6 +373,13 @@ impl Schedule {
             self.offline,
             &mut dispatch,
         );
+        // Only the owner exchanges packets, after all speculative source
+        // results are final and before live input, source delay and inserts.
+        if let Some((slot, renderer)) = &mut dispatch.nodes.ara {
+            let clock = dispatch.nodes.host_clock.as_deref().unwrap();
+            let channel = &mut dispatch.nodes.channels[*slot];
+            renderer.mix(clock, start, channel.input(frames));
+        }
         if let Some(voices) = live {
             voices.render(rate, frames, &mut dispatch.nodes.channels);
         }

@@ -1,7 +1,7 @@
 //! Compile dependency levels before publication. Each strip writes only its
 //! own result. Destinations then pull edges in the original stable order.
 use super::controls::{Compiler, Expression, Fader, Midi, NoteExpression, Receiver, StripClock};
-use super::{Click, MAX_VOICES, Note, Project, Status, live, media};
+use super::{Click, MAX_VOICES, Note, Project, Status, ara, live, media};
 use crate::model::{Routing, Track, routing::Tap};
 use crate::plugins::host::{
     Plan,
@@ -14,7 +14,8 @@ mod lane;
 mod metering;
 mod parts;
 mod schedule;
-use hosted::{Clock, LocalSource, Midi as HostMidi};
+pub(super) use hosted::Clock;
+use hosted::{LocalSource, Midi as HostMidi};
 pub(crate) use metering::{TrackMeters, annotate_track_load};
 use parts::NoteTarget;
 use schedule::Schedule;
@@ -428,6 +429,7 @@ impl Master {
 struct Nodes {
     clock: Option<StripClock>,
     host_clock: Option<Arc<Clock>>,
+    ara: Option<(usize, ara::Renderer)>,
     channels: Vec<Channel>,
     master: Master,
     peaks: Vec<Stereo>,
@@ -629,6 +631,7 @@ impl Graph {
                 clock: (state.playing && frame < loop_end)
                     .then(|| StripClock::new(frame, loop_end, state.looping.then_some(loop_start))),
                 host_clock: None,
+                ara: None,
                 channels,
                 master,
                 peaks: vec![[0.; 2]; p.tracks.len()],
@@ -642,6 +645,44 @@ impl Graph {
         let release = (-6. * frames as f32 / rate as f32).exp();
         for peak in &mut self.nodes.peaks {
             *peak = peak.map(|x| x * release);
+        }
+    }
+
+    pub(super) fn attach_ara(
+        &mut self,
+        renderer: ara::Renderer,
+        project: &Project,
+        state: &Status,
+        rate: f64,
+        hosted: bool,
+    ) -> Result<(), String> {
+        let slot = self
+            .nodes
+            .channels
+            .iter()
+            .position(|channel| channel.track == renderer.track)
+            .ok_or("Missing ARA source track.")?;
+        if !hosted {
+            self.nodes.host_clock = Some(Arc::new(Clock::new(project.clone(), state, rate)));
+        }
+        self.nodes.ara = Some((slot, renderer));
+        Ok(())
+    }
+
+    pub(super) fn prime_ara(&mut self, frames: usize) -> usize {
+        let Some((_, renderer)) = &mut self.nodes.ara else {
+            return 0;
+        };
+        renderer.prime(self.nodes.host_clock.as_deref().unwrap(), frames)
+    }
+
+    pub(super) fn has_ara(&self) -> bool {
+        self.nodes.ara.is_some()
+    }
+
+    pub(super) fn allow_ara_audition(&mut self) {
+        if let Some((_, renderer)) = &mut self.nodes.ara {
+            renderer.audition = true;
         }
     }
 

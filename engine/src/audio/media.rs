@@ -429,6 +429,19 @@ impl Pool {
 }
 
 impl Snapshot {
+    pub(super) fn verify_ara(&self, region: &Region, info: &ara::Info) -> Result<(), String> {
+        let loaded = self.get(region)?;
+        if loaded.native.id != info.media_id
+            || loaded.fingerprint != info.fingerprint
+            || loaded.native.sample_rate.map(f64::from) != Some(info.source_rate)
+            || loaded.native.frames != u64::try_from(info.source_frames).ok()
+            || loaded.channels != info.channels as usize
+        {
+            return Err("The ARA source differs from the frozen export media.".into());
+        }
+        Ok(())
+    }
+
     fn get(&self, region: &Region) -> Result<&Arc<Loaded>, String> {
         let id = &region.source;
         let loaded = self
@@ -445,7 +458,7 @@ impl Snapshot {
     }
 }
 
-fn placement<'a>(
+pub(super) fn placement<'a>(
     p: &Project,
     clip: &'a Clip,
     rate: f64,
@@ -469,6 +482,8 @@ struct Preview {
     sources: Vec<bool>,
     tracks: Vec<Timeline>,
     warning: Option<String>,
+    ara_uid: Option<String>,
+    ara_level: Timeline,
 }
 
 #[derive(Default)]
@@ -476,6 +491,7 @@ pub(super) struct Plan {
     pub tracks: Vec<Timeline>,
     pub warning: Option<String>,
     pub stream: Stream,
+    pub ara_level: Timeline,
 }
 
 impl Input<'_> {
@@ -487,6 +503,7 @@ impl Input<'_> {
         range: Range<u64>,
         frame: u64,
         looping: bool,
+        ara_uid: Option<&str>,
     ) -> Result<Plan, String> {
         if p.media.is_empty() || range.is_empty() {
             return Ok(Plan::default());
@@ -496,6 +513,7 @@ impl Input<'_> {
                 if let Some(cache) = &pool.preview
                     && cache.rate == rate
                     && cache.sources == routing.sources
+                    && cache.ara_uid.as_deref() == ara_uid
                     && cache.range.start <= range.start
                     && cache.range.end >= range.end
                     && (cache.warning.is_none() || range == cache.range)
@@ -504,6 +522,7 @@ impl Input<'_> {
                         tracks: cache.tracks.clone(),
                         warning: cache.warning.clone(),
                         stream: Stream::default(),
+                        ara_level: cache.ara_level.clone(),
                     });
                 }
                 pool.preview = None;
@@ -516,6 +535,7 @@ impl Input<'_> {
                     None,
                     frame,
                     looping,
+                    ara_uid,
                 )?;
                 // A seek gets its own producer, cursor and pages. Never lend
                 // a window still visible to a previous graph to a new plan.
@@ -526,6 +546,8 @@ impl Input<'_> {
                         sources: routing.sources.clone(),
                         tracks: plan.tracks.clone(),
                         warning: plan.warning.clone(),
+                        ara_uid: ara_uid.map(str::to_owned),
+                        ara_level: plan.ara_level.clone(),
                     });
                 }
                 Ok(plan)
@@ -539,6 +561,7 @@ impl Input<'_> {
                 Some(progress),
                 frame,
                 false,
+                ara_uid,
             ),
         }
     }
@@ -554,12 +577,14 @@ impl Plan {
         progress: Option<&Progress>,
         frame: u64,
         looping: bool,
+        ara_uid: Option<&str>,
     ) -> Result<Self, String> {
         let mut plan = Plan::default();
         let requirements = Requirements::new(p);
         let mut unsupported = None;
         let mut frames = 0u64;
         let mut tracks = Vec::new();
+        let mut ara = Vec::new();
         for (i, track) in p.tracks.iter().enumerate() {
             let mut pending = Vec::new();
             if routing.sources[i] {
@@ -567,6 +592,20 @@ impl Plan {
                     let Some((region, span)) = placement(p, clip, rate, range) else {
                         continue;
                     };
+                    // Never let a dry copy of an enabled ARA clip reach either
+                    // the sparse premix or the paged background producer.
+                    let enabled = super::ara::enabled(region);
+                    if enabled && ara_uid != Some(clip.uid.as_str()) {
+                        let error = format!(
+                            "Clip '{}' requires a ready, authorized ARA editor. Open it or bypass ARA.",
+                            clip.uid
+                        );
+                        if progress.is_some() {
+                            return Err(error);
+                        }
+                        unsupported.get_or_insert(error);
+                        continue;
+                    }
                     if let Err(error) = requirements.check(clip, region) {
                         if progress.is_some() {
                             return Err(error);
@@ -583,13 +622,19 @@ impl Plan {
                         }
                     };
                     frames = frames.saturating_add(span.end - span.start);
-                    pending.push(Part {
+                    let part = Part {
+                        track: i,
+                        through: span.end,
                         span,
                         index,
                         origin: p.frame_at(clip.start, rate),
-                        loaded: loaded.clone(),
-                        through: 0,
-                    });
+                        loaded: (!enabled).then(|| loaded.clone()),
+                    };
+                    if enabled {
+                        ara.push(part);
+                    } else {
+                        pending.push(part);
+                    }
                 }
             }
             // Keep the original summation order even when a partial export
@@ -605,6 +650,12 @@ impl Plan {
             }
             tracks.push(pending);
         }
+        // This lane contains only placement gain and fades. It follows the
+        // same page ownership, seek and loop rules as the ordinary premix.
+        let has_ara = !ara.is_empty();
+        if has_ara {
+            tracks.push(ara);
+        }
         if let Some(message) = unsupported {
             plan.warning = Some(match plan.warning {
                 Some(other) => format!("{message} {other}"),
@@ -616,8 +667,8 @@ impl Plan {
                 Stream::start(p, tracks, rate, range.clone(), frame, looping, progress)?;
         } else {
             let mut mixer = Mixer::new(p, rate)?;
-            for (index, parts) in tracks.iter().enumerate() {
-                let runs = mixer.runs(index, parts, range, &|| {
+            for parts in &tracks {
+                let runs = mixer.runs(parts, range, &|| {
                     if progress.is_some_and(Progress::cancelled) {
                         return Err("Export cancelled.".into());
                     }
@@ -629,15 +680,20 @@ impl Plan {
                 });
             }
         }
+        if has_ara {
+            plan.ara_level = plan.tracks.pop().expect("prepared ARA level lane");
+        }
         Ok(plan)
     }
 }
 
 struct Part {
+    track: usize,
     span: Range<u64>,
     index: usize,
     origin: u64,
-    loaded: Arc<Loaded>,
+    // Only the ARA level lane has no local sample reader.
+    loaded: Option<Arc<Loaded>>,
     // Prefix maximum lets a page skip earlier clips without skipping a
     // sustained placement that overlaps several later, shorter ones.
     through: u64,
@@ -662,7 +718,6 @@ impl<'a> Mixer<'a> {
 
     fn runs(
         &mut self,
-        track: usize,
         parts: &'a [Part],
         range: &Range<u64>,
         check: &impl Fn() -> Result<(), String>,
@@ -695,12 +750,13 @@ impl<'a> Mixer<'a> {
                 if from >= to {
                     continue;
                 }
-                let clip = &self.project.tracks[track].clips[part.index];
+                let clip = &self.project.tracks[part.track].clips[part.index];
                 let region = clip.media.as_ref().ok_or("Missing media placement.")?;
-                let reader = self
-                    .readers
-                    .entry(&part.loaded.native.id)
-                    .or_insert_with(|| part.loaded.reader());
+                let reader = part.loaded.as_ref().map(|loaded| {
+                    self.readers
+                        .entry(&loaded.native.id)
+                        .or_insert_with(|| loaded.reader())
+                });
                 self.automation.mix(
                     clip,
                     region,

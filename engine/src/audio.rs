@@ -1,4 +1,5 @@
 //! The device preview and offline renderer share one sample mixer.
+pub(crate) mod ara;
 pub(crate) mod capture;
 mod controls;
 pub(crate) mod devices;
@@ -161,7 +162,7 @@ impl Playback {
         range_end: Option<u64>,
         sources: media::Input<'_>,
     ) -> Result<Self, String> {
-        Self::compiled(p, state, rate, routing, range_end, sources, None)
+        Self::compiled(p, state, rate, routing, range_end, sources, None, None)
     }
 
     fn compiled(
@@ -172,6 +173,7 @@ impl Playback {
         range_end: Option<u64>,
         sources: media::Input<'_>,
         hosted: Option<&crate::plugins::host::Plan>,
+        worker: Option<&crate::plugins::host::ara::Worker>,
     ) -> Result<Self, String> {
         let length = p.frame_at(p.beats(), rate).max(1);
         let mut frame = p.frame_at(state.beat, rate).min(length);
@@ -188,15 +190,28 @@ impl Playback {
                 frame = loop_start;
             }
         }
-        let latency = routing.latency_frames;
         let first = if state.looping { loop_start } else { frame };
         let offline = matches!(sources, media::Input::Export(..));
+        let clock = (state.playing && frame < loop_end).then(|| {
+            controls::StripClock::new(frame, loop_end, state.looping.then_some(loop_start))
+        });
+        let ara =
+            ara::Renderer::prepare(p, &routing, worker, &sources, rate, first..loop_end, clock)?;
+        let latency = routing.latency_frames + ara.as_ref().map_or(0, |r| r.latency);
         let media = if state.playing {
-            sources.compile(p, &routing, rate, first..loop_end, frame, state.looping)?
+            sources.compile(
+                p,
+                &routing,
+                rate,
+                first..loop_end,
+                frame,
+                state.looping,
+                ara.as_ref().and(worker).map(|worker| worker.instance()),
+            )?
         } else {
             media::Plan::default()
         };
-        let graph = Graph::compile(
+        let mut graph = Graph::compile(
             p,
             state,
             rate,
@@ -208,6 +223,10 @@ impl Playback {
             hosted,
             offline,
         )?;
+        if let Some(mut renderer) = ara {
+            renderer.level = media.ara_level;
+            graph.attach_ara(renderer, p, state, rate, hosted.is_some())?;
+        }
         let mut plan = Self {
             graph,
             priming: 0,
@@ -227,7 +246,7 @@ impl Playback {
         };
         // Prime scheduled sources on the control thread. Transport and exported
         // ranges stay in output time. Live input starts only in the callback.
-        if hosted.is_some() && plan.playing {
+        if (hosted.is_some() || plan.graph.has_ara()) && plan.playing {
             // The callback is the only SPSC producer, even during a seek.
             // Prime in device time and hold the reported playhead at entry.
             plan.priming = latency;
@@ -281,6 +300,15 @@ impl Playback {
         self.graph.begin_block(out.len(), rate);
         while self.priming != 0 && !out.is_empty() {
             let n = self.priming.min(out.len()).min(BLOCK);
+            // Advance only the clip renderer until its first sample is due.
+            // Then prime routed delays with all sources on the same frame.
+            let lead = self.graph.prime_ara(n);
+            if lead != 0 {
+                out[..lead].fill([0.; 2]);
+                self.priming -= lead;
+                out = &mut out[lead..];
+                continue;
+            }
             let (part, rest) = out.split_at_mut(n);
             self.feed(rate, part, live.as_deref_mut());
             part.fill([0.; 2]);
@@ -307,6 +335,9 @@ impl Playback {
                     self.wraps = self.wraps.saturating_add(1);
                 } else {
                     self.playing = false;
+                    if live.is_some() {
+                        self.graph.allow_ara_audition();
+                    }
                     self.drain.remaining = self.drain.remaining.max(self.host_tail);
                 }
             }
@@ -575,8 +606,14 @@ impl Audio {
 
     #[cfg(test)]
     pub fn update(&mut self, p: &Project, state: &Status) -> Result<(), String> {
-        self.update_hosted(p, state, &Default::default(), &mut media::Pool::default())
-            .map(|_| ())
+        self.update_hosted(
+            p,
+            state,
+            &Default::default(),
+            &mut media::Pool::default(),
+            None,
+        )
+        .map(|_| ())
     }
 
     pub(crate) fn update_hosted(
@@ -585,6 +622,7 @@ impl Audio {
         state: &Status,
         hosts: &crate::plugins::host::Hosts,
         pool: &mut media::Pool,
+        ara: Option<&crate::plugins::host::ara::Worker>,
     ) -> Result<Option<String>, String> {
         let plan = hosts.prepare(p, self.sample_rate())?;
         let project = plan.as_ref().map_or(p, |plan| &plan.project);
@@ -597,13 +635,15 @@ impl Audio {
             None,
             media::Input::Preview(pool),
             plan.as_ref(),
+            ara,
         )?;
         // Scope the notification and its acknowledgement to this published
         // plan. An old worker cannot keep a replacement graph awake.
-        self.editor_events = plan
-            .as_ref()
-            .filter(|plan| plan.endpoints.values().any(|e| e.instrument))
-            .map(|_| Arc::new(AtomicU64::new(0)));
+        self.editor_events = (playback.graph.has_ara()
+            || plan
+                .as_ref()
+                .is_some_and(|plan| plan.endpoints.values().any(|e| e.instrument)))
+        .then(|| Arc::new(AtomicU64::new(0)));
         if let Some(plan) = plan {
             playback.host_tail = plan.tail_frames.min(30 * self.sample_rate() as usize);
             playback.graph.attach(plan, state, self.rate);

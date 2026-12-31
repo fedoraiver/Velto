@@ -155,13 +155,13 @@ impl Window {
                 .frames
                 .chunks_exact(self.width as usize)
                 .zip(&page.present);
-            for (track, parts) in tracks.iter().enumerate() {
+            for parts in tracks {
                 if parts.is_empty() {
                     continue;
                 }
                 check()?;
                 let (channel, present) = channels.next().ok_or("Missing media channel.")?;
-                let runs = mixer.runs(track, parts, &range, &check)?;
+                let runs = mixer.runs(parts, &range, &check)?;
                 present.store(!runs.is_empty(), Ordering::Relaxed);
                 if runs.is_empty() {
                     continue;

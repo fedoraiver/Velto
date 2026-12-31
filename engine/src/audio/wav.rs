@@ -128,7 +128,7 @@ pub(crate) fn write_file(
     progress: &Progress,
     media: &super::media::Snapshot,
 ) -> Output {
-    write_hosted(source, job, progress, media, None)
+    write_hosted(source, job, progress, media, None, None)
 }
 
 pub(crate) fn write_hosted(
@@ -137,6 +137,7 @@ pub(crate) fn write_hosted(
     progress: &Progress,
     media: &super::media::Snapshot,
     frozen: Option<&Frozen>,
+    ara: Option<&super::ara::Frozen>,
 ) -> Output {
     if progress.cancelled() {
         return Err("Export cancelled.".into());
@@ -151,7 +152,10 @@ pub(crate) fn write_hosted(
         let parent = path.parent().ok_or("Invalid export directory.")?;
         Some(NamedTempFile::new_in(parent).map_err(|e| e.to_string())?)
     };
-    let (mut project, states) = crate::format::parse_with_states(source)?;
+    let (mut project, states) = match ara {
+        Some(clip) => crate::format::parse_document(source, clip.project_id()?)?,
+        None => crate::format::parse_with_states(source)?,
+    };
     if let Some(selection) = &job.consolidation {
         crate::media::isolate_selection(
             &mut project,
@@ -173,6 +177,10 @@ pub(crate) fn write_hosted(
         return Err("Export bounds disagree with the frozen project.".into());
     }
     let end = first + frames;
+    let approved = super::ara::authorize(ara, &project, job, first..end, media, progress)?;
+    if progress.cancelled() {
+        return Err("Export cancelled.".into());
+    }
     let (mut workers, mut hosted) = if let Some(frozen) = frozen {
         let (hosts, plan) = frozen.prepare(&project, &states, job, progress.cancellation())?;
         (hosts, Some(plan))
@@ -206,6 +214,7 @@ pub(crate) fn write_hosted(
         },
         ..Default::default()
     };
+    let mut clip_worker = approved.map(|clip| clip.launch(progress)).transpose()?;
     let mut plan = Playback::compiled(
         render_project,
         &state,
@@ -214,6 +223,7 @@ pub(crate) fn write_hosted(
         Some(end),
         super::media::Input::Export(media, progress),
         hosted.as_ref(),
+        clip_worker.as_ref(),
     )?;
     drop(project);
     drop(states);
@@ -246,13 +256,18 @@ pub(crate) fn write_hosted(
         progress,
         job.tail_frames,
         &mut workers,
+        clip_worker.as_ref(),
     )
     .map_err(|e| e.to_string())?;
     let loaded = member
         .map(|source| Loaded::from_freeze(source, &bytes))
         .transpose()?;
     publish(job, progress, temp, bytes, loaded, || {
-        workers.verify_export(true)
+        workers.verify_export(true)?;
+        if let Some(worker) = &mut clip_worker {
+            worker.verify()?;
+        }
+        Ok(())
     })
 }
 
@@ -314,6 +329,7 @@ pub(super) fn render(
         progress,
         0,
         &mut Hosts::default(),
+        None,
     )
 }
 
@@ -326,6 +342,7 @@ fn render_range(
     progress: &Progress,
     tail: u32,
     workers: &mut Hosts,
+    clip_worker: Option<&crate::plugins::host::ara::Worker>,
 ) -> io::Result<()> {
     let mut out = BufWriter::with_capacity(64 * 1024, output);
     let total = plan.loop_end - plan.frame + u64::from(tail);
@@ -334,6 +351,12 @@ fn render_range(
     spec.header(&mut out, rate)?;
     let mut block = [[0.; 2]; BLOCK];
     let mut written = 0;
+    let mut verify = || {
+        if clip_worker.is_some_and(|worker| worker.latency_frames().is_none()) {
+            return Err(io::Error::other("ARA export processing failed."));
+        }
+        workers.verify_export(false).map_err(io::Error::other)
+    };
     while written < total {
         if progress.cancelled() {
             return Err(io::Error::new(
@@ -350,7 +373,7 @@ fn render_range(
                 .map_err(io::Error::other)?;
             plan.render(rate.into(), &mut block[..n]);
             plan.media_stream.check().map_err(io::Error::other)?;
-            workers.verify_export(false).map_err(io::Error::other)?;
+            verify()?;
             continue;
         }
         let frames = if plan.playing {
@@ -366,7 +389,7 @@ fn render_range(
             plan.graph.render(None, rate.into(), &mut block[..n], None);
             n
         };
-        workers.verify_export(false).map_err(io::Error::other)?;
+        verify()?;
         spec.write_block(&mut out, &block[..frames])?;
         written += frames as u64;
         progress.written.store(written, Ordering::Relaxed);

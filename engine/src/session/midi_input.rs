@@ -43,6 +43,7 @@ impl Session {
 
     pub(super) fn ensure_live_output(&mut self, reconcile_hosts: bool) -> Outcome<()> {
         if self.audio.is_none() {
+            let epoch = self.ara_epoch();
             let project = self
                 .doc
                 .project
@@ -58,11 +59,15 @@ impl Session {
                         if reconcile_hosts {
                             self.hosts.reconcile_rate(audio.sample_rate());
                         }
+                        let ara = self
+                            .ara
+                            .worker(project, &self.media, audio.sample_rate(), epoch);
                         self.state.audio_error = audio.update_hosted(
                             project,
                             &self.state,
                             &self.hosts,
                             &mut self.media,
+                            ara,
                         )?;
                         Ok(audio)
                     });

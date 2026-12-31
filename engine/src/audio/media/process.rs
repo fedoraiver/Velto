@@ -150,7 +150,7 @@ impl<'a> Automation<'a> {
         &self,
         clip: &Clip,
         region: &Region,
-        reader: &mut Reader<'_>,
+        reader: Option<&mut Reader<'_>>,
         rate: f64,
         offset: u64,
         out: &mut [Stereo],
@@ -175,7 +175,15 @@ impl<'a> Automation<'a> {
         };
         let edits = &region.edits;
         let base = 10f64.powf(edits.gain_db / 20.);
-        let clock = SourceClock::new(region, &reader.source.native, rate)?;
+        // An ARA renderer supplies the samples. Prepare the identical gain
+        // envelope on unity without reading or resampling the original.
+        let mut source = match reader {
+            Some(reader) => Some((
+                SourceClock::new(region, &reader.source.native, rate)?,
+                reader,
+            )),
+            None => None,
+        };
         // Discrete direction changes select between two complete time maps.
         // Never reflect an already reversed absolute source coordinate.
         let alternate = direction.map(|_| {
@@ -194,7 +202,10 @@ impl<'a> Automation<'a> {
                 Some(value) if (value != 0.) != edits.reverse => alternate.as_ref().unwrap(),
                 _ => region,
             };
-            let input = clock.taps(map, at).read(reader)?;
+            let input = match &mut source {
+                Some((clock, reader)) => clock.taps(map, at).read(reader)?,
+                None => [1.; 2],
+            };
             let linear = match sample(gain, beat) {
                 Some(db) => 10f64.powf(db / 20.),
                 None if edits.envelope.is_empty() => base,

@@ -42,7 +42,7 @@ fn prepare_fragment<'a>(
     Some(part)
 }
 
-pub(super) struct Clock {
+pub(in crate::audio) struct Clock {
     project: Project,
     rate: f64,
     stopped: u64,
@@ -79,10 +79,10 @@ impl Clock {
         })
     }
 
-    fn fragment(
+    pub(in crate::audio) fn contexts(
         &self,
         packet: &mut Packet,
-        schedule: &Schedule,
+        delays: impl Iterator<Item = usize>,
         clock: Option<StripClock>,
         arrival: usize,
         offset: usize,
@@ -94,7 +94,7 @@ impl Clock {
             b.cycle_start = begin;
             b.cycle_end = end;
         }
-        for (stage, delay) in schedule.delays().enumerate() {
+        for (stage, delay) in delays.enumerate() {
             let (frame, playing, n) = self.span(clock, offset, arrival + delay, frames);
             frames = n;
             if playing {
@@ -108,6 +108,20 @@ impl Clock {
             }
             b.contexts[stage] = self.context(frame, playing);
         }
+        frames
+    }
+
+    fn fragment(
+        &self,
+        packet: &mut Packet,
+        schedule: &Schedule,
+        clock: Option<StripClock>,
+        arrival: usize,
+        offset: usize,
+        frames: usize,
+    ) -> usize {
+        let mut frames = self.contexts(packet, schedule.delays(), clock, arrival, offset, frames);
+        let b = &mut packet.block;
         if !schedule.fill(b, frames) {
             frames = frames.min(Schedule::SAFE_FRAMES);
             if !schedule.fill(b, frames) {
@@ -224,7 +238,7 @@ impl Graph {
 }
 
 impl Clock {
-    fn new(project: Project, state: &Status, rate: f64) -> Self {
+    pub(in crate::audio) fn new(project: Project, state: &Status, rate: f64) -> Self {
         let cycle = state.looping.then(|| {
             let end = if state.loop_end == 0. {
                 project.beats()

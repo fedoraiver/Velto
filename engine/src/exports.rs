@@ -2,7 +2,8 @@
 //! again, so queued stems share text instead of retaining expanded note lists.
 use super::{Outcome, Session, Value, invalid, io_error, json};
 use crate::{
-    api::{ExportBatch, ExportOutput},
+    api::{Command, ExportBatch, ExportOutput},
+    audio::ara,
     audio::export_format::FileSpec,
     audio::media::Snapshot,
     audio::wav::{self, Progress},
@@ -38,6 +39,7 @@ pub(super) struct Queue {
     snapshots: HashMap<u64, Arc<str>>,
     media: HashMap<u64, Arc<Snapshot>>,
     hosted: HashMap<u64, Arc<Frozen>>,
+    ara: HashMap<u64, ara::Frozen>,
     waiting: Option<Ticket>,
     active: Option<Worker>,
     render: fn(&str, &ExportJob, &Progress, &Snapshot) -> wav::Output,
@@ -50,6 +52,7 @@ impl Default for Queue {
             snapshots: HashMap::new(),
             media: HashMap::new(),
             hosted: HashMap::new(),
+            ara: HashMap::new(),
             waiting: None,
             active: None,
             render: wav::write_file,
@@ -59,7 +62,7 @@ impl Default for Queue {
 
 impl Queue {
     pub(super) fn needs_hosts(&self, id: u64) -> bool {
-        self.hosted.contains_key(&id)
+        self.hosted.contains_key(&id) || self.ara.contains_key(&id)
     }
 }
 
@@ -146,7 +149,7 @@ impl Session {
 
     fn enqueue(
         &mut self,
-        batch: ExportBatch,
+        mut batch: ExportBatch,
         mut consolidation: Option<Consolidation>,
     ) -> Outcome<Value> {
         self.check(batch.revision)?;
@@ -177,6 +180,23 @@ impl Session {
             isolated = p.clone();
             crate::media::isolate_selection(&mut isolated, selection, start, end, rate)
                 .map_err(invalid)?;
+            if ara::selection_requires_host(&isolated, &selection.clips) {
+                // A replacement edits the project and needs the same local
+                // plugin permission as a separately requested hosted export.
+                batch.request_plugin_hosts = true;
+                let command = Command::QueueExports(batch);
+                self.check_realtime_command(&command)?;
+                if self.managed.is_some() {
+                    let connection = self.connection.ok_or_else(|| {
+                        ("denied", "ARA requires an authorized connection.".into())
+                    })?;
+                    self.check_participant(connection, &command)?;
+                }
+                let Command::QueueExports(checked) = command else {
+                    unreachable!()
+                };
+                batch = checked;
+            }
             &isolated
         } else {
             p
@@ -203,6 +223,8 @@ impl Session {
         let mut routes = HashMap::new();
         let mut required = BTreeSet::new();
         let mut hosted = Vec::new();
+        let mut ara_jobs = Vec::new();
+        let mut ara_uid = None;
         for mut output in batch.outputs {
             if let Some(selection) = &consolidation {
                 output.source = Some(p.tracks[0].id.clone());
@@ -244,7 +266,7 @@ impl Session {
                 return Err(invalid("The full mix must include the master."));
             }
             let id = self.export.next + jobs.len() as u64 + 1;
-            let (frozen, needs_hosts) = match routes.entry((selected, through_master)) {
+            let (frozen, needs_hosts, clip) = match routes.entry((selected, through_master)) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
                     let mut route = p.routing().map_err(|(_, e)| invalid(e))?;
@@ -265,11 +287,19 @@ impl Session {
                     };
                     let needs_hosts = !instances.is_empty();
                     required.extend(instances);
-                    entry.insert((Arc::new(snapshot), needs_hosts))
+                    let clip =
+                        ara::required(p, &route, rate.into(), input.clone()).map_err(invalid)?;
+                    entry.insert((Arc::new(snapshot), needs_hosts, clip))
                 }
             };
             if *needs_hosts {
                 hosted.push(id);
+            }
+            if let Some(uid) = *clip {
+                if ara_uid.replace(uid).is_some_and(|other| other != uid) {
+                    return Err(invalid("Use one enabled ARA clip per export batch."));
+                }
+                ara_jobs.push(id);
             }
             media.push((id, Arc::clone(frozen)));
             jobs.push(ExportJob {
@@ -297,14 +327,7 @@ impl Session {
             });
         }
 
-        if jobs[0].consolidation.is_some() {
-            if self.workspace.is_some() {
-                self.media
-                    .check_capacity(frames as usize)
-                    .map_err(invalid)?;
-            }
-            self.preview_consolidation(&jobs[0])?;
-        } else if !required.is_empty() {
+        if !required.is_empty() || ara_uid.is_some() {
             if !batch.request_plugin_hosts {
                 return Err((
                     "denied",
@@ -312,7 +335,19 @@ impl Session {
                 ));
             }
             self.verify_source()?;
-            let frozen = Arc::new(
+        }
+        let ara = if let Some(uid) = ara_uid {
+            let frozen = self
+                .freeze_ara(rate)?
+                .ok_or_else(|| invalid("Open and save the ARA clip before exporting."))?;
+            Some(frozen.pin(p, uid, rate, batch.revision).map_err(invalid)?)
+        } else {
+            None
+        };
+        let inserts = if required.is_empty() {
+            None
+        } else {
+            Some(Arc::new(
                 Frozen::capture(
                     p,
                     required,
@@ -322,9 +357,24 @@ impl Session {
                     self.settings.language(),
                 )
                 .map_err(invalid)?,
-            );
+            ))
+        };
+        if jobs[0].consolidation.is_some() {
+            if self.workspace.is_some() {
+                self.media
+                    .check_capacity(frames as usize)
+                    .map_err(invalid)?;
+            }
+            self.preview_consolidation(&jobs[0])?;
+        }
+        if let Some(frozen) = inserts {
             for id in hosted {
                 self.export.hosted.insert(id, frozen.clone());
+            }
+        }
+        if let Some(frozen) = ara {
+            for id in ara_jobs {
+                self.export.ara.insert(id, frozen.clone());
             }
         }
         let ids: Vec<_> = jobs.iter().map(|j| j.id).collect();
@@ -363,6 +413,7 @@ impl Session {
         }
         self.export.media.retain(|id, _| jobs.contains(id));
         self.export.hosted.retain(|id, _| jobs.contains(id));
+        self.export.ara.retain(|id, _| jobs.contains(id));
         self.export
             .snapshots
             .retain(|revision, _| revisions.contains(revision));
@@ -483,13 +534,24 @@ impl Session {
         let control = progress.clone();
         let render = self.export.render;
         let frozen = self.export.hosted.get(&job.id).cloned();
+        let ara = self.export.ara.get(&job.id).cloned();
         job.state = Running;
         let plan = job.clone();
         match Builder::new()
             .name("velto-export".into())
-            .spawn(permit.guard(move || match frozen {
-                Some(frozen) => wav::write_hosted(&source, &plan, &control, &media, Some(&frozen)),
-                None => render(&source, &plan, &control, &media),
+            .spawn(permit.guard(move || {
+                if frozen.is_some() || ara.is_some() {
+                    wav::write_hosted(
+                        &source,
+                        &plan,
+                        &control,
+                        &media,
+                        frozen.as_deref(),
+                        ara.as_ref(),
+                    )
+                } else {
+                    render(&source, &plan, &control, &media)
+                }
             })) {
             Ok(handle) => {
                 self.export.active = Some(Worker {
