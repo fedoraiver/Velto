@@ -208,17 +208,20 @@ impl Realtime {
         provider: &dyn Provider,
         state: &mut Status,
         pending: &mut Input,
+        project: &crate::model::Project,
     ) -> Outcome<&'a mut Audio> {
         if let Some(audio) = output {
             return Ok(audio);
         }
         self.acquire()?;
-        let mut audio = provider.output(&state.devices.settings).map_err(|e| {
-            state.audio_error = Some(e.clone());
-            ("audio", e)
-        })?;
+        let mut audio = provider
+            .open_output(&state.devices.settings, project)
+            .map_err(|e| {
+                state.audio_error = Some(e.clone());
+                ("audio", e)
+            })?;
         audio.live.attach(pending);
-        state.devices.output = audio.stream_info();
+        audio.report_output(&mut state.devices);
         Ok(output.insert(audio))
     }
 }
@@ -311,6 +314,7 @@ impl Session {
         {
             audio.live.detach(&mut self.pending_midi);
             self.state.devices.output = None;
+            self.state.devices.active_bus_outputs.clear();
             self.state.peaks = [0.; 2];
             self.state.track_peaks.clear();
         }

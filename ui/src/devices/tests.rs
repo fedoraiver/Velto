@@ -99,7 +99,7 @@ fn permitted_input_arms_without_recording_permission() {
     status.devices.input_allowed = true;
     assert_eq!(
         click(&mut editor, &status, Some(&project), "Arm input"),
-        json!({"op":"set_audio_input","input":"sample-input","track":"keys","armed":true,"monitor":false})
+        json!({"op":"set_audio_input","input":"sample-input","channels":[1],"track":"keys","armed":true,"monitor":false})
     );
 }
 
@@ -118,7 +118,7 @@ fn desktop_can_monitor_shared_input_without_owning_the_recording() {
     for enabled in [true, false] {
         assert_eq!(
             toggle(&mut editor, &status),
-            json!({"op":"set_audio_input","armed":true,"monitor":enabled,"input":"selected","track":"keys"})
+            json!({"op":"set_audio_input","armed":true,"monitor":enabled,"input":"selected","channels":[1],"track":"keys"})
         );
         status.devices.monitoring = enabled;
     }
@@ -131,10 +131,11 @@ fn armed_controls_only_send_the_displayed_track_and_input() {
     let mut status = Status::default();
     status.devices.input_allowed = true;
     status.devices.settings.input = Some("selected".into());
+    status.devices.settings.input_channels = vec![6, 3];
     status.devices.armed_track = Some("track-2".into());
     assert_eq!(
         click(&mut editor, &status, None, "Monitor through track"),
-        json!({"op":"set_audio_input","armed":true,"monitor":true,"input":"selected","track":"track-2"})
+        json!({"op":"set_audio_input","armed":true,"monitor":true,"input":"selected","channels":[6,3],"track":"track-2"})
     );
     status.devices.monitoring = true;
     assert_eq!(
@@ -142,4 +143,56 @@ fn armed_controls_only_send_the_displayed_track_and_input() {
         json!({"op":"set_audio_input","armed":false})
     );
     assert_ne!(tr(true, "Arm input"), "Arm input");
+}
+
+#[test]
+fn physical_output_drafts_survive_rate_rejection_disconnect_and_cancel() {
+    let mut editor = Editor::default();
+    let mut status = Status::default();
+    let project: Project = serde_json::from_value(json!({
+        "id":"p_live","id_persisted":true,"title":"Silent","tempo":120,"meter":[4,4],"bars":4,"sections":[],
+        "tracks":[{"id":"bus","name":"Drums","color":[80,90,100],"line":1,"sound":"sine",
+            "gain_db":-6.0,"pan":0.0,"mute":false,"solo":false,"clips":[]}]
+    })).unwrap();
+    status.devices.settings = serde_json::from_value(json!({
+        "output":"usb","output_channels":[1,2],"sample_rate":48000,
+        "bus_outputs":[{"project_id":"p_live","track":"bus","channels":[7,8]}]
+    }))
+    .unwrap();
+    editor.sync(&status.devices.settings);
+    editor.receive(
+        "list_audio_devices",
+        &json!({"ok":true,"result":{
+            "outputs":[{"id":"usb","name":"Studio","is_default":true,"default_rate":48000,
+                "formats":[
+                    {"channels":8,"sample_format":"f32","min_rate":48000,"max_rate":48000},
+                    {"channels":4,"sample_format":"f32","min_rate":96000,"max_rate":96000}
+                ]}],"inputs":[],"warnings":[]
+        }}),
+    );
+    let apply = |editor: &mut Editor| click(editor, &status, Some(&project), "Apply devices");
+    editor.draft.sample_rate = Some(96000);
+    assert!(apply(&mut editor).is_null());
+    assert_eq!(editor.draft.bus_outputs[0].channels, [7, 8]);
+    editor.draft.bus_outputs[0].channels = vec![2];
+    assert!(apply(&mut editor).is_null());
+    editor.draft.bus_outputs[0].channels = vec![4, 3];
+    assert_eq!(
+        apply(&mut editor),
+        json!({"op":"configure_audio","settings":editor.draft})
+    );
+    editor.receive(
+        "configure_audio",
+        &json!({"ok":false,"error":"Input refused"}),
+    );
+    editor.receive(
+        "list_audio_devices",
+        &json!({"ok":true,"result":{
+            "outputs":[],"inputs":[],"warnings":[]
+        }}),
+    );
+    assert!(apply(&mut editor).is_null());
+    assert_eq!(editor.draft.bus_outputs[0].channels, [4, 3]);
+    assert!(click(&mut editor, &status, Some(&project), "Revert").is_null());
+    assert_eq!(editor.draft, status.devices.settings);
 }

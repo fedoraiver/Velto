@@ -1,5 +1,6 @@
 //! Metadata and timestamps only. No host, driver, stream or callback is needed.
 use super::*;
+use crate::model::devices::BusOutput;
 use cpal::StreamInstant;
 
 const ASIO: &str = "asio:Studio:1";
@@ -209,4 +210,106 @@ fn stream_reports_keep_requested_buffer_callback_and_timestamp_separate() {
         stats.update(&mut info);
         assert_eq!(info.timestamp_latency_ns, None);
     }
+}
+
+#[test]
+fn physical_routes_share_one_format_but_keep_direction_and_channel_order() {
+    let mut device = endpoint(ASIO, 48000);
+    device
+        .formats
+        .retain(|f| f.max_rate == 48000 || f.channels <= 2);
+    let mut settings = AudioSettings {
+        output: Some(ASIO.into()),
+        input: Some(ASIO.into()),
+        input_channels: vec![3, 1],
+        output_channels: vec![2],
+        bus_outputs: vec![BusOutput {
+            project_id: "p_session".into(),
+            track: "drums".into(),
+            channels: vec![4, 1],
+        }],
+        buffer_frames: Some(128),
+        ..Default::default()
+    };
+    let output = Direction::Output.choose(&device, &settings).unwrap();
+    let input = Direction::Input.choose(&device, &settings).unwrap();
+    assert_eq!(output.channels, 4);
+    assert_eq!(output.route, [2]);
+    assert_eq!(input.channels, 3);
+    assert_eq!(input.physical_route().channels, [3, 1]);
+    let mut changed = input.clone();
+    changed.route.reverse();
+    assert_ne!(changed.physical_route(), input.physical_route());
+    assert!(
+        Direction::Input
+            .verify_opened(&changed, &settings, None)
+            .is_err()
+    );
+    changed = input.clone();
+    changed.id = WASAPI.into();
+    assert!(
+        Direction::Input
+            .verify_opened(&changed, &settings, None)
+            .is_err()
+    );
+    let mut narrowed = output.clone();
+    narrowed.channels = 3;
+    assert!(
+        Direction::Output
+            .verify_opened(&narrowed, &settings, Some("p_session"))
+            .is_err()
+    );
+    assert!(
+        Direction::Output
+            .verify_opened(&narrowed, &settings, Some("p_other"))
+            .is_ok()
+    );
+    settings.sample_rate = Some(96000);
+    assert!(Direction::Input.choose(&device, &settings).is_err());
+    assert!(Direction::Output.choose(&device, &settings).is_err());
+    settings.input_channels = vec![1];
+    assert_eq!(
+        Direction::Input
+            .choose(&device, &settings)
+            .unwrap()
+            .channels,
+        1
+    );
+    assert!(Direction::Output.choose(&device, &settings).is_err());
+    settings.sample_rate = None;
+    settings.buffer_frames = Some(32);
+    assert!(Direction::Output.choose(&device, &settings).is_err());
+}
+
+#[test]
+fn physical_outputs_reject_duplicate_tracks_shared_channels_and_unpinned_devices() {
+    let bus = |project: &str, track: &str, channels: &[u16]| BusOutput {
+        project_id: project.into(),
+        track: track.into(),
+        channels: channels.to_vec(),
+    };
+    let mut settings = AudioSettings {
+        bus_outputs: vec![bus("song", "keys", &[4, 3])],
+        ..Default::default()
+    };
+    assert!(settings.validate().is_err());
+    settings.output = Some(WASAPI.into());
+    settings.bus_outputs.push(bus("other", "keys", &[3]));
+    settings.validate().unwrap();
+    for invalid in [
+        bus("song", "keys", &[6]),
+        bus("song", "pad", &[4]),
+        bus("song", "pad", &[1, 6]),
+        bus("song", "pad", &[6, 6]),
+        bus("song", "pad", &[0]),
+        bus("song", "pad", &[5, 6, 7]),
+        bus("song", "pad", &[]),
+    ] {
+        settings.bus_outputs.push(invalid);
+        assert!(settings.validate().is_err());
+        settings.bus_outputs.pop();
+    }
+    settings.output_channels = vec![1];
+    settings.bus_outputs.push(bus("song", "pad", &[2]));
+    settings.validate().unwrap();
 }

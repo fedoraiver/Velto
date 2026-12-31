@@ -2,6 +2,7 @@
 use crate::tr;
 use egui::{Button, ComboBox, DragValue, Ui};
 use serde_json::{Value, json};
+mod channels;
 #[cfg(test)]
 mod tests;
 use velto_protocol::{
@@ -34,6 +35,7 @@ pub fn error_text(zh: bool, error: &str) -> String {
         | "Core Audio input device, rate or layout changed. Refresh devices and select again."
         | "Core Audio output device, rate or layout changed. Refresh devices and select again."
         | "Core Audio reported no default sample rate. Select a supported rate."
+        | "The selected input channels changed. Refresh and arm again."
         | "MIDI port unavailable." => tr(zh, error),
         _ => error.to_owned(),
     }
@@ -51,18 +53,26 @@ pub fn disarm_label(status: &Status, zh: bool) -> String {
 }
 
 fn arm(settings: &AudioSettings, track: &str, monitor: bool) -> Value {
-    json!({"op":"set_audio_input","input":settings.input,"track":track,"armed":true,"monitor":monitor})
+    json!({"op":"set_audio_input","input":settings.input,"channels":settings.input_route(),
+        "track":track,"armed":true,"monitor":monitor})
 }
 
 fn endpoint(
     ui: &mut Ui,
     zh: bool,
-    list: &[Endpoint],
+    devices: Option<&[Endpoint]>,
     input: bool,
-    id: &mut Option<String>,
-    route: &mut Vec<u16>,
-) {
+    draft: &mut AudioSettings,
+    project: Option<&Project>,
+) -> bool {
     let t = |key: &str| tr(zh, key);
+    let list = devices.unwrap_or_default();
+    let locked = !input && !draft.bus_outputs.is_empty();
+    let (id, route) = if input {
+        (&mut draft.input, &mut draft.input_channels)
+    } else {
+        (&mut draft.output, &mut draft.output_channels)
+    };
     let fallback = t(if input { "Input off" } else { "System default" });
     let selected = id.as_ref().map_or_else(
         || fallback.clone(),
@@ -78,59 +88,60 @@ fn endpoint(
         } else {
             "Output device"
         }));
-        let old = id.clone();
-        ComboBox::from_id_salt("device")
-            .width(280.)
-            .selected_text(selected)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(id, None, fallback);
-                for item in list {
-                    let label = if item.is_default {
-                        format!("{} · {}", item.name, t("System default"))
-                    } else {
-                        item.name.clone()
-                    };
-                    ui.push_id(&item.id, |ui| {
-                        ui.selectable_value(id, Some(item.id.clone()), label)
-                            .on_hover_text(&item.id);
-                    });
-                }
-            });
-        if *id != old {
-            route.clear();
-        }
+        ui.add_enabled_ui(!locked, |ui| {
+            ComboBox::from_id_salt("device")
+                .width(280.)
+                .selected_text(selected)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(id, None, fallback);
+                    for item in list {
+                        let label = if item.is_default {
+                            format!("{} · {}", item.name, t("System default"))
+                        } else {
+                            item.name.clone()
+                        };
+                        ui.push_id(&item.id, |ui| {
+                            ui.selectable_value(id, Some(item.id.clone()), label)
+                                .on_hover_text(&item.id);
+                        });
+                    }
+                });
+        })
+        .response
+        .on_disabled_hover_text(t(
+            "Remove bus assignments before changing the output device.",
+        ));
     });
     if input && id.is_none() {
-        return;
+        route.clear();
+        return true;
     }
-    let target = list
+    let mut matches = list
         .iter()
-        .find(|item| id.as_ref().map_or(item.is_default, |v| *v == item.id));
+        .filter(|item| id.as_ref().map_or(item.is_default, |v| *v == item.id));
+    let target = matches.next().filter(|_| matches.next().is_none());
     let max = target
-        .and_then(|e| e.formats.iter().map(|f| f.channels).max())
-        .unwrap_or(u16::MAX);
-    ui.horizontal_wrapped(|ui| {
-        ui.label(t("Channel routing"));
-        for (mode, label) in [(0, "Automatic"), (1, "Mono"), (2, "Stereo")] {
-            if ui
-                .add_enabled(
-                    mode <= usize::from(max),
-                    Button::selectable(route.len() == mode, t(label)),
-                )
-                .clicked()
-                && mode != route.len()
-            {
-                *route = (1..=mode as u16).collect();
-            }
-        }
-        for channel in route {
-            ui.add(
-                DragValue::new(channel)
-                    .range(1..=max)
-                    .clamp_existing_to_range(false),
-            );
-        }
-    });
+        .and_then(|e| {
+            e.compatible_formats(draft.sample_rate, draft.buffer_frames)
+                .map(|(f, _)| f.channels)
+                .max()
+        })
+        .unwrap_or(0);
+    let missing = devices.is_some() && target.is_none() && (id.is_some() || !route.is_empty());
+    if missing {
+        ui.colored_label(ui.visuals().error_fg_color, t("Unavailable"));
+    }
+    let label = if input { "Channel routing" } else { "Master" };
+    let mut valid = channels::route(ui, zh, &t(label), route, max, true);
+    if !input {
+        valid &= channels::buses(ui, zh, draft, project, max);
+    }
+    if target.is_some() && !valid {
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            t("These channels are unavailable at this rate or buffer size."),
+        );
+    }
     if let Some(item) = target {
         ui.collapsing(t("Supported formats"), |ui| {
             ui.monospace(&item.id);
@@ -151,6 +162,7 @@ fn endpoint(
             }
         });
     }
+    !missing && (target.is_none() || valid)
 }
 
 fn stream(ui: &mut Ui, zh: bool, label: &str, info: &StreamInfo) {
@@ -230,26 +242,6 @@ impl Editor {
                 ui.colored_label(ui.visuals().warn_fg_color, warning);
             }
         }
-        ui.push_id("output", |ui| {
-            endpoint(
-                ui,
-                zh,
-                self.list.as_ref().map_or(&[], |l| l.outputs.as_slice()),
-                false,
-                &mut draft.output,
-                &mut draft.output_channels,
-            )
-        });
-        ui.push_id("input", |ui| {
-            endpoint(
-                ui,
-                zh,
-                self.list.as_ref().map_or(&[], |l| l.inputs.as_slice()),
-                true,
-                &mut draft.input,
-                &mut draft.input_channels,
-            )
-        });
         ui.horizontal_wrapped(|ui| {
             for (label, value, initial, max, unit) in [
                 ("Sample rate", &mut draft.sample_rate, 48000, 768000, "Hz"),
@@ -273,15 +265,51 @@ impl Editor {
                 }
             }
         });
+        let mut valid = true;
+        for input in [false, true] {
+            let list = self.list.as_ref().map(|list| {
+                if input {
+                    list.inputs.as_slice()
+                } else {
+                    list.outputs.as_slice()
+                }
+            });
+            ui.push_id(if input { "input" } else { "output" }, |ui| {
+                valid &= endpoint(ui, zh, list, input, draft, project);
+            });
+        }
+        if let Err(error) = draft.validate() {
+            let message = match error.as_str() {
+                "Use one channel or two distinct channels numbered from 1."
+                | "Specify a project, track and one or two distinct physical outputs." => {
+                    t("Choose two different channels.")
+                }
+                _ if error.starts_with("Physical output ") => {
+                    t("Each physical output can be assigned only once.")
+                }
+                _ => error,
+            };
+            ui.colored_label(ui.visuals().error_fg_color, message);
+            valid = false;
+        }
+        if let Some(project) = project
+            && draft.validate_project_outputs(project).is_err()
+        {
+            valid = false;
+        }
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(*draft != state.settings, Button::new(t("Apply devices")))
+                .add_enabled(
+                    *draft != state.settings && (valid || *draft == AudioSettings::default()),
+                    Button::new(t("Apply devices")),
+                )
                 .clicked()
             {
                 request = Some(json!({"op":"configure_audio","settings":draft}));
             }
             if ui.button(t("Revert")).clicked() {
                 *draft = state.settings.clone();
+                self.error = None;
             }
             if ui.button(t("Device defaults")).clicked() {
                 *draft = AudioSettings::default();
@@ -293,6 +321,9 @@ impl Editor {
         ui.separator();
         if let Some(info) = &state.output {
             stream(ui, zh, "Output active", info);
+            for bus in &state.active_bus_outputs {
+                ui.label(format!("{} · {} → {:?}", t("Bus"), bus.track, bus.channels));
+            }
         } else {
             ui.weak(t("Output idle"));
         }
