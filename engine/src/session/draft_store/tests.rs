@@ -545,6 +545,13 @@ fn macos_private_draft_modes_are_enforced_at_every_location() {
         location.append(&package, PROJECT, ACTOR, &data).unwrap();
         let root = parent.join("Velto/Drafts.v1").join(&scope);
         let manifest = fs::read(root.join("manifest")).unwrap();
+        let source = fs::read(root.join(part_id(&scope, data.source.as_bytes()))).unwrap();
+        assert!(
+            !source
+                .windows(data.source.len())
+                .any(|s| s == data.source.as_bytes())
+        );
+        assert!(!manifest.windows(scope.len()).any(|s| s == scope.as_bytes()));
         for path in [
             parent.join("Velto"),
             parent.join("Velto/Drafts.v1"),
@@ -596,4 +603,34 @@ fn macos_swapping_a_pinned_draft_directory_cannot_redirect_publication_or_cleanu
     assert!(moved.join(&part).is_file());
     assert_eq!(fs::read(root.join("manifest")).unwrap(), b"other manifest");
     assert_eq!(fs::read(root.join(part)).unwrap(), b"other data");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_journal_rechecks_each_part_before_replacing_the_manifest() {
+    let (_dir, package, data) = fixture();
+    save(&package, PROJECT, ACTOR, &data).unwrap();
+    let scope = files::scope(&package, PROJECT, ACTOR).unwrap();
+    let store = files::Store::open(&Location::Local, &package, &scope, false)
+        .unwrap()
+        .unwrap();
+    let root = root(&package, ACTOR);
+    let old = fs::read(root.join("manifest")).unwrap();
+    let id = part_id(&scope, data.source.as_bytes());
+    let (stamp, _) = store.read_part(&id, data.source.len()).unwrap();
+    let path = root.join(&id);
+    let held = root.join("held");
+    fs::rename(&path, &held).unwrap();
+    fs::copy(&held, &path).unwrap();
+    // A byte-identical copy has a different identity, even with intact permissions.
+    assert!(
+        store
+            .publish(b"new manifest", true, || store.verify_part(&id, &stamp))
+            .is_err()
+    );
+    assert_eq!(fs::read(root.join("manifest")).unwrap(), old);
+    let (stamp, _) = store.read_part(&id, data.source.len()).unwrap();
+    fs::write(&path, b"short").unwrap();
+    assert!(store.verify_part(&id, &stamp).is_err());
+    assert_eq!(fs::read(root.join("manifest")).unwrap(), old);
 }

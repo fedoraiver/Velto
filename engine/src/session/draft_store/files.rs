@@ -4,13 +4,15 @@ use super::{
     Location, Outcome, Path, access, journal, limit, local_root, part_id, platform, unavailable,
 };
 #[cfg(target_os = "macos")]
-use crate::session::managed::macos::Directory;
+use crate::session::managed::macos::{Directory, Stamp as Part};
 use crate::{package_workspace, session::templates};
 #[cfg(not(target_os = "macos"))]
 #[path = "directory.rs"]
 mod directory;
 #[cfg(not(target_os = "macos"))]
 use directory::Directory;
+#[cfg(not(target_os = "macos"))]
+type Part = File;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
@@ -183,7 +185,7 @@ impl Store {
         Ok(())
     }
 
-    pub(super) fn read_part(&self, id: &str, len: usize) -> Outcome<(File, Vec<u8>)> {
+    pub(super) fn read_part(&self, id: &str, len: usize) -> Outcome<(Part, Vec<u8>)> {
         let (file, mut bytes) = self
             .directory
             .read(id, len + id.len() + OVERHEAD)?
@@ -197,6 +199,15 @@ impl Store {
         }
         plain.truncate(len);
         Ok((file, plain))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn verify_part(&self, id: &str, expected: &Part) -> Outcome<()> {
+        let file = self.directory.file(id, false)?.ok_or_else(changed)?;
+        if Part::read(&file)? != *expected {
+            return Err(changed());
+        }
+        Ok(())
     }
 
     pub(super) fn stage(&self, id: &str, bytes: &[u8]) -> Outcome<bool> {

@@ -54,10 +54,11 @@ fn credential_is_issued_once_and_never_stored_or_echoed() {
     let (_, _, _, data) = snapshot(&session);
     #[cfg(target_os = "macos")]
     let data = {
+        let digest = digest(&secret).unwrap();
         assert!(
             !data
                 .windows(secret.len())
-                .any(|window| window == secret.as_bytes())
+                .any(|window| window == secret.as_bytes() || window == digest.as_bytes())
         );
         let mut record = data;
         store::platform::protect(&mut record, false).unwrap()

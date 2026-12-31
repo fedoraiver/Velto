@@ -382,24 +382,42 @@ impl Location {
         let (original, journal) = store.current()?;
         let update = journal.prepare(original.as_deref(), &next, action)?;
         let mut created = Vec::new();
+        let mut pins = Vec::with_capacity(parts.len());
         let publish = (|| {
-            // Keep all verified objects pinned through the rename, including
-            // retries. On failure, release the pins before removing staged files.
-            let mut pins = Vec::with_capacity(parts.len());
+            // Windows pins the objects across publication and retries. macOS
+            // must recheck their identities after the last staging write.
             for (id, bytes) in &parts {
                 if store.stage(id, bytes)? {
-                    created.push(id.as_str());
+                    created.push((id.as_str(), pins.len()));
                 }
                 let (pin, _) = store.read_part(id, bytes.len())?;
                 pins.push(pin);
             }
             store.publish(&update.bytes, original.is_some(), || {
+                #[cfg(target_os = "macos")]
+                for (id, stamp) in parts.keys().zip(&pins) {
+                    store.verify_part(id, stamp)?;
+                }
                 store.verify(&original, package, project_id, actor)
             })
         })();
+        #[cfg(not(target_os = "macos"))]
+        drop(pins);
         if let Err(error) = publish {
             if store.verify(&original, package, project_id, actor).is_ok() {
-                store.cleanup(created.into_iter().filter(|id| !journal.ids.contains(*id)));
+                // A failed recheck can mean a staged name now belongs to
+                // another file. Only remove objects we still recognize.
+                #[cfg(target_os = "macos")]
+                created.retain(|&(id, index)| {
+                    pins.get(index)
+                        .is_some_and(|stamp| store.verify_part(id, stamp).is_ok())
+                });
+                store.cleanup(
+                    created
+                        .into_iter()
+                        .map(|(id, _)| id)
+                        .filter(|id| !journal.ids.contains(*id)),
+                );
             }
             return Err(error);
         }

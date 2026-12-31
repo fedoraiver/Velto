@@ -11,6 +11,7 @@ use rustix::{
 use std::{
     fs::File,
     io::{self, Read, Write},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 use velto_local::user_data::verify_private;
@@ -49,6 +50,30 @@ fn simple(name: &str) -> Outcome<()> {
 pub(in crate::session) struct Directory {
     path: PathBuf,
     pins: Vec<File>,
+}
+
+// A macOS descriptor cannot prevent another writer from replacing its name.
+// Keep evidence for every verified part without consuming one fd per part.
+#[derive(PartialEq, Eq)]
+pub(in crate::session) struct Stamp {
+    device: u64,
+    inode: u64,
+    size: u64,
+    changed: (i64, i64),
+    modified: (i64, i64),
+}
+
+impl Stamp {
+    pub(in crate::session) fn read(file: &File) -> Outcome<Self> {
+        let meta = file.metadata().map_err(failed)?;
+        Ok(Self {
+            device: meta.dev(),
+            inode: meta.ino(),
+            size: meta.len(),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+        })
+    }
 }
 
 impl Directory {
@@ -128,11 +153,12 @@ impl Directory {
         &self,
         name: &str,
         max: usize,
-    ) -> Outcome<Option<(File, Vec<u8>)>> {
+    ) -> Outcome<Option<(Stamp, Vec<u8>)>> {
         let Some(file) = self.file(name, false)? else {
             return Ok(None);
         };
-        let size = file.metadata().map_err(failed)?.len();
+        let stamp = Stamp::read(&file)?;
+        let size = stamp.size;
         if size == 0 || size > max as u64 {
             return Err(denied());
         }
@@ -141,11 +167,11 @@ impl Directory {
             .take(size + 1)
             .read_to_end(&mut bytes)
             .map_err(failed)?;
-        if bytes.len() as u64 != size {
+        if bytes.len() as u64 != size || Stamp::read(&file)? != stamp {
             return Err(denied());
         }
         self.verify_file(name, &file)?;
-        Ok(Some((file, bytes)))
+        Ok(Some((stamp, bytes)))
     }
 
     pub(in crate::session) fn publish(
