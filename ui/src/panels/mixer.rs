@@ -10,7 +10,7 @@ mod viewport;
 
 pub(crate) use board::Layouts;
 pub(crate) use managed::{Managed, managed};
-pub(crate) use network::network_focused;
+pub(crate) use network::{close_network, network_focused};
 
 use super::{color, mixer_effects, routing, switches};
 use crate::{

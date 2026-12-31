@@ -85,6 +85,7 @@ pub enum Action {
     Resources,
     Settings,
     SearchSettings,
+    CloseLastFloatingWindow,
     ToggleArrangement,
     TogglePiano,
     ToggleMixer,
@@ -106,8 +107,11 @@ pub enum Action {
     WrapperClose,
 }
 use Action::*;
+pub(super) const CLOSE_LAST_FLOATING_WINDOW: &str = "velto.close_last_floating_window";
+
 /// Only these commands may be delivered to a desktop via a UI event.
 pub const WORKSPACE_ACTIONS: &[Action] = &[
+    CloseLastFloatingWindow,
     ToggleArrangement,
     TogglePiano,
     ToggleMixer,
@@ -229,6 +233,11 @@ pub const CATALOG: &[(Action, &str, &str)] = &[
     (Resources, "Resource Manager", "velto.resources"),
     (Settings, "Settings", "velto.settings"),
     (SearchSettings, "Search settings", "velto.search_settings"),
+    (
+        CloseLastFloatingWindow,
+        "Close last floating window",
+        CLOSE_LAST_FLOATING_WINDOW,
+    ),
     (
         ToggleArrangement,
         "Toggle arrangement",

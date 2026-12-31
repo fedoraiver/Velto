@@ -382,6 +382,9 @@ impl<'a> Feedback<'a> {
                 self.body(&mut content, status)
             });
         window.rect = Some(result.response.rect);
+        if dock.is_none() && result.inner != Some(Action::Close) {
+            crate::floating::Target::Loading(window.ticket).visible(ctx, result.response.layer_id);
+        }
         result.inner
     }
 

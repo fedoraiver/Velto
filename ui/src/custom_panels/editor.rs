@@ -24,7 +24,7 @@ impl Studio {
         }
         let zh = self.settings.zh;
         let mut open = true;
-        crate::detached::show_window(
+        crate::floating::Target::Panels.show(
             ctx,
             Window::new(tr(zh, "Manage panels"))
                 .id(Id::new("panel-editor"))
@@ -43,9 +43,8 @@ impl Studio {
                 );
             },
         );
-        self.panel_editor.open = open;
         if !open {
-            self.panel_editor.remove = false;
+            self.panel_editor.close();
         }
         if self.dock.drag.is_some_and(|p| {
             !self.desktop.panels.contains(p) || self.desktop.workspace.disabled.contains(&p)
@@ -56,6 +55,11 @@ impl Studio {
 }
 
 impl Editor {
+    pub(crate) fn close(&mut self) {
+        self.open = false;
+        self.remove = false;
+    }
+
     pub(super) fn select(&mut self, panel: Panel) {
         self.open = true;
         self.selected = Some(panel);

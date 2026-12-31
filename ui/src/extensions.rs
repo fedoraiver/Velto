@@ -38,11 +38,20 @@ pub struct Extensions {
     pub tasks: Vec<Value>,
     arguments: BTreeMap<String, String>,
     chords: Chords,
+    scope: ShortcutScope,
     clipboard_keys: actions::ClipboardKeys,
     pub hints: Hints,
     pub keyboard: Keyboard,
     search: String,
     message: String,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ShortcutScope {
+    #[default]
+    Desktop,
+    Dialog,
+    NoClose,
 }
 
 fn text<'a>(a: &'a Value, k: &str) -> &'a str {
@@ -88,6 +97,13 @@ pub(crate) fn defaults_for(action: &Value) -> Value {
 }
 
 impl Extensions {
+    pub(crate) fn shortcut_scope(&mut self, scope: ShortcutScope) {
+        if (self.scope == ShortcutScope::Dialog) != (scope == ShortcutScope::Dialog) {
+            self.clear_pending();
+        }
+        self.scope = scope;
+    }
+
     #[cfg(test)]
     pub fn waiting(&self) -> Option<&str> {
         self.chords.waiting()
@@ -226,7 +242,15 @@ impl Extensions {
             }
             keys
         });
-        (Shortcuts::new(groups, context), block)
+        let keys = Shortcuts::new(groups, context);
+        match self.scope {
+            ShortcutScope::Dialog => (keys.dialog(), false),
+            ShortcutScope::NoClose => {
+                let close = Action::CloseLastFloatingWindow.id();
+                (keys.restricted(|command| command != close), block)
+            }
+            ShortcutScope::Desktop => (keys, block),
+        }
     }
 
     pub fn blur(&mut self, window: &str) {
@@ -260,8 +284,10 @@ impl Extensions {
         self.keyboard.advance_holds(d, context, time, false);
         let mut action = None;
         ctx.input_mut(|input| {
-            self.clipboard_keys
-                .translate(input, window, context["pianoRollFocus"] == true);
+            if self.scope != ShortcutScope::Dialog {
+                self.clipboard_keys
+                    .translate(input, window, context["pianoRollFocus"] == true);
+            }
             input.events.retain(|event| {
                 let Event::Key {
                     key,
@@ -285,14 +311,17 @@ impl Extensions {
                     self.keyboard.up(d, context, physical)
                 } else if *repeat || self.keyboard.held(window, physical) {
                     return !self.keyboard.held(window, physical);
-                } else if *key == Key::Escape {
-                    if self.chords.waiting_in(window) {
-                        self.chords.cancel(window);
-                        self.keyboard.finish_once(window);
-                        return false;
-                    }
-                    return !self.keyboard.reset(window);
                 } else {
+                    if *key == Key::Escape {
+                        if self.chords.waiting_in(window) {
+                            self.chords.cancel(window);
+                            self.keyboard.finish_once(window);
+                            return false;
+                        }
+                        if self.keyboard.reset(window) {
+                            return false;
+                        }
+                    }
                     self.keyboard.advance_holds(d, context, time, true);
                     let (keys, block) = self.shortcuts(d, context, &button_keys);
                     let Some(matches) = self.chords.press(

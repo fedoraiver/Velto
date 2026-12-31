@@ -126,6 +126,7 @@ impl Studio {
         let view = self.views.last().unwrap_or(&Value::Null);
         if panel.controls.is_empty() && base.is_none() && ui.button(tr(zh, "Edit panel")).clicked()
         {
+            crate::floating::Target::Panels.activate(ui.ctx());
             self.panel_editor.select(Panel::Custom(id));
         }
         if !panel.controls.is_empty() {

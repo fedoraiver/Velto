@@ -115,6 +115,22 @@ impl Editor {
         self.reveal_search = true;
     }
 
+    pub(crate) fn has_draft(&self, desktop: &Desktop) -> bool {
+        self.edit.is_some()
+            || self.json.is_some()
+            || self.mouse_draft.is_some()
+            || self.presets.has_draft()
+            || self.config.as_ref().is_some_and(|config| {
+                config.keys != desktop.keys || config.layers != desktop.layers
+            })
+    }
+
+    pub(crate) fn recording(&self) -> bool {
+        self.edit
+            .as_ref()
+            .is_some_and(|edit| edit.recording.is_some())
+    }
+
     pub fn cancel(&mut self) {
         if let Some(edit) = &mut self.edit {
             edit.recording = None;
@@ -451,7 +467,7 @@ impl Editor {
             ui.spacing_mut().button_padding = vec2(1., 1.);
             let width = ((ui.available_width() - 36.) / 13.).floor().max(21.);
             for (offset, row) in [
-                (0., "F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12"),
+                (0., "Escape F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12"),
                 (0., "1 2 3 4 5 6 7 8 9 0 Minus Equals"),
                 (0.4, "Q W E R T Y U I O P OpenBracket CloseBracket"),
                 (0.7, "A S D F G H J K L Semicolon Quote"),
@@ -1038,6 +1054,25 @@ impl Edit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_last_floating_window_does_not_capture_the_recorders_cancel_key() {
+        let mut studio = crate::Studio::default();
+        let (doc, _) = crate::arrangement::tests::document();
+        studio.doc = Some(Box::new(doc));
+        let ctx = Context::default();
+        studio.settings.open = true;
+        assert!(crate::editor::live_tests::click(&ctx, &mut studio, 0, "Input").is_none());
+        let mut edit = Edit::new(&studio.desktop.keys, "f12", None);
+        edit.recording = Some(Vec::new());
+        studio.settings.keyboard.edit = Some(edit);
+        crate::floating::tests::escape(&ctx, &mut studio);
+        assert!(!studio.settings.keyboard.recording());
+        assert!(studio.settings.open);
+        assert_eq!(studio.settings.keyboard.edit.as_ref().unwrap().b.key, "f12");
+        crate::floating::tests::escape(&ctx, &mut studio);
+        assert!(studio.settings.open);
+    }
 
     #[test]
     fn keyboard_guide_configuration_roundtrips_and_layer_deletion_preserves_the_tap() {

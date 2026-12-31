@@ -61,6 +61,7 @@ fn placement(window: &Detached, work: Rect, index: usize) -> Rect {
 
 #[derive(Default)]
 pub struct Windows {
+    pub(crate) floating: crate::floating::Windows,
     frames: HashMap<Panel, Rect>,
     focused: Option<Panel>,
     widget: Option<Id>,
@@ -69,6 +70,7 @@ pub struct Windows {
 
 impl Windows {
     pub fn restore_layout(&mut self) {
+        self.floating.restore_layout();
         self.frames.clear();
         self.focused = None;
         self.drop_point = None;
@@ -284,29 +286,32 @@ impl Studio {
         let frame = Frame::window(&ctx.global_style())
             .inner_margin(4)
             .fill(theme.bg);
-        let frame = show_window(ctx, window, frame, &mut open, |ui| {
-            let rect = ui.available_rect_before_wrap();
-            ui.set_min_size(rect.size());
-            if ui.is_sizing_pass() {
-                return;
-            }
-            let mut content = content(ui, panel, rect);
-            theme.apply_style(content.style_mut());
-            content.horizontal_wrapped(|ui| self.floating_controls(ui, panel, &mut pinned, &theme));
-            content.separator();
-            let body = content.available_rect_before_wrap();
-            if preview {
-                content.label(tr(self.settings.zh, "Previewing in main window"));
-            } else if body.width() >= 32. && body.height() >= 18. {
-                let mut child = layout::child(
-                    &mut content,
-                    body,
-                    Id::new(("panel", panel)),
-                    Layout::top_down(Align::Min),
-                );
-                command = self.panel(&mut child, panel, doc, action);
-            }
-        });
+        let frame =
+            crate::floating::Target::Detached(panel).show(ctx, window, frame, &mut open, |ui| {
+                let rect = ui.available_rect_before_wrap();
+                ui.set_min_size(rect.size());
+                if ui.is_sizing_pass() {
+                    return;
+                }
+                let mut content = content(ui, panel, rect);
+                theme.apply_style(content.style_mut());
+                content.horizontal_wrapped(|ui| {
+                    self.floating_controls(ui, panel, &mut pinned, &theme)
+                });
+                content.separator();
+                let body = content.available_rect_before_wrap();
+                if preview {
+                    content.label(tr(self.settings.zh, "Previewing in main window"));
+                } else if body.width() >= 32. && body.height() >= 18. {
+                    let mut child = layout::child(
+                        &mut content,
+                        body,
+                        Id::new(("panel", panel)),
+                        Layout::top_down(Align::Min),
+                    );
+                    command = self.panel(&mut child, panel, doc, action);
+                }
+            });
         if !open {
             self.dock.op = Some(Op::Return(panel));
         }

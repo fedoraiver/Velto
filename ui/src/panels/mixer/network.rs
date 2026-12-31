@@ -48,6 +48,15 @@ fn focus_key(ctx: &Context) -> Id {
     Id::new(("network-focus", ctx.viewport_id()))
 }
 
+pub(crate) fn close_network(ctx: &Context, id: Id) {
+    let key = focus_key(ctx);
+    ctx.data_mut(|data| {
+        // Preserve the draft exactly as the title button does.
+        data.remove::<Focus>(key);
+        data.insert_temp(id.with("open"), false);
+    });
+}
+
 // Shortcut dispatch precedes the panel pass. A click in the floating
 // editor need not change which docked panel is active underneath it.
 pub(crate) fn network_focused(ctx: &Context) -> bool {
@@ -114,7 +123,7 @@ pub(super) fn editor(
         .unwrap_or_default();
     let mut request = None;
     let enabled = ui.is_enabled();
-    crate::detached::show_window(
+    crate::floating::Target::Network(id).show(
         ui.ctx(),
         Window::new(tr(zh, "Module network"))
             .id(id.with("window"))

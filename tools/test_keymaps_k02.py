@@ -43,11 +43,11 @@ COMMANDS = {
     "toggle_arrangement toggle_piano toggle_steps toggle_mixer toggle_browser toggle_inspector "
     "piano mixer browser tool_select draw erase toggle_draw toggle_snap toggle_solo toggle_mute "
     "add_clip add_track split_clip split_notes select_all deselect duplicate quantize up down "
-    "octave_up octave_down fit zoom_in zoom_out zoom_selection"
+    "octave_up octave_down fit zoom_in zoom_out zoom_selection close_last_floating_window"
 ).split()}
 KEY = re.compile(
     r"^(?:ctrl\+)?(?:alt\+)?(?:shift\+)?(?:[a-z0-9]|f[1-9]|f10|space|up|down|delete|"
-    r"backspace|insert|pageup|pagedown|home|comma|minus|plus|equals)$"
+    r"backspace|insert|pageup|pagedown|home|comma|minus|plus|equals|escape)$"
 )
 
 
@@ -72,6 +72,16 @@ class FactoryBindings(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.factory = read_json(ROOT / "assets/keyboard.json")
+
+    def test_escape_only_closes_the_last_floating_window(self):
+        command = "velto.close_last_floating_window"
+        for name in ("velto", *PRESETS, "reaper", "studio_one", "pro_tools", "logic_pro", "bitwig"):
+            with self.subTest(preset=name):
+                preset = self.factory if name == "velto" else read_json(ROOT / "assets/keymaps" / f"{name}.json")
+                rows = [row for row in preset["keys"]
+                        if "escape" in row["key"].lower() or row["command"] == command]
+                self.assertEqual(rows, [{"id": f"{name}.close_last_floating_window",
+                                         "key": "escape", "command": command, "when": GUARD}])
 
     def test_save_actions_and_stable_ids(self):
         # A binding ID can outlive the command that first used it.

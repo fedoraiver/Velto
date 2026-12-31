@@ -552,7 +552,7 @@ impl Wrapper {
                     .map(|c| c.name.as_str())
                     .unwrap_or(id);
                 v.title = format!("{} · {}", name, track.name);
-                self.frames.open(id, &v.title);
+                self.frames.rename(id, &v.title);
                 v.device = Some(device.clone());
             }
             if manager
@@ -800,6 +800,57 @@ impl Studio {
         }
     }
 
+    pub(crate) fn close_floating_wrapper(
+        &mut self,
+        doc: &Document,
+        id: &str,
+        generation: u64,
+        source: crate::floating::Source,
+    ) -> bool {
+        let Some(view) = self.wrapper.views.get(id) else {
+            return false;
+        };
+        if view.generation != generation
+            || view.dismissing()
+            || !self
+                .wrapper
+                .frames
+                .floating(&self.desktop.wrapper_layout)
+                .any(|(instance, _)| instance == id)
+        {
+            return false;
+        }
+        // Closing an editor can commit state under the user's auto-save policy.
+        // A workspace event has no authority to request that operation.
+        // A mode change alone does not confirm that the separate editor has
+        // been embedded again. Check every placement still in flight.
+        let external = view.mode == Mode::External
+            || view.failure.is_some()
+            || [view.applied, view.queued, view.pending.map(|(_, p)| p)]
+                .into_iter()
+                .flatten()
+                .any(|placement| placement.surface.is_none());
+        if view.open && (source == crate::floating::Source::Workspace || external) {
+            self.fail(tr(
+                self.settings.zh,
+                "Use the plug-in window's own close button.",
+            ));
+            return false;
+        }
+        self.dismiss_wrapper(id, doc);
+        true
+    }
+
+    fn dismiss_wrapper(&mut self, id: &str, doc: &Document) {
+        self.plugin_launches.cancel_editor(id);
+        let operation = if doc.error.is_none() {
+            Operation::Close
+        } else {
+            Operation::Detach
+        };
+        self.wrapper.dismiss(id, doc.revision, operation);
+    }
+
     pub(crate) fn wrappers(
         &mut self,
         ui: &mut Ui,
@@ -822,6 +873,7 @@ impl Studio {
                 .id_salt("wrapper-workspace")
                 .max_rect(*work),
         );
+        let activation = wrapper.frames.activation().map(str::to_owned);
         let closed = wrapper.frames.show(
             &mut region,
             &mut self.desktop.wrapper_layout,
@@ -937,14 +989,17 @@ impl Studio {
         );
         manager.parameters = parameters;
         *work = region.available_rect_before_wrap();
+        for (id, layer) in wrapper.frames.floating(&self.desktop.wrapper_layout) {
+            if let Some(view) = wrapper.views.get(id).filter(|v| !v.dismissing()) {
+                let target = crate::floating::Target::Wrapper(id.to_owned(), view.generation);
+                if activation.as_deref() == Some(id) {
+                    target.clone().activate(ui.ctx());
+                }
+                target.visible(ui.ctx(), layer);
+            }
+        }
         for id in closed {
-            self.plugin_launches.cancel_editor(&id);
-            let operation = if doc.error.is_none() {
-                Operation::Close
-            } else {
-                Operation::Detach
-            };
-            wrapper.dismiss(&id, doc.revision, operation);
+            self.dismiss_wrapper(&id, doc);
         }
         request
     }

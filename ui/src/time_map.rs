@@ -105,6 +105,29 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    pub(crate) fn dirty(&self, doc: &Document) -> bool {
+        let Some(project) = doc
+            .project
+            .as_ref()
+            .filter(|_| doc.revision == self.revision)
+        else {
+            return true;
+        };
+        if let Some(quick) = &self.quick {
+            return quick.dirty(project);
+        }
+        self.initial != MeterDraft::new(project.meter, &project.time_map.initial_grouping)
+            || self.rows.iter().any(|row| {
+                if row.removed {
+                    row.original.is_some()
+                } else {
+                    row.original
+                        .as_ref()
+                        .is_none_or(|(bar, kind)| *bar != row.bar || kind != &row.kind)
+                }
+            })
+    }
+
     pub fn meter(revision: u64, p: &Project, cursor: f64) -> Self {
         Self {
             revision,
@@ -310,7 +333,7 @@ impl Studio {
         let mut open = true;
         let mut request = None;
         let quick = editor.quick.is_some();
-        crate::detached::show_window(
+        crate::floating::Target::TimeMap.show(
             ctx,
             Window::new(tr(zh, if quick { "Time signature" } else { "Time map" }))
                 .id(Id::new("time_map"))

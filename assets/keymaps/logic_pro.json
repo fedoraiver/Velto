@@ -317,6 +317,12 @@
       "key": "backspace",
       "command": "curve.delete",
       "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && panel == curves"
+    },
+    {
+      "id": "logic_pro.close_last_floating_window",
+      "key": "escape",
+      "command": "velto.close_last_floating_window",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
     }
   ],
   "mouse": [

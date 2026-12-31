@@ -2,6 +2,29 @@ use super::*;
 use crate::wrapper::loading::Action;
 use egui::{Event, Pos2, RawInput, Rect, pos2, vec2};
 
+#[test]
+fn close_last_floating_window_cancels_only_the_visible_loading_ticket() {
+    let mut studio = Studio {
+        doc: Some(Box::new(document(41, "old"))),
+        ..Default::default()
+    };
+    let mut track = || {
+        studio
+            .plugin_launches
+            .panel_request(Some(Panel::Browser), Some(&edit()));
+        studio
+            .plugin_launches
+            .track(&edit(), &studio.desktop)
+            .unwrap()
+    };
+    let earlier = track();
+    let latest = track();
+    crate::floating::tests::escape(&Context::default(), &mut studio);
+    assert!(studio.plugin_launches.edits[&earlier].window.is_some());
+    assert!(studio.plugin_launches.edits[&latest].window.is_none());
+    assert!(studio.plugin_launches.cancellations.is_empty());
+}
+
 fn opening(q: &mut Launches, doc: &Document) -> u64 {
     let (inspect, _) = take(q, doc);
     q.receive(inspect, "list_plugin_hosts", &running(false), false)

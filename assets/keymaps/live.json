@@ -300,6 +300,12 @@
       "key": "delete",
       "command": "curve.delete",
       "when": "windowFocus && !textInputFocus && !terminalFocus && panel == curves && hasProject"
+    },
+    {
+      "id": "live.close_last_floating_window",
+      "key": "escape",
+      "command": "velto.close_last_floating_window",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
     }
   ],
   "mouse": [

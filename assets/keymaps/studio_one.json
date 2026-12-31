@@ -227,6 +227,12 @@
       "key": "alt+s",
       "command": "velto.zoom_selection",
       "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && ((arrangementFocus && clipSelected) || (pianoRollFocus && notesSelected))"
+    },
+    {
+      "id": "studio_one.close_last_floating_window",
+      "key": "escape",
+      "command": "velto.close_last_floating_window",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
     }
   ],
   "mouse": [

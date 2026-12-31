@@ -1,5 +1,8 @@
 {
   "Keyboard & Layers": "键盘与层",
+  "Close last floating window": "关闭最近聚焦的浮动窗口",
+  "Apply or discard your changes before closing this window.": "请先应用或放弃更改，再关闭此窗口。",
+  "Use the plug-in window's own close button.": "请使用插件窗口自身的关闭按钮。",
   "Default": "默认",
   "Reset layer and release notes": "重置键盘层并释放音符",
   "New layer": "新建层",

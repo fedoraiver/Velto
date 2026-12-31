@@ -108,6 +108,10 @@ fn overlap(reason: &str) -> &str {
 }
 
 impl Panel {
+    pub(super) fn has_draft(&self) -> bool {
+        self.import.is_some() || self.pending.is_some()
+    }
+
     pub(super) fn draw(
         &mut self,
         ui: &mut Ui,

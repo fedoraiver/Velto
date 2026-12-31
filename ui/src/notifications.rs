@@ -175,6 +175,10 @@ impl Notifications {
         }
     }
 
+    pub(crate) fn close(&mut self) {
+        self.open = false;
+    }
+
     pub fn history(&mut self, ui: &mut Ui, t: &theme::Theme, zh: bool) {
         let title = tr(zh, "Messages");
         let mut label = RichText::new(&title);
@@ -184,7 +188,7 @@ impl Notifications {
         if ui.small_button(label).clicked() {
             self.open = !self.open;
         }
-        crate::detached::show_window(
+        crate::floating::Target::Messages.show(
             ui.ctx(),
             Window::new(title)
                 .id(Id::new("notification-history"))

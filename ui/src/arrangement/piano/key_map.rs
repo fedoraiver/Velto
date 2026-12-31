@@ -266,6 +266,24 @@ impl Draft {
 }
 
 impl Editor {
+    pub(crate) fn dirty(&self, doc: &Document) -> bool {
+        self.0.as_ref().is_some_and(|draft| {
+            !draft.transfer.is_empty()
+                || !draft.preset.is_empty()
+                || draft.revision != doc.revision
+                || doc
+                    .project
+                    .as_ref()
+                    .and_then(|p| p.tracks.iter().find(|t| t.id == draft.track))
+                    .is_none_or(|track| {
+                        track
+                            .key_maps
+                            .scope(draft.instance.as_deref())
+                            .map_or(!draft.map.keys.is_empty(), |map| *map != draft.map)
+                    })
+        })
+    }
+
     pub(super) fn menu(
         &mut self,
         ui: &mut Ui,
@@ -288,6 +306,7 @@ impl Editor {
             ui.label(comment);
         }
         if ui.button(tr(zh, "Edit key map…")).clicked() {
+            crate::floating::Target::PianoKeys.activate(ui.ctx());
             self.0 = Some(Draft::new(doc.revision, track, scope, midi));
             ui.close();
         }
@@ -324,7 +343,7 @@ impl Editor {
         let draft = self.0.as_mut()?;
         let mut open = true;
         let mut result = None;
-        crate::detached::show_window(
+        crate::floating::Target::PianoKeys.show(
             ui.ctx(),
             Window::new(tr(zh, "Piano key map"))
                 .id(Id::new("piano_key_map"))
@@ -359,6 +378,22 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_last_floating_window_preserves_key_map_edits_and_import_text() {
+        let (doc, _) = crate::arrangement::tests::document();
+        let track = &doc.project.as_ref().unwrap().tracks[0];
+        let mut editor = Editor(Some(Draft::new(doc.revision, track, None, 60)));
+        assert!(!editor.dirty(&doc));
+        editor.0.as_mut().unwrap().transfer = "{".into();
+        assert!(editor.dirty(&doc));
+        let draft = editor.0.as_mut().unwrap();
+        draft.transfer.clear();
+        let mut key = draft.key();
+        key.name = Some("Lead".into());
+        draft.update(key);
+        assert!(editor.dirty(&doc));
+    }
 
     #[test]
     fn key_map_draft_keeps_midi_and_round_trips_presets_without_rendering() {

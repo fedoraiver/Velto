@@ -12,7 +12,7 @@ FOCUS = "windowFocus && !textInputFocus && !terminalFocus"
 PROJECT = FOCUS + " && hasProject"
 EDITOR = "(arrangementFocus || pianoRollFocus)"
 STROKE = re.compile(r"(?:ctrl\+)?(?:alt\+)?(?:shift\+)?(?:[a-z0-9]|up|down|left|right|"
-                    r"backspace|delete|space|enter|comma|plus|minus)")
+                    r"backspace|delete|space|enter|comma|plus|minus|escape)")
 
 # These are the only conditions in the tables. Compare them as data, without
 # executing expressions or implementing a second general-purpose when parser.

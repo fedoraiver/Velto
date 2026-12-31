@@ -87,6 +87,10 @@ fn limit(input: &str) -> Result<Option<u64>, &'static str> {
 }
 
 impl Editor {
+    pub(super) fn dirty(&self) -> bool {
+        self.proposed().as_ref() != Ok(&self.base)
+    }
+
     fn new(file: &str, settings: &Settings) -> Self {
         Self {
             file: file.to_owned(),

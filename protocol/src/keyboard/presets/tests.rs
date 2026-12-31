@@ -1,6 +1,64 @@
 use super::*;
 use serde_json::json;
 
+#[test]
+fn close_last_floating_window_is_a_single_reserved_press_in_all_factory_maps() {
+    let action = crate::keyboard::actions::Action::CloseLastFloatingWindow;
+    assert_eq!(action.id(), "velto.close_last_floating_window");
+    let mut maps = Presets::default();
+    assert_eq!(builtins().len(), 9);
+    for preset in builtins() {
+        let mut keys = maps.switch(&preset.id, false).unwrap();
+        let mut matched = keys
+            .iter_mut()
+            .filter(|b| b.key == "escape" || b.command == action.id());
+        let row = matched.next().unwrap();
+        assert_eq!(row.id, format!("{}.close_last_floating_window", preset.id));
+        assert_eq!(row.key, "escape");
+        assert_eq!(row.command, action.id());
+        assert_eq!(row.when, "windowFocus && !textInputFocus && !terminalFocus");
+        assert_eq!(row.trigger, Trigger::Press);
+        assert!(row.enabled && row.tap_hold.is_none());
+        assert!(matched.next().is_none());
+        row.key = "Ctrl+K Ctrl+J".into();
+        row.when = "panel == mixer".into();
+        maps.capture(&keys).unwrap();
+        assert_eq!(reload(&maps).current().unwrap(), keys);
+        keys.retain(|b| b.command != action.id());
+        maps.capture(&keys).unwrap();
+        assert_eq!(reload(&maps).current().unwrap(), keys);
+        maps.capture(&vec![]).unwrap();
+        assert!(reload(&maps).current().unwrap().is_empty());
+        assert_eq!(maps.reset(None).unwrap(), preset.keys);
+    }
+}
+
+#[test]
+fn close_last_floating_window_rejects_escape_sequences_and_extra_edges() {
+    let cmd = crate::keyboard::actions::Action::CloseLastFloatingWindow.id();
+    let check = |value| {
+        let binding: Binding = serde_json::from_value(value).unwrap();
+        check_binding(&binding)
+    };
+    assert!(check(json!({"command":cmd, "key":"Escape"})).is_ok());
+    assert!(check(json!({"command":cmd, "key":"ctrl+k ctrl+j"})).is_ok());
+    for bad in [
+        json!({"command":"velto.play","key":"Escape"}),
+        json!({"command":"user.test","key":"eScApE"}),
+        json!({"command":cmd,"key":"ctrl+escape"}),
+        json!({"command":cmd,"key":"escape x"}),
+        json!({"command":cmd,"key":"ctrl+k escape"}),
+        json!({"command":cmd,"key":"escape","trigger":"release"}),
+        json!({"command":cmd,"key":"f11","trigger":"hold"}),
+        json!({"command":cmd,"key":"escape","tap_hold":{"layer":"lead"}}),
+        json!({"command":cmd,"key":"escape","args":{"target":"main"}}),
+    ] {
+        assert!(check(bad.clone()).is_err(), "{bad}");
+        let layer = serde_json::from_value(json!({"id":"lead","bindings":[bad]})).unwrap();
+        assert!(crate::keyboard::validate(&vec![], &[layer]).is_err());
+    }
+}
+
 fn example() -> Preset {
     parse(r#"{
         "schema":1,"id":"fl_fixture","name":"FL Studio","version":1,

@@ -143,7 +143,7 @@ impl Launches {
         }
     }
 
-    pub(super) fn act(&mut self, ticket: u64, action: Action, doc: &Document) {
+    pub(crate) fn act(&mut self, ticket: u64, action: Action, doc: &Document) {
         let owns = |window: &Option<Window>| window.as_ref().is_some_and(|w| w.ticket == ticket);
         if let Some((&id, edit)) = self.edits.iter_mut().find(|(_, e)| owns(&e.window)) {
             match action {
@@ -269,7 +269,13 @@ impl Studio {
             let Some(window) = &mut job.window else {
                 continue;
             };
-            if window.interacting(ui.ctx()) || window.rect.is_none() {
+            if window.interacting(ui.ctx())
+                || window.rect.is_none()
+                || self
+                    .detached
+                    .floating
+                    .awaiting_loading_input(ui.ctx(), window.ticket)
+            {
                 if feedback.device(
                     window,
                     &job.device,

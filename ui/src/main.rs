@@ -15,6 +15,7 @@ mod draft_recovery;
 mod editor;
 mod exports;
 mod extensions;
+mod floating;
 #[cfg(test)]
 mod gui_benchmark;
 mod icon;
@@ -494,6 +495,7 @@ impl Studio {
                 Event::MidiRead(at, reply) => self.controller.receive(at, reply),
                 Event::DraftClose(ticket, reply) => self.draft_close.reply(ticket, reply),
                 Event::Offline(msg) => {
+                    self.detached.floating = Default::default();
                     self.recovery = Default::default();
                     self.draft_close.disconnect(&self.collection.package);
                     self.draft.language_retry();
@@ -545,6 +547,7 @@ impl Studio {
                                     != doc.project.as_ref().map(|p| &p.id)
                         }) {
                             self.tap.project_changed(&mut self.extensions.pending);
+                            self.detached.floating = Default::default();
                             self.settings.plugins = Default::default();
                             self.wrapper.clear();
                         }
@@ -735,6 +738,7 @@ impl Studio {
             });
             return None;
         };
+        self.begin_floating(ui.ctx());
         patchbay::publish_inputs(ui.ctx(), &doc, &self.settings.plugins);
         self.observe_messages(&doc);
         let main_origin = Origin::capture(ui.ctx());
@@ -920,6 +924,9 @@ impl Studio {
         self.plugin_launches
             .panel_request(source_panel, out.as_ref().map(|(cmd, _)| cmd));
         if let Some(op) = self.dock.op.take() {
+            if let Op::Show(p) | Op::Detach(p) = op {
+                floating::Target::Detached(p).activate(ui.ctx());
+            }
             if let Op::Hide(p) = op
                 && self.desktop.workspace.windows.iter().any(|w| w.panel == p)
             {
@@ -1011,6 +1018,7 @@ impl Studio {
         }
         self.open_plugin_from_panel(ui.ctx(), &doc);
         self.status_bar(&mut bar, &doc, port);
+        self.finish_floating(ui.ctx(), &doc);
         self.notifications.paint(
             ui.ctx(),
             main_origin,

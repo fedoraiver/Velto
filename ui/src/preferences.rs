@@ -381,6 +381,20 @@ fn input_page_keeps_both_legacy_destinations_and_midi_learn_navigation() {
 }
 
 impl Preferences {
+    pub(crate) fn has_draft(&self, desktop: &Desktop) -> bool {
+        self.pending_backups != self.backups
+            || self.history.as_ref().is_some_and(|editor| editor.dirty())
+            || self.keyboard.has_draft(desktop)
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.open = false;
+        self.navigation = Default::default();
+        self.history = None;
+        self.keyboard.cancel();
+        self.learn.cancel();
+    }
+
     pub fn load_backups(&mut self, policy: BackupSettings) {
         if self.backups != policy {
             self.backups = policy;
@@ -437,6 +451,7 @@ impl Preferences {
         ] {
             if ui.button(t(label)).clicked() {
                 d.workspace = Workspace::preset(p);
+                windows.restore_layout();
                 ui.close();
             }
         }
@@ -522,17 +537,14 @@ impl Preferences {
             .max_size(available)
             .constrain_to(bounds);
         let frame = Frame::window(&ctx.global_style());
-        crate::detached::show_window(ctx, window, frame, &mut open, |ui| {
+        crate::floating::Target::Settings.show(ctx, window, frame, &mut open, |ui| {
             request = self.contents(ui, d, extensions, state, document, connected);
         });
         self.open = open;
         if open {
             self.confirm_reset(ctx, d);
         } else {
-            self.navigation = Default::default();
-            self.history = None;
-            self.keyboard.cancel();
-            self.learn.cancel();
+            self.close();
         }
         request
     }

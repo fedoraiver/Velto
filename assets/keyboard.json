@@ -373,6 +373,12 @@
         "layer": "drums"
       },
       "trigger": "hold"
+    },
+    {
+      "id": "velto.close_last_floating_window",
+      "key": "escape",
+      "command": "velto.close_last_floating_window",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
     }
   ],
   "zoom_bindings": [

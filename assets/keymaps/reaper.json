@@ -215,6 +215,12 @@
       "key": "ctrl+pagedown",
       "command": "velto.fit",
       "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && arrangementFocus"
+    },
+    {
+      "id": "reaper.close_last_floating_window",
+      "key": "escape",
+      "command": "velto.close_last_floating_window",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
     }
   ],
   "mouse": [

@@ -7,6 +7,96 @@ fn restart(r: &mut Rig) {
 }
 
 #[test]
+fn close_last_floating_window_follows_effective_keys_and_yields_to_input_owners() {
+    let mut r = Rig::new(8);
+    let close = Action::CloseLastFloatingWindow;
+    for guard in ["textInputFocus", "terminalFocus", "windowFocus"] {
+        r.view[guard] = json!(guard != "windowFocus");
+        assert_eq!(
+            r.frame(vec![press(Key::Escape), release(Key::Escape)]).0,
+            None
+        );
+        r.view[guard] = json!(guard == "windowFocus");
+    }
+    assert_eq!(
+        r.frame(vec![press(Key::Escape), release(Key::Escape)]).0,
+        Some(close)
+    );
+    assert_eq!(r.e.hints.action(close), "escape");
+    r.bind(json!({"key":"f12 f11","command":"velto.stop"}));
+    r.frame(vec![press(Key::F12), release(Key::F12)]);
+    assert!(r.e.waiting().is_some());
+    assert_eq!(
+        r.frame(vec![press(Key::Escape), release(Key::Escape)]).0,
+        None
+    );
+    assert!(r.e.waiting().is_none());
+    r.frame(vec![press(Key::F8), release(Key::F8)]);
+    assert_eq!(r.active(), "piano");
+    assert_eq!(
+        r.frame(vec![press(Key::Escape), release(Key::Escape)]).0,
+        None
+    );
+    assert_eq!(r.active(), BASE);
+    r.desktop.keys.retain(|b| b.command != close.id());
+    r.bind(json!({"key":"f10 f11","command":close.id(),"when":"notesSelected"}));
+    restart(&mut r);
+    assert_eq!(r.frame(vec![press(Key::Escape)]).0, None);
+    assert!(r.e.hints.action(close).is_empty());
+    r.view["notesSelected"] = json!(true);
+    assert_eq!(r.frame(vec![press(Key::F10), release(Key::F10)]).0, None);
+    assert_eq!(
+        r.frame(vec![press(Key::F11), release(Key::F11)]).0,
+        Some(close)
+    );
+    assert_eq!(r.e.hints.action(close), "f10 f11");
+    r.bind(json!({"key":"f10 f11","command":"velto.stop","priority":2}));
+    assert_eq!(
+        r.frame(vec![press(Key::F10), press(Key::F11)]).0,
+        Some(Action::Stop)
+    );
+    assert!(r.e.hints.action(close).is_empty());
+    r.desktop.keys.clear();
+    restart(&mut r);
+    for key in [Key::Escape, Key::F10, Key::F11] {
+        assert_eq!(r.frame(vec![press(key), release(key)]).0, None);
+    }
+    assert!(r.e.hints.action(close).is_empty());
+    r.empty();
+}
+
+#[test]
+fn close_last_floating_window_respects_registry_trust_and_conditions() {
+    let mut r = Rig::new(8);
+    let close = Action::CloseLastFloatingWindow;
+    r.e.registry = vec![json!({"id":close.id(),"kind":"builtin","when":"notesSelected"})];
+    assert_eq!(
+        r.frame(vec![press(Key::Escape), release(Key::Escape)]).0,
+        None
+    );
+    assert!(r.e.hints.action(close).is_empty());
+    r.view["notesSelected"] = json!(true);
+    assert_eq!(
+        r.frame(vec![press(Key::Escape), release(Key::Escape)]).0,
+        Some(close)
+    );
+    for invalid in [
+        json!({"id":close.id(),"kind":"builtin","enabled":false}),
+        json!({"id":close.id(),"kind":"script","trusted":true}),
+        json!({"id":close.id(),"kind":"builtin","trusted":false}),
+    ] {
+        r.e.registry = vec![invalid];
+        assert_eq!(
+            r.frame(vec![press(Key::Escape), release(Key::Escape)]).0,
+            None
+        );
+        assert!(r.e.hints.action(close).is_empty());
+        assert!(r.e.pending.is_none());
+    }
+    r.empty();
+}
+
+#[test]
 fn factory_keys_are_editable_and_clearing_them_survives_restart() {
     let mut r = Rig::new(16);
     for b in &mut r.desktop.keys {

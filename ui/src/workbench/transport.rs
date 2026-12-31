@@ -438,6 +438,7 @@ impl Studio {
                     hint.push_str(&format!(" · {}", t("Tempo at playhead")));
                 }
                 if widgets::hint(r, hint).clicked() {
+                    crate::floating::Target::TimeMap.activate(ui.ctx());
                     self.time_map = Some(crate::time_map::Editor::meter(
                         doc.revision,
                         p,
@@ -456,6 +457,7 @@ impl Studio {
                     )
                     .clicked()
                 {
+                    crate::floating::Target::TimeMap.activate(ui.ctx());
                     self.time_map = Some(crate::time_map::Editor::new(
                         doc.revision,
                         doc.project.as_ref()?,

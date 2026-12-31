@@ -113,11 +113,19 @@ impl Studio {
         panel: Panel,
         window: &str,
     ) -> Option<Action> {
-        let blocked = titlebar::confirming_close(ctx)
-            || self.settings.open
-            || self.file_action.is_some()
-            || self.offline.is_some()
-            || self.panel_editor.open;
+        use extensions::ShortcutScope;
+        let dialog = self.settings.open || self.file_action.is_some() || self.panel_editor.open;
+        let blocked = titlebar::confirming_close(ctx) || self.offline.is_some();
+        let protected = self.detached.floating.blocked() || self.settings.keyboard.recording();
+        let keyboard_owned = self.extensions.keyboard.owns_input(window);
+        let scope = if dialog {
+            ShortcutScope::Dialog
+        } else if protected || keyboard_owned {
+            ShortcutScope::NoClose
+        } else {
+            ShortcutScope::Desktop
+        };
+        self.extensions.shortcut_scope(scope);
         let panel = self.curves.context_panel(ctx, panel);
         let workspace = &mut self.desktop.workspace;
         let piano_window = if workspace.windows.iter().any(|w| w.panel == Panel::Piano) {
@@ -128,6 +136,7 @@ impl Studio {
         let active = piano_window
             && workspace.active(Panel::Piano)
             && !blocked
+            && !dialog
             && !self.dock.previewing()
             && !ctx.egui_wants_keyboard_input();
         let panel = if self
@@ -140,14 +149,26 @@ impl Studio {
         };
         let mut view = self.view_context(ctx, doc, panel, window, true);
         tap_tempo::remember_press(ctx, &view);
-        mouse::prepare(ctx, &self.desktop, &self.extensions, &view, blocked);
-        let mut result = if blocked {
-            self.extensions.clear_pending();
+        mouse::prepare(
+            ctx,
+            &self.desktop,
+            &self.extensions,
+            &view,
+            blocked || dialog,
+        );
+        if blocked || dialog {
             if self.settings.open && ctx.input(|i| i.focused && !i.viewport().close_requested()) {
                 self.extensions.keyboard.suspend(window);
             } else {
                 self.extensions.keyboard.cancel(window);
             }
+        }
+        let suspended = keyboard_owned && !self.extensions.keyboard.owns_input(window);
+        let mut result = if self.detached.floating.repeated() {
+            // Keep a chord started in the first pass, without dispatching it twice.
+            None
+        } else if blocked || (dialog && (protected || suspended)) {
+            self.extensions.clear_pending();
             None
         } else if self.extensions.pending.is_some() {
             self.extensions.hints = actions::Hints::default();
@@ -231,6 +252,9 @@ impl Studio {
                     }) {
                         self.desktop.workspace.apply(Op::Show(p));
                         self.focus = Some(p);
+                        self.detached
+                            .floating
+                            .activate(floating::Target::Detached(p));
                     }
                 }
                 Some("ui.set_tool") => match data["arguments"]["tool"].as_str() {
@@ -287,6 +311,9 @@ impl Studio {
             }
             self.desktop.workspace.apply(Op::Show(p));
             self.focus = Some(p);
+            self.detached
+                .floating
+                .activate(floating::Target::Detached(p));
             ctx.request_repaint();
             return None;
         }
@@ -333,6 +360,7 @@ impl Studio {
                 } else if action == Save {
                     return Some(json!({"op":"save_package","revision":rev}));
                 } else {
+                    floating::Target::File(Collect).activate(ctx);
                     self.begin_collection(
                         doc,
                         if action == SaveAs {
@@ -343,9 +371,13 @@ impl Studio {
                     );
                 }
             }
-            Collect => self.begin_collection(doc, Output::Folder),
+            Collect => {
+                floating::Target::File(Collect).activate(ctx);
+                self.begin_collection(doc, Output::Folder);
+            }
             New | Open | Export | ImportMidi | ExportMidi | SaveTemplate | NewFromTemplate
             | RecoverBackup => {
+                floating::Target::File(action).activate(ctx);
                 self.file_action = Some(action);
                 self.file_path.clear();
                 self.collection.open.clear_grants();
@@ -377,7 +409,10 @@ impl Studio {
             Select => self.canvas.tool = Tool::Select,
             Draw => self.canvas.tool = Tool::Draw,
             Erase => self.canvas.tool = Tool::Erase,
-            Settings => self.settings.open = true,
+            Settings => {
+                self.settings.open = true;
+                floating::Target::Settings.activate(ctx);
+            }
             _ => {}
         }
         None
@@ -531,6 +566,7 @@ impl Studio {
                     }
                     for path in recent {
                         if ui.button(widgets::display_path(path)).clicked() {
+                            floating::Target::File(Open).activate(ui.ctx());
                             self.file_action = Some(Open);
                             self.file_path = path.clone();
                             self.collection.open.clear_grants();
@@ -559,6 +595,7 @@ impl Studio {
             let theme = self.desktop.theme.base;
             if ui.button(t("Manage panels")).clicked() {
                 self.panel_editor.open = true;
+                floating::Target::Panels.activate(ui.ctx());
                 ui.close();
             }
             ui.separator();
@@ -610,6 +647,11 @@ impl Studio {
         });
     }
 
+    pub(crate) fn cancel_file_dialog(&mut self) {
+        self.file_action = None;
+        self.collection.staged = None;
+    }
+
     pub(super) fn file_dialog(&mut self, ctx: &Context, doc: &Document) -> Option<Value> {
         self.collection.staged = None;
         let a = self.file_action?;
@@ -641,7 +683,7 @@ impl Studio {
         };
         let bounds = ctx.content_rect();
         let initial = Rect::from_center_size(bounds.center(), vec2(512., 420.).min(bounds.size()));
-        crate::detached::show_window(
+        floating::Target::File(a).show(
             ctx,
             egui::Window::new(t(title))
                 .id(Id::new("files"))
@@ -848,8 +890,8 @@ impl Studio {
                 }
             },
         );
-        if !open || submitted || ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.file_action = None;
+        if !open || submitted {
+            self.cancel_file_dialog();
             if a == Collect {
                 return None;
             }

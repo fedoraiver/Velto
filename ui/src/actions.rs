@@ -67,15 +67,9 @@ impl Shortcuts {
                 if !b.enabled || conditions::evaluate(&b.when, context) != Ok(true) {
                     return false;
                 }
-                let Ok(key) = normalize(&b.key) else {
+                let Ok(key) = velto_protocol::keyboard::binding_key(b) else {
                     return false;
                 };
-                if key
-                    .split_whitespace()
-                    .any(|s| s.rsplit('+').next() == Some("escape"))
-                {
-                    return false;
-                }
                 b.key = key;
                 true
             });
@@ -92,6 +86,22 @@ impl Shortcuts {
             }
         });
         hints
+    }
+
+    pub fn dialog(&self) -> Self {
+        let close = CloseLastFloatingWindow.id();
+        self.restricted(|command| command == close || command == SearchSettings.id())
+    }
+
+    pub(crate) fn restricted(&self, allow: impl Fn(&str) -> bool) -> Self {
+        // Resolve conflicts before restricting the window's command set.
+        let mut keys = Vec::new();
+        self.for_each_winner(|b| {
+            if allow(&b.command) {
+                keys.push(b.clone());
+            }
+        });
+        Self(vec![keys])
     }
 
     pub(crate) fn for_each_winner(&self, mut visit: impl FnMut(&Binding)) {

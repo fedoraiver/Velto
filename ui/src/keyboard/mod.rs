@@ -139,6 +139,14 @@ impl Sender {
 }
 
 impl Window {
+    fn owns_input(&self) -> bool {
+        self.latched
+            || !self.stack.is_empty()
+            || !self.held.is_empty()
+            || !self.previews.is_empty()
+            || self.piano.is_some()
+    }
+
     fn active<'a>(&self, d: &'a Desktop, context: &Value) -> Option<&'a Layer> {
         self.stack
             .iter()
@@ -311,12 +319,14 @@ impl Keyboard {
     }
     pub fn reset(&mut self, window: &str) -> bool {
         if let Some(mut w) = self.windows.remove(window) {
-            let active =
-                w.latched || !w.stack.is_empty() || !w.held.is_empty() || !w.previews.is_empty();
+            let active = w.owns_input();
             w.cancel(&mut self.sender, window);
             return active;
         }
         false
+    }
+    pub(crate) fn owns_input(&self, window: &str) -> bool {
+        self.windows.get(window).is_some_and(Window::owns_input)
     }
     pub fn activate(&mut self, d: &Desktop, window: &str, layer: &str) {
         if layer == BASE || d.layers.iter().any(|l| l.id == layer) {

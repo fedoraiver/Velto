@@ -170,6 +170,30 @@ pub(crate) struct Frames {
 }
 
 impl Frames {
+    pub(super) fn floating<'a>(
+        &'a self,
+        layout: &'a Layout,
+    ) -> impl Iterator<Item = (&'a str, LayerId)> {
+        self.opened.iter().filter_map(move |w| {
+            layout
+                .windows
+                .get(&w.instance)?
+                .dock
+                .is_none()
+                .then_some((w.instance.as_str(), w.layer()))
+        })
+    }
+
+    pub(super) fn activation(&self) -> Option<&str> {
+        self.focus.as_deref()
+    }
+
+    pub(super) fn rename(&mut self, instance: &str, title: &str) {
+        if let Some(w) = self.opened.iter_mut().find(|w| w.instance == instance) {
+            title.clone_into(&mut w.title);
+        }
+    }
+
     pub(crate) fn open_from(
         &mut self,
         instance: &str,

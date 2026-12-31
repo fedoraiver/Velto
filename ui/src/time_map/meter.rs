@@ -69,6 +69,15 @@ pub(super) struct Quick {
 }
 
 impl Quick {
+    pub(super) fn dirty(&self, project: &Project) -> bool {
+        let beat = if self.initial {
+            0.
+        } else {
+            project.bar_start(self.bar)
+        };
+        self.draft != MeterDraft::at(project, beat)
+    }
+
     pub(super) fn new(p: &Project, cursor: f64) -> Self {
         // Freeze the target while the playhead or another client moves.
         let bar = p.bar_position(cursor).0.min(p.bars);

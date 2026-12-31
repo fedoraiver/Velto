@@ -287,6 +287,12 @@
       "key": "t",
       "command": "velto.zoom_in",
       "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && arrangementFocus"
+    },
+    {
+      "id": "pro_tools.close_last_floating_window",
+      "key": "escape",
+      "command": "velto.close_last_floating_window",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
     }
   ],
   "mouse": [

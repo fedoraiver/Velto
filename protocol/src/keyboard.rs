@@ -288,7 +288,11 @@ pub fn validate(keys: &Keymap, layers: &[Layer]) -> Result<(), String> {
     }
     let mut checked = HashSet::from([BASE]);
     for b in keys.iter().chain(layers.iter().flat_map(|l| &l.bindings)) {
-        if b.tap_hold.is_some() || b.command == "layer.oneshot" {
+        if b.tap_hold.is_some()
+            || b.command == "layer.oneshot"
+            || b.command == actions::CLOSE_LAST_FLOATING_WINDOW
+            || contains_escape(&b.key)
+        {
             check_binding(b)?;
             check_targets(b, |id| id == BASE || parents.contains_key(id))?;
         }
@@ -328,14 +332,27 @@ pub fn check_targets(b: &Binding, exists: impl Fn(&str) -> bool) -> Result<(), S
     Ok(())
 }
 
-pub fn check_binding(b: &Binding) -> Result<(), String> {
+fn contains_escape(key: &str) -> bool {
+    key.split_whitespace()
+        .any(|s| s.split('+').any(|item| item.eq_ignore_ascii_case("escape")))
+}
+
+/// Cancellation always has first refusal. Only a plain press may use the
+/// otherwise reserved key, including in layers and imported presets.
+pub fn binding_key(b: &Binding) -> Result<String, String> {
     let key = normalize(&b.key)?;
-    if key
-        .split_whitespace()
-        .any(|s| s.rsplit('+').next() == Some("escape"))
-    {
-        return Err("Escape is reserved for cancellation and layer reset".into());
+    let close = b.command == actions::CLOSE_LAST_FLOATING_WINDOW;
+    if contains_escape(&key) && !(close && key == "escape") {
+        return Err("Escape is reserved for cancellation and Close last floating window.".into());
     }
+    if close && (b.trigger != Trigger::Press || b.tap_hold.is_some()) {
+        return Err("Close last floating window requires a press binding.".into());
+    }
+    Ok(key)
+}
+
+pub fn check_binding(b: &Binding) -> Result<(), String> {
+    binding_key(b)?;
     conditions::validate(&b.when)?;
     check_args(b)
 }
@@ -353,6 +370,11 @@ pub fn check_args(b: &Binding) -> Result<(), String> {
         return Err("Expected a JSON object".into());
     }
     let a = &b.args;
+    if b.command == actions::CLOSE_LAST_FLOATING_WINDOW
+        && a.as_object().is_some_and(|fields| !fields.is_empty())
+    {
+        return Err("Close last floating window takes no arguments.".into());
+    }
     if let Some(action) = performance(&b.command) {
         return Midi::default()
             .input(action, a, "main", "check")

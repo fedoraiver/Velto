@@ -465,7 +465,7 @@ impl Studio {
         let t = |key: &str| tr(zh, key);
         let mut open = true;
         let mut request = None;
-        crate::detached::show_window(
+        crate::floating::Target::File(crate::Action::Export).show(
             ctx,
             egui::Window::new(t("Export audio"))
                 .id(Id::new("exports"))
@@ -506,8 +506,8 @@ impl Studio {
                 }
             },
         );
-        if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.file_action = None;
+        if !open {
+            self.cancel_file_dialog();
         }
         request
     }

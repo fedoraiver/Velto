@@ -77,7 +77,7 @@ impl Preview {
         }
     }
 
-    fn close(&mut self) {
+    pub(crate) fn close(&mut self) {
         self.open = false;
         self.latest = None;
         self.resets.extend(self.active.drain().map(|(w, _)| w));
@@ -196,9 +196,10 @@ impl Studio {
         let mut open = true;
         let id = Id::new("tap_tempo");
         if std::mem::take(&mut self.tap.raise) {
+            crate::floating::Target::TapTempo.activate(ctx);
             ctx.move_to_top(LayerId::new(Order::Middle, id));
         }
-        crate::detached::show_window(
+        crate::floating::Target::TapTempo.show(
             ctx,
             Window::new(tr(zh, "Tap tempo"))
                 .id(id)

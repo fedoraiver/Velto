@@ -96,7 +96,20 @@ impl Studio {
             && view["textInputFocus"] != true
             && view["terminalFocus"] != true
         {
-            if action.is_wrapper() {
+            if action == CloseLastFloatingWindow {
+                if view["windowFocus"] == true
+                    && view["revision"] == data["revision"]
+                    && view["window"].as_str().is_some_and(|name| {
+                        self.extensions.prefix(name).is_none()
+                            && !self.extensions.keyboard.owns_input(name)
+                    })
+                    && data["arguments"].as_object().is_some_and(|a| a.is_empty())
+                {
+                    self.detached
+                        .floating
+                        .request(ctx, floating::Source::Workspace);
+                }
+            } else if action.is_wrapper() {
                 if view["revision"] == data["revision"]
                     && let Some((instance, generation)) = wrapper_target(&data["arguments"])
                 {
@@ -154,7 +167,11 @@ impl Studio {
             return;
         }
         match action {
-            SearchSettings => self.settings.focus_search(),
+            SearchSettings => {
+                self.settings.focus_search();
+                self.detached.floating.activate(floating::Target::Settings);
+            }
+            CloseLastFloatingWindow => self.detached.floating.request(ctx, floating::Source::Local),
             Deselect => self.canvas.deselect(panel),
             ToggleDraw => {
                 self.canvas.tool = if self.canvas.tool == Tool::Draw {

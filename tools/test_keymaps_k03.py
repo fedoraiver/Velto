@@ -34,7 +34,7 @@ CONTEXTS = {
 # Only the logical press keys and actions used by these three base presets.
 KEY = re.compile(
     r"(?:ctrl\+)?(?:alt\+)?(?:shift\+)?(?:[a-z0-9]|f(?:[1-9]|1[0-2])|space|enter|home|up|down|"
-    r"pageup|pagedown|delete|backspace|equals|openbracket|closebracket|period)"
+    r"pageup|pagedown|delete|backspace|equals|openbracket|closebracket|period|escape)"
 )
 SYMBOLS = {"equals": "=", "openbracket": "[", "closebracket": "]", "period": "."}
 ACTIONS = {"clip.delete", "note.copy", "note.cut", "note.paste", "note.delete", "curve.select_all", "midi.panic"} | {
@@ -42,7 +42,7 @@ ACTIONS = {"clip.delete", "note.copy", "note.cut", "note.paste", "note.delete", 
         "new open save save_as settings export import_midi undo redo play stop loop click add_track duplicate "
         "select_all deselect split_clip split_notes quantize up down octave_up octave_down piano "
         "toggle_piano toggle_mixer toggle_browser toggle_inspector toggle_mute toggle_solo toggle_snap "
-        "tool_select draw erase zoom_in zoom_out fit zoom_selection"
+        "tool_select draw erase zoom_in zoom_out fit zoom_selection close_last_floating_window"
     ).split()
 }
 

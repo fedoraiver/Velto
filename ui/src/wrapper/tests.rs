@@ -1,5 +1,62 @@
 use super::*;
 
+#[test]
+fn close_last_floating_window_uses_the_wrapper_button_and_rejects_unsafe_targets() {
+    for (diagnostic, external, dock, expected) in [
+        (false, false, false, Some(Operation::Close)),
+        (true, false, false, Some(Operation::Detach)),
+        (false, true, false, None),
+        (false, false, true, None),
+    ] {
+        let ctx = Context::default();
+        let mut studio = Studio {
+            doc: Some(Box::new(Document {
+                file: "memory.velto".into(),
+                revision: 10,
+                project: None,
+                source: String::new(),
+                error: diagnostic.then(|| "Invalid source".into()),
+            })),
+            ..Default::default()
+        };
+        studio.wrapper.open("fx", 7, true);
+        if external {
+            studio
+                .wrapper
+                .views
+                .get_mut("fx")
+                .unwrap()
+                .set_mode(Mode::External);
+        }
+        if dock {
+            studio.desktop.wrapper_layout = serde_json::from_value(json!({
+                "windows":{"fx":{"dock":"left"}}
+            }))
+            .unwrap();
+        }
+        crate::floating::tests::escape(&ctx, &mut studio);
+        let view = &studio.wrapper.views["fx"];
+        assert_eq!(view.generation, 7);
+        assert!(view.request.map(|r| r.operation) == expected);
+        assert!(
+            view.request
+                .is_none_or(|r| r.revision == 10 && r.phase == Phase::Ready)
+        );
+    }
+}
+
+#[test]
+fn close_last_floating_window_cannot_retarget_or_close_a_native_editor_from_ui_write() {
+    let (doc, _) = crate::arrangement::tests::document();
+    let mut studio = Studio::default();
+    studio.wrapper.open("fx", 7, true);
+    studio.desktop.wrapper_layout = serde_json::from_value(json!({"windows":{"fx":{}}})).unwrap();
+    assert!(!studio.close_floating_wrapper(&doc, "fx", 8, crate::floating::Source::Local));
+    assert!(!studio.close_floating_wrapper(&doc, "fx", 7, crate::floating::Source::Workspace));
+    assert!(studio.wrapper.views["fx"].request.is_none());
+    assert!(studio.error);
+}
+
 fn area(x: i32) -> EditorSurface {
     EditorSurface {
         x,
