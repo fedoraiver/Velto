@@ -268,7 +268,17 @@ impl Capture {
                             .ok()
                             .zip(u64::try_from(stamp.callback.as_nanos()).ok())
                     };
-                    #[cfg(not(target_os = "windows"))]
+                    #[cfg(target_os = "macos")]
+                    let timestamp = {
+                        if !source.stats.accepts_buffer(data.len(), source.channels) {
+                            return;
+                        }
+                        source.stats.capture_time(
+                            _callback.timestamp().callback,
+                            super::devices::coreaudio::now(),
+                        )
+                    };
+                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
                     let timestamp = None;
                     source.receive(data, timestamp);
                 },
@@ -276,6 +286,12 @@ impl Capture {
                 None,
             )
             .map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        super::devices::coreaudio::verify_opened(
+            super::devices::Direction::Input,
+            &device,
+            &input.info,
+        )?;
         input.info.buffer_frames = buffer_frames(&stream);
         stream.play().map_err(|e| e.to_string())?;
         input._stream = Some(stream);
