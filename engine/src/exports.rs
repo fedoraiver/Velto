@@ -14,7 +14,7 @@ use crate::{
 };
 use std::{
     cmp::Reverse,
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet, hash_map::Entry},
     path::Path,
     sync::{Arc, atomic::Ordering},
     thread::{Builder, JoinHandle},
@@ -155,6 +155,8 @@ impl Session {
         let end = batch.end.unwrap_or_else(|| p.beats());
         let rate = batch.sample_rate.unwrap_or(48000);
         let (first_frame, frames) = wav::frame_range(p, start, end, rate).map_err(invalid)?;
+        // The tail drains the graph after the input schedule has ended.
+        let input = first_frame..first_frame + frames;
         if batch.tail_frames > 30 * rate {
             return Err(invalid("Export tails cannot exceed 30 seconds."));
         }
@@ -191,8 +193,13 @@ impl Session {
 
         // Reject malformed batches before consuming IDs or evicting history.
         // Filesystem failures belong to individual attempts.
-        let mut jobs = Vec::new();
-        let mut media = Vec::new();
+        let mut jobs = Vec::with_capacity(batch.outputs.len());
+        let mut media = Vec::with_capacity(batch.outputs.len());
+        // Every output in this request shares the input range and rate.
+        // A later request at this revision can already have different loads.
+        let mut routes = HashMap::new();
+        let mut required = BTreeSet::new();
+        let mut hosted = Vec::new();
         for mut output in batch.outputs {
             if let Some(selection) = &consolidation {
                 output.source = Some(p.tracks[0].id.clone());
@@ -234,23 +241,34 @@ impl Session {
                 return Err(invalid("The full mix must include the master."));
             }
             let id = self.export.next + jobs.len() as u64 + 1;
-            let frozen = if p.media.is_empty() {
-                Snapshot::default()
-            } else {
-                let mut routing = p.routing().map_err(|(_, e)| invalid(e))?;
-                if let Some(target) = selected {
-                    routing.isolate(&p.tracks, target, through_master);
+            let (frozen, needs_hosts) = match routes.entry((selected, through_master)) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let mut route = p.routing().map_err(|(_, e)| invalid(e))?;
+                    if let Some(target) = selected {
+                        route.isolate(&p.tracks, target, through_master);
+                    }
+                    let snapshot = if p.media.is_empty() {
+                        Snapshot::default()
+                    } else {
+                        self.media
+                            .freeze(p, &route, f64::from(rate), input.clone())
+                            .map_err(invalid)?
+                    };
+                    let instances = if consolidation.is_none() {
+                        offline::required(p, &route).map_err(invalid)?
+                    } else {
+                        Vec::new()
+                    };
+                    let needs_hosts = !instances.is_empty();
+                    required.extend(instances);
+                    entry.insert((Arc::new(snapshot), needs_hosts))
                 }
-                self.media
-                    .freeze(
-                        p,
-                        &routing,
-                        f64::from(rate),
-                        first_frame..first_frame + frames,
-                    )
-                    .map_err(invalid)?
             };
-            media.push((id, Arc::new(frozen)));
+            if *needs_hosts {
+                hosted.push(id);
+            }
+            media.push((id, Arc::clone(frozen)));
             jobs.push(ExportJob {
                 id,
                 attempt: 1,
@@ -283,36 +301,27 @@ impl Session {
                     .map_err(invalid)?;
             }
             self.preview_consolidation(&jobs[0])?;
-        } else {
-            let mut required = std::collections::BTreeSet::new();
-            let mut hosted = vec![];
-            for job in &jobs {
-                let route = offline::routing(p, job).map_err(invalid)?;
-                let instances = offline::required(p, &route).map_err(invalid)?;
-                if !instances.is_empty() {
-                    if !batch.request_plugin_hosts {
-                        return Err(("denied","Export requires plugin processing. Use queue_exports with request_plugin_hosts or explicitly bypass the devices.".into()));
-                    }
-                    hosted.push(job.id);
-                    required.extend(instances);
-                }
+        } else if !required.is_empty() {
+            if !batch.request_plugin_hosts {
+                return Err((
+                    "denied",
+                    "Export requires plugin processing. Use queue_exports with request_plugin_hosts or explicitly bypass the devices.".into(),
+                ));
             }
-            if !required.is_empty() {
-                self.verify_source()?;
-                let frozen = Arc::new(
-                    Frozen::capture(
-                        p,
-                        required,
-                        &self.plugins.index,
-                        &self.discovery,
-                        &self.path,
-                        self.settings.language(),
-                    )
-                    .map_err(invalid)?,
-                );
-                for id in hosted {
-                    self.export.hosted.insert(id, frozen.clone());
-                }
+            self.verify_source()?;
+            let frozen = Arc::new(
+                Frozen::capture(
+                    p,
+                    required,
+                    &self.plugins.index,
+                    &self.discovery,
+                    &self.path,
+                    self.settings.language(),
+                )
+                .map_err(invalid)?,
+            );
+            for id in hosted {
+                self.export.hosted.insert(id, frozen.clone());
             }
         }
         let ids: Vec<_> = jobs.iter().map(|j| j.id).collect();
@@ -341,20 +350,19 @@ impl Session {
     }
 
     fn release_snapshots(&mut self) {
-        let keep = |id: &u64| {
-            self.state
-                .exports
-                .iter()
-                .any(|j| j.id == *id && retains_snapshot(j))
-        };
-        self.export.media.retain(|id, _| keep(id));
-        self.export.hosted.retain(|id, _| keep(id));
-        self.export.snapshots.retain(|revision, _| {
-            self.state
-                .exports
-                .iter()
-                .any(|j| j.revision == *revision && retains_snapshot(j))
-        });
+        let mut jobs = HashSet::with_capacity(self.export.media.len());
+        let mut revisions = HashSet::with_capacity(self.export.snapshots.len());
+        for job in &self.state.exports {
+            if retains_snapshot(job) {
+                jobs.insert(job.id);
+                revisions.insert(job.revision);
+            }
+        }
+        self.export.media.retain(|id, _| jobs.contains(id));
+        self.export.hosted.retain(|id, _| jobs.contains(id));
+        self.export
+            .snapshots
+            .retain(|revision, _| revisions.contains(revision));
     }
 
     pub(super) fn cancel_export(&mut self, id: u64) -> Outcome<Value> {
