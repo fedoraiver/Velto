@@ -94,9 +94,28 @@ fn decode(text: &str) -> Result<Decoded, String> {
     }
     if let Some(desktop) = settings.other.get_mut("desktop") {
         check_desktop(desktop)?;
-        if let Some(value) = desktop.get("keymaps") {
-            let mut maps: Presets = serde_json::from_value(value.clone())
-                .map_err(|e| format!("Invalid keymaps: {e}"))?;
+        let maps: Option<Presets> = desktop
+            .get("keymaps")
+            .map(|maps| serde_json::from_value(maps.clone()))
+            .transpose()
+            .map_err(|e| format!("Invalid keymaps: {e}"))?;
+        // Older desktop lists may predate both the preset library and the
+        // snapshot. Change only the condition of an untouched factory row.
+        if settings.mouse_snapshot.is_none()
+            && let Some(rows) = desktop.get("mouse_bindings")
+        {
+            let mut bindings: crate::model::keyboard::actions::Keymap =
+                serde_json::from_value(rows.clone())
+                    .map_err(|e| format!("Invalid mouse bindings: {e}"))?;
+            if let Some(i) = maps
+                .as_ref()
+                .unwrap_or(&Presets::default())
+                .upgrade_ruler_binding(&mut bindings)
+            {
+                desktop["mouse_bindings"][i]["when"] = json!(bindings[i].when);
+            }
+        }
+        if let Some(mut maps) = maps {
             maps.validate()?;
             // Re-evaluate unmodified defaults on upgrade. Explicitly empty
             // lists and external edits always take precedence over defaults.
@@ -579,6 +598,41 @@ mod tests {
         store.set_language(Lang::Zh).unwrap();
         drop(store);
         assert!(SettingsStore::open(path).language() == Lang::Zh);
+    }
+
+    #[test]
+    fn ruler_binding_upgrade_respects_snapshots_manual_edits_and_removals() {
+        let old = json!({"id":"arrangement-ruler","key":"double_left",
+            "command":"velto.reset_loop_range","when":"mouseTarget == arrangement_ruler"});
+        let mut rebound = old.clone();
+        rebound["key"] = json!("shift+right");
+        let load = |rows: Value, maps: bool, snapshot: Option<String>| {
+            let mut data = json!({"language":"en","desktop":{"mouse_bindings":rows}});
+            if maps {
+                data["desktop"]["keymaps"] = json!(Presets::default());
+            }
+            if let Some(snapshot) = snapshot {
+                data["mouse_snapshot"] = json!(snapshot);
+            }
+            decode(&data.to_string()).unwrap().settings.other["desktop"]["mouse_bindings"].clone()
+        };
+        let rows = json!([old]);
+        for maps in [false, true] {
+            let upgraded = load(rows.clone(), maps, None);
+            assert_eq!(upgraded.as_array().unwrap().len(), 1);
+            assert_eq!(upgraded[0]["when"], "mouseTarget == arrangement_loop_band");
+            assert_eq!(load(json!([]), maps, None), json!([]));
+            let custom = load(json!([rebound]), maps, None);
+            assert_eq!(custom[0]["key"], "shift+right");
+            assert_eq!(custom[0]["when"], "mouseTarget == arrangement_ruler");
+        }
+        let snapshot = keymap_snapshot(&rows);
+        let fresh = load(rows, true, Some(snapshot.clone()));
+        assert_eq!(fresh, json!(crate::model::mouse::defaults()));
+        let edited = load(json!([rebound]), true, Some(snapshot.clone()));
+        assert_eq!(edited[0]["key"], "shift+right");
+        assert_eq!(edited[0]["when"], "mouseTarget == arrangement_ruler");
+        assert_eq!(load(json!([]), true, Some(snapshot)), json!([]));
     }
 
     #[test]

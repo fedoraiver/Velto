@@ -15,6 +15,10 @@ fn tracks() -> Harness {
     h
 }
 
+fn header_point(h: &Harness, y: f32) -> Pos2 {
+    h.viewport.min + vec2(65., timeline::arrangement_header(false) + y)
+}
+
 fn label_y(h: &Harness, name: &str) -> f32 {
     h.labels
         .iter()
@@ -40,11 +44,11 @@ fn track_reorder_previews_headers_clips_and_highlight_then_commits_once() {
     let mut h = tracks();
     let ink = Color32::from_rgb(33, 210, 104);
     h.theme.canvas.feedback = Some(ink);
-    let header = h.viewport.min + vec2(65., 37.);
+    let header = header_point(&h, 14.);
     let first = label_y(&h, "Keys");
     let clip = label_y(&h, "a");
     let selected = json!(["note-0", "note-1"]);
-    let last = h.viewport.min + vec2(65., 190.);
+    let last = header_point(&h, 167.);
     assert_eq!(h.button(header, true), None);
     assert_eq!(h.frame(vec![Event::PointerMoved(last)]), None);
     let shift = label_y(&h, "Keys") - first;
@@ -57,7 +61,8 @@ fn track_reorder_previews_headers_clips_and_highlight_then_commits_once() {
     }
     assert!(h.rectangles.iter().any(|(r, c)| {
         *c == ink.gamma_multiply(0.14)
-            && (r.top() - h.viewport.top() - 23. - shift).abs() <= 1.
+            && (r.top() - h.viewport.top() - timeline::arrangement_header(false) - shift).abs()
+                <= 1.
             && !r.contains(last)
     }));
     settle(&mut h);
@@ -79,7 +84,7 @@ fn track_reorder_previews_headers_clips_and_highlight_then_commits_once() {
         assert_eq!(notes(&h), selected);
     }
     // The release position supersedes the last painted destination.
-    let second = h.viewport.min + vec2(65., 126.);
+    let second = header_point(&h, 103.);
     assert_eq!(
         h.button(second, false),
         Some(json!({
@@ -98,9 +103,9 @@ fn track_reorder_previews_headers_clips_and_highlight_then_commits_once() {
 #[test]
 fn track_reorder_retargets_from_the_visible_rows_and_releases_mid_transition() {
     let mut h = tracks();
-    let header = h.viewport.min + vec2(65., 37.);
-    let last = h.viewport.min + vec2(65., 190.);
-    let middle = h.viewport.min + vec2(65., 126.);
+    let header = header_point(&h, 14.);
+    let last = header_point(&h, 167.);
+    let middle = header_point(&h, 103.);
     let first = label_y(&h, "Keys");
     let bottom = label_y(&h, "Lead");
     assert_eq!(h.button(header, true), None);
@@ -145,8 +150,8 @@ fn track_reorder_keeps_the_drop_on_screen_until_the_snapshot_arrives() {
         assert_eq!(h.frame(vec![]), None);
         let first = label_y(&h, "Keys");
         let clip = label_y(&h, "a");
-        let start = h.viewport.min + vec2(65., 157.);
-        let end = h.viewport.min + vec2(65., 246.);
+        let start = header_point(&h, 134.);
+        let end = header_point(&h, 223.);
         assert_eq!(h.button(start, true), None);
         assert_eq!(h.frame(vec![Event::PointerMoved(end)]), None);
         settle(&mut h);
@@ -194,8 +199,8 @@ fn track_reorder_rolls_back_only_an_unsent_rejected_or_disconnected_drop() {
     for case in ["superseded", "rejected", "unchanged", "offline"] {
         let mut h = tracks();
         let first = label_y(&h, "Keys");
-        let start = h.viewport.min + vec2(65., 37.);
-        let end = h.viewport.min + vec2(65., 126.);
+        let start = header_point(&h, 14.);
+        let end = header_point(&h, 103.);
         let command = h.drag(start, end);
         assert_eq!(label_y(&h, "Keys"), first + 60.);
         if case == "superseded" {
@@ -226,8 +231,8 @@ fn track_reorder_rolls_back_only_an_unsent_rejected_or_disconnected_drop() {
 #[test]
 fn track_reorder_rejection_cancels_a_press_on_the_released_order() {
     let mut h = tracks();
-    let start = h.viewport.min + vec2(65., 97.);
-    let end = h.viewport.min + vec2(65., 37.);
+    let start = header_point(&h, 74.);
+    let end = header_point(&h, 14.);
     let command = h.drag(start, end);
     let ticket = preview::dispatch(&h.ctx, Some(&command)).unwrap();
     let clip = h.point(5., 105.);
@@ -240,8 +245,8 @@ fn track_reorder_rejection_cancels_a_press_on_the_released_order() {
 #[test]
 fn track_reorder_hits_the_visible_clip_while_waiting_for_sync() {
     let mut h = tracks();
-    let start = h.viewport.min + vec2(65., 97.);
-    let end = h.viewport.min + vec2(65., 37.);
+    let start = header_point(&h, 74.);
+    let end = header_point(&h, 14.);
     let command = h.drag(start, end);
     assert_eq!(command["edits"][0]["track"], "other");
     assert_eq!(command["edits"][0]["position"], 0);
@@ -261,8 +266,8 @@ fn track_reorder_hits_the_visible_clip_while_waiting_for_sync() {
 fn track_reorder_disabling_motion_finishes_immediately_without_replaying() {
     for by_theme in [true, false] {
         let mut h = tracks();
-        let start = h.viewport.min + vec2(65., 37.);
-        let end = h.viewport.min + vec2(65., 190.);
+        let start = header_point(&h, 14.);
+        let end = header_point(&h, 167.);
         let first = label_y(&h, "Keys");
         let clip = label_y(&h, "a");
         assert_eq!(h.button(start, true), None);
@@ -291,19 +296,19 @@ fn track_reorder_disabling_motion_finishes_immediately_without_replaying() {
 fn track_reorder_holds_the_original_midpoint_and_skips_a_return_to_source() {
     let mut h = tracks();
     h.theme.interface_animations = false;
-    let start = h.viewport.min + vec2(65., 97.);
+    let start = header_point(&h, 74.);
     let first = label_y(&h, "Keys");
     assert_eq!(h.button(start, true), None);
     for (y, offset) in [
-        (40., 0.),
-        (55., 0.),
-        (64., 60.),
-        (190., 120.),
-        (171., 120.),
-        (160., 60.),
+        (17., 0.),
+        (32., 0.),
+        (41., 60.),
+        (167., 120.),
+        (148., 120.),
+        (137., 60.),
     ] {
         assert_eq!(
-            h.frame(vec![Event::PointerMoved(h.viewport.min + vec2(65., y))]),
+            h.frame(vec![Event::PointerMoved(header_point(&h, y))]),
             None
         );
         assert_eq!(label_y(&h, "Bass"), first + offset);
@@ -323,7 +328,9 @@ fn track_reorder_keeps_the_pressed_id_and_geometry_after_scrolling() {
     }
     h.canvas.tracks.center(5.);
     assert_eq!(h.frame(vec![]), None);
-    let center = (h.viewport.top() + 23. + h.viewport.bottom() - crate::zoom::BAR) * 0.5;
+    let center = (h.viewport.top() + timeline::arrangement_header(false) + h.viewport.bottom()
+        - crate::zoom::BAR)
+        * 0.5;
     let start = pos2(h.viewport.left() + 65., center - 15.);
     let end = pos2(start.x, center + 75.);
     assert_eq!(h.button(start, true), None);
@@ -350,13 +357,14 @@ fn track_reorder_outlines_only_the_original_marquee_tracks() {
     assert_eq!(h.button(to, false), None);
     let selection = h.canvas.context(&h.doc, &h.status);
     assert_eq!(selection["tracks"], json!(["keys", "other"]));
-    let header = h.viewport.min + vec2(65., 37.);
+    let header = header_point(&h, 14.);
     let last = header + vec2(0., 150.);
     let first = label_y(&h, "Keys");
     assert_eq!(h.button(header, true), None);
     assert_eq!(h.frame(vec![Event::PointerMoved(last)]), None);
     for name in ["Keys", "Bass"] {
-        let top = h.viewport.top() + 23. + label_y(&h, name) - first;
+        let top =
+            h.viewport.top() + timeline::arrangement_header(false) + label_y(&h, name) - first;
         assert!(h.rectangles.iter().any(|(r, c)| {
             *c == h.theme.feedback().gamma_multiply(0.14)
                 && r.left() > header.x
@@ -396,8 +404,8 @@ fn track_reorder_cancellation_never_restarts_on_a_held_button() {
         },
     ] {
         let mut h = tracks();
-        let start = h.viewport.min + vec2(65., 97.);
-        let end = h.viewport.min + vec2(65., 36.);
+        let start = header_point(&h, 74.);
+        let end = header_point(&h, 13.);
         let before = label_y(&h, "Bass");
         assert_eq!(h.button(start, true), None);
         assert_eq!(h.frame(vec![Event::PointerMoved(end)]), None);
@@ -415,8 +423,8 @@ fn track_reorder_cancellation_never_restarts_on_a_held_button() {
 fn track_reorder_rejects_outside_invalid_and_replaced_snapshots() {
     for change in ["outside", "revision", "file", "project", "order", "error"] {
         let mut h = tracks();
-        let start = h.viewport.min + vec2(65., 37.);
-        let mut end = h.viewport.min + vec2(65., 190.);
+        let start = header_point(&h, 14.);
+        let mut end = header_point(&h, 167.);
         assert_eq!(h.button(start, true), None);
         assert_eq!(h.frame(vec![Event::PointerMoved(end)]), None);
         match change {

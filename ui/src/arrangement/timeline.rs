@@ -7,15 +7,15 @@ use velto_protocol::time_snap::{SnapMode, TimeSnap};
 use velto_protocol::{BeatRange, Document, Status};
 
 mod blank;
+mod ruler;
 mod scrub;
 #[cfg(test)]
 mod zoom_tests;
 
-#[derive(Clone)]
-struct PendingSeek {
-    surface: Id,
-    deadline: f64,
-    beat: f64,
+const BAND_HEIGHT: f32 = 12.;
+
+pub(super) fn arrangement_header(sections: bool) -> f32 {
+    BAND_HEIGHT + if sections { 45. } else { 23. }
 }
 
 #[derive(Clone, Default)]
@@ -27,9 +27,9 @@ pub(super) struct View {
     press: Option<(Pos2, u64)>,
     secondary_press: Option<(Pos2, u64)>,
     menu: Option<(Pos2, u64)>,
-    pending_seek: Option<PendingSeek>,
     scrub: Option<scrub::Drag>,
     blank_seek: Option<blank::Seek>,
+    ruler_press: Option<ruler::Press>,
 }
 
 pub(super) struct Geometry {
@@ -70,6 +70,7 @@ pub(super) struct Timeline {
     beat_offset: f32,
     first_row_y: f32,
     scrub_point: Option<Pos2>,
+    ruler_bottom: f32,
 }
 
 pub(super) fn gesture_cancelled(input: &InputState) -> bool {
@@ -108,6 +109,7 @@ impl View {
     // Stored pointer positions refer to the old rows.
     pub(super) fn cancel_row_input(&mut self) {
         self.press = None;
+        self.ruler_press = None;
         self.secondary_press = None;
         self.menu = None;
     }
@@ -255,11 +257,6 @@ impl View {
         if cancel || !response.enabled() || self.press.is_some_and(|(_, rev)| rev != revision) {
             self.press = None;
         }
-        if self.pending_seek.is_some()
-            && (cancel || !response.enabled() || ui.input(|i| i.pointer.any_pressed()))
-        {
-            self.pending_seek = None;
-        }
         if ui.input(|i| i.pointer.button_pressed(PointerButton::Secondary))
             && (response.is_pointer_button_down_on() || response.secondary_clicked())
         {
@@ -329,6 +326,7 @@ impl View {
             beat_offset: x.offset,
             first_row_y: origin.y,
             scrub_point,
+            ruler_bottom: body.top() - if keep_center { 0. } else { BAND_HEIGHT },
             hover,
             press: self.press.map(|(origin, _)| origin),
             gesture,
@@ -349,83 +347,18 @@ impl View {
     }
 }
 
-impl Canvas {
-    pub(super) fn arrangement_transport(
-        &mut self,
-        t: &Timeline,
-        doc: &Document,
-        status: &Status,
-        theme: &Theme,
-    ) -> Option<Value> {
-        let transport = t.transport(0., doc, status, theme);
-        let click = t
-            .gesture
-            .filter(|g| g.commit && !g.drag && t.on_ruler(g.origin));
-        if click.is_none() && self.tracks.pending_seek.is_none() {
-            return transport;
-        }
-        let ctx = &t.response.ctx;
-        let now = ctx.input(|i| i.time);
-        let surface =
-            t.response
-                .id
-                .with((ctx.viewport_id(), doc.revision, &status.track, &status.clip));
-        if let Some(g) = click {
-            match t.ruler_click(g.origin, status) {
-                Dispatch::Unbound => return transport,
-                Dispatch::Local => return self.deselect_clip(doc, status),
-                Dispatch::ResetLoop => return Some(Self::reset_range(ctx, doc)),
-                Dispatch::Pending => {
-                    // The first release can still be a seek. Wait only when
-                    // an eligible double-click binding owns this button.
-                    let delay = ctx.options(|o| o.input_options.max_double_click_delay);
-                    self.tracks.pending_seek = Some(PendingSeek {
-                        surface,
-                        deadline: now + delay,
-                        beat: t.beat(g.point.x),
-                    });
-                }
-                _ => return None,
-            }
-        }
-        if let Some(seek) = self
-            .tracks
-            .pending_seek
-            .take()
-            .filter(|s| s.surface == surface)
-        {
-            if now >= seek.deadline {
-                return Some(json!({"op":"seek","beat":seek.beat}));
-            }
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(seek.deadline - now));
-            self.tracks.pending_seek = Some(seek);
-            return None;
-        }
-        transport
-    }
-}
-
 impl Timeline {
     pub fn content(&self) -> Rect {
         self.content
     }
 
     pub fn ruler_top(&self) -> f32 {
-        self.body.top() - 22.
+        self.ruler_bottom - 22.
     }
 
     pub fn on_ruler(&self, pos: Pos2) -> bool {
-        self.body.x_range().contains(pos.x) && (self.ruler_top()..self.body.top()).contains(&pos.y)
-    }
-
-    pub fn ruler_click(&self, pos: Pos2, status: &Status) -> Dispatch {
-        mouse::route(
-            &self.response,
-            mouse::Target::ArrangementRuler,
-            (&status.track, &status.clip),
-            json!({"beat":self.beat(pos.x)}),
-            false,
-        )
+        self.content.x_range().contains(pos.x)
+            && (self.view.top()..self.body.top()).contains(&pos.y)
     }
 
     pub(super) fn guide_lines(&self, theme: &Theme, start: f64, end: f64) {
@@ -618,7 +551,7 @@ impl Timeline {
             |beat, tick| {
                 let x = self.x(beat - origin);
                 if let Tick::Bar(bar) = tick {
-                    p.vline(x, top..=self.body.top(), (1., theme.line));
+                    p.vline(x, top..=self.ruler_bottom, (1., theme.line));
                     if x >= next_label {
                         let font = theme.font_id(crate::theme::TextRole::Unit);
                         let label = if bar == 1
@@ -648,9 +581,13 @@ impl Timeline {
                     } else {
                         theme.muted
                     };
-                    p.vline(x, self.body.top() - 9. ..=self.body.top(), (1.5, color));
+                    p.vline(x, self.ruler_bottom - 9. ..=self.ruler_bottom, (1.5, color));
                 } else if tick == Tick::Beat {
-                    p.vline(x, self.body.top() - 4. ..=self.body.top(), (1., theme.line));
+                    p.vline(
+                        x,
+                        self.ruler_bottom - 4. ..=self.ruler_bottom,
+                        (1., theme.line),
+                    );
                 }
                 let line = theme.grid_line(tick.alpha());
                 if self.content.is_positive() {

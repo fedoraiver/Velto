@@ -4,10 +4,19 @@ use crate::layout::{Op, Panel};
 
 fn ruler(h: &Harness, beat: f32) -> Pos2 {
     let scale = h.canvas.curve_ruler.unwrap();
+    let fraction =
+        (f64::from(beat) - scale.visible.start) / (scale.visible.end - scale.visible.start);
     pos2(
-        lerp(scale.left..=scale.right, beat / 16.),
+        lerp(scale.left..=scale.right, fraction as f32),
         h.viewport.top() + 12.,
     )
+}
+
+fn band(h: &Harness, beat: f32) -> Pos2 {
+    let sections = !h.doc.project.as_ref().unwrap().sections.is_empty();
+    let mut p = ruler(h, beat);
+    p.y = h.viewport.top() + timeline::arrangement_header(sections) - 6.;
+    p
 }
 
 fn menu_point(h: &mut Harness, label: &str) -> Pos2 {
@@ -18,11 +27,13 @@ fn menu_point(h: &mut Harness, label: &str) -> Pos2 {
 }
 
 fn custom_deselect(d: &mut crate::Desktop) {
-    d.mouse_bindings
+    let row = d
+        .mouse_bindings
         .iter_mut()
         .find(|b| b.id == "arrangement-ruler")
-        .unwrap()
-        .command = Action::Deselect.id().into();
+        .unwrap();
+    row.when = "mouseTarget == arrangement_ruler".into();
+    row.command = Action::Deselect.id().into();
 }
 
 #[test]
@@ -40,7 +51,7 @@ fn ruler_defaults_reset_without_changing_selection_or_loop_switch() {
             h.status.loop_start = 1.;
             h.status.loop_end = 5.;
             h.frame(vec![]);
-            let at = ruler(&h, 4.);
+            let at = band(&h, 4.);
             assert_eq!(h.click(at, Primary, Modifiers::NONE), None);
             assert_eq!(
                 h.click(at, Primary, Modifiers::NONE),
@@ -49,10 +60,10 @@ fn ruler_defaults_reset_without_changing_selection_or_loop_switch() {
             assert_eq!(h.click(at, Secondary, Modifiers::NONE), None);
             menu_point(&mut h, "Reset loop range");
             assert_eq!(
-                mouse::ruler_hint(&h.ctx, Action::ResetLoopRange, String::new()),
-                "double_left"
+                mouse::ruler_hint(&h.ctx, Action::ResetLoopRange, String::new(), false),
+                "Loop band · double_left"
             );
-            assert!(mouse::ruler_hint(&h.ctx, Action::Deselect, String::new()).is_empty());
+            assert!(mouse::ruler_hint(&h.ctx, Action::Deselect, String::new(), false).is_empty());
         }
     }
 }
@@ -66,8 +77,9 @@ fn ruler_handoff_keeps_one_region_in_project_and_clip_coordinates() {
         h.status.loop_start = 4.;
         h.status.loop_end = 6.;
         let region = |h: &Harness| {
+            let (alpha, height) = if piano { (0.12, 22.) } else { (0.35, 10.) };
             let mut regions = h.rectangles.iter().filter(|(r, fill)| {
-                *fill == h.theme.accent.gamma_multiply(0.12) && (r.height() - 22.).abs() < 0.1
+                *fill == h.theme.accent.gamma_multiply(alpha) && (r.height() - height).abs() < 0.1
             });
             let rect = regions.next().expect("Missing loop region").0;
             assert!(
@@ -161,8 +173,8 @@ fn ruler_loop_only_explains_disabled_deselect_and_resets_only_on_request() {
                 .iter()
                 .any(|(s, _)| s == "Only a loop range is set. No clip is selected.")
         );
-        assert!(mouse::ruler_hint(&h.ctx, Action::Deselect, String::new()).is_empty());
-        assert!(h.labels.iter().any(|(s, _)| s == "shift+left"));
+        assert!(mouse::ruler_hint(&h.ctx, Action::Deselect, String::new(), false).is_empty());
+        assert!(h.labels.iter().any(|(s, _)| s == "Ruler · shift+left"));
         assert_eq!(h.frame(vec![Event::PointerMoved(disabled)]), None);
         assert_eq!(h.click(disabled, Primary, Modifiers::NONE), None);
         if !h.menu_open {
@@ -233,7 +245,7 @@ fn ruler_checks_the_live_clip_including_remote_changes_while_the_menu_is_open() 
     h.status.clip = None;
     assert_eq!(h.click(at, Secondary, Modifiers::NONE), None);
     menu_point(&mut h, "Deselect clip");
-    assert!(mouse::ruler_hint(&h.ctx, Action::Deselect, String::new()).is_empty());
+    assert!(mouse::ruler_hint(&h.ctx, Action::Deselect, String::new(), false).is_empty());
     assert!(h.labels.iter().any(|(s, _)| s == "Reset loop range"));
     h.status.clip = Some("missing".into());
     assert!(!h.canvas.clip_selection(&h.doc, &h.status).can_deselect());
@@ -242,12 +254,12 @@ fn ruler_checks_the_live_clip_including_remote_changes_while_the_menu_is_open() 
     h.status.loop_start = 1.;
     menu_point(&mut h, "Deselect clip");
     assert_eq!(
-        mouse::ruler_hint(&h.ctx, Action::Deselect, String::new()),
-        "double_left"
+        mouse::ruler_hint(&h.ctx, Action::Deselect, String::new(), false),
+        "Ruler · double_left"
     );
     h.desktop.mouse_bindings.clear();
     menu_point(&mut h, "Deselect clip");
-    assert!(mouse::ruler_hint(&h.ctx, Action::Deselect, String::new()).is_empty());
+    assert!(mouse::ruler_hint(&h.ctx, Action::Deselect, String::new(), false).is_empty());
     assert_eq!(
         h.choose("Deselect clip"),
         json!({"op":"select","track":"keys"})
@@ -300,42 +312,281 @@ fn ruler_clears_a_current_multi_track_marquee_locally_once() {
 }
 
 #[test]
-fn ruler_single_click_seeks_drag_loops_and_double_click_only_resets() {
+fn ruler_both_rows_seek_on_every_release_and_only_draw_on_drag() {
+    for playing in [false, true] {
+        for sections in [false, true] {
+            let mut h = Harness::in_window(false, playing);
+            h.status.playing = playing;
+            if sections {
+                h.doc
+                    .project
+                    .as_mut()
+                    .unwrap()
+                    .sections
+                    .push((1, "Pulse".into()));
+            }
+            h.canvas.select_all(&h.doc, &h.status);
+            h.frame(vec![]);
+            for offset in if sections { &[0., 22.][..] } else { &[0.][..] } {
+                let at = ruler(&h, 6.5) + vec2(0., *offset);
+                for beat in [6.5, 6.5, 6.5, 9.25, 5.75] {
+                    let pos = ruler(&h, beat) + vec2(0., *offset);
+                    assert_eq!(h.button(pos, true), None);
+                    let seek = h.button(pos, false).expect("seek on release");
+                    assert_eq!(seek["op"], "seek");
+                    assert!((seek["beat"].as_f64().unwrap() - f64::from(beat)).abs() < 1e-5);
+                }
+                let end = ruler(&h, 3.) + vec2(0., *offset);
+                assert_eq!(h.button(at, true), None);
+                assert_eq!(h.frame(vec![Event::PointerMoved(end)]), None);
+                assert_eq!(
+                    h.button(end, false),
+                    Some(json!({"op":"set_transport","loop_start":3.0,"loop_end":6.5}))
+                );
+                let reset = band(&h, 4.);
+                assert_eq!(h.click(reset, Primary, Modifiers::NONE), None);
+                assert_eq!(
+                    h.click(reset, Primary, Modifiers::NONE),
+                    Some(crate::actions::reset_loop_range())
+                );
+                assert!(h.canvas.selected_note(&h.doc, &h.status).is_some());
+                for _ in 0..30 {
+                    assert_eq!(h.frame(vec![]), None);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ruler_loop_band_handles_and_center_commit_exactly_once_and_clamp() {
+    for (beat, delta, expected) in [
+        (4., 2., json!({"op":"set_transport","loop_start":6.0})),
+        (8., -2., json!({"op":"set_transport","loop_end":6.0})),
+        (4., -12., json!({"op":"set_transport","loop_start":0.0})),
+        (8., 15., json!({"op":"set_transport","loop_end":16.0})),
+        (4., 7., json!({"op":"set_transport","loop_start":7.75})),
+        (8., -7., json!({"op":"set_transport","loop_end":4.25})),
+        (
+            6.,
+            2.,
+            json!({"op":"set_transport","loop_start":6.0,"loop_end":10.0}),
+        ),
+        (
+            6.,
+            -12.,
+            json!({"op":"set_transport","loop_start":0.0,"loop_end":4.0}),
+        ),
+        (
+            6.,
+            15.,
+            json!({"op":"set_transport","loop_start":12.0,"loop_end":16.0}),
+        ),
+    ] {
+        let mut h = Harness::new(false);
+        h.status.loop_start = 4.;
+        h.status.loop_end = 8.;
+        h.status.playing = true;
+        h.canvas.select_all(&h.doc, &h.status);
+        h.frame(vec![]);
+        let inset = vec2(6. - beat, 0.);
+        let from = band(&h, beat) + inset;
+        let to = band(&h, beat + delta) + inset;
+        assert_eq!(h.button(from, true), None);
+        assert_eq!(h.frame(vec![Event::PointerMoved(to)]), None);
+        assert_eq!(h.frame(vec![]), None);
+        assert_eq!(h.button(to, false), Some(expected));
+        assert_eq!(h.frame(vec![]), None);
+        assert!(h.canvas.selected_note(&h.doc, &h.status).is_some());
+        assert!(!h.status.looping);
+    }
+}
+
+#[test]
+fn ruler_loop_band_stays_visible_at_full_length_and_keeps_the_automatic_end() {
+    for sections in [true, false] {
+        let mut h = Harness::new(false);
+        if sections {
+            h.doc
+                .project
+                .as_mut()
+                .unwrap()
+                .sections
+                .push((1, "Verse".into()));
+        }
+        h.frame(vec![]);
+        let at = band(&h, 5.);
+        let (r, _) = h
+            .rectangles
+            .iter()
+            .find(|(r, color)| r.contains(at) && *color == h.theme.muted.gamma_multiply(0.35))
+            .unwrap();
+        assert!(r.top() > ruler(&h, 5.).y + if sections { 22. } else { 0. });
+        assert!((r.left() - band(&h, 0.).x).abs() < 0.1);
+        assert!((r.right() - band(&h, 16.).x).abs() < 0.1);
+        assert_eq!(h.click(at, Primary, Modifiers::NONE), None);
+        let grip = band(&h, 0.) + vec2(6., 0.);
+        let end = band(&h, 2.) + vec2(6., 0.);
+        assert_eq!(
+            h.drag(grip, end),
+            json!({"op":"set_transport","loop_start":2.0})
+        );
+        assert_eq!(h.desktop.workspace.track_header_width, None);
+    }
+}
+
+#[test]
+fn ruler_loop_band_handles_narrow_ranges_and_clipped_edges_after_zoom() {
+    for (dx, delta, expected) in [
+        (-10., -2., json!({"op":"set_transport","loop_start":4.0})),
+        (10., 2., json!({"op":"set_transport","loop_end":8.0})),
+        (
+            0.,
+            2.,
+            json!({"op":"set_transport","loop_start":8.0,"loop_end":8.03125}),
+        ),
+    ] {
+        let mut h = Harness::new(false);
+        h.status.loop_start = 6.;
+        h.status.loop_end = 6.03125;
+        h.frame(vec![]);
+        let from = band(&h, 6.) + vec2(dx, 0.);
+        let to = band(&h, 6. + delta) + vec2(dx, 0.);
+        assert_eq!(h.drag(from, to), expected);
+    }
+
     let mut h = Harness::new(false);
-    let at = ruler(&h, 6.5);
-    h.canvas.select_all(&h.doc, &h.status);
-    assert_eq!(h.click(at, Primary, Modifiers::NONE), None);
-    let seek = (0..60).find_map(|_| h.frame(vec![])).unwrap();
-    assert_eq!(seek["op"], "seek");
-    assert!((seek["beat"].as_f64().unwrap() - 6.5).abs() < 1e-5);
-    assert!(h.canvas.selected_note(&h.doc, &h.status).is_some());
-    assert_eq!(h.click(at, Primary, Modifiers::NONE), None);
+    h.status.loop_start = 2.;
+    h.status.loop_end = 10.;
+    h.canvas.tracks.zoom(2.);
+    h.frame(vec![]);
+    let scale = h.canvas.curve_ruler.unwrap();
+    assert!(scale.visible.start > h.status.loop_start);
+    let from = pos2(scale.left + 6., band(&h, 6.).y);
+    let to = from + vec2(band(&h, 8.).x - band(&h, 6.).x, 0.);
     assert_eq!(
-        h.drag(at, ruler(&h, 3.)),
-        json!({"op":"set_transport","loop_start":3.0,"loop_end":6.5})
+        h.drag(from, to),
+        json!({"op":"set_transport","loop_start":4.0,"loop_end":12.0})
     );
-    assert_eq!(h.click(at, Primary, Modifiers::NONE), None);
-    assert_eq!(
-        h.click(at, Primary, Modifiers::NONE),
-        Some(crate::actions::reset_loop_range())
-    );
-    assert!(h.canvas.selected_note(&h.doc, &h.status).is_some());
-    for _ in 0..30 {
+}
+
+#[test]
+fn ruler_loop_band_cancels_stale_drags_without_a_seek_or_late_commit() {
+    for change in [
+        "blur", "gone", "escape", "revision", "file", "range", "zoom",
+    ] {
+        let mut h = Harness::new(false);
+        h.status.loop_start = 4.;
+        h.status.loop_end = 8.;
+        h.frame(vec![]);
+        let from = band(&h, 6.);
+        let to = band(&h, 10.);
+        assert_eq!(h.button(from, true), None);
+        assert_eq!(h.frame(vec![Event::PointerMoved(to)]), None);
+        let mut events = vec![];
+        match change {
+            "blur" => events.push(Event::WindowFocused(false)),
+            "gone" => events.push(Event::PointerGone),
+            "escape" => events.push(Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }),
+            "revision" => h.doc.revision += 1,
+            "file" => h.doc.file = "other.velto".into(),
+            "range" => h.status.loop_start = 3.,
+            "zoom" => h.canvas.tracks.zoom(2.),
+            _ => unreachable!(),
+        }
+        assert_eq!(h.frame(events), None);
+        assert_eq!(h.button(to, false), None, "{change}");
         assert_eq!(h.frame(vec![]), None);
     }
 }
 
 #[test]
-fn ruler_pending_seek_is_cancelled_by_focus_loss_or_revision_change() {
+fn ruler_loop_band_ignores_blank_space_and_ruler_drags_with_no_snapped_span() {
+    let mut h = Harness::new(false);
+    h.status.loop_start = 4.;
+    h.status.loop_end = 8.;
+    h.frame(vec![]);
+    let blank = band(&h, 2.);
+    let at = ruler(&h, 6.);
+    for _ in 0..2 {
+        assert_eq!(h.click(blank, Primary, Modifiers::NONE), None);
+    }
+    for (start, end) in [(blank, at), (at, at + vec2(1., 20.))] {
+        assert_eq!(h.button(start, true), None);
+        assert_eq!(h.frame(vec![Event::PointerMoved(end)]), None);
+        assert_eq!(h.button(end, false), None);
+    }
+}
+
+#[test]
+fn ruler_loop_band_reset_can_be_rebound_cleared_and_restored() {
+    let mut h = Harness::new(false);
+    h.status.loop_start = 4.;
+    h.status.loop_end = 8.;
+    let at = band(&h, 6.);
+    let scale = ruler(&h, 6.);
+    let row = h
+        .desktop
+        .mouse_bindings
+        .iter_mut()
+        .find(|b| b.id == "arrangement-ruler")
+        .unwrap();
+    row.key = "alt+right".into();
+    h.desktop = crate::Desktop::load(json!(h.desktop)).unwrap();
+    assert_eq!(
+        h.click(at, Secondary, Modifiers::ALT),
+        Some(crate::actions::reset_loop_range())
+    );
+    assert!(!h.menu_open);
+    assert_eq!(h.click(scale, Secondary, Modifiers::NONE), None);
+    menu_point(&mut h, "Reset loop range");
+    let hint = || mouse::ruler_hint(&h.ctx, Action::ResetLoopRange, String::new(), false);
+    assert_eq!(hint(), "Loop band · alt+right");
+    h.desktop.mouse_bindings.clear();
+    h.desktop = crate::Desktop::load(json!(h.desktop)).unwrap();
+    menu_point(&mut h, "Reset loop range");
+    assert!(mouse::ruler_hint(&h.ctx, Action::ResetLoopRange, String::new(), false).is_empty());
+    assert_eq!(
+        h.choose("Reset loop range"),
+        crate::actions::reset_loop_range()
+    );
+    h.frame(vec![]);
+    for _ in 0..2 {
+        assert_eq!(h.click(at, Primary, Modifiers::NONE), None);
+        assert_eq!(
+            h.click(scale, Primary, Modifiers::NONE).unwrap()["op"],
+            "seek"
+        );
+    }
+    for _ in 0..30 {
+        assert_eq!(h.frame(vec![]), None);
+    }
+    h.desktop.mouse_bindings = h.desktop.keymaps.reset_mouse(None).unwrap();
+    assert_eq!(h.click(at, Primary, Modifiers::NONE), None);
+    assert_eq!(
+        h.click(at, Primary, Modifiers::NONE),
+        Some(crate::actions::reset_loop_range())
+    );
+}
+
+#[test]
+fn ruler_click_is_cancelled_by_focus_loss_or_revision_change_before_release() {
     for blur in [true, false] {
         let mut h = Harness::new(false);
         let at = ruler(&h, 5.);
-        assert_eq!(h.click(at, Primary, Modifiers::NONE), None);
+        assert_eq!(h.button(at, true), None);
         if blur {
             assert_eq!(h.frame(vec![Event::WindowFocused(false)]), None);
         } else {
             h.doc.revision += 1;
         }
+        assert_eq!(h.button(at, false), None);
         for _ in 0..30 {
             assert_eq!(h.frame(vec![]), None);
         }
@@ -355,7 +606,7 @@ fn ruler_menu_survives_clearing_and_a_rebound_button_owns_its_release() {
         h.canvas.select_all(&h.doc, &h.status);
         assert_eq!(h.click(at, Secondary, Modifiers::NONE), None);
         assert!(h.canvas.selected_note(&h.doc, &h.status).is_some());
-        assert!(mouse::ruler_hint(&h.ctx, Action::Deselect, String::new()).is_empty());
+        assert!(mouse::ruler_hint(&h.ctx, Action::Deselect, String::new(), false).is_empty());
         assert_eq!(
             h.choose("Deselect clip"),
             json!({"op":"select","track":"keys"})
@@ -457,8 +708,8 @@ fn ruler_actions_follow_the_embedded_window_even_with_piano_focus() {
         );
     }
     assert_eq!(
-        mouse::ruler_hint(&ctx, Action::Deselect, String::new()),
-        "double_left"
+        mouse::ruler_hint(&ctx, Action::Deselect, String::new(), false),
+        "Ruler · double_left"
     );
     frame(&mut studio, vec![]);
     let item = frame(&mut studio, vec![]).2.unwrap();

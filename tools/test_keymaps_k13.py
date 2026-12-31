@@ -63,7 +63,7 @@ class MousePresetTests(unittest.TestCase):
             "id": "arrangement-ruler",
             "key": "double_left",
             "command": "velto.reset_loop_range",
-            "when": "mouseTarget == arrangement_ruler",
+            "when": "mouseTarget == arrangement_loop_band",
         }])
         for preset, (_, added) in EXPECTED.items():
             with self.subTest(preset=preset):

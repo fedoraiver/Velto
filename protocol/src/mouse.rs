@@ -14,6 +14,7 @@ pub enum Target {
     MediaClip,
     EmptyLane,
     ArrangementRuler,
+    ArrangementLoopBand,
     EmptyRoll,
     Note,
     TrackName,
@@ -51,6 +52,12 @@ pub const CATALOG: &[(Target, &str, &str, &str)] = &[
     (
         ArrangementRuler,
         "arrangement_ruler",
+        "velto.deselect",
+        "Deselect clip",
+    ),
+    (
+        ArrangementLoopBand,
+        "arrangement_loop_band",
         "velto.reset_loop_range",
         "Reset loop range",
     ),
@@ -96,6 +103,10 @@ pub const CATALOG: &[(Target, &str, &str, &str)] = &[
 ];
 
 impl Target {
+    pub fn is_ruler(self) -> bool {
+        matches!(self, ArrangementRuler | ArrangementLoopBand)
+    }
+
     pub fn id(self) -> &'static str {
         CATALOG.iter().find(|row| row.0 == self).unwrap().1
     }
@@ -110,7 +121,7 @@ pub fn local(command: &str) -> Option<Target> {
     // A desktop command suggested for the ruler can still be bound elsewhere.
     CATALOG
         .iter()
-        .find(|row| row.2 == command && row.0 != ArrangementRuler)
+        .find(|row| row.2 == command && !row.0.is_ruler())
         .map(|row| row.0)
 }
 

@@ -460,22 +460,22 @@ fn velocity_marquee_selects_tips_and_edits_the_group_once() {
 #[test]
 fn header_buttons_select_and_reorder_without_cross_triggering() {
     let mut h = Harness::new(false);
-    let origin = h.viewport.min;
+    let origin = h.viewport.min + vec2(0., timeline::arrangement_header(false));
     for (x, field) in [(21., "mute"), (52., "solo")] {
-        let point = origin + vec2(x, 66.);
+        let point = origin + vec2(x, 43.);
         assert_eq!(h.button(point, true), None);
         let track = &h.doc.project.as_ref().unwrap().tracks[0];
         let expected = crate::panels::update(&h.doc, track, field, json!(true));
         assert_eq!(h.button(point, false), Some(expected));
     }
-    let second = origin + vec2(69., 96.);
+    let second = origin + vec2(69., 73.);
     assert_eq!(h.button(second, true), None);
     assert_eq!(
         h.button(second, false),
         Some(json!({"op":"select","track":"other"}))
     );
     assert_eq!(
-        h.drag(second, origin + vec2(65., 37.)),
+        h.drag(second, origin + vec2(65., 14.)),
         json!({
             "op":"transaction","revision":3,
             "edits":[{"op":"edit_track","action":"update","track":"other","position":0}]
@@ -506,7 +506,7 @@ fn header_plugin_uses_effective_mouse_bindings_without_selecting_or_moving_the_t
             ),
         });
         h.frame(vec![]);
-        let pos = h.viewport.min + vec2(107., 66.);
+        let pos = h.viewport.min + vec2(107., timeline::arrangement_header(false) + 43.);
         let pending = Id::new("velto-open-plugin");
         for count in 1..=2 {
             assert_eq!(h.button(pos, true), None);
@@ -523,7 +523,7 @@ fn header_plugin_uses_effective_mouse_bindings_without_selecting_or_moving_the_t
 #[test]
 fn header_toggle_ignores_stale_releases_and_invalid_sources() {
     let mut h = Harness::new(false);
-    let p = h.viewport.min + vec2(21., 66.);
+    let p = h.viewport.min + vec2(21., timeline::arrangement_header(false) + 43.);
     assert_eq!(h.button(p, true), None);
     h.doc.revision += 1;
     assert_eq!(h.button(p, false), None);

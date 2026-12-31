@@ -403,11 +403,7 @@ impl Canvas {
                 None
             };
         let (left, preview) = header_divider::width(ui, timeline.width(), automatic, header_width);
-        let top = if project.sections.is_empty() {
-            23.
-        } else {
-            45.
-        };
+        let top = timeline::arrangement_header(!project.sections.is_empty());
         let geometry = Geometry {
             header: vec2(left, top),
             footer: 0.,
@@ -582,7 +578,7 @@ impl Canvas {
             let dispatch = if !t.response.secondary_clicked() {
                 Dispatch::Unbound
             } else if t.on_ruler(pos) {
-                t.ruler_click(pos, status)
+                t.ruler_click(pos, doc, status)
             } else {
                 let empty_header =
                     pos.x < t.body.left() && pos.y >= t.body.top() && matches!(target, Hit::None);

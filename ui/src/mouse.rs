@@ -34,7 +34,7 @@ struct Window {
     previous: Option<(Id, bool)>,
     click: Option<Click>,
     queued: Option<Invocation>,
-    ruler_hints: std::collections::BTreeMap<Action, String>,
+    ruler_hints: std::collections::BTreeMap<Action, [String; 2]>,
 }
 
 #[derive(Clone)]
@@ -80,7 +80,7 @@ fn eligible(
     // The resolver passes only "when" keys in context. The full view also
     // knows whether a local marquee or the session clip can be cleared.
     let can_deselect = view["canDeselectClip"] == true;
-    (target != Target::ArrangementRuler || binding.command != Action::Deselect.id() || can_deselect)
+    (!target.is_ruler() || binding.command != Action::Deselect.id() || can_deselect)
         && available(ext, binding, context)
 }
 
@@ -104,7 +104,7 @@ fn ruler_view<'a>(desktop: &Desktop, view: &'a Value) -> std::borrow::Cow<'a, Va
     std::borrow::Cow::Borrowed(view)
 }
 
-pub(crate) fn ruler_hint(ctx: &Context, action: Action, keys: String) -> String {
+pub(crate) fn ruler_hint(ctx: &Context, action: Action, keys: String, zh: bool) -> String {
     let id = state(ctx);
     let mouse = ctx.data_mut(|d| {
         d.get_temp_mut_or_default::<Window>(id)
@@ -113,8 +113,12 @@ pub(crate) fn ruler_hint(ctx: &Context, action: Action, keys: String) -> String 
             .cloned()
             .unwrap_or_default()
     });
-    [mouse, keys]
+    ["Ruler", "Loop band"]
         .into_iter()
+        .zip(mouse)
+        .filter(|(_, gesture)| !gesture.is_empty())
+        .map(|(label, gesture)| format!("{} · {gesture}", crate::tr(zh, label)))
+        .chain([keys])
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" / ")
@@ -227,12 +231,10 @@ pub(crate) fn prepare(
         }
         let hints = [Action::Deselect, Action::ResetLoopRange]
             .into_iter()
-            .filter_map(|action| {
-                let command = action.id();
-                let hint = mouse_hint(desktop, ext, &ruler, Target::ArrangementRuler, |id| {
-                    id == command
-                });
-                (!hint.is_empty()).then_some((action, hint))
+            .map(|action| {
+                let hints = [Target::ArrangementRuler, Target::ArrangementLoopBand]
+                    .map(|target| mouse_hint(desktop, ext, &ruler, target, |id| id == action.id()));
+                (action, hints)
             })
             .collect();
         ctx.data_mut(|d| d.get_temp_mut_or_default::<Window>(id).ruler_hints = hints);
@@ -276,7 +278,7 @@ pub(crate) fn prepare(
             if catalog_only && target != Target::PluginCatalog {
                 return None;
             }
-            let context = if target == Target::ArrangementRuler {
+            let context = if target.is_ruler() {
                 ruler.as_ref()
             } else {
                 &view
@@ -403,7 +405,7 @@ pub(crate) fn route(
     let Some((_, binding, _)) = winner else {
         return Dispatch::LegacyErase;
     };
-    if target == Target::ArrangementRuler {
+    if target.is_ruler() {
         if binding.command == Action::ResetLoopRange.id() {
             return Dispatch::ResetLoop;
         }
@@ -453,7 +455,7 @@ impl Studio {
                 self.clip_editor.reveal = run.object["clip_uid"].as_str().map(str::to_owned);
             }
             _ => {
-                let mut view = if run.target == Target::ArrangementRuler {
+                let mut view = if run.target.is_ruler() {
                     ruler_view(&self.desktop, view).into_owned()
                 } else {
                     view.clone()

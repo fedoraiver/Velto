@@ -23,6 +23,49 @@ fn settings_use_presets_only_for_missing_mouse_bindings() {
     );
 }
 
+#[test]
+fn ruler_upgrade_changes_only_unedited_factory_rows_in_builtin_presets() {
+    for id in ["velto", "fl_studio"] {
+        let mut d = Desktop::default();
+        d.mouse_bindings = d.keymaps.switch_mouse(id).unwrap();
+        let defaults = d.mouse_bindings.clone();
+        let i = defaults
+            .iter()
+            .position(|b| b.id == "arrangement-ruler")
+            .unwrap();
+        d.mouse_bindings[i].when = "mouseTarget == arrangement_ruler".into();
+        let legacy = d.clone();
+        assert_eq!(Desktop::load(json!(d)).unwrap().mouse_bindings, defaults);
+        // The same condition set deliberately in the editor is a user edit.
+        d.keymaps.capture_mouse(&d.mouse_bindings).unwrap();
+        assert_eq!(
+            Desktop::load(json!(d)).unwrap().mouse_bindings,
+            d.mouse_bindings
+        );
+        for change in [
+            "removed", "cleared", "key", "disabled", "priority", "command", "when",
+        ] {
+            let mut d = legacy.clone();
+            let row = &mut d.mouse_bindings[i];
+            match change {
+                "removed" => {
+                    d.mouse_bindings.remove(i);
+                }
+                "cleared" => d.mouse_bindings.clear(),
+                "key" => row.key = "alt+right".into(),
+                "disabled" => row.enabled = false,
+                "priority" => row.priority = 1,
+                "command" => row.command = Action::Deselect.id().into(),
+                "when" => row.when.push_str(" && arrangementFocus"),
+                _ => unreachable!(),
+            }
+            let restored = Desktop::load(json!(d)).unwrap();
+            assert_eq!(restored.mouse_bindings, d.mouse_bindings, "{id} {change}");
+            assert_eq!(restored.keymaps.current_mouse().unwrap(), d.mouse_bindings);
+        }
+    }
+}
+
 // A bare input region is enough to exercise egui click counting without a
 // native window, rendering backend, live session or audio device.
 fn clicks(studio: &mut Studio, target: Target, objects: &[&str]) -> Vec<(bool, Option<Action>)> {

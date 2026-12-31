@@ -119,6 +119,10 @@ impl Desktop {
         }
         if missing_mouse {
             result.mouse_bindings = result.keymaps.current_mouse()?;
+        } else {
+            result
+                .keymaps
+                .upgrade_ruler_binding(&mut result.mouse_bindings);
         }
         keyboard::identify(&mut result.mouse_bindings)?;
         velto_protocol::keyboard::zoom::validate(&mut result.zoom_bindings)?;

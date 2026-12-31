@@ -2,7 +2,7 @@
   {"id":"midi-clip", "key":"double_left", "command":"clip.open_piano", "when":"mouseTarget == midi_clip && tool == select"},
   {"id":"media-clip", "key":"double_left", "command":"clip.open_media", "when":"mouseTarget == media_clip && tool == select"},
   {"id":"empty-lane", "key":"double_left", "command":"clip.create_at_pointer", "when":"mouseTarget == empty_lane && tool == select"},
-  {"id":"arrangement-ruler", "key":"double_left", "command":"velto.reset_loop_range", "when":"mouseTarget == arrangement_ruler"},
+  {"id":"arrangement-ruler", "key":"double_left", "command":"velto.reset_loop_range", "when":"mouseTarget == arrangement_loop_band"},
   {"id":"empty-roll", "key":"double_left", "command":"note.create_at_pointer", "when":"mouseTarget == empty_roll && tool == select"},
   {"id":"track-name", "key":"double_left", "command":"track.rename", "when":"mouseTarget == track_name"},
   {"id":"plugin-device", "key":"double_left", "command":"plugin.open_editor", "when":"mouseTarget == plugin_device"},

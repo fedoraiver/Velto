@@ -2,7 +2,8 @@
 use super::*;
 use crate::preview;
 
-fn focused(h: &Harness, start: f32, end: f32, y: f32) {
+fn focused(h: &Harness, start: f32, end: f32, row: usize) {
+    let y = timeline::arrangement_header(false) + 60. * (row as f32 + 0.5);
     let left = h.point(start, y).x + 1.;
     let right = h.point(end, y).x - 1.;
     let focus = Stroke::new(h.theme.stroke.max(1.4), h.theme.feedback());
@@ -36,7 +37,7 @@ fn cross_track_drag_shows_one_placement_through_reply_and_sync() {
         let from = h.point(4.5, 53.);
         let to = h.point(6.56, 113.);
         let moved = |h: &Harness| {
-            focused(h, 6., 10., 113.);
+            focused(h, 6., 10., 1);
             assert_eq!(h.labels.iter().filter(|(s, _)| s == "a").count(), 1);
             assert!(!h.rectangles.iter().any(|(r, fill)| r.contains(from)
                 && r.height() < 60.
@@ -103,7 +104,7 @@ fn copy_and_draw_keep_the_original_and_reject_without_a_duplicate_edit() {
             Modifiers::NONE
         };
         let both = |h: &Harness| {
-            focused(h, 9., 13., 113.);
+            focused(h, 9., 13., 1);
             assert!(h.labels.iter().any(|(s, _)| s == "a"));
             assert!(h.labels.iter().any(|(s, _)| s == "clip1"));
         };
@@ -138,7 +139,7 @@ fn copy_and_draw_keep_the_original_and_reject_without_a_duplicate_edit() {
         }
         preview::reply(&h.ctx, ticket, &json!({"ok":false,"error":"conflict"}));
         assert_eq!(h.frame(vec![]), None);
-        focused(&h, 4., 8., 53.);
+        focused(&h, 4., 8., 0);
         assert!(h.canvas.mouse["clip_uid"].is_null());
         assert!(!h.labels.iter().any(|(s, _)| s == "clip1"));
     }
@@ -160,10 +161,10 @@ fn resize_uses_release_position_and_discards_stale_or_unsent_previews() {
         let (from, near, to) = (edge(8.), edge(7.), edge(6.75));
         assert_eq!(h.button(from, true), None);
         assert_eq!(h.frame(vec![Event::PointerMoved(near)]), None);
-        focused(&h, 4., 7., 53.);
+        focused(&h, 4., 7., 0);
         let request = h.button(to, false).unwrap();
         assert_eq!(request["length"], 2.75);
-        focused(&h, 4., 6.75, 53.);
+        focused(&h, 4., 6.75, 0);
         released(&h);
         if outcome == "unsent" {
             assert_eq!(preview::dispatch(&h.ctx, None), None);
@@ -171,7 +172,7 @@ fn resize_uses_release_position_and_discards_stale_or_unsent_previews() {
             let ticket = dispatched(&h, &request);
             assert_eq!(h.frame(vec![Event::PointerMoved(from)]), None);
             assert!(h.canvas.mouse["clip_uid"].is_null());
-            focused(&h, 4., 6.75, 53.);
+            focused(&h, 4., 6.75, 0);
             match outcome {
                 "unchanged" => {
                     preview::reply(
@@ -193,7 +194,7 @@ fn resize_uses_release_position_and_discards_stale_or_unsent_previews() {
             }
         }
         assert_eq!(h.frame(vec![]), None);
-        focused(&h, 4., 8., 53.);
+        focused(&h, 4., 8., 0);
         released(&h);
     }
 }
@@ -252,7 +253,7 @@ fn media_trims_keep_source_peaks_fades_and_envelope_until_sync() {
         let old = peak_bars(&h);
         assert!(old.len() > 100);
         let check = |h: &Harness| {
-            focused(h, start, end, 53.);
+            focused(h, start, end, 0);
             let bars = peak_bars(h);
             assert!(bars.len() >= old.len() * 3 / 4);
             assert_eq!(bars.first().unwrap().top(), old.first().unwrap().top());
@@ -315,7 +316,7 @@ fn media_trims_keep_source_peaks_fades_and_envelope_until_sync() {
         preview::document(&h.ctx, h.doc.revision);
         h.canvas.waveforms.sync(Some(&h.doc), Some(7));
         assert_eq!(h.frame(vec![]), None);
-        focused(&h, start, end, 53.);
+        focused(&h, start, end, 0);
         assert!(peak_bars(&h).is_empty());
         let (_, page) = waveforms::tests::next(&mut h.canvas.waveforms);
         assert_eq!((page.start, page.end), (span.start, span.end));
@@ -339,7 +340,7 @@ fn media_move_across_tempo_change_clamps_and_keeps_cached_extrema() {
     let from = h.point(4.5, 53.);
     let to = h.point(15.5, 113.);
     let check = |h: &Harness| {
-        focused(h, 14., 16., 113.);
+        focused(h, 14., 16., 1);
         let bars = peak_bars(h);
         assert!(bars.len() > 100);
         assert!(bars.iter().all(|bar| bar.left() >= h.point(14., 113.).x));
@@ -359,7 +360,7 @@ fn media_move_across_tempo_change_clamps_and_keeps_cached_extrema() {
     assert_eq!(h.button(to, true), None);
     preview::reply(&h.ctx, ticket, &json!({"ok":false,"error":"conflict"}));
     assert_eq!(h.button(to, false), None);
-    focused(&h, 4., 8., 53.);
+    focused(&h, 4., 8., 0);
     assert!(h.canvas.mouse["clip_uid"].is_null());
 }
 
@@ -408,17 +409,17 @@ fn same_track_drag_cancels_and_ignores_a_return_to_the_source() {
         let to = h.point(15., 53.);
         assert_eq!(h.button(from, true), None);
         assert_eq!(h.frame(vec![Event::PointerMoved(to)]), None);
-        focused(&h, 12., 16., 53.);
+        focused(&h, 12., 16., 0);
         if cancel {
             assert_eq!(h.frame(vec![Event::WindowFocused(false)]), None);
-            focused(&h, 4., 8., 53.);
+            focused(&h, 4., 8., 0);
             assert_eq!(h.button(to, false), None);
         } else {
             assert_eq!(h.button(from, false), None);
         }
         assert_eq!(preview::dispatch(&h.ctx, None), None);
         released(&h);
-        focused(&h, 4., 8., 53.);
+        focused(&h, 4., 8., 0);
     }
 }
 
@@ -437,7 +438,7 @@ fn move_onto_a_name_collision_preserves_the_uid_and_routes_the_visible_top_clip(
     let ticket = dispatched(&h, &request);
     for _ in 0..12 {
         assert_eq!(h.frame(vec![]), None);
-        focused(&h, 4., 8., 113.);
+        focused(&h, 4., 8., 1);
         assert_eq!(h.canvas.mouse["clip_uid"], "test-clip");
         assert_eq!(h.canvas.mouse["clip"], "clip2");
     }

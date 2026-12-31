@@ -21,16 +21,13 @@ fn every_factory_command_has_exactly_one_target_and_respects_clearing() {
         assert_eq!(gesture.button, Button::Left);
     }
     for &(target, _, command, _) in CATALOG {
-        assert_eq!(
-            local(command),
-            (target != ArrangementRuler).then_some(target)
-        );
+        assert_eq!(local(command), (!target.is_ruler()).then_some(target));
         assert!(resolve(&vec![], &view(), target, Modifiers::default(), |_, _| true).is_none());
     }
 }
 
 #[test]
-fn every_preset_binds_the_ruler_without_restricting_the_desktop_action() {
+fn every_preset_binds_only_the_loop_band_and_can_clear_or_restore_it() {
     let mut maps = crate::keyboard::presets::Presets::default();
     for preset in crate::keyboard::presets::builtins() {
         let keys = maps.switch_mouse(&preset.id).unwrap();
@@ -38,7 +35,7 @@ fn every_preset_binds_the_ruler_without_restricting_the_desktop_action() {
             resolve(
                 &keys,
                 context,
-                ArrangementRuler,
+                ArrangementLoopBand,
                 Modifiers::default(),
                 |b, _| allowed && b.command == "velto.reset_loop_range",
             )
@@ -48,7 +45,17 @@ fn every_preset_binds_the_ruler_without_restricting_the_desktop_action() {
         assert_eq!(row.id, "arrangement-ruler", "{}", preset.id);
         assert!(gesture.double);
         assert!(winner(&context, false).is_none());
-        assert_eq!(row.when, "mouseTarget == arrangement_ruler");
+        assert_eq!(row.when, "mouseTarget == arrangement_loop_band");
+        assert!(
+            resolve(
+                &keys,
+                &context,
+                ArrangementRuler,
+                Modifiers::default(),
+                |_, _| true
+            )
+            .is_none()
+        );
         assert!(
             !maps
                 .preview_mouse(&preset.id)
@@ -57,6 +64,13 @@ fn every_preset_binds_the_ruler_without_restricting_the_desktop_action() {
                 .iter()
                 .any(|c| { c.binding == row.id || c.other == row.id })
         );
+        let without = keys.iter().filter(|b| b.id != row.id).cloned().collect();
+        maps.capture_mouse(&without).unwrap();
+        assert_eq!(maps.switch_mouse(&preset.id).unwrap(), without);
+        assert_eq!(maps.reset_mouse(Some(&row.id)).unwrap(), keys);
+        maps.capture_mouse(&vec![]).unwrap();
+        assert!(maps.switch_mouse(&preset.id).unwrap().is_empty());
+        assert_eq!(maps.reset_mouse(None).unwrap(), keys);
     }
     assert_eq!(local("velto.deselect"), None);
 }

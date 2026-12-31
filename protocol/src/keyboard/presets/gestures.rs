@@ -89,6 +89,35 @@ impl Presets {
         &self.active_mouse
     }
 
+    /// Update a materialized factory row from before the loop band was a
+    /// separate target. An explicit preset override wins, even if it happens
+    /// to match the former default. Never add a missing row.
+    pub fn upgrade_ruler_binding(&self, rows: &mut [Binding]) -> Option<usize> {
+        let factory = builtins()
+            .iter()
+            .find(|p| p.id == self.active_mouse)?
+            .mouse
+            .as_ref()?
+            .iter()
+            .find(|row| row.id == "arrangement-ruler")?;
+        if self
+            .mouse_edits
+            .get(&self.active_mouse)
+            .is_some_and(|edit| {
+                edit.clear
+                    || edit.removed.contains(&factory.id)
+                    || edit.keys.iter().any(|b| b.id == factory.id)
+            })
+        {
+            return None;
+        }
+        let mut previous = factory.clone();
+        previous.when = format!("mouseTarget == {}", mouse::Target::ArrangementRuler.id());
+        let index = rows.iter().position(|row| row == &previous)?;
+        rows[index].when.clone_from(&factory.when);
+        Some(index)
+    }
+
     pub(super) fn validate_mouse(&self) -> Result<(), String> {
         if self.original_mouse(&self.active_mouse)?.is_none() {
             return Err(format!(

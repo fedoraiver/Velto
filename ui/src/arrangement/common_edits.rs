@@ -75,7 +75,12 @@ impl Canvas {
         let mut item = Button::new(tr(zh, "Deselect clip"));
         if enabled {
             let action = Action::Deselect;
-            item = item.shortcut_text(mouse::ruler_hint(ui.ctx(), action, hints.action(action)));
+            item = item.shortcut_text(mouse::ruler_hint(
+                ui.ctx(),
+                action,
+                hints.action(action),
+                zh,
+            ));
         }
         if ui.add_enabled(enabled, item).clicked() {
             ui.close();
@@ -87,7 +92,7 @@ impl Canvas {
         }
         {
             let reset = Action::ResetLoopRange;
-            let keys = mouse::ruler_hint(ui.ctx(), reset, hints.action(reset));
+            let keys = mouse::ruler_hint(ui.ctx(), reset, hints.action(reset), zh);
             if menu_item(ui, zh, reset.name(), keys) {
                 return Some(Self::reset_range(ui.ctx(), doc));
             }

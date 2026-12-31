@@ -100,10 +100,11 @@ fn compact_arrangement_toolbar_keeps_the_count_and_does_not_reserve_a_second_row
         assert_eq!(h.frame_at_width(width, vec![]), None);
         let left = h.canvas.curve_ruler.unwrap().left;
         let top = h.viewport.top();
+        let body = top + timeline::arrangement_header(false);
         let labels: Vec<_> = h
             .labels
             .iter()
-            .filter(|(_, p)| p.x < left && p.y < top + 23.)
+            .filter(|(_, p)| p.x < left && p.y < body)
             .collect();
         assert_eq!(labels.len(), 2, "{labels:?}");
         assert!(matches!(labels[0].0.as_str(), "Tracks   2" | "2"));
@@ -115,6 +116,6 @@ fn compact_arrangement_toolbar_keeps_the_count_and_does_not_reserve_a_second_row
                 .any(|(s, _)| s == "Curves" || s == "Routing")
         );
         let lane = h.labels.iter().find(|(s, _)| s == "a").unwrap().1;
-        assert!(lane.y < top + 45.);
+        assert!(lane.y < body + 22.);
     }
 }
