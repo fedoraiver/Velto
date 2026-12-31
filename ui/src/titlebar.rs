@@ -150,7 +150,9 @@ impl Studio {
         let theme = prefs.theme(self.desktop.theme.base);
         let zh = self.settings.zh;
         let warning = build_info::warning(self.engine_build.as_ref());
-        let menus = caption.map(|_| Geometry::menu_width(ui, &theme, zh, self.has_script_menu()));
+        let menus = caption
+            .is_some()
+            .then_some(|| Geometry::menu_width(ui, &theme, zh, self.has_script_menu()));
         let g = Geometry::new(ui, &theme, prefs, zh, controls, menus, warning);
         ui.painter().rect_filled(ui.max_rect(), 0., theme.panel);
         ui.painter().hline(

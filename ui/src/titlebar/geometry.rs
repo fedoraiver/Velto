@@ -49,7 +49,7 @@ impl Geometry {
         prefs: &Preferences,
         zh: bool,
         controls: bool,
-        menu_width: Option<f32>,
+        menu_width: Option<impl FnOnce() -> f32>,
         warning: Option<&str>,
     ) -> Self {
         // Keep the outer resize strip free, including at the top right corner.
@@ -65,23 +65,30 @@ impl Geometry {
         let gap = ui.spacing().item_spacing.x;
         let width = |key| Control::new(theme, &tr(zh, key)).size(ui).x;
         let project = menu_width.is_some();
-        let full = menu_width.unwrap_or_default();
+        // A forced compact menu needs neither the script registry nor expanded labels.
+        let full = menu_width
+            .filter(|_| !prefs.compact_menu)
+            .map_or(0., |measure| measure());
         let mut settings_width = if project { width("Settings") + gap } else { 0. };
         let icon = row.height().clamp(24., 32.) + 4.;
-        let brand = ui
-            .painter()
-            .layout_no_wrap(
-                "Velto".into(),
-                theme.font_id(TextRole::Title),
-                Color32::WHITE,
-            )
-            .size()
-            .x
-            .ceil()
-            + 10.;
+        let brand = if prefs.wordmark {
+            ui.painter()
+                .layout_no_wrap(
+                    "Velto".into(),
+                    theme.font_id(TextRole::Title),
+                    Color32::WHITE,
+                )
+                .size()
+                .x
+                .ceil()
+                + 10.
+        } else {
+            0.
+        };
         let available = (row.width() - icon - settings_width).max(0.);
         let mut warning_label = warning.map(|key| tr(zh, key)).unwrap_or_default();
-        let mut warning_width = warning.map_or(0., |key| width(key) + gap);
+        let mut warning_width =
+            warning.map_or(0., |_| Control::new(theme, &warning_label).size(ui).x + gap);
         let title = 100.;
         let compact = prefs.compact_menu || full + title + warning_width > available;
         let menu_width = if !project {

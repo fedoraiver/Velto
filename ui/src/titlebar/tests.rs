@@ -173,6 +173,43 @@ fn titlebar_defaults_collapse_menus_and_place_settings_on_the_left() {
 }
 
 #[test]
+fn compact_titlebar_skips_expanded_menu_measurements_until_needed() {
+    let ctx = Context::default();
+    let theme = Theme::default();
+    let mut prefs = Preferences::default();
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1360., 40.))),
+        ..Default::default()
+    };
+    ctx.run_ui(input, |ui| {
+        let mut measurements = 0;
+        let mut expanded_width = 0.;
+        for (compact, scripts, expected) in [
+            (true, false, 0),
+            (true, true, 0),
+            (false, false, 1),
+            (false, true, 2),
+            (true, true, 2),
+        ] {
+            prefs.compact_menu = compact;
+            let measure = || {
+                measurements += 1;
+                Geometry::menu_width(ui, &theme, false, scripts)
+            };
+            let g = Geometry::new(ui, &theme, &prefs, false, true, Some(measure), None);
+            assert_eq!(measurements, expected);
+            assert_eq!(g.compact, compact);
+            assert!(g.menus.is_positive());
+            if !compact {
+                assert!(g.menus.width() > expanded_width);
+                expanded_width = g.menus.width();
+            }
+        }
+    })
+    .drop_without_applying_deltas();
+}
+
+#[test]
 fn reset_title_bar_restores_the_default_layout() {
     let mut prefs: Preferences = serde_json::from_value(json!({
         "height": 40, "button_width": 42, "wordmark": false,
@@ -243,14 +280,13 @@ fn narrow_and_wide_layouts_reserve_the_caption_and_resize_edges() {
                         Id::new((width as u32, zh, left)),
                         Layout::left_to_right(Align::Center),
                     );
-                    let menus = Geometry::menu_width(&bar, &theme, zh, true);
                     let g = Geometry::new(
                         &bar,
                         &theme,
                         &prefs,
                         zh,
                         true,
-                        Some(menus),
+                        Some(|| Geometry::menu_width(&bar, &theme, zh, true)),
                         Some("Build mismatch"),
                     );
                     let caption = g.caption(rect.center().x, 10_000.);
