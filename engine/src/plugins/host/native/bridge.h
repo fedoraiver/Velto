@@ -2,13 +2,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Version 7. Every pointer is borrowed for one call in the worker process.
+// Version 8. Every pointer is borrowed for one call in the worker process.
 // The main thread owns instances and UI. Only ready and process run on the
 // processing thread. The worker serializes both against all status queries.
-constexpr int32_t kMaxAudioInputs = 4;
-constexpr int32_t kMaxAudioOutputs = 16;
-static_assert(kMaxAudioInputs <= kMaxAudioOutputs && kMaxAudioOutputs < 32);
-
 struct Note {
     double quarter;
     uint32_t offset;
@@ -34,8 +30,8 @@ struct Block {
     Change changes[256];
     Note notes[256];
     float samples[128][2];
-    float aux[kMaxAudioOutputs - 1][128][2];
 };
+using AuxBuffer = float[128][2];
 struct Shortcut {
     uint32_t steps[8];
 };
@@ -69,12 +65,17 @@ struct State {
 using StateSink = int32_t (*)(void*, State, State);
 struct Api {
     uint32_t version, size, block_size, status_size;
-    int32_t (*create)(const char*, const char*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, State, State, void**);
+    // Each list contains strictly increasing positive auxiliary bus indices.
+    // Bus zero is implicit. A null pointer is valid only for an empty list.
+    int32_t (*create)(const char*, const char*, uint32_t, uint32_t, uint32_t,
+                      const uint32_t* input_ids, uint32_t input_count,
+                      const uint32_t* output_ids, uint32_t output_count, State, State, void**);
     int32_t (*parameter)(void*, int32_t, Parameter*);
     int32_t (*inspect)(void*, Query, Status*);
     int32_t (*editor)(void*, uint32_t);
-    // A null block ends processing on the processing thread before release.
-    int32_t (*process)(void*, Block*);
+    // Count is max(input_count, output_count). Read all compact inputs before
+    // returning compact outputs in their own order. Stop with null, null, 0.
+    int32_t (*process)(void*, Block*, AuxBuffer* aux, uint32_t count);
     void (*release)(void*);
     void (*pump)();
     // Mode 0 probes a verified state (1 means a gesture is in flight),
@@ -86,6 +87,6 @@ struct Api {
     int32_t (*ready)(void*);
 };
 static_assert(sizeof(Context)==48 && offsetof(Context, bar_number)==44 && sizeof(Change)==16);
-static_assert(sizeof(Block)==27432 && offsetof(Block, samples)==11048 && offsetof(Block, aux)==12072);
+static_assert(sizeof(Block)==12072 && offsetof(Block, samples)==11048 && sizeof(AuxBuffer)==1024);
 static_assert(sizeof(Note)==24 && sizeof(Status)==428 && offsetof(Status, flags)==420 &&
               sizeof(Parameter)==280 && sizeof(Api)==104 && sizeof(Shortcut)==32);
