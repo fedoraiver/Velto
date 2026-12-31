@@ -214,25 +214,42 @@ impl Direction {
         })
     }
 
+    fn unavailable(self) -> String {
+        format!(
+            "Audio {} unavailable. Refresh devices and select again.",
+            self.label()
+        )
+    }
+
+    // The same opaque ID must identify exactly one device in this direction,
+    // both when preferences are validated and when the host is queried again.
+    fn unique_match<T>(self, mut matches: impl Iterator<Item = T>) -> Result<T, String> {
+        let device = matches.next().ok_or_else(|| self.unavailable())?;
+        if matches.next().is_some() {
+            return Err(format!(
+                "Ambiguous audio {} device ID. Refresh devices and select again.",
+                self.label()
+            ));
+        }
+        Ok(device)
+    }
+
     fn resolve_default_host(
         self,
         settings: &AudioSettings,
     ) -> Result<(Device, StreamInfo), String> {
         let host = cpal::default_host();
         let device = match self.id(settings) {
-            Some(id) => self
-                .devices(&host)?
-                .into_iter()
-                .find(|d| d.id().is_ok_and(|v| v.to_string() == id)),
-            None if matches!(self, Self::Output) => self.default_device(&host),
-            None => None,
-        }
-        .ok_or_else(|| {
-            format!(
-                "Audio {} unavailable. Refresh devices and select again.",
-                self.label()
-            )
-        })?;
+            Some(id) => self.unique_match(
+                self.devices(&host)?
+                    .into_iter()
+                    .filter(|d| d.id().is_ok_and(|v| v.to_string() == id)),
+            )?,
+            None if matches!(self, Self::Output) => self
+                .default_device(&host)
+                .ok_or_else(|| self.unavailable())?,
+            None => return Err(self.unavailable()),
+        };
         let info = self.choose(&self.endpoint(&device, false)?, settings)?;
         Ok((device, info))
     }
@@ -246,23 +263,22 @@ impl Direction {
             Self::Input => &list.inputs,
             Self::Output => &list.outputs,
         };
-        let id = self.id(settings);
-        let endpoint = devices
-            .iter()
-            .find(|d| match id {
-                None => matches!(self, Self::Output) && d.is_default && !is_asio(&d.id),
-                Some(id) => id == d.id,
-            })
-            .ok_or_else(|| {
-                format!(
-                    "Audio {} unavailable. Refresh devices and select again.",
-                    self.label()
-                )
-            })?;
+        let endpoint = match self.id(settings) {
+            Some(id) => self.unique_match(devices.iter().filter(|d| d.id == id))?,
+            None if matches!(self, Self::Output) => devices
+                .iter()
+                .find(|d| d.is_default && !is_asio(&d.id))
+                .ok_or_else(|| self.unavailable())?,
+            None => return Err(self.unavailable()),
+        };
         self.choose(endpoint, settings)
     }
 
     fn choose(self, endpoint: &Endpoint, settings: &AudioSettings) -> Result<StreamInfo, String> {
+        // Probe reads the ID again after enumeration. Hotplug may have changed it.
+        if self.id(settings).is_some_and(|id| id != endpoint.id) {
+            return Err(self.unavailable());
+        }
         let asio = is_asio(&endpoint.id);
         if asio {
             if let (Some(input), Some(output)) = (&settings.input, &settings.output)

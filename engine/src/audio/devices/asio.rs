@@ -64,7 +64,11 @@ impl Catalog {
             ] {
                 if supported {
                     match direction.endpoint(&device, false) {
-                        Ok(endpoint) => endpoints.push(endpoint),
+                        Ok(endpoint) if endpoint.id == id => endpoints.push(endpoint),
+                        Ok(_) => list.warnings.push(format!(
+                            "ASIO {} device ID changed during discovery: {id}",
+                            direction.label()
+                        )),
                         Err(error) => list.warnings.push(error),
                     }
                 }
@@ -90,6 +94,9 @@ impl Catalog {
             format!("ASIO device {id} unavailable. Refresh devices before opening it.")
         })?;
         let info = direction.select(&self.list, settings)?;
+        if info.id != id || device.id().map_err(|e| e.to_string())?.to_string() != id {
+            return Err(direction.unavailable());
+        }
         Ok((device.clone(), info))
     }
 }

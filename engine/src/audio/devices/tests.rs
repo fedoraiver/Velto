@@ -6,6 +6,18 @@ const ASIO: &str = "asio:Studio:1";
 const WASAPI: &str = "wasapi:Studio:1";
 const BUFFER: SupportedBufferSize = SupportedBufferSize::Range { min: 64, max: 512 };
 
+impl Audio {
+    pub(crate) fn simulated_output(info: StreamInfo) -> Self {
+        let mut audio = Self::pair(f64::from(info.sample_rate)).0;
+        audio.info = Some(info);
+        audio
+    }
+
+    pub(crate) fn simulate_disconnect(&self) {
+        self.stats.failed.store(true, Relaxed);
+    }
+}
+
 fn endpoint(id: &str, default_rate: u32) -> Endpoint {
     let format = SampleFormat::I24;
     // CPAL ASIO reports a full default layout and mono-first prefixes per rate.
@@ -46,6 +58,46 @@ fn asio_never_becomes_default_or_matches_a_same_named_device() {
     assert_eq!(Direction::Output.select(&list, &settings).unwrap().id, ASIO);
     list.outputs.remove(0);
     assert!(Direction::Output.select(&list, &settings).is_err());
+}
+
+#[test]
+fn explicit_reconnect_requires_one_unchanged_id_per_direction() {
+    let selected = endpoint(ASIO, 48000);
+    let other = endpoint(WASAPI, 48000);
+    let mut list = DeviceList {
+        outputs: vec![other.clone(), selected.clone()],
+        inputs: vec![selected.clone(), other.clone()],
+        ..Default::default()
+    };
+    let settings = AudioSettings {
+        input: Some(ASIO.into()),
+        output: Some(ASIO.into()),
+        ..Default::default()
+    };
+    for direction in [Direction::Input, Direction::Output] {
+        assert_eq!(direction.select(&list, &settings).unwrap().id, ASIO);
+        // A device can change between the host's ID lookup and the format probe.
+        assert!(direction.choose(&other, &settings).is_err());
+    }
+
+    list.inputs.push(selected.clone());
+    assert!(Direction::Input.select(&list, &settings).is_err());
+    assert_eq!(Direction::Output.select(&list, &settings).unwrap().id, ASIO);
+    list.outputs.push(selected);
+    assert!(Direction::Output.select(&list, &settings).is_err());
+    let automatic = AudioSettings::default();
+    assert_eq!(
+        Direction::Output.select(&list, &automatic).unwrap().id,
+        WASAPI
+    );
+    assert!(Direction::Input.select(&list, &automatic).is_err());
+
+    list.inputs.retain(|d| d.id != ASIO);
+    assert!(Direction::Input.select(&list, &settings).is_err());
+    list.inputs.push(endpoint(ASIO, 96000));
+    let restored = Direction::Input.select(&list, &settings).unwrap();
+    assert_eq!(restored.id, ASIO);
+    assert_eq!(restored.sample_rate, 96000);
 }
 
 #[test]
