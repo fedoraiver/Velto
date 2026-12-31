@@ -205,6 +205,15 @@ fn check_transport(version: u32, mapping_bytes: u32, devices: &[Device]) -> Resu
 }
 
 impl Info {
+    pub(super) fn reports_editor(&self) -> bool {
+        self.editor_supported
+            || self.editor_open
+            || self.editor_focused
+            || self.text_input
+            || self.editor_metrics.is_some()
+            || !self.keys.is_empty()
+    }
+
     fn valid_editor_metrics(&self, approved: bool) -> bool {
         self.editor_metrics
             .is_none_or(|m| approved && self.editor_supported && self.editor_open && m.is_valid())
@@ -746,12 +755,7 @@ impl Worker {
             || infos.len() != self.devices.len()
             || infos.iter().enumerate().any(|(i, s)| {
                 let device = &self.devices[i];
-                (self.offline
-                    && (s.editor_supported
-                        || s.editor_open
-                        || s.editor_focused
-                        || s.text_input
-                        || !s.keys.is_empty()))
+                ((self.offline || cfg!(all(target_os = "macos", not(test)))) && s.reports_editor())
                     || !s.valid_editor_metrics(
                         self.approved_views[i] || (opening == Some(i) && accepted),
                     )
@@ -1035,7 +1039,10 @@ impl Worker {
     }
 
     pub(super) fn can_open(&self) -> bool {
-        self.map.healthy() && self.deadline.is_none() && self.gesture.is_none()
+        cfg!(any(windows, test))
+            && self.map.healthy()
+            && self.deadline.is_none()
+            && self.gesture.is_none()
     }
 
     pub(super) fn can_place_editors(&self) -> bool {
@@ -1412,7 +1419,7 @@ fn serve() -> io::Result<()> {
         let result = (|| {
             let mut accepted = true;
             let mut editor_error = None;
-            #[cfg(not(test))]
+            #[cfg(all(windows, not(test)))]
             let mut mouse = super::mouse::Observer::default();
             let mut placement_failures = vec![false; devices.len()];
             let mut observe = false;
@@ -1533,7 +1540,7 @@ fn serve() -> io::Result<()> {
                         gesture,
                     })
                 });
-                #[cfg(not(test))]
+                #[cfg(all(windows, not(test)))]
                 let instrument_open = !offline
                     && reply
                         .as_ref()
@@ -1577,7 +1584,7 @@ fn serve() -> io::Result<()> {
                             Err(_) => return Ok(()),
                         }
                     }
-                    #[cfg(not(test))]
+                    #[cfg(all(windows, not(test)))]
                     mouse.target(if instrument_open {
                         rack.instrument_frame()
                     } else {
@@ -1588,7 +1595,7 @@ fn serve() -> io::Result<()> {
                     if let Ok(_guard) = exclusive.try_lock() {
                         rack.service();
                     }
-                    #[cfg(not(test))]
+                    #[cfg(all(windows, not(test)))]
                     if instrument_open {
                         map.editor_signal().publish(mouse.poll());
                     }

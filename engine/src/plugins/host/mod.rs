@@ -26,15 +26,8 @@ mod diagnostic;
 use diagnostic::Diagnostic;
 mod idle;
 mod mapped;
-#[cfg(all(
-    not(test),
-    any(
-        all(windows, target_arch = "x86_64"),
-        all(target_os = "macos", target_arch = "aarch64")
-    )
-))]
-#[cfg_attr(windows, path = "worker/mouse.rs")]
-#[cfg_attr(target_os = "macos", path = "worker/mouse_macos.rs")]
+#[cfg(all(windows, target_arch = "x86_64", not(test)))]
+#[path = "worker/mouse.rs"]
 mod mouse;
 pub(crate) use mapped::{MappingTarget, WindowField, same_normalized};
 pub(crate) mod offline;

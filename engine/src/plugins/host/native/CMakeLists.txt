@@ -36,7 +36,7 @@ if(APPLE)
     set_target_properties(velto_vst3 PROPERTIES PREFIX "" OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED YES)
     set(module_loader "${VST3_SDK}/public.sdk/source/vst/hosting/module_mac.mm")
     set_source_files_properties("${module_loader}" PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-    target_sources(velto_vst3 PRIVATE editor_macos.mm "${module_loader}")
+    target_sources(velto_vst3 PRIVATE "${module_loader}")
     target_link_libraries(velto_vst3 PRIVATE "-framework Cocoa" "-framework CoreFoundation")
 else()
     target_sources(velto_vst3 PRIVATE editor.cpp attachment.cpp accessibility.cpp

@@ -11,6 +11,8 @@ const UTF8: u32 = 0x0800_0100;
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
+    static kCFRunLoopDefaultMode: Ref;
+    fn CFRunLoopRunInMode(mode: Ref, seconds: f64, return_after_source: u8) -> i32;
     fn CFRelease(value: Ref);
     fn CFGetTypeID(value: Ref) -> usize;
     fn CFStringGetTypeID() -> usize;
@@ -63,7 +65,7 @@ struct Range {
     len: isize,
 }
 
-pub(in crate::plugins) struct Owned(pub(in crate::plugins) Ref);
+pub(in crate::plugins) struct Owned(Ref);
 
 impl Drop for Owned {
     fn drop(&mut self) {
@@ -73,6 +75,10 @@ impl Drop for Owned {
 }
 
 impl Owned {
+    pub(in crate::plugins) fn as_ptr(&self) -> Ref {
+        self.0
+    }
+
     fn new(value: Ref) -> io::Result<Self> {
         if value.is_null() {
             Err(io::Error::other("Cannot read plug-in bundle"))
@@ -182,5 +188,14 @@ pub(in crate::plugins) fn confirm(message: &str, no: &str, yes: &str) -> bool {
             &mut response,
         ) == 0
             && response == 1
+    }
+}
+
+#[cfg(not(test))]
+pub(in crate::plugins) fn pump() {
+    // SAFETY: service at most one ready source on the child control thread.
+    // Never enter the run loop on the engine's audio callback.
+    unsafe {
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0., 1);
     }
 }

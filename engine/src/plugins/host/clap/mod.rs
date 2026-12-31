@@ -2,8 +2,9 @@
 //! The rack owns the DLL until every instance and processing handle is gone.
 mod abi;
 mod buffers;
-#[cfg_attr(target_os = "macos", path = "gui_macos.rs")]
+#[cfg(windows)]
 mod gui;
+#[cfg(windows)]
 pub(super) use gui::pump_messages;
 mod ports;
 mod process;
@@ -29,6 +30,7 @@ struct Requests {
     restart: Arc<AtomicBool>,
     ports_fixed: AtomicBool,
     callback: AtomicBool,
+    #[cfg(windows)]
     view: gui::Requests,
 }
 unsafe extern "C" fn dialects(_: *const Host) -> u32 {
@@ -53,9 +55,11 @@ unsafe extern "C" fn extension(_: *const Host, id: *const c_char) -> *const c_vo
     }
     // SAFETY: CLAP supplies a terminated extension ID.
     let id = unsafe { CStr::from_ptr(id) };
+    #[cfg(windows)]
     if id == c"clap.gui" {
-        gui::host()
-    } else if id == c"clap.note-ports" {
+        return gui::host();
+    }
+    if id == c"clap.note-ports" {
         (&raw const NOTE_PORTS).cast()
     } else {
         null()
@@ -91,7 +95,9 @@ pub(super) struct Instance {
     handle: Handle,
     _host: Box<Host>,
     requests: Box<Requests>,
+    #[cfg(windows)]
     gui: Option<gui::Api>,
+    #[cfg(windows)]
     frame: Option<gui::Frame>,
     active: bool,
     stage: usize,
@@ -105,6 +111,7 @@ pub(super) struct Instance {
 
 impl Drop for Instance {
     fn drop(&mut self) {
+        #[cfg(windows)]
         self.frame.take();
         // SAFETY: main thread, after joining the only processor thread.
         unsafe {
@@ -160,7 +167,9 @@ impl Instance {
                 handle,
                 _host: host,
                 requests,
+                #[cfg(windows)]
                 gui: None,
+                #[cfg(windows)]
                 frame: None,
                 active: false,
                 stage,
@@ -200,6 +209,7 @@ impl Instance {
                 instance.restore(snapshot)?;
             }
             instance.check_ports(buses)?;
+            #[cfg(windows)]
             if !offline {
                 instance.gui = instance
                     .extension::<gui::Api>(c"clap.gui")
@@ -341,7 +351,10 @@ impl Instance {
         self.ranges = ranges;
         Ok(())
     }
+}
 
+#[cfg(windows)]
+impl Instance {
     pub(super) fn editor_window(&self) -> *mut std::ffi::c_void {
         self.frame
             .as_ref()
@@ -378,8 +391,11 @@ impl Instance {
             _ => false,
         }
     }
+}
 
+impl Instance {
     pub(super) fn pump(&mut self) {
+        #[cfg(windows)]
         if self.frame.as_mut().is_some_and(|f| !f.refresh()) {
             self.frame.take();
         }
@@ -404,12 +420,17 @@ impl Instance {
             };
             let latency_frames = frames(c"clap.latency") as usize;
             let tail = frames(c"clap.tail");
+            #[cfg(windows)]
             let focused = self.frame.as_ref().is_some_and(gui::Frame::focused);
             Ok(Info {
+                #[cfg(windows)]
                 editor_supported: self.gui.is_some(),
+                #[cfg(windows)]
                 editor_open: self.frame.is_some(),
+                #[cfg(windows)]
                 editor_focused: focused,
                 // No CLAP frame key forwarding. The plug-in owns its text input.
+                #[cfg(windows)]
                 text_input: focused,
                 audio_inputs: self.audio_inputs,
                 audio_outputs: self.audio_outputs,

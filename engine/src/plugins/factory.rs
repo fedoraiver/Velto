@@ -210,7 +210,7 @@ pub(super) fn enumerate(_path: &Path, binary: &Path) -> Result<Scan, String> {
                 std::mem::transmute(library.get(c"bundleEntry").ok_or("Missing bundleEntry")?);
             let exit = library.get(c"bundleExit").ok_or("Missing bundleExit")?;
             stage(ScanStage::Initializing);
-            if !init(bundle.0) {
+            if !init(bundle.as_ptr()) {
                 return Err("bundleEntry failed".into());
             }
             Some(exit)

@@ -158,6 +158,9 @@ impl Bridge {
                         std::mem::transmute::<_, Stage>(s),
                     )
                 });
+            #[cfg(target_os = "macos")]
+            let range = None;
+            #[cfg(windows)]
             let range = symbol(dll, c"velto_vst3_read_range_v1")
                 .map(|f| std::mem::transmute::<_, ReadRange>(f));
             #[cfg(windows)]
@@ -173,6 +176,7 @@ impl Bridge {
             ))
         }
     }
+    #[cfg(windows)]
     pub(super) fn pump(&self) {
         // SAFETY: called only from the worker's main thread.
         unsafe { (self.0.pump)() }
@@ -349,12 +353,14 @@ pub(super) struct Instance {
     scale: EditorScale,
 }
 impl Instance {
+    #[cfg(windows)]
     pub(super) fn editor_window(&self, width: u32, height: u32) -> Handle {
         // SAFETY: this synchronous query/resize runs on the frame owner. No
         // native handle enters the public protocol or crosses the worker pipe.
         unsafe { (self.window)(self.ptr, width, height) }
     }
 
+    #[cfg(windows)]
     pub(super) fn scale_editor(
         &self,
         dpi: u32,
@@ -493,7 +499,7 @@ impl Instance {
             tail_frames: s.tail,
             parameters,
             instrument: s.instrument != 0,
-            editor_supported: !self.offline,
+            editor_supported: cfg!(windows) && !self.offline,
             editor_open: s.open != 0,
             editor_metrics: None,
             editor_focused: s.focused != 0,
@@ -513,6 +519,7 @@ impl Instance {
         // SAFETY: the UI-thread call copies these fixed-size sequences before returning.
         unsafe { (self.api.bindings)(self.ptr, id, bindings.as_ptr(), bindings.len() as u32) }
     }
+    #[cfg(windows)]
     pub(super) fn editor(&self, action: &str) -> Result<(), String> {
         if self.offline {
             return Err("Offline VST3 instances cannot open or control editors.".into());

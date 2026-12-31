@@ -3,8 +3,8 @@
 #[cfg(windows)]
 #[path = "capture.rs"]
 mod capture;
-#[cfg_attr(windows, path = "placement.rs")]
-#[cfg_attr(target_os = "macos", path = "placement_macos.rs")]
+#[cfg(windows)]
+#[path = "placement.rs"]
 mod placement;
 #[cfg(windows)]
 #[path = "relay.rs"]
@@ -32,6 +32,7 @@ enum Instance {
     Clap(clap::Instance),
 }
 
+#[cfg(windows)]
 impl Instance {
     fn editor(&mut self, action: &str) -> Result<(), String> {
         let (format, accepted) = match self {
@@ -82,6 +83,7 @@ pub(in super::super) struct Rack {
     // Drop instances before unloading their DLLs and releasing file locks.
     instances: Vec<Instance>,
     ids: Vec<String>,
+    #[cfg(windows)]
     placements: Vec<placement::Placement>,
     modules: HashMap<PathBuf, Module>,
     bridge: Option<native::Bridge>,
@@ -93,6 +95,7 @@ pub(in super::super) struct Binaries {
     locks: Vec<discovery::Pin>,
 }
 
+#[cfg(windows)]
 impl Drop for Rack {
     fn drop(&mut self) {
         // Stop and pipe loss can bypass the explicit editor close command.
@@ -145,6 +148,7 @@ impl Rack {
         let mut rack = Self {
             instances: vec![],
             ids: devices.iter().map(|d| d.instance.clone()).collect(),
+            #[cfg(windows)]
             placements: devices
                 .iter()
                 .map(|_| placement::Placement::default())
@@ -242,18 +246,26 @@ impl Rack {
     pub(in super::super) fn inspect(&mut self) -> Result<Vec<Info>, String> {
         self.instances
             .iter_mut()
-            .zip(&self.placements)
             .enumerate()
-            .map(|(index, (instance, placement))| {
-                let mut info = match instance {
+            .map(|(index, instance)| {
+                let info = match instance {
                     Instance::Vst2(v) => v.inspect(),
                     Instance::Vst3(v) => {
                         v.inspect().map_err(|e| format!("{}: {e}", self.ids[index]))
                     }
                     Instance::Clap(v) => v.inspect(),
                 }?;
-                if info.editor_open {
-                    info.editor_metrics = placement.metrics(instance);
+                #[cfg(windows)]
+                let info = {
+                    let mut info = info;
+                    if info.editor_open {
+                        info.editor_metrics = self.placements[index].metrics(instance);
+                    }
+                    info
+                };
+                #[cfg(target_os = "macos")]
+                if info.reports_editor() {
+                    return Err("Unexpected editor state in the macOS insert worker.".into());
                 }
                 Ok(info)
             })
@@ -271,6 +283,7 @@ impl Rack {
             .collect()
     }
 
+    #[cfg(windows)]
     pub(in super::super) fn editor(&mut self, index: usize, action: &str) -> Result<bool, String> {
         let instance = self
             .instances
@@ -316,6 +329,7 @@ impl Rack {
         Ok(true)
     }
 
+    #[cfg(windows)]
     pub(in super::super) fn place_editor(
         &mut self,
         index: usize,
@@ -331,6 +345,7 @@ impl Rack {
             .map_err(str::to_owned)
     }
 
+    #[cfg(windows)]
     pub(in super::super) fn instrument_frame(&self) -> Option<*mut std::ffi::c_void> {
         if self.placements.first()?.hidden() {
             return None;
@@ -338,6 +353,7 @@ impl Rack {
         placement::frame(self.instances.first()?)
     }
 
+    #[cfg(windows)]
     pub(in super::super) fn pump(&mut self, placement_failures: &mut [bool]) {
         if let Some(bridge) = &self.bridge {
             bridge.pump();
@@ -359,6 +375,32 @@ impl Rack {
             // A lost surface only revokes placement, never the running processor.
             if placement.refresh(instance).is_err() {
                 placement_failures[index] = true;
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in super::super) fn editor(&mut self, _: usize, _: &str) -> Result<bool, String> {
+        Err("Native plug-in editors are unavailable on macOS.".into())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in super::super) fn place_editor(
+        &mut self,
+        _: usize,
+        _: u32,
+        _: Option<velto_protocol::editor_surface::EditorSurface>,
+    ) -> Result<(), String> {
+        Err("Native plug-in editors are unavailable on macOS.".into())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in super::super) fn pump(&mut self, _: &mut [bool]) {
+        // Even without a view, a CLAP plug-in can request a main-thread callback.
+        crate::plugins::macos::cf::pump();
+        for instance in &mut self.instances {
+            if let Instance::Clap(plugin) = instance {
+                plugin.pump();
             }
         }
     }
