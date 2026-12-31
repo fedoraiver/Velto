@@ -371,7 +371,10 @@ fn cache_cannot_select_a_path_or_authorize_replaced_deleted_or_volatile_code() {
     assert!(read().is_empty());
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 pub(super) fn finish(m: &mut Manager) {
     let deadline = Instant::now() + Duration::from_secs(70);
     while m.job.is_some() {
@@ -381,13 +384,16 @@ pub(super) fn finish(m: &mut Manager) {
     }
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn vst2_static_discovery_never_grants_a_native_scan() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("VstPlugins");
     fs::create_dir(&root).unwrap();
-    fs::write(root.join("Mock.dll"), vst2_image(b"VSTPluginMain")).unwrap();
+    vst2_stub(&root, "Mock");
     let settings = SettingsStore::open(dir.path().join("settings.json"));
     let mut manager = Manager::default();
     manager
@@ -476,7 +482,10 @@ fn desktop_discovery_and_scans_do_not_grant_access_to_other_clients() {
     );
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn desktop_scan_skips_the_prompt_but_rechecks_a_replaced_module() {
     let dir = tempfile::tempdir().unwrap();
@@ -504,7 +513,7 @@ fn desktop_scan_skips_the_prompt_but_rechecks_a_replaced_module() {
     );
     let module = &manager.catalog.modules[0];
     let scan = Some((module.id.clone(), module.fingerprint.clone().unwrap()));
-    fs::remove_file(&path).unwrap();
+    fs::remove_file(payload(&path)).unwrap();
     manager
         .start_with(scan, Desktop, &settings, Vec::new, |_, _| {
             panic!("Unexpected prompt")
@@ -517,7 +526,10 @@ fn desktop_scan_skips_the_prompt_but_rechecks_a_replaced_module() {
     assert!(!manager.default_folders_approved);
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn only_explicit_local_approval_shares_default_folder_access() {
     let dir = tempfile::tempdir().unwrap();
@@ -554,7 +566,10 @@ fn only_explicit_local_approval_shares_default_folder_access() {
     assert!(manager.catalog.discovered);
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn client_labels_cannot_authorize_native_scans_even_after_cache_hits() {
     let dir = tempfile::tempdir().unwrap();
@@ -755,7 +770,10 @@ fn command_schema_and_session_reject_trust_or_path_injection() {
     assert_eq!(call(json!({"op":"get"}))["result"]["revision"], original);
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn discovery_keeps_the_project_redo_step_and_never_restores_trust() {
     use crate::session::Session;

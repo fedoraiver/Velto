@@ -118,7 +118,17 @@ fn plugin_folders_keep_cleared_launch_scopes_separate_after_reopen() {
             .unwrap();
         let reopened = SettingsStore::open(file.clone());
         let mut other = Manager::default();
+        #[cfg(windows)]
         other.set_roots(vec![root("a"), root("A")]);
+        #[cfg(target_os = "macos")]
+        {
+            other.set_roots(vec![root("a")]);
+            assert_eq!(
+                other.desktop_list(&reopened)["search_paths"][0]["enabled"],
+                true
+            );
+            other.set_roots(vec![root("A"), root("A")]);
+        }
         let rows = other.desktop_list(&reopened);
         assert_eq!(rows["search_paths"].as_array().unwrap().len(), 1);
         assert_eq!(rows["search_paths"][0]["enabled"], false);
@@ -129,7 +139,10 @@ fn plugin_folders_keep_cleared_launch_scopes_separate_after_reopen() {
     }
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn plugin_folders_save_reopen_search_conflict_and_reset_use_only_temporary_roots() {
     let dir = tempfile::tempdir().unwrap();

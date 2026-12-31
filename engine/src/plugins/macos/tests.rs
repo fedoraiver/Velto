@@ -281,3 +281,55 @@ fn macos_scan_rejects_redirected_claims_and_replacement_before_cache_commit() {
     assert!(stale.fingerprint.is_none());
     assert!(!cache.0.exists());
 }
+
+#[test]
+fn macos_approval_is_per_module_even_with_identical_executables() {
+    use Requester::Client;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("test-bundles");
+    bundle(&root.join("A.vst3"));
+    bundle(&root.join("B.vst3"));
+    let settings = SettingsStore::open(dir.path().join("settings.json"));
+    let mut manager = Manager {
+        mock_probe: Some(|path, _| {
+            assert!(path.ends_with("A.vst3"));
+            Ok(Scan {
+                classes: vec![],
+                discardable: false,
+            })
+        }),
+        ..Default::default()
+    };
+    manager.set_roots(vec![(root, PluginFormat::Vst3)]);
+    manager.start(None, Client("cli"), &settings).unwrap();
+    super::super::tests::finish(&mut manager);
+    let modules = &manager.catalog.modules;
+    assert_eq!(modules.len(), 2);
+    assert_eq!(modules[0].fingerprint, modules[1].fingerprint);
+    assert_ne!(modules[0].id, modules[1].id);
+    let requests = [0, 1].map(|i| {
+        (
+            modules[i].id.clone(),
+            modules[i].fingerprint.clone().unwrap(),
+        )
+    });
+    for (index, request) in requests.into_iter().enumerate() {
+        manager
+            .start_with(
+                Some(request),
+                Client("cli"),
+                &settings,
+                Vec::new,
+                |_, module| Path::new(&module.unwrap().path).ends_with("A.vst3"),
+            )
+            .unwrap();
+        super::super::tests::finish(&mut manager);
+        assert_eq!(manager.catalog.modules[0].source, PluginSource::Factory);
+        assert_eq!(manager.catalog.modules[1].source, PluginSource::File);
+        assert_eq!(manager.catalog.error.is_some(), index == 1);
+    }
+    assert_eq!(
+        manager.catalog.error.as_deref(),
+        Some("Local permission was not granted")
+    );
+}

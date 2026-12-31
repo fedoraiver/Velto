@@ -185,7 +185,10 @@ fn invalid_records_and_cached_failures_are_isolated_by_module() {
     assert_eq!(catalog.modules[1].classes[0].name, "Second");
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn launch_restore_requires_an_existing_profile_cache_and_never_adds_desktop_roots() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -291,9 +294,8 @@ fn launch_restore_requires_an_existing_profile_cache_and_never_adds_desktop_root
     assert_eq!(reopened.catalog.modules.len(), 3);
     assert_eq!(reopened.catalog.modules[2].source, PluginSource::Cache);
     assert!(
-        reopened.catalog.modules[2]
-            .path
-            .ends_with("disabled\\Cached.clap")
+        Path::new(&reopened.catalog.modules[2].path)
+            .ends_with(Path::new("disabled").join("Cached.clap"))
     );
     assert_eq!(PROBES.load(Ordering::Relaxed), 0);
 
