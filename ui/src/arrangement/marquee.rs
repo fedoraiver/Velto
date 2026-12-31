@@ -77,7 +77,12 @@ impl Marquee {
         for lane in lanes.clone() {
             for (i, clip) in project.tracks[lane].clips.iter().enumerate() {
                 if !range.overlaps(clip.start, clip.length)
-                    || !bounds.intersects(clip_rect(t, t.y(lane), clip.start, clip.length))
+                    || !bounds.intersects(clip_rect(
+                        t,
+                        t.y(t.slots.start(lane)),
+                        clip.start,
+                        clip.length,
+                    ))
                 {
                     continue;
                 }

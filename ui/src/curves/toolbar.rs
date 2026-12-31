@@ -183,6 +183,13 @@ impl Editor {
                         return;
                     };
                     self.lane_list(ui, c, zh);
+                    if let Some(focused) = Lane::get(c, &self.focus) {
+                        ui.menu_button(t("Points"), |ui| {
+                            cmd = self
+                                .point_tools(ui, doc, focused, settings, status.beat, zh)
+                                .or(cmd.take());
+                        });
+                    }
                     ui.separator();
                     let current = TOOLS
                         .iter()
@@ -209,30 +216,7 @@ impl Editor {
                         settings.tool,
                         Tool::Pencil | Tool::Line | Tool::Step | Tool::Bezier
                     ) {
-                        let modes = [
-                            (BrushMode::Replace, "Replace"),
-                            (BrushMode::Add, "Add"),
-                            (BrushMode::Subtract, "Subtract"),
-                            (BrushMode::Multiply, "Multiply"),
-                            (BrushMode::Minimum, "Minimum"),
-                            (BrushMode::Maximum, "Maximum"),
-                            (BrushMode::Mix, "Mix"),
-                            (BrushMode::Smooth, "Smoothing"),
-                        ];
-                        let name = modes.iter().find(|(m, _)| *m == settings.mode).unwrap().1;
-                        ui.menu_button(t(name), |ui| {
-                            for (mode, label) in modes {
-                                ui.selectable_value(&mut settings.mode, mode, t(label));
-                            }
-                            if settings.mode == BrushMode::Mix {
-                                ui.add(Slider::new(&mut settings.mix, 0.0..=1.).text(t("Mix")));
-                            } else if settings.mode == BrushMode::Smooth {
-                                ui.add(
-                                    Slider::new(&mut settings.smoothing, 0.0..=1.)
-                                        .text(t("Smoothing")),
-                                );
-                            }
-                        });
+                        brush_mode(ui, settings, zh);
                     }
                     for (k, a, name) in [(0, CurveSnapX, "X"), (1, CurveSnapY, "Y")] {
                         if ui
@@ -263,9 +247,8 @@ impl Editor {
                             ] {
                                 let mut factor = axis.total / axis.visible;
                                 let range = 1. / 16. ..=axis.total / axis.min_visible;
-                                let slider = Slider::new(&mut factor, range)
-                                    .logarithmic(true)
-                                    .text(name);
+                                let slider =
+                                    Slider::new(&mut factor, range).logarithmic(true).text(name);
                                 if ui.add(slider).changed() {
                                     let span = axis.total / factor;
                                     axis.offset += (axis.visible - span) * 0.5;
@@ -303,22 +286,7 @@ impl Editor {
                             }
                         });
                         ui.separator();
-                        ui.add(
-                            Slider::new(&mut settings.spacing, 0.0..=32.)
-                                .text(t("Pencil spacing (px)")),
-                        );
-                        ui.add(
-                            Slider::new(&mut settings.pressure, 0.0..=1.)
-                                .text(t("Pressure mix")),
-                        ).on_hover_text(t("Blend pencil and step values with pen pressure. Without pressure, use pointer height."));
-                        ui.add(
-                            Slider::new(&mut settings.brush, 1.0..=60.)
-                                .text(t("Brush radius (px)")),
-                        );
-                        ui.add(
-                            Slider::new(&mut settings.tension, 0.0..=0.5).text(t("Bézier tension")),
-                        );
-                        ui.add(Slider::new(&mut settings.smoothing, 0.0..=1.).text(t("Smoothing")));
+                        brush_style(ui, settings, zh);
                     });
                     cmd = cmd
                         .take()
@@ -350,4 +318,41 @@ impl Editor {
         }
         cmd
     }
+}
+
+pub(super) fn brush_mode(ui: &mut Ui, settings: &mut Settings, zh: bool) {
+    let t = |s: &str| tr(zh, s);
+    let modes = [
+        (BrushMode::Replace, "Replace"),
+        (BrushMode::Add, "Add"),
+        (BrushMode::Subtract, "Subtract"),
+        (BrushMode::Multiply, "Multiply"),
+        (BrushMode::Minimum, "Minimum"),
+        (BrushMode::Maximum, "Maximum"),
+        (BrushMode::Mix, "Mix"),
+        (BrushMode::Smooth, "Smoothing"),
+    ];
+    let name = modes.iter().find(|(m, _)| *m == settings.mode).unwrap().1;
+    ui.menu_button(t(name), |ui| {
+        for (mode, label) in modes {
+            ui.selectable_value(&mut settings.mode, mode, t(label));
+        }
+        if settings.mode == BrushMode::Mix {
+            ui.add(Slider::new(&mut settings.mix, 0.0..=1.).text(t("Mix")));
+        } else if settings.mode == BrushMode::Smooth {
+            ui.add(Slider::new(&mut settings.smoothing, 0.0..=1.).text(t("Smoothing")));
+        }
+    });
+}
+
+pub(super) fn brush_style(ui: &mut Ui, settings: &mut Settings, zh: bool) {
+    let t = |s: &str| tr(zh, s);
+    ui.add(Slider::new(&mut settings.spacing, 0.0..=32.).text(t("Pencil spacing (px)")));
+    ui.add(Slider::new(&mut settings.pressure, 0.0..=1.).text(t("Pressure mix")))
+        .on_hover_text(t(
+            "Blend pencil and step values with pen pressure. Without pressure, use pointer height.",
+        ));
+    ui.add(Slider::new(&mut settings.brush, 1.0..=60.).text(t("Brush radius (px)")));
+    ui.add(Slider::new(&mut settings.tension, 0.0..=0.5).text(t("Bézier tension")));
+    ui.add(Slider::new(&mut settings.smoothing, 0.0..=1.).text(t("Smoothing")));
 }

@@ -78,6 +78,10 @@ impl Default for Transform {
 pub(super) enum Edit<'a> {
     Draw(Tool, &'a [Sample]),
     Handle(&'a str, usize, Sample),
+    Bend(&'a str, f64),
+    Exact(&'a str, f64, f64),
+    Insert(Sample),
+    Paste(&'a [CurvePoint], f64),
     Erase(f64, f64),
     Smooth(f64, f64),
     Move(Transform),
@@ -281,6 +285,82 @@ fn modify(
     let mut keep = lane.s.points.clone();
     match *op {
         Edit::Draw(tool, samples) => return draw(project, lane, tool, samples, settings, snap),
+        Edit::Bend(id, lift) => {
+            let j = keep
+                .iter()
+                .position(|p| p.id == id)
+                .ok_or("Unknown segment.")?;
+            let (left, right) = keep.split_at_mut(j + 1);
+            let a = &mut left[j];
+            let b = right.first().ok_or("Unknown segment.")?;
+            let dx = (b.beat - a.beat) / 3.;
+            let dy = (b.incoming.unwrap_or(b.value) - a.value) / 3.;
+            let mut handles = a.handles.unwrap_or([
+                [a.beat + dx, a.value + dy],
+                [b.beat - dx, a.value + 2. * dy],
+            ]);
+            for handle in &mut handles {
+                handle[1] = (handle[1] + lift * 4. / 3.).clamp(0., 1.);
+            }
+            a.curve = Interpolation::Bezier;
+            a.handles = Some(handles);
+        }
+        Edit::Exact(id, beat, value) => {
+            let p = keep
+                .iter_mut()
+                .find(|p| p.id == id)
+                .ok_or("Unknown point.")?;
+            if !lane.i.contains(beat)
+                || !lane.domain.contains(value)
+                || (p.beat == 0. && !same(beat, lane.i.start))
+            {
+                return Err("Point outside the instance.".into());
+            }
+            p.beat = lane.local(beat);
+            change_value(p, lane.normalized(value));
+        }
+        Edit::Insert(sample) => {
+            let (points, conflicts) = draw(project, lane, Tool::Pencil, &[sample], settings, snap)?;
+            let mut point = points.into_iter().next().ok_or("Missing point.")?;
+            if let Some(old) = keep.iter_mut().find(|p| same(p.beat, point.beat)) {
+                change_value(old, point.value);
+            } else {
+                point.midi = None;
+                keep.push(point);
+            }
+            return Ok((keep, conflicts));
+        }
+        Edit::Paste(points, beat) => {
+            let used: HashSet<_> = lane.s.points.iter().map(|p| p.id.as_str()).collect();
+            let mut serial = 0;
+            for source in points {
+                let at = beat + source.beat;
+                if !lane.i.contains(at) {
+                    return Err("Pasted points must fit inside the instance.".into());
+                }
+                let mut knot = source.clone();
+                knot.beat = lane.local(at);
+                if let Some(handles) = &mut knot.handles {
+                    for [x, _] in handles {
+                        *x = lane.local(beat + *x);
+                    }
+                }
+                if let Some(existing) = keep.iter_mut().find(|p| same(p.beat, knot.beat)) {
+                    knot.id.clone_from(&existing.id);
+                    knot.midi.clone_from(&existing.midi);
+                    *existing = knot;
+                } else {
+                    knot.id = loop {
+                        serial += 1;
+                        let id = format!("paste{serial}");
+                        if !used.contains(id.as_str()) {
+                            break id;
+                        }
+                    };
+                    keep.push(knot);
+                }
+            }
+        }
         Edit::Handle(id, n, sample) => {
             let Some(j) = keep.iter().position(|p| p.id == id) else {
                 return Err("Unknown handle.".into());

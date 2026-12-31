@@ -25,10 +25,17 @@ impl Timeline {
         if bottom < top || (bottom == top && bounds.height() > 0.) {
             return None;
         }
-        let first = self.lane_at(top)?;
-        let mut last = self.row_at(bottom).min(count.checked_sub(1)?);
-        if last > first && self.y(last) >= bottom {
-            last -= 1;
+        // A child automation row has no clip. Round the leading edge up to
+        // the next track and the trailing edge down to the previous track.
+        let row = self.lane_at(top)?;
+        let owner = self.slots.owner(row);
+        let first = owner + usize::from(self.slots.start(owner) != row);
+        let mut last = self
+            .slots
+            .owner(self.row_at(bottom))
+            .min(count.checked_sub(1)?);
+        if bottom > top && self.y(self.slots.start(last)) >= bottom {
+            last = last.checked_sub(1)?;
         }
         (first <= last).then_some(first..=last)
     }
@@ -66,7 +73,10 @@ impl View {
         pos: Pos2,
     ) -> Option<Value> {
         let beat = t.beat_at(pos.x);
-        let track = t.lane_at(pos.y).and_then(|i| order.track_at(i));
+        let track = t
+            .lane_at(pos.y)
+            .and_then(|row| t.slots.track(row))
+            .and_then(|i| order.track_at(i));
         // With no row, retain the current track only to clear a focused clip.
         let Some(track) = track.or_else(|| selected(order.doc, status).map(|(track, _)| track))
         else {

@@ -23,6 +23,7 @@ pub(super) struct View {
     axes: Option<(Axis, Axis)>,
     pub points_per_beat: Option<f64>,
     center_row: Option<f32>,
+    reveal: Option<usize>,
     selection: Option<(u64, Rect)>,
     press: Option<(Pos2, u64)>,
     secondary_press: Option<(Pos2, u64)>,
@@ -51,6 +52,7 @@ pub(super) struct Gesture {
 }
 
 pub(super) struct Timeline {
+    pub slots: super::automation::Slots,
     pub p: Painter,
     pub view: Rect,
     pub body: Rect,
@@ -92,6 +94,10 @@ impl View {
             pos2(range.end as f32, (last + 1) as f32),
         );
         self.selection = rect.is_positive().then_some((revision, rect));
+    }
+
+    pub fn reveal(&mut self, row: usize) {
+        self.reveal = Some(row);
     }
 
     pub fn center(&mut self, row: f32) {
@@ -155,6 +161,10 @@ impl View {
         }
         if let Some(center) = self.center_row.take() {
             y.offset = center + 0.5 - y.visible * 0.5;
+        }
+        if let Some(row) = self.reveal.take() {
+            let top = row as f32;
+            y.offset = y.offset.min(top).max(top + 1. - y.visible);
         }
         (x, y)
     }
@@ -315,6 +325,7 @@ impl View {
         style.note_gap = style.note_gap.min(row * 0.5);
         style.clip_gap = style.clip_gap.min(row * 0.5);
         Some(Timeline {
+            slots: Default::default(),
             p,
             view,
             body,

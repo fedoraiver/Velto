@@ -127,7 +127,9 @@ impl Canvas {
             (range, row, row)
         };
         if range.within(project.beats()) {
-            self.tracks.zoom_selection(doc.revision, range, first, last);
+            let slots = automation::Slots::new(project, &self.automation);
+            self.tracks
+                .zoom_selection(doc.revision, range, slots.start(first), slots.start(last));
         }
     }
 

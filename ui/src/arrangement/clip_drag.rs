@@ -178,7 +178,7 @@ impl Placement {
         let start = self.clip.start;
         let end = start + self.clip.length;
         let lane = match self.edit {
-            Edit::Move | Edit::Copy => t.row_at(g.point.y).min(project.tracks.len() - 1),
+            Edit::Move | Edit::Copy => t.row_at(g.point.y),
             _ => t.row_at(g.origin.y),
         };
         let p = t.p.with_clip_rect(t.body);
@@ -291,7 +291,15 @@ impl State {
         }
         let target = match edit {
             Edit::Move | Edit::Copy => {
-                order.track_at(t.row_at(g.point.y).min(project.tracks.len() - 1))?
+                let Some(destination) = t
+                    .slots
+                    .track(t.row_at(g.point.y))
+                    .and_then(|row| order.track_at(row))
+                    .filter(|_| t.content().y_range().contains(g.point.y))
+                else {
+                    return invalid();
+                };
+                destination
             }
             _ => track,
         };
@@ -336,7 +344,7 @@ impl State {
                     target: target.id.clone(),
                     source: source.map(|(c, _)| {
                         (
-                            t.row_at(g.origin.y),
+                            t.slots.owner(t.row_at(g.origin.y)),
                             track.clips.iter().position(|v| v.uid == c.uid).unwrap(),
                         )
                     }),

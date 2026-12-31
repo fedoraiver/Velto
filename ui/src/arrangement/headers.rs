@@ -92,11 +92,20 @@ fn instrument(t: &Timeline, top: f32) -> Option<Rect> {
     (rect.width() >= 32.).then_some(rect)
 }
 
+pub(super) fn automation(t: &Timeline, top: f32) -> Rect {
+    let [mute, _] = toggles(t, top);
+    Rect::from_min_max(
+        pos2((t.body.left() - 50.).max(mute.left()), top + 1.),
+        pos2(t.body.left() - 5., mute.top().min(top + 23.)),
+    )
+}
+
 pub(super) fn over_button(t: &Timeline, top: f32, pos: Pos2) -> bool {
     if t.row < 38. {
         return false;
     }
-    toggles(t, top).iter().any(|r| r.contains(pos))
+    automation(t, top).contains(pos)
+        || toggles(t, top).iter().any(|r| r.contains(pos))
         || instrument(t, top).is_some_and(|r| r.contains(pos))
 }
 
@@ -175,7 +184,7 @@ pub(super) fn show(
         );
         let title = Rect::from_min_max(
             pos2(mute.left(), y + 1.),
-            pos2(t.body.left() - 4., mute.top()),
+            pos2(automation(t, y).left() - 2., mute.top()),
         );
         let mut unit = theme.font_id(TextRole::Unit);
         unit.size = unit.size.min(mute.height() - 3.);

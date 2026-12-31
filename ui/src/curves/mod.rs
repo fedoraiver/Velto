@@ -7,11 +7,15 @@ mod edit;
 mod grid;
 mod handoff;
 mod lane_sizes;
+mod point_tools;
 #[cfg(test)]
 mod tests;
 mod toolbar;
+mod tracks;
 mod transfer;
 mod viewport;
+
+pub(crate) use tracks::{TrackRow, Tracks};
 
 use crate::{
     Action, Studio,
@@ -62,6 +66,7 @@ const TOOLS: [(Tool, Action); 8] = [
 #[serde(default)]
 pub(crate) struct Settings {
     tool: Tool,
+    track_tool: Tool,
     grid: GridOptions,
     overlay: bool,
     piano: bool,
@@ -84,6 +89,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             tool: Tool::Pencil,
+            track_tool: Tool::Select,
             grid: Default::default(),
             overlay: false,
             piano: false,
@@ -142,6 +148,9 @@ pub(crate) struct Editor {
     focus: String,
     multi: bool,
     selected: Selection,
+    clipboard: Vec<CurvePoint>,
+    draft: Option<Curves>,
+    shared_edit: Option<(Id, u64, String)>,
     binding: bind::Binding,
     transfer: transfer::Transfer,
     chain: chain::Draft,
@@ -200,6 +209,8 @@ impl Editor {
         if let Some(points) = &mut self.automation {
             points.cancel();
         }
+        self.draft = None;
+        self.shared_edit = None;
         let c = &project.curves;
         if let Some((revision, id)) = &self.pending_lane
             && *revision != doc.revision
@@ -263,6 +274,9 @@ impl Editor {
     pub fn context_panel(&mut self, ctx: &Context, panel: Panel) -> Panel {
         if panel == Panel::Curves && ctx.input(|i| i.focused) {
             self.embedded = None;
+            if self.draft.is_some() && self.drag.is_none() && self.preview.is_none() {
+                self.focus_lane(&self.lanes.first().cloned().unwrap_or_default());
+            }
         }
         if let Some((host, view, rect)) = self.embedded
             && view == ctx.viewport_id()
@@ -295,7 +309,7 @@ impl Editor {
             .chain(
                 self.lanes
                     .iter()
-                    .filter(|s| self.multi && **s != self.focus),
+                    .filter(|s| self.multi && self.draft.is_none() && **s != self.focus),
             )
             .cloned()
             .collect()
@@ -304,6 +318,7 @@ impl Editor {
     fn focus_lane(&mut self, id: &str) {
         if self.focus != id {
             self.focus = id.into();
+            self.draft = None;
             self.selected.clear();
             self.picked = None;
             self.cancel();
@@ -327,21 +342,48 @@ impl Editor {
             return;
         };
         let submitted = self.submitted.read(ctx, doc);
+        let draft = self
+            .draft
+            .as_ref()
+            .filter(|c| Lane::get(c, &self.focus).is_some());
+        let curves = draft.unwrap_or(&project.curves);
+        if self.embedded.is_some_and(|(p, ..)| p == Panel::Arrangement)
+            && let Some(lane) = Lane::get(curves, &self.focus)
+            && !self.shared_allowed(doc, lane)
+        {
+            self.message =
+                "Choose Points to edit the shared source or detach this instance.".into();
+            return;
+        }
         let lanes = self
             .targets()
             .into_iter()
-            .map(|id| submitted.lane(&project.curves, &id));
-        let result =
-            Batch::build(project, lanes, &self.selected, op, settings, snap).and_then(|batch| {
+            .map(|id| submitted.lane(curves, &id));
+        let result = Batch::build(project, lanes, &self.selected, op, settings, snap).and_then(
+            |mut batch| {
                 if batch.changes.is_empty() {
                     return Ok(None);
+                }
+                if let Some(draft) = draft {
+                    batch.changes.splice(
+                        0..0,
+                        [
+                            CurveChange::AddSource {
+                                source: draft.sources[0].clone(),
+                            },
+                            CurveChange::AddInstance {
+                                instance: draft.instances[0].clone(),
+                            },
+                        ],
+                    );
                 }
                 let curves = project.curves.edited(project, batch.changes.clone())?;
                 Ok(Some(Preview {
                     display: handoff::Display::new(doc, &batch, curves),
                     batch,
                 }))
-            });
+            },
+        );
         match result {
             Ok(preview) => {
                 self.preview = preview;
@@ -375,7 +417,19 @@ impl Editor {
             self.message = "Project changed. Reopen the preview.".into();
             return None;
         }
-        let request = self.request(doc, doc.revision, p.batch.changes)?;
+        let native = self
+            .draft
+            .as_ref()
+            .and_then(|draft| tracks::target::native_edit(doc, draft, &p.display.curves));
+        let request = if let Some(edit) = native {
+            edit
+        } else {
+            let request = self.request(doc, doc.revision, p.batch.changes)?;
+            if self.draft.is_some() {
+                self.pending_lane = Some((doc.revision, self.focus.clone()));
+            }
+            request
+        };
         self.submitted.stage(ctx, &request, p.display);
         Some(request)
     }
@@ -418,7 +472,11 @@ impl Editor {
         }
         if let Some((tool, _)) = TOOLS.iter().find(|(_, a)| *a == action) {
             self.cancel();
-            settings.tool = *tool;
+            if self.embedded.is_some_and(|(p, ..)| p == Panel::Arrangement) {
+                settings.track_tool = *tool;
+            } else {
+                settings.tool = *tool;
+            }
             return None;
         }
         let project = doc.project.as_ref()?;
@@ -428,7 +486,8 @@ impl Editor {
                 self.selected.clear();
                 let submitted = self.submitted.read(ctx, doc);
                 for id in self.targets() {
-                    let lane = submitted.lane(&project.curves, &id)?;
+                    let lane =
+                        submitted.lane(self.draft.as_ref().unwrap_or(&project.curves), &id)?;
                     self.selected.insert(
                         lane.s.id.clone(),
                         lane.s.points.iter().map(|p| p.id.clone()).collect(),
@@ -486,7 +545,7 @@ impl Studio {
             if self.offline.is_some() {
                 ui.disable();
             }
-            return self.canvas.arrangement(
+            let command = self.canvas.arrangement(
                 ui,
                 doc,
                 &self.state,
@@ -497,6 +556,7 @@ impl Studio {
                 &mut self.desktop.workspace.track_header_width,
                 hints,
             );
+            return self.track_automation(ui, doc, &t).or(command);
         }
         let enabled = !self.desktop.workspace.disabled.contains(&Panel::Curves);
         let show = &mut self.desktop.curves.piano;

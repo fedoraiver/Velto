@@ -11,6 +11,7 @@ pub(super) struct Display {
     project: Id,
     revision: u64,
     sources: BTreeSet<String>,
+    created: BTreeSet<String>,
     pub(super) curves: Curves,
 }
 
@@ -29,6 +30,14 @@ impl Display {
             project: project_key(doc),
             revision: doc.revision,
             sources,
+            created: batch
+                .changes
+                .iter()
+                .filter_map(|change| match change {
+                    CurveChange::AddSource { source } => Some(source.id.clone()),
+                    _ => None,
+                })
+                .collect(),
             curves,
         }
     }
@@ -37,10 +46,11 @@ impl Display {
         self.project == project_key(doc)
             && self.revision == doc.revision
             && doc.error.is_none()
-            && doc
-                .project
-                .as_ref()
-                .is_some_and(|p| self.sources.iter().all(|id| p.curves.source(id).is_some()))
+            && doc.project.as_ref().is_some_and(|p| {
+                self.sources
+                    .iter()
+                    .all(|id| p.curves.source(id).is_some() != self.created.contains(id))
+            })
     }
 
     pub(super) fn affects(&self, lane: Lane<'_>) -> bool {

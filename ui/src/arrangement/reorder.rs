@@ -42,6 +42,7 @@ pub(crate) struct Drag {
     stride: f32,
     previous: usize,
     motion: Motion,
+    slots: automation::Slots,
     cancelled: bool,
 }
 
@@ -65,14 +66,21 @@ impl Motion {
         }
     }
 
-    fn advance(&mut self, source: usize, count: usize, target: usize, now: f64) -> bool {
+    fn advance(
+        &mut self,
+        source: usize,
+        count: usize,
+        target: usize,
+        now: f64,
+        slots: &automation::Slots,
+    ) -> bool {
         if target != self.target {
             // Retarget from the last painted positions, including rows that
             // are still moving back from an earlier insertion point.
             let previous = self.target;
             self.from.resize(count, 0.);
             for (i, from) in self.from.iter_mut().enumerate() {
-                let end = destination(i, source, previous) as f32;
+                let end = slots.placed(i, source, previous) as f32;
                 *from = lerp(*from..=end, self.progress);
             }
             self.target = target;
@@ -84,8 +92,8 @@ impl Motion {
         self.progress < 1.
     }
 
-    fn slot(&self, index: usize, source: usize) -> f32 {
-        let end = destination(index, source, self.target) as f32;
+    fn slot(&self, index: usize, source: usize, slots: &automation::Slots) -> f32 {
+        let end = slots.placed(index, source, self.target) as f32;
         if self.progress == 1. {
             end
         } else {
@@ -94,7 +102,7 @@ impl Motion {
     }
 }
 
-fn destination(index: usize, source: usize, target: usize) -> usize {
+pub(super) fn destination(index: usize, source: usize, target: usize) -> usize {
     if index == source {
         target
     } else if source < index && index <= target {
@@ -158,8 +166,8 @@ pub(super) struct Row {
 pub(super) struct Rows<'a> {
     pub doc: &'a Document,
     pub project: &'a Project,
-    preview: Option<Placement>,
-    guide: Option<(Pos2, f32)>,
+    pub preview: Option<Placement>,
+    guide: Option<(Pos2, f32, f32)>,
     moving: Option<Vec<Row>>,
 }
 
@@ -181,7 +189,8 @@ impl Canvas {
         };
         let owner = t.response.id.with(ctx.viewport_id());
         let input = owner.with("row-input");
-        if rows.preview.is_some() {
+        if let Some(placement) = rows.preview {
+            t.slots.reorder(placement);
             self.track_drag = None;
             // A second drag cannot use the old document's lane indices.
             t.gesture = t.gesture.filter(|g| !g.drag || g.origin.y < t.body.top());
@@ -204,8 +213,10 @@ impl Canvas {
                 let Hit::Header(_) = hit(t, &rows, origin) else {
                     return None;
                 };
-                let source = t.row_at(origin.y);
-                Some(Drag::new(owner, doc, project, source, t.y(0), t.row))
+                let source = t.slots.track(t.row_at(origin.y))?;
+                let mut drag = Drag::new(owner, doc, project, source, t.y(0), t.row);
+                drag.slots = t.slots.clone();
+                Some(drag)
             });
         }
 
@@ -214,7 +225,8 @@ impl Canvas {
             observe_release(ctx, doc);
             return (rows, None);
         };
-        drag.cancelled |= owner != drag.owner || !drag.snapshot.matches(doc);
+        drag.cancelled |=
+            owner != drag.owner || !drag.snapshot.matches(doc) || drag.slots != t.slots;
         if let Some(g) = t.gesture.filter(|g| g.drag) {
             // Even an invalid drop belongs to this header, never to the clip or
             // selection that happens to occupy the press point in a later frame.
@@ -226,11 +238,21 @@ impl Canvas {
                     if drag.advance(ctx, placement, animate) {
                         rows.animate(t, source, &drag.motion);
                     }
-                    rows.guide = Some((g.point, t.y_at(drag.slot(source))));
+                    rows.guide = Some((
+                        g.point,
+                        t.y_at(drag.slot(source)),
+                        t.y(t.slots.start(placement.edge())),
+                    ));
+                    if rows.moving.is_none() {
+                        t.slots.reorder(placement);
+                    }
                     rows.preview = Some(placement);
                 } else {
                     let command = drag.release(ctx, doc, placement);
                     rows.preview = command.as_ref().map(|_| placement);
+                    if command.is_some() {
+                        t.slots.reorder(placement);
+                    }
                     return (rows, command);
                 }
             }
@@ -266,6 +288,7 @@ impl Drag {
             stride,
             previous: source,
             motion: Motion::settled(source),
+            slots: Default::default(),
             cancelled: doc.error.is_some(),
         }
     }
@@ -276,13 +299,15 @@ impl Drag {
 
     pub(crate) fn placement(&mut self, point: f32) -> Placement {
         // Count original midpoints before the pointer, excluding the moving track.
+        let physical = ((point - self.origin) / self.stride).round() as usize;
+        let owner = self.slots.owner(physical);
         let gap =
-            (((point - self.origin) / self.stride).round() as usize).min(self.snapshot.ids.len());
+            (owner + usize::from(physical > self.slots.start(owner))).min(self.snapshot.ids.len());
         let next = gap - usize::from(gap > self.source);
         if next.abs_diff(self.previous) == 1 {
             let boundary = next.min(self.previous);
             let row = boundary + usize::from(boundary >= self.source);
-            let midpoint = self.origin + (row as f32 + 0.5) * self.stride;
+            let midpoint = self.origin + (self.slots.start(row) as f32 + 0.5) * self.stride;
             if (point - midpoint).abs() >= 4. {
                 self.previous = next;
             }
@@ -303,6 +328,7 @@ impl Drag {
             self.snapshot.ids.len(),
             placement.position,
             ctx.input(|i| i.time),
+            &self.slots,
         ) {
             ctx.request_repaint();
             return true;
@@ -311,7 +337,7 @@ impl Drag {
     }
 
     pub(crate) fn slot(&self, index: usize) -> f32 {
-        self.motion.slot(index, self.source)
+        self.motion.slot(index, self.source, &self.slots)
     }
 
     pub(crate) fn release(
@@ -361,17 +387,15 @@ impl<'a> Rows<'a> {
     }
 
     fn animate(&mut self, t: &Timeline, source: usize, motion: &Motion) {
-        // Neighbors can enter the viewport by one row from either edge.
-        // The dragged track can cross the entire view. Paint it last.
-        let first = t.row_at(t.body.top()).saturating_sub(1);
-        let end = t
-            .row_at(t.body.bottom())
-            .saturating_add(2)
-            .min(self.project.tracks.len());
+        // A neighbor can cross the entire height of the lifted group.
+        let margin = t.slots.height(source);
+        let first = t.slots.owner(t.row_at(t.body.top()).saturating_sub(margin));
+        let end =
+            (t.slots.owner(t.row_at(t.body.bottom()) + margin) + 1).min(self.project.tracks.len());
         let mut rows = Vec::with_capacity(end.saturating_sub(first) + 1);
         for index in (first..end).filter(|&i| i != source).chain([source]) {
-            let top = t.y_at(motion.slot(index, source));
-            if top < t.body.bottom() && top + t.row > t.body.top() {
+            let top = t.y_at(motion.slot(index, source, &t.slots));
+            if top < t.body.bottom() && top + t.row * t.slots.height(index) as f32 > t.body.top() {
                 rows.push(Row {
                     position: destination(index, source, motion.target),
                     source: index,
@@ -387,11 +411,9 @@ impl<'a> Rows<'a> {
         &'b self,
         t: &Timeline,
     ) -> impl Iterator<Item = (Row, &'a Track)> + use<'a, 'b> {
-        let first = t.row_at(t.body.top());
-        let end = t
-            .row_at(t.body.bottom())
-            .saturating_add(1)
-            .min(self.project.tracks.len());
+        let slots = t.slots.clone();
+        let first = slots.owner(t.row_at(t.body.top()));
+        let end = (slots.owner(t.row_at(t.body.bottom())) + 1).min(self.project.tracks.len());
         let still = if self.moving.is_none() {
             first..end
         } else {
@@ -404,7 +426,7 @@ impl<'a> Rows<'a> {
             source: self
                 .preview
                 .map_or(position, |p| destination(position, p.position, p.source)),
-            top: origin + position as f32 * height,
+            top: origin + slots.start(position) as f32 * height,
             lifted: false,
         });
         let project = self.project;
@@ -414,14 +436,13 @@ impl<'a> Rows<'a> {
 
     pub fn highlight(&self, ui: &Ui, t: &Timeline, theme: &Theme, zh: bool) {
         let Some(p) = self.preview else { return };
-        let Some((pointer, top)) = self.guide else {
+        let Some((pointer, top, edge)) = self.guide else {
             return;
         };
         let bounds = row_bounds(t);
         let painter = t.p.with_clip_rect(bounds);
         let row = Rect::from_x_y_ranges(bounds.x_range(), top..=top + t.row);
         theme.outline(&painter, row, 0);
-        let edge = t.y(p.edge());
         painter.hline(
             bounds.x_range(),
             edge.clamp(bounds.top(), bounds.bottom()),

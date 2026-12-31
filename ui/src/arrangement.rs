@@ -1,4 +1,5 @@
 //! The two editors draw optimistic drag previews, then send one revisioned command on release.
+mod automation;
 mod clip_drag;
 mod common_edits;
 mod drag_feedback;
@@ -87,6 +88,7 @@ pub struct Canvas {
     hovered_panel: &'static str,
     zoom_factor: f32,
     tracks: View,
+    pub(crate) automation: crate::curves::Tracks,
     track_drag: Option<reorder::Drag>,
     previews: previews::Previews,
     pub(crate) waveforms: waveforms::Waveforms,
@@ -152,7 +154,7 @@ fn menu_item(ui: &mut Ui, zh: bool, title: &str, keys: impl Into<String>) -> boo
     }
 }
 
-fn track_color(track: &Track) -> Color32 {
+pub(crate) fn track_color(track: &Track) -> Color32 {
     let [r, g, b] = track.color;
     Color32::from_rgb(r, g, b)
 }
@@ -386,16 +388,18 @@ impl Canvas {
         header_width: &mut Option<f32>,
         hints: &Hints,
     ) -> Option<Value> {
+        self.automation.sync(doc);
         let pending = self.clip_drag.pending(ui.ctx(), doc, &mut self.tracks);
         let project = doc.project.as_ref()?;
         let timeline = ui.available_rect_before_wrap();
         let automatic = header_divider::automatic(timeline.width());
         let (left, preview) = header_divider::width(ui, timeline.width(), automatic, header_width);
         let top = timeline::arrangement_header(!project.sections.is_empty());
+        let slots = automation::Slots::new(project, &self.automation);
         let geometry = Geometry {
             header: vec2(left, top),
             footer: 0.,
-            rows: project.tracks.len(),
+            rows: slots.start(project.tracks.len()),
             row: track_height.clamp(38., 180.),
             keep_center: false,
             length: project.beats(),
@@ -419,9 +423,24 @@ impl Canvas {
                 )
             })
             .inner?;
+        t.slots = slots;
         self.curve_ruler = Some(t.curve_ruler(0.));
         let (order, drop_request) =
             self.track_order(&mut t, doc, project, theme.transitions_enabled(ui));
+        // A child row owns its entire height, including the padding and track list.
+        let child = |pos: Pos2| {
+            let row = t.row_at(pos.y);
+            t.content().y_range().contains(pos.y)
+                && row < t.slots.start(project.tracks.len())
+                && t.slots.track(row).is_none()
+        };
+        let gesture = t.gesture.filter(|g| !child(g.origin));
+        let menu = t.menu.filter(|&p| !child(p));
+        let hover = t.hover.filter(|&p| !child(p));
+        t.gesture = gesture;
+        t.menu = menu;
+        t.hover = hover;
+        self.automation_rows(&t, &order);
         // A drag or marquee must not resolve its source indices against an
         // earlier document. Clicks can still use the displayed placement.
         if pending.is_some() {
@@ -456,7 +475,10 @@ impl Canvas {
             self.piano_hover_focus = false;
             self.hovered_panel = "arrangement";
             self.zoom_factor = t.scale * t.length as f32 / t.body.width();
-            let track = t.lane_at(pos.y).and_then(|row| order.track_at(row));
+            let track = t
+                .lane_at(pos.y)
+                .and_then(|row| t.slots.track(row))
+                .and_then(|i| order.track_at(i));
             let clip = if let Hit::Clip(_, c, _) = displayed_hit(&t, &order, projection, pos) {
                 Some(c)
             } else {
@@ -758,7 +780,7 @@ fn displayed_hit<'a>(
     if pos.x >= t.body.left() && t.beat_at(pos.x).is_none() {
         return Hit::None;
     }
-    let Some(track) = order.track_at(index) else {
+    let Some(track) = t.slots.track(index).and_then(|i| order.track_at(i)) else {
         return Hit::None;
     };
     if pos.x < t.body.left() {

@@ -2,6 +2,7 @@
 use super::*;
 use crate::{actions::Binding, layout::Op, preferences::Desktop};
 
+mod arrangement_automation;
 mod handoff;
 mod navigation;
 mod track_automation;
@@ -626,6 +627,12 @@ fn restart_retains_detached_pinned_curves_style_and_embedded_choices() {
     w.size = vec2(740., 330.);
     w.pinned = true;
     r.studio.desktop.curves.piano = true;
+    let mut saved = serde_json::to_value(&r.studio.desktop).unwrap();
+    saved["curves"]["arrangement"] = json!(true);
+    let cleaned = Desktop::load(saved).unwrap();
+    let settings = serde_json::to_value(&cleaned).unwrap();
+    assert!(settings["curves"].get("arrangement").is_none());
+    assert_eq!(settings["curves"]["piano"], true);
     r.studio.desktop.curves.spacing = 2.;
     r.studio.desktop.curves.grid.live = [true, false];
     let restored = Desktop::load(serde_json::to_value(&r.studio.desktop).unwrap()).unwrap();

@@ -5,7 +5,7 @@ use crate::{
 };
 
 impl Tool {
-    fn cursor(self) -> Kind {
+    pub(super) fn cursor(self) -> Kind {
         match self {
             Self::Select | Self::Pick => Kind::Select,
             Self::Pencil | Self::Step => Kind::Pencil,
@@ -84,6 +84,7 @@ enum Mode {
     Marquee,
     Move(f64),
     Handle(String, usize),
+    Bend(String),
     Brush(Tool),
 }
 
@@ -120,6 +121,11 @@ impl Pressure {
 }
 
 impl Drag {
+    pub(super) fn marquee(&self, owner: Id) -> Option<Rect> {
+        (self.owner == owner && matches!(self.mode, Mode::Marquee))
+            .then(|| Rect::from_two_pos(self.origin, self.last).intersect(self.plot.rect))
+    }
+
     fn append(
         &mut self,
         pos: Pos2,
@@ -173,6 +179,8 @@ impl Drag {
                 }))
             }
             Mode::Handle(id, n) => Some(Edit::Handle(id, *n, b)),
+            Mode::Bend(id) => ((self.last.y - self.origin.y).abs() > 1.)
+                .then_some(Edit::Bend(id, b.value - a.value)),
             Mode::Brush(Tool::Erase) => Some(Edit::Erase(lo - radius, hi + radius)),
             Mode::Brush(Tool::Smooth) => Some(Edit::Smooth(lo - radius, hi + radius)),
             Mode::Brush(tool) => Some(Edit::Draw(*tool, &self.samples)),
@@ -280,13 +288,24 @@ impl Editor {
                     .insert(lane.s.id.clone(), HashSet::from([knot.id.clone()]));
             }
             Some(Mode::Move(lane.x(knot.beat)))
+        } else if !self.multi
+            && !lane.domain.stepped
+            && lane.i.contains(sample.beat)
+            && let Some(value) = lane.s.at(lane.local(sample.beat), false)
+            && (plot.pos(sample.beat, value).y - origin.y).abs() < 4.
+            && let Some(pair) =
+                lane.s.points.windows(2).find(|pair| {
+                    (lane.x(pair[0].beat)..lane.x(pair[1].beat)).contains(&sample.beat)
+                })
+        {
+            Some(Mode::Bend(pair[0].id.clone()))
         } else {
             self.selected.clear();
             Some(Mode::Marquee)
         }
     }
 
-    fn interact(
+    pub(super) fn interact(
         &mut self,
         response: &Response,
         plot: Plot,
@@ -314,8 +333,9 @@ impl Editor {
         if !active
             && (self.drag.is_some()
                 || self.preview.is_some()
-                || !(response.is_pointer_button_down_on() || response.clicked())
-                || !ctx.input(|i| i.pointer.primary_pressed()))
+                || !response.secondary_clicked()
+                    && (!(response.is_pointer_button_down_on() || response.clicked())
+                        || !ctx.input(|i| i.pointer.primary_pressed())))
         {
             return None;
         }
@@ -430,6 +450,30 @@ impl Editor {
                 _ => {}
             }
         }
+        if settings.tool == Tool::Select
+            && (release || response.secondary_clicked())
+            && let Some(pos) = response
+                .interact_pointer_pos()
+                .filter(|p| plot.rect.contains(*p))
+            && lane.i.contains(plot.sample(pos).beat)
+            && self.control_at(lane, plot, pos, settings.radius).is_none()
+        {
+            let point = plot.sample(pos);
+            let address = &lane.i.target;
+            let track = doc.project.as_ref()?.curve_target(address).ok()?.track();
+            if crate::mouse::hit(
+                response,
+                crate::mouse::Target::Automation,
+                (&lane.i.id, address),
+                json!({
+                    "track":track, "address":address, "beat":point.beat, "value":lane.native(point.value)
+                }),
+            ) {
+                self.focus_lane(&lane.i.id);
+                self.stage_at(ctx, doc, Edit::Insert(point), settings, Some(snap));
+                return self.apply(ctx, doc);
+            }
+        }
         let d = drag?;
         if !release && !ctx.input(|i| i.pointer.primary_down()) {
             self.cancel();
@@ -470,7 +514,7 @@ impl Editor {
         None
     }
 
-    fn draw_lane(
+    pub(super) fn draw_lane(
         &self,
         ui: &Ui,
         lane: Lane<'_>,
@@ -838,7 +882,7 @@ impl Editor {
                         let kind = match drag.map(|d| &d.mode) {
                             Some(Mode::Marquee) => Kind::Select,
                             Some(Mode::Move(_)) => Kind::Move,
-                            Some(Mode::Handle(..)) => Kind::Curve,
+                            Some(Mode::Handle(..) | Mode::Bend(_)) => Kind::Curve,
                             Some(Mode::Brush(tool)) => tool.cursor(),
                             None if self.preview.is_some() => Kind::Forbidden,
                             None if settings.tool != Tool::Select
