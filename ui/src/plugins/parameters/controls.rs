@@ -1,6 +1,6 @@
 use super::{Field, ParameterValue, Readbacks, Value, project_key, tr};
 use crate::{panels::write_parameter, preview, widgets};
-use egui::{Button, ComboBox, DragValue, Label, TextEdit, Ui};
+use egui::{Button, ComboBox, DragValue, Label, Sense, TextEdit, Ui};
 use serde_json::json;
 use velto_protocol::{
     Document,
@@ -64,6 +64,7 @@ impl Field {
             self.details(zh)
         );
         let writable = d.writable && d.undoable && edits.started.is_some() && ui.is_enabled();
+        let automate = edits.started.is_some() && self.automation.is_some() && ui.is_enabled();
         let widget = (key, doc.revision, writable, ui.input(|i| i.focused));
         let response = ui.push_id(widget, |ui| {
             if !writable {
@@ -77,10 +78,14 @@ impl Field {
                     .then_some(ParameterValue::Switch(on));
             }
             let width = ui.available_width();
-            ui.add_sized(
-                [width * 0.41, ui.spacing().interact_size.y],
-                Label::new(label).truncate(),
-            );
+            let mut caption = Label::new(label).truncate();
+            if automate && writable {
+                caption = caption.sense(Sense::click());
+            }
+            let caption = ui.add_sized([width * 0.41, ui.spacing().interact_size.y], caption);
+            if automate && writable {
+                crate::last_automation::control_menu(&caption, &self.address, zh);
+            }
             match (&d.kind, current) {
                 (Kind::Enum, ParameterValue::Text(current)) => {
                     let mut choice = None;
@@ -97,9 +102,26 @@ impl Field {
                     choice
                 }
                 (Kind::String | Kind::Curve | Kind::Array, _) => self.structured(ui, current, zh),
-                _ => self.number(ui, current.number()?),
+                _ => {
+                    let id = ui.next_auto_id();
+                    let value = self.number(ui, current.number()?);
+                    if automate
+                        && writable
+                        && let Some(r) = ui.ctx().read_response(id)
+                    {
+                        crate::last_automation::control_menu(&r, &self.address, zh);
+                    }
+                    value
+                }
             }
         });
+        // Native startup values are read-only. Their lane remains accessible
+        // without granting permission to write the underlying parameter.
+        if automate && !writable {
+            let id = response.response.id.with("automation");
+            let r = ui.interact(response.response.rect, id, Sense::click());
+            crate::last_automation::control_menu(&r, &self.address, zh);
+        }
         response
             .response
             .on_hover_text(&hint)

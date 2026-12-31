@@ -3,7 +3,7 @@ use crate::theme::{Component, State, pointer_state};
 use egui::*;
 use std::f32::consts::PI;
 
-impl Reading {
+impl Reading<'_> {
     fn position(&self, n: f64, kind: ShapeKind) -> f32 {
         let fraction = remap_clamp(n, self.range.clone(), 0.0..=1.0) as f32;
         if matches!(kind, ShapeKind::Vertical(_)) {
@@ -166,6 +166,7 @@ mod tests {
         theme.semantic.hover = Some(Color32::WHITE);
         let reading = Reading {
             binding: Id::new("test-pan"),
+            automation_address: None,
             value: 0.5,
             range: -1.0..=1.0,
             speed: 0.01,

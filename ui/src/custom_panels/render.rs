@@ -86,7 +86,14 @@ impl Control {
                         .on_hover_text(param.name());
                 }
                 if plain {
-                    reading.number(ui, f64::from(controls.sensitivity), "")
+                    let id = ui.next_auto_id();
+                    let value = reading.number(ui, f64::from(controls.sensitivity), "");
+                    if let Some(address) = reading.automation_address
+                        && let Some(r) = ui.ctx().read_response(id)
+                    {
+                        crate::last_automation::control_menu(&r, address, controls.zh);
+                    }
+                    value
                 } else {
                     let kind = if matches!(self.kind, Kind::Knob(_)) {
                         ShapeKind::Knob

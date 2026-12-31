@@ -2,8 +2,9 @@ use super::{Controls, Reading, Scale, ShapeKind, meter, tr};
 use crate::cursor::{self, Kind};
 use crate::theme::{Component, TextRole};
 use egui::*;
+use serde_json::Value;
 
-impl Reading {
+impl Reading<'_> {
     pub(crate) fn number(&self, ui: &mut Ui, sensitivity: f64, suffix: &str) -> Option<f64> {
         crate::widgets::number(
             ui,
@@ -130,6 +131,9 @@ impl Controls<'_> {
         child.spacing_mut().button_padding.x = 2.;
         let entry = child.add(Button::new(text).truncate());
         entry.widget_info(|| WidgetInfo::labeled(WidgetType::Button, entry.enabled(), &details));
+        if let Some(address) = reading.automation_address {
+            crate::last_automation::control_menu(&entry, address, self.zh);
+        }
         let typed = self.editor(ui, &entry, &r, reading, &details);
         entry.on_hover_text(&details);
         // egui can retain drag capture after the parameter preview was cancelled.
@@ -161,8 +165,14 @@ impl Controls<'_> {
         if !r.enabled() || ui.input(crate::widgets::pointer_cancelled) {
             return (base, None);
         }
-        if crate::mouse::dispatch(r, crate::mouse::Target::Parameter) {
+        let click = crate::mouse::route(r, crate::mouse::Target::Parameter, (), Value::Null, false);
+        if click == crate::mouse::Dispatch::Local {
             return (reading.default, Some(reading.default));
+        }
+        if click == crate::mouse::Dispatch::Unbound
+            && let Some(address) = reading.automation_address
+        {
+            crate::last_automation::control_menu(r, address, self.zh);
         }
         if r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
             r.request_focus();

@@ -1,5 +1,6 @@
 //! Visible controls request metadata through the same public API as the palette.
 //! A catalog is replaced atomically, including when a grant changes without a save.
+mod automation;
 mod controls;
 #[cfg(test)]
 mod tests;
@@ -47,8 +48,11 @@ struct Field {
     #[serde(flatten)]
     definition: Definition,
     value: ParameterValue,
+    normalized_value: Option<f64>,
     declared_automatable: bool,
     fallback: Option<String>,
+    #[serde(skip)]
+    automation: Option<automation::Lane>,
 }
 
 fn project_key(doc: &Document) -> Option<Id> {
@@ -394,6 +398,7 @@ impl Editor {
             {
                 page.retain_generation(active.get(&p.instance));
             }
+            automation::link(&mut page.rows);
             page.loading = false;
             page.updated = Some(Instant::now());
             page.error = None;

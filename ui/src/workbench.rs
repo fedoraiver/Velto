@@ -488,6 +488,7 @@ impl Studio {
                     PasteNotes,
                     AddTrack,
                     AddClip,
+                    AutomateLastParameter,
                     Duplicate,
                     Delete,
                     SplitClip,
@@ -531,8 +532,18 @@ impl Studio {
             widgets::menu(ui, Control::new(&theme, &t(name)).quiet(), |ui| {
                 for &a in items {
                     let hint = self.extensions.hints.action(a);
+                    let mut label = t(a.name());
                     let blocker = match a {
                         Save | SaveAs | Copy => self.save_blocker(a, doc),
+                        AutomateLastParameter => {
+                            if let Some(target) = self.last_automation_label(ui.ctx(), doc) {
+                                label.push_str(" · ");
+                                label.push_str(&target);
+                                None
+                            } else {
+                                Some(crate::last_automation::UNAVAILABLE)
+                            }
+                        }
                         _ => None,
                     };
                     let enabled = match a {
@@ -541,8 +552,7 @@ impl Studio {
                         ClearMuteSolo => actions::clear_mute_solo(doc).is_some(),
                         _ => blocker.is_none(),
                     };
-                    let mut item =
-                        ui.add_enabled(enabled, Button::new(t(a.name())).shortcut_text(hint));
+                    let mut item = ui.add_enabled(enabled, Button::new(label).shortcut_text(hint));
                     if let Some(reason) = blocker {
                         item = item.on_disabled_hover_text(t(reason));
                     } else if a == Save {

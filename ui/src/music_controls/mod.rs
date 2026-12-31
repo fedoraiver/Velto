@@ -95,8 +95,9 @@ pub enum Number {
     Track(String),
 }
 
-pub struct Reading {
+pub struct Reading<'a> {
     pub(crate) binding: Id,
+    pub(crate) automation_address: Option<&'a str>,
     pub value: f64,
     pub range: RangeInclusive<f64>,
     pub speed: f64,
@@ -169,11 +170,16 @@ impl Number {
         pending.value
     }
 
-    pub fn read(&self, ctx: &Context, doc: &Document, state: &Status) -> Option<Reading> {
+    pub fn read(&self, ctx: &Context, doc: &Document, state: &Status) -> Option<Reading<'_>> {
         self.reading(ctx, doc, Some(state))
     }
 
-    fn reading(&self, ctx: &Context, doc: &Document, state: Option<&Status>) -> Option<Reading> {
+    fn reading(
+        &self,
+        ctx: &Context,
+        doc: &Document,
+        state: Option<&Status>,
+    ) -> Option<Reading<'_>> {
         let Some(mut reading) = self.snapshot(doc, state) else {
             preview::clear(ctx, self.key(doc));
             return None;
@@ -182,8 +188,9 @@ impl Number {
         Some(reading)
     }
 
-    fn snapshot(&self, doc: &Document, state: Option<&Status>) -> Option<Reading> {
+    fn snapshot(&self, doc: &Document, state: Option<&Status>) -> Option<Reading<'_>> {
         let mut automation = None;
+        let mut automation_address = None;
         let (value, range, speed, default, scale) = match self {
             Self::Tempo => (
                 doc.project.as_ref()?.tempo,
@@ -214,6 +221,9 @@ impl Number {
                 let project = doc.project.as_ref()?;
                 let (track, key) = Parameter::resolve(project, address)?;
                 let range = key.range()?;
+                if doc.error.is_none() {
+                    automation_address = Some(address.as_str());
+                }
                 if let Some(state) = state
                     && (!key.points(track).is_empty()
                         || project
@@ -234,6 +244,7 @@ impl Number {
         };
         Some(Reading {
             binding: self.key(doc).with(self.revision(doc)),
+            automation_address,
             value,
             range,
             speed,

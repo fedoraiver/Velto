@@ -120,7 +120,7 @@ impl Index {
         (module.fingerprint.as_deref() == Some(hash)).then(|| &module.classes[j])
     }
 
-    fn device(&self, device: &PluginDevice) -> Option<&PluginClass> {
+    pub(crate) fn device(&self, device: &PluginDevice) -> Option<&PluginClass> {
         self.find(
             device.format,
             &device.class_id,
