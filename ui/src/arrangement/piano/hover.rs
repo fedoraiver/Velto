@@ -24,14 +24,18 @@ impl NoteGrid {
     }
 
     pub(super) fn rect(&self, rows: &Rows, note: &Note) -> Rect {
+        self.span(rows, note.midi, note.start, note.length)
+    }
+
+    pub(super) fn span(&self, rows: &Rows, midi: u8, start: f64, length: f64) -> Rect {
         Rect::from_min_size(
             self.origin
                 + vec2(
-                    (note.start - self.first_beat) as f32 * self.scale,
-                    rows.row(note.midi) as f32 * self.row + self.gap * 0.5,
+                    (start - self.first_beat) as f32 * self.scale,
+                    rows.row(midi) as f32 * self.row + self.gap * 0.5,
                 ),
             vec2(
-                (note.length as f32 * self.scale - 0.8).max(2.5),
+                (length as f32 * self.scale - 0.8).max(2.5),
                 self.row - self.gap,
             ),
         )
@@ -147,7 +151,10 @@ impl Canvas {
             .read_response(surface.widget)
             .filter(|r| r.enabled())
             .and_then(|r| r.hover_pos())
-            .filter(|p| surface.grid.body.contains(*p) && p.y < surface.grid.body.bottom())
+            .filter(|p| {
+                (surface.grid.body.contains(*p) && p.y < surface.grid.body.bottom())
+                    || self.ghost_notes.contains(*p)
+            })
         else {
             return self.piano_hover_focus && ctx.input(|i| i.pointer.hover_pos().is_none());
         };
@@ -164,6 +171,10 @@ impl Canvas {
         }
         let pending = Self::pending_notes(ctx, doc, clip);
         let clip = pending.as_deref().unwrap_or(clip);
+        if !surface.grid.body.contains(pos) {
+            self.piano_hover_focus = true;
+            return true;
+        }
         let target = surface.grid.hit(rows, clip, pos);
         let row = ((pos.y - surface.grid.origin.y) / surface.grid.row).floor() as usize;
         let beat =
@@ -178,7 +189,9 @@ impl Canvas {
             target,
         );
         // Keep the shortcut in the roll without falling back to the underlying clip.
-        if matches!(target, Target::Pending) {
+        if matches!(target, Target::Pending)
+            || (matches!(target, Target::Space) && self.ghost_notes.contains(pos))
+        {
             self.piano_hover_focus = true;
             return true;
         }
@@ -218,14 +231,17 @@ impl Canvas {
             self.hovered_panel = "piano";
             self.zoom_factor = t.scale * t.length as f32 / t.body.width();
             self.mouse = mouse_at(t, track, clip, pos, target);
-            if let Target::Note(index, Part::Move | Part::Length) = target
+            let reference = matches!(target, Target::Space) && self.ghost_notes.contains(pos);
+            if (reference || matches!(target, Target::Note(_, Part::Move | Part::Length)))
                 && !self.piano_hover_blocked
                 && self.marquee.is_none()
                 && doc.error.is_none()
                 && !t.gesture.is_some_and(|g| g.drag && !g.commit)
                 && available(&t.response.ctx)
             {
-                surface.hovered = Some(index);
+                if let Target::Note(index, _) = target {
+                    surface.hovered = Some(index);
+                }
                 self.piano_hover_focus = true;
             }
         }

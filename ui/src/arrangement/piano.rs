@@ -1,11 +1,13 @@
 mod audition;
 mod feedback;
+mod ghost_notes;
 mod hover;
 mod key_map;
 mod keys;
 mod pending;
 mod scale;
 use feedback::Feedback;
+pub(super) use ghost_notes::GhostNotes;
 use hover::NoteGrid;
 pub(super) use hover::NoteSurface;
 pub(crate) use key_map::Editor as KeyEditor;
@@ -254,6 +256,7 @@ impl Canvas {
         self.clear_piano_hover();
         let previous_surface = self.note_surface.take();
         let Some((track, source)) = selected(doc, status).filter(|(_, c)| c.media.is_none()) else {
+            self.ghost_notes.clear_surface();
             self.opened = None;
             self.selection = Selection::default();
             self.piano_focus = false;
@@ -340,12 +343,27 @@ impl Canvas {
             self.selection
                 .set(doc, track, clip, visible, self.selection.boxed);
         }
-        let t = Timeline { timeline, pitches };
-        let mut piano_input =
-            audition::pointer(ui, &t, clip, self.tool, self.gestures.audition_edits);
-        let ids = self.selection.indices(doc, status);
+        let mut t = Timeline { timeline, pitches };
+        self.ghost_notes.project(&t, doc, clip);
+        let reference = self
+            .ghost_notes
+            .pointer(&mut t, doc, clip, self.tool, editable);
+        let mut piano_input = if reference.quiet {
+            None
+        } else {
+            audition::pointer(ui, &t, clip, self.tool, self.gestures.audition_edits)
+        };
+        if reference.start_draw
+            && let Some(input) = &mut piano_input
+        {
+            input.start = true;
+        }
         self.curve_ruler = Some(t.curve_ruler(clip.start));
-        let mut result = None;
+        let mut result = reference.select;
+        if result.is_some() {
+            self.deselect("piano");
+        }
+        let ids = self.selection.indices(doc, status);
         let mut feedback = None;
         let mut released = None;
         let mut added = None;
@@ -355,7 +373,9 @@ impl Canvas {
             .filter(|g| g.commit && !g.drag)
             .map(|g| g.origin)
             .or_else(|| t.menu.filter(|_| t.response.secondary_clicked()));
-        let dispatch = click.map_or(Dispatch::Unbound, |pos| {
+        let dispatch = if let Some(dispatch) = reference.dispatch {
+            dispatch
+        } else if let Some(pos) = click {
             let target = hit(&t, clip, pos);
             let data = mouse_at(&t, track, clip, pos, target);
             match target {
@@ -382,7 +402,9 @@ impl Canvas {
                 ),
                 _ => Dispatch::Unbound,
             }
-        });
+        } else {
+            Dispatch::Unbound
+        };
         if let Some(g) = t.gesture {
             self.piano_focus = true;
             let target = hit(&t, clip, g.origin);
@@ -482,7 +504,10 @@ impl Canvas {
                         || (dispatch == Dispatch::Unbound && self.tool == Tool::Draw) =>
                 {
                     let note = create_note(&t, g.origin, g.point);
-                    if editable && self.gestures.audition_edits && self.tool != Tool::Draw {
+                    if editable
+                        && self.gestures.audition_edits
+                        && (self.tool != Tool::Draw || reference.dispatch.is_some())
+                    {
                         let mut input =
                             crate::keyboard::PianoInput::new(ui, crate::layout::Panel::Piano);
                         input.notes.push(Some((note.midi, note.velocity)));
@@ -722,6 +747,7 @@ impl Canvas {
             if self.selection.boxed { ids } else { &[] },
             theme,
             overlay,
+            &self.ghost_notes,
         );
         let transport = t.transport(clip.start, doc, status, theme);
         if let Some(feedback) = feedback {
@@ -1059,6 +1085,7 @@ fn draw(
     ids: &[usize],
     theme: &Theme,
     overlay: &[velto_protocol::PianoMark],
+    ghost_notes: &GhostNotes,
 ) {
     let selected: HashSet<_> = ids.iter().copied().collect();
     keys::draw(t, theme);
@@ -1097,6 +1124,7 @@ fn draw(
         t.p.hline(velocity.x_range(), velocity_y(t, 64), theme.grid_line(0.2));
     }
     t.ruler(theme, project, clip.start);
+    ghost_notes.paint(t, project, theme);
     // Paint behind real notes. Hit testing, marquee selection and velocity bars
     // always use the actual clip alone.
     let visible = BeatRange {

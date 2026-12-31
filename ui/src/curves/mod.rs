@@ -585,6 +585,8 @@ impl Studio {
             );
             return self.track_automation(ui, doc, &t).or(command);
         }
+        self.canvas
+            .ghost_notes_toolbar(ui, doc, &self.state, zh, hints);
         let enabled = !self.desktop.workspace.disabled.contains(&Panel::Curves);
         let show = &mut self.desktop.curves.piano;
         let rect = ui.available_rect_before_wrap();
