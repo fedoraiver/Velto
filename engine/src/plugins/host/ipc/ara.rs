@@ -1,20 +1,20 @@
 //! The source grant exists only in Start. Opaque document bytes never use
 //! the JSON frame, a component/controller reference or an editor gesture.
-use super::{
-    Binding, Call, CaptureResult, Checkpoint, Device, Duration, Gesture, LOAD, Response, SaveMode,
-    Store, Worker,
-};
+use super::{Binding, Call, CaptureResult, Gesture, Response, SaveMode};
+#[cfg(windows)]
+use super::{Checkpoint, Device, Duration, LOAD, Store, Worker};
+use crate::plugins::host::{ara::ARCHIVE_LIMIT, worker::Rack};
+#[cfg(windows)]
 use crate::{
     audio::media::ara as media,
-    plugins::host::{
-        ara::{ARCHIVE_LIMIT, Clip, Opened},
-        worker::Rack,
-    },
+    plugins::host::ara::{Clip, Opened},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::io::{self, Read};
+#[cfg(windows)]
 use std::{
-    io::{self, Read, Write},
+    io::Write,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -23,14 +23,17 @@ use std::{
 
 // Allow for serialization and two 64 MiB hashes without extending the
 // heartbeat deadline or allowing an unbounded document call.
+#[cfg(windows)]
 const SAVE: Duration = Duration::from_secs(15);
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Mode {
     Rack,
+    #[cfg(windows)]
     Ara(Box<Grant>),
 }
 
+#[cfg(windows)]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Grant {
@@ -54,6 +57,7 @@ fn read_bytes(input: &mut impl Read, size: u32) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[cfg(windows)]
 impl Mode {
     pub(super) fn write_archive(&self, output: &mut impl Write) -> io::Result<()> {
         if let Self::Ara(grant) = self
@@ -164,6 +168,7 @@ pub(super) fn read_reply(input: &mut impl Read, call: &Call, r: &mut Response) -
         return Err(invalid());
     }
     match (call, &mut r.ara) {
+        #[cfg(windows)]
         (
             Call::Start {
                 mode: Mode::Ara(_), ..
@@ -172,6 +177,7 @@ pub(super) fn read_reply(input: &mut impl Read, call: &Call, r: &mut Response) -
         ) if r.accepted && r.gesture.is_none() && r.infos.len() == 1 => {
             r.ara = None;
         }
+        #[cfg(windows)]
         (
             Call::Start {
                 mode: Mode::Ara(_), ..
@@ -226,6 +232,7 @@ pub(super) fn capture(
     }
 }
 
+#[cfg(windows)]
 impl Worker {
     pub(in super::super) fn launch_ara(
         generation: u64,
@@ -331,3 +338,11 @@ impl Worker {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_insert_handshake_refuses_document_grants() {
+    assert!(serde_json::from_str::<Mode>(r#""Rack""#).is_ok());
+    assert!(serde_json::from_str::<Mode>(r#"{"Ara":{}}"#).is_err());
+    assert!(check_call(false, false, &Call::Archive { checkpoint: false }).is_err());
+}

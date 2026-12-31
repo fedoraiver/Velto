@@ -408,6 +408,7 @@ fn transfer(
             return Err(io::Error::other("Missing fixture banner"));
         }
     }
+    #[cfg(windows)]
     let mut document = false;
     for (token, call) in incoming {
         *pending = token;
@@ -419,13 +420,19 @@ fn transfer(
             ..
         } = &call
         {
-            document = matches!(mode, ara::Mode::Ara(_));
+            #[cfg(windows)]
+            {
+                document = matches!(mode, ara::Mode::Ara(_));
+            }
+            #[cfg(target_os = "macos")]
+            let ara::Mode::Rack = mode;
             for device in devices {
                 if let Some(reference) = &device.state {
                     write_snapshot(&mut w, &reference.load(&store)?)?;
                 }
             }
             write_initial(&mut w, initial.iter().flatten())?;
+            #[cfg(windows)]
             mode.write_archive(&mut w)?;
         } else if let Call::Restore {
             after: Some(reference),
@@ -451,6 +458,7 @@ fn transfer(
         }
         if let Ok(reply) = &mut response.1 {
             ara::read_reply(&mut r, &call, reply)?;
+            #[cfg(windows)]
             if document
                 && reply.gesture.is_some()
                 && !matches!(call, Call::Archive { checkpoint: true })
@@ -1229,7 +1237,7 @@ fn serve() -> io::Result<()> {
     }
     let (mut token, start): (Token, Call) = read_frame(&mut input)?;
     let Call::Start {
-        mut mode,
+        mode,
         mut initial,
         mapping_bytes,
         rate,
@@ -1263,11 +1271,16 @@ fn serve() -> io::Result<()> {
         Ok(packet) => packet,
         Err(error) => return write_frame(&mut output, &(token, Reply::Err(error))),
     };
+    #[cfg(windows)]
+    let mut mode = mode;
+    #[cfg(target_os = "macos")]
+    let ara::Mode::Rack = mode;
     let overlap = !offline && initial.is_empty() && devices.iter().any(|d| d.state.is_some());
     let (states, binaries) = prepare_startup(
         overlap,
         || {
             let states = read_startup(&mut input, &devices, &mut initial)?;
+            #[cfg(windows)]
             mode.read_archive(&mut input)?;
             Ok(states)
         },
@@ -1277,8 +1290,12 @@ fn serve() -> io::Result<()> {
         || Ok(()),
     )?;
     let loaded: Result<_, String> = binaries.and_then(|verified| {
+        #[cfg(windows)]
         let opened = mode.open(&devices, &initial, token.generation, rate)?;
+        #[cfg(windows)]
         let requested = opened.is_some();
+        #[cfg(target_os = "macos")]
+        let requested = false;
         #[cfg(test)]
         let () = verified;
         let rack = super::worker::Rack::start(
@@ -1288,7 +1305,10 @@ fn serve() -> io::Result<()> {
             offline,
             #[cfg(not(test))]
             verified,
+            #[cfg(windows)]
             opened,
+            #[cfg(all(target_os = "macos", test))]
+            None,
         )?;
         let bound = rack.has_document();
         if requested != bound {

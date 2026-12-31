@@ -12,6 +12,9 @@ use sha2::{Digest, Sha256};
 use std::sync::{Arc, atomic::AtomicBool};
 use velto_protocol::media::{AraBinding, AraPlayback};
 
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+const UNAVAILABLE: &str = "ARA hosting is unavailable on this platform.";
+
 pub(super) const ARCHIVE_LIMIT: u32 = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +57,9 @@ pub(crate) fn device(
     binding: &AraBinding,
     state: Option<StateRef>,
 ) -> Result<Device, String> {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64", not(test))) {
+        return Err("ARA hosting is unavailable on this platform.".into());
+    }
     binding.validate()?;
     if !manager.catalog.discovered || manager.catalog.error.is_some() || manager.busy() {
         return Err("A current plugin catalog is required for ARA.".into());
@@ -222,7 +228,10 @@ impl Clip {
     }
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(test, target_os = "macos", target_arch = "aarch64")
+))]
 pub(super) struct Opened {
     pub(super) clip: Clip,
     pub(super) reader: Arc<media::Reader>,
@@ -292,7 +301,7 @@ pub(crate) fn launch(start: Start, store: Store, cancelled: &AtomicBool) -> Resu
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]
 pub(crate) fn launch(_: Start, _: Store, _: &AtomicBool) -> Result<Worker, String> {
-    Err(super::UNAVAILABLE.into())
+    Err(UNAVAILABLE.into())
 }
 
 impl Worker {
@@ -464,7 +473,7 @@ impl Worker {
         #[cfg(not(all(windows, target_arch = "x86_64")))]
         {
             let _ = checkpoint;
-            Err(super::UNAVAILABLE.into())
+            Err(UNAVAILABLE.into())
         }
     }
 
@@ -495,7 +504,7 @@ impl Worker {
         #[cfg(not(all(windows, target_arch = "x86_64")))]
         {
             let _ = (pending, commit);
-            Err(super::UNAVAILABLE.into())
+            Err(UNAVAILABLE.into())
         }
     }
 }
