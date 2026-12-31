@@ -472,17 +472,16 @@ impl Canvas {
             self.piano_hover_focus = false;
             self.hovered_panel = "arrangement";
             self.zoom_factor = t.scale * t.length as f32 / t.body.width();
-            let track = (pos.y >= t.body.top())
-                .then(|| order.track_at(t.row_at(pos.y)))
-                .flatten();
+            let track = t.lane_at(pos.y).and_then(|row| order.track_at(row));
             let clip = if let Hit::Clip(_, c, _) = displayed_hit(&t, &order, projection, pos) {
                 Some(c)
             } else {
                 None
             };
-            self.mouse = json!({"beat":t.beat(pos.x),"track":track.map(|v|&v.id),"clip":clip.map(|v|&v.id),
+            self.mouse = json!({"beat":t.beat_at(pos.x),"track":track.map(|v|&v.id),"clip":clip.map(|v|&v.id),
                 "clip_uid":clip.map(|v|&v.uid),"x":pos.x,"y":pos.y});
         }
+        let follow_up = self.tracks.take_blank_seek(&t, doc, status, self.tool);
         let mut result = self.arrangement_transport(&t, doc, status, theme);
         if let Some(command) = headers::toolbar(ui, &t, &order, theme, zh, hints) {
             result = Some(command);
@@ -520,59 +519,43 @@ impl Canvas {
             }
         } else if let Some(g) = t.gesture {
             let target = displayed_hit(&t, &order, projection, g.origin);
+            let blank = t.body.contains(g.origin) && matches!(target, Hit::Space(_) | Hit::None);
             let selecting = self.tool == Tool::Select
                 && g.drag
-                && (matches!(target, Hit::Space(_))
-                    || (matches!(target, Hit::None)
-                        && t.body.contains(g.origin)
-                        && t.row_at(g.origin.y) >= project.tracks.len())
-                    || g.modifiers.alt && matches!(target, Hit::Clip(..)));
-            if !selecting && g.origin.y >= t.body.top() {
+                && (blank || g.modifiers.alt && matches!(target, Hit::Clip(..)));
+            let click = !g.drag && g.commit && self.tool == Tool::Select;
+            let dispatch = if click {
+                click_action(&t, target, g.origin, false)
+            } else {
+                Dispatch::Unbound
+            };
+            let bound = blank && dispatch == Dispatch::Consumed;
+            if !selecting && !bound && (!matches!(target, Hit::None) || blank && click) {
                 self.clear_note_selection();
             }
-            let create = !g.drag
-                && g.commit
-                && self.tool == Tool::Select
-                && click_action(&t, target, g.origin, false) == Dispatch::Local;
             match target {
+                _ if bound => (),
                 _ if selecting => {
-                    if !g.commit {
-                        cursor::mark(ui, t.body, Kind::Select);
-                    }
-                    previewing_selection = true;
-                    let area = marquee::Marquee::drag(&t, project, doc.revision, g);
                     if g.commit {
                         self.clear_note_selection();
-                        self.marquee = area;
+                        self.marquee = marquee::Marquee::drag(&t, project, doc.revision, g);
                     } else {
-                        if let Some(m) = area {
-                            m.draw(&t, theme, true, &order);
-                        }
-                        // A selection can start below the last lane. Show the
-                        // blank part of the drag without creating a track hit.
-                        let bottom = t.y(project.tracks.len());
-                        let blank = Rect::from_two_pos(g.origin, t.body.clamp(g.point))
-                            .intersect(t.body)
-                            .intersect(Rect::everything_below(bottom));
-                        if blank.is_positive() {
-                            theme.outline(&t.p.with_clip_rect(t.body), blank, 0);
-                        }
+                        cursor::mark(ui, t.body, Kind::Select);
+                        previewing_selection = true;
+                        marquee::Marquee::preview(&t, theme, g);
                     }
                 }
-                Hit::Space(track) if g.commit && (self.tool == Tool::Draw || create) => {
+                Hit::Space(track)
+                    if g.commit && (self.tool == Tool::Draw || dispatch == Dispatch::Local) =>
+                {
                     let (start, length) = new_clip(&t, project, g.origin.x, g.point.x);
                     result = Some(
                         json!({"op":"edit_clip","revision":doc.revision,"action":"add",
                         "track":track.id,"start":start,"length":length}),
                     );
                 }
-                Hit::None
-                    if !g.drag
-                        && g.commit
-                        && t.body.contains(g.origin)
-                        && self.tool == Tool::Select =>
-                {
-                    result = self.deselect_clip(doc, status);
+                _ if blank && click => {
+                    result = self.tracks.blank_click(&t, &order, status, g.origin);
                 }
                 Hit::Header(track) | Hit::Space(track) if !g.drag && g.commit => {
                     result = Some(json!({"op":"select","track":track.id}));
@@ -591,10 +574,8 @@ impl Canvas {
                 _ => (),
             }
         }
-        if let Some(m) = &self.marquee {
-            if !previewing_selection || t.gesture.is_some_and(|g| g.commit) {
-                m.draw(&t, theme, false, &order);
-            }
+        if !previewing_selection && let Some(m) = &self.marquee {
+            m.draw(&t, theme, &order);
         }
         if let Some(pos) = t.menu {
             let target = displayed_hit(&t, &order, projection, pos);
@@ -719,7 +700,7 @@ impl Canvas {
         );
         let route = headers::finish(ui, &t, &order, theme, routes, gutter);
         order.highlight(ui, &t, theme, zh);
-        drop_request.or(route).or(seek).or(result)
+        drop_request.or(route).or(seek).or(result).or(follow_up)
     }
 }
 
@@ -796,10 +777,10 @@ fn displayed_hit<'a>(
     projection: Option<&'a clip_drag::Placement>,
     pos: Pos2,
 ) -> Hit<'a> {
-    let index = t.row_at(pos.y);
-    if !t.content().y_range().contains(pos.y)
-        || (pos.x >= t.body.left() && !t.content().x_range().contains(pos.x))
-    {
+    let Some(index) = t.lane_at(pos.y) else {
+        return Hit::None;
+    };
+    if pos.x >= t.body.left() && t.beat_at(pos.x).is_none() {
         return Hit::None;
     }
     let Some(track) = order.track_at(index) else {

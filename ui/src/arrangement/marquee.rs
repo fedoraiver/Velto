@@ -40,50 +40,60 @@ struct Group {
 }
 
 impl Marquee {
+    fn bounds(t: &Timeline, g: timeline::Gesture) -> Rect {
+        Rect::from_two_pos(g.origin, t.body.clamp(g.point)).intersect(t.body)
+    }
+
+    fn beats(t: &Timeline, bounds: Rect) -> Option<BeatRange> {
+        if bounds.right() <= t.content().left() || bounds.left() >= t.content().right() {
+            return None;
+        }
+        let range = BeatRange {
+            start: t.beat(bounds.left()),
+            end: t.beat(bounds.right()),
+        };
+        range.within(t.length).then_some(range)
+    }
+
+    pub fn preview(t: &Timeline, theme: &Theme, g: timeline::Gesture) {
+        // Paint the same continuous rectangle used for hits, including margins.
+        let bounds = Self::bounds(t, g);
+        theme.outline(&t.p.with_clip_rect(t.body), bounds, 0);
+        if let Some(range) = Self::beats(t, bounds) {
+            t.range_guides(theme, range.start, range.end);
+        }
+    }
+
     pub fn drag(
         t: &Timeline,
         project: &Project,
         revision: u64,
         g: timeline::Gesture,
     ) -> Option<Self> {
-        let point = t.body.clamp(g.point);
-        let beat = |x| t.beat(x).clamp(0., t.length);
-        let range = BeatRange {
-            start: beat(g.origin.x.min(point.x)),
-            end: beat(g.origin.x.max(point.x)),
-        };
-        if !range.within(t.length) {
-            return None;
-        }
-        let first = t.row_at(g.origin.y.min(point.y));
-        if first >= project.tracks.len() {
-            return None;
-        }
-        let last = t
-            .row_at(g.origin.y.max(point.y))
-            .min(project.tracks.len() - 1);
-        let lanes = first..=last;
+        let bounds = Self::bounds(t, g);
+        let range = Self::beats(t, bounds)?;
+        let lanes = t.lanes_in(bounds, project.tracks.len())?;
         let mut groups = Vec::new();
-        // Drag previews need only the rectangle. Enumerate notes once on release.
-        if g.commit {
-            for lane in lanes.clone() {
-                for (i, clip) in project.tracks[lane].clips.iter().enumerate() {
-                    if range.overlaps(clip.start, clip.length) {
-                        let indices = clip
-                            .notes
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(i, n)| {
-                                range.overlaps(clip.start + n.start, n.length).then_some(i)
-                            })
-                            .collect();
-                        groups.push(Group {
-                            lane,
-                            clip: i,
-                            indices,
-                        });
-                    }
+        for lane in lanes.clone() {
+            for (i, clip) in project.tracks[lane].clips.iter().enumerate() {
+                if !range.overlaps(clip.start, clip.length)
+                    || !bounds.intersects(clip_rect(t, t.y(lane), clip.start, clip.length))
+                {
+                    continue;
                 }
+                let indices = clip
+                    .notes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, n)| {
+                        range.overlaps(clip.start + n.start, n.length).then_some(i)
+                    })
+                    .collect();
+                groups.push(Group {
+                    lane,
+                    clip: i,
+                    indices,
+                });
             }
         }
         Some(Self {
@@ -94,7 +104,7 @@ impl Marquee {
         })
     }
 
-    pub fn draw(&self, t: &Timeline, theme: &Theme, preview: bool, order: &reorder::Rows<'_>) {
+    pub fn draw(&self, t: &Timeline, theme: &Theme, order: &reorder::Rows<'_>) {
         let p = t.p.with_clip_rect(t.body);
         // A preview can separate selected tracks. Keep the stored selection
         // in project order and outline each contiguous run of visible rows.
@@ -112,9 +122,6 @@ impl Marquee {
                 pos2(t.x(self.range.end), end),
             );
             theme.outline(&p, rect, 0);
-        }
-        if preview {
-            t.range_guides(theme, self.range.start, self.range.end);
         }
     }
 

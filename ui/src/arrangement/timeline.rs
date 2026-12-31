@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use velto_protocol::time_snap::{SnapMode, TimeSnap};
 use velto_protocol::{BeatRange, Document, Status};
 
+mod blank;
 mod scrub;
 #[cfg(test)]
 mod zoom_tests;
@@ -28,6 +29,7 @@ pub(super) struct View {
     menu: Option<(Pos2, u64)>,
     pending_seek: Option<PendingSeek>,
     scrub: Option<scrub::Drag>,
+    blank_seek: Option<blank::Seek>,
 }
 
 pub(super) struct Geometry {
@@ -216,24 +218,25 @@ impl View {
             origin,
             body.min + vec2((x.total - x.offset) * scale, (rows as f32 - y.offset) * row),
         ));
-        // Captured drags can leave the data. New clicks cannot turn margins
-        // into the first beat or row. A marquee may still start below tracks.
-        let accepts = |pos: Pos2, marquee: bool| {
+        // A primary press can start a box anywhere in the Arrangement body.
+        // Editing and secondary gestures still require their real target.
+        let accepts = |pos: Pos2, include_blank: bool| {
+            if include_blank && !keep_center && body.contains(pos) {
+                return true;
+            }
             if !view.contains(pos) || (pos.x >= body.left() && !content.x_range().contains(pos.x)) {
                 return false;
             }
             if pos.y < body.top() || (footer.is_positive() && footer.contains(pos)) {
                 return true;
             }
-            pos.y < body.bottom()
-                && (content.y_range().contains(pos.y)
-                    || (marquee && !keep_center && pos.y >= content.bottom()))
+            pos.y < body.bottom() && content.y_range().contains(pos.y)
         };
         if navigating {
             self.cancel_row_input();
             response.flags = egui::response::Flags::empty();
         }
-        let hover = response.hover_pos().filter(|&p| accepts(p, false));
+        let hover = response.hover_pos().filter(|&p| accepts(p, true));
         let (modifiers, point, pressed, cancel) = ui.input(|i| {
             (
                 i.modifiers,
@@ -294,7 +297,7 @@ impl View {
         let gesture = self.press.and_then(|(origin, rev)| {
             let drag = response.dragged_by(PointerButton::Primary)
                 || response.drag_stopped_by(PointerButton::Primary);
-            if rev != revision || !(response.clicked() || drag) || !accepts(origin, drag) {
+            if rev != revision || !(response.clicked() || drag) || !accepts(origin, true) {
                 return None;
             }
             Some(Gesture {
