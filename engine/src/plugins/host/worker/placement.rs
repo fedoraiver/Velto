@@ -387,9 +387,10 @@ impl Popup {
     }
 
     fn suspend(&mut self, instance: &Instance) -> bool {
-        if let Some(c) = &mut self.capture {
+        surface::suspend_capture(&mut self.capture, &mut self.handoff, |c| {
             c.pause();
-        }
+            (c.key, c.channel.closed())
+        });
         let window = self.frame;
         cancel_input(
             || frame(instance) == Some(window),
@@ -438,15 +439,7 @@ impl Popup {
             .select(Instant::now(), key, size_matches, current)
         {
             Binding::Restore => return false,
-            Binding::Wait => {
-                if !self.suspend(instance) {
-                    return false;
-                }
-                if current.is_some_and(|(_, closed)| closed) {
-                    self.capture = None;
-                }
-                return true;
-            }
+            Binding::Wait => return self.suspend(instance),
             Binding::Start => {
                 if !self.suspend(instance) {
                     return false;

@@ -1,5 +1,5 @@
 //! Placement policy, shared with the silent worker tests. No Win32 calls.
-use velto_protocol::editor_surface::{EditorSurface, ScaleStatus};
+use velto_protocol::editor_surface::{EditorStream, EditorSurface, ScaleStatus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     WINDOWINFO, WS_CLIPCHILDREN, WS_DISABLED, WS_MAXIMIZE, WS_MINIMIZE, WS_OVERLAPPEDWINDOW,
     WS_POPUP, WS_VISIBLE,
@@ -60,6 +60,19 @@ pub(super) fn plan(surface: EditorSurface, same_frame: bool, owner: Option<&WIND
             width,
             height,
         }
+    }
+}
+
+/// A temporary hide can resume the same stream. Once the desktop has
+/// closed it, remember the spent key without pinning the worker's mapping.
+pub(super) fn suspend_capture<C>(
+    capture: &mut Option<C>,
+    handoff: &mut capture_policy::Handoff,
+    pause: impl FnOnce(&mut C) -> (EditorStream, bool),
+) {
+    if let Some((key, true)) = capture.as_mut().map(pause) {
+        handoff.missing(key);
+        *capture = None;
     }
 }
 
@@ -274,10 +287,55 @@ mod tests {
 
     #[test]
     fn texture_retiring_sessions_hold_a_bounded_per_worker_budget() {
-        let mut permits: Vec<_> = (0..32).map(|_| CapturePermit::acquire().unwrap()).collect();
-        assert!(CapturePermit::acquire().is_none());
-        permits.pop();
-        assert!(CapturePermit::acquire().is_some());
+        for _ in 0..64 {
+            let mut permits: Vec<_> = (0..32).map(|_| CapturePermit::acquire().unwrap()).collect();
+            assert!(CapturePermit::acquire().is_none());
+            permits.pop();
+            permits.push(CapturePermit::acquire().unwrap());
+            assert!(CapturePermit::acquire().is_none());
+        }
+    }
+
+    #[test]
+    fn texture_lifetime_hidden_stream_releases_only_closed_mappings() {
+        use super::capture_policy::{Binding, Handoff};
+        use std::{cell::Cell, rc::Rc, time::Instant};
+
+        let now = Instant::now();
+        let mut handoff = Handoff::default();
+        let pause = |(key, closed): &mut (EditorStream, Rc<Cell<bool>>)| (*key, closed.get());
+        for id in 1..=64 {
+            let key = EditorStream {
+                nonce: [id; 16],
+                width: 800,
+                height: 600,
+            };
+            assert_eq!(handoff.select(now, key, true, None), Binding::Start);
+            let channel = Rc::new(Cell::new(false));
+            let mapping = Rc::downgrade(&channel);
+            let mut capture = Some((key, channel.clone()));
+            handoff.ready();
+
+            // Minimize with the original desktop channel still open.
+            handoff.hide();
+            suspend_capture(&mut capture, &mut handoff, pause);
+            assert_eq!(mapping.strong_count(), 2);
+            let current = capture.as_mut().map(pause);
+            assert_eq!(handoff.select(now, key, true, current), Binding::Use);
+
+            // The writer might exit before the next hidden refresh or
+            // still be finishing a readback when the popup lets go.
+            channel.set(true);
+            let writer = (id % 2 == 0).then_some(channel);
+            handoff.hide();
+            suspend_capture(&mut capture, &mut handoff, pause);
+            assert!(capture.is_none());
+            suspend_capture(&mut capture, &mut handoff, |_| panic!("Already retired"));
+            assert_eq!(mapping.strong_count(), usize::from(writer.is_some()));
+            drop(writer);
+            assert!(mapping.upgrade().is_none());
+            assert_eq!(handoff.select(now, key, true, None), Binding::Wait);
+        }
     }
 
     fn studio_window() -> WINDOWINFO {

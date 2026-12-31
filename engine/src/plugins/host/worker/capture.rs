@@ -114,6 +114,9 @@ impl Capture {
                 if !matches!(result, Ok(Some(()))) {
                     task.failed.store(true, Release);
                 }
+                // The thread can own the last view of a retired mailbox.
+                // Keep its permit through unmapping and handle closure.
+                drop(writer);
             })
             .map_err(|_| StartError::Spawn)?;
         Ok(Self {
