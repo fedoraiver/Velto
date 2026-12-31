@@ -74,7 +74,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
     }
 }
 
-#[cfg(windows)]
+// Snapshot tag components must be portable even when Git runs on another OS.
 pub(super) fn windows_alias(name: &std::ffi::OsStr) -> bool {
     let name = name.to_string_lossy();
     let stem = name

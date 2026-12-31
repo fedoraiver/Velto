@@ -21,11 +21,14 @@ tempfile = "3"
 midly = { version = "0.5.3", default-features = false, features = ["std","strict"] }
 sha2 = "0.10"
 wasmi = { version = "=2.0.6", default-features = false, features = ["std", "validate", "portable-dispatch"] }
-midir = { version = "0.11.2", features = ["winrt"] }
+midir = "0.11.2"
 rand = "0.9"
 roxmltree = "0.21"
 svgtypes = "0.16"
 png = "0.18"
+
+[target.'cfg(windows)'.dependencies]
+midir = { version = "0.11.2", features = ["winrt"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }

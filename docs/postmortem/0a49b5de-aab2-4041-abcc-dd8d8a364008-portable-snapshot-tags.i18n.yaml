@@ -1,0 +1,9 @@
+/snapshot-tag-validation-broke-non-windows-engine-builds:
+  en: d63a856f422f6cd6
+  zh: 39598f38b7bdc1c8
+/snapshot-tag-validation-broke-non-windows-engine-builds/symptom-and-cause:
+  en: ce8efcc49881a043
+  zh: b52bdb1c5bb15723
+/snapshot-tag-validation-broke-non-windows-engine-builds/fix-and-verification:
+  en: 85ee49a289f5b93e
+  zh: 4c00adc8f34868cb

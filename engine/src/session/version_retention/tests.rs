@@ -56,6 +56,22 @@ fn has_object(repo: &Path, id: &str) -> bool {
 }
 
 #[test]
+fn snapshot_tags_reject_windows_aliases_before_accessing_git() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("absent.git");
+    for name in ["release/Con.txt", "aux/v1", "mix/lPt²", "take./v2"] {
+        for commit in [None, Some("0123456789abcdef0123456789abcdef01234567")] {
+            assert_eq!(
+                tag(&repo, name, commit).unwrap_err(),
+                "Expected a short Git tag name.",
+                "{name}"
+            );
+        }
+    }
+    assert!(!repo.exists());
+}
+
+#[test]
 fn tag_validates_names_exact_commits_and_head_without_overwriting() {
     let (_temp, repo, ids) = fixture(1);
     let id = &ids[1];
