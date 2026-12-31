@@ -15,9 +15,13 @@ fn key(key: Key, pressed: bool) -> Event {
 }
 
 fn send(s: &mut Studio, doc: &Document, mut events: Vec<Event>) -> Option<Value> {
+    events.insert(0, Event::ModifiersChanged(Modifiers::CTRL));
+    dispatch(s, doc, events)
+}
+
+fn dispatch(s: &mut Studio, doc: &Document, events: Vec<Event>) -> Option<Value> {
     let ctx = Context::default();
     let mut request = None;
-    events.insert(0, Event::ModifiersChanged(Modifiers::CTRL));
     let mut output = ctx.run_ui(
         RawInput {
             events,
@@ -35,6 +39,80 @@ fn send(s: &mut Studio, doc: &Document, mut events: Vec<Event>) -> Option<Value>
     output.textures_delta.clear();
     assert!(output.platform_output.commands.is_empty());
     request
+}
+
+#[test]
+fn macos_command_paste_recovers_only_a_local_missing_press() {
+    let (doc, state) = document();
+    let mut studio = Studio {
+        state,
+        ..Default::default()
+    };
+    studio.state.beat = 5.25;
+    studio.canvas.select_all(&doc, &studio.state);
+    let cmd = Modifiers::MAC_CMD | Modifiers::COMMAND;
+    let native = |key, pressed| Event::Key {
+        key,
+        physical_key: Some(key),
+        modifiers: cmd,
+        pressed,
+        repeat: false,
+    };
+    let send = |s: &mut Studio, mut events: Vec<Event>| {
+        events.insert(0, Event::ModifiersChanged(cmd));
+        dispatch(s, &doc, events)
+    };
+    let release = || native(Key::V, false);
+    let data = json!({"version":1,"notes":[{"offset":0.0,"length":1.0,"midi":66,"velocity":94}]});
+    let copy = send(&mut studio, vec![Event::Copy]).unwrap();
+    assert_eq!(copy["id"], "note.copy");
+    assert_eq!(
+        studio.receive_notes(&json!({"ok":true,"result":{"clipboard":data}})),
+        Some(1)
+    );
+    studio.canvas.deselect("piano");
+    let expected = json!({"op":"execute_action","origin":"gui","id":"note.paste",
+        "revision":doc.revision,"selection":{"track":"keys","clip":"test-clip"},
+        "arguments":{"beat":5.25,"clipboard":data}});
+
+    // A modifier snapshot alone may come from a different focused window.
+    assert_eq!(send(&mut studio, vec![release()]), None);
+    for side in [Key::SuperLeft, Key::SuperRight] {
+        assert_eq!(send(&mut studio, vec![native(side, true)]), None);
+        assert_eq!(send(&mut studio, vec![release()]).unwrap(), expected);
+        let text = Event::Paste("untrusted native text".into());
+        assert_eq!(send(&mut studio, vec![text]).unwrap(), expected);
+        assert_eq!(send(&mut studio, vec![release()]), None);
+        assert_eq!(send(&mut studio, vec![native(side, false)]), None);
+        assert_eq!(send(&mut studio, vec![release()]), None);
+    }
+    let down = || native(Key::SuperLeft, true);
+    assert_eq!(send(&mut studio, vec![down()]), None);
+    assert_eq!(send(&mut studio, vec![Event::WindowFocused(false)]), None);
+    assert_eq!(send(&mut studio, vec![release()]), None);
+
+    let row = studio
+        .desktop
+        .keys
+        .iter_mut()
+        .find(|b| b.command == "note.paste")
+        .unwrap();
+    row.key = "ctrl+k ctrl+v".into();
+    studio.desktop = Desktop::load(json!(studio.desktop)).unwrap();
+    assert_eq!(send(&mut studio, vec![down(), release()]), None);
+    assert_eq!(
+        send(
+            &mut studio,
+            vec![native(Key::K, true), native(Key::K, false)]
+        ),
+        None
+    );
+    assert_eq!(send(&mut studio, vec![release()]).unwrap(), expected);
+    assert_eq!(studio.extensions.hints.action(PasteNotes), "ctrl+k ctrl+v");
+    studio.desktop.keys.clear();
+    studio.desktop = Desktop::load(json!(studio.desktop)).unwrap();
+    assert_eq!(send(&mut studio, vec![down(), release()]), None);
+    assert!(studio.extensions.hints.action(PasteNotes).is_empty());
 }
 
 #[test]
