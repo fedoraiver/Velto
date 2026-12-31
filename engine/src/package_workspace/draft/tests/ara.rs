@@ -59,6 +59,62 @@ fn verify(project: &Path, first: &str, second: &str) {
 }
 
 #[test]
+fn ara_archive_aborted_capture_retires_only_its_own_unclaimed_object() {
+    let (_dir, shared) = fixture("copy", true);
+    let draft = shared.fork_draft(true).unwrap();
+    let before = text(&draft);
+    let pending = ara_archive::stage(draft.project(), FIRST).unwrap();
+    let digest = pending.digest().to_owned();
+    assert_eq!(ara_archive::load(draft.project(), &digest).unwrap(), FIRST);
+    drop(pending);
+    assert!(ara_archive::load(draft.project(), &digest).is_err());
+    assert!(draft.draft_entries().unwrap().is_empty());
+
+    // The resource preimages have been published but the text rename failed.
+    let pending = ara_archive::stage(draft.project(), FIRST).unwrap();
+    let proposed = bound(&before, pending.digest());
+    let (next, states) = format::parse_with_states(&proposed).unwrap();
+    pool(draft.project(), &before)
+        .preserve(
+            draft.project(),
+            &format::parse(&before).unwrap(),
+            Some((&next, &proposed, &states)),
+            None,
+            || Ok(()),
+        )
+        .unwrap();
+    drop(pending);
+    drop(ara_archive::stage(draft.project(), FIRST).unwrap());
+    assert_eq!(text(&draft), before);
+    assert_eq!(ara_archive::load(draft.project(), &digest).unwrap(), FIRST);
+    draft.draft_entries().unwrap();
+
+    // Even identical replacement bytes do not prove this transaction owns the file.
+    let next = ara_archive::stage(draft.project(), SECOND).unwrap();
+    let path = draft
+        .root
+        .join(format!(".velto-resources/{}.blob", next.digest()));
+    let held = draft.root.join("held");
+    fs::rename(&path, &held).unwrap();
+    fs::write(&path, SECOND).unwrap();
+    drop(next);
+    assert_eq!(fs::read(path).unwrap(), SECOND);
+    assert_eq!(fs::read(held).unwrap(), SECOND);
+    assert!(!shared.dirty());
+
+    // An external revision or unreadable source makes ownership uncertain.
+    for changed in [before.replace("Test", "Changed"), "invalid".into()] {
+        let other = shared.fork_draft(false).unwrap();
+        let pending = ara_archive::stage(other.project(), FIRST).unwrap();
+        drop(ara_archive::stage(other.project(), FIRST).unwrap());
+        assert_eq!(ara_archive::load(other.project(), &digest).unwrap(), FIRST);
+        fs::write(other.project(), changed).unwrap();
+        drop(pending);
+        assert_eq!(ara_archive::load(other.project(), &digest).unwrap(), FIRST);
+    }
+}
+
+#[test]
 fn ara_archive_direct_save_verifies_live_bytes_even_before_the_first_pool_entry() {
     let (_dir, mut shared) = fixture("copy", true);
     let original = fs::read(&shared.package).unwrap();

@@ -101,7 +101,7 @@ pub(super) fn directory(path: &Path) -> io::Result<File> {
     open(path, true, false)
 }
 
-pub(super) fn verify_directory(path: &Path, pinned: &File) -> io::Result<()> {
+pub(crate) fn verify_directory(path: &Path, pinned: &File) -> io::Result<()> {
     if identity(&directory(path)?)? != identity(pinned)? {
         return Err(unsafe_path());
     }

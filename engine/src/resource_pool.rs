@@ -534,7 +534,7 @@ impl<'a> Pool<'a> {
                 if let Content::AraArchive { archive } = &def.content
                     && !new.contains_key(id)
                 {
-                    ara_archive::load(path, archive.data.digest()).map_err(invalid)?;
+                    ara_archive::verify(path, &archive.data)?;
                 }
             }
         }
@@ -800,14 +800,13 @@ pub(crate) fn manifest_digest(
     // Backups store anchored references even for a movable source folder.
     archive.anchor_media(path)?;
     if verify_blobs {
-        for key in ara_archive::references(path, project)? {
-            archive.store.read(&key)?;
-        }
+        let live = ara_archive::references(path, project)?;
         let keys: BTreeSet<_> = archive
             .entries
             .values()
             .flat_map(|entry| &entry.versions)
             .flat_map(Content::dependencies)
+            .chain(&live)
             .collect();
         for key in keys {
             archive.store.read(key)?;

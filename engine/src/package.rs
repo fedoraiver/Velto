@@ -44,14 +44,15 @@ pub(crate) fn resource_directory(project: &Path, create: bool) -> io::Result<fs:
     files::directory(store.directory(create)?)
 }
 
-/// A captured version joins the retained set even after the user undoes it.
-/// Check the combined quota before publishing a new object in a live checkout.
-pub(crate) fn check_archive_capacity(
+/// Return the exact preimage only for an unreferenced object that fits the
+/// checkout. Once either the text or the retained index claims it, keep it.
+pub(crate) fn archive_preimage(
     path: &Path,
     incoming: &crate::plugin_state::resources::Resource,
-) -> io::Result<()> {
+) -> io::Result<Option<[u8; 32]>> {
     if !crate::package_workspace::internal(path) {
-        return Ok(());
+        // Multiple loose snapshots can share a resource directory.
+        return Ok(None);
     }
     let source = inventory::read(path, inventory::MAX_PROJECT)?;
     let text = std::str::from_utf8(&source).map_err(|_| invalid("Invalid UTF-8 project."))?;
@@ -59,6 +60,12 @@ pub(crate) fn check_archive_capacity(
     let (project, states) = crate::format::parse_with_states(text).map_err(invalid)?;
     let pool = crate::resource_pool::Pool::open(path, &project, text, &states)?;
     let mut blobs = pool.stored_blobs();
+    if let Some(known) = blobs.iter().find(|key| key.digest() == incoming.digest()) {
+        if *known != incoming {
+            return Err(invalid("Conflicting lengths for one package resource."));
+        }
+        return Ok(None);
+    }
     blobs.insert(incoming);
     if blobs.len() >= MAX_FILES || blobs.iter().map(|key| key.len() as u64).sum::<u64>() > MAX_BLOBS
     {
@@ -66,7 +73,11 @@ pub(crate) fn check_archive_capacity(
             "The ARA capture would exceed the package resource quota.",
         ));
     }
-    Ok(())
+    let mut preimage = Sha256::new_with_prefix(Sha256::digest(&source));
+    if let Some(stamp) = pool.manifest_stamp() {
+        preimage.update(stamp);
+    }
+    Ok(Some(preimage.finalize().into()))
 }
 
 /// Reserved layout for generated copies. The spelling alone grants no read access.

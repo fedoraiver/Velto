@@ -3,16 +3,17 @@
 use crate::{
     model::{Project, media::AraBinding},
     package, package_workspace,
-    plugin_state::resources::{Resource, Store},
+    plugin_state::resources::Resource,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::File,
-    io::{self, Read},
+    fs::{self, File},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
+use tempfile::NamedTempFile;
 
 #[cfg(test)]
 mod tests;
@@ -50,24 +51,125 @@ fn open(project: &Path, path: &Path) -> io::Result<(File, u64)> {
     Ok((file, size))
 }
 
-pub(crate) fn store(project: &Path, bytes: &[u8]) -> Result<String, String> {
-    let write = || -> io::Result<String> {
+struct Created {
+    project: PathBuf,
+    preimage: [u8; 32],
+    path: PathBuf,
+    directory: File,
+    receipt: package_workspace::MemberVersion,
+}
+
+#[must_use]
+pub(crate) struct Pending {
+    key: Resource,
+    created: Option<Created>,
+}
+
+impl Pending {
+    pub(crate) fn digest(&self) -> &str {
+        self.key.digest()
+    }
+
+    pub(crate) fn commit(mut self) {
+        self.created = None;
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        let Some(created) = &self.created else {
+            return;
+        };
+        // A failed text replacement may have already retained both versions.
+        // Remove only our own unpublished file, never a replacement or an
+        // object now referenced by the project, another stream or its history.
+        if package::archive_preimage(&created.project, &self.key)
+            .ok()
+            .flatten()
+            == Some(created.preimage)
+            && package_workspace::verify_directory(
+                created.path.parent().unwrap(),
+                &created.directory,
+            )
+            .is_ok()
+            && created
+                .path
+                .symlink_metadata()
+                .is_ok_and(|m| m.len() == self.key.len() as u64)
+            && created.receipt.verify(&created.path).is_ok()
+        {
+            let _ = fs::remove_file(&created.path);
+        }
+    }
+}
+
+/// Hold the receipt across the session's revision-checked text transaction.
+pub(crate) fn stage(project: &Path, bytes: &[u8]) -> Result<Pending, String> {
+    let write = || -> io::Result<Pending> {
         if !(1..=LIMIT).contains(&(bytes.len() as u64)) {
             return Err(invalid());
         }
         let key = Resource::of(bytes).map_err(|_| invalid())?;
-        let digest = key.digest();
-        package::check_archive_capacity(project, &key)?;
-        let _directory = package::resource_directory(project, true)?;
-        let path = project.with_file_name(member(digest)?);
-        if path.try_exists()? {
-            package_workspace::regular_member(&path)?;
+        let preimage = package::archive_preimage(project, &key)?;
+        let directory = package::resource_directory(project, true)?;
+        let path = project.with_file_name(member(key.digest())?);
+        let parent = path.parent().ok_or_else(invalid)?;
+        let mut created = None;
+        if let Err(e) = path.symlink_metadata() {
+            if e.kind() != io::ErrorKind::NotFound {
+                return Err(e);
+            }
+            let mut temp = NamedTempFile::new_in(parent)?;
+            temp.write_all(bytes)?;
+            temp.as_file().sync_all()?;
+            package_workspace::verify_directory(parent, &directory)?;
+            match temp.persist_noclobber(&path) {
+                Ok(file) => {
+                    if let Some(preimage) = preimage {
+                        let receipt = package_workspace::MemberVersion::published(
+                            file,
+                            Sha256::digest(bytes).into(),
+                        )?;
+                        created = Some(Created {
+                            project: project.to_owned(),
+                            preimage,
+                            path,
+                            directory,
+                            receipt,
+                        });
+                    }
+                }
+                Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.error),
+            }
         }
-        let store = Store::beside(project);
-        store.prepare(&key, bytes)?.publish()?;
-        Ok(digest.to_owned())
+        let pending = Pending { key, created };
+        verify(project, &pending.key)?;
+        Ok(pending)
     };
     write().map_err(|e| format!("Could not store the ARA document archive. {e}"))
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn store(project: &Path, bytes: &[u8]) -> Result<String, String> {
+    let pending = stage(project, bytes)?;
+    let digest = pending.digest().to_owned();
+    pending.commit();
+    Ok(digest)
+}
+
+/// Verification during capture and history transitions needs no second
+/// in-memory copy of a potentially 64 MiB document.
+pub(crate) fn verify(project: &Path, key: &Resource) -> io::Result<()> {
+    let (file, size) = open(project, &member(key.digest())?)?;
+    let mut hash = Sha256::new();
+    if size != key.len() as u64
+        || io::copy(&mut file.take(size + 1), &mut hash)? != size
+        || format!("{:x}", hash.finalize()) != key.digest()
+    {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 pub(crate) fn load(project: &Path, digest: &str) -> Result<Vec<u8>, String> {

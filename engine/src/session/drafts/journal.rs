@@ -145,6 +145,7 @@ impl Session {
             pool.check_archive_history(destination.project.as_ref().ok_or_else(conflict)?)
                 .map_err(io_error)?;
         }
+        drop(pool);
         self.doc.revision = self
             .doc
             .revision
@@ -241,6 +242,7 @@ impl Session {
             pool.check_archive_history(destination.project.as_ref().ok_or_else(conflict)?)
                 .map_err(io_error)?;
         }
+        drop(pool);
         self.switch_checkout(checkout, next, base, saved.dirty || data.isolated)?;
         self.drafts.isolated = data.isolated || (!data.entries.is_empty() && !same_resources);
         self.drafts.retained = Some(self.doc.revision);
