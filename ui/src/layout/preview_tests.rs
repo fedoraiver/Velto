@@ -249,6 +249,53 @@ fn studio() -> Dock {
 }
 
 #[test]
+fn dock_reuses_tab_storage_but_refreshes_hit_rectangles() {
+    let mut dock = studio();
+    let storage = |dock: &Dock| {
+        let state = &dock.interaction;
+        (
+            state.zones.as_ptr(),
+            state.tab_items.as_ptr(),
+            state
+                .zones
+                .iter()
+                .map(|z| z.tabs.as_ptr())
+                .collect::<Vec<_>>(),
+        )
+    };
+    let initial = storage(&dock);
+    let mut replacements = 0;
+    let before = dock.tab(Piano);
+    let right = dock.body(Piano).right();
+    for _ in 0..8 {
+        dock.frame(vec![]);
+        replacements += usize::from(storage(&dock) != initial);
+        assert!(dock.interaction.tab_items.is_empty());
+        assert_eq!(dock.tab(Piano), before);
+    }
+    assert_eq!(replacements, 0);
+    assert!(dock.interaction.tab_items.capacity() >= dock.order(Piano).len());
+
+    dock.theme.base.padding += 3.;
+    dock.work.max.x -= 80.;
+    dock.frame(vec![]);
+    assert_eq!(storage(&dock), initial);
+    assert!(dock.tab(Piano).width() > before.width());
+    assert_eq!(dock.body(Piano).right(), right - 80.);
+    assert_eq!(dock.group(Piano).body, dock.body(Piano));
+
+    dock.workspace.apply(Op::Maximize(Piano));
+    dock.frame(vec![]);
+    assert_eq!(dock.interaction.zones.len(), 1);
+    assert_eq!(
+        dock.order(Piano),
+        [Piano, Mixer, Steps, Source, Api, Curves]
+    );
+    assert_eq!(dock.group(Piano).header.left(), dock.work.left());
+    assert_eq!(dock.commits, 0);
+}
+
+#[test]
 fn reordering_tabs_makes_room_and_commits_once() {
     let mut dock = studio();
     let original = dock.workspace.clone();

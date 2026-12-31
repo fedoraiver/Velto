@@ -299,21 +299,34 @@ impl Node {
                 if !slim {
                     bar.add_space(9.);
                 }
-                let mut tab_rects = Vec::with_capacity(tabs.len());
+                // prepare() has finished reading the previous pass. Reuse storage by
+                // draw order only, rebuilding all hit rectangles from this pass.
+                let index = state.jobs.len();
+                if index == state.zones.len() {
+                    state.zones.push(DropZone {
+                        header,
+                        strip: header,
+                        body,
+                        tabs: Vec::new(),
+                    });
+                }
+                let zone = &mut state.zones[index];
+                zone.header = header;
+                zone.body = body;
+                zone.tabs.clear();
+                zone.tabs.reserve(tabs.len());
                 let mut tab_strip = |ui: &mut Ui, width: f32| {
                     let gap = ui.spacing().item_spacing.x;
-                    let items: Vec<_> = tabs
-                        .iter()
-                        .map(|&p| {
-                            let text = p.title(zh, state.library);
-                            let size = if slim {
-                                header.size()
-                            } else {
-                                Control::new(t, &text).size(ui)
-                            };
-                            (p, text, size)
-                        })
-                        .collect();
+                    let items = &mut *state.tab_items;
+                    items.extend(tabs.iter().map(|&p| {
+                        let text = p.title(zh, state.library);
+                        let size = if slim {
+                            header.size()
+                        } else {
+                            Control::new(t, &text).size(ui)
+                        };
+                        (p, text, size)
+                    }));
                     // Keep natural widths when they fit. Very crowded groups still scroll.
                     let needed = items.iter().map(|(_, _, size)| size.x + gap).sum::<f32>() - gap;
                     let max_width = if needed > width {
@@ -322,7 +335,7 @@ impl Node {
                     } else {
                         f32::INFINITY
                     };
-                    for (p, text, mut size) in items {
+                    for (p, text, mut size) in items.drain(..) {
                         let control = Control::new(t, &text).tab(p == *active);
                         let r = if slim {
                             widgets::hint(
@@ -337,7 +350,7 @@ impl Node {
                             let rect = state.motion.map_or(rect, |m| m.tab(p, header, rect));
                             control.at(ui, tab_id(p), rect)
                         };
-                        tab_rects.push((p, r.rect));
+                        zone.tabs.push((p, r.rect));
                         if r.clicked() {
                             *active = p;
                         }
@@ -353,10 +366,8 @@ impl Node {
                     tab_strip(&mut bar, header.width());
                     header
                 } else {
-                    let hide_label = tr(zh, "Hide");
-                    let detach_label = tr(zh, "Detach");
-                    let close = Control::new(t, &hide_label).icon(Icon::Close).quiet();
-                    let detach = Control::new(t, &detach_label).icon(Icon::Detach).quiet();
+                    let close = Control::new(t, "").icon(Icon::Close).quiet();
+                    let detach = Control::new(t, "").icon(Icon::Detach).quiet();
                     let width =
                         (bar.available_width() - close.size(&bar).x - detach.size(&bar).x - 3.)
                             .max(1.);
@@ -373,22 +384,20 @@ impl Node {
                         })
                         .inner;
                     bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::hint(ui.add(close), tr(zh, "Hide")).clicked() {
+                        let hide_label = tr(zh, "Hide");
+                        if widgets::hint(ui.add(close.name(&hide_label)), hide_label).clicked() {
                             state.op = Some(Op::Hide(*active));
                         }
-                        if widgets::hint(ui.add(detach), tr(zh, "Detach")).clicked() {
+                        let detach_label = tr(zh, "Detach");
+                        if widgets::hint(ui.add(detach.name(&detach_label)), detach_label).clicked()
+                        {
                             state.op = Some(Op::Detach(*active));
                         }
                     });
                     strip
                 };
+                zone.strip = strip;
                 state.jobs.push((*active, body));
-                state.zones.push(DropZone {
-                    header,
-                    strip,
-                    body,
-                    tabs: tab_rects,
-                });
             }
         }
     }
@@ -489,7 +498,8 @@ struct Render<'a> {
     motion: Option<&'a Motion>,
     zh: bool,
     jobs: Vec<(Panel, Rect)>,
-    zones: Vec<DropZone>,
+    zones: &'a mut Vec<DropZone>,
+    tab_items: &'a mut Vec<(Panel, String, Vec2)>,
     op: Option<Op>,
     tab: Option<(Panel, Response)>,
 }
@@ -497,6 +507,7 @@ struct Render<'a> {
 pub struct Interaction {
     pub drag: Option<Panel>,
     zones: Vec<DropZone>,
+    tab_items: Vec<(Panel, String, Vec2)>,
     pub op: Option<Op>,
     pub tab: Option<(Panel, Response)>,
     preview: Option<Preview>,
@@ -750,13 +761,15 @@ impl Workspace {
             // Moving groups leave gaps where the dividers will settle.
             ui.painter().rect_filled(rect, 0, theme.line);
         }
+        let previewing = state.previewing();
         let mut render = Render {
             library,
             theme,
             motion: state.motion.as_ref(),
             zh,
-            jobs: vec![],
-            zones: vec![],
+            jobs: Vec::with_capacity(state.zones.len()),
+            zones: &mut state.zones,
+            tab_items: &mut state.tab_items,
             op: None,
             tab: None,
         };
@@ -778,13 +791,13 @@ impl Workspace {
                 theme.muted,
             );
         }
+        render.zones.truncate(render.jobs.len());
         if let Some(op) = render.op
-            && !state.previewing()
+            && !previewing
         {
             state.op = Some(op);
         }
         state.tab = render.tab;
-        state.zones = render.zones;
         render.jobs
     }
 }
