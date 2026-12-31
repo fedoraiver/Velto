@@ -32,15 +32,30 @@ impl Session {
     }
 }
 
-fn fixture() -> Value {
-    json!({"revision":8,"available":true,"hosts":[{"generation":3,"instances":[{
-        "instance":"fx","format":"vst3","editor_supported":true,"class_id":"demo","module_id":"module","fingerprint":"hash","editor_open":false
-    }]}]})
+fn fixture() -> EditorView<'static> {
+    EditorView {
+        generation: 3,
+        instance: "fx",
+        format: PluginFormat::Vst3,
+        class_id: "demo",
+        module_id: "module",
+        fingerprint: "hash",
+        supported: true,
+        open: false,
+        focused: false,
+        text_input: false,
+        metrics: None,
+        placement_pending: false,
+        placement_error: None,
+        can_auto_save: false,
+        auto_save: false,
+        auto_save_error: None,
+    }
 }
 
 #[test]
 fn native_callback_expired_editor_decisions_cannot_rearm_shortcuts_or_saving() {
-    let (target, _) = target(&fixture(), "fx", 3).unwrap();
+    let target = view(fixture(), 8).unwrap();
     for epoch in [None, Some(8)] {
         let mut editors = Editors::default();
         for (action, grant) in [
@@ -85,10 +100,9 @@ fn wait(editors: &mut Editors) -> Option<(Target, Grant)> {
 
 #[test]
 fn clap_editor_requires_capability_and_exact_case_sensitive_identity() {
-    let mut list = fixture();
-    let row = &mut list["hosts"][0]["instances"][0];
-    row["format"] = json!("clap");
-    row["class_id"] = json!("org.example.Fx");
+    let mut row = fixture();
+    row.format = PluginFormat::Clap;
+    row.class_id = "org.example.Fx";
     let device = crate::model::plugins::PluginDevice {
         format: PluginFormat::Clap,
         instance_id: "fx".into(),
@@ -96,27 +110,25 @@ fn clap_editor_requires_capability_and_exact_case_sensitive_identity() {
         fingerprint: Some("hash".into()),
         bypassed: false,
     };
-    let identity = view(row, 8, 3).unwrap().0;
+    let identity = view(row, 8).unwrap();
     assert!(identity.matches(&device));
-    row["class_id"] = json!("org.example.fx");
-    assert!(!view(row, 8, 3).unwrap().0.matches(&device));
-    row["class_id"] = json!(device.class_id);
-    row["format"] = json!("vst3");
-    assert!(!view(row, 8, 3).unwrap().0.matches(&device));
-    row["editor_supported"] = false.into();
-    assert!(view(row, 8, 3).is_none());
-    row["editor_supported"] = Value::Null;
-    assert!(view(row, 8, 3).is_none());
+    row.class_id = "org.example.fx";
+    assert!(!view(row, 8).unwrap().matches(&device));
+    row.class_id = "org.example.Fx";
+    row.format = PluginFormat::Vst3;
+    assert!(!view(row, 8).unwrap().matches(&device));
+    row.supported = false;
+    assert!(view(row, 8).is_none());
 }
 
 #[test]
 fn local_grants_are_one_shot_and_scoped_to_the_running_identity() {
     let mut editors = Editors::default();
-    let mut list = fixture();
-    let (t, open) = target(&list, "fx", 3).unwrap();
+    let mut row = fixture();
+    let (t, open) = target([row].into_iter(), 8, "fx", 3).unwrap();
     assert!(!open);
-    assert!(target(&list, "fx", 4).is_none());
-    assert!(target(&list, "another", 3).is_none());
+    assert!(target([row].into_iter(), 8, "fx", 4).is_none());
+    assert!(target([row].into_iter(), 8, "another", 3).is_none());
     let yes = |_: Lang, _: &Target, _: PluginEditorAction, desktop: bool| {
         Some(Grant::Open { shortcuts: desktop })
     };
@@ -171,10 +183,9 @@ fn local_grants_are_one_shot_and_scoped_to_the_running_identity() {
         .unwrap();
     assert_eq!(wait(&mut editors), None);
     assert!(!editors.pending(&t));
-    list["hosts"][0]["instances"][0]["fingerprint"] = json!("changed");
-    assert_ne!(target(&list, "fx", 3).unwrap().0, t);
-    list["available"] = false.into();
-    assert!(target(&list, "fx", 3).is_none());
+    row.fingerprint = "changed";
+    assert_ne!(target([row].into_iter(), 8, "fx", 3).unwrap().0, t);
+    assert!(target(std::iter::empty(), 8, "fx", 3).is_none());
 }
 
 #[test]
@@ -183,7 +194,7 @@ fn trusted_desktop_opens_once_per_request_and_never_enables_auto_save() {
         prompt: Some(|_, _, _, _| None),
         ..Default::default()
     };
-    let (mut t, _) = target(&fixture(), "fx", 3).unwrap();
+    let mut t = view(fixture(), 8).unwrap();
     for format in [PluginFormat::Vst3, PluginFormat::Clap, PluginFormat::Vst2] {
         t.format = format;
         for generation in [3, 4] {
@@ -227,7 +238,7 @@ fn trusted_desktop_opens_once_per_request_and_never_enables_auto_save() {
 
 #[test]
 fn embedded_editor_close_is_scoped_to_one_launch_even_after_a_revision_change() {
-    let (t, _) = target(&fixture(), "fx", 3).unwrap();
+    let t = view(fixture(), 8).unwrap();
     let ticket = Ticket {
         connection: 12,
         id: 8,
@@ -309,7 +320,7 @@ fn embedded_editor_close_is_scoped_to_one_launch_even_after_a_revision_change() 
 
 #[test]
 fn embedded_editor_ticket_never_grants_approval_or_owns_a_delivered_view() {
-    let (t, _) = target(&fixture(), "fx", 3).unwrap();
+    let t = view(fixture(), 8).unwrap();
     let ticket = Ticket {
         connection: 12,
         id: 8,
@@ -357,7 +368,7 @@ fn embedded_editor_rejects_unscoped_tickets_and_aborts_on_disconnect() {
     assert!(Ticket::parse(Open, None, Some(2)).is_err());
     assert!(Ticket::parse(Close, Some(1), Some(0)).is_err());
     let ticket = Ticket::parse(Open, Some(1), Some(2)).unwrap();
-    let (t, _) = target(&fixture(), "fx", 3).unwrap();
+    let t = view(fixture(), 8).unwrap();
     let mut editors = Editors::default();
     let mut hosts = Hosts::default();
     editors
@@ -384,7 +395,7 @@ fn embedded_editor_rejects_unscoped_tickets_and_aborts_on_disconnect() {
 #[test]
 fn embedded_editor_waiting_for_a_busy_sibling_cannot_be_placed_after_cancel() {
     let ticket = Ticket::parse(Open, Some(1), Some(2)).unwrap();
-    let (t, _) = target(&fixture(), "fx", 3).unwrap();
+    let t = view(fixture(), 8).unwrap();
     let mut editors = Editors::default();
     editors
         .request(&t, false, Open, Lang::En, Requester::Desktop, ticket)

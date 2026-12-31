@@ -27,7 +27,7 @@ mod mouse;
 pub(crate) use mapped::{MappingTarget, WindowField, same_normalized};
 pub(crate) mod offline;
 mod placement;
-pub(crate) use placement::{EditorDesktop, EditorPlacement};
+pub(crate) use placement::{EditorDesktop, EditorPlacement, EditorView};
 mod plan;
 #[path = "worker/pointer.rs"]
 mod pointer;

@@ -5,7 +5,7 @@ use crate::model::plugins::PluginFormat;
 use crate::{
     api::PluginEditorAction,
     i18n::Lang,
-    plugins::host::{EditorActivity, EditorPlacement, Hosts, LocalDecision, SaveMode},
+    plugins::host::{EditorActivity, EditorPlacement, EditorView, Hosts, LocalDecision, SaveMode},
 };
 use serde_json::{Value, json};
 use std::thread;
@@ -56,40 +56,26 @@ impl Target {
     }
 }
 
-fn view(row: &Value, revision: u64, generation: u64) -> Option<(Target, bool)> {
-    if row["editor_supported"] != true {
-        return None;
-    }
-    Some((
-        Target {
-            format: serde_json::from_value(row["format"].clone()).ok()?,
-            revision,
-            instance: row["instance"].as_str()?.into(),
-            generation,
-            module_id: row["module_id"].as_str()?.into(),
-            class_id: row["class_id"].as_str()?.into(),
-            fingerprint: row["fingerprint"].as_str()?.into(),
-        },
-        row["editor_open"].as_bool()?,
-    ))
+fn view(row: EditorView<'_>, revision: u64) -> Option<Target> {
+    row.supported.then(|| Target {
+        format: row.format,
+        revision,
+        instance: row.instance.into(),
+        generation: row.generation,
+        module_id: row.module_id.into(),
+        class_id: row.class_id.into(),
+        fingerprint: row.fingerprint.into(),
+    })
 }
 
-fn target(list: &Value, instance: &str, generation: u64) -> Option<(Target, bool)> {
-    if list["available"] != true {
-        return None;
-    }
-    for host in list["hosts"].as_array()? {
-        if host["generation"] != generation {
-            continue;
-        }
-        for row in host["instances"].as_array()? {
-            if row["instance"] != instance {
-                continue;
-            }
-            return view(row, list["revision"].as_u64()?, generation);
-        }
-    }
-    None
+fn target<'a>(
+    mut rows: impl Iterator<Item = EditorView<'a>>,
+    revision: u64,
+    instance: &str,
+    generation: u64,
+) -> Option<(Target, bool)> {
+    let row = rows.find(|r| r.generation == generation && r.instance == instance)?;
+    Some((view(row, revision)?, row.open))
 }
 
 struct Approval {
@@ -454,7 +440,7 @@ impl Session {
             ));
         }
         let (identity, open) =
-            target(&self.hosts.list(revision), instance, generation).ok_or_else(denied)?;
+            target(self.hosts.editor_views(), revision, instance, generation).ok_or_else(denied)?;
         if identity.revision != revision
             || !self
                 .project()?
@@ -682,12 +668,17 @@ impl Session {
         }
     }
 
+    pub(super) fn list_plugin_editors(&self) -> Outcome<Value> {
+        let project = self.project()?;
+        let mut result = json!({
+            "revision": self.doc.revision, "project_id": project.id, "busy": self.hosts.busy()
+        });
+        result["editors"] = self.editor_status();
+        Ok(result)
+    }
+
     pub(in crate::session) fn editor_status(&self) -> Value {
-        let list = self.hosts.list(self.doc.revision);
         let mut views = serde_json::Map::new();
-        if list["available"] != true || list["revision"] != self.doc.revision {
-            return Value::Object(views);
-        }
         let Ok(project) = self.project() else {
             return Value::Object(views);
         };
@@ -695,37 +686,39 @@ impl Session {
             .plugin_devices()
             .map(|(_, _, _, d)| (d.instance_id.as_str(), d))
             .collect();
-        for host in list["hosts"].as_array().into_iter().flatten() {
-            let Some(generation) = host["generation"].as_u64() else {
+        for row in self.hosts.editor_views() {
+            let Some(t) = view(row, self.doc.revision) else {
                 continue;
             };
-            for row in host["instances"].as_array().into_iter().flatten() {
-                let Some(id) = row["instance"].as_str() else {
-                    continue;
-                };
-                let Some((t, open)) = view(row, self.doc.revision, generation) else {
-                    continue;
-                };
-                if !self.hosts.contains(id, generation)
-                    || !devices.get(id).is_some_and(|d| t.matches(d))
-                {
-                    continue;
-                }
-                let error = self
-                    .editors
-                    .failure
-                    .as_ref()
-                    .filter(|(who, _)| *who == t)
-                    .map(|(_, e)| e);
-                views.insert(id.into(),json!({"generation":generation,"editor_open":open,
-                    "editor_metrics":row["editor_metrics"],
-                    "placement_pending":self.hosts.placement_pending(id, generation),
-                    "placement_error":self.hosts.placement_error(id, generation),
-                    "editor_focused":row["editor_focused"] == true,"text_input":row["text_input"] != false,
-                    "can_auto_save":row["can_auto_save"],"auto_save":row["auto_save"],"auto_save_error":row["auto_save_error"],
-                    "auto_save_pending":self.editors.pending(&t) && self.editors.pending.as_ref().is_some_and(|p|p.action == PluginEditorAction::EnableAutoSave),
-                    "pending":self.editors.pending(&t),"error":error}));
+            if !self.hosts.contains(row.instance, row.generation)
+                || !devices.get(row.instance).is_some_and(|d| t.matches(d))
+            {
+                continue;
             }
+            let error = self
+                .editors
+                .failure
+                .as_ref()
+                .filter(|(who, _)| *who == t)
+                .map(|(_, e)| e);
+            let pending = self.editors.pending(&t);
+            let saving = pending
+                && self
+                    .editors
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.action == PluginEditorAction::EnableAutoSave);
+            views.insert(
+                t.instance,
+                json!({
+                    "generation":row.generation, "editor_open":row.open,
+                    "editor_metrics":row.metrics, "placement_pending":row.placement_pending,
+                    "placement_error":row.placement_error, "editor_focused":row.focused,
+                    "text_input":row.text_input, "can_auto_save":row.can_auto_save,
+                    "auto_save":row.auto_save, "auto_save_error":row.auto_save_error,
+                    "auto_save_pending":saving, "pending":pending, "error":error
+                }),
+            );
         }
         Value::Object(views)
     }

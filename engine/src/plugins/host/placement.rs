@@ -1,8 +1,30 @@
 //! One replaceable request per device in a live worker. The connection and
 //! revision stay in the engine. Only the verified child's PID goes on the pipe.
-use super::{Hosts, Index, Info, Project};
+use super::{Hosts, Index, Info, PluginFormat, Project};
 use serde::{Deserialize, Serialize};
-use velto_protocol::editor_surface::EditorSurface;
+use velto_protocol::editor_surface::{EditorMetrics, EditorSurface};
+
+/// Borrow only the identity and window state of a ready worker. Checking a
+/// view must not enumerate parameter metadata or probe a bridge on disk.
+#[derive(Clone, Copy)]
+pub(crate) struct EditorView<'a> {
+    pub generation: u64,
+    pub instance: &'a str,
+    pub format: PluginFormat,
+    pub module_id: &'a str,
+    pub class_id: &'a str,
+    pub fingerprint: &'a str,
+    pub supported: bool,
+    pub open: bool,
+    pub focused: bool,
+    pub text_input: bool,
+    pub metrics: Option<EditorMetrics>,
+    pub placement_pending: bool,
+    pub placement_error: Option<&'static str>,
+    pub can_auto_save: bool,
+    pub auto_save: bool,
+    pub auto_save_error: Option<&'a str>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct EditorDesktop {
@@ -201,17 +223,33 @@ impl Hosts {
         }
     }
 
-    pub(crate) fn placement_pending(&self, instance: &str, generation: u64) -> bool {
-        self.editor_slot(instance, generation)
-            .is_some_and(|(group, index)| {
-                let slot = &self.groups[group].worker.placements[index];
-                slot.pending.is_some() || slot.in_flight()
-            })
-    }
-
-    pub(crate) fn placement_error(&self, instance: &str, generation: u64) -> Option<&'static str> {
-        let (group, index) = self.editor_slot(instance, generation)?;
-        self.groups[group].worker.placements[index].settled_error()
+    pub(crate) fn editor_views(&self) -> impl Iterator<Item = EditorView<'_>> {
+        self.groups.iter().filter(|g| g.ready()).flat_map(|g| {
+            g.chain.devices.iter().zip(&g.worker.infos).enumerate().map(
+                move |(index, (device, info))| {
+                    let slot = &g.worker.placements[index];
+                    let save = &g.worker.auto_save[index];
+                    EditorView {
+                        generation: g.generation,
+                        instance: &device.instance,
+                        format: device.format,
+                        module_id: &device.module_id,
+                        class_id: &device.class_id,
+                        fingerprint: &device.fingerprint,
+                        supported: info.editor_supported,
+                        open: info.editor_open,
+                        focused: info.editor_focused,
+                        text_input: info.text_input,
+                        metrics: info.editor_metrics,
+                        placement_pending: slot.pending.is_some() || slot.in_flight(),
+                        placement_error: slot.settled_error(),
+                        can_auto_save: g.can_auto_save(index),
+                        auto_save: save.enabled,
+                        auto_save_error: save.error.as_deref(),
+                    }
+                },
+            )
+        })
     }
 }
 

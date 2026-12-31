@@ -193,6 +193,71 @@ impl Fixture {
 }
 
 #[test]
+fn editor_launch_status_matches_the_device_page_without_authorizing_a_new_target() {
+    use serde_json::json;
+    let mut fixture = Fixture::new();
+    let session = &mut fixture.session;
+    let revision = session.doc.revision;
+    let page = session.list_plugin_devices().unwrap();
+    let read = || serde_json::from_value(json!({"op":"list_plugin_editors"})).unwrap();
+    let status = session.execute(read()).unwrap();
+    assert_eq!(
+        status,
+        json!({
+            "project_id":page["project_id"], "revision":revision,
+            "busy":false, "editors":page["editors"]
+        })
+    );
+    let fx = &status["editors"]["fx"];
+    assert_eq!(fx["generation"], 7);
+    assert_eq!(fx["editor_open"], true);
+    assert_eq!(fx["editor_metrics"]["width"], 640);
+    assert_eq!(fx["placement_pending"], false);
+    assert_eq!(fx["auto_save"], false);
+    assert!(fx.get("parameters").is_none() && fx.get("fingerprint").is_none());
+    assert!(session.editor_target(revision, "fx", 8).is_err());
+    let project = session.doc.project.as_mut().unwrap();
+    let device = project.tracks[0].inserts[0].device.as_mut().unwrap();
+    device.fingerprint = Some("b".repeat(64));
+    assert_eq!(session.execute(read()).unwrap()["editors"], json!({}));
+    assert!(session.editor_target(revision, "fx", 7).is_err());
+    assert_eq!(session.doc.revision, revision);
+    assert_eq!((session.undo.len(), session.redo.len()), (2, 0));
+    assert!(session.editors.pending.is_none() && session.editors.opening.is_none());
+}
+
+#[test]
+#[ignore = "silent editor status benchmark"]
+fn editor_launch_status_benchmark() {
+    use std::hint::black_box;
+    let fixture = Fixture::new();
+    let session = &fixture.session;
+    let full = || session.list_plugin_devices().unwrap();
+    let compact = || session.list_plugin_editors().unwrap();
+    assert_eq!(full()["editors"], compact()["editors"]);
+    for (name, query) in [
+        (
+            "list_plugin_devices",
+            &full as &dyn Fn() -> serde_json::Value,
+        ),
+        ("list_plugin_editors", &compact),
+    ] {
+        let bytes = serde_json::to_vec(&query()).unwrap().len();
+        let mut samples = Vec::new();
+        for _ in 0..101 {
+            let start = Instant::now();
+            black_box(serde_json::to_vec(&query()).unwrap());
+            samples.push(start.elapsed());
+        }
+        samples.sort_unstable();
+        eprintln!(
+            "silent status build + JSON {name} bytes={bytes} median={:?} p95={:?}",
+            samples[50], samples[95]
+        );
+    }
+}
+
+#[test]
 fn one_private_match_moves_the_existing_project_timeline_once() {
     let mut f = Fixture::new();
     let revision = f.session.doc.revision;
