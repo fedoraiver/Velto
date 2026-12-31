@@ -1,5 +1,8 @@
 #include "editor.h"
 #include "bus_plan.h"
+#ifdef VELTO_ENABLE_ARA
+#include "ara_host.h"
+#endif
 #include "public.sdk/source/common/memorystream.h"
 #include "public.sdk/source/vst/hosting/eventlist.h"
 #include "public.sdk/source/vst/hosting/hostclasses.h"
@@ -190,12 +193,27 @@ struct EditorApartment {
 struct Device {
     EditorApartment apartment;
     Module::Ptr module;
+#ifdef VELTO_ENABLE_ARA
+    std::shared_ptr<velto_ara::Factory> araFactory;
+#endif
     IPtr<Handler> handler = owned(new Handler);
     IPtr<Editor> editor = owned(new Editor);
     std::unique_ptr<PlugProvider> provider;
     IPtr<IComponent> component;
     IPtr<IEditController> controller;
     IPtr<IAudioProcessor> processor;
+#ifdef VELTO_ENABLE_ARA
+    // Destroy the graph while the role interfaces are still alive.
+    std::unique_ptr<velto_ara::Document> document;
+
+    int32_t bindAra(const AraClip& clip, State archive) {
+        IPtr<ARA::IPlugInEntryPoint2> entry;
+        if (auto error = araFactory->entry(component, entry)) return error;
+        if (mode != kOffline && !controller) return velto_ara::BindingFailed;
+        document = std::make_unique<velto_ara::Document>(*araFactory->api, clip);
+        return document->open(*entry, mode == kOffline, archive);
+    }
+#endif
     // A new plan can release every previous voice before its first full packet.
     EventList events{256 + 128};
     Note held[128]{};
@@ -354,12 +372,31 @@ struct Device {
                 (controller && probe.controller == controller)) return -1;
             if (live && (probe.component == live->component || probe.controller == live->controller))
                 return -1;
+#ifdef VELTO_ENABLE_ARA
+            if (document) {
+                // A verifier is a second companion instance. Restore its own
+                // document before the first component/controller state call.
+                velto_ara::Bytes archive;
+                if (document->save(archive)) return -1;
+                probe.araFactory = araFactory;
+                probe.mode = this->mode;
+                probe.processor = U::cast<IAudioProcessor>(probe.component);
+                if (!probe.processor || probe.processor == processor ||
+                    probe.bindAra(document->clip(), {archive.data(), uint32_t(archive.size())})) return -1;
+            }
+#endif
             if (mode == 1) {
                 points = &handler->latest;
                 count = 1;
             }
             if (!matches(points, count) || !probe.restore(a, b, points, count)) return -1;
+#ifdef VELTO_ENABLE_ARA
+            if (probe.document && probe.document->failed()) return -1;
+#endif
         }
+#ifdef VELTO_ENABLE_ARA
+        if (document && document->failed()) return -1;
+#endif
         if (handler->fault || (handler->flags & fatalFlags) || (live && live->handler->blocked())) return -1;
         if (mode != 2 && handler->blocked()) return 1;
         if (sink(context, a, b) != 0) return -1;
@@ -369,8 +406,7 @@ struct Device {
         return 0;
     }
 
-    int32_t init(const char* path, const char* cid, uint32_t hz, State main, State ui,
-                 vst3_bus::Request request) {
+    int32_t load(const char* path, const char* cid) {
         static HostApplication host;
         PluginContextFactory::instance().setPluginContext(&host);
         std::string error;
@@ -383,11 +419,10 @@ struct Device {
             provider = std::make_unique<PlugProvider>(factory, info);
             break;
         }
-        return prepare(hz, main, ui, request);
+        return provider ? 0 : 2;
     }
 
-    int32_t prepare(uint32_t hz, State main, State ui, vst3_bus::Request request,
-                    const Device* live = nullptr) {
+    int32_t initialize(const Device* live = nullptr) {
         if (!provider || !provider->initialize()) return 2;
         component = provider->getComponentPtr();
         controller = provider->getControllerPtr();
@@ -397,6 +432,11 @@ struct Device {
         processor = U::cast<IAudioProcessor>(component);
         if (live && processor == live->processor) return 2;
         if (!processor || processor->canProcessSampleSize(kSample32) != kResultOk) return 3;
+        return 0;
+    }
+
+    int32_t prepare(uint32_t hz, State main, State ui, vst3_bus::Request request,
+                    const Device* live = nullptr) {
         if (!restore(main, ui)) return 4;
         if (controller && controller->setComponentHandler(handler) != kResultOk) return 5;
         attached = controller != nullptr;
@@ -493,13 +533,27 @@ struct Device {
             }
             if (events.addEvent(e) != kResultOk) return 8;
         }
-        buses.readInputs(b, aux);
+#ifdef VELTO_ENABLE_ARA
+        if (document && document->failed()) return 8;
+        if (!document)
+#endif
+            buses.readInputs(b, aux);
         ProcessData data{};
         data.processMode = mode;
         data.symbolicSampleSize = kSample32;
         data.numSamples = b.frames;
         data.numInputs = buses.input.count;
         data.inputs = buses.input.bind(true, b.frames);
+#ifdef VELTO_ENABLE_ARA
+        // ARA generates the clip. Supply a silent main bus even when the
+        // caller has left the dry clip in the packet. No auxiliary inputs.
+        if (document && data.numInputs) {
+            auto& input = data.inputs[0];
+            for (int32 ch = 0; ch < input.numChannels; ++ch)
+                std::fill_n(input.channelBuffers32[ch], b.frames, 0.f);
+            input.silenceFlags = 3; // The connected main bus is negotiated as stereo.
+        }
+#endif
         data.numOutputs = buses.output.count;
         data.outputs = buses.output.bind(false, b.frames);
         data.inputEvents = midi ? &events : nullptr;
@@ -507,6 +561,9 @@ struct Device {
         if (!data.inputParameterChanges) return 8;
         data.processContext = &ctx;
         if (handler->blocked() || processor->process(data) != kResultOk || handler->blocked()) return 8;
+#ifdef VELTO_ENABLE_ARA
+        if (document && document->failed()) return 8;
+#endif
         buses.writeOutputs(b, aux);
         return 0;
     }
@@ -526,7 +583,9 @@ int32_t create(const char* path, const char* cid, uint32_t rate, uint32_t stage,
     if (!offline) device->apartment.result = OleInitialize(nullptr);
     device->stage = stage;
     device->mode = offline ? kOffline : kRealtime;
-    if (auto err = device->init(path, cid, rate, main, ui, request)) return err;
+    if (auto err = device->load(path, cid)) return err;
+    if (auto err = device->initialize()) return err;
+    if (auto err = device->prepare(rate, main, ui, request)) return err;
     *result = device.release();
     return 0;
 } catch (const std::bad_alloc&) { return vst3_bus::InsufficientStorage; }
@@ -559,6 +618,12 @@ int32_t inspect(void* ptr, Query query, Status* status) try {
     auto& h = *d.handler;
     if (!h.onOwner()) return WrongThread;
     if (query == Query::Reject) h.fail(InvalidStatus);
+#ifdef VELTO_ENABLE_ARA
+    if (d.document && !h.fault && query == Query::Poll) {
+        d.document->poll();
+        if (d.document->failed()) h.fail(ProcessingFailed);
+    }
+#endif
     status->flags = h.flags.load();
     if (const auto fault = h.fault.load()) return fault;
     status->latency = d.latency;
@@ -612,6 +677,9 @@ int32_t editor(void* ptr, uint32_t op) try {
     if (op == 1) {
         if (FAILED(d.apartment.result)) return int32_t(EditorResult::Ole);
         const auto result = d.editor->open(d.controller);
+#ifdef VELTO_ENABLE_ARA
+        if (result == EditorResult::Ok && d.document) d.document->select();
+#endif
         if (result == EditorResult::NativeException) d.handler->fail(Exception);
         if (result == EditorResult::Ok) d.handler->muted = false;
         return int32_t(result);
@@ -711,6 +779,77 @@ extern "C" __declspec(dllexport) const Api* velto_vst3_api() {
     return &api;
 }
 
+#ifdef VELTO_ENABLE_ARA
+// Invoked only by the approved single-module probe. Query the requested VST3
+// component, never any of its siblings. Do not initialize ARA or create a
+// controller, view, document, or processing setup during discovery.
+extern "C" __declspec(dllexport) int32_t velto_vst3_ara_probe_v1(
+    const char* path, const char* cid) try {
+    if (!path || !*path || !cid || !*cid) return velto_ara::InvalidClip;
+    auto device = std::make_unique<Device>();
+    if (auto error = device->load(path, cid)) return error == 2 ? velto_ara::FactoryMismatch : error;
+    const auto& factory = device->module->getFactory();
+    const auto& target = device->provider->getClassInfo();
+    if (auto error = velto_ara::Factory::find(factory, target, true, device->araFactory)) return error;
+    auto component = factory.createInstance<IComponent>(target.ID());
+    if (!component || component->initialize(PluginContextFactory::instance().getPluginContext()) != kResultOk)
+        return 2;
+    struct EndProbe {
+        IComponent* component;
+        ~EndProbe() { try { component->terminate(); } catch (...) {} }
+    } guard{component};
+    if (!U::cast<IAudioProcessor>(component)) return 2;
+    IPtr<ARA::IPlugInEntryPoint2> entry;
+    return device->araFactory->entry(component, entry);
+} catch (const std::bad_alloc&) { return vst3_bus::InsufficientStorage; }
+catch (...) { return -1; }
+
+extern "C" __declspec(dllexport) int32_t velto_vst3_ara_create_v1(
+    const char* path, const char* cid, uint32_t rate, uint32_t stage, uint32_t offline,
+    State main, State ui, const AraClip* clip, State archive, void** result) try {
+    if (!result) return velto_ara::InvalidClip;
+    *result = nullptr;
+    if (!path || !*path || !cid || !*cid || !rate || stage >= 16 || offline > 1 ||
+        !clip || !velto_ara::validClip(*clip)) return velto_ara::InvalidClip;
+    if (!validStates(main, ui)) return 4;
+    if (archive.size > velto_ara::archiveLimit || bool(archive.data) != bool(archive.size))
+        return velto_ara::ArchiveFailed;
+    auto device = std::make_unique<Device>();
+    if (!offline) device->apartment.result = OleInitialize(nullptr);
+    device->stage = stage;
+    device->mode = offline ? kOffline : kRealtime;
+    if (auto error = device->load(path, cid)) return error == 2 ? velto_ara::FactoryMismatch : error;
+    if (auto error = velto_ara::Factory::find(device->module->getFactory(), device->provider->getClassInfo(),
+                                             false, device->araFactory)) return error;
+    if (auto error = device->initialize()) return error;
+    if (auto error = device->bindAra(*clip, archive)) return error;
+    // The companion has now bound exactly once. Only now may VST3 setState,
+    // setActive or view creation run, including when restoring a saved clip.
+    if (auto error = device->prepare(rate, main, ui, {})) return error;
+    if (device->document->failed()) return velto_ara::SourceFailed;
+    *result = device.release();
+    return 0;
+} catch (const std::bad_alloc&) { return vst3_bus::InsufficientStorage; }
+catch (...) { return -1; }
+
+extern "C" __declspec(dllexport) int32_t velto_vst3_ara_archive_v1(
+    void* ptr, void* context, AraSink sink) try {
+    if (!ptr || !sink) return velto_ara::InvalidClip;
+    auto& d = *static_cast<Device*>(ptr);
+    if (!d.handler->onOwner() || !d.document) return velto_ara::InvalidClip;
+    if (d.document->failed()) return velto_ara::SourceFailed;
+    if (d.handler->blocked() || d.handler->editing) return velto_ara::ArchiveFailed;
+    velto_ara::Bytes bytes;
+    if (auto error = d.document->save(bytes)) return error;
+    if (d.handler->blocked() || d.handler->editing) return velto_ara::ArchiveFailed;
+    return sink(context, {bytes.data(), uint32_t(bytes.size())}) == 0 ? 0 : velto_ara::ArchiveFailed;
+} catch (const std::bad_alloc&) { return vst3_bus::InsufficientStorage; }
+catch (...) {
+    static_cast<Device*>(ptr)->handler->fail(Exception);
+    return -1;
+}
+#endif
+
 // Required alongside the ABI 8 table. Report the view's content-scale
 // capability separately from whether its worker-owned frame can be placed.
 extern "C" __declspec(dllexport) int32_t velto_vst3_editor_scale_v1(
@@ -756,6 +895,10 @@ extern "C" __declspec(dllexport) int32_t velto_vst3_stage_v1(
     void* context, StateSink sink) try {
     if (!ptr || !edits || !sink || !main.data || !validStates(main, ui)) return -1;
     auto& live = *static_cast<Device*>(ptr);
+#ifdef VELTO_ENABLE_ARA
+    // A zero-frame flush on an unbound processor cannot stage ARA edits.
+    if (live.document) return -1;
+#endif
     if (!live.handler->onOwner() || !count || count > 64 || !live.controller || live.handler->blocked() ||
         live.handler->editing || live.handler->pending || !live.handler->tracking) return -1;
     auto storage = std::make_unique<Device>();
@@ -763,7 +906,8 @@ extern "C" __declspec(dllexport) int32_t velto_vst3_stage_v1(
     staged.module = live.module;
     staged.provider = std::make_unique<PlugProvider>(live.module->getFactory(), live.provider->getClassInfo());
     const vst3_bus::Request request{live.buses.input.auxiliary(), live.buses.output.auxiliary()};
-    if (staged.prepare(live.rate, main, ui, request, &live) || staged.handler->blocked()) return -1;
+    if (staged.initialize(&live) || staged.prepare(live.rate, main, ui, request, &live) ||
+        staged.handler->blocked()) return -1;
     Handler::Point points[64]{};
     ParameterChanges changes{64};
     for (uint32_t i = 0; i < count; ++i) {
