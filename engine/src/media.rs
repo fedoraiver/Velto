@@ -78,7 +78,6 @@ pub(crate) fn isolate_clips(
     if selected.is_empty() || selected.len() != clips.len() {
         return Err("Select distinct media clip UIDs.".into());
     }
-    let requirements = crate::audio::media::Requirements::new(project);
     let mut track_id = None;
     let mut count = 0;
     for track in &project.tracks {
@@ -102,7 +101,6 @@ pub(crate) fn isolate_clips(
             {
                 return Err("Include each complete clip and at least one frame per clip.".into());
             }
-            requirements.check(clip, region)?;
             if !region.edits.extensions.is_empty() {
                 return Err("Consolidation cannot preserve unknown clip extensions.".into());
             }

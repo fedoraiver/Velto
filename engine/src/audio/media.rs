@@ -6,6 +6,7 @@ mod peaks;
 mod process;
 mod storage;
 mod stream;
+mod stretch;
 #[cfg(test)]
 mod tests;
 pub(crate) mod transients;
@@ -15,11 +16,11 @@ pub(super) use stream::{Monitor, Stream};
 use super::{Project, Routing, Stereo, wav::Progress};
 use crate::media::access::{Data, Pages, Prepared, ReadMode};
 use crate::model::{
-    BeatRange, Clip,
+    Clip,
     media::{ClipParameter, Region, Source},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::Range,
     sync::{Arc, Weak},
 };
@@ -27,70 +28,11 @@ use storage::Samples;
 
 const SOURCE_FRAMES: usize = 512 * 1024 * 1024 / size_of::<Stereo>();
 const PLAN_FRAMES: u64 = 256 * 1024 * 1024 / size_of::<Stereo>() as u64;
+// Bound alignment work before the first page. Four full-size stream pages
+// already cover this many frames of one processed placement.
+const STRETCH_FRAMES: u64 = 65_536;
 const SNAPSHOT_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const SNAPSHOT_FILES: usize = 256;
-
-/// A file can be loaded while some of its placements require an unavailable
-/// processor. A track insert alone cannot provide a clip time map.
-pub(crate) struct Requirements<'a> {
-    pitch: HashMap<&'a str, Vec<BeatRange>>,
-}
-
-impl<'a> Requirements<'a> {
-    pub(crate) fn new(p: &'a Project) -> Self {
-        let mut pitch = HashMap::<_, Vec<_>>::new();
-        for instance in &p.curves.instances {
-            if let Some((uid, ClipParameter::Pitch)) = ClipParameter::parse(&instance.target)
-                && (instance.transform.from != 0. || instance.transform.to != 0.)
-            {
-                pitch.entry(uid).or_default().push(BeatRange {
-                    start: instance.start,
-                    end: instance.start + instance.length,
-                });
-            }
-        }
-        Self { pitch }
-    }
-
-    pub(crate) fn missing(&self, clip: &Clip, region: &Region) -> Vec<&'static str> {
-        let edits = &region.edits;
-        let mut missing = Vec::new();
-        if edits.pitch_semitones != 0.
-            || self.pitch.get(clip.uid.as_str()).is_some_and(|lanes| {
-                lanes
-                    .iter()
-                    .any(|range| range.start < clip.start + clip.length && range.end >= clip.start)
-            })
-        {
-            missing.push("pitch_shift");
-        }
-        if !BeatRange::same_beat(edits.stretch_ratio, 1.) {
-            missing.push("time_stretch");
-        }
-        // A trim can retain hidden landmarks and former implicit edges.
-        // Only a visible change in slope requires a Warp processor.
-        if edits.warp.iter().any(|point| {
-            point.seconds > 0.
-                && point.seconds < region.output_seconds()
-                && !BeatRange::same_beat(point.seconds, point.source_seconds * edits.stretch_ratio)
-        }) {
-            missing.push("warp");
-        }
-        missing
-    }
-
-    pub(crate) fn check(&self, clip: &Clip, region: &Region) -> Result<(), String> {
-        let missing = self.missing(clip, region);
-        if missing.is_empty() {
-            return Ok(());
-        }
-        Err(format!(
-            "Clip '{}' requires unavailable media processing ({}). Reset these edits or use a preprocessed source.",
-            clip.uid,
-            missing.join(", ")
-        ))
-    }
-}
 
 pub(crate) struct Loaded {
     pub fingerprint: String,
@@ -408,7 +350,6 @@ impl Pool {
         range: Range<u64>,
     ) -> Result<Snapshot, String> {
         let mut snapshot = Snapshot::default();
-        let requirements = Requirements::new(project);
         for (i, track) in project.tracks.iter().enumerate() {
             if !routing.sources[i] {
                 continue;
@@ -417,7 +358,6 @@ impl Pool {
                 let Some((region, _)) = placement(project, clip, rate, &range) else {
                     continue;
                 };
-                requirements.check(clip, region)?;
                 let loaded = self.current.get(region)?;
                 snapshot
                     .0
@@ -581,8 +521,17 @@ impl Plan {
         ara_uid: Option<&str>,
     ) -> Result<Self, String> {
         let mut plan = Plan::default();
-        let requirements = Requirements::new(p);
+        let pitched: HashSet<_> = p
+            .curves
+            .instances
+            .iter()
+            .filter_map(|lane| match ClipParameter::parse(&lane.target) {
+                Some((uid, ClipParameter::Pitch)) => Some(uid),
+                _ => None,
+            })
+            .collect();
         let mut unsupported = None;
+        let mut processed = 0u64;
         let mut frames = 0u64;
         let mut tracks = Vec::new();
         let mut ara = Vec::new();
@@ -601,13 +550,6 @@ impl Plan {
                             "Clip '{}' requires a ready, authorized ARA editor. Open it or bypass ARA.",
                             clip.uid
                         );
-                        if progress.is_some() {
-                            return Err(error);
-                        }
-                        unsupported.get_or_insert(error);
-                        continue;
-                    }
-                    if let Err(error) = requirements.check(clip, region) {
                         if progress.is_some() {
                             return Err(error);
                         }
@@ -634,6 +576,9 @@ impl Plan {
                     if enabled {
                         ara.push(part);
                     } else {
+                        if stretch::needed(region, pitched.contains(clip.uid.as_str())) {
+                            processed = processed.saturating_add(part.span.end - part.span.start);
+                        }
                         pending.push(part);
                     }
                 }
@@ -663,7 +608,7 @@ impl Plan {
                 None => message,
             });
         }
-        if frames > PLAN_FRAMES {
+        if frames > PLAN_FRAMES || processed > STRETCH_FRAMES {
             (plan.tracks, plan.stream) =
                 Stream::start(p, tracks, rate, range.clone(), frame, looping, progress)?;
         } else {
