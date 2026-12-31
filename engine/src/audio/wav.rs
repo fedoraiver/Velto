@@ -138,6 +138,9 @@ pub(crate) fn write_hosted(
     media: &super::media::Snapshot,
     frozen: Option<&Frozen>,
 ) -> Output {
+    if progress.cancelled() {
+        return Err("Export cancelled.".into());
+    }
     let path = Path::new(&job.path);
     let mut temp = if progress.package_freeze {
         None
@@ -149,8 +152,6 @@ pub(crate) fn write_hosted(
         Some(NamedTempFile::new_in(parent).map_err(|e| e.to_string())?)
     };
     let (mut project, states) = crate::format::parse_with_states(source)?;
-    let mut workers = Hosts::default();
-    let mut hosted = None;
     if let Some(selection) = &job.consolidation {
         crate::media::isolate_selection(
             &mut project,
@@ -162,19 +163,39 @@ pub(crate) fn write_hosted(
         if frozen.is_some() {
             return Err("Consolidation cannot use a hosted processor.".into());
         }
-    } else if let Some(frozen) = frozen {
-        let (hosts, plan) = frozen.prepare(&project, &states, job, progress.closed.clone())?;
-        workers = hosts;
-        project = plan.project.clone();
-        hosted = Some(plan);
-    } else if !offline::required(&project, &offline::routing(&project, job)?)?.is_empty() {
+    }
+    // Reject inconsistent input bounds before prompting or starting a worker.
+    let (first, frames) = frame_range(&project, job.start, job.end, job.sample_rate)?;
+    if first != job.first_frame
+        || job.frames != frames + u64::from(job.tail_frames)
+        || job.tail_frames > 30 * job.sample_rate
+    {
+        return Err("Export bounds disagree with the frozen project.".into());
+    }
+    let end = first + frames;
+    let (mut workers, mut hosted) = if let Some(frozen) = frozen {
+        let (hosts, plan) = frozen.prepare(&project, &states, job, progress.cancellation())?;
+        (hosts, Some(plan))
+    } else {
+        (Hosts::default(), None)
+    };
+    // The offline plan already owns its latency-adjusted project. Isolate
+    // that copy so the compiler and plugin clock share the same snapshot.
+    let target = hosted
+        .as_mut()
+        .map_or(&mut project, |plan| &mut plan.project);
+    let routing = if let Some(id) = &job.source {
+        isolate(target, id, job.through_master)?
+    } else {
+        target.routing().map_err(|(_, message)| message)?
+    };
+    let render_project = hosted.as_ref().map_or(&project, |plan| &plan.project);
+    if hosted.is_none()
+        && job.consolidation.is_none()
+        && !offline::required(render_project, &routing)?.is_empty()
+    {
         return Err("Missing separate plugin export approval".into());
     }
-    let routing = if let Some(id) = &job.source {
-        isolate(&mut project, id, job.through_master)?
-    } else {
-        project.routing().map_err(|(_, message)| message)?
-    };
     let state = Status {
         playing: true,
         beat: job.start,
@@ -185,16 +206,8 @@ pub(crate) fn write_hosted(
         },
         ..Default::default()
     };
-    let (first, frames) = frame_range(&project, job.start, job.end, job.sample_rate)?;
-    if first != job.first_frame
-        || job.frames != frames + u64::from(job.tail_frames)
-        || job.tail_frames > 30 * job.sample_rate
-    {
-        return Err("Export bounds disagree with the frozen project.".into());
-    }
-    let end = first + frames;
     let mut plan = Playback::compiled(
-        &project,
+        render_project,
         &state,
         f64::from(job.sample_rate),
         routing,
@@ -202,6 +215,8 @@ pub(crate) fn write_hosted(
         super::media::Input::Export(media, progress),
         hosted.as_ref(),
     )?;
+    drop(project);
+    drop(states);
     if plan.frame != job.first_frame || end > plan.length || job.frames == 0 {
         return Err("Export bounds disagree with the frozen project.".into());
     }
@@ -249,6 +264,9 @@ pub(crate) fn publish(
     loaded: Option<Arc<Loaded>>,
     verify: impl FnOnce() -> Result<(), String>,
 ) -> Output {
+    if progress.cancelled() {
+        return Err("Export cancelled.".into());
+    }
     if let Some(temp) = &mut temp {
         // Ordinary exports have already streamed directly into the file.
         if loaded.is_some() {

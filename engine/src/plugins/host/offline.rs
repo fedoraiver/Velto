@@ -6,12 +6,13 @@ use crate::{
     plugin_state,
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 pub(crate) struct Frozen {
@@ -20,7 +21,7 @@ pub(crate) struct Frozen {
     language: Lang,
 }
 
-pub(crate) fn routing(p: &Project, job: &ExportJob) -> Result<Routing, String> {
+fn routing(p: &Project, job: &ExportJob) -> Result<Routing, String> {
     let mut route = p.routing().map_err(|(_, e)| e)?;
     if let Some(id) = &job.source {
         let i = p
@@ -33,23 +34,79 @@ pub(crate) fn routing(p: &Project, job: &ExportJob) -> Result<Routing, String> {
     Ok(route)
 }
 
+fn required_slots<'a>(
+    p: &'a Project,
+    route: &Routing,
+) -> impl Iterator<Item = (&'a str, (usize, usize))> {
+    p.tracks
+        .iter()
+        .enumerate()
+        .filter(move |(i, _)| route.required[*i])
+        .flat_map(move |(i, t)| {
+            t.inserts
+                .iter()
+                .take(route.required_inserts[i])
+                .enumerate()
+                .filter_map(move |(position, slot)| {
+                    let d = slot.device.as_ref()?;
+                    (!d.bypassed).then_some((d.instance_id.as_str(), (i, position)))
+                })
+        })
+}
+
 pub(crate) fn required<'a>(p: &'a Project, route: &Routing) -> Result<Vec<&'a str>, String> {
-    let mut instances = vec![];
-    for (i, t) in p.tracks.iter().enumerate() {
-        // The media snapshot checks actual clip intersections for this output.
-        // Only processor slots participate in the plugin approval request.
-        if route.required[i] {
-            instances.extend(
-                t.inserts
-                    .iter()
-                    .take(route.required_inserts[i])
-                    .filter_map(|s| s.device.as_ref())
-                    .filter(|d| !d.bypassed)
-                    .map(|d| d.instance_id.as_str()),
-            );
+    Ok(required_slots(p, route).map(|(id, _)| id).collect())
+}
+
+fn check_cancelled(cancelled: &AtomicBool) -> Result<(), String> {
+    if cancelled.load(Ordering::Relaxed) {
+        Err("Export cancelled.".into())
+    } else {
+        Ok(())
+    }
+}
+
+// Launch is asynchronous. Overlap at most two state transfers and module
+// loads within one approved attempt. Keep plan order independent of replies.
+fn start_chains<W>(
+    chains: &[&Chain],
+    cancelled: &AtomicBool,
+    mut launch: impl FnMut(&Chain) -> Result<W, String>,
+    mut poll: impl FnMut(&mut W) -> Result<bool, String>,
+) -> Result<Vec<W>, String> {
+    const STARTING: usize = 2;
+    let mut workers = Vec::with_capacity(chains.len());
+    let mut pending = Vec::with_capacity(STARTING);
+    while workers.len() < chains.len() || !pending.is_empty() {
+        while pending.len() < STARTING && workers.len() < chains.len() {
+            check_cancelled(cancelled)?;
+            let chain = chains[workers.len()];
+            let worker = launch(chain)
+                .map_err(|e| format!("Cannot start plugin export for '{}': {e}", chain.track))?;
+            pending.push(workers.len());
+            workers.push(worker);
+        }
+        let mut i = 0;
+        while i < pending.len() {
+            check_cancelled(cancelled)?;
+            let index = pending[i];
+            if poll(&mut workers[index]).map_err(|e| {
+                format!(
+                    "Plugin export startup for '{}' failed: {e}",
+                    chains[index].track
+                )
+            })? {
+                pending.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        if !pending.is_empty() && (pending.len() == STARTING || workers.len() == chains.len()) {
+            std::thread::sleep(Duration::from_millis(3));
         }
     }
-    Ok(instances)
+    check_cancelled(cancelled)?;
+    Ok(workers)
 }
 
 impl Frozen {
@@ -62,15 +119,20 @@ impl Frozen {
         language: Lang,
     ) -> Result<Self, String> {
         let frozen = Self::pin(p, ids, index, manager, path, language)?;
-        for chain in &frozen.chains {
-            chain.check_available()?;
+        // Bridge availability is common to the batch. Each new worker
+        // still verifies the approved modules against its own fingerprints.
+        let mut checked = HashSet::new();
+        for device in frozen.chains.iter().flat_map(|c| &c.devices) {
+            if checked.insert(device.format) {
+                super::check_format(device.format)?;
+            }
         }
         Ok(frozen)
     }
 
     fn pin(
         p: &Project,
-        ids: BTreeSet<&str>,
+        mut ids: BTreeSet<&str>,
         index: &Index,
         manager: &Manager,
         path: &Path,
@@ -78,14 +140,15 @@ impl Frozen {
     ) -> Result<Self, String> {
         let mut chains = Vec::<Chain>::new();
         let resolver = Hosts::default();
-        for id in ids {
-            if chains.iter().any(|c| c.contains(id)) {
-                continue;
-            }
+        while let Some(id) = ids.pop_first() {
             if chains.len() >= 32 {
                 return Err("Use at most 32 plugin chains per export batch".into());
             }
-            chains.push(resolver.resolve(p, index, manager, id, false)?);
+            let chain = resolver.resolve(p, index, manager, id, false)?;
+            for device in &chain.devices {
+                ids.remove(device.instance.as_str());
+            }
+            chains.push(chain);
         }
         let states: Index = chains
             .iter()
@@ -114,44 +177,38 @@ impl Frozen {
         cancelled: Arc<AtomicBool>,
     ) -> Result<(Hosts, Plan), String> {
         let chains = self.authorize(p, states, job, &cancelled, confirm)?;
+        let snapshot = self.resources.path().join("snapshot.velto");
+        let groups = start_chains(
+            &chains,
+            &cancelled,
+            |chain| {
+                let generation = rand::random_range(1..1u64 << 53);
+                let worker = ipc::Worker::launch(
+                    generation,
+                    job.sample_rate,
+                    &chain.devices,
+                    Store::beside(&snapshot),
+                    true,
+                    vec![],
+                )?;
+                Ok(Group {
+                    generation,
+                    chain: chain.clone(),
+                    rate: job.sample_rate,
+                    worker,
+                })
+            },
+            |group| {
+                group.worker.poll()?;
+                Ok(group.ready())
+            },
+        )?;
         let mut hosts = Hosts {
-            offline: Some(cancelled.clone()),
+            groups,
+            offline: Some(cancelled),
             ..Default::default()
         };
-        let check = || {
-            if cancelled.load(Ordering::Relaxed) {
-                Err("Export cancelled.")
-            } else {
-                Ok(())
-            }
-        };
-        for chain in chains {
-            check()?;
-            let generation = rand::random_range(1..1u64 << 53);
-            let store = Store::beside(&self.resources.path().join("snapshot.velto"));
-            let mut worker = ipc::Worker::launch(
-                generation,
-                job.sample_rate,
-                &chain.devices,
-                store,
-                true,
-                vec![],
-            )?;
-            while worker.infos.is_empty() {
-                check()?;
-                worker.poll()?;
-                if worker.infos.is_empty() {
-                    std::thread::sleep(std::time::Duration::from_millis(3))
-                }
-            }
-            hosts.groups.push(Group {
-                generation,
-                chain: chain.clone(),
-                rate: job.sample_rate,
-                worker,
-            });
-        }
-        check()?;
+        hosts.verify_export(false)?;
         let plan = hosts
             .prepare(p, job.sample_rate)?
             .ok_or("Missing plugin export plan")?;
@@ -168,52 +225,103 @@ impl Frozen {
         cancelled: &AtomicBool,
         mut prompt: impl FnMut(Lang, &[super::Device], Option<&ExportJob>) -> bool,
     ) -> Result<Vec<&Chain>, String> {
+        const MISMATCH: &str = "Plugin export snapshot does not cover the requested route";
+        check_cancelled(cancelled)?;
         let route = routing(p, job)?;
-        let ids = required(p, &route)?;
-        let chains: Vec<_> = self
-            .chains
-            .iter()
-            .filter(|c| ids.iter().any(|id| c.contains(id)))
-            .collect();
-        if ids.is_empty()
-            || ids.iter().any(|id| !chains.iter().any(|c| c.contains(id)))
-            || chains.iter().any(|c| !c.current(p, states))
-            || chains
+        let mut slots: BTreeMap<_, _> = required_slots(p, &route).collect();
+        let mut chains = Vec::new();
+        for chain in &self.chains {
+            if !chain
+                .devices
                 .iter()
-                .flat_map(|c| &c.devices)
-                .any(|d| !ids.contains(&d.instance.as_str()))
-        {
-            return Err("Plugin export snapshot does not cover the requested route".into());
+                .any(|d| slots.contains_key(d.instance.as_str()))
+            {
+                continue;
+            }
+            // A batch can include unrelated stems. Admit only whole chains
+            // with the exact slot, state and bus addresses for this output.
+            for d in &chain.devices {
+                let (i, position) = slots.remove(d.instance.as_str()).ok_or(MISMATCH)?;
+                let track = &p.tracks[i];
+                let timing = &route.timing[i].inserts[position];
+                if chain.track != track.id
+                    || d.position != position
+                    || !d.matches_slot(&track.inserts[position], states)
+                    || d.buses.inputs != timing.input_buses
+                    || d.buses.outputs != timing.output_buses
+                {
+                    return Err(MISMATCH.into());
+                }
+            }
+            chains.push(chain);
+        }
+        if chains.is_empty() || !slots.is_empty() {
+            return Err(MISMATCH.into());
         }
         for chain in &chains {
-            if cancelled.load(Ordering::Relaxed) {
-                return Err("Export cancelled.".into());
-            }
+            check_cancelled(cancelled)?;
             if !prompt(self.language, &chain.devices, Some(job)) {
                 return Err("Local plugin export permission was not granted".into());
             }
         }
-        if cancelled.load(Ordering::Relaxed) {
-            return Err("Export cancelled.".into());
-        }
+        check_cancelled(cancelled)?;
         Ok(chains)
     }
 }
 
 impl Hosts {
     pub(crate) fn verify_export(&mut self, final_check: bool) -> Result<(), String> {
+        let Some(cancelled) = &self.offline else {
+            return if self.groups.is_empty() {
+                Ok(())
+            } else {
+                Err("Live plugin workers cannot verify an export".into())
+            };
+        };
+        check_cancelled(cancelled)?;
         for g in &mut self.groups {
             if !g.ready() {
-                return Err(format!(
-                    "Plugin export worker for '{}' failed or timed out",
-                    g.chain.track
-                ));
+                return Err(g.export_failure(cancelled));
             }
             if final_check {
-                g.worker.verify()?
+                g.worker.verify().map_err(|e| {
+                    format!(
+                        "Plugin export verification for '{}' failed: {e}",
+                        g.chain.track
+                    )
+                })?;
+                check_cancelled(cancelled)?;
+            }
+        }
+        // An earlier chain may have faulted while a later reply was pending.
+        if final_check {
+            for g in &mut self.groups {
+                if !g.ready() {
+                    return Err(g.export_failure(cancelled));
+                }
             }
         }
         Ok(())
+    }
+}
+
+impl Group {
+    fn export_failure(&mut self, cancelled: &AtomicBool) -> String {
+        // The IPC poll owns the processor-specific diagnostic deadline and
+        // validates the generation and sequence. Only the export thread waits.
+        while !self.worker.map.healthy() && !cancelled.load(Ordering::Relaxed) {
+            if let Err(error) = self.worker.poll() {
+                return format!(
+                    "Plugin export for '{}' (generation {}) failed: {error}",
+                    self.chain.track, self.generation
+                );
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        format!(
+            "Plugin export worker for '{}' failed or timed out",
+            self.chain.track
+        )
     }
 }
 
@@ -224,6 +332,32 @@ mod tests {
         model::{ExportFormat, ExportState},
         plugin_state::{Snapshot, StateRef},
     };
+
+    fn job(path: &Path) -> ExportJob {
+        ExportJob {
+            id: 7,
+            attempt: 1,
+            state: ExportState::Running,
+            priority: 0,
+            project: path.display().to_string(),
+            revision: 4,
+            source: None,
+            through_master: true,
+            master_gain: 0.,
+            start: 0.,
+            end: 4.,
+            sample_rate: 48000,
+            format: ExportFormat::Wav,
+            bit_depth: 16,
+            first_frame: 0,
+            frames: 96000,
+            tail_frames: 0,
+            written: 0,
+            path: "mix.wav".into(),
+            error: None,
+            consolidation: None,
+        }
+    }
 
     #[test]
     fn frozen_resources_survive_removal_but_permission_never_survives_a_retry() {
@@ -264,29 +398,7 @@ mod tests {
                 .unwrap(),
             state
         );
-        let mut job = ExportJob {
-            id: 7,
-            attempt: 1,
-            state: ExportState::Running,
-            priority: 0,
-            project: path.display().to_string(),
-            revision: 4,
-            source: None,
-            through_master: true,
-            master_gain: 0.,
-            start: 0.,
-            end: 4.,
-            sample_rate: 48000,
-            format: ExportFormat::Wav,
-            bit_depth: 16,
-            first_frame: 0,
-            frames: 96000,
-            tail_frames: 0,
-            written: 0,
-            path: "mix.wav".into(),
-            error: None,
-            consolidation: None,
-        };
+        let mut job = job(&path);
         let cancelled = AtomicBool::new(false);
         let mut prompted = vec![];
         for attempt in 1..=2 {
@@ -317,6 +429,149 @@ mod tests {
                 })
                 .is_err()
         );
+    }
+
+    #[test]
+    fn offline_approval_checks_every_required_bus_before_the_first_prompt() {
+        let (mut p, manager) = super::super::tests::fixture();
+        p.tracks[0].inserts[1].device.as_mut().unwrap().bypassed = true;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("original.velto");
+        let index = Index::new();
+        let mut frozen = Frozen::pin(
+            &p,
+            BTreeSet::from(["one", "three"]),
+            &index,
+            &manager,
+            &path,
+            Lang::En,
+        )
+        .unwrap();
+        assert_eq!(frozen.chains.len(), 2);
+        let cancelled = AtomicBool::new(false);
+        let job = job(&path);
+        frozen.chains[1].devices[0].buses.inputs.push(2);
+        assert!(
+            frozen
+                .authorize(&p, &index, &job, &cancelled, |_, _, _| panic!("stale bus"))
+                .is_err()
+        );
+        frozen.chains[1].devices[0].buses.inputs.clear();
+        let mut prompted = Vec::new();
+        let result = frozen.authorize(&p, &index, &job, &cancelled, |_, devices, _| {
+            prompted.push(devices[0].instance.clone());
+            prompted.len() == 1
+        });
+        assert!(result.is_err());
+        assert_eq!(prompted, ["one", "three"]);
+    }
+
+    #[test]
+    fn offline_stems_prompt_only_for_their_own_chains() {
+        let (mut p, manager) = super::super::tests::fixture();
+        let mut sibling = p.tracks[0].clone();
+        sibling.id = "sibling".into();
+        sibling.inserts.truncate(1);
+        sibling.inserts[0].device.as_mut().unwrap().instance_id = "four".into();
+        p.tracks.push(sibling);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("original.velto");
+        let index = Index::new();
+        let frozen = Frozen::pin(
+            &p,
+            BTreeSet::from(["one", "two", "three", "four"]),
+            &index,
+            &manager,
+            &path,
+            Lang::En,
+        )
+        .unwrap();
+        let cancelled = AtomicBool::new(false);
+        let mut job = job(&path);
+        for (id, track, first) in [(7, "keys", "one"), (8, "sibling", "four")] {
+            job.id = id;
+            job.source = Some(track.into());
+            let approved = frozen
+                .authorize(&p, &index, &job, &cancelled, |_, devices, current| {
+                    assert_eq!(current.unwrap().id, id);
+                    assert_eq!(devices[0].instance, first);
+                    true
+                })
+                .unwrap();
+            assert_eq!(approved.len(), 1);
+            assert_eq!(approved[0].track, track);
+        }
+    }
+
+    fn chains() -> [Chain; 3] {
+        ["a", "b", "c"].map(|track| Chain {
+            track: track.into(),
+            devices: vec![],
+        })
+    }
+
+    #[test]
+    fn offline_startup_overlaps_two_loads_and_preserves_order() {
+        let chains = chains();
+        let launched = std::cell::Cell::new(0);
+        let mut polls = Vec::new();
+        let workers = start_chains(
+            &chains.each_ref(),
+            &AtomicBool::new(false),
+            |chain| {
+                launched.set(launched.get() + 1);
+                Ok(chain.track.clone())
+            },
+            |worker| {
+                polls.push((worker.clone(), launched.get()));
+                Ok(worker.as_str() != "a" || launched.get() == 3)
+            },
+        )
+        .unwrap();
+        assert_eq!(workers, ["a", "b", "c"]);
+        assert_eq!(
+            polls,
+            [
+                ("a".to_owned(), 2),
+                ("b".to_owned(), 2),
+                ("a".to_owned(), 3),
+                ("c".to_owned(), 3)
+            ]
+        );
+    }
+
+    #[test]
+    fn offline_startup_drops_the_attempt_on_failure_or_cancellation() {
+        let chains = chains();
+        let owner = Arc::new(());
+        for cancel in [false, true] {
+            let cancelled = AtomicBool::new(false);
+            let mut launches = Vec::new();
+            let error = start_chains(
+                &chains.each_ref(),
+                &cancelled,
+                |chain| {
+                    launches.push(chain.track.clone());
+                    Ok(owner.clone())
+                },
+                |_| {
+                    if cancel {
+                        cancelled.store(true, Ordering::Relaxed);
+                        Ok(true)
+                    } else {
+                        Err("one: state mismatch".into())
+                    }
+                },
+            )
+            .unwrap_err();
+            assert_eq!(launches, ["a", "b"]);
+            assert_eq!(Arc::strong_count(&owner), 1);
+            if cancel {
+                assert_eq!(error, "Export cancelled.");
+            } else {
+                assert!(error.contains("'a'") && error.contains("one: state mismatch"));
+            }
+        }
     }
 
     #[test]
