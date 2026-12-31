@@ -58,6 +58,21 @@ Honor an explicit base. Otherwise use the remote default branch with `startFromO
 
 Use `t3_thread_launch` once per independent assignment with `workspaceStrategy.type = "worktree"`, the selected `baseRef` and `startFromOrigin`, and `notifyOnCompletion: true`. Set `modelSelection` if inherited settings differ. Use a stable `clientRequestId` per assignment attempt. Reuse it when the reply is lost. Never substitute `delegate_task`, nested agents, or shell-created worktrees.
 
+Choose one fixed prefix for the thread's primary responsibility when you create it. Set `title` explicitly in `t3_thread_launch` using `icon type · original task ID short title` and set `generateTitle: false`. Use the same Chinese prefixes in both languages.
+
+| Primary responsibility | Prefix |
+| --- | --- |
+| Discuss requirements | 💬 讨论 |
+| Research | 🔍 调研 |
+| Design | 🎨 设计 |
+| Develop features | 🔵 开发 |
+| Fix defects | 🟠 修复 |
+| Verify acceptance | 🧪 验收 |
+| Review | 🔎 审查 |
+| Write documentation | 📖 文档 |
+
+For example, use `🔵 开发 · DS01 幽灵音符`. Keep every original ID, including case and leading zeros. Separate multiple IDs with `、`, as in `🔵 开发 · U87、U88 编排手势`. The prefix identifies the kind of work only. Keep pool IDs, status and links unchanged. Apply this rule to new threads only. Leave existing titles and the T3 theme and source code alone.
+
 Include this rule in every implementation worker's first message.
 
 > **Breaking changes are welcome during Velto's early rapid iteration.** Design the interface that best fits the current requirements. Within scope, change or remove existing commands, fields, signatures, and formats as needed. Unless the user explicitly requires backward compatibility, remove obsolete paths and avoid aliases, wrappers, or fallback branches that serve only older versions. Tell the lead and affected workers promptly what changed and how callers should adapt.
