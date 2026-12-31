@@ -483,6 +483,23 @@ pub enum Command {
     )]
     ListPluginEditors {},
     #[schemars(
+        description = "List ARA editor candidates and the current clip editor state without loading modules or granting native access. A candidate requires verification before it can edit a clip."
+    )]
+    ListAraEditors {},
+    #[schemars(
+        description = "Request an ARA editor for one audio clip at the current revision. Use open or open_embedded with a module and class for a new binding. Reopen an existing binding without changing its processor. Other actions are focus, save, bypass, enable, remove and close. Loading requires local approval. Saving a document or changing a binding edits the project."
+    )]
+    EditAraClip {
+        revision: u64,
+        #[schemars(description = "Stable clip UID in origin_track:origin_clip form.")]
+        clip_uid: String,
+        action: String,
+        #[serde(default)]
+        module_id: Option<String>,
+        #[serde(default)]
+        class_id: Option<String>,
+    },
+    #[schemars(
         description = "Replace the complete logical instrument track map for one first-slot instrument instance. Specify the owner on output 1 and distinct tracks, MIDI channels (1..16) and positive output numbers supported by the instrument. Each secondary output creates a managed send. An empty list detaches all parts. Mixer insert is a manual routing annotation. No plugin is loaded or reconfigured."
     )]
     SetInstrumentParts {

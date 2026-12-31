@@ -128,7 +128,7 @@ impl Session {
         self.editors.expire_requests(None);
         self.editors.history.clear();
         if let Some(pipe) = &mut self.editors.desktop {
-            pipe.expire_bindings(&mut self.hosts);
+            pipe.expire_bindings(&mut (&mut self.hosts, &mut self.ara));
         }
         if let Some(project) = &self.doc.project {
             for (_, _, _, device) in project.plugin_devices() {

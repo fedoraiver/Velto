@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod actions;
+mod ara;
 mod arrangement;
 mod audio_recording;
 mod beat_grid;
@@ -103,6 +104,8 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/ruler-band.zh-CN.json"),
             include_str!("../../assets/locales/sparse-routing.zh-CN.json"),
             include_str!("../../assets/locales/last-automation.zh-CN.json"),
+            include_str!("../../assets/locales/ghost-notes.zh-CN.json"),
+            include_str!("../../assets/locales/ara.zh-CN.json"),
             include_str!("../../assets/locales/track-automation.zh-CN.json"),
             include_str!("../../assets/locales/wrapper.zh-CN.json"),
             include_str!("../../assets/locales/wrapper-controls.zh-CN.json"),
@@ -375,6 +378,7 @@ struct Studio {
     resources: resources::Manager,
     plugin_launches: plugin_launch::Launches,
     wrapper: wrapper::Wrapper,
+    ara: ara::Editors,
     focus: Option<Panel>,
     views: Vec<Value>,
     settings: Preferences,
@@ -529,6 +533,7 @@ impl Studio {
                     self.settings.plugins = Default::default();
                     self.plugin_launches.clear();
                     self.wrapper.clear();
+                    self.ara = Default::default();
                     self.settings.devices = Default::default();
                     self.media = Default::default();
                     self.preparation = Default::default();
@@ -570,6 +575,7 @@ impl Studio {
                             self.detached.floating = Default::default();
                             self.settings.plugins = Default::default();
                             self.wrapper.clear();
+                            self.ara = Default::default();
                         }
                         if self.doc.as_ref().is_some_and(|d| d.file != doc.file) {
                             self.media = Default::default();

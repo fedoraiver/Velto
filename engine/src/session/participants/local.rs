@@ -58,6 +58,7 @@ impl Grant {
                 }
             },
 
+            EditAraClip { .. } => self.needs(&["plugins", "edit", "files"]),
             ControlPluginHost {
                 action: PluginHostAction::SaveState,
                 ..
@@ -71,6 +72,7 @@ impl Grant {
             | PlacePluginEditor { .. }
             | ListPlugins {}
             | ListPluginHosts {}
+            | ListAraEditors {}
             | ListPluginEditors {}
             | ListPluginDevices {} => self.needs(&["plugins"]),
             SetPluginPaths { .. }
@@ -106,6 +108,11 @@ impl Grant {
             | SetSettings { .. } => self.needs(&["files"]),
             RelinkMediaLink { .. } | ProtectResource { .. } | ImportMidiControls { .. } => {
                 self.needs(&["files", "edit"])
+            }
+            Consolidate { clips, .. }
+                if crate::audio::ara::selection_requires_host(self.project(doc)?, clips) =>
+            {
+                self.needs(&["files", "edit", "structure", "plugins"])
             }
             ImportMidi { .. } | Consolidate { .. } | FreezeTrack { .. } => {
                 self.needs(&["files", "edit", "structure"])

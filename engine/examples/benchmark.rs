@@ -6,6 +6,7 @@
 #[allow(dead_code)]
 mod engine {
     pub mod api;
+    pub mod ara_archive;
     pub mod audio;
     pub mod background;
     #[cfg(all(windows, target_arch = "x86_64"))]

@@ -1,5 +1,6 @@
 mod admission;
 mod api;
+mod ara_archive;
 mod audio;
 mod background;
 #[cfg(all(windows, target_arch = "x86_64"))]

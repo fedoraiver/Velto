@@ -1,5 +1,7 @@
 #[path = "session/actors.rs"]
 mod actors;
+#[path = "session/ara.rs"]
+mod ara;
 #[path = "session/audio_recording.rs"]
 mod audio_recording;
 #[path = "automation/mod.rs"]
@@ -135,6 +137,7 @@ pub struct Session {
     background: crate::background::Scheduler,
     hosts: crate::plugins::host::Hosts,
     editors: plugin_editor::Editors,
+    ara: ara::Runtime,
     settings: SettingsStore,
     backups: backups::Scheduler,
     purge_preview: Option<resources::Preview>,
@@ -208,6 +211,7 @@ impl Session {
             background,
             hosts: Default::default(),
             editors: Default::default(),
+            ara: Default::default(),
             settings,
             backups: Default::default(),
             purge_preview: None,
@@ -274,6 +278,9 @@ impl Session {
     pub fn poll(&mut self) {
         self.discovery.poll();
         self.poll_hosts();
+        if self.poll_ara() {
+            self.update_audio();
+        }
         self.poll_plugin_editor();
         self.poll_exports();
         self.poll_midi_ports();
@@ -462,6 +469,7 @@ impl Session {
         let mut temp = NamedTempFile::new_in(self.path.parent().unwrap()).map_err(io_error)?;
         temp.write_all(text.as_bytes()).map_err(io_error)?;
         temp.as_file().sync_all().map_err(io_error)?;
+        self.check_ara_change(&project)?;
         self.check_device_change(&project, &states, &change)?;
         if matches!(change, Change::Edit) {
             self.hosts.check_buses(&project).map_err(invalid)?;
@@ -640,6 +648,7 @@ impl Session {
                     | Command::ScanPlugin { .. }
                     | Command::CancelPluginScan { .. }
                     | Command::ControlPluginHost { .. }
+                    | Command::EditAraClip { .. }
                     | Command::CheckPluginExit { .. }
                     | Command::ControlPluginEditor { .. }
                     | Command::PlacePluginEditor { .. }
@@ -1028,6 +1037,14 @@ impl Session {
                 path,
                 sample_rate,
             } => {
+                if !matches!(client, "cli" | "gui")
+                    && crate::audio::ara::selection_requires_host(self.project()?, &clips)
+                {
+                    return Err((
+                        "denied",
+                        "Use a local GUI or CLI to request plugin execution".into(),
+                    ));
+                }
                 return self.consolidate(revision, clips, start, end, path, sample_rate);
             }
             FreezeTrack {
@@ -1139,6 +1156,28 @@ impl Session {
             }
             ListPluginDevices {} => return self.list_plugin_devices(),
             ListPluginEditors {} => return self.list_plugin_editors(),
+            ListAraEditors {} => return self.list_ara_editors(),
+            EditAraClip {
+                revision,
+                clip_uid,
+                action,
+                module_id,
+                class_id,
+            } => {
+                if !matches!(client, "cli" | "gui") {
+                    return Err((
+                        "denied",
+                        "Use a local GUI or CLI to request plugin execution".into(),
+                    ));
+                }
+                return self.edit_ara_clip(
+                    revision,
+                    &clip_uid,
+                    &action,
+                    module_id.as_deref(),
+                    class_id.as_deref(),
+                );
+            }
             SetInstrumentParts {
                 revision,
                 instance,

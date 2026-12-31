@@ -289,7 +289,11 @@ impl Session {
         }
         self.check(revision)?;
         let other_clients = self.participants.len() != 0;
-        let blocker = if other_clients || !self.hosts.needs_idle_check() {
+        let blocker = if other_clients {
+            None
+        } else if let Some(reason) = self.ara.blocker() {
+            Some(reason.to_owned())
+        } else if !self.hosts.needs_idle_check() {
             None
         } else if self
             .check_native_desktop(&Command::ListPluginHosts {})
@@ -337,7 +341,8 @@ impl Session {
     /// Only after the managed owner has ruled out clients and unshelved work.
     /// Always recheck the current state, including failed groups without workers.
     pub(super) fn release_idle_hosts(&mut self) -> bool {
-        if self.hosts.idle_release_busy()
+        if self.ara.blocker().is_some()
+            || self.hosts.idle_release_busy()
             || self.editor_request_pending()
             || self.realtime_active()
             || self.audio.as_mut().is_some_and(|audio| audio.draining())

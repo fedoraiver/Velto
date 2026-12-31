@@ -93,6 +93,7 @@ pub struct Canvas {
     previews: previews::Previews,
     pub(crate) waveforms: waveforms::Waveforms,
     roll: View,
+    ghost_notes: piano::GhostNotes,
     pub(crate) piano_input: Option<crate::keyboard::PianoInput>,
     roll_rows: Option<piano::Rows>,
     pub(crate) key_map: piano::KeyEditor,

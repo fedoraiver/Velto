@@ -299,6 +299,9 @@ impl Session {
             return Ok(());
         }
         let starts_plugin = match command {
+            EditAraClip { action, .. } => {
+                matches!(action.as_str(), "open" | "open_embedded" | "enable")
+            }
             ControlPluginHost {
                 action: PluginHostAction::Start | PluginHostAction::Restart,
                 ..

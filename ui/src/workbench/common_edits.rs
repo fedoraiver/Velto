@@ -167,6 +167,7 @@ impl Studio {
             return;
         }
         match action {
+            ToggleGhostNotes => self.canvas.toggle_ghost_notes(),
             AutomateLastParameter => {
                 let held = if doc.is_none() { self.doc.take() } else { None };
                 if let Some(document) = doc.or(held.as_deref())

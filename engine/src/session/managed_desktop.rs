@@ -51,6 +51,9 @@ impl Session {
     }
 
     fn managed_work_blocker(&self, check: Check) -> Option<&'static str> {
+        if let Some(reason) = self.ara.blocker() {
+            return Some(reason);
+        }
         let reason = if self.take.is_some() || self.state.devices.recording.is_some() {
             "Finish or cancel the audio recording first."
         } else if self.recordings.is_recording() {
