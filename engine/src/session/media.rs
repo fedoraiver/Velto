@@ -42,9 +42,9 @@ impl Session {
         for source in sources {
             let path = source.path.clone();
             let result = self
-                .read_project_media(&path, None)
+                .snapshot_project_media(&path, None, self.media.read_mode())
                 .map_err(|e| e.to_string())
-                .and_then(|(bytes, hash)| self.media.decode_embedded(source, &bytes, hash));
+                .and_then(|data| self.media.decode_prepared(source, data, true));
             match result {
                 Ok(loaded) => self.media.install(loaded),
                 Err(error) => {
@@ -102,14 +102,17 @@ impl Session {
                     return Err(invalid("Use a lowercase SHA-256 fingerprint."));
                 }
                 self.verify_source()?;
-                let (bytes, hash) =
-                    self.read_project_media(&source.path, fingerprint)
-                        .map_err(|e| match e.kind() {
-                            ErrorKind::PermissionDenied => ("denied", e.to_string()),
-                            ErrorKind::InvalidInput => invalid(e.to_string()),
-                            _ => io_error(e),
-                        })?;
-                let loaded = self.media.decode(source, &bytes, hash).map_err(invalid)?;
+                let data = self
+                    .snapshot_project_media(&source.path, fingerprint, self.media.read_mode())
+                    .map_err(|e| match e.kind() {
+                        ErrorKind::PermissionDenied => ("denied", e.to_string()),
+                        ErrorKind::InvalidInput => invalid(e.to_string()),
+                        _ => io_error(e),
+                    })?;
+                let loaded = self
+                    .media
+                    .decode_prepared(source, data, false)
+                    .map_err(invalid)?;
                 self.verify_source()?;
                 let reply = json!({"revision": revision, "id":id, "prepared":true,
                     "fingerprint":loaded.fingerprint, "sample_rate":loaded.native.sample_rate,

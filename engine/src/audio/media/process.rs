@@ -1,6 +1,6 @@
-//! Control-thread placement processing. Shared curves are indexed by the
+//! Non-real-time placement processing. Shared curves are indexed by the
 //! permanent clip UID, including after moving a clip to another track.
-use super::{Loaded, Progress, Stereo};
+use super::{Stereo, storage::Reader};
 use crate::model::{
     Clip, Project,
     curves::PreparedLane,
@@ -36,13 +36,6 @@ fn shape(value: Option<f64>, default: FadeShape) -> FadeShape {
         .unwrap_or(default)
 }
 
-fn check(progress: Option<&Progress>) -> Result<(), String> {
-    if progress.is_some_and(Progress::cancelled) {
-        return Err("Export cancelled.".into());
-    }
-    Ok(())
-}
-
 impl<'a> Automation<'a> {
     pub(super) fn new(project: &'a Project) -> Result<Self, String> {
         let mut lanes = project.curves.prepare_lanes()?;
@@ -54,11 +47,11 @@ impl<'a> Automation<'a> {
         &self,
         clip: &Clip,
         region: &Region,
-        loaded: &Loaded,
+        reader: &mut Reader<'_>,
         rate: f64,
         offset: u64,
         out: &mut [Stereo],
-        progress: Option<&Progress>,
+        check: &impl Fn() -> Result<(), String>,
     ) -> Result<(), String> {
         use ClipParameter::*;
         let lane = |parameter: ClipParameter| self.lanes.get(parameter.address(&clip.uid).as_str());
@@ -79,14 +72,12 @@ impl<'a> Automation<'a> {
         };
         let edits = &region.edits;
         let base = 10f64.powf(edits.gain_db / 20.);
-        let native_rate = f64::from(loaded.native.sample_rate.unwrap());
+        let native = &reader.source.native;
+        let native_rate = f64::from(native.sample_rate.unwrap());
         let bounds = region
-            .frame_range(&loaded.native)
+            .frame_range(native)
             .ok_or("Invalid media interval.")?;
-        let source = loaded
-            .frames
-            .get(bounds.start as usize..bounds.end as usize)
-            .ok_or("Invalid media interval.")?;
+        let last = (bounds.end - bounds.start - 1) as usize;
         // Discrete direction changes select between two complete time maps.
         // Never reflect an already reversed absolute source coordinate.
         let alternate = direction.map(|_| {
@@ -96,7 +87,7 @@ impl<'a> Automation<'a> {
         });
         for (i, frame) in out.iter_mut().enumerate() {
             if i % 4096 == 0 {
-                check(progress)?;
+                check()?;
             }
             let at = offset + i as u64;
             let time = (at as f64 / rate).min(duration);
@@ -109,9 +100,11 @@ impl<'a> Automation<'a> {
             // includes offset and direction. Keep both taps inside the cut.
             let center = ((at as f64 + 0.5) / rate).min(duration);
             let position = (map.source_at(center) * native_rate - 0.5 - bounds.start as f64)
-                .clamp(0., (source.len() - 1) as f64);
+                .clamp(0., last as f64);
             let left = position as usize;
-            let right = (left + 1).min(source.len() - 1);
+            let right = (left + 1).min(last);
+            let a = reader.frame(bounds.start as usize + left)?;
+            let b = reader.frame(bounds.start as usize + right)?;
             let linear = match sample(gain, beat) {
                 Some(db) => 10f64.powf(db / 20.),
                 None if edits.envelope.is_empty() => base,
@@ -129,8 +122,8 @@ impl<'a> Automation<'a> {
                     shape(sample(shape_out, beat), edits.fade_out_shape),
                 );
             for channel in 0..2 {
-                let a = source[left][channel];
-                let b = source[right][channel];
+                let a = a[channel];
+                let b = b[channel];
                 frame[channel] += (a + (b - a) * position.fract() as f32) * level as f32;
             }
         }

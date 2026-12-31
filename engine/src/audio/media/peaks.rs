@@ -1,5 +1,8 @@
 //! An immutable segment tree shared by every placement of one explicit load.
-use super::{Loaded, Stereo};
+use super::{
+    Loaded, Stereo,
+    storage::{FRAMES, Reader, Samples},
+};
 use std::ops::Range;
 
 const BLOCK: usize = 128;
@@ -16,38 +19,53 @@ fn scan(frames: &[Stereo]) -> [f32; 2] {
 }
 
 #[derive(Default)]
-pub(super) struct Overview(Vec<[f32; 2]>);
+pub(super) struct Overview {
+    block: usize,
+    nodes: Vec<[f32; 2]>,
+}
 
 impl Overview {
-    pub(super) fn build(frames: &[Stereo]) -> Result<Self, String> {
-        // Two nodes per complete block, at most 8 MiB under the 512 MiB pool cap.
-        // Leaves occupy [n, 2n). No padding to the next power of two is needed.
-        let blocks = frames.chunks_exact(BLOCK);
-        let n = blocks.len();
+    pub(super) fn build(source: &Loaded) -> Result<Self, String> {
+        // Two nodes per block, including the final partial block. Paged
+        // sources validate every sample without retaining decoded audio.
+        let block = match &source.samples {
+            Samples::Resident(_) => BLOCK,
+            Samples::Paged { .. } => FRAMES,
+        };
+        let len = source.native.frames.unwrap() as usize;
+        let n = len.div_ceil(block);
         let mut nodes = Vec::new();
         nodes.try_reserve_exact(2 * n).map_err(|e| e.to_string())?;
         nodes.resize(n, EMPTY);
-        nodes.extend(blocks.map(scan));
+        let mut reader = source.reader();
+        for start in (0..len).step_by(block) {
+            nodes.push(scan(reader.slice(start..len.min(start + block))?));
+        }
         for i in (1..n).rev() {
             nodes[i] = merge(nodes[2 * i], nodes[2 * i + 1]);
         }
-        Ok(Self(nodes))
+        Ok(Self { block, nodes })
     }
 }
 
-impl Loaded {
-    pub(crate) fn peak(&self, span: Range<usize>) -> [f32; 2] {
+impl Reader<'_> {
+    pub(crate) fn peak(&mut self, span: Range<usize>) -> Result<[f32; 2], String> {
+        let block = self.source.overview.block;
+        if block == 0 || span.is_empty() || span.end as u64 > self.source.native.frames.unwrap_or(0)
+        {
+            return Err("Peak range outside prepared media.".into());
+        }
         // Only scan the two partial blocks. Never include a neighboring cut.
-        let first = span.start.div_ceil(BLOCK);
-        let end = span.end / BLOCK;
-        if first >= end {
-            return scan(&self.frames[span]);
+        let first = span.start.div_ceil(block);
+        let end = span.end / block;
+        if first > end {
+            return Ok(scan(self.slice(span)?));
         }
         let mut result = merge(
-            scan(&self.frames[span.start..first * BLOCK]),
-            scan(&self.frames[end * BLOCK..span.end]),
+            scan(self.slice(span.start..first * block)?),
+            scan(self.slice(end * block..span.end)?),
         );
-        let nodes = &self.overview.0;
+        let nodes = &self.source.overview.nodes;
         let n = nodes.len() / 2;
         let (mut left, mut right) = (n + first, n + end);
         while left < right {
@@ -62,6 +80,6 @@ impl Loaded {
             left /= 2;
             right /= 2;
         }
-        result
+        Ok(result)
     }
 }

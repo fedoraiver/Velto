@@ -2,6 +2,7 @@
 //! link as directory data only. All byte reads open the original independently
 //! through the normal startup grants, including when converting to a copy.
 use super::*;
+use crate::media::access::{Prepared, ReadMode};
 pub(super) use crate::package::links::Manifest;
 use crate::package::{LINKS as INDEX, MAX_LINKS as MAX_INDEX, links::malformed};
 
@@ -210,11 +211,22 @@ impl Session {
         link: Option<&File>,
         pin: Option<&str>,
     ) -> io::Result<(Vec<u8>, String)> {
+        self.snapshot_original(name, link, pin, ReadMode::Whole)?
+            .into_bytes()
+    }
+
+    fn snapshot_original(
+        &self,
+        name: &str,
+        link: Option<&File>,
+        pin: Option<&str>,
+        mode: ReadMode,
+    ) -> io::Result<Prepared> {
         if link.is_none()
             && name.starts_with("Media/")
             && let Some(workspace) = &self.workspace
         {
-            return workspace.read_media_member(name, pin);
+            return workspace.snapshot_media_member(name, pin, mode);
         }
         if let Some(file) = link {
             // Project paths accept both separators. A native symlink must use
@@ -233,29 +245,43 @@ impl Session {
                 return Err(malformed());
             }
         }
-        let (bytes, hash) = self.media_dirs.read(&self.path, name, pin).map_err(|e| {
-            if let Some(file) = link {
-                io::Error::new(
-                    e.kind(),
-                    format!("Cannot read the original for '{}'. {e}", file.path),
-                )
-            } else {
-                e
-            }
-        })?;
+        let data = self
+            .media_dirs
+            .snapshot(&self.path, name, pin, mode)
+            .map_err(|e| {
+                if let Some(file) = link {
+                    io::Error::new(
+                        e.kind(),
+                        format!("Cannot read the original for '{}'. {e}", file.path),
+                    )
+                } else {
+                    e
+                }
+            })?;
         if let Some(file) = link {
-            check_content(file, bytes.len() as u64, &hash)?;
+            check_content(file, data.len, &data.fingerprint)?;
         }
-        Ok((bytes, hash))
+        Ok(data)
     }
 
+    #[cfg(test)]
     pub(in crate::session) fn read_project_media(
         &self,
         name: &str,
         pin: Option<&str>,
     ) -> io::Result<(Vec<u8>, String)> {
+        self.snapshot_project_media(name, pin, ReadMode::Whole)?
+            .into_bytes()
+    }
+
+    pub(in crate::session) fn snapshot_project_media(
+        &self,
+        name: &str,
+        pin: Option<&str>,
+        mode: ReadMode,
+    ) -> io::Result<Prepared> {
         if package::freeze_path(name) {
-            return self.read_original(name, None, pin);
+            return self.snapshot_original(name, None, pin, mode);
         }
         if name.starts_with("Media/") && self.path.file_name().is_some_and(|n| n == PROJECT) {
             let pool = self
@@ -264,7 +290,7 @@ impl Session {
             if let Some(index) = Manifest::load(self, &pool)? {
                 let file = index.get(name).ok_or_else(malformed)?;
                 check_for_collection(&self.path, file, true)?;
-                let data = self.read_original(&file.source, Some(file), pin)?;
+                let data = self.snapshot_original(&file.source, Some(file), pin, mode)?;
                 check_for_collection(&self.path, file, true)?;
                 if Manifest::load(self, &pool)?.as_ref() != Some(&index) {
                     return Err(malformed());
@@ -272,7 +298,7 @@ impl Session {
                 return Ok(data);
             }
         }
-        self.read_original(name, None, pin)
+        self.snapshot_original(name, None, pin, mode)
     }
 
     // Omit original absolute paths and content hashes from the link picker.

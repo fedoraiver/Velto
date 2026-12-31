@@ -1,5 +1,6 @@
 //! Generated files are write-once members even when originals use links.
 use super::*;
+use crate::media::access::{Prepared, ReadMode};
 use sha2::{Digest, Sha256};
 use std::io::Write;
 
@@ -22,11 +23,22 @@ impl Workspace {
             .filter(|path| package::freeze_path(path))
     }
 
+    #[cfg(test)]
     pub(crate) fn read_media_member(
         &self,
         path: &str,
         pin: Option<&str>,
     ) -> io::Result<(Vec<u8>, String)> {
+        self.snapshot_media_member(path, pin, ReadMode::Whole)?
+            .into_bytes()
+    }
+
+    pub(crate) fn snapshot_media_member(
+        &self,
+        path: &str,
+        pin: Option<&str>,
+        mode: ReadMode,
+    ) -> io::Result<Prepared> {
         if !self.contains_media(path) {
             return Err(io::Error::new(
                 ErrorKind::PermissionDenied,
@@ -45,10 +57,11 @@ impl Workspace {
         let media = root.join("Media");
         let guard = storage::directory(&media)?;
         // This temporary reader never changes the session's startup grants.
-        let data = Directories::new(vec![media.clone()])?.read(
+        let data = Directories::new(vec![media.clone()])?.snapshot(
             &root.join(PROJECT),
             path,
             Some(&expected),
+            mode,
         )?;
         storage::verify_directory(&media, &guard)?;
         lease.verify()?;

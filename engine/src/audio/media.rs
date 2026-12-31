@@ -1,10 +1,17 @@
-//! One immutable native source per load and one sparse, pre-mixed timeline
-//! per routed channel. The device only adds contiguous spans to its input.
+//! Each explicit load owns an immutable source. Short plans retain sparse
+//! premixed runs. Longer plans publish a bounded window of the same runs.
 mod decode;
 mod peaks;
 mod process;
+mod storage;
+mod stream;
+#[cfg(test)]
+mod tests;
+
+pub(super) use stream::{Monitor, Stream};
 
 use super::{Project, Routing, Stereo, wav::Progress};
+use crate::media::access::{Data, Pages, Prepared, ReadMode};
 use crate::model::{
     BeatRange, Clip,
     media::{ClipParameter, Region, Source},
@@ -14,10 +21,12 @@ use std::{
     ops::Range,
     sync::{Arc, Weak},
 };
+use storage::Samples;
 
 const SOURCE_FRAMES: usize = 512 * 1024 * 1024 / size_of::<Stereo>();
 const PLAN_FRAMES: u64 = 256 * 1024 * 1024 / size_of::<Stereo>() as u64;
-const PLAN_LIMIT: &str = "Media placements exceed 256 MiB of stereo frames. Shorten the range or reduce the active clips.";
+const SNAPSHOT_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+const SNAPSHOT_FILES: usize = 256;
 
 /// A file can be loaded while some of its placements require an unavailable
 /// processor. A track insert alone cannot provide a clip time map.
@@ -86,7 +95,7 @@ pub(crate) struct Loaded {
     pub native: Source,
     declared: Source,
     generated: bool,
-    frames: Vec<Stereo>,
+    samples: Samples,
     overview: peaks::Overview,
 }
 
@@ -102,29 +111,75 @@ impl Loaded {
 
     fn decode(
         source: Source,
-        layout: decode::Layout<'_>,
+        bytes: &[u8],
+        layout: decode::Layout,
         fingerprint: String,
         generated: bool,
     ) -> Result<Arc<Self>, String> {
-        let (rate, frames) = layout.decode()?;
+        let mut frames = Vec::new();
+        let offset = layout.start as usize;
+        layout.decode(
+            &bytes[offset..offset + layout.frames * layout.stride()],
+            &mut frames,
+        )?;
+        Self::new(
+            source,
+            fingerprint,
+            generated,
+            layout.rate(),
+            layout.frames,
+            Samples::Resident(frames),
+        )
+    }
+
+    fn paged(source: Source, pages: Pages, fingerprint: String) -> Result<Arc<Self>, String> {
+        let mut bytes = storage::Bytes::default();
+        let layout =
+            decode::Layout::read(pages.len, &source, |at, out| bytes.read(&pages, at, out))?;
+        Self::new(
+            source,
+            fingerprint,
+            false,
+            layout.rate(),
+            layout.frames,
+            Samples::Paged { pages, layout },
+        )
+    }
+
+    fn new(
+        source: Source,
+        fingerprint: String,
+        generated: bool,
+        rate: u32,
+        frames: usize,
+        samples: Samples,
+    ) -> Result<Arc<Self>, String> {
         let mut native = source.clone();
-        native.frames = Some(frames.len() as u64);
+        native.frames = Some(frames as u64);
         native.sample_rate = Some(rate);
-        native.duration_seconds = Some(frames.len() as f64 / f64::from(rate));
-        Ok(Arc::new(Self {
+        native.duration_seconds = Some(frames as f64 / f64::from(rate));
+        let mut loaded = Self {
             fingerprint,
             native,
             declared: source,
             generated,
-            overview: peaks::Overview::build(&frames)?,
-            frames,
-        }))
+            overview: Default::default(),
+            samples,
+        };
+        loaded.overview = peaks::Overview::build(&loaded)?;
+        Ok(Arc::new(loaded))
     }
 
     pub(super) fn from_freeze(source: Source, bytes: &[u8]) -> Result<Arc<Self>, String> {
         use sha2::{Digest, Sha256};
         let layout = decode::Layout::parse(bytes, &source)?;
-        Self::decode(source, layout, format!("{:x}", Sha256::digest(bytes)), true)
+        Self::decode(
+            source,
+            bytes,
+            layout,
+            format!("{:x}", Sha256::digest(bytes)),
+            true,
+        )
     }
 
     #[cfg(test)]
@@ -134,7 +189,7 @@ impl Loaded {
             native: source.clone(),
             declared: source,
             generated,
-            frames: Vec::new(),
+            samples: Samples::Resident(Vec::new()),
             overview: Default::default(),
         })
     }
@@ -233,7 +288,43 @@ impl Pool {
         self.generation += u64::from(self.current.0.len() != before);
     }
 
-    pub(crate) fn decode(
+    fn available(&self) -> u64 {
+        let mut bytes = SNAPSHOT_BYTES;
+        let mut files = SNAPSHOT_FILES;
+        for item in self.retained.iter().filter_map(Weak::upgrade) {
+            if let Samples::Paged { pages, .. } = &item.samples {
+                bytes = bytes.saturating_sub(pages.len);
+                files = files.saturating_sub(1);
+            }
+        }
+        if files == 0 { 0 } else { bytes }
+    }
+
+    pub(crate) fn read_mode(&self) -> ReadMode {
+        ReadMode::Playback {
+            available: self.available(),
+        }
+    }
+
+    pub(crate) fn decode_prepared(
+        &mut self,
+        source: Source,
+        data: Prepared,
+        generated: bool,
+    ) -> Result<Arc<Loaded>, String> {
+        let mut loaded = match data.data {
+            Data::Bytes(bytes) => self.decode(source, &bytes, data.fingerprint)?,
+            Data::Pages(pages) => Loaded::paged(source, pages, data.fingerprint)?,
+        };
+        if generated {
+            Arc::get_mut(&mut loaded)
+                .ok_or("Expected a newly decoded package source.")?
+                .generated = true;
+        }
+        Ok(loaded)
+    }
+
+    fn decode(
         &mut self,
         source: Source,
         bytes: &[u8],
@@ -244,8 +335,17 @@ impl Pool {
             return decode(source, bytes, fingerprint);
         }
         let layout = decode::Layout::parse(bytes, &source)?;
-        self.check_capacity(layout.frames())?;
-        Loaded::decode(source, layout, fingerprint, false)
+        if self.check_capacity(layout.frames).is_ok() {
+            return Loaded::decode(source, bytes, layout, fingerprint, false);
+        }
+        // Many small loads may fill the resident pool before a single file
+        // crosses the paging threshold. Include retained jobs in both budgets.
+        let (pages, hash) =
+            Pages::copy(bytes, bytes.len() as u64, self.available()).map_err(|e| e.to_string())?;
+        if hash != fingerprint {
+            return Err("Media snapshot fingerprint changed.".into());
+        }
+        Loaded::paged(source, pages, fingerprint)
     }
 
     pub(crate) fn decode_embedded(
@@ -265,7 +365,9 @@ impl Pool {
         self.retained.retain(|s| s.strong_count() != 0);
         let mut remaining = SOURCE_FRAMES;
         for item in self.retained.iter().filter_map(Weak::upgrade) {
-            remaining = remaining.saturating_sub(item.frames.len());
+            if let Samples::Resident(frames) = &item.samples {
+                remaining = remaining.saturating_sub(frames.len());
+            }
         }
         if frames > remaining {
             return Err("Prepared sources and export snapshots exceed 512 MiB. Unload unused media or finish pending jobs.".into());
@@ -276,6 +378,7 @@ impl Pool {
     pub(crate) fn install(&mut self, source: Arc<Loaded>) {
         self.preview = None;
         self.generation += 1;
+        self.retained.retain(|s| s.strong_count() != 0);
         self.retained.push(Arc::downgrade(&source));
         self.current.0.insert(source.native.id.clone(), source);
     }
@@ -297,20 +400,16 @@ impl Pool {
     ) -> Result<Snapshot, String> {
         let mut snapshot = Snapshot::default();
         let requirements = Requirements::new(project);
-        let mut remaining = PLAN_FRAMES;
         for (i, track) in project.tracks.iter().enumerate() {
             if !routing.sources[i] {
                 continue;
             }
             for clip in &track.clips {
-                let Some((region, span)) = placement(project, clip, rate, &range) else {
+                let Some((region, _)) = placement(project, clip, rate, &range) else {
                     continue;
                 };
                 requirements.check(clip, region)?;
                 let loaded = self.current.get(region)?;
-                remaining = remaining
-                    .checked_sub(span.end - span.start)
-                    .ok_or(PLAN_LIMIT)?;
                 snapshot
                     .0
                     .entry(region.source.clone())
@@ -359,13 +458,16 @@ pub(super) enum Input<'a> {
 struct Preview {
     rate: f64,
     range: Range<u64>,
-    plan: Plan,
+    sources: Vec<bool>,
+    tracks: Vec<Timeline>,
+    warning: Option<String>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(super) struct Plan {
     pub tracks: Vec<Timeline>,
     pub warning: Option<String>,
+    pub stream: Stream,
 }
 
 impl Input<'_> {
@@ -375,6 +477,8 @@ impl Input<'_> {
         routing: &Routing,
         rate: f64,
         range: Range<u64>,
+        frame: u64,
+        looping: bool,
     ) -> Result<Plan, String> {
         if p.media.is_empty() || range.is_empty() {
             return Ok(Plan::default());
@@ -383,24 +487,51 @@ impl Input<'_> {
             Input::Preview(pool) => {
                 if let Some(cache) = &pool.preview
                     && cache.rate == rate
+                    && cache.sources == routing.sources
                     && cache.range.start <= range.start
                     && cache.range.end >= range.end
-                    && (cache.plan.warning.is_none() || range == cache.range)
+                    && (cache.warning.is_none() || range == cache.range)
                 {
-                    return Ok(cache.plan.clone());
+                    return Ok(Plan {
+                        tracks: cache.tracks.clone(),
+                        warning: cache.warning.clone(),
+                        stream: Stream::default(),
+                    });
                 }
                 pool.preview = None;
-                let plan = Plan::compile(p, routing, rate, &range, &pool.current, None)?;
-                pool.preview = Some(Preview {
+                let plan = Plan::compile(
+                    p,
+                    routing,
                     rate,
-                    range,
-                    plan: plan.clone(),
-                });
+                    &range,
+                    &pool.current,
+                    None,
+                    frame,
+                    looping,
+                )?;
+                // A seek gets its own producer, cursor and pages. Never lend
+                // a window still visible to a previous graph to a new plan.
+                if !plan.stream.enabled() {
+                    pool.preview = Some(Preview {
+                        rate,
+                        range,
+                        sources: routing.sources.clone(),
+                        tracks: plan.tracks.clone(),
+                        warning: plan.warning.clone(),
+                    });
+                }
                 Ok(plan)
             }
-            Input::Export(sources, progress) => {
-                Plan::compile(p, routing, rate, &range, sources, Some(progress))
-            }
+            Input::Export(sources, progress) => Plan::compile(
+                p,
+                routing,
+                rate,
+                &range,
+                sources,
+                Some(progress),
+                frame,
+                false,
+            ),
         }
     }
 }
@@ -413,16 +544,18 @@ impl Plan {
         range: &Range<u64>,
         sources: &Snapshot,
         progress: Option<&Progress>,
+        frame: u64,
+        looping: bool,
     ) -> Result<Self, String> {
         let mut plan = Plan::default();
         let requirements = Requirements::new(p);
         let mut unsupported = None;
-        let mut remaining = PLAN_FRAMES;
-        let automation = process::Automation::new(p)?;
+        let mut frames = 0u64;
+        let mut tracks = Vec::new();
         for (i, track) in p.tracks.iter().enumerate() {
             let mut pending = Vec::new();
             if routing.sources[i] {
-                for clip in &track.clips {
+                for (index, clip) in track.clips.iter().enumerate() {
                     let Some((region, span)) = placement(p, clip, rate, range) else {
                         continue;
                     };
@@ -441,54 +574,28 @@ impl Plan {
                             continue;
                         }
                     };
-                    remaining = remaining
-                        .checked_sub(span.end - span.start)
-                        .ok_or(PLAN_LIMIT)?;
-                    pending.push((span, clip, region, loaded));
+                    frames = frames.saturating_add(span.end - span.start);
+                    pending.push(Part {
+                        span,
+                        index,
+                        origin: p.frame_at(clip.start, rate),
+                        loaded: loaded.clone(),
+                        through: 0,
+                    });
                 }
             }
             // Keep the original summation order even when a partial export
             // cuts several overlapping placements at the same start frame.
-            pending.sort_by(|(_, a, _, _), (_, b, _, _)| {
+            pending.sort_by(|a, b| {
+                let (a, b) = (&track.clips[a.index], &track.clips[b.index]);
                 a.start.total_cmp(&b.start).then_with(|| a.uid.cmp(&b.uid))
             });
-            let mut runs: Vec<Run> = Vec::new();
-            let mut pending = pending.as_slice();
-            while let Some((span, ..)) = pending.first() {
-                let mut end = span.end;
-                let mut count = 1;
-                while let Some((next, ..)) = pending.get(count)
-                    && next.start <= end
-                {
-                    end = end.max(next.end);
-                    count += 1;
-                }
-                let len = (end - span.start) as usize;
-                let mut frames = Vec::new();
-                frames.try_reserve_exact(len).map_err(|e| e.to_string())?;
-                frames.resize(len, [0.; 2]);
-                let (overlap, rest) = pending.split_at(count);
-                for (part, clip, region, loaded) in overlap {
-                    let start = (part.start - span.start) as usize;
-                    let end = (part.end - span.start) as usize;
-                    let offset = part.start - p.frame_at(clip.start, rate);
-                    automation.mix(
-                        clip,
-                        region,
-                        loaded,
-                        rate,
-                        offset,
-                        &mut frames[start..end],
-                        progress,
-                    )?;
-                }
-                runs.push(Run {
-                    start: span.start,
-                    frames,
-                });
-                pending = rest;
+            let mut through = 0;
+            for part in &mut pending {
+                through = through.max(part.span.end);
+                part.through = through;
             }
-            plan.tracks.push(Timeline(runs.into()));
+            tracks.push(pending);
         }
         if let Some(message) = unsupported {
             plan.warning = Some(match plan.warning {
@@ -496,7 +603,110 @@ impl Plan {
                 None => message,
             });
         }
+        if frames > PLAN_FRAMES {
+            (plan.tracks, plan.stream) =
+                Stream::start(p, tracks, rate, range.clone(), frame, looping, progress)?;
+        } else {
+            let mut mixer = Mixer::new(p, rate)?;
+            for (index, parts) in tracks.iter().enumerate() {
+                let runs = mixer.runs(index, parts, range, &|| {
+                    if progress.is_some_and(Progress::cancelled) {
+                        return Err("Export cancelled.".into());
+                    }
+                    Ok(())
+                })?;
+                plan.tracks.push(Timeline {
+                    runs: runs.into(),
+                    paged: None,
+                });
+            }
+        }
         Ok(plan)
+    }
+}
+
+struct Part {
+    span: Range<u64>,
+    index: usize,
+    origin: u64,
+    loaded: Arc<Loaded>,
+    // Prefix maximum lets a page skip earlier clips without skipping a
+    // sustained placement that overlaps several later, shorter ones.
+    through: u64,
+}
+
+struct Mixer<'a> {
+    project: &'a Project,
+    rate: f64,
+    automation: process::Automation<'a>,
+    readers: HashMap<&'a str, storage::Reader<'a>>,
+}
+
+impl<'a> Mixer<'a> {
+    fn new(project: &'a Project, rate: f64) -> Result<Self, String> {
+        Ok(Self {
+            project,
+            rate,
+            automation: process::Automation::new(project)?,
+            readers: HashMap::new(),
+        })
+    }
+
+    fn runs(
+        &mut self,
+        track: usize,
+        parts: &'a [Part],
+        range: &Range<u64>,
+        check: &impl Fn() -> Result<(), String>,
+    ) -> Result<Vec<Run>, String> {
+        let mut runs = Vec::new();
+        let first = parts.partition_point(|part| part.through <= range.start);
+        let mut pending = &parts[first..];
+        while let Some(head) = pending.first() {
+            if head.span.start >= range.end {
+                break;
+            }
+            let start = head.span.start.max(range.start);
+            let mut end = head.span.end.min(range.end);
+            let mut count = 1;
+            while let Some(next) = pending.get(count)
+                && next.span.start <= end
+                && next.span.start < range.end
+            {
+                end = end.max(next.span.end.min(range.end));
+                count += 1;
+            }
+            let len = (end - start) as usize;
+            let mut frames = Vec::new();
+            frames.try_reserve_exact(len).map_err(|e| e.to_string())?;
+            frames.resize(len, [0.; 2]);
+            let (overlap, rest) = pending.split_at(count);
+            for part in overlap {
+                let from = part.span.start.max(start);
+                let to = part.span.end.min(end);
+                if from >= to {
+                    continue;
+                }
+                let clip = &self.project.tracks[track].clips[part.index];
+                let region = clip.media.as_ref().ok_or("Missing media placement.")?;
+                let reader = self
+                    .readers
+                    .entry(&part.loaded.native.id)
+                    .or_insert_with(|| part.loaded.reader());
+                self.automation.mix(
+                    clip,
+                    region,
+                    reader,
+                    self.rate,
+                    from - part.origin,
+                    &mut frames[(from - start) as usize..(to - start) as usize],
+                    check,
+                )?;
+            }
+            runs.push(Run { start, frames });
+            pending = rest;
+        }
+        Ok(runs)
     }
 }
 
@@ -512,19 +722,31 @@ impl Run {
 }
 
 #[derive(Default, Clone)]
-pub(super) struct Timeline(Arc<[Run]>);
+pub(super) struct Timeline {
+    runs: Arc<[Run]>,
+    paged: Option<stream::Track>,
+}
 
 impl Timeline {
     pub(super) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.runs.is_empty() && self.paged.is_none()
+    }
+
+    pub(in crate::audio) fn replayable(&self) -> bool {
+        // Even a paged source is a read-only lookup. Only Playback advances
+        // the window, after it has adopted or abandoned the helper's work.
+        true
     }
 
     /// Absolute frame lookup needs no seek, loop or DSP-history reset. Runs
     /// never overlap, so at most one addition per output frame is possible.
     pub(super) fn mix(&self, at: u64, output: &mut [Stereo], mut active: bool) -> bool {
+        if let Some(track) = &self.paged {
+            return track.mix(at, output, active);
+        }
         let end = at + output.len() as u64;
-        let first = self.0.partition_point(|run| run.end() <= at);
-        for run in &self.0[first..] {
+        let first = self.runs.partition_point(|run| run.end() <= at);
+        for run in &self.runs[first..] {
             if run.start >= end {
                 break;
             }

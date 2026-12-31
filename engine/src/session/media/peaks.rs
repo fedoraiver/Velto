@@ -35,10 +35,11 @@ impl Session {
         let mut peaks = Vec::new();
         if let Some(source) = loaded {
             peaks.reserve(page.len());
+            let mut reader = source.reader();
             for span in column_spans(project, &placement, &source.native, &query, page.clone())
                 .map_err(invalid)?
             {
-                peaks.push(source.peak(span.map_err(invalid)?));
+                peaks.push(reader.peak(span.map_err(invalid)?).map_err(invalid)?);
             }
         }
         Ok(json!(PeakPage {

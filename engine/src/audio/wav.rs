@@ -66,6 +66,10 @@ impl Progress {
         self.closed.load(Ordering::Relaxed)
     }
 
+    pub(super) fn cancellation(&self) -> Arc<AtomicBool> {
+        self.closed.clone()
+    }
+
     pub(crate) fn begin_publication(&self) -> Result<(), String> {
         if self.closed.swap(true, Ordering::Relaxed) {
             return Err("Export cancelled.".into());
@@ -323,13 +327,21 @@ fn render_range(
         // trimming, as the export thread waits for each worker's exact reply.
         if plan.priming > 0 {
             let n = plan.priming.min(BLOCK);
+            plan.media_stream
+                .wait(plan.input_frame, n)
+                .map_err(io::Error::other)?;
             plan.render(rate.into(), &mut block[..n]);
+            plan.media_stream.check().map_err(io::Error::other)?;
             workers.verify_export(false).map_err(io::Error::other)?;
             continue;
         }
         let frames = if plan.playing {
             let n = (plan.loop_end - plan.frame).min(BLOCK as u64) as usize;
+            plan.media_stream
+                .wait(plan.input_frame, n)
+                .map_err(io::Error::other)?;
             plan.render(rate.into(), &mut block[..n]);
+            plan.media_stream.check().map_err(io::Error::other)?;
             n
         } else {
             let n = (total - written).min(BLOCK as u64) as usize;

@@ -124,6 +124,7 @@ struct Playback {
     graph: Graph,
     priming: usize,
     media_warning: Option<String>,
+    media_stream: media::Stream,
     input_frame: u64,
     latency: usize,
     drain: drain::Drain,
@@ -191,7 +192,7 @@ impl Playback {
         let first = if state.looping { loop_start } else { frame };
         let offline = matches!(sources, media::Input::Export(..));
         let media = if state.playing {
-            sources.compile(p, &routing, rate, first..loop_end)?
+            sources.compile(p, &routing, rate, first..loop_end, frame, state.looping)?
         } else {
             media::Plan::default()
         };
@@ -211,6 +212,7 @@ impl Playback {
             graph,
             priming: 0,
             media_warning: media.warning,
+            media_stream: media.stream,
             input_frame: frame,
             latency,
             drain: drain::Drain::default(),
@@ -234,11 +236,13 @@ impl Playback {
             let mut remaining = latency;
             while remaining > 0 {
                 let n = remaining.min(BLOCK);
+                plan.media_stream.wait(plan.input_frame, n)?;
                 plan.feed(rate, &mut discard[..n], None);
                 remaining -= n;
             }
             plan.graph.clear_peaks();
         }
+        plan.media_stream.prime(plan.input_frame)?;
         Ok(plan)
     }
 
@@ -253,9 +257,15 @@ impl Playback {
                 self.graph.rewind();
             }
             let n = (self.loop_end - self.input_frame).min(out.len() as u64) as usize;
+            if !self.media_stream.ready(self.input_frame, n) {
+                self.playing = false;
+                out.fill([0.; 2]);
+                return;
+            }
             let (part, rest) = out.split_at_mut(n);
             self.graph
                 .render(Some(self.input_frame), rate, part, live.as_deref_mut());
+            self.media_stream.consumed(self.input_frame, n);
             self.input_frame += n as u64;
             out = rest;
         }
@@ -286,6 +296,10 @@ impl Playback {
                 self.latency + self.host_tail,
             );
             self.feed(rate, part, live.as_deref_mut());
+            if !self.playing {
+                rest.fill([0.; 2]);
+                return;
+            }
             self.frame += part.len() as u64;
             if self.frame == self.loop_end {
                 if self.looping {
@@ -455,6 +469,7 @@ pub struct Audio {
     _stream: Option<cpal::Stream>,
     plans: Input<Option<Plan>>,
     reports: Option<Output<Report>>,
+    media_monitor: media::Monitor,
     editor_events: Option<Arc<AtomicU64>>,
     wraps: u64,
     pub(crate) live: live::Input,
@@ -473,6 +488,7 @@ impl Audio {
             _stream: None,
             plans,
             reports: None,
+            media_monitor: media::Monitor::default(),
             editor_events: None,
             wraps: 0,
             live,
@@ -591,6 +607,7 @@ impl Audio {
             playback.graph.attach(plan, state, self.rate);
         }
         let warning = playback.media_warning.take();
+        self.media_monitor = playback.media_stream.monitor();
         self.live.reconcile(p);
         // Republish from the same playhead and pass, even when inputs are
         // many short loops apart or a gain change replaces the plan.
@@ -642,6 +659,9 @@ impl Audio {
                 .min(project.beats());
         }
         status.playing = report.playing;
+        if let Some(error) = self.media_monitor.error() {
+            status.audio_error = Some(error);
+        }
         status.peaks = report.peaks;
         status.track_peaks.clear();
         if report.active {

@@ -2,11 +2,105 @@
 use sha2::{Digest, Sha256};
 use std::{
     fs::{File, Metadata},
-    io::{self, Read, Seek},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
+    sync::Mutex,
 };
 
 pub(crate) const MAX_BYTES: u64 = 256 * 1024 * 1024;
+pub(crate) const PAGE_BYTES: usize = 64 * 1024;
+const IN_MEMORY: u64 = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+pub(crate) enum ReadMode {
+    Whole,
+    Playback { available: u64 },
+}
+
+pub(crate) struct Prepared {
+    pub fingerprint: String,
+    pub len: u64,
+    pub data: Data,
+}
+
+pub(crate) enum Data {
+    Bytes(Vec<u8>),
+    Pages(Pages),
+}
+
+/// The original handle never escapes the grant. Jobs retain this anonymous
+/// copy and the digest of each page, even if the source is later replaced.
+pub(crate) struct Pages {
+    file: Mutex<File>,
+    hashes: Vec<[u8; 32]>,
+    pub len: u64,
+}
+
+impl Pages {
+    pub(crate) fn copy(
+        mut input: impl Read,
+        len: u64,
+        available: u64,
+    ) -> io::Result<(Self, String)> {
+        if len > available {
+            return Err(io::Error::other(
+                "Media snapshots exceed 8 GiB or 256 files. Unload media or release retained exports.",
+            ));
+        }
+        let mut file = tempfile::tempfile()?;
+        let mut hashes = Vec::new();
+        let mut digest = Sha256::new();
+        let mut buffer = vec![0; PAGE_BYTES];
+        let mut remaining = len;
+        while remaining != 0 {
+            let n = remaining.min(PAGE_BYTES as u64) as usize;
+            let page = &mut buffer[..n];
+            input.read_exact(page)?;
+            digest.update(&*page);
+            hashes.push(Sha256::digest(&*page).into());
+            file.write_all(page)?;
+            remaining -= n as u64;
+        }
+        file.flush()?;
+        Ok((
+            Self {
+                file: Mutex::new(file),
+                hashes,
+                len,
+            },
+            format!("{:x}", digest.finalize()),
+        ))
+    }
+
+    // Only non-real-time readers call this. A failed read must not leave a
+    // partially overwritten page labelled as a successful cache hit.
+    pub(crate) fn read(&self, index: usize, buffer: &mut Vec<u8>) -> io::Result<()> {
+        let hash = self.hashes.get(index).ok_or_else(changed)?;
+        let offset = index as u64 * PAGE_BYTES as u64;
+        buffer.resize((self.len - offset).min(PAGE_BYTES as u64) as usize, 0);
+        {
+            let mut file = self
+                .file
+                .lock()
+                .map_err(|_| io::Error::other("Media snapshot reader failed."))?;
+            file.seek(SeekFrom::Start(offset))?;
+            file.read_exact(buffer)?;
+        }
+        if Sha256::digest(buffer.as_slice())[..] != hash[..] {
+            return Err(io::Error::other("Media snapshot page fingerprint changed."));
+        }
+        Ok(())
+    }
+}
+
+impl Prepared {
+    pub(crate) fn into_bytes(self) -> io::Result<(Vec<u8>, String)> {
+        match self.data {
+            Data::Bytes(bytes) => Ok((bytes, self.fingerprint)),
+            Data::Pages(_) => Err(io::Error::other("Expected an in-memory media copy.")),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Directories(Vec<PathBuf>);
@@ -188,6 +282,17 @@ impl Directories {
         name: &str,
         pin: Option<&str>,
     ) -> io::Result<(Vec<u8>, String)> {
+        self.snapshot(project, name, pin, ReadMode::Whole)?
+            .into_bytes()
+    }
+
+    pub(crate) fn snapshot(
+        &self,
+        project: &Path,
+        name: &str,
+        pin: Option<&str>,
+        mode: ReadMode,
+    ) -> io::Result<Prepared> {
         let canonical = self.checked_path(project, name)?;
         let path = local(&canonical)?;
         let mut options = File::options();
@@ -204,28 +309,122 @@ impl Directories {
         }
         check_handle(&file, &canonical)?;
         let size = metadata.len();
-        if size > MAX_BYTES {
+        if matches!(mode, ReadMode::Whole) && size > MAX_BYTES {
             return Err(io::Error::other("Media files must fit within 256 MiB."));
         }
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(size as usize)
-            .map_err(io::Error::other)?;
-        file.by_ref().take(size).read_to_end(&mut bytes)?;
-        let hash = Sha256::digest(&bytes);
-        let fingerprint = format!("{hash:x}");
-        if bytes.len() as u64 != size || pin.is_some_and(|pin| pin != fingerprint) {
+        // Both RIFF and FORM store the length minus eight in a 32-bit field.
+        if size > u64::from(u32::MAX) + 8 {
+            return Err(io::Error::other(
+                "Media exceeds the WAV or AIFF container size.",
+            ));
+        }
+        let (data, fingerprint) = match mode {
+            ReadMode::Playback { available } if size > IN_MEMORY => {
+                let (pages, hash) = Pages::copy(&mut file, size, available)?;
+                (Data::Pages(pages), hash)
+            }
+            _ => {
+                let mut bytes = Vec::new();
+                bytes
+                    .try_reserve_exact(size as usize)
+                    .map_err(io::Error::other)?;
+                bytes.resize(size as usize, 0);
+                file.read_exact(&mut bytes)?;
+                let hash = Sha256::digest(&bytes);
+                (Data::Bytes(bytes), format!("{hash:x}"))
+            }
+        };
+        if pin.is_some_and(|pin| pin != fingerprint) {
             return Err(changed());
         }
         file.rewind()?;
         let mut verify = Sha256::new();
-        if io::copy(&mut file.by_ref().take(size + 1), &mut verify)? != size
-            || verify.finalize() != hash
+        if io::copy(&mut Read::by_ref(&mut file).take(size + 1), &mut verify)? != size
+            || format!("{:x}", verify.finalize()) != fingerprint
             || self.checked(&path)? != canonical
         {
             return Err(changed());
         }
         check_handle(&file, &canonical)?;
-        Ok((bytes, fingerprint))
+        Ok(Prepared {
+            fingerprint,
+            len: size,
+            data,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streamed_media_marker_detects_corrupt_short_and_missing_pages() {
+        let mut marker = vec![b'x'; PAGE_BYTES];
+        marker.extend(b"end");
+        let len = marker.len() as u64;
+        assert!(Pages::copy(marker.as_slice(), len, len - 1).is_err());
+        assert!(Pages::copy(marker.as_slice(), len + 1, len + 1).is_err());
+        let (pages, hash) = Pages::copy(marker.as_slice(), len, len).unwrap();
+        assert_eq!(hash, format!("{:x}", Sha256::digest(&marker)));
+        let mut page = Vec::new();
+        pages.read(1, &mut page).unwrap();
+        assert_eq!(page, b"end");
+        {
+            let mut file = pages.file.lock().unwrap();
+            file.rewind().unwrap();
+            file.write_all(b"y").unwrap();
+            file.set_len(len - 1).unwrap();
+        }
+        assert!(
+            pages
+                .read(0, &mut page)
+                .unwrap_err()
+                .to_string()
+                .contains("fingerprint")
+        );
+        assert_eq!(
+            pages.read(1, &mut page).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        assert!(pages.read(2, &mut page).is_err());
+    }
+
+    #[test]
+    fn streamed_media_playback_grant_does_not_expand_whole_file_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let project = root.join("project.velto");
+        let name = "marker.wav";
+        let path = root.join(name);
+        let mode = ReadMode::Playback { available: 0 };
+        let granted = Directories::new(vec![root]).unwrap();
+        std::fs::write(&path, b"marker").unwrap();
+        assert!(
+            Directories::default()
+                .snapshot(&project, name, None, mode)
+                .is_err()
+        );
+        assert!(
+            granted
+                .snapshot(&project, name, Some(&"0".repeat(64)), mode)
+                .is_err()
+        );
+        let data = granted.snapshot(&project, name, None, mode).unwrap();
+        assert_eq!(
+            data.into_bytes().unwrap(),
+            granted.read(&project, name, None).unwrap()
+        );
+        // Check both admission policies before attempting to copy any data.
+        File::create(&path).unwrap().set_len(MAX_BYTES + 1).unwrap();
+        assert!(
+            granted
+                .read(&project, name, None)
+                .unwrap_err()
+                .to_string()
+                .contains("256 MiB")
+        );
+        let error = granted.snapshot(&project, name, None, mode).err().unwrap();
+        assert!(error.to_string().contains("8 GiB"));
     }
 }

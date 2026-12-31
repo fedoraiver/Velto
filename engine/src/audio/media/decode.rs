@@ -14,10 +14,11 @@ struct Format {
     float: bool,
 }
 
-pub(super) struct Layout<'a> {
+pub(super) struct Layout {
     format: Format,
     big: bool,
-    data: &'a [u8],
+    pub start: u64,
+    pub frames: usize,
 }
 
 fn wav(fmt: &[u8]) -> Result<Format, String> {
@@ -85,9 +86,22 @@ fn aiff(fmt: &[u8]) -> Result<(Format, u32), String> {
     ))
 }
 
-impl<'a> Layout<'a> {
-    pub(super) fn parse(bytes: &'a [u8], source: &Source) -> Result<Self, String> {
-        let header = bytes.get(..12).ok_or(INVALID)?;
+impl Layout {
+    pub(super) fn parse(bytes: &[u8], source: &Source) -> Result<Self, String> {
+        Self::read(bytes.len() as u64, source, |at, out| {
+            let offset = at as usize;
+            out.copy_from_slice(bytes.get(offset..offset + out.len()).ok_or(INVALID)?);
+            Ok(())
+        })
+    }
+
+    pub(super) fn read(
+        len: u64,
+        source: &Source,
+        mut read: impl FnMut(u64, &mut [u8]) -> Result<(), String>,
+    ) -> Result<Self, String> {
+        let mut header = [0; 12];
+        read(0, &mut header)?;
         let big = match (&header[..4], &header[8..]) {
             (b"RIFF", b"WAVE") => false,
             (b"FORM", b"AIFF") => true,
@@ -99,33 +113,46 @@ impl<'a> Layout<'a> {
                 u32::from_be_bytes(field)
             } else {
                 u32::from_le_bytes(field)
-            }) as usize
+            }) as u64
         };
-        if number(&header[4..8]) != bytes.len() - 8 {
+        if number(&header[4..8]) + 8 != len {
             return Err(INVALID.into());
         }
-        let mut chunks = &bytes[12..];
+        let mut at = 12;
         let mut format = None;
         let mut data = None;
         let mut count = None;
         let mut left = 4096usize;
-        while !chunks.is_empty() {
+        while at < len {
             left = left.checked_sub(1).ok_or("Too many media chunks.")?;
-            let header = chunks.get(..8).ok_or(INVALID)?;
+            let mut header = [0; 8];
+            read(at, &mut header)?;
             let n = number(&header[4..]);
-            let body = chunks[8..].get(..n).ok_or(INVALID)?;
-            chunks = chunks[8..].get(n + n % 2..).ok_or(INVALID)?;
+            let body = at + 8;
+            at = body + n + n % 2;
+            if at > len {
+                return Err(INVALID.into());
+            }
             match (big, &header[..4]) {
-                (false, b"fmt ") if format.is_none() => format = Some(wav(body)?),
-                (true, b"COMM") if format.is_none() => {
-                    let (f, frames) = aiff(body)?;
+                (false, b"fmt ") if format.is_none() => {
+                    let mut fmt = [0; 40];
+                    let fmt = &mut fmt[..n.min(40) as usize];
+                    read(body, fmt)?;
+                    format = Some(wav(fmt)?);
+                }
+                (true, b"COMM") if format.is_none() && n == 18 => {
+                    let mut fmt = [0; 18];
+                    read(body, &mut fmt)?;
+                    let (f, frames) = aiff(&fmt)?;
                     format = Some(f);
                     count = Some(frames);
                 }
-                (false, b"data") if data.is_none() => data = Some(body),
-                (true, b"SSND") if data.is_none() => {
-                    let offset = number(body.get(..4).ok_or(INVALID)?);
-                    data = Some(body.get(8..).and_then(|s| s.get(offset..)).ok_or(INVALID)?);
+                (false, b"data") if data.is_none() => data = Some((body, n)),
+                (true, b"SSND") if data.is_none() && n >= 8 => {
+                    let mut field = [0; 4];
+                    read(body, &mut field)?;
+                    let skip = 8 + number(&field);
+                    data = Some((body + skip, n.checked_sub(skip).ok_or(INVALID)?));
                 }
                 (false, b"fmt " | b"data") | (true, b"COMM" | b"SSND") => {
                     return Err(INVALID.into());
@@ -134,14 +161,14 @@ impl<'a> Layout<'a> {
             }
         }
         let format = format.ok_or(INVALID)?;
-        let data = data.ok_or(INVALID)?;
+        let (start, size) = data.ok_or(INVALID)?;
         if !(1..=2).contains(&format.channels) || !(1..=768000).contains(&format.rate) {
             return Err(UNSUPPORTED.into());
         }
         let stride = format.channels * usize::from(format.bits / 8);
-        let frames = (data.len() / stride) as u64;
+        let frames = size / stride as u64;
         if frames == 0
-            || !data.len().is_multiple_of(stride)
+            || !size.is_multiple_of(stride as u64)
             || count.is_some_and(|n| u64::from(n) != frames)
         {
             return Err(INVALID.into());
@@ -156,17 +183,29 @@ impl<'a> Layout<'a> {
                 "The file does not match the declared source bounds or sample rate.".into(),
             );
         }
-        Ok(Self { format, big, data })
+        Ok(Self {
+            format,
+            big,
+            start,
+            frames: usize::try_from(frames).map_err(|_| INVALID)?,
+        })
     }
 
-    pub(super) fn frames(&self) -> usize {
-        self.data.len() / (self.format.channels * usize::from(self.format.bits / 8))
+    pub(super) fn rate(&self) -> u32 {
+        self.format.rate
     }
 
-    pub(super) fn decode(&self) -> Result<(u32, Vec<Stereo>), String> {
-        let mut result = Vec::new();
+    pub(super) fn stride(&self) -> usize {
+        self.format.channels * usize::from(self.format.bits / 8)
+    }
+
+    pub(super) fn decode(&self, data: &[u8], result: &mut Vec<Stereo>) -> Result<(), String> {
+        if !data.len().is_multiple_of(self.stride()) {
+            return Err(INVALID.into());
+        }
+        result.clear();
         result
-            .try_reserve_exact(self.frames())
+            .try_reserve_exact(data.len() / self.stride())
             .map_err(|e| e.to_string())?;
         let width = usize::from(self.format.bits / 8);
         let sample = |bytes: &[u8]| -> Result<f32, String> {
@@ -189,7 +228,7 @@ impl<'a> Layout<'a> {
             }
             Ok(i32::from_be_bytes(word) as f32 / 2147483648.)
         };
-        for frame in self.data.chunks_exact(width * self.format.channels) {
+        for frame in data.chunks_exact(self.stride()) {
             let left = sample(&frame[..width])?;
             let right = if self.format.channels == 1 {
                 left
@@ -198,6 +237,6 @@ impl<'a> Layout<'a> {
             };
             result.push([left, right]);
         }
-        Ok((self.format.rate, result))
+        Ok(())
     }
 }
