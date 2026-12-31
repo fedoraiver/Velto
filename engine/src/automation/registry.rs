@@ -1,10 +1,14 @@
 //! Only an operator-selected local manifest can install executable actions.
+mod extensions;
+#[cfg(test)]
+mod tests;
+
 use super::*;
+use crate::scripts::rust::Extension;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs,
     path::{Path, PathBuf},
 };
 
@@ -30,16 +34,28 @@ struct Entry {
     expose_to_mcp: bool,
     #[serde(rename = "inputSchema")]
     schema: Option<Value>,
-    path: Option<PathBuf>,
+    path: Option<String>,
     sha256: Option<String>,
+    #[serde(default, deserialize_with = "extensions::metadata")]
+    rust: Option<extensions::Metadata>,
+    #[serde(default, deserialize_with = "edits")]
     edits: Option<Vec<Value>>,
     timeout_ms: Option<u64>,
     shortcut: Option<String>,
     panel: Option<Value>,
 }
+
+// A script must omit edits entirely. Reject an explicit null.
+fn edits<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<Value>>, D::Error> {
+    Vec::deserialize(deserializer).map(Some)
+}
+
 pub(super) struct Action {
     pub info: Value,
     pub source: Option<String>,
+    pub extension: Option<Extension>,
     pub edits: Vec<Value>,
     pub timeout: u64,
 }
@@ -55,6 +71,7 @@ pub(in crate::session) fn builtin() -> Catalog {
                     Action {
                         info,
                         source: None,
+                        extension: None,
                         edits: vec![],
                         timeout: 0,
                     },
@@ -274,6 +291,7 @@ pub(in crate::session) fn builtin() -> Catalog {
             Action {
                 info,
                 source: None,
+                extension: None,
                 edits: vec![],
                 timeout: 0,
             },
@@ -284,6 +302,7 @@ pub(in crate::session) fn builtin() -> Catalog {
         Action {
             info: super::tap_tempo::descriptor(),
             source: None,
+            extension: None,
             edits: vec![],
             timeout: 0,
         },
@@ -300,6 +319,7 @@ pub(in crate::session) fn builtin() -> Catalog {
             Action {
                 info,
                 source: None,
+                extension: None,
                 edits: vec![],
                 timeout: 0,
             },
@@ -324,26 +344,58 @@ pub(super) fn descriptor(
 }
 fn bounded(path: &Path, max: u64) -> Result<String, String> {
     use std::io::Read;
-    let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if !file.metadata().is_ok_and(|m| m.is_file() && m.len() <= max) {
+    let file = crate::package_workspace::regular_member(path)
+        .map_err(|_| "Expected a regular action file without links")?;
+    let size = file.metadata().map_err(|e| e.to_string())?.len();
+    if size > max {
         return Err("Expected a bounded regular file".into());
     }
     let mut text = String::new();
-    file.take(max + 1)
+    file.take(size + 1)
         .read_to_string(&mut text)
         .map_err(|e| e.to_string())?;
-    if text.len() > max as usize {
-        return Err("File grew while loading".into());
+    if text.len() as u64 != size {
+        return Err("File changed while loading".into());
     }
     Ok(text)
 }
 pub(in crate::session) fn load(path: &Path) -> Result<(Catalog, String), String> {
+    load_approved(path, None)
+}
+
+pub(in crate::session) fn load_approved(
+    path: &Path,
+    approved: Option<&str>,
+) -> Result<(Catalog, String), String> {
+    load_catalog(path, approved, None)
+}
+
+fn load_catalog(
+    path: &Path,
+    approved: Option<&str>,
+    previous: Option<&str>,
+) -> Result<(Catalog, String), String> {
     let raw = bounded(path, 512 * 1024)?;
-    let m: Manifest =
-        serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+    let stamp = format!("{:x}", Sha256::digest(raw.as_bytes()));
+    if approved.is_some_and(|pin| pin != stamp) {
+        return Err("Rust extension approval does not match the actions manifest.".into());
+    }
+    let m: Manifest = serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|e| {
+        format!(
+            "Invalid actions manifest at line {}, column {}.",
+            e.line(),
+            e.column()
+        )
+    })?;
     if m.actions.len() > 128 {
         return Err("At most 128 user actions can be installed".into());
     }
+    if approved.is_none() && m.actions.iter().any(|entry| entry.rust.is_some()) {
+        return Err("Rust actions require --approve-rust-extensions for this manifest.".into());
+    }
+    // A healthy catalog at this path already verified these exact pins. The
+    // worker verifies the actual image again before each call, even on reload.
+    let verify_image = previous != Some(stamp.as_str());
     let mut catalog = builtin();
     for entry in m.actions {
         if !entry.id.starts_with("user.")
@@ -371,8 +423,29 @@ pub(in crate::session) fn load(path: &Path) -> Result<(Catalog, String), String>
         if schema["type"] != "object" || schema.get("properties").is_some_and(|p| !p.is_object()) {
             return Err("An action input schema must describe an object".into());
         }
-        let (kind, source, edits) = match (entry.path, entry.edits) {
-            (Some(script), None) => {
+        let mut source = None;
+        let mut extension = None;
+        let mut edits = Vec::new();
+        let (kind, handler) = match (entry.path, entry.edits, &entry.rust) {
+            (Some(binary), None, Some(rust)) => {
+                if entry.permissions.is_empty()
+                    || entry
+                        .permissions
+                        .iter()
+                        .enumerate()
+                        .any(|(i, permission)| entry.permissions[..i].contains(permission))
+                {
+                    return Err("Rust actions require explicit, distinct permissions.".into());
+                }
+                let pin = entry
+                    .sha256
+                    .as_deref()
+                    .ok_or("Missing Rust binary SHA-256.")?;
+                let (image, handler) = rust.resolve(path, &binary, pin, &catalog, verify_image)?;
+                extension = Some(image);
+                ("script", handler)
+            }
+            (Some(script), None, None) => {
                 let file = path.parent().unwrap().join(script);
                 let text = bounded(&file, 256 * 1024)?;
                 let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
@@ -382,12 +455,16 @@ pub(in crate::session) fn load(path: &Path) -> Result<(Catalog, String), String>
                         entry.id
                     ));
                 }
-                ("script", Some(text), Vec::new())
+                source = Some(text);
+                ("script", "python")
             }
-            (None, Some(edits)) if !edits.is_empty() => ("macro", None, edits),
+            (None, Some(batch), None) if !batch.is_empty() => {
+                edits = batch;
+                ("macro", "transaction")
+            }
             _ => {
                 return Err(
-                    "Each action needs a pinned Python path or a nonempty edits array.".into(),
+                    "Choose one pinned Python or Rust handler or a nonempty edits array.".into(),
                 );
             }
         };
@@ -410,21 +487,25 @@ pub(in crate::session) fn load(path: &Path) -> Result<(Catalog, String), String>
         } else {
             "none"
         };
-        let info = json!({"name":entry.name,"id":entry.id,"category":entry.category,"kind":kind,
-            "handler":if kind=="script"{"python"}else{"transaction"},"description":entry.description,
+        let mut info = json!({"name":entry.name,"id":entry.id,"category":entry.category,"kind":kind,
+            "handler":handler,"description":entry.description,
             "inputSchema":schema,"permissions":entry.permissions,"when":entry.when,"shortcut":entry.shortcut,
             "expose_to_mcp":entry.expose_to_mcp,"undo":undo,"panel":entry.panel});
+        if let Some(rust) = entry.rust {
+            info["rust"] = json!(rust);
+        }
         catalog.insert(
             entry.id,
             Action {
                 info,
                 source,
+                extension,
                 edits,
                 timeout,
             },
         );
     }
-    Ok((catalog, format!("{:x}", Sha256::digest(raw))))
+    Ok((catalog, stamp))
 }
 pub(in crate::session) fn check_args(schema: &Value, args: &Value) -> Outcome<()> {
     let obj = args
@@ -486,9 +567,14 @@ impl Runtime {
         json!(tools)
     }
     pub(in crate::session) fn load_manifest(&mut self, path: PathBuf) -> Result<(), String> {
-        let (registry, stamp) = load(&path)?;
-        self.path = Some(path);
-        if self.stamp != stamp || self.registry_error.is_some() {
+        let previous = (self.path.as_ref() == Some(&path) && self.registry_error.is_none())
+            .then_some(self.stamp.as_str());
+        let (registry, stamp) = match self.rust_approval.as_deref() {
+            Some(pin) => load_catalog(&path, Some(pin), previous),
+            None => load(&path),
+        }?;
+        if previous != Some(stamp.as_str()) {
+            self.path = Some(path);
             self.registry = registry;
             self.catalog += 1;
             self.stamp = stamp;
