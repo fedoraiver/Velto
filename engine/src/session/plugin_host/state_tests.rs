@@ -357,7 +357,7 @@ fn check_explicit_capture(format: &str, class_id: &str) {
     let formats = &caps["result"]["plugin_hosts"]["formats"];
     assert_eq!(formats["clap"]["editor"], true);
     assert_eq!(formats["clap"]["editor_api"], "win32_embedded");
-    assert_eq!(formats["clap"]["auxiliary_buses"], 0);
+    assert_eq!(formats["clap"]["dynamic_buses"], true);
     assert_eq!(formats["vst3"]["requires_bridge"], true);
     let rows = &status["result"]["hosts"][0]["instances"];
     assert_eq!(rows[0]["format"], format);

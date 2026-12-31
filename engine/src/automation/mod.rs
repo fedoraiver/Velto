@@ -91,20 +91,22 @@ pub(super) fn capabilities() -> Value {
         "recording":{"action":"midi.recording","script_actions":["commit"],"overlap":["merge","replace"]},
         "max_notes":timed_midi::LIMIT,"max_delay_ms":timed_midi::MAX_MS,"max_duration_ms":timed_midi::MAX_MS},
     "plugin_devices":{"formats":["vst3","clap","vst2"],"operations":["list_plugin_devices","edit_plugin_device","set_instrument_parts"],
-        "instrument_parts":{"channels":16,"outputs":1 + crate::model::routing::AUX_OUTPUT_BUSES,"owner_output":1,"mixer_insert":"annotation","external_audio_input":false},
+        "instrument_parts":{"channels":16,"output":"positive_u32","owner_output":1,"mixer_insert":"annotation","external_audio_input":false,
+            "requires":["first_slot_instrument","midi_channels","available_outputs"]},
         "read":["project.read","plugins.read"],"write":["project.write","plugins.write"],
         "native_load":false,"native_gui":false},
-    "plugin_hosts":{"formats":{"vst3":{"editor":true,"auxiliary_buses":crate::model::routing::VST3_AUX_INPUT_BUSES,
-        "auxiliary_inputs":crate::model::routing::VST3_AUX_INPUT_BUSES,"auxiliary_outputs":crate::model::routing::VST3_AUX_OUTPUT_BUSES,"requires_bridge":true},
-        "vst2":{"auxiliary_buses":crate::model::routing::AUX_INPUT_BUSES,"platform":"windows_x64","editor":cfg!(all(windows,target_arch="x86_64")),"editor_api":"win32_embedded",
-            "auxiliary_inputs":crate::model::routing::AUX_INPUT_BUSES,"auxiliary_outputs":crate::model::routing::AUX_OUTPUT_BUSES,"requires_bridge":false,
+    "plugin_hosts":{"formats":{"vst3":{"editor":true,"dynamic_buses":true,
+            "bus_layout":"vst3_negotiated_buses","requires_bridge":true},
+        "vst2":{"dynamic_buses":true,"bus_layout":"vst2_pin_pairs","final_unpaired_pin":"mono",
+            "platform":"windows_x64","editor":cfg!(all(windows,target_arch="x86_64")),"editor_api":"win32_embedded","requires_bridge":false,
             "main":"stereo_f32","notes":"midi","event_output":false},
-        "clap":{"api":"1.x","editor":cfg!(all(windows,target_arch="x86_64")),"editor_api":"win32_embedded","auxiliary_buses":0,"requires_bridge":false,"main":"stereo_f32",
+        "clap":{"api":"1.x","editor":cfg!(all(windows,target_arch="x86_64")),"editor_api":"win32_embedded",
+            "dynamic_buses":true,"bus_layout":"clap_audio_ports","requires_bridge":false,"main":"stereo_f32",
             "notes":"one_clap_input_for_instruments","offline":"requires_clap.render","state":"clap.state","event_output":false}},
         "operations":["list_plugin_hosts","control_plugin_host"],"native_load":"local_confirmation","trusted_desktop":["start","restart"],
-        "actions":["start","stop","restart","save_state"],"routing":{"operation":"edit_routing","auxiliary_buses":crate::model::routing::AUX_BUSES,
-        "auxiliary_inputs":crate::model::routing::AUX_INPUT_BUSES,"auxiliary_outputs":crate::model::routing::AUX_OUTPUT_BUSES,
-        "input":"track:insert[:bus]","output":"insert:bus","write":["project.write","plugins.write"]},
+        "actions":["start","stop","restart","save_state"],"routing":{"operation":"edit_routing",
+            "auxiliary_address":"positive_u32","transport":"routed_buses_only","realtime_budget":"host_validated",
+            "input":"track:insert[:bus]","output":"insert:bus","write":["project.write","plugins.write"]},
         "isolation":["chain","instance"],"editor_grant":false,"script_control":false},
     "plugin_editor":{"operation":"control_plugin_editor","formats":["vst3","clap","vst2"],
         "clients":["gui","cli"],"trusted_desktop":["open"],"requires":["instance","generation","editor_supported"],
@@ -143,6 +145,33 @@ fn plugin_capabilities_list_formats_without_a_single_format_hint() {
         caps["plugin_editor"]["auto_save"]["formats"],
         json!(["vst3"])
     );
+}
+
+#[test]
+fn plugin_capabilities_separate_bus_addresses_layouts_and_host_budgets() {
+    let caps = capabilities();
+    let hosts = &caps["plugin_hosts"];
+    let routing = &hosts["routing"];
+    for (key, layout) in [
+        ("vst2", "vst2_pin_pairs"),
+        ("vst3", "vst3_negotiated_buses"),
+        ("clap", "clap_audio_ports"),
+    ] {
+        let format = &hosts["formats"][key];
+        assert_eq!(format["dynamic_buses"], true);
+        assert_eq!(format["bus_layout"], layout);
+        for field in ["auxiliary_buses", "auxiliary_inputs", "auxiliary_outputs"] {
+            assert!(format.get(field).is_none() && routing.get(field).is_none());
+        }
+    }
+    assert_eq!(routing["auxiliary_address"], "positive_u32");
+    assert_eq!(routing["transport"], "routed_buses_only");
+    assert_eq!(routing["realtime_budget"], "host_validated");
+    assert_eq!(routing["write"], json!(["project.write", "plugins.write"]));
+    let parts = &caps["plugin_devices"]["instrument_parts"];
+    assert_eq!(parts["output"], "positive_u32");
+    assert_eq!(parts["owner_output"], 1);
+    assert!(parts.get("outputs").is_none());
 }
 
 fn denied() -> (&'static str, String) {
@@ -384,8 +413,8 @@ fn native_bus_edits_and_gain_require_plugin_write() {
     let granted = json!({"permissions":["project.write","plugins.write"]});
     for edit in [
         json!({"op":"edit_routing","track":"a","action":"delete","kind":"send","id":"key"}),
-        json!({"op":"edit_routing","track":"a","action":"add","kind":"send","target":"b:slot:2"}),
-        json!({"op":"edit_routing","track":"b","action":"add","kind":"send","tap":"slot:1","target":"a"}),
+        json!({"op":"edit_routing","track":"a","action":"add","kind":"send","target":"b:slot:64"}),
+        json!({"op":"edit_routing","track":"b","action":"add","kind":"send","tap":"slot:128","target":"a"}),
         json!({"op":"set_parameter","address":"send:a:key:gain","value":-4}),
     ] {
         assert_eq!(

@@ -55,7 +55,7 @@ pub(super) fn annotate(status: &mut Value, project: &Project, state: &Status) {
         let enabled = !device.bypassed && routing.required_inserts[owner] > 0;
         let mut sources = Vec::new();
         let mut selected_target = false;
-        let mut add = |i: usize, part_channel: Option<u8>, pair: u8| {
+        let mut add = |i: usize, part_channel: Option<u8>, pair: u32| {
             let track = &project.tracks[i];
             let selected = state.track.as_ref() == Some(&track.id);
             selected_target |= selected && enabled && routing.sources[i];
@@ -102,7 +102,7 @@ fn source(
     state: &Status,
     loop_end: f64,
     part_channel: Option<u8>,
-    pair: u8,
+    pair: u32,
 ) -> Value {
     let (mut count, mut here, mut in_loop) = (0usize, 0usize, 0usize);
     let (mut first, mut next, mut last) = (None::<f64>, None::<f64>, None::<f64>);
@@ -248,12 +248,12 @@ finish"#,
     fn instrument_signal_follows_soloed_part_return() {
         let mut p = project();
         p.tracks[1].sends = serde_json::from_value(json!([
-            {"id":"part_aux","tap":"synth:1","target":"keys","gain_db":0}
+            {"id":"part_aux","tap":"synth:4294967294","target":"keys","gain_db":0}
         ]))
         .unwrap();
         p.instrument_parts = serde_json::from_value(json!([
             {"id":"main","instance":"inst","track":"bass","name":"Bass","midi_channel":2,"output":1},
-            {"id":"aux","instance":"inst","track":"keys","name":"Keys","midi_channel":16,"output":2}
+            {"id":"aux","instance":"inst","track":"keys","name":"Keys","midi_channel":16,"output":u32::MAX}
         ])).unwrap();
         p.tracks[0].solo = true;
         let state = Status {
@@ -267,7 +267,7 @@ finish"#,
         assert_eq!(s["sources"][0]["sends"][0]["enabled"], true);
         assert_eq!(s["sources"][1]["midi_channel"], 16);
         assert_eq!(s["sources"][1]["live_channel_override"], 16);
-        assert_eq!(s["sources"][1]["output_pair"], 2);
+        assert_eq!(s["sources"][1]["output_pair"], u32::MAX);
         assert_eq!(s["sources"][1]["note_count"], 0);
         assert!(s["sources"][1]["next_note_beat"].is_null());
     }

@@ -13,7 +13,7 @@ fn placements(project: &Project) -> impl Iterator<Item = (&str, (&Track, &str))>
 
 fn missing_placement(instance: &str) -> String {
     format!(
-        "Shared instrument '{instance}' requires a first-slot VST3 or VST2 device. Detach its parts before moving or replacing it."
+        "Shared instrument '{instance}' requires a first-slot device. Detach its parts before moving or replacing it."
     )
 }
 
@@ -28,7 +28,7 @@ pub(crate) fn validate_fields(part: &InstrumentPart) -> Result<(), String> {
 
 fn validate_return(owner: &Track, slot: &str, part: &InstrumentPart) -> Result<(), String> {
     let send_id = part.send_id();
-    let bus = usize::from(part.output - 1);
+    let bus = usize::try_from(part.output - 1).map_err(|_| "Invalid instrument output.")?;
     let expected = Tap::Output {
         insert: slot.into(),
         bus,

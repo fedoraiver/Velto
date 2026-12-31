@@ -40,7 +40,7 @@ pub(in crate::session::plugin_history) struct HostGrant {
 struct PartRoute {
     id: String,
     midi_channel: u8,
-    output: u8,
+    output: u32,
 }
 
 impl PartRoute {

@@ -15,7 +15,7 @@ fn example() -> Vec<Value> {
 }
 
 #[test]
-fn vst2_shared_instrument_uses_the_first_slot_and_output_seventeen() {
+fn vst2_shared_instrument_uses_the_first_slot_and_sparse_outputs() {
     let (mut s, _dir) = session();
     let original = s.doc.source.clone();
     let add = json!({"op":"edit_plugin_device","action":"add","track":"keys",
@@ -35,19 +35,19 @@ fn vst2_shared_instrument_uses_the_first_slot_and_output_seventeen() {
     )));
     let parts = json!([
         {"id":"main","instance":"rack","track":"keys","name":"Keys","midi_channel":1,"output":1},
-        {"id":"aux","instance":"rack","track":"master","name":"Return","midi_channel":16,"output":17}
+        {"id":"aux","instance":"rack","track":"master","name":"Return","midi_channel":16,"output":36}
     ]);
     let edit = json!({"op":"set_instrument_parts","instance":"rack","parts":parts});
     save(&mut s, edit.clone());
     let shared = s.doc.source.clone();
-    assert!(shared.contains("send part_aux rack:16 master 0\r\n"));
+    assert!(shared.contains("send part_aux rack:35 master 0\r\n"));
     let rows = query(&mut s, json!({"op":"list_plugin_devices"}));
     assert_eq!(rows["parts"], parts);
     assert_eq!(rows["devices"][0]["plugin_id"], "vst2_DA7AABCD");
     assert_eq!(rows["devices"][0]["load_authorized"], false);
     let revision = s.doc.revision;
     let mut invalid_output = edit;
-    invalid_output["parts"][1]["output"] = json!(18);
+    invalid_output["parts"][1]["output"] = json!(0);
     for request in [
         invalid_output,
         json!({"op":"edit_plugin_device","action":"delete","instance":"rack"}),
@@ -60,7 +60,7 @@ fn vst2_shared_instrument_uses_the_first_slot_and_output_seventeen() {
     save(&mut s, json!({"op":"undo"}));
     assert_eq!(s.doc.source, placed);
     let sidechain = json!({"op":"edit_routing","action":"add","kind":"send",
-        "track":"master","target":"keys:rack:8","id":"side"});
+        "track":"master","target":"keys:rack:4294967296","id":"side"});
     let response = send(&mut s, sidechain);
     assert_eq!(response["code"], "invalid");
     assert!(response["error"].as_str().unwrap().contains("input index"));
@@ -68,9 +68,9 @@ fn vst2_shared_instrument_uses_the_first_slot_and_output_seventeen() {
     assert_eq!(s.doc.source, shared);
     save(&mut s, json!({"op":"undo"}));
     let send_key = json!({"op":"edit_routing","action":"add","kind":"send",
-        "track":"master","target":"keys:rack:7","id":"side"});
+        "track":"master","target":"keys:rack:17","id":"side"});
     save(&mut s, send_key);
-    assert!(s.doc.source.contains("send side post keys:rack:7 0"));
+    assert!(s.doc.source.contains("send side post keys:rack:17 0"));
     save(&mut s, json!({"op":"undo"}));
     assert_eq!(s.doc.source, placed);
     save(&mut s, json!({"op":"undo"}));
@@ -90,7 +90,7 @@ fn auxiliary_routes_share_revision_preview_gain_and_global_undo() {
     let before = s.doc.source.clone();
     let revision = s.doc.revision;
     let edits = json!([{"op":"edit_routing","kind":"send","action":"add","track":"keys",
-        "id":"hit","tap":"drums:1","target":"master:comp:2","gain_db":-4}]);
+        "id":"hit","tap":"drums:128","target":"master:comp:64","gain_db":-4}]);
     let preview = query(
         &mut s,
         json!({"op":"preview_transaction","revision":revision,"edits":edits}),
@@ -99,7 +99,7 @@ fn auxiliary_routes_share_revision_preview_gain_and_global_undo() {
     save(&mut s, json!({"op":"transaction","edits":edits}));
     assert_eq!(s.doc.source, preview["source"]);
     let wired = s.doc.source.clone();
-    assert!(wired.contains("send hit drums:1 master:comp:2 -4\r\n"));
+    assert!(wired.contains("send hit drums:128 master:comp:64 -4\r\n"));
     let graph = query(&mut s, json!({"op":"get_context","fields":["graph"]}));
     let row = graph["graph"]["edges"]
         .as_array()
@@ -109,22 +109,26 @@ fn auxiliary_routes_share_revision_preview_gain_and_global_undo() {
         .unwrap();
     assert_eq!(row["from"], "insert:keys:drums");
     assert_eq!(row["to"], "insert:master:comp");
-    assert_eq!(row["input_bus"], 2);
-    assert_eq!(row["output_bus"], 1);
-    assert_eq!(row["tap"], "drums:1");
+    assert_eq!(row["input_bus"], 64);
+    assert_eq!(row["output_bus"], 128);
+    assert_eq!(row["tap"], "drums:128");
     save(
         &mut s,
         json!({"op":"set_parameter","address":"send:keys:hit:gain","value":-3}),
     );
-    assert!(s.doc.source.contains("send hit drums:1 master:comp:2 -3"));
+    assert!(
+        s.doc
+            .source
+            .contains("send hit drums:128 master:comp:64 -3")
+    );
     save(&mut s, json!({"op":"undo"}));
     assert_eq!(s.doc.source, wired);
     for (tap, target) in [
         ("drums:0", "master"),
-        ("drums:16", "master"),
+        ("drums:4294967296", "master"),
         ("drums:01", "master"),
         ("absent:1", "master"),
-        ("pre", "master:comp:4"),
+        ("pre", "master:comp:4294967296"),
         ("post", "master:comp:0"),
         ("drums:1", "keys:drums"),
         ("pre", "master:comp:2:1"),

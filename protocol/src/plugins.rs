@@ -22,16 +22,6 @@ pub enum PluginFormat {
 }
 
 impl PluginFormat {
-    /// Maximum routable stereo buses after the main pair, by direction.
-    pub const fn auxiliary_buses(self) -> (usize, usize) {
-        use crate::routing::*;
-        match self {
-            Self::Vst2 => (AUX_INPUT_BUSES, AUX_OUTPUT_BUSES),
-            Self::Vst3 => (VST3_AUX_INPUT_BUSES, VST3_AUX_OUTPUT_BUSES),
-            Self::Clap => (0, 0),
-        }
-    }
-
     pub const fn key(self) -> &'static str {
         match self {
             Self::Vst3 => "vst3",
@@ -56,8 +46,10 @@ impl PluginFormat {
         }
     }
 
+    /// Project declarations only. The host verifies the instrument, note input
+    /// and requested outputs before admitting a particular instance.
     pub fn supports_instrument_parts(self) -> bool {
-        matches!(self, Self::Vst3 | Self::Vst2)
+        matches!(self, Self::Vst3 | Self::Vst2 | Self::Clap)
     }
 
     pub fn valid_id(self, id: &str) -> bool {
@@ -156,7 +148,9 @@ pub struct InstrumentPart {
     pub track: String,
     pub name: String,
     pub midi_channel: u8,
-    pub output: u8,
+    /// Output 1 is the main path. Other outputs use auxiliary bus output - 1.
+    #[schemars(range(min = 1, max = u32::MAX))]
+    pub output: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mixer_insert: Option<u16>,
 }
@@ -180,12 +174,12 @@ impl InstrumentPart {
         {
             return Err("Supply a single-line part name up to 256 bytes.".into());
         }
-        if !(1..=1 + crate::routing::AUX_OUTPUT_BUSES as u8).contains(&self.output)
+        if self.output == 0
             || !(1..=16).contains(&self.midi_channel)
             || self.mixer_insert.is_some_and(|i| !(1..=500).contains(&i))
         {
             return Err(
-                "Use MIDI channel 1..16, stereo output 1..17 and optional mixer insert 1..500."
+                "Use MIDI channel 1..16, a positive output number and optional mixer insert 1..500."
                     .into(),
             );
         }
@@ -265,15 +259,12 @@ pub struct DeclaredIo {
 
 impl DeclaredIo {
     /// Group adjacent VST2 pins into stereo buses, including the main pair.
-    /// A final unpaired pin uses one mono bus. Reject invalid counts before
-    /// converting to allocation sizes, mask shifts or native pointer offsets.
+    /// A final unpaired pin uses one mono bus. The host checks its resource
+    /// budget separately before allocating buffers for the declared pins.
     pub fn vst2_buses(self) -> Option<(u32, u32)> {
-        use crate::routing::{AUX_INPUT_BUSES, AUX_OUTPUT_BUSES};
         let inputs = u32::try_from(self.inputs).ok()?.div_ceil(2);
         let outputs = u32::try_from(self.outputs).ok()?.div_ceil(2);
-        (inputs <= (AUX_INPUT_BUSES + 1) as u32
-            && (1..=(AUX_OUTPUT_BUSES + 1) as u32).contains(&outputs))
-        .then_some((inputs, outputs))
+        (outputs > 0).then_some((inputs, outputs))
     }
 }
 
@@ -322,37 +313,41 @@ pub struct PluginClass {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
-    fn vst2_pin_limits_include_partial_pairs_and_exclude_invalid_counts() {
-        for inputs in -1..=17 {
-            for outputs in -1..=35 {
-                let io = super::DeclaredIo { inputs, outputs };
-                let expected = ((0..=16).contains(&inputs) && (1..=34).contains(&outputs))
-                    .then(|| (((inputs + 1) / 2) as u32, ((outputs + 1) / 2) as u32));
-                assert_eq!(io.vst2_buses(), expected, "{io:?}");
-            }
-        }
-        for n in [i32::MIN, i32::MAX] {
-            assert!(
-                super::DeclaredIo {
-                    inputs: n,
-                    outputs: 2
-                }
-                .vst2_buses()
-                .is_none()
-            );
-            assert!(
-                super::DeclaredIo {
-                    inputs: 2,
-                    outputs: n
-                }
-                .vst2_buses()
-                .is_none()
-            );
+    fn vst2_buses_group_declared_pins_independently_of_host_budgets() {
+        for (inputs, outputs, expected) in [
+            (0, 1, Some((0, 1))),
+            (1, 2, Some((1, 1))),
+            (16, 34, Some((8, 17))),
+            (17, 35, Some((9, 18))),
+            (64, 128, Some((32, 64))),
+            (i32::MAX, i32::MAX, Some((1 << 30, 1 << 30))),
+            (0, 0, None),
+            (2, 0, None),
+            (-1, 2, None),
+            (2, -1, None),
+            (i32::MIN, 2, None),
+            (2, i32::MIN, None),
+        ] {
+            let io = DeclaredIo { inputs, outputs };
+            assert_eq!(io.vst2_buses(), expected, "{io:?}");
         }
     }
 
-    use super::*;
+    #[test]
+    fn instrument_output_numbers_preserve_the_full_unsigned_range() {
+        let mut row = serde_json::json!({
+            "id":"part", "instance":"rack", "track":"keys", "name":"Keys",
+            "midi_channel":1, "output":u32::MAX
+        });
+        let part: InstrumentPart = serde_json::from_value(row.clone()).unwrap();
+        part.validate().unwrap();
+        assert_eq!(serde_json::to_value(part).unwrap(), row);
+        row["output"] = serde_json::json!(u64::from(u32::MAX) + 1);
+        assert!(serde_json::from_value::<InstrumentPart>(row).is_err());
+    }
 
     #[test]
     fn vst2_identity_keeps_the_unsigned_id_separate_from_the_module() {

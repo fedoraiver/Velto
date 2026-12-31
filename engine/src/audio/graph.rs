@@ -172,12 +172,18 @@ struct Insert {
 
 struct Output {
     target: Option<usize>,
-    sidechain: Option<usize>,
-    input_bus: usize,
-    output_bus: Option<(usize, usize)>,
+    // (insert position, zero-based buffer slot) in the receiving and sending strips.
+    sidechain: Option<(usize, usize)>,
+    aux_return: Option<(usize, usize)>,
     pre: bool,
     gain: f32,
     delay: Delay,
+}
+
+fn bus_slot(buses: &[u32], address: usize) -> usize {
+    buses
+        .binary_search_by_key(&address, |&bus| bus as usize)
+        .expect("routing collects every connected bus before graph compilation")
 }
 
 fn coefficients([db, pan]: Stereo) -> Stereo {
@@ -212,10 +218,8 @@ impl Channel {
             .map(|(slot, time)| Insert {
                 worker: None,
                 arrival: time.arrival,
-                // Bus zero uses the strip itself. Only reserve buffers through
-                // the highest connected auxiliary index, including any gaps.
-                keys: vec![[[0.; 2]; BLOCK]; time.input_mask.max(1).ilog2() as usize],
-                returns: vec![[[0.; 2]; BLOCK]; time.output_mask.max(1).ilog2() as usize],
+                keys: vec![[[0.; 2]; BLOCK]; time.input_buses.len()],
+                returns: vec![[[0.; 2]; BLOCK]; time.output_buses.len()],
                 align: Delay::new(time.main_delay),
                 latency: Delay::new(slot.latency_frames),
             })
@@ -229,10 +233,14 @@ impl Channel {
                 buffered |= e.delay_frames != 0;
                 Output {
                     target: e.target.map(|j| slots[j]),
-                    sidechain: e.sidechain,
+                    sidechain: e.target.zip(e.sidechain).map(|(track, slot)| {
+                        let insert = &route.timing[track].inserts[slot];
+                        (slot, bus_slot(&insert.input_buses, e.input_bus))
+                    }),
+                    aux_return: e.output_bus.map(|(slot, bus)| {
+                        (slot, bus_slot(&timing.inserts[slot].output_buses, bus))
+                    }),
                     pre: send.is_some_and(|s| s.tap == Tap::Pre),
-                    input_bus: e.input_bus,
-                    output_bus: e.output_bus,
                     gain: send.map_or(1., |s| 10f32.powf(s.gain_db / 20.)),
                     delay: Delay::new(e.delay_frames),
                 }
@@ -370,8 +378,8 @@ impl Channel {
         }
         let frames = master.len();
         let output = &mut self.outputs[edge];
-        let input = match output.output_bus {
-            Some((slot, bus)) => &self.inserts[slot].returns[bus - 1][..frames],
+        let input = match output.aux_return {
+            Some((slot, index)) => &self.inserts[slot].returns[index][..frames],
             None if output.pre => &self.buffer[..frames],
             None => &self.post[..frames],
         };
@@ -379,7 +387,7 @@ impl Channel {
             None => master,
             Some(channel) => match output.sidechain {
                 None => channel.input(frames),
-                Some(slot) => &mut channel.inserts[slot].keys[output.input_bus - 1][..frames],
+                Some((slot, index)) => &mut channel.inserts[slot].keys[index][..frames],
             },
         };
         for (frame, &input) in dest.iter_mut().zip(input) {
@@ -440,6 +448,60 @@ fn channel_slots(routing: &Routing) -> (Vec<usize>, Vec<usize>) {
         slots[index] = slot;
     }
     (order, slots)
+}
+
+#[test]
+fn sparse_routes_precompute_compact_buffer_slots_for_each_direction() {
+    let project = crate::format::parse(
+        r#"velto 1
+title "Sparse buses"
+tempo 120
+meter 4/4
+bars 1
+track dest "Destination"
+  insert first 0
+  insert comp 0
+end
+track src "Source"
+  insert rack 0
+  send a rack:4294967295 dest:comp:17 0
+  send b rack:35 dest:comp:64 0
+  send c rack:4294967295 dest:comp:64 0
+end
+plugin_device rack src rack vst2 DEADBEEF - on
+plugin_device comp dest comp clap org.example.Comp - on
+finish"#,
+    )
+    .unwrap();
+    let routing = project.routing().unwrap();
+    let (_, slots) = channel_slots(&routing);
+    let mut compiler = Compiler::new(&project, 48000.).unwrap();
+    let mut channel = |track| {
+        let controls = compiler.track(track, &routing).unwrap();
+        Channel::new(
+            track,
+            &project.tracks[track],
+            &routing,
+            &slots,
+            None,
+            controls.fader,
+            controls.midi,
+        )
+    };
+    let source = channel(1);
+    let dest = channel(0);
+    assert_eq!(source.inserts[0].returns.len(), 2);
+    assert!(source.inserts[0].keys.is_empty());
+    assert_eq!(dest.inserts[1].keys.len(), 2);
+    assert!(dest.inserts[1].returns.is_empty());
+    assert!(dest.inserts[0].keys.is_empty());
+    assert!(source.outputs[0].aux_return.is_none());
+    assert!(source.outputs[0].sidechain.is_none());
+    for (edge, output, input) in [(1, 1, 0), (2, 0, 1), (3, 1, 1)] {
+        assert_eq!(source.outputs[edge].target, Some(slots[0]));
+        assert_eq!(source.outputs[edge].aux_return, Some((0, output)));
+        assert_eq!(source.outputs[edge].sidechain, Some((1, input)));
+    }
 }
 
 /// Describe the same dependency levels without compiling samples or starting

@@ -874,7 +874,7 @@ fn instrument_parts_share_one_state_and_undo_managed_returns() {
     let state = s.plugins.index["rack_a"].clone();
     let parts = json!([
         {"id":"piano","instance":"rack_a","track":"keys","name":"Piano // main","output":1,"midi_channel":7},
-        {"id":"low","instance":"rack_a","track":"bass","name":"Bass","output":3,"midi_channel":1,"mixer_insert":8},
+        {"id":"low","instance":"rack_a","track":"bass","name":"Bass","output":65537,"midi_channel":1,"mixer_insert":8},
         {"id":"high","instance":"rack_a","track":"lead","name":"Lead","output":2,"midi_channel":16}
     ]);
     let edit = json!({"op":"set_instrument_parts","instance":"rack_a","parts":parts});
@@ -893,10 +893,10 @@ fn instrument_parts_share_one_state_and_undo_managed_returns() {
     assert_eq!(list["parts"], parts);
     assert_eq!(list["devices"].as_array().unwrap().len(), 1);
     assert_eq!(list["devices"][0]["load_authorized"], false);
-    assert!(shared.contains("send part_low rack_a:2 bass 0\r\n"));
+    assert!(shared.contains("send part_low rack_a:65536 bass 0\r\n"));
     assert_eq!(
-        s.project().unwrap().routing().unwrap().timing[0].inserts[0].output_mask,
-        6
+        s.project().unwrap().routing().unwrap().timing[0].inserts[0].output_buses,
+        [1, 65536]
     );
     request(&mut s, 2, edit.clone());
     assert_eq!(s.undo.len(), count + 1);
@@ -950,7 +950,6 @@ fn instrument_parts_reject_ambiguous_or_stale_edits_without_publishing() {
         ("id", json!("b\nfinish")),
         ("output", json!(0)),
         ("output", json!(1)),
-        ("output", json!(17)),
         ("midi_channel", json!(0)),
         ("midi_channel", json!(1)),
         ("midi_channel", json!(17)),

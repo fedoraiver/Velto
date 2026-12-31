@@ -688,11 +688,8 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
                     instance: r.id()?,
                     track: r.id()?,
                     midi_channel: r.number("MIDI channel", 1, 16)?,
-                    output: r.number(
-                        "Stereo output",
-                        1,
-                        1 + crate::model::routing::AUX_OUTPUT_BUSES as u8,
-                    )?,
+                    output: crate::model::routing::parse_bus_number(r.word("instrument output")?)
+                        .ok_or("Use a canonical positive 32-bit instrument output.")?,
                     name: r.text()?,
                     mixer_insert: if r.more() {
                         Some(r.number("Mixer insert", 1, 500)?)
@@ -1110,6 +1107,40 @@ finish"#;
         for invalid in ["fx:vst3_0", "fx:clap_0", "fx:vst2_01", "other:vst2_0"] {
             assert!(parse(&source.replace("fx:vst2_0", invalid)).is_err());
         }
+    }
+
+    #[test]
+    fn clap_parts_accept_canonical_outputs_and_keep_auxiliary_addresses_distinct() {
+        let source = r#"velto 1
+title "Wide outputs"
+tempo 120
+meter 4/4
+bars 1
+instrument_part main rack keys 1 1 "Keys"
+instrument_part low rack bass 2 4294967295 "Bass"
+track keys "Keys"
+  insert instrument 0
+  send part_low instrument:4294967294 bass -6
+  send other instrument:4294967295 bass -9
+end
+track bass "Bass"
+end
+plugin_device rack keys instrument clap org.example.Rack - on
+finish"#;
+        let project = parse(source).unwrap();
+        assert_eq!(project.instrument_parts[1].output, u32::MAX);
+        let route = project.routing().unwrap();
+        assert_eq!(
+            route.timing[0].inserts[0].output_buses,
+            [u32::MAX - 1, u32::MAX]
+        );
+        for output in ["0", "+1", "01", "-1", "4294967296"] {
+            let bad = source.replace("keys 1 1", &format!("keys 1 {output}"));
+            let error = parse(&bad).unwrap_err();
+            assert!(error.starts_with("Line 6:"), "{output}: {error}");
+            assert!(error.contains("instrument output"), "{output}: {error}");
+        }
+        assert!(parse(&source.replace("4294967294", "128")).is_err());
     }
 
     #[test]

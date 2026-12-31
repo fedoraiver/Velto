@@ -9,26 +9,26 @@ pub const MAX_INSERT_FRAMES: usize = 16_384;
 const MAX_PATH_FRAMES: usize = 65_536;
 const MAX_BUFFER_FRAMES: usize = 2_097_152;
 
-/// Bus zero is the main stereo path. Public auxiliary addresses are one-based.
-pub const AUX_INPUT_BUSES: usize = 7;
-pub const AUX_OUTPUT_BUSES: usize = 16;
-pub const VST3_AUX_INPUT_BUSES: usize = 3;
-pub const VST3_AUX_OUTPUT_BUSES: usize = 15;
-/// Common range supported in both directions by the original routing API.
-pub const AUX_BUSES: usize = AUX_INPUT_BUSES;
-
-/// Validate an explicit sidechain suffix before writing it into project text.
-/// Routing also checks the actual slot's format once the target is resolved.
-pub fn input_bus_index(value: &str) -> Result<usize, String> {
-    bus_index(value, "input", AUX_INPUT_BUSES)
+/// Canonical positive decimal number for a bus address or instrument output.
+/// The host checks availability against the instance's native layout.
+pub fn parse_bus_number(value: &str) -> Option<u32> {
+    if !matches!(value.as_bytes().first(), Some(b'1'..=b'9')) {
+        return None;
+    }
+    value.parse().ok()
 }
 
-fn bus_index(value: &str, direction: &str, limit: usize) -> Result<usize, String> {
-    value
-        .parse::<usize>()
-        .ok()
-        .filter(|n| (1..=limit).contains(n) && n.to_string() == value)
-        .ok_or_else(|| format!("Use a stereo auxiliary {direction} index from 1 to {limit}."))
+/// Validate an explicit sidechain suffix before writing it into project text.
+pub fn input_bus_index(value: &str) -> Result<usize, String> {
+    bus_index(value, "input")
+}
+
+fn bus_index(value: &str, direction: &str) -> Result<usize, String> {
+    parse_bus_number(value)
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| {
+            format!("Use a positive 32-bit auxiliary {direction} index without leading zeros.")
+        })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,7 +51,7 @@ impl Tap {
                     .ok_or("Choose pre, post or insert:bus for the send tap.")?;
                 Ok(Self::Output {
                     insert: insert.into(),
-                    bus: bus_index(bus, "output", AUX_OUTPUT_BUSES)?,
+                    bus: bus_index(bus, "output")?,
                 })
             }
         }
@@ -83,17 +83,19 @@ impl From<Tap> for String {
 mod vst2;
 
 #[test]
-fn stereo_bus_metadata_round_trips_only_canonical_output_indices() {
-    for index in 1..=AUX_OUTPUT_BUSES {
+fn bus_metadata_round_trips_only_canonical_positive_addresses() {
+    for index in [1, 17, 35, 64, 128, u32::MAX] {
         let key = format!("drums:{index}");
         let tap = Tap::parse(&key).unwrap();
+        assert_eq!(input_bus_index(&index.to_string()).unwrap(), index as usize);
         assert_eq!(tap.key(), key);
         assert_eq!(serde_json::to_value(&tap).unwrap(), key);
         assert_eq!(serde_json::from_value::<Tap>(key.into()).unwrap(), tap);
     }
-    for index in ["", "0", "01", "+1", "-1", "15:1", "17", "4294967296"] {
+    for index in ["", "0", "01", "+1", "-1", "15:1", " 1", "1 ", "4294967296"] {
+        assert!(input_bus_index(index).is_err());
         let error = Tap::parse(&format!("drums:{index}")).unwrap_err();
-        assert!(error.contains("output index from 1 to 16"));
+        assert!(error.contains("output index"));
     }
 }
 
@@ -177,9 +179,10 @@ impl Edge {
 pub struct InsertTiming {
     pub arrival: usize,
     pub main_delay: usize,
-    /// Bit n corresponds to auxiliary bus n. Main bus zero is implicit.
-    pub input_mask: u32,
-    pub output_mask: u32,
+    /// Connected auxiliary addresses in ascending order, one entry per buffer.
+    /// The main path is implicit. Mute and solo do not change the wiring.
+    pub input_buses: Vec<u32>,
+    pub output_buses: Vec<u32>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -277,13 +280,6 @@ impl Project {
                             })?;
                         let device = tracks[j].inserts[position].device.as_ref();
                         input_bus = input_bus_index(bus).map_err(|msg| error(&msg))?;
-                        if let Some(d) = device
-                            && input_bus > d.format.auxiliary_buses().0
-                        {
-                            return Err(error(
-                                "Unsupported auxiliary input index for this plugin format.",
-                            ));
-                        }
                         if input_bus > 1 && device.is_none() {
                             return Err(error("Additional inputs require a placed plugin."));
                         }
@@ -293,7 +289,7 @@ impl Project {
                 let part_return = sidechain.is_none()
                     && target.zip(output_bus).is_some_and(|(j, (k, bus))| {
                         parts.get(tracks[j].id.as_str()).is_some_and(|part| {
-                            usize::from(part.output) == bus + 1
+                            (bus as u32).checked_add(1) == Some(part.output)
                                 && t.inserts[k]
                                     .device
                                     .as_ref()
@@ -329,9 +325,8 @@ impl Project {
                         .ok_or_else(|| {
                             error("Auxiliary outputs require a placed plugin on this track.")
                         })?;
-                    let device = t.inserts[position].device.as_ref().unwrap();
-                    if !(1..=device.format.auxiliary_buses().1).contains(bus) {
-                        return Err(error("Unsupported auxiliary output index."));
+                    if *bus == 0 || u32::try_from(*bus).is_err() {
+                        return Err(error("Use a positive 32-bit auxiliary output index."));
                     }
                     Some((position, *bus))
                 } else {
@@ -409,10 +404,12 @@ impl Routing {
             strip.output_latency = latency;
             for edge in &self.edges[i] {
                 if let Some((slot, bus)) = edge.output_bus {
-                    self.timing[i].inserts[slot].output_mask |= 1 << bus;
+                    self.timing[i].inserts[slot].output_buses.push(bus as u32);
                 }
                 if let (Some(j), Some(slot)) = (edge.target, edge.sidechain) {
-                    self.timing[j].inserts[slot].input_mask |= 1 << edge.input_bus;
+                    self.timing[j].inserts[slot]
+                        .input_buses
+                        .push(edge.input_bus as u32);
                 }
                 let latency = edge.output_bus.map_or(latency, |(k, _)| {
                     self.timing[i].inserts[k].arrival + tracks[i].inserts[k].latency_frames
@@ -426,6 +423,12 @@ impl Routing {
             }
         }
         for (i, row) in self.edges.iter_mut().enumerate() {
+            for insert in &mut self.timing[i].inserts {
+                for buses in [&mut insert.input_buses, &mut insert.output_buses] {
+                    buses.sort_unstable();
+                    buses.dedup();
+                }
+            }
             for edge in row {
                 let arrival = match (edge.target, edge.sidechain) {
                     (None, _) => self.latency_frames,
