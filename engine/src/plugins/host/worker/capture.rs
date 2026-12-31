@@ -248,7 +248,9 @@ fn stream(hwnd: HWND, owner: u32, channel: &Mailbox, state: &Arc<State>) -> Resu
     let mut staging = None;
     let mut delivery = Delivery::default();
     let mut epoch = state.epoch.load(Acquire);
-    let mut last_check = Instant::now();
+    let started = Instant::now();
+    let mut last_check = started;
+    let mut published = false;
     while live() && !state.failed.load(Acquire) {
         let start = Instant::now();
         let current = state.epoch.load(Acquire);
@@ -289,12 +291,14 @@ fn stream(hwnd: HWND, owner: u32, channel: &Mailbox, state: &Arc<State>) -> Resu
         {
             delivery.published();
             state.published.fetch_add(1, Release);
+            published = true;
         }
         if delivery.healthy() {
             state.pulse.fetch_add(1, Release);
             state.observed.store(epoch, Release);
         }
-        thread::sleep(Duration::from_millis(16).saturating_sub(start.elapsed()));
+        let interval = delivery.interval(start.duration_since(started), published);
+        thread::sleep(interval.saturating_sub(start.elapsed()));
     }
     Ok(())
 }

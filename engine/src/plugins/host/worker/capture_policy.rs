@@ -158,6 +158,16 @@ pub enum Delivery {
 }
 
 impl Delivery {
+    // Probe an empty, newly started pool for at most four display intervals.
+    // Keep the normal retry budget for a copied frame blocked by its reader.
+    pub fn interval(&self, elapsed: Duration, published: bool) -> Duration {
+        if !published && elapsed < Duration::from_millis(64) && self.healthy() {
+            Duration::from_millis(4)
+        } else {
+            Duration::from_millis(16)
+        }
+    }
+
     pub fn suspend(&mut self) {
         if matches!(self, Self::Retry) {
             *self = Self::Dropped;
@@ -221,6 +231,22 @@ mod tests {
             width: u32::from(id) * 100,
             height: 400,
         }
+    }
+
+    #[test]
+    fn editor_launch_only_accelerates_the_empty_first_frame_poll() {
+        let mut delivery = Delivery::default();
+        let ms = Duration::from_millis;
+        assert_eq!(delivery.interval(ms(0), false), ms(4));
+        assert_eq!(delivery.interval(ms(64), false), ms(16));
+        assert!(!delivery.stage(Read::Empty));
+        assert_eq!(delivery.interval(ms(12), false), ms(4));
+        assert!(delivery.stage(Read::Copied));
+        assert_eq!(delivery.interval(ms(16), false), ms(16));
+        delivery.published();
+        assert_eq!(delivery.interval(ms(16), true), ms(16));
+        assert!(!delivery.stage(Read::WrongSize));
+        assert_eq!(delivery.interval(ms(20), false), ms(16));
     }
 
     #[test]

@@ -82,6 +82,11 @@ pub(in super::super) struct Rack {
     _locks: Vec<File>,
 }
 
+pub(in super::super) struct Binaries {
+    paths: Vec<PathBuf>,
+    locks: Vec<File>,
+}
+
 impl Drop for Rack {
     fn drop(&mut self) {
         // Stop and pipe loss can bypass the explicit editor close command.
@@ -95,12 +100,9 @@ impl Drop for Rack {
 }
 
 impl Rack {
-    pub(in super::super) fn new(
-        devices: &[Device],
-        states: Vec<Option<Snapshot>>,
-        rate: u32,
-        offline: bool,
-    ) -> Result<Self, String> {
+    // This part only reads and pins files. Loading a DLL, initializing COM
+    // objects and restoring state all stay on the original control thread.
+    pub(in super::super) fn verify(devices: &[Device]) -> Result<Binaries, String> {
         let mut locks = vec![];
         let mut paths = vec![];
         for device in devices {
@@ -119,6 +121,17 @@ impl Rack {
             locks.push(lock);
             paths.push(binary);
         }
+        Ok(Binaries { paths, locks })
+    }
+
+    pub(in super::super) fn new(
+        devices: &[Device],
+        states: Vec<Option<Snapshot>>,
+        rate: u32,
+        offline: bool,
+        binaries: Binaries,
+    ) -> Result<Self, String> {
+        let Binaries { paths, locks } = binaries;
         let bridge = devices
             .iter()
             .any(|d| d.format == PluginFormat::Vst3)

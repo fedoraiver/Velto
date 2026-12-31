@@ -3,6 +3,8 @@ use super::*;
 use crate::plugins::host::{Chain, Group, Hosts};
 use velto_protocol::plugins::DeclaredIo;
 
+mod launch;
+
 fn device(id: &str) -> Device {
     Device {
         format: crate::model::plugins::PluginFormat::Vst3,

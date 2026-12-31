@@ -1025,6 +1025,62 @@ pub(crate) fn child() -> Result<(), String> {
     result
 }
 
+// A single helper can pin and fingerprint the approved modules while the
+// control thread receives and verifies a saved state. Always drain the input
+// before reporting a binary failure, or the parent may still be writing it.
+fn prepare_startup<S, B: Send>(
+    overlap: bool,
+    read: impl FnOnce() -> io::Result<S>,
+    verify: impl Fn() -> B + Sync,
+) -> io::Result<(S, B)> {
+    if !overlap {
+        return Ok((read()?, verify()));
+    }
+    thread::scope(|scope| {
+        let Ok(task) = thread::Builder::new()
+            .name("plugin-fingerprint".into())
+            .spawn_scoped(scope, &verify)
+        else {
+            return Ok((read()?, verify()));
+        };
+        let states = read();
+        let binaries = task
+            .join()
+            .map_err(|_| io::Error::other("Plugin binary verification failed"))?;
+        Ok((states?, binaries))
+    })
+}
+
+fn read_startup(
+    input: &mut impl Read,
+    devices: &[Device],
+    initial: &mut [Option<Checkpoint>],
+) -> io::Result<Vec<Option<Snapshot>>> {
+    let mut states = Vec::with_capacity(devices.len());
+    for d in devices {
+        states.push(
+            d.state
+                .as_ref()
+                .map(|reference| read_snapshot(input, reference))
+                .transpose()?,
+        );
+    }
+    read_initial(input, initial.iter_mut().flatten())?;
+    // A freshly created processor may choose different defaults. Restore
+    // the verified startup bytes if the project has no saved state yet.
+    for ((device, state), old) in devices.iter().zip(&mut states).zip(initial) {
+        if let Some(c) = old {
+            if !device.state_matches(&c.reference) {
+                return Err(io::Error::other("Invalid plugin undo checkpoint"));
+            }
+            if state.is_none() {
+                *state = c.bytes.take().map(Arc::unwrap_or_clone);
+            }
+        }
+    }
+    Ok(states)
+}
+
 fn serve() -> io::Result<()> {
     let mut input = io::stdin();
     let mut output = io::stdout();
@@ -1068,29 +1124,28 @@ fn serve() -> io::Result<()> {
         Ok(packet) => packet,
         Err(error) => return write_frame(&mut output, &(token, Reply::Err(error))),
     };
-    let mut states = vec![];
-    for d in &devices {
-        states.push(
-            d.state
-                .as_ref()
-                .map(|reference| read_snapshot(&mut input, reference))
-                .transpose()?,
-        );
-    }
-    read_initial(&mut input, initial.iter_mut().flatten())?;
-    // A freshly created processor may choose different defaults. Restore
-    // the verified startup bytes if the project has no saved state yet.
-    for ((device, state), old) in devices.iter().zip(&mut states).zip(&mut initial) {
-        if let Some(c) = old {
-            if !device.state_matches(&c.reference) {
-                return Err(io::Error::other("Invalid plugin undo checkpoint"));
-            }
-            if state.is_none() {
-                *state = c.bytes.take().map(Arc::unwrap_or_clone);
-            }
-        }
-    }
-    let mut rack = match super::worker::Rack::new(&devices, states, rate, offline) {
+    let overlap = !offline && initial.is_empty() && devices.iter().any(|d| d.state.is_some());
+    let (states, binaries) = prepare_startup(
+        overlap,
+        || read_startup(&mut input, &devices, &mut initial),
+        #[cfg(not(test))]
+        || super::worker::Rack::verify(&devices),
+        #[cfg(test)]
+        || Ok(()),
+    )?;
+    let loaded = binaries.and_then(|verified| {
+        #[cfg(test)]
+        let () = verified;
+        super::worker::Rack::new(
+            &devices,
+            states,
+            rate,
+            offline,
+            #[cfg(not(test))]
+            verified,
+        )
+    });
+    let mut rack = match loaded {
         Ok(r) => r,
         Err(e) => return write_frame(&mut output, &(token, Reply::Err(e))),
     };
