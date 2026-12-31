@@ -309,105 +309,111 @@ impl Hosts {
 
 #[test]
 fn stereo_bus_metadata_rejects_old_or_mismatched_transport() {
-    assert!(check_transport(VERSION, Mapping::BYTES).is_ok());
-    assert!(check_transport(VERSION - 1, Mapping::BYTES).is_err());
-    assert!(check_transport(VERSION, Mapping::BYTES - 1).is_err());
-    assert!(check_transport(VERSION, u32::MAX).is_err());
+    let mut fx = device("fx");
+    let base = transport_layout(std::slice::from_ref(&fx)).unwrap().bytes();
+    fx.buses.inputs = vec![31];
+    fx.buses.outputs = vec![1, 63];
+    let wire = serde_json::to_value(&fx.buses).unwrap();
+    assert_eq!(
+        wire,
+        serde_json::json!({"inputs": [31], "outputs": [1, 63]})
+    );
+    assert_eq!(
+        serde_json::from_value::<super::super::Buses>(wire).unwrap(),
+        fx.buses
+    );
+    let devices = std::slice::from_ref(&fx);
+    let bytes = transport_layout(devices).unwrap().bytes();
+    assert_ne!(bytes, base);
+    assert!(check_transport(19, bytes, devices).is_ok());
+    assert!(check_transport(18, bytes, devices).is_err());
+    for wrong in [base, bytes - 1, bytes + 1, u32::MAX] {
+        assert!(check_transport(VERSION, wrong, devices).is_err());
+    }
+    assert!(transport_layout(&[]).is_err());
+    assert!(transport_layout(&[device("other"), fx.clone()]).is_err());
+    assert!(transport_layout(&[fx.clone(), device("other")]).is_err());
+    fx.buses = Default::default();
+    assert_eq!(
+        transport_layout(&[fx, device("other")]).unwrap().bytes(),
+        base
+    );
+}
+
+#[test]
+fn stereo_bus_metadata_rejects_invalid_lists_and_over_budget_routes() {
+    use super::super::{Buses, shared::STAGES};
+    let plain = Buses::default();
+    assert!(!plain.valid(0));
+    assert!(plain.valid(STAGES));
+    assert!(!plain.valid(STAGES + 1));
+    for list in [vec![0], vec![0, 63], vec![31, 31], vec![63, 31]] {
+        for (inputs, outputs) in [(list.clone(), vec![]), (vec![], list)] {
+            let invalid = Buses { inputs, outputs };
+            assert!(!invalid.valid(1));
+            assert!(invalid.check("fx", 64, 64).is_err());
+        }
+    }
+    let mut fx = device("fx");
+    fx.buses.outputs = (1..=256).collect();
+    assert!(!fx.buses.valid(1));
+    assert!(fx.buses.check("fx", 1, 257).unwrap_err().contains("64 MiB"));
+    assert!(transport_layout(&[fx]).unwrap_err().contains("64 MiB"));
 }
 
 #[test]
 fn stereo_bus_metadata_validates_each_direction_and_format() {
-    use super::super::Buses;
-    let mut vst = device("fx");
-    let mut layout = Info {
-        audio_inputs: 4,
-        audio_outputs: 16,
+    for format in [PluginFormat::Vst3, PluginFormat::Clap] {
+        let mut fx = device("fx");
+        fx.format = format;
+        fx.buses.inputs = vec![3, 31];
+        fx.buses.outputs = vec![63];
+        assert!(fx.buses.valid(1));
+        assert!(!fx.buses.valid(2));
+        let mut info = Info {
+            audio_inputs: 32,
+            audio_outputs: 64,
+            ..Default::default()
+        };
+        info.check_layout(&fx).unwrap();
+        let mut changed = info.clone();
+        changed.audio_outputs += 1;
+        changed.check_layout(&fx).unwrap();
+        assert!(!info.accepts_update(&changed));
+        changed = info.clone();
+        changed.plugin_version = Some("different".into());
+        assert!(!info.accepts_update(&changed));
+        info.audio_inputs = 31;
+        assert!(info.check_layout(&fx).unwrap_err().contains("input 31"));
+        info.audio_inputs = 32;
+        info.audio_outputs = 63;
+        assert!(info.check_layout(&fx).unwrap_err().contains("output 63"));
+        info.audio_outputs = 64;
+        info.audio_inputs = 0;
+        info.instrument = true;
+        assert!(info.check_layout(&fx).is_err());
+        fx.buses.inputs.clear();
+        info.check_layout(&fx).unwrap();
+        info.instrument = false;
+        assert!(info.check_layout(&fx).is_err());
+        info.audio_inputs = 1;
+        info.declared_io = Some(DeclaredIo {
+            inputs: 2,
+            outputs: 128,
+        });
+        assert!(info.check_layout(&fx).is_err());
+        info.declared_io = None;
+        let row = info.listing(&fx, false, &AutoSave::default());
+        assert_eq!(row.get("declared_io"), Some(&serde_json::Value::Null));
+        info.audio_outputs = 0;
+        assert!(info.check_layout(&fx).unwrap_err().contains("declaration"));
+    }
+    let invalid = Info {
+        audio_inputs: u32::MAX,
+        audio_outputs: u32::MAX,
         ..Default::default()
     };
-    vst.buses = Buses {
-        inputs: 0b1110,
-        outputs: 0xfffe,
-    };
-    for masks in [
-        Buses {
-            inputs: 1 << 4,
-            outputs: 0,
-        },
-        Buses {
-            inputs: 0,
-            outputs: 1 << 16,
-        },
-    ] {
-        assert!(masks.valid(1));
-        assert!(masks.check_format(PluginFormat::Vst3).is_err());
-        assert!(masks.check_format(PluginFormat::Vst2).is_ok());
-    }
-    assert!(vst.buses.valid(1));
-    assert!(!vst.buses.valid(2));
-    assert!(layout.check_layout(&vst).is_ok());
-    layout.audio_outputs = 15;
-    assert!(layout.check_layout(&vst).unwrap_err().contains("output 15"));
-    layout.audio_outputs = 16;
-    layout.audio_inputs = 3;
-    assert!(layout.check_layout(&vst).unwrap_err().contains("input 3"));
-    for (inputs, outputs) in [(1, 0), (0, 1), (1 << 8, 0), (0, 1 << 17), (0, u32::MAX)] {
-        let invalid = Buses { inputs, outputs };
-        assert!(!invalid.valid(1));
-        assert!(invalid.check("fx", 4, 16).is_err());
-    }
-    vst.buses = Buses::default();
-    for (inputs, outputs, instrument) in [
-        (0, 1, false),
-        (1, 0, false),
-        (5, 2, false),
-        (1, 17, false),
-        (u32::MAX, u32::MAX, false),
-        (1, 1, true),
-    ] {
-        assert!(
-            Info {
-                audio_inputs: inputs,
-                audio_outputs: outputs,
-                instrument,
-                ..Default::default()
-            }
-            .check_layout(&vst)
-            .is_err()
-        );
-    }
-    layout.audio_inputs = 0;
-    layout.instrument = true;
-    assert!(layout.check_layout(&vst).is_ok());
-    let mut clap = device("clap");
-    clap.format = super::super::PluginFormat::Clap;
-    clap.class_id = "org.example.fx".into();
-    assert!(layout.check_layout(&clap).is_err());
-    layout.audio_outputs = 1;
-    assert!(layout.check_layout(&clap).is_ok());
-    layout.instrument = false;
-    layout.audio_inputs = 2;
-    assert!(layout.check_layout(&clap).is_err());
-    layout.audio_inputs = 1;
-    let row = layout.listing(&clap, false, &AutoSave::default());
-    assert_eq!(row.get("declared_io"), Some(&serde_json::Value::Null));
-    layout.declared_io = Some(DeclaredIo {
-        inputs: 2,
-        outputs: 2,
-    });
-    assert!(layout.check_layout(&clap).is_err());
-    assert!(layout.check_layout(&vst).is_err());
-    for buses in [
-        Buses {
-            inputs: 2,
-            outputs: 0,
-        },
-        Buses {
-            inputs: 0,
-            outputs: 2,
-        },
-    ] {
-        assert!(buses.check_format(PluginFormat::Clap).is_err());
-    }
+    assert!(invalid.check_layout(&device("fx")).is_err());
 }
 
 fn vst2_device() -> Device {
@@ -419,7 +425,7 @@ fn vst2_device() -> Device {
 }
 
 #[test]
-fn vst2_ipc_requires_raw_channels_matching_buses_and_active_masks() {
+fn vst2_ipc_requires_raw_channels_matching_buses_and_active_ports() {
     let mut d = vst2_device();
     let mut info = Info {
         audio_inputs: 1,
@@ -442,31 +448,29 @@ fn vst2_ipc_requires_raw_channels_matching_buses_and_active_masks() {
         (0, 34, true, (0, 17)),
         (15, 33, true, (8, 17)),
         (16, 34, false, (8, 17)),
+        (63, 127, true, (32, 64)),
+        (127, 63, false, (64, 32)),
+        (128, 128, false, (64, 64)),
     ] {
         info.declared_io = Some(DeclaredIo { inputs, outputs });
         info.instrument = instrument;
         (info.audio_inputs, info.audio_outputs) = buses;
         info.check_layout(&d).unwrap();
         for (inputs, outputs, valid) in [
-            (2, 0, buses.0 > 1),
-            (0, 2, buses.1 > 1),
-            (1 << 3, 1 << 15, buses.0 > 3 && buses.1 > 15),
-            (1 << 7, 0, buses.0 > 7),
-            (0, 1 << 16, buses.1 > 16),
-            (1 << 7, 1 << 16, buses == (8, 17)),
+            (vec![1], vec![], buses.0 > 1),
+            (vec![], vec![1], buses.1 > 1),
+            (vec![3], vec![15], buses.0 > 3 && buses.1 > 15),
+            (vec![7], vec![16], buses.0 > 7 && buses.1 > 16),
+            (vec![31], vec![63], buses.0 > 31 && buses.1 > 63),
+            (vec![63], vec![31], buses.0 > 63 && buses.1 > 31),
+            (vec![buses.0], vec![], false),
+            (vec![], vec![buses.1], false),
         ] {
             d.buses = super::super::Buses { inputs, outputs };
-            assert!(d.buses.check_format(d.format).is_ok());
             assert_eq!(info.check_layout(&d).is_ok(), valid);
         }
         d.buses = Default::default();
     }
-    for (inputs, outputs) in [(1, 0), (0, 1), (1 << 8, 0), (0, 1 << 17)] {
-        d.buses.inputs = inputs;
-        d.buses.outputs = outputs;
-        assert!(info.check_layout(&d).is_err());
-    }
-    d.buses = Default::default();
     d.position = 1;
     info.instrument = true;
     assert!(info.check_layout(&d).is_err());
@@ -476,8 +480,8 @@ fn vst2_ipc_requires_raw_channels_matching_buses_and_active_masks() {
 fn vst2_ipc_preserves_the_worker_declaration_on_restore_and_status_updates() {
     use super::super::worker::Rack;
     let mut d = vst2_device();
-    d.buses.inputs = 1 << 3;
-    d.buses.outputs = 1 << 15;
+    d.buses.inputs = vec![3];
+    d.buses.outputs = vec![15];
     let devices = std::slice::from_ref(&d);
     let mut rack = Rack::new(devices, vec![None], 48000, false).unwrap();
     let mut bindings = Binding::probe(&mut rack, devices).unwrap();
@@ -748,7 +752,7 @@ fn check_view_approval(format: PluginFormat, class_id: &str) {
 }
 
 #[test]
-fn clap_rejects_foreign_checkpoints_editors_and_extra_ports() {
+fn clap_rejects_foreign_checkpoints_editors_and_missing_main_output() {
     let dir = tempfile::tempdir().unwrap();
     let mut d = device("fx");
     d.format = crate::model::plugins::PluginFormat::Clap;
@@ -761,7 +765,7 @@ fn clap_rejects_foreign_checkpoints_editors_and_extra_ports() {
     wrong.initial.as_mut().unwrap().reference.plugin = device("fx").plugin_id();
     let mut editor = info.clone();
     editor.editor_open = true;
-    info.audio_outputs = 2;
+    info.audio_outputs = 0;
     worker.send(Call::Idle(None), DEADLINE).unwrap();
     for invalid in [wrong, editor, info] {
         let reply = Ok(Response {
@@ -786,7 +790,7 @@ fn vst2_offline_worker_has_no_editor_or_project_state_authority() {
     let mut d = device("fx");
     d.format = PluginFormat::Vst2;
     d.class_id = "FEED0042".into();
-    d.buses.outputs = 1 << 15;
+    d.buses.outputs = vec![15];
     let mut worker =
         Worker::launch(7, 48000, std::slice::from_ref(&d), store, true, vec![]).unwrap();
     assert!(worker.wait().unwrap());

@@ -1,12 +1,9 @@
 //! Two single-producer/single-consumer rings. Only the device callback and
 //! its worker exchange frames. Control threads allocate and retire the mapping.
-use crate::model::{
-    routing::{AUX_INPUT_BUSES, AUX_OUTPUT_BUSES, VST3_AUX_OUTPUT_BUSES},
-    time_map::Ramp,
-};
+use crate::model::time_map::Ramp;
 use std::{
-    cell::UnsafeCell,
-    mem::{MaybeUninit, offset_of},
+    mem::offset_of,
+    ptr::NonNull,
     sync::{
         Arc,
         atomic::{
@@ -15,6 +12,9 @@ use std::{
         },
     },
 };
+mod ring;
+pub(super) use ring::Layout;
+use ring::Shared;
 pub(crate) const FRAMES: usize = 128;
 pub(crate) type Bus = [[f32; 2]; FRAMES];
 pub(crate) const NOTES: usize = 256;
@@ -81,16 +81,12 @@ pub(crate) struct Block {
     pub changes: [Point; POINTS],
     pub notes: [Note; NOTES],
     pub samples: [[f32; 2]; FRAMES],
-    // Shared storage for sidechains on submission and returns on response.
-    // The length and offsets here are part of the native VST3 ABI.
-    pub aux: [Bus; VST3_AUX_OUTPUT_BUSES],
 }
 const _: () = assert!(
     size_of::<Note>() == 24
         && size_of::<Point>() == 16
-        && size_of::<Block>() == 27432
+        && size_of::<Block>() == 12072
         && offset_of!(Block, samples) == 11048
-        && offset_of!(Block, aux) == 12072
 );
 
 impl Default for Block {
@@ -105,18 +101,46 @@ pub(crate) struct Packet {
     generation: u64,
     plan: u64,
     // Rust-only timing for VST2 automation splits. The native bridge still
-    // receives just the ABI 7 Block, including the original stage contexts.
+    // receives the ABI 8 Block and a separate borrowed array of buses.
     pub(crate) ramps: [Ramp; STAGES],
     pub(crate) block: Block,
-    // Extra VST2 returns travel in the private packet, outside the VST3 ABI.
-    pub(crate) extra_outputs: [Bus; AUX_OUTPUT_BUSES - VST3_AUX_OUTPUT_BUSES],
+    // Local storage only. The worker reads all inputs before reusing these
+    // slots for outputs. Each direction has its own compact bus order.
+    pub(crate) aux: Vec<Bus>,
 }
 
+// End the wire prefix at the last scalar, regardless of any local fields added later.
+const PREFIX: usize = offset_of!(Packet, block) + size_of::<Block>();
+const _: () = assert!(
+    size_of::<Ramp>() == 32
+        && size_of::<Bus>() == 1024
+        && offset_of!(Packet, block) == 528
+        && PREFIX == 12600
+        && PREFIX == offset_of!(Packet, aux)
+);
+
 impl Packet {
+    #[cfg(test)]
     pub(crate) fn allocate() -> Box<Self> {
-        // SAFETY: all fields are numeric. Allocate directly on the heap so
-        // engine and worker stacks never need a packet-sized temporary.
-        unsafe { Box::<Self>::new_zeroed().assume_init() }
+        Self::with_aux(0).unwrap()
+    }
+
+    pub(crate) fn with_aux(count: usize) -> Result<Box<Self>, String> {
+        Layout::new(count, 0)?;
+        let mut aux = Vec::new();
+        aux.try_reserve_exact(count)
+            .map_err(|_| "Insufficient memory for plugin auxiliary buffers")?;
+        aux.resize(count, [[0.; 2]; FRAMES]);
+        // SAFETY: allocate the numeric prefix in place to keep it off the
+        // stack. Initialize the Vec before treating the allocation as a Packet.
+        unsafe {
+            let raw = std::alloc::alloc_zeroed(std::alloc::Layout::new::<Self>()).cast::<Self>();
+            if raw.is_null() {
+                return Err("Insufficient memory for plugin packet".into());
+            }
+            std::ptr::addr_of_mut!((*raw).aux).write(aux);
+            Ok(Box::from_raw(raw))
+        }
     }
 
     fn valid(&self, generation: u64) -> bool {
@@ -142,95 +166,56 @@ impl Packet {
                     && e.velocity < 128
             })
     }
-}
 
-// The request ends after the last possible sidechain. Only the response
-// needs all returns. Both sizes are local constants, never wire data.
-const INPUT_BYTES: usize = offset_of!(Packet, block.aux) + AUX_INPUT_BUSES * size_of::<Bus>();
-const OUTPUT_BYTES: usize = size_of::<Packet>();
-const _: () = assert!(
-    size_of::<Ramp>() == 32
-        && offset_of!(Packet, block) == 528
-        && AUX_INPUT_BUSES <= VST3_AUX_OUTPUT_BUSES
-        && INPUT_BYTES == 19768
-        && OUTPUT_BYTES == 28984
-);
+    fn matches_offline(&self, request: &Self, cancelled: &AtomicBool) -> bool {
+        self.valid(request.generation)
+            && self.plan == request.plan
+            && self.block.continuous == request.block.continuous
+            && self.block.frames == request.block.frames
+            && !cancelled.load(Relaxed)
+    }
+}
 
 #[test]
-fn stereo_bus_metadata_keeps_the_last_sidechain_and_return_in_their_packets() {
-    // Check only storage and offsets, without submitting a block to a worker.
-    let p = Packet::allocate();
-    let base = std::ptr::from_ref(&*p).addr();
-    let end = |bus: &Bus| std::ptr::from_ref(bus).addr() - base + size_of::<Bus>();
-    assert_eq!(end(&p.block.aux[6]), INPUT_BYTES);
-    assert_eq!(end(&p.block.aux[14]), offset_of!(Packet, extra_outputs));
-    assert_eq!(end(&p.extra_outputs[0]), OUTPUT_BYTES);
-    assert_eq!(p.block.aux.len() + p.extra_outputs.len(), AUX_OUTPUT_BUSES);
-}
-
-#[repr(C, align(64))]
-struct Ring<const BYTES: usize> {
-    write: AtomicU32,
-    read: AtomicU32,
-    slots: [UnsafeCell<[MaybeUninit<u8>; BYTES]>; SLOTS],
-}
-
-impl<const BYTES: usize> Ring<BYTES> {
-    fn push(&self, p: &Packet) -> bool {
-        const { assert!(BYTES <= size_of::<Packet>()) };
-        let w = self.write.load(Relaxed);
-        if w.wrapping_sub(self.read.load(Acquire)) >= SLOTS as u32 {
-            return false;
-        }
-        // SAFETY: the sole producer owns this slot until the release store.
-        // The fixed byte copy preserves any padding in the C layout.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                std::ptr::from_ref(p).cast::<MaybeUninit<u8>>(),
-                self.slots[w as usize % SLOTS].get().cast(),
-                BYTES,
-            );
-        }
-        self.write.store(w.wrapping_add(1), Release);
-        true
+fn stereo_bus_metadata_rejects_cancelled_stale_and_invalid_replies() {
+    let cancelled = AtomicBool::new(false);
+    let mut request = Packet::with_aux(2).unwrap();
+    let mut reply = Packet::with_aux(2).unwrap();
+    for packet in [&mut request, &mut reply] {
+        packet.generation = 7;
+        packet.plan = 11;
+        packet.block.continuous = 128;
+        packet.block.frames = 5;
     }
-
-    fn pop(&self, packet: &mut Packet) -> bool {
-        const { assert!(BYTES <= size_of::<Packet>()) };
-        let r = self.read.load(Relaxed);
-        let n = self.write.load(Acquire).wrapping_sub(r);
-        if n == 0 || n > SLOTS as u32 {
-            return false;
-        }
-        // SAFETY: only this consumer can return the acquired slot. Copy the
-        // fixed prefix into initialized local storage before validating any
-        // external counts. No input can address the output-only suffix.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                self.slots[r as usize % SLOTS]
-                    .get()
-                    .cast::<MaybeUninit<u8>>(),
-                std::ptr::from_mut(packet).cast(),
-                BYTES,
-            );
-        }
-        self.read.store(r.wrapping_add(1), Release);
-        true
+    assert!(reply.matches_offline(&request, &cancelled));
+    cancelled.store(true, Relaxed);
+    assert!(!reply.matches_offline(&request, &cancelled));
+    cancelled.store(false, Relaxed);
+    for (generation, plan, start, frames) in [
+        (6, 11, 128, 5),
+        (7, 10, 128, 5),
+        (7, 11, 127, 5),
+        (7, 11, 128, 4),
+        (7, 11, i64::MAX, 5),
+    ] {
+        reply.generation = generation;
+        reply.plan = plan;
+        reply.block.continuous = start;
+        reply.block.frames = frames;
+        assert!(!reply.matches_offline(&request, &cancelled));
     }
-}
-
-#[repr(C)]
-struct Shared {
-    inputs: Ring<INPUT_BYTES>,
-    outputs: Ring<OUTPUT_BYTES>,
-    plan: AtomicU64,
-    fault: AtomicU32,
-    editor: super::pointer::Signal,
+    reply.block.continuous = 128;
+    reply.block.count = u32::MAX;
+    assert!(!reply.matches_offline(&request, &cancelled));
+    reply.block.count = 0;
+    reply.block.points = 1;
+    reply.block.changes[0].value = f64::NAN;
+    assert!(!reply.matches_offline(&request, &cancelled));
 }
 
 pub(super) struct Mapping {
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    ptr: std::ptr::NonNull<Shared>,
+    ptr: NonNull<Shared>,
+    layout: Layout,
     #[cfg(all(windows, target_arch = "x86_64"))]
     _section: std::os::windows::io::OwnedHandle,
     pub(super) active: AtomicBool,
@@ -248,19 +233,14 @@ unsafe impl Send for Mapping {}
 unsafe impl Sync for Mapping {}
 
 impl Mapping {
-    pub(super) const BYTES: u32 = {
-        assert!(size_of::<Shared>() <= u32::MAX as usize);
-        size_of::<Shared>() as u32
-    };
-
     #[cfg(all(windows, target_arch = "x86_64"))]
-    pub(super) fn open(scope: &str, create: bool) -> Result<Arc<Self>, String> {
+    pub(super) fn open(scope: &str, create: bool, layout: Layout) -> Result<Arc<Self>, String> {
         use windows_sys::Win32::{Foundation::*, System::Memory::*};
         let name: Vec<_> = format!("Local\\VeltoVST3_{scope}")
             .encode_utf16()
             .chain([0])
             .collect();
-        let size = Self::BYTES;
+        let size = layout.bytes();
         // SAFETY: a new page-file mapping is zero-filled (empty rings), page
         // aligned and is never reopened for another endpoint or generation.
         let (ptr, section) = unsafe {
@@ -283,20 +263,29 @@ impl Mapping {
                 OpenFileMappingW(FILE_MAP_WRITE, 0, name.as_ptr())
             };
             if handle.is_null() {
-                return Err(std::io::Error::last_os_error().to_string());
+                return Err(format!(
+                    "Cannot open {size} bytes of plugin shared memory: {}",
+                    std::io::Error::last_os_error()
+                ));
             }
             // The name must stay open until the child has mapped its view.
             let section = OwnedHandle::from_raw_handle(handle);
             let view = MapViewOfFile(handle, FILE_MAP_WRITE, 0, 0, size as usize);
-            let ptr = std::ptr::NonNull::new(view.Value.cast::<Shared>())
-                .ok_or("Cannot map plugin buffers")?;
+            let ptr = NonNull::new(view.Value.cast::<Shared>()).ok_or_else(|| {
+                format!(
+                    "Cannot map {size} bytes of plugin shared memory: {}",
+                    std::io::Error::last_os_error()
+                )
+            })?;
             if create {
-                std::ptr::write_bytes(ptr.as_ptr(), 0, 1)
+                // Touch every ring page before the first real-time submission.
+                std::ptr::write_bytes(ptr.as_ptr().cast::<u8>(), 0, size as usize)
             }
             (ptr, section)
         };
-        Ok(Arc::new(Self {
+        let map = Arc::new(Self {
             ptr,
+            layout,
             _section: section,
             active: AtomicBool::new(true),
             misses: AtomicU64::new(0),
@@ -304,27 +293,23 @@ impl Mapping {
             queued_arrangement_note_ons: AtomicU64::new(0),
             queued_live_note_ons: AtomicU64::new(0),
             serial: AtomicU64::new(1),
-        }))
+        });
+        if create {
+            map.data().publish(layout);
+        } else if !map.data().matches(layout) {
+            return Err("Incompatible plugin mapping strides".into());
+        }
+        Ok(map)
     }
 
     fn data(&self) -> &Shared {
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        // SAFETY: this borrow keeps the mapping alive.
-        unsafe {
-            self.ptr.as_ref()
-        }
-        #[cfg(not(all(windows, target_arch = "x86_64")))]
-        unreachable!("Plugin mappings require Windows x64")
+        // SAFETY: the only constructor maps the header and both rings. This
+        // borrow keeps the mapping alive and covers only the atomic header.
+        unsafe { self.ptr.as_ref() }
     }
 
     pub(super) fn healthy(&self) -> bool {
         self.active.load(Acquire) && self.data().fault.load(Acquire) == 0
-    }
-
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    pub(super) fn pending_input(&self) -> bool {
-        let ring = &self.data().inputs;
-        ring.read.load(Acquire) != ring.write.load(Acquire)
     }
 
     pub(super) fn editor_signal(&self) -> &super::pointer::Signal {
@@ -351,8 +336,12 @@ impl Mapping {
         (index < STAGES).then_some(index)
     }
 
-    pub(super) fn endpoint(self: &Arc<Self>, generation: u64, instrument: bool) -> Endpoint {
-        Endpoint {
+    pub(super) fn endpoint(
+        self: &Arc<Self>,
+        generation: u64,
+        instrument: bool,
+    ) -> Result<Endpoint, String> {
+        Ok(Endpoint {
             schedule: Default::default(),
             offline: None,
             map: self.clone(),
@@ -360,11 +349,11 @@ impl Mapping {
             instrument,
             plan: self.serial.fetch_add(1, Relaxed),
             position: 0,
-            request: Packet::allocate(),
-            reply: Packet::allocate(),
+            request: self.layout.packet()?,
+            reply: self.layout.packet()?,
             pending: false,
             late: 0,
-        }
+        })
     }
 
     #[cfg(all(windows, target_arch = "x86_64", not(test)))]
@@ -374,13 +363,13 @@ impl Mapping {
         packet: &mut Packet,
         mut run: impl FnMut(&mut Packet) -> bool,
     ) -> bool {
-        if !self.data().inputs.pop(packet) {
+        if !self.inputs().pop(packet) {
             return false;
         }
         if packet.plan != self.data().plan.load(Acquire) {
             return true;
         }
-        if !packet.valid(generation) || !run(packet) || !self.data().outputs.push(packet) {
+        if !packet.valid(generation) || !run(packet) || !self.outputs().push(packet) {
             self.fail();
         }
         true
@@ -419,12 +408,16 @@ impl Endpoint {
         self.map.fail()
     }
 
+    pub(crate) fn matches_buses(&self, inputs: usize, outputs: usize) -> bool {
+        self.map.layout.matches(inputs, outputs)
+    }
+
     pub(crate) fn begin(&mut self) -> (&mut Packet, &super::Schedule) {
         let packet = self.request.as_mut();
-        // SAFETY: numeric fields accept all-zero bits. The request's output-only
-        // suffix is never transmitted and remains zero for the endpoint lifetime.
+        // SAFETY: all prefix fields are numeric. The graph overwrites each
+        // input plane, including its unused tail. Output-only slots stay local.
         unsafe {
-            std::ptr::write_bytes(std::ptr::from_mut(packet).cast::<u8>(), 0, INPUT_BYTES);
+            std::ptr::write_bytes(std::ptr::from_mut(packet).cast::<u8>(), 0, PREFIX);
         }
         (packet, &self.schedule)
     }
@@ -439,6 +432,10 @@ impl Endpoint {
         ons: NoteOns,
     ) {
         if !self.map.healthy() {
+            return;
+        }
+        if self.offline.as_ref().is_some_and(|flag| flag.load(Relaxed)) {
+            self.fail();
             return;
         }
         self.request.generation = self.generation;
@@ -458,7 +455,7 @@ impl Endpoint {
             };
         self.position += out.len() as i64;
         let stop = start + out.len() as i64;
-        if !self.map.data().inputs.push(&self.request) {
+        if !self.map.inputs().push(&self.request) {
             // Losing a request may lose a release. Retire this generation.
             self.map.misses.fetch_add(1, Relaxed);
             self.fail();
@@ -480,12 +477,10 @@ impl Endpoint {
                 && !cancelled.load(Relaxed)
                 && std::time::Instant::now() < deadline
             {
-                if self.map.data().outputs.pop(&mut self.reply) {
+                if self.map.outputs().pop(&mut self.reply) {
                     let p = &self.reply;
-                    if p.valid(self.generation)
-                        && p.plan == self.plan
-                        && p.block.continuous == start
-                        && p.block.frames as usize == out.len()
+                    if self.map.healthy()
+                        && p.matches_offline(&self.request, cancelled)
                         && p.copy_outputs(0, out, aux, offset)
                     {
                         return;
@@ -502,7 +497,7 @@ impl Endpoint {
             if cursor >= stop && self.pending {
                 break;
             }
-            if !self.pending && !self.map.data().outputs.pop(&mut self.reply) {
+            if !self.pending && !self.map.outputs().pop(&mut self.reply) {
                 break;
             }
             self.pending = false;
@@ -569,17 +564,16 @@ impl Packet {
         aux: &mut [Bus],
         offset: usize,
     ) -> bool {
-        // Ordinary chains and CLAP return only the main bus. Inspect only
-        // the ranges this graph will consume, including gaps in sparse taps.
-        if aux.len() > AUX_OUTPUT_BUSES {
+        // Validate every consumed plane before publishing any part of the reply.
+        if start > FRAMES
+            || main.len() > FRAMES - start
+            || offset > FRAMES
+            || main.len() > FRAMES - offset
+            || aux.len() > self.aux.len()
+        {
             return false;
         }
-        let returns = self
-            .block
-            .aux
-            .iter()
-            .chain(&self.extra_outputs)
-            .take(aux.len());
+        let returns = self.aux[..aux.len()].iter();
         let range = start..start + main.len();
         if std::iter::once(&self.block.samples)
             .chain(returns.clone())

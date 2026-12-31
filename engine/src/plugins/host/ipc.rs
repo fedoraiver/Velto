@@ -3,7 +3,7 @@
 use super::{
     AutoSave, Bindings, CaptureResult, Checkpoint, Device, Gesture, Info, PluginFormat, SaveMode,
     placement::{Slot, Update},
-    shared::Mapping,
+    shared::{Layout, Mapping},
     worker::Binding,
 };
 use crate::plugin_state::{Snapshot, StateRef, resources::Store};
@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u32 = 18;
+const VERSION: u32 = 19;
 const LIMIT: usize = 1024 * 1024;
 // Module initialization and construction of the native view can each start
 // an entire sampler. Keep the normal control deadline for a responsive rack.
@@ -143,14 +143,31 @@ fn take_placement_failures(failures: &mut [bool]) -> Vec<usize> {
         .collect()
 }
 
-fn check_transport(version: u32, mapping_bytes: u32) -> Result<(), String> {
-    if version != VERSION || mapping_bytes != Mapping::BYTES {
+fn transport_layout(devices: &[Device]) -> Result<Layout, String> {
+    let (first, rest) = devices.split_first().ok_or("Empty plugin chain")?;
+    let layout = |d: &Device| {
+        d.buses
+            .layout(devices.len())
+            .map_err(|e| format!("Plugin '{}': {e}", d.instance))
+    };
+    // Only single-stage workers can have auxiliary planes. Check the rest
+    // too so that a later stage cannot silently lose its routes.
+    let first = layout(first)?;
+    for device in rest {
+        layout(device)?;
+    }
+    Ok(first)
+}
+
+fn check_transport(version: u32, mapping_bytes: u32, devices: &[Device]) -> Result<Layout, String> {
+    let layout = transport_layout(devices)?;
+    if version != VERSION || mapping_bytes != layout.bytes() {
         return Err(format!(
             "Incompatible plugin worker protocol or mapping. Expected version {VERSION} and {} bytes, received version {version} and {mapping_bytes} bytes.",
-            Mapping::BYTES
+            layout.bytes()
         ));
     }
-    Ok(())
+    Ok(layout)
 }
 
 impl Info {
@@ -167,7 +184,13 @@ impl Info {
             let io = self.declared_io.ok_or_else(|| {
                 format!("Missing VST2 channel declaration for '{}'", device.instance)
             })?;
-            if io.vst2_buses() != Some((self.audio_inputs, self.audio_outputs)) {
+            let declared = io.vst2_buses().ok_or_else(|| {
+                format!(
+                    "Invalid VST2 channel declaration for '{}': {} inputs and {} outputs.",
+                    device.instance, io.inputs, io.outputs
+                )
+            })?;
+            if declared != (self.audio_inputs, self.audio_outputs) {
                 return Err(format!(
                     "Invalid VST2 layout for '{}'. Declared {} input and {} output channels, reported {} input and {} output buses.",
                     device.instance, io.inputs, io.outputs, self.audio_inputs, self.audio_outputs
@@ -179,14 +202,14 @@ impl Info {
                 device.instance
             ));
         }
-        let (inputs, outputs) = device.format.auxiliary_buses();
-        if self.audio_inputs > 1 + inputs as u32 || self.audio_outputs > 1 + outputs as u32 {
+        // The VST3 API reports signed bus counts. Reject a negative count
+        // reinterpreted as unsigned before using the worker's declaration.
+        if device.format == PluginFormat::Vst3
+            && (self.audio_inputs > i32::MAX as u32 || self.audio_outputs > i32::MAX as u32)
+        {
             return Err(format!(
-                "Plugin '{}' exceeds the {} bus limits of {} inputs and {} outputs including main",
-                device.instance,
-                device.format.key(),
-                inputs + 1,
-                outputs + 1
+                "Invalid VST3 bus declaration for '{}': {} inputs and {} outputs.",
+                device.instance, self.audio_inputs, self.audio_outputs
             ));
         }
         device
@@ -446,7 +469,8 @@ impl Worker {
         initial: Vec<Option<Checkpoint>>,
     ) -> Result<Self, String> {
         let scope = format!("{:032x}", rand::random::<u128>());
-        let map = Mapping::open(&scope, true)?;
+        let layout = transport_layout(devices)?;
+        let map = Mapping::open(&scope, true, layout)?;
         let token = Token {
             version: VERSION,
             scope,
@@ -506,7 +530,7 @@ impl Worker {
         worker.send(
             Call::Start {
                 initial,
-                mapping_bytes: Mapping::BYTES,
+                mapping_bytes: layout.bytes(),
                 rate,
                 offline,
                 devices: devices.to_vec(),
@@ -1020,25 +1044,30 @@ fn serve() -> io::Result<()> {
     else {
         return Err(io::Error::other("Missing plugin start"));
     };
-    if let Err(error) = check_transport(token.version, mapping_bytes) {
-        return write_frame(&mut output, &(token, Reply::Err(error)));
-    }
+    let layout = match check_transport(token.version, mapping_bytes, &devices) {
+        Ok(layout) => layout,
+        Err(error) => return write_frame(&mut output, &(token, Reply::Err(error))),
+    };
     if token.seq != 0
         || token.scope.len() != 32
         || !token.scope.bytes().all(|c| c.is_ascii_hexdigit())
-        || !(1..=16).contains(&devices.len())
         || devices.iter().any(|d| {
-            !d.buses.valid(devices.len())
-                || !d.format.valid_id(&d.class_id)
-                || d.state.as_ref().is_some_and(|s| !d.state_matches(s))
-                || d.buses.check_format(d.format).is_err()
+            !d.format.valid_id(&d.class_id) || d.state.as_ref().is_some_and(|s| !d.state_matches(s))
         })
         || (!initial.is_empty() && (offline || initial.len() != devices.len()))
         || !(1..=768000).contains(&rate)
     {
         return Err(io::Error::other("Invalid plugin handshake"));
     }
-    let map = Mapping::open(&token.scope, false).map_err(io::Error::other)?;
+    let map = match Mapping::open(&token.scope, false, layout) {
+        Ok(map) => map,
+        Err(error) => return write_frame(&mut output, &(token, Reply::Err(error))),
+    };
+    #[cfg(not(test))]
+    let mut packet = match layout.packet() {
+        Ok(packet) => packet,
+        Err(error) => return write_frame(&mut output, &(token, Reply::Err(error))),
+    };
     let mut states = vec![];
     for d in &devices {
         states.push(
@@ -1118,7 +1147,6 @@ fn serve() -> io::Result<()> {
         {
             let running = map.clone();
             let gate = &exclusive;
-            let mut packet = super::shared::Packet::allocate();
             scope.spawn(move || {
                 while running.healthy() {
                     if !gate.try_lock().is_ok_and(|_guard| {

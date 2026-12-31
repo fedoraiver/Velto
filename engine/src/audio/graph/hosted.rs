@@ -123,6 +123,15 @@ impl Clock {
         returns: &mut [Bus],
         latency: &mut Delay,
     ) {
+        if !worker.matches_buses(keys.len(), returns.len()) {
+            worker.fail();
+            if worker.instrument {
+                main.fill([0.; 2]);
+            } else {
+                latency.apply(main);
+            }
+            return;
+        }
         let mut offset = 0;
         let mut events = notes.iter().peekable();
         let note_delay = if worker.instrument { arrival } else { 0 };
@@ -153,8 +162,9 @@ impl Clock {
             }
             let part = &mut main[offset..end];
             block.samples[..frames].copy_from_slice(part);
-            for (input, key) in block.aux.iter_mut().zip(keys) {
+            for (input, key) in packet.aux.iter_mut().zip(keys) {
                 input[..frames].copy_from_slice(&key[offset..end]);
+                input[frames..].fill([0.; 2]);
             }
             if worker.instrument {
                 part.fill([0.; 2])
