@@ -2,7 +2,10 @@
 //! only touch private data. An export can lend a complete strip to one helper;
 //! the device cannot wait, so it only lends replayable work on private copies.
 use super::{
-    Channel, Clock, Nodes, Stereo, StripClock, dependencies::Dependencies, lane::Lane, live,
+    Channel, Clock, Nodes, Stereo, StripClock,
+    dependencies::Dependencies,
+    lane::{Lane, Prefix},
+    live,
 };
 use std::sync::Arc;
 
@@ -65,25 +68,24 @@ impl Stage {
                 launched[i] = lane.submit();
                 if offline && !launched[i] {
                     // Restore the state loan before doing the work locally.
-                    work.adopt(lane.ready().expect("rejected batch"));
+                    work.adopt(lane.ready().expect("rejected batch"), self.remote[i].len());
                 }
             }
         }
         work.local(&self.local);
         for (i, slots) in self.remote.iter().enumerate() {
-            if launched[i] {
-                let lane = &mut lanes[i];
-                let result = if offline {
-                    Some(lane.wait())
-                } else {
-                    lane.ready()
-                };
-                if let Some(batch) = result {
-                    work.adopt(batch);
-                    continue;
-                }
+            if !launched[i] {
+                work.local(slots);
+                continue;
             }
-            work.local(slots);
+            let lane = &mut lanes[i];
+            if offline {
+                work.adopt(lane.wait(), slots.len());
+            } else if let Some((batch, count)) =
+                lane.reclaim(slots.len(), |j| work.local(&slots[j..=j]))
+            {
+                work.adopt(batch, count);
+            }
         }
     }
 }
@@ -91,7 +93,7 @@ impl Stage {
 trait Work<T> {
     fn prepare(&mut self, batch: &mut T);
     fn local(&mut self, slots: &[usize]);
-    fn adopt(&mut self, batch: &mut T);
+    fn adopt(&mut self, batch: &mut T, count: usize);
 }
 
 #[derive(Clone, Copy, Default)]
@@ -142,10 +144,10 @@ impl Batch {
         })
     }
 
-    fn run(&mut self) {
-        for (_, node) in &mut self.stages[self.stage] {
+    fn run(&mut self, prefix: &Prefix) {
+        prefix.for_each(&mut self.stages[self.stage], |(_, node)| {
             self.fragment.run(node, self.stage, self.host.as_deref());
-        }
+        });
     }
 }
 
@@ -215,8 +217,11 @@ impl Work<Box<Batch>> for Dispatch<'_> {
         }
     }
 
-    fn adopt(&mut self, batch: &mut Box<Batch>) {
-        for (i, job) in &mut batch.stages[self.stage] {
+    fn adopt(&mut self, batch: &mut Box<Batch>, count: usize) {
+        debug_assert_eq!(batch.stage, self.stage);
+        let jobs = &mut batch.stages[self.stage];
+        debug_assert!(!self.offline || count == jobs.len());
+        for (i, job) in &mut jobs[..count] {
             let node = &mut self.nodes.channels[*i];
             if self.offline {
                 std::mem::swap(node, job);
@@ -287,7 +292,7 @@ impl Schedule {
         let mut lanes = Vec::with_capacity(count);
         for i in 0..count {
             let batch = Batch::new(&stages, channels, i, offline);
-            let Ok(lane) = Lane::new(batch, |batch| batch.run()) else {
+            let Ok(lane) = Lane::new(batch, |batch, prefix| batch.run(prefix)) else {
                 // Unavailable lanes are assigned to the owner by execute().
                 break;
             };

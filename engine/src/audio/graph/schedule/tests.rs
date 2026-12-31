@@ -35,10 +35,10 @@ impl Work<Markers> for Visit {
         }
     }
 
-    fn adopt(&mut self, markers: &mut Markers) {
+    fn adopt(&mut self, markers: &mut Markers, count: usize) {
         assert!(markers.completed);
         assert_eq!(markers.generation, self.generation);
-        self.adopted.extend(&markers.slots);
+        self.adopted.extend(&markers.slots[..count]);
     }
 }
 
@@ -58,13 +58,13 @@ fn fork_overlaps_owner_and_export_adopts_each_branch_once() {
     let (began, executing) = mpsc::channel();
     let (proceed, release) = mpsc::channel();
     let mut lanes = [
-        Lane::new(markers(&stage.remote[0]), move |batch| {
+        Lane::new(markers(&stage.remote[0]), move |batch, _| {
             began.send(()).unwrap();
             release.recv_timeout(LIMIT).unwrap();
             batch.completed = true;
         })
         .unwrap(),
-        Lane::new(markers(&stage.remote[1]), |batch| batch.completed = true).unwrap(),
+        Lane::new(markers(&stage.remote[1]), |batch, _| batch.completed = true).unwrap(),
     ];
     let mut visit = Visit {
         generation: 1,
@@ -81,7 +81,7 @@ fn fork_overlaps_owner_and_export_adopts_each_branch_once() {
 fn late_result_is_discarded_across_two_device_passes_and_lane_reuse() {
     let stage = Stage::partition(&[0, 1], 1, 2, |_| true);
     let (resume, gate) = mpsc::channel();
-    let mut lane = Lane::new(markers(&[1]), move |batch| {
+    let mut lane = Lane::new(markers(&[1]), move |batch, _| {
         if batch.generation == 1 {
             gate.recv_timeout(LIMIT).unwrap();
         }
@@ -109,6 +109,55 @@ fn late_result_is_discarded_across_two_device_passes_and_lane_reuse() {
         assert_eq!(visit.adopted, [1]);
         assert_eq!(visit.local, [0]);
     }
+}
+
+#[test]
+fn preview_overload_takes_each_slot_once_and_leaves_later_levels_local() {
+    let sources = Stage::partition(&[0, 1, 2, 3, 4, 5, 6, 7], 1, 2, |_| true);
+    let level = Stage::partition(&[10, 11, 12, 13], 1, 2, |_| true);
+    let (resume, gate) = mpsc::channel();
+    let mut lanes = [
+        Lane::new(markers(&sources.remote[0]), move |batch, prefix| {
+            if batch.generation == 1 {
+                gate.recv_timeout(LIMIT).unwrap();
+            }
+            let mut completed = 0;
+            prefix.for_each(&mut batch.slots, |_| completed += 1);
+            batch.completed = completed == batch.slots.len();
+            if batch.generation == 1 {
+                assert_eq!(completed, 0);
+            }
+        })
+        .unwrap(),
+    ];
+
+    let mut first = Visit {
+        generation: 1,
+        ..Default::default()
+    };
+    sources.execute(&mut lanes, false, &mut first);
+    assert_eq!(first.prepared, 1);
+    assert_eq!(first.local, [0, 2, 4, 6, 7, 5, 3, 1]);
+    assert!(first.adopted.is_empty());
+
+    let mut busy = Visit {
+        generation: 2,
+        ..Default::default()
+    };
+    level.execute(&mut lanes, false, &mut busy);
+    assert_eq!(busy.prepared, 0);
+    assert_eq!(busy.local, [10, 12, 11, 13]);
+    assert!(busy.adopted.is_empty());
+    resume.send(()).unwrap();
+    assert!(!lanes[0].wait().completed);
+
+    let mut next = Visit {
+        generation: 3,
+        ..Default::default()
+    };
+    sources.execute(&mut lanes, true, &mut next);
+    assert_eq!(next.local, [0, 2, 4, 6]);
+    assert_eq!(next.adopted, [1, 3, 5, 7]);
 }
 
 #[test]
@@ -167,8 +216,7 @@ finish"#,
     }
 }
 
-#[test]
-fn compiled_slots_match_public_levels_and_protect_insert_ownership() {
+fn metadata_graph() -> (super::super::Graph, Vec<Vec<usize>>) {
     use super::super::{Graph, Status, channel_levels};
     let project = crate::format::parse(
         r#"velto 1
@@ -219,6 +267,47 @@ finish"#,
         false,
     )
     .unwrap();
+    (graph, expected)
+}
+
+#[test]
+fn preview_adopts_only_unclaimed_buffers_even_if_the_helper_finished_every_slot() {
+    let (mut graph, _) = metadata_graph();
+    let stages = [SOURCES, 1].map(|_| Stage::partition(&[2, 3, 4, 5], 1, 2, |_| true));
+    let mut batch = Batch::new(&stages, &graph.nodes.channels, 0, false);
+    let storage = |node: &Channel| (node.buffer.as_ptr(), node.post.as_ptr());
+    for stage in [SOURCES, 1] {
+        let mut dispatch = Dispatch {
+            nodes: &mut graph.nodes,
+            offline: false,
+            fragment: Fragment::default(),
+            stage,
+        };
+        dispatch.prepare(&mut batch);
+        let jobs = &batch.stages[stage];
+        let (first, last) = (jobs[0].0, jobs[1].0);
+        let original = storage(&dispatch.nodes.channels[first]);
+        let returned = storage(&jobs[0].1);
+        let taken = storage(&dispatch.nodes.channels[last]);
+        let discarded = storage(&jobs[1].1);
+
+        dispatch.adopt(&mut batch, 1);
+        let adopted = storage(&dispatch.nodes.channels[first]);
+        assert_eq!(adopted.0, returned.0);
+        let post = if stage == SOURCES {
+            original.1
+        } else {
+            returned.1
+        };
+        assert_eq!(adopted.1, post);
+        assert_eq!(storage(&dispatch.nodes.channels[last]), taken);
+        assert_eq!(storage(&batch.stages[stage][1].1), discarded);
+    }
+}
+
+#[test]
+fn compiled_slots_match_public_levels_and_protect_insert_ownership() {
+    let (graph, expected) = metadata_graph();
     let channels = &graph.nodes.channels;
     for offline in [false, true] {
         let schedule =
