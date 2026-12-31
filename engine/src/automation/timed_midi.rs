@@ -7,8 +7,12 @@ use crate::{
 };
 use std::time::Duration;
 
+#[cfg(test)]
+mod tests;
+
 pub(super) const LIMIT: usize = POLYPHONY;
 pub(super) const MAX_MS: u64 = 60_000;
+const SOURCE: &str = "\0timed";
 
 pub(super) fn descriptors() -> [Value; 2] {
     [
@@ -41,6 +45,21 @@ pub(super) fn descriptors() -> [Value; 2] {
 pub(super) struct Queue {
     pub(super) stop_epoch: u64,
     notes: Vec<Scheduled>,
+}
+
+impl Queue {
+    fn timeout(&self, elapsed: Duration, interval: Duration) -> Duration {
+        self.notes.first().map_or(interval, |n| {
+            interval.min(Duration::from_micros(n.deadline()).saturating_sub(elapsed))
+        })
+    }
+
+    fn order(&mut self) {
+        // A late poll can span several deadlines. Lift before attacking at
+        // the same instant, then keep admission order across script batches.
+        self.notes
+            .sort_unstable_by_key(|n| (n.deadline(), !n.active, n.id));
+    }
 }
 
 struct Scheduled {
@@ -85,12 +104,16 @@ fn draft_authority_for_scheduled_scripts_expires_with_grant_or_catalog() {
 }
 
 impl Scheduled {
+    fn deadline(&self) -> u64 {
+        if self.active { self.end } else { self.start }
+    }
+
     fn message(&self) -> MidiInput {
         // Network sources cannot contain control characters.
         MidiInput {
             action: MidiAction::NoteOn,
             time_us: None,
-            source: "\0timed".into(),
+            source: SOURCE.into(),
             window: None,
             trigger_id: Some(self.id.to_string()),
             target: Some(self.track.clone()),
@@ -105,9 +128,16 @@ impl Scheduled {
             program: None,
         }
     }
-    fn release(&self, input: &mut crate::audio::live::Input) {
+    fn cancel(&self, input: &mut crate::audio::live::Input) {
         if self.active {
-            input.lift(0, &self.message());
+            // A normal lift preserves a queued tap. Cancellation must also
+            // withdraw an attack the consumer has not seen yet.
+            let trigger = self.id.to_string();
+            input.release(|h| {
+                h.connection == 0
+                    && h.input.source == SOURCE
+                    && h.input.trigger_id.as_deref() == Some(trigger.as_str())
+            });
         } else {
             input.unreserve();
         }
@@ -124,25 +154,17 @@ impl Session {
     }
 
     pub(crate) fn control_timeout(&self) -> Duration {
-        let now = self.midi_time_us();
-        let next = self
-            .automation
-            .timed
-            .notes
-            .iter()
-            .map(|n| if n.active { n.end } else { n.start })
-            .min();
         let interval = self.midi_port_poll_interval();
-        next.map_or(interval, |deadline| {
-            interval.min(Duration::from_micros(deadline.saturating_sub(now)))
-        })
+        self.automation
+            .timed
+            .timeout(self.automation.started.elapsed(), interval)
     }
 
     pub(in crate::session) fn stop_timed(&mut self) {
         self.automation.timed.stop_epoch += 1;
         for n in self.automation.timed.notes.drain(..) {
             if let Some(audio) = &mut self.audio {
-                n.release(&mut audio.live);
+                n.cancel(&mut audio.live);
             }
         }
     }
@@ -154,19 +176,27 @@ impl Session {
         let authority = self.draft_authority();
         let Some(audio) = &mut self.audio else { return };
         let catalog = self.automation.catalog;
+        let mut started = false;
         self.automation.timed.notes.retain_mut(|n| {
             let track = self
                 .doc
                 .project
                 .as_ref()
                 .and_then(|p| p.tracks.iter().find(|t| t.id == n.track));
-            if now >= n.end
-                || track.is_none()
+            if track.is_none()
                 || n.script
                     .as_ref()
                     .is_some_and(|s| !s.approved(catalog, authority))
             {
-                n.release(&mut audio.live);
+                n.cancel(&mut audio.live);
+                return false;
+            }
+            if now >= n.end {
+                if n.active {
+                    audio.live.lift(0, &n.message());
+                } else {
+                    audio.live.unreserve();
+                }
                 return false;
             }
             if !n.active && now >= n.start {
@@ -180,9 +210,14 @@ impl Session {
                     return false;
                 }
                 n.active = true;
+                started = true;
             }
             true
         });
+        if started {
+            // A start changes the next deadline to the note's original end.
+            self.automation.timed.order();
+        }
     }
 
     pub(super) fn timed_actions(
@@ -191,10 +226,20 @@ impl Session {
         script: Option<&str>,
         calls: &[Value],
     ) -> Outcome<Value> {
+        self.timed_actions_with_clock(cause, script, calls, Self::midi_time_us)
+    }
+
+    fn timed_actions_with_clock(
+        &mut self,
+        cause: &events::Cause,
+        script: Option<&str>,
+        calls: &[Value],
+        mut clock: impl FnMut(&Self) -> u64,
+    ) -> Outcome<Value> {
         let mcp = cause.source == "mcp";
         let mut pending = Vec::with_capacity(calls.len());
         let mut cancel = Vec::new();
-        let now = self.midi_time_us();
+        let now = clock(self);
         for call in calls {
             let id = call["id"].as_str().ok_or_else(denied)?;
             let args = &call["arguments"];
@@ -257,7 +302,7 @@ impl Session {
                     && script.is_none_or(|id| n.script.as_ref().is_some_and(|s| s.id == id))
                 {
                     if let Some(audio) = &mut self.audio {
-                        n.release(&mut audio.live);
+                        n.cancel(&mut audio.live);
                     }
                     cancelled += 1;
                     false
@@ -271,7 +316,7 @@ impl Session {
             return Err(("busy", "Timed MIDI queue full.".into()));
         }
         self.ensure_input()?;
-        let accepted = self.midi_time_us();
+        let accepted = clock(self);
         // Opening the first device may take time. Relative requests share
         // one admission timestamp, absolute requests never silently slide.
         for (n, c) in pending.iter_mut().zip(calls) {
@@ -301,7 +346,8 @@ impl Session {
             );
             self.automation.timed.notes.push(n);
         }
-        self.poll_timed(accepted);
+        self.automation.timed.order();
+        self.poll_timed(clock(self));
         Ok(json!({"notes":notes}))
     }
 }
