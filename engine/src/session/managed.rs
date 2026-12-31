@@ -12,6 +12,9 @@ use std::{
 #[cfg(test)]
 #[path = "managed/last_client_tests.rs"]
 mod last_client_tests;
+#[cfg(target_os = "macos")]
+#[path = "managed/macos.rs"]
+pub(super) mod macos;
 
 const HEADLESS_IDLE: Duration = Duration::from_secs(300);
 const EXIT_RETRY: Duration = Duration::from_secs(1);

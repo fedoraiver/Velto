@@ -1,16 +1,21 @@
 //! The package lease serializes sessions. Keep a separate, non-replaced lock
 //! for the full read, publish or discard, including immutable object cleanup.
 use super::{
-    Location, Outcome, Path, PathBuf, access, journal, limit, local_root, part_id, platform,
-    unavailable,
+    Location, Outcome, Path, access, journal, limit, local_root, part_id, platform, unavailable,
 };
-use crate::{package_workspace, reload, session::templates};
+#[cfg(target_os = "macos")]
+use crate::session::managed::macos::Directory;
+use crate::{package_workspace, session::templates};
+#[cfg(not(target_os = "macos"))]
+#[path = "directory.rs"]
+mod directory;
+#[cfg(not(target_os = "macos"))]
+use directory::Directory;
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File},
-    io::{self, ErrorKind, Read, Write},
+    fs::File,
+    io::{self, ErrorKind},
 };
-use tempfile::NamedTempFile;
 
 const HEAD: &str = "manifest";
 const LOCK: &str = "lock";
@@ -100,39 +105,10 @@ fn regular(path: &Path) -> Outcome<Option<File>> {
     }
 }
 
-fn read(path: &Path, max: usize) -> Outcome<Option<(File, Vec<u8>)>> {
-    let Some(file) = regular(path)? else {
-        return Ok(None);
-    };
-    let size = file.metadata().map_err(failed)?.len();
-    if size == 0 || size > max as u64 {
-        return Err(unavailable());
-    }
-    let mut bytes = Vec::with_capacity(size as usize + 1);
-    (&file)
-        .take(size + 1)
-        .read_to_end(&mut bytes)
-        .map_err(failed)?;
-    if bytes.len() as u64 != size {
-        return Err(changed());
-    }
-    access::check_published(&file, path).map_err(failed)?;
-    Ok(Some((file, bytes)))
-}
-
-fn temporary(root: &Path, protected: &[u8]) -> Outcome<NamedTempFile> {
-    let mut file = NamedTempFile::new_in(root).map_err(failed)?;
-    file.write_all(protected).map_err(failed)?;
-    file.as_file().sync_all().map_err(failed)?;
-    access::check_published(file.as_file(), file.path()).map_err(failed)?;
-    Ok(file)
-}
-
 pub(super) struct Store {
-    root: PathBuf,
+    directory: Directory,
     scope: String,
     lock: File,
-    _directories: Vec<File>,
 }
 
 impl Store {
@@ -143,10 +119,14 @@ impl Store {
         create: bool,
     ) -> Outcome<Option<Self>> {
         // An explicit location must never bypass the platform protection gate.
-        if !cfg!(any(test, all(windows, target_arch = "x86_64"))) {
+        if !cfg!(any(
+            test,
+            target_os = "macos",
+            all(windows, target_arch = "x86_64")
+        )) {
             return Err(unavailable());
         }
-        let mut root = match location {
+        let root = match location {
             Location::Local => local_root()?,
             Location::BesidePackage => std::path::absolute(package)
                 .map_err(failed)?
@@ -160,48 +140,27 @@ impl Store {
             return Err(unavailable());
         }
         access::Directories::new(vec![root.clone()]).map_err(failed)?;
-        let mut directories = Vec::new();
-        for path in root.ancestors().collect::<Vec<_>>().into_iter().rev() {
-            directories.push(open(path, true)?);
-        }
-        for name in ["Velto", "Drafts.v1", scope] {
-            root.push(name);
-            if create
-                && let Err(e) = fs::create_dir(&root)
-                && e.kind() != ErrorKind::AlreadyExists
-            {
-                return Err(failed(e));
-            }
-            match root.symlink_metadata() {
-                Err(e) if !create && e.kind() == ErrorKind::NotFound => return Ok(None),
-                Err(e) => return Err(failed(e)),
-                Ok(meta) if templates::linked(&meta) || !meta.is_dir() => return Err(unavailable()),
-                Ok(_) => directories.push(open(&root, true)?),
-            }
-        }
-        access::Directories::new(vec![root.clone()]).map_err(failed)?;
-        let path = root.join(LOCK);
-        if create
-            && let Err(e) = File::create_new(&path)
-            && e.kind() != ErrorKind::AlreadyExists
-        {
-            return Err(failed(e));
-        }
-        let lock = regular(&path)?.ok_or_else(unavailable)?;
+        let Some(directory) = Directory::open(&root, &["Velto", "Drafts.v1", scope], create)?
+        else {
+            return Ok(None);
+        };
+        let lock = directory.file(LOCK, create)?.ok_or_else(unavailable)?;
         lock.try_lock().map_err(|_| changed())?;
         if lock.metadata().map_err(failed)?.len() != 0 {
             return Err(unavailable());
         }
         Ok(Some(Self {
-            root,
+            directory,
             scope: scope.to_owned(),
             lock,
-            _directories: directories,
         }))
     }
 
     fn head(&self) -> Outcome<Option<Vec<u8>>> {
-        Ok(read(&self.root.join(HEAD), journal::MAX_HEAD)?.map(|(_, bytes)| bytes))
+        Ok(self
+            .directory
+            .read(HEAD, journal::MAX_HEAD)?
+            .map(|(_, bytes)| bytes))
     }
 
     pub(super) fn current(&self) -> Outcome<(Option<Vec<u8>>, journal::Journal)> {
@@ -217,7 +176,7 @@ impl Store {
         project_id: &str,
         actor: &str,
     ) -> Outcome<()> {
-        access::check_published(&self.lock, &self.root.join(LOCK)).map_err(failed)?;
+        self.directory.verify_file(LOCK, &self.lock)?;
         if scope(package, project_id, actor)? != self.scope || self.head()? != *original {
             return Err(changed());
         }
@@ -225,8 +184,10 @@ impl Store {
     }
 
     pub(super) fn read_part(&self, id: &str, len: usize) -> Outcome<(File, Vec<u8>)> {
-        let (file, mut bytes) =
-            read(&self.root.join(id), len + id.len() + OVERHEAD)?.ok_or_else(unavailable)?;
+        let (file, mut bytes) = self
+            .directory
+            .read(id, len + id.len() + OVERHEAD)?
+            .ok_or_else(unavailable)?;
         let mut plain = platform::protect(&mut bytes, false)?;
         if plain.len() != len + id.len()
             || !plain.ends_with(id.as_bytes())
@@ -239,21 +200,16 @@ impl Store {
     }
 
     pub(super) fn stage(&self, id: &str, bytes: &[u8]) -> Outcome<bool> {
-        let path = self.root.join(id);
-        // Both existing and newly published objects are opened and verified
-        // by read_part before committing any references.
-        match path.symlink_metadata() {
-            Ok(_) => return Ok(false),
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(failed(e)),
+        // read_part checks the published bytes before the manifest can refer to them.
+        if self.directory.file(id, false)?.is_some() {
+            return Ok(false);
         }
         let mut plain = [bytes, id.as_bytes()].concat();
         let protected = platform::protect(&mut plain, true)?;
         if protected.len() > plain.len() + OVERHEAD {
             return Err(limit());
         }
-        let temp = temporary(&self.root, &protected)?;
-        temp.persist_noclobber(path).map_err(|e| failed(e.error))?;
+        self.directory.publish(id, &protected, false, || Ok(()))?;
         Ok(true)
     }
 
@@ -261,41 +217,23 @@ impl Store {
         &self,
         protected: &[u8],
         replace: bool,
-        mut verify: impl FnMut() -> Outcome<()>,
+        verify: impl FnMut() -> Outcome<()>,
     ) -> Outcome<()> {
         if protected.is_empty() || protected.len() > journal::MAX_HEAD {
             return Err(limit());
         }
-        let temp = temporary(&self.root, protected)?;
-        let path = self.root.join(HEAD);
-        let staged = temp.as_file().try_clone().map_err(failed)?;
-        let name = temp.path().to_owned();
-        let mut check = || {
-            access::check_published(&staged, &name).map_err(failed)?;
-            verify()
-        };
-        if replace {
-            reload::replace(temp, &path, check, failed)
-        } else {
-            check()?;
-            temp.persist_noclobber(path).map_err(|e| failed(e.error))?;
-            Ok(())
-        }
+        self.directory.publish(HEAD, protected, replace, verify)
     }
 
     pub(super) fn remove_head(&self) -> Outcome<()> {
-        fs::remove_file(self.root.join(HEAD)).map_err(failed)
+        self.directory.remove(HEAD)
     }
 
     // Cleanup cannot roll back a committed manifest. Never walk the directory
     // or act on an unverified name supplied by another Actor.
     pub(super) fn cleanup<'a>(&self, ids: impl IntoIterator<Item = &'a str>) {
         for id in ids {
-            let path = self.root.join(id);
-            if let Ok(Some(file)) = regular(&path) {
-                drop(file);
-                let _ = fs::remove_file(path);
-            }
+            let _ = self.directory.remove(id);
         }
     }
 }

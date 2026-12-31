@@ -188,7 +188,21 @@ pub fn history_directory(direct_home: Option<&Path>) -> io::Result<PathBuf> {
 
 const KEY: &str = "Account.v1";
 
-fn read_key(root: &Path) -> io::Result<Vec<u8>> {
+/// A fresh key can protect an isolated session in memory. It cannot select
+/// the account key, replace it or export private bytes to the caller.
+pub struct ProtectionKey(Vec<u8>);
+
+impl ProtectionKey {
+    pub fn generate() -> io::Result<Self> {
+        security::generate().map(Self)
+    }
+
+    pub fn protect(&self, data: &[u8], encrypt: bool) -> io::Result<Vec<u8>> {
+        security::protect(&self.0, data, encrypt)
+    }
+}
+
+fn read_key(root: &Path) -> io::Result<ProtectionKey> {
     // P-256 external private representation is 04 || X || Y || K.
     let path = root.join(KEY);
     let file = File::from(open(
@@ -203,7 +217,7 @@ fn read_key(root: &Path) -> io::Result<Vec<u8>> {
         return Err(denied());
     }
     verify_name(&file, &path)?;
-    Ok(bytes)
+    Ok(ProtectionKey(bytes))
 }
 
 fn protect_at(root: &Path, data: &[u8], encrypt: bool) -> io::Result<Vec<u8>> {
@@ -213,7 +227,7 @@ fn protect_at(root: &Path, data: &[u8], encrypt: bool) -> io::Result<Vec<u8>> {
             // key and always reopen the winner. Never replace a damaged key.
             let mut temp = tempfile::NamedTempFile::new_in(root)?;
             verify_private(temp.as_file())?;
-            temp.write_all(&security::generate()?)?;
+            temp.write_all(&ProtectionKey::generate()?.0)?;
             temp.as_file().sync_all()?;
             verify_name(temp.as_file(), temp.path())?;
             if let Err(e) = temp.persist_noclobber(root.join(KEY))
@@ -225,7 +239,7 @@ fn protect_at(root: &Path, data: &[u8], encrypt: bool) -> io::Result<Vec<u8>> {
         }
         other => other?,
     };
-    security::protect(&key, data, encrypt)
+    key.protect(data, encrypt)
 }
 
 /// Use the same account key across local processes. Decryption never creates

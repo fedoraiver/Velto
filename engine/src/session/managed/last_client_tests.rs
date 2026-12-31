@@ -382,3 +382,50 @@ mod hosts {
         assert_eq!(saved.controller, Some(vec![42]));
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_interrupted_independent_workspace_reopens_only_for_the_enrolled_actor() {
+    let (_dir, mut s) = managed();
+    let package = s.output_base().to_owned();
+    let original = fs::read(&package).unwrap();
+    let pipe = desktop(&mut s);
+    let actor = bind(&mut s, 2, None);
+    gui(
+        &mut s,
+        json!({"op":"set_participant","actor_id":actor["actor_id"],"role":"editor"}),
+    );
+    let before = ok(s.socket_reply(2, "mcp", None, json!({"op":"get"})));
+    let edit = json!({"op":"set_track","revision":before["revision"],"track":"keys","gain":-12});
+    ok(s.socket_reply(2, "mcp", None, edit));
+    let edited = ok(s.socket_reply(2, "mcp", None, json!({"op":"get"})));
+    assert_ne!(edited["document"]["source"], before["document"]["source"]);
+    assert!(edited["status"]["undo_id"].is_u64());
+    // End the session with no Keep, Save or disconnect request.
+    drop((s, pipe));
+
+    let mut s = open(&package, Some("new"));
+    let guest = bind(&mut s, 3, None);
+    assert_eq!(guest["role"], "viewer");
+    assert_ne!(guest["actor_id"], actor["actor_id"]);
+    let clean = ok(s.socket_reply(3, "mcp", None, json!({"op":"get"})));
+    assert_eq!(clean["document"]["source"], before["document"]["source"]);
+    assert_eq!(clean["status"]["can_undo"], false);
+    let resumed = bind(&mut s, 4, Some(&actor["credential"]));
+    assert_eq!(resumed["role"], "editor");
+    assert_eq!(resumed["actor_id"], actor["actor_id"]);
+    assert!(resumed.get("credential").is_none());
+    let restored = ok(s.socket_reply(4, "mcp", None, json!({"op":"get"})));
+    assert_eq!(restored["document"]["source"], edited["document"]["source"]);
+    assert_eq!(restored["status"]["undo_id"], edited["status"]["undo_id"]);
+    assert_eq!(restored["draft"]["workspace"], "independent");
+    assert_eq!(restored["package"]["dirty"], true);
+    let denied = s.socket_reply(
+        4,
+        "mcp",
+        None,
+        json!({"op":"save_package","revision":restored["revision"]}),
+    );
+    assert_eq!(denied["code"], "denied");
+    assert_eq!(fs::read(package).unwrap(), original);
+}
