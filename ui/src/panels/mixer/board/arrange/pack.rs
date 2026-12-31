@@ -9,7 +9,7 @@ impl Graph {
         sizes: &[Vec2],
         metrics: Metrics,
         aspect: f32,
-        priority: &[usize],
+        ordered: &[Vec<usize>],
         wrap: bool,
     ) -> (Vec2, Vec<Vec2>) {
         let mut boxes = sizes.to_vec();
@@ -29,19 +29,7 @@ impl Graph {
             let sink = vec2(metrics.pitch.x, sizes[i].y);
             let strips: Vec<_> = group.strips.iter().map(|&s| sizes[s]).collect();
             let grid = pack(&strips, gap, sink, aspect, true);
-            let mut blocks = group.branches.clone();
-            // The destination's index denotes its own grid in this local
-            // list. It never becomes another channel or a routing edge.
-            if !strips.is_empty() {
-                blocks.push(i);
-            }
-            blocks.sort_by_key(|&b| {
-                if b == i {
-                    priority[group.strips[0]]
-                } else {
-                    priority[b]
-                }
-            });
+            let blocks = &ordered[i];
             let branches: Vec<_> = blocks
                 .iter()
                 .map(|&b| if b == i { grid.size } else { boxes[b] })

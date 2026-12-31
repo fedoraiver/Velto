@@ -173,6 +173,29 @@ fn interleaved_tracks_keep_the_shared_return_beside_the_main_sending_bus() {
 }
 
 #[test]
+fn parallel_sends_cannot_pull_a_shared_return_past_an_unrelated_bus() {
+    let mut p = project(10);
+    for (i, bus) in [6, 7, 8, 6, 7, 6].into_iter().enumerate() {
+        p.tracks[i].output = Some(format!("strip_{bus}"));
+    }
+    for i in [0, 5, 2, 2, 2, 2] {
+        send(&mut p.tracks[i], Tap::Post, "strip_9");
+    }
+    // Each sender votes once. Check both finalists, even if the wiring
+    // score favors the alternative to the first packing.
+    let mut board = Board::default();
+    board.sync(&p);
+    let mut checked = 0;
+    assert!(board.arrange(&p, &HashSet::new(), METRICS, |r| {
+        let dry = r["strip_1"].union(r["strip_4"]).union(r["strip_7"]);
+        assert!(r["strip_9"].bottom() < dry.top());
+        checked += 1;
+        if checked == 1 { 10. } else { 0. }
+    }));
+    assert_eq!(checked, 2);
+}
+
+#[test]
 fn folded_rows_reclaim_space_without_changing_the_size_of_open_strips() {
     let p = project(12);
     let open = arrange(&p, &[], &[]);

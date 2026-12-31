@@ -28,6 +28,7 @@ struct Graph {
     parent: Vec<usize>,
     wires: Vec<Wire>,
     priority: Vec<usize>,
+    anchor: Vec<usize>,
 }
 
 impl Graph {
@@ -73,6 +74,7 @@ impl Graph {
         }
 
         let mut priority: Vec<_> = (0..=master).collect();
+        let mut anchor = priority.clone();
         for &i in &plan.order {
             priority[parent[i]] = priority[parent[i]].min(priority[i]);
         }
@@ -92,6 +94,9 @@ impl Graph {
                 priority[i] = priority[source];
                 if branch[source] {
                     branch[i] = true;
+                    if parent[source] == parent[i] {
+                        anchor[i] = source;
+                    }
                 }
             }
             let group = &mut groups[parent[i]];
@@ -112,7 +117,33 @@ impl Graph {
             parent,
             wires,
             priority,
+            anchor,
         }
+    }
+
+    // A shared return travels with its median sibling bus in both orders.
+    // A tied score or many sends from one track must not split the pair.
+    fn blocks(&self, priority: &[usize]) -> Vec<Vec<usize>> {
+        self.groups
+            .iter()
+            .enumerate()
+            .map(|(i, group)| {
+                let mut blocks = group.branches.clone();
+                // The destination's index denotes its own strip grid.
+                if !group.strips.is_empty() {
+                    blocks.push(i);
+                }
+                blocks.sort_by_key(|&b| {
+                    if b == i {
+                        (priority[group.strips[0]], usize::MAX)
+                    } else {
+                        let anchor = self.anchor[b];
+                        (priority[anchor], anchor)
+                    }
+                });
+                blocks
+            })
+            .collect()
     }
 
     // Try a second order for whole branches using the positions of their
@@ -154,12 +185,13 @@ impl Board {
             .collect();
         let area = sizes.iter().map(|s| s.x * s.y).sum::<f32>();
         let mut candidates: Vec<(f32, Vec<Vec2>)> = Vec::new();
-        let neighbors = graph.neighbor_order();
-        for order in [&graph.priority, &neighbors] {
+        let primary = graph.blocks(&graph.priority);
+        let neighbors = graph.blocks(&graph.neighbor_order());
+        for blocks in [&primary, &neighbors] {
             // Stacked groups give every structural level a shared column.
             // The other candidates can wrap whole subtrees independently.
             for (aspect, wrap) in [(1., false), (1., true), (0.68, true), (1.45, true)] {
-                let (size, at) = graph.place(&sizes, metrics, aspect, order, wrap);
+                let (size, at) = graph.place(&sizes, metrics, aspect, blocks, wrap);
                 if candidates.iter().any(|(_, previous)| *previous == at) {
                     continue;
                 }
@@ -169,7 +201,7 @@ impl Board {
                 let score = 0.35 * footprint(size, area, 1.) + 0.30 * layers + 0.35 * wiring;
                 candidates.push((score, at));
             }
-            if neighbors == graph.priority {
+            if neighbors == primary {
                 break;
             }
         }
