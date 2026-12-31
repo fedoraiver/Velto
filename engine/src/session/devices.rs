@@ -154,6 +154,7 @@ impl Session {
     pub(super) fn poll_devices(&mut self) {
         if let Some(output) = &self.audio {
             if output.failed() {
+                self.interrupt_take("Audio output disconnected during recording.");
                 self.close_devices();
                 self.state.audio_error =
                     Some("Audio output disconnected. Restore the device and retry.".into());
@@ -163,6 +164,7 @@ impl Session {
         }
         if let Some(input) = &mut self.capture {
             if input.failed() {
+                self.interrupt_take("Audio input disconnected during recording.");
                 self.disarm();
                 self.state.devices.input_error =
                     Some("Audio input disconnected. Restore the device and arm again.".into());

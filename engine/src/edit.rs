@@ -1,4 +1,5 @@
 //! Narrow source edits keep comments, CRLF, property order and untouched blocks byte-for-byte.
+pub(crate) mod ara;
 mod clips;
 mod curves;
 mod key_map;

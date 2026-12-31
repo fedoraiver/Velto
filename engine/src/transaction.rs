@@ -1,6 +1,6 @@
 //! Project transactions stage only text edits. No live state, watcher, transport,
 //! device, history or file changes occur until the final revision-checked save.
-use super::{Change, Command, Outcome, Session, Value, conflict, edit, format, invalid, json};
+use super::{Change, Command, Outcome, Session, Value, conflict, edit, invalid, json};
 use crate::api::{NoteAction, NoteEdit};
 use std::collections::VecDeque;
 
@@ -265,7 +265,11 @@ impl Session {
                 _ => return Err(invalid("Unsupported transaction operation.")),
             };
             source = result.source;
-            let parsed = format::parse_with_id(&source, &self.temporary_id).map_err(invalid)?;
+            let parsed = self
+                .parse_cache
+                .parse_document(&source, &self.temporary_id)
+                .map_err(invalid)?
+                .0;
             if result.select.is_some() {
                 selected = result.select;
             }
@@ -306,7 +310,12 @@ impl Session {
                 source = edit::freeze(staged.as_ref().unwrap(), &source, track)
                     .map_err(invalid)?
                     .source;
-                staged = Some(format::parse_with_id(&source, &self.temporary_id).map_err(invalid)?);
+                staged = Some(
+                    self.parse_cache
+                        .parse_document(&source, &self.temporary_id)
+                        .map_err(invalid)?
+                        .0,
+                );
                 if !preview && output.is_none() {
                     return Err(invalid("Missing freeze result."));
                 }

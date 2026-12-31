@@ -115,6 +115,7 @@ impl Session {
         let mut status = self.hosts.list(self.doc.revision);
         if let Some(project) = &self.doc.project {
             signal::annotate(&mut status, project, &self.state);
+            crate::audio::annotate_track_load(&mut status, project, self.audio.as_ref());
         }
         let inactive:Vec<_>=self.doc.project.iter().flat_map(|p|p.plugin_devices())
             .filter(|(_,_,_,d)|!d.bypassed && !self.hosts.running(&d.instance_id))

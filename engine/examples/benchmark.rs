@@ -7,6 +7,7 @@
 mod engine {
     pub mod api;
     pub mod audio;
+    pub mod background;
     #[cfg(all(windows, target_arch = "x86_64"))]
     pub mod desktop_focus;
     pub mod edit;
@@ -22,6 +23,7 @@ mod engine {
     pub mod reload;
     pub mod resource_pool;
     pub mod scripts;
+    #[allow(unused_imports)]
     pub mod settings;
     pub use velto_local::project_lock;
     #[cfg(all(windows, target_arch = "x86_64"))]

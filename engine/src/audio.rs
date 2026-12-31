@@ -10,8 +10,8 @@ mod graph_tests;
 pub(crate) mod live;
 pub(crate) mod media;
 pub(crate) mod wav;
-pub(crate) use graph::channel_levels;
 use graph::{BLOCK, Graph, Stereo};
+pub(crate) use graph::{annotate_track_load, channel_levels};
 
 use crate::model::devices::StreamInfo;
 use crate::model::{Project, Routing, Sound, Status};
@@ -470,6 +470,7 @@ pub struct Audio {
     plans: Input<Option<Plan>>,
     reports: Option<Output<Report>>,
     media_monitor: media::Monitor,
+    pub(crate) track_meters: Option<graph::TrackMeters>,
     editor_events: Option<Arc<AtomicU64>>,
     wraps: u64,
     pub(crate) live: live::Input,
@@ -489,6 +490,7 @@ impl Audio {
             plans,
             reports: None,
             media_monitor: media::Monitor::default(),
+            track_meters: None,
             editor_events: None,
             wraps: 0,
             live,
@@ -607,6 +609,7 @@ impl Audio {
             playback.graph.attach(plan, state, self.rate);
         }
         let warning = playback.media_warning.take();
+        self.track_meters = Some(playback.graph.track_meters(p));
         self.media_monitor = playback.media_stream.monitor();
         self.live.reconcile(p);
         // Republish from the same playhead and pass, even when inputs are

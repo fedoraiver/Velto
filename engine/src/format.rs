@@ -983,6 +983,7 @@ fn read(
         return Err(reason);
     }
     curves.resolve(r, &mut project)?;
+    project.validate_ara_bindings()?;
     if let Err((line, reason)) = crate::audio::validate_routing(&project) {
         // For a single destination, highlight its line. Otherwise identify the strip.
         r.at = lines

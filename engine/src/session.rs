@@ -132,6 +132,7 @@ enum Change {
 
 pub struct Session {
     pub(crate) discovery: crate::plugins::Manager,
+    background: crate::background::Scheduler,
     hosts: crate::plugins::host::Hosts,
     editors: plugin_editor::Editors,
     settings: SettingsStore,
@@ -145,6 +146,7 @@ pub struct Session {
     watcher: Watcher,
     doc: Document,
     temporary_id: String,
+    parse_cache: format::ParseCache,
     plugins: plugin_history::Plugins,
     read_error: Option<String>,
     state: Status,
@@ -200,8 +202,10 @@ impl Session {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_micros() as u64;
+        let background = crate::background::Scheduler::default();
         Self {
-            discovery: Default::default(),
+            discovery: crate::plugins::Manager::with_background(background.clone()),
+            background,
             hosts: Default::default(),
             editors: Default::default(),
             settings,
@@ -214,6 +218,7 @@ impl Session {
             path,
             watcher,
             temporary_id: identity::fresh(),
+            parse_cache: Default::default(),
             doc: Document {
                 file,
                 revision,
@@ -310,7 +315,7 @@ impl Session {
             // transaction belonged to the sole connected editor.
             self.drafts.pending.unattributed = true;
         }
-        self.abort_take("The project changed during recording.");
+        self.interrupt_take("The project changed during recording.");
         self.hosts.clear();
         self.recordings.clear();
         self.undo.clear();
@@ -322,10 +327,13 @@ impl Session {
         match update {
             Err(e) => self.doc.error = Some(e),
             Ok(source) => {
-                let parsed = format::parse_document(&source, &self.temporary_id).and_then(|pair| {
-                    self.check_package_media(&pair.0).map_err(|e| e.1)?;
-                    Ok(pair)
-                });
+                let parsed = self
+                    .parse_cache
+                    .parse_document(&source, &self.temporary_id)
+                    .and_then(|pair| {
+                        self.check_package_media(&pair.0).map_err(|e| e.1)?;
+                        Ok(pair)
+                    });
                 let next = parsed
                     .as_ref()
                     .ok()
@@ -350,7 +358,7 @@ impl Session {
         }
     }
     fn install(&mut self, p: Project) {
-        self.abort_take("The project changed during recording.");
+        self.interrupt_take("The project changed during recording.");
         self.hosts
             .reconcile(&p, &self.plugins.index, &self.discovery, self.doc.revision);
         if self.doc.project.as_ref().is_some_and(|old| old.id != p.id) {
@@ -438,8 +446,10 @@ impl Session {
         if text.starts_with('\u{feff}') {
             text.remove(0);
         }
-        let (project, states) =
-            format::parse_document(&text, &self.temporary_id).map_err(invalid)?;
+        let (project, states) = self
+            .parse_cache
+            .parse_document(&text, &self.temporary_id)
+            .map_err(invalid)?;
         if let Some(output) = freeze
             && !project.media.iter().any(|s| output.loaded.matches(s))
         {
@@ -965,8 +975,7 @@ impl Session {
                 if let Some(error) = &self.doc.error {
                     return Err(invalid(error));
                 }
-                let items = crate::media::check(&self.path, self.project()?, id.as_deref())
-                    .map_err(invalid)?;
+                let items = self.check_media_references(id.as_deref())?;
                 return Ok(json!({"revision":revision, "items":items}));
             }
             EditNetwork { revision, network } => {

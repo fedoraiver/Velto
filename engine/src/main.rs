@@ -1,6 +1,7 @@
 mod admission;
 mod api;
 mod audio;
+mod background;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod desktop;
 #[cfg(all(windows, target_arch = "x86_64"))]
