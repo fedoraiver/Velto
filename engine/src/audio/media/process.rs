@@ -4,9 +4,112 @@ use super::{Stereo, storage::Reader};
 use crate::model::{
     Clip, Project,
     curves::PreparedLane,
-    media::{ClipParameter, FadeShape, Region},
+    media::{ClipParameter, FadeShape, Region, Source},
 };
 use std::collections::BTreeMap;
+
+#[cfg(test)]
+mod source_rate;
+
+#[derive(Debug, PartialEq)]
+enum Taps {
+    Exact(usize),
+    // Left index and the weight of its immediate successor.
+    Between(usize, f64),
+}
+
+fn interpolate(a: f32, b: f32, weight: f64) -> f32 {
+    (f64::from(a) * (1. - weight) + f64::from(b) * weight) as f32
+}
+
+impl Taps {
+    fn read(self, reader: &mut Reader<'_>) -> Result<Stereo, String> {
+        match self {
+            Self::Exact(index) => reader.frame(index),
+            Self::Between(left, weight) => {
+                let a = reader.frame(left)?;
+                let b = reader.frame(left + 1)?;
+                Ok(std::array::from_fn(|i| interpolate(a[i], b[i], weight)))
+            }
+        }
+    }
+}
+
+struct SourceClock {
+    first: i64,
+    last: i64,
+    native: u64,
+    rate: f64,
+    scale: Option<u64>,
+    start_phase: f64,
+    end_phase: f64,
+}
+
+impl SourceClock {
+    fn new(region: &Region, source: &Source, rate: f64) -> Result<Self, String> {
+        let bounds = region
+            .frame_range(source)
+            .ok_or("Invalid media interval.")?;
+        let native = source.sample_rate.unwrap();
+        // Frame edits store frames / rate in seconds. Keep those edges exact,
+        // but retain sub-frame edits relative to each rounded absolute edge.
+        let residual = |seconds: f64, frames: u64| {
+            if seconds == frames as f64 / f64::from(native) {
+                0.
+            } else {
+                seconds.mul_add(f64::from(native), -(frames as f64))
+            }
+        };
+        let start_phase = residual(region.offset_seconds, bounds.start);
+        let end_phase = start_phase + residual(region.duration_seconds, bounds.end - bounds.start);
+        // Leave stretch and Warp coordinates to the region's own time map.
+        let scale = (region.edits.warp.is_empty()
+            && region.edits.stretch_ratio == 1.
+            && rate > 0.
+            && rate == f64::from(rate as u32))
+        .then(|| 2 * u64::from(rate as u32));
+        Ok(Self {
+            first: bounds.start as i64,
+            last: (bounds.end - 1) as i64,
+            native: u64::from(native),
+            rate,
+            scale,
+            start_phase,
+            end_phase,
+        })
+    }
+
+    fn taps(&self, map: &Region, at: u64) -> Taps {
+        let (base, phase) = if let Some(scale) = self.scale {
+            // Split (at + 1/2) * native / rate before adding the cut offset.
+            // Every page and export starts from the same clip-relative index.
+            let center = at
+                .saturating_mul(2 * self.native)
+                .saturating_add(self.native);
+            let whole = (center / scale).min((self.last - self.first + 1) as u64) as i64;
+            let delta = ((center % scale) as f64 - self.rate) / scale as f64;
+            if map.edits.reverse {
+                (self.last - whole, self.end_phase - delta)
+            } else {
+                (self.first + whole, self.start_phase + delta)
+            }
+        } else {
+            let center = ((at as f64 + 0.5) / self.rate).min(map.output_seconds());
+            (0, map.source_at(center) * self.native as f64 - 0.5)
+        };
+        let shift = phase.floor();
+        let left = base + shift as i64;
+        if left < self.first {
+            Taps::Exact(self.first as usize)
+        } else if left >= self.last {
+            Taps::Exact(self.last as usize)
+        } else if phase == shift {
+            Taps::Exact(left as usize)
+        } else {
+            Taps::Between(left as usize, phase - shift)
+        }
+    }
+}
 
 pub(super) struct Automation<'a> {
     project: &'a Project,
@@ -72,12 +175,7 @@ impl<'a> Automation<'a> {
         };
         let edits = &region.edits;
         let base = 10f64.powf(edits.gain_db / 20.);
-        let native = &reader.source.native;
-        let native_rate = f64::from(native.sample_rate.unwrap());
-        let bounds = region
-            .frame_range(native)
-            .ok_or("Invalid media interval.")?;
-        let last = (bounds.end - bounds.start - 1) as usize;
+        let clock = SourceClock::new(region, &reader.source.native, rate)?;
         // Discrete direction changes select between two complete time maps.
         // Never reflect an already reversed absolute source coordinate.
         let alternate = direction.map(|_| {
@@ -96,15 +194,7 @@ impl<'a> Automation<'a> {
                 Some(value) if (value != 0.) != edits.reverse => alternate.as_ref().unwrap(),
                 _ => region,
             };
-            // Convert frame centers between sample rates. source_at already
-            // includes offset and direction. Keep both taps inside the cut.
-            let center = ((at as f64 + 0.5) / rate).min(duration);
-            let position = (map.source_at(center) * native_rate - 0.5 - bounds.start as f64)
-                .clamp(0., last as f64);
-            let left = position as usize;
-            let right = (left + 1).min(last);
-            let a = reader.frame(bounds.start as usize + left)?;
-            let b = reader.frame(bounds.start as usize + right)?;
+            let input = clock.taps(map, at).read(reader)?;
             let linear = match sample(gain, beat) {
                 Some(db) => 10f64.powf(db / 20.),
                 None if edits.envelope.is_empty() => base,
@@ -122,9 +212,7 @@ impl<'a> Automation<'a> {
                     shape(sample(shape_out, beat), edits.fade_out_shape),
                 );
             for channel in 0..2 {
-                let a = a[channel];
-                let b = b[channel];
-                frame[channel] += (a + (b - a) * position.fract() as f32) * level as f32;
+                frame[channel] += input[channel] * level as f32;
             }
         }
         Ok(())
