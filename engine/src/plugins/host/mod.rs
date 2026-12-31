@@ -399,6 +399,19 @@ struct Group {
     worker: ipc::Worker,
 }
 
+// The whole chain crosses the process boundary once. Both quantities are
+// in frames at Group::rate. Convert to milliseconds as frames * 1000 / rate.
+struct GroupLatency {
+    native_frames: usize,
+    pipeline_frames: usize,
+}
+
+impl GroupLatency {
+    fn total_frames(&self) -> usize {
+        self.native_frames + self.pipeline_frames
+    }
+}
+
 // Keep the compensation and source kind after killing a failed process.
 // This record owns no handle, mapping, editor binding or permission.
 struct Fallback {
@@ -439,7 +452,7 @@ impl Group {
         Some(Fallback {
             generation: self.generation,
             chain: self.chain.clone(),
-            latency: self.latency(),
+            latency: self.latency(false).total_frames(),
             instrument: self.worker.infos.first()?.instrument,
             initial: self
                 .worker
@@ -456,11 +469,15 @@ impl Group {
             layouts: self.worker.infos.iter().map(Info::layout).collect(),
         })
     }
-    fn latency(&self) -> usize {
-        self.native_latency() + shared::LEAD
-    }
-    fn native_latency(&self) -> usize {
-        self.worker.infos.iter().map(|i| i.latency_frames).sum()
+    fn latency(&self, offline: bool) -> GroupLatency {
+        GroupLatency {
+            native_frames: self.worker.infos.iter().map(|i| i.latency_frames).sum(),
+            pipeline_frames: if offline {
+                0
+            } else {
+                shared::live_pipeline_frames(self.rate)
+            },
+        }
     }
     fn ready(&self) -> bool {
         !self.worker.infos.is_empty() && self.worker.map.healthy()
@@ -639,13 +656,15 @@ impl Hosts {
             None => (None, None),
         };
         let hosts:Vec<_>=self.groups.iter().filter(|g|g.ready()).map(|g|{
+            let latency = g.latency(self.offline.is_some());
             let instances: Vec<_> = g.chain.devices.iter().zip(&g.worker.infos).enumerate()
                 .map(|(index, (device, info))| {
                     info.listing(device, g.can_auto_save(index), &g.worker.auto_save[index])
                 })
                 .collect();
             json!({"generation":g.generation,"track":g.chain.track,"instances":instances,"sample_rate":g.rate,
-                "latency_frames":g.latency(),"pipeline_frames":shared::LEAD,"misses":g.worker.map.misses.load(Ordering::Relaxed),
+                "latency_frames":latency.total_frames(),"pipeline_frames":latency.pipeline_frames,
+                "misses":g.worker.map.misses.load(Ordering::Relaxed),
                 "late_output_frames":g.worker.map.late_output_frames.load(Ordering::Relaxed),
                 "queued_arrangement_note_ons":g.worker.map.queued_arrangement_note_ons.load(Ordering::Relaxed),
                 "queued_live_note_ons":g.worker.map.queued_live_note_ons.load(Ordering::Relaxed)})

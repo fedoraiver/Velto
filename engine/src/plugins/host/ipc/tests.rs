@@ -606,7 +606,10 @@ fn silent_child_negotiates_scope_status_and_editor_lifetimes() {
     assert!(hosts.editor_keys("fx", 7).is_none());
     let status = hosts.list(53);
     let group = &status["hosts"][0];
-    assert_eq!(group["latency_frames"], super::super::shared::LEAD + 17);
+    assert_eq!(group["sample_rate"], 48_000);
+    assert_eq!(group["instances"][0]["latency_frames"], 17);
+    assert_eq!(group["pipeline_frames"], 512);
+    assert_eq!(group["latency_frames"], 512 + 17);
     assert_eq!(group["instances"][0]["editor_open"], true);
     assert_eq!(group["instances"][0]["editor_focused"], true);
     assert!(group["instances"][0].get("keys").is_none());

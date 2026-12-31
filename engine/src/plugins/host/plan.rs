@@ -86,11 +86,7 @@ impl Hosts {
             let first = group.chain.devices[0].position;
             let info = &group.worker.infos[0];
             let instrument = info.instrument;
-            let latency = if self.offline.is_some() {
-                group.native_latency()
-            } else {
-                group.latency()
-            };
+            let latency = group.latency(self.offline.is_some());
             if instrument {
                 check_instrument_track(p, i, &group.chain.devices[0], info.audio_inputs)?;
             }
@@ -128,11 +124,16 @@ impl Hosts {
                         "Plugin bus activation changed. Restart the affected device.".into(),
                     );
                 }
-                slot.latency_frames = if device.position == first { latency } else { 0 };
+                slot.latency_frames = if device.position == first {
+                    latency.total_frames()
+                } else {
+                    0
+                };
             }
             let mut endpoint = group.worker.map.endpoint(group.generation, instrument)?;
             endpoint.offline = self.offline.clone();
-            endpoint.schedule = super::Schedule::prepare(p, group, &lanes, &mut budget)?;
+            endpoint.schedule =
+                super::Schedule::prepare(p, group, latency.pipeline_frames, &lanes, &mut budget)?;
             endpoints.insert((i, first), endpoint);
         }
         let route = project.routing().map_err(|(_, e)| e)?;

@@ -13,6 +13,9 @@ const DENSE: &str = "Plugin automation exceeds 500000 prepared points. Simplify 
 
 #[derive(Default)]
 pub(crate) struct Schedule {
+    // Applies only when presenting the whole group's reply. Stage input
+    // clocks below accumulate only the native delays of preceding stages.
+    pub(super) pipeline_frames: usize,
     stages: Vec<Stage>,
 }
 
@@ -178,6 +181,7 @@ impl Schedule {
     #[cfg(test)]
     pub(crate) fn metadata(delays: &[usize]) -> Self {
         Self {
+            pipeline_frames: 0,
             stages: delays
                 .iter()
                 .map(|&latency| Stage {
@@ -191,6 +195,7 @@ impl Schedule {
     pub(super) fn prepare(
         p: &Project,
         group: &Group,
+        pipeline_frames: usize,
         lanes: &BTreeMap<&str, PreparedLane<'_>>,
         budget: &mut usize,
     ) -> Result<Self, String> {
@@ -238,7 +243,10 @@ impl Schedule {
             });
             latency += info.latency_frames;
         }
-        Ok(Self { stages })
+        Ok(Self {
+            pipeline_frames,
+            stages,
+        })
     }
 
     pub(crate) fn delays(&self) -> impl Iterator<Item = usize> + '_ {
@@ -282,6 +290,7 @@ mod tests {
             })
             .collect();
         let schedule = Schedule {
+            pipeline_frames: 0,
             stages: vec![Stage {
                 discrete: false,
                 latency: 0,

@@ -220,6 +220,9 @@ fn silent_metadata_drives_only_the_addressed_stage_and_rejects_unknown_ids() {
     hosts.offline = Some(Default::default());
     let plan = hosts.prepare(&p, 48000).unwrap().unwrap();
     assert_eq!(plan.project.routing().unwrap().latency_frames, 51);
+    let schedule = &plan.endpoints[&(0, 0)].schedule;
+    assert_eq!(schedule.pipeline_frames, 0);
+    assert_eq!(schedule.delays().collect::<Vec<_>>(), [0, 17, 34]);
     assert_eq!(p.routing().unwrap().latency_frames, 0);
 }
 
@@ -698,16 +701,63 @@ fn silent_host() -> (Hosts, Project, Index, tempfile::TempDir) {
     (hosts, p, index, dir)
 }
 
+#[test]
+fn host_pipeline_scales_in_whole_blocks_with_a_fixed_ceiling() {
+    for (rate, frames) in [
+        (8_000, 512),
+        (44_100, 512),
+        (48_000, 512),
+        (48_001, 640),
+        (60_000, 640),
+        (64_000, 768),
+        (84_000, 896),
+        (88_200, 1024),
+        (96_000, 1024),
+        (192_000, 1024),
+        (768_000, 1024),
+    ] {
+        assert_eq!(shared::live_pipeline_frames(rate), frames, "{rate} Hz");
+        assert_eq!(frames % shared::FRAMES, 0);
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn host_pipeline_and_native_frames_share_the_group_insert_limit() {
+    use crate::model::routing::MAX_INSERT_FRAMES;
+
+    let (mut hosts, p, _index, _dir) = silent_host();
+    hosts.groups[0].worker.infos[0].latency_frames = MAX_INSERT_FRAMES - 512 - 34;
+    let plan = hosts.prepare(&p, 48_000).unwrap().unwrap();
+    let slots = &plan.project.tracks[0].inserts;
+    assert_eq!(slots[0].latency_frames, MAX_INSERT_FRAMES);
+    assert_eq!(slots[1].latency_frames, 0);
+    assert_eq!(slots[2].latency_frames, 0);
+    hosts.groups[0].worker.infos[0].latency_frames += 1;
+    assert!(hosts.prepare(&p, 48_000).is_err());
+
+    hosts.offline = Some(Default::default());
+    hosts.groups[0].worker.infos[0].latency_frames = MAX_INSERT_FRAMES - 34;
+    let offline = hosts.prepare(&p, 48_000).unwrap().unwrap();
+    assert_eq!(offline.endpoints[&(0, 0)].schedule.pipeline_frames, 0);
+    assert_eq!(
+        offline.project.routing().unwrap().latency_frames,
+        MAX_INSERT_FRAMES
+    );
+    hosts.groups[0].worker.infos[0].latency_frames += 1;
+    assert!(hosts.prepare(&p, 48_000).is_err());
+}
+
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[test]
 fn silent_chain_latency_is_private_and_bypass_revokes_all_members() {
     let (mut hosts, mut p, index, _dir) = silent_host();
     let plan = hosts.prepare(&p, 48000).unwrap().unwrap();
     assert_eq!(plan.endpoints.len(), 1);
-    assert_eq!(
-        plan.project.routing().unwrap().latency_frames,
-        shared::LEAD + 3 * 17
-    );
+    let schedule = &plan.endpoints[&(0, 0)].schedule;
+    assert_eq!(schedule.pipeline_frames, 512);
+    assert_eq!(schedule.delays().collect::<Vec<_>>(), [0, 17, 34]);
+    assert_eq!(plan.project.routing().unwrap().latency_frames, 512 + 3 * 17);
     assert_eq!(p.routing().unwrap().latency_frames, 0);
     assert!(hosts.prepare(&p, 44100).is_err());
     let mapping = hosts.groups[0].worker.map.clone();
@@ -731,10 +781,7 @@ fn retired_instrument_preserves_silence_and_latency_without_a_live_mapping() {
     let plan = hosts.prepare(&p, 48000).unwrap().unwrap();
     assert!(plan.endpoints.is_empty());
     assert_eq!(plan.silent, vec![0]);
-    assert_eq!(
-        plan.project.routing().unwrap().latency_frames,
-        shared::LEAD + 3 * 17
-    );
+    assert_eq!(plan.project.routing().unwrap().latency_frames, 512 + 3 * 17);
     assert_eq!(hosts.list(5)["failed"][0]["fallback"], "silence");
     hosts.stop("two", Some(generation)).unwrap();
     assert!(hosts.prepare(&p, 48000).unwrap().is_none());
@@ -1014,7 +1061,7 @@ mod recovery {
         invalid.tracks[0].sends[0].tap = crate::model::routing::Tap::parse("b:2").unwrap();
         assert!(hosts.check_buses(&invalid).is_err());
         let before = hosts.plan(&p).unwrap().unwrap().project.routing().unwrap();
-        assert_eq!(before.timing[2].source_delay, 20 + 17 + shared::LEAD);
+        assert_eq!(before.timing[2].source_delay, 20 + 17 + 512);
         assert!(hosts.editor("two", g, "open").is_ok());
         hosts.groups[0].worker.infos[0].tail_frames = 61;
         hosts.groups[0].worker.map.fail();

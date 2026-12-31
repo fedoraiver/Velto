@@ -13,6 +13,8 @@ use std::{
     },
 };
 mod ring;
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+mod timing_tests;
 pub(super) use ring::Layout;
 use ring::Shared;
 pub(crate) const FRAMES: usize = 128;
@@ -20,7 +22,20 @@ pub(crate) type Bus = [[f32; 2]; FRAMES];
 pub(crate) const NOTES: usize = 256;
 pub(crate) const POINTS: usize = 256;
 pub(crate) const STAGES: usize = 16;
-pub(super) const LEAD: usize = 1024;
+
+// Device::write can submit several graph blocks in a burst. Allow two
+// blocks for submission and two more for worker scheduling at 48 kHz.
+// Round up at higher rates without exceeding the original eight blocks.
+// A larger device callback can still exhaust this allowance.
+const MIN_PIPELINE_BLOCKS: usize = 4;
+const MAX_PIPELINE_BLOCKS: usize = 8;
+pub(super) fn live_pipeline_frames(rate: u32) -> usize {
+    let blocks = (rate as usize).div_ceil(48_000 / MIN_PIPELINE_BLOCKS);
+    blocks.clamp(MIN_PIPELINE_BLOCKS, MAX_PIPELINE_BLOCKS) * FRAMES
+}
+
+// A shorter presentation delay must not shrink the consecutive miss budget.
+const LATE_FRAME_LIMIT: usize = 4096;
 
 #[derive(Default)]
 pub(crate) struct NoteOns {
@@ -28,10 +43,10 @@ pub(crate) struct NoteOns {
     pub(crate) live: u64,
 }
 
-// Leave room for a full lead of densely automated fragments, plus
+// Leave room for the longest pipeline of densely automated fragments, plus
 // transport boundaries and an in-flight submission before the next read.
 const SLOTS: usize = 256;
-const _: () = assert!(SLOTS * super::Schedule::SAFE_FRAMES >= LEAD * 2);
+const _: () = assert!(SLOTS * super::Schedule::SAFE_FRAMES >= MAX_PIPELINE_BLOCKS * FRAMES * 2);
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -447,12 +462,7 @@ impl Endpoint {
         if self.position == 0 {
             self.map.data().plan.store(self.plan, Release);
         }
-        let start = self.position
-            - if self.offline.is_some() {
-                0
-            } else {
-                LEAD as i64
-            };
+        let start = self.position - self.schedule.pipeline_frames as i64;
         self.position += out.len() as i64;
         let stop = start + out.len() as i64;
         if !self.map.inputs().push(&self.request) {
@@ -547,7 +557,7 @@ impl Endpoint {
                 .late_output_frames
                 .fetch_add((stop - cursor) as u64, Relaxed);
             self.late += (stop - cursor) as usize;
-            if self.late >= LEAD * 4 {
+            if self.late >= LATE_FRAME_LIMIT {
                 self.fail()
             }
         } else {
