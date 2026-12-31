@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 import hashlib
 import json
 import math
@@ -15,8 +16,17 @@ import time
 
 MANIFEST_LIMIT = 512 * 1024
 SCRIPT_LIMIT = 256 * 1024
+BINARY_LIMIT = 64 * 1024 * 1024
 INDEX_LIMIT = 4 * 1024 * 1024
 TRUSTED = "trusted.json"
+RUST_SUFFIX = {"wasm": ".wasm", "native": ".dll", "process": ".exe"}
+RUST_RISK = {
+    "wasm": "Community default: isolated WebAssembly without imports or WASI.",
+    "native": "The DLL runs inside the engine with unrestricted account access. "
+              "It can read or corrupt engine memory and crash the engine. Confirm with --allow-native.",
+    "process": "The separate executable runs with unrestricted operating system access "
+               "as your account, including files and network. Confirm with --allow-process.",
+}
 PERMISSIONS = {
     "project.read", "selection.read", "project.write", "transport.read", "transport.write",
     "ui.read", "ui.write", "keyboard.write", "midi.write", "graph.read", "plugins.read", "plugins.write", "windows.control", "events.read", "actions.invoke", "exports.write",
@@ -26,7 +36,7 @@ PERMISSIONS = {
 }
 FIELDS = {
     "id", "name", "description", "category", "when", "permissions", "expose_to_mcp",
-    "inputSchema", "path", "sha256", "edits", "timeout_ms", "shortcut", "panel",
+    "inputSchema", "path", "sha256", "edits", "timeout_ms", "shortcut", "panel", "rust",
 }
 EDIT_OPS = {"edit_note", "edit_clip", "edit_track", "set_tempo", "set_track", "set_parameter", "edit_automation",
             "edit_time_map", "edit_curves", "persist_project_id", "edit_plugin_parameter", "set_key_map", "set_instrument_parts"}
@@ -88,19 +98,35 @@ def read(path, limit):
             f"Expected a regular, unlinked file of at most {limit} bytes: {path}")
     with path.open("rb") as file:
         require(os.path.samestat(info, os.fstat(file.fileno())), f"File changed: {path}")
-        data = file.read(limit + 1)
+        data = file.read(info.st_size + 1)
     require(len(data) == info.st_size, f"File changed: {path}")
     return data
 
 
-def script_path(name):
-    require(isinstance(name, str) and name.endswith(".py"), "Expected a relative .py path")
+@dataclass(frozen=True)
+class Binary:
+    # Retain only the verified digest for installed images. A full store can
+    # contain 128 images of up to 64 MiB each. Only an incoming copy needs bytes.
+    sha256: str
+    data: bytes | None = field(compare=False, repr=False)
+
+    @classmethod
+    def read(cls, path, *, incoming=False):
+        data = read(path, BINARY_LIMIT)
+        require(data, f"Empty Rust extension: {path}")
+        return cls(digest(data), data if incoming else None)
+
+
+def script_path(name, suffix=".py"):
+    require(isinstance(name, str) and name.endswith(suffix), f"Expected a relative {suffix} path")
     parts = name.split("/")
+    if suffix != ".py":
+        require(len(parts[-1]) > len(suffix), f"Expected a filename before {suffix}")
     for part in parts:
         stem = part.partition(".")[0].rstrip().upper()
         require(re.fullmatch(r"[a-zA-Z0-9_. -]+", part) and not part.endswith((".", " "))
                 and not re.fullmatch(r"CON|PRN|AUX|NUL|(?:COM|LPT)[0-9]", stem),
-                f"Unsafe script path {name!r}")
+                f"Unsafe {'script' if suffix == '.py' else 'Rust'} path {name!r}")
     return Path(*parts)
 
 
@@ -155,6 +181,22 @@ def condition(rule):
     require(not tokens, error)
 
 
+def rust_suffix(entry):
+    rust = entry["rust"]
+    require(isinstance(rust, dict) and rust.keys() == {"id", "version", "abi", "runtime"},
+            "Expected Rust id, version, abi and runtime only")
+    require(isinstance(rust["id"], str)
+            and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}", rust["id"]),
+            "Invalid Rust extension ID")
+    version(rust["version"], rust=True)
+    require(type(rust["abi"]) is int and rust["abi"] == 1, "Expected Rust ABI 1")
+    runtime = rust["runtime"]
+    require(isinstance(runtime, str) and runtime in RUST_SUFFIX, "Unknown Rust runtime")
+    require(entry.get("permissions"), f"Missing Rust permissions for {entry['id']}")
+    require("path" in entry and "edits" not in entry, "Rust actions require a path and forbid edits")
+    return RUST_SUFFIX[runtime]
+
+
 def actions(source):
     require(isinstance(source, str) and len(source.encode()) <= MANIFEST_LIMIT,
             "Expected a manifest of at most 512 KiB")
@@ -183,10 +225,11 @@ def actions(source):
         require(isinstance(schema, dict) and schema.get("type") == "object"
                 and isinstance(schema.get("properties", {}), dict), f"Invalid schema for {name}")
         condition(entry.get("when", ""))
-        if "path" in entry:
-            script_path(entry["path"])
+        if "path" in entry or "rust" in entry:
+            suffix = rust_suffix(entry) if "rust" in entry else ".py"
+            script_path(entry["path"], suffix)
             require("edits" not in entry and isinstance(entry.get("sha256"), str)
-                    and re.fullmatch("[0-9a-f]{64}", entry["sha256"]), f"Invalid script for {name}")
+                    and re.fullmatch("[0-9a-f]{64}", entry["sha256"]), f"Invalid handler for {name}")
         else:
             edits = entry.get("edits")
             require("sha256" not in entry and "project.write" in permissions
@@ -194,11 +237,18 @@ def actions(source):
                     and all(isinstance(e, dict) and "revision" not in e
                             and isinstance(e.get("op"), str) and e["op"] in EDIT_OPS for e in edits),
                     f"Invalid macro or missing project.write for {name}")
-    return manifest["actions"]
+    entries = manifest["actions"]
+    if any("rust" in e for e in entries):
+        first = entries[0]
+        require(all("rust" in e and e["rust"] == first.get("rust")
+                    and e["path"] == first["path"] and e["sha256"] == first["sha256"]
+                    for e in entries), "All Rust package actions must share metadata, path and SHA-256")
+    return entries
 
 
-def script_name(entry):
-    return entry["sha256"] + ".py"
+def handler_name(entry):
+    suffix = RUST_SUFFIX[entry["rust"]["runtime"]] if "rust" in entry else ".py"
+    return entry["sha256"] + suffix
 
 
 def verify_script(data, entry):
@@ -217,21 +267,35 @@ def read_script(path, entry):
 def inspect(path):
     directory(path.parent)
     source = read(path, MANIFEST_LIMIT).decode()
-    scripts = {}
+    handlers = {}
     for entry in actions(source):
+        if "rust" in entry:
+            # The package has a single image, even when it exports many actions.
+            image = path.parent / entry["path"]
+            directory(image.parent)
+            binary = Binary.read(image, incoming=True)
+            require(binary.sha256 == entry["sha256"], f"SHA-256 mismatch for {entry['id']}")
+            handlers[handler_name(entry)] = binary
+            break
         if "path" in entry:
-            scripts[script_name(entry)] = read_script(path, entry)
-    return source, scripts
+            handlers[handler_name(entry)] = read_script(path, entry)
+    return source, handlers
+
+
+def grants(entries):
+    return {
+        "permissions": sorted({p for e in entries for p in e.get("permissions", [])}),
+        "expose_to_mcp": any(e.get("expose_to_mcp") for e in entries),
+    }
 
 
 def review(source):
     entries = actions(source)
-    return {
-        "sha256": digest(source.encode()),
-        "permissions": sorted({p for e in entries for p in e.get("permissions", [])}),
-        "expose_to_mcp": any(e.get("expose_to_mcp") for e in entries),
-        "actions": entries,
-    }
+    result = {"sha256": digest(source.encode()), **grants(entries)}
+    if "rust" in entries[0]:
+        result["risk"] = RUST_RISK[entries[0]["rust"]["runtime"]]
+    result["actions"] = entries
+    return result
 
 
 def confirm(args, requested):
@@ -245,13 +309,21 @@ def approve(args, source):
     confirm(args, requested)
     require(args.allow_mcp == requested["expose_to_mcp"],
             "Use --allow-mcp only when the manifest requests MCP exposure")
+    runtime = requested["actions"][0].get("rust", {}).get("runtime")
+    for mode, allowed in (("native", args.allow_native), ("process", args.allow_process)):
+        if mode == runtime:
+            require(allowed, RUST_RISK[mode])
+        else:
+            require(not allowed, f"Use --allow-{mode} only for the {mode} runtime")
 
 
-def version(value):
-    part = r"(?:0|[1-9][0-9]{0,8})"
+def version(value, *, rust=False):
+    part = r"(?:0|[1-9][0-9]{0,9})" if rust else r"(?:0|[1-9][0-9]{0,8})"
     require(isinstance(value, str) and re.fullmatch(rf"{part}\.{part}\.{part}", value),
             "Expected a numeric major.minor.patch version")
-    return tuple(map(int, value.split(".")))
+    numbers = tuple(map(int, value.split(".")))
+    require(max(numbers) < 2**32, "Version components must fit in u32")
+    return numbers
 
 
 def package_id(name):
@@ -264,26 +336,38 @@ def index_name(manifest):
     return f"packages-{digest(manifest)}.json"
 
 
-def snapshot(packages, scripts):
+def snapshot(packages, handlers):
     """Derive every managed filename and byte from the approved packages."""
     files = {}
     enabled = []
     owners = {}
     for name, package in sorted(packages.items()):
-        package_id(name)
         require(isinstance(package, dict) and package.keys() == {"version", "enabled", "manifest"}
                 and isinstance(package["enabled"], bool), f"Invalid package record for {name}")
-        version(package["version"])
-        for entry in actions(package["manifest"]):
+        entries = actions(package["manifest"])
+        if "rust" in entries[0]:
+            rust = entries[0]["rust"]
+            require(name == rust["id"] and package["version"] == rust["version"],
+                    "Package ID and version must match the Rust extension")
+            require(handler_name(entries[0]) not in files,
+                    "A Rust binary cannot belong to multiple packages")
+        else:
+            package_id(name)
+            version(package["version"])
+        for entry in entries:
             key = entry["id"]
             require(key not in owners, f"Action {key} already belongs to {owners.get(key)}")
             owners[key] = name
             require(len(owners) <= 128, "At most 128 installed actions, including disabled ones")
             if "path" in entry:
-                filename = script_name(entry)
-                require(filename in scripts, f"Missing installed script for {key}")
-                data = scripts[filename]
-                verify_script(data, entry)
+                filename = handler_name(entry)
+                data = handlers.get(filename)
+                if "rust" in entry:
+                    require(isinstance(data, Binary), f"Missing installed Rust binary for {key}")
+                    require(data.sha256 == entry["sha256"], f"SHA-256 mismatch for {key}")
+                else:
+                    require(data is not None, f"Missing installed script for {key}")
+                    verify_script(data, entry)
                 files[filename] = data
                 entry["path"] = filename
             if package["enabled"]:
@@ -309,9 +393,13 @@ def load(root):
     require(isinstance(record, dict) and isinstance(record.get("packages"), dict)
             and record.get("sha256") == digest(encode(record["packages"])), "Damaged package index")
     packages = record["packages"]
-    scripts = {name: read(root / name, SCRIPT_LIMIT) for name in names
-               if re.fullmatch("[0-9a-f]{64}[.]py", name)}
-    files = snapshot(packages, scripts)
+    handlers = {}
+    for name in names:
+        if re.fullmatch("[0-9a-f]{64}[.]py", name):
+            handlers[name] = read(root / name, SCRIPT_LIMIT)
+        elif re.fullmatch("[0-9a-f]{64}[.](wasm|dll|exe)", name):
+            handlers[name] = Binary.read(root / name)
+    files = snapshot(packages, handlers)
     require(files.keys() == names and files[TRUSTED] == manifest and files[index_name(manifest)] == index,
             "Store contents differ from the approved packages")
     return packages, files
@@ -332,6 +420,12 @@ def publish(root, old, new):
     publish_store(root, old, new, target)
 
 
+def matches(path, expected):
+    if isinstance(expected, Binary):
+        return Binary.read(path) == expected
+    return read(path, len(expected)) == expected
+
+
 def publish_store(root, old, new, target):
     """Stage and verify a dedicated store, replacing its visible file last."""
     if old == new:
@@ -344,6 +438,9 @@ def publish_store(root, old, new, target):
                 require(old[name] == data, f"Unexpected change to {name}")
                 continue
             path = pending if name == target else root / name
+            if isinstance(data, Binary):
+                data = data.data
+                require(data is not None, f"Missing incoming binary for {name}")
             with path.open("xb") as file:
                 created.append(path)
                 file.write(data)
@@ -353,10 +450,10 @@ def publish_store(root, old, new, target):
             names = {p.name for p in root.iterdir()} - {".lock"}
             require(names == old.keys() | {p.name for p in created}, "Store changed during update")
             for name, data in old.items():
-                require(read(root / name, len(data)) == data, f"Store changed during update: {name}")
+                require(matches(root / name, data), f"Store changed during update: {name}")
             for path in created:
                 data = new[target if path == pending else path.name]
-                require(read(path, len(data)) == data, f"Staged file changed: {path.name}")
+                require(matches(path, data), f"Staged file changed: {path.name}")
             try:
                 os.replace(pending, root / target)
                 break
@@ -375,21 +472,29 @@ def manage(args, packages, files):
         return [{"id": name, "version": p["version"], "enabled": p["enabled"],
                  **review(p["manifest"])} for name, p in sorted(packages.items())]
     if args.command == "check":
-        return {"verified": len(packages)}
-    name = package_id(args.id)
+        result = {"verified": len(packages)}
+        if args.show_manifest:
+            require(TRUSTED in files, "No trusted manifest in this store")
+            entries = decode(files[TRUSTED].decode())["actions"]
+            modes = {e["rust"]["runtime"] for e in entries if "rust" in e}
+            result.update(manifest=str(args.root / TRUSTED), trusted_sha256=digest(files[TRUSTED]),
+                          **grants(entries), rust_risks={m: RUST_RISK[m] for m in sorted(modes)},
+                          actions=entries)
+        return result
+    name = args.id
     current = packages.get(name)
     if args.command == "install":
         require(current is None, f"Package {name} is already installed")
     else:
         require(current is not None, f"Package {name} is not installed")
-    scripts = files.copy()
+    handlers = files.copy()
     if args.command in ("install", "upgrade"):
-        number = version(args.version)
         if current:
-            require(number > version(current["version"]), "Upgrade requires a newer version")
+            require(version(args.version, rust=True) > version(current["version"], rust=True),
+                    "Upgrade requires a newer version")
         source, incoming = inspect(args.manifest)
         approve(args, source)
-        scripts.update(incoming)
+        handlers.update(incoming)
         packages[name] = {"version": args.version, "enabled": not current or current["enabled"],
                           "manifest": source}
     elif args.command == "uninstall":
@@ -398,8 +503,10 @@ def manage(args, packages, files):
         if args.command == "enable":
             approve(args, current["manifest"])
         current["enabled"] = args.command == "enable"
-    publish(args.root, files, snapshot(packages, scripts))
-    return {"id": name, "command": args.command, "manifest": str(args.root / TRUSTED)}
+    new = snapshot(packages, handlers)
+    publish(args.root, files, new)
+    return {"id": name, "command": args.command, "manifest": str(args.root / TRUSTED),
+            "trusted_sha256": digest(new[TRUSTED])}
 
 
 @contextmanager
@@ -434,6 +541,9 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     for command in ("list", "check", "inspect", "install", "upgrade", "disable", "enable", "uninstall"):
         sub = commands.add_parser(command, allow_abbrev=False)
+        if command == "check":
+            sub.add_argument("--show-manifest", action="store_true",
+                             help="show all enabled actions and the raw trusted.json SHA-256 for review")
         if command not in ("list", "check", "inspect"):
             sub.add_argument("id", help="local package ID")
         if command in ("install", "upgrade"):
@@ -444,6 +554,8 @@ def main(argv=None):
             sub.add_argument("--approve", required=True, help="reviewed manifest SHA-256")
             sub.add_argument("--allow", action="append", default=[], help="one requested permission")
             sub.add_argument("--allow-mcp", action="store_true", help="approve requested MCP exposure")
+            sub.add_argument("--allow-native", action="store_true", help=RUST_RISK["native"])
+            sub.add_argument("--allow-process", action="store_true", help=RUST_RISK["process"])
     args = parser.parse_args(argv)
     try:
         print(json.dumps(run(args), indent=2))
