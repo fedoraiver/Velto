@@ -790,7 +790,7 @@ mod worker_recovery {
             chain,
             isolated: false,
             instance: "one".into(),
-            decision: LocalDecision::Prompt(thread::spawn(|| false)),
+            decision: LocalDecision::Prompt(thread::spawn(|| None)),
         });
         let store = Store::beside(&dir.path().join("silent.velto"));
         hosts.launch(true, &project, &index, &manager, 48000, store);
@@ -947,7 +947,7 @@ mod worker_recovery {
             chain,
             isolated: false,
             instance: "two".into(),
-            decision: LocalDecision::TrustedDesktop(true),
+            decision: LocalDecision::TrustedDesktop(Some(crate::plugins::trust::Permit::once())),
         });
         let store = Store::beside(&dir.path().join("silent.velto"));
         hosts.launch(true, &project, &index, &manager, 48000, store);

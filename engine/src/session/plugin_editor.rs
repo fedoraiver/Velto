@@ -1,7 +1,8 @@
-//! Native views are owned by the host process. An open request can only consume
-//! a fresh local decision for the same running instance, never a persisted grant.
+//! Native views are owned by the host process. A fresh decision always binds
+//! to the same running instance, even when local trust replaces the prompt.
 use super::{Outcome, Session, invalid};
 use crate::model::plugins::PluginFormat;
+use crate::plugins::trust::{Identity, Permit};
 use crate::{
     api::PluginEditorAction,
     i18n::Lang,
@@ -83,7 +84,7 @@ fn target<'a>(
 struct Approval {
     target: Target,
     action: PluginEditorAction,
-    result: LocalDecision<Option<Grant>>,
+    result: LocalDecision<Option<(Grant, Permit)>>,
     cancelled: bool,
 }
 
@@ -95,8 +96,8 @@ enum Grant {
 }
 
 #[derive(Clone, Copy)]
-enum Requester {
-    Local,
+enum Requester<'a> {
+    Local(Option<&'a trust::Request>),
     Desktop,
     Reconnected(Reopen),
 }
@@ -240,7 +241,9 @@ impl Editors {
         // The eventual reply must still be drained, never applied later.
         if let Some(p) = &mut self.pending {
             p.cancelled |= match &p.result {
-                LocalDecision::TrustedDesktop(Some(Grant::Reopen(r))) => Some(r.epoch) != epoch,
+                LocalDecision::TrustedDesktop(Some((Grant::Reopen(r), _))) => {
+                    Some(r.epoch) != epoch
+                }
                 _ => !self.grants.allows(p.target.generation, epoch),
             };
         }
@@ -266,7 +269,7 @@ impl Editors {
         target: Target,
         action: PluginEditorAction,
         lang: Lang,
-        requester: Requester,
+        requester: Requester<'_>,
     ) -> Outcome<()> {
         if self.pending.is_some() || self.opening.is_some() {
             return Err(("busy", "An editor request is already pending.".into()));
@@ -276,19 +279,32 @@ impl Editors {
             if action != PluginEditorAction::Open {
                 return Err(denied());
             }
-            LocalDecision::TrustedDesktop(Some(Grant::Reopen(request)))
+            LocalDecision::TrustedDesktop(Some((Grant::Reopen(request), Permit::once())))
         } else if matches!(requester, Requester::Desktop) && action == PluginEditorAction::Open {
-            LocalDecision::TrustedDesktop(Some(Grant::Open {
-                shortcuts: desktop && target.format == PluginFormat::Vst3,
-            }))
+            LocalDecision::TrustedDesktop(Some((
+                Grant::Open {
+                    shortcuts: desktop && target.format == PluginFormat::Vst3,
+                },
+                Permit::once(),
+            )))
         } else {
             let display = target.clone();
-            let prompt: Prompt = confirm;
+            let local = match requester {
+                Requester::Local(request) => request.cloned(),
+                _ => None,
+            };
             #[cfg(test)]
-            let prompt = self.prompt.unwrap_or(prompt);
+            let prompt = self.prompt;
             let handle = thread::Builder::new()
                 .name("plugin-editor-approval".into())
-                .spawn(move || prompt(lang, &display, action, desktop))
+                .spawn(move || {
+                    #[cfg(test)]
+                    if let Some(prompt) = prompt {
+                        return prompt(lang, &display, action, desktop)
+                            .map(|grant| (grant, Permit::once()));
+                    }
+                    confirm(lang, &display, action, desktop, local)
+                })
                 .map_err(super::io_error)?;
             LocalDecision::Prompt(handle)
         };
@@ -308,7 +324,7 @@ impl Editors {
         open: bool,
         action: PluginEditorAction,
         lang: Lang,
-        requester: Requester,
+        requester: Requester<'_>,
         ticket: Option<Ticket>,
     ) -> Outcome<Option<&'static str>> {
         use PluginEditorAction::*;
@@ -321,7 +337,7 @@ impl Editors {
                         instance: identity.instance.clone(),
                         generation: identity.generation,
                         ticket,
-                        embedded: !matches!(requester, Requester::Local),
+                        embedded: !matches!(requester, Requester::Local(_)),
                         cancelled: false,
                     });
                 }
@@ -364,7 +380,7 @@ impl Editors {
         Ok(None)
     }
 
-    fn finish(&mut self) -> Option<(Target, Grant)> {
+    fn finish(&mut self) -> Option<(Target, Grant, Permit)> {
         if !self.pending.as_ref()?.result.is_finished() {
             return None;
         }
@@ -373,11 +389,11 @@ impl Editors {
         if p.cancelled {
             return None;
         }
-        let Some(grant) = approved else {
+        let Some((grant, permit)) = approved else {
             self.failure = Some((p.target, "Editor request declined.".into()));
             return None;
         };
-        Some((p.target, grant))
+        Some((p.target, grant, permit))
     }
 }
 
@@ -491,12 +507,24 @@ impl Session {
                     .into(),
             ));
         }
+        let local;
         let requester = if reconnect {
             Requester::Reconnected(self.request_reopen(&identity)?)
         } else if trusted_desktop {
             Requester::Desktop
         } else {
-            Requester::Local
+            local = if action == Open && !open {
+                Some(trust::Request {
+                    settings: self.plugin_trust_settings().map(std::path::Path::to_owned),
+                    identity: self
+                        .hosts
+                        .editor_identity(instance, generation)
+                        .ok_or_else(denied)?,
+                })
+            } else {
+                None
+            };
+            Requester::Local(local.as_ref())
         };
         if action == Open && !open && !reconnect {
             self.check_native_save(instance, generation)?;
@@ -642,10 +670,10 @@ impl Session {
         {
             return;
         }
-        let Some((t, grant)) = self.editors.finish() else {
+        let Some((t, grant, permit)) = self.editors.finish() else {
             return;
         };
-        let mut request = || -> Outcome<()> {
+        let request = || -> Outcome<()> {
             self.check_editor_grant(&t, &grant)?;
             let (current, open) = self.editor_target(t.revision, &t.instance, t.generation)?;
             if current != t {
@@ -659,10 +687,12 @@ impl Session {
                     .hosts
                     .set_auto_save(&t.instance, t.generation, true)
                     .map_err(invalid),
-                Grant::Open { .. } | Grant::Reopen(_) if !open => self
-                    .hosts
-                    .begin_open_editor(&t.instance, t.generation, self.editors.deferred(&t))
-                    .map_err(invalid),
+                Grant::Open { .. } | Grant::Reopen(_) if !open => {
+                    let _lease = permit.commit().map_err(invalid)?;
+                    self.hosts
+                        .begin_open_editor(&t.instance, t.generation, self.editors.deferred(&t))
+                        .map_err(invalid)
+                }
                 _ => Err(denied()),
             }
         };
@@ -733,6 +763,7 @@ impl Session {
     }
 }
 
+#[cfg(test)]
 type Prompt = fn(Lang, &Target, PluginEditorAction, bool) -> Option<Grant>;
 
 pub(super) fn confirm_ara(
@@ -742,7 +773,9 @@ pub(super) fn confirm_ara(
     generation: u64,
     binding: &crate::model::media::AraBinding,
     desktop: bool,
-) -> Option<bool> {
+    settings: Option<std::path::PathBuf>,
+    identity: Identity,
+) -> Option<(bool, Permit)> {
     let target = Target {
         format: PluginFormat::Vst3,
         revision,
@@ -752,25 +785,35 @@ pub(super) fn confirm_ara(
         class_id: binding.class_id.clone(),
         fingerprint: binding.fingerprint.clone(),
     };
-    match confirm(lang, &target, PluginEditorAction::Open, desktop)? {
-        Grant::Open { shortcuts } => Some(shortcuts),
+    let request = trust::Request { settings, identity };
+    match confirm(
+        lang,
+        &target,
+        PluginEditorAction::Open,
+        desktop,
+        Some(request),
+    )? {
+        (Grant::Open { shortcuts }, permit) => Some((shortcuts, permit)),
         _ => None,
     }
 }
 
 #[cfg(all(windows, target_arch = "x86_64", not(test)))]
-fn confirm(lang: Lang, t: &Target, action: PluginEditorAction, desktop: bool) -> Option<Grant> {
+fn confirm(
+    lang: Lang,
+    t: &Target,
+    action: PluginEditorAction,
+    desktop: bool,
+    local: Option<trust::Request>,
+) -> Option<(Grant, Permit)> {
     if action == PluginEditorAction::EnableAutoSave {
-        return ask(lang, t, "Automatically save plug-in state changes when this editor loses focus or you close it from Velto? Each save adds an undo step. Approval ends when the view closes.").then_some(Grant::AutoSave);
+        return ask(lang, t, "Automatically save plug-in state changes when this editor loses focus or you close it from Velto? Each save adds an undo step. Approval ends when the view closes.").then(|| (Grant::AutoSave, Permit::once()));
     }
-    if !ask(
-        lang,
-        t,
-        "Open this running plug-in's native editor once? The separate host runs with your Windows account privileges. Closing the view ends this approval.",
-    ) {
+    if action != PluginEditorAction::Open {
         return None;
     }
-    Some(Grant::Open {
+    let permit = local?.confirm(lang, t)?;
+    let grant = Grant::Open {
         shortcuts: desktop
             && t.format == PluginFormat::Vst3
             && ask(
@@ -778,7 +821,8 @@ fn confirm(lang: Lang, t: &Target, action: PluginEditorAction, desktop: bool) ->
                 t,
                 "Allow desktop Undo and Redo shortcuts in this window's Velto frame until it closes? These use your project undo history. Plug-in controls keep their keys.",
             ),
-    })
+    };
+    Some((grant, permit))
 }
 
 #[cfg(all(windows, target_arch = "x86_64", not(test)))]
@@ -813,6 +857,12 @@ fn ask(lang: Lang, t: &Target, key: &str) -> bool {
 }
 
 #[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
-fn confirm(_: Lang, _: &Target, _: PluginEditorAction, _: bool) -> Option<Grant> {
+fn confirm(
+    _: Lang,
+    _: &Target,
+    _: PluginEditorAction,
+    _: bool,
+    _: Option<trust::Request>,
+) -> Option<(Grant, Permit)> {
     None
 }

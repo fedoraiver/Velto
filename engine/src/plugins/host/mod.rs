@@ -1,6 +1,9 @@
 //! Session-owned native execution grants. Each grant is consumed by exactly
 //! one process launch and is never reconstructed from project identifiers.
-use super::{Lang, Manager};
+use super::{
+    Lang, Manager,
+    trust::{self, Identity, Permit, Purpose},
+};
 use crate::{
     model::{
         Project,
@@ -162,6 +165,16 @@ struct Device {
 }
 
 impl Device {
+    fn trust_identity(&self) -> Identity {
+        Identity::new(
+            self.format,
+            &self.class_id,
+            &self.module_id,
+            &self.path,
+            &self.fingerprint,
+        )
+    }
+
     fn matches_slot(&self, slot: &Insert, states: &Index) -> bool {
         slot.id == self.slot
             && slot.device.as_ref().is_some_and(|v| {
@@ -523,10 +536,10 @@ impl<T> LocalDecision<T> {
 fn launch_decision(
     trusted_desktop: bool,
     devices: &[Device],
-    prompt: impl FnOnce(&[Device]) -> bool + Send + 'static,
-) -> Result<LocalDecision<bool>, String> {
+    prompt: impl FnOnce(&[Device]) -> Option<Permit> + Send + 'static,
+) -> Result<LocalDecision<Option<Permit>>, String> {
     if trusted_desktop {
-        return Ok(LocalDecision::TrustedDesktop(true));
+        return Ok(LocalDecision::TrustedDesktop(Some(Permit::once())));
     }
     let devices = devices.to_vec();
     std::thread::Builder::new()
@@ -542,7 +555,7 @@ struct Approval {
     chain: Chain,
     isolated: bool,
     instance: String,
-    decision: LocalDecision<bool>,
+    decision: LocalDecision<Option<Permit>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -817,6 +830,10 @@ impl Hosts {
         let (group, index) = self.editor_slot(instance, generation)?;
         Some(self.groups[group].worker.infos[index].editor_supported)
     }
+    pub(crate) fn editor_identity(&self, instance: &str, generation: u64) -> Option<Identity> {
+        let (group, index) = self.editor_slot(instance, generation)?;
+        Some(self.groups[group].chain.devices[index].trust_identity())
+    }
     pub(crate) fn editor_info(&self, instance: &str, generation: u64) -> Option<bool> {
         let (group, index) = self.editor_slot(instance, generation)?;
         let info = &self.groups[group].worker.infos[index];
@@ -1033,6 +1050,7 @@ impl Hosts {
         store: &Store,
         lang: Lang,
         trusted_desktop: bool,
+        settings: Option<&std::path::Path>,
     ) -> Result<(), String> {
         let chain = self.requested_chain(p, states, manager, id, isolated, restart)?;
         chain.check_available()?;
@@ -1043,8 +1061,16 @@ impl Hosts {
                     .map_err(|e| format!("Cannot verify the saved plugin checkpoint: {e}"))?;
             }
         }
+        let settings = settings.map(std::path::Path::to_owned);
         let decision = launch_decision(trusted_desktop, &chain.devices, move |devices| {
-            confirm(lang, devices, None)
+            trust::confirm(
+                settings.as_deref(),
+                lang,
+                Purpose::Load,
+                devices
+                    .iter()
+                    .map(|d| (d.trust_identity(), d.instance.clone())),
+            )
         })?;
         self.approval = Some(Approval {
             restart,
@@ -1075,10 +1101,10 @@ impl Hosts {
         let Some(a) = self.approval.take() else {
             return;
         };
-        if !a.decision.resolve().unwrap_or(false) {
+        let Some(permit) = a.decision.resolve().ok().flatten() else {
             self.error = Some(HostError::ApprovalDenied);
             return;
-        }
+        };
         let start = || -> Result<Group, String> {
             if !valid
                 || self.requested_chain(p, states, manager, &a.instance, a.isolated, a.restart)?
@@ -1100,6 +1126,7 @@ impl Hosts {
                 .find(|f| Some(f.generation) == a.restart)
                 .map(|f| f.initial.clone())
                 .unwrap_or_default();
+            let _lease = permit.commit()?;
             let worker =
                 ipc::Worker::launch(generation, rate, &a.chain.devices, store, false, initial)?;
             Ok(Group {
@@ -1219,11 +1246,10 @@ impl Hosts {
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn confirm(lang: Lang, devices: &[Device], job: Option<&crate::model::ExportJob>) -> bool {
     use windows_sys::{Win32::UI::WindowsAndMessaging::*, w};
-    let request = if job.is_some() {
-        "Run this plug-in chain once for this export attempt? Native code runs with your Windows account privileges. Only approve trusted code. This is not a sandbox."
-    } else {
-        "Run this plug-in chain once with your Windows account privileges? Only approve trusted code. This is not a sandbox. Editor access requires separate approval."
+    let Some(job) = job else {
+        return false;
     };
+    let request = "Run this plug-in chain once for this export attempt? Native code runs with your Windows account privileges. Only approve trusted code. This is not a sandbox.";
     let translations: Value = serde_json::from_str(include_str!(
         "../../../../assets/locales/plugins.zh-CN.json"
     ))
@@ -1234,12 +1260,10 @@ fn confirm(lang: Lang, devices: &[Device], job: Option<&crate::model::ExportJob>
         request
     }
     .to_owned();
-    if let Some(job) = job {
-        message.push_str(&format!(
-            "\n\n#{}.{} / r{} / {} Hz\n{:?}\n→ {:?}",
-            job.id, job.attempt, job.revision, job.sample_rate, job.project, job.path
-        ));
-    }
+    message.push_str(&format!(
+        "\n\n#{}.{} / r{} / {} Hz\n{:?}\n→ {:?}",
+        job.id, job.attempt, job.revision, job.sample_rate, job.project, job.path
+    ));
     for d in devices {
         let path = d
             .path

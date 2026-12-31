@@ -243,7 +243,7 @@ mod tests {
         assert!(editors.finish().is_none());
         begin(&mut editors);
         editors.expire_requests(Some(12));
-        let (target, grant) = editors.finish().unwrap();
+        let (target, grant, _) = editors.finish().unwrap();
         assert_eq!(grant, Grant::Reopen(proof));
         assert!(editors.finish().is_none());
         assert!(editors.deferred(&target));

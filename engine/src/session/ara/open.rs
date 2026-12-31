@@ -2,7 +2,7 @@
 //! complete independently. Each reply is consumed against its original ticket.
 use super::editor::Owner;
 use super::*;
-use crate::plugins::host::LocalDecision;
+use crate::plugins::{host::LocalDecision, trust::Permit};
 use std::{
     sync::{
         Arc,
@@ -12,13 +12,15 @@ use std::{
 };
 
 type Launched = (native::Worker, tempfile::TempDir);
+type Prepared = (native::Prepared, tempfile::TempDir);
 
 pub(super) enum Stage {
-    Permission(LocalDecision<bool>),
+    Permission(LocalDecision<Option<Permit>>),
+    Prepare(JoinHandle<Result<Prepared, String>>, Permit),
     Launch(JoinHandle<Result<Launched, String>>),
     Handshake,
-    View(LocalDecision<Option<bool>>),
-    Ready(bool),
+    View(LocalDecision<Option<(bool, Permit)>>),
+    Ready(bool, Permit),
     Opening(bool),
 }
 
@@ -27,6 +29,7 @@ impl Stage {
         match self {
             Self::Permission(p) => !p.is_finished(),
             Self::View(p) => !p.is_finished(),
+            Self::Prepare(task, _) => !task.is_finished(),
             Self::Launch(task) => !task.is_finished(),
             _ => false,
         }
@@ -38,6 +41,7 @@ pub(super) struct Pending {
     revision: u64,
     generation: u64,
     owner: Owner,
+    trust_settings: Option<std::path::PathBuf>,
     original: Option<AraBinding>,
     action: String,
     reopen: bool,
@@ -106,6 +110,8 @@ impl Pending {
         let binding = self.target.binding.clone();
         let uid = self.uid().to_owned();
         let desktop = self.owner.desktop.is_some();
+        let settings = self.trust_settings.clone();
+        let identity = self.target.device.trust_identity();
         #[cfg(test)]
         let prompt = session.ara.prompt;
         let handle = Builder::new()
@@ -113,10 +119,10 @@ impl Pending {
             .spawn(move || {
                 #[cfg(test)]
                 if let Some(prompt) = prompt {
-                    return prompt(true).then_some(false);
+                    return prompt(true).then(|| (false, Permit::once()));
                 }
                 super::super::plugin_editor::confirm_ara(
-                    lang, revision, &uid, generation, &binding, desktop,
+                    lang, revision, &uid, generation, &binding, desktop, settings, identity,
                 )
             })
             .map_err(super::super::io_error)?;
@@ -184,12 +190,39 @@ impl Pending {
         let stage = std::mem::replace(&mut self.stage, Stage::Handshake);
         match stage {
             Stage::Permission(decision) if decision.is_finished() => {
-                if decision.resolve().ok() != Some(true) {
-                    return Err(("denied", "ARA execution was declined.".into()));
-                }
+                let permit = decision
+                    .resolve()
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| ("denied", "ARA execution was declined.".into()))?;
                 session.verify_source()?;
                 let target = self.target.clone();
                 let generation = self.generation;
+                let cancelled = self.cancelled.clone();
+                self.stage = Stage::Prepare(
+                    Builder::new()
+                        .name("ara-prepare".into())
+                        .spawn(move || {
+                            if cancelled.load(Ordering::Acquire) {
+                                return Err("ARA launch cancelled.".into());
+                            }
+                            let (start, store, resources) =
+                                target.start(generation, target.rate, false)?;
+                            Ok((native::prepare(start, store, &cancelled)?, resources))
+                        })
+                        .map_err(super::super::io_error)?,
+                    permit,
+                );
+            }
+            Stage::Prepare(handle, permit) if handle.is_finished() => {
+                let (prepared, resources) = handle
+                    .join()
+                    .map_err(|_| invalid("The ARA preparation task failed."))?
+                    .map_err(invalid)?;
+                // Recheck the owner, clip and source after snapshot I/O and
+                // consume the consent on the session thread, never on a detached task.
+                session.verify_source()?;
+                let lease = permit.commit().map_err(invalid)?;
                 let cancelled = self.cancelled.clone();
                 self.stage = Stage::Launch(
                     Builder::new()
@@ -198,12 +231,8 @@ impl Pending {
                             if cancelled.load(Ordering::Acquire) {
                                 return Err("ARA launch cancelled.".into());
                             }
-                            let (start, store, resources) =
-                                target.start(generation, target.rate, false)?;
-                            if cancelled.load(Ordering::Acquire) {
-                                return Err("ARA launch cancelled.".into());
-                            }
-                            let worker = native::launch(start, store, &cancelled)?;
+                            let _lease = lease;
+                            let worker = prepared.launch(&cancelled)?;
                             Ok((worker, resources))
                         })
                         .map_err(super::super::io_error)?,
@@ -236,11 +265,12 @@ impl Pending {
                     .ok()
                     .flatten()
                     .ok_or_else(|| ("denied", "ARA editor access was declined.".into()))?;
-                self.stage = Stage::Ready(approved);
+                self.stage = Stage::Ready(approved.0, approved.1);
             }
-            Stage::Ready(shortcuts) if self.worker(session)?.can_open() => {
+            Stage::Ready(shortcuts, permit) if self.worker(session)?.can_open() => {
                 session.verify_source()?;
                 let action = self.action.clone();
+                let _lease = permit.commit().map_err(invalid)?;
                 self.worker(session)?.editor(&action).map_err(invalid)?;
                 self.stage = Stage::Opening(shortcuts);
             }
@@ -397,6 +427,7 @@ impl Session {
             revision: self.doc.revision,
             generation,
             owner,
+            trust_settings: self.plugin_trust_settings().map(std::path::Path::to_owned),
             original,
             action: action.into(),
             reopen,
@@ -408,6 +439,7 @@ impl Session {
             pending.ask_editor(self)?;
         } else {
             let device = pending.target.device.clone();
+            let settings = pending.trust_settings.clone();
             let lang = self.settings.language();
             #[cfg(test)]
             let prompt = self.ara.prompt;
@@ -416,9 +448,9 @@ impl Session {
                 .spawn(move || {
                     #[cfg(test)]
                     if let Some(prompt) = prompt {
-                        return prompt(false);
+                        return prompt(false).then(Permit::once);
                     }
-                    device.confirm(lang)
+                    device.confirm(lang, settings.as_deref())
                 })
                 .map_err(super::super::io_error)?;
             pending.stage = Stage::Permission(LocalDecision::Prompt(handle));
