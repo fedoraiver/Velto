@@ -230,6 +230,37 @@ fn disabling_or_losing_the_view_cancels_pending_checks_and_keeps_manual_save() {
 }
 
 #[test]
+fn capture_commit_failed_close_retains_consent_and_retries_the_same_controller_edit() {
+    let (_dir, mut s) = fixture();
+    let original = s.doc.source.clone();
+    let revision = s.doc.revision;
+    enable(&mut s, "second");
+    s.hosts.silent_input(1, "silent_controller");
+    s.hosts.silent_input(1, "fail_capture");
+    blur(&mut s, 1);
+    assert_unpublished(&s, &original, revision);
+    assert!(s.editor_status()["second"]["auto_save_error"].is_string());
+    let blocked = deny_replace(&s);
+    let reply = editor(&mut s, "gui", "second", 7, "close");
+    assert_eq!(reply["code"], "io", "{reply}");
+    assert_unpublished(&s, &original, revision);
+    assert_eq!(s.editor_status()["second"]["editor_open"], true);
+    assert!(s.hosts.auto_save_enabled("second", 7));
+    drop(blocked);
+    assert_eq!(editor(&mut s, "cli", "second", 7, "close")["ok"], true);
+    assert_eq!(s.editor_status()["second"]["editor_open"], false);
+    assert!(!s.hosts.auto_save_enabled("second", 7));
+    assert_eq!(state(&s, "second").controller, Some(vec![42]));
+    assert_eq!((s.doc.revision, s.undo.len()), (revision + 1, 1));
+    assert_eq!(request(&mut s, 1, "undo")["ok"], true);
+    assert_eq!(s.doc.source, original);
+    s.hosts.editor("second", 7, "open").unwrap();
+    assert!(!s.hosts.auto_save_enabled("second", 7));
+    assert_eq!(request(&mut s, 1, "redo")["ok"], true);
+    assert_eq!(state(&s, "second").controller, Some(vec![42]));
+}
+
+#[test]
 fn disk_conflicts_and_invalid_streams_never_publish_a_snapshot() {
     for unstable in [false, true] {
         let (_dir, mut s) = fixture();
@@ -249,11 +280,13 @@ fn disk_conflicts_and_invalid_streams_never_publish_a_snapshot() {
         assert_eq!(s.doc.source, original);
         assert_eq!(fs::read_to_string(&s.path).unwrap(), disk);
         assert!(s.undo.is_empty() && s.redo.is_empty());
+        assert!(s.hosts.contains("fx", 7));
+        assert!(s.editor_status()["fx"]["auto_save_error"].is_string());
         if unstable {
-            assert!(!s.hosts.running("fx"));
-            assert!(s.host_status()["error"].is_string());
+            s.hosts.silent_input(0, "stable");
+            blur(&mut s, 0);
+            assert!(s.editor_status()["fx"]["auto_save_error"].is_null());
         } else {
-            assert!(s.editor_status()["fx"]["auto_save_error"].is_string());
             assert_eq!(editor(&mut s, "gui", "fx", 7, "close")["code"], "conflict");
             assert_eq!(s.editor_status()["fx"]["editor_open"], true);
         }

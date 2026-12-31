@@ -14,6 +14,7 @@ pub(super) struct Binding {
     instance: String,
     plugin: String,
     current: Option<StateRef>,
+    pending: Option<StateRef>,
     pub(super) initial: Option<Checkpoint>,
     pub(super) enabled: bool,
 }
@@ -66,6 +67,7 @@ impl Binding {
                     instance: device.instance.clone(),
                     plugin,
                     current: device.state.clone(),
+                    pending: None,
                     enabled,
                 })
             })
@@ -201,24 +203,35 @@ impl Binding {
         rack: &mut Rack,
         index: usize,
         request: Option<SaveMode>,
-    ) -> Result<CaptureResult, String> {
-        if !self.enabled {
-            return Ok(CaptureResult::Pending);
+    ) -> CaptureResult {
+        if !self.enabled || self.pending.is_some() {
+            return CaptureResult::Pending;
         }
         // Mode 0 also verifies VST3 streams on a detached instance. Read
         // back the live streams under the same processing gate before commit.
-        let Some(state) = rack.capture(index, if request.is_some() { 0 } else { 1 })? else {
-            return Ok(CaptureResult::Pending);
+        let state = match rack.capture(index, if request.is_some() { 0 } else { 1 }) {
+            Ok(Some(state)) => state,
+            Ok(None) => return CaptureResult::Pending,
+            Err(e) => return CaptureResult::Unreadable(e),
         };
-        if request.is_some() && rack.capture(index, 2)?.as_ref() != Some(&state) {
-            return Err("Plugin snapshot readback mismatch".into());
+        if request.is_some() {
+            match rack.capture(index, 2) {
+                Ok(Some(readback)) if readback == state => {}
+                Ok(_) => {
+                    return CaptureResult::Unreadable("Plugin snapshot readback mismatch".into());
+                }
+                Err(e) => return CaptureResult::Unreadable(e),
+            }
         }
         // Only a manual save may publish an unchanged startup checkpoint.
         // Keep current unset after a no-op so undo can still restore it.
         if request != Some(SaveMode::Manual) && self.matches(&state) {
-            return Ok(CaptureResult::Unchanged);
+            return CaptureResult::Unchanged;
         }
-        let after = StateRef::capture(&self.plugin, 1, &state)?;
+        let after = match StateRef::capture(&self.plugin, 1, &state) {
+            Ok(reference) => reference,
+            Err(e) => return CaptureResult::Unreadable(e),
+        };
         let had_controller = self.current.as_ref().map_or_else(
             || {
                 self.initial
@@ -228,15 +241,32 @@ impl Binding {
             |s| s.controller.is_some(),
         );
         if had_controller && state.controller.is_none() {
-            return Err("VST3 controller state was lost".into());
+            return CaptureResult::Unreadable("VST3 controller state was lost".into());
         }
-        Ok(CaptureResult::Changed(Gesture {
+        // The live editor already changed. Keep using the published preimage
+        // until the engine has finished the corresponding project write.
+        self.pending = Some(after.clone());
+        CaptureResult::Changed(Gesture {
             index,
             instance: self.instance.clone(),
-            before: self.current.replace(after.clone()),
+            before: self.current.clone(),
             after,
             state: Some(state),
-        }))
+        })
+    }
+
+    pub(super) fn finish_capture(&mut self, edit: &Gesture, commit: bool) -> Result<(), String> {
+        if edit.instance != self.instance
+            || edit.before != self.current
+            || self.pending.as_ref() != Some(&edit.after)
+        {
+            return Err("Stale plugin capture confirmation".into());
+        }
+        let pending = self.pending.take();
+        if commit {
+            self.current = pending;
+        }
+        Ok(())
     }
 
     pub(super) fn restore(
@@ -249,6 +279,7 @@ impl Binding {
         state: Option<Snapshot>,
     ) -> Result<(), String> {
         if !self.enabled
+            || self.pending.is_some()
             || self.instance != instance
             || before != self.current
             || after.is_some() != state.is_some()
@@ -323,6 +354,13 @@ pub(super) use rack::Rack;
 pub(super) struct Rack(Vec<Fixture>);
 
 #[cfg(test)]
+enum CaptureFault {
+    ReadOnce,
+    FailProcessor,
+    Latched,
+}
+
+#[cfg(test)]
 struct Fixture {
     info: Info,
     placement: Frame<(u32, velto_protocol::editor_surface::EditorSurface)>,
@@ -332,6 +370,7 @@ struct Fixture {
     bad_restore: bool,
     editing: bool,
     unstable: bool,
+    capture_fault: Option<CaptureFault>,
     stale_controller: bool,
     slow_editor: bool,
     reject_next_open: bool,
@@ -431,6 +470,7 @@ impl Rack {
                     bad_restore: false,
                     editing: false,
                     unstable: false,
+                    capture_fault: None,
                     stale_controller: false,
                     slow_editor: false,
                     reject_next_open: false,
@@ -439,6 +479,13 @@ impl Rack {
         ))
     }
     pub(super) fn inspect(&mut self) -> Result<Vec<Info>, String> {
+        if self
+            .0
+            .iter()
+            .any(|f| matches!(f.capture_fault, Some(CaptureFault::Latched)))
+        {
+            return Err("Fixture processor failed during capture".into());
+        }
         // As in a native handshake, send parameter metadata only at startup.
         let infos = self.0.iter().map(|f| f.info.clone()).collect();
         for fixture in &mut self.0 {
@@ -501,6 +548,9 @@ impl Rack {
             }
             "begin" if status.editor_open => f.editing = true,
             "unstable" => f.unstable = true,
+            "stable" => f.unstable = false,
+            "fail_capture" => f.capture_fault = Some(CaptureFault::ReadOnce),
+            "fault_during_capture" => f.capture_fault = Some(CaptureFault::FailProcessor),
             "mapped_silent" if status.editor_open && f.live.component.starts_with(b"MAP1") => {
                 f.live.component[4..12].copy_from_slice(&0.625f64.to_le_bytes());
             }
@@ -616,6 +666,12 @@ impl Rack {
         }
         if mode == 1 && !std::mem::take(&mut f.pending) {
             return Ok(None);
+        }
+        if let Some(fault) = f.capture_fault.take() {
+            if !matches!(fault, CaptureFault::ReadOnce) {
+                f.capture_fault = Some(CaptureFault::Latched);
+            }
+            return Err("Fixture could not read the plugin state".into());
         }
         Ok(Some(f.live.clone()))
     }

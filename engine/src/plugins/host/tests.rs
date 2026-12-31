@@ -1146,7 +1146,14 @@ mod recovery {
         let c = capture.unwrap();
         let store = Store::beside(&dir.path().join("silent.velto"));
         c.reference.save(&store, &c.state).unwrap();
+        assert!(hosts.groups[0].chain.current(&p, &index));
         index.insert(c.instance, c.reference);
+        let mut touched = vec![];
+        hosts.restore_states(&p, &index, &mut touched).unwrap();
+        assert!(touched.is_empty());
+        assert!(hosts.groups[0].chain.current(&p, &Index::new()));
+        hosts.confirm_capture(&index);
+        assert!(hosts.groups[0].chain.current(&p, &index));
         hosts.groups[0].worker.map.fail();
         hosts.poll(&p);
         let chain = hosts
@@ -1174,6 +1181,27 @@ mod recovery {
             hosts.groups[0].chain.devices[1].state.as_ref(),
             index.get("two")
         );
+    }
+
+    #[test]
+    fn capture_commit_lost_confirmation_recovers_the_published_checkpoint() {
+        let (mut hosts, p, mut index, dir) = silent_host();
+        let generation = hosts.groups[0].generation;
+        hosts.editor("two", generation, "open").unwrap();
+        hosts.silent_input(1, "silent_controller");
+        let edit = hosts
+            .capture_state(&p, &index, "two", generation, SaveMode::Manual)
+            .unwrap()
+            .unwrap();
+        let store = Store::beside(&dir.path().join("silent.velto"));
+        edit.reference.save(&store, &edit.state).unwrap();
+        index.insert(edit.instance, edit.reference);
+        hosts.groups[0].worker.map.fail();
+        hosts.confirm_capture(&index);
+        assert!(hosts.groups.is_empty());
+        assert!(hosts.failed[0].has_checkpoint());
+        assert!(hosts.failed[0].chain.current(&p, &index));
+        assert_eq!(index["two"].load(&store).unwrap(), edit.state);
     }
 
     #[test]

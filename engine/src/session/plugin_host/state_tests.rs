@@ -239,6 +239,141 @@ fn save_native(s: &mut Session, client: &'static str, generation: u64) -> Value 
     serde_json::from_str(&s.dispatch_from(1, serde_json::from_value(req).unwrap(), client)).unwrap()
 }
 
+fn deny_replace(s: &Session) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    // Let the preimage and all resources be read. Only replacing the
+    // temporary project's directory entry should fail.
+    fs::OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(&s.path)
+        .unwrap()
+}
+
+fn assert_unpublished(s: &Session, source: &str, revision: u64) {
+    assert_eq!(s.doc.source, source);
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), source);
+    assert_eq!(s.doc.revision, revision);
+    assert!(s.undo.is_empty() && s.redo.is_empty());
+    assert_eq!(state(s, "fx").component[0], 1);
+    assert!(!s.plugins.index.contains_key("second"));
+    assert!(s.hosts.contains("fx", 7) && s.hosts.contains("second", 7));
+    assert_eq!(s.host_status()["failed"], json!([]));
+}
+
+#[test]
+fn capture_commit_failed_replace_keeps_the_live_edit_and_both_preimages() {
+    let (_dir, mut s) = fixture();
+    let original = s.doc.source.clone();
+    let revision = s.doc.revision;
+    let blocked = deny_replace(&s);
+    s.hosts.silent_input(0, "silent_controller");
+    assert_eq!(save_native(&mut s, "gui", 7)["code"], "io");
+    assert_unpublished(&s, &original, revision);
+    gesture(&mut s, 1);
+    assert_unpublished(&s, &original, revision);
+    assert!(s.editor_status()["second"]["auto_save_error"].is_string());
+    drop(blocked);
+
+    // Retrying the same notified snapshot must still compare against the
+    // unsaved startup state. No intermediate move is needed.
+    s.hosts.silent_input(1, "end");
+    s.poll_hosts();
+    assert_eq!(state(&s, "second").component[0], 3);
+    assert!(s.editor_status()["second"]["auto_save_error"].is_null());
+    assert_eq!(save_native(&mut s, "cli", 7)["ok"], true);
+    assert_eq!(state(&s, "fx").controller, Some(vec![255, 0, 33, 42]));
+    assert_eq!((s.doc.revision, s.undo.len()), (revision + 2, 2));
+    for _ in 0..2 {
+        assert_eq!(request(&mut s, 2, "undo")["ok"], true);
+    }
+    assert_eq!(s.doc.source, original);
+    assert!(s.hosts.contains("second", 7));
+    for _ in 0..2 {
+        assert_eq!(request(&mut s, 1, "redo")["ok"], true);
+    }
+    assert_eq!(state(&s, "second").component[0], 3);
+    assert_eq!(state(&s, "fx").controller, Some(vec![255, 0, 33, 42]));
+    assert!(s.hosts.contains("fx", 7));
+}
+
+#[test]
+fn capture_commit_unreadable_manual_and_notified_snapshots_can_be_retried() {
+    let (_dir, mut s) = fixture();
+    let original = s.doc.source.clone();
+    let revision = s.doc.revision;
+    s.hosts.silent_input(0, "silent");
+    s.hosts.silent_input(0, "fail_capture");
+    assert_eq!(save_native(&mut s, "gui", 7)["code"], "invalid");
+    assert_unpublished(&s, &original, revision);
+    s.hosts.silent_input(0, "fail_capture");
+    s.hosts.silent_input(0, "end");
+    s.poll_hosts();
+    assert_unpublished(&s, &original, revision);
+    assert!(s.editor_status()["fx"]["auto_save_error"].is_string());
+    assert_eq!(save_native(&mut s, "gui", 7)["ok"], true);
+    assert_eq!(state(&s, "fx").component[0], 2);
+    assert_eq!(s.undo.len(), 1);
+    assert!(s.editor_status()["fx"]["auto_save_error"].is_null());
+}
+
+#[test]
+fn capture_commit_sticky_processor_failure_still_retires_the_group() {
+    let (_dir, mut s) = fixture();
+    let original = s.doc.source.clone();
+    let revision = s.doc.revision;
+    s.hosts.silent_input(0, "silent");
+    s.hosts.silent_input(0, "fault_during_capture");
+    let reply = save_native(&mut s, "gui", 7);
+    assert_eq!(reply["code"], "invalid", "{reply}");
+    assert_eq!(s.doc.source, original);
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), original);
+    assert_eq!(s.doc.revision, revision);
+    assert!(s.undo.is_empty() && s.redo.is_empty());
+    assert!(!s.hosts.running("fx") && !s.hosts.running("second"));
+    let status = s.host_status();
+    assert_eq!(status["failed"][0]["generation"], 7);
+    assert_eq!(status["failed"][0]["restartable"], true);
+    assert_eq!(state(&s, "fx").component[0], 1);
+}
+
+#[test]
+fn capture_commit_disconnected_desktop_cannot_publish_or_rebind_a_gesture() {
+    let (dir, mut s) = fixture();
+    let original = s.doc.source.clone();
+    let revision = s.doc.revision;
+    let path = s.path.canonicalize().unwrap();
+    let lease = crate::project_lock::ProjectLock::acquire(&path).unwrap();
+    s.attach_project(
+        path,
+        lease,
+        None,
+        Some(("test".into(), "private".into())),
+        54001,
+    );
+    s.package_path = Some(dir.path().join("silent.veltopack"));
+    assert_eq!(s.draft_epoch(), None);
+    gesture(&mut s, 0);
+    assert_unpublished(&s, &original, revision);
+    assert_eq!(s.check_native_save("fx", 7).unwrap_err().0, "denied");
+    assert!(s.editor_status()["fx"]["auto_save_error"].is_string());
+    assert!(!s.hosts.auto_save_enabled("fx", 7));
+    let capture = s
+        .hosts
+        .capture_state(
+            s.doc.project.as_ref().unwrap(),
+            &s.plugins.index,
+            "fx",
+            7,
+            SaveMode::Manual,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(capture.state.component[0], 4);
+    s.hosts.cancel_capture(&s.plugins.index);
+    assert_unpublished(&s, &original, revision);
+}
+
 #[test]
 fn explicit_capture_groups_unreported_vst3_edits_without_duplicate_history() {
     let (_dir, mut s) = fixture();
@@ -295,21 +430,27 @@ fn manual_save_waits_for_a_gesture_and_rejects_unstable_streams() {
     assert_eq!(fs::read_to_string(&s.path).unwrap(), last);
     assert_eq!(s.doc.revision, rev + 1);
     assert_eq!((s.undo.len(), s.redo.len()), (1, 0));
-    assert!(!s.hosts.running("fx"));
+    assert!(s.hosts.contains("fx", 7));
+    s.hosts.silent_input(0, "stable");
+    assert_eq!(save_native(&mut s, "gui", 7)["ok"], true);
+    assert!(s.hosts.contains("second", 7));
 }
 
 #[test]
-fn external_save_during_gesture_preserves_disk_and_revokes_host() {
+fn capture_commit_conflict_preserves_disk_until_external_reload_revokes_host() {
     let (_dir, mut s) = fixture();
     let original = s.doc.source.clone();
     let other = original.replace("Silent", "External");
     fs::write(&s.path, &other).unwrap();
     gesture(&mut s, 0);
-    assert!(!s.hosts.running("fx"));
+    assert!(s.hosts.contains("fx", 7));
+    assert!(s.editor_status()["fx"]["auto_save_error"].is_string());
     assert_eq!(fs::read_to_string(&s.path).unwrap(), other);
     assert_eq!(s.doc.source, original);
     assert_eq!(state(&s, "fx").component[0], 1);
     assert!(s.undo.is_empty() && s.redo.is_empty());
+    s.external(Ok(other));
+    assert!(!s.hosts.running("fx"));
 }
 
 #[test]

@@ -258,13 +258,22 @@ impl Session {
                     return Err(invalid(e));
                 }
             };
-        if let Err(error) = self.commit_host_gesture(&c.instance, &c.reference, c.state) {
-            self.hosts
-                .retire_states(&[generation], &self.plugins.index, error.1.clone());
-            self.update_audio();
-            return Err(error);
+        let result = self.commit_host_gesture(&c.instance, &c.reference, c.state);
+        self.finish_host_capture(&c.instance, generation, &result);
+        result
+    }
+
+    fn finish_host_capture(&mut self, instance: &str, generation: u64, result: &Outcome<()>) {
+        if result.is_err() {
+            self.hosts.cancel_capture(&self.plugins.index);
+        } else {
+            // A duplicate manual save verifies the source without replacing
+            // it. All other successful writes already confirmed before install.
+            self.hosts.confirm_capture(&self.plugins.index);
         }
-        Ok(())
+        if !self.hosts.contains(instance, generation) {
+            self.update_audio();
+        }
     }
 
     // This is an advisory probe, never a release permit. In particular, a
@@ -407,14 +416,25 @@ impl Session {
             .as_ref()
             .and_then(|p| self.hosts.take_gesture(p, &self.plugins.index))
         {
-            let result = capture.map_err(invalid).and_then(|c| {
-                self.check_native_save(&c.instance, generation)?;
-                self.commit_host_gesture(&c.instance, &c.reference, c.state)
-            });
-            if let Err((_, reason)) = result {
-                self.hosts
-                    .retire_states(&[generation], &self.plugins.index, reason);
-                self.update_audio();
+            match capture {
+                Err(reason) => {
+                    self.hosts
+                        .retire_states(&[generation], &self.plugins.index, reason);
+                    self.update_audio();
+                }
+                Ok(c) => {
+                    let result = self
+                        .check_native_save(&c.instance, generation)
+                        .and_then(|()| {
+                            self.commit_host_gesture(&c.instance, &c.reference, c.state)
+                        });
+                    self.finish_host_capture(&c.instance, generation, &result);
+                    self.hosts.report_auto_save(
+                        &c.instance,
+                        generation,
+                        result.err().map(|(_, reason)| reason),
+                    );
+                }
             }
         }
         // Consume each observed focus loss once, after notified gestures.

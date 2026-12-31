@@ -24,6 +24,7 @@ pub(super) enum CaptureResult {
     Pending,
     Unchanged,
     Changed(super::Gesture),
+    Unreadable(String),
 }
 
 /// Engine-only consent and observed window transitions. No worker response
@@ -93,6 +94,13 @@ pub(crate) struct Capture {
     pub state: Snapshot,
 }
 
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+impl super::ipc::Worker {
+    fn finish_capture(&mut self, _: super::Gesture, _: bool) -> Result<(), String> {
+        Err(super::UNAVAILABLE.into())
+    }
+}
+
 impl Hosts {
     pub(super) fn editor_slot(&self, instance: &str, generation: u64) -> Option<(usize, usize)> {
         let group = self
@@ -160,15 +168,11 @@ impl Hosts {
         error: Option<String>,
     ) {
         if let Some((group, index)) = self.editor_slot(instance, generation) {
-            let save = &mut self.groups[group].worker.auto_save[index];
-            if save.enabled || error.is_none() {
-                save.error = error;
-            }
+            self.groups[group].worker.auto_save[index].error = error;
         }
     }
 
-    /// Reserve the worker's already verified transition for this save only.
-    /// The session retires it against the old index if publication fails.
+    /// Reserve one verified transition for the session's synchronous write.
     pub(crate) fn take_gesture(
         &mut self,
         project: &Project,
@@ -179,43 +183,99 @@ impl Hosts {
             .iter_mut()
             .find(|g| g.worker.gesture.is_some())?;
         let gesture = g.worker.gesture.take()?;
-        let capture = Self::reserve(g, gesture, project, current, super::PluginFormat::Vst3);
+        let capture = Self::reserve(
+            &mut self.pending_capture,
+            g,
+            gesture,
+            project,
+            current,
+            PluginFormat::Vst3,
+        );
         Some((g.generation, capture))
     }
 
     fn reserve(
-        g: &mut super::Group,
-        gesture: super::Gesture,
+        pending: &mut Option<(u64, super::Gesture)>,
+        g: &Group,
+        mut gesture: super::Gesture,
         project: &Project,
         current: &Index,
-        format: super::PluginFormat,
+        format: PluginFormat,
     ) -> Result<Capture, String> {
-        if !g.ready() || !g.chain.current(project, current) {
+        if pending.is_some() || !g.ready() || !g.chain.current(project, current) {
             return Err("Stale plugin gesture".into());
         }
         let d = g
             .chain
             .devices
-            .get_mut(gesture.index)
+            .get(gesture.index)
             .ok_or("Unknown plugin slot")?;
-        let state = gesture.state.ok_or("Missing plugin snapshot")?;
+        let state = gesture.state.take().ok_or("Missing plugin snapshot")?;
         if d.instance != gesture.instance
             || d.state != gesture.before
             || d.format != format
             || !d.state_matches(&gesture.after)
             || StateRef::capture(&gesture.after.plugin, 1, &state)? != gesture.after
-            || (d.state.as_ref().is_some_and(|s| s.controller.is_some())
+            || (d
+                .state
+                .as_ref()
+                .or_else(|| {
+                    g.worker.infos[gesture.index]
+                        .initial
+                        .as_ref()
+                        .map(|c| &c.reference)
+                })
+                .is_some_and(|s| s.controller.is_some())
                 && state.controller.is_none())
         {
             return Err("Plugin gesture identity, version or readback mismatch".into());
         }
-        d.state = Some(gesture.after.clone());
-        g.chain.check_size()?;
-        Ok(Capture {
-            instance: gesture.instance,
-            reference: gesture.after,
+        let capture = Capture {
+            instance: gesture.instance.clone(),
+            reference: gesture.after.clone(),
             state,
-        })
+        };
+        *pending = Some((g.generation, gesture));
+        Ok(capture)
+    }
+
+    /// The project is durable. A lost acknowledgement must recover from the
+    /// published reference, even if the worker still has its old binding.
+    pub(crate) fn confirm_capture(&mut self, published: &Index) {
+        self.finish_capture(published, true);
+    }
+
+    pub(crate) fn cancel_capture(&mut self, original: &Index) {
+        self.finish_capture(original, false);
+    }
+
+    fn finish_capture(&mut self, current: &Index, commit: bool) {
+        let Some((generation, edit)) = self.pending_capture.take() else {
+            return;
+        };
+        let Some(g) = self.groups.iter_mut().find(|g| g.generation == generation) else {
+            return;
+        };
+        let index = edit.index;
+        let device = &mut g.chain.devices[index];
+        let expected = if commit {
+            Some(&edit.after)
+        } else {
+            edit.before.as_ref()
+        };
+        let result = if device.instance != edit.instance
+            || device.state != edit.before
+            || current.get(&device.instance) != expected
+        {
+            Err("Plugin capture no longer matches the project".into())
+        } else {
+            g.worker.finish_capture(edit, commit)
+        };
+        match result {
+            Ok(()) if commit => device.state = current.get(&device.instance).cloned(),
+            Ok(()) => {}
+            Err(reason) => self.retire_states(&[generation], current, reason),
+        }
     }
 
     pub(crate) fn capture_state(
@@ -264,10 +324,17 @@ impl Hosts {
             {
                 Err("Automatic capture reported an unchanged initial state as an edit".into())
             }
-            Ok(CaptureResult::Changed(gesture)) => {
-                Self::reserve(g, gesture, project, current, format).map(Some)
-            }
+            Ok(CaptureResult::Changed(gesture)) => Self::reserve(
+                &mut self.pending_capture,
+                g,
+                gesture,
+                project,
+                current,
+                format,
+            )
+            .map(Some),
             Ok(CaptureResult::Unchanged) => Ok(None),
+            Ok(CaptureResult::Unreadable(error)) => return Err(error),
             Ok(CaptureResult::Pending) if !mode.allows(&g.worker.infos[index]) => {
                 return Err("Editor closed or regained focus before automatic saving".into());
             }
@@ -291,6 +358,23 @@ impl Hosts {
         touched: &mut Vec<u64>,
     ) -> Result<(), String> {
         for g in &mut self.groups {
+            if let Some((generation, edit)) = &self.pending_capture
+                && *generation == g.generation
+            {
+                // The live instance supplied these bytes. Restoring them
+                // would overwrite edits made while the project was saving.
+                let mut target = g.chain.clone();
+                let device = &mut target.devices[edit.index];
+                if !g.ready() || device.instance != edit.instance || device.state != edit.before {
+                    return Err("The captured plugin changed before publication".into());
+                }
+                device.state = Some(edit.after.clone());
+                if !target.current(project, next) {
+                    return Err("The project does not match the captured plugin state".into());
+                }
+                target.check_size()?;
+                continue;
+            }
             if !g.ready() || g.chain.current(project, next) {
                 continue;
             }

@@ -107,6 +107,7 @@ fn idle_release_rechecks_after_preflight_and_only_stops_the_unchanged_peer() {
         .unwrap();
     assert_eq!(saved.state.controller, Some(vec![42]));
     index.insert(saved.instance, saved.reference.clone());
+    hosts.confirm_capture(&index);
     assert!(!hosts.release_idle(&project, &index, &store));
     assert!(hosts.contains("three", 8));
     saved.reference.save(&store, &saved.state).unwrap();
@@ -141,6 +142,7 @@ fn idle_release_leaves_pending_edits_and_focus_loss_for_session_authorization() 
     let (generation, edit) = hosts.take_gesture(&project, &index).unwrap();
     assert_eq!(generation, 7);
     assert_eq!(edit.unwrap().state.component, [1, 255, 17]);
+    hosts.cancel_capture(&index);
     assert!(!hosts.release_idle(&project, &index, &store));
     assert_eq!(hosts.take_editor_blur(), Some(("one".into(), 7)));
     hosts.report_auto_save("one", 7, Some("Permission expired".into()));
@@ -219,6 +221,7 @@ fn idle_release_checks_failed_references_even_after_the_last_worker_exits() {
         .unwrap()
         .unwrap();
     let index = Index::from([(saved.instance, saved.reference.clone())]);
+    hosts.confirm_capture(&index);
     hosts.groups[0].worker.map.fail();
     assert!(hosts.poll(&project));
     // The current and startup checkpoints agree, but neither has been
@@ -262,6 +265,7 @@ fn idle_release_preserves_a_distinct_undo_checkpoint_after_a_saved_edit() {
         .unwrap();
     saved.reference.save(&store, &saved.state).unwrap();
     let index = Index::from([(saved.instance, saved.reference)]);
+    hosts.confirm_capture(&index);
     hosts.groups[0].worker.map.fail();
     assert!(hosts.poll(&project));
     hosts
@@ -399,14 +403,25 @@ fn idle_release_compares_each_format_and_the_exact_saved_reference() {
         assert!(rack.editor(i, "open"));
         assert!(rack.editor(i, "silent"));
         assert!(unchanged(&mut rack, &devices, &bindings, &expected).is_err());
-        let CaptureResult::Changed(edit) = bindings[i]
-            .gesture(&mut rack, i, Some(SaveMode::Manual))
-            .unwrap()
+        let CaptureResult::Changed(edit) =
+            bindings[i].gesture(&mut rack, i, Some(SaveMode::Manual))
         else {
             panic!("The idle check consumed the edit");
         };
         assert!(edit.before.is_none());
         assert!(unchanged(&mut rack, &devices, &bindings, &expected).is_err());
+        expected[i].1 = Some(edit.after.clone());
+        assert!(unchanged(&mut rack, &devices, &bindings, &expected).is_err());
+        bindings[i].finish_capture(&edit, false).unwrap();
+        assert!(bindings[i].finish_capture(&edit, true).is_err());
+        let CaptureResult::Changed(edit) =
+            bindings[i].gesture(&mut rack, i, Some(SaveMode::Manual))
+        else {
+            panic!("The cancelled edit must remain available");
+        };
+        assert!(edit.before.is_none());
+        bindings[i].finish_capture(&edit, true).unwrap();
+        assert!(bindings[i].finish_capture(&edit, true).is_err());
         expected[i].1 = Some(edit.after);
         unchanged(&mut rack, &devices, &bindings, &expected).unwrap();
     }

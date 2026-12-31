@@ -56,6 +56,10 @@ enum Call {
         index: usize,
         on_blur: bool,
     },
+    FinishCapture {
+        edit: Gesture,
+        commit: bool,
+    },
     Editor {
         index: usize,
         action: String,
@@ -78,6 +82,8 @@ enum Call {
 
 #[derive(Serialize, Deserialize)]
 struct Response {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capture_error: Option<(usize, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     editor_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -429,6 +435,23 @@ fn transfer(
             return Err(io::Error::other("Unexpected plugin response token"));
         }
         if let Ok(reply) = &response.1 {
+            if let Some((index, reason)) = &reply.capture_error {
+                let valid = match &call {
+                    Call::Capture(i) | Call::CheckEditor { index: i, .. } => {
+                        index == i && !reply.accepted
+                    }
+                    Call::Idle(_) | Call::Editor { .. } => true,
+                    _ => false,
+                };
+                if !valid
+                    || reply.gesture.is_some()
+                    || reason.is_empty()
+                    || reason.len() > 1024
+                    || reason.chars().any(char::is_control)
+                {
+                    return Err(io::Error::other("Invalid plugin capture diagnostic"));
+                }
+            }
             let checking = matches!(call, Call::PrepareRelease { .. });
             if reply.release_error.is_some() != (checking && !reply.accepted)
                 || checking && reply.gesture.is_some()
@@ -625,6 +648,7 @@ impl Worker {
             return Err("Expired or stale plugin reply".into());
         }
         let Response {
+            capture_error,
             editor_error,
             release_error: _,
             placement_failures,
@@ -718,22 +742,26 @@ impl Worker {
                 }
             }
         }
-        if let Some(g) = gesture {
+        if let Some(index) = gesture
+            .as_ref()
+            .map(|g| g.index)
+            .or_else(|| capture_error.as_ref().map(|(i, _)| *i))
+        {
             if self.gesture.is_some()
                 || self
                     .devices
-                    .get(g.index)
+                    .get(index)
                     .is_none_or(|d| d.format != PluginFormat::Vst3)
-                || g.state.is_none()
-                || self.approved_views.get(g.index) != Some(&true)
+                || gesture.as_ref().is_some_and(|g| g.state.is_none())
+                || self.approved_views.get(index) != Some(&true)
                 || !self
                     .infos
-                    .get(g.index)
+                    .get(index)
                     .is_some_and(|i| i.history && i.editor_open)
             {
                 return Err("Unapproved or overlapping plugin state change".into());
             }
-            self.gesture = Some(g);
+            self.gesture = gesture;
         }
         for (index, (approved, info)) in self.approved_views.iter_mut().zip(&infos).enumerate() {
             *approved &= info.editor_open;
@@ -752,6 +780,9 @@ impl Worker {
             }
         }
         self.infos = infos;
+        if let Some((index, reason)) = capture_error {
+            self.auto_save[index].error = Some(reason);
+        }
         self.token.seq += 1;
         self.deadline = None;
         // A stream of moves must never postpone gesture or shortcut polling.
@@ -799,18 +830,24 @@ impl Worker {
         };
         self.send(call, DEADLINE)?;
         let mut reply = self.receive()?;
+        let error = reply.1.as_mut().ok().and_then(|r| r.capture_error.take());
         let snapshot = reply.1.as_mut().ok().and_then(|r| r.gesture.take());
         let accepted = self.accept(reply)?;
         if !self.map.healthy() {
             return Err("Plugin worker unavailable during capture".into());
         }
+        if let Some((_, reason)) = error {
+            return Ok(CaptureResult::Unreadable(reason));
+        }
         if mode != SaveMode::Manual
             && (!self.approved_views[index] || !mode.allows(&self.infos[index]))
         {
-            if !accepted && snapshot.is_none() {
-                return Ok(CaptureResult::Pending);
+            match (accepted, snapshot) {
+                (true, Some(edit)) if edit.index == index => self.finish_capture(edit, false)?,
+                (_, None) => {}
+                _ => return Err("Mismatched plugin editor capture".into()),
             }
-            return Err("Plugin editor changed during automatic saving".into());
+            return Ok(CaptureResult::Pending);
         }
         match (accepted, snapshot) {
             (true, Some(s)) if s.index == index => Ok(CaptureResult::Changed(s)),
@@ -818,6 +855,14 @@ impl Worker {
             (false, None) => Ok(CaptureResult::Pending),
             _ => Err("Missing or mismatched plugin capture".into()),
         }
+    }
+
+    pub(super) fn finish_capture(&mut self, edit: Gesture, commit: bool) -> Result<(), String> {
+        self.send(Call::FinishCapture { edit, commit }, DEADLINE)?;
+        if !self.wait()? || self.gesture.is_some() || !self.map.healthy() {
+            return Err("Plugin capture confirmation failed".into());
+        }
+        Ok(())
     }
 
     pub(super) fn ready_to_capture(&mut self) -> Result<bool, String> {
@@ -1309,6 +1354,7 @@ fn serve() -> io::Result<()> {
                         }
                     }
                     let mut gesture = None;
+                    let mut capture_error = None;
                     let mut mapped = None;
                     let mut release_error = None;
                     if let Some((expected, hold)) = release.take() {
@@ -1342,10 +1388,14 @@ fn serve() -> io::Result<()> {
                             accepted = false;
                         } else {
                             let _guard = exclusive.lock().map_err(|_| "Plugin processor failed")?;
-                            match bindings[index].gesture(&mut rack, index, Some(mode))? {
+                            match bindings[index].gesture(&mut rack, index, Some(mode)) {
                                 CaptureResult::Changed(g) => gesture = Some(g),
                                 CaptureResult::Unchanged => {}
                                 CaptureResult::Pending => accepted = false,
+                                CaptureResult::Unreadable(e) => {
+                                    capture_error = Some((index, e));
+                                    accepted = false;
+                                }
                             }
                         }
                     } else if observe {
@@ -1354,15 +1404,34 @@ fn serve() -> io::Result<()> {
                             if devices[index].format != PluginFormat::Vst3 {
                                 continue;
                             }
-                            if let CaptureResult::Changed(g) =
-                                binding.gesture(&mut rack, index, None)?
-                            {
-                                gesture = Some(g);
-                                break;
+                            match binding.gesture(&mut rack, index, None) {
+                                CaptureResult::Changed(g) => gesture = Some(g),
+                                CaptureResult::Unreadable(e) => {
+                                    capture_error = Some((index, e));
+                                }
+                                _ => continue,
                             }
+                            break;
+                        }
+                    }
+                    if capture_error.is_some() {
+                        // A stream can be temporarily unreadable. Recheck for
+                        // sticky native faults before keeping the group alive.
+                        let _guard = exclusive.lock().map_err(|_| "Plugin processor failed")?;
+                        let refreshed = rack.inspect()?;
+                        for (info, mut next) in infos.iter_mut().zip(refreshed) {
+                            next.history = info.history;
+                            if next.parameters.is_empty() {
+                                next.parameters = std::mem::take(&mut info.parameters);
+                            }
+                            if next.keys.is_empty() {
+                                next.keys = std::mem::take(&mut info.keys);
+                            }
+                            *info = next;
                         }
                     }
                     Ok(Response {
+                        capture_error,
                         editor_error: editor_error.take(),
                         release_error,
                         placement_failures: take_placement_failures(&mut placement_failures),
@@ -1450,7 +1519,7 @@ fn serve() -> io::Result<()> {
                         .unwrap_or_else(|| processing_error(&devices, index));
                     return write_frame(&mut output, &(token, Reply::Err(error)));
                 }
-                observe = !offline && !matches!(call, Call::Restore { .. } | Call::PlaceEditors(_));
+                observe = !offline && matches!(call, Call::Idle(_) | Call::Editor { .. });
                 accepted = match call {
                     Call::PrepareRelease { expected, hold } => {
                         release = Some((expected, hold));
@@ -1489,6 +1558,16 @@ fn serve() -> io::Result<()> {
                     }
                     Call::Idle(map) => {
                         rack.bindings(map.as_ref());
+                        true
+                    }
+                    Call::FinishCapture { edit, commit } => {
+                        let binding = bindings
+                            .get_mut(edit.index)
+                            .filter(|_| !offline)
+                            .ok_or_else(|| io::Error::other("Invalid plugin confirmation"))?;
+                        binding
+                            .finish_capture(&edit, commit)
+                            .map_err(io::Error::other)?;
                         true
                     }
                     Call::Editor { .. } if offline => false,
