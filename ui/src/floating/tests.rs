@@ -121,6 +121,19 @@ impl DesktopUi {
         }
     }
 
+    fn title_point(&self, layer: LayerId, visible: Rect) -> Pos2 {
+        let title = self
+            .ctx
+            .read_response(layer.id.with("__title_click"))
+            .unwrap();
+        assert_eq!(title.layer_id, layer);
+        let exposed = title.interact_rect.intersect(visible);
+        assert!(exposed.is_positive());
+        let pos = exposed.center();
+        assert_eq!(self.ctx.layer_id_at(pos), Some(layer));
+        pos
+    }
+
     fn stack(&self) -> Vec<Target> {
         self.studio
             .detached
@@ -152,16 +165,31 @@ fn close_last_floating_window_uses_click_order_even_across_passes_pin_and_backgr
     assert!(click(&ui.ctx, &mut ui.studio, 0, "Messages").is_none());
     ui.settle();
     assert_eq!(ui.stack(), [a.clone(), Target::Settings, Target::Messages]);
-    let title = ui.studio.desktop.workspace.windows[0].pos.unwrap() + vec2(110., 15.);
-    assert_eq!(
-        ui.ctx.layer_id_at(title),
-        Some(ui.studio.detached.floating.order[0].0)
-    );
-    ui.click_at(title);
-    ui.studio.desktop.workspace.windows[0].pinned = true;
-    ui.frame(vec![Event::PointerMoved(pos2(625., 210.))]);
-    ui.click_at(pos2(1000., 16.));
+    let order = &ui.studio.detached.floating.order;
+    let (source, settings, messages) = (order[0].0, order[1].0, order[2].0);
+    // Automatic placement can put Messages over the exposed end of the Source title.
+    let screen = ui.ctx.content_rect();
+    let start = ui.title_point(messages, screen);
+    let end = screen.center();
+    ui.frame(vec![Event::PointerMoved(start), button(start, true)]);
+    ui.frame(vec![Event::PointerMoved(end)]);
+    ui.frame(vec![button(end, false)]);
     ui.settle();
+    assert_eq!(ui.ctx.layer_id_at(end), Some(messages));
+    let settings_rect = ui.ctx.memory(|m| m.area_rect(settings.id)).unwrap();
+    ui.click_at(ui.title_point(source, screen.with_max_x(settings_rect.left())));
+    assert_eq!(ui.studio.focus, Some(Panel::Source));
+    assert_eq!(ui.stack(), [Target::Settings, Target::Messages, a.clone()]);
+    ui.studio.desktop.workspace.windows[0].pinned = true;
+    ui.frame(vec![Event::PointerMoved(ui.title_point(settings, screen))]);
+    let tab = ui
+        .ctx
+        .read_response(Id::new(("workspace-tab", Panel::Inspector)))
+        .unwrap();
+    assert_eq!(ui.ctx.layer_id_at(tab.rect.center()), Some(tab.layer_id));
+    ui.click_at(tab.rect.center());
+    ui.settle();
+    assert_eq!(ui.studio.focus, Some(Panel::Inspector));
     assert_eq!(ui.stack(), [Target::Settings, Target::Messages, a]);
     ui.studio.draft.dirty = true;
     let mut passes = 0;

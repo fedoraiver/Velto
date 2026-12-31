@@ -738,26 +738,44 @@ fn window_actions(out: &FullOutput) -> Vec<ViewportCommand> {
 
 #[test]
 fn settings_stays_open_while_maximize_highlights_and_toggles_once_on_release() {
-    for mode in [Mode::Client, Mode::Subclass(0)] {
+    for (mode, dpi) in [
+        (Mode::Client, 1.),
+        (Mode::Client, 1.5),
+        (Mode::Subclass(0), 1.),
+        (Mode::Subclass(0), 1.5),
+    ] {
         let ctx = Context::default();
         let mut studio = custom_window();
         studio.window_frame = mode;
-        frame(&ctx, &mut studio, vec![], false);
+        let draw = |studio: &mut Studio, events, maximized| {
+            // Leave the caption controls exposed beside the full Settings window.
+            let size = if maximized {
+                vec2(1360., 850.)
+            } else {
+                vec2(1200., 760.)
+            };
+            frame_at(&ctx, studio, events, maximized, size, dpi)
+        };
+        draw(&mut studio, vec![], false);
         let settings = control(&ctx, "settings").unwrap().rect.center();
-        frame(&ctx, &mut studio, pointer(settings, true), false);
-        frame(&ctx, &mut studio, pointer(settings, false), false);
+        draw(&mut studio, pointer(settings, true), false);
+        draw(&mut studio, pointer(settings, false), false);
         assert!(studio.settings.open);
         ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.);
         for maximized in [false, true] {
-            frame(&ctx, &mut studio, vec![], maximized);
-            let ready = frame(&ctx, &mut studio, vec![], maximized);
+            let mut run = |events| draw(&mut studio, events, maximized);
+            run(vec![]);
+            let ready = run(vec![]);
+            assert_eq!(ready.pixels_per_point, dpi);
+            assert!(ctx.input(|i| i.focused));
             assert!(has_text(&ready, "General"));
             let area = || ctx.memory(|m| m.area_rect(Id::new("preferences"))).unwrap();
             let settings_rect = area();
-            let button = control(&ctx, "Maximize").unwrap().rect;
+            let maximize = control(&ctx, "Maximize").unwrap();
+            let button = maximize.rect;
             let pos = button.center();
             assert!(!settings_rect.contains(pos));
-            let mut run = |events| frame(&ctx, &mut studio, events, maximized);
+            assert_eq!(ctx.layer_id_at(pos), Some(maximize.layer_id));
             assert!(window_actions(&run(vec![Event::PointerMoved(pos)])).is_empty());
             assert!(window_actions(&run(vec![])).is_empty());
             let hover = run(vec![]);

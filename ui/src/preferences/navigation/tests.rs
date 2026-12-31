@@ -199,18 +199,19 @@ fn collaboration_link_selects_the_requested_tab() {
     w.click("Go to setting");
     assert_eq!(w.settings.page, 10);
     let (doc, status) = crate::arrangement::tests::document();
-    let mut command = None;
-    let _ = w.ctx.run_ui(RawInput::default(), |ui| {
-        command = w.settings.draw(
+    let mut commands = Vec::new();
+    let mut output = w.ctx.run_ui(RawInput::default(), |ui| {
+        commands.extend(w.settings.draw(
             ui.ctx(),
             &mut w.desktop,
             &mut w.extensions,
             &status,
             Some(&doc),
             true,
-        );
+        ));
     });
-    assert_eq!(command.unwrap()["op"], "list_commits");
+    output.textures_delta.clear();
+    assert_eq!(commands, [json!({"op":"list_commits"})]);
 }
 
 #[test]
