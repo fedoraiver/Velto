@@ -14,6 +14,7 @@ use super::{
     transaction::Publication,
 };
 use crate::{
+    audio::capture::CaptureTiming,
     audio::wav::{FreezeOutput, FreezeTarget},
     media::access,
     model::{
@@ -32,10 +33,18 @@ use tempfile::NamedTempFile;
 
 // Keep scheduling and project publication independent of sample storage.
 trait Writer {
+    fn timing(&mut self) -> CaptureTiming {
+        CaptureTiming::default()
+    }
     fn pending(&self) -> usize;
     fn dropped(&self) -> u64;
     fn consume(&mut self, skip: usize, keep: usize) -> io::Result<()>;
     fn finish(self: Box<Self>, frames: u64) -> io::Result<NamedTempFile>;
+}
+
+struct Window {
+    skip: u64,
+    keep: u64,
 }
 
 // The package directory may have become read-only while recording. Copy
@@ -69,6 +78,27 @@ pub(super) struct Take {
 }
 
 impl Take {
+    fn timing(&mut self) -> Value {
+        let observed = self.writer.timing();
+        let rate = i128::from(self.status.sample_rate);
+        // Compare the *whole* span once. Positive means the driver clock
+        // advanced farther than the nominal duration of these input frames.
+        // Callback scheduling jitter can affect the delta. Neither this nor
+        // the one-way timestamp difference calibrates the round trip.
+        let delta = observed.span.and_then(|(frames, ns)| {
+            let nominal = (i128::from(frames) * 1_000_000_000 + rate / 2) / rate;
+            i64::try_from(i128::from(ns) - nominal).ok()
+        });
+        json!({
+            "clock":"input_frames",
+            "input_timestamp_latency_ns":observed.latency_ns,
+            "capture_span_frames":observed.span.map(|(frames, _)| frames),
+            "capture_delta_ns":delta,
+            "calibrated_round_trip_ns":null,
+            "applied_offset_frames":0
+        })
+    }
+
     fn advance(&mut self, project: &Project, xruns: u64) -> Result<(), String> {
         if self.status.ready {
             return Ok(());
@@ -99,11 +129,17 @@ impl Take {
         self.status.count_in_remaining = self.count_in.remaining(self.elapsed);
         self.status.waiting = self.status.count_in_remaining > 0 || self.next < self.first;
         self.status.ready = self.next == self.limit;
-        self.status.beat = if self.status.ready {
-            self.status.end
-        } else {
-            project.beat_at_frame(self.next, self.status.sample_rate as f64)
-        };
+        // The inverse map cannot recover a fractional beat from a rounded
+        // frame. Keep the exact anchors until the input clock advances.
+        if count != 0 {
+            self.status.beat = if self.status.ready {
+                self.status.end
+            } else if self.next == self.first {
+                self.status.start
+            } else {
+                project.beat_at_frame(self.next, self.status.sample_rate as f64)
+            };
+        }
         Ok(())
     }
 }
@@ -157,7 +193,7 @@ impl Session {
     fn take_command(
         &mut self,
         request: AudioRecording,
-        open: impl FnOnce(&mut Self, u32, u64) -> io::Result<Box<dyn Writer>>,
+        open: impl FnOnce(&mut Self, u32, Window) -> io::Result<Box<dyn Writer>>,
     ) -> Outcome<Value> {
         use TakeAction::*;
         let AudioRecording {
@@ -186,8 +222,9 @@ impl Session {
         }
         let devices = &self.state.devices;
         if action == Status {
+            let timing = self.take.as_mut().map(Take::timing);
             return Ok(
-                json!({"take":devices.recording,"error":devices.recording_error,
+                json!({"take":devices.recording,"timing":timing,"error":devices.recording_error,
                 "allowed":self.recording_allowed(),"owns_input":self.connection.is_some() && self.connection == self.input_owner}),
             );
         }
@@ -285,8 +322,8 @@ impl Session {
             sample_rate: rate,
             frames: 0,
             count_in_beats,
-            count_in_remaining: count_in_beats,
-            waiting: count_in_beats > 0 || next < first,
+            count_in_remaining: count_in.remaining(0),
+            waiting: count_in.duration() > 0 || next < first,
             ready: false,
         };
         let xruns = stream.xruns;
@@ -298,7 +335,11 @@ impl Session {
                     .unwrap_or(0) as f64
                     / rate as f64,
             );
-        let writer = open(self, rate, limit - first).map_err(io_error)?;
+        let window = Window {
+            skip: count_in.duration() + (first - next),
+            keep: limit - first,
+        };
+        let writer = open(self, rate, window).map_err(io_error)?;
         self.take = Some(Take {
             writer,
             count_in,
@@ -444,7 +485,8 @@ impl Session {
         Ok(result)
     }
 
-    fn save_take(&mut self, take: Take) -> Outcome<Value> {
+    fn save_take(&mut self, mut take: Take) -> Outcome<Value> {
+        let timing = take.timing();
         let s = take.status;
         if s.frames == 0 {
             return Err(invalid(
@@ -483,6 +525,7 @@ impl Session {
         result["sample_rate"] = json!(s.sample_rate);
         result["path"] = json!(path);
         result["frames"] = json!(s.frames);
+        result["timing"] = timing;
         Ok(result)
     }
 }

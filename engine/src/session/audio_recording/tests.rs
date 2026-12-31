@@ -23,6 +23,7 @@ finish
 #[derive(Default)]
 struct Counts {
     pending: usize,
+    timing: CaptureTiming,
     skipped: usize,
     kept: usize,
     drops: u64,
@@ -36,6 +37,9 @@ type Shared = Rc<RefCell<Counts>>;
 struct Fake(Shared, NamedTempFile);
 
 impl Writer for Fake {
+    fn timing(&mut self) -> CaptureTiming {
+        self.0.borrow().timing
+    }
     fn pending(&self) -> usize {
         self.0.borrow().pending
     }
@@ -118,6 +122,76 @@ fn begin(s: &mut Session, counts: &Shared) -> Value {
 fn unchanged(s: &Session) {
     assert!(s.undo.is_empty() && s.take.is_none() && s.state.devices.recording.is_none());
     assert_eq!(s.read().unwrap(), SOURCE);
+}
+
+#[test]
+fn capture_delta_rounds_the_elapsed_span_once_at_fractional_periods() {
+    let (_dir, mut s, c) = fixture();
+    begin(&mut s, &c);
+    let take = s.take.as_mut().unwrap();
+    take.status.sample_rate = 44100;
+    // 1 hour and 1 frame. Summing individually rounded frame periods
+    // would introduce tens of milliseconds of artificial drift.
+    c.borrow_mut().timing.span = Some((158_760_001, 3_600_000_022_680));
+    assert_eq!(take.timing()["capture_delta_ns"], 4);
+    c.borrow_mut().timing.span = Some((1, u64::MAX));
+    assert_eq!(take.timing()["capture_delta_ns"], Value::Null);
+}
+
+#[test]
+fn input_clock_keeps_fractional_anchors_and_reports_only_observed_timing() {
+    let (_dir, mut s, c) = fixture();
+    let mut request = start(&s);
+    let beat = 0.0001;
+    let punch = 1.0001;
+    request["beat"] = json!(beat);
+    request["count_in_beats"] = json!(1);
+    request["punch"] = json!({"start":punch,"end":4.});
+    let input = s.state.devices.input.as_mut().unwrap();
+    input.buffer_frames = Some(512);
+    input.requested_frames = Some(256);
+    input.callback_frames = Some(127);
+    input.timestamp_latency_ns = Some(123);
+    s.state.devices.output = s.state.devices.input.clone();
+    let take = command(&mut s, &c, request).unwrap();
+    let status = |s: &mut Session| command(s, &c, json!({"action":"status"})).unwrap();
+    s.poll_take();
+    assert_eq!(status(&mut s)["take"]["beat"], beat);
+    assert_eq!(
+        status(&mut s)["timing"]["input_timestamp_latency_ns"],
+        Value::Null
+    );
+    let lead = s.take.as_ref().unwrap().count_in.duration() as usize;
+    c.borrow_mut().pending = lead;
+    s.poll_take();
+    assert_eq!(status(&mut s)["take"]["beat"], beat);
+    let skip = s.project().unwrap().frame_at(punch, 1000.) as usize;
+    c.borrow_mut().pending = skip;
+    s.poll_take();
+    assert_eq!(status(&mut s)["take"]["beat"], punch);
+    c.borrow_mut().timing = CaptureTiming {
+        span: Some((501, 500_999_990)),
+        latency_ns: Some(2_000_000),
+    };
+    s.state.beat = 12.;
+    c.borrow_mut().pending = 37;
+    s.poll_take();
+    let report = status(&mut s);
+    assert_eq!(report["take"]["frames"], 37);
+    assert_eq!(report["timing"]["clock"], "input_frames");
+    assert_eq!(report["timing"]["input_timestamp_latency_ns"], 2_000_000);
+    assert_eq!(report["timing"]["capture_span_frames"], 501);
+    assert_eq!(report["timing"]["capture_delta_ns"], -10);
+    assert_eq!(report["timing"]["calibrated_round_trip_ns"], Value::Null);
+    assert_eq!(report["timing"]["applied_offset_frames"], 0);
+    let stop = json!({"action":"stop","revision":s.doc.revision,"take_id":take["take_id"]});
+    let saved = command(&mut s, &c, stop).unwrap();
+    assert_eq!(saved["timing"], report["timing"]);
+    assert_eq!(saved["frames"], 37);
+    assert_eq!(c.borrow().skipped, lead + skip);
+    let clips = &s.project().unwrap().tracks[0].clips;
+    let saved_start = clips.iter().find(|c| c.media.is_some()).unwrap().start;
+    assert!((saved_start - punch).abs() < 1e-10);
 }
 
 #[test]

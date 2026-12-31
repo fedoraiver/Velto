@@ -1,24 +1,17 @@
 //! The control thread is the sole consumer and file owner. The input callback
 //! only sees the second preallocated ring, independent of the monitor.
-use super::{Session, Writer};
-use crate::{audio::export_format::FileSpec, model::ExportFormat};
-use ringbuf::{
-    HeapCons,
-    traits::{Consumer, Observer},
+use super::{CaptureTiming, Session, Window, Writer};
+use crate::{
+    audio::{capture::RecordingInput, export_format::FileSpec},
+    model::ExportFormat,
 };
-use std::{
-    io::{self, BufWriter, Seek, Write},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering::Relaxed},
-    },
-};
+use ringbuf::traits::{Consumer, Observer};
+use std::io::{self, BufWriter, Seek, Write};
+use std::sync::atomic::Ordering::Relaxed;
 use tempfile::NamedTempFile;
 
 struct Wave {
-    input: HeapCons<[f32; 2]>,
-    drops: Arc<AtomicU64>,
-    initial: u64,
+    input: RecordingInput,
     output: BufWriter<NamedTempFile>,
     spec: FileSpec,
     rate: u32,
@@ -28,8 +21,12 @@ fn layout(frames: u64) -> io::Result<FileSpec> {
     FileSpec::new(ExportFormat::Wav, 32, frames).map_err(io::Error::other)
 }
 
-pub(super) fn open(session: &mut Session, rate: u32, limit: u64) -> io::Result<Box<dyn Writer>> {
-    let spec = layout(limit)?;
+pub(super) fn open(
+    session: &mut Session,
+    rate: u32,
+    window: Window,
+) -> io::Result<Box<dyn Writer>> {
+    let spec = layout(window.keep)?;
     let capture = session
         .capture
         .as_mut()
@@ -39,12 +36,9 @@ pub(super) fn open(session: &mut Session, rate: u32, limit: u64) -> io::Result<B
     spec.header(&mut output, rate)?;
     output.flush()?;
     let feed = &mut capture.feeds[1];
-    let initial = feed.drops.load(Relaxed);
-    let input = feed.subscribe((rate as usize).max(131072));
+    let input = feed.record((rate as usize).max(131072), window.skip + window.keep);
     Ok(Box::new(Wave {
         input,
-        drops: feed.drops.clone(),
-        initial,
         output,
         spec,
         rate,
@@ -52,20 +46,24 @@ pub(super) fn open(session: &mut Session, rate: u32, limit: u64) -> io::Result<B
 }
 
 impl Writer for Wave {
+    fn timing(&mut self) -> CaptureTiming {
+        *self.input.timing.read()
+    }
+
     fn pending(&self) -> usize {
-        self.input.occupied_len()
+        self.input.frames.occupied_len()
     }
 
     fn dropped(&self) -> u64 {
-        self.drops.load(Relaxed).wrapping_sub(self.initial)
+        self.input.drops.load(Relaxed)
     }
 
     fn consume(&mut self, skip: usize, mut keep: usize) -> io::Result<()> {
-        self.input.skip(skip);
+        self.input.frames.skip(skip);
         let mut block = [[0.; 2]; 1024];
         while keep != 0 {
             let count = keep.min(block.len());
-            if self.input.pop_slice(&mut block[..count]) != count {
+            if self.input.frames.pop_slice(&mut block[..count]) != count {
                 return Err(io::Error::other("The input queue ended unexpectedly."));
             }
             self.spec.write_block(&mut self.output, &block[..count])?;
