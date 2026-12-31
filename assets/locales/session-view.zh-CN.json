@@ -1,0 +1,14 @@
+{
+  "Session View": "片段矩阵",
+  "Session View direction": "片段矩阵方向",
+  "Direction": "方向",
+  "Fixed direction": "固定方向",
+  "Fix rows": "固定一行一轨",
+  "Fix columns": "固定一列一轨",
+  "One track per row": "一行一轨",
+  "One track per column": "一列一轨",
+  "Side by side, aligned heights": "左右并排且上下边缘对齐",
+  "Stacked, aligned widths": "上下排列且左右边缘对齐",
+  "Other layouts": "其他布局",
+  "No tracks to display": "暂无可显示的轨道"
+}

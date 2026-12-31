@@ -249,6 +249,40 @@ fn studio() -> Dock {
 }
 
 #[test]
+fn session_view_orientation_changes_on_release_and_survives_cancel() {
+    use velto_protocol::session_view::Placement::{SideBySide, Stacked};
+
+    let placement = |dock: &Dock| dock.interaction.session_placement(&dock.ctx, &dock.jobs);
+    for animate in [true, false] {
+        let mut dock = studio();
+        dock.theme.base.interface_animations = animate;
+        dock.workspace.disabled.retain(|&p| p != SessionView);
+        dock.workspace
+            .apply(Op::Move(SessionView, Some(Arrangement), Side::Right));
+        dock.settle();
+        assert_eq!(placement(&dock), Some(SideBySide));
+        let original = dock.workspace.clone();
+        let target = dock.body(Arrangement).center_bottom() - vec2(0., 8.);
+        dock.start_drag(SessionView, target);
+        dock.assert_preview(&original, 0);
+        assert_eq!(placement(&dock), None);
+        dock.button(target, PointerButton::Primary, false);
+        assert_eq!(placement(&dock), Some(Stacked));
+        dock.settle();
+        let committed = dock.workspace.clone();
+        let target = dock.body(Arrangement).left_center() + vec2(8., 0.);
+        dock.start_drag(SessionView, target);
+        assert_eq!(placement(&dock), None);
+        dock.focused = false;
+        dock.frame(vec![Event::WindowFocused(false)]);
+        dock.focused = true;
+        dock.release(target);
+        dock.assert_preview(&committed, 1);
+        assert_eq!(placement(&dock), Some(Stacked));
+    }
+}
+
+#[test]
 fn dock_reuses_tab_storage_but_refreshes_hit_rectangles() {
     let mut dock = studio();
     let storage = |dock: &Dock| {
