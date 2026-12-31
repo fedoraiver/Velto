@@ -11,6 +11,36 @@ use std::collections::VecDeque;
 
 #[cfg(test)]
 mod input_tests;
+#[cfg(test)]
+mod route_pdc;
+
+// Keep the dry path in step even when a worker cannot take the next fragment.
+// A successful exchange overwrites only the frames it actually returned.
+fn prepare_fallback(instrument: bool, latency: &mut Delay, main: &mut [Stereo]) {
+    if instrument {
+        main.fill([0.; 2]);
+    } else {
+        latency.apply(main);
+    }
+}
+
+fn prepare_fragment<'a>(
+    instrument: bool,
+    latency: &mut Delay,
+    remaining: &'a mut [Stereo],
+    input: &mut Bus,
+    frames: usize,
+) -> Option<&'a mut [Stereo]> {
+    if frames == 0 {
+        // The packet could not be prepared. No later fragment will run.
+        prepare_fallback(instrument, latency, remaining);
+        return None;
+    }
+    let part = &mut remaining[..frames];
+    input[..frames].copy_from_slice(part);
+    prepare_fallback(instrument, latency, part);
+    Some(part)
+}
 
 pub(super) struct Clock {
     project: Project,
@@ -123,18 +153,15 @@ impl Clock {
         returns: &mut [Bus],
         latency: &mut Delay,
     ) {
+        let instrument = worker.instrument;
         if !worker.matches_buses(keys.len(), returns.len()) {
             worker.fail();
-            if worker.instrument {
-                main.fill([0.; 2]);
-            } else {
-                latency.apply(main);
-            }
+            prepare_fallback(instrument, latency, main);
             return;
         }
         let mut offset = 0;
         let mut events = notes.iter().peekable();
-        let note_delay = if worker.instrument { arrival } else { 0 };
+        let note_delay = if instrument { arrival } else { 0 };
         while offset < main.len() {
             let (packet, schedule) = worker.begin();
             let frames = self.fragment(
@@ -145,14 +172,17 @@ impl Clock {
                 offset,
                 main.len() - offset,
             );
-            if frames == 0 {
-                worker.fail();
-                if worker.instrument {
-                    main[offset..].fill([0.; 2]);
-                }
-                return;
-            }
             let block = &mut packet.block;
+            let Some(part) = prepare_fragment(
+                instrument,
+                latency,
+                &mut main[offset..],
+                &mut block.samples,
+                frames,
+            ) else {
+                worker.fail();
+                return;
+            };
             let end = offset + frames;
             let mut ons = NoteOns::default();
             while let Some(event) = events.next_if(|e| (e.offset as usize) < end) {
@@ -160,16 +190,9 @@ impl Clock {
                     self.event(clock, offset, note_delay, *event, &mut ons);
                 block.count += 1;
             }
-            let part = &mut main[offset..end];
-            block.samples[..frames].copy_from_slice(part);
             for (input, key) in packet.aux.iter_mut().zip(keys) {
                 input[..frames].copy_from_slice(&key[offset..end]);
                 input[frames..].fill([0.; 2]);
-            }
-            if worker.instrument {
-                part.fill([0.; 2])
-            } else {
-                latency.apply(part)
             }
             worker.exchange(part, returns, offset, ons);
             offset = end;

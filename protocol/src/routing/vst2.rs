@@ -88,6 +88,78 @@ fn vst2_sidechains_and_outputs_share_the_insert_clock() {
 }
 
 #[test]
+fn route_pdc_realigns_parallel_sends_and_mixed_keys_when_latency_changes() {
+    let mut p = project();
+    p.tracks[2].inserts.push(Insert {
+        id: "comp".into(),
+        latency_frames: 5,
+        device: None,
+    });
+    // Two outputs leave the same slot. One also feeds the return's key
+    // alongside the full strip and a shorter branch from the original input.
+    for (track, id, tap, target) in [
+        (1, "other", "slot:3", "bus"),
+        (1, "aux_key", "slot:16", "bus:comp"),
+        (1, "strip_key", "post", "bus:comp"),
+        (3, "early", "pre", "bus"),
+        (3, "early_key", "post", "bus:comp"),
+    ] {
+        p.tracks[track].sends.push(SendRoute {
+            id: id.into(),
+            tap: Tap::parse(tap).unwrap(),
+            target: target.into(),
+            gain_db: 0.,
+        });
+    }
+    // Switch which side of the first join arrives last, then remove all
+    // latency after that join except the return's own processor.
+    for (key, rack, later, join, tap, strip, master) in [
+        (13, 7, 11, 13, 20, 31, 36),
+        (2, 37, 9, 3, 40, 49, 54),
+        (3, 0, 0, 3, 3, 3, 8),
+    ] {
+        p.tracks[0].inserts[0].latency_frames = key;
+        p.tracks[1].inserts[0].latency_frames = rack;
+        p.tracks[1].inserts[1].latency_frames = later;
+        let route = p.routing().unwrap();
+        let slot = &route.timing[1].inserts[0];
+        assert_eq!(slot.output_buses, [3, 16]);
+        assert_eq!((slot.arrival, slot.main_delay), (join, join - 3));
+        assert_eq!(route.timing[1].output_latency, strip);
+        let bus = &route.timing[2];
+        assert_eq!(bus.source_delay, tap);
+        assert_eq!(bus.inserts[0].arrival, strip);
+        assert_eq!(bus.inserts[0].main_delay, later);
+        assert_eq!(route.latency_frames, master);
+        let delays = |i: usize| {
+            route.edges[i]
+                .iter()
+                .map(|edge| edge.delay_frames)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(delays(0), [master - key, join - key]);
+        assert_eq!(delays(1), [5, 0, 0, later, 0]);
+        assert_eq!(delays(2), [0]);
+        assert_eq!(delays(3), [0, tap - 3, strip - 3]);
+    }
+}
+
+#[test]
+fn route_pdc_rejects_send_feedback_through_an_auxiliary_return_even_when_muted() {
+    let mut p = project();
+    p.tracks[2].mute = true;
+    for target in ["key", "key:lookahead", "keys:slot:7"] {
+        p.tracks[2].sends = vec![SendRoute {
+            id: "feedback".into(),
+            tap: Tap::Post,
+            target: target.into(),
+            gain_db: 0.,
+        }];
+        assert!(p.routing().unwrap_err().1.contains("cycle"), "{target}");
+    }
+}
+
+#[test]
 fn sparse_buses_follow_connections_across_formats() {
     use crate::plugins::{PluginDevice, PluginFormat};
 
