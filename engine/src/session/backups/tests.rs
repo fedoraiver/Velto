@@ -81,6 +81,25 @@ fn history(
 }
 
 #[test]
+fn background_pressure_defers_the_backup_interval_and_rechecks_eligibility() {
+    let (_dir, mut s) = fixture();
+    configure(&mut s, true, 5).unwrap();
+    let _export = s.background.try_start(Work::Export, &mut None).unwrap();
+    let _discovery = s.background.try_start(Work::Discovery, &mut None).unwrap();
+    let now = Instant::now();
+    for _ in 0..32 {
+        s.poll_backups(now);
+        assert!(s.backups.busy() && s.backups.worker.is_none());
+        assert!(s.backups.last.is_none());
+    }
+    configure(&mut s, false, 5).unwrap();
+    s.poll_backups(now);
+    assert!(!s.backups.busy());
+    assert!(s.backups.last.is_none() && s.backups.error.is_none());
+    assert!(!s.backup_root().exists());
+}
+
+#[test]
 fn recovery_rejects_live_and_retained_media_without_snapshot_bytes() {
     let (dir, mut s) = fixture();
     let original = dir.path().join("take.dat");

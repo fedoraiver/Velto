@@ -391,6 +391,37 @@ fn three_files_align_and_only_the_failure_retries_on_the_original_snapshot() {
 }
 
 #[test]
+fn background_pressure_preserves_queued_priority_summary_and_cancellation() {
+    let (_dir, mut s) = fixture();
+    let _backup = s.background.try_start(Work::Backup, &mut None).unwrap();
+    let _discovery = s.background.try_start(Work::Discovery, &mut None).unwrap();
+    let revision = s.doc.revision;
+    submit(&mut s, json!([{"path":"a.wav"},{"path":"b.wav"}])).unwrap();
+    let high = serde_json::from_value(json!({
+        "op":"queue_exports", "revision":revision, "priority":5,
+        "outputs":[{"path":"first.wav"}]
+    }))
+    .unwrap();
+    s.run_command(high, "client").unwrap();
+    assert!(s.state.exports.iter().all(|job| job.state == Queued));
+    for index in [2, 0, 1] {
+        s.poll_exports();
+        assert!(s.export.active.is_none() && s.export.waiting.is_some());
+        let job = &s.state.exports[index];
+        let status = s.state.export.as_ref().unwrap();
+        assert_eq!(status.path, job.path);
+        assert!(!status.done);
+        s.cancel_export(job.id).unwrap();
+    }
+    assert!(s.export.waiting.is_none());
+    assert!(s.state.exports.iter().all(|job| job.state == Cancelled));
+    let status = s.state.export.as_ref().unwrap();
+    assert!(status.done && status.error.is_some());
+    assert_eq!(s.doc.revision, revision);
+    assert!(s.undo.is_empty());
+}
+
+#[test]
 fn cancellation_and_priority_work_across_batches_without_preemption() {
     let (_dir, mut s) = fixture();
     submit(

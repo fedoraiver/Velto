@@ -193,6 +193,7 @@ pub(crate) enum Requester<'a> {
 
 #[derive(Default)]
 pub(crate) struct Manager {
+    background: crate::background::Scheduler,
     roots: Vec<Root>,
     catalog: PluginCatalog,
     default_folders_approved: bool,
@@ -209,6 +210,13 @@ struct ActiveScan {
 }
 
 impl Manager {
+    pub(crate) fn with_background(background: crate::background::Scheduler) -> Self {
+        Self {
+            background,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn busy(&self) -> bool {
         self.job.is_some()
     }
@@ -456,7 +464,11 @@ impl Manager {
                 "Only the initiating connection can cancel a plug-in scan.".into(),
             ));
         }
-        Ok(json!({"cancelled":active.id == id && active.cancel.request()}))
+        let cancelled = active.id == id && active.cancel.request();
+        if cancelled {
+            self.background.discovery_cancelled();
+        }
+        Ok(json!({"cancelled":cancelled}))
     }
 
     fn needs_confirmation(
@@ -531,6 +543,7 @@ impl Manager {
             id: format!("{:032x}", rand::random::<u128>()),
             cancel: cancel.clone(),
         });
+        let background = self.background.clone();
         self.job = Some(
             thread::Builder::new()
                 .name("plugin-discovery".into())
@@ -543,7 +556,12 @@ impl Manager {
                     }
                     if consent && !confirm(lang, selected) {
                         catalog.error = Some("Local permission was not granted".into());
-                    } else if let Some((index, fingerprint)) = target {
+                        return (catalog, false);
+                    }
+                    let Some(_permit) = background.wait_for_discovery(|| cancel.requested()) else {
+                        return (catalog, false);
+                    };
+                    if let Some((index, fingerprint)) = target {
                         let remaining = 16_384usize.saturating_sub(
                             catalog
                                 .modules

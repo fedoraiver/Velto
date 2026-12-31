@@ -2,6 +2,7 @@
 //! revision at a time and never receives a live adapter or session handle.
 use super::*;
 use crate::{
+    background::{Ticket, Work},
     model::{BackupInfo, BackupSettings},
     plugin_state::{self, resources::Store},
 };
@@ -27,6 +28,7 @@ fn record_path(root: &Path, id: &str) -> PathBuf {
 
 #[derive(Default)]
 pub(super) struct Scheduler {
+    waiting: Option<Ticket>,
     worker: Option<JoinHandle<Outcome<()>>>,
     last: Option<(PathBuf, Instant)>,
     pub(super) error: Option<String>,
@@ -34,7 +36,7 @@ pub(super) struct Scheduler {
 
 impl Scheduler {
     pub(super) fn busy(&self) -> bool {
-        self.worker.is_some()
+        self.worker.is_some() || self.waiting.is_some()
     }
 }
 
@@ -358,6 +360,9 @@ impl Session {
                 .err()
                 .map(|(_, error)| format!("Automatic backup failed. {error}"));
         }
+        // Recheck eligibility on every poll. Any early return withdraws the
+        // ticket without advancing the interval or retaining a stale revision.
+        let mut waiting = self.backups.waiting.take();
         let Some(settings) = self.settings.backups().filter(|s| s.enabled) else {
             return;
         };
@@ -379,6 +384,10 @@ impl Session {
         {
             return;
         }
+        let Some(permit) = self.background.try_start(Work::Backup, &mut waiting) else {
+            self.backups.waiting = waiting;
+            return;
+        };
         let entry = Backup {
             info: BackupInfo {
                 id: format!("{:032x}", rand::random::<u128>()),
@@ -401,7 +410,7 @@ impl Session {
         self.backups.last = Some((origin.clone(), now));
         match thread::Builder::new()
             .name("project-backup".into())
-            .spawn(move || entry.save(&root, &origin, &text, settings))
+            .spawn(permit.guard(move || entry.save(&root, &origin, &text, settings)))
         {
             Ok(worker) => {
                 self.backups.worker = Some(worker);

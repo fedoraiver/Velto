@@ -6,6 +6,7 @@ use crate::{
     audio::export_format::FileSpec,
     audio::media::Snapshot,
     audio::wav::{self, Progress},
+    background::{Ticket, Work},
     model::{
         Consolidation, ExportFormat, ExportJob, ExportState::*, ExportStatus,
         MAX_EXPORT_JOBS as LIMIT, default_export_bit_depth,
@@ -37,6 +38,7 @@ pub(super) struct Queue {
     snapshots: HashMap<u64, Arc<str>>,
     media: HashMap<u64, Arc<Snapshot>>,
     hosted: HashMap<u64, Arc<Frozen>>,
+    waiting: Option<Ticket>,
     active: Option<Worker>,
     render: fn(&str, &ExportJob, &Progress, &Snapshot) -> wav::Output,
 }
@@ -48,6 +50,7 @@ impl Default for Queue {
             snapshots: HashMap::new(),
             media: HashMap::new(),
             hosted: HashMap::new(),
+            waiting: None,
             active: None,
             render: wav::write_file,
         }
@@ -387,6 +390,12 @@ impl Session {
             _ => return Err(invalid("Only queued or running exports can be cancelled.")),
         }
         let result = json!({"job":job});
+        if self.export.waiting.is_some() {
+            // The pending summary must follow the new head, or report the
+            // cancellation if this was the last output waiting for capacity.
+            self.state.export = Some(summary(job));
+            self.start_next_export();
+        }
         self.release_snapshots();
         Ok(result)
     }
@@ -451,6 +460,16 @@ impl Session {
             .filter(|j| j.state == Queued)
             .min_by_key(|j| Reverse(j.priority))
         else {
+            self.export.waiting = None;
+            return;
+        };
+        // Reserve a turn for the queue, not a specific output. Later batches
+        // and retries still participate in the original stable priority order.
+        let Some(permit) = self
+            .background
+            .try_start(Work::Export, &mut self.export.waiting)
+        else {
+            self.state.export = Some(summary(job));
             return;
         };
         let source = self.export.snapshots[&job.revision].clone();
@@ -468,10 +487,10 @@ impl Session {
         let plan = job.clone();
         match Builder::new()
             .name("velto-export".into())
-            .spawn(move || match frozen {
+            .spawn(permit.guard(move || match frozen {
                 Some(frozen) => wav::write_hosted(&source, &plan, &control, &media, Some(&frozen)),
                 None => render(&source, &plan, &control, &media),
-            }) {
+            })) {
             Ok(handle) => {
                 self.export.active = Some(Worker {
                     id: job.id,
@@ -492,6 +511,9 @@ impl Session {
     }
 
     pub(super) fn poll_exports(&mut self) {
+        if self.export.waiting.as_ref().is_some_and(|t| !t.ready()) {
+            return;
+        }
         if let Some(worker) = &self.export.active {
             let index = self
                 .state
