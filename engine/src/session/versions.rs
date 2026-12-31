@@ -179,19 +179,8 @@ impl Session {
         Ok(self.version_directory()?.join(format!("{scope:x}.git")))
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn version_directory(&self) -> Outcome<PathBuf> {
-        // Direct saves need a local Git repository, independent of the
-        // protected Actor draft store used by managed sessions.
-        #[cfg(target_os = "macos")]
-        if self.managed.is_none() {
-            #[cfg(test)]
-            let home = draft_store::local_root()?;
-            #[cfg(not(test))]
-            let home = std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .ok_or_else(|| invalid("Missing home directory for local project history."))?;
-            return macos::directory(&home).map_err(io_error);
-        }
         let mut root = draft_store::local_root()?;
         for component in ["Velto", "Versions"] {
             root.push(component);

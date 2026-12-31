@@ -3243,6 +3243,9 @@ dependencies = [
 name = "velto-local"
 version = "0.1.0"
 dependencies = [
+ "core-foundation 0.10.1",
+ "libc",
+ "rustix 1.1.7",
  "sha2",
  "tempfile",
  "windows-sys 0.61.2",
