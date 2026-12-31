@@ -623,6 +623,7 @@ impl Canvas {
                 crate::widgets::context_menu(&t.response).show(|ui| {
                     match target {
                         Hit::Clip(track,clip,_) => {
+                            crate::ara::clip_menu(ui, doc, clip, zh);
                             if menu_item(ui,zh,"Duplicate clip", hints.action(Action::Duplicate)) {
                                 result = Some(clip_request(doc.revision,"duplicate",track,clip));
                             }

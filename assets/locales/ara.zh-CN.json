@@ -1,0 +1,22 @@
+{
+  "ARA editor…": "ARA 编辑器…",
+  "Use a valid project and a forward clip without stretch, pitch edits or warp.": "请使用有效工程中的正向片段，并移除拉伸、音高编辑和时间扭曲。",
+  "The ARA editor changed. Check the clip and try again.": "ARA 编辑器已变更，请检查片段后重试。",
+  "The ARA editor request failed.": "ARA 编辑器请求失败。",
+  "Opening ARA editor…": "正在打开 ARA 编辑器…",
+  "Closing ARA editor…": "正在关闭 ARA 编辑器…",
+  "Focus editor": "聚焦编辑器",
+  "Open ARA editor": "打开 ARA 编辑器",
+  "Enable the clip and wait for the editor.": "请启用片段的 ARA 功能，并等待编辑器就绪。",
+  "Save ARA edits": "保存 ARA 编辑",
+  "Save the editor document in this project.": "将编辑器文档保存在当前工程中。",
+  "ARA edits saved to the project.": "ARA 编辑已保存到工程。",
+  "Enable ARA": "启用 ARA",
+  "Remove ARA…": "移除 ARA…",
+  "Remove the ARA binding and its saved edits from this clip?": "要移除此片段的 ARA 绑定和已保存的编辑吗？",
+  "Choose a trusted plug-in to open this clip. ARA support is checked on startup.": "请选择受信任的插件打开此片段。启动插件时会核实其是否支持 ARA。",
+  "No candidates. Check the VST3 catalog in Plug-ins settings.": "没有候选插件。请在“插件”设置中检查 VST3 目录。",
+  "Filter plug-ins": "筛选插件",
+  "ARA unverified": "ARA 支持待核实",
+  "No matching plug-ins.": "没有匹配的插件。"
+}

@@ -1,5 +1,6 @@
 //! Window state belongs to this desktop. A saved layout cannot start a host,
 //! open an editor or restore permission to a previous worker generation.
+mod ara;
 pub(crate) mod controls;
 pub(crate) mod frame;
 pub(crate) mod geometry;
@@ -83,6 +84,7 @@ struct Request {
 
 #[derive(Default)]
 struct View {
+    ara: Option<Box<ara::Panel>>,
     #[cfg(all(windows, target_arch = "x86_64"))]
     texture: texture::Client,
     generation: u64,
@@ -105,6 +107,47 @@ struct View {
 }
 
 impl View {
+    fn native_body(
+        &mut self,
+        ui: &mut Ui,
+        geometry: &mut geometry::Geometry,
+        id: &str,
+        scale: f32,
+        row: &Value,
+        zh: bool,
+    ) -> Option<frame::NativeFit> {
+        if self.mode != Mode::Native || !self.open {
+            return None;
+        }
+        let Some(metrics) = native::metrics(row) else {
+            ui.spinner();
+            return None;
+        };
+        if let Some(hint) = native::hint(Some(metrics), scale) {
+            ui.weak(tr(zh, hint));
+        }
+        let fit = frame::NativeFit::measure(ui, metrics, scale);
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let fit = fit.with_texture(
+            self.texture
+                .presented([metrics.width, metrics.height], scale),
+            self.texture.image_size(),
+        );
+        if ui.is_enabled() && ui.is_visible() {
+            native::show(ui, geometry, id, scale, fit, |_ui, _rect, _response| {
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                if fit.previewing() {
+                    self.texture
+                        .preview(_ui, _rect, [metrics.width, metrics.height]);
+                } else {
+                    self.texture
+                        .paint(_ui, _rect, _response, [metrics.width, metrics.height]);
+                }
+            });
+        }
+        Some(fit)
+    }
+
     fn waiting_for_stream(&self) -> bool {
         if !self.open || self.mode != Mode::Native || self.dismissing() {
             return false;
@@ -213,12 +256,23 @@ impl View {
                 let cmd = match r.operation {
                     Operation::Detach => json!({"op":"place_plugin_editor","revision":revision,
                             "instance":id,"generation":self.generation,"surface":null}),
+                    Operation::Close | Operation::Focus if self.ara.is_some() => {
+                        let action = if r.operation == Operation::Close {
+                            "close"
+                        } else {
+                            "focus"
+                        };
+                        crate::ara::command(revision, id, action, None)
+                    }
                     Operation::Close | Operation::Focus => json!({"op":"control_plugin_editor",
                             "action":if r.operation == Operation::Close {"close"} else {"focus"},
                             "revision":revision,"instance":id,"generation":self.generation}),
                 };
                 match send(cmd) {
                     Ok(ticket) => {
+                        if self.ara.is_some() {
+                            self.last_placement = ticket;
+                        }
                         if r.operation != Operation::Focus {
                             self.forget_placement();
                         }
@@ -571,6 +625,15 @@ impl Wrapper {
         };
         let mut removed = Vec::new();
         for (id, v) in &mut self.views {
+            if let Some(panel) = &mut v.ara {
+                if !panel.reconcile(doc, id) {
+                    removed.push(id.clone());
+                }
+                if !v.open || v.mode != Mode::Native || v.dismissing() {
+                    self.frames.reset_native(id);
+                }
+                continue;
+            }
             let Some((track, _, _, device)) = project
                 .plugin_devices()
                 .find(|(_, _, _, d)| d.instance_id == *id)
@@ -644,7 +707,9 @@ impl Wrapper {
             {
                 if kind == Poll::Devices {
                     for view in self.views.values_mut() {
-                        if view.request.is_some_and(|r| r.phase == Phase::Confirming) {
+                        if view.ara.is_none()
+                            && view.request.is_some_and(|r| r.phase == Phase::Confirming)
+                        {
                             view.reject(reply["error"].as_str());
                         }
                     }
@@ -680,6 +745,9 @@ impl Wrapper {
                     manager.observe_wrapper_editors(reply);
                 }
                 self.views.retain(|id, v| {
+                    if v.ara.is_some() {
+                        return true;
+                    }
                     if kind == Poll::Devices {
                         v.controls.devices(result);
                     }
@@ -700,6 +768,14 @@ impl Wrapper {
         }
         for (id, view) in &mut self.views {
             if let Some(r) = view.request.filter(|r| r.phase == Phase::Sent(ticket)) {
+                if view.ara.is_some() && r.operation != Operation::Detach {
+                    if view.complete_ara(id, r, ticket, reply, doc) {
+                        self.frames.close(id);
+                        let id = id.clone();
+                        self.views.remove(&id);
+                    }
+                    return;
+                }
                 if r.operation != Operation::Detach {
                     manager.receive("control_plugin_editor", reply);
                 }
@@ -737,7 +813,11 @@ impl Wrapper {
         // placement. A changed client cannot publish into the old-size stream.
         // Fetch its metrics promptly without rebuilding the preset catalog.
         let regular = self.next.is_none_or(|t| now >= t);
-        if self.views.values().any(View::waiting_for_stream) {
+        if self
+            .views
+            .values()
+            .any(|v| v.ara.is_none() && v.waiting_for_stream())
+        {
             let (since, due) = *self.handoff.get_or_insert((now, now));
             let elapsed = now.saturating_duration_since(since);
             if elapsed < HANDOFF_PRIORITY || (!regular && elapsed < Duration::from_secs(3)) {
@@ -806,7 +886,9 @@ impl Wrapper {
             }
         }
         let now = Instant::now();
-        if let Some(kind) = self.poll_due(now) {
+        if self.views.values().any(|v| v.ara.is_none())
+            && let Some(kind) = self.poll_due(now)
+        {
             self.serial += 1;
             if remote.wrapper(self.serial, json!({"op":kind.op()})).is_ok() {
                 self.sent_poll(now, revision, kind);
@@ -817,6 +899,9 @@ impl Wrapper {
 
 impl Studio {
     pub(crate) fn apply_wrapper_action(&mut self, action: Action, instance: &str, generation: u64) {
+        if instance.contains(':') {
+            return;
+        }
         let Some(doc) = self.doc.as_deref().filter(|d| d.error.is_none()) else {
             return;
         };
@@ -869,6 +954,15 @@ impl Studio {
     }
 
     pub(crate) fn wrapper_reply(&mut self, ticket: u64, reply: &Value) {
+        if self.ara.sent.as_ref().is_some_and(|(t, _)| *t == ticket) {
+            self.grid_history.response(reply["ok"] == true);
+        }
+        if self
+            .wrapper
+            .receive_ara(&mut self.ara, ticket, reply, self.doc.as_deref())
+        {
+            return;
+        }
         self.wrapper.receive(
             ticket,
             reply,
@@ -879,6 +973,13 @@ impl Studio {
     pub(crate) fn wrapper_poll(&mut self, ctx: &Context, remote: &Remote) {
         if let Some(doc) = self.doc.as_ref() {
             self.wrapper.flush(ctx, doc.revision, remote);
+            if !ctx.will_discard() {
+                let awaiting_reply = self.ara.sent.is_some();
+                self.wrapper.flush_ara(&mut self.ara, doc, remote);
+                if !awaiting_reply && self.ara.sent.is_some() {
+                    self.grid_history.sent();
+                }
+            }
         }
     }
 
@@ -912,7 +1013,9 @@ impl Studio {
                 .into_iter()
                 .flatten()
                 .any(|placement| placement.surface.is_none());
-        if view.open && (source == crate::floating::Source::Workspace || external) {
+        if (view.open && (source == crate::floating::Source::Workspace || external))
+            || (view.ara.is_some() && source == crate::floating::Source::Workspace)
+        {
             self.fail(tr(
                 self.settings.zh,
                 "Use the plug-in window's own close button.",
@@ -924,7 +1027,17 @@ impl Studio {
     }
 
     fn dismiss_wrapper(&mut self, id: &str, doc: &Document) {
-        self.plugin_launches.cancel_editor(id);
+        if self.wrapper.views.get(id).is_some_and(|v| v.ara.is_some()) {
+            if self.wrapper.cancel_opening(id) {
+                return;
+            }
+            if self.ara.changing(id) {
+                self.wrapper.frames.open(id, &self.wrapper.views[id].title);
+                return;
+            }
+        } else {
+            self.plugin_launches.cancel_editor(id);
+        }
         let operation = if doc.error.is_none() {
             Operation::Close
         } else {
@@ -940,6 +1053,11 @@ impl Studio {
         doc: &Document,
     ) -> Option<Value> {
         self.show_plugin_loading(ui, *work, doc);
+        if let Some(uid) = crate::ara::take_target(ui.ctx(), doc)
+            && self.offline.is_none()
+        {
+            self.wrapper.raise_ara(&mut self.ara, doc, &uid);
+        }
         let wrapper = &mut self.wrapper;
         wrapper.geometry.begin();
         if wrapper.views.is_empty() {
@@ -968,7 +1086,9 @@ impl Studio {
                     ui.spinner();
                     return None;
                 }
-                if let Some(error) = &view.request_error {
+                if view.ara.is_none()
+                    && let Some(error) = &view.request_error
+                {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
                         tr(zh, crate::plugin_launch::EDITOR_FAILED),
@@ -977,6 +1097,14 @@ impl Studio {
                 }
                 if self.offline.is_some() || doc.error.is_some() {
                     ui.disable()
+                }
+                if view.ara.is_some() {
+                    view.ara_controls(ui, &mut self.ara, doc, id, zh);
+                    let row = self.ara.current(doc)?.row(id);
+                    if row["generation"] != view.generation {
+                        return None;
+                    }
+                    return view.native_body(ui, &mut wrapper.geometry, id, scale, row, zh);
                 }
                 let (group, row) = manager.wrapper_host(doc.revision, id).unwrap_or_else(|| {
                     (
@@ -1026,47 +1154,7 @@ impl Studio {
                     }
                     None => {}
                 }
-                if view.mode != Mode::Native || !view.open {
-                    return None;
-                }
-                let Some(metrics) = native::metrics(row) else {
-                    ui.spinner();
-                    return None;
-                };
-                if let Some(hint) = native::hint(Some(metrics), scale) {
-                    ui.weak(tr(zh, hint));
-                }
-                let fit = frame::NativeFit::measure(ui, metrics, scale);
-                #[cfg(all(windows, target_arch = "x86_64"))]
-                let fit = fit.with_texture(
-                    view.texture
-                        .presented([metrics.width, metrics.height], scale),
-                    view.texture.image_size(),
-                );
-                if ui.is_enabled() && ui.is_visible() {
-                    native::show(
-                        ui,
-                        &mut wrapper.geometry,
-                        id,
-                        scale,
-                        fit,
-                        |_ui, _rect, _response| {
-                            #[cfg(all(windows, target_arch = "x86_64"))]
-                            if fit.previewing() {
-                                view.texture
-                                    .preview(_ui, _rect, [metrics.width, metrics.height]);
-                            } else {
-                                view.texture.paint(
-                                    _ui,
-                                    _rect,
-                                    _response,
-                                    [metrics.width, metrics.height],
-                                );
-                            }
-                        },
-                    );
-                }
-                Some(fit)
+                view.native_body(ui, &mut wrapper.geometry, id, scale, row, zh)
             },
         );
         manager.parameters = parameters;

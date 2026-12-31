@@ -5,6 +5,35 @@ use PointerButton::{Primary, Secondary};
 mod popup_retarget;
 mod ruler;
 
+#[test]
+fn ara_menu_targets_the_hit_media_uid_without_selecting_or_starting_a_device() {
+    for detached in [false, true] {
+        let mut h = editor(false, detached);
+        let point = h.point(4.5, 53.);
+        assert!(h.click(point, Secondary, Modifiers::NONE).is_none());
+        h.frame(vec![]);
+        assert!(h.menu_open && !h.labels.iter().any(|(s, _)| s == "ARA editor…"));
+
+        let mut h = editor(false, detached);
+        (h.doc, h.status) = crate::media::tests::document();
+        h.status.clip = Some("right".into());
+        h.frame(vec![]);
+        let point = h.point(4.5, 53.);
+        assert!(h.click(point, Secondary, Modifiers::NONE).is_none());
+        for _ in 0..2 {
+            assert!(h.frame(vec![]).is_none());
+        }
+        let pos = h.labels.iter().find(|(s, _)| s == "ARA editor…").unwrap().1;
+        h.frame(vec![Event::PointerMoved(pos)]);
+        assert!(h.click(pos, Primary, Modifiers::NONE).is_none());
+        assert_eq!(
+            crate::ara::take_target(&h.ctx, &h.doc).as_deref(),
+            Some("original:take")
+        );
+        assert_eq!(h.status.clip.as_deref(), Some("right"));
+    }
+}
+
 fn editor(piano: bool, detached: bool) -> Harness {
     let mut h = Harness::in_window(piano, detached);
     h.desktop.mouse_bindings = serde_json::from_value(json!([
