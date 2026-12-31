@@ -785,7 +785,7 @@ impl Studio {
                     {
                         self.collection.open.clear_grants();
                     }
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     if ui.button(t("Browse")).clicked() {
                         let mut dialog = rfd::FileDialog::new().add_filter(
                             ext,

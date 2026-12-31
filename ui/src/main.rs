@@ -229,9 +229,12 @@ impl eframe::App for Application {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let s = &mut self.studio;
         s.receive(ui.ctx(), &self.remote);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if self.editor_bindings.is_some() {
+            #[cfg(windows)]
             s.publish_project_window(_frame);
+            #[cfg(target_os = "macos")]
+            s.publish_project_window(ui.ctx());
         }
         if s.applied != Some(s.desktop.theme.base) {
             s.desktop.theme.apply(ui.ctx());
