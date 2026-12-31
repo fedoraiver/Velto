@@ -194,6 +194,32 @@ fn socket_root() -> io::Result<PathBuf> {
     Ok(root)
 }
 
+// Keep the lock file across restarts. Only a live kernel lock elects the server.
+fn elect(path: &Path) -> io::Result<File> {
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    user_data::verify_private(&file)?;
+    if !file.metadata()?.is_file() {
+        return Err(denied());
+    }
+    file.try_lock().map_err(|err| match err {
+        fs::TryLockError::WouldBlock => io::ErrorKind::AlreadyExists.into(),
+        fs::TryLockError::Error(e) => e,
+    })?;
+    let locked = file.metadata()?;
+    let named = path.symlink_metadata()?;
+    if locked.dev() != named.dev() || locked.ino() != named.ino() {
+        return Err(denied());
+    }
+    Ok(file)
+}
+
 #[derive(Clone, Copy)]
 pub enum Service {
     Manager,
@@ -210,25 +236,7 @@ impl Service {
 
     pub fn listen(self) -> io::Result<Listener> {
         let lock = match self {
-            Self::Manager => {
-                let file = File::options()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(false)
-                    .mode(0o600)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                    .open(directory()?.join("manager.lock"))?;
-                user_data::verify_private(&file)?;
-                if !file.metadata()?.is_file() {
-                    return Err(denied());
-                }
-                file.try_lock().map_err(|err| match err {
-                    fs::TryLockError::WouldBlock => io::ErrorKind::AlreadyExists.into(),
-                    fs::TryLockError::Error(e) => e,
-                })?;
-                Some(file)
-            }
+            Self::Manager => Some(elect(&directory()?.join("manager.lock"))?),
             Self::Desktop(pid) if pid == std::process::id() => None,
             Self::Desktop(_) => return Err(denied()),
         };
@@ -240,7 +248,13 @@ impl Service {
         // Accept may not yet have associated the server PID with the socket.
         // Wait for a fixed greeting before identifying it or writing any data.
         let mut channel = Channel(stream);
-        if channel.receive(Duration::from_secs(4))? != b"Velto" {
+        // A second Manager client may queue behind an engine launch. The
+        // calling protocol process still bounds the entire exchange.
+        let wait = match self {
+            Self::Manager => Duration::from_secs(25),
+            Self::Desktop(_) => Duration::from_secs(4),
+        };
+        if channel.receive(wait)? != b"Velto" {
             return Err(denied());
         }
         let pid = peer_pid(&channel.0)?;
@@ -425,6 +439,42 @@ mod tests {
         drop(server);
         assert!(bind().is_err());
         assert_eq!(fs::read(&path).unwrap(), b"preserve");
+    }
+
+    #[test]
+    fn manager_election_requires_an_exclusive_private_lock_and_releases_it_on_drop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("manager.lock");
+        let first = elect(&path).unwrap();
+        assert_eq!(
+            elect(&path).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        let ino = first.metadata().unwrap().ino();
+        drop(first);
+        let next = elect(&path).unwrap();
+        assert_eq!(next.metadata().unwrap().ino(), ino);
+        drop(next);
+        let alias = tmp.path().join("alias");
+        symlink(&path, &alias).unwrap();
+        assert!(elect(&alias).is_err());
+    }
+
+    #[test]
+    fn both_ends_of_an_accepted_channel_report_kernel_peer_identity() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("peer");
+        let listener = UnixListener::bind(&path).unwrap();
+        let client = UnixStream::connect(path).unwrap();
+        let (accepted, _) = listener.accept().unwrap();
+        assert_eq!(peer_pid(&accepted).unwrap(), std::process::id());
+        let mut server = Channel(accepted);
+        let mut client = Channel(client);
+        server.send(b"Velto", TIMEOUT).unwrap();
+        assert_eq!(client.receive(TIMEOUT).unwrap(), b"Velto");
+        assert_eq!(peer_pid(&client.0).unwrap(), std::process::id());
+        client.send(b"request", TIMEOUT).unwrap();
+        assert_eq!(server.receive(TIMEOUT).unwrap(), b"request");
     }
 
     #[test]
