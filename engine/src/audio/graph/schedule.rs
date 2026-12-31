@@ -270,7 +270,10 @@ impl Schedule {
         let eligible = |i: usize| offline || channels[i].inserts.is_empty();
         let mut stages = vec![Stage::partition(&sources, helpers, 2, |i| {
             let source = &channels[i].instrument;
-            eligible(i) && (!source.voices.is_empty() || !source.media.is_empty())
+            // A late preview can overlap the owner's retry of the same frames.
+            eligible(i)
+                && (!source.voices.is_empty() || !source.media.is_empty())
+                && (offline || source.media.replayable())
         })];
         for level in &dependencies.levels {
             // Plain gain/pan is cheap. Avoid waking a helper for a narrow
