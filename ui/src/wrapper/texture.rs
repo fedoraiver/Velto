@@ -491,4 +491,6 @@ fn virtual_key(key: Key) -> Option<u16> {
 }
 
 #[cfg(test)]
+mod lifetimes;
+#[cfg(test)]
 mod tests;
