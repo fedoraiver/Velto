@@ -100,6 +100,7 @@ pub(super) fn option<'a>(
     }
     let edits = &mut region.edits;
     match key {
+        "ara" => edits.ara = Some(r.word("ARA binding")?.parse()?),
         "gain_db" => edits.gain_db = r.number("Clip gain in dB", -90., 12.)?,
         "fade_in_seconds" => edits.fade_in_seconds = r.number("Fade in seconds", 0., f64::MAX)?,
         "fade_out_seconds" => {

@@ -61,6 +61,9 @@ pub(super) fn row(project: &Project, id: &str, start: f64, region: &Region) -> S
         };
         write!(result, "{}:{}:{}:{curve}", p.id, p.seconds, p.gain_db).unwrap();
     }
+    if let Some(binding) = &e.ara {
+        write!(result, " ara {binding}").unwrap();
+    }
     for (key, value) in &e.extensions {
         write!(result, " {key} {value}").unwrap();
     }
@@ -103,9 +106,15 @@ pub(super) fn slice(
             region.edits.fade_out_seconds = 0.;
             region.edits.fade_out_shape = FadeShape::Linear;
         } else {
+            if let Some(binding) = &mut region.edits.ara {
+                super::ara::fork(binding);
+            }
             region.edits.fade_in_seconds = 0.;
             region.edits.fade_in_shape = FadeShape::Linear;
         }
+    }
+    if region.edits.ara.is_some() {
+        region.validate()?;
     }
     Ok(row(project, id, start, &region))
 }

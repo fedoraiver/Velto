@@ -85,6 +85,9 @@ impl Region {
 
     pub fn validate(&self) -> Result<(), String> {
         self.edits.validate()?;
+        if self.edits.ara.is_some() {
+            self.ara_frames()?;
+        }
         let end = (self.output_seconds(), self.duration_seconds);
         if !end.0.is_finite() || end.0 <= 0. {
             return Err("Expected a positive finite media duration.".into());

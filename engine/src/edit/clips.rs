@@ -42,12 +42,17 @@ fn clip_id(project: &Project, track: &Track) -> String {
 
 pub(super) fn without_uid(row: &str) -> String {
     let mut parts: Vec<_> = row.split_whitespace().collect();
-    if let Some(i) = (4..parts.len()).step_by(2).find(|&i| parts[i] == "uid") {
+    let mut copy = if let Some(i) = (4..parts.len()).step_by(2).find(|&i| parts[i] == "uid") {
         parts.drain(i..i + 2);
         parts.join(" ")
     } else {
         row.into()
+    };
+    // Whole-track duplication copies validated rows directly, outside clip().
+    if parts.first() == Some(&"media_clip") {
+        super::ara::fork_row(&mut copy);
     }
+    copy
 }
 
 pub(super) fn uid_suffix(clip: &Clip, track: &Track, id: &str) -> String {
@@ -368,7 +373,6 @@ pub fn clip(
     }
     let shift = i32::from(edit.transpose.unwrap_or(0));
     let original = code(text.lines[clip.line]);
-    let old = without_uid(original);
     let mut placement = if let Some(region) = &clip.media {
         let mut next = Region {
             edits: region.edits.clone(),
@@ -383,6 +387,9 @@ pub fn clip(
             )?
             .unwrap_or(region.duration_seconds),
         };
+        if duplicate && let Some(binding) = &mut next.edits.ara {
+            super::ara::fork(binding);
+        }
         regions::apply(project, start, media_source.unwrap(), &edit, &mut next)?;
         if !duplicate && !moved && start == clip.start && next == *region {
             return Ok(text.finish(Some((track.id.clone(), Some(id)))));
@@ -400,9 +407,10 @@ pub fn clip(
         let pattern = text.revise_pattern(project, clip, length, &notes, duplicate)?;
         format!("clip {id} {} {pattern}", project_position(project, start))
     } else if start == clip.start && id == clip.id {
-        old.to_owned()
+        without_uid(original)
     } else {
         // Keep the original pattern reference, repeat/transpose options and their spacing.
+        let old = without_uid(original);
         let mut parts = old.split_whitespace();
         let position = parts.nth(2).unwrap();
         let tail = &old[old.find(position).unwrap() + position.len()..];

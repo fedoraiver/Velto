@@ -4,9 +4,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod ara;
 mod parameters;
 mod peaks;
 mod warp;
+pub use ara::{AraBinding, AraPlayback};
 pub use parameters::ClipParameter;
 pub use peaks::{PeakPage, PeakQuery};
 pub use warp::WarpPoint;
@@ -74,6 +76,9 @@ pub struct RegionEdits {
     pub stretch_ratio: f64,
     pub warp: Vec<WarpPoint>,
     pub envelope: Vec<EnvelopePoint>,
+    /// The clip UID identifies playback. This binding owns its editable modification.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ara: Option<AraBinding>,
     /// Opaque, single-token project options for extensions.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub extensions: BTreeMap<String, String>,
@@ -92,6 +97,7 @@ impl Default for RegionEdits {
             stretch_ratio: 1.,
             warp: Vec::new(),
             envelope: Vec::new(),
+            ara: None,
             extensions: BTreeMap::new(),
         }
     }
@@ -99,6 +105,10 @@ impl Default for RegionEdits {
 
 impl RegionEdits {
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(ara) = &self.ara {
+            ara.validate()?;
+            self.validate_ara_mapping()?;
+        }
         if !(-48.0..=48.0).contains(&self.pitch_semitones) {
             return Err("Clip pitch must be between -48 and 48 semitones.".into());
         }
@@ -183,10 +193,17 @@ impl Region {
 
     /// Round the two absolute endpoints independently so neighboring cuts share one boundary.
     pub fn frame_range(&self, source: &Source) -> Option<std::ops::Range<u64>> {
-        let rate = f64::from(source.sample_rate?);
+        if self.source != source.id {
+            return None;
+        }
+        self.native_frames(source.sample_rate?, source.frames?)
+    }
+
+    fn native_frames(&self, sample_rate: u32, frames: u64) -> Option<std::ops::Range<u64>> {
+        let rate = f64::from(sample_rate);
         let first = (self.offset_seconds * rate).round() as u64;
         let end = ((self.offset_seconds + self.duration_seconds) * rate).round() as u64;
-        (self.source == source.id && first < end && end <= source.frames?).then_some(first..end)
+        (first < end && end <= frames).then_some(first..end)
     }
 
     pub fn within(&self, source: &Source) -> bool {
@@ -196,6 +213,17 @@ impl Region {
             && end.is_finite()
             && end > self.offset_seconds
             && (source.frames.is_none() || self.frame_range(source).is_some())
+            && self.edits.ara.as_ref().is_none_or(|ara| {
+                source
+                    .sample_rate
+                    .is_none_or(|rate| rate == ara.sample_rate)
+                    && source
+                        .frames
+                        .is_none_or(|frames| frames == ara.source_frames as u64)
+                    && source.duration_seconds.is_none_or(|seconds| {
+                        (seconds * f64::from(ara.sample_rate)).round() <= ara.source_frames as f64
+                    })
+            })
             && source
                 .duration_seconds
                 .is_none_or(|limit| end <= limit || BeatRange::same_beat(end, limit))

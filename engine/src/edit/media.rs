@@ -81,12 +81,17 @@ pub fn media(project: &Project, source: &str, e: MediaEdit) -> Result<Edit, Stri
                 format!("media {} {}{seconds}{}", e.id, quoted(&path), text.newline),
             );
         } else {
-            replace(
-                &mut text,
-                previous.ok_or("Unknown media ID.")?,
-                Some(&path),
-                bound,
-            );
+            let previous = previous.ok_or("Unknown media ID.")?;
+            if (path != previous.path || bound.is_some())
+                && project.tracks.iter().flat_map(|t| &t.clips).any(|clip| {
+                    clip.media
+                        .as_ref()
+                        .is_some_and(|region| region.source == e.id && region.edits.ara.is_some())
+                })
+            {
+                return Err("Remove ARA bindings before relinking their media source.".into());
+            }
+            replace(&mut text, previous, Some(&path), bound);
         }
     }
     Ok(text.finish(None))
