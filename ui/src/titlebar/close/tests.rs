@@ -478,3 +478,87 @@ fn leaving_shared_edits_never_discards_another_actor_work() {
         assert!(has(&w.frame(false, vec![]), Close));
     }
 }
+
+fn managed_close() -> Window {
+    let mut w = Window::default();
+    w.studio.window_frame = Mode::Client;
+    w.sync(7, false, "original");
+    w.studio.collection.package["managed"] = json!(true);
+    let out = w.frame(true, vec![]);
+    assert!(has(&out, CancelClose) && !has(&out, Close));
+    assert_eq!(w.requests.len(), 1);
+    assert_eq!(
+        w.requests[0].1,
+        json!({"op":"check_plugin_exit","revision":7})
+    );
+    w
+}
+
+#[test]
+fn plugin_exit_clean_check_or_other_client_allows_one_close_without_a_write() {
+    for others in [true, false] {
+        let mut w = managed_close();
+        let response =
+            json!({"ok":true,"result":{"revision":7,"other_clients":others,"blocker":null}});
+        w.studio
+            .receive_events([Event::DraftClose(w.requests[0].0 + 1, response.clone())]);
+        assert!(!has(&w.frame(true, vec![]), Close));
+        assert_eq!(w.requests.len(), 1);
+        w.reply(response);
+        assert!(has(&w.frame(false, vec![]), Close));
+        assert!(!has(&w.frame(true, vec![]), CancelClose));
+        assert_eq!(w.requests.len(), 1);
+    }
+}
+
+#[test]
+fn plugin_exit_unsafe_instance_stays_open_and_retry_is_read_only() {
+    let mut w = managed_close();
+    let reason = "fx: Plugin controller state changed.";
+    w.reply(json!({"ok":true,"result":{"revision":7,"other_clients":false,"blocker":reason}}));
+    assert!(!has(&w.frame(false, vec![]), Close));
+    w.frame(false, vec![]);
+    let out = w.frame(false, vec![]);
+    assert!(
+        out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text()==reason))
+    );
+    w.click("Check again");
+    assert_eq!(w.requests.len(), 2);
+    assert_eq!(w.requests[0].1, w.requests[1].1);
+    w.reply(json!({"ok":true,"result":{"revision":7,"other_clients":false,"blocker":reason}}));
+    w.frame(false, vec![]);
+    w.click("Stay open");
+    assert!(!pending(&w.ctx));
+    assert!(!has(&w.frame(false, vec![]), Close));
+    assert_eq!(w.requests.len(), 2);
+}
+
+#[test]
+fn plugin_exit_stale_or_missing_confirmation_cannot_approve_closing() {
+    for changed in [true, false] {
+        let mut w = managed_close();
+        w.reply(json!({"ok":true,"result":{"revision":7,"other_clients":false}}));
+        if changed {
+            w.edit(7, "unsent");
+        }
+        assert!(!has(&w.frame(false, vec![]), Close));
+        assert!(!has(&w.frame(false, vec![]), Close));
+    }
+}
+
+#[test]
+fn plugin_exit_after_keep_does_not_resubmit_the_draft() {
+    let mut w = Window::open(true, false);
+    w.studio.collection.package["managed"] = json!(true);
+    w.click("Keep my draft");
+    assert_eq!(w.requests[0].1["op"], "keep_draft");
+    w.reply(json!({"ok":true,"result":{"revision":7,"path":PATH,"draft":{"dirty":true}}}));
+    assert!(!has(&w.frame(false, vec![]), Close));
+    assert!(!has(&w.frame(false, vec![]), Close));
+    assert_eq!(w.requests[1].1["op"], "check_plugin_exit");
+    w.reply(json!({"ok":true,"result":{"revision":7,"other_clients":false,"blocker":null}}));
+    assert!(has(&w.frame(false, vec![]), Close));
+    assert_eq!(w.requests.len(), 2);
+}

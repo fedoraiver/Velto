@@ -22,7 +22,8 @@ impl Grant {
         use Command::*;
         match command {
             // Window preferences and action discovery are private to this desktop.
-            GetSettings {}
+            CheckPluginExit { .. }
+            | GetSettings {}
             | GetKeymaps(_)
             | SetKeymap(_)
             | ListActions { .. }

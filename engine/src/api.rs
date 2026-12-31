@@ -491,6 +491,10 @@ pub enum Command {
     )]
     ListPluginHosts {},
     #[schemars(
+        description = "Check whether running plug-ins can be released after this managed desktop closes. Only the verified desktop may ask. Returns revision, other_clients and a nullable blocker. With other clients no state is sampled. Does not save, stop or authorize anything. Last-client shutdown independently rechecks state."
+    )]
+    CheckPluginExit { revision: u64 },
+    #[schemars(
         description = "Start a Windows x64 VST3, VST2 or CLAP chain, restart a failed generation with its original devices and verified state, or stop a group. Only direct requests from the authenticated desktop can start or restart without local confirmation. Poll list_plugin_hosts until busy is false. Only save_state edits the project. VST2 and CLAP require explicit capture. Supply the current generation of a running instance with can_save_state to store its verified state in one undo step if changed. Local GUI and CLI requests only."
     )]
     ControlPluginHost {

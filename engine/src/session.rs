@@ -629,6 +629,7 @@ impl Session {
                     | Command::ScanPlugin { .. }
                     | Command::CancelPluginScan { .. }
                     | Command::ControlPluginHost { .. }
+                    | Command::CheckPluginExit { .. }
                     | Command::ControlPluginEditor { .. }
                     | Command::PlacePluginEditor { .. }
                     | Command::PackProject { .. }
@@ -1132,6 +1133,7 @@ impl Session {
                 parts,
             } => self.arrange(revision, |p, s| edit::parts::set(p, s, &instance, &parts))?,
             ListPluginHosts {} => return Ok(self.host_status()),
+            CheckPluginExit { revision } => return self.check_plugin_exit(revision),
             ControlPluginHost {
                 revision,
                 action,

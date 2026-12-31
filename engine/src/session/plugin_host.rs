@@ -267,41 +267,87 @@ impl Session {
         Ok(())
     }
 
-    /// Called only after the managed owner has ruled out users, unshelved
-    /// work and pending jobs. Never grant a state write on behalf of a departed
-    /// desktop. A failed check leaves normal host polling and recovery available.
+    // This is an advisory probe, never a release permit. In particular, a
+    // positive reply does not survive an intervening native controller edit.
+    pub(super) fn check_plugin_exit(&mut self, revision: u64) -> Outcome<Value> {
+        if !self.private_view()
+            || !self.trusted_desktop()
+            || self.connection.is_none()
+            || self.connection != self.desktop_connection
+        {
+            return Err(denied());
+        }
+        self.check(revision)?;
+        let other_clients = self.participants.len() != 0;
+        let blocker = if other_clients || !self.hosts.needs_idle_check() {
+            None
+        } else if self
+            .check_native_desktop(&Command::ListPluginHosts {})
+            .is_err()
+        {
+            Some("Plugin access is required to verify the running instances.".to_owned())
+        } else {
+            self.probe_last_client().err()
+        };
+        Ok(serde_json::json!({"revision":revision,"other_clients":other_clients,"blocker":blocker}))
+    }
+
+    fn probe_last_client(&mut self) -> Result<(), String> {
+        if let Some(reason) = self.last_client_blocker() {
+            return Err(reason.into());
+        }
+        self.verify_exit_source()?;
+        let project = self
+            .doc
+            .project
+            .as_ref()
+            .ok_or("Plugin project unavailable.")?;
+        self.hosts.verify_idle_references(
+            project,
+            &self.plugins.index,
+            &Store::beside(&self.path),
+        )?;
+        self.hosts.check_idle()
+    }
+
+    fn verify_exit_source(&self) -> Result<(), String> {
+        if self.doc.error.is_some()
+            || self.verify_source().is_err()
+            || self
+                .shared_workspace()
+                .is_some_and(|w| w.verify_original().is_err())
+        {
+            return Err(
+                "The project changed. Verify the project before releasing the plugins.".into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Only after the managed owner has ruled out clients and unshelved work.
+    /// Always recheck the current state, including failed groups without workers.
     pub(super) fn release_idle_hosts(&mut self) -> bool {
-        if self.hosts.busy()
+        if self.hosts.idle_release_busy()
             || self.editor_request_pending()
             || self.realtime_active()
             || self.audio.as_mut().is_some_and(|audio| audio.draining())
         {
             return false;
         }
+        if !self.hosts.needs_idle_check() {
+            return true;
+        }
+        if self.verify_exit_source().is_err() {
+            return false;
+        }
         if self.hosts.has_live_groups() {
-            if self.doc.error.is_some()
-                || self.doc.project.is_none()
-                || self.verify_source().is_err()
-                || self
-                    .shared_workspace()
-                    .is_some_and(|w| w.verify_original().is_err())
-            {
-                return false;
-            }
-            let store = Store::beside(&self.path);
-            if self
-                .plugins
-                .index
-                .values()
-                .any(|state| state.load(&store).is_err())
-            {
-                return false;
-            }
-            // Explicit realtime mode can retain an idle output stream. Detach
-            // it before checking workers so no callback can start another block.
             self.release_idle_output();
         }
-        self.hosts.release_idle()
+        let Some(project) = self.doc.project.as_ref() else {
+            return false;
+        };
+        self.hosts
+            .release_idle(project, &self.plugins.index, &Store::beside(&self.path))
     }
 
     pub(super) fn poll_hosts(&mut self) {

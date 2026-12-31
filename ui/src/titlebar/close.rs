@@ -16,11 +16,13 @@ enum Choice {
     Commit,
     Keep,
     Discard,
+    Probe,
 }
 
 impl Choice {
     fn request(self, revision: u64, dirty: bool, local: Option<(u64, &str)>) -> Option<Value> {
         Some(match (self, local) {
+            (Self::Probe, _) => json!({"op":"check_plugin_exit","revision":revision}),
             (Self::Apply, Some((base, source))) if base == revision => {
                 json!({"op":"apply","revision":base,"source":source})
             }
@@ -119,6 +121,8 @@ impl DraftClose {
 enum Decision {
     Asking,
     Send { choice: Choice, project: Id },
+    Probe { project: Id },
+    Warning { project: Id },
     Approved { project: Id, frame: u64 },
 }
 
@@ -128,6 +132,12 @@ fn prompt_id() -> Id {
 
 pub(super) fn pending(ctx: &Context) -> bool {
     ctx.data(|d| d.get_temp::<Decision>(prompt_id()).is_some())
+}
+
+fn approve_close(ctx: &Context, project: Id) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.insert_temp(prompt_id(), Decision::Approved { project, frame }));
+    ctx.send_viewport_cmd(ViewportCommand::Close);
 }
 
 impl Studio {
@@ -144,6 +154,15 @@ impl Studio {
         ))
     }
 
+    fn finish_draft_close(&self, ctx: &Context, project: Id) {
+        if self.collection.package["managed"] == true {
+            ctx.data_mut(|d| d.insert_temp(prompt_id(), Decision::Probe { project }));
+            ctx.request_repaint();
+        } else {
+            approve_close(ctx, project);
+        }
+    }
+
     /// A custom button and the system close gesture both reach the root viewport.
     /// Return true only when the user asks to review the local Source editor.
     pub(crate) fn close_prompt(&self, ctx: &Context, path: &str, revision: u64) -> bool {
@@ -157,10 +176,14 @@ impl Studio {
         let offline = self.offline.is_some();
         let package = self.collection.package["dirty"] == true;
         let state = &self.draft_close;
+        let current = self.close_view(path, revision);
         if decision.is_none() && local.is_none() && !package && !(offline && state.offline_dirty) {
+            if !offline && self.collection.package["managed"] == true {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.finish_draft_close(ctx, current);
+            }
             return false;
         }
-        let current = self.close_view(path, revision);
         let now = ctx.cumulative_frame_nr();
         if let Some(Decision::Approved { project, frame }) = decision {
             // Egui can run more than one pass before sending the new close event.
@@ -172,6 +195,64 @@ impl Studio {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
         let t = |key| tr(self.settings.zh, key);
+        if let Some(phase @ (Decision::Probe { project } | Decision::Warning { project })) =
+            decision
+        {
+            if project != current || offline {
+                ctx.data_mut(|d| d.remove::<Decision>(id));
+                return false;
+            }
+            let warning = matches!(phase, Decision::Warning { .. });
+            // Avoid flashing the prompt when every worker replies immediately.
+            if !warning
+                && state.pending.as_ref().is_none_or(|p| {
+                    let left = WAIT_DELAY - (ctx.input(|i| i.time) - p.sent_at);
+                    if left > 0. {
+                        ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+                    }
+                    left > 0.
+                })
+            {
+                return false;
+            }
+            let mut stay = false;
+            let mut leave = false;
+            let mut retry = false;
+            let modal = widgets::modal(ctx, id.with((current, warning))).show(ctx, |ui| {
+                ui.set_width((ctx.content_rect().width() - 32.).clamp(1., 460.));
+                if !widgets::modal_title(ui, Label::new(RichText::new(t("Close project?")).heading())) { return; }
+                if warning {
+                    ui.label(t("The engine may stay open to protect plug-in state."));
+                    if let Some(reason) = state.error.as_deref() {
+                        let detail = match reason.split_once("] ") {
+                            Some((prefix, detail)) if prefix.contains(" [stage=") => {
+                                format!("{prefix}] {}", t(detail))
+                            }
+                            _ => t(reason),
+                        };
+                        ui.colored_label(ui.visuals().warn_fg_color, detail);
+                    }
+                    ui.label(t("To keep recent sounds, stay open and save each changed plug-in state in Inspector, then save the project. Closing Studio does not save plug-in changes."));
+                } else {
+                    ui.label(t("Checking plug-in states before closing…"));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    stay = ui.button(t("Stay open")).clicked();
+                    if warning {
+                        retry = ui.button(t("Check again")).clicked();
+                        leave = ui.button(t("Close Studio and let the engine recheck")).clicked();
+                    }
+                });
+            });
+            if stay || modal.should_close() {
+                ctx.data_mut(|d| d.remove::<Decision>(id));
+            } else if retry {
+                self.finish_draft_close(ctx, current);
+            } else if leave {
+                approve_close(ctx, current);
+            }
+            return false;
+        }
         let waiting = state.pending.is_some();
         let enabled =
             !offline && !waiting && !self.collection.pending && self.collection.has_package();
@@ -274,16 +355,7 @@ impl Studio {
         if review || cancel || modal.should_close() {
             ctx.data_mut(|d| d.remove::<Decision>(id));
         } else if close_only {
-            ctx.data_mut(|d| {
-                d.insert_temp(
-                    id,
-                    Decision::Approved {
-                        project: current,
-                        frame: now,
-                    },
-                )
-            });
-            ctx.send_viewport_cmd(ViewportCommand::Close);
+            self.finish_draft_close(ctx, current);
         } else {
             let next = choice.map_or(Decision::Asking, |choice| Decision::Send {
                 choice,
@@ -346,6 +418,27 @@ impl Studio {
         }
         let local = self.draft.local_source();
         let dirty = self.collection.package["dirty"] == true;
+        let decision = match decision {
+            Decision::Probe { project } | Decision::Warning { project } => {
+                if project != self.close_view(path, doc.revision) {
+                    self.draft_close.fail(DRAFT_CHANGED);
+                    return;
+                }
+                ctx.data_mut(|d| d.insert_temp(id, decision));
+                if matches!(decision, Decision::Warning { .. }) {
+                    return;
+                }
+                if self.draft_close.pending.is_none() {
+                    Decision::Send {
+                        choice: Choice::Probe,
+                        project,
+                    }
+                } else {
+                    decision
+                }
+            }
+            other => other,
+        };
         if let Decision::Send { choice, project } = decision {
             if project != self.close_view(path, doc.revision) || !self.collection.has_package() {
                 self.draft_close.fail(DRAFT_CHANGED);
@@ -372,7 +465,12 @@ impl Studio {
                         reply: None,
                     });
                 }
-                Err(error) => state.fail(error),
+                Err(error) => {
+                    state.fail(error);
+                    if choice == Choice::Probe {
+                        ctx.data_mut(|d| d.insert_temp(id, Decision::Warning { project }));
+                    }
+                }
             }
             return;
         }
@@ -380,6 +478,29 @@ impl Studio {
             return;
         };
         let reply = pending.reply.unwrap();
+        if pending.choice == Choice::Probe {
+            let result = &reply["result"];
+            let project = self.close_view(path, doc.revision);
+            if reply["ok"] == true
+                && result["revision"] == doc.revision
+                && result["other_clients"].is_boolean()
+                && result.get("blocker").is_some_and(Value::is_null)
+                && pending.path == path
+                && pending.source == source_id(local)
+            {
+                approve_close(ctx, project);
+            } else {
+                self.draft_close.fail(
+                    result["blocker"]
+                        .as_str()
+                        .or_else(|| reply["error"].as_str())
+                        .unwrap_or(DRAFT_CHANGED),
+                );
+                ctx.data_mut(|d| d.insert_temp(id, Decision::Warning { project }));
+                ctx.request_repaint();
+            }
+            return;
+        }
         if reply["ok"] != true {
             self.draft_close
                 .fail(reply["error"].as_str().unwrap_or("Operation failed"));
@@ -420,11 +541,6 @@ impl Studio {
             }
             return;
         }
-        let approved = Decision::Approved {
-            project: self.close_view(path, doc.revision),
-            frame: ctx.cumulative_frame_nr(),
-        };
-        ctx.data_mut(|d| d.insert_temp(id, approved));
-        ctx.send_viewport_cmd(ViewportCommand::Close);
+        self.finish_draft_close(ctx, self.close_view(path, doc.revision));
     }
 }

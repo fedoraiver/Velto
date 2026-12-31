@@ -65,10 +65,10 @@ pub(super) fn buttons(
         }
     });
     if let Some(message) = view["error"].as_str() {
-        ui.colored_label(ui.visuals().warn_fg_color, message);
+        ui.colored_label(ui.visuals().warn_fg_color, t(message));
     }
     if let Some(message) = view["auto_save_error"].as_str() {
-        ui.colored_label(ui.visuals().warn_fg_color, message);
+        ui.colored_label(ui.visuals().warn_fg_color, t(message));
     }
     action.map(|action|json!({"op":"control_plugin_editor","revision":revision,"instance":instance,"generation":generation,"action":action}))
 }

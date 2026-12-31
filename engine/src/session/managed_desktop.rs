@@ -46,6 +46,10 @@ impl Session {
         self.managed_work_blocker(Check::Discard)
     }
 
+    pub(super) fn last_client_blocker(&self) -> Option<&'static str> {
+        self.managed_work_blocker(Check::LastClient)
+    }
+
     fn managed_work_blocker(&self, check: Check) -> Option<&'static str> {
         let reason = if self.take.is_some() || self.state.devices.recording.is_some() {
             "Finish or cancel the audio recording first."
@@ -59,7 +63,12 @@ impl Session {
             "Wait for the automatic backup to finish."
         } else if check != Check::Discard && self.discovery.busy() {
             "Wait for plugin discovery or scanning to finish."
-        } else if self.hosts.busy() || self.editor_request_pending() {
+        } else if self.editor_request_pending()
+            || match check {
+                Check::LastClient => self.hosts.idle_release_busy(),
+                _ => self.hosts.busy(),
+            }
+        {
             "Wait for the pending plugin host or editor request to finish."
         } else if check != Check::LastClient && self.hosts.has_live_groups() {
             // Native editors can change state without notifying the host.

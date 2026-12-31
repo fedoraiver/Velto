@@ -255,6 +255,49 @@ mod hosts {
         (dir, s, pipe)
     }
 
+    #[test]
+    fn plugin_exit_probe_is_desktop_only_and_never_commits_or_stops() {
+        let (_dir, mut s, pipe) = hosted();
+        let rev = s.doc.revision;
+        let request = json!({"op":"check_plugin_exit","revision":rev});
+        assert_ne!(s.socket_reply(8, "gui", None, request.clone())["ok"], true);
+        s.disconnect(8);
+        assert_ne!(
+            s.socket_reply(
+                GUI,
+                "gui",
+                Some(GUI.into()),
+                json!({"op":"check_plugin_exit","revision":rev+1})
+            )["ok"],
+            true
+        );
+        let result = gui(&mut s, request.clone());
+        assert_eq!(
+            result,
+            json!({"revision":rev,"other_clients":false,"blocker":null})
+        );
+        assert!(s.hosts.contains("fx", 7));
+        // A native edit after a clean probe must still block actual release.
+        for action in ["open", "silent_controller", "close"] {
+            s.hosts.silent_input(0, action);
+        }
+        bind(&mut s, 2, None);
+        let result = gui(&mut s, request.clone());
+        assert_eq!(result["other_clients"], true);
+        assert!(result["blocker"].is_null());
+        s.disconnect(2);
+        let result = gui(&mut s, request);
+        assert!(
+            result["blocker"].as_str().is_some_and(|s| s.contains("fx")),
+            "{result}"
+        );
+        close(&mut s, pipe);
+        assert!(!s.managed_exit());
+        assert!(s.hosts.contains("fx", 7));
+        assert_eq!(s.doc.revision, rev);
+        assert!(s.undo.is_empty() && s.redo.is_empty());
+    }
+
     fn expect_release(s: &mut Session) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !s.managed_exit() {
