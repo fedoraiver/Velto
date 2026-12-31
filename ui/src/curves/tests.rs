@@ -445,6 +445,79 @@ fn select_drag_on_a_segment_bends_it_without_moving_the_knots() {
 }
 
 #[test]
+fn mpe_menu_creates_one_private_lane_and_reopens_it_without_an_edit() {
+    for (label, control, neutral) in [
+        ("Pitch bend", "pitch_bend", 0.),
+        ("Note pressure", "channel_pressure", 0.),
+        ("Slide (CC 74)", "cc:74", 64.),
+    ] {
+        let mut r = Rig::new();
+        let doc = r.studio.doc.as_mut().unwrap();
+        let project = doc.project.as_mut().unwrap();
+        let track = &mut project.tracks[0];
+        track.midi_channel = Some(6);
+        track.clips[0].notes[1].start = 0.;
+        doc.revision += 1;
+        r.settle();
+        let open = |r: &mut Rig| {
+            assert!(r.click("+ Target").is_none());
+            r.settle();
+            assert!(r.click("Note expression (MPE)").is_none());
+            r.settle();
+        };
+        open(&mut r);
+        let cmd = r.click(&format!("+ {label}")).unwrap();
+        assert_eq!(cmd["changes"].as_array().unwrap().len(), 2);
+        let curves = r.edited(&cmd);
+        let lane = curves.instances.last().unwrap();
+        let id = lane.id.clone();
+        let address = format!("midi:keys:6:{control}");
+        assert_eq!(lane.target, address);
+        assert_eq!(lane.note_id.as_deref(), Some("note-0"));
+        assert_eq!((lane.start, lane.length), (4., 0.5));
+        assert_eq!(curves.at_for_note(&address, 4., "note-0"), Some(neutral));
+        assert_eq!(curves.at_for_note(&address, 4., "note-1"), None);
+        assert_eq!(curves.at(&address, 4.), None);
+        let doc = r.studio.doc.as_mut().unwrap();
+        doc.project.as_mut().unwrap().curves = curves;
+        doc.revision += 1;
+        r.settle();
+        assert_eq!(r.studio.curves.focus, id);
+        r.studio.curves.focus_lane("linked");
+        r.studio.curves.multi = true;
+        open(&mut r);
+        assert!(r.click(label).is_none());
+        assert_eq!(r.studio.curves.focus, id);
+        assert!(!r.studio.curves.multi);
+    }
+}
+
+#[test]
+fn mpe_addresses_follow_the_part_channel_over_the_track_default() {
+    use velto_protocol::plugins::InstrumentPart;
+    let (doc, _) = crate::arrangement::tests::document();
+    let mut p = doc.project.unwrap();
+    p.tracks[0].midi_channel = Some(13);
+    p.instrument_parts.push(InstrumentPart {
+        id: "part".into(),
+        track: "keys".into(),
+        instance: "rack".into(),
+        name: "Keys".into(),
+        midi_channel: 6,
+        output: 1,
+        mixer_insert: None,
+    });
+    assert_eq!(
+        NoteAxis::ALL.map(|axis| axis.address(&p, &p.tracks[0])),
+        [
+            "midi:keys:6:pitch_bend",
+            "midi:keys:6:channel_pressure",
+            "midi:keys:6:cc:74",
+        ]
+    );
+}
+
+#[test]
 fn binding_flow_creates_a_lane_then_detaches_without_changing_instance_identity() {
     let mut r = Rig::new();
     let doc = r.studio.doc.as_mut().unwrap();
