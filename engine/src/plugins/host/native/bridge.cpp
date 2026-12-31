@@ -10,6 +10,7 @@
 #include "public.sdk/source/vst/hosting/parameterchanges.h"
 #include "public.sdk/source/vst/hosting/plugprovider.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
+#include "pluginterfaces/vst/ivstnoteexpression.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
 #include <ole2.h>
 #include <atomic>
@@ -216,7 +217,7 @@ struct Device {
     }
 #endif
     // A new plan can release every previous voice before its first full packet.
-    EventList events{256 + 128};
+    EventList events{4 * 256 + 128};
     Note held[128]{};
     bool active{}, processing{}, attached{};
     uint32_t rate{}, latency{}, tail{}, stage{};
@@ -488,8 +489,12 @@ struct Device {
         const auto midi = buses.midiChannels();
         for (uint32_t i = 0; midi && i < b.count; ++i) {
             const auto& n = b.notes[i];
-            if (n.id < 0 || n.id >= 128 || n.offset >= b.frames || n.key > 127 ||
-                n.channel >= midi || n.velocity > 127 || n.on > 1 || !std::isfinite(n.quarter)) return 8;
+            if (n.id < 0 || n.slot >= 128 || n.offset >= b.frames || n.key > 127 ||
+                n.channel >= midi || n.velocity > 127 || n.kind > Note::Expression ||
+                n.bend < -8192 || n.bend > 8191 || n.pressure > 127 || n.slide > 127 ||
+                (n.flags & ~(Note::Axes | Note::Fixed)) || !std::isfinite(n.quarter) ||
+                (n.kind == Note::Off && n.flags) ||
+                (n.kind == Note::Expression && !(n.flags & Note::Axes))) return 8;
         }
         for (uint32_t i = 0; i < b.points; ++i) {
             const auto& point = b.changes[i];
@@ -504,7 +509,7 @@ struct Device {
         events.clear();
         if (midi && b.continuous == 0) {
             for (auto& n : held) {
-                if (!n.on) continue;
+                if (n.kind != Note::On) continue;
                 Event e{};
                 e.type = Event::kNoteOffEvent;
                 e.ppqPosition = time.quarter;
@@ -512,28 +517,60 @@ struct Device {
                 e.noteOff.pitch = n.key;
                 e.noteOff.noteId = n.id;
                 if (events.addEvent(e) != kResultOk) return 8;
-                n.on = 0;
+                n.kind = Note::Off;
             }
         }
         for (uint32_t i = 0; midi && i < b.count; ++i) {
             const auto n = b.notes[i];
-            held[n.id] = n;
+            auto& voice = held[n.slot];
+            if (n.kind != Note::On && (voice.kind != Note::On || voice.id != n.id ||
+                voice.channel != n.channel || voice.key != n.key)) continue;
             Event e{};
             e.sampleOffset = n.offset;
             e.ppqPosition = n.quarter;
-            if (n.on) {
+            if (n.kind == Note::On) {
+                if (voice.kind == Note::On) return 8;
+                voice = n;
                 e.type = Event::kNoteOnEvent;
                 e.noteOn.channel = n.channel;
                 e.noteOn.pitch = n.key;
                 e.noteOn.noteId = n.id;
                 e.noteOn.velocity = n.velocity / 127.f;
-            } else {
+            } else if (n.kind == Note::Off) {
+                voice.kind = Note::Off;
                 e.type = Event::kNoteOffEvent;
                 e.noteOff.channel = n.channel;
                 e.noteOff.pitch = n.key;
                 e.noteOff.noteId = n.id;
             }
-            if (events.addEvent(e) != kResultOk) return 8;
+            if (n.kind != Note::Expression && events.addEvent(e) != kResultOk) return 8;
+            // Note expression must follow the attack, even at the same sample.
+            auto expression = [&](NoteExpressionTypeID type, double value) {
+                Event change{};
+                change.type = Event::kNoteExpressionValueEvent;
+                change.sampleOffset = n.offset;
+                change.ppqPosition = n.quarter;
+                change.noteExpressionValue.typeId = type;
+                change.noteExpressionValue.noteId = n.id;
+                change.noteExpressionValue.value = value;
+                return events.addEvent(change) == kResultOk;
+            };
+            // The project maps 4096 bend units to a semitone. VST3 tuning
+            // spans 240 semitones with 0.5 at the unmodified pitch.
+            if ((n.flags & Note::Bend) &&
+                !expression(kTuningTypeID, 0.5 + n.bend / (4096.0 * 240.0))) return 8;
+            if (n.flags & Note::Pressure) {
+                Event pressure{};
+                pressure.type = Event::kPolyPressureEvent;
+                pressure.sampleOffset = n.offset;
+                pressure.ppqPosition = n.quarter;
+                pressure.polyPressure.channel = n.channel;
+                pressure.polyPressure.pitch = n.key;
+                pressure.polyPressure.noteId = n.id;
+                pressure.polyPressure.pressure = n.pressure / 127.f;
+                if (events.addEvent(pressure) != kResultOk) return 8;
+            }
+            if ((n.flags & Note::Slide) && !expression(kBrightnessTypeID, n.slide / 127.0)) return 8;
         }
 #ifdef VELTO_ENABLE_ARA
         if (document && document->failed()) return 8;

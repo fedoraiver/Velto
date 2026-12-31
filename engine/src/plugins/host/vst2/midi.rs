@@ -1,13 +1,13 @@
 //! Pack the worker's validated notes into bounded VST2 event storage.
 use super::{
     abi::*,
-    shared::{NOTES, Note},
+    shared::{Note, mpe::Members},
 };
 
 pub(super) struct MidiBuffer {
     list: Events,
     messages: [Midi; MAX_EVENTS],
-    held: [Option<Note>; NOTES],
+    members: Members,
 }
 
 impl MidiBuffer {
@@ -19,26 +19,8 @@ impl MidiBuffer {
                 items: [std::ptr::null_mut(); MAX_EVENTS],
             },
             messages: [Midi::default(); MAX_EVENTS],
-            held: [None; NOTES],
+            members: Members::default(),
         })
-    }
-
-    fn push(&mut self, note: Note, delta: u32) {
-        // Packet validation bounds the channel, key and velocity. Each fragment
-        // can add at most NOTES releases and NOTES incoming messages.
-        self.messages[self.list.count as usize] = Midi {
-            kind: 1,
-            size: size_of::<Midi>() as i32,
-            delta: delta as i32,
-            data: [
-                (if note.on == 1 { 0x90 } else { 0x80 }) | note.channel,
-                note.key,
-                note.velocity,
-                0,
-            ],
-            ..Default::default()
-        };
-        self.list.count += 1;
     }
 
     pub(super) fn send(
@@ -49,26 +31,26 @@ impl MidiBuffer {
         reset: bool,
     ) -> bool {
         self.list.count = 0;
+        let mut push = |delta: usize, [status, a, b]: [u8; 3]| {
+            self.messages[self.list.count as usize] = Midi {
+                kind: 1,
+                size: size_of::<Midi>() as i32,
+                delta: delta as i32,
+                data: [status, a, b, 0],
+                ..Default::default()
+            };
+            self.list.count += 1;
+        };
         if reset {
-            for i in 0..NOTES {
-                if let Some(note) = self.held[i].take() {
-                    self.push(
-                        Note {
-                            on: 0,
-                            velocity: 0,
-                            ..note
-                        },
-                        0,
-                    );
-                }
-            }
+            self.members.reset(|data| push(0, data));
         }
         for &note in notes {
-            let Some(slot) = self.held.get_mut(note.id as usize) else {
+            let Some(delta) = usize::from(note.offset).checked_sub(first) else {
                 return false;
             };
-            *slot = (note.on == 1).then_some(note);
-            self.push(note, note.offset - first as u32);
+            if !self.members.send(note, |data| push(delta, data)) {
+                return false;
+            }
         }
         let count = self.list.count as usize;
         if count == 0 {
@@ -92,6 +74,57 @@ mod tests {
     use super::*;
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn mpe_vst2_split_rebases_every_message_and_reset_keeps_the_attack_identity() {
+        unsafe extern "C" fn accept(
+            _: *mut Effect,
+            _: i32,
+            _: i32,
+            _: isize,
+            _: *mut c_void,
+            _: f32,
+        ) -> isize {
+            1
+        }
+        let handle = Handle {
+            raw: std::ptr::null_mut(),
+            dispatch: accept,
+        };
+        let mut events = MidiBuffer::new();
+        let attack = Note {
+            id: 50_000,
+            slot: 8,
+            offset: 21,
+            kind: Note::ON,
+            key: 62,
+            velocity: 100,
+            flags: Note::BEND,
+            bend: -1,
+            ..Default::default()
+        };
+        assert!(events.send(handle, &[attack], 12, false));
+        assert_eq!(events.list.count, 2);
+        assert_eq!(events.messages[0].data, [0xe1, 127, 63, 0]);
+        assert_eq!(events.messages[1].data, [0x91, 62, 100, 0]);
+        assert!(events.messages[..2].iter().all(|m| m.delta == 9));
+        let change = Note {
+            kind: Note::EXPRESSION,
+            offset: 28,
+            flags: Note::PRESSURE,
+            pressure: 70,
+            ..attack
+        };
+        assert!(events.send(handle, &[change], 28, false));
+        assert_eq!(events.list.count, 1);
+        assert_eq!(events.messages[0].delta, 0);
+        assert_eq!(events.messages[0].data, [0xd1, 70, 0, 0]);
+        assert!(events.send(handle, &[], 0, true));
+        assert_eq!(events.list.count, 3);
+        assert_eq!(events.messages[0].data, [0x81, 62, 0, 0]);
+        assert_eq!(events.messages[1].data, [0xe1, 0, 64, 0]);
+        assert_eq!(events.messages[2].data, [0xd1, 0, 0, 0]);
+    }
 
     #[test]
     fn vst2_zero_return_after_event_delivery_keeps_the_group_alive() {
@@ -119,7 +152,7 @@ mod tests {
         };
         let mut events = MidiBuffer::new();
         let note = Note {
-            on: 1,
+            kind: Note::ON,
             offset: 12,
             key: 60,
             velocity: 98,

@@ -139,6 +139,17 @@ pub(super) struct Note {
 }
 
 #[repr(C)]
+pub(super) struct Expression {
+    pub header: Header,
+    pub expression_id: i32,
+    pub note_id: i32,
+    pub port: i16,
+    pub channel: i16,
+    pub key: i16,
+    pub value: f64,
+}
+
+#[repr(C)]
 pub(super) struct Midi {
     pub header: Header,
     pub port: u16,
@@ -215,6 +226,7 @@ const _: () = {
     assert!(size_of::<Ports<AudioPort>>() == 16 && size_of::<HostNotePorts>() == 16);
     assert!(size_of::<Midi>() == 24 && std::mem::offset_of!(Midi, data) == 18);
     assert!(size_of::<Value>() == 56 && size_of::<Note>() == 40);
+    assert!(size_of::<Expression>() == 40 && std::mem::offset_of!(Expression, value) == 32);
     assert!(size_of::<Transport>() == 104 && size_of::<Audio>() == 32);
     assert!(size_of::<Process>() == 64 && size_of::<Header>() == 16);
     assert!(size_of::<State>() == 16 && size_of::<Writer>() == 16 && size_of::<Reader>() == 16);

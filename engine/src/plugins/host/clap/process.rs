@@ -1,7 +1,7 @@
 //! Per-stage conversion of a validated shared packet. All variable storage
 //! is reserved on the control thread, before this handle is published.
 use super::{Range, abi::*, buffers::Buffers, ports::NoteTarget};
-use crate::plugins::host::shared::{Block, NOTES, POINTS, Packet};
+use crate::plugins::host::shared::{Block, NOTES, Note as KeyEvent, POINTS, Packet, mpe};
 use std::{
     ptr::{null, null_mut},
     sync::{
@@ -13,6 +13,7 @@ use std::{
 enum Event {
     Parameter(Value),
     Key(Note),
+    Expression(Expression),
     Midi(Midi),
 }
 impl Event {
@@ -21,6 +22,7 @@ impl Event {
         match self {
             Self::Parameter(v) => std::ptr::from_ref(v).cast(),
             Self::Key(n) => std::ptr::from_ref(n).cast(),
+            Self::Expression(e) => std::ptr::from_ref(e).cast(),
             Self::Midi(m) => std::ptr::from_ref(m).cast(),
         }
     }
@@ -28,6 +30,7 @@ impl Event {
         match self {
             Self::Parameter(v) => &v.header,
             Self::Key(n) => &n.header,
+            Self::Expression(e) => &e.header,
             Self::Midi(m) => &m.header,
         }
     }
@@ -86,6 +89,7 @@ pub(in super::super) struct Processor {
     restart: Arc<AtomicBool>,
     ranges: Vec<Range>,
     events: Events,
+    members: mpe::Members,
     running: bool,
     next: i64,
     steady: i64,
@@ -104,6 +108,11 @@ impl Processor {
         ranges: Vec<Range>,
         restart: Arc<AtomicBool>,
     ) -> Self {
+        let capacity = match notes {
+            None => 0,
+            Some(NoteTarget::Clap(_)) => 4 * NOTES,
+            Some(NoteTarget::Midi(_)) => mpe::MESSAGES,
+        };
         Self {
             handle,
             stage,
@@ -111,7 +120,8 @@ impl Processor {
             buffers,
             restart,
             ranges,
-            events: Vec::with_capacity(POINTS + NOTES),
+            events: Vec::with_capacity(POINTS + capacity),
+            members: mpe::Members::default(),
             running: false,
             next: 0,
             steady: 0,
@@ -147,12 +157,35 @@ impl Processor {
             ));
         }
         if let Some(target) = self.notes {
+            let events = &mut self.events;
+            if self.running
+                && self.next != block.continuous
+                && let NoteTarget::Midi(port) = target
+            {
+                self.members.reset(|data| {
+                    let midi = Midi::new(port, 0, data);
+                    events.push((events.len(), Event::Midi(midi)));
+                });
+            }
             for note in &block.notes[..block.count as usize] {
-                let event = match target {
-                    NoteTarget::Clap(port) => Event::Key(Note::new(port, note)),
-                    NoteTarget::Midi(port) => Event::Midi(Midi::new(port, note)),
-                };
-                self.events.push((self.events.len(), event));
+                match target {
+                    NoteTarget::Clap(port) => {
+                        if note.kind != KeyEvent::EXPRESSION {
+                            events.push((events.len(), Event::Key(Note::new(port, note))));
+                        }
+                        Expression::visit(port, note, |e| {
+                            events.push((events.len(), Event::Expression(e)));
+                        });
+                    }
+                    NoteTarget::Midi(port) => {
+                        if !self.members.send(*note, |data| {
+                            let event = Midi::new(port, note.offset, data);
+                            events.push((events.len(), Event::Midi(event)));
+                        }) {
+                            return false;
+                        }
+                    }
+                }
             }
         }
         self.events

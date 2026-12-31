@@ -6,10 +6,15 @@
 // The main thread owns instances and UI. Only ready and process run on the
 // processing thread. The worker serializes both against all status queries.
 struct Note {
+    enum : uint8_t { Off = 0, On = 1, Expression = 2 };
+    enum : uint8_t { Bend = 1, Pressure = 2, Slide = 4, Fixed = 8, Axes = 7 };
     double quarter;
-    uint32_t offset;
+    uint16_t offset;
+    uint8_t slot, flags;
     int32_t id;
-    uint8_t key, velocity, channel, on;
+    uint8_t key, velocity, channel, kind;
+    int16_t bend;
+    uint8_t pressure, slide;
 };
 struct Context {
     int64_t project;
@@ -88,5 +93,8 @@ struct Api {
 };
 static_assert(sizeof(Context)==48 && offsetof(Context, bar_number)==44 && sizeof(Change)==16);
 static_assert(sizeof(Block)==12072 && offsetof(Block, samples)==11048 && sizeof(AuxBuffer)==1024);
-static_assert(sizeof(Note)==24 && sizeof(Status)==428 && offsetof(Status, flags)==420 &&
+static_assert(sizeof(Note)==24 && offsetof(Note, slot)==10 && offsetof(Note, flags)==11 &&
+              offsetof(Note, id)==12 && offsetof(Note, kind)==19 && offsetof(Note, bend)==20 &&
+              offsetof(Note, slide)==23);
+static_assert(sizeof(Status)==428 && offsetof(Status, flags)==420 &&
               sizeof(Parameter)==280 && sizeof(Api)==104 && sizeof(Shortcut)==32);

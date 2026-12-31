@@ -22,7 +22,7 @@ fn vst2_input_arrival_delays_arrangement_and_live_notes_across_fragments() {
     midi.attach(true, 17);
     midi.attach(false, 1041);
     let attack = Event {
-        on: 1,
+        kind: Event::ON,
         key: 60,
         offset: 3,
         ..Default::default()
@@ -41,12 +41,12 @@ fn vst2_input_arrival_delays_arrangement_and_live_notes_across_fragments() {
     midi.count = 0;
     midi.push(Event {
         offset: 0,
-        on: 0,
+        kind: Event::OFF,
         ..live
     });
     midi.push(Event {
         offset: 0,
-        on: 0,
+        kind: Event::OFF,
         ..attack
     });
     let due = midi.notes(true, 4).unwrap();
@@ -58,7 +58,11 @@ fn vst2_input_arrival_delays_arrangement_and_live_notes_across_fragments() {
     assert_eq!((due[0].key, due[0].offset), (60, 0));
     let releases = midi.notes(true, 17).unwrap();
     assert_eq!(releases.len(), 2);
-    assert!(releases.iter().all(|e| e.on == 0 && e.offset == 0));
+    assert!(
+        releases
+            .iter()
+            .all(|e| e.kind == Event::OFF && e.offset == 0)
+    );
     assert!(midi.notes(true, 128).unwrap().is_empty());
 }
 
@@ -78,8 +82,8 @@ fn vst2_input_event_time_uses_the_delayed_loop_pass() {
             offset,
             17,
             Event {
-                offset: offset as u32,
-                on: 1,
+                offset: offset as u16,
+                kind: Event::ON,
                 ..Default::default()
             },
             ons,
