@@ -12,7 +12,7 @@
 
 ## 验证与边界
 
-`instrument_parts_never_claim_or_double_existing_sends` 检查冲突。`tools/instrument_parts_tests.py` 用合成模块元数据检查第 16 路并拒绝第 17 路。外层包装器必须实际提供请求的总线。未测真实 FL Studio 兼容性或声音路由。
+`instrument_parts_never_claim_or_double_existing_sends` 检查冲突。支持[按需接线](9cdf14b5-c071-4bf4-9223-4930d7116335-sparse-plugin-buses.zh.md)后，输出 17 是有效的工程编号。[CLI 和 MCP 检查](../../tools/instrument_parts_tests.py)保留输出 16，拒绝输出 0 和 MIDI 通道 17。外层包装器仍须实际提供请求的总线。本次更新只核对了测试源码，真实 FL Studio 兼容性和声音路由仍待验证。
 
 核对位置 · [tests.rs](../../engine/src/session/plugin_history/tests.rs) · `8a4304f` · `7b266ff`
 

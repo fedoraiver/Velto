@@ -186,7 +186,7 @@ finish
 | 离线插件状态 | 顶层 `plugin_state instance plugin version component [controller]` 保留[不透明状态引用](plugin-history.zh.md)。工程包保存相应的二进制数据。此操作不会运行插件。 |
 | 媒体素材 | 在工程顶层声明 `media id "path" [duration_seconds]` 或 `media id "path" frames count sample_rate`，在轨道内写 `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip] [options]`。可先引用后声明。 |
 | 离线设备 | `plugin_device instance track slot format class_id fingerprint on` 在插入位上放置[设备](plugin-history.zh.md)。格式选择 `vst2`（非零唯一 ID，8 个十六进制字符）、`vst3`（32 个十六进制字符）或 `clap`（区分大小写的描述符 ID，用双引号括起）。指纹填 `-` 表示不固定模块，将 `on` 换为 `bypass` 可旁通设备。声明正上方的 `// velto-plugin` 注释可携带显示名称、厂商和用途。Velto 在实例、格式、类和指纹均匹配时才显示该名称。加载仍按原设备身份进行。 |
-| 共享乐器 | `instrument_part id instance track midi_channel output "name" [mixer_insert]` 将线性 MIDI 轨道关联到已放置的乐器。次级输出需保留对应的辅助发送。 |
+| 共享乐器 | `instrument_part id instance track midi_channel output "name" [mixer_insert]` 将线性 MIDI 轨道关联到首个插入位的乐器。输出 1 留在设备轨道。其他输出都需保留对应的发送，来源为辅助总线 `output - 1`。 |
 | 媒体素材 | 在工程顶层声明 `media id "path" [duration_seconds]`，在轨道内写 `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip]`。可先引用后声明。 |
 | 文件尾 | 至少有一条轨道。最后一条命令为 `finish`。 |
 
@@ -532,9 +532,9 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 
 ### 多条轨道共用一个乐器
 
-可使用提供兼容 Windows x64 VST2 或 VST3 接口的 [FL Studio Multi](fl-studio.zh.md) 或其他多音色乐器。将乐器放在主轨道的第一个插入位，每个额外声部各建一条 MIDI 轨道。在乐器内部给各声部分配不同的 MIDI 通道和立体声输出，确认外层插件实际提供了这些输出对。放置占位设备、载入工程或给声部命名都不会授予插件运行权限。
+可使用 [FL Studio Multi](fl-studio.zh.md) 或其他兼容 Windows x64 的 VST2、VST3 或 CLAP 乐器。将乐器放在设备轨道的首个插入位，每个额外声部各用一条 MIDI 轨道。在乐器内给各声部分配不同的 MIDI 通道和输出总线。核对外层插件的音符输入和输出总线。载入工程或编辑映射不会授予插件运行权限。
 
-选择设备所在轨道，打开**检查器 → 插件设备 → 乐器声部**。选择**添加声部**或三声部模板，核对映射后选择**应用声部**。模板只填写草稿。FL 混音器插入轨上的效果在返回前生效。要处理返回后的信号，可在 Velto 的接收轨道上添加插入效果器。
+选择设备所在轨道，打开**检查器 → 插件设备 → 乐器声部**，查看**可用输出数**。布局未知时，请先启动乐器再添加次级输出。选择**添加声部**或三声部模板，核对草稿后选择**应用声部**。FL 混音器插入轨上的效果在返回前生效。要处理返回后的信号，可在 Velto 的接收轨道上添加插入效果器。
 
 调用 `list_plugin_devices` 取得当前修订号 `revision`、实际设备 `devices` 和逻辑声部 `parts`。用 `set_instrument_parts` 替换一个实例的整张声部列表。例如，`keys` 轨道上已有实例 `rack`，并且已建好 `bass` 轨道，可先预览以下编辑，再以同一修订号调用 `transaction` 提交。
 
@@ -547,7 +547,7 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 ]}
 ```
 
-- 声部 ID 在工程内唯一，最长 123 字节。每条轨道只能分配一次。同一实例内的 MIDI 通道（1–16）互不重复，立体声输出（VST2 为 1–17，VST3 为 1–16）也互不重复。每台设备最多可设 16 个声部。主轨道使用输出 1。选填的 `mixer_insert`（1–500）记录在内部混音器手动选择的插入轨。修改这个数字不会改动内部混音器。
+- 声部 ID 在工程内唯一，最长 123 字节。每条轨道只能分配一次。同一实例最多有 16 个声部，MIDI 通道（1–16）和输出编号各自不能重复。请选用乐器支持的通道和输出。设备轨道使用 OUT 1，其他 OUT 编号可以不连续，也可以超过 16。选填的 `mixer_insert`（1–500）记录在内部混音器手动选择的插入轨。修改这个数字不会改动内部混音器。
 - 输出 3 对应辅助总线 2。引擎在主轨道创建 0 dB 的 `part_low` 发送，电平可按普通发送调节。要更换目标或移除发送，请编辑声部列表。注意避免主输出与各路返回重复传回同一份声音。更改总线布局后请重新启动受影响的分组。经验证的桌面无需再确认。
 - 省略一个次级声部即可解除其关联，传入 `[]` 可清空整张映射。工程会保留轨道、片段和共享设备。替换或删除主设备前需解除声部关联。每笔事务共用一步撤销。插件状态和原生编辑器归实际设备所有。
 - Node 客户端使用 `client.setInstrumentParts(revision, instance, parts)`，受信 Python 动作使用 `tx.set_instrument_parts(instance, parts)`。读取 `ctx.project.instrument_parts` 需要 `project.read` 和 `plugins.read`，写入需要 `project.write` 和 `plugins.write`。该操作只修改路由配置。
@@ -626,7 +626,7 @@ if (-not $bus.ok) { throw $bus.error }
 
 **混音台画布。** 拖动轨道、总线或主输出的标题，即可在[混音台画布](mixer-network.zh.md)上移动节点。各工程的节点位置和折叠状态保存在 `desktop.mixer_layouts` 中。移动节点不会改变编排顺序、路由或工程历史。拖动主路输出可改接轨道，拖动 **+** 可保留主路并添加发送或侧链。要编辑网络内部连线，请打开**效果链**。
 
-选中轨道，打开**检查器 → 发送与插入**。点击**添加总线**会创建一条普通轨道。重新选中源轨，在**添加发送**中选择总线。将**推子后**切换为**推子前**，发送就不受源轨增益和声像影响。如需侧链，先在目标轨道上添加插入位，再从源轨的发送菜单中选择该插入位。点击**前移**和**后移**可以调整顺序，已有连接保持不变。
+在**混音台**的来源通道上打开**发送与插入**。点击**添加总线**会创建一条普通轨道。重新选中源轨，在**添加发送**中选择总线。将**推子后**切换为**推子前**，发送就不受源轨增益和声像影响。如需侧链，先在目标轨道上添加插入位，再从源轨的发送菜单中选择该插入位。点击**前移**和**后移**可以调整顺序，已有连接保持不变。
 
 在示例工程上可以一起预览以下修改。第一条发送接入 `pad` 的主输入，第二条提供独立的侧链输入。将 `revision` 换成当前修订号，使用 `transaction` 提交。
 
@@ -640,7 +640,8 @@ if (-not $bus.ok) { throw $bus.error }
 
 - **标识与编辑。** 同一轨道内，同类对象的 ID 必须唯一。`add` 时省略 `id` 可自动分配。`update` 时提供 ID 和待改字段。`delete` 时除轨道和类型外只需提供 ID。移除目标前先断开接入的路由。脚本编辑需要 `project.write`。
 - **发送电平。** `target` 可填轨道 ID 或 `track:insert[:bus]`。默认为 `post` 和 0 dB。通过 `gain_db` 调整 −90 至 +12 dB 的电平，也可以用 `set_parameter` 写入 `send:keys:room:gain`。通过 `query` 发现参数，用 `get_parameter` 读取基础值。发送增益不接受 `record_at`。
-- **插件总线。** VST2 和 VST3 均可提供辅助输出和侧链输入。请选择当前处理器实际报告的输入。对于[已放置的处理器](plugin-host.zh.md)，`send key pre bus:input 0` 使用第 1 路立体声输入。将 `target` 设为 `bus:input:2` 可使用第 2 路输入。发送来源可选**辅助输出**，或将 `tap` 设为 `insert:bus`。例如，`send snare drums:1 room -6` 从插入位 `drums` 的第 1 路输出以 −6 dB 直接送到轨道 `room`，跳过后续插入位和推子。在协商的布局内，VST2 支持辅助输入 1–7 和辅助输出 1–16。VST3 支持辅助输入 1–3 和辅助输出 1–15。路由图会在相应连接上报告 `input_bus` 和 `output_bus`。脚本更改插件侧链、辅助发送及其电平还需 `plugins.write`。更改启用的总线集合后需重新启动插件。
+- **插件总线。** VST2、VST3 和 CLAP 均以 0 号总线为主通路。在工程文本中，辅助总线编号和乐器 OUT 编号均写成 1 到 4294967295 的十进制整数，不带正负号或前导零。这是语法允许的范围，实际布局和资源由[宿主](plugin-host.zh.md)在启动时核对。空插入位只接受侧链 1。使用辅助输出须先放置设备。离线接线不会加载插件。
+- **选择总线。** `send key pre bus:input 0` 送到侧链 1。将 `target` 设为 `bus:input:2` 可送到侧链 2。发送来源可选**辅助输出**，或将 `tap` 设为 `insert:bus`。例如，`send snare drums:31 room -6` 从插入位 `drums` 的辅助输出 31 取出信号，跳过后续插入位和推子，以 −6 dB 送到 `room`。中间各路无需创建发送。可在路由图的相应连接上核对 `input_bus` 和 `output_bus`。脚本更改插件侧链、辅助发送及其电平需要 `project.write` 和 `plugins.write`。更改已连接的总线集合后，请重新启动受影响的插件组。
 - **对齐。** 插入位的 `position` 从 0 起算，默认追加到末尾。每个插入位可预留 0 至 16,384 帧，默认为 0。总线、侧链汇合点和主总线上的较短分支都会等待最晚到达的输入。调用 `get_context` 并指定 `fields:["graph"]`，可查看顺序、启用的连接、补偿帧数和总延迟帧数。脚本读取该计划需要 `graph.read`。
 - **并行调度。** 调用 `get_context` 并指定 `fields:["graph"]`。`graph.channel_levels` 中的每个数组列出一层可独立执行的通道节点 ID。例如，两条轨道接入同一条总线时可以同在第一层。即使其中一条只给侧链提供信号，总线也要在两条轨道之后执行。引擎自动决定并行处理的工作量。`graph.order` 保留叠加各路输入的稳定顺序。读取计划不会修改工程或历史。
 - **限制。** 每条轨道最多容纳 16 条发送和 16 个插入位，全工程两类合计不超过 2,048 个。每条路径的延迟上限为 65,536 帧，整张图最多为延迟预留 2,097,152 个立体声帧。目标缺失、环路（含侧链）和越界编辑都会在保存前被拒绝。

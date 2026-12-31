@@ -211,7 +211,9 @@ In **Mixer**, drag a box from empty space, then drag a selected title to move se
 
 Choose **Add bus** (under **…** when narrow). Drag the round output of **Low Kick** to the bus’s round input to change its main output. Drag the square **+** on **Soft Hats** to the same input for a parallel send, or to a diamond insert input for a sidechain. Both sends keep the main output and start at 0 dB post-fader. Click a send cable to adjust it. Release over blank space to cancel a connection. Feedback paths are blocked. Each accepted wiring change takes one undo step.
 
-If a diamond offers several inputs, choose the insert and bus. VST2 can expose up to seven sidechain inputs and VST3 up to three. On a four-input VST2 device, channels 1–2 receive the main signal and 3–4 receive sidechain 1. **Offline input** reserves a route without confirming the [plug-in’s layout](plugin-host.md). Empty inserts offer only input 1. The canvas excludes CLAP devices, shared instruments and identified VST3 instruments as sidechain targets. Changing active buses stops the affected group. Start it again to approve the new wiring.
+If a diamond offers several inputs, choose the insert and bus. VST2, VST3 and CLAP use bus 0 for the main path. On a four-input VST2 device, sidechain 1 feeds channels 3–4. For more than four auxiliary buses, **Bus number** starts at the last one. Set the number, then click the matching entry to connect it. The same selector works for auxiliary outputs in **Sends and inserts**.
+
+The canvas omits shared instruments from sidechain targets. Empty inserts offer only input 1. **Offline input** reserves a connection. For a stopped device, the selector can use a successful VST2 scan matching the format, fingerprint and class ID. With an unknown layout, Velto keeps existing routes and offers no new auxiliary buses. Start the [plug-in](plugin-host.md) to check its layout. Changing the set of connected buses stops the affected group. Start it again to use the new wiring.
 
 In Arrangement, right-click the ruler to show **Routing** and choose **Main output**, **Parallel send** or **Sidechain**. Mixer shows all three types of cable together.
 

@@ -8,8 +8,10 @@ A zero-channel instrument can still construct a zero-length slice from the suppl
 
 ## Correction
 
-[The VST2 processor](../../engine/src/plugins/host/vst2/process.rs) builds a two-pointer table on the stack for each call. Pass its address for both zero-input instruments and stereo effects. Preserve the declared input count and keep the table alive through the call.
+The original fix supplied a stack table even for zero inputs. With variable pin counts, [the VST2 processor](../../engine/src/plugins/host/vst2/process.rs) passes `as_mut_ptr()` from the input and output slices prepared by [`Pins::pointers`](../../engine/src/plugins/host/vst2/pins.rs). An empty input slice supplies an aligned, non-null address with zero entries. Keep the declared count at zero and never dereference that address. The processor owns the tables throughout the call and rebuilds their entries for each span without allocating.
 
 ## Regression and limits
 
-Verify the common call site uses no extra heap allocation and compile the Windows target. This is a source and build check only. No processor was run.
+The original source and build check ran no processor. Static review of the new call site confirmed that zero inputs follow the same path as other layouts. `vst2_split_pointer_indices_cover_only_declared_planes` checks the address, alignment, table lengths and offsets across spans. `vst2_zero_input_instrument_uses_only_selected_return_slots` covers sparse returns. The Windows build, regression runs and vendor behavior remain unverified for this change.
+
+See also [VST2 layout declarations and recovery](2efaac68-6c22-4f17-b527-6b6a7f52faff-vst2-layout-identity.md).

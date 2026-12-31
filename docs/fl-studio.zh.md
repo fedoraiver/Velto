@@ -31,7 +31,7 @@ Copy-Item -LiteralPath .\examples\FL-Studio.veltopack -Destination $demo
 
 设备所在轨道必须是源轨道，不能接收其他轨道的发送或输出。此映射要求乐器能接收 MIDI，**没有音频输入**，并提供至少三对立体声输出。示例中的 `wrapper` 只是插入位 ID，可以直接放置 VST2 设备。
 
-**在检查器中编辑声部。** 打开设备所在轨道的**检查器 → 插件设备 → 乐器声部**。替换占位设备前，先选**清空声部**，再确认**移除所有声部**。替换后，可用 **FLEX · Sytrus · Harmor 模板**在三条可用的 MIDI 轨道上填写草稿。实际乐器仍需在 FL Studio 中选择。编辑各声部的名称和 MIDI 通道。设备所在轨道固定使用 OUT 1，只有次级声部可以更改轨道和 OUT。选择**应用声部**可一次提交映射和发送。 检查器从目录替换设备时，默认会启动宿主并尝试打开编辑器。如需先配置声部，请在替换前关闭自动启动。`fl_synth` 是 CLI 示例 ID，使用桌面时请核对实际实例 ID。
+**在检查器中编辑声部。** 打开设备所在轨道的**检查器 → 插件设备 → 乐器声部**。替换占位设备前，先选**清空声部**，再确认**移除所有声部**。替换后查看**可用输出数**。**FLEX · Sytrus · Harmor 模板**需要三条可用的 MIDI 轨道和至少三路已知输出。若有匹配且成功的 VST2 扫描记录，离线时也能获得输出数。布局未知时请先启动乐器。实际乐器仍需在 FL Studio 中选择。编辑各声部的名称和 MIDI 通道。设备所在轨道固定使用 OUT 1，只有次级声部可以更改轨道和 OUT。选择**应用声部**可一次提交映射和发送。检查器从目录替换设备时，默认会启动宿主并尝试打开编辑器。若已知离线布局且想先配置声部，请在替换前关闭自动启动。`fl_synth` 是 CLI 示例 ID，使用桌面时请核对实际实例 ID。
 
 各声部所在轨道显示共享实例及各自的返回，所有声部共用一个原生编辑器。更改已连接的总线后，受影响的宿主组会被移除。请对设备执行 `start` 来使用新布局。`restart` 仅适用于仍有故障记录的代次。经验证的桌面无需 Velto 确认。
 
@@ -112,7 +112,7 @@ FL 混音器插入轨的效果在信号返回 Velto 前生效。要在返回后�
 
 1. 另行安装并授权 Windows x64 乐器包装器。包装器需能加载 VST2，并以 VST3 形式向宿主提供 MIDI 输入和多个立体声输出。下文以 Blue Cat 的 PatchWork Synth 为候选。将它的 **VST3 乐器版**装到 [Velto 的发现目录](plugin-discovery.zh.md)，使用自己的 Blue Cat 许可证注册。在 PatchWork 的 VST 搜索设置中填写 VST2 目录。Velto 发现外层 VST3，由 PatchWork 加载内层 FL Studio VSTi Multi。见 [Blue Cat PatchWork 手册](https://www.bluecataudio.com/Doc/Product_PatchWork/)和 [Blue Cat 注册说明](https://www.bluecataudio.com/HelpDesk/knowledgebase.php?article=14)。
 2. 执行 CLI 示例前，将 `$format = 'vst2'` 改为 `$format = 'vst3'`。输入**外层乐器**的 32 位十六进制 `cid` 及其模块的 `fingerprint`。包装器需要事件输入、零条音频输入总线和 [VST3 桥接库](plugin-host.zh.md)。启动包装器并打开编辑器。在 PatchWork 的一个插槽中，通过 **Load VST** 加载 FL Studio VSTi Multi。将该插槽的 MIDI 输入选为 **Host**，允许通道 1–3 通过，保持通道编号。通过 **Audio I/O** 核对 FL 1、FL 2 和 FL 3 是否按上表顺序到达三对独立的外层立体声输出。见 [Blue Cat PatchWork 手册](https://www.bluecataudio.com/Doc/Product_PatchWork/)。
-3. FL Studio VSTi Multi 内部最多提供 16 对立体声输出。外层 PatchWork Synth 最多提供 16 个**音频通道**，即至多 8 对立体声输出，含主输出。Velto VST3 工作进程当前最多接受 16 条立体声输出总线，含主总线。使用这三条轨道时，请确认包装器实际提供了 Velto 能协商的布局，且包含主输出和两对辅助输出。兼容性取决于已安装的版本和总线布局。见 [Image-Line VST 手册](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/flstudio_vst_plugin.htm)、[Blue Cat PatchWork 手册](https://www.bluecataudio.com/Doc/Product_PatchWork/)和 [Velto 宿主说明](plugin-host.zh.md)。
+3. FL Studio VSTi Multi 内部最多提供 16 对立体声输出。外层 PatchWork Synth 最多提供 16 个**音频通道**，即至多 8 对立体声输出，含主输出。使用这三条轨道时，外层乐器须允许 Velto 为主输出和选中的两条辅助总线协商立体声。请核对所装版本的实际布局。见 [Image-Line VST 手册](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/flstudio_vst_plugin.htm)、[Blue Cat PatchWork 手册](https://www.bluecataudio.com/Doc/Product_PatchWork/)和 [Velto 宿主说明](plugin-host.zh.md)。
 
 ## 验证本地配置
 

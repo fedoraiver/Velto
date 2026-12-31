@@ -2,32 +2,35 @@
   en: c64125a194a9ad78
   zh: 413aeddd2951b4c2
 /hosting-vst2-vst3-and-clap-in-velto/start-and-stop-a-native-chain:
-  en: d0a9b59871fe8fb1
-  zh: cd2fc699ef60593f
+  en: 8b18c7c4893e14a7
+  zh: 427d29b38e9064ef
 /hosting-vst2-vst3-and-clap-in-velto/place-an-open-editor-on-the-desktop:
   en: 6c9fb4f6af5ade2d
   zh: 7826faae2ff50178
 /hosting-vst2-vst3-and-clap-in-velto/check-an-instrument-s-signal:
-  en: 41beeed85e558a4a
-  zh: 24413bce65bcea67
+  en: d18db71576cc6f12
+  zh: bedf27a765d1041d
 /hosting-vst2-vst3-and-clap-in-velto/use-a-vst2-device:
   en: 72809e47ee1e1441
   zh: 8a1b8293c5c6f148
 /hosting-vst2-vst3-and-clap-in-velto/use-a-vst2-device/read-a-layout-diagnosis:
-  en: 303985f7ba5f5452
-  zh: 9c3df26161617738
+  en: 950a2c952d052cc3
+  zh: 11adf3229df0bb1d
 /hosting-vst2-vst3-and-clap-in-velto/use-a-vst2-device/check-the-channels-and-role:
-  en: 93ba346b3e88bcc1
-  zh: 9f66e17636851ece
+  en: dce9d4af077862aa
+  zh: 68a3ed6937f6e7c8
 /hosting-vst2-vst3-and-clap-in-velto/use-a-vst2-device/control-the-running-instance:
   en: cde252c8aab30e97
   zh: 3675bb3f30402952
 /hosting-vst2-vst3-and-clap-in-velto/use-a-clap-device:
-  en: b7645b4f0e18bb35
-  zh: 6b9980c4c70fb4f6
+  en: 0be7c91a41c5964d
+  zh: c8f961510e63e764
 /hosting-vst2-vst3-and-clap-in-velto/route-auxiliary-buses-and-recover-a-failed-group:
-  en: d6caf17b2be5f749
-  zh: b835e3e8ae2bdf34
+  en: 26b020ca775267fe
+  zh: 3bfdcdfbe7a0c54c
+/hosting-vst2-vst3-and-clap-in-velto/route-auxiliary-buses-and-recover-a-failed-group/read-routing-capabilities:
+  en: d5f2920903ba306c
+  zh: 0cd3927195afc419
 /hosting-vst2-vst3-and-clap-in-velto/diagnose-an-individual-vst3-instance:
   en: e9722b82a2dbe6bd
   zh: 29d06bf12afee24e
@@ -47,8 +50,8 @@
   en: 025f31183aeee0f4
   zh: e6cd054c53066249
 /hosting-vst2-vst3-and-clap-in-velto/align-time-routing-and-exports:
-  en: bd11523f7cb528f6
-  zh: 937446ada627a536
+  en: 3761d22453e959f1
+  zh: 6e4c00605cf1f29d
 /hosting-vst2-vst3-and-clap-in-velto/build-and-distribution:
   en: a2dcdd2f58a9a04b
   zh: b29a7d046d0a651e

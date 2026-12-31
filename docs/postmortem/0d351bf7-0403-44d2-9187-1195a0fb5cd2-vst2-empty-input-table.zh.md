@@ -8,8 +8,10 @@
 
 ## 修正
 
-[VST2 处理器](../../engine/src/plugins/host/vst2/process.rs)每次调用都在栈上构造双指针表。零输入乐器与立体声效果器都传入其地址。保留声明的输入数量，并保证表在调用期间有效。
+最初的修复即使在零输入时也传入栈上的表。改用可变引脚数后，[VST2 处理器](../../engine/src/plugins/host/vst2/process.rs)对 [`Pins::pointers`](../../engine/src/plugins/host/vst2/pins.rs) 准备的输入、输出切片调用 `as_mut_ptr()` 并传入返回值。空输入切片提供已对齐的非空地址，表项数为零。声明的输入数保持为零，不能解引用该地址。处理器在整个调用期间持有两张表，每个处理区间都重填表项，无需重新分配。
 
 ## 回归与边界
 
-核对统一调用点没有额外堆分配，编译 Windows 目标。仅做源码与构建检查，未运行处理器。
+原有源码与构建检查未运行处理器。静查新调用点确认，零输入与其他布局走同一路径。`vst2_split_pointer_indices_cover_only_declared_planes` 检查各区间的地址、对齐、表长和偏移。`vst2_zero_input_instrument_uses_only_selected_return_slots` 覆盖非连续的辅助返回。本次变更的 Windows 构建、回归运行和厂商插件行为仍待验证。
+
+另见 [VST2 布局声明和故障恢复](2efaac68-6c22-4f17-b527-6b6a7f52faff-vst2-layout-identity.zh.md)。
