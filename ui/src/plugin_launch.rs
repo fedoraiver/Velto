@@ -12,6 +12,7 @@ use velto_protocol::{
     plugins::{PluginDevice, PluginFormat},
 };
 
+pub(super) mod events;
 mod loading;
 #[cfg(test)]
 mod tests;
@@ -74,6 +75,7 @@ struct Job {
     check_catalog: bool,
     step: Step,
     ticket: Option<u64>,
+    watch: Option<events::Watch>,
     due: Instant,
     backoff: Duration,
     deadline: Option<Instant>,
@@ -569,6 +571,7 @@ impl Launches {
                         step => step,
                     };
                     pending.ticket = None;
+                    pending.watch = None;
                 }
             }
             self.enqueue(doc, revision, added, window, false, trace);
@@ -632,6 +635,7 @@ impl Launches {
             check_catalog: revision == doc.revision,
             step: Step::Inspect,
             ticket: None,
+            watch: None,
             due: now,
             backoff: Duration::ZERO,
             deadline: None,
@@ -656,7 +660,11 @@ impl Launches {
         if matches!(job.step, Step::Show { .. }) && !job.external {
             job.embed_ticket = Some(self.serial);
         }
-        Some((self.serial, job.request()))
+        let request = job.request();
+        if matches!(job.step, Step::Start | Step::Show { .. }) {
+            job.watch = events::Watch::request(&request, now);
+        }
+        Some((self.serial, request))
     }
 
     fn expired(&self, now: Instant) -> bool {
@@ -719,8 +727,9 @@ impl Launches {
                 job.generation = Some(generation);
             }
             job.backoff = step.delay(job.step, job.backoff);
-            job.step = step;
             job.due = now + job.backoff;
+            job.update_watch(step, reply, now);
+            job.step = step;
         } else if let Err(error) = &progress {
             self.fail_front(error);
         } else if matches!(progress, Ok(Progress::Open { native: true, .. })) {

@@ -1,6 +1,7 @@
 //! Each connection syncs its view before discovering the desktop catalog.
 //! No file handles, optimistic mutations or command replay in the view.
 use crate::notifications::Origin;
+use crate::plugin_launch::events::Watch;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -52,6 +53,7 @@ pub enum Event {
     SourceLanguage(u64, Value),
     PluginParameters(Instant, Value),
     PluginStatus(Option<u64>, String, Value),
+    PluginEditorEvents(Value),
     DeskSaved(Value),
     Offline(String),
 }
@@ -99,16 +101,24 @@ pub struct Remote {
 impl Remote {
     #[cfg(test)]
     pub fn start(port: u16) -> Self {
-        Self::start_with_desktop(port, false)
+        Self::start_with_desktop(port, false, None)
     }
-    pub fn start_with_desktop(port: u16, private: bool) -> Self {
+    pub fn start_with_desktop(port: u16, private: bool, ctx: Option<egui::Context>) -> Self {
         let (tx, requests) = mpsc::sync_channel(16);
         let (events, rx) = mpsc::sync_channel(16);
         let views = Arc::new(Mutex::new(json!({"window":"main"})));
         let shared = views.clone();
         thread::spawn(move || {
             let mut cleanup = crate::preferences::SettingsCleanup::default();
-            while let Err(e) = connected(port, private, &requests, &events, &shared, &mut cleanup) {
+            while let Err(e) = connected(
+                port,
+                private,
+                &requests,
+                &events,
+                &shared,
+                &mut cleanup,
+                ctx.as_ref(),
+            ) {
                 if events.send(Event::Offline(e)).is_err() {
                     break;
                 }
@@ -270,6 +280,7 @@ fn connected(
     events: &SyncSender<Event>,
     views: &Mutex<Value>,
     cleanup: &mut crate::preferences::SettingsCleanup,
+    ctx: Option<&egui::Context>,
 ) -> Result<(), String> {
     let (mut client, challenge) = if private {
         Client::connect_desktop(port)?
@@ -286,6 +297,7 @@ fn connected(
         events,
         views,
         cleanup,
+        ctx,
     )
 }
 
@@ -298,6 +310,7 @@ fn run_connection(
     events: &SyncSender<Event>,
     views: &Mutex<Value>,
     cleanup: &mut crate::preferences::SettingsCleanup,
+    ctx: Option<&egui::Context>,
 ) -> Result<(), String> {
     let mut revision = None;
     let mut workspace = None;
@@ -308,6 +321,7 @@ fn run_connection(
     let mut last_ports = None;
     let (mut cursor, mut generation) = (None::<u64>, None::<u64>);
     let mut buffered = None;
+    let mut editor_watch: Option<Watch> = None;
     loop {
         let view = views.lock().unwrap().clone();
         let mut reply = exchange(
@@ -430,7 +444,7 @@ fn run_connection(
         let document: Option<Box<Document>> =
             serde_json::from_value(result["document"].take()).map_err(|e| e.to_string())?;
         revision = result["revision"].as_u64();
-        let delay = if status.playing { 33 } else { 100 };
+        let mut delay = if status.playing { 33 } else { 100 };
         if events
             .send(Event::Snapshot(
                 received,
@@ -441,6 +455,28 @@ fn run_connection(
             .is_err()
         {
             return Ok(());
+        }
+        // Deliver hints only after the matching snapshot. The launch still
+        // owns its outstanding read and must recheck the current document.
+        if let Some(watch) = &mut editor_watch {
+            if let Some(changes) = result.get_mut("plugin_editor_events")
+                && watch.accept(changes, revision, received)
+            {
+                if events
+                    .send(Event::PluginEditorEvents(changes.take()))
+                    .is_err()
+                {
+                    return Ok(());
+                }
+                if let Some(ctx) = ctx {
+                    ctx.request_repaint();
+                }
+            }
+            if watch.current(revision, received) {
+                delay = watch.delay_ms(received, delay);
+            } else {
+                editor_watch = None;
+            }
         }
         if let Some(items) = result["editor_history"].as_array_mut() {
             for feedback in std::mem::take(items) {
@@ -516,7 +552,22 @@ fn run_connection(
                     continue;
                 }
                 let op = request["op"].as_str().unwrap_or_default().to_owned();
+                if editor_watch
+                    .as_ref()
+                    .is_some_and(|w| w.cancelled_by(&request))
+                {
+                    editor_watch = None;
+                }
+                let watch =
+                    if challenged && matches!(&destination, Destination::PluginStatus(Some(_))) {
+                        Watch::request(&request, Instant::now())
+                    } else {
+                        None
+                    };
                 let mut response = exchange(request)?;
+                if let Some(watch) = watch {
+                    editor_watch = watch.acknowledge(&response);
+                }
                 // Report even an unchanged empty catalog after discovery. Only
                 // sync carries the current desktop and foreground permissions.
                 if matches!(&destination, Destination::MidiPort) {
@@ -594,6 +645,7 @@ mod tests {
             &events,
             &views,
             &mut Default::default(),
+            None,
         );
         (result, rx.try_iter().collect())
     }
@@ -668,6 +720,7 @@ mod tests {
             &events,
             &Mutex::new(json!({})),
             &mut Default::default(),
+            None,
         );
         result.unwrap();
         assert_eq!(
@@ -723,6 +776,7 @@ mod tests {
             &events,
             &Mutex::new(json!({})),
             &mut Default::default(),
+            None,
         )
         .unwrap();
         assert_eq!(count, PLACEMENT_BURST + 1);
@@ -794,6 +848,7 @@ mod tests {
                 &events,
                 &Mutex::new(json!({})),
                 &mut Default::default(),
+                None,
             );
             assert_eq!(result.is_err(), case == "lost sync");
             assert_eq!(
@@ -822,6 +877,74 @@ mod tests {
                     assert_eq!(sequence, ["sync", "command", "sync", "sync", "close"])
                 }
                 _ => assert_eq!(sequence, ["sync", "command", "sync", "close", "sync"]),
+            }
+        }
+    }
+
+    #[test]
+    fn editor_events_follow_the_matching_snapshot_once_on_the_private_socket() {
+        for (challenged, ticket, expected) in [
+            (true, Some(3), true),
+            (true, None, false),
+            (false, Some(3), false),
+        ] {
+            let (tx, requests) = mpsc::sync_channel(2);
+            tx.try_send((
+                json!({"op":"control_plugin_editor","action":"open","instance":"fx",
+                    "revision":7,"generation":9,"embed_ticket":3}),
+                Destination::PluginStatus(ticket),
+            ))
+            .unwrap();
+            tx.try_send((
+                json!({"op":"list_plugin_editors"}),
+                Destination::PluginStatus(Some(4)),
+            ))
+            .unwrap();
+            drop(tx);
+            let (events, rx) = mpsc::sync_channel(24);
+            run_connection(
+                |packet| match packet["op"].as_str().unwrap() {
+                    "sync" => {
+                        let mut reply = snapshot();
+                        // The first copy predates the open. The last is a replay.
+                        reply["result"]["plugin_editor_events"] = json!({
+                            "watch":11,"instance":"fx","revision":7,"project_id":"project",
+                            "generation":9,"embed_ticket":3,"phases":["window_created"]
+                        });
+                        Ok(reply)
+                    }
+                    "describe" => Ok(json!({"ok":true,"result":{"tools":[]}})),
+                    "control_plugin_editor" => Ok(json!({"ok":true,"result":{
+                        "editor_watch":11,"instance":"fx","revision":7,"generation":9,"pending":true
+                    }})),
+                    "list_plugin_editors" => Ok(json!({"ok":true,"result":{}})),
+                    _ => panic!("Unexpected command"),
+                },
+                challenged,
+                &requests,
+                &events,
+                &Mutex::new(json!({})),
+                &mut Default::default(),
+                None,
+            )
+            .unwrap();
+            let order: Vec<_> = rx
+                .try_iter()
+                .filter_map(|event| match event {
+                    Event::Snapshot(..) => Some("sync"),
+                    Event::PluginStatus(_, op, _) => Some(if op == "control_plugin_editor" {
+                        "open"
+                    } else {
+                        "read"
+                    }),
+                    Event::PluginEditorEvents(_) => Some("change"),
+                    _ => None,
+                })
+                .collect();
+            if expected {
+                assert_eq!(order, ["sync", "open", "sync", "change", "read", "sync"]);
+            } else {
+                assert_eq!(order, ["sync", "open", "sync", "read", "sync"]);
             }
         }
     }
@@ -879,6 +1002,7 @@ mod tests {
             &events,
             &Mutex::new(json!({})),
             &mut Default::default(),
+            None,
         )
         .unwrap();
         let sequence = rx

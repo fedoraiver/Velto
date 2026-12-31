@@ -12,6 +12,8 @@ use std::thread;
 use velto_protocol::editor_surface::EditorSurface;
 #[path = "plugin_editor/bindings.rs"]
 mod bindings;
+#[path = "plugin_editor/events.rs"]
+mod events;
 #[path = "plugin_editor/reconnect.rs"]
 mod reconnect;
 pub(super) use reconnect::EditorOrigin;
@@ -160,6 +162,7 @@ pub(super) struct Editors {
     pending: Option<Approval>,
     opening: Option<Opening>,
     launches: Vec<Launch>,
+    events: events::Events,
     failure: Option<(Target, String)>,
     pub(super) history: std::collections::VecDeque<Value>,
     desktop: Option<bindings::Desktop>,
@@ -531,10 +534,12 @@ impl Session {
                     .map_err(invalid)?;
             }
         }
-        Ok(
-            json!({"revision":self.doc.revision,"instance":instance,"generation":generation,"pending":self.editors.pending(&identity),
-                "auto_save":self.hosts.auto_save_enabled(instance,generation)}),
-        )
+        let mut result = json!({"revision":self.doc.revision,"instance":instance,"generation":generation,
+            "pending":self.editors.pending(&identity),"auto_save":self.hosts.auto_save_enabled(instance,generation)});
+        if action == Open && !open && trusted_desktop {
+            self.watch_plugin_editor(instance, generation, ticket, &mut result);
+        }
+        Ok(result)
     }
 
     fn poll_editor_preview(&mut self) {
@@ -563,6 +568,7 @@ impl Session {
 
     pub(super) fn poll_plugin_editor(&mut self) {
         self.poll_editor_requests();
+        self.publish_plugin_editor_events();
         self.poll_editor_preview();
     }
 
