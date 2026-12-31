@@ -215,6 +215,34 @@ impl Session {
             .into_bytes()
     }
 
+    fn checked_original<T>(
+        &self,
+        file: &File,
+        name: &str,
+        read: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
+        // Project paths accept both separators. A native symlink must use
+        // exactly the spelling of the file that passed the grant check.
+        let canonical = self
+            .media_dirs
+            .checked_path(&self.path, name)
+            .map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!("Cannot access the original for '{}'. {e}", file.path),
+                )
+            })?;
+        if crate::package_workspace::internal(&canonical) || absolute_name(&canonical)? != name {
+            return Err(malformed());
+        }
+        read().map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("Cannot read the original for '{}'. {e}", file.path),
+            )
+        })
+    }
+
     fn snapshot_original(
         &self,
         name: &str,
@@ -222,46 +250,18 @@ impl Session {
         pin: Option<&str>,
         mode: ReadMode,
     ) -> io::Result<Prepared> {
-        if link.is_none()
-            && name.starts_with("Media/")
+        let read = || self.media_dirs.snapshot(&self.path, name, pin, mode);
+        if let Some(file) = link {
+            let data = self.checked_original(file, name, read)?;
+            check_content(file, data.len, &data.fingerprint)?;
+            return Ok(data);
+        }
+        if name.starts_with("Media/")
             && let Some(workspace) = &self.workspace
         {
             return workspace.snapshot_media_member(name, pin, mode);
         }
-        if let Some(file) = link {
-            // Project paths accept both separators. A native symlink must use
-            // exactly the spelling of the file that passed the grant check.
-            let canonical = self
-                .media_dirs
-                .checked_path(&self.path, name)
-                .map_err(|e| {
-                    io::Error::new(
-                        e.kind(),
-                        format!("Cannot access the original for '{}'. {e}", file.path),
-                    )
-                })?;
-            if crate::package_workspace::internal(&canonical) || absolute_name(&canonical)? != name
-            {
-                return Err(malformed());
-            }
-        }
-        let data = self
-            .media_dirs
-            .snapshot(&self.path, name, pin, mode)
-            .map_err(|e| {
-                if let Some(file) = link {
-                    io::Error::new(
-                        e.kind(),
-                        format!("Cannot read the original for '{}'. {e}", file.path),
-                    )
-                } else {
-                    e
-                }
-            })?;
-        if let Some(file) = link {
-            check_content(file, data.len, &data.fingerprint)?;
-        }
-        Ok(data)
+        read()
     }
 
     #[cfg(test)]
@@ -320,8 +320,12 @@ impl Session {
             .ok_or_else(|| invalid("Missing .velto-links.json media manifest."))?;
         let mut missing = Vec::new();
         for file in &index.files {
-            self.read_original(&file.source, Some(file), None)
+            let (len, hash) = self
+                .checked_original(file, &file.source, || {
+                    self.media_dirs.verify_original(&self.path, &file.source)
+                })
                 .map_err(failure)?;
+            check_content(file, len, &hash).map_err(failure)?;
             if !matches_link(&destination_link(&self.path, file).map_err(failure)?, file)
                 .map_err(failure)?
             {

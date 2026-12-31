@@ -116,6 +116,14 @@ fn changed() -> io::Error {
     io::Error::other("The media file changed. Check the path and fingerprint and load it again.")
 }
 
+fn fingerprint(file: &mut File, size: u64) -> io::Result<String> {
+    let mut digest = Sha256::new();
+    if io::copy(&mut file.take(size + 1), &mut digest)? != size {
+        return Err(changed());
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
+
 fn plain(path: &Path) -> io::Result<Metadata> {
     let meta = path.symlink_metadata()?;
     #[cfg(windows)]
@@ -293,6 +301,47 @@ impl Directories {
         pin: Option<&str>,
         mode: ReadMode,
     ) -> io::Result<Prepared> {
+        let (data, len, fingerprint) =
+            self.read_verified(project, name, pin, mode, |file, size| {
+                if let ReadMode::Playback { available } = mode
+                    && size > IN_MEMORY
+                {
+                    let (pages, hash) = Pages::copy(file, size, available)?;
+                    return Ok((Data::Pages(pages), hash));
+                }
+                let mut bytes = Vec::new();
+                bytes
+                    .try_reserve_exact(size as usize)
+                    .map_err(io::Error::other)?;
+                bytes.resize(size as usize, 0);
+                file.read_exact(&mut bytes)?;
+                let hash = Sha256::digest(&bytes);
+                Ok((Data::Bytes(bytes), format!("{hash:x}")))
+            })?;
+        Ok(Prepared {
+            fingerprint,
+            len,
+            data,
+        })
+    }
+
+    /// Link restoration needs both passes over the original but retains no copy.
+    pub(crate) fn verify_original(&self, project: &Path, name: &str) -> io::Result<(u64, String)> {
+        let ((), len, hash) =
+            self.read_verified(project, name, None, ReadMode::Whole, |file, size| {
+                Ok(((), fingerprint(file, size)?))
+            })?;
+        Ok((len, hash))
+    }
+
+    fn read_verified<T>(
+        &self,
+        project: &Path,
+        name: &str,
+        pin: Option<&str>,
+        mode: ReadMode,
+        read: impl FnOnce(&mut File, u64) -> io::Result<(T, String)>,
+    ) -> io::Result<(T, u64, String)> {
         let canonical = self.checked_path(project, name)?;
         let path = local(&canonical)?;
         let mut options = File::options();
@@ -318,45 +367,63 @@ impl Directories {
                 "Media exceeds the WAV or AIFF container size.",
             ));
         }
-        let (data, fingerprint) = match mode {
-            ReadMode::Playback { available } if size > IN_MEMORY => {
-                let (pages, hash) = Pages::copy(&mut file, size, available)?;
-                (Data::Pages(pages), hash)
-            }
-            _ => {
-                let mut bytes = Vec::new();
-                bytes
-                    .try_reserve_exact(size as usize)
-                    .map_err(io::Error::other)?;
-                bytes.resize(size as usize, 0);
-                file.read_exact(&mut bytes)?;
-                let hash = Sha256::digest(&bytes);
-                (Data::Bytes(bytes), format!("{hash:x}"))
-            }
-        };
-        if pin.is_some_and(|pin| pin != fingerprint) {
+        let (data, hash) = read(&mut file, size)?;
+        if pin.is_some_and(|pin| pin != hash) {
             return Err(changed());
         }
         file.rewind()?;
-        let mut verify = Sha256::new();
-        if io::copy(&mut Read::by_ref(&mut file).take(size + 1), &mut verify)? != size
-            || format!("{:x}", verify.finalize()) != fingerprint
-            || self.checked(&path)? != canonical
-        {
+        if fingerprint(&mut file, size)? != hash || self.checked(&path)? != canonical {
             return Err(changed());
         }
         check_handle(&file, &canonical)?;
-        Ok(Prepared {
-            fingerprint,
-            len: size,
-            data,
-        })
+        Ok((data, size, hash))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preload_link_verification_keeps_both_passes_and_whole_file_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let project = root.join("project.velto");
+        let name = "original.aiff";
+        let path = root.join(name);
+        let marker = vec![b'x'; PAGE_BYTES + 9];
+        std::fs::write(&path, &marker).unwrap();
+        assert_eq!(
+            Directories::default()
+                .verify_original(&project, name)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        let grants = Directories::new(vec![root]).unwrap();
+        let (len, hash) = grants.verify_original(&project, name).unwrap();
+        assert_eq!(len, marker.len() as u64);
+        assert_eq!(hash, format!("{:x}", Sha256::digest(&marker)));
+        std::fs::write(&path, vec![b'y'; marker.len()]).unwrap();
+        // A stale first pass with exactly the same length must fail the reread.
+        let error = grants
+            .read_verified(&project, name, None, ReadMode::Whole, |_, _| Ok(((), hash)))
+            .unwrap_err();
+        assert!(error.to_string().contains("changed"));
+        let mut file = File::open(&path).unwrap();
+        assert!(fingerprint(&mut file, len - 1).is_err());
+        file.rewind().unwrap();
+        assert!(fingerprint(&mut file, len + 1).is_err());
+        drop(file);
+        File::create(&path).unwrap().set_len(MAX_BYTES + 1).unwrap();
+        assert!(
+            grants
+                .verify_original(&project, name)
+                .unwrap_err()
+                .to_string()
+                .contains("256 MiB")
+        );
+    }
 
     #[test]
     fn streamed_media_marker_detects_corrupt_short_and_missing_pages() {

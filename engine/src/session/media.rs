@@ -11,6 +11,10 @@ mod peaks;
 #[path = "media/tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "media/preload_tests.rs"]
+mod preload_tests;
+
 impl Session {
     pub(super) fn restore_package_freezes(&mut self) {
         let (Some(workspace), Some(project)) = (&self.workspace, &self.doc.project) else {
@@ -22,29 +26,29 @@ impl Session {
             .flat_map(|track| &track.clips)
             .filter_map(|clip| clip.media.as_ref().map(|r| &r.source))
             .collect();
-        let sources: Vec<_> =
-            project
-                .media
-                .iter()
-                .filter(|source| {
-                    active.contains(&source.id)
-                        && workspace.contains_freeze(&source.path)
-                        && (source.id.strip_prefix("frozen_").is_some_and(|nonce| {
-                            source.path == format!("Media/freeze_{nonce}.wav")
-                        }) || ((source.id.starts_with("take_")
-                            || source.id.starts_with("consolidated_"))
-                            && source.path == format!("Media/{}.wav", source.id))
-                            || source.path.starts_with("Media/import_"))
-                })
-                .cloned()
-                .collect();
+        // Keep only the active IDs. Each installation changes the remaining
+        // playback budget, so admit one verified member at a time in source order.
         let mut first_error = None;
-        for source in sources {
-            let path = source.path.clone();
-            let result = self
-                .snapshot_project_media(&path, None, self.media.read_mode())
+        for source in &project.media {
+            let path = &source.path;
+            if !active.contains(&source.id) || !workspace.contains_freeze(path) {
+                continue;
+            }
+            let stem = path
+                .strip_prefix("Media/")
+                .and_then(|s| s.strip_suffix(".wav"));
+            if !path.starts_with("Media/import_")
+                && !stem.is_some_and(|stem| match stem.strip_prefix("freeze_") {
+                    Some(nonce) => source.id.strip_prefix("frozen_") == Some(nonce),
+                    None => stem == source.id,
+                })
+            {
+                continue;
+            }
+            let result = workspace
+                .snapshot_media_member(path, None, self.media.read_mode())
                 .map_err(|e| e.to_string())
-                .and_then(|data| self.media.decode_prepared(source, data, true));
+                .and_then(|data| self.media.decode_prepared(source.clone(), data, true));
             match result {
                 Ok(loaded) => self.media.install(loaded),
                 Err(error) => {
