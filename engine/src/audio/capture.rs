@@ -21,8 +21,13 @@ use std::sync::{
 };
 use triple_buffer::{Input, Output, TripleBuffer};
 
+#[cfg(any(target_os = "macos", test))]
+mod microphone;
+
 pub(crate) struct Capture {
     _stream: Option<cpal::Stream>,
+    #[cfg(target_os = "macos")]
+    access_checked: std::cell::Cell<std::time::Instant>,
     info: StreamInfo,
     stats: Arc<Stats>,
     // The mixer uses the first feed. A worker can consume the same routed
@@ -228,6 +233,8 @@ impl Capture {
         (
             Self {
                 _stream: None,
+                #[cfg(target_os = "macos")]
+                access_checked: std::cell::Cell::new(std::time::Instant::now()),
                 info,
                 stats,
                 feeds: [monitor, feed],
@@ -253,6 +260,9 @@ impl Capture {
     where
         f32: FromSample<T>,
     {
+        // Only the session's authorized, explicit arm reaches this point.
+        #[cfg(target_os = "macos")]
+        microphone::system::authorize()?;
         let config = config(&info);
         let (mut input, mut source) = Self::pair(info);
         let errors = input.stats.clone();
@@ -302,6 +312,17 @@ impl Capture {
         self.info.sample_rate
     }
     pub(crate) fn failed(&self) -> bool {
+        // A revoked grant can leave a silent stream instead of a driver
+        // error. Poll only open hardware on the control thread, without UI.
+        #[cfg(target_os = "macos")]
+        if self._stream.is_some()
+            && self.access_checked.get().elapsed() >= std::time::Duration::from_secs(1)
+        {
+            self.access_checked.set(std::time::Instant::now());
+            if !microphone::system::authorized() {
+                self.stats.failed.store(true, Relaxed);
+            }
+        }
         self.stats.failed.load(Relaxed)
     }
 
