@@ -103,3 +103,40 @@ fn frozen_tracks_thaw_in_place_and_empty_tracks_offer_no_freeze() {
     collection.disconnect();
     assert_eq!(click(&doc, &collection, false, "Thaw track"), (false, None));
 }
+
+#[test]
+fn hosted_freeze_requests_local_approval_only_for_active_track_devices() {
+    use velto_protocol::{plugins::PluginDevice, routing::Insert};
+
+    let (mut doc, _) = crate::arrangement::freeze_names::tests::document();
+    let mut collection = Collection::default();
+    collection.set_package(json!({"path":"Song.veltopack"}));
+    let track = &mut doc.project.as_mut().unwrap().tracks[0];
+    track.frozen_clips.clear();
+    track.inserts.push(Insert {
+        id: "slot".into(),
+        latency_frames: 0,
+        device: Some(
+            PluginDevice::vst3("fx".into(), "0123456789ABCDEF0123456789ABCDEF", None, false)
+                .unwrap(),
+        ),
+    });
+    let id = track.id.clone();
+    assert_eq!(click(&doc, &collection, true, "Freeze track"), (true, None));
+    assert_eq!(
+        click(&doc, &collection, false, "Freeze track").1,
+        Some(
+            json!({"op":"freeze_track","revision":doc.revision,"track":id,
+            "request_plugin_hosts":true})
+        )
+    );
+    doc.project.as_mut().unwrap().tracks[0].inserts[0]
+        .device
+        .as_mut()
+        .unwrap()
+        .bypassed = true;
+    assert_eq!(
+        click(&doc, &collection, false, "Freeze track").1,
+        Some(json!({"op":"freeze_track","revision":doc.revision,"track":id}))
+    );
+}

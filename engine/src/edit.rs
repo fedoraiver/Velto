@@ -166,15 +166,33 @@ fn find_clip<'a>(track: &'a Track, id: &str) -> Result<&'a Clip, String> {
 
 /// Only switch the placement keyword. Preserve explicit UIDs, pattern options,
 /// indentation, comments and each line's original terminator.
-pub(crate) fn freeze(project: &Project, source: &str, id: &str) -> Result<Edit, String> {
+pub(crate) fn freeze(
+    project: &Project,
+    source: &str,
+    id: &str,
+    media_id: &str,
+) -> Result<Edit, String> {
     let track = find_track(project, id)?;
     let mut text = Text::new(source, project);
-    for clip in track.clips.iter().filter(|c| c.media.is_none()) {
+    let mut rendered = 0;
+    for clip in &track.clips {
+        if clip.media.as_ref().is_some_and(|m| m.source == media_id) {
+            rendered += 1;
+            continue;
+        }
         let row = text.lines[clip.line];
+        let keyword = if clip.media.is_some() {
+            "media_clip"
+        } else {
+            "clip"
+        };
         text.patches.push((
             clip.line..clip.line + 1,
-            row.replacen("clip", "frozen_clip", 1),
+            row.replacen(keyword, &format!("frozen_{keyword}"), 1),
         ));
+    }
+    if rendered != 1 || track.clips.len() < 2 || !track.frozen_clips.is_empty() {
+        return Err("Expected the original track and one new freeze placement.".into());
     }
     Ok(text.finish(None))
 }
@@ -188,10 +206,8 @@ pub(crate) fn thaw(project: &Project, source: &str, id: &str) -> Result<Edit, St
     let mut text = Text::new(source, project);
     for clip in &track.frozen_clips {
         let row = text.lines[clip.line];
-        text.patches.push((
-            clip.line..clip.line + 1,
-            row.replacen("frozen_clip", "clip", 1),
-        ));
+        text.patches
+            .push((clip.line..clip.line + 1, row.replacen("frozen_", "", 1)));
     }
     // A frozen track has exactly one media placement. Keep its source and file.
     text.replace(track.clips[0].line, "");
@@ -332,7 +348,7 @@ pub fn track(project: &Project, source: &str, edit: TrackEdit) -> Result<Edit, S
                 .split_inclusive('\n')
                 .map(|line| match code(line).split_whitespace().next() {
                     Some("mix_uid") => replace_body(line, ""),
-                    Some("clip" | "frozen_clip" | "media_clip") => {
+                    Some("clip" | "frozen_clip" | "media_clip" | "frozen_media_clip") => {
                         replace_body(line, &clips::without_uid(code(line)))
                     }
                     _ => line.to_owned(),

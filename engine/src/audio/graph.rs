@@ -409,10 +409,16 @@ struct Master {
     gain: f32,
     click: Option<Click>,
     click_delay: Delay,
+    freeze: bool,
 }
 
 impl Master {
     fn render(&mut self, start: Option<u64>, rate: f64, out: &mut [Stereo]) {
+        if self.freeze {
+            // A floating-point freeze is an intermediate strip signal. Its
+            // fader and the master limiter still follow it during playback.
+            return;
+        }
         for (i, frame) in out.iter_mut().enumerate() {
             let click = self
                 .click
@@ -455,6 +461,57 @@ fn channel_slots(routing: &Routing) -> (Vec<usize>, Vec<usize>) {
         slots[index] = slot;
     }
     (order, slots)
+}
+
+#[test]
+fn hosted_freeze_taps_only_the_isolated_output_before_mix_and_limiting() {
+    let project = crate::format::parse(
+        r#"velto 1
+title "Freeze routing"
+tempo 120
+meter 4/4
+bars 1
+track key "Detector"
+    send key post target:fx -6
+end
+track target "Target"
+    insert fx 0
+    gain -12
+end
+plugin_device fx target fx clap org.example.Comp - on
+finish"#,
+    )
+    .unwrap();
+    let mut route = project.routing().unwrap();
+    let make_graph = |route: &Routing| {
+        // Inspect the routing metadata without scheduling any processing.
+        let (order, slots) = channel_slots(route);
+        let mut compiler = Compiler::new(&project, 48000.).unwrap();
+        let mut graph = Graph::default();
+        for index in order {
+            let controls = compiler.track(index, route).unwrap();
+            graph.nodes.channels.push(Channel::new(
+                index,
+                &project.tracks[index],
+                route,
+                &slots,
+                None,
+                controls.fader,
+                controls.midi,
+            ));
+        }
+        graph
+    };
+    let mut mix = make_graph(&route);
+    assert!(mix.prepare_freeze().is_err());
+    assert!(!mix.nodes.master.freeze);
+    route.isolate(&project.tracks, 1, false);
+    let mut stem = make_graph(&route);
+    assert!(!stem.nodes.channels[1].outputs[0].pre);
+    stem.prepare_freeze().unwrap();
+    assert!(stem.nodes.master.freeze);
+    assert!(stem.nodes.channels[1].outputs[0].pre);
+    assert!(!stem.nodes.channels[0].outputs[0].pre);
 }
 
 #[test]
@@ -529,6 +586,25 @@ pub(crate) fn channel_levels(routing: &Routing) -> Vec<Vec<usize>> {
 }
 
 impl Graph {
+    pub(super) fn prepare_freeze(&mut self) -> Result<(), String> {
+        // Stem isolation leaves exactly one main output. Tap the signal
+        // after inserts, leaving all fader automation and sidechain taps
+        // untouched, including curves used as drivers by another lane.
+        let mut outputs = self
+            .nodes
+            .channels
+            .iter_mut()
+            .flat_map(|channel| &mut channel.outputs)
+            .filter(|output| output.target.is_none());
+        let output = outputs.next().ok_or("Missing track freeze output.")?;
+        if outputs.next().is_some() {
+            return Err("Freeze requires one isolated stereo output.".into());
+        }
+        output.pre = true;
+        self.nodes.master.freeze = true;
+        Ok(())
+    }
+
     pub(super) fn compile(
         p: &Project,
         state: &Status,
@@ -618,6 +694,7 @@ impl Graph {
             }
         }
         let master = Master {
+            freeze: false,
             gain: 10f32.powf(state.master_gain / 20.),
             click: state.metronome.then(|| Click::compile(p, rate)),
             click_delay: Delay::new(if state.metronome {

@@ -311,7 +311,7 @@ impl Session {
                 media_id,
                 output,
             }) => {
-                source = edit::freeze(staged.as_ref().unwrap(), &source, track)
+                source = edit::freeze(staged.as_ref().unwrap(), &source, track, media_id)
                     .map_err(invalid)?
                     .source;
                 staged = Some(

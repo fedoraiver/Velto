@@ -1,5 +1,6 @@
 //! Real temporary packages with marker bytes and metadata-only workers.
 use super::*;
+use crate::plugins::host::offline::required;
 
 const TRACKS: &str = r#"velto 1 id freeze_test
 title "Instrument"
@@ -814,12 +815,7 @@ fn reject_unsupported_sources_routes_processing_and_delegated_authority() {
             .is_err()
         );
     }
-    for extra in [
-        "request_plugin_hosts",
-        "tail_frames",
-        "through_master",
-        "freeze_track",
-    ] {
+    for extra in ["tail_frames", "through_master", "freeze_track"] {
         assert!(
             serde_json::from_value::<Command>(json!({"op":"freeze_track","revision":1,
             "track":"keys",(extra):true}))
@@ -831,4 +827,271 @@ fn reject_unsupported_sources_routes_processing_and_delegated_authority() {
         "original"
     );
     assert!(s.state.exports.is_empty() && s.undo.is_empty());
+}
+
+// Deliberately unpinned devices. These tests exercise topology, publication
+// and permission checks without a bridge, a native processor or an audio file.
+const HOSTED: &str = r#"velto 1 id freeze_test
+title "Hosted"
+tempo 120
+meter 4/4
+bars 4
+track key "Detector"
+    gain -3
+    insert input 0
+    send detector pre keys:fx:2 -8
+    clip side 1:1 shared
+end
+track keys "Keys"
+    gain -9
+    pan 0.5
+    point gain base 4 -6 linear
+    mute true
+    output bus
+    send dry pre room -3
+    send wet post room -6
+    insert instrument 0
+    insert fx 0
+    insert unused 0
+    clip line 1:1 shared uid original:line // retain
+end
+track bus "Group"
+    insert unrelated 0
+end
+track room "Room"
+    solo true
+end
+pattern shared 1
+    note 1:1 C4 1 id n
+end
+plugin_device gate key input vst2 DEADBEEF - on
+plugin_device piano keys instrument vst3 0123456789ABCDEF0123456789ABCDEF - on
+plugin_device comp keys fx clap "org.example.Compressor" - on // keep
+plugin_device off keys unused vst2 1234ABCD - bypass
+plugin_device group bus unrelated clap org.example.Other - on
+curve_source rise 1
+curve_point rise a 0 0 linear
+curve_point rise b 1 1 linear
+curve_instance fader rise 0 4 track:keys:gain g -12 0
+curve_instance pan rise 0 4 track:keys:pan p -1 1
+curve_instance control rise 0 4 plugin:comp:clap_7 c 0 1 link value fader
+curve_instance key_gain rise 0 4 track:key:gain k -12 0
+curve_instance mod rise 0 4 midi:keys:1:cc:1 m 0 120
+curve_instance expression rise note original:line:n track:keys:velocity v 1 127
+finish"#;
+
+#[test]
+fn hosted_freeze_isolates_only_the_insert_chain_and_its_keys_before_the_fader() {
+    let mut p = format::parse(HOSTED).unwrap();
+    let selection = Consolidation {
+        freeze_track: Some("keys".into()),
+        clips: vec!["original:line".into()],
+        media_id: "rendered".into(),
+        media_path: "Media/rendered.wav".into(),
+        clip_uid: None,
+        committed_revision: None,
+        error: None,
+    };
+    crate::media::isolate_selection(&mut p, &selection, 0., 16., 48000).unwrap();
+    let t = &p.tracks[1];
+    assert_eq!(t.id, "keys");
+    assert!(!t.mute && t.sends.is_empty() && t.output.is_none());
+    // The graph takes a pre-fader output. Keep the shared drivers valid.
+    p.curves.validate(&p).unwrap();
+    assert_eq!(p.curves.at("track:keys:gain", 2.), Some(-6.));
+    assert_eq!(p.curves.at("track:keys:pan", 2.), Some(0.));
+    assert_eq!(p.curves.at("track:key:gain", 2.), Some(-6.));
+    assert_eq!(p.curves.at("plugin:comp:clap_7", 2.), Some(0.5));
+    assert_eq!(p.curves.at("midi:keys:1:cc:1", 2.), Some(60.));
+    assert_eq!(
+        p.curves
+            .at_for_note("track:keys:velocity", 0.5, Some("original:line:n")),
+        Some(64.)
+    );
+    let route = wav::isolate(&mut p, "keys", false).unwrap();
+    assert_eq!(route.sources, [true, true, false, false]);
+    assert!(!route.edges[0][0].enabled && route.edges[0][1].enabled);
+    assert_eq!(route.timing[1].inserts[1].input_buses, [2]);
+    assert_eq!(required(&p, &route).unwrap(), ["gate", "piano", "comp"]);
+}
+
+#[test]
+fn hosted_freeze_preserves_state_switches_wiring_and_inactive_media_bindings() {
+    let staged = HOSTED
+        .replace("mute true", "mute false")
+        .replace("solo true", "solo false")
+        .replace(
+            "track key ",
+            "media take \"Media/source.wav\" frames 48000 48000\nmedia print \"Media/print.wav\" frames 384000 48000\ntrack key ",
+        )
+        .replace(
+            "    clip line",
+            "    media_clip old 1:1 take 0 1 uid copy:take // retain audio\n    media_clip rendered 1:1 print 0 8\n    clip line",
+        )
+        .replace(
+            "finish",
+            &format!(
+                "plugin_state piano vst3_0123456789ABCDEF0123456789ABCDEF 1 sha256:1:{}\nplugin_state off vst2_1234ABCD 1 sha256:1:{}\ncurve_instance local rise 0 1 clip:copy:take:gain_db l -9 0\nfinish",
+                "a".repeat(64),
+                "b".repeat(64)
+            ),
+        )
+        .replace('\n', "\r\n");
+    let (p, states) = format::parse_with_states(&staged).unwrap();
+    let frozen = crate::edit::freeze(&p, &staged, "keys", "print")
+        .unwrap()
+        .source;
+    assert!(
+        frozen.contains("frozen_media_clip old 1:1 take 0 1 uid copy:take // retain audio\r\n")
+    );
+    let (p, retained) = format::parse_with_states(&frozen).unwrap();
+    assert_eq!(retained, states);
+    let t = &p.tracks[1];
+    assert_eq!(t.clips.len(), 1);
+    assert_eq!(t.clips[0].id, "rendered");
+    assert_eq!(t.frozen_clips.len(), 2);
+    assert!(
+        t.inserts
+            .iter()
+            .all(|s| s.device.as_ref().unwrap().bypassed)
+    );
+    assert_eq!(t.sends.len(), 2);
+    assert_eq!(t.output.as_deref(), Some("bus"));
+    let address = "clip:copy:take:gain_db";
+    assert_eq!(p.curve_target(address).unwrap().track(), "keys");
+    assert!(crate::model::media::ClipParameter::resolve(&p, address).is_none());
+    let route = p.routing().unwrap();
+    assert!(!route.edges[0][1].enabled);
+    assert_eq!(required(&p, &route).unwrap(), ["gate", "group"]);
+    let restored = crate::edit::thaw(&p, &frozen, "keys").unwrap().source;
+    assert_eq!(
+        restored,
+        staged.replace("    media_clip rendered 1:1 print 0 8\r\n", "")
+    );
+    let p = format::parse(&restored).unwrap();
+    assert!(p.routing().unwrap().edges[0][1].enabled);
+    assert_eq!(
+        p.tracks[1]
+            .inserts
+            .iter()
+            .map(|s| s.device.as_ref().unwrap().bypassed)
+            .collect::<Vec<_>>(),
+        [false, false, true]
+    );
+}
+
+#[test]
+fn hosted_freeze_denies_unapproved_or_unpinned_hosts_and_unsafe_routes_before_queueing() {
+    let (_dir, mut s) = setup(HOSTED);
+    let before = s.doc.source.clone();
+    let package = fs::read(s.output_base()).unwrap();
+    assert_eq!(submit(&mut s).unwrap_err().0, "denied");
+    let request = json!({"op":"freeze_track","revision":s.doc.revision,"track":"keys",
+        "request_plugin_hosts":true});
+    assert_eq!(run(&mut s, request.clone()).unwrap_err().0, "denied");
+    let err = s
+        .run_command(serde_json::from_value(request).unwrap(), "cli")
+        .unwrap_err();
+    assert!(err.1.contains("fingerprint"), "{err:?}");
+    assert_eq!(s.doc.source, before);
+    assert_eq!(fs::read(s.output_base()).unwrap(), package);
+    assert!(s.state.exports.is_empty() && s.export.hosted.is_empty() && s.undo.is_empty());
+    for (source, diagnostic) in [
+        (
+            HOSTED.replace("send wet post room -6", "send split fx:1 room -6"),
+            "separate plug-in outputs",
+        ),
+        (HOSTED.replace("gain -3", "output keys"), "incoming main"),
+        (
+            HOSTED.replace("gain -3", "send direct post keys -3"),
+            "incoming main",
+        ),
+        (
+            HOSTED
+                .replace("keys:fx:2", "keys:empty")
+                .replace("insert fx 0", "insert fx 0\n    insert empty 0"),
+            "sidechain inputs to placed devices",
+        ),
+    ] {
+        let (_dir, mut s) = setup(&source);
+        assert!(submit(&mut s).unwrap_err().1.contains(diagnostic));
+        assert!(s.state.exports.is_empty() && s.undo.is_empty());
+    }
+}
+
+#[test]
+fn hosted_freeze_keeps_original_media_through_package_history_and_reopen() {
+    let source = r#"velto 1 id media_test
+title "Media with inserts"
+tempo 120
+meter 4/4
+bars 4
+media other "Media/offline.wav" frames 48000 48000
+track bus "Group"
+    insert live 0
+end
+track keys "Keys"
+    output bus
+    insert fx 0
+    media_clip take 2:1 other 0 1 uid original:audio // source
+end
+plugin_device group bus live vst2 1234ABCD - on
+plugin_device comp keys fx clap org.example.Comp - bypass
+finish"#;
+    let (_dir, package) = write_package(source, "copy");
+    let mut s = open_package(&package);
+    let original = s.doc.source.clone();
+    assert!(submit(&mut s).unwrap_err().1.contains("prepare_media"));
+    assert!(s.state.exports.is_empty() && s.undo.is_empty());
+    let media = s.project().unwrap().media[0].clone();
+    s.media.install_metadata(media);
+    s.export.render = |_, job, progress, _| {
+        let selection = job.consolidation.as_ref().unwrap();
+        assert_eq!(selection.clips, ["original:audio"]);
+        assert_eq!(job.source.as_deref(), Some("keys"));
+        assert_eq!((job.frames, job.tail_frames), (8 * 44100, 0));
+        let mut mismatched = job.clone();
+        mismatched.tail_frames = 1;
+        assert!(wav::freeze_source(&mismatched).is_none());
+        mismatched.tail_frames = 0;
+        mismatched.source = Some("bus".into());
+        assert!(wav::freeze_source(&mismatched).is_none());
+        let source = wav::freeze_source(job).unwrap();
+        progress.begin_publication()?;
+        Ok(Some(wav::FreezeOutput {
+            target: wav::FreezeTarget::Package(b"mock freeze".to_vec()),
+            loaded: crate::audio::media::Loaded::metadata(source, true),
+        }))
+    };
+    submit(&mut s).unwrap();
+    finish(&mut s);
+    let job = &s.state.exports[0];
+    assert_eq!(job.state, Completed, "{:?}", job.error);
+    let id = job.consolidation.as_ref().unwrap().media_id.clone();
+    let frozen = s.doc.source.clone();
+    assert!(frozen.contains("frozen_media_clip take 2:1 other 0 1 uid original:audio // source"));
+    assert_eq!(s.undo.len(), 1);
+    assert_eq!(resource(&s, "media:other")["references"][0]["frozen"], true);
+    assert_eq!(resource(&s, &format!("media:{id}"))["users"], 1);
+    run(&mut s, json!({"op":"undo"})).unwrap();
+    assert_eq!(s.doc.source, original);
+    assert!(!s.media.prepared(&id));
+    run(&mut s, json!({"op":"redo"})).unwrap();
+    assert_eq!(s.doc.source, frozen);
+    s.save_package(s.doc.revision).unwrap();
+    drop(s);
+    let mut s = open_package(&package);
+    assert_eq!(s.doc.source, frozen);
+    assert_eq!(resource(&s, "media:other")["users"], 1);
+    assert!(s.media.prepared(&id));
+    run(&mut s, json!({"op":"thaw_track","track":"keys"})).unwrap();
+    let t = &s.project().unwrap().tracks[1];
+    assert_eq!(t.clips[0].uid, "original:audio");
+    assert_eq!(t.clips[0].media.as_ref().unwrap().source, "other");
+    assert!(t.inserts[0].device.as_ref().unwrap().bypassed);
+    assert_eq!(resource(&s, &format!("media:{id}"))["unused"], true);
+    assert_eq!(
+        s.read_project_media("Media/offline.wav", None).unwrap().0,
+        b"unprepared marker"
+    );
 }

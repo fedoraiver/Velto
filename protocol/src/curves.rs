@@ -778,11 +778,19 @@ impl Project {
             });
         }
         if address.starts_with("clip:") {
-            return ClipParameter::resolve(self, address)
-                .filter(|(_, _, p)| p.domain().is_some())
-                .map(|(track, _, parameter)| Target::Clip {
-                    track: &track.id,
-                    parameter,
+            // Inactive placements retain their bindings for thaw. Parameter
+            // edits still resolve only against the active placement list.
+            return ClipParameter::parse(address)
+                .filter(|(_, parameter)| parameter.domain().is_some())
+                .and_then(|(uid, parameter)| {
+                    self.tracks.iter().find_map(|track| {
+                        let clip = track.all_clips().find(|clip| clip.uid == uid)?;
+                        clip.media.as_ref()?;
+                        Some(Target::Clip {
+                            track: &track.id,
+                            parameter,
+                        })
+                    })
                 })
                 .ok_or_else(|| format!("Unknown clip curve target '{address}'."));
         }
