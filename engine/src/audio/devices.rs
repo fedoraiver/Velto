@@ -2,28 +2,62 @@
 use super::{Audio, capture::Capture};
 use crate::model::devices::{AudioSettings, DeviceList, Endpoint, Format, StreamInfo};
 use cpal::{
-    BufferSize, Device, SampleFormat, StreamConfig, SupportedBufferSize,
-    traits::{DeviceTrait, HostTrait},
+    BufferSize, Device, SampleFormat, StreamConfig, SupportedBufferSize, SupportedStreamConfig,
+    SupportedStreamConfigRange,
+    traits::{DeviceTrait, HostTrait, StreamTrait},
 };
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+
+#[cfg(all(target_os = "windows", feature = "asio"))]
+mod asio;
+#[cfg(test)]
+mod tests;
 
 pub(crate) trait Provider {
     fn list(&self) -> Result<DeviceList, String>;
+    /// Only an authorized, explicit refresh may load native drivers for discovery.
+    fn refresh(&mut self) -> Result<DeviceList, String> {
+        self.list()
+    }
     fn output(&self, settings: &AudioSettings) -> Result<Audio, String>;
     fn input(&self, settings: &AudioSettings) -> Result<Capture, String>;
 }
 
-pub(crate) struct System;
+#[derive(Default)]
+pub(crate) struct System {
+    #[cfg(all(target_os = "windows", feature = "asio"))]
+    asio: asio::Catalog,
+}
+
+fn is_asio(id: &str) -> bool {
+    // CPAL's Display for DeviceId uses the lowercase host followed by a colon.
+    // The rest is opaque and can itself contain colons.
+    id.starts_with("asio:")
+}
 
 #[derive(Default)]
 pub(super) struct Stats {
     pub(super) frames: AtomicU32,
+    timestamp_latency_ns: AtomicU64,
     pub(super) failed: AtomicBool,
     pub(super) xruns: AtomicU64,
     pub(super) misses: AtomicU64,
 }
 
 impl Stats {
+    #[cfg(any(target_os = "windows", test))]
+    pub(super) fn timing(&self, earlier: cpal::StreamInstant, later: cpal::StreamInstant) {
+        // CPAL ASIO substitutes zero for unknown driver latency and clamps
+        // capture to the clock origin on underflow. Never infer time from size.
+        let ns = if earlier == cpal::StreamInstant::ZERO {
+            0
+        } else {
+            u64::try_from(later.as_nanos().saturating_sub(earlier.as_nanos())).unwrap_or(0)
+        };
+        self.timestamp_latency_ns.store(ns, Relaxed);
+    }
+
     pub(super) fn error(&self, err: cpal::Error) {
         match err.kind() {
             cpal::ErrorKind::Xrun => {
@@ -37,7 +71,18 @@ impl Stats {
     pub(super) fn update(&self, info: &mut StreamInfo) {
         let frames = self.frames.load(Relaxed);
         info.callback_frames = (frames > 0).then_some(frames);
+        let ns = self.timestamp_latency_ns.load(Relaxed);
+        info.timestamp_latency_ns = (ns > 0).then_some(ns);
         info.xruns = self.xruns.load(Relaxed);
+    }
+}
+
+pub(super) fn buffer_frames(stream: &cpal::Stream) -> Option<u32> {
+    // Query once on the control thread. ASIO's buffer_size takes a stream lock.
+    if cfg!(target_os = "windows") {
+        stream.buffer_size().ok().filter(|&frames| frames > 0)
+    } else {
+        None
     }
 }
 
@@ -84,34 +129,57 @@ impl Direction {
             Self::Output => device.default_output_config(),
         }
         .ok();
+        let ranges = match self {
+            Self::Input => device.supported_input_configs().map(Iterator::collect),
+            Self::Output => device.supported_output_configs().map(Iterator::collect),
+        };
+        self.describe(
+            id,
+            device.to_string(),
+            is_default,
+            default,
+            ranges.unwrap_or_default(),
+        )
+    }
+
+    fn describe(
+        self,
+        id: String,
+        name: String,
+        is_default: bool,
+        default: Option<SupportedStreamConfig>,
+        ranges: Vec<SupportedStreamConfigRange>,
+    ) -> Result<Endpoint, String> {
+        let asio = is_asio(&id);
+        // ASIO advertises every channel count at every supported rate.
+        let mut seen = HashSet::new();
         let mut formats = vec![];
         let mut add = |channels, min_rate, max_rate, format: SampleFormat, size| {
-            if !matches!(
-                format,
-                SampleFormat::F32
-                    | SampleFormat::F64
-                    | SampleFormat::I16
-                    | SampleFormat::I24
-                    | SampleFormat::I32
-                    | SampleFormat::U16
-            ) || channels == 0
-                || max_rate == 0
-            {
+            // CPAL 0.18.2 can enumerate ASIO f64 but rejects it in check_config.
+            let supported = match format {
+                SampleFormat::F64 | SampleFormat::U16 => !asio,
+                SampleFormat::F32 | SampleFormat::I16 | SampleFormat::I24 | SampleFormat::I32 => {
+                    true
+                }
+                _ => false,
+            };
+            if !supported || channels == 0 || max_rate == 0 {
                 return;
             }
-            let entry = Format {
+            let buffer_frames = match size {
+                SupportedBufferSize::Unknown => None,
+                SupportedBufferSize::Range { min, max } => Some([min, max]),
+            };
+            if !seen.insert((channels, min_rate, max_rate, format, buffer_frames)) {
+                return;
+            }
+            formats.push(Format {
                 channels,
                 sample_format: format.to_string(),
                 min_rate,
                 max_rate,
-                buffer_frames: match size {
-                    SupportedBufferSize::Unknown => None,
-                    SupportedBufferSize::Range { min, max } => Some([min, max]),
-                },
-            };
-            if !formats.contains(&entry) {
-                formats.push(entry);
-            }
+                buffer_frames,
+            });
         };
         if let Some(c) = &default {
             add(
@@ -122,11 +190,7 @@ impl Direction {
                 *c.buffer_size(),
             );
         }
-        let ranges: Result<Vec<_>, _> = match self {
-            Self::Input => device.supported_input_configs().map(Iterator::collect),
-            Self::Output => device.supported_output_configs().map(Iterator::collect),
-        };
-        for c in ranges.unwrap_or_default() {
+        for c in ranges {
             add(
                 c.channels(),
                 c.min_sample_rate(),
@@ -136,21 +200,23 @@ impl Direction {
             );
         }
         if formats.is_empty() {
-            return Err(format!(
-                "No supported {} format for {device}.",
-                self.label()
-            ));
+            return Err(format!("No supported {} format for {name}.", self.label()));
         }
         Ok(Endpoint {
             id,
-            name: device.to_string(),
-            is_default,
+            name,
+            is_default: is_default && !asio,
             formats,
-            default_rate: default.map(|c| c.sample_rate()),
+            default_rate: default
+                .map(|c| c.sample_rate())
+                .filter(|&rate| !asio || rate != 0),
         })
     }
 
-    fn resolve(self, settings: &AudioSettings) -> Result<(Device, StreamInfo), String> {
+    fn resolve_default_host(
+        self,
+        settings: &AudioSettings,
+    ) -> Result<(Device, StreamInfo), String> {
         let host = cpal::default_host();
         let device = match self.id(settings) {
             Some(id) => self
@@ -183,7 +249,7 @@ impl Direction {
         let endpoint = devices
             .iter()
             .find(|d| match id {
-                None => matches!(self, Self::Output) && d.is_default,
+                None => matches!(self, Self::Output) && d.is_default && !is_asio(&d.id),
                 Some(id) => id == d.id,
             })
             .ok_or_else(|| {
@@ -196,12 +262,28 @@ impl Direction {
     }
 
     fn choose(self, endpoint: &Endpoint, settings: &AudioSettings) -> Result<StreamInfo, String> {
+        let asio = is_asio(&endpoint.id);
+        if asio {
+            if let (Some(input), Some(output)) = (&settings.input, &settings.output)
+                && is_asio(input)
+                && is_asio(output)
+                && input != output
+            {
+                return Err("ASIO input and output must use the same driver.".into());
+            }
+            if settings.sample_rate.is_none() && endpoint.default_rate.is_none() {
+                return Err(
+                    "The ASIO driver reported no default sample rate. Select a supported rate."
+                        .into(),
+                );
+            }
+        }
         let route = match self {
             Self::Input => &settings.input_channels,
             Self::Output => &settings.output_channels,
         };
         let required = route.iter().copied().max().unwrap_or(1);
-        for f in &endpoint.formats {
+        let mut candidates = endpoint.formats.iter().filter_map(|f| {
             let rate = settings
                 .sample_rate
                 .or(endpoint.default_rate)
@@ -211,39 +293,52 @@ impl Direction {
                 || rate == 0
                 || (settings.sample_rate.is_none() && rate > 768000)
             {
-                continue;
+                return None;
             }
             if let (Some(frames), Some([min, max])) = (settings.buffer_frames, f.buffer_frames)
                 && !(min..=max).contains(&frames)
             {
-                continue;
+                return None;
             }
-            let route = if route.is_empty() {
-                if matches!(self, Self::Output) && f.channels >= 2 {
-                    vec![1, 2]
-                } else {
-                    vec![1]
-                }
+            Some((f, rate))
+        });
+        let automatic_stereo = route.is_empty() && matches!(self, Self::Output);
+        let selected = if asio {
+            // CPAL lists the full default layout, then prefixes starting at mono.
+            // Open only the channels needed, preferring stereo for automatic output.
+            candidates.min_by_key(|(f, _)| (automatic_stereo && f.channels == 1, f.channels))
+        } else {
+            candidates.next()
+        };
+        let Some((f, rate)) = selected else {
+            return Err(format!(
+                "Unsupported {} channels, sample rate or buffer size for {}.",
+                self.label(),
+                endpoint.name
+            ));
+        };
+        let route = if route.is_empty() {
+            if automatic_stereo && f.channels >= 2 {
+                vec![1, 2]
             } else {
-                route.clone()
-            };
-            return Ok(StreamInfo {
-                id: endpoint.id.clone(),
-                name: endpoint.name.clone(),
-                sample_rate: rate,
-                sample_format: f.sample_format.clone(),
-                channels: f.channels,
-                route,
-                requested_frames: settings.buffer_frames,
-                callback_frames: None,
-                xruns: 0,
-            });
-        }
-        Err(format!(
-            "Unsupported {} channels, sample rate or buffer size for {}.",
-            self.label(),
-            endpoint.name
-        ))
+                vec![1]
+            }
+        } else {
+            route.clone()
+        };
+        Ok(StreamInfo {
+            id: endpoint.id.clone(),
+            name: endpoint.name.clone(),
+            sample_rate: rate,
+            sample_format: f.sample_format.clone(),
+            channels: f.channels,
+            route,
+            requested_frames: settings.buffer_frames,
+            buffer_frames: None,
+            callback_frames: None,
+            timestamp_latency_ns: None,
+            xruns: 0,
+        })
     }
 }
 
@@ -257,7 +352,29 @@ pub(super) fn config(info: &StreamInfo) -> StreamConfig {
     }
 }
 
+impl System {
+    fn resolve(
+        &self,
+        direction: Direction,
+        settings: &AudioSettings,
+    ) -> Result<(Device, StreamInfo), String> {
+        if let Some(id) = direction.id(settings).filter(|id| is_asio(id)) {
+            #[cfg(all(target_os = "windows", feature = "asio"))]
+            return self.asio.resolve(direction, id, settings);
+            #[cfg(not(all(target_os = "windows", feature = "asio")))]
+            return Err(format!("This build has no ASIO support for {id}."));
+        }
+        direction.resolve_default_host(settings)
+    }
+}
+
 impl Provider for System {
+    #[cfg(all(target_os = "windows", feature = "asio"))]
+    fn refresh(&mut self) -> Result<DeviceList, String> {
+        self.asio = asio::Catalog::scan();
+        self.list()
+    }
+
     fn list(&self) -> Result<DeviceList, String> {
         let host = cpal::default_host();
         let mut list = DeviceList::default();
@@ -285,11 +402,13 @@ impl Provider for System {
                 }
             }
         }
+        #[cfg(all(target_os = "windows", feature = "asio"))]
+        self.asio.append_to(&mut list);
         Ok(list)
     }
 
     fn output(&self, settings: &AudioSettings) -> Result<Audio, String> {
-        let (device, info) = Direction::Output.resolve(settings)?;
+        let (device, info) = self.resolve(Direction::Output, settings)?;
         match info.sample_format.as_str() {
             "f32" => Audio::open::<f32>(device, info),
             "f64" => Audio::open::<f64>(device, info),
@@ -302,7 +421,7 @@ impl Provider for System {
     }
 
     fn input(&self, settings: &AudioSettings) -> Result<Capture, String> {
-        let (device, info) = Direction::Input.resolve(settings)?;
+        let (device, info) = self.resolve(Direction::Input, settings)?;
         match info.sample_format.as_str() {
             "f32" => Capture::open::<f32>(device, info),
             "f64" => Capture::open::<f64>(device, info),

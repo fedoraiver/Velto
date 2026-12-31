@@ -518,7 +518,7 @@ impl Audio {
 
     fn open<T: SizedSample + FromSample<f32>>(
         device: cpal::Device,
-        info: StreamInfo,
+        mut info: StreamInfo,
     ) -> Result<Self, String> {
         let config = devices::config(&info);
         let rate = config.sample_rate as f64;
@@ -528,13 +528,17 @@ impl Audio {
             usize::from(info.route[0] - 1),
             info.route.get(1).map(|n| usize::from(*n - 1)),
         );
-        audio.info = Some(info);
         let stats = audio.stats.clone();
         let errors = stats.clone();
         let stream = device
             .build_output_stream(
                 config,
-                move |out: &mut [T], _| {
+                move |out: &mut [T], _callback| {
+                    #[cfg(target_os = "windows")]
+                    {
+                        let stamp = _callback.timestamp();
+                        stats.timing(stamp.callback, stamp.playback);
+                    }
                     stats
                         .frames
                         .store((out.len() / channels) as u32, Ordering::Relaxed);
@@ -544,6 +548,8 @@ impl Audio {
                 None,
             )
             .map_err(|e| e.to_string())?;
+        info.buffer_frames = devices::buffer_frames(&stream);
+        audio.info = Some(info);
         stream.play().map_err(|e| e.to_string())?;
         audio._stream = Some(stream);
         Ok(audio)

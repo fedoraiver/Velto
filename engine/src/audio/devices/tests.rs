@@ -1,0 +1,160 @@
+//! Metadata and timestamps only. No host, driver, stream or callback is needed.
+use super::*;
+use cpal::StreamInstant;
+
+const ASIO: &str = "asio:Studio:1";
+const WASAPI: &str = "wasapi:Studio:1";
+const BUFFER: SupportedBufferSize = SupportedBufferSize::Range { min: 64, max: 512 };
+
+fn endpoint(id: &str, default_rate: u32) -> Endpoint {
+    let format = SampleFormat::I24;
+    // CPAL ASIO reports a full default layout and mono-first prefixes per rate.
+    let mut ranges = Vec::new();
+    for rate in [48000, 96000] {
+        for channels in 1..=4 {
+            ranges.push(SupportedStreamConfigRange::new(
+                channels, rate, rate, BUFFER, format,
+            ));
+        }
+    }
+    Direction::Output
+        .describe(
+            id.into(),
+            "Studio".into(),
+            true,
+            Some(SupportedStreamConfig::new(4, default_rate, BUFFER, format)),
+            ranges,
+        )
+        .unwrap()
+}
+
+#[test]
+fn asio_never_becomes_default_or_matches_a_same_named_device() {
+    let asio = endpoint(ASIO, 48000);
+    assert!(!asio.is_default);
+    let mut list = DeviceList {
+        outputs: vec![asio.clone(), endpoint(WASAPI, 48000)],
+        inputs: vec![asio],
+        ..Default::default()
+    };
+    let mut settings = AudioSettings::default();
+    let default = Direction::Output.select(&list, &settings).unwrap();
+    assert_eq!(default.id, WASAPI);
+    assert_eq!(default.channels, 4);
+    assert!(Direction::Input.select(&list, &settings).is_err());
+    settings.output = Some(ASIO.into());
+    assert_eq!(Direction::Output.select(&list, &settings).unwrap().id, ASIO);
+    list.outputs.remove(0);
+    assert!(Direction::Output.select(&list, &settings).is_err());
+}
+
+#[test]
+fn asio_negotiates_the_requested_route_at_one_supported_rate() {
+    let device = endpoint(ASIO, 48000);
+    assert_eq!(device.formats.len(), 8);
+    let mut settings = AudioSettings {
+        output: Some(ASIO.into()),
+        input: Some(ASIO.into()),
+        buffer_frames: Some(64),
+        ..Default::default()
+    };
+    for rate in [None, Some(96000)] {
+        settings.sample_rate = rate;
+        let output = Direction::Output.choose(&device, &settings).unwrap();
+        assert_eq!(output.route, [1, 2]);
+        assert_eq!(output.channels, 2);
+        assert_eq!(output.sample_rate, rate.unwrap_or(48000));
+        assert_eq!(output.sample_format, "i24");
+        assert_eq!(config(&output).buffer_size, BufferSize::Fixed(64));
+        let input = Direction::Input.choose(&device, &settings).unwrap();
+        assert_eq!(input.channels, 1);
+        assert_eq!(input.route, [1]);
+    }
+    settings.output_channels = vec![3, 1];
+    let output = Direction::Output.choose(&device, &settings).unwrap();
+    assert_eq!(output.channels, 3);
+    assert_eq!(output.route, [3, 1]);
+    settings.buffer_frames = Some(513);
+    assert!(Direction::Output.choose(&device, &settings).is_err());
+    settings.buffer_frames = None;
+    settings.sample_rate = Some(64000);
+    assert!(Direction::Output.choose(&device, &settings).is_err());
+    settings.sample_rate = None;
+    settings.output_channels = vec![5];
+    assert!(Direction::Output.choose(&device, &settings).is_err());
+}
+
+#[test]
+fn asio_rejects_two_drivers_and_requires_a_rate_when_unknown() {
+    let device = endpoint(ASIO, 0);
+    assert_eq!(device.default_rate, None);
+    let mut settings = AudioSettings {
+        output: Some(ASIO.into()),
+        ..Default::default()
+    };
+    assert!(Direction::Output.choose(&device, &settings).is_err());
+    settings.sample_rate = Some(48000);
+    settings.input = Some("asio:Studio:2".into());
+    assert!(Direction::Output.choose(&device, &settings).is_err());
+    settings.input = Some(WASAPI.into());
+    let output = Direction::Output.choose(&device, &settings).unwrap();
+    assert_eq!(output.sample_rate, 48000);
+    assert_eq!(config(&output).buffer_size, BufferSize::Default);
+}
+
+#[test]
+fn asio_excludes_formats_rejected_at_stream_creation_only_for_that_host() {
+    for format in [SampleFormat::F64, SampleFormat::U16] {
+        let describe = |id: &str| {
+            Direction::Input.describe(
+                id.into(),
+                "Studio".into(),
+                false,
+                Some(SupportedStreamConfig::new(2, 48000, BUFFER, format)),
+                vec![],
+            )
+        };
+        assert!(describe(ASIO).is_err());
+        assert!(describe(WASAPI).is_ok());
+    }
+}
+
+#[test]
+fn stream_reports_keep_requested_buffer_callback_and_timestamp_separate() {
+    let settings = AudioSettings {
+        output: Some(ASIO.into()),
+        buffer_frames: Some(128),
+        ..Default::default()
+    };
+    let mut info = Direction::Output
+        .choose(&endpoint(ASIO, 48000), &settings)
+        .unwrap();
+    let stats = Stats::default();
+    stats.update(&mut info);
+    assert_eq!(info.requested_frames, Some(128));
+    assert_eq!(info.buffer_frames, None);
+    assert_eq!(info.callback_frames, None);
+    assert_eq!(info.timestamp_latency_ns, None);
+
+    info.buffer_frames = Some(256);
+    stats.frames.store(192, Relaxed);
+    let first = StreamInstant::from_nanos(100_000_000);
+    let last = StreamInstant::from_nanos(101_234_567);
+    stats.timing(first, last);
+    stats.update(&mut info);
+    assert_eq!(info.timestamp_latency_ns, Some(1_234_567));
+    assert_eq!(info.callback_frames, Some(192));
+    assert_eq!(info.buffer_frames, Some(256));
+    assert_eq!(config(&info).buffer_size, BufferSize::Fixed(128));
+
+    for (start, end) in [
+        (first, first),
+        (last, first),
+        (StreamInstant::ZERO, last),
+        (first, StreamInstant::new(u64::MAX, 0)),
+    ] {
+        stats.timing(start, end);
+        stats.update(&mut info);
+        assert_eq!(info.timestamp_latency_ns, None);
+    }
+}

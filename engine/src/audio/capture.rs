@@ -2,7 +2,7 @@
 //! of playback plans and never passes through the offline graph.
 use super::{
     Graph, Stereo,
-    devices::{Stats, config},
+    devices::{Stats, buffer_frames, config},
     graph::Channel,
     live::TrackId,
 };
@@ -163,11 +163,19 @@ impl Capture {
         let stream = device
             .build_input_stream(
                 config,
-                move |data: &[T], _| source.receive(data),
+                move |data: &[T], _callback| {
+                    #[cfg(target_os = "windows")]
+                    {
+                        let stamp = _callback.timestamp();
+                        source.stats.timing(stamp.capture, stamp.callback);
+                    }
+                    source.receive(data);
+                },
                 move |e| errors.error(e),
                 None,
             )
             .map_err(|e| e.to_string())?;
+        input.info.buffer_frames = buffer_frames(&stream);
         stream.play().map_err(|e| e.to_string())?;
         input._stream = Some(stream);
         Ok(input)
