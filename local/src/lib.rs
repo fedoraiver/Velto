@@ -6,6 +6,8 @@ use std::{
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod editor;
+#[cfg(target_os = "macos")]
+pub mod manager;
 pub mod project_lock;
 #[cfg(target_os = "macos")]
 #[path = "user_data/macos.rs"]
