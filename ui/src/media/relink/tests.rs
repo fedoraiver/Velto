@@ -207,3 +207,31 @@ fn batch_relink_failed_request_clears_pending_and_allows_retry() {
     assert!(panel.message.is_some());
     assert_eq!(panel.directory, FOLDER);
 }
+
+#[test]
+fn batch_relink_shared_choice_sends_all_ids_and_no_candidate_paths() {
+    let (doc, _) = crate::media::tests::document();
+    let ctx = Context::default();
+    let mut panel = Relink {
+        open: true,
+        revision: Some(doc.revision),
+        pending: Some("preview_media_relink"),
+        ..Default::default()
+    };
+    let mut reply = ready(doc.revision);
+    for item in reply["result"]["items"].as_array_mut().unwrap() {
+        item["linked"] = json!(true);
+        item["path"] = json!("Media/0001-lead.wav");
+        item["state"] = json!("ambiguous");
+        item["candidates"] = json!([1, 2]);
+    }
+    panel.receive("preview_media_relink", &reply);
+    assert!(click(&ctx, &mut panel, &doc, "Skip").is_none());
+    assert!(click(&ctx, &mut panel, &doc, "other.wav").is_none());
+    let request = click(&ctx, &mut panel, &doc, "Confirm relink · 2").unwrap();
+    assert_eq!(
+        request,
+        json!({"op":"apply_media_relink","revision":doc.revision,
+        "preview_id":"example","choices":{"voice":2,"keys":2}})
+    );
+}

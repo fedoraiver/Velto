@@ -494,3 +494,125 @@ fn batch_relink_command_permissions_and_preview_id_are_connection_scoped() {
     assert_eq!(s.doc.revision, rev);
     assert!(s.undo.is_empty() && s.redo.is_empty());
 }
+
+#[test]
+fn batch_relink_verified_checkout_requires_manifest_content_and_transient_link() {
+    use crate::package_workspace::Workspace;
+    for scenario in ["verified", "missing", "different_manifest", "substituted"] {
+        let (dir, mut s, folder, before) = linked();
+        let outer = dir
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("synthetic.veltopack");
+        package::write(
+            dir.path(),
+            &mut fs::File::create_new(&outer).unwrap(),
+            "symlink",
+        )
+        .unwrap();
+        let original = fs::read(&outer).unwrap();
+        let shared = Workspace::open(&outer).unwrap();
+        let checkout = shared.fork_draft(true).unwrap();
+        s.package_path = Some(outer.clone());
+        s.path = checkout.project().to_owned();
+        s.workspace = Some(checkout);
+        s.package_links = s.link_targets().unwrap();
+        let candidate = folder.join("moved.wav");
+        fs::write(&candidate, b"right").unwrap();
+        let result = ready(&mut s, &folder);
+        assert_eq!(
+            fs::read(s.path.with_file_name(package::LINKS)).unwrap(),
+            before
+        );
+        assert!(
+            s.workspace
+                .as_ref()
+                .unwrap()
+                .draft_entries()
+                .unwrap()
+                .is_empty()
+        );
+        apply(&mut s, &result, &[("a", 1), ("b", 1)]).unwrap();
+        let entries = s.workspace.as_ref().unwrap().draft_entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        let mut fresh = shared.fork_draft(true).unwrap();
+        if scenario != "different_manifest" {
+            fresh.restore_draft(&s.doc.source, &entries).unwrap();
+        }
+        let member = fresh.project().with_file_name("Media/0001-lead.wav");
+        if scenario != "missing" {
+            links::symlink(&links::absolute_name(&candidate).unwrap(), &member).unwrap();
+        }
+        if scenario == "substituted" {
+            fs::write(&candidate, b"wrong").unwrap();
+        }
+        let snapshot = fs::read(fresh.project().with_file_name(package::LINKS)).unwrap();
+        s.path = fresh.project().to_owned();
+        s.workspace = Some(fresh);
+        s.rebind_relink_history();
+        s.sync_history();
+        assert_eq!(
+            fs::read(s.path.with_file_name(package::LINKS)).unwrap(),
+            snapshot
+        );
+        if scenario == "verified" {
+            assert!(s.state.can_undo);
+            s.restore_step(false).unwrap();
+            assert_eq!(
+                fs::read(s.path.with_file_name(package::LINKS)).unwrap(),
+                before
+            );
+            assert!(!member.is_symlink());
+            s.restore_step(true).unwrap();
+            assert!(member.is_symlink());
+        } else {
+            assert!(!s.state.can_undo);
+            assert!(s.media_relink.history.is_empty());
+        }
+        assert_eq!(fs::read(&outer).unwrap(), original);
+        assert_eq!(
+            fs::read(&candidate).unwrap(),
+            if scenario == "substituted" {
+                b"wrong"
+            } else {
+                b"right"
+            }
+        );
+        drop(s);
+        drop(shared);
+    }
+}
+
+#[test]
+fn batch_relink_snapshots_never_share_or_reuse_a_ticket() {
+    use crate::api::Command;
+    let (_dir, mut s, folder) = fixture("media a \"missing.wav\" 1");
+    fs::write(folder.join("missing.wav"), b"marker").unwrap();
+    let ready = ready(&mut s, &folder);
+    let id = &ready["preview_id"];
+    let revision = s.doc.revision;
+    let snapshot = |s: &mut Session| {
+        s.execute(Command::Sync {
+            since: Some(revision),
+            view: None,
+            cursor: None,
+            catalog: None,
+        })
+        .unwrap()
+    };
+    let get = s.execute(Command::Get {}).unwrap();
+    assert_eq!(get["media_relink_preview_id"], *id);
+    assert_eq!(snapshot(&mut s)["media_relink_preview_id"], *id);
+    s.connection = Some(40);
+    assert!(snapshot(&mut s)["media_relink_preview_id"].is_null());
+    s.connection = Some(17);
+    s.media_relink.preview.as_mut().unwrap().expires = Instant::now();
+    let expired = snapshot(&mut s);
+    assert!(expired["media_relink_preview_id"].is_null());
+    assert!(expired["document"].is_null());
+    assert_eq!(expired["media_generation"], get["media_generation"]);
+    assert!(s.poll_media_relink(id.as_str().unwrap()).is_err());
+    assert_eq!(s.doc.revision, revision);
+    assert!(s.undo.is_empty() && s.redo.is_empty());
+}

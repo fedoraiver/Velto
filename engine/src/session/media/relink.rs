@@ -353,6 +353,7 @@ impl Session {
             .relink_scope(directory)
             .map_err(|_| denied())?;
         let inputs = self.relink_inputs(revision)?;
+        let mut members = BTreeSet::new();
         let wanted: Vec<_> = inputs
             .rows
             .iter()
@@ -363,6 +364,7 @@ impl Session {
                     .as_ref()
                     .is_none_or(|p| Path::new(p).starts_with(&directory))
             })
+            .filter(|row| row.link_present.is_none() || members.insert(&row.path))
             .map(|row| row.wanted.clone())
             .collect();
         let mut preview = Preview {
@@ -456,19 +458,27 @@ impl Session {
         if self.relink_inputs(revision)? != preview.inputs {
             return Err(stale());
         }
+        let rows: BTreeMap<_, _> = preview
+            .inputs
+            .rows
+            .iter()
+            .map(|row| (&row.id, row))
+            .collect();
+        let mut links = false;
         let mut paths = BTreeMap::new();
         let mut verified = BTreeSet::new();
         for (id, index) in &choices {
-            let row = preview.inputs.rows.iter().find(|row| &row.id == id);
+            let row = rows.get(id).ok_or_else(|| invalid("Unknown media ID."))?;
             let file = index
                 .checked_sub(1)
                 .and_then(|i| report.files.get(i as usize))
                 .ok_or_else(stale)?;
-            if !row.is_some_and(|r| r.accepts(file)) {
+            if !row.accepts(file) {
                 return Err(invalid(
                     "The candidate does not match this missing reference.",
                 ));
             }
+            links |= row.link_present.is_some();
             if verified.insert(index) {
                 self.verify_relink_file(&preview.directory, file)?;
             }
@@ -478,13 +488,7 @@ impl Session {
             return Err(stale());
         }
         preview.check(self)?;
-        if paths.keys().any(|id| {
-            preview
-                .inputs
-                .rows
-                .iter()
-                .any(|row| &row.id == id && row.link_present.is_some())
-        }) {
+        if links {
             return self.publish_relink(&preview, &paths);
         }
         let edit =

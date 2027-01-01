@@ -833,7 +833,8 @@ fn batch_relink_desktop_grant_replacement_and_draft_switch_never_revive_a_ticket
     let path = root.join("project.velto");
     let folder = root.join("found");
     fs::create_dir(&folder).unwrap();
-    let source = "velto 1 id synthetic\ntitle \"Test\"\ntempo 120\nmeter 4/4\nbars 2\ntrack a \"A\"\nend\nfinish";
+    fs::write(folder.join("missing.wav"), b"marker").unwrap();
+    let source = "velto 1 id synthetic\ntitle \"Test\"\ntempo 120\nmeter 4/4\nbars 2\nmedia a \"missing.wav\" 1\ntrack a \"A\"\nend\nfinish";
     fs::write(&path, source).unwrap();
     let mut s = Session::empty(
         path.clone(),
@@ -877,6 +878,12 @@ fn batch_relink_desktop_grant_replacement_and_draft_switch_never_revive_a_ticket
             .unwrap();
         let id = reply["preview_id"].as_str().unwrap();
         assert_eq!(s.relink_preview_id(), Some(id));
+        let mut page = reply.clone();
+        while page["state"] == "searching" {
+            std::thread::yield_now();
+            page = s.poll_media_relink(id).unwrap();
+        }
+        assert_eq!(page["items"][0]["candidates"], json!([1]));
         if switch {
             s.use_independent(17, true);
             assert!(s.relink_preview_id().is_none());

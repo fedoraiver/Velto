@@ -400,6 +400,13 @@ impl Session {
     // Diagnostics never materialize skipped members or open unselected originals.
     pub(in crate::session) fn refresh_relink_diagnostics(&mut self) {
         let check = || -> Outcome<()> {
+            if self.managed.is_some()
+                && !self
+                    .desktop_connection
+                    .is_some_and(|id| self.desktop_media_access(id))
+            {
+                return Err(denied());
+            }
             let pool = self.resource_pool()?;
             let Some(manifest) = Manifest::load(self, &pool).map_err(io_error)? else {
                 return Ok(());
