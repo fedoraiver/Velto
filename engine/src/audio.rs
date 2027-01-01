@@ -588,6 +588,14 @@ impl Audio {
                         let stamp = _callback.timestamp();
                         stats.timing(stamp.callback, stamp.playback);
                     }
+                    #[cfg(target_os = "macos")]
+                    {
+                        if !stats.accepts_buffer(out.len(), channels) {
+                            out.fill(T::EQUILIBRIUM);
+                            return;
+                        }
+                        stats.timing(devices::coreaudio::now(), _callback.timestamp().callback);
+                    }
                     stats
                         .frames
                         .store((out.len() / channels) as u32, Ordering::Relaxed);
@@ -597,6 +605,8 @@ impl Audio {
                 None,
             )
             .map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        devices::coreaudio::verify_opened(devices::Direction::Output, &device, &info)?;
         info.buffer_frames = devices::buffer_frames(&stream);
         audio.info = Some(info);
         stream.play().map_err(|e| e.to_string())?;
