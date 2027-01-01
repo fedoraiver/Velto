@@ -2,7 +2,7 @@
 
 English | [中文](92361ef3-deb7-4144-a076-3f16992d6bce-darwin-channel-eof.zh.md)
 
-On Darwin, resetting the socket receive timeout after peer closure could report invalid input before buffered data or EOF was read. Poll against the original frame deadline, then receive without blocking. Distinguish a complete final frame from truncation.
+On Darwin, resetting the socket receive timeout after peer closure could report invalid input before the client read buffered data or EOF. Poll against the original frame deadline, then receive without blocking. Distinguish a complete final frame from truncation.
 
 [`manager.rs`](../../local/src/manager.rs)
 

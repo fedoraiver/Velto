@@ -8,7 +8,7 @@
 
 ## 修正
 
-[安装历史](../../engine/src/session/drafts/journal.rs)时，将两个栈与会话私有记录逐一核对。[链接发布逻辑](../../engine/src/session/media/relink/publication.rs)匹配步骤 ID、作者、操作、目标、名称和相同的源文本。重新绑定要求工程包和工程身份一致，授权仍然有效，且成员清单、链接清单原始字节、原件内容和临时链接状态均通过核验。无法证明归属的步骤会同时从栈和私有记录中移除。可移植历史排除链接修复。另见[托管草稿中的素材归属](90ddeed3-a119-4e3d-a1c2-d0ebb4fbb471-draft-media-members.zh.md)。
+[安装历史](../../engine/src/session/drafts/journal.rs)时，将两个栈与会话私有记录逐一核对。[链接发布逻辑](../../engine/src/session/media/relink/publication.rs)匹配步骤 ID、作者、操作、目标、名称和相同的源文本。重新绑定要求工程包和工程身份一致，授权仍然有效，且成员清单、链接清单原始字节、原件内容和临时链接状态均通过核验。引擎会从栈和私有记录中同时移除无法核验的步骤。可移植历史排除链接修复。另见[托管草稿中的素材归属](90ddeed3-a119-4e3d-a1c2-d0ebb4fbb471-draft-media-members.zh.md)。
 
 ## 验证与限制
 

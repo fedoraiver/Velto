@@ -4,11 +4,11 @@ English | [中文](79939f26-7312-461a-99b0-d8ecaa35202e-mpe-member-reservation.z
 
 ## Trigger and cause
 
-At one offset, send an expressive note in a lower slot and a plain note on channel 2 in a higher slot. In `59b6a707` the MIDI 1.0 converter lent channel 2 to the first attack. The second immediately released it and reset its controls, even with channels 3–16 free. Swapping the slots changed the result. A fixed instrument part or a live attack could produce the same conflict.
+At one offset, send an expressive note in a lower slot and a plain note on channel 2 in a higher slot. In `59b6a707` the MIDI 1.0 converter assigned channel 2 to the first attack. The second immediately released it and reset its controls, even with channels 3 through 16 free. Swapping the slots changed the result. A fixed instrument part or a live attack could produce the same conflict.
 
 ## Fix
 
-[VST2](../../engine/src/plugins/host/vst2/midi.rs) and [CLAP MIDI](../../engine/src/plugins/host/clap/process.rs) now pass whole frames to the [member allocator](../../engine/src/plugins/host/shared/mpe.rs). It processes releases, plain and fixed attacks, expressive attacks, then updates. A later frame can still reclaim a member. The old key is released and its used axes are reset before reuse. Late messages must match the slot, attack ID, source channel and key.
+[VST2](../../engine/src/plugins/host/vst2/midi.rs) and [CLAP MIDI](../../engine/src/plugins/host/clap/process.rs) now pass whole frames to the [member allocator](../../engine/src/plugins/host/shared/mpe.rs). It processes releases, plain and fixed attacks, expressive attacks, then updates. A later frame can still reclaim a member. Before reuse, the allocator releases the old key and resets the axes it used. Late messages must match the slot, attack ID, source channel and key.
 
 ## Verification and limits
 

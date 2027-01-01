@@ -2,7 +2,7 @@
 
 English | [中文](export-formats.zh.md)
 
-Open **File → Export audio** and choose **Full mix** or **Tracks and buses**. Pick one format for the batch, a sample rate, a beat range and unused file names. For WAV, AIFF or FLAC, choose a bit depth. Click **Add to queue** and follow the [export queue](guide.md).
+Open **File** and select **Export audio**. Choose **Full mix** or **Tracks and buses**. Pick one format for the batch, a sample rate, a beat range and unused file names. For WAV, AIFF or FLAC, choose a bit depth. Click **Add to queue**. Track progress in the [export queue](guide.md).
 
 ## Choose a format
 
@@ -17,7 +17,7 @@ Open **File → Export audio** and choose **Full mix** or **Tracks and buses**. 
 
 All outputs are stereo. The offline default is 48000 Hz, 16-bit WAV. Choose 44100 or 48000 Hz for MP3. The other formats also support 96000 Hz. Switching from 96000 Hz to MP3 selects 48000 Hz and limits the tail to 30 seconds at that rate. [Realtime export](realtime-export.md) must match the active output rate.
 
-Choose FLAC for lossless compression of integer PCM or 32-bit float WAV to keep floating-point samples. For MP3, Ogg Vorbis and AAC the dialog hides bit depth. The API value `16` is a placeholder. The encoder receives floating-point samples after any [loudness adjustment](export-loudness.md). Decoded peaks can change. For sample-aligned stems prefer WAV, AIFF or FLAC. A player may keep the priming or padding frames of a lossy file.
+Choose FLAC for lossless compression of integer PCM or 32-bit float WAV to keep floating-point samples. The dialog hides bit depth for MP3, Ogg Vorbis and AAC. The API value `16` is a placeholder. The encoder receives floating-point samples after any [loudness adjustment](export-loudness.md). Decoded peaks can change. For sample-aligned stems, prefer WAV, AIFF or FLAC. A player may keep the priming or padding frames of a lossy file.
 
 The dialog adds a missing extension and updates matching extensions without changing base names. Switching from 32-bit WAV to AIFF or FLAC selects 24-bit PCM. A conflicting extension blocks submission. AAC files use ADTS and require `.aac`. The queue rejects `.m4a`.
 
@@ -41,7 +41,7 @@ With no project specified, the launcher opens `%LOCALAPPDATA%\Velto\Projects\Ske
 }
 ```
 
-Use `describe` to inspect the supported values. API paths require a matching extension, checked without regard to case. The engine rejects the whole batch if any extension conflicts, the bit depth is unsupported or the range exceeds the size limit. To make a second format, submit a separate batch with new paths. The `export_wav` shortcut always uses the default settings for the whole mix.
+Use `describe` to inspect the supported values. The API checks that each path has a matching extension and ignores letter case. The engine rejects the whole batch if any extension conflicts, the bit depth is unsupported or the range exceeds the size limit. To make a second format, submit a separate batch with new paths. The `export_wav` shortcut always uses the default settings for the whole mix.
 
 A [trusted script](automation.md) with `actions.invoke` and `exports.write` can submit one batch using its invocation revision. Keep the export separate from project edits.
 

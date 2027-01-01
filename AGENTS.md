@@ -12,9 +12,9 @@ Commit each independent feature on its working branch as soon as it is complete.
 
 ## Postmortems
 
-When diagnosing a problem, you can search `docs/postmortem/` directly by symptom, error text or module. Check whether the evidence still applies to the current code.
+When diagnosing a problem, you can search `docs/postmortem/` by symptom, error text or module. Check whether the evidence still applies to the current code.
 
-After fixing a bug, correcting a design, code or architecture error, or resolving a performance bottleneck, **record the lesson for future agents** in `docs/postmortem/`. Use one bilingual record per independent problem. Add later fixes and verification for the same problem to its existing record. Link related but independent records directly using descriptive titles.
+You must record the lesson for future agents in `docs/postmortem/` whenever you fix a bug, correct a design, code or architecture error, or resolve a performance bottleneck. Use one bilingual record per independent problem. Add later fixes and verification for the same problem to its existing record. Link related but independent records directly using descriptive titles.
 
 Generate one random UUID v4 in lowercase for each new record. Use the same `<uuid>-<short-description>` stem for its `.md`, `.zh.md` and `.i18n.yaml` files. Keep the UUID stable. Use a descriptive heading without the ID. Omit dates and sequence numbers from filenames. Do not maintain a shared index.
 
@@ -23,7 +23,7 @@ Include the trigger and symptoms, root cause, fix, verification method and resul
 ## Development principles
 
 1. Design the interface, data and behavior before implementing a feature. Specify inputs, outputs, errors, permissions, units and undo semantics where applicable.
-2. Ship basic workflows ready to use, even when scripts could implement them. Examples include Tap Tempo, project templates, batch export and stem export. Users must be able to use these features without writing scripts, installing extensions or setting up development tools. Use the same public interfaces for built-in features, scripts, CLI, MCP and GUI.
+2. Ship basic workflows ready to use, even when scripts could implement them. Examples include Tap Tempo, project templates, batch export and stem export. These features must work without requiring users to write scripts, install extensions or set up development tools. Use the same public interfaces for built-in features, scripts, CLI, MCP and GUI.
 3. Check what users can already build with the public API. Leave nonessential creative algorithms such as arpeggiation and strumming, personal combinations and specialized workflows to users when the API suffices. Where capabilities are missing, add the smallest reusable interface and verify that users can combine the operations.
 4. Give every editable object a stable ID. Distinguish the source object from each of its instances.
 5. Provide a common interface to discover, read, write and automate every adjustable parameter.
@@ -51,7 +51,7 @@ The root [README](README.md) is the quick start. Keep detailed documentation in 
 
 ## Bilingual documentation
 
-Maintain every Markdown document as three sibling files. `name.md` contains English, `name.zh.md` contains Simplified Chinese, and `name.i18n.yaml` records the reviewed section hashes. Either language can be edited first. Use the model's own language capabilities to translate the changed sections in context and update the other edition in the same change. Reconcile edits on both sides before recording them.
+Maintain every Markdown document as three sibling files. `name.md` contains English, `name.zh.md` contains Simplified Chinese, and `name.i18n.yaml` records the reviewed section hashes. You can edit either language first. Use the model's own language capabilities to translate the changed sections in context and update the other edition in the same change. Reconcile edits on both sides before recording them.
 
 For documentation reviews, follow [review-docs](.agents/skills/review-docs/SKILL.md). Its scripts and references live with the skill. All review subagents use `gpt-6.3-astra` with reasoning effort chosen for each task's difficulty.
 
@@ -88,4 +88,4 @@ cargo build --workspace --locked
 python .\tools\e2e.py --gui
 ```
 
-Build after source changes. The end-to-end tests use [debug_directory](tools/isolated_session.py) to find the debug binaries. The default is `target/debug`. Check `CARGO_TARGET_DIR` or Cargo metadata for a different output root and `CARGO_BUILD_TARGET` for a target subdirectory. A standalone `cargo test` skips `live_gui_parity`. The end-to-end harness starts a temporary engine. Adding `--gui` runs that test against it using simulated input in a headless egui context. For manual write tests, use a project copy, a separate port, and a temporary `-Settings` path to protect active projects and local preferences.
+Build after source changes. The end-to-end tests use [debug_directory](tools/isolated_session.py) to find the debug binaries. The default is `target/debug`. Check `CARGO_TARGET_DIR` or Cargo metadata for a different output root and `CARGO_BUILD_TARGET` for a target subdirectory. A standalone `cargo test` skips `live_gui_parity`. The end-to-end test script starts a temporary engine. Add `--gui` to run `live_gui_parity` against that engine with simulated input in a headless egui context. For manual write tests, use a project copy, a separate port, and a temporary `-Settings` path to protect active projects and local preferences.

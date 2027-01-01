@@ -12,7 +12,7 @@ A center drop only appended to a group. Hit-test tab rectangles before content, 
 
 ## Checks and limits
 
-`steps_drops_before_mixer_without_splitting_and_moves_right_by_one_slot` checked both directions. The layout tests also exercised cancellation, redocking and saved order through simulated input. Native drag feedback was not measured.
+`steps_drops_before_mixer_without_splitting_and_moves_right_by_one_slot` checked both directions. The layout tests also exercised cancellation, redocking and saved order through simulated input. The tests did not measure native drag feedback.
 
 Source · [layout.rs](../../ui/src/layout.rs) · `ed70966`
 

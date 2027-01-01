@@ -2,7 +2,7 @@
 
 English | [中文](329ccdbc-f784-4137-a447-bf17b40df142-editor-transfer-evidence.zh.md)
 
-The editor check printed success even without an incoming package. An archive alone also gave no indication of its source build. Label local runs explicitly. Bind the archive digest to the other host’s batch, revision, build metadata and executable digests, and report one transfer direction at a time.
+The editor check printed success even without an incoming package. An archive alone also gave no indication of its source build. Label local runs explicitly. Bind the archive digest to the other host's batch, revision, build metadata and executable digests, and report one transfer direction at a time.
 
 [`editor_parity_tests.py`](../../tools/editor_parity_tests.py) · [`test_editor_parity.py`](../../tools/test_editor_parity.py)
 

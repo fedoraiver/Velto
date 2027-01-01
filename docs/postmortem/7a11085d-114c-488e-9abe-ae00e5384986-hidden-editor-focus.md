@@ -8,7 +8,7 @@ Open a native editor, switch the Wrapper to Parameters or select another docked 
 
 ## Cause and fix
 
-The [launch queue](../../ui/src/plugin_launch.rs) sent focus based on `editor_open` alone. Only the [Wrapper](../../ui/src/wrapper.rs) knows which tab is active and whether the current frame has a visible target.
+The [launch queue](../../ui/src/plugin_launch.rs) sent focus based on `editor_open` alone. Only the [Wrapper](../../ui/src/wrapper.rs) tracks the active tab and checks whether the current frame has a visible target.
 
 In `67cdf4f`, the queue hands an existing editor to `Wrapper::focus` after checking the current host generation. Reactivate the original tab, keep its title and leave Parameters mode. Request visible placement or restore the separate window after a placement failure. A placement acknowledgement alone cannot authorize focus. Wait for a subsequent status to confirm placement, then compare the applied revision and surface with the current target again. If a popup now obscures the editor, wait for visibility to return. Send `control_plugin_editor` with action `focus` once. Dismissing the Wrapper cancels the outstanding launch.
 

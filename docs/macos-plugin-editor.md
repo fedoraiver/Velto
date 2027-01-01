@@ -2,7 +2,7 @@
 
 English | [中文](macos-plugin-editor.zh.md)
 
-The isolated worker has an AppKit adapter for CLAP and VST2 on macOS arm64. The adapter builds locally. Operation with real plug-ins still needs desktop verification. A compatible Mac processor is required. A Windows DLL cannot supply a Cocoa view.
+On macOS arm64, the isolated worker uses an AppKit adapter for CLAP and VST2. The adapter builds locally, but real plug-ins still need desktop testing. Use a compatible macOS plug-in. A Windows DLL cannot supply a Cocoa view.
 
 ## Open and switch views
 
@@ -25,9 +25,9 @@ Read `plugin_hosts.formats` in `list_capabilities` for the host implementation. 
 
 ## Process boundary and recovery
 
-The [worker](../engine/src/plugins/host/worker/cocoa.m) owns the window and its content view. An `NSView` cannot be reparented across these processes. The worker asks only its own view for pixels. It never captures the screen, posts system-wide input or sends an AppKit pointer to the desktop.
+The [worker](../engine/src/plugins/host/worker/cocoa.m) owns the window and its content view. The desktop cannot move an `NSView` into its own window across process boundaries. The worker reads pixels only from its own view. It never captures the screen, posts system-wide input or sends an AppKit pointer to the desktop.
 
-The [desktop](../ui/src/wrapper/texture.rs) supplies a fresh random stream per image lifetime and size through the verified placement path. [Shared memory](../local/src/editor/macos.rs) uses owner-only access, a single claim, at most 64 MiB of pixels per image and a 256 MiB desktop budget. The worker unlinks the name after claiming it. Input uses the existing bounded queue. Geometry is in physical pixels with half-open edges. The desktop checks its layer stack and focus. The [worker](../engine/src/plugins/host/worker/cocoa_placement.rs) checks the foreground PID, stream, clipping, occlusions and local target before dispatch.
+The [desktop](../ui/src/wrapper/texture.rs) requests a new stream with a random identifier each time it creates or resizes an image. It sends the identifier through the verified placement path. Only the owner can access [shared memory](../local/src/editor/macos.rs). The worker claims it once and unlinks the name. Each image can hold up to 64 MiB of pixels, and the desktop allows 256 MiB in total. Input uses the existing bounded queue. Coordinates use physical pixels with half-open edges. The desktop checks its layer stack and focus. The [worker](../engine/src/plugins/host/worker/cocoa_placement.rs) checks the foreground process ID, stream, clipping, occlusions and local target before dispatch.
 
 A missing or uniform image, a stalled stream or an unsupported control can return the same editor to **External**. Retry the interaction there. Hardware-accelerated subviews can be incomplete even in a nonblank image. Native tracking loops, complex input methods and some vendor-specific keys require a real window. If restoration fails, the worker closes the view. Use **Parameters** or retry opening it.
 

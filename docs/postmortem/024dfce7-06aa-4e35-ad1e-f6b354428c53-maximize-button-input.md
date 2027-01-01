@@ -8,7 +8,7 @@ Open Settings and hover over the main window's maximize button. Windows 11 may o
 
 ## Cause and fix
 
-The previous design requested native Snap on hover. The new requirement is highlight only. The click defect arose because returning `HTMAXBUTTON` for a drawn control sent pointer input to the non-client area while egui waited for a client press and release. A separate hover check could paint the highlight without delivering a click.
+The original design requested native Snap on hover. The revised requirement calls for a highlight alone. Returning `HTMAXBUTTON` for a drawn control sent pointer input to the non-client area while egui waited for a client press and release. A separate hover check could paint the highlight without delivering a click.
 
 Keep the button in `HTCLIENT`. Use one egui response for feedback and the maximize or restore command. Reserve native hit testing for resize edges. If the resize hook fails after hiding the frame, start resize drags from client edges. If the app cannot verify removal of the system frame, leave the system in charge of the caption and omit duplicate controls.
 

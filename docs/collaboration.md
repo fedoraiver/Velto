@@ -27,9 +27,9 @@ Here A explicitly requests the Owner credential for a new headless session.
 {"name":"open_session","arguments":{"project":"C:\\Music\\Drafts\\Duo.veltopack","desktop":false,"create":true,"claim_owner":true}}
 ```
 
-Check `result.project`, `result.session_id` and `reused: false`. Only an explicit claim on successful exclusive creation returns the Owner's persistent `result.credential`. The Manager passes `--create` and `--claim-owner` to the new engine. Save the credential privately when it appears. If the reply is lost, `list_sessions` can confirm whether the session exists. Retrying cannot retrieve the credential. If ownership was claimed, opening the desktop cannot recover that access.
+Check `result.project`, `result.session_id` and `reused: false`. The Manager passes `--create` and `--claim-owner` to the new engine. You receive the Owner's persistent `result.credential` only if you request it when creating the package and that exclusive creation succeeds. Save the credential privately when it appears. If you lose the reply, use `list_sessions` to check whether the session exists. Retrying cannot retrieve the credential. Once someone claims ownership, opening the desktop cannot recover that access.
 
-**Existing project.** Use a disposable package copy. Close any ordinary session editing that copy first. Call `open_session` with its absolute path and `desktop: true`, or find an existing session with `list_sessions`. The Manager assigns the port. In **Settings → Sessions**, verify the outer package path and choose **Copy session ID**.
+**Existing project.** Use a disposable package copy. Close any ordinary session editing that copy first. Call `open_session` with its absolute path and `desktop: true`, or find an existing session with `list_sessions`. The Manager assigns the port. In **Settings**, open **Sessions**, verify the outer package path and choose **Copy session ID**.
 
 ```json
 {"name":"open_session","arguments":{"project":"C:\\Music\\Drafts\\Duo.veltopack","desktop":true}}
@@ -71,7 +71,7 @@ Choose `workspace` on each bind. Owners and Editors with direct editing rights d
 {"name":"set_participant","arguments":{"session_id":"SESSION","actor_id":"desktop","role":"owner","tracks":[],"capabilities":["review","edit","save","files"]}}
 ```
 
-**Existing project.** Check current grants before replacing any of them. Use actual track IDs from `get`. Ask an authorized participant to let A edit and save the gain, B contribute on `keys` and the desktop review and save. A desktop with the necessary management rights can grant B access under **Settings → Sessions → Edit access → Contributor → Selected tracks**.
+**Existing project.** Check current grants before replacing any of them. Use actual track IDs from `get`. Ask an authorized participant to let A edit and save the gain, B contribute on `keys` and the desktop review and save. If the desktop has management rights, open **Sessions** in **Settings**. Choose **Edit access** for B, then **Contributor** and **Selected tracks**.
 
 | Role | Default capabilities |
 | --- | --- |
@@ -84,7 +84,7 @@ Choose `workspace` on each bind. Owners and Editors with direct editing rights d
 
 Each grant replaces the previous one for all connections of that actor. Omit `capabilities` for the defaults. An explicit list must include every capability you intend to keep. Use `[]` to remove them all. Giving B only `["propose"]` removes editing and undo. Keep B's defaults for this example.
 
-**Saving requires a separate grant.** Owners have `save` by default. For an Editor, enable **Settings → Sessions → Edit access → Save workspace** or add `save` explicitly. To keep the default Editor capabilities too, use `"capabilities":["edit","structure","propose","review","undo","save"]`. Check `can_save` before saving. Saving writes the entire workspace, including other participants' pending edits.
+**Saving requires a separate grant.** Owners have `save` by default. For an Editor, open **Sessions** in **Settings**, choose **Edit access** and enable **Save workspace**. You can also add `save` explicitly. To keep the default Editor capabilities too, use `"capabilities":["edit","structure","propose","review","undo","save"]`. Check `can_save` before saving. Saving writes the entire workspace, including other participants' pending edits.
 
 **A Contributor needs at least one explicit track ID.** For other roles, omitting `tracks` or sending `[]` gives project-wide scope. Use unique existing track IDs to limit operations. Participants can still read the rest of the project. Direct commands and edits inside batches are checked. A shared pattern change must cover every track using it. Removing the last authorized track reduces the actor to Viewer. Recreating the track does not restore the grant.
 
@@ -116,7 +116,7 @@ In A, name the transaction and raise the gain on `keys` from −9 to −8 dB. Ch
 {"name":"shared_snapshot","arguments":{"session_id":"SESSION"}}
 ```
 
-In B, move the pan slightly right. B still sees the original gain. Use B’s latest revision to submit the draft for review.
+In B, move the pan slightly right. B still sees the original gain. Use B's latest revision to submit the draft for review.
 
 ```jsonl
 {"name":"set_track","arguments":{"session_id":"SESSION","revision":7,"track":"keys","pan":0.2}}
@@ -154,7 +154,7 @@ Check `get` for both −8 dB and pan 0.2. Confirm `can_save` in `draft_status` a
 {"name":"list_commits","arguments":{"session_id":"SESSION"}}
 ```
 
-The engine checks the affected objects, current scope and original package before replacing it. If both actors changed the same note, or the dependencies cannot be verified, the whole commit fails. Compare the two versions before revising your draft. A failed commit retains it.
+Before replacing the package, the engine checks the affected objects, current scope and original package. The whole commit fails if both actors changed the same note or if the engine cannot verify the dependencies. Your draft remains available. Compare the two versions before revising it.
 
 ## 7. Undo in a shared workspace
 

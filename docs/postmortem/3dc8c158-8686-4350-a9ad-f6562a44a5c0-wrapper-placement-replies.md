@@ -20,7 +20,7 @@ The delivery and focus simulations passed after integration. Real worker timing,
 
 ## Follow-up during title drags
 
-The native content was observed trailing the frame during a drag. The desktop waited for a reply before offering another position and synchronized a full snapshot between requests. Both steps could delay delivery. No per-stage timings identify how much delay came from the desktop, engine, worker or Windows.
+During a drag, the native content lagged behind the frame. The desktop waited for a reply before offering another position and synchronized a full snapshot between requests. Both steps could delay delivery. No per-stage timings identify how much delay came from the desktop, engine, worker or Windows.
 
 In `caf42be5`, the [desktop connection](../../ui/src/remote.rs) replaces an unsent placement for the same instance in its bounded queue. It can send up to four consecutive placements between synchronizations and preserves the order of ordinary commands. On release, even a return to the last applied position must supersede a pending move or hide. If the queue is full, invalidate the old confirmation and schedule another attempt without blocking the UI.
 

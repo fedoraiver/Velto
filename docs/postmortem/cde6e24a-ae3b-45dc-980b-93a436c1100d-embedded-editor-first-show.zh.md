@@ -14,7 +14,7 @@
 
 [会话](../../engine/src/session/plugin_editor.rs)允许在 `control_plugin_editor` 的 `open` 和 `close` 动作中传入可选的非零 `embed_ticket`。只有已验证的桌面端才能请求延迟显示。票号本身不授予权限。取消一次新开窗时，连接、实例、代次和票号都必须匹配。迟到的取消请求无法关闭先前已打开的编辑器，也无法关闭首次定位请求获接收后已移交的编辑器。桌面端断线会取消尚未移交的内嵌开窗请求。
 
-**集成要求。** 私有 [IPC](../../engine/src/plugins/host/ipc.rs) 使用版本 14。[VST3 桥](../../engine/src/plugins/host/native/bridge.cpp)、[预检](../../engine/src/plugins/host/bridge.rs)和[加载器](../../engine/src/plugins/host/native.rs)都必须使用 `velto_vst3_editor_window_v2`。旧桥仍可能在创建窗口时就将其显示出来。
+**最初的集成要求。** 私有 [IPC](../../engine/src/plugins/host/ipc.rs) 使用版本 14。[VST3 桥](../../engine/src/plugins/host/native/bridge.cpp)、[预检](../../engine/src/plugins/host/bridge.rs)和[加载器](../../engine/src/plugins/host/native.rs)都必须使用 `velto_vst3_editor_window_v2`。旧桥仍可能在创建窗口时就将其显示出来。在 `55451fdd` 上，桥接库仍须导出该函数，工作进程使用 [IPC 22](2e217b91-7944-4692-ad78-c560963d9055-note-layout-version.zh.md)。
 
 ## 校验与边界
 

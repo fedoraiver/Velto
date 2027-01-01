@@ -6,7 +6,7 @@ English | [中文](2fadb2fd-018e-4b19-97ee-21f03fc4ada3-close-feedback.zh.md)
 
 A user with unsaved edits tried to close the project in Simplified Chinese. **Keep my draft** left the dialog open with an English project ID error. **Discard my draft** briefly disabled the buttons, then showed a different English error in the same place. The user could not tell whether either click had registered or what to do next.
 
-Both operations were rejected. The recording shows no successful keep, discard or commit. It cannot establish whether a previous recovery copy existed. A user who assumes the draft is safe might force the application to quit. A user who commits to get past the dialog might publish work they meant to keep locally. Neither outcome was reported.
+The engine rejected both requests. The recording shows no successful keep, discard or commit. It cannot establish whether a previous recovery copy existed. A user who assumes the draft is safe may force the application to quit. A user who commits to get past the dialog may publish work they meant to keep locally. Neither outcome was reported.
 
 ## Evidence from the recording
 
@@ -16,7 +16,7 @@ The recording was decoded to stills at 30 frames per second. Frame numbers start
 | --- | --- |
 | 0 and 30 | The prompt already says `A persistent project ID is required to keep a draft.` Repeating the action leaves the same text visible. |
 | 123 | **Discard my draft** is pressed. The previous message is still visible. |
-| 125–126 | A Chinese waiting message replaces the previous error. **Cancel** changes to the longer **Stay open** label for about 67 ms. |
+| 125 and 126 | A Chinese waiting message replaces the previous error. **Cancel** changes to the longer **Stay open** label for about 67 ms. |
 | 127 onward | The buttons are available again and the message becomes `Finish active work before discarding the draft.` |
 
 The stills establish that text changed rapidly. They cannot establish that two lines were painted on top of each other. The generic busy reply did not identify the activity that blocked this particular request.

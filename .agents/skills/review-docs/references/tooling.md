@@ -34,7 +34,7 @@ Run `python tools/doc_sync.py --list` separately. In editing mode, use the model
 
 ## Record real assignments and results
 
-Use the actual actor, model, and effort from [delegation](delegation.md). This JSON illustrates one assignment for checking two descriptions of `set_tempo` against the command definition. Adapt it to the work actually performed. A declaration cannot prove that an agent ran or read a file.
+Use the actual actor, model, and effort from [delegation](delegation.md). This example assigns a reviewer to check two descriptions of `set_tempo` against the command definition. Adapt it to the work you did. A declaration cannot prove that an agent ran or read a file.
 
 ```json
 {
@@ -76,9 +76,9 @@ pwsh -NoProfile -File $tool report --session $session --require-complete
 
 All four commands accept `--workspace`. Standard output holds one JSON response. Diagnostics go to standard error. Success includes `schemaVersion`, `command`, `session`, and `sessionPath`. CLI errors include `error`. Exit code `0` indicates success, `1` indicates check failures or an incomplete strict report, and `2` indicates an argument, dependency, session, or input error.
 
-In `check`, `discoveredDocuments` counts inventory entries including exclusions, `parsedDocuments` counts parsed files, and `checkedDocuments` counts source files checked, including sources of inbound links from outside scope. In `report`, the last recorded check appears under `mechanical.result`. Check `mechanical.status` for staleness.
+In `check`, `discoveredDocuments` counts all inventory entries, even exclusions. `parsedDocuments` counts the files the tool parsed. `checkedDocuments` counts the source files it checked, including files outside the scope that link to a reviewed document. In `report`, the last recorded check appears under `mechanical.result`. Check `mechanical.status` for staleness.
 
-For `complete` to be true, the recorded check must be current and passing. Each file in `coverage` needs content review or a valid exclusion, plus independent confirmation. Check for pending delegations. Inspect `content.status` and `content.findings` separately. An unverified review can block completion. Unresolved `constraint` and `unverified` findings in `content.findings` block completion. A finding that appears only in a superseded review no longer blocks that file. Suggestions alone do not.
+The tool sets `complete` to true only if the recorded check is current and passes. Each file in `coverage` needs content review or a valid exclusion, plus independent confirmation. Check for pending delegations. Inspect `content.status` and `content.findings` separately. An unverified review can block completion. Unresolved `constraint` and `unverified` findings in `content.findings` block completion. A finding that appears only in a superseded review no longer blocks that file. Suggestions alone do not.
 
 ## Limits
 

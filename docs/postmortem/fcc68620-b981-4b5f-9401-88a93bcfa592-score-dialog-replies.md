@@ -12,7 +12,7 @@ If a user requested one part, closed the dialog and requested another part at th
 
 The operation, path and revision can repeat across requests. The [exchange dialog](../../ui/src/score/exchange.rs) stages the exact command with the [desktop preview queue](../../ui/src/preview.rs). [Studio](../../ui/src/main.rs) binds the winning dispatch ticket to that dialog and routes replies and enqueue failures by ticket. Reopening creates a fresh dialog. A different ticket cannot complete or fail its request, even if all paths and revisions match.
 
-The modal is drawn independently of the panel body. [Shortcut handling](../../ui/src/workbench.rs) suspends workspace shortcuts while it is open. Losing the connection discards the dialog.
+The desktop draws the modal separately from the panel body. [Shortcut handling](../../ui/src/workbench.rs) suspends workspace shortcuts while it is open. Losing the connection discards the dialog.
 
 ## Verification
 

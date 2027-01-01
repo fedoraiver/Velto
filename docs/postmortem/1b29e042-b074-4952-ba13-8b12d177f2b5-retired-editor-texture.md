@@ -4,7 +4,7 @@ English | [中文](1b29e042-b074-4952-ba13-8b12d177f2b5-retired-editor-texture.z
 
 ## Trigger and symptoms
 
-Pausing capture could retire an unread GPU texture before any CPU frame existed. A static vendor view might never send another update. A shadowed `current` also broke compilation, and two policy tests were nested under a capture module excluded from test builds.
+Pausing capture could retire an unread GPU texture before any CPU frame existed. A static vendor view may never send another update. A shadowed `current` also broke compilation, and two policy tests were nested under a capture module excluded from test builds.
 
 ## Cause and fix
 

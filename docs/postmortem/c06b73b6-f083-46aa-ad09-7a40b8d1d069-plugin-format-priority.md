@@ -10,7 +10,7 @@ The picker asked for a format on each product row. A separate pair of rows for A
 
 [Product grouping](../../ui/src/plugins/placement/products.rs) keeps the complete VST2 replacement UID, vendor, name and role checks. Ambiguous identities need an explicit mapping. Settings keeps diagnostics per format and stores the preferred order. Each picker uses the highest eligible candidate for a new choice. A query can match another member. A drag retains its original fingerprint and fails if the candidate becomes invalid.
 
-During integration, the first result click could surrender search focus between presses. [Mouse dispatch](../../ui/src/mouse.rs) now identifies the catalog search field specifically so double-click can finish without treating every text input as a picker.
+During integration, clicking a result could move focus out of the search field before the second press. [Mouse dispatch](../../ui/src/mouse.rs) now identifies the catalog search field specifically so double-click can finish without treating every text input as a picker.
 
 ## Verification
 

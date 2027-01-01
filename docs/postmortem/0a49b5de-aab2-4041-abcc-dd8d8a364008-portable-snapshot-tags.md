@@ -10,4 +10,4 @@ On Apple Silicon, `cargo build --locked -p velto-engine -p velto-ui --bins` buil
 
 Compile the name check on every target. Keep Windows path handling conditional. Skipping the check on other systems would accept tags such as `release/Con.txt` that cannot be stored as ordinary files on Windows.
 
-Both binaries built for `aarch64-apple-darwin`. The [tag tests](../../engine/src/session/version_retention/tests.rs) rejected nested aliases before opening Git for both creation and deletion, and created and removed a valid tag in a temporary repository. Windows and Linux were not run.
+Both binaries built for `aarch64-apple-darwin`. The [tag tests](../../engine/src/session/version_retention/tests.rs) rejected nested aliases before opening Git for both creation and deletion, and created and removed a valid tag in a temporary repository. The checks did not run on Windows or Linux.

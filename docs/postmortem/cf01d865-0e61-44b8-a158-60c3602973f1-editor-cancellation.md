@@ -4,7 +4,7 @@ English | [中文](cf01d865-0e61-44b8-a158-60c3602973f1-editor-cancellation.zh.m
 
 ## Trigger and symptoms
 
-The separate window could finish opening after cancellation or loss of authority. Normal close can hide a reusable view. Routing a late result through that path could keep a cancelled view alive. A generation alone also matches a later open on the same running instance.
+The separate window could finish opening after cancellation or loss of authority. Normal close can hide a reusable view. Routing a late result through that path could keep a cancelled view alive. A later open on the same running instance can have the same generation.
 
 ## Cause and fix
 

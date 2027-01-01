@@ -6,7 +6,7 @@ English | [中文](fd5e7c2a-a1d3-4506-9ab4-f5982e1af823-level-meter-retirement.z
 
 After a status poll, a gain edit or seek can publish a new plan while the previous callback still has a block to report. Closing the output can also race the last true peak calculation. The displayed clip count or peak could stay too low without an incomplete warning.
 
-The former [plan handoff](../../engine/src/audio/graph/levels.rs) replaced both the reader and the analysis queues at publication. That works for an instantaneous playhead position. A cumulative counter needs its last unread increment, and an interpolator can still produce a higher value while flushing its history. This was a defect in preserving existing measurements.
+The former [plan handoff](../../engine/src/audio/graph/levels.rs) replaced both the reader and the analysis queues at publication. That works for an instantaneous playhead position. A cumulative counter needs its last unread increment, and an interpolator can still produce a higher value while flushing its history. Replacing the queues too early could discard those measurements.
 
 ## Fix and verification
 

@@ -64,7 +64,7 @@ try {
 
 若 `behind` 为真，最新保存版本已超过草稿的基础版本 `base_revision`。调用 `syncWorkspace(revision, true)` 查看 `diff` 和 `changed`。核对后沿用该修订号调用 `syncWorkspace(revision, false)`，即可在保留草稿修改的同时合入已保存的修改。下一步请使用返回的 `revision`。
 
-- 对于有持久 ID 的工程，`keepDraft(revision)` 会在本机保留尚未发布的修改。请重新打开原工程包，用同一身份重新连接并选择同一工作区。撤销和重做记录的保留量取决于[历史上限](studio.zh.md)。
+- `keepDraft(revision)` 会在本机保留尚未发布的修改。请重新打开原工程包，用同一身份重新连接并选择同一工作区。恢复独立草稿需要已保存的工程 ID。若尚未保存 ID，只有在原工程包保持不变时才能恢复共享工作区。撤销和重做记录的保留量取决于[历史上限](studio.zh.md)。
 - `discardDraft(revision)` 丢弃当前工作区待保存的修改，重新载入最新保存版本。请先与共用此工作区的所有人确认。其他工作区保留各自的草稿。
 
 ### 授权与审核编辑
@@ -169,7 +169,7 @@ try {
 
 ## 查询、预览与撤销
 
-用 `(await client.listCapabilities()).query` 查看可查询的实体，包括 `media`、`clips`、`parameters`、`automation` 和共享曲线。`actions` 查询只列出向 MCP 公开的操作。用 `filter` 精确匹配，用 `fields` 选择列，用 `offset` 和 `limit`（1–500）分页。如果翻页时修订号发生变化，请重新查询工程。`getContext` 始终返回修订号。没有窗口时请显式传入 `selection`。
+用 `(await client.listCapabilities()).query` 查看可查询的实体，包括 `media`、`clips`、`parameters`、`automation` 和共享曲线。`actions` 查询只列出向 MCP 公开的操作。用 `filter` 精确匹配，用 `fields` 选择列。分页时传入 `offset`，并将 `limit` 设为 1 至 500。如果翻页时修订号发生变化，请重新查询工程。`getContext` 始终返回修订号。没有窗口时请显式传入 `selection`。
 
 调用 `getContext({ fields: ["graph"] })` 查看路由。只要 `graph` 不为 `null`，就一定包含 `channel_levels`，其中按依赖层级列出各层相互独立的通道节点 ID。
 
@@ -269,7 +269,7 @@ const preview = await client.previewTransaction(plan.revision, edits);
 
 素材重新链接后，可用 `recording_version` 匹配 `media_versions[].version`，找到原始录音及其声明的采样帧范围。`recording` 只描述当前版本。查询插件时，`listPluginDevices()` 会为已放置和未放置的实例返回 `preset` 和 `preset_version`。设备没有保存状态时，两项均为空。资源引用不授予文件访问或插件运行权限。
 
-按上文步骤启动新的引擎，这次从 `.\examples\Media.veltopack` 复制临时工程包。[Media](../examples/Media.veltopack) 中的两条轨道上各有一个名为 `take` 的片段，都引用 `voice`。`Media/voice.wav` 是占位路径。在第二个终端运行[素材示例](../examples/javascript/media.mjs)。每条命令都预览一次事务，不修改工程。
+按上文步骤启动新的引擎，这次从 `.\examples\Media.veltopack` 复制临时工程包。[Media](../examples/Media.veltopack) 中的两条轨道上各有一个名为 `take` 的片段，都引用 `voice`。包内的 `Media/voice.wav` 是一份静音占位文件。在第二个终端运行[素材示例](../examples/javascript/media.mjs)。每条命令都预览一次事务，不修改工程。
 
 ```powershell
 node .\examples\javascript\media.mjs 47352 trim
@@ -296,7 +296,7 @@ if (uses.revision !== revision) throw new Error("Refresh the references");
 console.log(source, uses.items, await client.checkMedia(revision, source.id));
 ```
 
-使用 `client.prepareMedia(revision, options)` 前，先在 `describe()` 中查找 `prepare_media`。管理工程包内自行生成的素材无需通过 CLI 授权目录。访问外部原件时，请用引擎的 `--media-dir` 或启动脚本的 `-MediaDir` 授权相应目录。核对素材后再请求加载。原样传入查询返回的 `path`，也可用 `fingerprint` 指定小写的 SHA-256 指纹。示例中的文件缺失时只能用于编辑。
+使用 `client.prepareMedia(revision, options)` 前，先在 `describe()` 中查找 `prepare_media`。管理工程包内自行生成的素材无需通过 CLI 授权目录。访问外部原件时，请用引擎的 `--media-dir` 或启动脚本的 `-MediaDir` 授权相应目录。核对素材后再请求加载。原样传入查询返回的 `path`，也可用 `fingerprint` 指定小写的 SHA-256 指纹。示例 WAV 文件包含 12 秒的静音。
 
 ```js
 async function prepareReviewedSource(client, revision, { id, path }, fingerprint) {

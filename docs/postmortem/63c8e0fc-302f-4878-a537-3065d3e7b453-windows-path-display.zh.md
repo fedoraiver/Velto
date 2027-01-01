@@ -4,7 +4,7 @@
 
 ## 症状与根因
 
-鼠标悬停在已打开的 Sketch 工程标题上时，提示中的盘符前出现了 Windows 扩展长度路径前缀。会话列表和其他面板也可能显示此前缀。在 Windows 上，[Manager](../../manager/src/manager.rs) 和[工程包工作区](../../engine/src/package_workspace.rs) 规范化路径时可能返回这种格式。[标题栏](../../ui/src/titlebar.rs)和[会话列表](../../ui/src/sessions/manager.rs)直接显示了返回的字符串。
+鼠标悬停在已打开的 Sketch 工程标题上时，提示中的盘符前出现了 Windows 扩展长度路径前缀。会话列表和其他面板也可能显示此前缀。在 Windows 上，[Manager](../../manager/src/manager.rs) 和[工程包工作区](../../engine/src/package_workspace.rs)规范化路径时可能返回这种格式。[标题栏](../../ui/src/titlebar.rs)和[会话列表](../../ui/src/sessions/manager.rs)直接显示了返回的字符串。
 
 ## 修正与验证
 

@@ -10,9 +10,9 @@
 
 在 [dependencies.rs](../../engine/src/audio/graph/dependencies.rs) 中按已启用的连接分层，同时按原来的源通道和连接顺序分别记录各目标的输入。侧链输入和乐器返回也计入依赖。在 [schedule.rs](../../engine/src/audio/graph/schedule.rs) 中，调用线程在每层运行前汇集该层各目标的输入。主输出最后汇集，也保持原顺序。参见 `8583614` 和 `f6202ea`。
 
-设备回调可以重算辅助线程未及时完成的、仅涉及私有数据的可重复任务。实时事件、延迟线更新和插件通信不得重复执行。上一次分派的结果即使已返回，也只能复用其工作区。导出时可以把整个通道独占交给[工作线程](../../engine/src/audio/graph/lane.rs)，等待完成后再收回。
+设备回调可以重算辅助线程未及时完成的、仅涉及私有数据的可重复任务。实时事件、延迟线更新和插件通信不得重复执行。上一次分派的结果即使已返回，也只能复用其工作区。导出时可以把整个通道交给[工作线程](../../engine/src/audio/graph/lane.rs)，等待完成后再收回。
 
-辅助线程在任务中途退出时的故障处理见 [回收预览计划可能传播辅助线程的 panic](f2945e2d-2d75-4b5e-af0a-aea7d8dc9daa-preview-helper-panic.zh.md)。
+辅助线程在任务中途退出时的故障处理见[回收预览计划可能传播辅助线程的 panic](f2945e2d-2d75-4b5e-af0a-aea7d8dc9daa-preview-helper-panic.zh.md)。
 
 ## 回归与边界
 

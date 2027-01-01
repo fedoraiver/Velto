@@ -12,6 +12,6 @@
 
 ## 验证与边界
 
-权限和快照条件的隔离模拟通过，覆盖权限移除、限定轨道、恢复权限、连接被替换和远程参与者。[缓存测试](../../ui/src/arrangement/waveforms/tests.rs)使用模拟峰值运行通过。托管快照模块新增的模拟套接字测试 `waveform_generation_tracks_desktop_file_access_without_an_edit` 尚待集成验证。权限变化会在下一份快照到达时反映到显示中。
+权限和快照条件的隔离模拟通过，覆盖权限移除、限定轨道、恢复权限、连接被替换和远程参与者。[缓存测试](../../ui/src/arrangement/waveforms/tests.rs)使用模拟峰值运行通过。托管快照模块新增的模拟套接字测试 `waveform_generation_tracks_desktop_file_access_without_an_edit` 在审查时仍待集成验证。权限变化会在下一份快照到达时反映到显示中。
 
 另见[编排中的音频片段显示为空白](4af5fb3e-32d3-460e-9a7c-8d2fdd714b99-blank-clip-waveforms.zh.md)。

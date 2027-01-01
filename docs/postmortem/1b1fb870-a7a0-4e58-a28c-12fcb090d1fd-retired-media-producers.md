@@ -4,7 +4,7 @@ English | [中文](1b1fb870-a7a0-4e58-a28c-12fcb090d1fd-retired-media-producers.
 
 ## Symptom and cause
 
-Start a long arrangement, pause, then unload the source while the output stays open. The source could still count against the [pool limits](../../engine/src/audio/media.rs). A producer waiting for an empty page held the last reference. It relied on the playback graph being dropped, but a [triple-buffer slot](../../engine/src/audio.rs) can hold a retired graph until a later edit. A rapid second publication can even replace a plan before the device sees it.
+Start a long arrangement, pause, then unload the source while the output stays open. The source could still count against the [pool limits](../../engine/src/audio/media.rs). A producer waiting for an empty page held the last reference. It waited for the engine to drop the playback graph, but a [triple-buffer slot](../../engine/src/audio.rs) can hold a retired graph until a later edit. A rapid second publication can even replace a plan before the device sees it.
 
 ## Change
 

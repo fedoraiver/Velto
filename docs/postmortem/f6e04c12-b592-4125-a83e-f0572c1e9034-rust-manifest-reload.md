@@ -4,7 +4,7 @@ English | [中文](f6e04c12-b592-4125-a83e-f0572c1e9034-rust-manifest-reload.zh.
 
 ## Requirement and risk
 
-Adding Rust actions to the [local manifest](../automation.md) introduced a new approval requirement. A binary digest alone says nothing about which permissions or MCP exposure the operator approved. Two changes have different symptoms. Editing a permission can remove every user action on reload. Replacing a binary with one of the same size can leave an action listed even though the next call fails.
+Adding Rust actions to the [local manifest](../automation.md) introduced a new approval requirement. A binary digest alone cannot identify which permissions the operator approved or which actions they agreed to expose through MCP. Editing a permission can remove every user action on reload. Replacing a binary with one of the same size can leave an action listed even though the next call fails.
 
 ## Which checks can be reused
 

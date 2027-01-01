@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | [engine/src/main.rs](../../engine/src/main.rs) | `run`、`client` | 打开一个 `.veltopack`，接受本机 WebSocket 连接，解析请求并排队交给会话处理。 |
 | [manager/src/main.rs](../../manager/src/main.rs) · [请求客户端](../../protocol/src/manager.rs) | `--build-info`、`--request`、`--serve` | 报告构建信息、转发单条请求或运行本机会话管理器。 |
-| [local/src/lib.rs](../../local/src/lib.rs) | [工程锁](../../local/src/project_lock.rs)、[用户数据](../../local/src/user_data.rs) | 为管理器和引擎提供共用的本机工具。 |
+| [local/src/lib.rs](../../local/src/lib.rs) | [工程锁](../../local/src/project_lock.rs)、[用户数据](../../local/src/user_data.rs) | 管理器和引擎共用这套本机工具。 |
 | [Manager](../../manager/src/manager.rs) · [启动引擎](../../manager/src/manager/engine.rs) | `open_session`、`list_sessions`、`show_session`、`close_session` | 按工程包和会话分发请求，检查能否复用，并为独占新建启动引擎。 |
 | [ui/src/main.rs](../../ui/src/main.rs) | `main`、`Application::ui`、`Studio::receive` | 启动 eframe，根据快照和命令响应更新界面，组织面板，在线时转发控件操作。 |
 | [cli/src/main.rs](../../cli/src/main.rs) | `run`、`forward` | 读取命令行参数或 UTF-8 标准输入。`session` 保持连接，`mcp` 启动桥接服务。 |
@@ -62,6 +62,6 @@
 
 - [Start-Velto.ps1](../../tools/Start-Velto.ps1) 在 Windows 上启动会话。仅当 `%LOCALAPPDATA%\Velto\Projects\Sketch.veltopack` 缺失时，脚本才从[出厂包](../../assets/templates/Sketch.veltopack)创建副本。[assets](../../assets/) 还保存出厂键位绑定、设计图片和翻译资源。
 - [velto_sdk](../../tools/velto_sdk/__init__.py) 及其[工作进程](../../tools/velto_sdk/worker.py)支持受信的 Python 动作。[Node.js Manager 客户端](../../tools/velto-js/manager.mjs)负责打开和列出会话。[velto-js](../../tools/velto-js/index.mjs) 供 Node.js 客户端连接引擎。
-- [e2e.py](../../tools/e2e.py) 从 Cargo 调试输出目录（通常为 `target/debug`）启动隔离进程，运行[跨客户端测试](TESTING.zh.md)。[启动脚本](STACK.zh.md)使用 `target/use` 中的部署。
+- [e2e.py](../../tools/e2e.py) 使用 Cargo 调试输出目录中的程序启动隔离进程，运行[跨客户端测试](TESTING.zh.md)。调试输出目录通常是 `target/debug`。[启动脚本](STACK.zh.md)使用 `target/use` 中的部署。
 - [doc_sync.py](../../tools/doc_sync.py) 检查 Markdown 文档对，[test_doc_sync.py](../../tools/test_doc_sync.py) 测试检查器，[GitHub 工作流](../../.github/workflows/docs.yml)运行这两项检查。文档命名和位置见[开发约定](../../AGENTS.zh.md)。
 - [review-docs](../../.agents/skills/review-docs/SKILL.zh.md) 负责组织事实核查、翻译和独立复审。它的 [PowerShell 入口](../../.agents/skills/review-docs/scripts/check-docs.ps1)运行本地链接检查并记录审查依据。

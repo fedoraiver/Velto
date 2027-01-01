@@ -6,7 +6,7 @@ English | [中文](1586d695-27ef-491e-98b4-f7154b781e15-numeric-popup-focus.zh.m
 
 On the first click on a pan readout, typing an out-of-range value left the original number visible and never showed **Enter a value in range**. Entering `-4.625` for master gain and clicking **Apply** produced no `set_transport` request.
 
-The [numeric editor](../../ui/src/music_controls/edit.rs) selected the value only in the pass that opened the popup. On first use, egui measured the popup in a hidden pass. The field had focus during measurement and lost it before the first visible frame. The field ID stayed the same and text events arrived, but the field ignored them. With the original value unchanged, the control correctly suppressed a redundant write.
+The [numeric editor](../../ui/src/music_controls/edit.rs) selected the value only in the pass that opened the popup. On first use, egui measured the popup in a hidden pass. The field had focus during measurement and lost it before the first visible frame. The field ID stayed the same and text events arrived, but the field ignored them. With the original value unchanged, the control suppressed a redundant write.
 
 ## Fix and verification
 

@@ -8,7 +8,7 @@ The worker could report `VST3 configuration changed or status failed. Restart th
 
 ## Recovery boundary
 
-The [ABI 7 bridge](../../engine/src/plugins/host/native/bridge.h) accumulates the original restart bits and retains the first callback fault per instance. A status poll leaves shortcuts untouched. The [control policy](../../engine/src/plugins/host/native/status.rs) refreshes titles by stable parameter ID, preserving startup values and rejecting changed capabilities. A reload, remapped IDs or unknown flags require an explicit recovery decision.
+The [ABI 7 bridge](../../engine/src/plugins/host/native/bridge.h) accumulated the original restart bits and retained the first callback fault per instance. A status poll leaves shortcuts untouched. The [control policy](../../engine/src/plugins/host/native/status.rs) refreshes titles by stable parameter ID, preserving startup values and rejecting changed capabilities. A reload, remapped IDs or unknown flags require an explicit recovery decision.
 
 For timing, I/O or routing notifications, the processing thread stops processing before taking another packet. Under the same worker gate, the controller owner verifies latency and tail in frames, bus counts and arrangements. It renegotiates the original stereo buses and activation masks on I/O requests and compares routing destinations on the connected inputs. An explicit routing change without verifiable destinations fails. A synchronous notification during negotiation gets one bounded follow-up. An incompatible result stays failed and reports stage, reason, flags and a safe next action. The bridge never restarts a worker.
 

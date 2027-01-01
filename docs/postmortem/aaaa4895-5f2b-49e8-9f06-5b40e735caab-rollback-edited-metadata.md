@@ -6,7 +6,7 @@ English | [中文](aaaa4895-5f2b-49e8-9f06-5b40e735caab-rollback-edited-metadata
 
 A draft added a media member. After Velto installed the working text, a second writer changed only the title. Publication then failed before the outer package changed. Rollback protected the new title and kept the previous text, but deleted the media that the edited project still referenced.
 
-The [rollback loop](../../engine/src/package_workspace/draft/publish.rs) used a digest comparison to decide whether to keep dependencies. A digest mismatch tells us that the bytes changed. It says nothing about which members the new text references.
+The [rollback loop](../../engine/src/package_workspace/draft/publish.rs) used a digest comparison to decide whether to keep dependencies. A digest mismatch shows that the bytes changed. It cannot identify which members the new text references.
 
 ## Fix and verification
 

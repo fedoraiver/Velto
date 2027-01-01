@@ -8,7 +8,7 @@ Review of `f6202ea` found a failure path in [Lane](../../engine/src/audio/graph/
 
 ## Correction
 
-In `669ac00`, a failed lane stays unavailable. The panic hook reports the original failure. The destructor joins the worker and reclaims its batch without unwinding the control thread. Only an export waiting for a loaned channel propagates the failure, because its state cannot safely be reconstructed. See [Independent channels run one after another](ebcdc482-163d-4cbf-8846-cf465499a990-serial-graph.md) for the two scheduling paths.
+In `669ac00`, a failed lane stays unavailable. The panic hook reports the original failure. The destructor joins the worker and reclaims its batch without unwinding the control thread. Only an export waiting for a worker to return a channel propagates the failure. The exporter cannot safely reconstruct the channel state. See [Independent channels run one after another](ebcdc482-163d-4cbf-8846-cf465499a990-serial-graph.md) for the two scheduling paths.
 
 ## Regression and limits
 

@@ -4,7 +4,7 @@ English | [中文](1d566a11-3077-4101-89b9-ebceb1506858-chain-preset-network-own
 
 ## Trigger and cause
 
-A track can have ordinary inserts after a [mixer network](../mixer-network.md) takes control of its main output. The original chain capture rejected network tracks, but preview and apply checked only the routing and insert layout of the proposed project. [Network validation](../../engine/src/edit/network.rs) intentionally permits extra inserts on a source. Skipping the optional output mapping could therefore leave a valid network and still append the preset to a track outside the supported workflow.
+A track can have ordinary inserts after a [mixer network](../mixer-network.md) takes control of its main output. The original chain capture rejected network tracks, but preview and apply checked only the routing and insert layout of the proposed project. [Network validation](../../engine/src/edit/network.rs) intentionally permits extra inserts on a source. If the user skipped the optional output mapping, the network could pass validation even as the editor appended a preset to an unsupported track.
 
 ## Correction
 

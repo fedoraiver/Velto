@@ -4,7 +4,7 @@ English | [中文](fd571e7c-b1f0-4f6a-9094-e4b66bd9fdee-package-link-to-temporar
 
 ## Symptom and cause
 
-The automatic grant for a direct copy made its temporary `Media/` readable. A link into that folder could pass the collection preview and disappear on normal cleanup.
+The automatic grant for a direct copy allowed the engine to read the copy's temporary `Media/` folder. A link into that folder could pass the collection preview and disappear on normal cleanup.
 
 ## Correction
 

@@ -14,7 +14,7 @@ All 38 targeted UI tests passed on Windows. The two formatter tests cover drive 
 
 ## Follow-up on plug-in tooltips, messages and editable paths
 
-The [picker](../../ui/src/plugins/placement/picker.rs) and [browser](../../ui/src/panels/plugin_browser.rs) still inserted the raw module path into multiline hints, including the disabled variants. Failed modules, completed exports, recovered backups and curve exports could expose the same prefix. An ordinary string could be used for both identity and display. Binding an editor to that string also exposed the raw spelling. Overwriting the string on every frame would silently change the next request.
+The [picker](../../ui/src/plugins/placement/picker.rs) and [browser](../../ui/src/panels/plugin_browser.rs) still inserted the raw module path into multiline hints, including the disabled variants. Failed modules, completed exports, recovered backups and curve exports could expose the same prefix. The desktop could use the same string for identity and display. Binding an editor to that string also exposed the raw spelling. Overwriting the string on every frame would silently change the next request.
 
 [UiPath](../../ui/src/widgets/path.rs) formats a single path by default. Use its raw value for identity and I/O. The shared path fields edit the visible text and preserve untouched values, including unchanged media grants. Format each path before composing a message. The [plug-in folder diagnostics](../../ui/src/plugins/folders.rs) parse only the two known error forms from the [engine](../../engine/src/plugins/folders.rs). Leave arbitrary text, source, and JSON intact.
 

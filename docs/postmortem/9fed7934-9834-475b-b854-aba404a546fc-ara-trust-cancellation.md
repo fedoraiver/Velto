@@ -12,7 +12,7 @@ The [permit](../../engine/src/plugins/trust.rs) checks pinned files and holds th
 
 ## Checks and limits
 
-The [synthetic store tests](../../engine/src/plugins/trust/tests.rs) simulate cancellation and a discarded late reply, then require a new decision. They never write real trust or use a vendor module. The [desktop approval policy](4339c307-08ea-4a58-b750-e8dd5bd27450-desktop-plugin-confirmations.md) remains a separate requirement.
+The [synthetic store tests](../../engine/src/plugins/trust/tests.rs) simulate cancellation and a discarded late reply, then require a new decision. They do not change the user's trust records or use a vendor module. The [desktop approval policy](4339c307-08ea-4a58-b750-e8dd5bd27450-desktop-plugin-confirmations.md) remains a separate requirement.
 
 The [control regression](../../engine/src/session/ara/open.rs) uses two channels to hold a successful reply until after close. The wrong clip and a focus action leave the task running. A matching close moves it to the drain slot and discards its late result. A clip ID and a unit value stand in for the media source and worker.
 

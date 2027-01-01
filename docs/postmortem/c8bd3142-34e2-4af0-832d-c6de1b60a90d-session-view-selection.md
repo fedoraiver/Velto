@@ -20,4 +20,4 @@ See also [Late score replies reached a reopened dialog](fcc68620-b981-4b5f-9401-
 
 The initial simulated input run also exposed [unhandled texture updates in headless tests](d5ed8b76-f915-46fb-bac9-c7a95e116eb4-headless-texture-delta.md). The matrix and [docking fixtures](../../ui/src/layout/session_view.rs) now clear those updates after each frame.
 
-On Windows, both preference checks passed. Three of the nine desktop checks passed on the first run. The six affected by texture updates passed on the rerun, along with the other three, with their original assertions intact.
+On Windows, both preference checks passed. Three of the nine desktop checks passed on the first run. After the texture fix, all nine passed on the rerun with their original assertions intact.

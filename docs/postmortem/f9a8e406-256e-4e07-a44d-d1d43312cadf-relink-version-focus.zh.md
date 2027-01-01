@@ -12,7 +12,7 @@
 
 ## 验证
 
-重新编译后，macOS 上的隔离[重链测试](../../engine/src/session/media/relink/tests.rs)通过。`batch_relink_shared_link_conflicts_and_unrelated_same_source_history_are_safe` 检查了修复、撤销和重做后选区字段都为空。`batch_relink_protects_inactive_ara_aliases_and_expires_on_version_switch` 验证了非当前版本的 ARA 绑定会保护同一缺失链接的两个别名，切换版本后旧预览失效。测试仅使用临时目录和标记字节。Windows、真实客户端和插件仍待验证。
+重新编译后，macOS 上的隔离[重链测试](../../engine/src/session/media/relink/tests.rs)通过。`batch_relink_shared_link_conflicts_and_unrelated_same_source_history_are_safe` 检查了修复、撤销和重做后选区字段都为空。`batch_relink_protects_inactive_ara_aliases_and_expires_on_version_switch` 验证了非当前版本的 ARA 绑定会保护同一缺失链接的两个别名，切换版本后旧预览失效。测试仅使用临时目录和标记字节。该次测试未覆盖 Windows、真实客户端或插件。非当前版本别名用例的后续验证见 [Windows 和 macOS 重链测试结果](2e0024d9-ebfe-4cf9-b8b1-25ffb3f3cda7-relink-manifest-paths.zh.md)。
 
 ## MusicXML 的历史容量预检
 

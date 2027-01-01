@@ -4,7 +4,7 @@ English | [中文](f3b05d9d-e0fd-413d-9449-5d5b82f01211-editor-reconnect.zh.md)
 
 ## Symptom and cause
 
-Opening Ample was reported to fail with “The desktop is no longer authorized for this plugin request.” The cause of that incident remains unconfirmed. One path to this error exists in managed packages. [Desktop registration](../../engine/src/session/participants.rs) advances the authorization epoch on a new socket. [The worker](../../engine/src/session/plugin_host.rs) keeps its launch epoch. Opening a closed editor used the same check as a delayed state write, so even the same desktop could lose access after a disconnect.
+When opening Ample, the user reportedly saw "The desktop is no longer authorized for this plugin request." The cause of that incident remains unconfirmed. One path to this error exists in managed packages. [Desktop registration](../../engine/src/session/participants.rs) advances the authorization epoch on a new socket. [The worker](../../engine/src/session/plugin_host.rs) keeps its launch epoch. Opening a closed editor used the same check as a delayed state write, so even the same desktop could lose access after a disconnect.
 
 ## Correction
 

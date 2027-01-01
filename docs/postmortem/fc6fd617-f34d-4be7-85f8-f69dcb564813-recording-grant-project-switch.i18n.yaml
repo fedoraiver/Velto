@@ -2,11 +2,11 @@
   en: 1717ac7b9eaeba1e
   zh: 10c8b971641f1fe5
 /recording-permission-disappears-after-changing-projects/symptom-and-cause:
-  en: 4c4c154e633951cf
+  en: 2bd5d90a3b744b22
   zh: d18ca0572973b495
 /recording-permission-disappears-after-changing-projects/correction:
-  en: 70b0458d8bb3809f
-  zh: 00646ee3772f085d
+  en: bcb53d47db3d158f
+  zh: 2e80bc9d46b68cbe
 /recording-permission-disappears-after-changing-projects/regression-and-limits:
-  en: 39f2792068047126
-  zh: 424935fb2ee297eb
+  en: 492c3e2077ab1370
+  zh: fc1602b20cec808e

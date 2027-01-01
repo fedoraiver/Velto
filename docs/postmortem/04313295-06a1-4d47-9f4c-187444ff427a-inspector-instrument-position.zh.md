@@ -4,7 +4,7 @@
 
 ## 症状与复现
 
-先放效果器，再在检查器添加乐器。文本编辑成功并不能保证宿主接受非首位的乐器。
+先放效果器，再通过检查器添加乐器。即使宿主拒绝非首位的乐器，文本编辑仍可能成功。
 
 ## 原因与修复
 
@@ -12,7 +12,7 @@
 
 ## 验证与边界
 
-`inspector_catalog_uses_slot_rules_and_reviews_unknown_roles_and_replacements` 核对计划。还应把添加回复送入启动队列，独立检查第二个边界。未启动原生实例。
+`inspector_catalog_uses_slot_rules_and_reviews_unknown_roles_and_replacements` 核对计划。还应检查启动队列如何处理添加操作的回复。测试没有启动原生实例。
 
 核对位置 · [placement.rs](../../ui/src/plugins/placement.rs) · `c0bc86f`
 

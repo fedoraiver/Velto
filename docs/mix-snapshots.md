@@ -8,12 +8,12 @@ Save two balances for the same arrangement, then compare them before switching. 
 
 ## Compare and recall in the mixer
 
-1. Open **Mixer → Mix snapshots** (**A/B** when space is limited). Choose **Save current mix…**, enter a name and leave at least one track checked. All tracks start checked. Choose **Save**.
+1. In **Mixer**, open **Mix snapshots**. When space is limited, the button reads **A/B**. Choose **Save current mix…**, enter a name and leave at least one track checked. All tracks start checked. Choose **Save**.
 2. Adjust the controls and save another snapshot. The mixer shows each name alongside its ID so you can distinguish snapshots with the same name.
 3. Select a snapshot. **Current → saved** shows the differences without changing the project. Missing or replaced tracks appear first, followed by changed tracks. Hover over a truncated row to see all its values.
 4. Choose **Recall mix** to apply all changes together. One undo restores the previous balance. If the controls already match, the button is disabled. A no-op request preserves the revision and redo history.
 
-**Rename** changes only the name. **Delete → Confirm deletion** removes the snapshot and leaves the current mix in place. A new revision dismisses an unfinished form. Save the project package to keep your changes when you reopen it.
+**Rename** changes only the name. To remove a snapshot, choose **Delete**, then **Confirm deletion**. The current mix stays in place. A new revision dismisses an unfinished form. Save the project package to keep your changes when you reopen it.
 
 ## Track identity and recovery
 
@@ -34,7 +34,7 @@ Send `edit_mix_snapshot` with the current `revision`, an `action` and a snapshot
 | `recall` | Use an existing ID. The stored selection determines the scope. |
 | `delete` | Use an existing ID to remove the snapshot. |
 
-For example, if the current revision is 42 and the project has a track named by ID `keys`, preview a snapshot of that track alone.
+For example, at revision 42, preview a snapshot of just the track with ID `keys`.
 
 ```json
 {"op":"preview_transaction","revision":42,"edits":[{"op":"edit_mix_snapshot","action":"save","id":"verse","name":"Quiet verse","tracks":["keys"]}]}
@@ -44,7 +44,7 @@ To commit the same batch, change `op` at the top level to `transaction`. Pass th
 
 ## Project text
 
-A project can contain up to 128 snapshots. Each needs a unique identifier, a nonblank single-line name of at most 256 UTF-8 bytes without control characters, and 1–1024 saved tracks. The count after the ID specifies how many `mix_track` rows follow. Each row repeats the snapshot ID and gives the track ID, mix UID, gain in dB (−90 to +12), pan (−1 to 1), mute and solo. The two switches cannot both be true.
+A project can contain up to 128 snapshots. Each snapshot needs a unique identifier and 1 to 1024 saved tracks. Give it a nonblank name on one line. The name can contain up to 256 UTF-8 bytes and must have no control characters. The count after the ID specifies how many `mix_track` rows follow. Each row repeats the snapshot ID and gives the track ID, mix UID, gain in dB (−90 to +12), pan (−1 to 1), mute and solo. The two switches cannot both be true.
 
 ```text
 track keys "Keys"

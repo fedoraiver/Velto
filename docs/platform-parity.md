@@ -2,7 +2,7 @@
 
 English | [中文](platform-parity.zh.md)
 
-The starting point for MAC02 is commit `b18e3b20d9084111ae89d988eccbd90cf1047e7c`, tree `91ec9d85627170e6fd07c89f2b00777a18bba965`. Use the same complete checkout on both machines for each subsequent comparison. The first tables, through “Plug-ins and clip editors”, describe the MAC02 starting point. See “Checks for integrated workflows” for later additions. The [guide](guide.md) describes current behavior. Passing a selected unit test leaves the workflow's evidence state unchanged.
+The tables through "Plug-ins and clip editors" describe the MAC02 baseline at commit `b18e3b20d9084111ae89d988eccbd90cf1047e7c`, tree `91ec9d85627170e6fd07c89f2b00777a18bba965`. See "Checks for integrated workflows" for later additions and the [guide](guide.md) for current behavior. For each new comparison, use the same complete checkout on both machines. Passing one selected unit test leaves the workflow's evidence state unchanged.
 
 - **both** records prior evidence on both platforms for the stated scope only. Historical results cannot satisfy a new comparison.
 - **shared** identifies shared code that still needs a matched workflow check.
@@ -32,7 +32,7 @@ Each check key selects an exact Rust test in the [case list](../tools/platform_p
 | Check | Task | State | Windows workflow | Evidence and limit |
 | --- | --- | --- | --- | --- |
 | access | MAC04 | gap | Bind participants, scope track access, revoke grants and follow selection. | [Simulated actors](../engine/src/session/participants/tests.rs) check revocation. Native peer identity is still required. |
-| drafts | MAC04 | gap | Keep or discard only the current actor’s draft when closing. | [Private storage](../engine/src/session/draft_store/platform.rs) outside Windows refuses production access. Tests substitute a temporary store. |
+| drafts | MAC04 | gap | Keep or discard only the current actor's draft when closing. | At the baseline, [private storage](../engine/src/session/draft_store/platform.rs) denied production access outside Windows. Tests used a temporary store. |
 | recovery | MAC04 | gap | Recover an interrupted workspace or return to the saved version. | [Windows recovery checks](postmortem/fc273f1b-bfc1-49ac-801a-47134331eeab-legacy-draft-recovery.md) cover isolation. The dialog cannot grant publication rights. |
 | proposals | MAC04 | gap | Submit, update, withdraw and review a draft or transaction proposal. | [Review controls](../ui/src/collaboration.rs) use current grants. Production binding still depends on Manager. |
 | merge | MAC04 | gap | Sync or merge onto the latest package without partial publication. | [Temporary packages](../engine/src/session/drafts/tests.rs) exercise conflicts and retries through simulated sockets. |
@@ -192,14 +192,14 @@ python tools/test_platform_parity.py
 python tools/test_editor_parity.py
 ```
 
-2. Run the first command on Windows x64 with MSVC and the second on Apple Silicon. The [runner](../tools/platform_parity.py) checks the OS, architecture and Rust host. It builds the locked workspace for that host and compiles the tests with `--no-run`. It uses only test executables reported by this Cargo invocation, lists exact unit tests and checks each result and the summary. A missing binary, zero matches, an ignored, repeated or failed test, or a changed checkout fails the run.
+2. Run the first command on Windows x64 with MSVC and the second on Apple Silicon. The [runner](../tools/platform_parity.py) checks the operating system, architecture and Rust host. It builds the locked workspace for that host and compiles the tests with `--no-run`. It lists the exact unit tests in the executables Cargo reports for this build and checks each result and the summary. The run fails if a binary is missing, a selector matches no test or the checkout changes. An ignored, repeated or failed test also fails the run.
 
 ```sh
 python tools/platform_parity.py --batch integration-42 --run windows-x64
 python tools/platform_parity.py --batch integration-42 --run macos-arm64
 ```
 
-3. Put both reports from this run under `target/platform-parity` in a clean checkout of the tested commit. Relative report paths start at the caller’s directory. The [CI workflow](../.github/workflows/platform-parity.yml) checks out one event SHA and transfers the two reports automatically.
+3. Put both reports from this run under `target/platform-parity` in a clean checkout of the tested commit. Relative report paths start in the caller's directory. The [CI workflow](../.github/workflows/platform-parity.yml) checks out one event SHA and transfers the two reports automatically.
 
 ```sh
 python tools/platform_parity.py --batch integration-42 --compare target/platform-parity/windows-x64.json target/platform-parity/macos-arm64.json
@@ -207,7 +207,7 @@ python tools/platform_parity.py --batch integration-42 --compare target/platform
 
 Choose a new batch ID for every comparison and supply it on both hosts and at comparison time. The example uses `integration-42`. CI uses the run ID and attempt. Mixing attempts fails even on the same commit. Both reports must contain native builds, full commit and tree IDs matching the checkout, every common result and all required platform results. Windows also checks drive paths, folder permissions, Save As handoff and Manager reuse. macOS adds managed recovery, input order, Finder handoff, native formats and device identities, among other checks. Listing a test proves only that it exists. A single host cannot establish parity.
 
-Consult each report’s `scope` for unverified workflows. Native interaction, real devices, plug-ins, DSP, playback, actual renders, installation and deployment require separate verification.
+Read `scope` in each report to see which workflows still need verification. Check native interaction, real devices, plug-ins, DSP, playback, actual renders, installation and deployment separately.
 
 ## Exchange editor fixtures in both directions
 
@@ -219,4 +219,4 @@ The metadata records the platform, commit, tree, build identity, engine and CLI 
 
 Assign new engine commands, desktop actions, panels, mouse targets, keyboard commands and Manager operations to a case in the [case list](../tools/platform_parity_cases.py). The static check compares these declarations with the assignments in both directions. It cannot infer new behavior behind an existing name. Review such changes by workflow, including new formats, permissions, native branches and dependency restrictions.
 
-For a Windows change outside the common tree, add its ID to `FOLLOW_UPS` and a `pending` row to each edition. Choose a related baseline check and specify the missing regression. When integrating it, retain the task ID, add a dedicated exact selector to `COMMON`, update the evidence and replace the pending row. Keep native-only tests in `NATIVE`. Before recording `both`, cite the results and limits for each platform. Review both editions and refresh this pair’s translation record.
+For a Windows change outside the common tree, add its ID to `FOLLOW_UPS` and a `pending` row to each edition. Choose a related baseline check and specify the missing regression. When integrating it, retain the task ID, add a dedicated exact selector to `COMMON`, update the evidence and replace the pending row. Keep native-only tests in `NATIVE`. Before recording `both`, cite the results and limits for each platform. Review both editions and refresh the translation record for this pair.

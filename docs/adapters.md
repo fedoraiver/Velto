@@ -4,7 +4,7 @@ English | [中文](adapters.zh.md)
 
 Use [adapters.py](../tools/adapters.py) with Python 3.10 or later to review a shared manifest and find parameter declarations for a plugin instance. The [Macro and MIDI CC](../examples/adapters/mock-macros.json) and [curve and module order](../examples/adapters/offline/adapter.json) examples use fictional VST3 classes. They provide no evidence of compatibility with a real plugin.
 
-Inspection, registration and matching keep handler code inert. To [run an approved mapping](adapter-runtime.md), use the separate `run` command and explicitly bind its result at engine startup. The fixture below also works without a handler.
+Inspection, registration and matching never run the handler. To [run an approved mapping](adapter-runtime.md), use the separate `run` command and bind its result at engine startup. The example below also works without a handler.
 
 ## Review and register
 
@@ -90,7 +90,7 @@ $reply = $edit | ConvertTo-Json -Depth 6 | & $velto --port $port set_parameter -
 ```
 
 - **Identity.** `instance_id` selects a project instance. The example leaves `fx2` unbound even though it shares both starting streams. Repeat the launch option with a separate match for `fx2` to bind both. The simulated class has no binary, so `module_id` and `fingerprint` are null. A [discovered module](plugin-discovery.md) can supply multiple Class IDs. Neither a Class ID nor a module ID grants instance access. `param_id` is a numeric VST3 ParamID only for a standard parameter. The local `key`, `provider` and `source` identify how a field is accessed. The descriptor, plugin, state and adapter have separate versions.
-- **Values.** `mix` is a normalized number from 0 to 1 (ParamID 42). `voices` is a simulated vendor integer from 1 to 16. `mode` is a macro with choices `free` and `sync`. `enabled` is Boolean. `label` accepts up to 1,024 UTF-8 bytes. `model` is read-only. `lfo.points` accepts 2–256 objects with unique IDs of 1–96 ASCII letters, digits, dots, underscores or hyphens. Start at x = 0, end at x = 1, increase x strictly and keep y in [0, 1]. `modules.order` is an array of 1–256 unique IDs under the same naming rules. A replacement must contain each existing module exactly once.
+- **Values.** `mix` is the normalized value of ParamID 42, ranging from 0 to 1. `voices` is a simulated vendor integer from 1 to 16. `mode` is a macro with choices `free` and `sync`. `enabled` is Boolean. `label` accepts up to 1,024 UTF-8 bytes. `model` is read-only. `lfo.points` accepts 2 to 256 objects. Give each a unique ID of 1 to 96 ASCII letters, digits, dots, underscores or hyphens. Start at x = 0, end at x = 1, increase x strictly and keep y in [0, 1]. `modules.order` is an array of 1 to 256 unique IDs under the same naming rules. A replacement must contain each existing module exactly once.
 - **Capabilities.** For each field the engine prefers an available standard parameter, then a vendor API, MIDI CC or macro, then versioned state. Only readable, reversible fields can be written offline. The mock supports no realtime control, automation, MIDI transmission, file provider or window control. Never infer editability from a manifest or retry a failed write through another provider.
 - **Trust.** A successful match includes `format`, `class_id`, `plugin_version` and a `registry_sha256` pin for the verified index. The operator supplies the match file and store locally. All connected native API clients share that session access. [Scripts](automation.md) require additional permissions. Every call rechecks the store. A changed, busy or damaged registry leaves only read-only standard `mix` with a `fallback` reason until the original index is available again. Rematch and restart for a new index. An invalid startup match fails before serving requests. A new session does not inherit bindings. A valid reload clears them.
 - **History and errors.** Each changed write or single-instance batch passes through [snapshot verification and shared undo](plugin-history.md). Previews write no blobs. Unchanged values preserve redo. Invalid values or unsupported fields return `invalid`, absent grants or bindings return `denied`, stale revisions return `conflict` and unavailable state resources return `io`. Malformed requests can fail decoding with `bad_request`.
@@ -99,7 +99,7 @@ The [adapter boundary](../engine/src/session/plugin_history/parameters.rs) accep
 
 ## Edit points and reorder modules
 
-For a writable ordered list in **Inspector → Plug-in devices → Parameters** or a bound custom panel, click the item count. Use **Up** and **Down** to reorder the existing IDs. **Cancel** discards the draft. **Apply** submits the complete order at the current revision as one undoable edit. Reordering does not create or delete modules.
+In **Inspector**, open **Parameters** under **Plug-in devices** or use a bound custom panel. Click the item count for a writable ordered list. Use **Up** and **Down** to reorder the existing IDs. **Cancel** discards the draft. **Apply** submits the complete order at the current revision as one undoable edit. Reordering does not create or delete modules.
 
 Use the bundled `demo.state` version `1.2.0`. An older registration requires review and an explicit update. In the second terminal after the undo above, insert a point and move module `a` to the front in one batch.
 
@@ -152,25 +152,25 @@ python -I -S $tool --root $store list
 
 ## Write a manifest
 
-Start with either example. Use a unique `id` following the [package ID rules](packages.md) and an adapter `version`. Set `target.format` to `vst3`, `target.class_id` to 32 hexadecimal digits other than all zeros, and `target.versions` to 1–128 distinct supported plugin versions. Class ID matching ignores case. Both kinds of versions use numeric `major.minor.patch`, with no leading zeros and at most nine digits per part. Unlisted versions have no implicit compatibility.
+Start with either example. Use a unique `id` following the [package ID rules](packages.md) and an adapter `version`. Set `target.format` to `vst3`. For `target.class_id`, supply 32 hexadecimal digits with at least one nonzero digit. Class ID matching ignores case. List 1 to 128 distinct supported plugin versions in `target.versions`. Both adapter and plugin versions use numeric `major.minor.patch`, with no leading zeros and at most nine digits per part. Only listed versions match.
 
 Declare exactly the union of the required `permissions`. No grant implies another. Loading projects, layouts, panels or settings cannot approve a manifest.
 
 | Declaration | Source | Required permission |
 | --- | --- | --- |
-| `vst3`, `midi_cc` | Unsigned 32-bit parameter number or CC number 0–127 | `plugins.load` |
+| `vst3`, `midi_cc` | Unsigned 32-bit parameter number or CC number from 0 to 127 | `plugins.load` |
 | `macro`, `vendor_api`, `plugin_state` | Macro, vendor control or state field name | `plugins.load` |
 | `preset_file` | Preset field name | `files.read` and also `files.write` when writable |
 | `window` | Window control identifier | `plugins.load` and `windows.control` |
 | Optional top-level `path` and `sha256` | Relative UTF-8 Python file and lowercase digest following the [package file rules](packages.md) | `code.run` |
 
-An optional top-level `key_map` uses the [piano key map](guide.md) JSON format, for example `{"keys":[{"midi":24,"name":"Short","keyswitch":true}]}`. On a successful match with an approved, enabled adapter, `match` returns this field alongside the caller’s `instance_id` during discovery. To apply it, pass these values as `map` and `instance` to `set_key_map` with the track and revision. Matching leaves the project untouched and loads no plugin. For a nonempty map alone, use `"parameters":[]` and `"permissions":[]` and omit the handler.
+An optional top-level `key_map` uses the [piano key map](guide.md) JSON format, for example `{"keys":[{"midi":24,"name":"Short","keyswitch":true}]}`. When discovery finds an approved, enabled adapter, `match` returns this field alongside the caller's `instance_id`. To apply the map, pass these values as `map` and `instance` to `set_key_map` with the track and revision. Matching leaves the project untouched and loads no plugin. For a nonempty map alone, use `"parameters":[]` and `"permissions":[]` and omit the handler.
 
-When declaring controls, each of the 1–1024 `parameters` needs a unique local `id` of 1–96 ASCII letters, digits, dots, underscores or hyphens. Set `provider` from the table and `source` to its number or nonblank name of up to 256 characters. The source is metadata. It never selects a local file to open.
+To declare controls, list 1 to 1,024 entries in `parameters`. Give each a unique local `id` of 1 to 96 ASCII letters, digits, dots, underscores or hyphens. Choose `provider` from the table. Set `source` to its number or a nonblank name of up to 256 characters. The source is metadata. It never selects a local file to open.
 
 - Use `type` values `scalar`, `integer`, `boolean` or `enum` for scalar controls. Other than VST3 parameter, CC and Macro sources, providers can also declare `string`, `curve` or `array`. Supply distinct nonblank `choices` for enums. Optional `min` and `max` go together on numeric controls. Use `unit` for display.
 - Explicitly set `readable`, `writable`, `automatable`, `realtime` and `undoable` to booleans. Provide at least read or write access. Undo requires both. Writable state and preset fields must declare undo support.
-- Automation requires a writable scalar control. State, preset and window operations cannot be automated. Realtime additionally requires a VST3 parameter, CC or Macro source. These declarations never authorize a callback to run scripts.
+- Automation requires a writable scalar control. You cannot automate state, preset or window operations. Realtime control also requires a VST3 parameter, CC or Macro source. These declarations never authorize a callback to run scripts.
 
 ## State and trust boundaries
 
@@ -214,7 +214,7 @@ $version = '1.2.3'
 
 For real use, first start the [host](plugin-host.md) on a project copy. From the same instance in `list_plugin_hosts`, copy `module_id`, `fingerprint`, `instance` and `plugin_version` into the four variables above. Edit the copied manifest before inspection. Set a unique adapter ID and version, the exact Class ID, supported factory versions and the desired ParamIDs, ranges and units. Increment the adapter version and approve an update when changing an installed manifest.
 
-For `--adapter-host`, use 1–64 distinct, readable `vst3` scalar controls with numeric bounds. The host requires continuous, visible, automatable standard parameters. Declare both `writable` and `undoable` for writes or set both to false for read-only access. Only `plugins.load` is accepted. No Python handler, private state field, window, MIDI, file or vendor endpoint runs through this interface.
+For `--adapter-host`, use 1 to 64 distinct, readable `vst3` scalar controls with numeric bounds. The host requires continuous, visible, automatable standard parameters. Declare both `writable` and `undoable` for writes or set both to false for read-only access. The host accepts only `plugins.load`. No Python handler, private state field, window, MIDI, file or vendor endpoint runs through this interface.
 
 ```powershell
 $review = python -I -S $tool inspect $manifest | ConvertFrom-Json
@@ -243,7 +243,7 @@ $port = 47835
 .\target\debug\velto-engine.exe $project --desktop --settings (Join-Path $demo 'settings.json') --port $port --adapter-host $store $file $pin
 ```
 
-In the desktop that the engine starts, [find the module](plugin-discovery.md), scan its factory if needed and start the host. Velto skips confirmation for these direct actions. The CLI and a separately launched GUI still need local approval for default search folders and confirmation for each factory scan and host launch. The mapping itself grants none of these permissions.
+In the desktop that the engine starts, [find the module](plugin-discovery.md), scan its factory if needed and start the host. Velto skips confirmation for these direct actions. The CLI and a separately launched GUI still need local approval for default search folders and confirmation for each factory scan. A host launch also needs confirmation unless a saved trust record matches the plug-in. The mapping itself grants none of these permissions.
 
 In another terminal, substitute your instance ID, key and an in-range value. The example uses `fx` and `trim`. The Inspector, CLI, MCP and authorized actions share the returned address. Scripts need `project.read` and `plugins.read` for discovery or reads and `project.write` and `plugins.write` for edits and previews.
 
@@ -260,7 +260,7 @@ $read = @{address=$row.address} | ConvertTo-Json | & $velto --port $port get_par
 
 - **Identity.** Use the exact address, for example `plugin:fx:host.7.trim`. The generation changes on restart. The engine checks the registration, module, fingerprint, class, factory version, instance, state version and running generation. A missing version, older bridge without the optional exports, unavailable registration or incompatible mapping leaves standard rows with `fallback: adapter_unavailable`. A stale write never switches to another address. Disable or revoke the registration to withdraw access. A valid external reload clears the binding. A new session requires its own launch options.
 - **Values.** `value_source: host_controller` reads the current controller. `normalized_value` reports the underlying value. Mapped addresses reject beat reads, automation and recording. Standard `vst3_42` retains its startup and curve semantics. Without verified state history mapped controls are read-only.
-- **History.** Use `preview_transaction` and `transaction` for up to 128 scalar edits to one instance at one revision. The worker checks the live preimage, stages a zero-sample parameter flush on a separate instance from the approved factory and verifies both streams and all requested values. A preview leaves the live instance and project untouched. Commit restores the candidate to the running device and verifies controller values before replacing the project. A changed batch adds one undo step. A failed restore or final readback retires the group and preserves the previous project and history. Plugins that reject a flush, round values or fail deterministic state checks may reject writes. Real plugin compatibility remains unverified.
+- **History.** Use `preview_transaction` and `transaction` for up to 128 scalar edits to one instance at one revision. The worker checks the live state against the original snapshot. It flushes parameter changes with zero samples on a separate instance from the approved factory, then verifies both streams and all requested values. A preview leaves the live instance and project untouched. On commit, the worker restores the proposed state to the running device and verifies controller values before the engine replaces the project. A changed batch adds one undo step. A failed restore or final readback retires the group and preserves the previous project and history. Writes may fail if the plugin rejects a flush, rounds values or fails deterministic state checks. Real plugin compatibility remains unverified.
 
 ### Read one approved Windows editor control
 
@@ -268,6 +268,6 @@ Use the [accessibility example](../examples/adapters/host-access.json) for a VST
 
 1. Follow the same inspection and matching steps with this manifest in a separate store. On registration grant both `--allow plugins.load` and `--allow windows.control`. Review the entire match, including the module and binary pins.
 2. Launch with `--desktop` and `--adapter-access store match.json sha256`. The latter grants local clients of this engine session read access to the named field. Opening the editor, loading a project or layout, or using `--adapter-host` alone cannot authorize this read.
-3. Start the host and [open the native editor](plugin-history.md) directly in the engine-launched desktop. Velto skips both confirmations. The CLI and a separately launched GUI still require both. Refresh **Parameters** or query the instance. Use the returned `editor_range` row's address with `get_parameter`. Scripts need `project.read`, `plugins.read` and `windows.control`. Closing the window makes the row unavailable. A new host generation invalidates old addresses.
+3. Start the host and [open the native editor](plugin-history.md) directly in the engine-launched desktop. Velto skips both confirmations. For the CLI and a separately launched GUI, each step requires local approval or a matching trust record. Refresh **Parameters** or query the instance. Use the returned `editor_range` row's address with `get_parameter`. Scripts need `project.read`, `plugins.read` and `windows.control`. Closing the window makes the row unavailable. A new host generation invalidates old addresses.
 
 One `window` scalar is allowed per declaration, with up to 63 standard controls. The worker checks its own visible frame for exactly one enabled, visible, non-password descendant with the expected process, ID and RangeValue bounds. Missing or ambiguous controls and older bridges omit the field. Direct reads fail. These reads do not change state or history and cannot write, automate, send input or read another application. The [Windows UI Automation reader](../engine/src/plugins/host/native/accessibility.cpp) runs on a [separate COM thread](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-threading). Only simulated controls have been tested.

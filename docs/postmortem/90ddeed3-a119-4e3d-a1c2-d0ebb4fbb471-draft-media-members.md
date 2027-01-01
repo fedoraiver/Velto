@@ -18,7 +18,7 @@ The engine granted access to the shared media directory at startup. The desktop 
 
 ## Changed requirement
 
-[Save As and Save a copy](../project-packages.md) both package the current workspace under a fresh project ID. Stored plug-in state, retained versions and protection flags travel with the project. The new package omits the original workspace’s undo and redo history. Only **Save As…** requests a separate window after creation. A failed or unconfirmed switch leaves the original window on the original project.
+[Save As and Save a copy](../project-packages.md) both package the current workspace under a fresh project ID. The new package includes stored plug-in state, retained versions and protection flags. It omits the original workspace's undo and redo history. Only **Save As…** requests a separate window after creation. A failed or unconfirmed switch leaves the original window on the original project.
 
 ## Verification and limits
 

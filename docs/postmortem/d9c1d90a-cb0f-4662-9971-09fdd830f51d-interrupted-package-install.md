@@ -8,7 +8,7 @@ Stop publication after a new resource reaches the working tree and before the ma
 
 ## Cause and fix
 
-[Publication](../../engine/src/package_workspace/draft/publish.rs) installs dependencies before metadata. A live failure can use rollback copies. After an interruption the previous reader could not distinguish installed but unreferenced members from unrelated files.
+[Publication](../../engine/src/package_workspace/draft/publish.rs) installs dependencies before metadata. If publication fails while the engine is running, it can restore rollback copies. After an interruption the previous reader could not distinguish installed but unreferenced members from unrelated files.
 
 [Private staging](../../engine/src/package_workspace/staging.rs) keeps temporary writes outside the checkout on the same volume. Before installing a member, the engine records [evidence](../../engine/src/package_workspace/install.rs) tied to the original workspace location, owner marker, directories, member path, file identity and bytes. A receipt identifies the original location. It grants no permission to access media, publish changes or recover a draft.
 
@@ -20,4 +20,4 @@ The [installation tests](../../engine/src/package_workspace/draft/publish/tests.
 
 The temporary regressions passed on Apple Silicon, including [opaque ARA archive staging](../../engine/src/package_workspace/draft/tests/ara.rs), both sides of the manifest switch and receipt permission changes. They reproduce the files left at each boundary. They do not simulate power loss, run plug-ins or cover Windows file sharing. Manually relinking media and purging resources have separate write paths.
 
-Related cases · [Closing a window leaves a package that cannot reopen](fc273f1b-bfc1-49ac-801a-47134331eeab-legacy-draft-recovery.md) · [A direct save can publish another editor’s text](9fe6ce27-bbf6-44bd-b36b-d6e727f49874-direct-save-source.md)
+Related cases · [Closing a window leaves a package that cannot reopen](fc273f1b-bfc1-49ac-801a-47134331eeab-legacy-draft-recovery.md) · [A direct save can publish another editor's text](9fe6ce27-bbf6-44bd-b36b-d6e727f49874-direct-save-source.md)

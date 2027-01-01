@@ -90,7 +90,7 @@ $reply = $edit | ConvertTo-Json -Depth 6 | & $velto --port $port set_parameter -
 ```
 
 - **身份。** `instance_id` 选择工程实例。示例中的 `fx2` 与 `fx` 共用两份初始状态流，但仍未绑定。若要绑定两个实例，给 `fx2` 单独生成匹配结果并重复传入该启动选项。模拟插件类没有二进制文件，因此 `module_id` 和 `fingerprint` 为空。[发现的模块](plugin-discovery.zh.md)可以提供多个 Class ID。Class ID 和模块 ID 都不能授权访问实例。只有标准参数的 `param_id` 是数值型 VST3 ParamID。局部标识 `key`、`provider` 和 `source` 共同说明字段的访问方式。参数描述、插件、状态和适配器各自有独立版本。
-- **取值。** `mix` 是 0 到 1 的归一化数值（ParamID 42）。`voices` 模拟厂商接口，接受 1 到 16 的整数。`mode` 是宏，可选 `free` 或 `sync`。`enabled` 是布尔值。`label` 最多接受 1,024 个 UTF-8 字节。`model` 只读。`lfo.points` 接受 2 到 256 个对象，ID 必须唯一，由 1 到 96 个 ASCII 字母、数字、点、下划线或连字符组成。x 从 0 严格递增到 1，y 在 [0, 1] 范围内。`modules.order` 是包含 1 到 256 个唯一 ID 的数组，命名规则相同。替换时必须保留所有现有模块，每个模块恰好出现一次。
+- **取值。** `mix` 是 ParamID 42 的归一化值，范围为 0 到 1。`voices` 是模拟厂商接口中的整数，范围为 1 到 16。`mode` 是宏，可选 `free` 或 `sync`。`enabled` 是布尔值。`label` 最多接受 1,024 个 UTF-8 字节。`model` 只读。`lfo.points` 接受 2 到 256 个对象，ID 必须唯一，由 1 到 96 个 ASCII 字母、数字、点、下划线或连字符组成。x 从 0 严格递增到 1，y 在 [0, 1] 范围内。`modules.order` 是包含 1 到 256 个唯一 ID 的数组，命名规则相同。替换时必须保留所有现有模块，每个模块恰好出现一次。
 - **能力。** 引擎逐字段优先选择可用的标准参数，其次是厂商 API、MIDI CC 或宏，最后是版本化状态。离线写入仅适用于可读且可撤销的字段。模拟实例不支持实时控制、自动化、MIDI 发送、文件提供方或窗口控制。不能仅凭清单判断字段可编辑，写入失败后也不应换来源重试。
 - **信任。** 匹配成功时返回 `format`、`class_id`、`plugin_version` 和已验证索引的摘要 `registry_sha256`。操作者在本机指定匹配文件和存储目录。连接到该会话的原生 API 客户端共享访问权限。[脚本](automation.zh.md)还需要额外权限。引擎每次调用都会复查存储目录。当注册表改变、忙碌或损坏时，只保留标准参数 `mix` 的只读访问，用 `fallback` 说明原因，直到原索引重新可用。若要改用新索引，请重新匹配并重启。启动时的匹配无效会在引擎开始处理请求前报错。新会话不会继承绑定。重新加载有效工程会清除绑定。
 - **历史与错误。** 每次实际改变状态的单次写入或同实例批量操作都走[快照验证与统一撤销](plugin-history.zh.md)。预览不写资源，数值未变时保留重做历史。值无效或字段不支持返回 `invalid`，缺少授权或绑定返回 `denied`，修订号过期返回 `conflict`，状态资源不可用返回 `io`。请求格式有误时可能在解码阶段返回 `bad_request`。
@@ -152,7 +152,7 @@ python -I -S $tool --root $store list
 
 ## 编写清单
 
-可以从任一示例开始修改。按照[包 ID 规则](packages.zh.md)指定唯一的 `id`，并填写适配器 `version`。将 `target.format` 设为 `vst3`，`target.class_id` 设为不全为零的 32 位十六进制字符串，在 `target.versions` 中列出 1 至 128 个不同的受支持插件版本。匹配 Class ID 时忽略大小写。两种版本号均使用数字形式的 `major.minor.patch`，每段最多九位，不允许前导零。未列出的版本一律视为不兼容。
+可以从任一示例开始修改。按照[包 ID 规则](packages.zh.md)指定唯一的 `id`，并填写适配器 `version`。将 `target.format` 设为 `vst3`，`target.class_id` 设为不全为零的 32 位十六进制字符串，在 `target.versions` 中列出 1 至 128 个不同的受支持插件版本。匹配 Class ID 时忽略大小写。两种版本号均使用数字形式的 `major.minor.patch`，每段最多九位，不允许前导零。只有列出的版本才能匹配。
 
 `permissions` 必须恰好包含所有声明所需的权限。各项权限单独授予。加载工程、布局、面板或设置均不能批准清单。
 
@@ -166,7 +166,7 @@ python -I -S $tool --root $store list
 
 可在顶层添加 `key_map`，使用[琴键映射](guide.zh.md)的 JSON 格式，例如 `{"keys":[{"midi":24,"name":"Short","keyswitch":true}]}`。已批准并启用的适配器匹配成功后，`match` 在发现结果中返回该字段和调用者提供的 `instance_id`。要应用映射，请将两者分别传给 `set_key_map` 的 `map` 和 `instance`，并指定轨道和修订号。匹配本身不会编辑工程或加载插件。只提供非空映射时，使用 `"parameters":[]` 和 `"permissions":[]`，省略处理程序。
 
-声明参数时，`parameters` 包含 1 至 1024 个参数。每个参数的 `id` 在适配器内唯一，由 1 至 96 个 ASCII 字母、数字、点、下划线或连字符组成。按表中声明设置 `provider`，将 `source` 设为对应的编号或最多 256 个字符的非空白名称。来源只用于描述元数据，工具不会据此打开本地文件。
+声明控件时，在 `parameters` 中列出 1 至 1,024 项。每项的 `id` 在适配器内唯一，由 1 至 96 个 ASCII 字母、数字、点、下划线或连字符组成。按上表选择 `provider`，将 `source` 设为对应的编号或最多 256 个字符的非空白名称。`source` 只记录元数据，工具不会据此打开本地文件。
 
 - 标量控件的 `type` 可用 `scalar`、`integer`、`boolean` 或 `enum`。除 VST3 参数、CC 和 Macro 外，其他来源也可以声明 `string`、`curve` 或 `array`。枚举必须提供互不重复且非空白的 `choices`。数值控件可选填成对的 `min` 和 `max`。`unit` 用于显示单位。
 - 必须明确填写 `readable`、`writable`、`automatable`、`realtime` 和 `undoable` 五个布尔值。参数至少可读或可写。支持撤销的参数必须可读且可写。可写的状态和预设字段必须声明支持撤销。
@@ -243,7 +243,7 @@ $port = 47835
 .\target\debug\velto-engine.exe $project --desktop --settings (Join-Path $demo 'settings.json') --port $port --adapter-host $store $file $pin
 ```
 
-在引擎启动的桌面端[查找模块](plugin-discovery.zh.md)，必要时扫描插件工厂，然后启动宿主。直接执行这些操作时，Velto 不会弹出确认框。CLI 和单独启动的 GUI 搜索默认目录仍需本机授权，每次扫描工厂或启动宿主也需在本机确认。映射本身不授予这些权限。
+在引擎启动的桌面端[查找模块](plugin-discovery.zh.md)，必要时扫描插件工厂，然后启动宿主。直接执行这些操作时，Velto 不会弹出确认框。CLI 和单独启动的 GUI 搜索默认目录仍需本机授权，每次扫描工厂也需在本机确认。启动宿主时，除非已有匹配的插件信任记录，否则仍需确认。映射本身不授予这些权限。
 
 在另一终端中换成自己的实例 ID、参数键和范围内的值。示例使用 `fx` 和 `trim`。检查器、CLI、MCP 和已授权的操作共用返回的地址。脚本发现或读取参数需要 `project.read` 和 `plugins.read`，编辑和预览需要 `project.write` 和 `plugins.write`。
 
@@ -260,7 +260,7 @@ $read = @{address=$row.address} | ConvertTo-Json | & $velto --port $port get_par
 
 - **身份。** 原样使用返回的地址，例如 `plugin:fx:host.7.trim`。重启后代次会变化。引擎会核对注册记录、模块、指纹、类、工厂版本、实例、状态版本和运行代次。版本缺失、旧桥接库缺少可选导出、注册记录不可用或映射不兼容时，只保留带有 `fallback: adapter_unavailable` 的标准参数行。过期写入不会改用其他地址。禁用或撤销注册即可收回权限。加载有效的外部修改时会清除绑定。新会话需要另行指定启动参数。
 - **数值。** `value_source: host_controller` 表示读取当前控制器，`normalized_value` 表示底层归一化值。映射地址不接受按拍读取、自动化或录制。标准地址 `vst3_42` 保留原有的启动值和曲线语义。无法验证状态历史时，映射控件只读。
-- **历史。** 用 `preview_transaction` 和 `transaction` 在同一修订号下对单个实例最多提交 128 次标量编辑。工作进程核对当前状态后，用获批工厂创建独立实例，在零采样帧的处理调用中应用参数，再验证两条状态流和所有请求值。预览不改变运行实例或工程。提交时将候选状态恢复到运行设备，在替换工程文件前核对控制器读回值。一批生效的修改只增加一步撤销。恢复或最终读回失败时，引擎会停用该组工作进程，保留原工程和历史。若插件拒绝零采样帧调用、对参数取整或无法稳定还原状态，写入可能被拒绝。真实插件兼容性尚未验证。
+- **历史。** 用 `preview_transaction` 和 `transaction` 在同一修订号下对单个实例最多提交 128 次标量编辑。工作进程先将运行实例的状态与原始快照核对，再用获批工厂创建独立实例。它在零采样帧的处理调用中应用参数，再验证两条状态流和所有请求值。预览不改变运行实例或工程。提交时，工作进程将候选状态恢复到运行设备，并在引擎替换工程文件前核对控制器读回值。一批生效的修改只增加一步撤销。恢复或最终读回失败时，引擎会停用该组工作进程，保留原工程和历史。若插件拒绝零采样帧调用、对参数取整或无法稳定还原状态，写入可能被拒绝。真实插件兼容性尚未验证。
 
 ### 读取一个已授权的 Windows 编辑器控件
 
@@ -268,6 +268,6 @@ $read = @{address=$row.address} | ConvertTo-Json | & $velto --port $port get_par
 
 1. 在单独的存储目录中按上述步骤检查和匹配这份清单。注册时同时授予 `--allow plugins.load` 和 `--allow windows.control`。检查完整匹配结果，包括锁定的模块和二进制指纹。
 2. 启动时使用 `--desktop` 和 `--adapter-access store match.json sha256`。后者允许本次引擎会话的本机客户端读取指定字段。打开编辑器、加载工程或布局、单独使用 `--adapter-host` 都不会授予此读取权限。
-3. 在引擎启动的桌面端直接启动宿主并[打开原生编辑器](plugin-history.zh.md)，两步都无需在 Velto 中确认。通过 CLI 或单独启动的 GUI 操作时，两步仍需分别确认。刷新**参数**或查询实例。把返回的 `editor_range` 行的地址传给 `get_parameter`。脚本需要 `project.read`、`plugins.read` 和 `windows.control`。窗口关闭后该行不可用，重新启动宿主后旧地址失效。
+3. 在引擎启动的桌面端直接启动宿主并[打开原生编辑器](plugin-history.zh.md)，两步都无需在 Velto 中确认。通过 CLI 或单独启动的 GUI 操作时，每一步都需要本机批准或匹配的信任记录。刷新**参数**或查询实例。把返回的 `editor_range` 行的地址传给 `get_parameter`。脚本需要 `project.read`、`plugins.read` 和 `windows.control`。窗口关闭后该行不可用，重新启动宿主后旧地址失效。
 
 每份声明允许一个 `window` 标量和最多 63 个标准控件。工作进程只检查自己可见的窗口，要求与进程、ID 和 RangeValue 范围匹配的后代控件唯一、已启用、可见且不属于密码输入框。控件缺失、匹配不唯一或桥接库过旧时会省略该字段，直接读取会失败。读取不改变状态或历史，不支持写入、自动化、发送输入或读取其他应用。[Windows UI 自动化读取器](../engine/src/plugins/host/native/accessibility.cpp)在[独立的 COM 线程](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-threading)上运行。目前只验证了模拟控件。

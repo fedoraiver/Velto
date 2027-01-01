@@ -4,7 +4,7 @@ English | [中文](9bac53d5-59ca-43a6-a759-3b6d1d7efb3b-mixer-cable-picking.zh.m
 
 ## Requirement and risk
 
-The user requested smooth Mixer cables that can be selected individually, including after [automatic layout](b0aa9e54-0fe5-4bf0-a1d5-ac19ca047c19-adaptive-mixer-layout.md). The previous rectangular hits could collect several routes along a shared segment. Keeping those hits after bending the line would also make empty space inside the bend clickable. An early design cycled through four clearances for reverse routes, allowing a fifth send to land on the first.
+The user requested smooth Mixer cables that can be selected individually, including after [automatic layout](b0aa9e54-0fe5-4bf0-a1d5-ac19ca047c19-adaptive-mixer-layout.md). The previous rectangular hit areas could match several routes along a shared segment. Keeping those hits after bending the line would also make empty space inside the bend clickable. An early design cycled through four clearances for reverse routes, allowing a fifth send to land on the first.
 
 ## Geometry and identity
 

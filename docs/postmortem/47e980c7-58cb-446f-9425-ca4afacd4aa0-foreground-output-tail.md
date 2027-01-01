@@ -4,7 +4,7 @@ English | [中文](47e980c7-58cb-446f-9425-ca4afacd4aa0-foreground-output-tail.z
 
 ## Trigger and cause
 
-With transport stopped, sustain off and no other realtime work, releasing the last key clears the control thread’s held notes immediately. Before `6d693f2`, [`Session::release_idle_realtime`](../../engine/src/session/realtime.rs) could then close the stream. A press and release could still be waiting between callback reports, or the callback could have consumed both events while delayed audio and the instrument tail remained.
+With transport stopped, sustain off and no other realtime work, releasing the last key clears the control thread's held notes immediately. Before `6d693f2`, [`Session::release_idle_realtime`](../../engine/src/session/realtime.rs) could then close the stream. A press and release could still be waiting between callback reports, or the callback could have consumed both events while delayed audio and the instrument tail remained.
 
 ## Wait for the callback
 

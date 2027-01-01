@@ -10,7 +10,7 @@ After an editor attaches successfully, let its native frame or owner disappear b
 
 The [worker message loop](../../engine/src/plugins/host/worker/rack.rs) discarded errors from [placement refresh](../../engine/src/plugins/host/worker/placement.rs). The [IPC reply handler](../../engine/src/plugins/host/ipc.rs) accepted failure indices only for placements awaiting a reply. An already attached window could lose its surface without any such request.
 
-In `432a6cc`, the worker records one failure flag per instance across idle ticks. A new placement replaces only that instance’s result. The next reply drains the flags once. [Host slots](../../engine/src/plugins/host/placement.rs) accept strictly increasing indices for owned surfaces or operations in flight. A failed slot releases ownership and retains its error across unrelated replies until a successful ordinary placement or a reset when the editor is no longer approved and open.
+In `432a6cc`, the worker records one failure flag per instance across idle ticks. A new placement replaces only that instance's result. The next reply drains the flags once. [Host slots](../../engine/src/plugins/host/placement.rs) accept strictly increasing indices for owned surfaces or operations in flight. A failed slot releases ownership and retains its error across unrelated replies. A successful ordinary placement clears the error. A reset also clears it when the editor is no longer approved and open.
 
 [Editor status](../../engine/src/session/plugin_editor.rs) exposes `placement_error`. In `67cdf4f`, [Wrapper observation](../../ui/src/wrapper.rs) checks settled placement status, clears confirmation on failure and switches a native view to the separate window with a warning.
 

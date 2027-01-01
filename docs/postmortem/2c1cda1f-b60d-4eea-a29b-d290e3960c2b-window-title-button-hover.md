@@ -18,7 +18,7 @@ Source inspection found seven native close buttons, three with a collapse arrow,
 
 ## Requirement change for folding and close targets
 
-The Messages close highlight hugged the icon. Settings used a padded button but had no fold triangle. Recoloring the icon could not unify their hit areas. [The shared title](../../ui/src/detached/window.rs) now gives ordinary windows the Settings close slot and egui's collapse control. It leaves egui's separate close target unset. A release outside the button or under a covering window cancels a pointer click. A missing body while collapsed is a valid open state. Persist the expanded size and any title movement separately.
+The Messages close button highlighted only the area around the icon. Settings used a padded button but had no fold triangle. Recoloring the icon could not unify their hit areas. [The shared title](../../ui/src/detached/window.rs) now gives ordinary windows the Settings close slot and egui's collapse control. It leaves egui's separate close target unset. A release outside the button or under a covering window cancels a pointer click. A missing body while collapsed is a valid open state. Persist the expanded size and any title movement separately.
 
 [Modal titles](../../ui/src/widgets/modal.rs) keep their blocking backdrop and skip the body. [Loading windows](../../ui/src/wrapper/loading.rs) retain their request. [Wrapper frames](../../ui/src/wrapper/frame.rs) fold by instance, preserve zoom and splitter sizes and withdraw hidden input targets. Explicit focus reveals the requested instance. Refreshing its name leaves its state alone.
 

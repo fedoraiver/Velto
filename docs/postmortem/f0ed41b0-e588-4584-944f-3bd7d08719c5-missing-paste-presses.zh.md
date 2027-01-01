@@ -2,7 +2,7 @@
 
 [English](f0ed41b0-e588-4584-944f-3bd7d08719c5-missing-paste-presses.md) | 中文
 
-剪贴板没有文本时，窗口适配器可能只发松开事件。单个待补事件槽会丢失第一次按键。现在按原位置补齐本窗口内的每次缺失按下事件，失焦就取消。其他窗口遗留的修饰键状态不能触发补键。
+剪贴板没有文本时，`egui-winit` 可能只发送粘贴键的松开事件。Velto 的 `ClipboardKeys::translate` 只能记下一次缺失的按下事件，因此第二次松键会覆盖第一次待补的按下事件。现在，只要修饰键是在本窗口按下的，Velto 就会在原位置补齐每次缺失的按下事件。窗口失焦时清除手势状态。其他窗口的修饰键状态不能触发补键。
 
 [`clipboard_keys.rs`](../../ui/src/actions/clipboard_keys.rs) · [`editor.rs`](../../ui/src/keyboard/editor.rs)
 

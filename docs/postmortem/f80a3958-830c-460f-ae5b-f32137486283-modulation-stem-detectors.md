@@ -12,6 +12,6 @@ A stem uses a fader controlled by an envelope on another bus, possibly through a
 
 ## Verification
 
-[The stem metadata regression](../../protocol/src/modulation/tests.rs) compares sources, channels, required strips, insert counts and dry edges for both isolation modes and a bypassed link. This covers the sets shared by admission and rendering. Plugin execution, retries and actual stem output remain untested.
+[The stem metadata regression](../../protocol/src/modulation/tests.rs) compares sources, channels, required strips, insert counts and dry edges for both isolation modes and a bypassed link. This covers the sets shared by admission and rendering. Plug-in execution, retries and actual stem output remain untested.
 
 The Windows metadata check passed. Isolating the controlled strip kept the upstream track and detector without the detector's dry output. Isolating the pre-fader send or bypassing the control dropped their insert requirements.

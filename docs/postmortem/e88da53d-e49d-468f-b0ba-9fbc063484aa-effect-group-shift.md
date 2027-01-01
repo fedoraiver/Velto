@@ -4,7 +4,7 @@ English | [中文](e88da53d-e49d-468f-b0ba-9fbc063484aa-effect-group-shift.zh.md
 
 ## Symptoms and reproduction
 
-Prepend an instrument before a running effect chain. All effect indices shift by one. Starting only the new instrument then leaves the previous effects inactive.
+Insert an instrument before a running effect chain. All effect indices shift by one. Starting only the new instrument then leaves the previous effects inactive.
 
 ## Cause and fix
 

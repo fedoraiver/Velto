@@ -2,7 +2,7 @@
 
 English | [中文](export-loudness.zh.md)
 
-Open **File → Export audio** and choose a mix or stems, the range and an [output format](export-formats.md). Both level controls start off. Leave them off to keep the original levels. In particular, separately normalizing stems changes their relative levels when you mix them back together.
+Open **File** and select **Export audio**. Choose a mix or stems, the range and an [output format](export-formats.md). Leave both level controls off to keep the original levels. This is the default. Normalizing each stem separately changes the balance when you mix them back together.
 
 ## Choose a target
 
@@ -31,7 +31,7 @@ Use the current revision, existing source IDs and unused paths. This example set
 }
 ```
 
-Omit `loudness` to bypass processing. Otherwise include at least one finite number in the ranges above. An empty object, unknown field or out-of-range value rejects the batch. Set the options on `queue_exports` only. The `export_wav` shortcut, consolidation and track freeze bypass both controls. Export leaves the project revision and undo history unchanged.
+Omit `loudness` to bypass processing. Otherwise include at least one finite number in the ranges above. The engine rejects the batch if you pass an empty object, an unknown field or a value outside the range. Set the options on `queue_exports` only. The `export_wav` shortcut, consolidation and track freeze bypass both controls. Export leaves the project revision and undo history unchanged.
 
 The usual [queue permissions](guide.md) apply. A verified managed desktop needs global file access. Requesting plug-in hosts also requires plug-in access and separate local approval. A [trusted script](automation.md) needs `actions.invoke` and `exports.write` for `velto.queue_exports`. Submit the export separately from previews and edits. Scripts cannot request plug-in approval.
 

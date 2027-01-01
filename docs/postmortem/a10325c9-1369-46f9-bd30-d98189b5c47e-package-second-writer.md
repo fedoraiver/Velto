@@ -4,7 +4,7 @@ English | [中文](a10325c9-1369-46f9-bd30-d98189b5c47e-package-second-writer.zh
 
 ## Symptom and cause
 
-Locking the outer file alone leaves its `files/project.velto` available through ordinary startup and project switching. Cleanup could then remove another writer’s working file.
+When Velto locked only the outer file, a second session could open `files/project.velto` at startup or when switching projects. Cleanup could then remove another writer's working file.
 
 ## Correction
 
@@ -12,4 +12,4 @@ Locking the outer file alone leaves its `files/project.velto` available through 
 
 ## Regression and limits
 
-`explicit_open_is_exclusive_and_force_applies_only_once` verifies workspace exclusivity and the inner lock. Startup separately acquires the outer project lock. The managed session test attempts to create `side.velto` inside the workspace. Hardware removal remains untested.
+`explicit_open_is_exclusive_and_force_applies_only_once` verifies workspace exclusivity and the inner lock. Startup separately acquires the outer project lock. The [managed session test](../../tools/managed_session_tests.py) originally tried to create `side.velto` inside the workspace. Since `9bfb043b`, it checks that the Manager refuses to create `side.veltopack` there and leaves the original package unchanged. Hardware removal remains untested.

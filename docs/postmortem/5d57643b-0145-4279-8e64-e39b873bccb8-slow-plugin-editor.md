@@ -6,7 +6,7 @@ English | [中文](5d57643b-0145-4279-8e64-e39b873bccb8-slow-plugin-editor.zh.md
 
 Add a large instrument and let Velto open its native editor. The Inspector may report `Plugin worker stopped or lost synchronization` and show no verified checkpoint. The [engine](../../engine/src/plugins/host/mod.rs) falls back to silence for the failed instrument. A separate `Plugin control timeout or invalid response` message alone cannot identify which control call failed. Time initial loading, view creation and idle replies separately.
 
-On an isolated Windows x64 desktop, the Pianoverse 1.0.11 VST3 worker took 1.69 seconds to start and 12.44 seconds to open its native view. Letting the reply arrive yielded an open view, 45 successful idle replies and a clean close. No audio blocks were submitted.
+On an isolated Windows x64 desktop, the Pianoverse 1.0.11 VST3 worker took 1.69 seconds to start and 12.44 seconds to open its native view. When the controller waited for the reply, the view opened, the worker answered 45 idle requests and the view closed cleanly. No audio blocks were submitted.
 
 ## Cause and fix
 

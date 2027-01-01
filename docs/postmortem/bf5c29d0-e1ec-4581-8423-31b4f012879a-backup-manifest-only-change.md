@@ -8,7 +8,7 @@ Change a resource protection flag without editing the project body. Also inspect
 
 ## Cause and fix
 
-A backup includes its own manifest. Text equality misses independent resource changes, and counting files conflates manifests with blobs. Verify the snapshot manifest and read each expected stream through the store.
+A backup includes its own manifest. Comparing the text alone misses independent resource changes. Counting files treats manifests as blobs. Verify the snapshot manifest and read each expected stream through the store.
 
 ## Checks and limits
 

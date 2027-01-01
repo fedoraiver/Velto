@@ -1,35 +1,35 @@
 /velto:
-  en: f8335a8105394dbc
-  zh: 4e2ffd93edde0f93
+  en: 5cbc8cec04c031c2
+  zh: 9865b63a8bff8192
 /velto/start-velto-in-powershell:
-  en: f29b60eeffa6f123
-  zh: 018c968d281078d7
+  en: b7f8f861291c48b6
+  zh: 67551121ca80219a
 /velto/use-the-start-page-and-manager-on-apple-silicon:
-  en: 1fa7194bae6d48be
+  en: 7043658379ed1417
   zh: bee09087823bdbc4
 /velto/connect-directly-on-macos-with-apple-silicon:
   en: 0841c04f97bead90
   zh: f04b3c9bcf426cca
 /velto/workspaces-in-managed-sessions:
-  en: 118e3a83c7584c9d
-  zh: af134b4385924eb7
+  en: 9b13d9dbe74a2c58
+  zh: ea324a00849c08be
 /velto/local-settings:
-  en: 161fca54b9e922e2
-  zh: b056c0293a16c6fb
+  en: 1ca9db830d8354f5
+  zh: a7dfe4dfbdbc37b9
 /velto/a-complete-velto-1-project:
-  en: 6a32ca217e15e0f4
-  zh: 781f2480308daedc
+  en: b77dbe0ce6916052
+  zh: 5f2099a150a88d76
 /velto/one-operation-across-three-clients:
-  en: 80c1fa591b0caa58
-  zh: cb73f03d067c387d
+  en: ddb868e9e5e5b9fb
+  zh: ab5a621bc31a57e8
 /velto/one-operation-across-three-clients/operation-reference:
-  en: 130411d58e148837
-  zh: 881ac1a4b0a8e2d9
+  en: f42e5466618029cc
+  zh: 11cab167f39813cd
 /velto/one-operation-across-three-clients/check-a-source-draft:
-  en: 35b2eae6a107475a
+  en: 9299eb8667eb0cf1
   zh: 56c5bac4c53ea032
 /velto/one-operation-across-three-clients/project-identity:
-  en: 579c07812df08ca3
+  en: 1aa14602440fc503
   zh: bdcb308f63f63253
 /velto/one-operation-across-three-clients/project-resources:
   en: 86efeda59d0e2142
@@ -38,8 +38,8 @@
   en: 4de7577411374865
   zh: 63766bd594c2ccb1
 /velto/one-operation-across-three-clients/tempo-ramps-and-meter-changes:
-  en: 3bee86c025c62dc4
-  zh: 5a5531e882c6c335
+  en: 378bedcfd1e92ffb
+  zh: f5fb8c3fb5facc3c
 /velto/one-operation-across-three-clients/curve-quantization-previews:
   en: fc1cc2bb653d7eff
   zh: 548bb262b52ae802
@@ -47,20 +47,20 @@
   en: d65a5b89248610aa
   zh: 8c29a41b82603441
 /velto/one-operation-across-three-clients/piano-key-maps:
-  en: 7fd272aaddc67e5a
-  zh: 8ec799f62bb02b0a
+  en: fd67f047ad2ac7e7
+  zh: c8d23669673941d1
 /velto/one-operation-across-three-clients/track-parameters-and-automation:
-  en: b84d1493e6f48e38
-  zh: 9a266c8d5e024482
+  en: 6e211fadf6c90cab
+  zh: 1dcd04b2cc1b408f
 /velto/one-operation-across-three-clients/shared-curves:
-  en: 646c1f5346c2ca26
-  zh: f4a771b0034670ae
+  en: 71ac06f668bcf6d6
+  zh: 7a2b26c33eb1253e
 /velto/one-operation-across-three-clients/find-and-open-a-plug-in:
   en: c458205559fb4a57
   zh: 47a3cffb2326d291
 /velto/one-operation-across-three-clients/share-one-instrument-across-tracks:
-  en: 06d8d04d29e2f191
-  zh: 8d7708156031664b
+  en: bcb30488c86a0e54
+  zh: ca9fec95d97dd9ec
 /velto/one-operation-across-three-clients/mapped-vst3-parameters:
   en: 0666de198b4dd5ec
   zh: d51d6ce3fa49c89e
@@ -68,52 +68,52 @@
   en: 818873908fac1247
   zh: 089f2dcd3a18f658
 /velto/one-operation-across-three-clients/editing-the-arrangement-and-routing-audio:
-  en: f52c75b9f514accb
-  zh: b8fa2b26a71952e8
+  en: 066b4befac8a098b
+  zh: 6f4996e589e2d3ae
 /velto/one-operation-across-three-clients/sends-sidechains-and-insert-order:
-  en: c25ca4de8d84e58e
-  zh: a3c2faf18ba13adb
+  en: bdd3ff88aaed91dc
+  zh: 3560f32227b8b9c1
 /velto/one-operation-across-three-clients/media-references-and-clips:
-  en: 909f746b3564a494
-  zh: cb512e97340d4486
+  en: f2e87ba10976edfd
+  zh: a7c0bc185b5d56a6
 /velto/one-operation-across-three-clients/preparing-media-for-playback-and-export:
-  en: cc1b975eb27047a0
+  en: c2684980c570458e
   zh: 752eeaaef14f11a2
 /velto/one-operation-across-three-clients/reading-a-waveform:
-  en: 8bb6f316bcbccb0b
+  en: 46b97afce8d4127f
   zh: 343c519d2d3ec170
 /velto/one-operation-across-three-clients/non-destructive-media-edits:
   en: 8f75037c9413e889
   zh: 47351d2f1aa24104
 /velto/one-operation-across-three-clients/pitch-stretch-and-warp:
-  en: 3b42e4890a907317
-  zh: 20ef828e0fa32d5f
+  en: b6a5f5f4893bd300
+  zh: e65b21b388b163f0
 /velto/one-operation-across-three-clients/previewing-and-committing-a-batch:
-  en: 30e01b86ef09d5b6
-  zh: 020c9cc29e10bcca
+  en: 17cfdb0f63cff7fd
+  zh: 8f58deb5535a18c5
 /velto/one-operation-across-three-clients/playing-live-notes:
-  en: 36fe7e3d0e783536
-  zh: 3c9b7ed33ed028ac
+  en: eccdcf34711eb452
+  zh: 3da0beb0a7611f52
 /velto/one-operation-across-three-clients/copy-cut-and-paste-midi-notes:
-  en: 65205970db840dd3
-  zh: 9fad65c4f04ad280
+  en: 72963837df1c9fed
+  zh: ea1a766c5031672c
 /velto/one-operation-across-three-clients/collect-a-portable-project:
-  en: 6f76506a8196f86d
-  zh: 17925b3acaf366c4
+  en: 9cf55c87223676d9
+  zh: fa2f57167167bf58
 /velto/one-operation-across-three-clients/project-templates:
-  en: aaf0f3775bd1e731
+  en: c6686591a898f1fa
   zh: 671054a92ab9f772
 /velto/one-operation-across-three-clients/automatic-backups-and-crash-recovery:
-  en: 2041dc59bf564ef5
-  zh: 579c55ec444bea6e
+  en: 1f0b0bc88113ecd0
+  zh: 419f5feb048cf1c6
 /velto/one-operation-across-three-clients/project-files-midi-and-audio:
-  en: b41e11aabd18e474
-  zh: 858149d117ec4381
+  en: 2ac86c8fb8d5a7a7
+  zh: c074db90c5c6b7d0
 /velto/one-operation-across-three-clients/consolidate-media-clips:
-  en: a2cfd21b8151acb2
+  en: ff7a4627cc93c6d0
   zh: e8e6868ffa43205c
 /velto/one-operation-across-three-clients/freeze-and-thaw-a-track:
-  en: 6b72ba4e0a7358df
+  en: 09421cbeb8bb5b75
   zh: 010d601be111a886
 /velto/one-operation-across-three-clients/export-aligned-stems-and-manage-the-queue:
   en: 6fafb9572668a52a
@@ -122,8 +122,8 @@
   en: 01860d4cfc832947
   zh: 746203822cfc8a1a
 /velto/one-operation-across-three-clients/read-an-undo-or-redo-result:
-  en: c7da8557e0a67766
-  zh: 58047aeb9d9622c1
+  en: dd2f1781e70c11fb
+  zh: 26cdaf100c05bbab
 /velto/one-operation-across-three-clients/reverse-one-change-or-restore-a-saved-version:
   en: 175a8cf3c0fc983f
   zh: e0f30ac788c11306
@@ -131,8 +131,8 @@
   en: 7438bb952d1bad64
   zh: ff7a08dfa17aefa5
 /velto/current-limits:
-  en: 2daa8af1ab6fe3ec
-  zh: 4bfa8c8ebf787c7e
+  en: 4ae28eb3d9947028
+  zh: ba23b5811def7c35
 /velto/tests:
-  en: 28f18980ec99b825
+  en: 750cce42cf11e8b6
   zh: 0b2922a8d9a53d7e

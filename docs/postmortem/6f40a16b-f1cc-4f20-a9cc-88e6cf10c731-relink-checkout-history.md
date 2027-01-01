@@ -8,7 +8,7 @@ A managed save or synchronization can replace the working copy while preserving 
 
 ## Correction
 
-[Installing history](../../engine/src/session/drafts/journal.rs) reconciles both stacks with the session’s private records. [Link publication](../../engine/src/session/media/relink/publication.rs) matches the step ID, actor, operation, targets, name and equal source. Rebinding requires the same package and project, current authority, verified inventory, exact manifest bytes, original content and expected transient link state. Unprovable steps leave both the stack and the private map. Portable history excludes link repairs. See [media ownership in managed drafts](90ddeed3-a119-4e3d-a1c2-d0ebb4fbb471-draft-media-members.md).
+[Installing history](../../engine/src/session/drafts/journal.rs) reconciles both stacks with the session's private records. [Link publication](../../engine/src/session/media/relink/publication.rs) matches the step ID, actor, operation, targets, name and equal source. Rebinding requires the same package and project, current authority, verified inventory, exact manifest bytes, original content and expected transient link state. The engine removes any step it cannot verify from both the stack and the private map. Portable history excludes link repairs. See [media ownership in managed drafts](90ddeed3-a119-4e3d-a1c2-d0ebb4fbb471-draft-media-members.md).
 
 ## Verification and limits
 

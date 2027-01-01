@@ -12,7 +12,7 @@ Set `version_focus` to `None` when recording a repair. Undo and redo transfer th
 
 ## Verification
 
-The isolated macOS [relink tests](../../engine/src/session/media/relink/tests.rs) passed after recompilation. `batch_relink_shared_link_conflicts_and_unrelated_same_source_history_are_safe` checked the empty focus field after repair, undo and redo. `batch_relink_protects_inactive_ara_aliases_and_expires_on_version_switch` checked that an inactive version’s ARA binding protects both aliases of a missing link and that a version switch invalidates the old preview. The tests used a temporary directory and inert markers. Windows, live clients and plug-ins remain unverified.
+The isolated macOS [relink tests](../../engine/src/session/media/relink/tests.rs) passed after recompilation. `batch_relink_shared_link_conflicts_and_unrelated_same_source_history_are_safe` checked the empty focus field after repair, undo and redo. `batch_relink_protects_inactive_ara_aliases_and_expires_on_version_switch` checked that an inactive version's ARA binding protects both aliases of a missing link and that a version switch invalidates the old preview. The tests used a temporary directory and inert markers. That run did not cover Windows, live clients or plug-ins. See the [later Windows and macOS relink results](2e0024d9-ebfe-4cf9-b8b1-25ffb3f3cda7-relink-manifest-paths.md) for the inactive alias case.
 
 ## MusicXML history preflight
 

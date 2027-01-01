@@ -4,11 +4,11 @@ English | [中文](e4bd60bc-5f54-41b4-9c90-0452445fee01-embedded-curve-tool.zh.m
 
 ## Requirement change
 
-Arrangement now places [automation lanes](../../ui/src/curves/tracks.rs) under their tracks and uses the full curve editor’s point operations. It has its own tool choice. Piano roll and Curves keep their shared tool. The duplicate ruler switches for curves and [routing](806c16f9-157a-4381-909b-e88805b3e130-short-mixer-routing.md) were removed.
+Arrangement now places [automation lanes](../../ui/src/curves/tracks.rs) under their tracks and uses the full curve editor's point operations. It has its own tool choice. Piano roll and Curves keep their shared tool. The duplicate ruler switches for curves and [routing](806c16f9-157a-4381-909b-e88805b3e130-short-mixer-routing.md) were removed.
 
 ## Trigger and fix
 
-Set Arrangement to draw clips and its automation lanes to select points. A binding restricted to the curve selection tool could miss the first press because mouse dispatch ran before the embedded graph established its context. The release could see a different tool. The [editor](../../ui/src/curves/mod.rs) now checks egui’s response for the displayed graph before resolving the binding. The [lane](../../ui/src/curves/tracks/lane.rs) registers the graph ID for each visible segment. [Track rows](../../ui/src/arrangement/automation.rs) map display positions back to actual tracks and keep automation rows out of clip hit tests.
+Set Arrangement to draw clips and its automation lanes to select points. A binding restricted to the curve selection tool could miss the first press because mouse dispatch ran before the embedded graph established its context. The release could see a different tool. The [editor](../../ui/src/curves/mod.rs) now checks egui's response for the displayed graph before resolving the binding. The [lane](../../ui/src/curves/tracks/lane.rs) registers the graph ID for each visible segment. [Track rows](../../ui/src/arrangement/automation.rs) map display positions back to actual tracks and keep automation rows out of clip hit tests.
 
 ## Verification
 

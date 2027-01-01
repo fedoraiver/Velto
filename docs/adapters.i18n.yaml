@@ -1,5 +1,5 @@
 /register-and-match-plugin-adapters:
-  en: bf54423912b82526
+  en: 86fa6ddf6f3808db
   zh: 54388b6d41c121ca
 /register-and-match-plugin-adapters/review-and-register:
   en: b7ac9a70b3644c18
@@ -8,17 +8,17 @@
   en: 61b54ebcb8c51779
   zh: 2a77f15d7b8aefef
 /register-and-match-plugin-adapters/edit-a-simulated-instance:
-  en: 24ec6c5bae7d091e
-  zh: 4dc2fbaeb6961b3d
+  en: 552522d6524f9e02
+  zh: 84038f22450866f5
 /register-and-match-plugin-adapters/edit-points-and-reorder-modules:
-  en: 837690a3f5593449
+  en: 8f3dffe076df42b6
   zh: 4592338f72a54dec
 /register-and-match-plugin-adapters/disable-update-enable-and-revoke:
   en: 15b5f21cdae8f2d0
   zh: 720ab2737db9b439
 /register-and-match-plugin-adapters/write-a-manifest:
-  en: 7ec5212521d16d7d
-  zh: 49ec3bd10a7f147c
+  en: 71ba6bdf8f9f7113
+  zh: e3134f165a9ca9b9
 /register-and-match-plugin-adapters/state-and-trust-boundaries:
   en: 396064564df71375
   zh: ce19777aa6cf6421
@@ -29,11 +29,11 @@
   en: 7a4bf34df4717bf6
   zh: 98d1dc34c15b2988
 /register-and-match-plugin-adapters/map-a-running-vst3-instance/author-and-approve-a-mapping:
-  en: d075959540fa71bd
+  en: abcb0a16701624c1
   zh: 337bf9585cc09c84
 /register-and-match-plugin-adapters/map-a-running-vst3-instance/read-and-commit-a-change:
-  en: 1932728809ab53ae
-  zh: 0ac98680dec8abc1
+  en: 18503e5bd9bc2acb
+  zh: 0a9d06bb0cf9d332
 /register-and-match-plugin-adapters/map-a-running-vst3-instance/read-one-approved-windows-editor-control:
-  en: ddb615dca765448c
-  zh: 5685b15c67ab269b
+  en: 9da415211d0a96c1
+  zh: 5a16ea01db57a237

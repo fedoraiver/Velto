@@ -11,7 +11,7 @@ Use the Velto repository's GitHub Issues for requirements, defects, and product 
 1. Before changing code, dependencies, or build configuration, search open and closed Issues by feature, dependency, or failure. For a user-specified number, check its state and scope directly. Issues and PRs share numbers. Confirm which object you found.
 2. Reuse an open Issue only if its goal or acceptance criteria cover the work. Record progress there, even for maintenance finished in one session.
 3. Use a closed Issue as history only. Leave it closed and add no comments. For follow-up work, use a relevant open Issue or create one. Cite the closed number in the open Issue body and explain the relationship, for example `Follow-up to #123. The fix covers playback but leaves seek recovery unresolved.`
-4. When no open Issue fits, create one for an independent requirement, a defect needing reproduction or regression evidence, or work needing separate acceptance, coordination, or a decision record. Follow explicit requests to track work.
+4. If no open Issue fits, create one for an independent requirement, a defect that needs reproduction or regression evidence, or work that needs separate acceptance, coordination or a decision record. Follow explicit requests to track work.
 
 Answer questions and read-only requests directly. Deliver routine maintenance directly when no open Issue applies and no follow-up or separate tracking is needed. Use a review report for routine documentation checks, corrections, and link cleanup. Apply the same criteria to any separate problem discovered during review.
 
@@ -56,4 +56,4 @@ gh issue view $number --repo $repo --json number,title,body,labels,comments,stat
 | [Close](https://cli.github.com/manual/gh_issue_close) after recording completion | `gh issue close $number --repo $repo --reason completed` |
 | Close after recording a `wontfix` decision | `gh issue close $number --repo $repo --reason "not planned"` |
 
-In a skill, “publish to the tracker” means create an Issue in the verified repository. “Fetch related tickets” means read their bodies, labels, and comments. Use the user-level `triage` skill when available and apply this repository's label mapping.
+In a skill, "publish to the tracker" means create an Issue in the verified repository. "Fetch related tickets" means read their bodies, labels, and comments. Use the user-level `triage` skill when available and apply this repository's label mapping.

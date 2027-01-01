@@ -12,7 +12,7 @@ The discarded step made adjacent texts equal, or left the current text on top. S
 
 ## Checks and limits
 
-`purge_rechecks_backup_manifests_and_preserves_independent_recovery` checks that the undo stack retains the initial text. The `ordinary_history` case in [resource_pool_tests.py](../../tools/resource_pool_tests.py) actually performs redo and undo after the purge, checking the file bytes at each step.
+`purge_rechecks_backup_manifests_and_preserves_independent_recovery` checks that the undo stack retains the initial text. The `ordinary_history` case in [resource_pool_tests.py](../../tools/resource_pool_tests.py) performs redo and undo after the purge, checking the file bytes at each step.
 
 Source · [purge.rs](../../engine/src/session/resources/purge.rs) · `f0fda43` · `1103ddd`
 

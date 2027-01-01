@@ -8,7 +8,7 @@ Disarming the input after a final authorization reply could still leave a file a
 
 ## Correction
 
-The [worker](../../engine/src/audio/realtime_export/writer.rs) flushes and syncs the temporary file and checks plug-in deadlines. The [session](../../engine/src/exports/realtime.rs) takes back the file, checks the snapshot, [original grant](b383084b-2226-472a-872c-a7019dca6593-deferred-draft-authority.md), input, stream counters and cancellation, then publishes without overwriting in the same control turn. No final authorization reply travels back to the worker.
+The [worker](../../engine/src/audio/realtime_export/writer.rs) flushes and syncs the temporary file and checks plug-in deadlines. The [session](../../engine/src/exports/realtime.rs) takes back the file, checks the snapshot, [original grant](b383084b-2226-472a-872c-a7019dca6593-deferred-draft-authority.md), input, stream counters and cancellation, then publishes without overwriting in the same control turn. The session sends no final authorization reply to the worker.
 
 The [socket reader](../../engine/src/main.rs) drops its sole strong reference before queuing disconnect. A weak reference lets the session reject an observed disconnect even while cleanup is pending. [Changing the monitor](../../engine/src/session/devices.rs) invalidates the stream generation immediately, including disarming and rearming the same track. Restore access through a fresh request.
 

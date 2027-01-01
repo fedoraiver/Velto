@@ -2,7 +2,7 @@
 
 [English](platform-parity.md) | 中文
 
-MAC02 的共同起点是提交 `b18e3b20d9084111ae89d988eccbd90cf1047e7c`，文件树为 `91ec9d85627170e6fd07c89f2b00777a18bba965`。后续每轮比对两台机器都要检出同一份完整代码。从首张表到“插件与片段编辑器”记录的是 MAC02 起点的情况。后续新增功能见“已集成工作流的检查”，当前行为请查阅[使用指南](guide.zh.md)。选定的单元测试通过后，工作流的证据状态仍保持不变。
+从首张表到“插件与片段编辑器”，各表记录的都是 MAC02 的基线情况。对应的提交为 `b18e3b20d9084111ae89d988eccbd90cf1047e7c`，文件树为 `91ec9d85627170e6fd07c89f2b00777a18bba965`。后续新增功能见“已集成工作流的检查”，当前行为请查阅[使用指南](guide.zh.md)。后续每轮比对时，两台机器都要检出同一份完整代码。仅通过选定的单元测试不会改变工作流的证据状态。
 
 - **both** 表示两端都有历史证据，仅限表中所述范围。新一轮比对不能沿用历史结果。
 - **shared** 表示两端共用代码，仍需在相同版本上核验工作流。
@@ -32,7 +32,7 @@ MAC02 的共同起点是提交 `b18e3b20d9084111ae89d988eccbd90cf1047e7c`，文�
 | 检查 | 任务 | 状态 | Windows 工作流 | 证据与边界 |
 | --- | --- | --- | --- | --- |
 | access | MAC04 | gap | 绑定参与者，限定音轨权限，撤销授权并跟随选择。 | [模拟参与者](../engine/src/session/participants/tests.rs)检查撤权。仍需原生对端身份核验。 |
-| drafts | MAC04 | gap | 关闭时只保留或丢弃当前参与者的草稿。 | Windows 以外的[私有存储](../engine/src/session/draft_store/platform.rs)在生产环境拒绝访问。测试使用临时存储。 |
+| drafts | MAC04 | gap | 关闭时只保留或丢弃当前参与者的草稿。 | 在基线版本中，Windows 以外平台的[私有存储](../engine/src/session/draft_store/platform.rs)在生产环境中拒绝访问。测试使用临时存储。 |
 | recovery | MAC04 | gap | 恢复中断的工作区或返回已保存版本。 | [Windows 恢复检查](postmortem/fc273f1b-bfc1-49ac-801a-47134331eeab-legacy-draft-recovery.zh.md)覆盖隔离。对话框不能授予发布权限。 |
 | proposals | MAC04 | gap | 提交、更新、撤回和审阅草稿或事务提案。 | [审阅控件](../ui/src/collaboration.rs)使用当前授权。实际绑定仍依赖 Manager。 |
 | merge | MAC04 | gap | 基于最新工程包同步或合并，不能只写入部分更改。 | [临时工程包](../engine/src/session/drafts/tests.rs)以模拟连接检查冲突和重试。 |
@@ -192,7 +192,7 @@ python tools/test_platform_parity.py
 python tools/test_editor_parity.py
 ```
 
-2. 在使用 MSVC 的 Windows x64 上运行第一条命令，在 Apple Silicon 上运行第二条。[运行脚本](../tools/platform_parity.py)检查操作系统、架构和 Rust 宿主。脚本按锁文件为该宿主构建整个工作区，并用 `--no-run` 编译测试。脚本只使用本次 Cargo 调用返回的测试可执行文件，按完整名称列出单元测试，核对每项结果和汇总。二进制缺失、零命中、测试被忽略、重复或失败、工作树发生变化，都会使本轮失败。
+2. 在使用 MSVC 的 Windows x64 上运行第一条命令，在 Apple Silicon 上运行第二条。[运行脚本](../tools/platform_parity.py)检查操作系统、架构和 Rust 宿主。脚本按锁文件为该宿主构建整个工作区，并用 `--no-run` 编译测试。脚本只使用本次 Cargo 调用返回的测试可执行文件，按完整名称列出单元测试，核对每项结果和汇总。若缺少可执行文件、某个筛选条件没有匹配到测试，或工作树发生变化，本轮检查就会失败。出现跳过、重复或失败的测试也会导致本轮失败。
 
 ```sh
 python tools/platform_parity.py --batch integration-42 --run windows-x64
@@ -207,7 +207,7 @@ python tools/platform_parity.py --batch integration-42 --compare target/platform
 
 每轮换用新的批次标识，两台机器和比对命令必须传入同一个值。示例用 `integration-42`，CI 使用运行编号和重试次数。即使提交相同，混用不同批次的结果也会失败。有效的两份报告必须包含原生构建、与当前检出版本一致的完整提交和文件树 ID、所有共同结果及各自的平台专属结果。Windows 另查盘符路径、目录授权、另存交接和 Manager 复用。macOS 另查托管恢复、输入顺序、Finder 交接、原生格式和设备身份等。仅在测试程序中找到用例不能证明执行过它，单端结果也不能证明两端一致。
 
-报告的 `scope` 说明未验工作流。原生界面、真实设备、插件、DSP、播放、实际渲染、安装和部署都需要另行验证。
+请查看每份报告的 `scope`，了解哪些工作流尚未验证。原生界面交互、真实设备、插件、DSP、播放、实际渲染、安装和部署都需要另行验证。
 
 ## 双向交换编辑器样例
 
@@ -219,4 +219,4 @@ python tools/platform_parity.py --batch integration-42 --compare target/platform
 
 在[用例清单](../tools/platform_parity_cases.py)中为新增的引擎命令、桌面动作、面板、鼠标目标、键盘命令和 Manager 操作分配检查。静态检查双向比对声明与分配关系。它无法推断已有名称下的行为变化。此类变更需按工作流审阅，包括新增格式、权限、原生分支和依赖限制。
 
-对共同文件树以外的 Windows 变更，将编号加入 `FOLLOW_UPS`，并在两个语言版本各加一条 `pending` 记录。选择关联的基线检查，说明缺少的回归。集成时保留任务编号，在 `COMMON` 中增加专用的完整测试名，更新证据并替换待对齐行。平台专属测试放在 `NATIVE` 中。标记 `both` 前，注明两端各自的结果与边界。审阅两个语言版本并更新本对文档的翻译记录。
+对于共同文件树以外的 Windows 变更，将编号加入 `FOLLOW_UPS`，并在两个语言版本中各加一条 `pending` 记录。选择相关的基线检查，说明缺少哪项回归测试。集成时保留任务编号，在 `COMMON` 中增加专用的完整测试名，更新证据并替换待集成记录。平台专属测试放在 `NATIVE` 中。标记 `both` 前，注明两个平台各自的结果和验证范围。审阅中英文版本并更新这对文档的翻译记录。

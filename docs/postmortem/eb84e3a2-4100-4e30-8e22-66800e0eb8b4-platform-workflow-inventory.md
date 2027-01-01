@@ -8,7 +8,7 @@ After the platform merge, running `python tools/platform_parity.py` without argu
 
 ## Cause and correction
 
-The feature branches added declarations while the [workflow tables](../platform-parity.md) still linked those tasks to older, related checks. The inventory stops on its first mismatch. Check every declaration family when several branches land together. Give each integrated task its own full test name in the [case list](../../tools/platform_parity_cases.py), assign its commands, actions and panels to that key and keep the task ID in both tables. Add the retrospective MIDI task to the follow-up list as well. Keep platform-specific limitations explicit.
+The feature branches added declarations while the [workflow tables](../platform-parity.md) still linked those tasks to older, related checks. The inventory stops on its first mismatch. Check every declaration family when merging several branches. Give each integrated task its own full test name in the [case list](../../tools/platform_parity_cases.py), assign its commands, actions and panels to that key and keep the task ID in both tables. Add the retrospective MIDI task to the follow-up list as well. Keep platform-specific limitations explicit.
 
 ## Verification
 

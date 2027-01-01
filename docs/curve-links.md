@@ -24,7 +24,7 @@ curve_instance expr rise 2 6 midi:keys:1:cc:11 m2 45 125 stage twice on loop 2 s
 curve_preset pulse stage twice on loop 2 stage flip off invert stage depth on strength 0.5
 ```
 
-Each stage has an ID unique within its chain. Reorder the array and change `enabled` to move or bypass stages. Use `set_chain` with an empty array to remove them. An instance can also include `chain` when created. Use `query` with `curve_instances` or `curve_presets` to read the stages. Empty instance chains may be omitted.
+Each stage has an ID unique within its chain. Reorder the array and change `enabled` to move or bypass stages. Use `set_chain` with an empty array to remove them. An instance can also include `chain` when created. Use `query` with `curve_instances` or `curve_presets` to read the stages. The reply may omit empty instance chains.
 
 - `linked_copy` takes the original `id`, fresh `instance` and `transform` IDs and a new project `start`. The copy shares the input source and has its own stages. Use `update_instance` in the same batch to adjust its target or duration.
 - `detach` takes `id` and a new `source` ID. It copies the input and keeps the chain. `bake` takes the same fields, copies the effective shape and clears the chain. Both keep the instance and mapping IDs and leave the original source available.
@@ -34,27 +34,27 @@ Each stage has an ID unique within its chain. Reorder the array and change `enab
 
 | Operation | Field | Range | Effect |
 | --- | --- | --- | --- |
-| `loop` | `cycles` | 2–256 | Fit whole cycles inside the instance. The next cycle owns each seam. The final endpoint belongs to the last cycle. |
-| `offset` | `amount` | −1–1 | Add to normalized values. |
-| `invert` | — | — | Map each value to `1 − y`. |
-| `strength` | `factor` | 0–8 | Multiply normalized values. |
-| `smooth` | `amount` | 0–1 | Move interior knots toward the mean of their two neighbors in one pass. |
-| `quantize_time` | `beats` | 1e-9–131072 | Snap local positions to a project-beat grid relative to the instance start. Pin zero and the source end. Keep relative handle times. |
-| `quantize_value` | `step` | 1e-9–1 | Snap normalized values to multiples of the step. |
+| `loop` | `cycles` | 2 to 256 | Fit whole cycles inside the instance. The next cycle owns each seam. The final endpoint belongs to the last cycle. |
+| `offset` | `amount` | −1 to 1 | Add to normalized values. |
+| `invert` | None | None | Map each value to `1 − y`. |
+| `strength` | `factor` | 0 to 8 | Multiply normalized values. |
+| `smooth` | `amount` | 0 to 1 | Move interior knots toward the mean of their two neighbors in one pass. |
+| `quantize_time` | `beats` | 1e-9 to 131072 | Snap local positions to a project-beat grid relative to the instance start. Pin zero and the source end. Keep relative handle times. |
+| `quantize_value` | `step` | 1e-9 to 1 | Snap normalized values to multiples of the step. |
 
-Stages act in order on the source knots before native mapping. Value operations include handles, incoming limits and switch states, clamping each result to 0–1. Time collisions and indistinguishable project beats reject the batch. Each chain holds up to 16 stages including bypassed ones. A project can store 128 presets. Each transformed shape fits 20,000 points, with up to 80,000 transformed points across active chains. Baking and detaching also count toward the existing 20,000 stored point limit including track automation.
+Stages act in order on the source knots before native mapping. Value operations include handles, incoming limits and switch states. The engine clamps each result to the range 0 to 1. It rejects the batch if times collide or project beats become indistinguishable. Each chain holds up to 16 stages including bypassed ones. A project can store 128 presets. Each transformed shape fits 20,000 points, with up to 80,000 transformed points across active chains. Baking and detaching also count toward the existing 20,000 stored point limit including track automation.
 
 ## In the curve editor
 
-Open **Chain** for the focused instance. Add stages, toggle checkboxes or move stages up and down. **Apply chain** commits the draft. **Bake**, **Save preset** and **Linked copy** also apply pending changes in the same undo step. Selecting a preset loads a draft. The thin line and editable points show the original input. The colored path and picker use the result. Use **Edit → Make independent** before drawing if other instances must stay unchanged.
+Open **Chain** for the focused instance. Add stages, toggle checkboxes or move stages up and down. **Apply chain** commits the draft. **Bake**, **Save preset** and **Linked copy** also apply pending changes in the same undo step. Selecting a preset loads a draft. The thin line and editable points show the original input. The colored path and picker use the result. Choose **Make independent** in the **Edit** menu before drawing if other instances must stay unchanged.
 
 For the pencil, line, Bézier and step tools, choose an operation next to the tool. Adjust spacing, radius, tension and smoothing under **Style**. These preferences persist locally. **Edit together** draws once per distinct input source in the same batch.
 
-For the equivalent `brush` change supply instance `id`, `mode`, `amount` (0–1) and a sorted `points` array in local beats and normalized values. Use plain points without boundary overrides. The stroke includes its last point and reconnects to the next original knot. `replace` uses the drawn segments. `add`, `subtract`, `multiply`, `minimum`, `maximum` and `mix` sample both shapes at the combined knot positions and connect the results with linear or held segments. Subtraction takes the stroke away from the input. Mix interpolates from input to stroke by `amount`. `smooth` uses `amount` to smooth existing interior knots over the stroke span. Other modes ignore `amount`. Values stay in 0–1.
+For the equivalent `brush` change, supply the instance `id`, `mode`, `amount` (0 to 1) and a sorted `points` array in local beats and normalized values. Use plain points without boundary overrides. The stroke includes its last point and reconnects to the next original knot. `replace` uses the drawn segments. `add`, `subtract`, `multiply`, `minimum`, `maximum` and `mix` sample both shapes at the combined knot positions and connect the results with linear or held segments. Subtraction takes the stroke away from the input. Mix interpolates from input to stroke by `amount`. `smooth` uses `amount` to smooth existing interior knots over the stroke span. Other modes ignore `amount`. Values stay between 0 and 1.
 
 ## Share one axis
 
-In **Chain → Share axis**, choose another instance and the axis to follow. To give the expression lane independent values while following modulation timing, use the following edit on the guide example.
+Open **Share axis** in **Chain**. Choose another instance and the axis to follow. To give the expression lane independent values while following modulation timing, use the following edit on the guide example.
 
 ```json
 {"op":"edit_curves","changes":[
@@ -69,7 +69,7 @@ Both sources must have equal point counts, matched in order. Change counts toget
 
 ## Follow a note
 
-Use **Chain → Follow note** for velocity, MIDI or mock expression. Choose an occurrence on the target track, including a specific repeat of a pattern. In the API use `bind_note` with the instance `id` and the `note_id` taken from the `id` field of a `query` row for `notes`. In project text, `note OCCURRENCE_ID` replaces the numeric start and length. The instance follows that note's onset and duration on every reload. Set `note_id` to `null` to keep its current absolute span before deleting the note or moving it to another track. A linked copy starts unbound.
+Use **Follow note** in **Chain** for velocity, MIDI or mock expression. Choose an occurrence on the target track, including a specific repeat of a pattern. In the API use `bind_note` with the instance `id` and the `note_id` taken from the `id` field of a `query` row for `notes`. In project text, `note OCCURRENCE_ID` replaces the numeric start and length. The instance follows that note's onset and duration on every reload. Set `note_id` to `null` to keep its current absolute span before deleting the note or moving it to another track. A linked copy starts unbound.
 
 For pressure or bend, use `sample_curve` with `address`, project `beat` and `note_id`. For velocity use only `address` and `note_id`. A bound instance takes priority over a global curve for that occurrence only. Other notes in the same chord retain their own values. Omit the ID on a MIDI or mock lane to read just the global curve. These reads do not send device events.
 

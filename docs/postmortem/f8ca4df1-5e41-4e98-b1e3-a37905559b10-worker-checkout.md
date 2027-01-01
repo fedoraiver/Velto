@@ -8,7 +8,7 @@ An approval captured before process checkout could still appear valid after a so
 
 ## Cause and fix
 
-The [session](../../engine/src/session/plugin_host.rs) keeps the original instance, desktop connection and grant epoch. The [host](../../engine/src/plugins/host/mod.rs) checks project and chain identity again, then reads restart state after approval. The [checkout](../../engine/src/plugins/host/ipc/prewarm.rs) consumes the reservation once and rechecks around acquisition and cold creation. A denied request stops. Once `Start` is sent there is no retry.
+The [session](../../engine/src/session/plugin_host.rs) keeps the original instance, desktop connection and grant epoch. The [host](../../engine/src/plugins/host/mod.rs) checks project and chain identity again, then reads restart state after approval. The [checkout](../../engine/src/plugins/host/ipc/prewarm.rs) consumes the reservation once and rechecks around acquisition and cold creation. A denied request stops. The host never retries after sending `Start`.
 
 ## Checks and limits
 

@@ -8,7 +8,7 @@ The offline instrument regression reported bare LF bytes after undo and redo. Jo
 
 ## Correction
 
-[Build the fixture](../../tools/vst2_tests.py) with a single newline convention, normalize once across the complete input and assert the starting bytes. Keep the original byte checks on the saved file. Never normalize the user’s source to satisfy this test.
+[Build the fixture](../../tools/vst2_tests.py) with a single newline convention, normalize once across the complete input and assert the starting bytes. Keep the original byte checks on the saved file. Never normalize the user's source to satisfy this test.
 
 ## Regression and limits
 

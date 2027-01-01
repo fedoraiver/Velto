@@ -12,7 +12,7 @@ Sorting by rounded tick and original wire order reversed points moved by editing
 
 ## Checks and limits
 
-`controls_rounding_to_one_tick_keep_chronology_and_same_beat_wire_order` checks both cases through MIDI file metadata. No hardware timing or audible output is implied.
+`controls_rounding_to_one_tick_keep_chronology_and_same_beat_wire_order` checks both cases through MIDI file metadata. The test does not measure hardware timing or check audible output.
 
 Source · [export.rs](../../engine/src/midi/export.rs) · `f818e62`
 

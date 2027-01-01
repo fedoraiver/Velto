@@ -4,7 +4,7 @@ English | [中文](98f6feb5-e4cd-43db-b6d7-cd200c190b11-automation-catalog-expan
 
 ## Trigger and diagnosis
 
-At `69d14e06`, compiling the engine for tests and building it normally on Apple silicon both stopped in [the capability catalog](../../engine/src/automation/mod.rs). Rust reported `recursion limit reached` while expanding `json_internal!`. The UI and protocol could compile separately. Neither of those builds exercises the engine's catalog.
+At `69d14e06`, both the test build and the normal engine build on Apple silicon failed in [the capability catalog](../../engine/src/automation/mod.rs). Rust reported `recursion limit reached` while expanding `json_internal!`. The UI and protocol could compile separately. Neither of those builds exercises the engine's catalog.
 
 The individual branches fit within the compiler's expansion limit. Combining parameter macros, modulation, VCAs, mix snapshots, track versions and track groups put more fields into one `json!` invocation. Its expansion must process the remaining fields recursively. The failure happens before any client can request the catalog.
 

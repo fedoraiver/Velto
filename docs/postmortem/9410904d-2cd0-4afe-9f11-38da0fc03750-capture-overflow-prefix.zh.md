@@ -8,7 +8,7 @@
 
 ## 修复和验证
 
-生产端以 Release 顺序发布首次丢帧，[录音写入端](../../engine/src/session/audio_recording/writer.rs)以 Acquire 顺序读取。发现丢帧后，控制线程最多再取一次该录音的队列快照。两批帧使用相同的倒数、录音区间限制和驱动溢出检查。驱动溢出没有明确的帧边界，因此要丢弃受影响的整批帧。本次录音仍会停止并进入恢复流程。
+生产端以 Release 顺序发布首次丢帧，[录音写入端](../../engine/src/session/audio_recording/writer.rs)以 Acquire 顺序读取。发现丢帧后，控制线程最多再取一次该录音的队列快照。两批帧使用相同的倒数、录音区间限制和驱动溢出检查。由于无法确定驱动在哪一帧溢出，控制线程会丢弃受影响的整批帧。本次录音仍会停止并进入恢复流程。
 
 Windows 上的[模拟写入测试](../../engine/src/session/audio_recording/tests.rs)在取快照后追加了 9 帧，并注入一次丢帧。修复前，空快照只保留了 0 帧。修复后，`overflow_after_snapshot_preserves_the_entire_pre_gap_prefix` 在首批为 0 帧和 17 帧时分别保留了 9 帧和 26 帧。另一个用例 `overflow_tail_is_rejected_when_the_driver_overruns_between_snapshots` 只保留了首批 17 帧。两项测试均通过，未使用音频设备。
 

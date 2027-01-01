@@ -8,7 +8,7 @@ A settings file containing `desktop.theme.reduced_motion` produced `unknown fiel
 
 ## Requirement and fix
 
-The requirement now calls for removing unknown fields from settings objects with a defined set of keys and saving the result. Only `desktop.theme.interface_animations` controls animation. It defaults to `true`. The retired value has no effect. Explicit theme and preset imports remain strict.
+The revised requirement calls for Velto to remove unknown fields from settings objects with a fixed set of keys and save the result. Only `desktop.theme.interface_animations` controls animation. It defaults to `true`. The retired value has no effect. Explicit theme and preset imports remain strict.
 
 The [settings reader](../../protocol/src/settings.rs) uses Serde field names to prune a candidate, including structs inside arrays and maps. Preserve dynamic keys, extension fields, action arguments and explicitly empty bindings. Visit buffered fields separately when a model uses flattening, a tag or a custom decoder. Write the sparse candidate so that default values and UI normalization do not overwrite unrelated choices.
 

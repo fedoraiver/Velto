@@ -93,11 +93,11 @@ $depth = $page.result.items | Where-Object source -eq 'depthSlider'
 
 ## 映射共享乐器的声部参数
 
-[双声部示例](../examples/adapters/host-parts.json)映射同一个虚构实例上的两个连续 VST3 参数。ParamID 42 控制 `piano.level`，对应 MIDI 通道 7 和立体声输出 1。ParamID 43 控制 `bass.level`，对应通道 1 和输出 2。两者的显示范围都是 0–100%。[Windows x64 测试](../engine/src/session/plugin_history/parameters/tests/hosted.rs)在临时存储目录中注册示例，通过 IPC 访问模拟控制器，不加载插件。
+[双声部示例](../examples/adapters/host-parts.json)映射同一个虚构实例上的两个连续 VST3 参数。ParamID 42 控制 `piano.level`，对应 MIDI 通道 7 和立体声输出 1。ParamID 43 控制 `bass.level`，对应通道 1 和输出 2。两者的显示范围都是 0 到 100%。[Windows x64 测试](../engine/src/session/plugin_history/parameters/tests/hosted.rs)在临时存储目录中注册示例，通过 IPC 访问模拟控制器，不加载插件。
 
-自定义映射时，请按[宿主适配器的步骤](adapters.zh.md)操作，使用新的存储目录、实际插件标识和已核实的 ParamID。使用不含处理器和键位映射的声明式清单。为每个声部专属的 `vst3` 字段添加 `part`，其中的 `id`、`midi_channel` 和 `output` 必须与[工程](guide.zh.md)中所绑定实例的声部一致。通道和输出均从 1 编号到 16。每个字段都需要独立的 ParamID，同一声部可有多个控件。将映射字段的 `automatable` 和 `realtime` 都设为 `false`。
+自定义映射时，请按[宿主适配器的步骤](adapters.zh.md)操作，使用新的存储目录、实际插件标识和已核实的 ParamID。使用不含处理器和键位映射的声明式清单。为每个声部专属的 `vst3` 字段添加 `part`，其中的 `id`、`midi_channel` 和 `output` 必须与[工程](guide.zh.md)中所绑定实例的声部一致。通道和输出编号均为 1 到 16。不同声部必须使用不同的 MIDI 通道和不同的输出。每个字段都需要独立的 ParamID，同一声部可有多个控件。将映射字段的 `automatable` 和 `realtime` 都设为 `false`。
 
-使用 `plugins.load` 注册自己的 VST3 映射，通过 `--adapter-host` 固定完整匹配结果，然后单独启动[宿主](plugin-host.zh.md)。直接在 `velto-engine --desktop` 启动的桌面端操作时，Velto 不会弹出确认框。通过 CLI 或单独启动的 GUI 操作时，仍需在本机确认。以下 API 请求使用示例中的实例和声部 ID 查询贝斯控件。
+使用 `plugins.load` 注册自己的 VST3 映射，通过 `--adapter-host` 固定完整匹配结果，然后单独启动[宿主](plugin-host.zh.md)。直接在 `velto-engine --desktop` 启动的桌面端操作时，Velto 不会弹出确认框。在 Windows x64 上，通过 CLI 或单独启动的 GUI 启动宿主时，除非已有匹配的插件信任记录，否则仍需在本机确认。以下 API 请求使用示例中的实例和声部 ID 查询贝斯控件。
 
 ```json
 {"op":"query","entity":"parameters","filter":{"instance_id":"fx","part_id":"bass"}}

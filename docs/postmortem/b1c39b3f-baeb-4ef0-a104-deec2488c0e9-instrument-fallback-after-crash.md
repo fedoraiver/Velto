@@ -4,7 +4,7 @@ English | [中文](b1c39b3f-baeb-4ef0-a104-deec2488c0e9-instrument-fallback-afte
 
 ## Symptoms and reproduction
 
-When a worker stopped responding the immediate block was silent, but rebuilding the plan could remove the instrument reservation and select the default synth.
+When a worker stopped responding, the current block went silent. Rebuilding the plan could remove the instrument reservation and select the default synth.
 
 ## Cause and fix
 

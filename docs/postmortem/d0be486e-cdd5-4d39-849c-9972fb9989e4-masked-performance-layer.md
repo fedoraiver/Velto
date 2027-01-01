@@ -12,7 +12,7 @@ Persisting only the winning rows loses a masked layer. Carrying every previous r
 
 ## Checks and limits
 
-`switching_layouts_keeps_masked_layers_but_leaves_preset_commands_behind` passed. Check a held trigger is released as its layer changes. A masked binding must remain recoverable without reviving an explicit removal.
+`switching_layouts_keeps_masked_layers_but_leaves_preset_commands_behind` passed. Check that changing a layer releases its held trigger. A masked binding must remain recoverable without reviving an explicit removal.
 
 Source · [tests.rs](../../protocol/src/keyboard/presets/tests.rs) · `d4049e1`
 

@@ -2,28 +2,28 @@
 
 English | [中文](project-packages.zh.md)
 
-Apply or discard any pending text in **Source → Raw source** before saving. Choose **Save project** there to apply it to the workspace. Then choose a command from **File**.
+Before saving, open **Raw source** in **Source** and apply or discard any pending text. Choose **Save project** there to apply the text to the workspace. Then choose a command from **File**.
 
 | Command | Factory shortcut | What happens |
 | --- | --- | --- |
-| **Save** | Ctrl+S | Writes the whole workspace directly to the original package without a confirmation dialog. In a shared workspace this includes other editors’ pending changes. |
+| **Save** | Ctrl+S | Writes the whole workspace to the original package without a confirmation dialog. In a shared workspace this includes other editors' pending changes. |
 | **Save As…** | Ctrl+Shift+S | Creates an independent package and asks the Manager to open and focus its window. The original stays open. |
 | **Save a copy…** | None | Creates the same kind of independent package and leaves you working in the original. |
 
-Shortcuts depend on your bindings and the focused control. The factory shortcuts above are inactive in text fields and the terminal. **File → Save as template** remains available for reusable setups. Use a package to include media.
+Shortcuts depend on your bindings and the focused control. The factory shortcuts above are inactive in text fields and the terminal. For reusable setups, choose **Save as template** in **File**. Use a package to include media.
 
 ## Create a package or folder
 
 1. Open the source project with read access to every external media folder it needs, including earlier versions. In the [PowerShell launcher](../tools/Start-Velto.ps1), pass `-MediaDir @('D:\Takes', 'D:\Samples')`. With the engine, repeat `--media-dir` for each folder. Choose only trusted local folders.
-2. Choose **File → Save As…** or **File → Save a copy…**. Enter an unused name such as `Tour.veltopack` in an existing, writable local folder outside the workspace. Even if someone moved the original, choose a different path. For a directory archive, choose **File → Collect project** and enter a new folder name. Relative destinations start beside the current package.
+2. In **File**, choose **Save As…** or **Save a copy…**. Enter an unused name such as `Tour.veltopack` in an existing, writable local folder outside the workspace. Even if someone moved the original, choose a different path. For a directory archive, choose **Collect project** in **File** and enter a new folder name. Relative destinations start beside the current package.
 3. Select a media mode and choose **Preview**. Review each source, its path under `Media/` and the total source bytes. Both modes read the originals and include media from unused and protected resource versions. A missing or unauthorized file can block the whole operation. When the private desktop requests access for a direct package copy, check each absolute path before approving. This authorizes only the listed files for this copy. You have two minutes from the first request to finish confirmation. Cancel if any path is unexpected.
 4. Confirm with **Save and open** or **Save a copy**. For an archive, choose **Export portable folder** or **Export folder with links**. Preview again if the project, resources, media, destination or mode changes. Creation never overwrites an existing destination.
 
 **What the new project contains.** If you save A as B, B gets the current workspace contents, including applied but unpublished edits, retained resource versions, protection flags and stored plug-in state. B has a new persistent project ID and starts with empty undo and redo stacks. It inherits no Git history from A. A keeps its original file, ID, pending changes, revision and history. Undo in A cannot remove B.
 
-**After Save As.** Creating B and switching windows are separate steps. On Windows, Velto reports a switch only after verifying B’s path, project ID and foreground window. If B was saved but opening, identity or focus could not be confirmed, check **Settings → Sessions** and the saved path before retrying. A’s window still edits A. Access to external media folders does not carry over. For linked originals, use **Open project** with the required folders.
+**After Save As.** Creating B and switching windows are separate steps. On Windows, Velto reports a switch only after verifying B's path, project ID and foreground window. If Velto saved B but could not confirm that it opened the right project and brought its window to the front, check the saved path and **Sessions** in **Settings** before retrying. A's window still edits A. Access to external media folders does not carry over. For linked originals, use **Open project** with the required folders.
 
-Velto opens `.veltopack` files. Keep an archive’s `project.velto`, `Media/`, `.velto-resources/` and `.velto-links.json` together when present.
+Velto opens `.veltopack` files. If you export a folder, keep its `project.velto`, `Media/`, `.velto-resources/` and `.velto-links.json` together when present.
 
 | Mode | What travels with the project | What to authorize when opening |
 | --- | --- | --- |
@@ -32,13 +32,13 @@ Velto opens `.veltopack` files. Keep an archive’s `project.velto`, `Media/`, `
 
 **Embedded media.** Both modes keep the actual bytes for [frozen tracks](guide.md), recorded takes, consolidated clips and files imported with a direct `edit_media` request. This includes retained versions. These copies travel with the package and stay out of **Package media links**. In a managed session these results stay in the workspace until you save the package. In a direct session saving one of these results also saves pending edits.
 
-**Protect the originals.** Velto checks the manifest and reads each linked original through the session’s media permissions. Creating, repairing or cleaning up a managed link leaves the target untouched. An external editor writing through that link can change the original. For independent edits, create a direct copy first. Velto refuses to turn ordinary media embedded in a temporary workspace into symbolic links.
+**Protect the originals.** Velto checks the manifest and reads each linked original with the session's media permissions. Creating, repairing or cleaning up a managed link leaves the target untouched. An external editor writing through that link can change the original. For independent edits, create a direct copy first. Velto refuses to turn ordinary media embedded in a temporary workspace into symbolic links.
 
 ## Open and save changes
 
-1. Choose **File → Open project** and select the `.veltopack`. For linked media, enter the trusted folders under **Allowed media folders**, one absolute path per line. Choose **Open or focus**. The manager opens a separate project window or focuses the existing one. The current project stays open.
-2. Check **Settings → Project packages** for the package path, mode, errors and unsaved changes. Velto verifies the package and manages the working files. The [history storage location](studio.md) is configured separately. Allow space for extraction, drafts and a temporary replacement package. On Windows Velto tries to hide new workspaces. To locate one, enable **View → Show → Hidden items** in File Explorer. Hidden directories still take space. Existing directories keep their attributes.
-3. Check the workspace and path before choosing **File → Save**. In a managed session you need `edit` and `save` for the changes being published. The engine checks the project, workspace and original file before replacing the package atomically. To change media modes, create a new package.
+1. In **File**, choose **Open project** and select the `.veltopack`. For linked media, enter the trusted folders under **Allowed media folders**, one absolute path per line. Choose **Open or focus**. The Manager opens a separate project window or focuses the existing one. The current project stays open.
+2. In **Settings**, check **Project packages** for the package path, mode, errors and unsaved changes. Velto verifies the package and manages the working files. You can set the [history storage location](studio.md) separately. Allow space for extraction, drafts and a temporary replacement package. On Windows Velto tries to hide new workspaces. To locate one in File Explorer, open **View**, choose **Show** and enable **Hidden items**. Hidden directories still take space. Existing directories keep their attributes.
+3. Check the workspace and path before choosing **Save** in **File**. In a managed session you need `edit` and `save` for the changes you publish. The engine checks the project, workspace and original file before replacing the package atomically. To change media modes, create a new package.
 
 **First save.** If the package header has no ID, as in `velto 1`, the first save makes the ID assigned at opening persistent, even without other edits. Velto writes `velto 1 id …` and transfers any resource index to that ID. You do not need to run `persist_project_id` first. Saving adds no undo step. It carries the ID through retained undo and redo steps and removes steps that only toggled the ID. You can still undo musical edits without removing the saved ID.
 
@@ -46,7 +46,7 @@ Velto opens `.veltopack` files. Keep an archive’s `project.velto`, `Media/`, `
 
 If a save reports a source conflict, read the current text and revision again. Merge any external changes before retrying. Even a valid edit that keeps the same project ID can conflict. Velto ignores one leading UTF-8 byte order mark when comparing the working text with the request. The exact bytes in the save preview must still match at publication.
 
-Relative destinations for new projects, templates, recovery and exports resolve beside the outer package. For a new source or replacement, use **Browser → Media** with a WAV or AIFF in an authorized directory. Velto checks the bytes and copies them into the package. Keep workspace files under Velto's control. Links into temporary package storage are refused.
+Relative destinations for new projects, templates, recovery and exports resolve beside the outer package. For a new source or replacement, open **Media** in **Browser** and choose a WAV or AIFF in an authorized directory. Velto checks the bytes and copies them into the package. Keep workspace files under Velto's control. Velto refuses links into temporary package storage.
 
 ## Work with a managed workspace
 
@@ -54,7 +54,7 @@ Each connection chooses its [workspace](collaboration.md) when binding. Owners a
 
 When reconnecting with `bind_session`, supply your credential and choose the same workspace. Without it, even the same display name creates a separate viewer if enrollment succeeds. A name alone grants no access to your draft, history or permissions. Naming a client `desktop` does not authenticate it as the desktop.
 
-Open **Settings → Collaboration → My draft** to compare **Draft base** with **Shared revision**. If behind, preview `sync_workspace` before merging the latest saved changes into the draft. Velto rechecks the saving participant’s permissions against the full change. Saving an independent workspace can merge with the latest saved version. Other workspaces keep their unpublished edits. A merge conflict leaves the draft available and publishes none of the changes.
+In **Settings**, open **Collaboration** and check **My draft**. Compare **Draft base** with **Shared revision**. If your draft is behind, preview `sync_workspace` before merging the latest saved changes. Velto rechecks the saving participant's permissions against the full change. Saving an independent workspace can merge it with the latest saved version. Other workspaces keep their unpublished edits. A merge conflict leaves the draft available and publishes none of the changes.
 
 Saving changes advances the shared revision. Velto prepares a Git commit before writing the package and updates the branch afterwards. If that update fails, check the saved file and the reported recovery information before retrying. Undo and redo remain available within the configured limits.
 
@@ -62,9 +62,9 @@ Saving changes advances the shared revision. Velto prepares a Git commit before 
 
 With **Inside the project package** selected in [History settings](studio.md), saving a managed shared workspace includes its retained history as a protected final member, `.velto-workspace-history`. Velto checks the member with the package and keeps it out of the editable files. On reopening, the local recovery journal takes precedence. If there is no local journal, the same Windows account can restore the saved steps. Other accounts can still open the saved project. Independent drafts and unsaved work stay outside the package.
 
-If you need approval, enter a **Proposal title** and choose **Submit for review** when available. Normal note and curve edits can be reviewed even if Velto kept earlier versions locally. Private media, plugin state files and resource protection changes cannot accompany a text proposal. Each submitted version has a fixed diff. The author can update or withdraw a pending draft proposal. In **Settings → Collaboration → Proposals**, choose **Review proposal** to inspect the current version and its diff. **Accept proposal** publishes the reviewed changes to the shared project and the original package, excluding later edits and the reviewer's own draft.
+If you need approval, enter a **Proposal title** and choose **Submit for review** when available. You can submit normal note and curve edits even if Velto kept earlier versions locally. A text proposal cannot include private media, plugin state files or resource protection changes. Each submitted version has a fixed diff. The author can update or withdraw a pending draft proposal. In **Settings**, open **Collaboration** and find **Proposals**. Choose **Review proposal** to inspect the current version and its diff. **Accept proposal** publishes the reviewed changes to the shared project and the original package, excluding later edits and the reviewer's own draft.
 
-Automatic backups use the saved version. A Git snapshot tag identifies a saved commit. Neither includes pending edits. To keep working later, choose **Keep my draft**. If the resource inventory changed while you were away, a kept draft with private resource changes may reopen as an isolated copy. Use **File → Save a copy…** to preserve it separately.
+Automatic backups use the saved version. A Git snapshot tag identifies a saved commit. Neither includes pending edits. To keep working later, choose **Keep my draft**. If the resource inventory changed while you were away, a kept draft with private resource changes may reopen as an isolated copy. Choose **Save a copy…** in **File** to preserve it separately.
 
 ### Close a managed window
 
@@ -72,7 +72,7 @@ If **Close project?** shows unapplied Source edits, choose **Apply to my draft**
 
 | Choice | Result |
 | --- | --- |
-| **Commit to project** | Runs `save_package` like **File → Save**. Success publishes the workspace changes and closes the window. |
+| **Commit to project** | Runs `save_package` like **Save** in **File**. Success publishes the workspace changes and closes the window. |
 | **Keep my draft** | Retains this draft revision and its private resources locally without publishing. Use the same account, participant identity, package path and workspace to resume. Retained undo and redo depend on your history limits. Keep the draft again after further edits. |
 | **Discard my draft** | Reloads the saved version. In a shared workspace, this choice requires management rights, exclusive use and only your own edits and history. Otherwise choose **Keep shared workspace and close**. **Discard my draft and local Source edits** also drops the text in this window. Other workspaces keep their drafts. |
 | **Stay open** | Leaves the window open. This cannot retract a request already sent. |
@@ -81,15 +81,15 @@ After a successful close, the engine can exit with a locally retained draft. A c
 
 For a package with a temporary project ID, such as the starter Sketch, you can keep the shared workspace locally. Reopen the unchanged original file at the same path under the same Windows account. A replacement file, even a byte-for-byte copy, cannot claim that draft. Each open still gets a fresh temporary project ID and separate grants.
 
-An independent workspace requires a saved project ID to resume across sessions. Applying `persist_project_id` to the working text alone does not meet this requirement. If you want a separate project without publishing to the original, use **File → Save a copy…**. In an independent workspace, **My draft** also lets you keep your draft without closing or choose **Discard my draft… → Confirm discard**.
+An independent workspace requires a saved project ID to resume across sessions. Applying `persist_project_id` to the working text alone does not meet this requirement. To create a separate project without publishing to the original, choose **Save a copy…** in **File**. In an independent workspace, **My draft** also lets you keep your draft without closing. To discard it, choose **Discard my draft…** and then **Confirm discard**.
 
-If a request fails or the connection drops, check your draft before retrying. The Manager refuses to close a session while any participant has changes they have neither committed nor kept. Reopen the window from **Settings → Sessions** if necessary. For `permissions_mismatch`, resolve pending drafts, close the window, disconnect participants and finish outstanding work. Close the session from another window's **Sessions** page, then reopen with the required media folders.
+If a request fails or the connection drops, check your draft before retrying. The Manager refuses to close a session while any participant has changes they have neither committed nor kept. If necessary, reopen the window from **Sessions** in **Settings**. For `permissions_mismatch`, resolve pending drafts, close the window, disconnect participants and finish outstanding work. Close the session from another window's **Sessions** page, then reopen with the required media folders.
 
 ## Repair a moved original
 
-1. Open the linked package with access to the new location. Velto checks the originals before rebuilding links. If restoration fails, look for the error under **Settings → Project packages**.
+1. Open the linked package with access to the new location. Velto checks the originals before rebuilding links. If restoration fails, check **Project packages** in **Settings** for the error.
 2. Expand **Package media links** and select the affected path, or enter it exactly, for example `Media/0001-voice.wav`. Enter the original's new absolute path and choose **Relink original**.
-3. Check for further errors and repeat for other moved files. Choose **File → Save** to keep the updated paths.
+3. Check for further errors and repeat for other moved files. Choose **Save** in **File** to keep the updated paths.
 
 The replacement must match the recorded length and SHA-256. Repair updates the link and manifest for all placements and retained versions sharing that path. It leaves the project text and undo history unchanged. A changed link advances the draft revision in a managed session. In a direct session the revision stays the same. A different recording requires a media reference edit. Velto refuses to overwrite an unrelated file or an unexpected link. If the system cannot create links but the recorded originals remain authorized and intact, you can create a new **Direct copy** even when the links are missing.
 
@@ -97,29 +97,29 @@ The replacement must match the recorded length and SHA-256. Repair updates the l
 
 When the engine starts the desktop from a verified [deployment](../README.md) in `target/use`, Velto checks the `.veltopack` association in the background. It registers an open helper for the current Windows account if possible and can rebuild a missing helper. Automatic registration runs only in the original build directory tree. It skips linked Git worktrees, `target/debug` and independently started GUIs. Building the helper requires Windows PowerShell and the 64-bit .NET Framework C# compiler. The helper uses the Velto application icon. Automatic checks can refresh an older helper that Velto owns while preserving the open command and the user's default app.
 
-Once associated, double-click a `.veltopack` to request a managed desktop session. Explorer grants no access to external media folders. For linked originals, use **File → Open project** and specify the folders.
+After you set up the association, double-click a `.veltopack` to request a managed desktop session. Explorer grants no access to external media folders. For linked originals, choose **Open project** in **File** and specify the folders.
 
-From `target/use` or `target/debug`, open **Settings → Project packages → Windows file association (.veltopack)**. You can check the status even without an open package.
+Run Velto from `target/use` or `target/debug`. In **Settings**, open **Project packages** and find **Windows file association (.veltopack)**. You can check the status even without an open package.
 
 - **Check association** refreshes the status. Velto preserves existing Windows choices and conflicting entries. Review **Default apps** in Windows if another application opens the file.
-- **Remove association → Confirm removal** removes only matching entries owned by this installation and turns off automatic registration for the Windows account. The choice persists across launches, even with a different Velto settings file.
-- **Install association → Confirm installation** turns automatic registration back on after a successful install. If the engine or helper is missing, restore the deployment in `target/use`, check again and reinstall when offered.
+- Choose **Remove association** and then **Confirm removal**. Velto removes only matching entries that this installation owns and turns off automatic registration for the Windows account. The choice persists across launches, even with a different Velto settings file.
+- Choose **Install association** and then **Confirm installation**. A successful install turns automatic registration back on. If the engine or helper is missing, restore the deployment in `target/use`, check again and reinstall when offered.
 
 ## Recover unsaved work
 
-If saving fails because the package changed, was replaced or became inaccessible, keep both versions. Even a replacement with identical bytes can cause a conflict. While the session is available, try **File → Save a copy…** with a new name outside the workspace. Verify the new package before closing the original.
+If saving fails because the package changed, someone replaced it or Velto lost access, keep both versions. Even a replacement with identical bytes can cause a conflict. While the session is available, try **Save a copy…** in **File** with a new name outside the workspace. Verify the new package before closing the original.
 
 **If workspace recovery cannot be updated, keep the session open.** The latest edits may be missing from both the saved package and the recovery journal. A resource validation error can also block **Keep my draft**, **Save** and independent copies. Record the error and leave the workspace, resource manifests and blobs intact. A running window alone does not establish that the edits can be recovered.
 
 The write-ahead log (WAL) and periodic workspace snapshots support recovery of unsaved edits independently of undo history. Recovering a draft does not create a Git commit. Check what was recovered before saving.
 
-After an interruption, check **Settings → Sessions** first. Return to the running session if it still owns the workspace. Never move a live workspace. Reopen the outer `.veltopack` through the Manager. If Velto cannot safely inspect the old workspace, keep the directory intact and note the path in the error.
+After an interruption, check **Sessions** in **Settings** first. Return to the running session if it still owns the workspace. Never move a live workspace. Reopen the outer `.veltopack` through the Manager. If Velto cannot safely inspect the old workspace, keep the directory intact and note the path in the error.
 
 If a save stopped after installing a resource but before updating its references, Velto can open the saved package separately when it verifies every unreferenced addition. It leaves the earlier workspace intact. In a managed session, choose **Back up the workspace and open the saved version**. You cannot restore a partial installation as a draft. A direct session opens only the saved version and keeps the earlier workspace locked until you exit. Leave the workspace and nearby `.velto-install-….veltopack.workspace` and `.velto-stage-….veltopack.workspace` directories in their original locations. The receipts apply only there. If a file is unexplained or its receipt no longer matches, opening can still fail.
 
 An earlier shared workspace may contain other people's edits. Only the verified desktop with the `owner` role and project-wide `manage`, `edit` and `files` permissions can see and resolve the recovery prompt. Check the package path in the **Recover an earlier workspace?** dialog. A version 1 workspace identifies the package path but cannot prove which saved version the edits started from.
 
-- **Restore to my draft** loads the recoverable changes into an isolated personal draft. The workspace and saved package must have the same persistent project ID. This choice is unavailable if your draft already has uncommitted changes or the contents fail validation. Use **File → Save a copy…** with a new name or **Keep my draft**. Even after reopening, the isolated draft cannot be committed to the original package or submitted for review.
+- **Restore to my draft** loads the recoverable changes into an isolated personal draft. The workspace and saved package must have the same persistent project ID. This choice is unavailable if your draft already has uncommitted changes or the contents fail validation. Choose **Save a copy…** in **File** with a new name or use **Keep my draft**. Even after reopening, you cannot commit the isolated draft to the original package or submit it for review.
 - **Back up the workspace and open the saved version** continues with the saved package without importing the old edits. If restore is unavailable, you can still choose this option or cancel.
 - **Cancel** closes the window without sending a recovery request. The old workspace and package stay in place.
 

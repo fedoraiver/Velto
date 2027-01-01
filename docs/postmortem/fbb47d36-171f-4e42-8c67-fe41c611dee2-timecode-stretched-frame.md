@@ -12,7 +12,7 @@ The label frame inherited the full available height of a centered horizontal lay
 
 ## Checks and limits
 
-`transport_timecode_frame_keeps_its_size_and_stays_centered_as_the_strip_grows` and `narrow_theme_preview_keeps_the_timecode_on_one_line` passed. These assertions compare layout bounds, not GPU pixels.
+`transport_timecode_frame_keeps_its_size_and_stays_centered_as_the_strip_grows` and `narrow_theme_preview_keeps_the_timecode_on_one_line` passed. The tests compare layout bounds without examining GPU pixels.
 
 Source · [style.rs](../../ui/src/theme/style.rs) · `1947c21` · `8a9ed1c`
 

@@ -14,8 +14,8 @@
 | `ready-for-human` | 工作需要人工执行。 | 指明需要人完成的动作，例如在指定设备上试听。 |
 | `wontfix` | 维护者已确认不再跟进。 | 关闭前在开放 Issue 中记录原因。 |
 
-分诊后，每条 Issue 都有一个[类型标签](issue-tracker.zh.md)和上表中的一个状态标签。状态变化时，替换原状态，保留类型和其他标签。标签改名时，同步更新本表和仓库的 GitHub 标签。
+完成分诊后，每条 Issue 都有一个[类型标签](issue-tracker.zh.md)和上表中的一个状态标签。状态变化时，替换原状态，保留类型和其他标签。标签改名时，同步更新本表和仓库的 GitHub 标签。
 
 ## 标记待评审的工作
 
-PR 已有可评审的实现并覆盖 Issue 范围时，在 GitHub 的 **Development** 区域关联两者，并给两边加上 `ready-for-review`。这个附加标记与原分诊状态并存。启用[自动关闭](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/managing-auto-closing-issues)后，关联 PR 合入默认分支时会关闭 Issue。后续跟进前先核对实际状态。
+当实现覆盖 Issue 的范围且可以评审时，在 GitHub 的 **Development** 区域关联 PR 和 Issue。给两者都加上 `ready-for-review`。这个附加标记与原分诊状态并存。启用[自动关闭](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/managing-auto-closing-issues)后，关联 PR 合入默认分支时会关闭 Issue。后续跟进前先核对实际状态。

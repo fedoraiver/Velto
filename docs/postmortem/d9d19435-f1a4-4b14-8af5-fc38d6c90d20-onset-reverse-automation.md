@@ -4,11 +4,11 @@ English | [中文](d9d19435-f1a4-4b14-8af5-fc38d6c90d20-onset-reverse-automation
 
 ## Trigger and cause
 
-Take a one-second forward clip with a direction lane that reverses the whole clip. A source boundary at 0.25 seconds maps to 0.75 seconds in reverse. The [marker mapping](../../engine/src/session/media/transients.rs) uses the clip’s static direction and reports 0.25 seconds. The [playback map](../../engine/src/audio/media/process.rs) can switch direction over time. Without a warning, a precise seek target could imply alignment with the processed sound.
+Take a one-second forward clip with a direction lane that reverses the whole clip. A source boundary at 0.25 seconds maps to 0.75 seconds in reverse. The [marker mapping](../../engine/src/session/media/transients.rs) uses the clip's static direction and reports 0.25 seconds. The [playback map](../../engine/src/audio/media/process.rs) can switch direction over time. Without a warning, a precise seek target could imply alignment with the processed sound.
 
 ## Correction
 
-Detection still reads the prepared source in a single direction. The [page](../../protocol/src/media/transients.rs) sets `reverse_automation_ignored` when a curve targets this clip’s reverse parameter. The [review controls](../../ui/src/arrangement/transients/controls.rs) retain the warning alongside preview and accepted positions, including after a seek. Static reverse alone does not trigger it. Accepting positions keeps local markers without changing playback or splitting the clip.
+Detection still reads the prepared source in a single direction. The [page](../../protocol/src/media/transients.rs) sets `reverse_automation_ignored` when a curve targets this clip's reverse parameter. The [review controls](../../ui/src/arrangement/transients/controls.rs) retain the warning alongside preview and accepted positions, including after a seek. Static reverse alone does not trigger it. Accepting positions keeps local markers without changing playback or splitting the clip.
 
 ## Verification and limits
 

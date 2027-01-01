@@ -4,7 +4,7 @@ English | [中文](0a347fd9-cdc7-4438-ae8f-09279c4cda27-midi-reroute-release.zh.
 
 ## Symptoms and reproduction
 
-Hold a note on output A. Add output B to the input’s route while keeping A. If sending the release to A failed, the engine could still reopen the input with a route to the closed output.
+Hold a note on output A. Add output B to the input's route while keeping A. If sending the release to A failed, the engine could still reopen the input with a route to the closed output.
 
 ## Cause and fix
 

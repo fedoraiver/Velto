@@ -6,7 +6,7 @@ English | [中文](7735c8bd-e998-4f30-8df7-4ba3f02dc90a-score-modal-id.zh.md)
 
 Registering [Score in Studio](../../ui/src/main.rs) compiled the [exchange dialog](../../ui/src/score/exchange.rs) for the first time in the integration tree. The Windows debug build stopped at `Id::new(("score-exchange", self.kind))` with Rust error `E0277`. Formatting the previously unregistered source had passed without checking trait bounds.
 
-The tuple included `Kind`, which implemented `Hash` but lacked the `Debug` bound required by egui's `AsId` in this build. This was a compilation defect. The dialog design did not change.
+The tuple included `Kind`, which implemented `Hash` but lacked the `Debug` bound required by egui's `AsId` in this build. The fix required no change to the dialog design.
 
 ## Fix and verification
 

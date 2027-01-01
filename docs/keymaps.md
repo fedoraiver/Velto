@@ -2,9 +2,9 @@
 
 English | [中文](keymaps.zh.md)
 
-Choose one preset for the keyboard and mouse together or mix two presets. The engine saves the effective lists in `desktop.keys` and `desktop.mouse_bindings` for dispatch and hints. It keeps both selections, the library and each preset’s local edits in `desktop.keymaps`. Switching preserves [named layers](keyboard.md), extension preferences, project revision and undo history.
+Choose one preset for both inputs or a separate preset for each. The engine saves the effective bindings in `desktop.keys` and `desktop.mouse_bindings`. The desktop uses those bindings to dispatch commands and display hints. The engine stores both selections, the library and each preset's local edits in `desktop.keymaps`. Switching preserves [named layers](keyboard.md), extension preferences, project revision and undo history.
 
-Velto and all eight built-in presets bind `velto.close_last_floating_window` to a single `escape` by default. Rebinding or clearing the command preserves cancellation and performance safety. Only this action accepts bare Esc.
+Velto's default layout and all eight built-in presets bind `escape` to `velto.close_last_floating_window`. Only this action accepts Esc without modifiers. Even if you change or remove the binding, Esc can still cancel a sequence or reset a performance layer and release its notes.
 
 ## Choose and edit a desktop preset
 
@@ -20,11 +20,11 @@ In every factory mouse preset, double-clicking the loop band below the Arrangeme
 
 The ruler rows use `mouseTarget == arrangement_ruler`. To change the reset gesture without affecting ordinary ruler clicks, keep the loop band as the target. For older lists without a preset snapshot, Velto moves only a row that exactly matches the old factory binding and has no recorded override. Rebound, removed or explicitly cleared bindings stay as saved.
 
-To use the FL Studio layout with a personal mixer key, choose **FL Studio**. If the drum layer shares its mixer key, leave **Keep conflicting layer shortcuts** off to use the mixer. Turn it on to keep the layer binding in contention. Apply, enter **My Studio** and choose **Save as**. Keep **Full copy instead of differences** off for a linked preset. In the default layer, find `velto.toggle_mixer`, record a new key and remove any unwanted binding.
+To use the FL Studio layout with a personal mixer key, choose **FL Studio**. If the mixer and the Drums layer share a key, leave **Keep conflicting layer shortcuts** off to use the mixer. Turn it on to let the layer binding compete for the key. Apply, enter **My Studio** and choose **Save as**. Keep **Full copy instead of differences** off for a linked preset. In the default layer, find `velto.toggle_mixer`, record a new key and remove any unwanted binding.
 
 Unmodified preset rows can follow factory updates. Personal bindings, removals and explicitly empty lists survive restarts and upgrades. To recover a shortcut or click, select the active preset and expand **Restore keyboard bindings** or **Restore mouse bindings**. Hover over a row to check its ID and restore just that row. **Reset this preset** discards all personal edits for that input and returns to the selected preset's definition.
 
-Choose **New empty preset** to start from scratch. **Copy preset JSON** copies the definition and your changes. A linked copy needs its base. A full copy can travel on its own. Paste it into **Import preset**, choose **Preview import** and apply after review. An ID already in use gets a new ID for the imported copy. Unknown actions stay unavailable until registered and authorized. If another client changes settings before a save, reload the current values and reapply the edit.
+Choose **New empty preset** to start from scratch. **Copy preset JSON** copies the definition and your changes. A linked copy requires its base preset. You can import a full copy on its own. Paste it into **Import preset**, choose **Preview import** and apply after review. If the ID is already in use, Velto assigns the imported copy a new one. Unknown actions stay unavailable until registered and authorized. If another client changes settings before a save, reload the current values and reapply the edit.
 
 ## Saving a project
 
@@ -34,7 +34,7 @@ The [Velto keyboard](../assets/keyboard.json) and all eight DAW presets use thes
 - **Ctrl+Shift+S** (`velto.save_as`) opens **Save As…**. In FL Studio this shortcut works only outside Mixer. Choose a new destination, preview it and select **Save and open**. Velto creates an independent package with a new project ID and empty undo history, then opens and focuses its window. The original stays open with its pending edits. If opening or focusing fails after creation, check **Settings → Sessions** for the new project before trying again.
 - **File → Save a copy…** (`velto.copy`) creates an independent package with empty history and leaves you in the original. It has no factory shortcut. **Save as template** (`velto.save_template`) remains a separate action.
 
-Check the binding's `command` to see what a key does. A custom Ctrl+Shift+S bound to `velto.copy` still saves a copy. The factory **Save As** command is `velto.save_as`. Its binding ID is `velto.copy`, `fl_studio.copy`, `cubase.copy` or `live.copy` in Velto, FL Studio, Cubase and Live respectively. The other five use their preset ID followed by `.save_as`. To restore just **Save As** in the active Velto preset, use `{"action":"reset","scope":"keyboard","binding":"velto.copy"}` as the `change` in `set_keymap`.
+Check the binding's `command` to see what a key does. A custom Ctrl+Shift+S bound to `velto.copy` still saves a copy. The factory **Save As** command is `velto.save_as`. The binding IDs are `velto.copy` for Velto, `fl_studio.copy` for FL Studio, `cubase.copy` for Cubase and `live.copy` for Live. The other five use their preset ID followed by `.save_as`. To restore just **Save As** in the active Velto preset, use `{"action":"reset","scope":"keyboard","binding":"velto.copy"}` as the `change` in `set_keymap`.
 
 ## Zoom and pan
 
@@ -57,11 +57,11 @@ Wheel, drag and pinch gestures use the panel and control under the pointer. All 
 | `wheel` | `mouseTarget != content` | `view.zoom_control` | Zoom the axis of the hovered scrollbar |
 | `pinch` | — | `view.zoom_both` | Zoom both axes |
 
-Open **Settings → Keyboard & Mouse → Mouse → Zoom and pan gestures**. Use **Effective gestures** to check a panel. For example, add a Ctrl+wheel row for `view.zoom_y` with `panel == piano && mouseTarget == content` and higher priority to zoom pitches over the piano roll. Later rows win ties. **Clear gestures** saves an empty list. Switching presets leaves it empty. **Reset gestures** restores only this shared list.
+Open **Settings → Keyboard & Mouse → Mouse → Zoom and pan gestures**. Use **Effective gestures** to check a panel. To zoom the pitch axis in the piano roll with Ctrl+wheel, add a higher-priority row for `view.zoom_y`. Set `when` to `panel == piano && mouseTarget == content`. Later rows win ties. **Clear gestures** saves an empty list. Switching presets leaves it empty. **Reset gestures** restores only this shared list.
 
 ## Preview and import
 
-Use the CLI from the [guide](guide.md) to try the [Editing preset](../examples/keymaps/editing.json). It changes New Project to Ctrl+K then Ctrl+N and assigns Ctrl+K then Ctrl+P to the optional piano-roll action `user.pick`. Its `removed` list names the binding ID `velto.copy`, so the preset omits Ctrl+Shift+S for **Save As** and inherits Ctrl+S for **Save**. Review the first five lines’ output before saving the preset. Choose a new preset ID if you already have a preset with ID `editing`.
+Use the CLI from the [guide](guide.md) to try the [Editing preset](../examples/keymaps/editing.json). It changes New Project to Ctrl+K then Ctrl+N and assigns Ctrl+K then Ctrl+P to the optional piano-roll action `user.pick`. Its `removed` list names the binding ID `velto.copy`, so the preset omits Ctrl+Shift+S for **Save As** and inherits Ctrl+S for **Save**. Run the first five lines and check for conflicts and unavailable commands before saving. If you already use the ID `editing`, choose a new ID.
 
 ```powershell
 $preset = Get-Content -Raw .\examples\keymaps\editing.json | ConvertFrom-Json
@@ -76,7 +76,7 @@ $saved = ($save | & $velto set_keymap - | ConvertFrom-Json).result
   change = @{action = "switch"; id = "editing"}} | ConvertTo-Json | & $velto set_keymap -
 ```
 
-Import and switching never run commands, install code or grant permissions. Missing commands such as `user.pick` stay in the map. The response lists their binding IDs under `unavailable` for keys or `mouse_unavailable` for gestures. Installing a trusted action still requires [separate approval](automation.md).
+Velto never runs commands, installs code or grants permissions when you import or switch presets. Missing commands such as `user.pick` stay in the map. The response lists their binding IDs under `unavailable` for keys or `mouse_unavailable` for gestures. Installing a trusted action still requires [separate approval](automation.md).
 
 ## Read, compare and share
 
@@ -84,7 +84,7 @@ Use `get_keymaps` in the CLI or MCP. Omit `id` and `preset` to inspect both acti
 
 - `presets` lists built-in and local definitions. `active` and `active_mouse` identify the keyboard and mouse selections. Their ordered rows appear in `preview.keys` and `mouse_preview.keys`. Filter either list by `binding`, `command` or `key`. Try `{"command":"note.create_at_pointer"}`, `{"key":"double_left"}` or a full chord. Lookup normalizes modifier order and spelling.
 - In each preview, `sources` maps binding IDs to the defining preset, `user` for a personal edit or `retained` for a carried keyboard binding. `added`, `changed` and `removed` compare against the current list by ID.
-- Each `conflicts` list reports up to 512 pairs. A longer key sequence can delay a shorter one (`chord_prefix`). Physical and logical keys can coincide (`physical_logical`). A click and double-click on the same target compete for the first click if their button and modifiers match. Keyboard previews skip pairs whose conditions cannot both hold, including bindings that require different focused editors. If the conditions overlap or the checker cannot prove them disjoint, the pair stays in the preview (`conditional` for different conditions on the same key). When both rows qualify, higher priority wins (`priority`), then the later row (`last_row`). Disabled rows do not compete.
+- Each `conflicts` list reports up to 512 pairs. A longer key sequence can delay a shorter one (`chord_prefix`). Physical and logical keys can coincide (`physical_logical`). A click and double-click on the same target compete for the first click if their button and modifiers match. Keyboard previews skip pairs whose conditions cannot both hold, including bindings that require different focused editors. The preview keeps pairs whose conditions overlap or may overlap. `conditional` marks different conditions on the same key. When both rows qualify, higher priority wins (`priority`), then the later row (`last_row`). Disabled rows do not compete.
 - Copy `preset` to share the current combination or the named preset with its edits. A linked copy of a mixed setup inherits the keyboard preset and stores the complete mouse list. Use `flatten: true` to make both inputs independent of the base. Give a customized built-in a new ID before importing.
 
 ## Write local preferences
@@ -113,7 +113,7 @@ def run(ctx):
 
 The [shared Rust model](../protocol/src/keyboard/presets.rs) parses schema 1 for built-in, user and imported presets. Start with `{"schema":1,"id":"mine","name":"My map","version":1,"keys":[]}`. Optional `platform` and `reference` describe the source. Each [binding](keyboard.md) has a unique nonempty `id` and keeps `key`, `command`, `when`, `args`, `trigger`, `enabled`, `priority`, `physical` and optional Tap-Hold or presentation fields.
 
-For a derivative, set `base` to an ID and positive version, as in the example. A newer installed base is compatible. Missing or older bases and cycles fail validation. A matching ID in `keys` replaces the entire row in place. New IDs append. Use `removed` for inherited IDs to omit, `enabled: false` to retain an inactive row and `clear: true` to start without any inherited rows, even after upgrades. An empty override list alone inherits the base. Optional `order` records changed precedence by ID.
+To inherit from another preset, set `base` to its ID and a positive version number, as in the example. A newer installed base is compatible. Missing or older bases and cycles fail validation. A matching ID in `keys` replaces the entire row in place. Velto adds new IDs at the end. Use `removed` for inherited IDs to omit, `enabled: false` to retain an inactive row and `clear: true` to start without any inherited rows, even after upgrades. An empty override list alone inherits the base. Optional `order` records changed precedence by ID.
 
 The optional `mouse` array uses the same row format and its own IDs, `mouse_removed`, `mouse_clear` and `mouse_order`. Use press gestures such as `left`, `double_left`, `right` or `double_right` with optional modifiers and a `when` condition. A target-local command such as `note.create_at_pointer` takes no arguments. Physical keys and Tap-Hold apply only to keyboard rows.
 

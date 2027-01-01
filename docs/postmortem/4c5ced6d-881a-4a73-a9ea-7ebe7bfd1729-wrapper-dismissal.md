@@ -4,7 +4,7 @@ English | [中文](4c5ced6d-881a-4a73-a9ea-7ebe7bfd1729-wrapper-dismissal.zh.md)
 
 ## Symptoms and reproduction
 
-Close a Wrapper tab while the command queue is full or the plug-in state save fails. Alternatively, dismiss the Wrapper through the workspace and let the worker refuse to detach its editor. The tab disappeared even though the native editor could still be open and hidden. The user lost the control needed to retry.
+Close a Wrapper tab while the command queue is full or the plug-in state save fails. Or dismiss the Wrapper through the workspace and let the worker refuse to detach its editor. The tab disappeared even though the native editor could still be open and hidden. The user lost the control needed to retry.
 
 ## Cause and fix
 

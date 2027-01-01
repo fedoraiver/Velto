@@ -4,7 +4,7 @@
 
 ## 症状与根因
 
-相对输出沿用了内部源码路径。新文件不在已核验清单内，即使与工程无关，也会触发回存和清理保护。
+相对输出路径以内部源码所在的目录为基准。即使新文件与工程无关，只要它不在已核验的工程包清单内，就会阻止保存和清理。
 
 ## 修正
 
@@ -12,4 +12,4 @@
 
 ## 回归与边界
 
-`new_project_creates_a_velto_file_beside_the_package_with_explicit_grants` 检查请求，`package_session_guards_private_files_and_reopens_without_external_media` 检查写入边界。未进行真实导出渲染。
+原先的测试是 `new_project_creates_a_velto_file_beside_the_package_with_explicit_grants`。从 `61fde755` 起，新建工程只允许使用工程包，[file_new_creates_only_packages_beside_the_current_package](../../ui/src/workbench/project_open.rs) 检查目标路径和明确授予的媒体访问权限。`package_session_guards_private_files_and_reopens_without_external_media` 检查写入边界。未进行真实导出渲染。

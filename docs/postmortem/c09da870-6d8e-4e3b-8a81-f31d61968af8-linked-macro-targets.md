@@ -4,7 +4,7 @@ English | [中文](c09da870-6d8e-4e3b-8a81-f31d61968af8-linked-macro-targets.zh.
 
 ## Trigger and cause
 
-Start two gain-linked tracks at −12 and 0 dB. Bind both to the same range and request −18 dB. The first move produces −18 and −6 dB. Moving the second track to −18 dB then leaves the first at −30 dB. Both moves are legal [relative adjustments](../../engine/src/edit/track_groups/mix.rs), but one macro position promises both mapped values simultaneously. Testing only the individual ranges misses the discrepancy.
+Start two gain-linked tracks at −12 and 0 dB. Bind both to the same range and request −18 dB. The first move produces −18 and −6 dB. Moving the second track to −18 dB then leaves the first at −30 dB. Both moves are legal [relative adjustments](../../engine/src/edit/track_groups/mix.rs), but one macro position must set both mapped values simultaneously. Testing only the individual ranges misses the discrepancy.
 
 ## Fix
 

@@ -4,7 +4,7 @@ English | [中文](cafbb9c9-0358-4668-acff-ea350dad8942-track-group-permissions.
 
 ## Trigger and cause
 
-A contributor can edit track A and mute it. With mute linked to B, the same request can clear B’s solo. Even a contributor allowed to edit both tracks needs project-wide access for that change. Checking only A misses B. Checking only B’s effective solo misses a source row of `solo true` masked by `mute true` when unmuting rewrites both rows.
+A contributor can edit track A and mute it. With mute linked to B, the same request can clear B's solo. Even a contributor allowed to edit both tracks needs project-wide access for that change. Checking only A misses B. Checking only B's effective solo misses a source row of `solo true` masked by `mute true` when unmuting rewrites both rows.
 
 ## Fix
 

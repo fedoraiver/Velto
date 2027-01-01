@@ -2,13 +2,13 @@
 
 [English](fl-external-fx.md) | 中文
 
-**FL Studio VSTi Multi 无法直接用作音频插入效果器。**通过两条本机连接，将一路立体声送进独立运行的 FL Studio 再传回来，原理上可行，值得作为可选的外部效果继续研究。Velto 目前没有内置的 FL 回送管理功能。本评估仅查阅了文档和源代码。插件兼容性、隔离效果、时序、实际声音和导出均未验证。
+**FL Studio VSTi Multi 无法在 Velto 中直接用作音频插入效果器。**通过两条本机连接，或许可以将一路立体声送进独立运行的 FL Studio 再传回 Velto。本方案将这种回送作为可选的外部效果。Velto 目前没有内置的 FL 回送管理功能。本评估仅依据文档和源代码。插件兼容性、隔离效果、时序、实际声音和导出均未验证。
 
 ## 音频能从哪里进入
 
 根据 [Image-Line 插件手册](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/flstudio_vst_plugin.htm)，宿主可以发送 MIDI 控制消息、同步播放状态和速度，FL Studio 则向宿主提供最多 16 路立体声输出。Multi 没有文档所列的通用宿主音频输入。官方接口不支持通过这些输出端口把 Velto 片段、乐器输出或总线信号送进 FL 效果器。[混音器的外部输入](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/mixer_iorouting.htm)来自音频设备。分配混音器输出不会增加输入。
 
-[Velto 的 Windows x64 宿主](plugin-host.zh.md)可以直接加载兼容的 VST2 DLL。[Multi 配置](fl-studio.zh.md)要求使用没有音频输入的 MIDI 乐器。VST2 设备可提供音频输入，包括侧链。接线要求目标实例实际提供相应的输入引脚。Velto 的[共享乐器声部](../engine/src/edit/parts.rs)将 MIDI 轨道与乐器输出关联起来。声部上记录的混音器插入轨编号也不提供这条通路。
+[Velto 的 Windows x64 宿主](plugin-host.zh.md)可以直接加载兼容的 VST2 DLL。[Multi 配置](fl-studio.zh.md)要求使用没有音频输入的 MIDI 乐器。其他 VST2 设备可能提供音频输入，包括侧链。接线要求目标实例实际提供相应的输入引脚。Velto 的[共享乐器声部](../engine/src/edit/parts.rs)将 MIDI 轨道与乐器输出关联起来。为声部填写混音器插入轨编号不会创建音频输入。
 
 ## 立体声插入效果候选方案
 
@@ -16,9 +16,9 @@
 
 | 阶段 | 建议的信号路径 |
 | --- | --- |
-| Velto 插入点之前 | 音源 → 前置 Velto 效果器 → Connector 经 A 发送（SEND）。同一实例经 B 接收。 |
-| 独立运行的 FL Studio | 专用混音器轨道 → Connector 经 A 接收（RCV）→ 按插槽顺序排列的 FL 原生效果器 → Connector 经 B 发送（SEND）。断开其他输入、发送和通往主轨的路由。 |
-| Velto 插入点之后 | Connector 经 B 接收（RCV）→ 后置 Velto 效果器 → 推子 → 混音。关闭 `Thru` 直通，只监听一次返回信号。 |
+| Velto 插入点之前 | 将音源信号经过前置 Velto 效果器送到 Connector，由它在 A 上发送（SEND）。同一实例在 B 上接收。 |
+| 独立运行的 FL Studio | 在专用混音器轨道上，先用 Connector 在 A 上接收（RCV），再按插槽顺序通过 FL 原生效果器，最后用 Connector 在 B 上发送（SEND）。断开其他输入、发送和通往主轨的路由。 |
+| Velto 插入点之后 | 将 Connector 在 B 上接收（RCV）的信号依次送入后置 Velto 效果器、推子和混音。关闭 `Thru` 直通，只监听一次返回信号。 |
 
 FL 从上到下处理[效果器插槽](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/mixer_plugin.htm)。发送端在轨道推子之前取出处理结果。没有常规输入且未连接主轨时，FL 能否持续处理这条独立的效果链仍需验证。若要并联混响，在 Velto 中保留一条干声通路，把外部效果插在独立的返回轨上，并将混响设为全湿。禁止把返回轨再送回 A。
 

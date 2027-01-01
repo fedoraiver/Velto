@@ -4,7 +4,7 @@ English | [中文](fc6c38a2-de85-4b02-b158-8989434a8a2d-roll-delete-target.zh.md
 
 ## Symptoms and reproduction
 
-The FL workflow added a mouse requirement to the keyboard presets. Reproduce with one note selected and a different occurrence under the pointer. Also try a right click on empty space.
+The FL Studio workflow added a mouse requirement to the keyboard presets. Reproduce with one note selected and a different occurrence under the pointer. Also try a right click on empty space.
 
 ## Cause and fix
 

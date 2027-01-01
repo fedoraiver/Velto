@@ -8,7 +8,7 @@ A driver can enqueue a note during input open. The owner can then disconnect, lo
 
 ## Fix
 
-[The port manager](../../engine/src/session/midi_ports/mod.rs) reserves the stream number and binds the direct caller before opening the input. A failed open removes that binding. [The private buffer](../../engine/src/session/retrospective.rs) checks the actual port and stream, connection, source and verified desktop identity. Revocation or loss drops the binding. Reinstating a grant does not attach old data to a new owner. Clear, disable and project changes fence out packets that arrived before the reset.
+[The port manager](../../engine/src/session/midi_ports/mod.rs) reserves the stream number and binds the direct caller before opening the input. A failed open removes that binding. [The private buffer](../../engine/src/session/retrospective.rs) checks the actual port and stream, connection, source and verified desktop identity. Revocation or loss drops the binding. Reinstating a grant does not attach old data to a new owner. Clear, disable and project changes exclude packets that arrived before the reset.
 
 ## Checks and limits
 

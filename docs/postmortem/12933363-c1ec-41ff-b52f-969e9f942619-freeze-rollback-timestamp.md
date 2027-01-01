@@ -18,7 +18,7 @@ In `72cea8a`, `save_freeze` passes the handle returned by `persist_noclobber` an
 
 [package_freeze_rolls_back_text_and_index_on_late_save_conflict](../../engine/src/exports/freeze_tests.rs) simulates a competing package write with and without an existing resource index. It checks that the other writer's bytes survive and the session recovers its previous text, index stamp, revision and history.
 
-Static inspection confirmed that rollback uses the post-rename identity. The tests do not force timestamp tunneling. A repeat run on Windows remains unverified here.
+Static inspection confirmed that rollback uses the post-rename identity. The tests do not force timestamp tunneling. This review did not confirm a repeat run on Windows.
 
 Related cases · [A frozen track has no prepared media](68547ab5-bba6-458e-9665-5e123cfa0d9c-unprepared-track-freeze.md) · [Windows refuses to replace the open package](7d5bb5fb-a2ff-4fa4-9160-ab62d93427c5-package-replacement-handle.md)
 

@@ -8,7 +8,7 @@ The package stored an initial link restoration failure together with other error
 
 ## Correction
 
-[Package snapshots](../../engine/src/session/managed.rs) combine an independent link diagnostic with other errors. After a batch link repair, its undo or redo, or a local checkout change, [the diagnostic check](../../engine/src/session/media/relink/publication.rs) validates the manifest, transient links and authorized paths. It never creates skipped links or reads unselected file contents.
+[Package snapshots](../../engine/src/session/managed.rs) combine an independent link diagnostic with other errors. [The diagnostic check](../../engine/src/session/media/relink/publication.rs) validates the manifest, transient links and authorized paths after a batch link repair or a local checkout change. Undoing or redoing a repair also runs the check. It never creates skipped links or reads unselected file contents.
 
 ## Verification and limits
 

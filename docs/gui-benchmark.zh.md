@@ -15,7 +15,7 @@ python .\tools\gui_benchmark.py --conditions "Other builds active" --baseline .\
 python -m unittest discover -s tools -p test_gui_benchmark.py
 ```
 
-脚本使用 Cargo 的 test 配置和 `--offline --locked -j 1`，只构建 `velto-ui` 包中 `velto-gui` 目标的测试程序。中间产物和最终产物都放在当前工作树的 `target/gui-benchmark/` 下。首次构建可能需要几分钟。脚本从本次 Cargo 调用返回的结果中选择可执行文件，逐一核对这些默认跳过的测试的完整名称。相对路径以调用者的工作目录为准。单独验收时默认写入 `target/gui-acceptance.json`，完整实验默认写入 `target/gui-benchmark.json`。基线和输出请使用不同的路径。
+脚本使用 Cargo 的 test 配置和 `--offline --locked -j 1`，只构建 `velto-ui` 包中 `velto-gui` 目标的测试程序。中间产物和最终产物都放在当前工作树的 `target/gui-benchmark/` 下。首次构建可能需要几分钟。脚本从本次 Cargo 调用返回的结果中选择可执行文件，按完整名称逐一运行这些默认跳过的测试。相对路径以调用者的工作目录为准。单独验收时默认写入 `target/gui-acceptance.json`，完整实验默认写入 `target/gui-benchmark.json`。基线和输出请使用不同的路径。
 
 ## 检查模拟帧
 
@@ -53,7 +53,7 @@ python .\tools\gui_benchmark.py --check-only --pixels --output .\target\studio.j
 
 ## 对比报告
 
-报告沿用[非音频性能基准](performance.zh.md)的规则。各用例的 `batch_ns` 每个样本记录一帧的耗时。表格以毫秒为单位，分别显示各阶段的中位数和按最近秩法计算的 p95。`resources` 按手势记录各项指标的最小值和最大值，包括形状数、裁剪后图元数、顶点数、索引数、网格字节数、托管纹理数量和字节数，以及每帧更新的纹理 ID 数。这些计数来自 egui，不含进程内存和 GPU 分配量。
+报告沿用[非音频性能基准](performance.zh.md)的规则。各用例的 `batch_ns` 每个样本记录一帧的耗时。表格以毫秒为单位，分别显示各阶段的中位数和按最近秩法计算的第 95 百分位数（p95）。`resources` 按手势记录各项指标的最小值和最大值，包括形状数、裁剪后图元数、顶点数、索引数、网格字节数、托管纹理数量和字节数，以及每帧更新的纹理 ID 数。这些计数来自 egui，不含进程内存和 GPU 分配量。
 
 对比时请保持模式、测试程序、测试构建配置、输入规模、预热次数和采样次数一致。测量方法或用例集合不兼容时会停止对比。环境不同时会给出警告。查看 `comparison.changed_snapshots` 可定位发生变化的字段，`peak_delta` 给出资源峰值之差，`cases` 给出耗时变化百分比。耗时差为正表示用时增加。解读变化时请考虑有意调整主题等因素。请在相近负载下重复测量后再判断性能变化。
 

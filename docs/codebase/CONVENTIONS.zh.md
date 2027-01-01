@@ -19,7 +19,7 @@
 
 | 改动 | 从哪里开始 | 还要检查什么 |
 | --- | --- | --- |
-| 工程语法或新的音型属性 | [format.rs](../../engine/src/format.rs) | 检查诊断行号、前向引用、重复和展开后的限制。更新两种语言的用户手册。核对 [Sketch 出厂工程包](../../assets/templates/Sketch.veltopack)内的原文，涉及该规则时同步更新出厂包。保留用户的可编辑副本。 |
+| 工程语法或新的音型属性 | [format.rs](../../engine/src/format.rs) | 检查诊断行号、前向引用、重复和展开后的限制。更新两种语言的用户手册。检查 [Sketch 出厂工程包](../../assets/templates/Sketch.veltopack)内的原文，如果示例涉及这条规则，请同步更新出厂包。不要改动用户的可编辑副本。 |
 | 工程路径与新建操作 | [Manager](../../manager/src/manager.rs)、[工作副本](../../engine/src/package_workspace.rs) | 所有外部入口只接受 `.veltopack`。测试能否拒绝裸原文文件、私有工作目录内的路径、目录以及覆盖已有文件的新建请求。 |
 | 局部文本编辑 | [edit.rs](../../engine/src/edit.rs) | 保留注释、无关轨道和换行符。修改后的整份文本仍要通过解析器。 |
 | 新的本机偏好 | [settings.rs](../../engine/src/settings.rs) | 保留未知 JSON 字段，拒绝基于过期内容的写入。检查加载、外部修改和[设置窗口](../../ui/src/preferences.rs)。保持工程撤销历史独立。 |

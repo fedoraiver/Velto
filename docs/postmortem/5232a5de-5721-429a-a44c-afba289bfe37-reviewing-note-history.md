@@ -12,4 +12,4 @@ The [resource pool](../../engine/src/resource_pool/draft.rs) checks for pattern 
 
 ## Verification and limits
 
-`a_contributor_can_submit_a_note_without_sharing_private_resource_history` failed before the fix and passed after it. It checks the shared note before approval and unpacks the published result. `approving_a_snapshot_preserves_edits_made_after_submission` also passed. Neither test loaded plugins.
+`a_contributor_can_submit_a_note_without_sharing_private_resource_history` failed before the fix and passed after it. It checks the shared note before approval and unpacks the published result. `approving_a_snapshot_preserves_edits_made_after_submission` also passed. Neither test loaded plug-ins.

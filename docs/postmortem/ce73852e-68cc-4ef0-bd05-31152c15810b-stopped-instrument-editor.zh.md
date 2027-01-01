@@ -10,9 +10,9 @@
 
 ## 唤醒现有路由
 
-[工作进程的鼠标观察器](../../engine/src/plugins/host/worker/mouse.rs) 只观察自己的界面线程。两种窗口模式都保留[经核验的原生窗口](../../engine/src/plugins/host/worker/placement.rs)及其子窗口。在乐器任一可见控件上按下鼠标左键都可以请求处理。仅打开、聚焦或悬停不会触发请求。私有 IPC 第 13 版按工作进程代次传递[合并后的活动标记](../../engine/src/plugins/host/worker/pointer.rs)，不传递坐标、窗口句柄或虚构的 MIDI 事件。
+[工作进程的鼠标观察器](../../engine/src/plugins/host/worker/mouse.rs) 只观察自己的界面线程。两种窗口模式都保留[经核验的原生窗口](../../engine/src/plugins/host/worker/placement.rs)及其子窗口。在乐器任一可见控件上按下鼠标左键都可以请求处理。仅打开、聚焦或悬停不会触发请求。私有 IPC 从第 13 版开始按工作进程代次传递[合并后的活动标记](../../engine/src/plugins/host/worker/pointer.rs)，不传递坐标、窗口句柄或虚构的 MIDI 事件。
 
-[宿主](../../engine/src/plugins/host/mod.rs) 要求乐器界面已经获批并打开，且插件链健康、仍与当前工程匹配。[会话](../../engine/src/session/plugin_editor.rs) 检查播放状态和设备使用资格。只有新按下操作才能申请输出。按住鼠标且编辑器保持鼠标捕获时，每 250 毫秒最多续期一次，最多持续 30 秒。失去捕获或关闭界面会停止续期。采样率不匹配时准备失败，乐器仍保留运行状态。
+[宿主](../../engine/src/plugins/host/mod.rs)要求乐器界面已经获批并打开，且插件链健康、仍与当前工程匹配。[会话](../../engine/src/session/plugin_editor.rs)检查播放状态和设备使用资格。只有新的鼠标按下事件才能申请输出。按住鼠标且编辑器保持鼠标捕获时，每 250 毫秒最多续期一次，最多持续 30 秒。失去捕获或关闭界面会停止续期。采样率不匹配时准备失败，乐器仍保留运行状态。
 
 [回调的处理帧数](../../engine/src/audio/drain.rs) 包括路径延迟，再加上两秒与宿主已有尾音时限中的较长者。后续请求可以延长处理时间，时长不会逐次累加。空闲输出释放前，回调须在当前计划中确认请求。[停播时钟](../../engine/src/audio/graph/hosted.rs) 保持工程时间不动。[处理图](../../engine/src/audio/graph/schedule.rs) 沿用已启用的主输出和辅助输出路由、静音、独奏和主输出处理。另见[实时音符结束前前台输出就已关闭](47e980c7-58cb-446f-9425-ca4afacd4aa0-foreground-output-tail.zh.md)。
 

@@ -6,12 +6,12 @@ A project macro sets several base values in one edit. For example, a single slid
 
 ## Set up a control in Inspector
 
-1. Select the keys track. In **Inspector → Parameter macros**, choose **Add macro**. Enter **Space** and choose **Rename**. A new control starts at 0%.
-2. Choose **Bind track parameter → Gain**. Set **Minimum** to −24 and **Maximum** to 0. Select the pad track, keep the same macro selected, bind **Pan** and enable **Reverse**. Leave pan at its full range of −1 to 1.
+1. Select the keys track. In **Inspector**, open **Parameter macros** and choose **Add macro**. Enter **Space** and choose **Rename**. A new control starts at 0%.
+2. Choose **Bind track parameter**, then **Gain**. Set **Minimum** to −24 and **Maximum** to 0. Select the pad track, keep the same macro selected, bind **Pan** and enable **Reverse**. Leave pan at its full range of −1 to 1.
 3. Drag the slider to 75%. The target rows preview −6 dB and −0.5. Release to send one edit. Losing focus during the drag cancels it. Use **Apply to targets** to reapply the current position after changing a range or editing a target separately.
 4. Use **Undo** once to restore the previous position and all values changed by that edit. **Unbind** removes one mapping. **Delete macro** removes the control and all its mappings. Neither operation resets a target.
 
-To add an eligible plug-in field, open **Inspector → Plug-in devices → Parameters** and choose **Macro → Bind · Space** beside the field. Keep the parameter list open to edit its range. If the field becomes unavailable, the macro retains the saved reference. Unbind it before removing the referenced instance or changing to a different mapping.
+To add an eligible plug-in field, open **Plug-in devices** in **Inspector** and select **Parameters**. Beside the field, choose **Macro**, then **Bind · Space**. Keep the parameter list open to edit its range. If the field becomes unavailable, the macro retains the saved reference. Unbind it before removing the referenced instance or changing to a different mapping.
 
 ## Mapping and write rules
 
@@ -23,7 +23,7 @@ To add an eligible plug-in field, open **Inspector → Plug-in devices → Param
 
 ## Project text and API
 
-These top-level lines assume tracks named by the IDs `keys` and `pad`. The stored position is a number from 0 to 1. The lines can precede their targets. Loading them does not apply the mapping.
+This example uses tracks with IDs `keys` and `pad`. Place these lines at the top level of the project. The stored position is a number from 0 to 1. The lines can precede their targets. Loading them does not apply the mapping.
 
 ```text
 parameter_macro space 0.75 "Space"

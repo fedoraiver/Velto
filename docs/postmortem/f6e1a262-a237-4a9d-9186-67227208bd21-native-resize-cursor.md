@@ -8,7 +8,7 @@ Hover over a channel gain handle, then drag past its bounds. Repeat at the split
 
 ## Cause and fix
 
-The controls requested native resize icons, which the cursor finalizer deliberately preserves. Register a semantic request for the active axis before finalization. Give vertical movement the velocity glyph and horizontal adjustment the stretch glyph. Track the edit lifetime as well as pointer capture so cancellation cannot leak a drag cursor. Leave text entry, IME, the native frame and the opt-out path alone.
+The controls requested native resize icons, which the cursor finalizer deliberately preserves. Register a semantic request for the active axis before finalization. Give vertical movement the velocity glyph and horizontal adjustment the stretch glyph. Track the edit as well as pointer capture so cancellation clears the drag cursor. Leave text entry, IME, the native frame and the opt-out path alone.
 
 The vertical split in [layout.rs](../../ui/src/layout.rs) still requested a Windows horizontal resize cursor. Its old test even required a missing themed image. Route this split through the same stretch request as other width adjustments. Keep the pointer during capture and release it on cancellation or focus loss.
 

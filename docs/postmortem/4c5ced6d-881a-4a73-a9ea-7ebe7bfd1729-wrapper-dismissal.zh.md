@@ -17,7 +17,7 @@
 
 ## 校验与边界
 
-静态核对[Wrapper 模拟用例](../../ui/src/wrapper/tests.rs)确认两条路径都有独立的结果断言。
+静态核对 [Wrapper 模拟用例](../../ui/src/wrapper/tests.rs)确认两条路径都有独立的结果断言。
 
 - `close_survives_queue_conflict_and_save_errors_until_the_matching_commit` 和 `deferred_close_waits_for_the_original_generation_to_close` 检查保存失败、过期回复和最终关闭。
 - `workspace_detach_waits_for_the_worker_and_recovers_on_failure` 和 `stale_detach_poll_and_revision_change_cannot_forget_the_editor` 检查重试、轮询顺序和修订号变化。

@@ -8,7 +8,7 @@ Add two devices in succession before the first worker is ready. A blanket revisi
 
 ## Cause and fix
 
-Only a matching local placement reply for the immediate next revision can advance earlier intents. Drop old read tickets and revalidate file, project and complete device identity in the next snapshot. Keep undo, deletion, disconnect and project changes as cancellation boundaries.
+Only a matching local placement reply for the next revision can carry earlier launch requests forward. Drop old read tickets and revalidate file, project and complete device identity in the next snapshot. Keep undo, deletion, disconnect and project changes as cancellation boundaries.
 
 ## Checks and limits
 

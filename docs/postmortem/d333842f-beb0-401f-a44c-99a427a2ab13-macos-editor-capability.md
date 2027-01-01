@@ -10,7 +10,7 @@ English | [中文](d333842f-beb0-401f-a44c-99a427a2ab13-macos-editor-capability.
 
 ## Cause and fix
 
-Preflight establishes architecture and entry points. It cannot distinguish two implementations of the same editor export. Keep [the VST3 gate](../../engine/src/plugins/host/mod.rs) closed until the worker can establish this capability and obtain separate consent. The [capability report](../../engine/src/automation/mod.rs) names only the implemented Cocoa formats. The [IPC receiver](../../engine/src/plugins/host/ipc.rs) rejects VST3 view claims and checks approved opens, dimensions and keyboard ownership for the other formats. The private protocol stays at version 21 and the VST3 ABI at 8.
+Preflight establishes architecture and entry points. It cannot distinguish two implementations of the same editor export. Keep [the VST3 gate](../../engine/src/plugins/host/mod.rs) closed until the worker can establish this capability and obtain separate consent. The [capability report](../../engine/src/automation/mod.rs) names only the implemented Cocoa formats. The [IPC receiver](../../engine/src/plugins/host/ipc.rs) rejects VST3 view claims and checks approved opens, dimensions and keyboard ownership for the other formats. That fix kept private protocol version 21 and VST3 ABI 8. The [later note layout change](2e217b91-7944-4692-ad78-c560963d9055-note-layout-version.md) requires protocol version 22 and ABI 9.
 
 ## Verification and remaining work
 

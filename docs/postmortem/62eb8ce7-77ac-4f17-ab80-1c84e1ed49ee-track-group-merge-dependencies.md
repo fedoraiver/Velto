@@ -4,7 +4,7 @@ English | [中文](62eb8ce7-77ac-4f17-ab80-1c84e1ed49ee-track-group-merge-depend
 
 ## Trigger and cause
 
-Preview enabling solo on A, mute its linked peer B separately, then confirm the preview. Replaying the request would clear a mute the preview never saw. A similar problem occurs when a peer’s starting gain or pan changes before a relative move. The ordinary merge comparison could skip those rows on unnamed tracks. The managed comparison followed explicit targets and missed the peer’s controls.
+Preview enabling solo on A, mute its linked peer B separately, then confirm the preview. Replaying the request would clear a mute the preview never saw. A similar problem occurs when a peer's starting gain or pan changes before a relative move. The ordinary merge comparison could skip those rows on unnamed tracks. The managed comparison followed explicit targets and missed the peer's controls.
 
 ## Fix
 

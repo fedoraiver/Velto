@@ -18,11 +18,11 @@ Only approve trusted code. A worker runs with your macOS account privileges. A s
 
 ## Source, saved state and playback
 
-The [source handoff](../engine/src/audio/media/ara/macos.rs) opens a separate read-only descriptor and removes the temporary name before writing data. The parent grants one child one handoff. The child checks its process ID, descriptor, file identity, layout and index before accepting the source. Each read checks the requested blocks. Preparing, running and retiring workers share a limit of 8 GiB and 256 snapshot files.
+The [source handoff](../engine/src/audio/media/ara/macos.rs) opens a separate read-only descriptor and removes the temporary name before writing data. The parent lets one child accept the source once. The child checks its process ID, descriptor, file identity, layout and index before accepting the source. It checks the requested blocks on each read. The limits of 8 GiB and 256 snapshot files apply across all workers, including those starting up or shutting down.
 
 **Save ARA edits** stores one immutable [document](../engine/src/session/ara/document.rs) of up to 64 MiB. The `VELTARA1` envelope keeps the ARA archive and the VST3 component and controller streams distinct. Restore checks the source and companion identities, lengths and digests. The bridge binds the document before applying the companion state. A copied placement can use a new modification ID with the same saved source.
 
-An enabled clip with no approved worker is unavailable in preview. Velto omits its dry signal. [Offline export](../engine/src/audio/ara/offline.rs) requires a saved document for an audible ARA clip and allows one such clip per output. Each attempt, including a retry, checks the stem, frame range and frozen inputs and asks for a fresh execution approval. The offline worker accepts no editor or save requests.
+Without an approved worker, Velto cannot preview an enabled ARA clip and omits its dry signal. [Offline export](../engine/src/audio/ara/offline.rs) requires a saved document for an audible ARA clip and allows one such clip per output. On every attempt, including retries, Velto checks the stem, frame range and frozen inputs and asks you to approve execution again. The offline worker accepts no editor or save requests.
 
 ## Verification limits
 

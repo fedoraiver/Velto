@@ -2,14 +2,14 @@
   en: 2234ea151a84d280
   zh: a6ba7da5e00e1ea9
 /how-the-engine-runs-a-project/which-state-belongs-where:
-  en: 5477bed7a01b90f4
+  en: 598fa6e8b52879d2
   zh: 4cfa6e3ef53b83ca
 /how-the-engine-runs-a-project/follow-a-mute-click-from-the-ui-to-disk:
-  en: a2e6ea65d2f79817
-  zh: d9579c7ed02f08c2
+  en: b3a7c43c535575e7
+  zh: b0a7c75ca0c4db01
 /how-the-engine-runs-a-project/workspace-history-and-saved-versions:
-  en: b5321b5f2a824b48
-  zh: 87ca5b2fcf8299ef
+  en: c4b935550227a71c
+  zh: 590ca11b33fb9fa5
 /how-the-engine-runs-a-project/editing-and-opening-another-package:
   en: 32147d058c6c51b4
   zh: 09fc3664564d4080
@@ -17,23 +17,23 @@
   en: c7f9882cb9c467b1
   zh: 0df5b59ce8dd0e34
 /how-the-engine-runs-a-project/what-an-external-save-changes:
-  en: ebdefd1410a56300
-  zh: 72bfbf8341afa49e
+  en: 5356f6cce9a5c33d
+  zh: 6459163790aade0a
 /how-the-engine-runs-a-project/from-patterns-to-audio-frames:
   en: e934bb76d9a87098
   zh: 283346e0e4c9723a
 /how-the-engine-runs-a-project/from-media-references-to-channel-inputs:
-  en: 427b823632908078
-  zh: 2f9bb87a912afcc1
+  en: 6a276650d608ea35
+  zh: 8001f2ebeafe00c3
 /how-the-engine-runs-a-project/curves-and-midi:
-  en: bf6013f73b84eafe
-  zh: dce898a4fdd373da
+  en: a3aead27fed077a7
+  zh: c4cee39bd99b5e02
 /how-the-engine-runs-a-project/how-the-audio-graph-runs:
-  en: 9fa03ffe0de3b910
-  zh: c27cee5d20d41c2c
+  en: ba1c3bbef3e8ca58
+  zh: 2ebd7987ce98ab28
 /how-the-engine-runs-a-project/plug-in-processes-project-history-and-rendered-copies:
-  en: e01edade509113cb
-  zh: e562fea8e1855fef
+  en: 0eb613efff5fd383
+  zh: 3615b62dd69e0cbf
 /how-the-engine-runs-a-project/where-to-verify-these-behaviors:
   en: 018db851247684c1
   zh: ba78dcb8daf9eafa

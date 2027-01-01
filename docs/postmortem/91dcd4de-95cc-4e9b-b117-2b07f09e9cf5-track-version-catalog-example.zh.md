@@ -12,4 +12,4 @@
 
 ## 验证
 
-在 macOS 上重新编译引擎后，`api::tests::every_schema_dispatches` 成功反序列化目录中的示例，`api::tests::catalog_describes_network_edits_and_requires_explicit_tag_deletion` 也通过了。这两项测试检查命令结构并反序列化请求。[轨道版本会话测试](../../engine/src/session/track_versions/tests.rs)另用临时工程验证了创建、历史操作和重新打开。Windows 和真实客户端仍待验证。
+最初在 macOS 上重新编译引擎后，`api::tests::every_schema_dispatches` 成功反序列化目录中的示例，`api::tests::catalog_describes_network_edits_and_requires_explicit_tag_deletion` 也通过了。这两项测试检查命令结构并反序列化请求。[轨道版本会话测试](../../engine/src/session/track_versions/tests.rs)另用临时工程验证了创建、历史操作和重新打开。在 `55451fdd` 上，这两项目录测试和 `session::track_versions::tests` 中五项选定的会话测试均在 Windows x64 和 macOS arm64 上通过。该轮没有运行内嵌素材准备测试。真实客户端仍待验证。

@@ -4,15 +4,15 @@ English | [中文](modulation-vca.zh.md)
 
 ## Connect a modulator
 
-Open **Mixer → Modulation** (**Mod** in a narrow panel). Add **+ LFO** for repeating motion or **+ Envelope follower** to follow a track. Choose the detector track and its pre- or post-fader tap. Drag from the source outlet to a track's gain or pan input, or to a compatible input on another modulator. Select a cable to set depth, invert polarity, bypass it or disconnect it. Removing a node also removes its cables.
+In **Mixer**, open **Modulation**. In a narrow panel, look for **Mod**. Add **+ LFO** for repeating motion or **+ Envelope follower** to follow a track. Choose the detector track and its pre- or post-fader tap. Drag from the source outlet to a track's gain or pan input, or to a compatible input on another modulator. Select a cable to set depth, invert polarity, bypass it or disconnect it. Removing a node also removes its cables.
 
-An LFO supports sine, triangle, saw and square waves, 0.01–40 Hz, phase in cycles and amplitude from 0 to 1. An envelope follows the larger absolute channel value, with sensitivity from 0 to 16 and attack and release from 0 to 5,000 ms. The project allows 16 nodes and 48 connections. A pre-fader tap can drive its own fader. A post-fader loop, including a loop through sends or bypassed connections, is rejected.
+For an LFO, choose a sine, triangle, saw or square wave. Set the frequency from 0.01 to 40 Hz, phase in cycles and amplitude from 0 to 1. An envelope follows the larger absolute channel value, with sensitivity from 0 to 16 and attack and release from 0 to 5,000 ms. The project allows 16 nodes and 48 connections. A pre-fader tap can drive its own fader. The engine rejects post-fader loops, including those through sends or bypassed connections.
 
 ## Adjust a group
 
-Open **Mixer → VCA**, select **New VCA** if a group exists, name the group, check the member tracks and choose **Create VCA**. Each track can belong to one VCA and independently to a track edit group. Removing the last member leaves the group and its automation available. **Dissolve VCA** removes its membership and points and keeps the tracks.
+In **Mixer**, open **VCA**. If a group exists, select **New VCA**. Name the group, check the member tracks and choose **Create VCA**. Each track can belong to one VCA and independently to a track edit group. Removing the last member leaves the group and its automation available. **Dissolve VCA** removes its membership and points and keeps the tracks.
 
-For two tracks at −4 and −8 dB, a +6 dB offset gives +2 and −2 dB. Each fader accepts −90 to +12 dB. The engine reads track automation and shared curves, adds modulation in the target unit, clamps the track value, then multiplies both channels by the group gain. The sum can reach +24 dB. Pre-fader sends are unchanged. **M** silences post-fader output. **Pause VCA** bypasses gain and mute together.
+For two tracks at −4 and −8 dB, a +6 dB offset gives +2 and −2 dB. Each fader accepts −90 to +12 dB. The engine reads track automation and shared curves, adds modulation in the target unit and clamps the track value. It then multiplies both channels by the group gain. The sum can reach +24 dB. Pre-fader sends are unchanged. **M** silences post-fader output. **Pause VCA** bypasses gain and mute together.
 
 Under **Automation**, add a point at the playhead and edit its beat, gain and outgoing curve. The first point takes over from the base during playback. Linear segments interpolate in dB, and hold segments retain the prior value. The final value holds. Mix snapshots recall saved track settings independently of VCA membership and modulation.
 

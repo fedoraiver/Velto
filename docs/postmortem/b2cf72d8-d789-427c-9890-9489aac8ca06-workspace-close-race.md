@@ -12,4 +12,4 @@ In `tools/managed_session_tests.py`, verify the session ID and project path, ope
 
 ## Regression and limits
 
-`test_portable_copy_opens_under_its_outer_identity` passed with temporary projects after this change. The check covers normal headless shutdown, not a forced exit or an open desktop.
+`test_portable_copy_opens_under_its_outer_identity` passed with temporary projects after this change. The check covers normal headless shutdown. It does not cover a forced exit or an open desktop.

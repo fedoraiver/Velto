@@ -2,29 +2,29 @@
   en: aa3e28499c9092ce
   zh: f51af25b6f7a0d6b
 /midi-ports/connect-and-route:
-  en: c3183293d813401e
+  en: b39bac9ef9bb7940
   zh: 0eef61a16a940c8e
 /midi-ports/process-notes-before-the-instrument:
-  en: f9b110a628ed0fd1
-  zh: 0df10a58902504ea
+  en: f4579c1c92039ca1
+  zh: cf963ffd44137f2b
 /midi-ports/connect-a-mackie-control-console:
-  en: 9a6b5275178cda73
+  en: 167d776ed62da1f5
   zh: e8959d0ecd3340bf
 /midi-ports/remember-and-reconnect-inputs:
   en: 7d947ae05c16fcb5
   zh: 0bb05f52d7474bbb
 /midi-ports/share-selected-ports-with-other-clients:
-  en: f250d2c47916657a
-  zh: 0e16b8f08469140a
+  en: e0292a96ad92c538
+  zh: c7797de8b3a5df17
 /midi-ports/shared-commands:
-  en: f41c0434d64c8516
-  zh: 7421f54d462e2262
+  en: 6d22a2c0f8fb7288
+  zh: 7c4bda0ea16c39bb
 /midi-ports/read-incoming-events:
-  en: 1dac7c7fd3b4cd3a
-  zh: a9aa8cf89910df93
+  en: b8791edea3cf3231
+  zh: c2277e8634b817de
 /midi-ports/learn-a-controller:
-  en: e001d22d1e283fac
-  zh: 0e1216e304b60c73
+  en: 96f0b3fbf37b7e99
+  zh: 154361c0ba1cc557
 /midi-ports/learn-a-controller/use-the-same-mappings-from-a-client:
   en: 0123368d75963f24
   zh: a1fa0ca872e92911

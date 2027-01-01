@@ -64,8 +64,8 @@ Check `draftStatus()` after binding or a grant change. It returns `workspace`, `
 
 If `behind` is true, the latest save has advanced beyond `base_revision`. Call `syncWorkspace(revision, true)` and review `diff` and `changed`. Repeat with `syncWorkspace(revision, false)` at the reviewed revision to merge saved changes while retaining draft edits. Use the returned `revision` for the next operation.
 
-- `keepDraft(revision)` retains unpublished changes locally for a project with a persistent ID. Reopen the same package and reconnect with the same identity and workspace. The [history limits](studio.md) determine how much undo and redo history carries over.
-- `discardDraft(revision)` drops the workspace’s pending changes and reloads the latest save. Check with everyone using that workspace first. Other workspaces keep their drafts.
+- `keepDraft(revision)` retains unpublished changes locally. Reopen the same package and reconnect with the same identity and workspace. Independent drafts require a saved project ID to resume. Without one, you can resume the shared workspace only on the unchanged original package. The [history limits](studio.md) determine how much undo and redo history carries over.
+- `discardDraft(revision)` discards pending changes in the workspace and reloads the latest save. Check with everyone using that workspace first. Other workspaces keep their drafts.
 
 ### Grant access and review edits
 
@@ -84,11 +84,11 @@ For example, `await client.setParticipant(actorId, "contributor", ["keys"], ["pr
 
 Use `transaction(revision, edits, name)` to give a batch an optional name. To preview a merge, call `mergeTransaction(revision, edits, { preview: true })`. Repeat with `{ base: preview.base }`, keeping the same revision and edits. Both kinds of edits stay in the workspace until publication.
 
-**Save the workspace.** Direct publication requires `edit` and `save`. Owners have `save` by default. To give an Editor save access alongside the default capabilities, pass `["edit", "structure", "propose", "review", "undo", "save"]`. Check `can_save` and review the entire workspace before calling `savePackage(revision, message)`. A changed save creates a Git commit with an optional message and preserves undo and redo. It can include other actors’ edits. The engine rechecks permissions and merges independent changes. On `conflict`, compare `get()` with `sharedSnapshot()` and check for external replacement of the package before retrying.
+**Save the workspace.** Direct publication requires `edit` and `save`. Owners have `save` by default. To give an Editor save access alongside the default capabilities, pass `["edit", "structure", "propose", "review", "undo", "save"]`. Check `can_save` and review the entire workspace before calling `savePackage(revision, message)`. Saving changes creates a Git commit with an optional message and preserves undo and redo. The commit can include edits by other actors. The engine rechecks permissions and merges independent changes. On `conflict`, compare `get()` with `sharedSnapshot()` and check for external replacement of the package before retrying.
 
 **Submit for review.** Contributors publish through proposals. With `propose`, call `submitDraft(revision, title)` to capture a fixed text diff. Later edits stay out of that version. Draft proposals cannot include private resources or change media references. To propose a list of edits from a clean view of the latest save, use `proposeTransaction(revision, edits, title)`.
 
-- As the author, use the pending proposal’s `proposal_id` and current `version` in `updateDraftProposal(revision, proposalId, version, title)` or `withdrawDraftProposal(revision, proposalId, version)`. Updating captures a new version from the current draft.
+- As the author, pass the `proposal_id` and current `version` of the pending proposal to `updateDraftProposal(revision, proposalId, version, title)` or `withdrawDraftProposal(revision, proposalId, version)`. Updating captures a new version from the current draft.
 - With `review`, inspect `diff`, `stale`, `can_accept` and `can_reject` in `listProposals()`. For `kind: "draft"` the `edits` array is empty. Call `resolveProposal(revision, proposalId, accept, version)` with your workspace revision and the version you reviewed. You may omit `version` only for version 1 of a draft proposal, whether accepting or rejecting it. Acceptance rechecks both grants and publishes only the reviewed changes. Rejection leaves the package unchanged.
 
 ### Undo a workspace step or reverse an earlier change
@@ -108,8 +108,8 @@ async function undoReviewed(client, revision, transactionId) {
 
 A managed Node.js client must supply the matching `status.undo_id` or `status.redo_id` from the same revision. For redo, read a fresh `{ revision, status }`, check the target and call `client.redo(revision, status.redo_id)`. Stop if the ID is `null` or the target changed. The protocol uses unsigned 64-bit integers for these IDs and proposal versions. The SDK accepts only nonnegative safe integers. The separate `listChanges()` API returns string IDs for `undoChange(revision, { transaction_id })`. Check `objects`, `can_undo` and `blocked_reason` before undoing an eligible change of your own.
 
-- To reverse an applied step, preview `revertTransaction(revision, transactionId, true)`. For a saved version, inspect `commits` from `listCommits()`. Check `message`, `author`, `committer` and `tags`, then use the string `id` in `revertCommit(revision, commit, true)`. One commit can include several actors’ transactions.
-- Both previews return `revision`, `diff`, `changed` and `conflicts`. Compare `current` and `original` for each conflict. In the optional fourth argument `resolutions`, map each conflict’s `id` to `"current"`, `"original"` or `{ manual: "replacement text" }`. For `project:source` the choice covers the whole source. Preview again with those choices. Once the diff is correct and conflicts are clear, repeat with `false` at the same revision. A change adds one draft transaction. Save separately to publish it.
+- To reverse an applied step, preview `revertTransaction(revision, transactionId, true)`. For a saved version, inspect `commits` from `listCommits()`. Check `message`, `author`, `committer` and `tags`, then use the string `id` in `revertCommit(revision, commit, true)`. One commit can include transactions by several actors.
+- Both previews return `revision`, `diff`, `changed` and `conflicts`. Compare `current` and `original` for each conflict. Use the optional fourth argument `resolutions` to map each conflict ID (`id`) to `"current"`, `"original"` or `{ manual: "replacement text" }`. For `project:source` the choice covers the whole source. Preview again with those choices. Once the diff is correct and conflicts are clear, repeat with `false` at the same revision. A change adds one draft transaction. Save separately to publish it.
 - With the appropriate access, `setSnapshotTag(name, commit)` creates a new tag and `setSnapshotTag(name, null)` deletes it. To replace the workspace with a whole saved version, preserve pending work and review `restoreSnapshot(revision, commit, true)` before repeating with `false`. See the [operation guide](guide.md) for backup and recovery options.
 
 ### Create a managed project without a desktop
@@ -139,7 +139,7 @@ async function createSong(project, saveCredential) {
 }
 ```
 
-To keep the independent draft locally without publishing, replace the save call with `await owner.keepDraft(edit.revision)`. Closing the connection leaves the session running. To open the desktop for an existing package, call `manager.openSession({ project, desktop: true })` with its absolute path. Check the desktop’s effective workspace before sharing edits.
+To keep the independent draft locally without publishing, replace the save call with `await owner.keepDraft(edit.revision)`. Closing the connection leaves the session running. To open the desktop for an existing package, call `manager.openSession({ project, desktop: true })` with its absolute path. Check which workspace the desktop uses before sharing edits.
 
 ### Connect to an ordinary session
 
@@ -169,7 +169,7 @@ Calls return the engine's `result`. A rejected operation throws `VeltoError` wit
 
 ## Query, preview and undo
 
-Read `(await client.listCapabilities()).query` for available entities, including `media`, `clips`, `parameters`, `automation` and shared curves. The `actions` query lists only actions exposed to MCP. Use `filter` for exact matches, `fields` for columns and `offset` with `limit` (1–500) for paging. Restart a project query if its revision changes between pages. `getContext` always returns the revision. Supply `selection` explicitly without a window.
+Read `(await client.listCapabilities()).query` for available entities, including `media`, `clips`, `parameters`, `automation` and shared curves. The `actions` query lists only actions exposed to MCP. Use `filter` for exact matches and `fields` for columns. For paging, pass `offset` and a `limit` of 1 to 500. Restart a project query if its revision changes between pages. `getContext` always returns the revision. If you omit the window, supply `selection` explicitly.
 
 Request `getContext({ fields: ["graph"] })` to inspect routing. A non-null `graph` always includes `channel_levels`, which groups independent channel node IDs by dependency level.
 
@@ -269,7 +269,7 @@ Undoing an import leaves its ID in the resource pool. Use `client.query("resourc
 
 For media, match `recording_version` against `media_versions[].version` to find the original take and its declared frame bounds after relinking. The `recording` flag describes the current version only. For plug-ins, `listPluginDevices()` returns `preset` and `preset_version` for placed and unplaced instances. A device with no saved state has neither value. These references confer no file or plug-in permissions.
 
-Start a fresh engine as above, using `.\examples\Media.veltopack` as the source of the temporary copy. In [Media](../examples/Media.veltopack), two tracks each have a clip called `take` that references `voice`. The path `Media/voice.wav` is a placeholder. Run the [media example](../examples/javascript/media.mjs) in the second terminal. Each command previews one transaction without modifying the project.
+Start a fresh engine as above, using `.\examples\Media.veltopack` as the source of the temporary copy. In [Media](../examples/Media.veltopack), two tracks each have a clip called `take` that references `voice`. The package includes a silent WAV placeholder at `Media/voice.wav`. Run the [media example](../examples/javascript/media.mjs) in the second terminal. Each command previews one transaction without modifying the project.
 
 ```powershell
 node .\examples\javascript\media.mjs 47352 trim
@@ -282,7 +282,7 @@ node .\examples\javascript\media.mjs 47352 warp
 - `trim` intersects each selected media clip with project beats [1, 7), ignoring MIDI. `trim-fade` also sets a 0.05-second fade at both ends of each trimmed clip.
 - `split` cuts `lead:take` at beat 4 and copies its left side to beat 12. The left side keeps its UID. The right side and copy get separate UIDs and share the source. `split-gain` sets only the copy to −6 dB.
 - `warp` sets a six-second output span for the four-second take, requests a pitch shift of −3 semitones and anchors the source midpoint to project beat 5. Running `previewWarp` again on a committed result updates the `midpoint` ID.
-- The processing variants check the engine’s `describe()` catalog first. If a field is missing they stop before preview. Inspect `tools` for operation names and `inputSchema.properties` for supported fields.
+- The processing variants check the engine's `describe()` catalog first. If a field is missing, they stop before preview. Inspect `tools` for operation names and `inputSchema.properties` for supported fields.
 
 Use `client.convertTime({ clip: "lead:take", beat: 5 })` on the saved project to read `local_seconds`, absolute `source_seconds` and `source_frame` (null in this example without declared frames). In `WarpPoint` and `WarpEdit`, `source_seconds` is a distance from the playback start. For absolute coordinates use `beat` and `source_frame` in `warp_edit`. See [pitch, stretch and warp](guide.md) for ranges and edit conflicts.
 
@@ -296,7 +296,7 @@ if (uses.revision !== revision) throw new Error("Refresh the references");
 console.log(source, uses.items, await client.checkMedia(revision, source.id));
 ```
 
-Check `describe()` for `prepare_media` before using `client.prepareMedia(revision, options)`. Managing media generated inside the package needs no CLI directory grant. For external originals, authorize their directory with `--media-dir` on the engine or `-MediaDir` on the launcher. Only request a load after reviewing the source. Pass its exact `path` from the query, optionally with a lowercase SHA-256 `fingerprint`. The missing example file is suitable for editing only.
+Check `describe()` for `prepare_media` before using `client.prepareMedia(revision, options)`. Managing media generated inside the package needs no CLI directory grant. For external originals, authorize their directory with `--media-dir` on the engine or `-MediaDir` on the launcher. Only request a load after reviewing the source. Pass its exact `path` from the query, optionally with a lowercase SHA-256 `fingerprint`. The example WAV contains 12 seconds of silence.
 
 ```js
 async function prepareReviewedSource(client, revision, { id, path }, fingerprint) {
@@ -344,9 +344,9 @@ try {
 
 `editMedia(revision, options)`, `editClip(revision, options)` and `setParameter(revision, address, value, recordAt?)` write immediately. For a single undo step, put `edit_media`, `edit_clip` and `set_parameter` in the same `edits` array. A batch can add a source and place it by `media_id`. Discover addresses with `query("parameters")` and read them with `getParameter`. For clip gain, use `clip:<uid>:gain_db`. Check `writable` and `automatable` before writing. Use `record_at` or `edit_automation` for gain points in project beats. To import an authorized external file, use direct `editMedia` with `action: "add"` and optionally `placement: { track: "keys", start: 4 }`. Batches only reference existing package members.
 
-Filter `parameters` or `automation` by `{ clip: uid }`. For a fade shape, pass one of the parameter’s `choices` to `setParameter`. For `envelope`, pass the ordered array of points or `[]` to clear it. A point outside the trimmed span keeps its local `seconds` and has a null project `beat`. See the [operation guide](guide.md) for crossfades and shared curve targets.
+Filter `parameters` or `automation` by `{ clip: uid }`. For a fade shape, pass one of the values in the parameter's `choices` to `setParameter`. For `envelope`, pass the ordered array of points or `[]` to clear it. A point outside the trimmed span keeps its local `seconds` and has a null project `beat`. See the [operation guide](guide.md) for crossfades and shared curve targets.
 
-Direct calls use the local session’s authority. A registered Python worker needs `project.read` for sources, `selection.read` for selection and `project.write` for edits. Invoking `velto.check_media` requires `media.read`, `project.read` and `actions.invoke`. Read the completed job’s `media.items`. Neither the SDK nor MCP accepts JavaScript to run in the engine.
+Direct calls use the permissions of the local session. A registered Python worker needs `project.read` for sources, `selection.read` for selection and `project.write` for edits. Invoking `velto.check_media` requires `media.read`, `project.read` and `actions.invoke`. Read `media.items` in the completed job. Neither the SDK nor MCP accepts JavaScript to run in the engine.
 
 For a [consolidation](guide.md), first prepare the sources and check that each selected media clip fits entirely inside the beat range on one track. Submit the job separately. Use the returned ID to find the job in a later `(await client.get()).status.exports`. Check both `state` and `consolidation.committed_revision` before reading `consolidation.clip_uid`. A completed WAV can have a replacement error in `consolidation.error` if another client saved an edit. A successful replacement saves the prepared copy inside the package.
 
@@ -360,7 +360,7 @@ In a direct session, use `client.freezeTrack(revision, { track: "keys" })` for a
 
 ## Save a portable package
 
-Use `client.packProject` outside transactions to create a new [project package](project-packages.md). Choose an unused absolute path outside the package’s working directory. Use `copy` for a portable file or `symlink` to link external originals. Authorize access to external media, including retained versions. Try this with the Sketch copy, which needs no external audio.
+Use `client.packProject` outside transactions to create a new [project package](project-packages.md). Choose an unused absolute path outside the package workspace. Use `copy` for a portable file or `symlink` to link external originals. Authorize access to external media, including retained versions. Try this with the Sketch copy, which needs no external audio.
 
 Review the paths and total bytes before calling `await save()`. The preview writes nothing. Confirmation returns the new project's ID and package path and keeps the original open.
 
@@ -383,9 +383,9 @@ Use `client.collectProject` only to export an archive directory. Supply an unuse
 
 Read `status.levels` by project and track ID. The [meter reset](level-meters.md) action needs `transport.write`. Omit `track` to reset Master. For export, inspect `status.exports[].loudness` and `realtime`. Wait for `completed` before using a file. The active device, the original connection and any requested approvals must remain valid for [realtime export](realtime-export.md).
 
-Check `(await client.listCapabilities()).plugin_trust.supported` before displaying trust information. Read the response at runtime if the installed TypeScript declarations omit the field. The verified desktop handles trust and revocation. A script cannot request a native host for [freeze](hosted-freeze.md), configure [separation](separation.md), or retrieve another connection’s [relink preview](batch-relink.md) or private MIDI input.
+Check `(await client.listCapabilities()).plugin_trust.supported` before displaying trust information. Read the response at runtime if the installed TypeScript declarations omit the field. The verified desktop handles trust and revocation. A script cannot request a native host for [freeze](hosted-freeze.md), configure [separation](separation.md), or retrieve a [relink preview](batch-relink.md) or private MIDI input from another connection.
 
-Use `preview: true` when invoking an edit script to inspect the completed job’s `edits` and `base_revision`. For cross-track selections, supply `tracks`, `clip_uids` and a `range` with `start` and `end` in project beats. To follow the job in [events](events.md), match `change_id`. An Action event uses its ID as `origin` and the client label as `source`.
+Invoke an edit script with `preview: true`, then inspect `edits` and `base_revision` in the completed job. For cross-track selections, supply `tracks`, `clip_uids` and a `range` with `start` and `end` in project beats. To follow the job in [events](events.md), match `change_id`. An Action event uses its ID as `origin` and the client label as `source`.
 
 ```js
 const { actions, error } = await client.listActions();
@@ -454,7 +454,7 @@ After building the engine, run the [connection tests](../tools/velto-js/client.t
 node --test tools/velto-js/client.test.mjs tools/velto-js/engine.test.mjs
 ```
 
-To compare media edits across clients, run the [media tests](../tools/media_tests.py) with Node.js and Python on `PATH`. They use a temporary copy of [Media.veltopack](../examples/Media.veltopack), declared frame bounds and placeholder bytes. The tests compare JavaScript previews with CLI and MCP results, check a registered Python Action’s permissions and run the [TypeScript client test](../tools/velto-js/media.mts) against the same engine. Add `--gui` to click **Preview** and **Apply** in a headless Inspector and undo the batch from the CLI.
+To compare media edits across clients, run the [media tests](../tools/media_tests.py) with Node.js and Python on `PATH`. They use a temporary copy of [Media.veltopack](../examples/Media.veltopack), declared frame bounds and placeholder bytes. The tests compare JavaScript previews with CLI and MCP results and check the permissions of a registered Python Action. They run the [TypeScript client test](../tools/velto-js/media.mts) against the same engine. Add `--gui` to click **Preview** and **Apply** in a headless Inspector and undo the batch from the CLI.
 
 ```powershell
 cargo build --locked -j 1 -p velto-engine -p velto

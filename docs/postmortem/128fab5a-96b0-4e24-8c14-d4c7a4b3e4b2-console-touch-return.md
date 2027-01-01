@@ -8,6 +8,6 @@ Touch a fader just after the motor reports a position, move it away and return b
 
 ## Fix and checks
 
-[The surface](../../engine/src/session/midi_ports/console/surface.rs) ignores motor travel without touch and pauses motor feedback while touched. During the gesture it accepts the starting position and clears the preview. Only lamp-on packets use the echo history. Releasing a button always clears its latch.
+[The surface](../../engine/src/session/midi_ports/console/surface.rs) ignores motor movement until the user touches the fader. It pauses motor feedback while the user holds the fader. During the gesture it accepts the starting position and clears the preview. Only lamp-on packets use the echo history. Releasing a button always clears its latch.
 
-[The regression](../../engine/src/session/midi_ports/console/tests.rs) `console_touch_returning_to_the_motor_position_is_a_no_op` feeds the exact motor packet back after a simulated drag. It requires an empty preview and no gain command on release. The simulated gesture passed. Static inspection confirms that touch gates all fader input. Delayed echoes on physical hardware remain unverified. See [console setup](../midi-ports.md).
+[The regression](../../engine/src/session/midi_ports/console/tests.rs) `console_touch_returning_to_the_motor_position_is_a_no_op` feeds the exact motor packet back after a simulated drag. It requires an empty preview and no gain command on release. The simulated gesture passed. Static inspection confirms that the console requires a touch for all fader input. Delayed echoes on physical hardware remain unverified. See [console setup](../midi-ports.md).

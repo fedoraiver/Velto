@@ -4,7 +4,7 @@ English | [中文](29873241-085d-43c0-bdc7-e630af65ca88-studio-pointer-capture.z
 
 ## Failure and cause
 
-The embedded editor appeared unresponsive. The recording did not identify where a press was lost. In a synthetic dispatch sequence the foreground Studio window owned capture before the worker drained the press. [Input policy](../../engine/src/plugins/host/worker/input_policy.rs) treated it as an unrelated window and cleared the queue. This reproduced a failure path without attributing every vendor symptom to it.
+The embedded editor appeared unresponsive. The recording did not identify where a press was lost. In a synthetic dispatch sequence the foreground Studio window owned capture before the worker drained the press. [Input policy](../../engine/src/plugins/host/worker/input_policy.rs) treated it as an unrelated window and cleared the queue. This sequence explains one way to lose input. It may not explain every vendor symptom.
 
 ## Boundaries
 

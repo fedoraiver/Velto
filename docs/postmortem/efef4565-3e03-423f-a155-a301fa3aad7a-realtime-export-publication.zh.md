@@ -8,7 +8,7 @@
 
 ## 修正
 
-[工作线程](../../engine/src/audio/realtime_export/writer.rs)刷新并同步临时文件，检查插件是否按时回复。[会话](../../engine/src/exports/realtime.rs)接回文件，核对快照、[原始授权](b383084b-2226-472a-872c-a7019dca6593-deferred-draft-authority.zh.md)、输入、音频流计数和取消状态，随即在同一轮控制操作中发布，保留已有文件。工作线程不再接收最终授权回复。
+[工作线程](../../engine/src/audio/realtime_export/writer.rs)刷新并同步临时文件，检查插件是否按时回复。[会话](../../engine/src/exports/realtime.rs)接回文件，核对快照、[原始授权](b383084b-2226-472a-872c-a7019dca6593-deferred-draft-authority.zh.md)、输入、音频流计数和取消状态，随即在同一轮控制操作中发布，保留已有文件。会话不再向工作线程发送最终授权回复。
 
 [套接字读取线程](../../engine/src/main.rs)在断开通知入队前释放唯一的强引用。即使清理仍在排队，会话也能通过弱引用拒绝已观测到断开的连接。[改变监听状态](../../engine/src/session/devices.rs)会立即使原音频流代次失效，在同一轨道解除准备后重新准备也不例外。恢复权限后须重新发起请求。
 

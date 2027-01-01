@@ -18,7 +18,7 @@
 
 ## 无声验证插件历史
 
-在 Windows x64 上使用 Python 3.10 或更高版本。在工作区根目录另开一个 PowerShell 会话，让下面的 Cargo 目录设置只影响本次检查。核对输出中是否列出了全部三个测试名。其他目标平台不编译无声 VST3 宿主进程。
+在 Windows x64 上使用 Python 3.10 或更高版本。在工作区根目录另开一个 PowerShell 会话，让下面的 Cargo 目录设置只影响本次检查。确认输出中列出了全部三个测试名。其他目标平台不编译无声 VST3 宿主进程。
 
 ```powershell
 $env:CARGO_TARGET_DIR = Join-Path $PWD 'target/history-validation'
@@ -32,8 +32,8 @@ cargo test --locked -j 1 -p velto-engine -- --exact --test-threads=1 `
 [历史测试](../../engine/src/session/plugin_history/parameters/tests/timeline.rs)通过标有 CLI 和 MCP 的两个本机回环 WebSocket 连接访问同一个引擎会话，使用临时工程、设置和适配器注册表。离线适配器需要校验清单哈希并明确授予 `plugins.load` 权限。另一份受信任的清单用哈希锁定 Python 动作，将该动作开放给 MCP，并授予工程和插件的读写权限。
 
 1. 把片段从第 0 拍移到第 4 拍。
-2. 拖动模拟乐器的 LFO 曲线点，连续移动三次再松开。工程中的深度自动化曲线保持不变。
-3. 将离线效果器公开的混合参数设为 0.75。
+2. 在模拟编辑器中，拖动一个 LFO 曲线点，连续经过三个位置再松开。工程中的深度自动化保持独立。
+3. 将离线效果器的公开混合参数设为 0.75。
 4. 把轨道增益从 −9 dB 提高到 −3 dB。
 5. 通过 MCP 连接预览模块换位，再调用受信任的动作，将提交结果与预览对照。
 6. 调用已保存的乐器预设，切换组件和控制器的两份状态字节。
@@ -58,7 +58,7 @@ cargo test --locked -j 1 -p velto-engine -- --exact session::midi::control_tests
 
 只做非音频联调时，先构建工作区，再运行 `python .\tools\e2e.py --no-audio --gui`。这条命令在临时引擎上验证设置、工程编辑、脚本权限、事务和键盘输入，跳过走带控制、播放、DSP 和文件渲染。省略 `--gui` 可跳过模拟桌面输入。
 
-从工作区根目录执行。例如，只检查音频时可以运行 `cargo test -p velto-engine --locked audio::tests`。完整流程会在 Python 端到端程序使用可执行文件前先构建它们。
+在工作区根目录执行以下命令。要运行引擎 `audio::tests` 模块中的测试，请用 `cargo test -p velto-engine --locked audio::tests`。完整流程会先构建可执行文件，再由 Python 脚本启动它们。
 
 ```powershell
 cargo fmt --all --check
@@ -68,8 +68,8 @@ python .\tools\e2e.py --gui
 ```
 
 1. Rust 单元测试使用 `#[test]` 和标准断言。普通工作区测试会显示 `live_gui_parity` 已忽略，因为它需要独立运行的临时引擎。
-2. Python 端到端程序使用隔离的工程、设置路径和端口，启动 Cargo 调试输出目录（默认为 `target/debug`）下的引擎、命令行和 MCP 桥接。测试工程包时，启动参数传入临时 `.veltopack`，只在其工作副本中模拟原文变化。对照 CLI 和 MCP 的操作清单及错误响应，检查过期写入是否保持原文不变，并跨客户端验证编辑、撤销、重做和播放状态。出现语法错误时应保留上次有效编排。用有效文本替换工作副本原文后应清除诊断。完整测试还会验证轨道路由、量化、MIDI 文件往返和离线 WAV 导出。
-3. 加上 `--gui` 后，程序会设置 `VELTO_TEST_PORT` 并调用被忽略的测试。测试给每项工具多传一个参数，将界面网络线程收到的响应与直连 WebSocket 收到的 `bad_request` 响应对照。随后在内存中渲染 egui，切换到简体中文，再从操作面板定位到第 1.5 拍（从 0 起算）。端到端程序通过 MCP 读回两项变化。
+2. Python 脚本从 Cargo 调试输出目录启动引擎、CLI 和 MCP 桥接程序。该目录默认为 `target/debug`。脚本使用独立的工程、设置路径和端口。测试工程包时，启动参数传入临时 `.veltopack`，只在其工作副本中模拟原文变化。对照 CLI 和 MCP 的操作清单及错误响应，检查过期写入是否保持原文不变，并跨客户端验证编辑、撤销、重做和播放状态。出现语法错误时应保留上次有效编排。用有效文本替换工作副本原文后应清除诊断。完整测试还会验证轨道路由、量化、MIDI 文件往返和离线 WAV 导出。
+3. 加上 `--gui` 后，脚本会设置 `VELTO_TEST_PORT` 并运行通常跳过的测试。测试给每项工具多传一个参数，将界面网络线程收到的响应与直连 WebSocket 收到的 `bad_request` 响应对照。随后在内存中渲染 egui，切换到简体中文，再从操作面板定位到第 1.5 拍（从 0 起算）。脚本通过 MCP 读回两项变化。
 
 ## 检查双语文档
 
@@ -85,4 +85,4 @@ python .\tools\doc_sync.py
 
 ## 哪些情况仍需手动检查
 
-[界面测试](../../ui/src/live_tests.rs)操作内存中的控件。端到端程序只在多传参数的错误用例中调用 `play`，因此不会打开音频设备。[音频测试](../../engine/src/audio.rs)检查给定播放数据的确定性结果。验证实际窗口尺寸、系统字体或特定设备的出声效果时，请用启动脚本打开用 `pack_project` 创建的独立 `.veltopack`，指定独立端口和临时 `-Settings` 路径。
+[界面测试](../../ui/src/live_tests.rs)操作内存中的控件。测试脚本只在多传参数的错误用例中调用 `play`，因此不会打开音频设备。[音频测试](../../engine/src/audio.rs)检查给定播放数据的确定性结果。验证实际窗口尺寸、系统字体或特定设备的出声效果时，请用启动脚本打开用 `pack_project` 创建的独立 `.veltopack`，指定独立端口和临时 `-Settings` 路径。

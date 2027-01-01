@@ -4,7 +4,7 @@
 
 ## 复现
 
-按完整名称运行 `api::tests::every_schema_dispatches`。Windows 的 MIDI 和调制构建以及 macOS 的参数宏构建均在 `edit_network.network` 处发现只有描述、没有类型。读取 `describe` 的客户端无法获知节点、边、组和设备的字段。静查还发现，`set_snapshot_tag.commit` 未声明可传提交 ID 或显式的 `null`。
+按完整名称运行 `api::tests::every_schema_dispatches`。Windows 的 MIDI 和调制构建以及 macOS 的参数宏构建均在 `edit_network.network` 处发现只有描述、没有类型。读取 `describe` 的客户端无法获知节点、边、组和设备的字段。静态检查还发现，`set_snapshot_tag.commit` 未声明可传提交 ID 或显式的 `null`。
 
 ## 原因与修正
 

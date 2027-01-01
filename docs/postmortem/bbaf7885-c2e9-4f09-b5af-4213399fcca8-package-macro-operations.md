@@ -4,7 +4,7 @@ English | [中文](bbaf7885-c2e9-4f09-b5af-4213399fcca8-package-macro-operations
 
 ## Trigger and cause
 
-A manifest containing a single `edit_parameter_macro` or `edit_track_version` failed review even with `project.write` and no edit revision. The [package validator](../../tools/packages.py) checked its own operation list before installation. Both edits were missing from that list despite being accepted by the [transaction decoder](../../engine/src/transaction.rs).
+A manifest containing a single `edit_parameter_macro` or `edit_track_version` failed review even with `project.write` and no edit revision. The [package validator](../../tools/packages.py) checked its own operation list before installation. The [transaction decoder](../../engine/src/transaction.rs) accepted both edits, but the validator omitted them from its list.
 
 ## Correction and verification
 

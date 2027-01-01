@@ -14,7 +14,7 @@ In `6d693f2`, [the input queue](../../engine/src/audio/live/input.rs) marks each
 
 [Cancelling a timed note](9ba8904e-e33d-4d71-8473-d7059c312531-timed-note-deadlines.md) exposed a second path. Clearing `fresh` suppressed the host attack but left a 12 ms release for the built-in instrument, even when the voice had never started. A forced stop now removes a fresh voice. A normal lift or a stop after the first fragment keeps the release envelope.
 
-A normal lift also frees the producer’s slot before the consumer necessarily sees the tap. Starting another note in that slot could overwrite the tap. The producer uses each start’s position in the event queue to prefer a free slot without a pending attack. Cancelling a hold clears its marker. If every free slot has a pending attack, a released slot can still be reused. The limit remains 64 voices.
+A normal lift also frees the producer's slot before the consumer necessarily sees the tap. Starting another note in that slot could overwrite the tap. The producer uses each start's position in the event queue to prefer a free slot without a pending attack. Cancelling a hold clears its marker. If every free slot has a pending attack, a released slot can still be reused. The limit remains 64 voices.
 
 ## Verification and limits
 

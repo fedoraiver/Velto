@@ -8,7 +8,7 @@ Request an editor while the previous request is still pending. The old message s
 
 ## Cause and fix
 
-Classify the response code and phase before choosing the hint. Retain the underlying error. Busy asks the user to wait, unsupported offers the parameter page, and a stale response cannot open an editor. Host failures have their own reload guidance.
+Classify the response code and phase before choosing the hint. Retain the underlying error. For a busy editor, ask the user to wait. For an unsupported view, offer the parameter page. A stale response cannot open an editor. Host failures have their own reload guidance.
 
 ## Checks and limits
 

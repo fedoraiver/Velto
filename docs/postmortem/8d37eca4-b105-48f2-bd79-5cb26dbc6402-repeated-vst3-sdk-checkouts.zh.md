@@ -8,7 +8,7 @@
 
 ## 修正
 
-提交 `25a09bb` 将 `target/vst3sdk` 加入 [t3.json](../../t3.json) 的 `ignoreRepositories`。[按用户安装的脚本](../../tools/Install-VeltoVst3Sdk.ps1)从 CMake 读取 SDK 和子模块的锁定版本，在指定版本的 SDK 下仅拉取 `base`、`cmake`、`pluginterfaces` 和 `public.sdk`，核对版本、工作区是否干净以及许可文件后才将安装目录移到正式位置。
+提交 `25a09bb` 将 `target/vst3sdk` 加入 [t3.json](../../t3.json) 的 `ignoreRepositories`。[为当前用户安装 SDK 的脚本](../../tools/Install-VeltoVst3Sdk.ps1)从 CMake 读取 SDK 和子模块的锁定版本，在指定版本的 SDK 下仅拉取 `base`、`cmake`、`pluginterfaces` 和 `public.sdk`，核对版本、工作区是否干净以及许可文件后才将安装目录移到正式位置。
 
 从 `3045796` 起，[桥接构建脚本](../../tools/Velto-Bridge.ps1)优先使用非空白的 `VST3_SDK`，否则使用 `%LOCALAPPDATA%/Velto/SDKs/vst3sdk-3.8.1-build-84`。各工作树共享 SDK 源码，各自在 `target/velto-vst3` 下保留 CMake 构建目录，并为各自的安装目标暂存 DLL 和许可文件。
 
@@ -16,6 +16,6 @@
 
 实测创建独立 T3 工作树时未手动覆盖 `repositories`，新树中没有 `target/vst3sdk`，原 SDK 登记的工作树仍为 68 个。验证仓库自动发现时应同时核对这两项。显式指定仓库列表可能绕过待验证的行为。
 
-使用外部锁定版本的 SDK 经 MSVC 编译并成功安装了 x64 桥接库。静态检查确认许可文件和三个必需导出项均符合要求，分别为 `velto_vst3_api`、`velto_vst3_abi_6` 和 `velto_vst3_editor_window_v1`。[Test-SharedBridgeSdk](../../tools/test_velto_bridge.ps1) 用模拟输入覆盖独立构建目录和暂存安装流程。这些检查无法确定创建工作树的耗时上限，也未验证真实插件的运行兼容性。
+使用外部锁定版本的 SDK 经 MSVC 编译并成功安装了 x64 桥接库。静态检查确认许可文件和当时必需的三个导出项均符合要求，分别为 `velto_vst3_api`、`velto_vst3_abi_6` 和 `velto_vst3_editor_window_v1`。[Test-SharedBridgeSdk](../../tools/test_velto_bridge.ps1) 用模拟输入覆盖独立构建目录和暂存安装流程。这些检查无法确定创建工作树的耗时上限，也未验证真实插件的运行兼容性。
 
 相关案例 · [能添加 VST3 设备但宿主不可用](a5f54cb7-36f8-4a4d-b33c-aeb1b3311b4a-missing-vst3-bridge.zh.md)

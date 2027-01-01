@@ -4,7 +4,7 @@ English | [中文](64acf22d-918d-48f7-b10f-a684f77e1e97-disjoint-keymap-conditio
 
 ## Symptoms and reproduction
 
-Preview the [FL Studio keyboard preset](../../assets/keymaps/fl_studio.json) without local edits. The preview reported five pairs that could never compete. Ctrl+M switches behavior with piano roll focus. Delete has separate commands for the piano roll, arrangement and curves, giving three pairs. Ctrl+A has separate commands for the piano roll and curves.
+Preview the [FL Studio keyboard preset](../../assets/keymaps/fl_studio.json) without local edits. The preview reported five pairs that could never compete. Ctrl+M switches behavior with piano roll focus. Delete accounts for three pairs because it has separate commands for the piano roll, Arrangement and curves. Ctrl+A has separate commands for the piano roll and curves.
 
 ## Cause and fix
 

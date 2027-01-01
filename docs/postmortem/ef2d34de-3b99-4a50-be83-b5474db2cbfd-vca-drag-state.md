@@ -8,7 +8,7 @@ Compiling the Mixer against egui 0.36.2 failed with E0277. The temporary-state h
 
 ## Correction
 
-Read the optional drag and remove its entry in one data access. Reinsert it only while the same control still owns a valid drag. The initial press, release, pointer loss and project revision decide whether an edit can be sent.
+Read the optional drag and remove its entry in one data access. Reinsert it only while the same control still owns a valid drag. Before sending an edit, check the initial press, release, pointer loss and project revision.
 
 ## Verification
 

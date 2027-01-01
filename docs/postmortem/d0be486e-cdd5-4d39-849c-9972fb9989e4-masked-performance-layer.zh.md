@@ -12,7 +12,7 @@ FL Studio 用 F9 调出混音器，工厂配置把同一键用于按住鼓层。
 
 ## 验证与边界
 
-`switching_layouts_keeps_masked_layers_but_leaves_preset_commands_behind` 通过。切层时还要核对按住的触发已释放。暂时被遮蔽的绑定要能恢复，明确删除的条目不能复活。
+`switching_layouts_keeps_masked_layers_but_leaves_preset_commands_behind` 通过。还要检查切换键盘层时是否释放了仍按住的触发键。暂时被遮蔽的绑定必须能恢复，用户明确删除的条目不得恢复。
 
 核对位置 · [tests.rs](../../protocol/src/keyboard/presets/tests.rs) · `d4049e1`
 

@@ -4,7 +4,7 @@ English | [中文](9577d98c-8961-4ef0-891f-fdabb0772ef5-host-pipeline-delay.zh.m
 
 ## Symptom and cause
 
-At 48 kHz, the previous live plan reserved 1,024 frames per worker group regardless of sample rate. Three groups in series added 3,072 frames (64 ms) before the plug-ins’ own delays. A single constant also set the threshold for retiring a worker after incomplete replies. Halving that constant alone would have halved the tolerance for missing output.
+The previous live plan reserved 1,024 frames per worker group at every sample rate. Three groups in series added 3,072 frames, or 64 ms at 48 kHz, before the plug-ins' own delays. A single constant also set the threshold for retiring a worker after incomplete replies. Halving that constant alone would have halved the tolerance for missing output.
 
 ## Separate the deadline from the failure threshold
 

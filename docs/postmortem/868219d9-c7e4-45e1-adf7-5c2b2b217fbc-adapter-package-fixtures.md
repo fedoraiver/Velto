@@ -4,7 +4,7 @@ English | [中文](868219d9-c7e4-45e1-adf7-5c2b2b217fbc-adapter-package-fixtures
 
 ## Symptom and cause
 
-The [offline parameter fixture](../../engine/src/session/plugin_history/parameters/tests.rs) copied `Offline.velto` from the adapter directory even though the repository shipped only a package. Setup could fail before the first parameter assertion. The [controls](../../engine/src/session/plugin_history/parameters/runtime/tests.rs) and [editor](../../engine/src/session/plugin_history/parameters/runtime/tests/editor.rs) fixtures also assembled test projects from loose files. Keeping extra state blobs beside the examples made it possible to test different bytes from those a user opened.
+The [offline parameter fixture](../../engine/src/session/plugin_history/parameters/tests.rs) copied `Offline.velto` from the adapter directory even though the repository shipped only a package. Setup could fail before the first parameter assertion. The [controls](../../engine/src/session/plugin_history/parameters/runtime/tests.rs) and [editor](../../engine/src/session/plugin_history/parameters/runtime/tests/editor.rs) fixtures also assembled test projects from loose files. The extra state blobs beside the examples could differ from the bytes a user opened.
 
 ## Fix and prevention
 

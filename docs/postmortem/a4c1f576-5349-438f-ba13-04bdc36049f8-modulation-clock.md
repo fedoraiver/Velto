@@ -12,6 +12,6 @@ At 48 kHz, route one 20 Hz square wave to two parallel faders and add 1,440 fram
 
 ## Verification
 
-[Routing metadata](../../protocol/src/modulation/tests.rs) checks the two delay lengths, the delay budget and bypass. The [parallel square-wave regression](../../engine/src/audio/modulation/tests.rs) checks both playback and export plans at fragment boundaries. That regression is compile-only here. Signal polarity, real-time behavior and rendered output still need audio validation.
+[Routing metadata](../../protocol/src/modulation/tests.rs) checks the two delay lengths, the delay budget and bypass. The [parallel square-wave regression](../../engine/src/audio/modulation/tests.rs) checks both playback and export plans at fragment boundaries. The build compiled that regression without running it. Signal polarity, real-time behavior and rendered output still need audio validation.
 
 On Windows the routing checks passed, including 0 and 1,440 frames of cable delay on parallel paths. The square-wave test compiled and appeared in the test list.

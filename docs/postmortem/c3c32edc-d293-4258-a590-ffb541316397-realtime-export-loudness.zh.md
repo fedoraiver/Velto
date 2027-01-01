@@ -16,4 +16,4 @@
 
 macOS arm64 上锁定依赖的离线测试编译通过。[批次测试](../../engine/src/exports/tests.rs) `realtime_loudness_batch_keeps_the_input_and_bounds_the_complete_tail` 接受恰好达到帧数上限的请求，拒绝多一帧的请求。[无窗对话框测试](../../ui/src/exports.rs) `realtime_export_pointer_selects_only_the_current_monitor` 保留了所选输入和显式设置。[进度测试](../../engine/src/audio/loudness/tests.rs) `loudness_final_count_requires_successful_flush_and_no_cancellation` 使用计数器和合成的刷新结果。三项均通过。
 
-写入和发布检查的先后顺序通过源码核对。这些测试没有采集音频、运行处理器、测量响度、启动宿主或发布实时导出文件。
+我们核对了源码，确认了写入和发布检查的先后顺序。这些测试没有采集音频、运行处理器、测量响度、启动宿主或发布实时导出文件。

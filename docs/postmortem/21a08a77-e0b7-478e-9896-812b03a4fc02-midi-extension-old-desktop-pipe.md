@@ -4,7 +4,7 @@ English | [中文](21a08a77-e0b7-478e-9896-812b03a4fc02-midi-extension-old-deskt
 
 ## Symptom and cause
 
-Both versions issue a socket challenge. Sending `MidiConnected` immediately makes an older reader reject the unknown frame and close the shared control pipe, also dropping the main window’s identity.
+Both versions issue a socket challenge. Sending `MidiConnected` immediately makes an older reader reject the unknown frame and close the shared control pipe. The main window also loses its identity.
 
 ## Correction
 

@@ -6,7 +6,7 @@ Use a spare pair of outputs for a drum bus while keeping the full mix on the mas
 
 ## Assign channels
 
-1. Save the project to persist its ID. Open **Settings → Audio devices → Refresh devices** and choose a specific output device. Hover over a name to check its ID.
+1. Save the project to keep its ID. In **Settings**, open **Audio devices**. Click **Refresh devices** and choose a specific output device. Hover over a name to check its ID.
 2. Choose a sample rate in Hz and a buffer size in frames, or leave them automatic. Under **Master**, reserve one channel or a stereo pair. Automatic output uses 1 and 2 when available and 1 on a mono device.
 3. Under **Physical bus outputs**, choose **Add bus output**, select a track or bus, and set its channels. Numbers start at 1. A stereo pair such as `[4,3]` sends left to 4 and right to 3. Mono averages both sides. A project can assign up to 64 distinct tracks once each. The master and every send need separate outputs.
 4. Choose **Apply devices**. A change stops playback and disarms input. Finish recording first. **Revert** restores the saved selection. To switch output devices, remove assignments first, including any under **Other projects**.
@@ -26,6 +26,6 @@ The second request requires [input access](devices.md). Its optional `channels` 
 
 ## Verify or recover a route
 
-Compare `status.devices.settings.bus_outputs` with `status.devices.active_bus_outputs`. The latter lists only sends admitted by the published live plan, starting with the first successful playback reply. Empty lists may be omitted. The device must support the rate, buffer request and full channel layout together. The engine rechecks the opened route and rejects a changed identity or layout.
+Compare `status.devices.settings.bus_outputs` with `status.devices.active_bus_outputs`. Starting with the first successful playback reply, `active_bus_outputs` lists only the sends that the published live plan allows. Empty lists may be omitted. The device must support the rate, buffer request and full channel layout together. The engine rechecks the opened route and rejects a changed identity or layout.
 
 Loss of output clears active sends and disarms input. Loss of input alone disarms it and can leave output running. Saved choices remain. Check `status.audio_error` and `status.devices.input_error`, restore the device, refresh and explicitly retry. Restoring an input or its permission never arms it. See [audio devices and input monitoring](devices.md) for ownership and recording controls.

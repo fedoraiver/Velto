@@ -8,7 +8,7 @@ The three binaries passed `--build-info`, then Windows denied the move from `.ve
 
 ## Cause and fix
 
-File verification can finish while another handle still prevents a directory rename. The original reader was unidentified. After checking the active copy for exclusive access, retry only the staged move on Windows errors 5, 32 or 33. Wait 40, 80, 160, 320 and 640 ms and recheck the manifest and file hashes before each retry. Stop if the destination reappears. On failure restore the old copy or report the backup path if restoration also fails.
+File verification can finish while another handle still prevents a directory rename. We could not identify the original reader. After checking the active copy for exclusive access, retry only the staged move on Windows errors 5, 32 or 33. Wait 40, 80, 160, 320 and 640 ms and recheck the manifest and file hashes before each retry. Stop if the destination reappears. On failure restore the old copy or report the backup path if restoration also fails.
 
 ## Checks and limits
 

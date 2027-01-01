@@ -16,4 +16,4 @@ The [first reply regression](../../engine/src/audio/devices/tests.rs) seeds the 
 
 Both `physical_first_reply_reports_the_published_plan_without_a_device_poll` and `physical_duplex_loss_clears_active_routes_and_requires_authorized_rearm` passed on macOS arm64. Static inspection confirmed that both publication paths update the report before returning. Live playback, driver timing and hardware disconnection remain unverified.
 
-[Desktop recording permissions](5edb8127-c127-4145-ae89-df28cf225d9f-desktop-audio-permissions.md) are checked separately when preparing the outgoing snapshots.
+The engine checks [desktop recording permissions](5edb8127-c127-4145-ae89-df28cf225d9f-desktop-audio-permissions.md) separately when preparing outgoing snapshots.

@@ -4,7 +4,7 @@ English | [中文](0d1bb343-616e-466c-9a16-7c3200f13a0e-empty-manager-pipe.zh.md
 
 ## Symptom and cause
 
-`list_sessions` failed with `manager_io` before a project was opened. Even with the manager already listening, the client failed before reading its greeting. A connected Windows byte pipe in `PIPE_NOWAIT` mode can complete an empty read while the other end prepares a frame.
+`list_sessions` failed with `manager_io` before the client opened a project. Even with the manager already listening, the client failed before reading its greeting. A connected Windows byte pipe in `PIPE_NOWAIT` mode can complete an empty read while the other end prepares a frame.
 
 ## Correction
 

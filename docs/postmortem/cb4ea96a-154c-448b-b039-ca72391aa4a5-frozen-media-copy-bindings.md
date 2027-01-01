@@ -4,7 +4,7 @@ English | [中文](cb4ea96a-154c-448b-b039-ca72391aa4a5-frozen-media-copy-bindin
 
 ## Trigger and cause
 
-A track may contain an active print, frozen MIDI and media placements, and a saved alternative. The [track copy](../../engine/src/edit.rs) allocated new placement IDs. The [binding pass](../../engine/src/edit/track_versions/bindings.rs) counted every retained placement but skipped the `frozen_media_clip` row when mapping old IDs to the copy. Its completeness check would reject the duplicate with “Missing placements on the duplicated track.”
+A track may contain an active print, frozen MIDI and media placements, and a saved alternative. The [track copy](../../engine/src/edit.rs) allocated new placement IDs. The [binding pass](../../engine/src/edit/track_versions/bindings.rs) counted every retained placement but skipped the `frozen_media_clip` row when mapping old IDs to the copy. Its completeness check would reject the duplicate with "Missing placements on the duplicated track."
 
 ## Correction
 

@@ -47,7 +47,7 @@ python -I -S $tool --root $store check
 
 The first install creates the store. `list` reports installed packages, including disabled ones. `check` verifies the index, generated manifest and all installed scripts and binaries. Commands return JSON on success and report errors on stderr with a nonzero exit code.
 
-If no Rust actions are enabled, pass its `trusted.json` to the engine with `--actions` or to the launcher with `-Actions`. In this example the path is `Join-Path $store 'trusted.json'`. The engine periodically reloads that file. A change can cancel running action jobs. Managing packages leaves the project revision, undo history and settings untouched.
+If no Rust actions are enabled, pass the store's `trusted.json` to the engine with `--actions` or to the launcher with `-Actions`. In this example the path is `Join-Path $store 'trusted.json'`. The engine periodically reloads that file. A change can cancel running action jobs. Managing packages leaves the project revision, undo history and settings untouched.
 
 ## Disable, upgrade, enable and remove
 
@@ -74,11 +74,11 @@ python -I -S $tool --root $store list
 
 A Rust package contains one nonempty binary of up to 64 MiB. Each action must request permissions and share the same `rust` metadata, relative path and binary `sha256`. Use ABI 1 and match the package ID and version to `rust.id` and `rust.version`. See the [WebAssembly example](automation.md) and its [manifest template](../examples/rust-extension/actions.template.json). A binary with the same digest and runtime can belong to only one package in the store, even when disabled. Separate packages can provide Python handlers or macros.
 
-For `install` and `upgrade`, review the incoming package with `inspect`. For `enable`, review the installed package with `list`. Pass the reviewed package’s top-level `sha256` to `--approve`. Confirm the requested permissions and MCP access as above. Use only the runtime flag that matches the package.
+For `install` and `upgrade`, review the incoming package with `inspect`. For `enable`, review the installed package with `list`. Pass the top-level `sha256` of the reviewed package to `--approve`. Confirm the requested permissions and MCP access as above. Use only the runtime flag that matches the package.
 
-- `wasm` (`.wasm`) is the community default. It allows no imports or WASI. Omit both runtime flags.
-- `native` (`.dll`) requires `--allow-native`. The DLL runs inside the engine with your account’s access and can crash the engine.
-- `process` (`.exe`) requires `--allow-process`. The separate program retains your account’s file and network access.
+- `wasm` is the community default for `.wasm` modules. It allows no imports or WASI. Omit both runtime flags.
+- `native` requires `--allow-native`. Use a `.dll` on Windows x64 or a `.dylib` on macOS with Apple silicon. The library runs inside the engine with your account's access and can crash the engine.
+- `process` requires `--allow-process`. The separate `.exe` program retains your account's file and network access.
 
 If any Rust action is enabled, the engine requires approval to load the entire manifest, including Python actions and macros. Review **all enabled packages** together.
 

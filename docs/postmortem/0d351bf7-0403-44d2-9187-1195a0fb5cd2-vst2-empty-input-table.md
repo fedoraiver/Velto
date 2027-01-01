@@ -4,7 +4,7 @@ English | [中文](0d351bf7-0403-44d2-9187-1195a0fb5cd2-vst2-empty-input-table.z
 
 ## Symptom and cause
 
-A zero-channel instrument can still construct a zero-length slice from the supplied pointer. Passing null violates the slice constructor’s alignment and non-null requirements.
+A zero-channel instrument can still construct a zero-length slice from the supplied pointer. Passing null violates the slice constructor's alignment and non-null requirements.
 
 ## Correction
 

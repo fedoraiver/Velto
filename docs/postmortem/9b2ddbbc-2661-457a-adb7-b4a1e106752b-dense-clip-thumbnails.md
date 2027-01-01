@@ -12,7 +12,7 @@ Scale thumbnail detail by DPI and density. Bound the cache and invalidate it on 
 
 ## Checks and limits
 
-On the recorded 18,432-note workload, peak scrolling shapes fell from 7,161 to 1,089 and mesh bytes from 2,183,564 to 1,443,140. The comparison used 10 warmups and 51 samples per gesture. Drag p95 varied. Do not extrapolate a GPU or frame-rate improvement from geometry alone.
+On the recorded 18,432-note workload, peak scrolling shapes fell from 7,161 to 1,089 and mesh bytes from 2,183,564 to 1,443,140. The comparison used 10 warmups and 51 samples per gesture. Drag p95 varied. Geometry counts alone cannot show whether GPU time or frame rate improved.
 
 Source · [gui-benchmark.md](../../docs/gui-benchmark.md) · `0fb793a`
 

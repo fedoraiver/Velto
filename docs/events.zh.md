@@ -37,7 +37,7 @@ try {
 
 - 如果需要先读快照再接收更新，先调用 `get`，将返回的 `cursor` 作为 `get_changes` 的 `since`。每次读取下一页时都使用上一页的 `cursor`，即使上一页为空。工程版本号 `revision` 只用于版本检查。对 `sync` 而言，`since` 仍表示工程版本号。
 - 如果需要订阅，调用 `subscribe_events`，保存返回的 `subscription` 编号。订阅从当前游标开始。轮询时可只传编号，也可附加 `topics` 和 `limit`。同时传入 `since` 和 `subscription` 会失败。用创建订阅的同一入口调用 `unsubscribe_events` 释放编号。引擎最多保留 128 个订阅。
-- 省略 `topics` 可接收全部主题，也可从 `list_capabilities` 返回的主题中选取非空列表。轮询时附加的筛选条件会缩小订阅范围。跳过的事件也会推进游标。将 `exclude_origin` 设为具体来源，例如某个动作 ID，即可忽略该来源的变更。每页默认 100 条，可设为 1–500 条。
+- 省略 `topics` 可接收全部主题，也可从 `list_capabilities` 返回的主题中选取非空列表。轮询时附加的筛选条件会缩小订阅范围。跳过的事件也会推进游标。将 `exclude_origin` 设为具体来源，例如某个动作 ID，即可忽略该来源的变更。每页默认 100 条，可设为 1 至 500 条。
 - `min_interval_ms` 默认为 0，上限为 60,000 毫秒。过早轮询会返回 `rate_limited: true` 和空事件列表，游标保持不变。请等到间隔结束后再轮询。
 
 ## 识别同一次变更
@@ -50,7 +50,7 @@ try {
 
 | 主题 | 何时刷新 |
 | --- | --- |
-| `project` | 引擎已接收新版本。`data.state` 可能是 `valid`、`invalid` 或 `unreadable`。外部保存出错时，用 `get` 读取诊断。如果此前有有效编曲，仍可继续使用。 |
+| `project` | 引擎已切换到新修订版本。`data.state` 可能是 `valid`、`invalid` 或 `unreadable`。外部保存出错时，用 `get` 读取诊断。如果此前有有效编曲，仍可继续使用。 |
 | `track`、`media`、`clip`、`note` | 新编曲改变了轨道、素材引用、片段位置或设置、音符实例。每个受影响的主题会报告总数 `count`，并在 `ids` 中列出最多 16 个新增、修改或删除的对象 ID。`more` 为真时应刷新整个集合。调用 `query` 时使用轨道 ID、素材 ID、片段 `uid` 和音符实例 ID。素材事件不含文件路径。`source_ids` 按相同顺序列出原音型中的音符 ID，即使实例已删除也能核对。预览和被拒绝的编辑不会产生工程变更事件。 |
 | `selection`、`focus` | 共享的轨道或片段选区发生变化，或桌面窗口报告选区或焦点变化。窗口选区包括音符总数和最多 16 个音符 ID。用 `get_context` 读取该窗口的上下文。 |
 | `action`、`ui`、`registry` | 动作状态变为 `running`、`completed`、`failed` 或 `cancelled`，脚本请求更改桌面界面，或已批准的动作目录发生变化。用 `get_actions_status` 查看有权访问的任务详情。 |
@@ -80,7 +80,7 @@ def run(ctx):
     return []
 ```
 
-`ctx.events.cursor` 表示调用时的快照游标。`ctx.events.read(topics=["note"])` 和 `ctx.events.subscribe()` 默认从这个游标开始，均可传入 `since` 和 `exclude_origin`。订阅在本地维护游标，直到调用 `cancel()` 或退出 `with` 块。每页有 1–32 条事件。每个任务在设定的超时时间内，事件分页读取、时间换算、曲线采样、参数读取和资源查询合计最多 64 次。引擎自动排除脚本自身的动作 ID。事件不会自动启动脚本。任务取消、超时或授权被撤销时，尚未提交的编辑不会生效。
+`ctx.events.cursor` 表示调用时的快照游标。`ctx.events.read(topics=["note"])` 和 `ctx.events.subscribe()` 默认从这个游标开始，均可传入 `since` 和 `exclude_origin`。订阅在本地维护游标，直到调用 `cancel()` 或退出 `with` 块。每页的事件数上限可设为 1 至 32 条。每个任务在设定的超时时间内，事件分页读取、时间换算、曲线采样、参数读取和资源查询合计最多 64 次。引擎自动排除脚本自身的动作 ID。事件不会自动启动脚本。任务取消、超时或授权被撤销时，尚未提交的编辑不会生效。
 
 没有 `events.read` 权限时，上下文不会提供事件读取接口。查看相应主题的详情还需要 `project.read`、`selection.read`、`ui.read` 或 `transport.read`。MCP 和脚本无法查看未公开动作的动作事件和界面事件。这些动作引起的其他变更会将来源显示为 `private`。事件页不包含代码、参数、日志、错误文本或脚本结果。Python 仍然拥有当前系统账户的访问权限，请只运行受信代码。
 

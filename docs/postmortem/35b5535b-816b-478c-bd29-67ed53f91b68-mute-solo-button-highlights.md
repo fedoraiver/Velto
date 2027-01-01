@@ -4,7 +4,7 @@ English | [中文](35b5535b-816b-478c-bd29-67ed53f91b68-mute-solo-button-highlig
 
 ## Requirement change
 
-Muting a track such as Soft Hats used to color its entire header and timeline row. That was intentional. The revised design reserves red and yellow, or the two custom theme colors, for the active M and S buttons.
+The original design colored the entire header and timeline row when the user muted a track such as Soft Hats. The revised design reserves red and yellow, or the two custom theme colors, for the active M and S buttons.
 
 ## Implementation
 

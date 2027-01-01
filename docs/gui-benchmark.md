@@ -2,7 +2,7 @@
 
 English | [中文](gui-benchmark.zh.md)
 
-The [runner](../tools/gui_benchmark.py) drives the actual studio in memory. It uses a generated document and fresh settings. It opens no native window, captures no screen and starts no engine, network worker, audio device or playback. Commands stay in the test process. Nothing is saved to a project, undo history or desktop preferences.
+The [runner](../tools/gui_benchmark.py) runs the studio in memory with a generated document and fresh settings. It opens no native window, captures no screen and starts no engine, network worker, audio device or playback. Commands stay in the test process and leave projects, undo history and desktop preferences unchanged.
 
 ## Run the experiments
 
@@ -15,7 +15,7 @@ python .\tools\gui_benchmark.py --conditions "Other builds active" --baseline .\
 python -m unittest discover -s tools -p test_gui_benchmark.py
 ```
 
-The runner builds only the test binary for the `velto-gui` target in the `velto-ui` package with Cargo's test profile, `--offline --locked -j 1` and a worktree-local build and target directory under `target/gui-benchmark/`. The first build can take several minutes. It selects the executable from that Cargo invocation and checks each ignored test by exact name. Relative paths follow the caller's directory. Default reports go to `target/gui-acceptance.json` for checks alone and `target/gui-benchmark.json` for the full experiment. Keep baseline and output paths separate.
+The runner builds only the `velto-gui` test binary in the `velto-ui` package. It uses Cargo's test profile with `--offline --locked -j 1` and keeps intermediate files and executables under `target/gui-benchmark/` in this worktree. The first build can take several minutes. The runner selects the executable from that build and runs each ignored test by exact name. Relative paths start in the caller's directory. By default, the runner writes `target/gui-acceptance.json` for checks alone and `target/gui-benchmark.json` for the full experiment. Keep baseline and output paths separate.
 
 ## Inspect the synthetic frames
 
@@ -49,11 +49,11 @@ The [driver](../ui/src/gui_benchmark.rs) generates 24 tracks with 12 clips per t
 | `piano/zoom` | Zoom by 1.1 or its reciprocal about a fixed pointer near C4, reversing every ten inputs. The piano roll reports a changed zoom. |
 | `arrangement/drag` | Hold the primary button over a clip and move back and forth. The grabbing cursor appears. Release produces one revision-checked clip update, which the test inspects and discards. |
 
-After setup, the runner discards `--warmups` gesture frames (default 10, minimum 1) and records `--samples` frames (default 51, minimum 20). Each frame has two wall-clock intervals measured with Rust's `Instant`. The `ui` interval covers `Context::run_ui` including `Studio::draw`. The `tessellation` interval covers `Context::tessellate` on the CPU. Setup, input creation, the initial press, final release, resource counts and report serialization are outside the intervals. There is no GPU submission, pixel rendering, presentation or frame pacing measurement.
+After setup, the runner discards the first `--warmups` gesture frames and records `--samples` frames. The defaults are 10 warmups and 51 samples. Use at least 1 warmup and 20 samples. For each frame, Rust's `Instant` measures two intervals. The `ui` interval covers `Context::run_ui` including `Studio::draw`. The `tessellation` interval covers `Context::tessellate` on the CPU. The runner excludes setup, input creation, the initial press, final release, resource counts and report serialization. It does not measure GPU submission, pixel rendering, presentation or frame pacing.
 
 ## Compare reports
 
-The report follows the [non-audio benchmark](performance.md) conventions. Each case stores one frame per sample in `batch_ns`. The table displays milliseconds, median and nearest-rank p95 for each stage separately. `resources` holds per-gesture minima and maxima for shapes, clipped primitives, vertices, indices, mesh bytes, managed texture count and bytes, and texture IDs updated per frame. These are egui counters. They exclude process memory and GPU allocation measurements.
+The report follows the [non-audio benchmark](performance.md) conventions. Each case stores one frame per sample in `batch_ns`. The table shows the median and nearest-rank 95th percentile (p95) in milliseconds for each stage. For each gesture, `resources` lists the minimum and maximum counts of shapes, clipped primitives, vertices, indices, managed textures and texture IDs updated per frame. It also reports the minimum and maximum bytes for meshes and managed textures. These egui counters exclude process memory and GPU allocations.
 
 Use the same mode, driver, test profile, input sizes, warmup count and sample count. Incompatible methods or case sets stop comparison. Environment differences produce a warning. Review `comparison.changed_snapshots` for changed fields, `peak_delta` for signed differences in resource maxima and `cases` for signed timing percentages. A positive time delta means a longer interval. Changes require interpretation, especially after intentional theme edits. Repeat measurements under comparable load before drawing performance conclusions.
 
@@ -69,11 +69,11 @@ The [comparison report](gui-benchmark-dense.json) uses the studio at `77fd5f5` b
 
 For clips with at least 16 notes and at most two physical pixels per note on average, the [thumbnail painter](../ui/src/arrangement/previews.rs) merges overlapping marks of the same pitch into a clipped mesh. It caches at most 512 placements and 32,768 quads. A new document clears the cache. Zooming in restores individual marks. The piano roll always uses the original notes.
 
-| Gesture | Peak shapes before → after | Peak vertices before → after | Peak mesh bytes before → after |
+| Gesture | Peak shapes before and after | Peak vertices before and after | Peak mesh bytes before and after |
 | --- | --- | --- | --- |
-| Arrangement scroll | 7,161 → 1,089 | 60,586 → 44,966 | 2,183,564 → 1,443,140 |
-| Piano roll zoom | 6,374 → 1,070 | 58,466 → 41,762 | 2,107,780 → 1,357,252 |
-| Clip drag | 6,379 → 1,075 | 58,694 → 41,990 | 2,116,268 → 1,365,740 |
+| Arrangement scroll | 7,161 to 1,089 | 60,586 to 44,966 | 2,183,564 to 1,443,140 |
+| Piano roll zoom | 6,374 to 1,070 | 58,466 to 41,762 | 2,107,780 to 1,357,252 |
+| Clip drag | 6,379 to 1,075 | 58,694 to 41,990 | 2,116,268 to 1,365,740 |
 
 A second run with the changes reproduced all resource counts and snapshots. All 12 snapshots had glyphs for the sampled labels and zero unnamed buttons. Only the mesh hashes changed in the two languages at 780 × 540 and at 1360 × 850 with 1× and 1.25× scaling.
 

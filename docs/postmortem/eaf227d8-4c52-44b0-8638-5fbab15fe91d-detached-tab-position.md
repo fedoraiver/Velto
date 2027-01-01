@@ -14,7 +14,7 @@ The [return logic](../../ui/src/layout/return_tabs.rs) assigns a group ID on fir
 
 1. Find the original group by ID. Reconstruct its tab order including floating siblings. Place adjacent floating tabs together after the surviving left neighbor, then try before the right neighbor. If neither remains in the group, clamp the saved index to the current length.
 2. Count only docked tabs before the returning panel and insert it with `Side::Tab`. If the group disappeared, the first return creates a group on the panel's default side. Siblings can then rejoin it.
-3. Closing the [floating window](../../ui/src/detached.rs) or clicking **Dock** returns an open window. An explicit drop or menu destination takes precedence. Hiding a window preserves its placement. A late return cannot reopen a hidden or disabled panel.
+3. Closing the [floating window](../../ui/src/detached.rs) or clicking **Dock** returns the panel to its group. An explicit drop or menu destination takes precedence. Hiding a window preserves its placement. A late return cannot reopen a hidden or disabled panel.
 
 ## Verification and limits
 

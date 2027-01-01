@@ -4,7 +4,7 @@ English | [中文](5fa38bf3-b053-4cb4-928a-1d2d4edbe623-level-meter-priming.zh.m
 
 ## Trigger and cause
 
-Suppose one track overloads only on its first frame and a parallel track adds 128 frames of latency. The first track can show zero clips even though its contribution reaches Master. This is a metering defect. The original requirement included post-fader overloads from the start of playback.
+Suppose one track overloads only on its first frame and a parallel track adds 128 frames of latency. The meter can report zero overloads for the first track even though its signal reaches Master. The original requirement included post-fader overloads from the start of playback.
 
 [Playback](../../engine/src/audio.rs) primes routing delays before the first output frame. Some plans prime on the control thread before the meter is attached. Others prime in the callback, which can finish priming partway through a block. Ignoring every strip until the master became audible discarded the early strip's first post-fader frames. The mix itself retained them in its routing delays.
 

@@ -8,7 +8,7 @@ Choosing a format dismissed the parent menu before the user could finish enterin
 
 ## Correction
 
-In [devices.rs](../../ui/src/plugins/devices.rs) give the containing menu an explicit outside-click close policy. Keep the draft alive while controls inside the menu change and preserve the explicit submit action.
+In [devices.rs](../../ui/src/plugins/devices.rs) give the containing menu an explicit outside-click close policy. Preserve the draft while the user changes controls inside the menu. Submit it only on request.
 
 ## Regression and limits
 

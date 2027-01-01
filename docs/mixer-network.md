@@ -14,7 +14,7 @@ Use **Mixer** to arrange channels and connect tracks. Open **Chains** to build a
 - **Auto arrange** groups tracks by their main destination. Each group wraps independently using the sizes of its expanded and folded nodes. Mixer aims for a compact, roughly square layout with inputs to the left of their buses. Sends and sidechains help bring related channels closer. You can still move any node by hand.
 - **Single row** puts the tracks in Arrangement order followed by Master. In a narrow panel, look for both layout commands under **Mixer layout** or **…**. Both follow the interface animation setting.
 
-Changing the panel’s proportions leaves the result of **Auto arrange** unchanged. On large projects, **Auto arrange** can leave some channels outside the view to keep the controls usable. Pan to reach them or choose **Fit all** to see the whole signal path without moving any nodes.
+Changing the panel's proportions leaves the result of **Auto arrange** unchanged. On large projects, **Auto arrange** can leave some channels outside the view to keep the controls usable. Pan to reach them or choose **Fit all** to see the whole signal path without moving any nodes.
 
 The desktop saves each node's position and folded state under `desktop.mixer_layouts[project.id]`, keyed by `track.id` or `@master`. Pan, zoom and box selection belong to the current view. To change project order, drag a track header in Arrangement. Canvas layout changes leave the project revision and undo history alone.
 
@@ -36,7 +36,7 @@ For example, choose **Add bus** in the [Sketch project](../assets/templates/Sket
 
 ## Build a chain
 
-Choose a track and open **Mixer → Chains** (**FX** in a narrow panel). In **Module network**, check **Track** and **Output**. A dot marks tracks with a saved chain. The output defaults to the existing destination for a new chain.
+Choose a track. In **Mixer**, open **Chains**. In a narrow panel, look for **FX**. In **Module network**, check **Track** and **Output**. A dot marks tracks with a saved chain. The output defaults to the existing destination for a new chain.
 
 1. Choose **Add in series** and pick an available effect. Select a cable first to insert there, or leave it unselected to append. An instrument always goes first.
 2. Select a connected effect and choose **Add in parallel**. Pick a second effect. The editor inserts a split before the pair and a merge after it. For manual wiring, choose **Add unconnected**, then drag an output to an input or click the two ports in order. To remove a connection, select it at its midpoint or under **Cables**, then choose **Delete cable**.
@@ -61,13 +61,13 @@ Send `edit_network` with the current `revision` and a complete `network` object.
 | `Group` | `id`, `name`, `nodes`. List one or more distinct node IDs from this network. A node can belong to at most one group. A group adds no audio path. |
 | `device` | `format`, `class_id`, `fingerprint`, `instance_id`, `bypassed` (boolean). New devices must match a successful [plug-in scan](plugin-discovery.md) by format, class, fingerprint and role. Use a fresh instance ID for each placement or replacement. |
 
-The network rejects unknown fields. Follow the [project's identifier rules](guide.md), including the 128-byte limit. Network, node, edge, group and instance IDs must be unique across all networks, even across kinds. Node and group names must be nonblank single lines of at most 256 UTF-8 bytes. Use nonzero uppercase hexadecimal class IDs for `vst2` (8 digits) and `vst3` (32 digits). Keep `clap` IDs case-sensitive. Use the exact 64 lowercase hexadecimal digits of the module's SHA-256 fingerprint.
+The network rejects unknown fields. Follow the [project's identifier rules](guide.md), including the 128-byte limit. Every network, node, edge, group and instance needs a unique ID. Never reuse an ID across networks or kinds. Node and group names must be nonblank single lines of at most 256 UTF-8 bytes. Use nonzero uppercase hexadecimal class IDs for `vst2` (8 digits) and `vst3` (32 digits). Keep `clap` IDs case-sensitive. Use the exact 64 lowercase hexadecimal digits of the module's SHA-256 fingerprint.
 
 | `kind` | Inputs | Outputs | Physical placement |
 | --- | --- | --- | --- |
 | `instrument` | 1 from `input` | 1 | A pinned device in the first slot of the source, so it receives the source notes. The slot ID is the node ID. |
 | `effect` | 1 | 1 | A dedicated track with a pinned device. The track and slot both use the node ID. |
-| `split` | 1 | 2–17 | A track without a device. The lexicographically smallest outgoing edge ID selects the main output. Each remaining edge becomes a post-fader send with that ID, initially at 0 dB. |
+| `split` | 1 | 2 to 17 | A track without a device. The lexicographically smallest outgoing edge ID selects the main output. Each remaining edge becomes a post-fader send with that ID, initially at 0 dB. |
 | `merge` | 2 or more | 1 | A track without a device that sums the branches. |
 
 Every node must lie on a path from `input` to `output`. Direct `input` to `output` and `split` to `merge` connections are empty branches. They are invalid, as are repeated endpoint pairs, self-connections, dangling ports and cycles. Use regular sends for sidechains. External routes cannot tap into internal nodes.
@@ -76,7 +76,7 @@ For an instrument, choose a source without media clips, incoming main audio, an 
 
 ### Preview a parallel network
 
-This JavaScript function builds a request without sending it. Use the current revision of a Sketch copy with no chain on `keys` and with the example IDs free. Pass a successfully scanned module from `list_plugins` → `modules` and an entry from its `classes` with `role` equal to `effect`. Both branches use the same plug-in class with separate instances. The dry instance is bypassed.
+This JavaScript function builds a request without sending it. Use the current revision of a Sketch copy with no chain on `keys` and with the example IDs free. Pass a successfully scanned module from `modules` in the `list_plugins` response and an entry from its `classes` with `role` equal to `effect`. Both branches use the same plug-in class with separate instances. The dry instance is bypassed.
 
 ```js
 function parallelPreview(revision, module, effect) {
@@ -107,7 +107,7 @@ function parallelPreview(revision, module, effect) {
 }
 ```
 
-Check the proposed tracks in the preview. The main path is `keys → fork → wet → sum → Master` because `a_wet` sorts before `b_dry`, regardless of array order. The `b_dry` send feeds `dry → sum`. Both paths contribute to the sum, so check the levels before playback. To commit, send the same request with `op` set to `transaction` and the same revision.
+Check the proposed tracks in the preview. The main signal passes from `keys` through `fork`, `wet` and `sum` to `Master`. The engine chooses this path because `a_wet` sorts before `b_dry`, regardless of array order. The `b_dry` send routes the signal through `dry` to `sum`. Both paths contribute to the sum, so check the levels before playback. To commit, send the same request with `op` set to `transaction` and the same revision.
 
 ### Chain, copy or remove networks
 
@@ -120,14 +120,14 @@ Check the proposed tracks in the preview. The main path is `keys → fork → we
 {"op":"edit_network","revision":42,"network":{"id":"keys_mix","source":"keys","target":null,"nodes":[],"edges":[],"groups":[]}}
 ```
 
-The engine preserves unrelated source inserts and sends. Before removing a generated track, move its clips and automation, resolve references such as curves, key maps and instrument parts, and restore independently changed names and mixer settings. Reset affected send gains to 0 dB and reserved slot delays to zero before disconnecting them. A saved `plugin_state` can remain as an unplaced checkpoint. Its instance ID remains occupied.
+The engine preserves unrelated source inserts and sends. Before removing a generated track, move its clips and automation. Resolve references such as curves, key maps and instrument parts. Restore any names and mixer settings you changed independently. Reset affected send gains to 0 dB and reserved slot delays to zero before disconnecting them. A saved `plugin_state` can remain as an unplaced checkpoint. Its instance ID remains occupied.
 
 ## Check routing and latency
 
 The engine uses the same `Project::routing` graph for ordinary tracks and networks. Shorter paths wait for the latest input at a merge, bus, sidechain join or Master. For example, if the main input reaches an insert at frame 3 and its sidechain reaches it at frame 13, the main input waits 10 frames. With a 7-frame insert delay, the auxiliary outputs leave at frame 20. Later inserts on the same strip affect only the signal that continues through them.
 
-Request `{"op":"get_context","fields":["graph"]}` to inspect order, edges and delays in frames. Scripts need `graph.read`. New slots reserve zero frames. The graph reports project reservations. For a running group, read `hosts[].latency_frames` in the `list_plugin_hosts` response. The live plan replaces the occupied slots’ reservations with this group total, which includes the sum of native delays and one [pipeline delay](plugin-host.md) at the current sample rate. A valid offline plan cannot guarantee that the live chain fits.
+Request `{"op":"get_context","fields":["graph"]}` to inspect order, edges and delays in frames. Scripts need `graph.read`. New slots reserve zero frames. The graph reports project reservations. For a running group, read `hosts[].latency_frames` in the `list_plugin_hosts` response. The live plan uses this group total in place of the delays reserved for the occupied slots. The total includes the sum of native delays and one [pipeline delay](plugin-host.md) at the current sample rate. A valid offline plan cannot guarantee that the live chain fits.
 
 - Each network allows up to 64 nodes, 128 edges and 64 groups. The declaration including its prefix must fit in 16 KiB. The project source limit is 4 MiB.
 - Generated tracks count toward the 1,024-track project limit. Allow up to 16 inserts and 16 sends per track, 2,048 inserts and sends combined across the project.
-- Each insert can reserve 0–16,384 frames. The path limit is 65,536 frames. The graph can reserve up to 2,097,152 stereo frames for delays. Check the whole route across cascaded networks.
+- Each insert can reserve 0 to 16,384 frames. The path limit is 65,536 frames. The graph can reserve up to 2,097,152 stereo frames for delays. Check the whole route across cascaded networks.

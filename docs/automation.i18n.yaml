@@ -2,41 +2,41 @@
   en: bf81f84edce907bf
   zh: 307c6848f6f03de6
 /automating-velto/run-the-example-on-a-copy:
-  en: 7832c71c0c8233d4
+  en: eeeacdc562979172
   zh: 0db7a961a1b92f16
 /automating-velto/choose-what-to-install:
-  en: 943fa21e3f2618ca
+  en: 3cbcd8ebdc3e765a
   zh: 62e0b70b0bb9fa7e
 /automating-velto/check-rust-action-approval:
-  en: d6e76275af0ffca3
-  zh: 1c1713668b30010d
+  en: 5ca00327d541e5d1
+  zh: 06dc2655321fd53b
 /automating-velto/write-one-rust-handler-for-three-runtimes:
   en: 6d8db9cff43448f3
   zh: 9f641a3f91860bea
 /automating-velto/run-a-rust-action-in-webassembly:
-  en: d9b67a5fffec2e7a
-  zh: 33880eba1d8e3e00
+  en: 84f1d2b4a36b00e8
+  zh: 2260f983262506e3
 /automating-velto/run-a-trusted-rust-dll-on-windows-x64:
-  en: 8709c5da0d6f1bf8
+  en: 5a9992660c73526f
   zh: 4ebf2def89ceeba4
 /automating-velto/run-the-rust-example-as-a-separate-program-on-windows-x64:
-  en: 12f89e7a64ce1c35
+  en: 0dd0a26a84ca3f34
   zh: f5bec7688786f2fa
 /automating-velto/keyboard-layers-and-timed-midi:
-  en: bc21dfd6fd935dc2
-  zh: 357b7326d0a9c852
+  en: bdc4cc1933cbc5e0
+  zh: 923fbaa455ab4a91
 /automating-velto/write-a-python-action:
   en: f16bc006f45b0dfb
   zh: dd41e94e939067a5
 /automating-velto/capture-action-input-and-tap-tempo:
-  en: fdc77a10b45de6e7
-  zh: d029a079ecbc0e79
+  en: 19e74ba6dae5a85f
+  zh: 0ff30002e8b66c73
 /automating-velto/automate-the-loop-range:
-  en: 7c9b950eba3d80bc
+  en: 4733ed0a9e529ce8
   zh: c2d75c968cc18fd0
 /automating-velto/automate-a-managed-draft:
-  en: 66ea3c0f33d5cf37
+  en: 2867006c07d3c455
   zh: 8494061687533d05
 /automating-velto/use-mcp:
-  en: 8481db8bdf911498
+  en: 5b66c1a94ff8aac8
   zh: 40286c708ee4ec3a

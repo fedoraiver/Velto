@@ -37,7 +37,7 @@ try {
 
 - For a snapshot followed by updates, call `get` and pass its `cursor` as `since` to `get_changes`. Use the returned `cursor` for each subsequent page, including empty pages. A project `revision` is only for version checks. In `sync`, `since` still means a project revision.
 - For a subscription, call `subscribe_events` and keep its `subscription` number. It starts at the current cursor. Poll with that number alone or add `topics` and `limit`. Supplying both `since` and `subscription` fails. Release the number with `unsubscribe_events` through the same interface. The engine holds up to 128 subscriptions.
-- Omit `topics` for all topics or supply a nonempty list from `list_capabilities`. Poll filters narrow the subscription. Skipped events advance the cursor. Set `exclude_origin` to an exact origin such as an Action ID to avoid reacting to its changes. The default page size is 100, with a range of 1–500.
+- Omit `topics` for all topics or supply a nonempty list from `list_capabilities`. Poll filters narrow the subscription. Skipped events advance the cursor. Set `exclude_origin` to an exact origin such as an Action ID to avoid reacting to its changes. The default page size is 100 events. You can request 1 to 500 per page.
 - `min_interval_ms` defaults to 0 and is capped at 60,000 milliseconds. An early poll returns `rate_limited: true`, no events and the unchanged cursor. Wait for the interval before polling again.
 
 ## Read one change
@@ -50,7 +50,7 @@ try {
 
 | Topic | When to refresh |
 | --- | --- |
-| `project` | A revision was installed. Check `data.state` for `valid`, `invalid` or `unreadable`. On a bad external save, read the diagnostic from `get`. The last valid arrangement remains available if one exists. |
+| `project` | The engine installed a revision. Check `data.state` for `valid`, `invalid` or `unreadable`. On a bad external save, read the diagnostic from `get`. The last valid arrangement remains available if one exists. |
 | `track`, `media`, `clip`, `note` | A successful install changed tracks, media references, clip placements or settings, or note instances. Each affected topic reports `count` and up to 16 added, changed or removed `ids`. If `more` is true, refresh the whole set. Use track IDs, media IDs, clip `uid` values and note occurrence IDs with `query`. Media events omit file paths. Each note ID has a matching entry in `source_ids` for the underlying pattern note, even after deletion. Preview and rejected edits emit no project changes. |
 | `selection`, `focus` | Shared track or clip selection changed, or a desktop window reported a selection or focus transition. Window selections include a note count and up to 16 note IDs. Use `get_context` for that window. |
 | `action`, `ui`, `registry` | An Action is `running`, `completed`, `failed` or `cancelled`, a script requested a desktop change, or the approved catalog changed. Use `get_actions_status` for authorized job details. |
@@ -80,7 +80,7 @@ def run(ctx):
     return []
 ```
 
-`ctx.events.cursor` marks the invocation snapshot. Both `ctx.events.read(topics=["note"])` and `ctx.events.subscribe()` default to that cursor. Both accept `since` and `exclude_origin`. A subscription keeps a local cursor until `cancel()` or the end of its `with` block. Each page holds 1–32 events. Event pages, time conversions, curve samples, parameter reads and resource queries share a limit of 64 reads per job within its configured timeout. The engine automatically excludes the script's own Action ID. Events never start a script. Cancellation, timeout or revoked approval prevents pending edits from committing.
+`ctx.events.cursor` marks the invocation snapshot. Both `ctx.events.read(topics=["note"])` and `ctx.events.subscribe()` default to that cursor. Both accept `since` and `exclude_origin`. A subscription keeps a local cursor until `cancel()` or the end of its `with` block. Choose a page limit between 1 and 32 events. Event pages, time conversions, curve samples, parameter reads and resource queries share a limit of 64 reads per job within its configured timeout. The engine excludes the script's own Action ID. Events never start a script. Cancellation, timeout or revoked approval prevents pending edits from committing.
 
 Without `events.read`, the context has no event reader. Details require `project.read`, `selection.read`, `ui.read` or `transport.read` for their respective topics. MCP and scripts cannot see private Action or UI events. Other changes from those Actions show `private` as their origin. Event pages omit code, arguments, logs, error text and script results. Only run trusted code because Python retains your operating system account's access.
 

@@ -2,7 +2,7 @@
 
 [English](e7b44f4e-9f8a-4fa3-909a-bce9a807453d-macos-workspace-dependencies.md) | 中文
 
-把管理器、私有存储和工作进程分支合并后，锁文件中的依赖关系仍不完整。其他包已经使用的库，引擎仍不能直接引用。按目标平台声明直接依赖，保留 Windows 特性，同时锁定管理器的 rustix 和 tempfile、协议的 cc 和本地库，以及引擎的 libc、Objective-C、CoreMIDI 和 cc 依赖。
+把管理器、私有存储和工作进程分支合并后，锁文件中的依赖关系仍不完整。其他包已经使用的库，引擎仍不能直接引用。按目标平台声明直接依赖，保留 Windows 特性。更新锁文件时要同时处理三个包。管理器依赖 rustix 和 tempfile，协议依赖 cc 和本地库，引擎依赖 libc、Objective-C、CoreMIDI 和 cc。
 
 [`Cargo.toml`](../../engine/Cargo.toml) · [`Cargo.toml`](../../manager/Cargo.toml) · [`Cargo.toml`](../../protocol/Cargo.toml) · [`Cargo.lock`](../../Cargo.lock)
 

@@ -11,8 +11,8 @@
   en: 51e4663e5b77b412
   zh: 94b9c7322fae8c28
 /dispatch-velto-tasks/3-record-and-schedule:
-  en: e168969ceaebcd28
-  zh: d223db3ceab16ad8
+  en: 1c5b5d16efc34f03
+  zh: ebd52692ebff88cb
 /dispatch-velto-tasks/3-record-and-schedule/parallel-module-integration:
   en: cdaf739f51304c14
   zh: 25010cb9e4c41d99
@@ -20,17 +20,17 @@
   en: eba00486acded5b9
   zh: db2350dd0647353d
 /dispatch-velto-tasks/4-choose-the-model-and-worktree/cross-platform-integration:
-  en: 634b49f6b6abbfcd
-  zh: 76495cc3a6610a7a
+  en: f4a0f36230747a1e
+  zh: 3a55b26822fc8737
 /dispatch-velto-tasks/5-launch-and-confirm:
-  en: 6d974bfeb950b320
-  zh: eec1fd85ba0455d5
+  en: fa717585839aaf5c
+  zh: bae387587fe9a22e
 /dispatch-velto-tasks/6-handle-delayed-and-conflicting-reports:
   en: cb73085b940c68f3
   zh: 2147b26e4086f31c
 /dispatch-velto-tasks/6-handle-delayed-and-conflicting-reports/review-queued-notifications-in-batches:
-  en: 66efe934c3676f29
-  zh: 1d6f19f71a29ab5c
+  en: a8cb453b64f6dd4d
+  zh: 145c5299c950c362
 /dispatch-velto-tasks/7-integrate-and-verify:
   en: 6e6443eabd5a1dc1
   zh: f301e91dd1371e62
@@ -41,8 +41,8 @@
   en: 92ef8c9e6a42c41a
   zh: 7bb62eba372b542e
 /dispatch-velto-tasks/7-integrate-and-verify/platform-verification-and-final-acceptance:
-  en: f4b23ca18229bd65
-  zh: 58c22eb0091d0331
+  en: e518f33d7db350c1
+  zh: 82004b9f630c6238
 /dispatch-velto-tasks/8-report-and-resume:
-  en: 3c2bd72097241fde
-  zh: 906a152ee71d5bef
+  en: 75fe73fe2566e34b
+  zh: 8bb5fd8c32e54fa9

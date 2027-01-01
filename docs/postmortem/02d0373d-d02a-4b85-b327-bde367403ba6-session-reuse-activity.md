@@ -4,7 +4,7 @@ English | [中文](02d0373d-d02a-4b85-b327-bde367403ba6-session-reuse-activity.z
 
 ## Symptom and cause
 
-`open_session` and `list_sessions` report live `active` and `idle` flags. A test compared the entire rows across two requests and failed even though the session ID, project, port, process and build still matched.
+`open_session` and `list_sessions` report live `active` and `idle` flags. A test compared every field across two requests. It failed even though the session ID, project, port, process and build still matched.
 
 ## Correction
 

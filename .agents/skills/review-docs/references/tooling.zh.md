@@ -34,7 +34,7 @@ pwsh -NoProfile -File $tool report --session $session
 
 ## 记录实际分工和结论
 
-按[分工约定](delegation.zh.md)填写真实执行者、模型和推理强度。下例展示一条分工记录，任务是对照命令定义核查两版 `set_tempo` 说明。按实际执行情况填写。申报本身无法证明代理确实运行或阅读了文件。
+按[分工约定](delegation.zh.md)填写实际执行者、模型和推理强度。下例安排一名审查者对照命令定义核查两版 `set_tempo` 说明。请按实际工作调整示例。分工记录本身无法证明代理确实运行或阅读了文件。
 
 ```json
 {
@@ -76,9 +76,9 @@ pwsh -NoProfile -File $tool report --session $session --require-complete
 
 四个命令均支持 `--workspace`。标准输出为单个 JSON 响应，诊断写入标准错误。成功响应包含 `schemaVersion`、`command`、`session` 和 `sessionPath`。命令行错误响应包含 `error`。退出码 `0` 表示成功，`1` 表示检查失败或严格报告未完成，`2` 表示参数、依赖、会话或输入错误。
 
-在 `check` 结果中，`discoveredDocuments` 统计含排除项在内的清单条目，`parsedDocuments` 统计解析的文件，`checkedDocuments` 统计实际检查的来源文件，包括范围外的入链来源。`report` 在 `mechanical.result` 中列出最近一次记录的检查结果。查看 `mechanical.status` 判断结果是否过期。
+在 `check` 结果中，`discoveredDocuments` 统计清单中的所有条目，包括排除项。`parsedDocuments` 统计解析的文件。`checkedDocuments` 统计实际检查的来源文件，包括审查范围外链接到受审文档的文件。`report` 在 `mechanical.result` 中列出最近一次记录的检查结果。查看 `mechanical.status` 判断结果是否过期。
 
-只有已记录的机械检查通过且仍有效，`complete` 才可能为真。`coverage` 中的每份文档都须经过内容审查或有有效的排除记录，两种情况都须独立确认。检查是否仍有未回收的委派。另行查看 `content.status` 和 `content.findings`。未核实的审查结论可能阻止审查完成。只要 `content.findings` 中还有未解决的 `constraint` 或 `unverified` 问题，审查就无法完成。仅出现在已被取代的旧审查记录中的问题，不再阻止该文件完成审查。仅有建议不会阻止完成。
+只有已记录的机械检查通过且仍有效，`complete` 才可能为真。`coverage` 中的每份文档都须经过内容审查或有有效的排除记录，两种情况都须独立确认。核对是否还有委派任务未交回。另行查看 `content.status` 和 `content.findings`。未核实的审查结论可能阻止审查完成。只要 `content.findings` 中还有未解决的 `constraint` 或 `unverified` 问题，审查就无法完成。仅出现在已被取代的旧审查记录中的问题，不再阻止该文件完成审查。如果只剩建议，审查仍可完成。
 
 ## 检查边界
 

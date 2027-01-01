@@ -22,7 +22,7 @@ Clear `output.textures_delta` in the helper that calls `run_ui`, including frame
 
 ## Checks and limits
 
-The corrected simulated input and timecode cases passed. Check that the intended named cases actually ran and that subsequent frames complete. This only tests fixture ownership, not GPU uploads.
+The corrected simulated input and timecode cases passed. Check that the named cases ran and subsequent frames completed. These tests check fixture ownership without uploading textures to the GPU.
 
 Source · [piano.rs](../../ui/src/keyboard/tests/piano.rs) · `07435dc` · `9cfbab0` · `8a9ed1c`
 
@@ -38,12 +38,12 @@ The [grant field test](../../ui/src/workbench/project_open.rs) also dropped a no
 
 ## RT21 mix snapshot menu
 
-All three [mixer toolbar tests](../../ui/src/panels/mixer/mix_snapshots/tests.rs) initially failed when the first simulated frame was dropped with one unapplied texture update. The headless harness has no renderer to consume it. In `644f23b9`, `Harness::frame` clears `output.textures_delta` after each `run_ui` call and retains the shapes and command for the pointer checks.
+All three [mixer toolbar tests](../../ui/src/panels/mixer/mix_snapshots/tests.rs) initially failed when the first simulated frame was dropped with one unapplied texture update. The headless tests have no renderer to consume it. In `644f23b9`, `Harness::frame` clears `output.textures_delta` after each `run_ui` call and retains the shapes and command for the pointer checks.
 
 After rebuilding, we listed the three `mix_snapshots` cases and ran each by exact name. All three passed. The clicks covered saving selected tracks, comparing snapshots with the same name before an explicit recall, cancelling deletion when the revision changed and blocking recall after a track ID was reused. Native windows and GPU uploads remain unverified.
 
 ## Headless frames in the combined desktop
 
-The same assertion affected the [level meters](../../ui/src/panels/mixer/levels.rs) and [note expression menu](../../ui/src/curves/tests.rs). Clear each frame’s unused texture updates before inspecting shapes or handling the next input.
+The same assertion affected the [level meters](../../ui/src/panels/mixer/levels.rs) and [note expression menu](../../ui/src/curves/tests.rs). Clear each frame's unused texture updates before inspecting shapes or handling the next input.
 
 The Windows meter selection went from eight of nine to nine of nine after `83d26417`, and note expression from 21 of 22 to 22 of 22 after `42ab31db`. At `7816104a` the Windows desktop and engine selection passed all 160 checks. The meter cases belonged to separate runs. These checks cover headless input and disposal. Native rendering and GPU texture uploads remain unverified.

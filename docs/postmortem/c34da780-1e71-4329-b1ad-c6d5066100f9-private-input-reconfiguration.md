@@ -8,7 +8,7 @@ Reconfiguration closes streams. A client without input access could indirectly d
 
 ## Correction
 
-[Input access checks](../../engine/src/session/devices.rs) gate both operations while a private input is active. Preserve safe internal shutdown on disconnect or failure. A request that leaves settings unchanged must not interrupt a take.
+[Input access checks](../../engine/src/session/devices.rs) apply to both operations while a private input is active. Preserve safe internal shutdown on disconnect or failure. A request that leaves settings unchanged must not interrupt a take.
 
 ## Regression and limits
 

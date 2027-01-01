@@ -8,7 +8,7 @@ An installed class could be selected and saved, yet Start and Open were disabled
 
 ## Cause and fix
 
-Discovery reads metadata. Execution also needs the matching x64 DLL beside the engine. Build or verify the bridge and license together, check the machine type and ABI exports, and refresh status after repair. Never copy the newest DLL found in a different worktree.
+Discovery reads metadata. On Windows x64, execution also needs the matching DLL beside the engine. Build or verify the bridge and license together, check the machine type and ABI exports, and refresh status after repair. Never copy the newest DLL found in a different worktree.
 
 ## Checks and limits
 

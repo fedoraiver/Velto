@@ -38,7 +38,7 @@ For `grid.kind` set to `regular`, choose an `interval`. Its units also apply to 
 
 For example, after a switch from 4/4 to 6/8 at beat 4, the next quarter note falls at beat 6. A one-beat interval lands at beat 5. Both conversions use the project's [time map](../protocol/src/time_map.rs).
 
-- Optionally add `feel` alongside `interval`. The default is `{"kind":"straight"}`. Set `{"kind":"swing","amount":0.3333333333333333}` to delay odd ticks by one third of a step. A groove such as `{"kind":"groove","offsets":[0,0.2,-0.1]}` repeats its signed fractions of a step. Use 1–1,024 offsets strictly between −1 and 1 and keep ticks in increasing order across the repeat boundary.
+- Optionally add `feel` alongside `interval`. The default is `{"kind":"straight"}`. Set `{"kind":"swing","amount":0.3333333333333333}` to delay odd ticks by one third of a step. A groove such as `{"kind":"groove","offsets":[0,0.2,-0.1]}` repeats its signed fractions of a step. Use 1 to 1,024 offsets, each strictly between −1 and 1. Keep ticks in increasing order across the repeat boundary.
 - To snap to supplied note starts, ends or markers, use `"grid":{"kind":"anchors","beats":[1,2.5,4]}`. Add the placement's start to each local note start, then add the note length for its end. Positions, offset and threshold use project beats.
 - `direction` selects `nearest` (default, earlier on ties), `earlier` or `later`. A point on a target stays there. Ignore targets outside the project. If no eligible target exists or its distance exceeds the optional nonnegative `threshold`, keep X unchanged.
 - `preserve_endpoints:true` pins the earliest and latest X. Interior moves that would reach or cross either boundary leave X unchanged. Y remains independent.

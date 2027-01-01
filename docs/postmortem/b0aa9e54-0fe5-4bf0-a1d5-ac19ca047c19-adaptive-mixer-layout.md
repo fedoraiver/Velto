@@ -4,7 +4,7 @@ English | [中文](b0aa9e54-0fe5-4bf0-a1d5-ac19ca047c19-adaptive-mixer-layout.zh
 
 ## Report and requirement change
 
-The reported layout was a tall column with overlapping cables and barely visible controls. The old layout assigned one column to every routing depth and immediately fitted the whole result. Many tracks going straight to Master had the same depth. Auxiliary sends could also add ranks unrelated to the main output.
+The reported layout was a tall column with overlapping cables and barely visible controls. The old layout assigned one column to every routing depth and immediately fitted the whole result. Many tracks routed directly to Master shared the same depth. Auxiliary sends could also add ranks unrelated to the main output.
 
 The user wanted each group to wrap independently. [Layout selection](../../ui/src/panels/mixer/board/arrange.rs) uses the main destinations and keeps multi-output and network split branches upstream. Ordinary sends and sidechains influence proximity. A shared return follows the median sender group. [Packing](../../ui/src/panels/mixer/board/arrange/pack.rs) measures expanded and folded cards. The first version compared candidate rows against the viewport. Scoring estimates crossings from endpoints and samples pairs on dense boards. The [cable router](9bac53d5-59ca-43a6-a759-3b6d1d7efb3b-mixer-cable-picking.md) handles individual obstacles.
 

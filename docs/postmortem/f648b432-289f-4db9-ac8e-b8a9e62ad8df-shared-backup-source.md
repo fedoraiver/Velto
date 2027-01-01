@@ -8,7 +8,7 @@ After switching the active session to a desktop draft, the backup worker still t
 
 ## Correction
 
-The [backup scheduler](../../engine/src/session/backups.rs) obtains source, revision and resource origin from the same published snapshot. The independent keep operation handles private draft persistence.
+The [backup scheduler](../../engine/src/session/backups.rs) obtains source, revision and resource origin from the same published snapshot. The separate keep operation saves private drafts.
 
 ## Verification and limits
 

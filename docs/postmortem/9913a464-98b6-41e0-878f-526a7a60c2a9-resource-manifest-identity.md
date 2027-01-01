@@ -6,7 +6,7 @@ English | [中文](9913a464-98b6-41e0-878f-526a7a60c2a9-resource-manifest-identi
 
 The original package had a `velto 1` header without a persistent ID and a resource pool with retained versions. Applying `persist_project_id` changed the working text. The next draft check reported `A retained draft member was changed or removed.` Undo restored the old header but left two `pool-*.json` files under `.velto-resources/`. The [directory check](../../engine/src/package_workspace/storage.rs) now reported `Uncommitted or changed workspace entry` for the extra manifest.
 
-Automatic recovery updates, `keep_draft` and `save_package` all needed the same [draft entries](../../engine/src/package_workspace/draft.rs). The [journal](../../engine/src/session/drafts/journal.rs) reported “Workspace recovery could not be updated” while publication also failed. A running window could still show edits absent from both the package and the latest recovery record. Keep the session open and preserve the files for diagnosis. Do not delete a manifest to make a check pass or assume the edits are recoverable.
+Automatic recovery updates, `keep_draft` and `save_package` all needed the same [draft entries](../../engine/src/package_workspace/draft.rs). The [journal](../../engine/src/session/drafts/journal.rs) reported "Workspace recovery could not be updated" while publication also failed. A running window could still show edits absent from both the package and the latest recovery record. Keep the session open and preserve the files for diagnosis. Do not delete a manifest to make a check pass or assume the edits are recoverable.
 
 ## Why undo did not repair the workspace
 
@@ -16,13 +16,13 @@ After persistence the selection omitted the file-owned manifest even when it sti
 
 ## Correction
 
-The [workspace](../../engine/src/package_workspace/draft.rs) binds the original package to the ID assigned at opening. During a pending ID edit it distinguishes the files on disk from the members selected for a draft or package. Two manifests may coexist only for that file and that opening’s ID, with matching formats and entries. The engine checks retained versions, protection flags, recording metadata and referenced blobs. It rejects unrelated owners, conflicting histories and damaged members.
+The [workspace](../../engine/src/package_workspace/draft.rs) binds the original package to the ID assigned at opening. During a pending ID edit it distinguishes the files on disk from the members selected for a draft or package. Two manifests may coexist only for that file and that opening's ID, with matching formats and entries. The engine checks retained versions, protection flags, recording metadata and referenced blobs. It rejects unrelated owners, conflicting histories and damaged members.
 
 [Publication](../../engine/src/package_workspace/draft/publish.rs) transfers the pool to the saved ID even when only the header changes. The published package contains only the selected manifest. If installation fails, rollback checks the files it wrote before restoring earlier contents. A concurrent replacement must survive. An older workspace that cannot adopt the saved ID remains readable for diagnosis, but publication and journal updates stay blocked until the transition succeeds.
 
 ## Changed requirement
 
-[Saving the original](../project-packages.md) now persists the opening ID automatically, even on a clean first save. The engine checks the participant’s actual edits before adding the ID. It carries the ID through undo and redo and removes redundant ID-only steps. The explicit operation remains a working edit until publication. The first Git parent still contains the original ID-less package. The [snapshot check](../../engine/src/package_workspace/draft/snapshot.rs) prevents restoring that parent or reverting the commit that first added the ID.
+[Saving the original](../project-packages.md) now persists the opening ID automatically, even on a clean first save. The engine checks the participant's actual edits before adding the ID. It carries the ID through undo and redo and removes redundant ID-only steps. The explicit operation remains a working edit until publication. The first Git parent still contains the original ID-less package. The [snapshot check](../../engine/src/package_workspace/draft/snapshot.rs) prevents restoring that parent or reverting the commit that first added the ID.
 
 ## Verification and limits
 

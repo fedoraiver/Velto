@@ -10,7 +10,7 @@ The menu checked for a clip ID or a marquee. The mouse resolver could still rese
 
 ## Fix and requirement clarification
 
-[Arrangement selection](../../ui/src/arrangement/common_edits.rs) now requires a matching track and clip or a valid marquee from the current revision. The menu, [mouse resolution and hints](../../ui/src/mouse.rs) and [keyboard availability](../../ui/src/extensions.rs) use this decision. A local marquee clears locally. A focused clip also sends one `select` retaining its track. With neither present, deselection stays disabled and leaves the gesture available for another binding or seeking.
+[Arrangement selection](../../ui/src/arrangement/common_edits.rs) now requires a matching track and clip or a valid marquee from the current revision. The menu, [mouse resolution and hints](../../ui/src/mouse.rs) and [keyboard availability](../../ui/src/extensions.rs) use this decision. The desktop clears a marquee locally. For a focused clip, it also sends one `select` that retains the track. With neither present, deselection stays disabled and leaves the gesture available for another binding or seeking.
 
 **Requirement clarification.** Keeping the loop intact during `velto.deselect` is intentional. When only loop bounds are set, the menu explains the disabled item. The separate [Reset loop range action](../../ui/src/actions.rs) sends `set_transport` with both bounds zero and preserves the loop switch. At that stage it had no factory shortcut.
 

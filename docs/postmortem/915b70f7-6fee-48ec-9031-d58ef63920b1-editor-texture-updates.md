@@ -14,6 +14,6 @@ Keep capture health separate from the image sequence. A fresh valid frame with i
 
 ## Verification and limits
 
-On Windows x64, an isolated replay used the mailbox and `Live::update` from both versions with the same [five-pass fixture](../../ui/src/wrapper/texture/tests.rs). For a 200 × 100 image the previous path submitted five full egui updates totaling 100,000 pixels. The new path submitted three updates totaling 20,067 pixels. The full first image was followed by an 11 × 6 rectangle and one pixel. The integrated `texture_transfer_` tests passed, including [padding, cancellation and full-copy fallback](../../local/src/editor.rs).
+On Windows x64, an isolated replay used the mailbox and `Live::update` from both versions with the same [five-pass fixture](../../ui/src/wrapper/texture/tests.rs). For a 200 × 100 image the previous path submitted five full egui updates totaling 100,000 pixels. The new path submitted three updates totaling 20,067 pixels. After the full first image, the desktop sent an 11 × 6 rectangle and then one pixel. The integrated `texture_transfer_` tests passed, including [padding, cancellation and full-copy fallback](../../local/src/editor.rs).
 
 These counts describe egui texture deltas. They leave GPU calls, driver readback time, CPU comparison cost and vendor repaint behavior unmeasured. Distant changes can still span the full image.

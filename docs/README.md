@@ -4,7 +4,7 @@ English | [中文](README.zh.md)
 
 [Project home](../README.md)
 
-Velto opens and creates only `.veltopack` projects. By default the Manager starts or reuses one engine session per package. [Participants](collaboration.md) have independent selections and can follow the desktop. Clients in a direct session share a selection.
+Velto opens and creates only `.veltopack` projects. By default the Manager starts or reuses one engine session per package. Each [participant](collaboration.md) can select items independently or follow the desktop. Clients in a direct session share a selection.
 
 ## Start with a task
 

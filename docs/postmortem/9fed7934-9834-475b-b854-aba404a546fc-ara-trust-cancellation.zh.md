@@ -12,7 +12,7 @@
 
 ## 验证与边界
 
-[合成存储测试](../../engine/src/plugins/trust/tests.rs)模拟取消和丢弃迟到回包，随后要求重新决定。测试不写入真实信任，也不使用厂商模块。[桌面批准规则](4339c307-08ea-4a58-b750-e8dd5bd27450-desktop-plugin-confirmations.zh.md)属于独立需求。
+[合成存储测试](../../engine/src/plugins/trust/tests.rs)模拟取消和丢弃迟到回包，随后要求重新决定。测试不会更改用户的信任记录，也不使用厂商模块。[桌面批准规则](4339c307-08ea-4a58-b750-e8dd5bd27450-desktop-plugin-confirmations.zh.md)属于独立需求。
 
 [控制层回归](../../engine/src/session/ara/open.rs)用两个同步通道把成功回包挡在关闭操作之后。错误片段和非关闭操作不触发取消。匹配的关闭操作让任务进入排空状态，迟到结果被丢弃。测试用片段标识和空值代替媒体源与工作进程。
 

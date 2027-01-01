@@ -6,4 +6,4 @@ A supported range could pass the final check when the actual rate was missing. R
 
 [`coreaudio.rs`](../../engine/src/audio/devices/coreaudio.rs)
 
-`coreaudio_rate_switch_rechecks_identity_and_layout_before_start` passed, including loss of the rate after opening. No hardware stream was opened.
+`coreaudio_rate_switch_rechecks_identity_and_layout_before_start` passed, including loss of the rate after opening. The test opened no hardware stream.

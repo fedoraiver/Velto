@@ -6,6 +6,6 @@ Only the project lost its verbatim drive prefix during relative path calculation
 
 [`media.rs`](../../ui/src/media.rs) · [`tests.rs`](../../ui/src/media/tests.rs)
 
-The Mac external-file and package-member fixture passed. `picked_verbatim_disk_files_keep_identity_and_reject_non_disk_prefixes` was added to the Windows selection and awaits a Windows run.
+The original Mac fixture passed for external files and package members. At `55451fdd`, `picked_verbatim_disk_files_keep_identity_and_reject_non_disk_prefixes` passed on Windows x64. It checked the relative path and the unchanged original selection, and rejected UNC, device and volume paths and alternate data streams. The test used path strings without opening a native file picker.
 
 See also [Trimming an approved folder can select another directory](515a6f53-6724-429d-aa16-bed44ed90d28-media-grant-spelling.md).

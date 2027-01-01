@@ -14,8 +14,8 @@ For the triage queue, list open Issues only. If the user names a PR, triage its 
 | `ready-for-human` | A person needs to perform the work. | Identify the action that requires a person, such as a listening test on a particular device. |
 | `wontfix` | A maintainer has decided against further work. | Record the reason in the open Issue before closing it. |
 
-After triage an Issue has one [type label](issue-tracker.md) and one state from this table. When the state changes, replace the old state and preserve the type and unrelated labels. When renaming a label, keep this table and the repository's GitHub labels in sync.
+After triage, an Issue has one [type label](issue-tracker.md) and one state from this table. When the state changes, replace the old state and preserve the type and unrelated labels. When renaming a label, keep this table and the repository's GitHub labels in sync.
 
 ## Mark work ready for review
 
-Once a PR contains a reviewable implementation covering the Issue's scope, link the two under GitHub **Development** and add `ready-for-review` to both. This additional marker leaves the triage state in place. With [automatic closing](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/managing-auto-closing-issues) enabled, merging the linked PR into the default branch closes the Issue. Check the resulting state before any follow-up.
+When the implementation covers the Issue's scope and is ready for review, link the PR and the Issue under **Development** on GitHub. Add `ready-for-review` to both. This additional marker leaves the triage state in place. With [automatic closing](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/managing-auto-closing-issues) enabled, merging the linked PR into the default branch closes the Issue. Check the resulting state before any follow-up.

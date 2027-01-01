@@ -1,4 +1,4 @@
-# A reopened editor could inherit a closed view’s image and input
+# A reopened editor could inherit a closed view's image and input
 
 English | [中文](6f054e3e-03e3-45be-9cc9-ac23a3ea7859-editor-stream-lifetime.zh.md)
 
@@ -11,7 +11,7 @@ The [worker](../../engine/src/plugins/host/worker/placement.rs) also treated eve
 ## Correction
 
 - Reset the [texture client](../../ui/src/wrapper/texture.rs) on confirmed close. Discard the image, input pass and mailbox together. A stale generation or pending status cannot confirm a close. The [desktop event loop](../../ui/src/main.rs) clears all views on disconnect or a change of project file or project ID.
-- On a hidden refresh, pause capture and cancel input. Keep the stream if its desktop endpoint remains open. Otherwise release the popup’s reference and remember the retired key so it cannot reconnect. The [capture thread](../../engine/src/plugins/host/worker/capture.rs) drops its own reference before returning its permit. A blocked driver can delay that step.
+- On a hidden refresh, pause capture and cancel input. Keep the stream if its desktop endpoint remains open. Otherwise release the popup's reference and remember the retired key so it cannot reconnect. The [capture thread](../../engine/src/plugins/host/worker/capture.rs) drops its own reference before returning its permit. A blocked driver can delay that step.
 
 ## Verification and limits
 

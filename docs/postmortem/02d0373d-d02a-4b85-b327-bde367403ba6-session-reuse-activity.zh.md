@@ -4,7 +4,7 @@
 
 ## 症状与根因
 
-`open_session` 和 `list_sessions` 会返回实时的 `active` 与 `idle` 标志。跨请求比较完整行时，即使会话 ID、工程、端口、进程和构建仍然相同，测试也可能失败。
+`open_session` 和 `list_sessions` 会返回实时的 `active` 与 `idle` 标志。测试逐项比较了两次请求返回的字段。尽管会话 ID、工程、端口、进程和构建都相同，测试仍然失败了。
 
 ## 修正
 

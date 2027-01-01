@@ -8,7 +8,7 @@ The first catalog check found the correct tool and decoded a hand-written status
 
 ## Correction
 
-Build the separation tool's outer properties from its eight branches. Require `action` and list its permitted values. After removing the operation tag, set `additionalProperties` to `false` on each branch and keep its required fields. This prevents one action from accepting another action’s fields. The minimal catalog example uses `status` with a `job`. The desktop permission check still applies on dispatch. See also [an ended separation blocking a new handoff](e987496d-ab10-41d3-8478-f32916952716-ended-separation-review.md).
+Build the separation tool's outer properties from its eight branches. Require `action` and list its permitted values. After removing the operation tag, set `additionalProperties` to `false` on each branch and keep its required fields. This prevents one action from accepting another action's fields. The minimal catalog example uses `status` with a `job`. The desktop permission check still applies on dispatch. See also [an ended separation blocking a new handoff](e987496d-ab10-41d3-8478-f32916952716-ended-separation-review.md).
 
 ## Verification and limits
 

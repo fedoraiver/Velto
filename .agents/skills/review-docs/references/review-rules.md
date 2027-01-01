@@ -12,7 +12,7 @@ Check facts and ownership before rewriting. For every finding, give a location, 
 
 ## What to remove or move
 
-- Remove redundant conclusions, decorative language, empty summaries, and descriptions that simply narrate code, configuration, or tests. Retain non-obvious constraints and reasons, the steps a reader needs, verification entry points, and observable results.
+- Remove redundant conclusions, decorative language, empty summaries, and descriptions that repeat code, configuration or tests without explaining them. Retain non-obvious constraints and reasons, the steps a reader needs, verification entry points, and observable results.
 - Keep guides and references focused on current behavior. Remove review exchanges, migration history, and reasoning transcripts. Replace opaque decision numbers or audit identifiers with working links when the underlying decision matters. Preserve valid references to Issues, decisions, and outside sources.
 - After a feature removal, inspect the introducing change and the purpose of affected tests, comments, and docs. Separate one-time verification from lasting regression coverage. Keep assertions that still serve an independent purpose. Report code findings with evidence and respect the editing scope.
 - Search terms identify candidates. Read the full passage before changing it. A sequence can describe required handoff timing. A negative statement may document a prohibition, counterexample, or recovery constraint.

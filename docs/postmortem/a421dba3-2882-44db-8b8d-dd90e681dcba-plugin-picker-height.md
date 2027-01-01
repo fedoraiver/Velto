@@ -12,7 +12,7 @@ The outer scroll area sized itself from the previous frame's popup rectangle. A 
 
 ## Checks and limits
 
-The synthetic input regression opens the instrument and effect pickers below and above their buttons, narrows each list to one and then zero matches, and clears the query. It counts rows inside the clip bounds. The original instrument picker showed 1 of 12 rows after clearing. With the fix, both pickers restored their initial visible rows. Native window behavior remains to be checked.
+The synthetic input regression opens the instrument and effect pickers below and above their buttons, narrows each list to one and then zero matches, and clears the query. It counts rows inside the clip bounds. The original instrument picker showed 1 of 12 rows after clearing. With the fix, both pickers restored their initial visible rows. Native window behavior remains unverified.
 
 Source · [picker.rs](../../ui/src/plugins/placement/picker.rs) · [placement tests](../../ui/src/plugins/placement/tests.rs)
 

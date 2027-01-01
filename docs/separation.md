@@ -2,14 +2,14 @@
 
 English | [中文](separation.zh.md)
 
-Open a project package in the desktop launched by the engine. Install the local UVR6 GUI and the models you need beforehand. Velto does not install software or download models. In a [managed session](collaboration.md), the desktop needs project-wide `files`, `edit` and `structure` access. Listening also requires `devices`. Scripts, nested actions and other clients cannot approve a handoff.
+Install the UVR6 GUI and the models you need on this computer. Open a project package in the desktop that the engine launched. Velto does not install software or download models. In a [managed session](collaboration.md), the desktop needs project-wide `files`, `edit` and `structure` access. Listening also requires `devices`. Scripts, nested actions and other clients cannot approve a handoff.
 
 ## Send one copy
 
 1. In Arrangement, right-click an unmuted media clip in the current track version and choose **Separate stems with UVR6…**. A clip with an ARA binding is ineligible even when bypassed.
 2. Enter the absolute path to the installed GUI executable and choose **Remember location**. On macOS, use the executable inside the application bundle. The location is a private local setting outside the project and its history.
 3. Choose **Whole clip** or **Selected range**. The selected range is the overlap with the clip, shown in project beats. If necessary, choose **Prepare** to load the source under the current media permissions.
-4. Check **Allow this copy once**, then **Open UVR6**. Velto prepares a private WAV of the chosen interval from the current source snapshot with clip edits, before track effects. It starts the GUI with an offline request, a private profile and the copy. The original file and project path stay in Velto. A remembered location never approves another copy.
+4. Check **Allow this copy once**, then **Open UVR6**. Velto uses the current source snapshot to make a private WAV of the selected interval. The copy includes clip edits and excludes track effects. Velto starts the GUI with an offline request, a private profile and the copy. The original file and project path stay in Velto. A remembered location never approves another copy.
 
 ## Check and listen
 

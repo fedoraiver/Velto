@@ -8,7 +8,7 @@ An ARA archive and an ordinary plug-in state stream can occupy the same [content
 
 ## Correction
 
-Before saving or importing a chain, the [session](../../engine/src/session/chain_presets.rs) compares both component and controller digests against the current project's [ARA bindings](../../engine/src/ara_archive.rs). The [library](../../engine/src/session/chain_presets/library.rs) also rejects streams starting with `VELTARA1`, including when no clip still claims them. It checks the bytes again when preparing the destination. No plug-in is needed to establish these boundaries.
+Before saving or importing a chain, the [session](../../engine/src/session/chain_presets.rs) compares both component and controller digests against the current project's [ARA bindings](../../engine/src/ara_archive.rs). The [library](../../engine/src/session/chain_presets/library.rs) also rejects streams starting with `VELTARA1`, including when no clip still claims them. It checks the bytes again when preparing the destination. These checks require no plug-in.
 
 ## Verification and limits
 

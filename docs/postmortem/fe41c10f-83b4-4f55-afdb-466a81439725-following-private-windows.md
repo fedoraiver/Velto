@@ -8,7 +8,7 @@ A client could put private data in its window description. A follower could read
 
 ## Correction
 
-[Client contexts](../../engine/src/session/client_context.rs) limit selection sharing between actors to identifiers found in the published document. Window details remain within the authenticated identity. A private track cannot become visible through a follow.
+[Client contexts](../../engine/src/session/client_context.rs) limit selection sharing between actors to identifiers found in the published document. Window details remain within the authenticated identity. Following another actor cannot reveal a private track.
 
 ## Verification and limits
 

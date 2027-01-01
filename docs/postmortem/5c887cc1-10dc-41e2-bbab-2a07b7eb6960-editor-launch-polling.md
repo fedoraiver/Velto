@@ -4,7 +4,7 @@ English | [中文](5c887cc1-10dc-41e2-bbab-2a07b7eb6960-editor-launch-polling.zh
 
 ## Where the delay came from
 
-Opening an existing editor, adding an instance and loading a plug-in for the first time all involve waiting for replies. The desktop used a fixed 200 ms interval even when a worker finished a step in a few milliseconds. Several waits could accumulate before the desktop knew the window size. Fetching a full device page also rebuilt the preset list. A separate [timeout during native view creation](5d57643b-0145-4279-8e64-e39b873bccb8-slow-plugin-editor.md) can take down a healthy host.
+The desktop polled every 200 ms when reopening an editor, adding an instance or loading a plug-in for the first time. A worker could finish a step in a few milliseconds. Several waits could accumulate before the desktop knew the window size. Fetching a full device page also rebuilt the preset list. A separate [timeout during native view creation](5d57643b-0145-4279-8e64-e39b873bccb8-slow-plugin-editor.md) can take down a healthy host.
 
 ## How the desktop and worker handle startup
 

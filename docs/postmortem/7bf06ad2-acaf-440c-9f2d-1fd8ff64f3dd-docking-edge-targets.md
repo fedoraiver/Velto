@@ -4,15 +4,15 @@ English | [中文](7bf06ad2-acaf-440c-9f2d-1fd8ff64f3dd-docking-edge-targets.zh.
 
 ## Symptoms and cause
 
-With two groups side by side, drag a tab to the top of one group to make a row above both. The old drop handler could insert the tab or split that group. Moving farther up onto the main window’s top bar left no target. The handler searched only group rectangles and anchored each move to a panel in the group. A full-width row requires a split at the root of the [workspace tree](../../ui/src/layout.rs).
+With two groups side by side, drag a tab to the top of one group to make a row above both. The old drop handler could insert the tab or split that group. Moving farther up onto the main window's top bar left no target. The handler searched only group rectangles and anchored each move to a panel in the group. A full-width row requires a split at the root of the [workspace tree](../../ui/src/layout.rs).
 
 **Revised requirement.** Preview the layout only while dragging. Earlier versions also previewed menu items on hover, moving panels while the user was choosing a command. During a drag, testing against the rectangles just drawn can make a tab slide away from a stationary pointer and change the insertion slot again.
 
 ## Keep the target stable
 
 1. In [`hit`](../../ui/src/layout/preview.rs), check the entire top and bottom bars first, including the corners. Then check the side strips, which widen at the arrows. These targets use `Op::Move` with no anchor. Only then look for a tab slot, merge or split within a group. A small margin keeps a slight reversal near a bar or tab midpoint from immediately switching targets.
-2. Capture the source workspace and its drop zones when preview starts. Resolve the pointer against those zones on every pass. Build each new candidate from a copy of the source and reuse it while the target stays the same and the candidate remains unchanged. Count [tab slots after removing the dragged tab](09150808-cbe5-489b-9336-c74efafe7155-tab-insertion-index.md). Use the currently visible rectangles to start the next animation. Identify tabs by panel ID so a new split cannot change the dragged tab’s identity.
-3. In the [main window](../../ui/src/main.rs), disable panel input during preview and isolate changes to desktop preferences in a temporary copy. Keep a floating panel open while previewing its return. Draw a translucent blue fill and outline over the moving panel’s current bounds, including during animation. The overlay has no hit area. Release on a valid target to apply the move once, or cancel to discard the preview.
+2. Capture the source workspace and its drop zones when preview starts. Resolve the pointer against those zones on every pass. Build each new candidate from a copy of the source and reuse it while the target stays the same and the candidate remains unchanged. Count [tab slots after removing the dragged tab](09150808-cbe5-489b-9336-c74efafe7155-tab-insertion-index.md). Use the currently visible rectangles to start the next animation. Identify tabs by panel ID so a new split cannot change the dragged tab's identity.
+3. In the [main window](../../ui/src/main.rs), disable panel input during preview and isolate changes to desktop preferences in a temporary copy. Keep a floating panel open while previewing its return. Draw a translucent blue fill and outline over the moving panel's current bounds, including during animation. The overlay has no hit area. Release on a valid target to apply the move once, or cancel to discard the preview.
 4. In `tab_menu`, leave the layout unchanged on hover and pointer press. Apply the selected docking command once on click. Dismissing the menu leaves the panel in place.
 
 ## Checks and limits

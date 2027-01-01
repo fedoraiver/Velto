@@ -4,7 +4,7 @@ English | [中文](4339c307-08ea-4a58-b750-e8dd5bd27450-desktop-plugin-confirmat
 
 ## Symptoms and reproduction
 
-The user changed the product requirement from per-launch approval to default trust for local desktop actions. A simple `client=gui` condition would let an ordinary connection impersonate that desktop.
+The user changed the product requirement from per-launch approval to default trust for local desktop actions. Checking only `client=gui` would let an ordinary connection impersonate that desktop.
 
 ## Cause and fix
 

@@ -1,4 +1,4 @@
-# A direct save can publish another editor’s text
+# A direct save can publish another editor's text
 
 English | [中文](9fe6ce27-bbf6-44bd-b36b-d6e727f49874-direct-save-source.zh.md)
 

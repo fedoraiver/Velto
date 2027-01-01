@@ -22,6 +22,6 @@ Before dispatch, verify the model and effort are available. Set the actual model
 ## Assignments and handoff
 
 - Give each agent the absolute worktree path, baseline, target files, write permissions, constraints, acceptance criteria, and deliverables. Read-only work protects controlled files, code, and external state. Explicitly name any permitted temporary report location.
-- A `reviewer` provides locations, evidence, and recommended corrections. The `editor` follows the [review rules](review-rules.md) and translates the affected sections directly. A `links` assignment handles ambiguous targets or anchors.
-- An `independent_reviewer` must not have edited in this session. Compare the original and final text, both languages, the full diff, obligations, timing, and failure conditions. Return issues to the assigned editor, then recheck the affected parts independently.
+- A `reviewer` identifies each issue, cites its location and evidence, and recommends a correction. The `editor` follows the [review rules](review-rules.md) and translates the affected sections directly. A `links` assignment handles ambiguous targets or anchors.
+- An `independent_reviewer` must not have edited in this session. Read the full diff and compare the original and final text in both languages. Check obligations, timing and failure conditions. Return issues to the assigned editor, then recheck the affected parts independently.
 - Record actual roles, model, effort, evidence, and results using [the review tool](tooling.md). Record each role separately, even when one person both reviews and edits. An `editor` assignment alone cannot support a `content_review`. The tool checks declarations. It cannot confirm that an agent was invoked or read the files.

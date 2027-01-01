@@ -4,7 +4,7 @@ English | [中文](34823e9f-d5ea-4637-b4f3-76e0aff74366-unsupported-clip-process
 
 ## Symptoms and reproduction
 
-A user decision narrowed native audio to basic operations. Projects can still contain pitch, stretch and Warp data. File preparation alone cannot establish whether a particular placement can be processed.
+A user decision narrowed native audio to basic operations. Projects can still contain pitch, stretch and Warp data. Preparing the file does not tell the engine whether it can process a particular placement.
 
 ## Cause and fix
 

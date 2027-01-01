@@ -4,7 +4,7 @@ English | [中文](41b642f5-58d9-44ac-98bc-bf4fea0075ca-legacy-mouse-permission-
 
 ## Symptoms and reproduction
 
-A client editing keyboard settings could be rejected when the saved desktop contained an older private mouse row with omitted fields.
+The engine could reject a keyboard edit if the saved desktop settings contained an older private mouse row with missing fields.
 
 ## Cause and fix
 

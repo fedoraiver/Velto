@@ -12,6 +12,6 @@ With simultaneous tempo and gain ramps, beat-to-frame conversion and dB-to-linea
 
 ## Verification
 
-[The tempo and gain regression](../../engine/src/audio/vca/tests.rs) chooses a tempo ratio that makes the midpoint agree while gain falls from unity to one quarter. It compares all three positions with the beat-domain reference. The test is compile-only here. Numerical agreement during playback and export remains unverified.
+[The tempo and gain regression](../../engine/src/audio/vca/tests.rs) chooses a tempo ratio that makes the midpoint agree while gain falls from unity to one quarter. It compares all three positions with the beat-domain reference. This check compiled the test without running it. Numerical agreement during playback and export remains unverified.
 
 The Windows test build succeeded and listed `vca_tempo_and_gain_ramps_can_agree_only_at_the_midpoint`. No sample or gain processing ran.

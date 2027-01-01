@@ -4,7 +4,7 @@ English | [中文](28109ca9-ff95-45dd-8a18-e7edbebc588f-recreated-track-grant.zh
 
 ## Symptom and cause
 
-Track IDs may be reused after deletion. Checking only the project and textual track ID at dispatch lets a previously granted client edit the new object.
+A new track can reuse a deleted track's ID. Checking only the project and textual track ID at dispatch lets a previously granted client edit the new object.
 
 ## Correction
 

@@ -8,7 +8,7 @@ After a full restart the project still has a pinned device. The first double-cli
 
 ## Cause and fix
 
-`list_plugins` reads an in-memory catalog. The desktop now [restores the catalog on connection](b78bd19c-754f-41e4-9499-6230382ba15a-scan-cache-role.md). Explicitly opening a stopped instance still provides a fallback. When the catalog is cold, request static discovery once, wait for completion, and verify format, class and fingerprint. The host repeats the check. Do not scan executable factories on project load.
+`list_plugins` reads an in-memory catalog. The desktop now [restores the catalog on connection](b78bd19c-754f-41e4-9499-6230382ba15a-scan-cache-role.md). Explicitly opening a stopped instance still provides a fallback. When the catalog is empty, request static discovery once, wait for completion, and verify format, class and fingerprint. The host repeats the check. Do not scan executable factories on project load.
 
 ## Checks and limits
 

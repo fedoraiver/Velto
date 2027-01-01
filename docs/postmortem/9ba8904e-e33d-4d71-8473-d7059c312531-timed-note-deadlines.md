@@ -8,7 +8,7 @@ When one poll covered several deadlines, the control loop visited notes in submi
 
 ## Order the next event for each note
 
-In `450e5690`, the [scheduler](../../engine/src/automation/timed_midi.rs) sorts pending starts and active releases together after admission and again after starts. At the same deadline, releases come first. Within each group, the schedule ID preserves admission order across batches. The first poll reads the clock again. A late start keeps its original end, and a note still pending at its end is skipped.
+In `450e5690`, the [scheduler](../../engine/src/automation/timed_midi.rs) sorts pending starts and active releases together after admission and again after starts. At the same deadline, releases come first. Within each group, the schedule ID preserves admission order across batches. The first poll reads the clock again. A late start keeps its original end. The scheduler skips a note still pending at its end.
 
 Automatic release uses a normal lift to [preserve a queued short note](2f6a263b-b5d2-479b-ba3f-95d558e3533c-queued-live-tap.md). Using that same lift for cancellation could let a queued attack reach the host. Cancellation now frees a pending reservation or sends a forced stop through the [live input queue](../../engine/src/audio/live/input.rs) for the matching timed schedule.
 

@@ -4,7 +4,7 @@ English | [中文](ca45fd8a-7a25-49ae-9d1c-929a7c42fa46-settings-search-side-eff
 
 ## Trigger and cause
 
-Open Settings search with Extensions as the last page and a registered action without a saved placement. Before the first character arrived, the empty query allowed the old page to draw. The [extension editor](../../ui/src/extensions.rs) creates a default placement when it draws an expanded action. Merely focusing search could therefore change the desktop. A printable shortcut could also send its own character into the new field.
+Open Settings search with Extensions as the last page and a registered action without a saved placement. Before the first character arrived, the empty query allowed the old page to draw. The [extension editor](../../ui/src/extensions.rs) creates a default placement when it draws an expanded action. Focusing search alone could therefore change desktop settings. A printable shortcut could also send its own character into the new field.
 
 ## Fix
 

@@ -2,11 +2,11 @@
 
 English | [中文](audio-recording.zh.md)
 
-See [Audio devices and input monitoring](devices.md) to select channels, arm a track and start a take. Keep the same connection open through **Stop and save** or **Cancel**. Check `status.devices.recording_error` before starting another take, which clears the previous notice.
+See [Audio devices and input monitoring](devices.md) to select channels, arm a track and start a take. Keep the same connection open through **Stop and save** or **Cancel**. Check `status.devices.recording_error` before you start another take. A new take clears the previous notice.
 
 ## Read the recording clock
 
-The engine counts input frames independently of playback, seeking and looping. It rounds each absolute boundary at the input sample rate using the project's tempo and meter changes. After the count-in, the first frame corresponds to `beat`. Punch includes its start frame and excludes its end frame. The input can remain armed after the take reaches `ready`. A driver overrun reported after the callback accepts the final block still counts toward the stream's `xruns` but leaves the completed take intact.
+The engine counts input frames independently of playback, seeking and looping. It rounds each absolute boundary at the input sample rate using the project's tempo and meter changes. After the count-in, the first frame corresponds to `beat`. Punch includes its start frame and excludes its end frame. The input can remain armed after the take reaches `ready`. If the driver reports an overrun after the callback accepts the final block, the engine still counts it in `xruns`. The completed take stays intact.
 
 If you stop early, the engine saves the frames processed through the control poll at the start of the request. A callback still in progress can miss that cutoff.
 
@@ -24,11 +24,11 @@ The span and delta need at least two continuously increasing input timestamps. A
 
 ## Save or discard
 
-The chosen range must fit a classic WAV. The package also limits each recorded file to **256 MiB including its header**. At 48 kHz, a stereo 32-bit float recording reaches this limit in about 11 minutes 39 seconds. A batch that would exceed the limit stops the take before that batch is written.
+The chosen range must fit a classic WAV. The package also limits each recorded file to **256 MiB including its header**. At 48 kHz, a stereo 32-bit float recording reaches this limit in about 11 minutes 39 seconds. If the next batch would exceed the limit, the engine stops the take before writing it.
 
 Saving places the take on the armed track and adds its media reference in one edit. Undo removes both and retains the embedded file. A direct session saves the pending package changes together. In a [managed session](collaboration.md), the take stays in the working copy until an authorized save publishes it.
 
-A verified managed desktop needs project-wide `devices` to arm or monitor, plus `files` and `edit` to start or save a take. Losing device access or project-wide scope disarms input and discards the take. Losing only `files` or `edit` discards even a completed take awaiting a decision and leaves the authorized input armed. Restoring access never resumes an old take. Cancellation, disarming and losing the owning connection also discard the take without creating an undo step.
+A verified managed desktop needs project-wide `devices` to arm or monitor, plus `files` and `edit` to start or save a take. Losing device access or project-wide scope disarms input and discards the take. If you lose only `files` or `edit`, the input stays armed. The engine discards the take even if recording has finished and you are deciding whether to save it. Restoring access never resumes an old take. Cancellation, disarming and losing the owning connection also discard the take without creating an undo step.
 
 ## Respond to an interruption
 

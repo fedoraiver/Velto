@@ -4,7 +4,7 @@ English | [中文](fcffc1b8-fe77-4215-b5e1-b456b4b056ca-stale-onset-markers.zh.m
 
 ## Trigger and cause
 
-Accept positions, start another review and lose file access while a page is pending. A denial can arrive before the next snapshot. The preview discarded its own prefix but retained the previous acceptance, so **Cancel** could reveal old positions. The project revision alone cannot identify a prepared copy or prove current access. Even the same revision and media generation can recur after reconnection.
+Accept positions, start another review and lose file access while a page is pending. A denial can arrive before the next snapshot. The preview discarded the pages it had received but kept the previously accepted positions. **Cancel** could then reveal those stale positions. The project revision alone cannot identify a prepared copy or prove current access. Even the same revision and media generation can recur after reconnection.
 
 ## Correction
 

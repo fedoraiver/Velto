@@ -5,38 +5,38 @@
   en: 2d637aec609bc65a
   zh: f846efd5bc084ed2
 /a-dropped-track-briefly-returns-to-its-original-row/design-defect:
-  en: 690c28799367fb7e
-  zh: 0b9f84ca12a73e20
+  en: a30fbb736082edb0
+  zh: 84ddf715b49e7d00
 /a-dropped-track-briefly-returns-to-its-original-row/why-the-tests-missed-it:
-  en: c3c6c2ba6d5f75e9
-  zh: a51d77d1238e22de
+  en: 374b331428eb5cc5
+  zh: 44fb902ff6bc2a30
 /a-dropped-track-briefly-returns-to-its-original-row/fix:
   en: 8a4d16fecb914799
   zh: 9959827a443c73bc
 /a-dropped-track-briefly-returns-to-its-original-row/preventing-recurrence:
-  en: 22fb85e14de0a53d
-  zh: e8332b04f30a1242
+  en: 7dbbb932dd64c24b
+  zh: d04bdc0e8f66197e
 /a-dropped-track-briefly-returns-to-its-original-row/verification:
   en: 11e087aaa86ddcd6
   zh: 0c34de382ea1b5f1
 /a-dropped-track-briefly-returns-to-its-original-row/follow-up-audit-across-the-desktop:
-  en: 697b77dcaaf4133e
-  zh: 11b85eec4db0f4d4
+  en: 26aba200a1ec97f6
+  zh: 81cd06b9d357862c
 /a-dropped-track-briefly-returns-to-its-original-row/follow-up-audit-across-the-desktop/which-result-takes-over:
-  en: b0bb0072df94d3bb
-  zh: a700816516742961
+  en: 970c521b37e6f8ea
+  zh: 2ebfbe98d5a4ff73
 /a-dropped-track-briefly-returns-to-its-original-row/follow-up-audit-across-the-desktop/controls-and-transport:
-  en: b9a0f6c7f74c2d94
-  zh: 4b67ce8b69df6ea0
+  en: 1d2faee841a40ae8
+  zh: 7ce9b1a4d2701884
 /a-dropped-track-briefly-returns-to-its-original-row/follow-up-audit-across-the-desktop/project-edits:
-  en: 84651985cc79cef3
-  zh: 2ad9f1d8b61fa7dd
+  en: dc71a4ad83ce9d4f
+  zh: bdec577d5dfd13b7
 /a-dropped-track-briefly-returns-to-its-original-row/follow-up-audit-across-the-desktop/local-layout-and-separate-confirmations:
-  en: e53113cc1b2fbf51
-  zh: eb24afca94afd5a6
+  en: 231dc89df6e502e6
+  zh: 0d7536cad030a89e
 /a-dropped-track-briefly-returns-to-its-original-row/follow-up-audit-across-the-desktop/follow-up-verification:
   en: 27b5ed64b84e1cd0
   zh: cfc751fe2f8a94dd
 /a-dropped-track-briefly-returns-to-its-original-row/follow-up-audit-across-the-desktop/choosing-the-last-adjusted-parameter:
-  en: 5b35e9a1a815218e
+  en: af1d1c830aeae392
   zh: 12f29743d2b8d2b4

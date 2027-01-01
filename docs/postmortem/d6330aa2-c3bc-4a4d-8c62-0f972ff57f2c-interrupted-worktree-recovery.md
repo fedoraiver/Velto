@@ -4,7 +4,7 @@ English | [中文](d6330aa2-c3bc-4a4d-8c62-0f972ff57f2c-interrupted-worktree-rec
 
 ## Symptoms and reproduction
 
-A keyboard verification task ended as failed even though the test had landed. A later Inspector task stopped with three modified files and no commit. Treat the two situations differently.
+A keyboard verification task reported failure even though the integrated branch already included the test. A later Inspector task stopped with three modified files and no commit. Treat the two situations differently.
 
 ## Cause and fix
 

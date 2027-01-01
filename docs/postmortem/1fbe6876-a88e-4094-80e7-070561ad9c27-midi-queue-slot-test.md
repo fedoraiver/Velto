@@ -4,7 +4,7 @@ English | [中文](1fbe6876-a88e-4094-80e7-070561ad9c27-midi-queue-slot-test.zh.
 
 ## Trigger and cause
 
-Queue two attacks across a processor reorder and a project change before consuming either. A test expected both starts in slot zero. [The allocator](../../engine/src/audio/live/input.rs) can reserve unconsumed starts after a normal lift and can reclaim cancelled slots. The invariant is that cancellation targets the correct attack.
+Queue two attacks across a processor reorder and a project change before consuming either. A test expected both starts in slot zero. [The allocator](../../engine/src/audio/live/input.rs) can reserve unconsumed starts after a normal lift and can reclaim cancelled slots. Cancellation must target the correct attack.
 
 ## Fix and checks
 

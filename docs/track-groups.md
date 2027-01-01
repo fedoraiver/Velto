@@ -12,7 +12,7 @@ Use a track group to move several faders together while keeping their level diff
 
 Right-click a member and choose **Edit track group** to change membership or links. **Pause linking** keeps both lists. **Resume linking** applies links to future edits without aligning current values. **Unlink all** clears the control list when you apply the change. **Ungroup tracks** removes the group and keeps every track.
 
-Renaming or moving a track preserves membership. A duplicate starts outside the group. Deleting a member removes it from the list and dissolves a group with fewer than two tracks left. While editing a MIDI clip, the piano roll uses other members as default reference tracks, including while links are paused or empty. A manual reference selection takes precedence, even when you clear it.
+Renaming or moving a track preserves membership. A duplicate starts outside the group. Deleting a member removes it from the list. The group dissolves if fewer than two tracks remain. When you edit a MIDI clip, the piano roll uses the other members as reference tracks by default. This also applies when you pause or clear the links. A manual reference selection takes precedence, even when you clear it.
 
 ## What follows an edit
 

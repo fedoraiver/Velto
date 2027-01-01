@@ -4,7 +4,7 @@ English | [中文](00a77967-e904-4a54-8780-9403bedf07a6-export-event-loudness.zh
 
 ## Trigger and cause
 
-When a batch specified loudness, automation clients could receive the same export metadata as for a batch with loudness disabled. The [event builder](../../engine/src/automation/events.rs) copied the realtime flag and input track but never received the optional settings stored on the batch and job. This omission was independent of [how the realtime writer handles captured blocks](c3c32edc-d293-4258-a590-ffb541316397-realtime-export-loudness.md).
+When a batch specified loudness, automation clients could receive the same export metadata as for a batch with loudness disabled. The [event builder](../../engine/src/automation/events.rs) copied the realtime flag and input track but never received the optional settings stored on the batch and job. The omission did not affect [how the realtime writer handles captured blocks](c3c32edc-d293-4258-a590-ffb541316397-realtime-export-loudness.md).
 
 ## Correction
 

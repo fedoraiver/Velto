@@ -2,13 +2,13 @@
 
 English | [中文](fl-external-fx.zh.md)
 
-**FL Studio VSTi Multi cannot serve as a direct audio insert.** A dedicated stereo round trip through standalone FL Studio is plausible using a pair of local connections. Investigate it as an optional external effect. Velto has no managed FL return today. This assessment uses documentation and source code only. Plugin compatibility, isolation, timing, sound and exports remain unverified.
+**FL Studio VSTi Multi cannot process audio as a direct insert in Velto.** Two local connections may allow a stereo round trip through standalone FL Studio. This proposal treats that route as an optional external effect. Velto has no managed FL return today. The assessment draws only on documentation and source code. Plugin compatibility, isolation, timing, sound and exports remain unverified.
 
 ## Where audio can enter
 
 [Image-Line's plugin manual](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/flstudio_vst_plugin.htm) describes MIDI control and transport synchronization from the host and up to 16 stereo outputs from FL Studio. Multi has no documented general-purpose host audio input. There is no supported way to feed a Velto clip, instrument output or bus into an FL effect through those pins. The [Mixer's external inputs](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/mixer_iorouting.htm) come from an audio device. Assigning a Mixer output cannot create an input.
 
-[Velto’s Windows x64 host](plugin-host.md) can load compatible VST2 DLLs directly. The [Multi setup](fl-studio.md) requires a MIDI instrument with zero audio inputs. VST2 devices may expose audio inputs, including sidechains. A connection requires actual input pins on the target instance. Velto's [shared instrument parts](../engine/src/edit/parts.rs) associate MIDI tracks with instrument outputs. A Mixer insert number on a part supplies no such path.
+[Velto's Windows x64 host](plugin-host.md) can load compatible VST2 DLLs directly. The [Multi setup](fl-studio.md) requires a MIDI instrument with zero audio inputs. Other VST2 devices may expose audio inputs, including sidechains. A connection requires actual input pins on the target instance. Velto's [shared instrument parts](../engine/src/edit/parts.rs) associate MIDI tracks with instrument outputs. Specifying a Mixer insert number on a part creates no audio input.
 
 ## Candidate stereo insert
 
@@ -16,9 +16,9 @@ English | [中文](fl-external-fx.zh.md)
 
 | Stage | Proposed signal path |
 | --- | --- |
-| Velto before the insert | Source → earlier Velto effects → Connector SEND on A. The same instance receives on B. |
-| Standalone FL Studio | Dedicated Mixer track → Connector RCV on A → FL native effects in slot order → Connector SEND on B. Leave other inputs, sends and the route to Master disconnected. |
-| Velto after the insert | Connector RCV on B → later Velto effects → fader → mix. Suppress direct `Thru` and listen to the return once. |
+| Velto before the insert | Route the source through any earlier Velto effects to Connector SEND on A. The same instance receives on B. |
+| Standalone FL Studio | On a dedicated Mixer track, put Connector RCV on A first, then the FL native effects in slot order, then Connector SEND on B. Leave other inputs, sends and the route to Master disconnected. |
+| Velto after the insert | Route Connector RCV on B through later Velto effects and the fader into the mix. Suppress direct `Thru` and listen to the return once. |
 
 FL processes [effect slots](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/mixer_plugin.htm) from top to bottom. The sender taps the result before the track fader. Whether FL keeps this isolated chain active with no conventional input or Master route needs verification. For parallel reverb, keep one dry path in Velto and put the insert on a separate return with the reverb fully wet. Never send that return back to A.
 
@@ -30,7 +30,7 @@ The Connector ASIO driver offers another possible FL endpoint on Windows. It dep
 
 - **Endpoints.** Require explicit local approval for the source, destination and both directions. Disable network forwarding, MIDI and clock transmission. Connector accepts the first sender on a listening port. A port number alone cannot authenticate a peer. Require evidence of loopback-only binding and session ownership before claiming privacy. If those guarantees are unavailable, keep Connector a manual experiment and evaluate a dedicated bridge with access restricted to the approved session.
 - **Feedback and faults.** Model both legs as one ordered insert. Reject any route from its output back to its input, including indirect sends through buses or Master. FL's internal feedback checks cannot see the whole path. On a missing, late or wrong return, discard stale data, report the failure and use aligned dry audio for a serial insert or silence for a parallel return. Never block the audio callback. Velto cannot infer a lost external connection from a healthy plugin worker alone.
-- **Latency.** Budget both transfers, buffering, FL processing and the Velto worker. At 48 kHz, each [live worker group](../engine/src/plugins/host/shared.rs) reports a total `latency_frames` that includes 512 pipeline frames (about 10.67 ms) and the plug-ins’ native delays. Connector estimates delay and warns of possible one-buffer misalignment. Match rates and block sizes where possible. Compensate once, accounting for already reported delay. Require separate evidence for drift, dropouts and dry/wet phase alignment.
+- **Latency.** Include both transfers, buffering, FL processing and the Velto worker. At 48 kHz, each [live worker group](../engine/src/plugins/host/shared.rs) reports a total `latency_frames` that includes the plug-ins' native delays and 512 pipeline frames, or about 10.67 ms of pipeline delay. Connector estimates delay and warns of possible one-buffer misalignment. Match rates and block sizes where possible. Compensate once, allowing for any delay already reported. Check drift, dropouts and dry/wet phase alignment separately.
 - **Licenses and trust.** The user supplies [FL Studio](https://support.image-line.com/action/knowledgebase?ans=666), rights to each [native effect](https://support.image-line.com/action/knowledgebase?ans=504) inside FL and a [Connector license](https://bluecataudio.com/Legal/Terms/). The demo limits instances and periodically bypasses processing. Bundle no binaries or credentials. A saved project grants no launch or connection rights. Velto's local worker approval covers neither the FL session nor its plugins.
 
 ## Offline export decision

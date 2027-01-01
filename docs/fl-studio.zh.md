@@ -21,7 +21,7 @@ Copy-Item -LiteralPath .\examples\FL-Studio.veltopack -Destination $demo
 
 使用本地构建的 [VST2 宿主](plugin-host.zh.md)。直接托管无需包装器或 VST3 桥接库。以下步骤用于手动检查兼容性，尚未实测安装的 Multi DLL、编辑器及其在 Velto 中的行为。
 
-1. 在 Image-Line 安装程序中启用 **FL plugin (64bit) → VSTi**。若已安装 FL Studio，可在 Windows 开始菜单的 Image-Line 文件夹中运行 **Install plugin version**。记下 VST2 目录（默认为 `C:\Program Files\Common Files\VST2`），使用自己的 Image-Line 账户解锁 FL Studio。加载已安装的 VSTi 时选择 Multi 版本。见 [Image-Line VST 手册](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/flstudio_vst_plugin.htm)和 [Image-Line 解锁说明](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/menu_help.htm)。
+1. 在 Image-Line 安装程序的 **FL plugin (64bit)** 下启用 **VSTi**。若已安装 FL Studio，可在 Windows 开始菜单的 Image-Line 文件夹中运行 **Install plugin version**。记下 VST2 目录（默认为 `C:\Program Files\Common Files\VST2`），使用自己的 Image-Line 账户解锁 FL Studio。加载已安装的 VSTi 时选择 Multi 版本。见 [Image-Line VST 手册](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/flstudio_vst_plugin.htm)和 [Image-Line 解锁说明](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/menu_help.htm)。
 2. 在引擎启动的桌面端打开**设置 → 插件**，确认安装目录已对 VST2 启用。若列表中没有该目录，请先添加，再选择**查找插件**。也可以在上面的启动命令末尾加上 `-Vst2Dir "D:\My VST2"`，并换成实际目录。显式指定启动目录会替换整个默认列表。见[搜索目录与权限](plugin-discovery.zh.md)。
 3. 按路径找到 x64 Multi `.dll`。核实来源和指纹后再选择**扫描**。此操作会以你的 Windows 账户权限创建插件实例，已验证的桌面端不会再次弹出 Velto 确认框。等待 `list_plugins` 返回 `busy: false`，核对 `format: "vst2"`、Multi 乐器类及其 8 位 `cid`。复制该 `cid` 和同一模块的 `fingerprint`。若找不到文件、扫描失败或只有单输出版本，请停下来检查安装情况和诊断信息。
 
@@ -97,9 +97,9 @@ FL 混音器插入轨的效果在信号返回 Velto 前生效。要在返回后�
 
 | Velto 轨道 | MIDI 通道 | FL 混音器插入轨 | FL 混音器 OUT | Velto 立体声对 | Velto 返回 |
 | --- | --- | --- | --- | --- | --- |
-| `keys` | 1 | 1 | FL 1 | 1（通道 1–2） | 设备所在轨道的主通路 |
-| `bass` | 2 | 2 | FL 2 | 2（通道 3–4） | `part_bass` |
-| `lead` | 3 | 3 | FL 3 | 3（通道 5–6） | `part_lead` |
+| `keys` | 1 | 1 | FL 1 | 1（通道 1 和 2） | 设备所在轨道的主通路 |
+| `bass` | 2 | 2 | FL 2 | 2（通道 3 和 4） | `part_bass` |
+| `lead` | 3 | 3 | FL 3 | 3（通道 5 和 6） | `part_lead` |
 
 1. 映射完成后，按需通过[宿主控件](plugin-host.zh.md)对乐器执行 `start`。在 `list_plugin_hosts` 中核对运行中的 `fl_synth`，确认 `instrument: true`、`audio_inputs: 0` 且 `audio_outputs` 至少为 3。若 `editor_supported` 为 true，打开原生编辑器并点击 FL Studio 图标进入 FL 界面。若所需的布局或界面不可用，请停止操作。启动宿主和打开编辑器时，已验证的桌面端均不弹 Velto 确认框。
 2. 在 FL Studio 中选用三个乐器通道，并按表手动核对每个 MIDI 通道触发的是哪个乐器。用 Channel Rack 的混音器路由选择器将各个乐器分配到独立的混音器插入轨，再在每个插入轨的 **OUT** 选择器中选中对应的 FL 输出。MIDI 通道、混音器插入轨和 OUT 各自独立设置。见 [Image-Line VST 手册](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/flstudio_vst_plugin.htm)和 [Image-Line 混音器路由](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/mixer_iorouting.htm)。
@@ -111,7 +111,7 @@ FL 混音器插入轨的效果在信号返回 Velto 前生效。要在返回后�
 如果已有使用包装器的配置，可按上文替换设备并设置映射，以下几处需要调整。
 
 1. 另行安装并授权 Windows x64 乐器包装器。包装器需能加载 VST2，并以 VST3 形式向宿主提供 MIDI 输入和多个立体声输出。下文以 Blue Cat 的 PatchWork Synth 为候选。将它的 **VST3 乐器版**装到 [Velto 的发现目录](plugin-discovery.zh.md)，使用自己的 Blue Cat 许可证注册。在 PatchWork 的 VST 搜索设置中填写 VST2 目录。Velto 发现外层 VST3，由 PatchWork 加载内层 FL Studio VSTi Multi。见 [Blue Cat PatchWork 手册](https://www.bluecataudio.com/Doc/Product_PatchWork/)和 [Blue Cat 注册说明](https://www.bluecataudio.com/HelpDesk/knowledgebase.php?article=14)。
-2. 执行 CLI 示例前，将 `$format = 'vst2'` 改为 `$format = 'vst3'`。输入**外层乐器**的 32 位十六进制 `cid` 及其模块的 `fingerprint`。包装器需要事件输入、零条音频输入总线和 [VST3 桥接库](plugin-host.zh.md)。启动包装器并打开编辑器。在 PatchWork 的一个插槽中，通过 **Load VST** 加载 FL Studio VSTi Multi。将该插槽的 MIDI 输入选为 **Host**，允许通道 1–3 通过，保持通道编号。通过 **Audio I/O** 核对 FL 1、FL 2 和 FL 3 是否按上表顺序到达三对独立的外层立体声输出。见 [Blue Cat PatchWork 手册](https://www.bluecataudio.com/Doc/Product_PatchWork/)。
+2. 执行 CLI 示例前，将 `$format = 'vst2'` 改为 `$format = 'vst3'`。输入**外层乐器**的 32 位十六进制 `cid` 及其模块的 `fingerprint`。包装器需要事件输入、零条音频输入总线和 [VST3 桥接库](plugin-host.zh.md)。启动包装器并打开编辑器。在 PatchWork 的一个插槽中，通过 **Load VST** 加载 FL Studio VSTi Multi。将该插槽的 MIDI 输入选为 **Host**，允许通道 1 至 3 通过，保持通道编号。通过 **Audio I/O** 核对 FL 1、FL 2 和 FL 3 是否按上表顺序到达三对独立的外层立体声输出。见 [Blue Cat PatchWork 手册](https://www.bluecataudio.com/Doc/Product_PatchWork/)。
 3. FL Studio VSTi Multi 内部最多提供 16 对立体声输出。外层 PatchWork Synth 最多提供 16 个**音频通道**，即至多 8 对立体声输出，含主输出。使用这三条轨道时，外层乐器须允许 Velto 为主输出和选中的两条辅助总线协商立体声。请核对所装版本的实际布局。见 [Image-Line VST 手册](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/flstudio_vst_plugin.htm)、[Blue Cat PatchWork 手册](https://www.bluecataudio.com/Doc/Product_PatchWork/)和 [Velto 宿主说明](plugin-host.zh.md)。
 
 ## 验证本地配置

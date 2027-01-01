@@ -8,7 +8,7 @@ The Windows branch added process prewarming, file pins, hidden CLAP views and sh
 
 ## Fix
 
-Choose the platform at the resource boundary. [Windows](../../engine/src/plugins/host/ipc/prewarm.rs) can prepare an empty child, then recheck approval before startup. The [Mac spawn path](../../engine/src/plugins/host/ipc.rs) installs the mapping and any document grant before creating the child. The [Mac image pins](../../engine/src/plugins/host/worker/binaries_macos.rs) resolve the bundle and its executable again around loading. Windows keeps its [loader identity checks](../../engine/src/plugins/host/worker/binaries.rs).
+Choose the startup sequence for each platform before allocating worker resources. [Windows](../../engine/src/plugins/host/ipc/prewarm.rs) can prepare an empty child, then recheck approval before startup. The [Mac spawn path](../../engine/src/plugins/host/ipc.rs) installs the mapping and any document grant before creating the child. The [Mac image pins](../../engine/src/plugins/host/worker/binaries_macos.rs) resolve the bundle and its executable again around loading. Windows keeps its [loader identity checks](../../engine/src/plugins/host/worker/binaries.rs).
 
 Keep the [CPU image path](../../ui/src/wrapper/texture.rs) on both platforms and compile the GPU handoff only on Windows. A [Cocoa close](../../engine/src/plugins/host/worker/cocoa_placement.rs) destroys the view. A later open still needs a separate local decision, including after reconnection. The [note layout check](2e217b91-7944-4692-ad78-c560963d9055-note-layout-version.md) applies to both platforms. It cannot establish [Cocoa editor support](d333842f-beb0-401f-a44c-99a427a2ab13-macos-editor-capability.md).
 

@@ -12,4 +12,4 @@ The first run of `api::tests::loudness_catalog_and_requests_keep_settings_on_the
 
 The [catalog regression](../../engine/src/api.rs) checks that omission is allowed, verifies the null branch and selects the object by type. It checks both numeric alternatives and their ranges, then parses requests to verify that the options belong to the batch. This keeps the test independent of branch order.
 
-After rebuilding on Windows, the corrected test passed by exact name. The separate [protocol tests](../../protocol/src/loudness.rs) also passed for valid options, invalid values and temporary storage limits. External client handling of the schema remains unverified.
+After the Windows rebuild, the corrected test passed when selected by its exact name. The separate [protocol tests](../../protocol/src/loudness.rs) also passed for valid options, invalid values and temporary storage limits. External client handling of the schema remains unverified.

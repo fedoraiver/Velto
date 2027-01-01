@@ -8,7 +8,7 @@ The [original test](../../engine/src/audio/media/transients/tests.rs) crossed th
 
 ## Correction
 
-The [page planner](../../engine/src/audio/media/transients.rs) maps the neighboring windows into ascending native frame bounds for either direction and splits each read at a block edge. The context can overlap the next request. Only offsets in the page’s own half-open interval can contribute markers. Clients must follow the continuation even after an empty page.
+The [page planner](../../engine/src/audio/media/transients.rs) maps the neighboring windows into ascending native frame bounds for either direction and splits each read at a block edge. The context can overlap the next request. Only offsets in the page's own half-open interval can contribute markers. Clients must follow the continuation even after an empty page.
 
 ## Verification and limits
 

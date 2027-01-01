@@ -12,6 +12,6 @@ Keep the notification pending during verification. [Consume it once](../../engin
 
 ## Verification and limits
 
-Both Windows x64 bridge builds, with and without ARA, passed compilation. The [mock editor test](../../engine/src/plugins/host/native/editor_test.cpp) passed in both configurations. It checks two pending edits, a deferred read, a failed read, a manual retry and the final pending count. The test calls the shared capture logic without a vendor module or a real window. Vendor callbacks and window responsiveness remain unverified.
+The Windows x64 bridge compiled with and without ARA. The [mock editor test](../../engine/src/plugins/host/native/editor_test.cpp) passed in both configurations. It checks two pending edits, a deferred read, a failed read, a manual retry and the final pending count. The test calls the shared capture logic without a vendor module or a real window. Vendor callbacks and window responsiveness remain unverified.
 
 Related case · [Keeping a failed capture out of project history](d9363b62-98b7-4234-995e-423366eb4a5d-plugin-capture-publication.md)

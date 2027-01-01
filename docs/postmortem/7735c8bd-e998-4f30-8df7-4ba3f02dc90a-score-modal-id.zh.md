@@ -6,7 +6,7 @@
 
 在[工作台中注册五线谱面板](../../ui/src/main.rs)后，集成树首次编译[乐谱交换对话框](../../ui/src/score/exchange.rs)。Windows 调试构建在 `Id::new(("score-exchange", self.kind))` 处报 Rust 错误 `E0277`。此前对尚未注册的源文件进行格式检查时，未检查特征约束。
 
-元组中的 `Kind` 实现了 `Hash`，却缺少本次构建中 egui 的 `AsId` 所要求的 `Debug`。这是编译缺陷。对话框的设计没有变化。
+元组中的 `Kind` 实现了 `Hash`，却缺少本次构建中 egui 的 `AsId` 所要求的 `Debug`。修复这一问题无需更改对话框设计。
 
 ## 修复与验证
 

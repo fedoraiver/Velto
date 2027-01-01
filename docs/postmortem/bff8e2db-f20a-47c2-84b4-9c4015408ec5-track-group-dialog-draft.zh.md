@@ -8,7 +8,7 @@
 
 ## 修复
 
-为[对话框草稿](../../ui/src/arrangement/track_groups.rs)派生 `Default`。打开编辑器时仍用当前选区调用 `Draft::new`。草稿缺失或已过期时不会产生编辑请求。无窗测试还按[断言通过后 egui 输入测试仍中止](d5ed8b76-f915-46fb-bac9-c7a95e116eb4-headless-texture-delta.zh.md)中的方法清空未消费的纹理变化。此处是预防性修改。
+为[对话框草稿](../../ui/src/arrangement/track_groups.rs)派生 `Default`。打开编辑器时仍用当前选区调用 `Draft::new`。草稿缺失或已过期时不会产生编辑请求。无头测试的辅助函数还会按[这项 egui 输入测试的处理方式](d5ed8b76-f915-46fb-bac9-c7a95e116eb4-headless-texture-delta.zh.md)清空未消费的纹理变化，以防测试在断言通过后中止。
 
 ## 验证与范围
 

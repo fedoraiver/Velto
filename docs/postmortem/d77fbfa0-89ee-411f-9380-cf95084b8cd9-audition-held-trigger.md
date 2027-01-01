@@ -4,7 +4,7 @@ English | [中文](d77fbfa0-89ee-411f-9380-cf95084b8cd9-audition-held-trigger.zh
 
 ## Symptoms and reproduction
 
-Hold one key, slide across another and switch tracks or blur the window. Capture simulated note events with the original destination, trigger and connection epoch.
+Hold one key, slide across another and switch tracks or move focus away from the window. Capture simulated note events with the original destination, trigger and connection epoch.
 
 ## Cause and fix
 

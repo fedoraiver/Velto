@@ -2,7 +2,7 @@
 
 English | [中文](track-versions.zh.md)
 
-Use versions to try a different arrangement on one track. For example, keep the verse intact while you shorten a copy of its piano part. Only the active version supplies clips to Arrangement and playback. All versions share the track’s mix, routing, inserts, [group membership](track-groups.md) and track automation. Use [mix snapshots](mix-snapshots.md) to compare levels.
+Use versions to try a different arrangement on one track. For example, keep the verse intact while you shorten a copy of its piano part. Only the active version supplies clips to Arrangement and playback. All versions share the track's mix, routing, inserts, [group membership](track-groups.md) and track automation. Use [mix snapshots](mix-snapshots.md) to compare levels.
 
 ## Try an alternative
 
@@ -19,7 +19,7 @@ A copy has new placement UIDs, curve instance IDs and transform IDs. Links withi
 
 An inactive version keeps its resources in use. Switch to that version to select a placement or edit its curve binding. Deleting a version removes its placements and their curve instances. It leaves reusable sources and material referenced elsewhere intact.
 
-Direct clients share a selection. In a [managed session](collaboration.md), each connection remembers its own placement by UID. Undo and redo restore the initiating connection’s focus only when issued there. Another connection can undo the project change without inheriting that focus. Disconnecting ends the selection memory.
+Direct clients share a selection. In a [managed session](collaboration.md), each connection remembers its own placement by UID. Only an undo or redo from the connection that made the edit restores its focus. Another connection can undo the project change without inheriting that focus. Disconnecting ends the selection memory.
 
 ## Project text and commands
 

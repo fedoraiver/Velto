@@ -4,7 +4,7 @@ English | [中文](6348ad7c-74b1-4db5-a886-54d5ce213f5a-late-take-status.zh.md)
 
 ## Symptoms and reproduction
 
-To reproduce, cancel a take and immediately start another on the same connection. Deliver an old status reply before the new start returns its ID.
+Cancel a take and immediately start another on the same connection. Deliver an old status reply before the new start returns its ID.
 
 ## Cause and fix
 

@@ -4,7 +4,7 @@
 
 ## 预览和提交
 
-在有效工程中调用 `preview_curve_import`。下例在第 2 至第 6 拍之间放入两个周期，将同一个形状映射到轨道 `keys` 的两个参数。请选择在这段时间内空闲的目标。省略 `targets` 可预览全部路径，或只添加可复用的曲线源。
+在有效工程中调用 `preview_curve_import`。下例在第 2 拍到第 6 拍之间放入两个周期，将同一个形状映射到轨道 `keys` 的两个参数。请选择在这段时间内空闲的目标。省略 `targets` 可预览全部路径，或只添加可复用的曲线源。
 
 ```json
 {"op":"preview_curve_import",
@@ -43,9 +43,9 @@
  "targets":[{"path":0,"target":"track:keys:pan","from":1,"to":-1}]}
 ```
 
-像素的不透明度须达到 `min_alpha`（1–255，默认 128）。指定 RGB 颜色 `color` 后，每个 8 位通道的差值均不得超过 `tolerance`（0–255，默认 32）。对角相邻的像素相连。默认按从上到下、从左到右的扫描顺序提取全部轮廓，包括孔洞。`largest_only` 会在处理折返前选取围成面积最大的轮廓，面积相同时取第一个。
+只选取不透明度达到 `min_alpha` 的像素。该阈值可设为 1 至 255，默认为 128。指定 RGB 颜色 `color` 后，每个 8 位通道的差值均不得超过 `tolerance`。容差可设为 0 至 255，默认为 32。对角相邻的像素相连。默认按从上到下、从左到右的扫描顺序提取全部轮廓，包括孔洞。`largest_only` 会在处理折返前选取围成面积最大的轮廓，面积相同时取第一个。
 
-用 `progress` 沿完整的闭合轮廓展开。选择 `split`、`upper` 或 `lower` 时，引擎先将持续向左或向右的路径中每个垂直像素台阶替换为其中点，再按 SVG 的折返规则处理各个轮廓。分配目标前，先在 `paths` 中确认输出路径的序号。
+用 `progress` 沿完整的闭合轮廓展开。选择 `split`、`upper` 或 `lower` 时，引擎先将持续向左或向右的路径中每个垂直像素台阶替换为其中点。随后，引擎按 SVG 的折返规则处理各个轮廓。分配目标前，先在 `paths` 中确认输出路径的序号。
 
 请使用不超过 4 MiB 的常规 `.png` 文件，每边最多 4096 像素，总计最多 4,194,304 像素。解码后的像素数据最多为 16 MiB，整个选区最多可包含 20,000 条外露的像素边。没有像素符合条件、文件为动画、解码错误或超出限制都会导致整次预览失败。脚本读取文件须同时获得 `project.read` 和 `files.read` 权限。
 
@@ -87,4 +87,4 @@ def run(ctx):
     return brush
 ```
 
-拥有 `project.read` 的脚本可预览导入、调用 `ctx.preview_curve_transform(kind, points, **options)` 和导出文本。文件导入还需要 `files.read`。这些读取共享每个任务的 64 次读取额度。曲线请求和工作进程最终响应各自上限为 1 MiB。提交需要 `project.write`。写文件需要 `project.read`、`files.write` 和 `actions.invoke`，应在预览和编辑之外单独调用 `ctx.export_curve("rise", path="rise.velto-curve")`。操作在任务成功结束时执行，不产生撤销记录。请只批准[可信脚本](automation.zh.md)。
+拥有 `project.read` 的脚本可预览导入、调用 `ctx.preview_curve_transform(kind, points, **options)` 和导出文本。文件导入还需要 `files.read`。每个任务最多读取 64 次，以上操作共用这个额度。曲线请求和工作进程最终响应各自上限为 1 MiB。提交需要 `project.write`。写文件需要 `project.read`、`files.write` 和 `actions.invoke`，应在预览和编辑之外单独调用 `ctx.export_curve("rise", path="rise.velto-curve")`。操作在任务成功结束时执行，不产生撤销记录。请只批准[可信脚本](automation.zh.md)。

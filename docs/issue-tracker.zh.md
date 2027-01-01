@@ -11,7 +11,7 @@
 1. 修改代码、依赖或构建配置前，按功能、依赖或故障搜索开放和已关闭的 Issue。用户给出编号时，直接核对状态和范围。Issue 和 PR 共用编号，先确认查到的对象类型。
 2. 仅复用目标或验收范围覆盖本次工作的开放 Issue。即使维护工作当次完成，也要在其中记录进展。
 3. 已关闭的 Issue 仅供追溯，不重开、不追加评论。需要跟进时，复用适用的开放 Issue，找不到则新建。在开放 Issue 正文中引用原编号并说明关系，例如 `Follow-up to #123. The fix covers playback but leaves seek recovery unresolved.`
-4. 没有合适的开放 Issue 时，为独立需求、需要保留复现或回归依据的缺陷，以及需要单独验收、协调推进或追溯决策的改动创建 Issue。用户明确要求跟踪时按要求处理。
+4. 如果没有合适的开放 Issue，请为以下工作创建 Issue，包括独立需求、需要复现或补充回归证据的缺陷，以及需要单独验收、协调或记录决策的工作。用户明确要求跟踪时按要求处理。
 
 纯问答和只读查阅直接交付。例行维护没有适用的开放 Issue，也无需跟进或单独跟踪时，同样直接交付。常规文档审查、纠错和链接整理用审查报告交付。审查中发现的独立问题按上述条件判断是否跟踪。
 
@@ -56,4 +56,4 @@ gh issue view $number --repo $repo --json number,title,body,labels,comments,stat
 | 记录完成结果后[关闭](https://cli.github.com/manual/gh_issue_close) | `gh issue close $number --repo $repo --reason completed` |
 | 记录 `wontfix` 决定后关闭 | `gh issue close $number --repo $repo --reason "not planned"` |
 
-技能指令中的“发布到任务跟踪器”指在已核实的仓库创建 Issue。“获取相关工单”指读取对应 Issue 的正文、标签和评论。用户级 `triage` 技能可用时，按该技能执行分诊并套用本仓库的标签映射。
+技能指令中的“发布到任务跟踪器”指在已核实的仓库创建 Issue。“获取相关工单”指读取对应 Issue 的正文、标签和评论。如果用户级 `triage` 技能可用，请使用该技能分诊，并按本仓库的映射设置标签。

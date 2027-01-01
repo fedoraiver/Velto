@@ -26,13 +26,13 @@ For working text, the final disk check and file replacement are separate operati
 ## Diagnose routing and file operations
 
 - **Invalid route.** Set `output` to an existing track ID or `@master`. A track cannot feed itself, even indirectly. Before deleting a destination, reroute its inputs. If an external edit creates a cycle, the previous valid arrangement remains playable until you fix the indicated line.
-- **Missing audio file.** Open **File → Export audio** or check the job's `state`, `path` and `error` in `status.exports`. The [queue](../../engine/src/exports.rs) processes one file at a time. Keep the engine running until completion. Retry with an unused name in a writable directory. Check the [format's extension and size limit](../export-formats.md). The metronome and loop are for preview only.
+- **Missing audio file.** Choose **Export audio** in the **File** menu or check the job's `state`, `path` and `error` in `status.exports`. The [queue](../../engine/src/exports.rs) processes one file at a time. Keep the engine running until completion. Retry with an unused name in a writable directory. Check the [format's extension and size limit](../export-formats.md). The metronome and loop are for preview only.
 - **MIDI differs from playback.** [MIDI export](../../engine/src/midi.rs) writes notes from all tracks, including muted tracks. Use WAV to capture the mix. Import replaces the active arrangement and supports metrical format 0 or 1 files up to 4 MiB with fixed tempo and meter. Save a copy before importing or use undo to restore the earlier text.
 
 ## Connections and local settings
 
 - **Waiting for engine or reconnecting.** Check `velto-cli manage list_sessions` for the package and session ID. For a direct session use `velto-cli --port 47351 status` with the actual port. After a disconnect, [the GUI worker](../../ui/src/remote.rs) discards queued commands. A command already sent may have succeeded. Check the state before resubmitting.
-- **MCP connects but tools fail.** The bridge can answer initialization locally. Check `tools/list` to exercise the engine connection. Only trusted local programs should have access to this [write-capable endpoint](INTEGRATIONS.md).
+- **MCP connects but tools fail.** The bridge can answer initialization locally. Check `tools/list` to exercise the engine connection. Give only trusted local programs access to this [write-capable endpoint](INTEGRATIONS.md).
 - **Language does not change.** Check `settings_file` and `settings_error` in `get_settings`. If the [settings file](../../engine/src/settings.rs) is invalid, repair it externally with `language` set to `"en"` or `"zh"`. Wait for the error to clear before retrying `set_settings`. The language setting affects the interface. Engine diagnostics and API descriptions stay in English.
 
 ## Boundaries to check before extending the prototype

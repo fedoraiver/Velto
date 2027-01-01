@@ -8,11 +8,11 @@ Compare `list_plugins.modules[].classes` with the static file list. In one repor
 
 ## Cause and fix
 
-Finding a module path cannot supply processor classes for every format. Re-adding a search root does not fill that gap. The new desktop workflow queues only eligible pending rows after an explicit click. Pin the visible IDs, formats, paths and fingerprints. Advance on matching scan and catalog replies. A busy engine or a stale reply cannot prove ownership of a scan. Cancel drains the current item.
+Finding a module path cannot supply processor classes for every format. Re-adding a search root does not fill that gap. When the user clicks **Scan visible pending modules**, the desktop queues eligible rows and pins their IDs, formats, paths and fingerprints. It advances only on matching scan and catalog replies. In `42ef37d`, cancelling a batch stopped subsequent requests and let the current scan finish. Under the [later cancellation rules](4a4aa743-7c35-410b-953a-637a0525d361-native-scan-deadlines.md), the desktop can also request cancellation of the current scan once it receives the ID from its own scan request. A busy engine or stale reply cannot establish ownership. Cancellation comes too late if the worker has already begun committing the result.
 
 ## Checks and limits
 
-Six `plugins::scan::tests` passed with simulated replies, including cancellation, missing permission, repeated tickets, errors and changed identities. Inventory counts are observations from one installation. There was no live scan or compatibility test.
+The six original `plugins::scan::tests` passed with simulated replies, including batch cancellation, missing permission, repeated tickets, errors and changed identities. Inventory counts are observations from one installation. There was no live scan or compatibility test.
 
 Source · [scan.rs](../../ui/src/plugins/scan.rs) · `42ef37d`
 

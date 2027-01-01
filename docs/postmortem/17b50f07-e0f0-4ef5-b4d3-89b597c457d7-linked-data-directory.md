@@ -8,7 +8,7 @@ On Windows, a VST search root can contain a junction such as `SurgeXTData`. Look
 
 ## Cause and fix
 
-Discovery classified every rejected link as a failed module. Check the directory entry without following it. Skip linked support entries during recursion. Keep an error for an explicitly configured linked root or a candidate with the format’s plug-in extension. Never traverse the target.
+Discovery classified every rejected link as a failed module. Check the directory entry without following it. Skip linked support entries during recursion. Keep an error for an explicitly configured linked root or a candidate with the format's plug-in extension. Never traverse the target.
 
 ## Checks and limits
 

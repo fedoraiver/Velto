@@ -10,7 +10,7 @@ Move and resize a floating panel, then restore its original layout while it is s
 
 Both [studio panels](../../ui/src/detached.rs) and [floating Wrapper frames](../../ui/src/wrapper/frame.rs) already fitted the requested rectangle to the workspace. After `current_pos` set the origin, egui could reapply the cached pivot of a movable window. The size could be correct while the origin was stale.
 
-In `47cd8a5`, both paths use `fixed_pos(rect.min)` and equal minimum and maximum sizes for the correction pass. They skip a second constraint using the old size. Apply the override only when previous geometry is missing or either corner differs by more than one physical pixel. This lets subsequent passes accept dragging and resizing without fighting pixel rounding.
+In `47cd8a5`, both paths use `fixed_pos(rect.min)` and equal minimum and maximum sizes for the correction pass. They skip a second constraint using the old size. Apply the override only when previous geometry is missing or either corner differs by more than one physical pixel. Later passes can then accept drags and resizes without treating rounding differences as position changes.
 
 ## Checks and limits
 

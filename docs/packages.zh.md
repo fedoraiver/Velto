@@ -77,7 +77,7 @@ python -I -S $tool --root $store list
 执行 `install` 或 `upgrade` 前，用 `inspect` 审核待安装的包。执行 `enable` 前，用 `list` 审核已安装的包。将审核过的单包记录顶层 `sha256` 传给 `--approve`。按上文确认申请的权限和 MCP 访问。只能传入与该包运行时匹配的选项。
 
 - `wasm`（`.wasm`）是社区扩展的默认方式。它不允许导入或使用 WASI。必须省略下列两个运行时选项。
-- `native`（`.dll`）需要 `--allow-native`。DLL 在引擎进程内运行，拥有你的账号权限，可能导致引擎崩溃。
+- `native` 需要 `--allow-native`。Windows x64 使用 `.dll`，搭载 Apple 芯片的 Mac 使用 `.dylib`。动态库在引擎进程内运行，拥有你的账号权限，可能导致引擎崩溃。
 - `process`（`.exe`）需要 `--allow-process`。独立程序仍拥有你的账号对文件和网络的访问权限。
 
 只要启用了一项 Rust 操作，引擎就必须获得批准才能加载整份清单，包括其中的 Python 操作和宏。请一起审核**所有已启用的包**。

@@ -4,7 +4,7 @@ English | [中文](bdff8745-1209-43fb-b760-835de26438a5-retrospective-pending-in
 
 ## Trigger and cause
 
-The last poll may have captured input A while a newer note from input B is already queued. Reading the buffer immediately would select A. Comparing device timestamps cannot fix this because devices have independent clocks. Draining the queue introduces another risk. A control-surface switch can commit a mixer change during that drain, making the original revision stale.
+The last poll captured input A. A newer note from input B may already be waiting in the queue. Reading the buffer immediately would select A. Comparing device timestamps cannot fix this because devices have independent clocks. Draining the queue introduces another risk. A control-surface switch can commit a mixer change during that drain, making the original revision stale.
 
 ## Fix
 

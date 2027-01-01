@@ -4,7 +4,7 @@ English | [中文](curve-io.zh.md)
 
 ## Preview and commit
 
-Call `preview_curve_import` on a valid project. This example fits two repetitions into beats 2–6 and maps one shape to two parameters on track `keys`. Choose unoccupied targets. Omit `targets` to preview every path or to add only reusable sources.
+Call `preview_curve_import` on a valid project. This example fits two repetitions between beats 2 and 6 and maps one shape to two parameters on track `keys`. Choose unoccupied targets. Omit `targets` to preview every path or to add only reusable sources.
 
 ```json
 {"op":"preview_curve_import",
@@ -43,9 +43,9 @@ This example follows the upper edge of the largest dark shape on an opaque backg
  "targets":[{"path":0,"target":"track:keys:pan","from":1,"to":-1}]}
 ```
 
-Pixels qualify at or above `min_alpha` (1–255, default 128). With an RGB `color`, each 8-bit channel must also be within `tolerance` (0–255, default 32). Diagonal contacts connect. By default outlines include holes and follow scan order, top to bottom then left to right. `largest_only` selects the greatest enclosed area before folding, keeping the first on ties.
+Pixels qualify at or above `min_alpha`, which ranges from 1 to 255 and defaults to 128. If you specify an RGB `color`, each 8-bit channel must also fall within `tolerance`. The tolerance ranges from 0 to 255 and defaults to 32. Diagonal contacts connect. By default outlines include holes and follow scan order, top to bottom then left to right. `largest_only` selects the greatest enclosed area before folding, keeping the first on ties.
 
-Choose `progress` for a full closed perimeter. For `split`, `upper` and `lower`, the engine first replaces vertical pixel steps within a continuous leftward or rightward run with their midpoints, then applies the SVG folding rules to each contour. Check the resulting indices in `paths` before assigning targets.
+Choose `progress` for a full closed perimeter. For `split`, `upper` and `lower`, the engine first replaces vertical pixel steps within a continuous leftward or rightward run with their midpoints. It then applies the SVG folding rules to each contour. Check the resulting indices in `paths` before assigning targets.
 
 Use a regular `.png` file up to 4 MiB, 4096 pixels per side and 4,194,304 pixels total. The engine limits decoded pixels to 16 MiB and traces up to 20,000 exposed pixel edges across the mask. An empty mask, animation, decoding error or exceeded limit rejects the whole preview. Script reads require both `project.read` and `files.read`.
 
@@ -87,4 +87,4 @@ def run(ctx):
     return brush
 ```
 
-With `project.read`, scripts can preview imports, call `ctx.preview_curve_transform(kind, points, **options)` and export text. File imports additionally require `files.read`. These reads share the job's 64-read limit. Curve requests and the final worker reply each allow up to 1 MiB. Committing requires `project.write`. To write a file, grant `project.read`, `files.write` and `actions.invoke` and call `ctx.export_curve("rise", path="rise.velto-curve")` alone, outside previews and edits. It runs on successful job completion and adds no undo step. Only approve [trusted scripts](automation.md).
+With `project.read`, scripts can preview imports, call `ctx.preview_curve_transform(kind, points, **options)` and export text. File imports also require `files.read`. These reads share the job's 64-read limit. Curve requests and the final worker reply each allow up to 1 MiB. Committing requires `project.write`. To write a file, grant `project.read`, `files.write` and `actions.invoke` and call `ctx.export_curve("rise", path="rise.velto-curve")` alone, outside previews and edits. It runs on successful job completion and adds no undo step. Only approve [trusted scripts](automation.md).

@@ -6,7 +6,7 @@
 
 ## 在检查器中管理设备
 
-选择轨道，打开**检查器 → 插件设备 → 添加插件**。可以选择**设置 → 插件**中已查找到的处理器，选择格式并输入对应的处理器 ID 创建离线占位设备，或放置已知处理器类的现有状态。打开列表不会启动查找、扫描模块、加载代码或打开编辑器。只有运行中的宿主才会为其实例设置 `load_authorized`。
+选择轨道，在**检查器**中打开**插件设备**，选择**添加插件**。可以选择**设置 → 插件**中已查找到的处理器，或放置已知处理器类的现有状态。若要创建离线占位设备，请选择格式并输入处理器 ID。打开列表不会启动查找、扫描模块、加载代码或打开编辑器。只有运行中的宿主才会为其实例设置 `load_authorized`。
 
 使用[启动脚本](guide.zh.md)或 `velto-engine --desktop`，由引擎启动桌面端并验证其身份。直接在这个桌面端[查找插件或执行原生扫描](plugin-discovery.zh.md)、[启动或重启实时宿主](plugin-host.zh.md)、打开原生编辑器时，Velto 不会弹出确认框。Windows 或插件厂商仍可能要求授权。原生扫描和实时宿主会以你的 Windows 账户权限运行插件代码。使用插件离线导出仍需单独授权。
 
@@ -34,7 +34,7 @@ plugin_device fx keys input vst3 0123456789ABCDEF0123456789ABCDEF - on
 
 打开窗口前，请先启动 [VST2、VST3 或 CLAP 工作进程](plugin-host.zh.md)，然后检查 `editor_supported`。VST2 和 CLAP 窗口自行处理快捷键，需显式保存状态。没有运行中的实例时，[编辑器命令](../engine/src/session/plugin_editor.rs)返回 `denied`。若需编辑模拟状态，可显式绑定[离线适配器](adapters.zh.md)后使用**参数**。离线撤销成功不能证明原生插件可以恢复。
 
-接入宿主后，刷新**插件设备**。`list_plugin_devices` 的 `editors` 映射仅为支持原生编辑器的运行中实例（`list_plugin_hosts` 中为 `editor_supported: true`）列出 `generation`、`editor_open`、`editor_focused`、`text_input`、`pending` 和 `error`。GUI 或 CLI 可将当前 `revision`、`instance`、`generation` 和 `action` 传给 `control_plugin_editor`。通过 CLI 或单独启动的 GUI 启动或重启宿主、打开编辑器时，每次仍需在本机确认。客户端标签和已保存的设置都不能跳过确认。MCP 和脚本无法启动宿主或控制其窗口。
+接入宿主后，刷新**插件设备**。`list_plugin_devices` 的 `editors` 映射仅为支持原生编辑器的运行中实例（`list_plugin_hosts` 中为 `editor_supported: true`）列出 `generation`、`editor_open`、`editor_focused`、`text_input`、`pending` 和 `error`。GUI 或 CLI 可将当前 `revision`、`instance`、`generation` 和 `action` 传给 `control_plugin_editor`。在 Windows x64 上，通过 CLI 或单独启动的 GUI 启动或重启宿主、打开编辑器时，除非已有匹配的信任记录，否则每次都需在本机确认。客户端标签和普通偏好设置都不能授予这些权限。MCP 和脚本无法启动宿主或控制其窗口。
 
 - `open` 只针对一个运行中的实例。打开窗口前，引擎会重新核对工程、模块、类、指纹、实例和宿主代次。等待批准时修订号变化会使请求失效。工作进程开始开窗后，仍可进行无关的工程编辑。返回时，原实例及对应的宿主代次必须仍然有效。若在开窗途中取消，窗口会在创建完成后关闭。即使没有弹窗，`pending: true` 也表示请求仍在处理中。请刷新查看 `editor_open` 和 `error`。
 - `focus` 聚焦已打开的窗口。`close` 取消待处理的请求或关闭窗口。启用 VST3 自动保存后，从 Velto 关闭窗口会先检查状态变化。宿主负责窗口、各显示器的缩放、尺寸协商和资源释放。API 不传递原生句柄。
@@ -48,7 +48,7 @@ plugin_device fx keys input vst3 0123456789ABCDEF0123456789ABCDEF - on
 
 在 `list_plugin_hosts` 中查看实例。对于 VST3，若 `state_history: "notified_gestures"`，针对同一参数的一组完整 `beginEdit` / `performEdit` / `endEdit` 通知可产生一步撤销记录。中间值、未变化的快照、播放与恢复都不会增加记录。停止前，请检查新修订号和 `list_plugin_devices` 中该实例的预设。宿主无法自动区分插件未上报的各次编辑。
 
-若 VST2 或 CLAP 实例报告 `state_history: "explicit_capture"`，或 VST3 插件未上报编辑，请在本次编辑结束后、下一次编辑前，到**检查器 → 插件设备**点击**保存插件状态**。运行中的实例须报告 `can_save_state: true`。本机 GUI 或 CLI 也可调用 `control_plugin_host`，传入 `action: "save_state"` 以及当前的 `revision`、`instance` 和 `generation`。此操作不会打开窗口或授权新的宿主。工作进程会两次读取运行实例的状态并核对字节。对于 VST3，还会在独立实例上验证快照。若手势仍在进行，请等到结束后再保存。若读取失败或两次读取结果不一致，且插件组仍正常运行，请在编辑结束后重试**保存插件状态**。已保存的引用和历史位置保持不变。
+若 VST2 或 CLAP 实例报告 `state_history: "explicit_capture"`，请分别保存每一项需要单独撤销的修改。对于 VST3 插件没有上报的编辑，也请这样操作。完成本次编辑后，在开始下一次编辑前，打开**检查器**中的**插件设备**，点击**保存插件状态**。运行中的实例须报告 `can_save_state: true`。本机 GUI 或 CLI 也可调用 `control_plugin_host`，传入 `action: "save_state"` 以及当前的 `revision`、`instance` 和 `generation`。此操作不会打开窗口或授权新的宿主。工作进程会两次读取运行实例的状态并核对字节。对于 VST3，还会在独立实例上验证快照。若手势仍在进行，请等到结束后再保存。若读取失败或两次读取结果不一致，且插件组仍正常运行，请在编辑结束后重试**保存插件状态**。已保存的引用和历史位置保持不变。
 
 首次保存引用或快照发生变化时，只会增加一步撤销记录。两次保存之间的多次编辑会合为一步。重复保存同一引用会保留重做历史。Velto 仍会检查已保存的组件数据和可选的控制器数据。数据缺失或损坏时会返回 `io`。请恢复受影响的资源后再试。如需单独撤销两次未上报的修改，请在每次修改后分别保存。
 
@@ -110,4 +110,4 @@ plugin_state instance plugin version component [controller]
 
 ## 无声验收测试
 
-[会话测试](../engine/src/session/plugin_history/tests.rs)依次移动 MIDI 片段、绘制模拟 LFO 曲线、修改模拟 EQ 数值、调整轨道增益、在一次事务内重排模块并修改控制器选中项，最后切换预设。两个客户端连接交替执行撤销（第 6 步到第 1 步）和重做（第 1 步到第 6 步）。每一步都检查标识符、位置、增益、两个实例、工程文件、修订号和历史可用性。
+[会话测试](../engine/src/session/plugin_history/tests.rs)先移动 MIDI 片段、绘制模拟 LFO 曲线、修改模拟 EQ 数值，再调整轨道增益。第 5 步在一次事务内重排模块并修改控制器选中项，第 6 步切换预设。两个客户端连接轮流从第 6 步撤销到第 1 步，再从第 1 步重做到第 6 步。每一步都检查标识符、位置、增益、两个实例、工程文件、修订号和历史可用性。

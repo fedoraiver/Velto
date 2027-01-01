@@ -18,7 +18,7 @@ English | [中文](domain.zh.md)
 | Session | A successful `seek` changes `status.beat` for connected clients without changing the project revision or undo history. | [Protocol](../protocol/src/lib.rs) |
 | Local settings | Switching the interface language persists a preference outside the project history. | [Settings](../engine/src/settings.rs) |
 
-If a change to the working copy fails to parse, `get` can show two versions. `document.source` contains the text the engine read and `document.error` explains the failure. `document.project` holds the last valid arrangement, or `null` if none has loaded. Repair the source using the current text and revision. Working files, archive directories and recovery data are internal materials. None can be opened as a project.
+If a change to the working copy fails to parse, `get` can show two versions. `document.source` contains the text the engine read and `document.error` explains the failure. `document.project` holds the last valid arrangement, or `null` if none has loaded. Repair the source using the current text and revision. Velto uses working files, archive directories and recovery data internally. You cannot open them as projects.
 
 Use the same terms in Issues, PRs, refactoring plans, diagnostic hypotheses, and test names. Keep operation names and JSON fields exact. When a term is missing, check existing usage and flag any unresolved ambiguity for clarification. If a proposal conflicts with a confirmed decision, cite that decision and explain why the change is needed and what it affects.
 

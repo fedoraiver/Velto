@@ -4,7 +4,7 @@ English | [中文](9f35da13-3242-4f70-81be-ff5acb641500-repeated-empty-history.z
 
 ## Trigger and cause
 
-Repeated Undo or Redo requests after the last available edit filled **Recent messages** with `No history available.`. The screenshot also showed a revision conflict between the repeated warnings. Each failed reply appended another entry to the 20-message list and queued a bubble, even when the same revision had already reported empty history. Requests already in flight can still fail after a control becomes disabled.
+Repeated Undo or Redo requests after the last available edit filled **Recent messages** with copies of the warning `No history available.` The screenshot also showed a revision conflict between the repeated warnings. Each failed reply appended another entry to the 20-message list and queued a bubble, even when the same revision had already reported empty history. Requests already in flight can still fail after a control becomes disabled.
 
 ## Fix
 

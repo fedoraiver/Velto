@@ -1,10 +1,10 @@
-# VST3 reset releases could exhaust the first packet’s event list
+# VST3 reset releases could exhaust the first packet's event list
 
 English | [中文](5622bfa1-4e83-4540-9a8f-57d92faf7820-vst3-reset-capacity.zh.md)
 
 ## Trigger and cause
 
-When a new plan reuses a MIDI-enabled device, the first block has `continuous == 0`. In `2669c0f`, [the VST3 bridge](../../engine/src/plugins/host/native/bridge.cpp) began sending a Note Off for each active entry in `held[128]` before appending the new block’s notes. Both loops wrote to the same 256-entry `EventList`. Even one old note plus a full packet required 257 entries. A failed `addEvent` made the bridge return code `8` before processing the block.
+When a new plan reuses a MIDI-enabled device, the first block has `continuous == 0`. In `2669c0f`, [the VST3 bridge](../../engine/src/plugins/host/native/bridge.cpp) began sending a Note Off for each active entry in `held[128]` before appending the new block's notes. Both loops wrote to the same 256-entry `EventList`. Even one old note plus a full packet required 257 entries. A failed `addEvent` made the bridge return code `8` before processing the block.
 
 ## Reserve space for both loops
 

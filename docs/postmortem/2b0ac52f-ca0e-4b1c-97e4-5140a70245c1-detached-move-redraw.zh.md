@@ -4,7 +4,7 @@
 
 ## 症状与复现
 
-几何回写修复后用户再次报告卡顿。先沿 egui-winit 和即时子视口追踪 `Moved`，再判断是否需要修改坐标保存逻辑。
+修复窗口位置和大小的回写问题后，用户再次报告卡顿。在当时的版本中，沿 egui-winit 和即时子视口追踪 `Moved`，有助于区分重绘开销和已保存坐标的变化。
 
 ## 原因与修复
 
@@ -12,7 +12,7 @@
 
 ## 验证与边界
 
-隔离 Win32 探针移动 120 次，已有刷新计划时额外重绘请求从 120 降为 0，最终位置一致。`piano_moves_share_the_main_repaint_and_keep_the_last_normal_frame` 通过。探针模拟向主窗转发，未测帧率，也未持续拖动真实 Velto 窗口。
+隔离 Win32 探针移动 120 次，已有刷新计划时额外重绘请求从 120 降为 0，最终位置一致。`piano_moves_share_the_main_repaint_and_keep_the_last_normal_frame` 通过。探针模拟向主窗转发，未测帧率，也未持续拖动真实 Velto 窗口。`03a7211` 将分离的面板移入工作室视口。当前的 `title_drag_and_corner_resize_survive_hide_and_explicit_layout_restore` 测试在该视口内检查布局恢复。
 
 核对位置 · [tests.rs](../../ui/src/detached/tests.rs) · `ab4dd5c`
 

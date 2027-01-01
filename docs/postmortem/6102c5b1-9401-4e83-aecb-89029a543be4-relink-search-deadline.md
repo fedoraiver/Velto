@@ -4,7 +4,7 @@ English | [中文](6102c5b1-9401-4e83-aecb-89029a543be4-relink-search-deadline.z
 
 ## Trigger and cause
 
-A check at request entry could pass just before the 120-second deadline. File verification or staging could finish after expiry. Cancellation between directory entries also left an entire large file to read.
+A check at request entry could pass just before the 120-second deadline. File verification or staging could finish after expiry. Checking cancellation only between directory entries could also force the worker to finish reading a large file.
 
 ## Correction
 

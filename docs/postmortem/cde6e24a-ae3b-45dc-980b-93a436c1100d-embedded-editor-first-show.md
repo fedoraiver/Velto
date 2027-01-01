@@ -14,7 +14,7 @@ In `56f09253`, the [worker](../../engine/src/plugins/host/worker/rack.rs) contro
 
 The [session](../../engine/src/session/plugin_editor.rs) accepts an optional nonzero `embed_ticket` on `control_plugin_editor` actions `open` and `close`. Only a verified desktop can request deferred display. The ticket grants no approval. To cancel a new launch, match the connection, instance, generation and ticket. A late cancellation cannot close a pre-existing editor or one already handed over by the first accepted placement. A disconnected desktop loses its pending embedded launch.
 
-**Integration requirement.** Use private [IPC](../../engine/src/plugins/host/ipc.rs) version 14 and require `velto_vst3_editor_window_v2` in the [VST3 bridge](../../engine/src/plugins/host/native/bridge.cpp), [preflight](../../engine/src/plugins/host/bridge.rs) and [loader](../../engine/src/plugins/host/native.rs). An older bridge could still show the frame during construction.
+**Original integration requirement.** Use private [IPC](../../engine/src/plugins/host/ipc.rs) version 14 and require `velto_vst3_editor_window_v2` in the [VST3 bridge](../../engine/src/plugins/host/native/bridge.cpp), [preflight](../../engine/src/plugins/host/bridge.rs) and [loader](../../engine/src/plugins/host/native.rs). An older bridge could still show the frame during construction. At `55451fdd`, the bridge still requires this export and the worker uses [IPC 22](2e217b91-7944-4692-ad78-c560963d9055-note-layout-version.md).
 
 ## Checks and limits
 

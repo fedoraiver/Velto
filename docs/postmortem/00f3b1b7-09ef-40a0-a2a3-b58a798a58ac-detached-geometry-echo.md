@@ -8,11 +8,11 @@ Dragging or resizing a floating panel could cause jitter. Trace the commands sen
 
 ## Cause and fix
 
-Feeding observed window geometry into the builder every frame turned observations into fresh positioning requests. Set initial bounds on creation or explicit restoration. Keep current measurements in memory, persist stable values after 200 ms and include the latest valid frame on explicit save.
+Each frame, the window builder treated the panel's measured position and size as a request to move or resize it. Set initial bounds on creation or explicit restoration. Keep current measurements in memory, persist stable values after 200 ms and include the latest valid frame on explicit save.
 
 ## Checks and limits
 
-`native_drag_and_resize_never_echo_geometry_back_to_the_window_manager` passed with synthetic window events. Check that no outer-position or inner-size command echoes during a drag. Removing the feedback did not eliminate the separate redraw cost.
+`native_drag_and_resize_never_echo_geometry_back_to_the_window_manager` passed with synthetic window events. It checked for repeated outer-position and inner-size commands during a drag. Removing the feedback did not eliminate the separate redraw cost. Since `03a7211`, detached panels float inside the studio viewport.
 
 Source · [detached.rs](../../ui/src/detached.rs) · `8159808`
 

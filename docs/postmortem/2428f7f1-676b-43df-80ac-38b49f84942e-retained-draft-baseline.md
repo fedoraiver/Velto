@@ -4,7 +4,7 @@ English | [中文](2428f7f1-676b-43df-80ac-38b49f84942e-retained-draft-baseline.
 
 ## Symptom and cause
 
-Keeping a gain edit and undoing it to the original value cleared the dirty indicator. Reopening with the same credential brought the old edit back. The in-memory revision marker and the presence of a saved copy had been conflated.
+Keeping a gain edit and undoing it to the original value cleared the dirty indicator. Reopening with the same credential brought the old edit back. The engine failed to distinguish the in-memory revision marker from the presence of a saved copy.
 
 ## Correction
 

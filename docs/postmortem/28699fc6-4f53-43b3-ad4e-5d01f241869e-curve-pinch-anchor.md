@@ -2,7 +2,7 @@
 
 English | [中文](28699fc6-4f53-43b3-ad4e-5d01f241869e-curve-pinch-anchor.zh.md)
 
-The whole editor body was used as the vertical zoom reference even though individual lanes have their own insets and scroll offsets. Use the last painted lane under the pointer. The regression now samples the inserted knot at its actual beat after checking the beat tolerance.
+The editor used its entire body as the vertical zoom reference even though individual lanes have their own insets and scroll offsets. Use the last painted lane under the pointer. The regression now samples the inserted knot at its actual beat after checking the beat tolerance.
 
 [`canvas.rs`](../../ui/src/curves/canvas.rs) · [`navigation.rs`](../../ui/src/curves/tests/navigation.rs)
 

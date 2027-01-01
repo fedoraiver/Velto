@@ -18,7 +18,7 @@
 
 [package_freeze_rolls_back_text_and_index_on_late_save_conflict](../../engine/src/exports/freeze_tests.rs) 分别在已有和没有资源索引时模拟其他写入方改写工程包，检查对方写入的内容是否保留，以及会话的文本、索引指纹、修订号和历史是否恢复到原有状态。
 
-静态核对确认回滚采用重命名后的文件身份。这些用例无法强制触发时间戳隧道机制，本次未在 Windows 上重复运行验证。
+静态核对确认回滚采用重命名后的文件身份。这些用例没有强制触发时间戳隧道机制。本次审查未确认是否在 Windows 上重复运行过测试。
 
 相关案例 · [轨道冻结后素材仍未准备](68547ab5-bba6-458e-9665-5e123cfa0d9c-unprepared-track-freeze.zh.md) · [Windows 拒绝替换已打开的工程包](7d5bb5fb-a2ff-4fa4-9160-ab62d93427c5-package-replacement-handle.zh.md)
 

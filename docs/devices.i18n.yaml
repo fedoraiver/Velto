@@ -2,29 +2,29 @@
   en: e9c43d7671e535ee
   zh: e5162dd46f494e2a
 /audio-devices-and-input-monitoring/select-devices-and-channels:
-  en: 2f097605a27f451c
+  en: e3b5e50a11af7335
   zh: 9d13f4c558cfa640
 /audio-devices-and-input-monitoring/use-asio-on-windows:
   en: e9db4cf0cce4cb04
   zh: 1808fee5a79b5bde
 /audio-devices-and-input-monitoring/use-asio-on-windows/build-the-optional-backend:
-  en: 32d1266cb131da93
+  en: f9b6cfc032a22e37
   zh: 3106cdbf35044189
 /audio-devices-and-input-monitoring/arm-and-monitor-one-track:
-  en: 7b5984a6d239cd22
-  zh: eeacfb4f4a63139f
+  en: 097590482a83f977
+  zh: a70999432aa943da
 /audio-devices-and-input-monitoring/record-a-take-or-punch-into-a-range:
-  en: e3be91ff384a8945
-  zh: a7585ab50e5dd05c
+  en: 33b7a76909bbfd74
+  zh: bbf0f6b6b9daade9
 /audio-devices-and-input-monitoring/grant-access-to-other-clients:
   en: 049da3b3f677ffb4
   zh: eb394cb832ca688a
 /audio-devices-and-input-monitoring/grant-access-to-other-clients/record-through-the-api:
-  en: 446837d5ff404dff
+  en: 9392022892909f2d
   zh: 5784eaaeb80652c8
 /audio-devices-and-input-monitoring/use-the-public-operations:
-  en: b7d0e36266abfaea
-  zh: 1c7fbd0f59275ad6
+  en: 1877c32bb17e081d
+  zh: 3d913c161566334d
 /audio-devices-and-input-monitoring/use-the-public-operations/scripts-and-diagnostics:
   en: 3354dd4233f4a71a
   zh: f66173c99a96cc2f

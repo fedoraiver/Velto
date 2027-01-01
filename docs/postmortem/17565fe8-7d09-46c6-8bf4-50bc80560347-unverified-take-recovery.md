@@ -8,7 +8,7 @@ A same-length edit after finalization caused publication to reject the take. The
 
 ## Correction
 
-Retain the original handle through publication. On failure, check that the name still identifies that regular file, bound the read to the media limit, verify a stable length and the finalized SHA-256 digest, then check the name again. Preserve the original error code. Only verified files receive a recovery suggestion. Report uncertain files as unverified. [Cleanup after a late rename](34bda28c-02c5-4568-a055-573c12890903-recording-cleanup-replacement.md) requires a separate identity check.
+Retain the original handle through publication. On failure, check that the name still identifies the same regular file. Read up to the media limit and verify that the length stays stable and the SHA-256 digest matches the one recorded at finalization. Check the name again. Preserve the original error code. Only verified files receive a recovery suggestion. Report uncertain files as unverified. [Cleanup after a late rename](34bda28c-02c5-4568-a055-573c12890903-recording-cleanup-replacement.md) requires a separate identity check.
 
 ## Verification and limits
 

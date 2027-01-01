@@ -6,7 +6,7 @@ English | [中文](d0b51067-10d6-40e1-a144-6ba3f2b7fd49-mix-snapshot-track-ident
 
 Save a [mix snapshot](../mix-snapshots.md) for two tracks, delete the second, then duplicate the first. The [track allocator](../../engine/src/edit.rs) can reuse the deleted track's ID. Matching only that ID would apply the old balance to the copy. Copying a captured track's entire block would also duplicate its `mix_uid`, making the project invalid.
 
-This risk surfaced during integration. The separate [recreated track grant problem](28109ca9-ff95-45dd-8a18-e7edbebc588f-recreated-track-grant.md) concerns access to a new track. An old mix must remain inspectable even when access and track membership change.
+We found this risk during integration. The separate [recreated track grant problem](28109ca9-ff95-45dd-8a18-e7edbebc588f-recreated-track-grant.md) concerns access to a new track. An old mix must remain inspectable even when access and track membership change.
 
 ## Correction
 

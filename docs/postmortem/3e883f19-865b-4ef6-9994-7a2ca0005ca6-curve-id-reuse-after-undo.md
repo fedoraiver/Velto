@@ -4,7 +4,7 @@ English | [中文](3e883f19-865b-4ef6-9994-7a2ca0005ca6-curve-id-reuse-after-und
 
 ## Symptoms and reproduction
 
-Undo an import, then import the same controller data again. The first sources disappear from project text but remain reusable in the resource pool. Baking had the same allocation hazard.
+Undo an import, then import the same controller data again. The first sources disappear from project text but remain reusable in the resource pool. Baking could also reuse a retained ID.
 
 ## Cause and fix
 
@@ -12,7 +12,7 @@ Checking only active IDs permits a new object to claim a retained identity. Incl
 
 ## Checks and limits
 
-`add_controls_chases_start_filters_channels_and_undo_restores_exact_text` checks three reserved IDs before and after undo and six after reimport. Also run `chain_order_bypass_preset_copy_detach_and_bake_round_trip`. These checks cover identity and text history, not playback.
+`add_controls_chases_start_filters_channels_and_undo_restores_exact_text` checks three reserved IDs before and after undo and six after reimport. Also run `chain_order_bypass_preset_copy_detach_and_bake_round_trip`. These checks cover identity and text history. They do not exercise playback.
 
 Source · [resources.rs](../../engine/src/session/resources.rs) · `2395eed` · `eb04ab9`
 

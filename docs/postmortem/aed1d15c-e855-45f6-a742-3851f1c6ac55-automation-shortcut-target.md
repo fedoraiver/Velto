@@ -4,9 +4,9 @@ English | [中文](aed1d15c-e855-45f6-a742-3851f1c6ac55-automation-shortcut-targ
 
 ## Trigger and cause
 
-Move a pan point under the second track in Arrangement. After the new document arrives, invoke **Select all points** and **Delete points** without another click. In the failing simulation, the desktop requested a replacement of the first track’s independent MIDI curve, leaving only its initial point. The test inspected the outgoing request in memory.
+Move a pan point under the second track in Arrangement. After the new document arrives, invoke **Select all points** and **Delete points** without another click. In the failing simulation, the desktop requested a replacement of the first track's independent MIDI curve, leaving only its initial point. The test inspected the outgoing request in memory.
 
-A gain or pan edit can update native track points in a `transaction`. The [temporary lane](../../ui/src/curves/tracks/target.rs) has no saved instance in that case. A revision change discarded it. The [editor](../../ui/src/curves/mod.rs) kept the embedded shortcut context but restored focus from the separate Curves panel’s list. That list could start with an unrelated instance.
+A gain or pan edit can update native track points in a `transaction`. The [temporary lane](../../ui/src/curves/tracks/target.rs) has no saved instance in that case. A revision change discarded it. The [editor](../../ui/src/curves/mod.rs) kept the embedded shortcut context but restored focus from the separate Curves panel's list. That list could start with an unrelated instance.
 
 ## Fix
 

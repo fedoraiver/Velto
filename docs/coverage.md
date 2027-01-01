@@ -14,11 +14,11 @@ python .\tools\rust_coverage.py --list
 python .\tools\rust_coverage.py
 ```
 
-The first build can take several minutes. Both commands use Cargo's locked, compile-only test build with `-C instrument-coverage`. The optional `--list` command prints the selected and skipped names without executing any test. A measurement runs each reviewed unit test binary with exact name filters. It fails if a listed test disappears, is ignored or fails, or if the profile or source data is missing.
+The first build can take several minutes. Both commands ask Cargo to build the tests with the lockfile and `-C instrument-coverage`. With `--list`, the script prints the selected and skipped names without running the tests. To measure coverage, it runs each reviewed unit test binary with exact name filters. The run fails if a listed test disappears, is ignored or fails, or if the profile or source data is missing.
 
 ## Read the report
 
-The script prints the new directory under `target/coverage/run-*/`. Each run uses fresh temporary profiles, separate from discovery and earlier runs. Only the instrumented build cache in `target/coverage/build/` is reused within this checkout. The normal Cargo output and the executables used by the end-to-end harness stay separate.
+The script prints the new report directory under `target/coverage/run-*/`. Each run uses fresh temporary profiles, separate from test discovery and earlier runs. Runs in this checkout share only the instrumented build cache in `target/coverage/build/`. The script keeps that cache separate from normal Cargo output and the executables used by the end-to-end tests.
 
 | File | Contents |
 | --- | --- |
@@ -26,7 +26,7 @@ The script prints the new directory under `target/coverage/run-*/`. Each run use
 | `report.json` | The same counts under `files`, `packages` and `total`, plus Rust and LLVM versions, host and test names grouped by selection. |
 | `lcov.info` | Line counts for the same sources with repository-relative paths. |
 
-Each line with a positive LLVM execution count contributes one hit. The denominator counts distinct lines for which LLVM supplied line data in the selected sources, including zero-count lines. Inline test modules and test-only methods are removed. Totals divide the sum of hits by the sum of measured lines. Compare runs with the same scope, compiler and target because each can change the denominator.
+LLVM reports an execution count for each measured line in the selected sources. The script counts each distinct line once, even if its count is zero. A positive count adds one hit. The script excludes inline test modules and test-only methods. For total coverage, it divides all hits by all measured lines. Use the same scope, compiler and target when comparing runs because each can change which lines LLVM measures.
 
 ## Maintain the scope
 

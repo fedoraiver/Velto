@@ -10,7 +10,7 @@ The reported cache held 249 results. Four entries recorded `Plug-in scanner time
 
 The child flushes progress before native calls. The parent [decodes bounded frames](../../engine/src/plugins/diagnostics.rs), records the last known stage, measured elapsed time and deadline in milliseconds, and distinguishes timeout, abnormal exit and a returned error. [Cache installation](../../engine/src/plugins/mod.rs) recognizes the old errors without guessing missing measurements.
 
-The new policy gives a scan 30 seconds and an explicitly requested retry of a timeout 60 seconds. Startup and static discovery never launch a retry. [Settings](../../ui/src/plugins/scan.rs) limits batch retries to the visible timeouts and rechecks the pinned targets. Previously, cancelling a batch only stopped subsequent requests. Now `cancel_plugin_scan` requires the initiating connection and the ID from `scan_plugin`. If cancellation wins before the worker commits, it stops the child and preserves the old catalog and cache entry. Continue polling until idle.
+A scan has a 30-second deadline. If the user retries a timed-out scan, the retry has 60 seconds. Startup and static discovery never launch a retry. [Settings](../../ui/src/plugins/scan.rs) limits batch retries to the visible timeouts and rechecks the pinned targets. Previously, cancelling a batch only stopped subsequent requests. Now `cancel_plugin_scan` requires the initiating connection and the ID from `scan_plugin`. If cancellation wins before the worker commits, it stops the child and preserves the old catalog and cache entry. Continue polling until idle.
 
 ## Checks and limits
 

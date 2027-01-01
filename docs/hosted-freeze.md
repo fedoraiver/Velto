@@ -8,7 +8,7 @@ Freeze a track to play its notes, media and insert processing from one stereo WA
 
 1. Open the target package and save or discard any source draft. In a direct session, a successful freeze saves **all pending package edits**. In a managed session, commit the draft separately.
 2. Choose a track with at least one placed device and some notes or media. Prepare the media used by the track and its required sidechain inputs. Pin the exact VST2, VST3 or CLAP modules and save the plug-in state you want to use. The offline job uses a snapshot of the project and saved state. It cannot capture an unsaved editor gesture.
-3. Keep the track's main input free of other tracks' outputs and sends. A sidechain must feed a placed device. Shared instrument parts and separate plug-in outputs cannot be represented by this stereo file. Bypass active ARA processing on required inputs and resolve unknown clip extensions first.
+3. Keep the track's main input free of other tracks' outputs and sends. A sidechain must feed a placed device. A single stereo file cannot preserve shared instrument parts or separate plug-in outputs. Bypass active ARA processing on required inputs and resolve unknown clip extensions first.
 
 For a built-in instrument without inserts, use direct master routing, notes only, no sends or incoming routes, and only gain and pan automation.
 
@@ -25,7 +25,7 @@ A direct local GUI or CLI can send the following request. Use the current revisi
 - The request flag defaults to false. Omit it if no active plug-in is required. A script, delegated action or MCP call cannot request host approval, even when launched from the desktop. Bring a background session to the foreground first.
 - In a managed package, the desktop needs global `files`, `edit` and `structure` permissions. An explicit host request also requires `plugins`. The engine checks the original desktop grant and the current permissions again before committing.
 - The optional `sample_rate` accepts 44100, 48000 (default) or 96000 Hz. The embedded 32-bit float WAV covers the project from start to end, including releases within that range. There are no extra tail frames. The file limit is 256 MiB.
-- Follow the returned job ID in `status.exports` or **File → Export audio**. On success, `consolidation` identifies the source track, original placement UIDs, new media ID, active clip UID and committed revision. A refusal, cancellation or failed commit leaves the original track in place. Resolve the cause and submit a fresh request.
+- Follow the returned job ID in `status.exports` or choose **Export audio** in the **File** menu to track it. On success, `consolidation` identifies the source track, original placement UIDs, new media ID, active clip UID and committed revision. A refusal, cancellation or failed commit leaves the original track in place. Resolve the cause and submit a fresh request.
 
 ## What remains editable
 

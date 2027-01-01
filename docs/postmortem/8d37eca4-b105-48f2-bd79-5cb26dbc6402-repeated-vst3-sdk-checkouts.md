@@ -16,6 +16,6 @@ In `3045796`, [bridge setup](../../tools/Velto-Bridge.ps1) gives a nonblank `VST
 
 An independent T3 worktree created without a manual `repositories` override had no `target/vst3sdk`. The original SDK still had 68 registered worktrees. Check both observations when testing discovery. An explicit repository list can bypass the behavior under test.
 
-The external pinned SDK produced an MSVC x64 bridge that installed successfully. Static inspection verified the license and all three required exports, `velto_vst3_api`, `velto_vst3_abi_6` and `velto_vst3_editor_window_v1`. [Test-SharedBridgeSdk](../../tools/test_velto_bridge.ps1) covers separate build directories and staged installs with simulated inputs. These checks establish neither a worktree creation time bound nor compatibility with a live plug-in.
+The external pinned SDK produced an MSVC x64 bridge that installed successfully. Static inspection verified the license and the three exports required at the time, `velto_vst3_api`, `velto_vst3_abi_6` and `velto_vst3_editor_window_v1`. [Test-SharedBridgeSdk](../../tools/test_velto_bridge.ps1) covers separate build directories and staged installs with simulated inputs. These checks establish neither a worktree creation time bound nor compatibility with a live plug-in.
 
 Related case · [A VST3 device is listed but the host is unavailable](a5f54cb7-36f8-4a4d-b33c-aeb1b3311b4a-missing-vst3-bridge.md)

@@ -12,7 +12,7 @@ A [hosted freeze](../hosted-freeze.md) keeps the track's mix controls active. Ta
 
 ## Verification and limits
 
-Static inspection traced the edge selection through `Graph::prepare_freeze`, `Channel::route`, `Master::render` and the [32-bit float writer](../../engine/src/audio/export_format.rs). The [routing fixture](../../engine/src/exports/freeze_tests.rs) covers a non-first target, linked controls and an upstream key. The graph test `hosted_freeze_taps_only_the_isolated_output_before_mix_and_limiting` is compile-only here. No signal, headroom, dynamic latency or audible tail was measured.
+Static inspection traced the edge selection through `Graph::prepare_freeze`, `Channel::route`, `Master::render` and the [32-bit float writer](../../engine/src/audio/export_format.rs). The [routing fixture](../../engine/src/exports/freeze_tests.rs) covers a non-first target, linked controls and an upstream key. This check compiled the graph test `hosted_freeze_taps_only_the_isolated_output_before_mix_and_limiting` without running it. It did not measure the signal, headroom, dynamic latency or audible tail.
 
 The routing fixture passed on macOS arm64 using only project metadata. The test did not render a file.
 

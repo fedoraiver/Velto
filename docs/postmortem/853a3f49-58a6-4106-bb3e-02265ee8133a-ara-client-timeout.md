@@ -4,7 +4,7 @@ English | [中文](853a3f49-58a6-4106-bb3e-02265ee8133a-ara-client-timeout.zh.md
 
 ## Trigger and evidence
 
-A Windows test used a temporary package with a generated one-second mono signal and only the PitchNet VST3 bundle. An immediate save after opening returned a capture recheck error. The placement still had no archive reference. On a separate diagnostic run, saving two seconds after opening produced a checked archive and companion state. The same instance reopened and bypass succeeded. The client then reported Windows socket error 10060 on removal. Inspection of the isolated working copy showed that the binding had already been removed. The source WAV digest was unchanged.
+A Windows test used a temporary package with a generated one-second mono signal and only the PitchNet VST3 bundle. An immediate save after opening returned a capture recheck error. The placement still had no archive reference. On a separate diagnostic run, saving two seconds after opening produced a checked archive and companion state. The same instance reopened and bypass succeeded. The client then reported Windows socket error 10060 on removal. The isolated working copy showed that the engine had already removed the binding. The source WAV digest was unchanged.
 
 ## Cause and change
 

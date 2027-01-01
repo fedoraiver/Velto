@@ -10,7 +10,7 @@ A batch can request realtime capture and a loudness target or true peak ceiling 
 
 Create one `Pcm` per output before starting capture. Pass the complete frame count, including the tail. The device still supplies the clock. The worker drains the captured blocks once and writes through the existing file header and block writer. With loudness disabled, the blocks pass through unchanged. With it enabled, the worker uses its private scratch file for the second pass.
 
-Finish `Pcm`, check the final flush and file sync, then recheck the hosts and capture. The [ordinary writer’s flush check](5e090841-d5ae-455b-8c9f-4048c5c9116c-export-final-flush.md) can set the full count too early for realtime jobs. Keep the count below the total until the [session publishes without replacing an existing file](efef4565-3e03-423f-a155-a301fa3aad7a-realtime-export-publication.md). Freeze and clip consolidation still reject loudness settings. [Event metadata](00a77967-e904-4a54-8780-9403bedf07a6-export-event-loudness.md) needs a separate check.
+Finish `Pcm`, check the final flush and file sync, then recheck the hosts and capture. The [ordinary writer's flush check](5e090841-d5ae-455b-8c9f-4048c5c9116c-export-final-flush.md) can set the full count too early for realtime jobs. Keep the count below the total until the [session publishes without replacing an existing file](efef4565-3e03-423f-a155-a301fa3aad7a-realtime-export-publication.md). Freeze and clip consolidation still reject loudness settings. [Event metadata](00a77967-e904-4a54-8780-9403bedf07a6-export-event-loudness.md) needs a separate check.
 
 ## Verification and limits
 

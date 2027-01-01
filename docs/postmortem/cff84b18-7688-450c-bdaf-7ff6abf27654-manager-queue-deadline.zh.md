@@ -6,4 +6,4 @@
 
 [`manager.rs`](../../local/src/manager.rs) · [`manager.rs`](../../protocol/src/manager.rs) · [`manager.mjs`](../../tools/velto-js/manager.mjs)
 
-初版相加仅为 101 秒，`checks_the_build_before_forwarding_and_never_retries_a_timeout` 失败。补回额外开销后通过。JS 超时只核对了源码。未执行实际启动或计时。
+初版相加仅为 101 秒，`checks_the_build_before_forwarding_and_never_retries_a_timeout` 失败。补回额外开销后通过。JavaScript 超时设置只核对了源码。未启动引擎或测量耗时。

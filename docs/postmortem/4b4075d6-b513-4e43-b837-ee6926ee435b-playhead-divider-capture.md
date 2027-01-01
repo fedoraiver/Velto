@@ -6,7 +6,7 @@ English | [中文](4b4075d6-b513-4e43-b837-ee6926ee435b-playhead-divider-capture
 
 **Requirement change.** Dragging the triangle on the Arrangement ruler previews a new playhead position. Releasing it sends one `seek`. The line through the tracks stays available for clip gestures. The loop band and [clip selection](ab864b32-42c8-49e1-b08b-2559ba53c730-ruler-clip-selection.md) must survive the drag.
 
-At beat zero the triangle overlaps the track header divider. Dragging the triangle could resize the header. The [playhead handler](../../ui/src/arrangement/timeline/scrub.rs) already excluded the painted tip from the divider’s hit area, but [Arrangement](../../ui/src/arrangement.rs) registered the full divider again immediately afterward.
+At beat zero the triangle overlaps the track header divider. Dragging the triangle could resize the header. The [playhead handler](../../ui/src/arrangement/timeline/scrub.rs) already excluded the painted tip from the divider's hit area, but [Arrangement](../../ui/src/arrangement.rs) registered the full divider again immediately afterward.
 
 ## Fix and verification
 

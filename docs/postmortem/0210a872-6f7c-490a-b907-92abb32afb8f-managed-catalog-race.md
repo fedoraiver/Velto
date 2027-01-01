@@ -8,7 +8,7 @@ The desktop submitted its identity on a private pipe and immediately fetched `de
 
 ## Correction
 
-[Remote initialization](../../ui/src/remote.rs) waits for a successful view sync before requesting the catalog. When a challenge was received and initial sync returned `denied`, retry the sync up to five times, 10 ms apart. Never replay a write.
+[Remote initialization](../../ui/src/remote.rs) waits for a successful view sync before requesting the catalog. If the client received a challenge and the first sync returned `denied`, retry the sync up to five times, 10 ms apart. Never replay a write.
 
 ## Regression and limits
 

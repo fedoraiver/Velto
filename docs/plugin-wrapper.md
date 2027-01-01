@@ -2,11 +2,11 @@
 
 English | [中文](plugin-wrapper.zh.md)
 
-The wrapper is a desktop panel for one placed instance. It brings the vendor editor, parameters, saved states and routing together. **Only start plug-ins you trust.** The [host worker](plugin-host.md) runs native code with your account privileges. Process isolation limits the impact of a crash but still permits file and network access.
+The wrapper lets you open the vendor editor, adjust parameters, compare saved states and check routing for one placed instance. **Only start plug-ins you trust.** The [host worker](plugin-host.md) runs native code with your account privileges. A separate process limits the impact of a crash but still permits file and network access.
 
 ## Open the right instance
 
-1. On the desktop launched by the engine, [find the processor](plugin-discovery.md) and add or replace an instrument or effect. By default, choosing a device with a fingerprint from the local catalog brings up a loading window. Once the edit succeeds, the desktop requests an isolated start and then a view. In **Settings → Plug-ins**, switch off automatic opening to start in the background without a loading window. Switch off automatic startup to make both steps manual.
+1. On the desktop launched by the engine, [find the processor](plugin-discovery.md) and add or replace an instrument or effect. By default, choosing a device with a fingerprint from the local catalog brings up a loading window. Once the edit succeeds, the desktop requests an isolated start and then a view. To start in the background without a loading window, open **Plug-ins** in **Settings** and switch off automatic opening. Switch off automatic startup to make both steps manual.
 2. For an enabled device already on a track, use the current `plugin.open_editor` mouse binding. The factory gesture is a double-click on the occupied instrument or effect button or the device name in Inspector. This can start a stopped instance even when automatic startup is off. Hover over the wrapper title or tab to check the instance ID if names match.
 3. Repeat gestures share a pending request. If the editor is already open, Velto brings it back into view and requests focus. You do not need to add the device again.
 
@@ -28,7 +28,7 @@ Close the loading window to cancel just that opening request. The project edit a
 | --- | --- |
 | **Retry placement** | After a rejected addition or replacement, resubmit that edit against its original revision. |
 | **Check before retrying** | If confirmation is missing, Velto checks the project and revision before resubmitting. If either has changed, inspect the track before trying again. |
-| **Retry** | For a device already placed, check its host again and reuse the running instance. If the host failed, check **Inspector → Plug-in devices** for recovery options. |
+| **Retry** | For a device already placed, check its host again and reuse the running instance. If the host failed, open **Plug-in devices** in **Inspector** for recovery options. |
 
 ## Choose a view
 
@@ -50,7 +50,7 @@ With transport stopped, a left mouse press inside a running instrument's native 
 
 Drag a corner of a floating **Native** view to scale the current image proportionally in the space below the toolbar. The percentage at the top right shows the requested zoom from 50% to 200%. Release to apply it. The preview stays read-only until the matching size and stream have arrived and a frame has been presented. Drag an edge to resize only the viewport.
 
-The percentage menu offers 50–200% in 25-point steps. **Parameters** scales its text and controls within this wrapper. In **Native**, the percentage shows the requested zoom. Velto combines it with the display scale for VST3 and CLAP. VST2 controls its own size. A scaling error or an unsupported zoom other than 100% produces a hint. The editor can stay embedded at its actual size. Use the horizontal or vertical scrollbar to reach clipped controls.
+The percentage menu offers zoom levels from 50% to 200% in steps of 25 percentage points. **Parameters** scales its text and controls within this wrapper. In **Native**, the percentage shows the requested zoom. Velto combines it with the display scale for VST3 and CLAP. VST2 controls its own size. A scaling error or an unsupported zoom other than 100% produces a hint. The editor can stay embedded at its actual size. Use the horizontal or vertical scrollbar to reach clipped controls.
 
 Drag the title to move the image with its frame. Dragging Settings elsewhere leaves the editor in place. Panels, menus and custom controls above it cover only their own area. Click a visible control to give that editor keyboard focus. A drag that starts in the editor can continue outside the viewport until release. Switching apps or losing focus cancels the gesture.
 
@@ -60,7 +60,7 @@ Only the main studio supports embedding. Inactive tabs, minimization, modal dial
 
 - Search **Parameters** by title or address. The wrapper and Inspector share the `query` catalog for `parameters`. Standard native values are normalized startup readings. They do not follow every knob movement. Direct edits use `set_parameter` and require both `writable` and `undoable`. For mapped VST3 writes, check the approved [adapter mapping](adapters.md), current generation and state support. If the mapping is unavailable, standard rows may remain read-only with `fallback: adapter_unavailable`.
 - Turn on **Automatable** to see effective automation targets for the current host generation. For a numeric target, **+ Lane** creates a source and binding in one `edit_curves` edit. The lane spans the project from beat zero at the startup value. For an existing lane, hover over **Automation** to find its ID and edit it in **Curves**. A read-only startup value can still support automation.
-- In a [custom panel](studio.md), choose **+ Plug-in parameter → Choose parameter** for a device field. The binding needs a matching project, instance, class, address, provider and parameter source. **+ Fader** controls tempo, master gain or a numeric track or send parameter. It cannot make a plug-in field writable.
+- In a [custom panel](studio.md), select **+ Plug-in parameter** and then **Choose parameter** for a device field. The binding needs a matching project, instance, class, address, provider and parameter source. **+ Fader** controls tempo, master gain or a numeric track or send parameter. It cannot make a plug-in field writable.
 
 ## Save and compare states
 
@@ -72,9 +72,9 @@ A changed, verified save or preset recall enters project history. Assignments di
 
 ## Check routing and recover a group
 
-- **MIDI / I/O** shows the device track, input and output bus counts including the main path, and available source routes. For a first-slot VST2, VST3 or CLAP instrument, expand **Instrument parts**. Give each part a name, a distinct MIDI channel (1–16) and a distinct OUT. Match these assignments inside the instrument. OUT 1 stays on the device track.
+- **MIDI / I/O** shows the device track, input and output bus counts including the main path, and available source routes. For a first-slot VST2, VST3 or CLAP instrument, expand **Instrument parts**. Give each part a name, a distinct MIDI channel from 1 to 16 and a distinct OUT. Match these assignments inside the instrument. OUT 1 stays on the device track.
 - For a secondary part, enter the output number or click the button for the last output, such as **OUT 32**. The numbers can skip unused outputs. If the layout is unknown, existing assignments stay visible. Start the instrument to check its outputs. **Apply parts** sends `set_instrument_parts` and creates the additional returns.
-- For sends and [sidechains](plugin-host.md), open **Sends and inserts** on the source channel in **Mixer**. Use **Inspector → Plug-in devices** for host controls and the running instrument’s signal report.
+- For sends and [sidechains](plugin-host.md), open **Sends and inserts** on the source channel in **Mixer**. Open **Plug-in devices** in **Inspector** for host controls and the signal report for the running instrument.
 - **CPU and latency** shows device latency in frames. Hover for group and pipeline latency. CPU reads **Unknown** because the host supplies no CPU meter.
 - **Bypass** edits the project. **Reload** offers group controls. Save first, then **Stop group** and explicitly start the device again. Stopping affects every instance in that group. **Restart group…** requires a failed generation with a verified checkpoint. See [host recovery](plugin-host.md) for fallback behavior.
 
@@ -111,7 +111,7 @@ This guide describes the [desktop implementation](../ui/src/wrapper.rs) and [wor
 
 ## Interpret an isolated launch trace
 
-Collection is off by default. For an isolated run, `VELTO_EDITOR_TIMELINE_DIR` names a fresh absolute directory. Each process records up to 512 observations within 180 seconds. The [offline reader](../tools/editor_timeline.py) joins an approved open to its dispatch and worker sequence. It keeps each clock local. A manual open attached to an existing background start owns no startup duration. Combined vendor creation and state restoration remain one observation when the API cannot separate them.
+Trace collection is off by default. For an isolated run, set `VELTO_EDITOR_TIMELINE_DIR` to a new absolute directory path. Each process records up to 512 observations within 180 seconds. The [offline reader](../tools/editor_timeline.py) matches an approved open request to its dispatch and worker events. It calculates durations separately for each clock. If you open an editor while the host is already starting in the background, the trace excludes startup time from your request. When the API combines vendor creation and state restoration, the trace reports one duration for both.
 
 The first interactive observation requires a final eligible pass over the editor. GPU delivery reports zero CPU mailbox upload bytes and a separate four-byte sample readback. Later displayed frames use a delivery counter independent of CPU mailbox updates. Queued input confirms submission only. A later frame can reflect unrelated animation. Synthetic records and virtual clocks cannot establish real launch speed.
 

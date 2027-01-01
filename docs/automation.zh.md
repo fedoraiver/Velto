@@ -77,7 +77,7 @@ $task | ConvertTo-Json -Depth 6
 
 ## 检查 Rust 动作的批准状态
 
-`path` 使用清单目录下的相对路径，各级之间用 `/` 分隔。选择大小在 1 字节至 64 MiB 之间的常规文件。`rust.runtime` 必须与后缀匹配，`.wasm` 用 `wasm`，`.dll` 用 `native`，`.exe` 用 `process`。同一 `rust.id` 下的所有动作必须使用相同的版本、运行时、路径和二进制文件摘要。一起安装多个包时，请审阅[汇总清单](packages.zh.md)。
+`path` 使用清单目录下的相对路径，各级之间用 `/` 分隔。选择大小在 1 字节至 64 MiB 之间的常规文件。对于 `.wasm` 文件，将 `rust.runtime` 设为 `wasm`，对于 `.exe` 文件则设为 `process`。使用 `native` 时，Windows x64 需要 `.dll`，搭载 Apple 芯片的 Mac 需要 `.dylib`。同一 `rust.id` 下的所有动作必须使用相同的版本、运行时、路径和二进制文件摘要。一起安装多个包时，请审阅[汇总清单](packages.zh.md)。
 
 在 `list_capabilities` 的 `rust_extensions` 中查看 ABI、批准方式以及能否在进程内调用原生扩展。`list_actions` 和 `describe_action` 会列出 Rust 动作的 `kind: "script"`、处理程序（如 `rust_wasm`）和公开的 `rust` 元数据。引擎不返回文件路径或摘要。每次调用都会重新核验二进制文件，因此文件变更后，即使动作仍在列表中，调用也可能失败。
 
@@ -97,7 +97,7 @@ $task | ConvertTo-Json -Depth 6
 2. 将模块的 SHA-256 摘要以小写十六进制填入 `sha256`。审阅填好的清单，再单独计算清单原始字节的 SHA-256 摘要。直接启动本机引擎，使用工程副本、独立设置和空闲的非零端口，并传入 `--actions <manifest> --approve-rust-extensions <manifest_sha256>`。任一文件变更后都需重新审阅和批准。
 3. 调用 `execute_action`，传入 `id: "user.rust_demo"` 和空对象 `arguments`，读取工程标题和选区。要预览轨道改名，传入 `arguments: {"track":"keys","name":"Rust Keys"}`，将 `keys` 换成实际轨道 ID，并提供当前 `revision` 和 `preview: true`。查看任务完成后返回的 `edits`，确认后用一次可撤销的事务提交。将 `transaction` 返回的新 `revision` 传给 `save_package`，把工作副本写入工程包。
 
-每次调用都会新建一个 [WebAssembly 实例](../engine/src/scripts/rust/wasm.rs)。ABI 1 要求导出 wasm32 的 `memory`、`velto_alloc_v1` 和 `velto_extension_v1`。引擎拒绝所有导入项（含 WASI）和自动启动函数。模块、请求和回复的大小上限依次为 64、32 和 1 MiB，线性内存上限为 128 MiB。两次内存分配和动作执行共用 5,000 万个燃料单位。工作线程在执行片段之间检查取消和超时。解析和实例化期间可能要等当前步骤结束才能停止。
+每次调用都会新建一个 [WebAssembly 实例](../engine/src/scripts/rust/wasm.rs)。ABI 1 要求导出 wasm32 的 `memory`、`velto_alloc_v1` 和 `velto_extension_v1`。工作线程拒绝自动启动函数和所有导入项，包括 WASI。模块上限为 64 MiB，请求上限为 32 MiB，回复上限为 1 MiB，线性内存上限为 128 MiB。两次内存分配和动作执行共用 5,000 万个燃料单位。工作线程在执行片段之间检查取消和超时。解析和实例化期间可能要等当前步骤结束才能停止。
 
 ## 在 Windows x64 上运行受信任的 Rust DLL
 
@@ -149,9 +149,9 @@ def run(ctx):
 
 引擎先校验整批键盘操作，再保存设置。层选项和快捷键遵循[键盘规则](keyboard.zh.md)。建层时可以用 `mapping` 指定音阶和物理键序，也可以用 `midi.targets` 指定多条轨道的 ID。按下触发的绑定可在 `tap_hold` 中填写层 ID 和毫秒阈值。重复 ID 会导致操作失败，省略绑定 ID 时会自动分配。已完成的任务会报告 `keyboard.saved`，若请求了切层，还会报告 `requested_layer`。可在下次 `get_context` 时确认实际激活的层。若目标窗口没有当前有效的视图，临时界面请求会返回 `unavailable`，包括面板、工具和叠加层操作。工程编辑可独立执行。
 
-**安排定时音符。** 单独创建一个动作，只需授予 `midi.write` 权限。调用 `ctx.midi.play_note(60, duration_ms=250, velocity=100, channel=1, target="selected_track", delay_ms=100)` 后，脚本无需等到音符结束就能返回。引擎在处理这批请求时确定目标轨道。`duration_ms` 的范围为 1–60,000 毫秒。起音时间有两种指定方式，任选其一。
+**安排定时音符。** 单独创建一个动作，只需授予 `midi.write` 权限。调用 `ctx.midi.play_note(60, duration_ms=250, velocity=100, channel=1, target="selected_track", delay_ms=100)` 后，脚本无需等到音符结束就能返回。引擎在处理这批请求时确定目标轨道。`duration_ms` 的范围为 1 至 60,000 毫秒。起音时间有两种指定方式，任选其一。
 
-- `delay_ms` 为延迟毫秒数，范围为 0–60,000，默认为 0。引擎准备好实时输入后，同一批音符从同一时刻开始计算延迟。
+- `delay_ms` 为延迟毫秒数，范围为 0 至 60,000，默认为 0。引擎准备好实时输入后，同一批音符从同一时刻开始计算延迟。
 - `at_us` 是引擎单调时钟上的绝对时间，单位为微秒。请参考 `ctx.midi.time_us`，为脚本进程返回结果和引擎准备输入留出时间。校验时，若指定时间已过或超出未来 60 秒的范围，引擎会返回 `invalid`。若准备期间错过任一 `at_us` 指定的起音时间，引擎会拒绝整批请求，返回 `unavailable`。
 
 **查看调度结果。** 已完成任务的 `midi.notes` 按请求顺序列出各音符的 `schedule`、`at_us` 和 `release_us`。控制循环将各批定时音符的事件按到期时间依次处理。同一微秒内先释放、再起音，同类事件按引擎接受请求的顺序处理。起音晚了，释放时间仍保持不变。若已到释放时间，尚未起音的音符就会被跳过。这些规则只适用于定时音符，不保证采样级精度，也不保证与硬件输入之间的先后顺序。
@@ -205,7 +205,7 @@ def run(ctx):
 
 ## 记录操作输入和点拍测速
 
-播放控制栏的**点拍**按钮只打开浮窗或将浮窗置于前台，不记录样本。每按一次浮窗内的大号**点拍**按钮、绑定的快捷键或工具栏上的点拍动作，都会调用 `velto.tap_tempo` 计一次拍。关闭浮窗会清空桌面端预览，并为仍在点拍的各个窗口排队发送重置请求。客户端可以直接通过 `execute_action` 测速，无需打开浮窗。
+播放控制栏的**点拍**按钮只打开浮窗或将浮窗置于前台，不记录样本。要记录一次点拍，可按浮窗内的大号**点拍**按钮、使用绑定的快捷键或触发工具栏上的点拍动作。每次操作都会调用一次 `velto.tap_tempo`。关闭浮窗会清空桌面端预览，并为仍在计拍的各路输入排队发送重置请求。客户端可以直接通过 `execute_action` 测速，无需打开浮窗。
 
 桌面端在收到输入的那一帧，使用同一个单调时钟记录鼠标按下和快捷键按下的时刻。每次 `execute_action` 都可以携带 `input`，其中 `time_us` 是以微秒为单位的整数，`source` 为 `pointer`、`keyboard` 或 `client`。不同输入时钟应使用不同的 `window` ID，无界面客户端也一样。提供桌面快照时，快照里的窗口必须与之相符。
 

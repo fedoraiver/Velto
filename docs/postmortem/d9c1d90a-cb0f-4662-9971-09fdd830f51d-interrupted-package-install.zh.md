@@ -8,7 +8,7 @@
 
 ## 原因与修复
 
-[发布流程](../../engine/src/package_workspace/draft/publish.rs)先安装依赖，再写元数据。进程仍在运行时，可以利用备份回滚。进程中断后，原来的读取逻辑无法区分已安装但尚未引用的成员与无关文件。
+[发布流程](../../engine/src/package_workspace/draft/publish.rs)先安装依赖，再写元数据。如果发布失败时引擎仍在运行，就可以利用备份回滚。进程中断后，原来的读取逻辑无法区分已安装但尚未引用的成员与无关文件。
 
 [私有暂存目录](../../engine/src/package_workspace/staging.rs)位于工作区外，与工作区在同一卷上。安装成员前，引擎会写入[凭据](../../engine/src/package_workspace/install.rs)，绑定原工作区位置、所有者标记、目录、成员路径、文件身份和字节内容。凭据只在原位置有效，不授予访问媒体、发布修改或恢复草稿的权限。
 

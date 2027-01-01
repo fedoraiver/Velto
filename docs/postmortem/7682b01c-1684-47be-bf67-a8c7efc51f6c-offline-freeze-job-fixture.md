@@ -16,4 +16,4 @@ The locked offline test build for the engine, UI and protocol succeeded on macOS
 
 ## Combining freeze with batch loudness
 
-Source inspection found one more field to set in the same fixture. Set `loudness` to `None` to match the [writer’s exclusion for freeze and consolidation](../../engine/src/audio/wav.rs). The combined offline test build and both terminal metadata tests above passed on macOS arm64. This check covered the job description only. The [realtime loudness path](c3c32edc-d293-4258-a590-ffb541316397-realtime-export-loudness.md) was not executed.
+Source inspection found one more field to set in the same fixture. Set `loudness` to `None` to match the [writer's exclusion for freeze and consolidation](../../engine/src/audio/wav.rs). The combined offline test build and both terminal metadata tests above passed on macOS arm64. This check covered the job description only. The [realtime loudness path](c3c32edc-d293-4258-a590-ffb541316397-realtime-export-loudness.md) was not executed.

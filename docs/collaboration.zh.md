@@ -27,7 +27,7 @@
 {"name":"open_session","arguments":{"project":"C:\\Music\\Drafts\\Duo.veltopack","desktop":false,"create":true,"claim_owner":true}}
 ```
 
-核对 `result.project`、`result.session_id` 和 `reused: false`。只有显式申领并成功独占新建工程时，才会在 `result.credential` 中返回所有者的持久凭据。管理器向新引擎传入 `--create` 和 `--claim-owner`。请在收到凭据时立即将其存放在安全位置。若未收到回复，可用 `list_sessions` 确认会话是否存在。重试无法找回凭据。若已成功申领所有权，打开桌面端也无法取回这份权限。
+核对 `result.project`、`result.session_id` 和 `reused: false`。管理器向新引擎传入 `--create` 和 `--claim-owner`。只有在创建时明确申领所有权并成功独占创建工程包，才能从 `result.credential` 中获得所有者的持久凭据。收到凭据后请立即妥善保管。若未收到回复，可用 `list_sessions` 确认会话是否存在。重试无法找回凭据。若已成功申领所有权，打开桌面端也无法取回这份权限。
 
 **已有工程。** 请用工程包副本练习，先关闭正在编辑该副本的普通会话。向 `open_session` 传入副本的绝对路径和 `desktop: true`，或用 `list_sessions` 查找已有会话。管理器会分配端口。在**设置 → 会话**中核对外层工程包路径，选择**复制会话 ID**。
 
@@ -71,7 +71,7 @@
 {"name":"set_participant","arguments":{"session_id":"SESSION","actor_id":"desktop","role":"owner","tracks":[],"capabilities":["review","edit","save","files"]}}
 ```
 
-**已有工程。** 更改权限前先核对已有授权。轨道 ID 以 `get` 的返回值为准。请有管理权限的参与者为各方授权，让 A 编辑并保存增益、B 在 `keys` 轨道上参与创作、桌面端审核并保存。若桌面端具有相应的管理权限，可在**设置 → 会话 → 编辑权限 → 贡献者 → 指定轨道**中为 B 授权。
+**已有工程。** 更改权限前先核对已有授权。轨道 ID 以 `get` 的返回值为准。请有管理权限的参与者为各方授权，让 A 编辑并保存增益、B 在 `keys` 轨道上参与创作、桌面端审核并保存。若桌面端具有相应的管理权限，请在**设置**中打开**会话**，为 B 选择**编辑权限**，再依次选择**贡献者**和**指定轨道**。
 
 | 角色 | 默认能力 |
 | --- | --- |

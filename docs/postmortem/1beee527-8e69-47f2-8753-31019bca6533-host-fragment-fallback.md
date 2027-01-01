@@ -10,7 +10,7 @@ If the changes do not fit in a packet, the graph retries with at most eight fram
 
 ## Advance each frame once
 
-For a valid fragment, copy the input into the worker packet before applying the effect’s fallback delay. Keep this delay line moving even when the worker returns all the requested frames. A reply replaces only the output it supplies. If preparation fails, pass only the remaining frames through the [delay line](../../engine/src/audio/graph.rs). Reprocessing the whole block would advance the submitted prefix twice. Instruments still fall back to silence.
+For a valid fragment, copy the input into the worker packet before applying the effect's fallback delay. Keep this delay line moving even when the worker returns all the requested frames. A reply replaces only the output it supplies. If preparation fails, pass only the remaining frames through the [delay line](../../engine/src/audio/graph.rs). Reprocessing the whole block would advance the submitted prefix twice. Instruments still fall back to silence.
 
 Use the group total from the [host plan](../../engine/src/plugins/host/plan.rs) once. It already includes the [pipeline delay](9577d98c-8961-4ef0-891f-fdabb0772ef5-host-pipeline-delay.md). At a sidechain join, [routing](../../protocol/src/routing.rs) aligns the main input and the keys before applying the slot delay. Auxiliary outputs leave at that slot, so later inserts on the strip add no delay to those outputs.
 

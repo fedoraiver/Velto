@@ -13,7 +13,7 @@ Expand a track, bus or Master in Mixer. Read the figures below the fader. Hover 
 | TP | Highest sample or interpolated peak on either channel since reset, in dBTP. A value above 0 dBTP can occur with zero clipped frames. |
 | Clips | Number of stereo frames with an absolute sample strictly above full scale on at least one channel. Two overloading channels in one frame count once. |
 
-Track and bus readings follow the fader and pan, aligned to output time. Master includes the metronome and master gain before the preview clamp. These readings describe the preview mix. Physical channel mapping and file export can produce different results.
+Track and bus meters measure the signal after the fader and pan. Their readings align with output time. Master includes the metronome and master gain before the preview clamp. These readings describe the preview mix. Physical channel mapping and file export can produce different results.
 
 True peak analysis runs in the background. A reading can rise after the last visible block. An asterisk means some frames could not be analyzed. Treat TP as incomplete until you reset that strip and measure again. Sample peaks and clip counts still update. On a folded strip, `! n` shows the count, `TP!` warns of a true peak above full scale and `TP*` warns of incomplete analysis. Hover for details when warnings overlap.
 

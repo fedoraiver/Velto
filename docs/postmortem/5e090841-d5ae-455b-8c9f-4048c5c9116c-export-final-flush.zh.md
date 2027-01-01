@@ -8,7 +8,7 @@
 
 ## 修复
 
-[Progress](../../engine/src/audio/wav.rs) 只逐块记录中间进度。`Pcm::finish` 返回后，`render_range` 将最后一次刷写的结果传给 `finish_encoding`。刷写报错或检测到取消时，会在写入总帧数前返回。凡是有缓冲的编码器，都要先完成全部收尾步骤，再在这里报告成功。
+[Progress](../../engine/src/audio/wav.rs) 只逐块记录中间进度。`Pcm::finish` 返回后，`render_range` 将最后一次刷写的结果传给 `finish_encoding`。如果刷写失败或工作线程检测到取消请求，就会在写入总帧数前返回。凡是有缓冲的编码器，都要先完成全部收尾步骤，再在这里报告成功。
 
 编码和发布仍是两个步骤。后台任务依旧先同步临时输出、复核处理器并检查取消状态，随后才尝试发布，且不会覆盖其他文件。[队列](../../engine/src/exports.rs)用 `completed` 确认发布成功。
 

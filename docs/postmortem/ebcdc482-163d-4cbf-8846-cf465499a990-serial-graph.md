@@ -10,7 +10,7 @@ Two independent tracks feeding the same bus could never overlap in the old `Seri
 
 In [dependencies.rs](../../engine/src/audio/graph/dependencies.rs), compute levels from enabled edges and separately record each destination's inputs in the original source and edge order. Include sidechain inputs and instrument returns. In [schedule.rs](../../engine/src/audio/graph/schedule.rs), let the caller gather each destination's inputs before its level runs. Gather the master last, also in the original order. See `8583614` and `f6202ea`.
 
-The device can recompute a late helper's private, replayable work. Never retry a live event, a delay update or a plug-in exchange. A completed batch from an earlier dispatch can supply scratch storage only. Export can lend a whole channel to a [worker](../../engine/src/audio/graph/lane.rs) and wait to take it back.
+The device can recompute a late helper's private, replayable work. Never retry a live event, a delay update or a plug-in exchange. A completed batch from an earlier dispatch can supply scratch storage only. Export can assign a whole channel to a [worker](../../engine/src/audio/graph/lane.rs) and wait for the worker to return it.
 
 See [Retiring a preview plan can propagate a helper panic](f2945e2d-2d75-4b5e-af0a-aea7d8dc9daa-preview-helper-panic.md) for the failure path when a helper exits during a job.
 

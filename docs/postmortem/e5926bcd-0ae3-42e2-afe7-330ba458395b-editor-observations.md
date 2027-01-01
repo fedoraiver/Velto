@@ -4,7 +4,7 @@ English | [中文](e5926bcd-0ae3-42e2-afe7-330ba458395b-editor-observations.zh.m
 
 ## Trigger and symptoms
 
-Attaching a manual open to an existing background launch could claim startup time it did not own. A speculative spawn and a cold fallback could also yield two legitimate process records. Uploading a texture did not prove that the desktop would accept input.
+A manual open that joined an existing background launch could incorrectly include that launch's startup time. A speculative spawn and a cold fallback could also yield two legitimate process records. Uploading a texture did not prove that the desktop would accept input.
 
 ## Cause and fix
 

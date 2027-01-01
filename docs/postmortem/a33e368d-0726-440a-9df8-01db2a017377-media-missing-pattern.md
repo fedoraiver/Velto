@@ -8,7 +8,7 @@ A media edit failed in the JavaScript integration even though every MIDI pattern
 
 ## Cause and fix
 
-A walk over clip placements treated a media instance as a pattern user. Branch on the source kind before looking up definitions. Continue reporting genuinely missing patterns.
+The reference check counted a media placement as a pattern user. Branch on the source kind before looking up definitions. Continue reporting genuinely missing patterns.
 
 ## Checks and limits
 

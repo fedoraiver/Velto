@@ -12,7 +12,7 @@ The first fix required every group to agree before any worker could stop. A sing
 
 ## Revised lifetime and protections
 
-The user asked for immediate cleanup after a normal project close. The participant count alone cannot authorize it. It excludes the desktop, and a broken transport can leave a perfectly usable editor running.
+The user asked for immediate cleanup after a normal project close. The participant count alone cannot authorize it. It excludes the desktop, and a broken transport can leave a working editor running.
 
 1. The [private desktop channel](../../engine/src/session/plugin_editor/bindings.rs) records successful process exit separately for each launch. A new desktop replaces the old receipt. While the pipe, child or another authorized participant remains, the session stays available. Headless CLI calls keep the original idle period. An abnormal desktop exit does not enable immediate cleanup.
 2. The [control loop](../../engine/src/main.rs) drains queued disconnects. [Request admission](../../engine/src/admission.rs) covers each received message through the socket reply. A final check cannot run in the middle of a bind or a pending response. The control thread never waits for a reader that needs its queue drained.
@@ -24,7 +24,7 @@ The user asked for immediate cleanup after a normal project close. The participa
 
 [Last-client tests](../../engine/src/session/managed/last_client_tests.rs) exercise temporary packages, simulated desktop pipes, concurrent identities, disconnect order, delayed work, retained undo history, unknown edits and silent worker processes. [Worker tests](../../engine/src/plugins/host/ipc/idle/tests.rs) check multi-group refusal, unchanged state, pending input and isolation during retirement. The test executable supplies metadata in place of a native loader and omits the processing thread.
 
-The first joint run found seven failures. The [test transport](../../engine/src/plugins/host/ipc.rs) closed the worker's output pipe on `Stop` before the Rust test harness could write its summary. A minimal child reproduced Windows error 232 and exit code 101. Draining the test output through EOF restored exit code 0. The production check still requires successful termination.
+The first joint run found seven failures. The [test transport](../../engine/src/plugins/host/ipc.rs) closed the worker's output pipe on `Stop` before the Rust test runner could write its summary. A minimal child reproduced Windows error 232 and exit code 101. Draining the test output through EOF restored exit code 0. The production check still requires successful termination.
 
 The integrated Windows x64 build passed. All 10 last-client cases, 6 `idle_release_` cases, 4 `managed_exit_` cases, 7 managed desktop checks and 2 admission tests passed in both parallel and serial runs. Temporary test directories were isolated from user data.
 

@@ -8,7 +8,7 @@ Windows 分支在原本只用于 Windows 的模块中加入进程预热、文件
 
 ## 修复
 
-在获取资源时区分平台。[Windows](../../engine/src/plugins/host/ipc/prewarm.rs) 可以先准备空子进程，在启动前复核授权。[Mac 启动路径](../../engine/src/plugins/host/ipc.rs)在创建子进程前设置映射和本次文档授权。[Mac 映像检查](../../engine/src/plugins/host/worker/binaries_macos.rs)在加载前后重新核对插件包及其可执行文件。Windows 保留[加载器身份检查](../../engine/src/plugins/host/worker/binaries.rs)。
+为工作进程分配资源前，先根据平台选择启动顺序。[Windows](../../engine/src/plugins/host/ipc/prewarm.rs) 可以先准备空子进程，在启动前复核授权。[Mac 启动路径](../../engine/src/plugins/host/ipc.rs)在创建子进程前设置映射和本次文档授权。[Mac 映像检查](../../engine/src/plugins/host/worker/binaries_macos.rs)在加载前后重新核对插件包及其可执行文件。Windows 保留[加载器身份检查](../../engine/src/plugins/host/worker/binaries.rs)。
 
 两端保留 [CPU 图像路径](../../ui/src/wrapper/texture.rs)，仅在 Windows 编译 GPU 交接逻辑。[关闭 Cocoa 编辑器](../../engine/src/plugins/host/worker/cocoa_placement.rs)会销毁视图。再次打开仍需单独获得本机批准，重连后也一样。[音符布局检查](2e217b91-7944-4692-ad78-c560963d9055-note-layout-version.zh.md)适用于两个平台，无法证明[支持 Cocoa 编辑器](d333842f-beb0-401f-a44c-99a427a2ab13-macos-editor-capability.zh.md)。
 

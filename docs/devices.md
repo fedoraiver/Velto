@@ -6,7 +6,7 @@ English | [中文](devices.zh.md)
 
 ## Select devices and channels
 
-1. Open **Settings → Audio devices**. **Refresh devices** scans the default CPAL host. On Windows, engines built with ASIO support can also load native drivers during this scan. Hover over a device in the list to distinguish identical names by ID. Expand **Supported formats** for channel counts, sample rates and buffer ranges.
+1. In **Settings**, open **Audio devices**. **Refresh devices** scans the default CPAL host. On Windows, engines built with ASIO support can also load native drivers during this scan. Hover over a device in the list to distinguish identical names by ID. Expand **Supported formats** for channel counts, sample rates and buffer ranges.
 2. Leave **System default** selected for output or choose a specific device. Input starts off. Selecting an input saves a preference without opening a microphone.
 3. Choose **Automatic**, **Mono** or **Stereo** for each direction. Numbers start at 1. Stereo uses two distinct channels in left, right order. Automatic output uses channels 1 and 2 if available, otherwise channel 1. Automatic input uses channel 1. Mono input feeds both sides of the track. Mono output averages the stereo mix. Other output channels are silent.
 4. Leave **Sample rate** and **Buffer size** unchecked for the driver defaults or enter Hz and frames. The same requests apply to both directions. Click **Apply devices**. A changed configuration stops playback, releases active streams and disarms input. **Revert** discards the draft. **Device defaults** followed by **Apply devices** clears the selections even when the devices are gone.
@@ -40,13 +40,13 @@ $env:BINDGEN_EXTRA_CLANG_ARGS = "-I$env:CPAL_ASIO_DIR"
 cargo build --locked -p velto-engine -p velto-ui --bins --features velto-engine/asio
 ```
 
-For a [direct session](guide.md), use the engine and GUI from this build directory. Follow the guide’s temporary project example, skipping its default workspace build. Add `--desktop` to the engine command and skip the separate GUI command. The standard launcher builds with default features.
+For a [direct session](guide.md), use the engine and GUI from this build directory. Follow the temporary project example in the guide. Skip its default workspace build, add `--desktop` to the engine command and skip the separate GUI command. The standard launcher builds with default features.
 
 ## Arm and monitor one track
 
 The verified desktop can automatically connect a [MIDI keyboard](midi-ports.md). Playing it can open audio output. Connecting or restoring a MIDI input never arms a microphone or starts a recording.
 
-When the engine launches and verifies the desktop, you can use its controls to arm, monitor and record input without startup flags. Starting Velto, opening a project or restoring a layout never opens the microphone. Scripts, action calls and other clients, including remote clients, do not inherit this access. These sharing switches apply only to ordinary sessions. Managed participants have no device access, even with track write permission.
+When the engine launches and verifies the desktop, you can use its controls to arm, monitor and record input without startup flags. In a managed session, the desktop needs project-wide `devices` access to arm and monitor. Starting or saving a recording also requires project-wide `files` and `edit`. Starting Velto, opening a project or restoring a layout never opens the microphone. Scripts, action calls and other clients, including remote clients, do not inherit desktop access. The sharing switches below apply only to direct sessions. Track write permission alone grants no device access.
 
 1. Apply an input selection, choose **Input track** and click **Arm input**. The operating system may also require permission. Arming opens one input stream. No audio is recorded or written to media.
 2. Use headphones to avoid feedback. Enable **Monitor through track** to hear the selected input through that track's gain, pan, mute, solo, buses and master. The monitor also works with the transport stopped. It requires matching input and output sample rates. Choose a common rate if the defaults differ. Independent device clocks can drift.
@@ -56,9 +56,9 @@ Changing the selected track does not move an armed input. Arming applies only to
 
 ## Record a take or punch into a range
 
-1. Arm the input directly in **Settings → Audio devices**, then close Settings. Set the playhead and open **Record audio** on the status bar.
-2. Set **Count-in (beats)** and choose **Start at playhead**. For punch, first set **Inspector → Loop range**, seek to or before its start and choose **Punch in loop range**. Loop playback can stay off. Frames before punch-in are discarded. At punch-out or project end, the take waits for your decision.
-3. Choose **Stop and save** to keep the frames received so far, or **Cancel** to discard them. Both leave input armed. **Disarm and discard** also closes the input. Saving adds a stereo 32-bit float WAV to the open `.veltopack`, creates a media reference and places a clip on the armed track. Overlapping clips stay intact. Undo removes both additions together and keeps the file. Velto automatically [prepares the take](guide.md) and saves all pending package changes. If publication fails after recording finishes, preserve the recovery WAV named in the error before importing it from an approved folder. Recordings stored in the package need no `--media-dir` grant. External media still require separate approval.
+1. In **Settings**, open **Audio devices** and arm the input, then close Settings. Set the playhead and open **Record audio** on the status bar.
+2. Set **Count-in (beats)** and choose **Start at playhead**. To punch in, first set **Loop range** in **Inspector**, seek to or before its start and choose **Punch in loop range**. Loop playback can stay off. Velto discards frames before punch-in. At punch-out or project end, the take waits for your decision.
+3. Choose **Stop and save** to keep the frames received so far, or **Cancel** to discard them. Both leave input armed. **Disarm and discard** also closes the input. When you save, Velto [prepares the take](guide.md) as a stereo 32-bit float WAV, creates a media reference and places a clip on the armed track. Overlapping clips stay intact. Undo removes the reference and clip together and keeps the file. In a managed session the take stays in the workspace until you save the `.veltopack`. In a direct session saving the take also saves all pending package changes. If publication fails after recording finishes, preserve the recovery WAV named in the error before importing it from an approved folder. Recordings stored in the package need no `--media-dir` grant. External media still require separate approval.
 
 ## Grant access to other clients
 
@@ -84,10 +84,10 @@ For the following requests, enable recording for the client and use one persiste
 {"op":"audio_recording","action":"stop","revision":42,"take_id":"take_example"}
 ```
 
-- **Count-in.** Set `count_in_beats` on start to 0–32 whole beats (default 0). The status bar shows `count_in_remaining` while the engine discards input for the beats preceding `beat`. Before project beat zero it extends the initial tempo and meter. This visual countdown does not start playback. Cancel at any time to discard the take without an undo step.
+- **Count-in.** On start, set `count_in_beats` to a whole number from 0 to 32. The default is 0. The status bar shows `count_in_remaining` while the engine discards input for the beats preceding `beat`. Before project beat zero it extends the initial tempo and meter. This visual countdown does not start playback. Cancel at any time to discard the take without an undo step.
 - **Clock.** The first frame after the count-in anchors `beat`. The engine rounds absolute positions through the project time map at the input rate and keeps the half-open punch range. Omitting `punch` uses the interval from `beat` to project end. The range must contain at least one frame and fit a classic WAV under 4 GiB. Recording follows the input clock independently of playback, seeking and looping. There is no output latency or drift compensation.
 - **Ownership.** Check `status.devices.recording_allowed`, `owns_input`, `recording` and `recording_error`. Any client can inspect progress. Disarming a private input requires the verified desktop. With an explicit input grant, clients can disarm for safety. Only the connection that directly armed the input can start, save or cancel the single take. Disconnecting it releases the input and discards the take. The `status` action reports `take` with the current beat, kept frame count, rate, range, `waiting` and `ready`, or null when idle.
-- **Failures.** Losing input, a stalled stream, dropped frames, driver overruns, a write error or a changed project invalidate the take. An empty take cannot be saved. Stop requires the original revision. An incorrect ID or revision cannot end a different take. A conflict before publication leaves no new media. If a failed save reports a recoverable WAV path, use **Browser → Media** to locate the file. Existing files are never replaced.
+- **Failures.** Losing input, a stalled stream, dropped frames, driver overruns, a write error or a changed project invalidate the take. You cannot save an empty take. Stop requires the original revision. An incorrect ID or revision cannot end a different take. A conflict before publication leaves no new media. If a failed save reports a recoverable WAV path, open **Media** in **Browser** to locate the file. Velto never replaces existing files.
 
 ## Use the public operations
 
@@ -102,7 +102,7 @@ The [CLI and MCP](guide.md) accept the same operations. Listing devices requires
 ```
 
 - `list_audio_devices` returns `outputs`, `inputs` and `warnings`. Each endpoint has an opaque `id`, `name`, `is_default`, `default_rate` and `formats`. Each format describes one combination of channels, sample format, inclusive rate range and buffer range in frames. A null range leaves the final buffer decision to the driver.
-- `configure_audio` replaces the whole `settings.audio` object. Omitted fields return to their defaults. The engine checks the requested route, rate and buffer together against the available formats. Limits are 1–768000 Hz and 1–65536 frames. Use `get_settings` before editing. The engine checks the settings file for conflicting writes. Errors leave the current configuration in place.
+- `configure_audio` replaces the whole `settings.audio` object. Omitted fields return to their defaults. The engine checks the requested route, rate and buffer together against the available formats. Rates must fall between 1 and 768,000 Hz and buffers between 1 and 65,536 frames. Use `get_settings` before editing. The engine checks the settings file for conflicting writes. Errors leave the current configuration in place.
 - `set_audio_input` requires the selected input ID and track ID when arming. Omit `monitor` to keep its current state, initially off. The reply contains `armed_track` and `monitoring`. None of these operations changes the project revision or undo history.
 
 ### Scripts and diagnostics

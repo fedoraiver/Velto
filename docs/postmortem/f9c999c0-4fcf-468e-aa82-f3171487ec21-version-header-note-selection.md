@@ -4,7 +4,7 @@ English | [中文](f9c999c0-4fcf-468e-aa82-f3171487ec21-version-header-note-sele
 
 ## Trigger and cause
 
-Select notes in Piano roll and request a version copy from the track header. The common header handler cleared the selection as soon as it produced a command. The context menu could clear it even earlier, on opening. If the engine rejected the request, the original clip remained active with no selected notes. Even a successful switch left no selection to remember.
+Select notes in Piano roll and request a version copy from the track header. The common header handler cleared the selection as soon as it produced a command. Even opening the context menu could clear it. If the engine rejected the request, the original clip remained active with no selected notes. Even a successful switch left no selection to remember.
 
 ## Fix
 
