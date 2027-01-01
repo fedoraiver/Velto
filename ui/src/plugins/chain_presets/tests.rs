@@ -21,7 +21,7 @@ fn frame(
     events: Vec<Event>,
 ) -> (egui::FullOutput, Option<Value>) {
     let mut command = None;
-    let output = ctx.run_ui(
+    let mut output = ctx.run_ui(
         RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(480., 900.))),
             focused: true,
@@ -30,6 +30,7 @@ fn frame(
         },
         |ui| command = panel.show(ui, doc, &doc.project.as_ref().unwrap().tracks[0], false),
     );
+    output.textures_delta.clear();
     (output, command)
 }
 
