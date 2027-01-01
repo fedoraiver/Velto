@@ -34,17 +34,14 @@ impl Callback {
             let count = block.len() / channels;
             let mut buffer = [[0.; 2]; BLOCK];
             let out = &mut buffer[..count];
+            let priming = pass.priming.min(count);
             let result = pass.process(rate, out, live);
             if result == RUNNING || result == COMPLETE {
                 for (frame, &[left, right]) in block.chunks_exact_mut(channels).zip(out.iter()) {
                     frame.fill(T::EQUILIBRIUM);
-                    if let Some(index) = route.1 {
-                        frame[route.0] = T::from_sample(left);
-                        frame[index] = T::from_sample(right);
-                    } else {
-                        frame[route.0] = T::from_sample((left + right) * 0.5);
-                    }
+                    super::super::channels::write_frame(frame, route, [left, right]);
                 }
+                pass.graph.outputs.write(block, channels, priming);
                 rendered = true;
                 pass.watch.callbacks.fetch_add(1, Ordering::Release);
                 if result == RUNNING {

@@ -167,6 +167,7 @@ pub struct Session {
     ports: midi_ports::Ports,
     recordings: recording::Recordings,
     connection: Option<u64>,
+    pub(crate) export_socket: std::sync::Weak<()>,
     trusted_plugin_request: bool,
     desktop_connection: Option<u64>,
     trusted_device_request: bool,
@@ -248,6 +249,7 @@ impl Session {
             ports: Default::default(),
             recordings: Default::default(),
             connection: None,
+            export_socket: Default::default(),
             trusted_plugin_request: false,
             desktop_connection: None,
             trusted_device_request: false,
@@ -703,6 +705,8 @@ impl Session {
         }
         self.trusted_device_request = match &command {
             Command::MidiInput(_) | Command::MidiRecording(_) => desktop || keyboard,
+            Command::QueueExports(batch) if batch.realtime => desktop,
+            Command::RetryExport { job, .. } if self.export.is_realtime(*job) => desktop,
             Command::Get {}
             | Command::Sync { .. }
             | Command::ListAudioDevices {}

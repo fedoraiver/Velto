@@ -348,6 +348,10 @@ pub struct ExportJob {
     pub priority: i8,
     pub project: String,
     pub revision: u64,
+    #[serde(default)]
+    pub realtime: bool,
+    #[serde(default)]
+    pub realtime_input: Option<String>,
     pub source: Option<String>,
     pub through_master: bool,
     pub master_gain: f32,

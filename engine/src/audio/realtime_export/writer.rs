@@ -2,7 +2,7 @@
 //! callback frames. It never advances playback to catch up with the device.
 use super::*;
 use crate::{
-    audio::{codecs::Encoder, loudness::Pcm},
+    audio::{channels, export_format::FileSpec},
     model::{ExportJob, Status},
     plugins::host::{
         Hosts,
@@ -10,6 +10,7 @@ use crate::{
     },
 };
 use std::{
+    io::{BufWriter, Write},
     path::Path,
     time::{Duration, Instant},
 };
@@ -152,10 +153,15 @@ fn prepare(
         first..end,
         first,
         false,
+        None,
     )?;
     if let Some(error) = media.warning {
         return Err(error);
     }
+    let alignment = binding
+        .physical
+        .as_ref()
+        .map(|_| channels::alignment(&routing));
     let mut graph = Graph::compile(
         project,
         &state,
@@ -168,6 +174,12 @@ fn prepare(
         hosted.as_ref(),
         false,
     )?;
+    if let Some((outputs, alignment)) = binding.physical.as_ref().zip(alignment) {
+        graph.outputs =
+            channels::BusOutputs::prepare(project, &outputs.0, &outputs.1, &alignment, |track| {
+                graph.output_slot(track)
+            })?;
+    }
     if let Some(plan) = hosted {
         graph.attach(plan, &state, rate);
     }
@@ -201,6 +213,25 @@ fn prepare(
     Ok((hosts, pass, capture))
 }
 
+/// A synced file has no authority to publish itself. Recheck counters after
+/// the worker joins, even if the callback retired its graph long ago.
+pub(crate) struct Publication {
+    temp: NamedTempFile,
+    watch: Arc<Watch>,
+}
+
+impl Publication {
+    pub(crate) fn checked_file(self) -> Result<NamedTempFile, String> {
+        if self.watch.state.load(Ordering::Acquire) != COMPLETE
+            || !self.watch.binding.valid()
+            || self.watch.binding.counters() != self.watch.counters
+        {
+            return Err("Realtime export lost device frames before publication.".into());
+        }
+        Ok(self.temp)
+    }
+}
+
 pub(crate) fn write(
     source: &str,
     job: &ExportJob,
@@ -209,7 +240,7 @@ pub(crate) fn write(
     frozen: Option<&Frozen>,
     binding: Binding,
     mut control: impl FnMut(Option<Box<Pass>>) -> Result<(), String>,
-) -> wav::Output {
+) -> Result<Publication, String> {
     if progress.cancelled() || !binding.valid() {
         return Err("Realtime export cancelled or the device changed.".into());
     }
@@ -219,32 +250,28 @@ pub(crate) fn write(
     }
     let parent = path.parent().ok_or("Invalid export directory.")?;
     let mut temp = NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    let mut encoder = Encoder::new(
-        &mut temp,
-        job.format,
-        job.bit_depth,
-        job.sample_rate,
-        job.frames,
-    )
-    .map_err(|e| e.to_string())?;
-    let mut pcm = Pcm::new(
-        job.loudness,
-        job.sample_rate,
-        job.bit_depth,
-        job.frames,
-        progress,
-        |block| encoder.write_block(block),
-    )
-    .map_err(|e| e.to_string())?;
+    let spec = FileSpec::new(job.format, job.bit_depth, job.frames)?;
+    let mut out = BufWriter::new(&mut temp);
+    spec.header(&mut out, job.sample_rate)
+        .map_err(|e| e.to_string())?;
     let (mut hosts, pass, mut capture) = prepare(source, job, progress, media, frozen, binding)?;
     control(Some(pass))?;
-    capture.drain(&mut hosts, job.frames, |block| pcm.write_block(block))?;
-    pcm.finish().map_err(|e| e.to_string())?;
-    encoder.finish().map_err(|e| e.to_string())?;
-    wav::publish(job, progress, Some(temp), Vec::new(), None, || {
-        hosts.verify_realtime_export(true)?;
-        control(None)?;
-        capture.check()?;
+    let mut written = 0;
+    capture.drain(&mut hosts, job.frames, |block| {
+        spec.write_block(&mut out, block)?;
+        written += block.len() as u64;
+        if written < job.frames {
+            progress.written.store(written, Ordering::Relaxed);
+        }
         Ok(())
+    })?;
+    out.flush().map_err(|e| e.to_string())?;
+    drop(out);
+    temp.as_file().sync_all().map_err(|e| e.to_string())?;
+    hosts.verify_realtime_export(true)?;
+    capture.check()?;
+    Ok(Publication {
+        temp,
+        watch: capture.watch.clone(),
     })
 }

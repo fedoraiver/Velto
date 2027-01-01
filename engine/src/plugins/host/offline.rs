@@ -109,6 +109,20 @@ fn start_chains<W>(
     Ok(workers)
 }
 
+fn monitored_instrument_rejects_audio<'a>(
+    input: &str,
+    devices: impl Iterator<Item = (&'a str, usize, bool, u32, super::PluginFormat)>,
+) -> bool {
+    devices
+        .into_iter()
+        .any(|(track, slot, instrument, inputs, format)| {
+            track == input
+                && slot == 0
+                && instrument
+                && (inputs == 0 || format != super::PluginFormat::Vst2)
+        })
+}
+
 impl Frozen {
     pub(crate) fn capture(
         p: &Project,
@@ -211,11 +225,22 @@ impl Frozen {
         if job.realtime {
             hosts.verify_realtime_export(false)?;
             if let Some(input) = &job.realtime_input
-                && let Some(group) = hosts.groups.iter().find(|g| &g.chain.track == input)
-                && let Some(info) = group.worker.infos.first()
-                && info.instrument
-                && (info.audio_inputs == 0
-                    || group.chain.devices[0].format != super::PluginFormat::Vst2)
+                && monitored_instrument_rejects_audio(
+                    input,
+                    hosts.groups.iter().flat_map(|group| {
+                        group.chain.devices.iter().zip(&group.worker.infos).map(
+                            move |(device, info)| {
+                                (
+                                    group.chain.track.as_str(),
+                                    device.position,
+                                    info.instrument,
+                                    info.audio_inputs,
+                                    device.format,
+                                )
+                            },
+                        )
+                    }),
+                )
             {
                 return Err("The monitored instrument cannot receive audio input.".into());
             }
@@ -399,6 +424,21 @@ mod tests {
             error: None,
             consolidation: None,
         }
+    }
+
+    #[test]
+    fn realtime_export_monitor_checks_slot_zero_across_groups() {
+        use crate::model::plugins::PluginFormat::{Vst2, Vst3};
+        let fx = ("line", 1, false, 2, Vst3);
+        let synth = ("line", 0, true, 0, Vst3);
+        let other = ("other", 0, true, 0, Vst3);
+        let rejects = |rows: &[_]| monitored_instrument_rejects_audio("line", rows.iter().copied());
+        assert!(rejects(&[fx, other, synth]));
+        assert!(rejects(&[synth, fx]));
+        assert!(rejects(&[fx, ("line", 0, true, 2, Vst3)]));
+        assert!(rejects(&[fx, ("line", 0, true, 0, Vst2)]));
+        assert!(!rejects(&[fx, other, ("line", 0, true, 2, Vst2)]));
+        assert!(!rejects(&[other, fx]));
     }
 
     #[test]

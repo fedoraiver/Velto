@@ -428,6 +428,14 @@ pub(super) fn serve(
     let _ = request.reply.try_send(reply);
 }
 
+fn export_metadata(mut data: Value, realtime: bool, input: Option<&str>) -> Value {
+    if realtime {
+        data["realtime"] = json!(true);
+        data["realtime_input"] = json!(input);
+    }
+    data
+}
+
 impl Session {
     pub(in crate::session) fn run_command(
         &mut self,
@@ -514,6 +522,11 @@ impl Session {
                 self.check_participant(self.desktop_connection.ok_or_else(denied)?, &cmd)
             })?;
         }
+        self.export.check_realtime_origin(
+            &cmd,
+            cause.source,
+            cause.operation == "execute_action",
+        )?;
         // A script launched from the desktop still carries its caller's origin.
         if cause.operation == "execute_action"
             && (matches!(&cmd,QueueExports(b) if b.request_plugin_hosts)
@@ -531,9 +544,11 @@ impl Session {
             Consolidate { .. } | FreezeTrack { .. } => {
                 Some(json!({"format":"wav", "bit_depth":32}))
             }
-            QueueExports(batch) => {
-                Some(json!({"format":batch.format, "bit_depth":batch.bit_depth}))
-            }
+            QueueExports(batch) => Some(export_metadata(
+                json!({"format":batch.format, "bit_depth":batch.bit_depth}),
+                batch.realtime,
+                batch.realtime_input.as_deref(),
+            )),
             RetryExport { job, .. } => Some(
                 self.state
                     .exports
@@ -541,7 +556,13 @@ impl Session {
                     .find(|j| j.id == *job)
                     .map_or_else(
                         || json!({}),
-                        |j| json!({"format":j.format, "bit_depth":j.bit_depth}),
+                        |j| {
+                            export_metadata(
+                                json!({"format":j.format, "bit_depth":j.bit_depth}),
+                                j.realtime,
+                                j.realtime_input.as_deref(),
+                            )
+                        },
                     ),
             ),
             ExportMidi { .. } => Some(json!({"format":"midi"})),
@@ -745,10 +766,10 @@ impl Runtime {
         self.record(
             &cause,
             "export",
-            json!({
+            export_metadata(json!({
                 "revision":job.revision, "format":job.format, "bit_depth":job.bit_depth, "id":job.id,
                 "attempt":job.attempt, "state":job.state
-            }),
+            }), job.realtime, job.realtime_input.as_deref()),
         );
     }
 }

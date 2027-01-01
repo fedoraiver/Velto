@@ -149,6 +149,8 @@ fn queued_job(revision: u64) -> ExportJob {
         project: "private project".into(),
         revision,
         source: None,
+        realtime: false,
+        realtime_input: None,
         through_master: true,
         master_gain: 0.,
         start: 0.,
@@ -164,6 +166,25 @@ fn queued_job(revision: u64) -> ExportJob {
         error: None,
         consolidation: None,
     }
+}
+
+#[test]
+fn realtime_export_job_and_event_metadata_preserve_track_only() {
+    let mut job = queued_job(3);
+    let data = json!({"id":job.id});
+    assert_eq!(export_metadata(data.clone(), false, None), data);
+    job.realtime = true;
+    job.realtime_input = Some("line".into());
+    let roundtrip: ExportJob = serde_json::from_value(json!(&job)).unwrap();
+    assert!(roundtrip.realtime);
+    assert_eq!(
+        export_metadata(
+            data,
+            roundtrip.realtime,
+            roundtrip.realtime_input.as_deref()
+        ),
+        json!({"id":1, "realtime":true, "realtime_input":"line"})
+    );
 }
 
 #[test]

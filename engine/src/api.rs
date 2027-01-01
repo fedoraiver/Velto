@@ -367,7 +367,7 @@ pub enum Command {
     )]
     ExportWav { path: String },
     #[schemars(
-        description = "Queue aligned stereo outputs from one snapshot. Choose WAV (PCM 16/24 or float 32) or AIFF (PCM 16/24) per batch. Returns job IDs in request order. Read status.exports for progress and subscribe to export for completion. No undo or overwrite.",
+        description = "Queue aligned stereo outputs from one snapshot. Realtime export requires a direct foreground GUI or CLI connection and an active output at the same rate. Keep the connection open until completion. Choose WAV (PCM 16/24 or float 32) or AIFF (PCM 16/24) per batch. Returns job IDs in request order. Read status.exports for progress and subscribe to export for completion. No undo or overwrite.",
         extend(
             "if" = {"required":["format"], "properties":{"format":{"const":ExportFormat::Aiff}}},
             "then" = {"properties":{"bit_depth":{"enum":ExportFormat::Aiff.bit_depths()}}}
@@ -403,7 +403,7 @@ pub enum Command {
     )]
     CancelExport { job: u64 },
     #[schemars(
-        description = "Requeue a failed or cancelled export with its original ID, snapshot, format and bit depth. Optionally change its path (relative to the original project, same format) or priority. Exports that use plugins require fresh approval from the local GUI or CLI. Consolidation and freeze require a fresh request. No undo."
+        description = "Requeue a failed or cancelled export with its original ID, snapshot, format and bit depth. Optionally change its path (relative to the original project, same format) or priority. Exports that use plugins require fresh approval from the local GUI or CLI. Realtime retries require a direct GUI or CLI request, the same revision, an active output and fresh input authorization when monitoring. Consolidation and freeze require a fresh request. No undo."
     )]
     RetryExport {
         job: u64,
@@ -1303,7 +1303,17 @@ pub struct ExportBatch {
     pub revision: u64,
     #[serde(default)]
     #[schemars(
-        description = "Request fresh local plugin approval for each required offline chain and output. GUI or CLI only. Defaults to false. Never reuses live workers or grants permission."
+        description = "Use the active output clock for one mix or stem at a time. Never opens a device. Defaults to false. Routes requiring ARA are offline only."
+    )]
+    pub realtime: bool,
+    #[serde(default)]
+    #[schemars(
+        description = "For realtime export only. Explicit ID of the track already monitored by this connection. Requires input and recording permission, matching sample rates and an audible route to every output."
+    )]
+    pub realtime_input: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        description = "Request fresh local plugin approval for each required chain and output. GUI or CLI only. Defaults to false. Never reuses live workers or grants permission."
     )]
     pub request_plugin_hosts: bool,
     #[serde(default)]
@@ -1317,7 +1327,9 @@ pub struct ExportBatch {
     pub start: Option<f64>,
     #[schemars(description = "Exclusive end in project beats, default project end.")]
     pub end: Option<f64>,
-    #[schemars(description = "44100, 48000 (default) or 96000 Hz.")]
+    #[schemars(
+        description = "44100, 48000 or 96000 Hz. Defaults to the active output rate for realtime export and 48000 Hz for offline export."
+    )]
     pub sample_rate: Option<u32>,
     #[serde(default)]
     #[schemars(with = "String", description = "Container for all outputs. Defaults to wav. Use .wav for wav and .aiff or .aif for aiff.", extend("enum" = ExportFormat::ALL))]
@@ -1602,6 +1614,52 @@ pub fn describe() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn realtime_export_schema_and_request_types() {
+        let manifest = describe();
+        let tool = manifest["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "queue_exports")
+            .unwrap();
+        let schema = &tool["inputSchema"];
+        let props = &schema["properties"];
+        assert_eq!(props["realtime"]["default"], false);
+        assert_eq!(props["realtime"]["type"], "boolean");
+        assert!(
+            props["realtime_input"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("recording permission")
+        );
+        assert!(
+            !schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|k| k == "realtime" || k == "realtime_input")
+        );
+        let mut request = json!({"op":"queue_exports","revision":4,"outputs":[{"path":"mix.wav"}]});
+        let parse = |value| match serde_json::from_value::<Command>(value).unwrap() {
+            Command::QueueExports(batch) => (batch.realtime, batch.realtime_input),
+            _ => unreachable!(),
+        };
+        assert_eq!(parse(request.clone()), (false, None));
+        request["realtime"] = json!(true);
+        request["realtime_input"] = json!("line");
+        assert_eq!(parse(request.clone()), (true, Some("line".into())));
+        for (key, value) in [
+            ("realtime", json!(1)),
+            ("realtime_input", json!(true)),
+            ("recording_ticket", json!("take")),
+        ] {
+            let mut invalid = request.clone();
+            invalid[key] = value;
+            assert!(serde_json::from_value::<Command>(invalid).is_err());
+        }
+    }
 
     #[test]
     fn export_catalog_exposes_defaults_and_format_limits() {

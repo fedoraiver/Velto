@@ -3,7 +3,7 @@ use super::*;
 use std::{collections::HashSet, path::Path};
 use velto_protocol::{
     EXPORT_SAMPLE_RATES, ExportFormat, ExportJob, ExportState, MAX_EXPORT_JOBS, Project,
-    default_export_bit_depth,
+    default_export_bit_depth, devices::DeviceStatus,
 };
 
 fn format_label(format: ExportFormat) -> &'static str {
@@ -46,6 +46,8 @@ pub(super) struct Dialog {
     format: ExportFormat,
     bit_depth: u8,
     request_plugin_hosts: bool,
+    realtime: bool,
+    realtime_input: Option<String>,
     tail_frames: u32,
     retry: Option<(u64, String)>,
 }
@@ -163,9 +165,76 @@ impl Dialog {
             json!({"op":"queue_exports","revision":revision,"start":self.start,
             "end":self.end,"sample_rate":self.rate,"format":self.format,
             "bit_depth":self.bit_depth,"outputs":outputs,
+            "realtime":self.realtime,"realtime_input":self.realtime_input,
             "request_plugin_hosts":self.request_plugin_hosts && p.plugin_devices().any(|(_,_,_,d)|!d.bypassed),
             "tail_frames":self.tail_frames}),
         )
+    }
+
+    fn realtime_settings(
+        &mut self,
+        ui: &mut Ui,
+        devices: &DeviceStatus,
+        zh: bool,
+    ) -> Result<(), &'static str> {
+        let t = |key: &str| tr(zh, key);
+        let changed = ui
+            .checkbox(&mut self.realtime, t("Realtime export"))
+            .changed();
+        if changed || !devices.monitoring || self.realtime_input != devices.armed_track {
+            self.realtime_input = None;
+        }
+        if !self.realtime {
+            return Ok(());
+        }
+        let Some(output) = &devices.output else {
+            self.realtime_input = None;
+            return Err("Start playback or monitoring to open the output first.");
+        };
+        if changed && EXPORT_SAMPLE_RATES.contains(&output.sample_rate) {
+            self.rate = output.sample_rate;
+        }
+        ui.small(format!(
+            "{} · {} Hz",
+            t("Active output"),
+            output.sample_rate
+        ));
+        if self.rate != output.sample_rate {
+            self.realtime_input = None;
+            return Err("Match the sample rate to the active output.");
+        }
+        if devices.monitoring {
+            let Some(track) = devices.armed_track.as_deref().filter(|_| {
+                devices.owns_input
+                    && devices.input_allowed
+                    && devices.recording_allowed
+                    && devices
+                        .input
+                        .as_ref()
+                        .is_some_and(|i| i.sample_rate == self.rate)
+            }) else {
+                self.realtime_input = None;
+                return Err(
+                    "Use your own monitored input with recording permission at the output rate.",
+                );
+            };
+            let mut include = self.realtime_input.is_some();
+            if ui
+                .checkbox(
+                    &mut include,
+                    format!("{} · {}", t("Include monitored input"), track),
+                )
+                .changed()
+            {
+                self.realtime_input = devices.armed_track.clone().filter(|_| include);
+            }
+            if !include {
+                return Err(
+                    "Include the monitored track in every output or switch off monitoring.",
+                );
+            }
+        }
+        Ok(())
     }
 
     fn settings(&mut self, ui: &mut Ui, p: &Project, zh: bool) {
@@ -234,9 +303,11 @@ impl Dialog {
                 self.end = p.beats();
             }
         });
-        ui.small(t(
-            "Includes saved mixer and instrument automation. Live input is excluded.",
-        ));
+        if !self.realtime {
+            ui.small(t(
+                "Includes saved mixer and instrument automation. Live input is excluded.",
+            ));
+        }
         if p.plugin_devices().any(|(_, _, _, d)| !d.bypassed) {
             ui.checkbox(
                 &mut self.request_plugin_hosts,
@@ -407,6 +478,14 @@ impl Dialog {
                                 ));
                             });
                         });
+                        if job.realtime {
+                            let mut label =
+                                format!("{} · {} Hz", t("Realtime export"), job.sample_rate);
+                            if let Some(track) = &job.realtime_input {
+                                label.push_str(&format!(" · {} · {track}", t("Monitored input")));
+                            }
+                            ui.small(label);
+                        }
                         if let Some(error) = &job.error {
                             ui.colored_label(warning, error);
                         }
@@ -480,13 +559,19 @@ impl Studio {
                 {
                     self.exports.sync_project(doc, p, zh);
                     self.exports.settings(ui, p, zh);
-                    let cmd = self.exports.request(doc.revision, p);
+                    let cmd = self
+                        .exports
+                        .realtime_settings(ui, &self.state.devices, zh)
+                        .and_then(|_| self.exports.request(doc.revision, p));
                     ui.horizontal_wrapped(|ui| {
                         let clicked = ui
                             .add_enabled(cmd.is_ok(), Button::new(t("Add to queue")))
                             .clicked();
                         match cmd {
-                            Ok(cmd) if clicked => request = Some(cmd),
+                            Ok(cmd) if clicked => {
+                                self.exports.realtime_input = None;
+                                request = Some(cmd);
+                            }
                             Err(error) => {
                                 ui.small(t(error));
                             }
@@ -508,6 +593,7 @@ impl Studio {
             },
         );
         if !open {
+            self.exports.realtime_input = None;
             self.cancel_file_dialog();
         }
         request
@@ -609,6 +695,122 @@ mod tests {
             source: String::new(),
             error: None,
         }
+    }
+
+    #[test]
+    fn realtime_export_pointer_selects_only_the_current_monitor() {
+        let ctx = Context::default();
+        let doc = document();
+        let project = doc.project.as_ref().unwrap();
+        let mut dialog = Dialog::default();
+        dialog.sync_project(&doc, project, false);
+        dialog.directory = "Export folder ".into();
+        let mut devices: DeviceStatus = serde_json::from_value(json!({
+            "output":{"id":"out","name":"Out","sample_rate":44100,"sample_format":"f32","channels":2,"route":[1,2],"xruns":0},
+            "input":{"id":"in","name":"In","sample_rate":44100,"sample_format":"f32","channels":1,"route":[1],"xruns":0},
+            "monitoring":true, "armed_track":"one", "owns_input":true, "input_allowed":true, "recording_allowed":true
+        })).unwrap();
+        let frame = |dialog: &mut Dialog, devices: &DeviceStatus, events| {
+            let mut valid = false;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(700., 400.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    valid = dialog.realtime_settings(ui, devices, false).is_ok();
+                },
+            );
+            output.textures_delta.clear();
+            (valid, output.shapes)
+        };
+        let click = |dialog: &mut Dialog, devices: &DeviceStatus, label: &str| {
+            let (_, shapes) = frame(dialog, devices, vec![]);
+            let pos = shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.rect.center().to_vec2())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            for pressed in [true, false] {
+                frame(
+                    dialog,
+                    devices,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        assert_eq!(dialog.request(17, project).unwrap()["realtime"], false);
+        click(&mut dialog, &devices, "Realtime export");
+        assert!(dialog.realtime && dialog.realtime_input.is_none());
+        assert!(!frame(&mut dialog, &devices, vec![]).0);
+        click(&mut dialog, &devices, "Include monitored input · one");
+        assert!(frame(&mut dialog, &devices, vec![]).0);
+        let request = dialog.request(17, project).unwrap();
+        assert_eq!(request["realtime"], true);
+        assert_eq!(request["realtime_input"], "one");
+        assert_eq!(request["sample_rate"], 44100);
+        assert_eq!(
+            request["outputs"][0]["path"],
+            json!(Path::new("Export folder ").join("mix.wav"))
+        );
+        devices.armed_track = Some("two".into());
+        assert!(!frame(&mut dialog, &devices, vec![]).0);
+        assert!(dialog.realtime_input.is_none());
+        devices.monitoring = false;
+        assert!(frame(&mut dialog, &devices, vec![]).0);
+        assert!(dialog.request(17, project).unwrap()["realtime_input"].is_null());
+        devices.output = None;
+        assert!(!frame(&mut dialog, &devices, vec![]).0);
+    }
+
+    #[test]
+    fn realtime_export_queue_labels_preserve_job_and_paths() {
+        let doc = document();
+        let job: ExportJob = serde_json::from_value(json!({
+            "id":8, "attempt":1, "state":"failed", "priority":0, "project":doc.file,
+            "revision":17, "source":"one", "through_master":false, "master_gain":0.,
+            "start":0., "end":1., "sample_rate":48000, "format":"wav", "bit_depth":16,
+            "first_frame":0, "tail_frames":0, "frames":24000, "written":0, "path":"Exports/mix.wav",
+            "realtime":true, "realtime_input":"one"
+        }))
+        .unwrap();
+        let before = json!(&job);
+        for zh in [false, true] {
+            let mut output = Context::default().run_ui(Default::default(), |ui| {
+                assert!(
+                    Dialog::default()
+                        .queue(ui, &doc, std::slice::from_ref(&job), zh, Color32::RED)
+                        .is_none()
+                );
+            });
+            output.textures_delta.clear();
+            let expected = format!(
+                "{} · 48000 Hz · {} · one",
+                tr(zh, "Realtime export"),
+                tr(zh, "Monitored input")
+            );
+            assert!(
+                output
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == expected))
+            );
+        }
+        assert_ne!(tr(true, "Realtime export"), tr(false, "Realtime export"));
+        assert_eq!(before, json!(&job));
     }
 
     #[test]

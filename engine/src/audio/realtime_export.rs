@@ -6,6 +6,7 @@ mod tests;
 mod writer;
 
 use super::{Audio, BLOCK, Graph, Stereo, capture, devices::Stats, live, media, wav};
+use crate::model::devices::{AudioSettings, DeviceStatus, StreamInfo};
 use ringbuf::{
     HeapCons, HeapProd, HeapRb,
     traits::{Consumer, Producer, Split},
@@ -14,7 +15,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
 };
-pub(crate) use writer::write;
+pub(crate) use writer::{Publication, write};
 
 const RUNNING: u8 = 0;
 const COMPLETE: u8 = 1;
@@ -105,6 +106,7 @@ pub(crate) struct Binding {
     version: u64,
     output: Arc<Stats>,
     input: Option<Input>,
+    physical: Option<Arc<(AudioSettings, StreamInfo)>>,
 }
 
 impl Audio {
@@ -117,7 +119,7 @@ impl Audio {
             return Err("Realtime export requires a working output at the export rate.".into());
         }
         let input = if let Some((capture, track)) = input {
-            if capture.failed() || capture.sample_rate() != rate {
+            if !capture.export_available() || capture.sample_rate() != rate {
                 return Err("Realtime input and output must be active at the same rate.".into());
             }
             Some(Input {
@@ -132,12 +134,32 @@ impl Audio {
             generation: self.realtime_export.generation.clone(),
             version: self.realtime_export.generation.load(Ordering::Acquire),
             output: self.stats.clone(),
+            physical: None,
             input,
         })
     }
 }
 
 impl Binding {
+    pub(crate) fn matches_input(&self, capture: &capture::Capture) -> bool {
+        self.input
+            .as_ref()
+            .is_some_and(|i| Arc::ptr_eq(&i.stats, &capture.stats))
+    }
+
+    pub(crate) fn with_outputs(mut self, devices: &DeviceStatus) -> Self {
+        // Only sends already admitted by the live plan can be used. Do not
+        // resolve other projects' assignments or negotiate a wider stream.
+        if !devices.active_bus_outputs.is_empty()
+            && let Some(info) = &devices.output
+        {
+            let mut settings = devices.settings.clone();
+            settings.bus_outputs.clone_from(&devices.active_bus_outputs);
+            self.physical = Some(Arc::new((settings, info.clone())));
+        }
+        self
+    }
+
     pub(crate) fn valid(&self) -> bool {
         self.generation.load(Ordering::Acquire) == self.version
             && !self.output.failed.load(Ordering::Relaxed)

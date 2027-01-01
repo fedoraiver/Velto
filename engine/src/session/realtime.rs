@@ -165,6 +165,20 @@ enum Mode {
     Sleeping,
 }
 
+impl Mode {
+    fn allows_realtime_export(self) -> bool {
+        matches!(self, Self::Foreground | Self::Realtime)
+    }
+}
+
+#[test]
+fn realtime_export_requires_foreground_or_reserved_mode() {
+    assert!(Mode::Foreground.allows_realtime_export());
+    assert!(Mode::Realtime.allows_realtime_export());
+    assert!(!Mode::Background.allows_realtime_export());
+    assert!(!Mode::Sleeping.allows_realtime_export());
+}
+
 #[derive(Default)]
 pub(super) struct Realtime {
     mode: Mode,
@@ -232,6 +246,7 @@ impl Session {
 
     pub(super) fn realtime_active(&self) -> bool {
         self.state.playing
+            || self.export.realtime_pending()
             || self.capture.is_some()
             || self.recording_active()
             || self.ports.has_connections()
@@ -266,6 +281,9 @@ impl Session {
             && let Some(reason) = self.managed_work_busy()
         {
             return Err(("busy", reason));
+        }
+        if !mode.allows_realtime_export() && self.export.realtime_pending() {
+            return Err(("busy", "Finish or cancel realtime export first.".into()));
         }
         if mode == Mode::Background && self.hosts.busy() {
             return Err(("busy", "A plugin start is pending.".into()));
@@ -321,8 +339,23 @@ impl Session {
 
     pub(super) fn check_realtime_command(&self, command: &Command) -> Outcome<()> {
         use Command::*;
-        if !matches!(self.realtime.mode, Mode::Sleeping | Mode::Background) {
+        if self.export.realtime_pending()
+            && (matches!(command, AudioRecording(r) if r.action == crate::model::devices::TakeAction::Start)
+                || matches!(command, MidiRecording(r) if r.action == crate::model::live::RecordingAction::Start))
+        {
+            return Err((
+                "busy",
+                "Finish or cancel realtime export before recording.".into(),
+            ));
+        }
+        if self.realtime.mode.allows_realtime_export() {
             return Ok(());
+        }
+        if self.export.realtime_request(command) {
+            return Err((
+                "busy",
+                "Bring this session to the foreground before realtime export.".into(),
+            ));
         }
         let starts_plugin = match command {
             EditAraClip { action, .. } => {

@@ -1,7 +1,9 @@
 //! Keep device and input authority on the session thread. A worker can ask
-//! to lend one prepared graph and to verify its snapshot before publication.
-use super::{ExportJob, Frozen, Outcome, Progress, Queue, Session, Snapshot, invalid, wav};
-use crate::audio::realtime_export::{self, Binding, Pass};
+//! to lend one prepared graph. Only the session can publish a finished file.
+use super::{Command, ExportJob, Frozen, Outcome, Progress, Queue, Session, Snapshot, invalid};
+use crate::audio::realtime_export::{self, Binding, Pass, Publication};
+use crate::model::devices::DeviceStatus;
+use std::sync::Weak;
 use std::{
     sync::mpsc::{self, Receiver, Sender},
     time::{Duration, Instant},
@@ -10,11 +12,72 @@ use std::{
 #[derive(Clone)]
 pub(super) struct Reservation {
     binding: Binding,
-    owner: Option<u64>,
+    owner: Owner,
+}
+
+#[derive(Clone)]
+struct Owner {
+    connection: u64,
+    socket: Weak<()>,
     desktop: bool,
+    epoch: Option<u64>,
+    plugins: bool,
+}
+
+impl Owner {
+    fn current(&self, desktop: Option<u64>, epoch: Option<u64>) -> bool {
+        self.socket.strong_count() != 0
+            && (!self.desktop || desktop == Some(self.connection))
+            && self.epoch == epoch
+    }
+
+    fn input_allowed(&self, devices: &DeviceStatus, owner: Option<u64>) -> bool {
+        owner == Some(self.connection)
+            && (self.desktop || (devices.input_allowed && devices.recording_allowed))
+    }
+
+    fn claim(&self, progress: &Progress) -> Result<(), String> {
+        progress.begin_publication()?;
+        // This is the last socket observation before the no-clobber rename.
+        // Never upgrade the weak reference, even briefly on another thread.
+        if self.socket.strong_count() == 0 {
+            return Err("The realtime export connection closed.".into());
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn check_route(ara: bool) -> Outcome<()> {
+    if ara {
+        return Err(invalid("Use offline export for routes that require ARA."));
+    }
+    Ok(())
 }
 
 impl Queue {
+    pub(in super::super) fn realtime_request(&self, command: &Command) -> bool {
+        match command {
+            Command::QueueExports(batch) => batch.realtime,
+            Command::RetryExport { job, .. } => self.is_realtime(*job),
+            _ => false,
+        }
+    }
+
+    pub(in super::super) fn check_realtime_origin(
+        &self,
+        command: &Command,
+        source: &str,
+        delegated: bool,
+    ) -> Outcome<()> {
+        if self.realtime_request(command) && (delegated || !matches!(source, "cli" | "gui")) {
+            return Err((
+                "denied",
+                "Request realtime export directly from the local GUI or CLI.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(in super::super) fn is_realtime(&self, id: u64) -> bool {
         self.realtime.contains_key(&id)
     }
@@ -25,14 +88,32 @@ impl Queue {
 }
 
 impl Session {
-    pub(super) fn reserve_export(&self, rate: u32, input: Option<&str>) -> Outcome<Reservation> {
+    pub(super) fn reserve_export(
+        &self,
+        rate: u32,
+        input: Option<&str>,
+        plugins: bool,
+    ) -> Outcome<Reservation> {
+        let denied = || {
+            (
+                "denied",
+                String::from("Realtime export requires a live authorized connection."),
+            )
+        };
+        let connection = self.connection.ok_or_else(denied)?;
+        let owner = Owner {
+            connection,
+            socket: self.export_socket.clone(),
+            desktop: self.trusted_device_request,
+            epoch: self.realtime_export_epoch(connection, input.is_some(), plugins)?,
+            plugins,
+        };
+        if !owner.current(self.desktop_connection, owner.epoch) {
+            return Err(denied());
+        }
         let devices = &self.state.devices;
         let capture = if let Some(track) = input {
-            if !self.recording_allowed()
-                || (!devices.input_allowed && !self.trusted_device_request)
-                || self.connection.is_none()
-                || self.connection != self.input_owner
-            {
+            if !self.recording_allowed() || !owner.input_allowed(devices, self.input_owner) {
                 return Err((
                     "denied",
                     "Recording permission and ownership of the monitored input are required."
@@ -67,9 +148,11 @@ impl Session {
         }
         self.verify_source()?;
         Ok(Reservation {
-            binding: audio.export_binding(rate, capture).map_err(invalid)?,
-            owner: input.and(self.connection),
-            desktop: self.trusted_device_request,
+            binding: audio
+                .export_binding(rate, capture)
+                .map_err(invalid)?
+                .with_outputs(devices),
+            owner,
         })
     }
 
@@ -83,17 +166,28 @@ impl Session {
         {
             return Err("The realtime export session or playback plan changed.".into());
         }
+        let owner = &reservation.owner;
+        let epoch = self
+            .realtime_export_epoch(
+                owner.connection,
+                job.realtime_input.is_some(),
+                owner.plugins,
+            )
+            .map_err(|(_, error)| error)?;
+        if !owner.current(self.desktop_connection, epoch) {
+            return Err("The realtime export connection or participant grant changed.".into());
+        }
         let devices = &self.state.devices;
         if devices.monitoring != job.realtime_input.is_some() {
             return Err("Input monitoring changed during realtime export.".into());
         }
         if let Some(track) = &job.realtime_input {
-            let desktop = reservation.desktop && self.desktop_connection == reservation.owner;
-            if reservation.owner.is_none()
-                || self.input_owner != reservation.owner
-                || (!desktop && !(devices.input_allowed && devices.recording_allowed))
+            if !owner.input_allowed(devices, self.input_owner)
                 || devices.armed_track.as_ref() != Some(track)
-                || self.capture.as_ref().is_none_or(|c| c.failed())
+                || self
+                    .capture
+                    .as_ref()
+                    .is_none_or(|c| c.failed() || !reservation.binding.matches_input(c))
             {
                 return Err("Realtime export lost its input or recording permission.".into());
             }
@@ -101,7 +195,77 @@ impl Session {
         Ok(())
     }
 
+    pub(super) fn check_export_source(&self, job: &ExportJob) -> Result<(), String> {
+        if !self
+            .export
+            .snapshots
+            .get(&job.revision)
+            .is_some_and(|text| {
+                text.as_ref() == self.doc.source.as_str()
+                    && self.output_base().to_string_lossy() == job.project.as_str()
+            })
+        {
+            return Err("The realtime export project changed.".into());
+        }
+        self.verify_source().map_err(|(_, message)| message)
+    }
+
+    pub(super) fn publish_realtime_export(
+        &self,
+        job: &ExportJob,
+        control: Control,
+        progress: &Progress,
+        publication: Publication,
+    ) -> Result<(), String> {
+        // No grant update, cancellation or plan edit can run between the
+        // session's decision and publication. Encoding and sync ran off-thread.
+        self.check_export_source(job)?;
+        self.validate_export(job, &control.reservation)?;
+        if job.realtime_input.is_some()
+            && self.capture.as_ref().is_none_or(|c| !c.export_available())
+        {
+            return Err("The monitored input is no longer authorized.".into());
+        }
+        let temp = publication.checked_file()?;
+        control.reservation.owner.claim(progress)?;
+        temp.persist_noclobber(&job.path)
+            .map_err(|e| e.error.to_string())?;
+        Ok(())
+    }
+
+    fn release_stale_reservations(&mut self) {
+        if !self.export.realtime_pending() {
+            return;
+        }
+        // A long offline job may still be ahead of these outputs. Do not
+        // retain device ownership for a disconnected or revoked submitter.
+        let mut changed = false;
+        for i in 0..self.state.exports.len() {
+            let job = &self.state.exports[i];
+            if job.state == crate::model::ExportState::Queued
+                && let Some(Some(reservation)) = self.export.realtime.get(&job.id)
+                && let Err(error) = self.validate_export(job, reservation)
+            {
+                let job = &mut self.state.exports[i];
+                job.state = crate::model::ExportState::Failed;
+                job.error = Some(error);
+                self.automation.export_event(job);
+                if self.export.active.is_none() {
+                    self.state.export = Some(super::summary(job));
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            self.release_snapshots();
+            if self.export.waiting.is_some() {
+                self.start_next_export();
+            }
+        }
+    }
+
     pub(super) fn poll_realtime_export(&mut self) {
+        self.release_stale_reservations();
         if let Some(audio) = &mut self.audio {
             audio.realtime_export.reclaim();
         }
@@ -115,32 +279,21 @@ impl Session {
             return;
         };
         let check = self.validate_export(job, &control.reservation);
-        if check.is_err()
-            && control.reservation.binding.valid()
-            && let Some(audio) = &self.audio
-        {
-            audio.realtime_export.invalidate();
+        if check.is_err() {
+            // Stop this attempt even during approval, before Port::install.
+            // Other queued outputs can belong to a different connection.
+            worker.progress.cancel();
         }
         let Ok(request) = control.requests.try_recv() else {
             return;
         };
         let cancelled = worker.progress.cancelled();
-        let same_source = self
-            .export
-            .snapshots
-            .get(&job.revision)
-            .is_some_and(|text| {
-                text.as_ref() == self.doc.source.as_str()
-                    && self.output_base().to_string_lossy() == job.project.as_str()
-            });
         let result = check.and_then(|()| {
             if cancelled {
                 return Err("Export cancelled.".into());
             }
-            if !same_source {
-                return Err("The realtime export project changed.".into());
-            }
-            self.verify_source().map_err(|(_, message)| message)?;
+            self.check_export_source(job)?;
+            self.validate_export(job, &control.reservation)?;
             if let Some(pass) = request.pass {
                 self.audio
                     .as_mut()
@@ -196,7 +349,7 @@ impl Attempt {
         progress: &Progress,
         media: &Snapshot,
         frozen: Option<&Frozen>,
-    ) -> wav::Output {
+    ) -> Result<Publication, String> {
         // At most one request is outstanding. Only the file worker waits.
         let check = |pass| {
             let (reply, response) = mpsc::channel();
@@ -233,19 +386,139 @@ mod tests {
     const SOURCE: &str = "velto 1\ntitle \"Silent\"\ntempo 120\nmeter 4/4\nbars 1\n\
         track line \"Line\"\ninsert delay 37\nend\ntrack other \"Other\"\nend\nfinish";
 
+    fn owner(socket: &std::sync::Arc<()>, desktop: bool) -> Owner {
+        Owner {
+            connection: 7,
+            socket: std::sync::Arc::downgrade(socket),
+            desktop,
+            epoch: desktop.then_some(4),
+            plugins: false,
+        }
+    }
+
+    #[test]
+    fn realtime_export_disconnect_before_cleanup_and_reconnect_deny_publication() {
+        let socket = std::sync::Arc::new(());
+        let first = owner(&socket, false);
+        let pending = first.clone();
+        assert!(first.current(None, None));
+        assert_eq!(std::sync::Arc::strong_count(&socket), 1);
+        drop(socket);
+        // Disconnect has not reached the control queue. A fresh connection
+        // with the same numeric ID cannot keep the previous attempt alive.
+        let socket = std::sync::Arc::new(());
+        let new = owner(&socket, false);
+        assert!(new.current(None, None));
+        assert!(!pending.current(None, None));
+        assert!(pending.claim(&Progress::default()).is_err());
+        let cancelled = Progress::default();
+        assert!(cancelled.cancel());
+        assert!(new.claim(&cancelled).is_err());
+        let allowed = Progress::default();
+        new.claim(&allowed).unwrap();
+        assert!(new.claim(&allowed).is_err());
+        assert!(!allowed.cancel());
+    }
+
+    #[test]
+    fn realtime_export_without_input_still_requires_original_desktop_and_epoch() {
+        let socket = std::sync::Arc::new(());
+        let original = owner(&socket, true);
+        assert!(original.current(Some(7), Some(4)));
+        for (desktop, epoch) in [
+            (None, Some(4)),
+            (Some(9), Some(4)),
+            (Some(7), None),
+            (Some(7), Some(6)),
+        ] {
+            assert!(!original.current(desktop, epoch));
+        }
+        assert!(!owner(&socket, false).current(None, Some(4)));
+        drop(socket);
+        assert!(!original.current(Some(7), Some(4)));
+    }
+
+    #[test]
+    fn realtime_export_monitor_requires_current_permissions_and_owner() {
+        let socket = std::sync::Arc::new(());
+        let cli = owner(&socket, false);
+        let mut devices = DeviceStatus::default();
+        for input in [true, false] {
+            for recording in [true, false] {
+                devices.input_allowed = input;
+                devices.recording_allowed = recording;
+                assert_eq!(cli.input_allowed(&devices, Some(7)), input && recording);
+                assert!(!cli.input_allowed(&devices, None));
+                assert!(!cli.input_allowed(&devices, Some(8)));
+            }
+        }
+        let verified = owner(&socket, true);
+        assert!(verified.input_allowed(&devices, Some(7)));
+        assert!(!verified.input_allowed(&devices, Some(8)));
+    }
+
+    #[test]
+    fn realtime_export_origin_retry_and_ara_are_checked_before_admission() {
+        let mut queue = Queue::default();
+        queue.realtime.insert(9, None);
+        assert!(!queue.realtime_pending());
+        let queue_request = serde_json::from_value(
+            json!({"op":"queue_exports","revision":1,"realtime":true,"outputs":[{"path":"a.wav"}]}),
+        )
+        .unwrap();
+        let retry = |job| Command::RetryExport {
+            job,
+            path: None,
+            priority: None,
+        };
+        for request in [queue_request, retry(9)] {
+            for origin in ["gui", "cli"] {
+                assert!(queue.check_realtime_origin(&request, origin, false).is_ok());
+                assert_eq!(
+                    queue
+                        .check_realtime_origin(&request, origin, true)
+                        .unwrap_err()
+                        .0,
+                    "denied"
+                );
+            }
+            for origin in ["mcp", "client", "script"] {
+                assert_eq!(
+                    queue
+                        .check_realtime_origin(&request, origin, false)
+                        .unwrap_err()
+                        .0,
+                    "denied"
+                );
+            }
+        }
+        assert!(queue.check_realtime_origin(&retry(8), "mcp", true).is_ok());
+        assert!(!queue.realtime_request(&Command::CancelExport { job: 9 }));
+        assert!(check_route(false).is_ok());
+        assert_eq!(check_route(true).unwrap_err().0, "invalid");
+        assert_eq!(queue.next, 0);
+    }
+
     fn fixture() -> (tempfile::TempDir, Session, impl FnMut(usize)) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("silent.velto");
         fs::write(&path, SOURCE).unwrap();
         let mut s = Session::open(path, dir.path().join("settings.json"));
         let (mut audio, callback) = Audio::realtime_test_output();
+        let socket = std::sync::Arc::new(());
+        s.connection = Some(7);
+        s.export_socket = std::sync::Arc::downgrade(&socket);
         s.state.beat = 0.25;
         s.state.playing = true;
         s.state.looping = true;
         audio.update(s.project().unwrap(), &s.state).unwrap();
         s.state.devices.output = audio.stream_info();
         s.audio = Some(audio);
-        (dir, s, callback)
+        let mut callback = callback;
+        (dir, s, move |n| {
+            let _connection = &socket;
+            callback(n);
+        })
     }
 
     fn request(s: &Session) -> serde_json::Value {
@@ -340,7 +613,7 @@ mod tests {
 
     #[test]
     fn realtime_export_rejects_wrong_rate_implicit_input_and_nonlocal_submission() {
-        let (_dir, mut s, _) = fixture();
+        let (_dir, mut s, _callback) = fixture();
         for origin in ["mcp", "script", "client"] {
             let cmd = serde_json::from_value(request(&s)).unwrap();
             assert_eq!(s.run_command(cmd, origin).unwrap_err().0, "denied");

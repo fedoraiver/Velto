@@ -327,6 +327,15 @@ impl Capture {
     pub(crate) fn sample_rate(&self) -> u32 {
         self.info.sample_rate
     }
+    // Admission and publication cannot rely on the periodic permission poll.
+    pub(crate) fn export_available(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if self._stream.is_some() && !microphone::system::authorized() {
+            self.stats.failed.store(true, Relaxed);
+        }
+        !self.stats.failed.load(Relaxed)
+    }
+
     pub(crate) fn failed(&self) -> bool {
         // A revoked grant can leave a silent stream instead of a driver
         // error. Poll only open hardware on the control thread, without UI.

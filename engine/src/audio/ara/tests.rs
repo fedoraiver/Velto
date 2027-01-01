@@ -183,6 +183,8 @@ fn ara_clip_offline_requires_a_separate_snapshot_only_for_the_audible_route() {
         project: "opaque.veltopack".into(),
         revision: 7,
         source: None,
+        realtime: false,
+        realtime_input: None,
         through_master: true,
         master_gain: 0.,
         start: 0.,
