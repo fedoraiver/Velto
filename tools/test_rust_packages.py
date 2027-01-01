@@ -5,6 +5,8 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import struct
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -14,9 +16,10 @@ import packages
 
 PACKAGE = "org.velto.rust_demo"
 READ = ("--allow", "project.read")
+LIBRARY = "libvelto_extension_example.dylib" if sys.platform == "darwin" else "velto_extension_example.dll"
 MODES = {
     "wasm": ("velto_extension_example.wasm", (), "Community default"),
-    "native": ("velto_extension_example.dll", ("--allow-native",), "inside the engine"),
+    "native": (LIBRARY, ("--allow-native",), "inside the engine"),
     "process": ("velto-extension-process.exe", ("--allow-process",), "operating system access"),
 }
 
@@ -25,11 +28,20 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def dylib(name=b"/usr/lib/libSystem.B.dylib"):
+    # Header and load commands only. No executable segments or extension code.
+    header = struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 6, 2, 88, 0, 0)
+    build = struct.pack("<6I", 0x32, 24, 1, 0, 0, 0)
+    library = struct.pack("<6I40s", 0x0C, 64, 24, 0, 0, 0, name)
+    return header + build + library
+
+
 class RustPackageTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        root = Path(temp.name)
+        # macOS may spell the test's temporary root through the /var symlink.
+        root = Path(temp.name).resolve(strict=True)
         self.store = root / "local store"
         self.trusted = self.store / "trusted.json"
         self.source = root / "incoming"
@@ -49,7 +61,7 @@ class RustPackageTests(unittest.TestCase):
 
     def action(self, runtime="wasm", version="1.0.0", package=PACKAGE):
         path = "bin/" + MODES[runtime][0]
-        data = b"\x00\xff\x80\r\n" + runtime.encode()
+        data = dylib() if path.endswith(".dylib") else b"\x00\xff\x80\r\n" + runtime.encode()
         (self.source / path).write_bytes(data)
         return {
             "id": "user.rust_demo", "name": "Demo", "description": "Read a project title",
@@ -137,12 +149,58 @@ class RustPackageTests(unittest.TestCase):
                 self.cli("enable", PACKAGE, *approval, *READ, *flags)
             else:
                 self.assertEqual(entries[0]["rust"], action["rust"])
-                self.assertFalse(list(self.store.glob("*.dll")))
+                self.assertFalse(list(self.store.glob("*" + Path(LIBRARY).suffix)))
             old = approval
         # A new version may use the same content-addressed executable.
         same = self.write(self.action("process", "3.1.0"))
         self.cli("upgrade", PACKAGE, "3.1.0", self.manifest, *same, *READ, "--allow-process")
         self.assertEqual(len(list(self.store.glob("*.exe"))), 1)
+
+    def test_macos_dylib_rejects_foreign_or_malformed_images_and_local_imports(self):
+        data = dylib()
+        packages.validate_dylib(data)
+        for n in range(len(data)):
+            with self.subTest(length=n), self.assertRaises(ValueError):
+                packages.validate_dylib(data[:n])
+        for offset, value in ((0, 0xCAFEBABE), (4, 0x01000007), (8, 2), (12, 2), (12, 8),
+                              (16, 1), (16, 0xFFFFFFFF), (20, 0xFFFFFFFF), (32, 0x25),
+                              (36, 16), (36, 23), (40, 2), (52, 1), (56, 0x32),
+                              (60, 0), (60, 0xFFFFFFFF), (64, 23), (64, 64)):
+            changed = bytearray(data)
+            struct.pack_into("<I", changed, offset, value)
+            with self.subTest(offset=offset, value=value), self.assertRaises(ValueError):
+                packages.validate_dylib(changed)
+        for name in (b"@rpath/other.dylib", b"/usr/lib/../local/lib/other.dylib",
+                     b"/System/LibraryExtra/other.dylib", b"/usr/lib/" + b"a" * 31):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "system libraries"):
+                packages.validate_dylib(dylib(name))
+
+    @patch.dict(packages.RUST_SUFFIX, native=".dylib")
+    def test_macos_dylib_store_requires_native_grants_and_rechecks_disabled_copies(self):
+        action = dict(self.action("native"), path="bin/demo.dll", sha256=sha(dylib()))
+        self.write(action)
+        self.cli("inspect", self.manifest, error=".dylib")
+        action["path"] = "bin/demo.dylib"
+        binary = self.source / action["path"]
+        binary.write_bytes(b"MZ")
+        self.write(dict(action, sha256=sha(b"MZ")))
+        self.cli("inspect", self.manifest, error="Mach-O")
+        binary.write_bytes(dylib())
+        self.write(dict(action, rust={**action["rust"], "allow_native": True}))
+        self.cli("inspect", self.manifest, error="Expected Rust")
+        approval = self.write(action)
+        install = ("install", PACKAGE, "1.0.0", self.manifest, *approval, *READ)
+        self.cli(*install, error="--allow-native")
+        installed = self.cli(*install, "--allow-native")
+        copy = self.store / (action["sha256"] + ".dylib")
+        self.assertEqual(self.check(installed), [dict(action, path=copy.name)])
+        self.assertEqual(copy.read_bytes(), dylib())
+        self.cli("disable", PACKAGE)
+        copy.write_bytes(dylib() + b"changed")
+        self.cli("enable", PACKAGE, *approval, *READ, "--allow-native", error="SHA-256")
+        copy.write_bytes(b"MZ")
+        self.cli("check", error="Mach-O")
+        self.assertEqual(json.loads(self.trusted.read_bytes())["actions"], [])
 
     def test_rust_identity_bounds_and_disabled_ownership(self):
         name = "1A_" + "x" * 93

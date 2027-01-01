@@ -73,6 +73,9 @@ impl Metadata {
         }
         let (suffix, handler) = match self.runtime.as_str() {
             "wasm" => ("wasm", "rust_wasm"),
+            #[cfg(target_os = "macos")]
+            "native" => ("dylib", "rust_native"),
+            #[cfg(not(target_os = "macos"))]
             "native" => ("dll", "rust_native"),
             "process" => ("exe", "rust_process"),
             _ => return Err("Unsupported Rust extension runtime.".into()),
@@ -172,6 +175,14 @@ fn verify(path: &Path, pin: &str, verify_image: bool) -> Result<(), String> {
         return Err("Expected a nonempty Rust binary of at most 64 MiB.".into());
     }
     if verify_image {
+        #[cfg(target_os = "macos")]
+        if path.extension().is_some_and(|suffix| suffix == "dylib") {
+            // Inspect the pinned descriptor without executing code. Rewind it
+            // so the digest still covers every byte, including the header.
+            let mut reader = io::BufReader::new(&file);
+            Extension::validate_dylib(&mut reader, size)?;
+            io::Seek::rewind(&mut reader).map_err(|_| INVALID_FILE)?;
+        }
         let mut hash = Sha256::new();
         if io::copy(&mut file.take(size + 1), &mut hash).map_err(|_| INVALID_FILE)? != size
             || format!("{:x}", hash.finalize()) != pin
