@@ -152,3 +152,43 @@ fn midi_chain_action_query_and_transaction_share_one_ordered_chain() {
     assert_eq!(send(json!({"op":"undo","revision":revision+3}))["ok"], true);
     assert_eq!(std::fs::read_to_string(path).unwrap(), SOURCE);
 }
+
+#[test]
+fn midi_commands_publish_their_required_arguments_and_dispatch() {
+    use crate::api::{Command, describe};
+
+    let manifest = describe();
+    let tools = manifest["tools"].as_array().unwrap();
+    for (op, args) in [
+        (
+            "set_midi_chain",
+            json!({"revision":1,"track":"keys","processors":[] }),
+        ),
+        (
+            "midi_console",
+            json!({"action":"connect","input":"in","output":"out","protocol":"mackie_control"}),
+        ),
+    ] {
+        let mut found = tools.iter().filter(|t| t["name"] == op);
+        let tool = found.next().unwrap();
+        assert!(found.next().is_none());
+        assert!(!tool["description"].as_str().unwrap().is_empty());
+        let schema = &tool["inputSchema"];
+        let required = schema["required"].as_array().unwrap();
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(required.len(), args.as_object().unwrap().len());
+        let mut request = args.clone();
+        request["op"] = json!(op);
+        assert!(serde_json::from_value::<Command>(request.clone()).is_ok());
+        for key in args.as_object().unwrap().keys() {
+            assert!(required.contains(&json!(key)));
+            assert!(schema["properties"][key]["type"].is_string());
+            let mut missing = request.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert!(serde_json::from_value::<Command>(missing).is_err());
+        }
+        if op == "set_midi_chain" {
+            assert_eq!(schema["properties"]["processors"]["maxItems"], 16);
+        }
+    }
+}

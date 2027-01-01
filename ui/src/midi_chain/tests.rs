@@ -4,7 +4,7 @@ use egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape
 
 fn frame(ctx: &Context, doc: &Document, events: Vec<Event>) -> (egui::FullOutput, Option<Value>) {
     let mut request = None;
-    let output = ctx.run_ui(
+    let mut output = ctx.run_ui(
         RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(320., 760.))),
             focused: true,
@@ -16,6 +16,7 @@ fn frame(ctx: &Context, doc: &Document, events: Vec<Event>) -> (egui::FullOutput
             request = inspector(ui, doc, track, false, 1.);
         },
     );
+    output.textures_delta.clear();
     (output, request)
 }
 
@@ -89,7 +90,7 @@ fn midi_chain_inspector_commits_one_ordered_edit_per_click() {
 #[test]
 fn midi_chain_motion_is_visual_only_and_stops_immediately_when_disabled() {
     let ctx = Context::default();
-    let _ = ctx.run_ui(RawInput::default(), |ui| {
+    let mut output = ctx.run_ui(RawInput::default(), |ui| {
         let id = Id::new("processor");
         ui.style_mut().animation_time = 0.12;
         assert_eq!(shift(ui, id, 0.).translation.y, 0.);
@@ -97,4 +98,5 @@ fn midi_chain_motion_is_visual_only_and_stops_immediately_when_disabled() {
         ui.style_mut().animation_time = 0.;
         assert_eq!(shift(ui, id, 50.).translation.y, 0.);
     });
+    output.textures_delta.clear();
 }

@@ -26,7 +26,7 @@ fn click(ports: &MidiPorts, draft: Option<Pair>, label: &str) -> Option<Value> {
     let mut draft = draft;
     let mut frame = |events| {
         let mut request = None;
-        let output = ctx.run_ui(
+        let mut output = ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(660., 540.))),
                 events,
@@ -40,6 +40,7 @@ fn click(ports: &MidiPorts, draft: Option<Pair>, label: &str) -> Option<Value> {
                 request = draw(ui, ports, None, false);
             },
         );
+        output.textures_delta.clear();
         (output, request)
     };
     assert!(frame(vec![]).1.is_none());
