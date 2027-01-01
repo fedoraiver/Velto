@@ -64,6 +64,7 @@ fn label(operation: Operation) -> &'static str {
         CopyPlugin => "Copy plug-in",
         BypassPlugin => "Set plug-in bypass",
         PresetPlugin => "Apply plug-in preset",
+        ApplyChainPreset => "Apply plug-in chain",
         AnnotatePlugin => "Update plug-in metadata",
         PluginState => "Save plug-in state",
         PersistProjectId => "Save project ID",

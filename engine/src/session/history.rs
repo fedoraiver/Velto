@@ -474,6 +474,10 @@ pub(super) fn describe(command: &Command) -> Option<Edit> {
         }
         C::MidiRecording(_) => MidiRecording,
         C::AudioRecording(_) => AudioRecording,
+        C::ApplyChainPreset(load) => {
+            target(&mut e, &format!("track:{}", load.track));
+            ApplyChainPreset
+        }
         C::EditPluginDevice(edit) => {
             if let Some(track) = &edit.track {
                 target(&mut e, &format!("track:{track}"));

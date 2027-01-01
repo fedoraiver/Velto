@@ -5,7 +5,7 @@ use crate::model::{
     key_map::{Key, KeyMap},
 };
 
-fn row(instance: Option<&str>, key: &Key) -> String {
+pub(super) fn row(instance: Option<&str>, key: &Key) -> String {
     let mut body = match instance {
         Some(id) => format!("instrument_key {id} {}", key.midi),
         None => format!("key {}", key.midi),

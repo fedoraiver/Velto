@@ -487,6 +487,29 @@ pub enum Command {
     )]
     ListPluginDevices {},
     #[schemars(
+        description = "List immutable presets in this settings file's local chain library. Returns summaries and a count of skipped manifests. No project changes or plug-in loading."
+    )]
+    ListChainPresets {},
+    #[schemars(
+        description = "Save a linear insert chain, committed state, parameter curves and routing in the local library. Returns the preset summary without changing the project or its history. Never saves loading permissions."
+    )]
+    SaveChainPreset {
+        #[schemars(description = "Current source project revision.")]
+        revision: u64,
+        #[schemars(description = "Source track ID outside a mixer network.")]
+        track: String,
+        #[schemars(description = "Chain name, 1 to 64 printable characters.")]
+        name: String,
+    },
+    #[schemars(
+        description = "Preview appending a local preset without writing files. Review selection, missing processors, required references and resolved routing. Only a valid selection returns a confirmation."
+    )]
+    PreviewChainPreset(crate::model::chain_presets::ChainLoad),
+    #[schemars(
+        description = "Append a chain in one undo step. Supply the unchanged selection and confirmation from preview_chain_preset. Rechecks identity and mappings and returns fresh instance and slot IDs. No plug-in starts."
+    )]
+    ApplyChainPreset(crate::model::chain_presets::ChainLoad),
+    #[schemars(
         description = "Read current plug-in editor states, project identity, revision and host busy status without loading plug-ins or enumerating presets. Use list_plugin_hosts for the authoritative running generation."
     )]
     ListPluginEditors {},

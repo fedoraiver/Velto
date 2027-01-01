@@ -168,7 +168,7 @@ impl Session {
         Ok(binding)
     }
 
-    fn checked_snapshot(&self, id: &str, reference: &StateRef) -> Outcome<Snapshot> {
+    pub(super) fn checked_snapshot(&self, id: &str, reference: &StateRef) -> Outcome<Snapshot> {
         let state = reference
             .load(&Store::beside(&self.path))
             .map_err(io_error)?;
@@ -188,7 +188,7 @@ impl Session {
 // is accepted from the command protocol.
 #[cfg_attr(not(test), allow(dead_code))]
 impl Session {
-    fn check_plugin_revision(&self, revision: u64) -> Outcome<()> {
+    pub(super) fn check_plugin_revision(&self, revision: u64) -> Outcome<()> {
         self.check(revision)?;
         if let Some(error) = &self.doc.error {
             return Err(invalid(error));

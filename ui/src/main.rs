@@ -102,6 +102,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/resources.zh-CN.json"),
             include_str!("../../assets/locales/midi-ports.zh-CN.json"),
             include_str!("../../assets/locales/plugins.zh-CN.json"),
+            include_str!("../../assets/locales/chain-presets.zh-CN.json"),
             include_str!("../../assets/locales/ruler-band.zh-CN.json"),
             include_str!("../../assets/locales/sparse-routing.zh-CN.json"),
             include_str!("../../assets/locales/last-automation.zh-CN.json"),
