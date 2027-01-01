@@ -8,6 +8,7 @@ mod tests;
 use crate::plugins::{PluginDevice, PluginFormat};
 use crate::routing::{Insert, SendRoute};
 use crate::source::{MAX_BYTES, MAX_LINE};
+use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,7 +21,7 @@ pub const MAX_GROUPS: usize = MAX_NODES;
 // Each declaration owns a different source track in the project.
 const MAX_TRACKS: usize = 1024;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Network {
     pub id: String,
@@ -31,30 +32,32 @@ pub struct Network {
     pub groups: Vec<Group>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Node {
     pub id: String,
     pub name: String,
     pub kind: Kind,
     #[serde(default, deserialize_with = "read_device")]
+    #[schemars(with = "Option<EditDevice>")]
     pub device: Option<PluginDevice>,
 }
 
 // PluginDevice also occurs in snapshots, where unknown fields are tolerated.
 // Never silently discard an unexpected device field from an edit.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct EditDevice {
+    format: PluginFormat,
+    instance_id: String,
+    class_id: String,
+    fingerprint: Option<String>,
+    bypassed: bool,
+}
+
 fn read_device<'de, D: Deserializer<'de>>(d: D) -> Result<Option<PluginDevice>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Device {
-        format: PluginFormat,
-        instance_id: String,
-        class_id: String,
-        fingerprint: Option<String>,
-        bypassed: bool,
-    }
     Ok(
-        Option::<Device>::deserialize(d)?.map(|device| PluginDevice {
+        Option::<EditDevice>::deserialize(d)?.map(|device| PluginDevice {
             format: device.format,
             instance_id: device.instance_id,
             class_id: device.class_id,
@@ -64,7 +67,7 @@ fn read_device<'de, D: Deserializer<'de>>(d: D) -> Result<Option<PluginDevice>, 
     )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Kind {
     Instrument,
@@ -73,7 +76,7 @@ pub enum Kind {
     Merge,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Edge {
     pub id: String,
@@ -81,7 +84,7 @@ pub struct Edge {
     pub to: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Group {
     pub id: String,
