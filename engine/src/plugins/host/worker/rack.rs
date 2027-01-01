@@ -295,8 +295,12 @@ impl Rack {
             }
             return Ok(true);
         }
-        if action == "close" {
+        if matches!(action, "close" | "destroy") {
             self.pending_mounts.remove(&index);
+            if action == "destroy" {
+                placement.before_close(instance);
+                return instance.editor("close").map(|()| true);
+            }
             return placement.close(instance).map(|()| true);
         } else if action == "focus" {
             if placement.hidden() {

@@ -267,9 +267,9 @@ fn stream(
     let mut published = false;
     while live() && !state.failed.load(Acquire) {
         let start = Instant::now();
-        let current = state.epoch.load(Acquire);
-        if current != epoch {
-            epoch = current;
+        let observed_epoch = state.epoch.load(Acquire);
+        if observed_epoch != epoch {
+            epoch = observed_epoch;
             delivery.suspend();
         }
         if epoch & 1 != 0 {

@@ -222,8 +222,13 @@ fn explicit_external_editor_never_acquires_an_embed_ticket() {
     let (_, request) = take(&mut q, &doc);
     assert_eq!(request["action"], "open");
     assert!(request.get("embed_ticket").is_none());
+    let ticket = request["external_ticket"].as_u64().unwrap();
+    assert_ne!(ticket, 0);
     q.cancel_editor("fx");
-    assert!(q.cancellation(&doc).is_none());
+    let close = q.cancellation(&doc).unwrap();
+    assert_eq!(close["external_ticket"], ticket);
+    assert_eq!(close["action"], "close");
+    assert!(close.get("embed_ticket").is_none());
 }
 
 #[test]

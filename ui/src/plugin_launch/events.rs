@@ -18,6 +18,7 @@ pub(crate) struct Watch {
     instance: String,
     generation: Option<u64>,
     embed_ticket: Option<u64>,
+    external_ticket: Option<u64>,
     since: Instant,
     last: Option<Phase>,
     queued: bool,
@@ -36,7 +37,15 @@ impl Watch {
             ),
             _ => return None,
         };
+        let external_ticket = match cmd.get("external_ticket") {
+            Some(ticket) if embed_ticket.is_none() && generation.is_some() => {
+                Some(ticket.as_u64().filter(|&n| n != 0)?)
+            }
+            Some(_) => return None,
+            None => None,
+        };
         Some(Self {
+            external_ticket,
             id: None,
             revision: cmd["revision"].as_u64()?,
             instance: cmd["instance"].as_str()?.to_owned(),
@@ -79,9 +88,11 @@ impl Watch {
             && request["action"] == "close"
             && request["instance"] == self.instance
             && self.generation.is_some_and(|g| request["generation"] == g)
-            && self
-                .embed_ticket
-                .is_some_and(|t| request["embed_ticket"] == t)
+            && (self.embed_ticket.is_some_and(|t| {
+                request["embed_ticket"] == t && request["external_ticket"].is_null()
+            }) || self.external_ticket.is_some_and(|t| {
+                request["external_ticket"] == t && request["embed_ticket"].is_null()
+            }))
     }
 
     pub(crate) fn accept(&mut self, event: &Value, revision: Option<u64>, now: Instant) -> bool {
@@ -93,6 +104,10 @@ impl Watch {
             || event["instance"] != self.instance
             || !event["generation"].is_u64()
             || self.generation.is_some_and(|g| event["generation"] != g)
+            || self.external_ticket.map_or_else(
+                || !event["external_ticket"].is_null(),
+                |ticket| event["external_ticket"] != ticket,
+            )
             || self.embed_ticket.map_or_else(
                 || !event["embed_ticket"].is_null(),
                 |ticket| event["embed_ticket"] != ticket,

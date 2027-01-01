@@ -463,6 +463,14 @@ pub enum Command {
     )]
     ListPlugins {},
     #[schemars(
+        description = "List local plug-in trust records for the current settings file. Requires a direct, verified Windows desktop request. Does not change the project."
+    )]
+    ListPluginTrust {},
+    #[schemars(
+        description = "Revoke one local plug-in trust record by its opaque list ID. Requires the verified Windows desktop. Invalidates pending approvals, leaves running instances open and does not change project history."
+    )]
+    RevokePluginTrust { id: String },
+    #[schemars(
         description = "Replace the verified desktop's local plug-in folders using paths_version from list_plugins. An empty list disables every folder. Use reset with an empty list to restore defaults. Optionally start static discovery. No project history or permission grant to other clients."
     )]
     SetPluginPaths {
@@ -516,7 +524,7 @@ pub enum Command {
     )]
     CheckPluginExit { revision: u64 },
     #[schemars(
-        description = "Start a Windows x64 VST3, VST2 or CLAP chain, restart a failed generation with its original devices and verified state, or stop a group. Only direct requests from the authenticated desktop can start or restart without local confirmation. Poll list_plugin_hosts until busy is false. Only save_state edits the project. VST2 and CLAP require explicit capture. Supply the current generation of a running instance with can_save_state to store its verified state in one undo step if changed. Local GUI and CLI requests only."
+        description = "Start a Windows x64 VST3, VST2 or CLAP chain, restart a failed generation with its original devices and verified state, or stop a group. Direct verified desktop requests retain default trust. Other eligible local starts and restarts require native consent or matching remembered trust. Poll list_plugin_hosts until busy is false. Only save_state edits the project. VST2 and CLAP require explicit capture. Supply the current generation of a running instance with can_save_state to store its verified state in one undo step if changed. Local GUI and CLI requests only."
     )]
     ControlPluginHost {
         revision: u64,
@@ -532,7 +540,7 @@ pub enum Command {
         generation: Option<u64>,
     },
     #[schemars(
-        description = "Local GUI or CLI only. Request open, focus or close on a running VST3, VST2 or CLAP instance with editor_supported using its current revision and generation. Only direct requests from the authenticated desktop can open without local confirmation. VST3 enable_auto_save always requires separate local confirmation. Automatic saving is off by default and requires an approved open view with can_auto_save. On observed focus loss or before explicit close, a verified change adds one project undo step. Use disable_auto_save to cancel or turn it off. Closing ends consent."
+        description = "Local GUI or CLI only. Request open, focus or close on a running VST3, VST2 or CLAP instance with editor_supported using its current revision and generation. Direct verified desktop opens retain default trust. Other eligible local opens require native consent or matching remembered trust. VST3 enable_auto_save always requires separate local confirmation. Automatic saving is off by default and requires an approved open view with can_auto_save. On observed focus loss or before explicit close, a verified change adds one project undo step. Use disable_auto_save to cancel or turn it off. Closing ends consent."
     )]
     ControlPluginEditor {
         revision: u64,
@@ -542,7 +550,13 @@ pub enum Command {
         #[schemars(
             description = "A unique nonzero desktop ticket for an initially hidden embedded open. Use the same ticket to cancel that open before placement."
         )]
+        #[schemars(range(min = 1))]
         embed_ticket: Option<u64>,
+        #[schemars(
+            range(min = 1),
+            description = "Unique nonzero ticket for an external open or its cancellation on the same connection before placement. Mutually exclusive with embed_ticket. Does not authorize opening."
+        )]
+        external_ticket: Option<u64>,
     },
     #[schemars(
         description = "Only the verified desktop can place an approved open editor. For a visible texture supply a fresh desktop-owned stream per editor size and lifetime. Supply a client rectangle in physical pixels, visibility, scale and at most eight optional input exclusions in physical client pixels (left/top inclusive, right/bottom exclusive), or null to restore the separate window. A pending result acknowledges queuing only. No project edit."

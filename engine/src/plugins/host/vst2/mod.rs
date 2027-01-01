@@ -271,7 +271,11 @@ impl Instance {
         if device.format != PluginFormat::Vst2 || stage >= shared::STAGES || rate == 0 {
             return Err("Invalid VST2 setup".into());
         }
+        let init = velto_protocol::editor_timeline::span(
+            velto_protocol::editor_timeline::Stage::VendorInit,
+        );
         let plugin = Component::open(path, rate, device.buses.clone(), offline, verify)?;
+        init.finish(true);
         if !plugin.id().eq_ignore_ascii_case(&device.class_id) {
             return Err("VST2 uniqueID differs from the approved class".into());
         }
@@ -313,7 +317,11 @@ impl Instance {
         let handle = instance.plugin.handle;
         let raw = handle.raw;
         if let Some(snapshot) = state {
+            let restore = velto_protocol::editor_timeline::span(
+                velto_protocol::editor_timeline::Stage::PresetRestore,
+            );
             instance.restore(snapshot)?;
+            restore.finish(true);
         }
         let host = &instance.plugin.host;
         for (output, channels) in [(false, io.inputs), (true, io.outputs)] {

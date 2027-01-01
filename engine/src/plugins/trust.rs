@@ -5,6 +5,8 @@ mod dialog;
 mod store;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::check_abandoned_remember;
 
 use super::PluginFormat;
 use crate::i18n::Lang;
@@ -140,13 +142,11 @@ impl Permit {
         Self(None)
     }
 
-    /// Consume after the session rechecks ownership and the complete target.
-    /// Hold the returned lease until the native request has been submitted.
-    pub(crate) fn commit(self) -> Result<Option<Lease>, String> {
-        let Some(pending) = self.0 else {
+    fn checked(&self) -> Result<Option<store::Locked<'_>>, String> {
+        let Some(pending) = &self.0 else {
             return Ok(None);
         };
-        let mut locked = pending.store.lock()?;
+        let locked = pending.store.lock()?;
         if pending.version != locked.version {
             return Err("Local plug-in trust changed. Request approval again.".into());
         }
@@ -154,15 +154,39 @@ impl Permit {
             crate::media::access::check_published(&pin.file, &pin.binary)
                 .map_err(|_| "The verified plug-in file changed. Request approval again.")?;
         }
+        Ok(Some(locked))
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        self.checked().map(drop)
+    }
+
+    /// Hold the verified pins and revocation lock across a cancellable
+    /// submission. Only the session may publish a completed decision.
+    pub(crate) fn submit<T>(
+        self,
+        start: impl FnOnce() -> Result<T, String>,
+    ) -> Result<(T, Self), String> {
+        let guard = self.checked()?;
+        let result = start()?;
+        drop(guard);
+        Ok((result, self))
+    }
+
+    pub(crate) fn commit(self) -> Result<Option<Lease>, String> {
+        let Some(mut locked) = self.checked()? else {
+            return Ok(None);
+        };
+        let pending = self.0.as_ref().unwrap();
         if !pending.additions.is_empty() {
-            for identity in pending.additions {
-                locked.replace(identity);
+            for identity in &pending.additions {
+                locked.replace(identity.clone());
             }
             locked.save()?;
         }
         Ok(Some(Lease {
             _lock: locked.lease,
-            _pins: pending.pins,
+            _pins: self.0.unwrap().pins,
         }))
     }
 }

@@ -186,9 +186,13 @@ impl Instance {
             {
                 return Err("Invalid CLAP instance or mismatched descriptor".into());
             }
+            let init = velto_protocol::editor_timeline::span(
+                velto_protocol::editor_timeline::Stage::VendorInit,
+            );
             if !(plugin.init.ok_or("Missing CLAP init")?)(handle) {
                 return Err("CLAP plugin initialization failed".into());
             }
+            init.finish(true);
             if let Some(render) = instance.extension::<Render>(c"clap.render") {
                 if (offline && (render.realtime_only)(handle))
                     || !(render.set)(handle, i32::from(offline))
@@ -199,7 +203,11 @@ impl Instance {
                 return Err("Offline CLAP processing requires explicit clap.render support".into());
             }
             if let Some(snapshot) = state {
+                let restore = velto_protocol::editor_timeline::span(
+                    velto_protocol::editor_timeline::Stage::PresetRestore,
+                );
                 instance.restore(snapshot)?;
+                restore.finish(true);
             }
             instance.check_ports(buses)?;
             if !offline {

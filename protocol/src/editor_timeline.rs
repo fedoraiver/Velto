@@ -64,6 +64,7 @@ pub enum Stage {
     StreamBytes,
     TextureSubmit,
     UploadBytes,
+    SampleReadbackBytes,
     FirstFrame,
     InputQueued,
     LaterFrame,

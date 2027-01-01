@@ -63,6 +63,7 @@ enum PlacementState {
 }
 
 struct Job {
+    traced_start: bool,
     trace: Trace,
     file: String,
     project: String,
@@ -71,7 +72,7 @@ struct Job {
     window: Option<Window>,
     external: bool,
     generation: Option<u64>,
-    embed_ticket: Option<u64>,
+    open_ticket: Option<u64>,
     check_catalog: bool,
     step: Step,
     ticket: Option<u64>,
@@ -100,7 +101,8 @@ struct Cancel {
     project: String,
     instance: String,
     generation: u64,
-    embed_ticket: u64,
+    open_ticket: u64,
+    external: bool,
 }
 
 #[derive(Debug)]
@@ -219,7 +221,7 @@ impl Studio {
             if let Err(error) = remote.plugin_status(request, Some(ticket)) {
                 launches.fail_front(&error);
                 self.fail(error);
-            } else if let Some(job) = launches.jobs.front() {
+            } else if let Some(job) = launches.jobs.front_mut() {
                 job.queued(ticket);
             }
         } else if let Some(ticket) = launches.monitor_request(doc, now)
@@ -613,6 +615,7 @@ impl Launches {
             if job.window.is_none() {
                 job.window = window;
                 job.external = external;
+                job.traced_start = false;
                 job.trace = trace;
                 job.trace.mark(Stage::JobQueued);
             } else {
@@ -623,6 +626,7 @@ impl Launches {
         let now = Instant::now();
         trace.mark(Stage::JobQueued);
         self.jobs.push_back(Job {
+            traced_start: false,
             trace,
             file: doc.file.clone(),
             project: project.id.clone(),
@@ -631,7 +635,7 @@ impl Launches {
             window,
             external,
             generation: None,
-            embed_ticket: None,
+            open_ticket: None,
             check_catalog: revision == doc.revision,
             step: Step::Inspect,
             ticket: None,
@@ -657,8 +661,8 @@ impl Launches {
         self.serial += 1;
         job.deadline.get_or_insert(now + TIMEOUT);
         job.ticket = Some(self.serial);
-        if matches!(job.step, Step::Show { .. }) && !job.external {
-            job.embed_ticket = Some(self.serial);
+        if matches!(job.step, Step::Show { .. }) {
+            job.open_ticket = Some(self.serial);
         }
         let request = job.request();
         if matches!(job.step, Step::Start | Step::Show { .. }) {
@@ -708,7 +712,8 @@ impl Launches {
         if let Ok(Progress::Next(step)) = progress {
             let job = self.jobs.front_mut().unwrap();
             job.ticket = None;
-            if matches!(job.step, Step::Start)
+            if job.traced_start
+                && matches!(job.step, Step::Start)
                 && matches!(step, Step::Waiting { started: true } | Step::Show { .. })
             {
                 job.trace.mark(Stage::StartAccepted);
@@ -792,8 +797,12 @@ impl Job {
             Step::Show { generation } => {
                 let mut command = json!({"op":op,"action":"open",
                 "instance":id,"revision":self.revision,"generation":generation});
-                if let Some(ticket) = self.embed_ticket {
-                    command["embed_ticket"] = json!(ticket);
+                if let Some(ticket) = self.open_ticket {
+                    command[if self.external {
+                        "external_ticket"
+                    } else {
+                        "embed_ticket"
+                    }] = json!(ticket);
                 }
                 command
             }
@@ -963,7 +972,7 @@ impl Job {
             {
                 return Ok(Done);
             }
-            if self.embed_ticket.is_some() {
+            if self.open_ticket.is_some() {
                 // A second placement changed the revision during this open.
                 // Refresh the host cache and resume observing our original ticket.
                 return Ok(Next(Step::Opening { generation }));

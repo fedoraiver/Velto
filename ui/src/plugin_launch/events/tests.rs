@@ -218,3 +218,45 @@ fn editor_events_do_not_extend_deadlines_or_revive_cancelled_or_disconnected_job
         }
     }
 }
+
+#[test]
+fn editor_timeline_attaching_to_a_background_start_does_not_claim_it() {
+    let (mut q, doc, _, _) = launch(Step::Start);
+    let plugin = device(&doc, "fx").unwrap().clone();
+    let job = &mut q.jobs[0];
+    job.window = None;
+    job.step = Step::Start;
+    job.ticket = Some(71);
+    job.queued(71);
+    assert!(job.traced_start);
+    q.manual(&doc, plugin, false);
+    assert_eq!(q.jobs.len(), 1);
+    assert_eq!(q.jobs[0].ticket, Some(71));
+    assert!(!q.jobs[0].traced_start);
+}
+
+#[test]
+fn editor_events_external_ticket_cannot_cancel_an_embedded_open() {
+    let now = Instant::now();
+    let cmd = json!({"op":"control_plugin_editor","instance":"fx","action":"open",
+        "revision":42,"generation":9,"external_ticket":17});
+    let reply = json!({"ok":true,"result":{"revision":42,"generation":9,
+        "instance":"fx","pending":true,"editor_watch":11}});
+    let mut watch = Watch::request(&cmd, now)
+        .unwrap()
+        .acknowledge(&reply)
+        .unwrap();
+    let mut close = cmd.clone();
+    close["action"] = json!("close");
+    assert!(watch.cancelled_by(&close));
+    close["external_ticket"] = Value::Null;
+    close["embed_ticket"] = json!(17);
+    assert!(!watch.cancelled_by(&close));
+    let mut event = json!({"watch":11,"revision":42,"instance":"fx","project_id":"project",
+        "generation":9,"embed_ticket":17,"phases":["window_created"]});
+    assert!(!watch.accept(&event, Some(42), now));
+    event["embed_ticket"] = Value::Null;
+    event["external_ticket"] = json!(17);
+    assert!(watch.accept(&event, Some(42), now));
+    assert!(!watch.current(Some(42), now));
+}

@@ -23,7 +23,7 @@ from silent_measurements import read_log
 DESKTOP = set("""
     add_intent open_intent retry placement_queued job_queued inspect_queued
     start_queued start_accepted status_queued show_queued host_ready saved_host_ready
-    editor_ready handoff failed cancelled stream_bytes upload_bytes texture_submit first_frame
+    editor_ready handoff failed cancelled stream_bytes upload_bytes sample_readback_bytes texture_submit first_frame
     input_queued later_frame
 """.split())
 ENGINE = {"host_create", "mapping_bytes", "process_spawn", "state_load", "state_bytes"}
@@ -131,7 +131,7 @@ def desktop_times(events, measured, proxy, resources):
     resources["requests"] = sum(n for key, n in counts.items()
                                 if key.endswith("_queued") and key not in {"input_queued", "job_queued"})
     resources["streams"] = counts["stream_bytes"]
-    for key in ("stream_bytes", "upload_bytes"):
+    for key in ("stream_bytes", "upload_bytes", "sample_readback_bytes"):
         if counts[key]:
             resources[key] = sum(e["value"] for e in events if e["stage"] == key)
     return first
@@ -165,12 +165,15 @@ def attempt(events, startup, grants, openings, handed_off, used):
                     continue
             if not event["ok"]:
                 continue
-            if stage in SPANS:
+            if stage == "process_spawn":
+                # A timed-out speculative process and its cold replacement
+                # are two real creations, not a single latency observation.
+                resources["processes_spawned"] = resources.get("processes_spawned", 0) + 1
+                measured[stage] = measured.get(stage, 0) + event["duration_ns"]
+            elif stage in SPANS:
                 measured[stage] = event["duration_ns"]
             else:
                 resources[stage] = event["value"]
-        if "process_spawn" in measured:
-            resources["processes_spawned"] = 1
         if "binary_verify" in measured:
             resources["verified_binaries"] = 1
         if "create_instance" in measured or "create_with_state" in measured:
@@ -241,12 +244,12 @@ def capture(files, failures):
     if not desktop:
         raise ValueError("Missing desktop intent file")
     for group in startup.values():
-        seen = set()
+        seen = Counter()
         for event in group:
             key = event["slot"], event["stage"]
-            if key in seen:
+            seen[key] += 1
+            if seen[key] > (2 if event["stage"] == "process_spawn" else 1):
                 raise ValueError("Repeated startup observation")
-            seen.add(key)
     handed_off, used, tickets = {}, set(), set()
     attempts = []
     for events in sorted(desktop.values(), key=lambda rows: rows[0]["at_ns"]):
@@ -336,7 +339,9 @@ def collect(directories, logs, build, conditions):
                        "interactive texture pass. Input means a successfully enqueued action. "
                        "A later changed frame could be unrelated. Input delay includes human time.",
             "resources": "Stream bytes count requested BGRA payload. Upload bytes and submit time "
-                         "cover the first texture update, including conversion and CPU enqueue. "
+                         "cover the first texture update. Shared GPU copies use zero CPU mailbox "
+                         "bytes and a separate four-byte validation readback. Process creation "
+                         "sums successful speculative and cold spawns for one generation. "
                          "Mapping bytes cover the entire host group.",
             "coverage": "Partial attempts retain completed observations. Failed spans are excluded "
                         "from quantiles. Missing values are never imputed. p95 uses nearest rank.",

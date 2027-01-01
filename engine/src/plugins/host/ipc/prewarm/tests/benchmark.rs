@@ -111,23 +111,31 @@ fn prewarm_wait_and_idle_resources() {
                 let (pending, pid) = measure_idle();
                 (Some(pending), Some(pid))
             }
-            "immediate" => (Some(Pending::begin().unwrap()), None),
+            "immediate" => (Some(Pending::begin(17).unwrap()), None),
             _ => (None, None),
         };
         let start = Instant::now();
-        let mut worker =
-            Worker::launch_live(17, 48000, &chain.devices, store, vec![], pending, || {
+        let mut worker = Worker::launch_live(
+            17,
+            48000,
+            &chain.devices,
+            store,
+            vec![],
+            pending,
+            || {
                 checks.push(Instant::now());
                 Ok(())
-            })
-            .unwrap();
+            },
+            crate::plugins::trust::Permit::once(),
+        )
+        .unwrap();
         let sent = Instant::now();
         assert!(worker.wait().unwrap());
         let ready = Instant::now();
         if let Some(pid) = pid {
             assert_eq!(pid, worker.child.id());
         }
-        let fallback = checks.get(2).map(|at| *at - checks[1]);
+        let fallback = (checks.len() == 4).then(|| checks[2] - checks[1]);
         eprintln!(
             "silent mode={mode} preparation={:?} acquire_wait={:?} cold_fallback={fallback:?} dispatch={:?} first_reply={:?}",
             start - request,

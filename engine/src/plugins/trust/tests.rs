@@ -302,3 +302,37 @@ fn plugin_trust_corrupt_copied_and_unverified_records_never_silence_a_prompt() {
     .unwrap();
     assert!(list(&settings).is_err());
 }
+
+pub(crate) fn check_abandoned_remember(abandon: impl FnOnce(Permit, &Path)) {
+    let (_dir, settings, identity) = fixture();
+    let ask = || {
+        request(&settings, std::slice::from_ref(&identity), |_, status| {
+            assert!(matches!(status, Status::New));
+            Choice::Remember
+        })
+        .unwrap()
+    };
+    abandon(ask(), &settings);
+    assert_eq!(list(&settings).unwrap()["entries"], serde_json::json!([]));
+    let mut prompted = false;
+    assert!(
+        request(&settings, &[identity], |_, _| {
+            prompted = true;
+            Choice::Deny
+        })
+        .is_none()
+    );
+    assert!(prompted);
+}
+
+#[test]
+fn plugin_trust_cancelled_ara_submission_or_late_result_never_persists() {
+    check_abandoned_remember(|permit, _| {
+        assert!(
+            permit
+                .submit(|| Err::<(), _>("ARA launch cancelled.".into()))
+                .is_err()
+        );
+    });
+    check_abandoned_remember(|permit, _| drop(permit.submit(|| Ok(())).unwrap()));
+}

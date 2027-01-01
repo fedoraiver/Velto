@@ -159,6 +159,36 @@ impl Harness {
 }
 
 #[test]
+fn editor_timeline_only_consumes_the_visible_focused_pass_without_a_drag() {
+    let mut h = Harness::new();
+    let p = pos2(40., 35.);
+    let mut s = surface();
+    // A disabled trace still consumes painted at the final readiness check.
+    h.client.timeline.painted = true;
+    h.pass(&mut s, p, vec![], false);
+    assert!(h.client.timeline.painted);
+    s.occlusions
+        .push(Occlusion {
+            left: 35,
+            top: 30,
+            right: 50,
+            bottom: 42,
+        })
+        .unwrap();
+    h.pass(&mut s, p, vec![], true);
+    assert!(h.client.timeline.painted);
+    s.occlusions = Occlusions::EMPTY;
+    h.pass(&mut s, pos2(120., 26.), vec![], true);
+    assert!(h.client.timeline.painted);
+    egui::DragAndDrop::set_payload(&h.ctx, 7u32);
+    h.pass(&mut s, p, vec![], true);
+    assert!(h.client.timeline.painted);
+    egui::DragAndDrop::clear_payload(&h.ctx);
+    h.pass(&mut s, p, vec![], true);
+    assert!(!h.client.timeline.painted);
+}
+
+#[test]
 fn texture_input_follows_drag_outside_and_drops_late_presses_under_panels() {
     let mut h = Harness::new();
     let mut s = surface();
@@ -549,6 +579,17 @@ fn texture_private_placement_binds_the_same_widget_that_displays_the_response_to
                     assert!(w.publish(&[5, 6, 7, 255].repeat(200 * 100), 800));
                 }
             });
+        }
+        if tick == 1 {
+            assert!(
+                view.texture.timeline.painted,
+                "first upload cannot certify input"
+            );
+        } else if tick == 3 {
+            assert!(
+                !view.texture.timeline.painted,
+                "the click reached the final pass"
+            );
         }
         if let Some(tex) = &view.texture.image {
             assert_eq!(*image.get_or_insert(tex.id()), tex.id());

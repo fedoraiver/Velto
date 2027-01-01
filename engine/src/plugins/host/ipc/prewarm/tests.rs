@@ -7,6 +7,77 @@ use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::WaitForSi
 
 mod benchmark;
 
+#[test]
+fn prewarm_checkout_rechecks_every_transition_without_starting_a_process() {
+    use std::cell::Cell;
+    for reject in 1..=4 {
+        let mut checks = 0;
+        let claimed = Cell::new(false);
+        let created = Cell::new(false);
+        let result = checkout(
+            Some(|| {
+                assert!(!claimed.replace(true));
+                Some("expired")
+            }),
+            || {
+                checks += 1;
+                if checks == reject {
+                    Err("Grant changed".into())
+                } else {
+                    Ok(())
+                }
+            },
+            |_| false,
+            || {
+                assert!(!created.replace(true));
+                Ok("cold")
+            },
+        );
+        assert_eq!(claimed.get(), reject > 1);
+        assert_eq!(created.get(), reject > 2);
+        assert_eq!(checks, reject.min(3));
+        assert_eq!(
+            result,
+            if reject < 4 {
+                Err("Grant changed".into())
+            } else {
+                Ok("cold")
+            }
+        );
+    }
+}
+
+#[test]
+fn prewarm_checkout_accepts_one_current_request_and_never_retries_a_denial() {
+    use std::cell::Cell;
+    for changed in [true, false] {
+        let grant = Cell::new(7);
+        let result = checkout(
+            Some(|| {
+                if changed {
+                    grant.set(8);
+                }
+                Some(17)
+            }),
+            || {
+                (grant.get() == 7)
+                    .then_some(())
+                    .ok_or_else(|| "Stale request".into())
+            },
+            |_| true,
+            || panic!("Neither a hit nor a refusal may be retried"),
+        );
+        assert_eq!(
+            result,
+            if changed {
+                Err("Stale request".into())
+            } else {
+                Ok(17)
+            }
+        );
+    }
+}
+
 const LIMIT: Duration = Duration::from_secs(10);
 
 // Wait outside the operation under test. Do not consume its readiness signal.
@@ -56,6 +127,7 @@ fn launch(
         vec![],
         warm,
         revalidate,
+        crate::plugins::trust::Permit::once(),
     )
 }
 
@@ -76,7 +148,7 @@ fn dropping_an_approval_retires_the_process_and_next_request_gets_a_fresh_scope(
         Ok(())
     })
     .unwrap();
-    assert_eq!(checks, 2);
+    assert_eq!(checks, 3);
     assert_eq!(warm.child.id(), pid);
     assert!(warm.wait().unwrap());
     assert_eq!(warm.token.generation, 17);
@@ -162,7 +234,7 @@ fn exit_and_lost_pipe_fall_back_only_before_start() {
             Ok(())
         })
         .unwrap();
-        assert_eq!(checks, 3, "The new cold process needs its own check");
+        assert_eq!(checks, 4, "The new cold process needs its own check");
         reaped(process, &GATE);
         assert!(worker.wait().unwrap());
     }

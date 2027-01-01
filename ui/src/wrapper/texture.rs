@@ -35,6 +35,7 @@ struct Live {
     restart_cpu: bool,
     bytes: Vec<u8>,
     sequence: u64,
+    publication: u64,
     presented: bool,
     input: Gesture,
 }
@@ -74,6 +75,7 @@ impl Live {
             restart_cpu: false,
             bytes: vec![],
             sequence: 0,
+            publication: 0,
             presented: false,
             input: Gesture::default(),
         })
@@ -99,7 +101,7 @@ impl Live {
         native: &mut Option<gpu::Image>,
     ) {
         if let Some(reader) = &mut self.reader {
-            match reader.update(ctx, &self.channel, native) {
+            match reader.update(ctx, &self.channel, native, timing) {
                 gpu::Update::Cpu => self.reader = None,
                 gpu::Update::Idle => return,
                 gpu::Update::Shown => {
@@ -108,6 +110,7 @@ impl Live {
                         ctx.request_repaint();
                     }
                     self.gpu_frame = true;
+                    self.publication += 1;
                     return;
                 }
                 gpu::Update::Restart => {
@@ -143,6 +146,7 @@ impl Live {
             *native = None;
             self.gpu_frame = false;
             self.sequence = update.sequence;
+            self.publication += 1;
             if let Some(submit) = submit {
                 submit.finish(true);
             }
@@ -214,7 +218,12 @@ impl Client {
             .as_mut()
             .filter(|live| live.channel.size() == size);
         if let Some(live) = live.as_deref_mut() {
-            live.update(ui.ctx(), &mut self.image, &mut self.timeline, &mut self.native);
+            live.update(
+                ui.ctx(),
+                &mut self.image,
+                &mut self.timeline,
+                &mut self.native,
+            );
             self.timeline.painted = response.is_some() && live.has_frame();
         }
         ui.ctx().request_repaint_after(Duration::from_millis(16));
@@ -327,7 +336,8 @@ impl Client {
 
     pub(super) fn prepare(&mut self, surface: Option<&EditorSurface>, active: bool) {
         let Some(surface) = surface.filter(|_| active) else {
-            let pending = (active && self.live.is_none()).then(|| std::mem::take(&mut self.timeline));
+            let pending =
+                (active && self.live.is_none()).then(|| std::mem::take(&mut self.timeline));
             self.reset_input();
             if let Some(pending) = pending {
                 self.timeline = pending;
@@ -344,7 +354,9 @@ impl Client {
                 self.native = None;
             }
         } else if self.live.as_ref().is_none_or(|live| {
-            live.restart_cpu || self.requested != Some(live.channel.size()) || live.scale != surface.scale
+            live.restart_cpu
+                || self.requested != Some(live.channel.size())
+                || live.scale != surface.scale
         }) {
             self.cpu_only |= self.live.as_ref().is_some_and(|live| live.restart_cpu);
             // A zoom can change the content before new metrics arrive.
@@ -381,7 +393,9 @@ impl Client {
         if self.live.is_none() {
             self.live = Live::create(size, surface.scale);
             self.timeline.stream(self.live.is_some(), size);
-            if !self.cpu_only && let Some(live) = &mut self.live {
+            if !self.cpu_only
+                && let Some(live) = &mut self.live
+            {
                 live.reader = gpu::Reader::offer(ctx, live.key.nonce, &live.channel);
             }
         }
@@ -427,7 +441,11 @@ impl Client {
                 })
         };
         let hovered = pass.hover && pass.pointer.is_some_and(inside);
-        if hovered { self.timeline.frame(live.sequence); }
+        // Only a final pass over the actual, unoccluded client can
+        // establish readiness. The first upload never collects a Pass.
+        if hovered {
+            self.timeline.frame(live.publication);
+        }
         let input = &mut live.input;
         let mut accepted = false;
         let mut send = |kind: u8, code: u16, mods: Modifiers, pos: Pos2| {
@@ -553,7 +571,7 @@ impl Client {
             live.cancel();
         } else if accepted {
             // Ignore pending pixels published before the batch was accepted.
-            self.timeline.accept(live.channel.sequence());
+            self.timeline.accept(live.publication);
         }
         true
     }

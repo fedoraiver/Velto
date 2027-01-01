@@ -89,6 +89,17 @@ pub(super) enum Update {
     Restart,
 }
 
+// Retirement can discard the only Ready frame of a static editor.
+// With no CPU publication, request a fresh CPU-only placement. Never
+// reclaim an in-flight read or carry the old gesture to that placement.
+fn retired(channel: &Mailbox) -> Update {
+    if channel.sequence() == 0 {
+        Update::Restart
+    } else {
+        Update::Cpu
+    }
+}
+
 impl Reader {
     pub fn offer(ctx: &Context, nonce: [u8; 16], channel: &Mailbox) -> Option<Self> {
         ctx.with_plugin(|bridge: &mut Bridge| {
@@ -105,9 +116,10 @@ impl Reader {
         ctx: &Context,
         channel: &Arc<Mailbox>,
         image: &mut Option<Image>,
+        timing: &mut super::timeline::Observation,
     ) -> Update {
         if channel.texture_slot() == Slot::Cpu {
-            return Update::Cpu;
+            return retired(channel);
         }
         let result = ctx.with_plugin(|bridge: &mut Bridge| {
             // SAFETY: the bridge holds a reference to the actual DX12 device.
@@ -120,8 +132,12 @@ impl Reader {
             // A ready frame proves the worker has its own COM reference.
             self.handle = None;
             let device = bridge.render.device.clone();
+            let submit = timing.submission(0);
             if !checked(&device, || bridge.copy(self, channel, image)) {
                 return Update::Restart;
+            }
+            if let Some(submit) = submit {
+                submit.finish(true);
             }
             let owner = Arc::downgrade(channel);
             let lease = self.lease.clone();
@@ -266,5 +282,26 @@ mod tests {
         assert_eq!(blend.alpha.src_factor, wgpu::BlendFactor::Zero);
         assert_eq!(blend.alpha.dst_factor, wgpu::BlendFactor::One);
         assert_eq!(blend.alpha.operation, wgpu::BlendOperation::Add);
+    }
+}
+
+#[test]
+fn shared_texture_unread_first_frame_after_pause_requires_a_fresh_cpu_stream() {
+    for reading in [false, true] {
+        let (nonce, desktop) = Mailbox::create([2, 2]).unwrap();
+        let worker = Mailbox::connect(nonce, [2, 2], std::process::id()).unwrap();
+        assert!(desktop.offer_texture(1));
+        assert!(worker.accept_texture(1));
+        assert!(worker.publish_texture());
+        if reading {
+            assert!(desktop.begin_texture_read());
+        }
+        worker.retire_texture();
+        worker.cancel();
+        assert!(!worker.reclaim_texture());
+        assert!(!desktop.finish_texture_read());
+        assert!(matches!(retired(&desktop), Update::Restart));
+        assert!(worker.publish(&[19; 16], 8));
+        assert!(matches!(retired(&desktop), Update::Cpu));
     }
 }

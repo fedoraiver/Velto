@@ -101,6 +101,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/resources.zh-CN.json"),
             include_str!("../../assets/locales/midi-ports.zh-CN.json"),
             include_str!("../../assets/locales/plugins.zh-CN.json"),
+            include_str!("../../assets/locales/plugin-trust.zh-CN.json"),
             include_str!("../../assets/locales/ruler-band.zh-CN.json"),
             include_str!("../../assets/locales/sparse-routing.zh-CN.json"),
             include_str!("../../assets/locales/last-automation.zh-CN.json"),
@@ -198,6 +199,8 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             #[cfg(windows)]
             icon::install_taskbar_icon(cc);
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            wrapper::texture::install_gpu(cc);
             let window_frame = window_frame::install(cc);
             let mut studio = Studio {
                 window_frame,
@@ -213,7 +216,7 @@ fn main() -> eframe::Result {
             Ok(Box::new(Application {
                 studio,
                 editor_bindings: private.then(plugins::editor_keys::DesktopPipe::connect),
-                remote: Remote::start_with_desktop(port, private),
+                remote: Remote::start_with_desktop(port, private, Some(cc.egui_ctx.clone())),
                 last_save: Instant::now(),
             }))
         }),
@@ -269,7 +272,16 @@ impl eframe::App for Application {
                 let collection = workbench::Collection::handles(&cmd).then(|| cmd.clone());
                 let operation = cmd["op"].as_str().unwrap_or_default().to_owned();
                 let saving_paths = cmd["op"] == "set_plugin_paths";
-                if let Err(e) = s.send_ui_command(&self.remote, cmd, display) {
+                if matches!(
+                    operation.as_str(),
+                    "list_plugin_trust" | "revoke_plugin_trust"
+                ) {
+                    // Keep the private reply out of the command palette and history.
+                    if let Err(e) = self.remote.plugin_status(cmd, None) {
+                        s.settings.plugin_trust.receive(&operation, &Value::Null);
+                        s.fail(e);
+                    }
+                } else if let Err(e) = s.send_ui_command(&self.remote, cmd, display) {
                     if let Some(ticket) = display {
                         s.last_automation.rejected(ticket);
                         preview::reply(ui.ctx(), ticket, &Value::Null);
@@ -510,6 +522,7 @@ impl Studio {
                         }
                     }
                 }
+                Event::PluginEditorEvents(events) => self.plugin_editor_events(&events),
                 Event::Automation(meta) => self.automation(ctx, meta),
                 Event::EditorHistory(reply) => {
                     self.history_response("editor_history", &reply, None);
@@ -519,6 +532,7 @@ impl Studio {
                 Event::MidiRead(at, reply) => self.controller.receive(at, reply),
                 Event::DraftClose(ticket, reply) => self.draft_close.reply(ticket, reply),
                 Event::Offline(msg) => {
+                    self.settings.plugin_trust = Default::default();
                     self.detached.floating = Default::default();
                     self.recovery = Default::default();
                     self.draft_close.disconnect(&self.collection.package);
@@ -627,6 +641,11 @@ impl Studio {
                 Event::Resources(ticket, reply) => self.resources.receive(ticket, reply),
                 Event::PluginParameters(ticket, reply) => {
                     self.settings.plugins.parameters.receive(ticket, reply)
+                }
+                Event::PluginStatus(None, op, reply)
+                    if matches!(op.as_str(), "list_plugin_trust" | "revoke_plugin_trust") =>
+                {
+                    self.settings.plugin_trust.receive(&op, &reply);
                 }
                 Event::PluginStatus(None, op, reply) => self.settings.plugins.receive(&op, &reply),
                 Event::PluginStatus(Some(ticket), op, reply) if plugins::is_scan_ticket(ticket) => {

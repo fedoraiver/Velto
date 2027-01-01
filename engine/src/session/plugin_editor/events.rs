@@ -17,6 +17,8 @@ pub(super) struct Events {
 
 struct Watch {
     connection: u64,
+    project_id: String,
+    epoch: u64,
     revision: u64,
     instance: String,
     generation: Option<u64>,
@@ -40,7 +42,7 @@ impl Watch {
         }
         self.ticket.is_none_or(|ticket| {
             editors.launches.iter().any(|launch| {
-                launch.embedded
+                launch.desktop
                     && !launch.cancelled
                     && launch.ticket == ticket
                     && launch.instance == self.instance
@@ -57,7 +59,7 @@ impl Watch {
         };
     }
 
-    fn take(&mut self, serial: u64, project: &str) -> Option<Value> {
+    fn take(&mut self, serial: u64) -> Option<Value> {
         let (generation, phases): (_, &[&str]) = match self.pending.take()? {
             Change::Host(generation) => (generation, &["host_ready"]),
             Change::Window => {
@@ -67,11 +69,15 @@ impl Watch {
             Change::Measured if self.sent_window => (self.generation?, &["client_measured"]),
             Change::Measured => (self.generation?, &["window_created", "client_measured"]),
         };
-        Some(json!({
-            "watch": serial, "project_id": project, "revision": self.revision,
+        let mut event = json!({
+            "watch": serial, "project_id": self.project_id, "revision": self.revision,
             "instance": self.instance, "generation": generation,
-            "embed_ticket": self.ticket.map(|t| t.id), "phases": phases
-        }))
+            "embed_ticket": self.ticket.filter(|t| !t.external).map(|t| t.id), "phases": phases
+        });
+        if let Some(ticket) = self.ticket.filter(|t| t.external) {
+            event["external_ticket"] = json!(ticket.id);
+        }
+        Some(event)
     }
 }
 
@@ -105,10 +111,15 @@ impl Session {
         if !self.trusted_desktop() || self.desktop_connection != Some(connection) {
             return;
         }
+        let (Some(project), Some(epoch)) = (&self.doc.project, self.draft_epoch()) else {
+            return;
+        };
         let events = &mut self.editors.events;
         events.serial += 1;
         events.current = Some(Watch {
             connection,
+            project_id: project.id.clone(),
+            epoch,
             revision: self.doc.revision,
             instance: instance.to_owned(),
             generation,
@@ -135,6 +146,16 @@ impl Session {
 
     fn watch_current(&self, watch: &Watch) -> bool {
         self.doc.error.is_none()
+            && self
+                .doc
+                .project
+                .as_ref()
+                .is_some_and(|p| p.id == watch.project_id)
+            && self.draft_epoch() == Some(watch.epoch)
+            && (self.managed.is_none()
+                || self
+                    .check_participant(watch.connection, &crate::api::Command::ListPluginEditors {})
+                    .is_ok())
             && watch.current(
                 &self.editors,
                 self.desktop_connection,
@@ -186,10 +207,9 @@ impl Session {
         if watch.connection != connection || !self.watch_current(&watch) {
             return None;
         }
-        let project = self.doc.project.as_ref()?;
         let more = watch.pending.is_none()
-            || (watch.pending == Some(Change::Window) && watch.ticket.is_some());
-        let event = watch.take(self.editors.events.serial, &project.id);
+            || (watch.pending == Some(Change::Window) && watch.ticket.is_some_and(|t| !t.external));
+        let event = watch.take(self.editors.events.serial);
         if more {
             self.editors.events.current = Some(watch);
         }

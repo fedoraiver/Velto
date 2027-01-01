@@ -17,6 +17,8 @@ mod bindings;
 mod events;
 #[path = "plugin_editor/reconnect.rs"]
 mod reconnect;
+#[path = "plugin_editor/trust.rs"]
+mod trust;
 pub(super) use reconnect::EditorOrigin;
 use reconnect::Reopen;
 
@@ -117,8 +119,14 @@ impl Opening {
     }
 }
 
+pub(super) enum OpenTicket {
+    Embedded(u64),
+    External(u64),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Ticket {
+    external: bool,
     connection: u64,
     id: u64,
 }
@@ -127,13 +135,18 @@ impl Ticket {
     fn parse(
         action: PluginEditorAction,
         connection: Option<u64>,
-        id: Option<u64>,
+        request: Option<OpenTicket>,
     ) -> Outcome<Option<Self>> {
-        let Some(id) = id else { return Ok(None) };
+        let (id, external) = match request {
+            Some(OpenTicket::Embedded(id)) => (id, false),
+            Some(OpenTicket::External(id)) => (id, true),
+            None => return Ok(None),
+        };
         if id == 0 || !matches!(action, PluginEditorAction::Open | PluginEditorAction::Close) {
             return Err(denied());
         }
         Ok(Some(Self {
+            external,
             connection: connection.ok_or_else(denied)?,
             id,
         }))
@@ -147,6 +160,7 @@ struct Launch {
     generation: u64,
     ticket: Ticket,
     embedded: bool,
+    desktop: bool,
     cancelled: bool,
 }
 
@@ -208,7 +222,8 @@ impl Editors {
 
     fn poll_launches(&mut self, desktop: Option<u64>, hosts: &mut Hosts) {
         self.launches.retain_mut(|launch| {
-            let lost = launch.embedded && desktop != Some(launch.ticket.connection);
+            let lost =
+                launch.cancelled || (launch.desktop && desktop != Some(launch.ticket.connection));
             if let Some(p) = &mut self.pending
                 && p.action == PluginEditorAction::Open
                 && launch.matches(&p.target)
@@ -230,13 +245,18 @@ impl Editors {
             // wait on it or let a disconnected desktop strand a hidden view.
             launch.cancelled |= lost;
             if launch.cancelled && hosts.can_open_editor(id, generation) {
-                return hosts.editor(id, generation, "close").is_err();
+                return hosts.editor(id, generation, "destroy").is_err();
             }
             true
         });
     }
 
     fn expire_requests(&mut self, epoch: Option<u64>) {
+        if epoch.is_none() {
+            for launch in &mut self.launches {
+                launch.cancelled = true;
+            }
+        }
         // Cancel even while the dialog or the native constructor is busy.
         // The eventual reply must still be drained, never applied later.
         if let Some(p) = &mut self.pending {
@@ -337,17 +357,19 @@ impl Editors {
                         instance: identity.instance.clone(),
                         generation: identity.generation,
                         ticket,
-                        embedded: !matches!(requester, Requester::Local(_)),
+                        embedded: !ticket.external && !matches!(requester, Requester::Local(_)),
+                        desktop: !matches!(requester, Requester::Local(_)),
                         cancelled: false,
                     });
                 }
             }
             Close
                 if ticket.is_some_and(|ticket| {
-                    !self
-                        .launches
-                        .iter()
-                        .any(|l| l.matches(identity) && l.ticket == ticket)
+                    !self.launches.iter().any(|l| {
+                        l.matches(identity)
+                            && l.ticket == ticket
+                            && l.desktop == !matches!(requester, Requester::Local(_))
+                    })
                 }) =>
             {
                 return Ok(None);
@@ -356,7 +378,10 @@ impl Editors {
             EnableAutoSave => self.begin(identity.clone(), action, lang, requester)?,
             Close | DisableAutoSave => {
                 if let Some(p) = &mut self.pending
-                    && p.target == *identity
+                    && (p.target == *identity
+                        || (ticket.is_some()
+                            && p.target.instance == identity.instance
+                            && p.target.generation == identity.generation))
                     && (action == Close || p.action == EnableAutoSave)
                 {
                     p.cancelled = true;
@@ -371,7 +396,7 @@ impl Editors {
                     return Ok(None);
                 }
                 if action == Close && open {
-                    return Ok(Some("close"));
+                    return Ok(Some(if ticket.is_some() { "destroy" } else { "close" }));
                 }
             }
             Focus => return Ok(Some("focus")),
@@ -415,7 +440,7 @@ impl Session {
         self.check(revision)?;
         if self.editors.busy(instance, generation)
             || self.editors.launches.iter().any(|l| {
-                l.embedded
+                l.desktop
                     && l.instance == instance
                     && l.generation == generation
                     && l.ticket.connection != desktop.connection
@@ -480,7 +505,7 @@ impl Session {
         instance: &str,
         generation: u64,
         action: PluginEditorAction,
-        embed_ticket: Option<u64>,
+        request_ticket: Option<OpenTicket>,
         client: &str,
     ) -> Outcome<Value> {
         use PluginEditorAction::*;
@@ -489,7 +514,7 @@ impl Session {
             return Err(denied());
         }
         let trusted_desktop = client == "gui" && self.trusted_desktop();
-        let ticket = Ticket::parse(action, self.connection, embed_ticket)?;
+        let ticket = Ticket::parse(action, self.connection, request_ticket)?;
         let reconnect = trusted_desktop
             && action == Open
             && !self.editors.grants.allows(generation, self.draft_epoch());
@@ -528,7 +553,7 @@ impl Session {
         };
         if action == Open && !open && !reconnect {
             self.check_native_save(instance, generation)?;
-            if ticket.is_some()
+            if ticket.is_some_and(|t| !t.external)
                 && trusted_desktop
                 && (self.connection != self.desktop_connection || self.editor_desktop()?.is_none())
             {
@@ -550,7 +575,7 @@ impl Session {
             requester,
             ticket,
         )? {
-            if action == Close && self.hosts.auto_save_enabled(instance, generation) {
+            if command == "close" && self.hosts.auto_save_enabled(instance, generation) {
                 self.save_host_state(instance, generation, SaveMode::Close)?;
             }
             let deferred = action == Close
@@ -560,6 +585,9 @@ impl Session {
                 self.hosts
                     .editor(instance, generation, command)
                     .map_err(invalid)?;
+                if action == Close {
+                    self.editors.release(instance, generation);
+                }
             }
         }
         let mut result = json!({"revision":self.doc.revision,"instance":instance,"generation":generation,
@@ -629,7 +657,7 @@ impl Session {
             if cancelled && open {
                 if let Err(e) = self
                     .hosts
-                    .editor(&target.instance, target.generation, "close")
+                    .editor(&target.instance, target.generation, "destroy")
                 {
                     self.editors.failure = Some((target, e));
                 }
@@ -689,8 +717,28 @@ impl Session {
                     .map_err(invalid),
                 Grant::Open { .. } | Grant::Reopen(_) if !open => {
                     let _lease = permit.commit().map_err(invalid)?;
-                    self.hosts
-                        .begin_open_editor(&t.instance, t.generation, self.editors.deferred(&t))
+                    use velto_protocol::editor_timeline::{Stage, Trace};
+                    let trace = self
+                        .editors
+                        .launches
+                        .iter()
+                        .find(|l| l.matches(&t) && l.embedded && !l.cancelled)
+                        .filter(|_| !cfg!(test))
+                        .map(|l| Trace::engine(t.generation).request(l.ticket.id))
+                        .unwrap_or_default();
+                    trace.mark(if matches!(grant, Grant::Reopen(_)) {
+                        Stage::ReuseGrant
+                    } else {
+                        Stage::OpenGrant
+                    });
+                    trace
+                        .scope(|| {
+                            self.hosts.begin_open_editor(
+                                &t.instance,
+                                t.generation,
+                                self.editors.deferred(&t),
+                            )
+                        })
                         .map_err(invalid)
                 }
                 _ => Err(denied()),

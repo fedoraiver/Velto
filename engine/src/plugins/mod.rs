@@ -6,6 +6,7 @@ mod diagnostics;
 mod discovery;
 pub(crate) mod folders;
 pub(crate) mod host;
+pub(crate) mod trust;
 mod vst2_exports;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows;

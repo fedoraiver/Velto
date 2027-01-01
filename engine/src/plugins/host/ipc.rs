@@ -571,15 +571,27 @@ impl Worker {
         store: Store,
         initial: Vec<Option<Checkpoint>>,
         warm: Option<prewarm::Pending>,
-        revalidate: impl FnMut() -> Result<(), String>,
+        mut revalidate: impl FnMut() -> Result<(), String>,
+        permit: crate::plugins::trust::Permit,
     ) -> Result<Self, String> {
-        let trace = if cfg!(test) { Trace::default() } else { Trace::engine(generation) };
+        let trace = if cfg!(test) {
+            Trace::default()
+        } else {
+            Trace::engine(generation)
+        };
         let create = trace.span(Stage::HostCreate);
-        let (worker, bytes) = trace.scope(|| Self::spawn_checked(generation, devices, store, false, || {
-            prewarm::acquire(warm, revalidate)
-        }))?;
+        let (worker, bytes) = trace.scope(|| {
+            Self::spawn_checked(generation, devices, store, false, || {
+                prewarm::acquire(warm, || {
+                    revalidate()?;
+                    permit.validate()
+                })
+            })
+        })?;
         create.finish(true);
         trace.value(Stage::MappingBytes, u64::from(bytes));
+        revalidate()?;
+        let _lease = permit.commit()?;
         worker.start_rack(rate, bytes, initial)
     }
 
@@ -1141,7 +1153,10 @@ impl Worker {
             DEADLINE,
         )?;
         let accepted = self.wait()?;
-        if accepted && action == "close" && self.infos.get(index).is_some_and(|s| !s.editor_open) {
+        if accepted
+            && matches!(action, "close" | "destroy")
+            && self.infos.get(index).is_some_and(|s| !s.editor_open)
+        {
             self.auto_save[index] = AutoSave::default();
         }
         Ok(accepted)

@@ -108,6 +108,7 @@ pub(super) fn capabilities() -> Value {
             "auxiliary_address":"positive_u32","transport":"routed_buses_only","realtime_budget":"host_validated",
             "input":"track:insert[:bus]","output":"insert:bus","write":["project.write","plugins.write"]},
         "isolation":["chain","instance"],"editor_grant":false,"script_control":false},
+    "plugin_trust":{"supported":cfg!(all(windows,target_arch="x86_64")),"desktop_only":["list_plugin_trust","revoke_plugin_trust"],"grant":"native_confirmation","project_history":false},
     "plugin_editor":{"operation":"control_plugin_editor","formats":["vst3","clap","vst2"],
         "clients":["gui","cli"],"trusted_desktop":["open"],"requires":["instance","generation","editor_supported"],
         "actions":["open","focus","close","enable_auto_save","disable_auto_save"],

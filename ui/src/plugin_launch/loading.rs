@@ -13,13 +13,14 @@ impl Job {
     }
 
     pub(super) fn cancel(&self) -> Option<Cancel> {
-        let embed_ticket = self.embed_ticket?;
+        let open_ticket = self.open_ticket?;
         Some(Cancel {
             file: self.file.clone(),
             project: self.project.clone(),
             instance: self.device.instance_id.clone(),
             generation: self.generation?,
-            embed_ticket,
+            open_ticket,
+            external: self.external,
         })
     }
 
@@ -56,11 +57,16 @@ impl Launches {
             if cancel.file == doc.file
                 && doc.project.as_ref().is_some_and(|p| p.id == cancel.project)
             {
-                return Some(json!({
+                let mut command = json!({
                     "op":"control_plugin_editor", "action":"close", "instance":cancel.instance,
                     "revision":doc.revision, "generation":cancel.generation,
-                    "embed_ticket":cancel.embed_ticket
-                }));
+                });
+                command[if cancel.external {
+                    "external_ticket"
+                } else {
+                    "embed_ticket"
+                }] = json!(cancel.open_ticket);
+                return Some(command);
             }
             self.cancellations.pop_front();
         }
@@ -140,7 +146,7 @@ impl Launches {
         {
             job.trace.mark(Stage::Failed);
             self.cancellations.extend(job.cancel());
-            job.embed_ticket = None;
+            job.open_ticket = None;
             job.ticket = None;
             job.deadline = None;
             self.failed.push((job, error.to_owned()));
@@ -180,6 +186,7 @@ impl Launches {
         if let Some(index) = self.failed.iter().position(|(job, _)| owns(&job.window)) {
             let (mut job, _) = self.failed.remove(index);
             if action == Action::Retry && job.matches(doc) {
+                job.traced_start = false;
                 job.trace = timeline::retry(job.trace, Stage::OpenIntent);
                 job.trace.mark(Stage::JobQueued);
                 job.step = Step::Inspect;

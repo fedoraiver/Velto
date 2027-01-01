@@ -230,6 +230,7 @@ mod tests {
         };
         let requester = Requester::Reconnected(proof);
         let ticket = Some(Ticket {
+            external: false,
             connection: 5,
             id: 8,
         });

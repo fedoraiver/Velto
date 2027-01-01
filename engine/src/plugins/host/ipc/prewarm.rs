@@ -14,6 +14,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use velto_protocol::editor_timeline::{Stage, Trace};
 use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 
 static OCCUPIED: AtomicBool = AtomicBool::new(false);
@@ -33,11 +34,19 @@ fn spawn() -> io::Result<Child> {
         "--ignored",
         "--nocapture",
     ]);
-    cmd.creation_flags(0x08000000)
+    let trace = Trace::current();
+    if !trace.enabled() {
+        cmd.env_remove("VELTO_EDITOR_TIMELINE_DIR");
+    }
+    let span = trace.span(Stage::ProcessSpawn);
+    let child = cmd
+        .creation_flags(0x08000000)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn();
+    span.finish(child.is_ok());
+    child
 }
 
 struct Reservation {
@@ -121,8 +130,13 @@ pub(in super::super) struct Pending {
 }
 
 impl Pending {
-    pub(in super::super) fn begin() -> Option<Self> {
-        Self::start(&OCCUPIED, LIFETIME, spawn)
+    pub(in super::super) fn begin(generation: u64) -> Option<Self> {
+        let trace = if cfg!(test) {
+            Trace::default()
+        } else {
+            Trace::engine(generation)
+        };
+        Self::start(&OCCUPIED, LIFETIME, move || trace.scope(spawn))
     }
 
     fn start(
@@ -186,19 +200,33 @@ impl Pending {
 // Only infrastructure failures before Start may fall back to cold creation.
 pub(super) fn acquire(
     pending: Option<Pending>,
-    mut revalidate: impl FnMut() -> Result<(), String>,
+    revalidate: impl FnMut() -> Result<(), String>,
 ) -> Result<Empty, String> {
+    checkout(
+        pending.map(|p| move || p.take(HANDOFF)),
+        revalidate,
+        Empty::available,
+        Empty::cold,
+    )
+}
+
+fn checkout<T>(
+    claim: Option<impl FnOnce() -> Option<T>>,
+    mut revalidate: impl FnMut() -> Result<(), String>,
+    available: impl FnOnce(&mut T) -> bool,
+    cold: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     revalidate()?;
-    if let Some(pending) = pending {
-        let empty = pending.take(HANDOFF);
+    if let Some(claim) = claim {
+        let empty = claim();
         revalidate()?;
         if let Some(mut empty) = empty
-            && empty.available()
+            && available(&mut empty)
         {
             return Ok(empty);
         }
     }
-    let cold = Empty::cold()?;
+    let cold = cold()?;
     revalidate()?;
     Ok(cold)
 }

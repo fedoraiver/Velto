@@ -17,14 +17,14 @@ struct Record {
 }
 
 #[derive(Default)]
-pub(super) struct Editor {
+pub(crate) struct Editor {
     entries: Option<Vec<Record>>,
     pending: Option<&'static str>,
     failed: bool,
 }
 
 impl Editor {
-    pub(super) fn receive(&mut self, op: &str, reply: &Value) {
+    pub(crate) fn receive(&mut self, op: &str, reply: &Value) {
         if self.pending != Some(op) {
             return;
         }
@@ -37,7 +37,7 @@ impl Editor {
         self.failed = self.entries.is_none();
     }
 
-    pub(super) fn draw(&mut self, ui: &mut Ui, zh: bool) -> Option<Value> {
+    pub(crate) fn draw(&mut self, ui: &mut Ui, zh: bool) -> Option<Value> {
         let t = |s| tr(zh, s);
         ui.heading(t("Trusted local plug-ins"));
         ui.weak(t("Trust applies to local loading and editor access for this file version. Revoking it affects future requests and leaves running plug-ins open."));

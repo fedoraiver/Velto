@@ -4,6 +4,7 @@ pub mod curve_io;
 pub mod curves;
 pub mod devices;
 pub mod editor_surface;
+pub mod editor_timeline;
 pub mod history;
 pub mod key_map;
 pub mod keyboard;

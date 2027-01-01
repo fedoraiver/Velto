@@ -11,20 +11,40 @@ use std::{
     thread::{Builder, JoinHandle},
 };
 
-type Launched = (native::Worker, tempfile::TempDir);
+type Launched<W = native::Worker> = (W, tempfile::TempDir);
 type Prepared = (native::Prepared, tempfile::TempDir);
 
-pub(super) enum Stage {
+pub(super) enum Stage<W = native::Worker> {
     Permission(LocalDecision<Option<Permit>>),
     Prepare(JoinHandle<Result<Prepared, String>>, Permit),
-    Launch(JoinHandle<Result<Launched, String>>),
+    Launch(JoinHandle<Result<(Launched<W>, Permit), String>>),
     Handshake,
     View(LocalDecision<Option<(bool, Permit)>>),
     Ready(bool, Permit),
     Opening(bool),
 }
 
-impl Stage {
+impl<W> Stage<W> {
+    fn launch(
+        cancelled: Arc<AtomicBool>,
+        permit: Permit,
+        start: impl FnOnce(&AtomicBool) -> Result<Launched<W>, String> + Send + 'static,
+    ) -> Outcome<Self>
+    where
+        W: Send + 'static,
+    {
+        let handle = Builder::new()
+            .name("ara-launch".into())
+            .spawn(move || {
+                if cancelled.load(Ordering::Acquire) {
+                    return Err("ARA launch cancelled.".into());
+                }
+                permit.submit(|| start(&cancelled))
+            })
+            .map_err(super::super::io_error)?;
+        Ok(Self::Launch(handle))
+    }
+
     fn running(&self) -> bool {
         match self {
             Self::Permission(p) => !p.is_finished(),
@@ -36,8 +56,8 @@ impl Stage {
     }
 }
 
-pub(super) struct Pending {
-    target: Target,
+pub(super) struct Pending<T = Target, W = native::Worker> {
+    target: T,
     revision: u64,
     generation: u64,
     owner: Owner,
@@ -45,22 +65,24 @@ pub(super) struct Pending {
     original: Option<AraBinding>,
     action: String,
     reopen: bool,
-    launched: Option<Launched>,
-    stage: Stage,
+    launched: Option<Launched<W>>,
+    stage: Stage<W>,
     cancelled: Arc<AtomicBool>,
 }
 
-impl Drop for Pending {
+impl<T, W> Drop for Pending<T, W> {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Release);
     }
 }
 
-impl Pending {
+impl<T: AsRef<str>, W> Pending<T, W> {
     pub(super) fn uid(&self) -> &str {
-        &self.target.uid
+        self.target.as_ref()
     }
+}
 
+impl Pending {
     fn check(&self, session: &Session) -> Outcome<()> {
         session.check(self.revision)?;
         session.check_realtime_command(&crate::api::Command::ControlPluginHost {
@@ -222,29 +244,23 @@ impl Pending {
                 // Recheck the owner, clip and source after snapshot I/O and
                 // consume the consent on the session thread, never on a detached task.
                 session.verify_source()?;
-                let lease = permit.commit().map_err(invalid)?;
                 let cancelled = self.cancelled.clone();
-                self.stage = Stage::Launch(
-                    Builder::new()
-                        .name("ara-launch".into())
-                        .spawn(move || {
-                            if cancelled.load(Ordering::Acquire) {
-                                return Err("ARA launch cancelled.".into());
-                            }
-                            let _lease = lease;
-                            let worker = prepared.launch(&cancelled)?;
-                            Ok((worker, resources))
-                        })
-                        .map_err(super::super::io_error)?,
-                );
+                self.stage = Stage::launch(cancelled, permit, move |cancelled| {
+                    let worker = prepared.launch(cancelled)?;
+                    Ok((worker, resources))
+                })?;
             }
             Stage::Launch(handle) if handle.is_finished() => {
-                self.launched = Some(
-                    handle
-                        .join()
-                        .map_err(|_| invalid("The ARA launch task failed."))?
-                        .map_err(invalid)?,
-                );
+                // A cancelled task is drained without consuming its decision.
+                // Only this control turn can accept a successful Start.
+                let (launched, permit) = handle
+                    .join()
+                    .map_err(|_| invalid("The ARA launch task failed."))?
+                    .map_err(invalid)?;
+                self.check(session)?;
+                session.verify_source()?;
+                let _lease = permit.commit().map_err(invalid)?;
+                self.launched = Some(launched);
             }
             Stage::Handshake => {
                 session.verify_source()?;
@@ -298,7 +314,15 @@ impl Pending {
     }
 }
 
-impl Runtime {
+impl<T: AsRef<str>, W> Runtime<T, W> {
+    pub(super) fn cancel_close(&mut self, action: &str, uid: &str) -> bool {
+        if action != "close" || !self.pending.as_ref().is_some_and(|p| p.uid() == uid) {
+            return false;
+        }
+        self.cancel();
+        true
+    }
+
     pub(super) fn cancel(&mut self) {
         if let Some(mut pending) = self.pending.take() {
             if pending.reopen
@@ -533,4 +557,60 @@ impl Session {
         self.ara.live = Some(live);
         changed
     }
+}
+
+#[cfg(test)]
+#[test]
+fn plugin_trust_ara_close_discards_a_successful_launch_before_commit() {
+    use crate::{
+        plugins::trust::check_abandoned_remember, reload::Watcher, settings::SettingsStore,
+    };
+    use std::sync::mpsc::sync_channel;
+
+    check_abandoned_remember(|permit, settings| {
+        let session = Session::empty(
+            settings.with_extension("velto"),
+            SettingsStore::passive(settings.to_owned()),
+            Watcher::passive(),
+        );
+        let mut runtime = Runtime::<&str, ()>::default();
+        let (started, entered) = sync_channel(0);
+        let (finish, resume) = sync_channel(0);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stage = Stage::launch(cancelled.clone(), permit, move |flag| {
+            started.send(()).unwrap();
+            resume.recv().unwrap();
+            assert!(flag.load(Ordering::Acquire));
+            // A successful late reply owns only a temporary resource.
+            Ok(((), tempfile::tempdir().unwrap()))
+        })
+        .unwrap();
+        let uid = "origin:voice";
+        runtime.pending = Some(Pending {
+            target: uid,
+            revision: session.doc.revision,
+            generation: 1,
+            owner: Owner::capture(&session, uid, false).unwrap(),
+            trust_settings: Some(settings.to_owned()),
+            original: None,
+            action: "open".into(),
+            reopen: false,
+            launched: None,
+            stage,
+            cancelled: cancelled.clone(),
+        });
+        entered.recv().unwrap();
+        assert!(!runtime.cancel_close("focus", uid));
+        assert!(!runtime.cancel_close("close", "origin:other"));
+        assert!(!cancelled.load(Ordering::Acquire));
+        assert!(runtime.cancel_close("close", uid));
+        assert!(runtime.pending.is_none() && runtime.live.is_none());
+        assert!(cancelled.load(Ordering::Acquire));
+        let Some(Stage::Launch(handle)) = runtime.draining.take() else {
+            panic!("The cancelled launch must drain without advancing the session");
+        };
+        finish.send(()).unwrap();
+        drop(handle.join().unwrap().unwrap());
+        assert!(!runtime.cancel_close("close", uid));
+    });
 }

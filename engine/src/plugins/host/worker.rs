@@ -348,6 +348,7 @@ impl<P> Frame<P> {
 mod binaries;
 #[cfg(not(test))]
 mod rack;
+mod texture_policy;
 #[cfg(not(test))]
 pub(super) use rack::Rack;
 
@@ -591,7 +592,7 @@ impl Rack {
                 f.document.as_mut().unwrap().refuse_once = true;
             }
             "slow_editor" => f.slow_editor = true,
-            "close" | "dismiss" => {
+            "close" | "destroy" | "dismiss" => {
                 f.placement = Frame::default();
                 status.editor_open = false;
                 status.editor_metrics = None;

@@ -53,6 +53,10 @@ impl Observation {
         }
         self.submitted = true;
         self.trace.value(Stage::UploadBytes, bytes as u64);
+        if bytes == 0 {
+            // WGC validated one BGRA pixel even on the shared GPU path.
+            self.trace.value(Stage::SampleReadbackBytes, 4);
+        }
         Some(self.trace.span(Stage::TextureSubmit))
     }
 

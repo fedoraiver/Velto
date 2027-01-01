@@ -69,6 +69,21 @@ class EditorTimelineTests(unittest.TestCase):
         report = timeline.summarize("saved_first_start", [cold])
         self.assertEqual(report["missing_count"]["preset_restore"], 1)
 
+    def test_gpu_sample_and_two_process_creations_are_counted_separately(self):
+        files = observations()
+        upload = next(e for e in files[0] if e["stage"] == "upload_bytes")
+        upload["value"] = 0
+        files[0].insert(files[0].index(upload), dict(upload, stage="sample_readback_bytes", value=4))
+        files[1].insert(1, row("engine", "process_spawn", 15, duration=2))
+        cold, _ = timeline.capture(files, Counter())
+        self.assertEqual(cold["resources"]["upload_bytes"], 0)
+        self.assertEqual(cold["resources"]["sample_readback_bytes"], 4)
+        self.assertEqual(cold["resources"]["processes_spawned"], 2)
+        self.assertEqual(cold["observed_ns"]["process_spawn"], 5)
+        files[1].insert(2, row("engine", "process_spawn", 16, duration=1))
+        with self.assertRaises(ValueError):
+            timeline.capture(files, Counter())
+
     def test_reopen_needs_same_slot_generation_and_a_previous_handoff(self):
         for change in ("slot", "generation", "no_handoff"):
             first = desktop("add")

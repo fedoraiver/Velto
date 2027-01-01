@@ -14,6 +14,7 @@ use std::{
     },
     path::{Path, PathBuf},
 };
+use velto_protocol::editor_timeline::{Stage, Trace};
 use windows_sys::Win32::{
     Foundation::HMODULE,
     Storage::FileSystem::{
@@ -47,7 +48,7 @@ fn identity(file: &File) -> Option<Identity> {
         .then_some(Identity(id.VolumeSerialNumber, id.FileId.Identifier))
 }
 
-pub(in crate::plugins::host) struct Binaries<'a> {
+pub(in super::super) struct Binaries<'a> {
     devices: &'a [Device],
     images: Vec<Binary>,
     parents: DirectoryPins,
@@ -104,7 +105,9 @@ impl<'a> Binaries<'a> {
     ) -> Result<Self, String> {
         let mut images: Vec<Binary> = Vec::with_capacity(devices.len());
         let mut parents = DirectoryPins::default();
-        for device in devices {
+        for (index, device) in devices.iter().enumerate() {
+            let trace = Trace::current().slot(index);
+            let verify = trace.span(Stage::BinaryVerify);
             let requested = Path::new(&device.path);
             if !requested.is_absolute()
                 || !requested
@@ -113,9 +116,11 @@ impl<'a> Binaries<'a> {
             {
                 return Err("Invalid module path or format".into());
             }
+            let lock = trace.span(Stage::FileLock);
             let (path, mut file) = discovery::lock_binary(requested).map_err(|e| e.to_string())?;
             parents.pin(&path).map_err(|e| e.to_string())?;
             let id = identify(&file);
+            lock.finish(true);
             // At most STAGES live pins. Never share the VST2 export check with
             // another format or substitute the load path of a different copy.
             let hit = id.and_then(|key| {
@@ -125,11 +130,17 @@ impl<'a> Binaries<'a> {
             });
             let digest = match hit {
                 Some(image) => image.digest.clone(),
-                None => fingerprint(&path, &mut file).map_err(|e| e.to_string())?,
+                None => {
+                    let hash = trace.span(Stage::Fingerprint);
+                    let digest = fingerprint(&path, &mut file).map_err(|e| e.to_string())?;
+                    hash.finish(true);
+                    digest
+                }
             };
             if digest != device.fingerprint {
                 return Err(CHANGED.into());
             }
+            verify.finish(true);
             images.push(Binary {
                 path,
                 file,

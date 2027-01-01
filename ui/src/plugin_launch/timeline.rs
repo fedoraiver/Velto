@@ -26,10 +26,13 @@ impl Launches {
 }
 
 impl Job {
-    pub(super) fn queued(&self, ticket: u64) {
+    pub(super) fn queued(&mut self, ticket: u64) {
         match self.step {
             Step::Inspect => self.trace.mark(Stage::InspectQueued),
-            Step::Start => self.trace.mark(Stage::StartQueued),
+            Step::Start => {
+                self.traced_start = true;
+                self.trace.mark(Stage::StartQueued);
+            }
             Step::Show { .. } => self.trace.value(Stage::ShowQueued, ticket),
             _ => self.trace.mark(Stage::StatusQueued),
         }

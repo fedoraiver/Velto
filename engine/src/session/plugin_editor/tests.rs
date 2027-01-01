@@ -240,6 +240,7 @@ fn trusted_desktop_opens_once_per_request_and_never_enables_auto_save() {
 fn embedded_editor_close_is_scoped_to_one_launch_even_after_a_revision_change() {
     let t = view(fixture(), 8).unwrap();
     let ticket = Ticket {
+        external: false,
         connection: 12,
         id: 8,
     };
@@ -303,7 +304,7 @@ fn embedded_editor_close_is_scoped_to_one_launch_even_after_a_revision_change() 
     );
     assert_eq!(
         request(&mut editors, &newer, true, Close, Some(retry)),
-        Some("close")
+        Some("destroy")
     );
     request(&mut editors, &newer, false, Open, None);
     assert!(!editors.deferred(&newer));
@@ -322,6 +323,7 @@ fn embedded_editor_close_is_scoped_to_one_launch_even_after_a_revision_change() 
 fn embedded_editor_ticket_never_grants_approval_or_owns_a_delivered_view() {
     let t = view(fixture(), 8).unwrap();
     let ticket = Ticket {
+        external: false,
         connection: 12,
         id: 8,
     };
@@ -370,11 +372,11 @@ fn embedded_editor_ticket_never_grants_approval_or_owns_a_delivered_view() {
 #[test]
 fn embedded_editor_rejects_unscoped_tickets_and_aborts_on_disconnect() {
     for action in [Focus, EnableAutoSave, DisableAutoSave] {
-        assert!(Ticket::parse(action, Some(1), Some(2)).is_err());
+        assert!(Ticket::parse(action, Some(1), Some(OpenTicket::Embedded(2))).is_err());
     }
-    assert!(Ticket::parse(Open, None, Some(2)).is_err());
-    assert!(Ticket::parse(Close, Some(1), Some(0)).is_err());
-    let ticket = Ticket::parse(Open, Some(1), Some(2)).unwrap();
+    assert!(Ticket::parse(Open, None, Some(OpenTicket::Embedded(2))).is_err());
+    assert!(Ticket::parse(Close, Some(1), Some(OpenTicket::Embedded(0))).is_err());
+    let ticket = Ticket::parse(Open, Some(1), Some(OpenTicket::Embedded(2))).unwrap();
     let t = view(fixture(), 8).unwrap();
     let mut editors = Editors::default();
     let mut hosts = Hosts::default();
@@ -401,7 +403,7 @@ fn embedded_editor_rejects_unscoped_tickets_and_aborts_on_disconnect() {
 
 #[test]
 fn embedded_editor_waiting_for_a_busy_sibling_cannot_be_placed_after_cancel() {
-    let ticket = Ticket::parse(Open, Some(1), Some(2)).unwrap();
+    let ticket = Ticket::parse(Open, Some(1), Some(OpenTicket::Embedded(2))).unwrap();
     let t = view(fixture(), 8).unwrap();
     let mut editors = Editors::default();
     editors
@@ -463,4 +465,119 @@ fn public_editor_command_is_not_a_grant_or_an_input_channel() {
     assert!(session.editors.pending.is_none());
     assert!(session.undo.is_empty() && session.redo.is_empty());
     assert_eq!(fs::read_to_string(path).unwrap(), source);
+}
+
+#[test]
+fn external_editor_cancellation_is_scoped_and_cannot_hide_a_later_reopen() {
+    let t = view(fixture(), 8).unwrap();
+    let ticket = Ticket::parse(Open, Some(7), Some(OpenTicket::External(19)))
+        .unwrap()
+        .unwrap();
+    let mut editors = Editors::default();
+    let request = |editors: &mut Editors, target: &Target, open, action, ticket| {
+        editors
+            .request(target, open, action, Lang::En, Requester::Desktop, ticket)
+            .unwrap()
+    };
+    request(&mut editors, &t, false, Open, Some(ticket));
+    assert!(!editors.deferred(&t));
+    for stale in [
+        Ticket {
+            connection: 8,
+            ..ticket
+        },
+        Ticket {
+            external: false,
+            ..ticket
+        },
+        Ticket { id: 20, ..ticket },
+    ] {
+        assert_eq!(request(&mut editors, &t, true, Close, Some(stale)), None);
+        assert!(editors.pending(&t));
+    }
+    assert_eq!(
+        editors
+            .request(
+                &t,
+                true,
+                Close,
+                Lang::En,
+                Requester::Local(None),
+                Some(ticket)
+            )
+            .unwrap(),
+        None
+    );
+    assert!(editors.pending(&t));
+    let wrong = Target {
+        generation: 5,
+        ..t.clone()
+    };
+    assert_eq!(
+        request(&mut editors, &wrong, true, Close, Some(ticket)),
+        None
+    );
+    assert!(editors.pending(&t));
+    request(&mut editors, &t, false, Close, Some(ticket));
+    assert!(editors.finish().is_none());
+
+    let next = Ticket { id: 20, ..ticket };
+    request(&mut editors, &t, false, Open, Some(next));
+    let (target, grant, _) = editors.finish().unwrap();
+    editors.opening = Some(Opening {
+        target,
+        grant,
+        cancelled: false,
+    });
+    assert_eq!(request(&mut editors, &t, true, Close, Some(ticket)), None);
+    assert!(!editors.opening.as_ref().unwrap().cancelled);
+    assert_eq!(request(&mut editors, &t, false, Close, Some(next)), None);
+    assert!(editors.opening.take().unwrap().cancelled);
+
+    let last = Ticket { id: 21, ..ticket };
+    request(&mut editors, &t, false, Open, Some(last));
+    assert!(editors.finish().is_some());
+    assert_eq!(request(&mut editors, &t, true, Close, Some(next)), None);
+    assert_eq!(
+        request(&mut editors, &t, true, Close, Some(last)),
+        Some("destroy")
+    );
+    editors.release(&t.instance, t.generation);
+    assert_eq!(request(&mut editors, &t, true, Close, Some(last)), None);
+    assert_eq!(request(&mut editors, &t, true, Close, None), Some("close"));
+    request(&mut editors, &t, false, Open, Some(last));
+    editors.expire_requests(None);
+    assert!(editors.launches[0].cancelled);
+    assert!(editors.finish().is_none());
+}
+
+#[test]
+fn external_editor_schema_exposes_two_optional_nonzero_tickets_and_no_grant() {
+    let manifest = crate::api::describe();
+    let tools = manifest["tools"].as_array().unwrap();
+    let schema =
+        |name: &str| &tools.iter().find(|tool| tool["name"] == name).unwrap()["inputSchema"];
+    let editor = schema("control_plugin_editor");
+    for field in ["external_ticket", "embed_ticket"] {
+        assert!(editor["properties"][field].is_object());
+        assert_eq!(editor["properties"][field]["minimum"].as_f64(), Some(1.0));
+        assert!(
+            !editor["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|key| key == field)
+        );
+    }
+    assert!(
+        schema("list_plugin_trust")["properties"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        schema("revoke_plugin_trust")["required"],
+        serde_json::json!(["id"])
+    );
+    assert!(tools.iter().all(|t| t["name"] != "grant_plugin_trust"));
 }
