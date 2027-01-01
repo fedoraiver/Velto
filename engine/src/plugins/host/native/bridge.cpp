@@ -28,7 +28,7 @@ namespace {
 // must never overwrite the first before the control thread can inspect it.
 thread_local uint32_t pendingGestures{};
 
-// ABI 8 passes the SDK bit set verbatim, including unsupported high bits.
+// ABI 9 passes the SDK bit set verbatim, including unsupported high bits.
 static_assert(kReloadComponent == 1 && kIoChanged == 2 && kParamValuesChanged == 4 &&
               kLatencyChanged == 8 && kParamTitlesChanged == 16 && kIoTitlesChanged == 128 &&
               kRoutingInfoChanged == 512 && kParamIDMappingChanged == 2048);
@@ -809,11 +809,11 @@ void bindings(void* ptr, uint64_t epoch, const Shortcut* map, uint32_t count) no
 }
 
 // The launcher and engine inspect this export without loading the bridge.
-extern "C" __declspec(dllexport) void velto_vst3_abi_8() {}
+extern "C" __declspec(dllexport) void velto_vst3_abi_9() {}
 
 extern "C" __declspec(dllexport) const Api* velto_vst3_api() {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    static const Api api{8, sizeof(Api), sizeof(Block), sizeof(Status), create, parameter, inspect, editor,
+    static const Api api{9, sizeof(Api), sizeof(Block), sizeof(Status), create, parameter, inspect, editor,
                          process, release, pump, capture, restore, bindings, ready};
     return &api;
 }
@@ -889,7 +889,7 @@ catch (...) {
 }
 #endif
 
-// Required alongside the ABI 8 table. Report the view's content-scale
+// Required alongside the ABI 9 table. Report the view's content-scale
 // capability separately from whether its worker-owned frame can be placed.
 extern "C" __declspec(dllexport) int32_t velto_vst3_editor_scale_v1(
     void* ptr, uint32_t dpi, float zoom) try {
@@ -899,14 +899,14 @@ extern "C" __declspec(dllexport) int32_t velto_vst3_editor_scale_v1(
     return editor->scale(dpi, zoom);
 } catch (...) { return -1; }
 
-// Required alongside the ABI 8 table.
+// Required alongside the ABI 9 table.
 // Borrow only our own frame on its UI thread. Zero dimensions query without resizing.
 extern "C" __declspec(dllexport) HWND velto_vst3_editor_window_v2(
     void* ptr, uint32_t width, uint32_t height) try {
     return ptr ? static_cast<Device*>(ptr)->editor->window(width, height) : nullptr;
 } catch (...) { return nullptr; }
 
-// Optional exports alongside ABI 8.
+// Optional exports alongside ABI 9.
 extern "C" __declspec(dllexport) int32_t velto_vst3_version_v1(void* ptr, char* out, uint32_t size) try {
     const auto& version = static_cast<Device*>(ptr)->provider->getClassInfo().version();
     if (version.empty() || version.size() > size) return -1;

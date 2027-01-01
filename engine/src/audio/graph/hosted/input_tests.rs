@@ -38,7 +38,7 @@ fn vst2_input_arrival_delays_arrangement_and_live_notes_across_fragments() {
     assert!(midi.notes(true, 16).unwrap().is_empty());
     // Independent effects on the strip retain their own input events.
     assert_eq!(midi.notes(false, 16).unwrap()[1].offset, 3);
-    midi.count = 0;
+    midi.events.clear();
     midi.push(Event {
         offset: 0,
         kind: Event::OFF,
@@ -52,7 +52,7 @@ fn vst2_input_arrival_delays_arrangement_and_live_notes_across_fragments() {
     let due = midi.notes(true, 4).unwrap();
     assert_eq!(due.len(), 1);
     assert_eq!((due[0].id, due[0].offset), (live.id, 1));
-    midi.count = 0;
+    midi.events.clear();
     let due = midi.notes(true, 13).unwrap();
     assert_eq!(due.len(), 1);
     assert_eq!((due[0].key, due[0].offset), (60, 0));
@@ -95,15 +95,4 @@ fn vst2_input_event_time_uses_the_delayed_loop_pass() {
         (wrapped.quarter, wrapped.offset, ons.arrangement),
         (0.5, 0, 2)
     );
-}
-
-#[test]
-fn vst2_input_event_overflow_never_grows_or_publishes_a_partial_batch() {
-    let mut delay = NoteDelay::new(3);
-    let capacity = delay.pending.capacity();
-    let events = [Event::default(); NOTES];
-    assert!(delay.advance(&events, 1).unwrap().is_empty());
-    assert!(delay.advance(&events, 1).unwrap().is_empty());
-    assert!(delay.advance(&[], 4).is_none());
-    assert_eq!(delay.pending.capacity(), capacity);
 }

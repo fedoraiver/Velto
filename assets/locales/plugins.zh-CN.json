@@ -155,7 +155,7 @@
   "Cannot read velto_vst3.dll beside the engine. Check file access.": "无法读取引擎所在目录中的 velto_vst3.dll。请检查文件访问权限。",
   "Invalid velto_vst3.dll. Replace it with the matching Windows x64 bridge.": "velto_vst3.dll 文件无效。请换用匹配的 Windows x64 桥接库。",
   "Wrong architecture for velto_vst3.dll. Install the Windows x64 bridge.": "velto_vst3.dll 架构不匹配。请安装 Windows x64 版桥接库。",
-  "Incompatible velto_vst3.dll. Install the matching ABI 8 bridge beside the engine.": "velto_vst3.dll 版本不兼容。请将匹配的 ABI 8 桥接库安装到引擎所在目录。",
+  "Incompatible velto_vst3.dll. Install the matching ABI 9 bridge beside the engine.": "velto_vst3.dll 版本不兼容。请将匹配的 ABI 9 桥接库安装到引擎所在目录。",
   "CLAP native editor unavailable": "当前 CLAP 原生编辑器不可用",
   "VST2 native editor unavailable": "当前 VST2 原生编辑器不可用",
   "VST2 host unavailable.": "VST2 宿主不可用。",

@@ -2,6 +2,32 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn mpe_axes_use_native_domains_and_the_default_or_explicit_channel() {
+    let mut project: Project = serde_json::from_value(json!({
+        "id":"p","id_persisted":true,"title":"Notes","tempo":120,"meter":[4,4],
+        "bars":1,"sections":[],"tracks":[{"id":"keys","line":1,"name":"Keys",
+            "color":[0,0,0],"sound":"sine","gain_db":0,"pan":0,"solo":false,"mute":false,"clips":[]}]
+    })).unwrap();
+    for channel in [None, Some(16)] {
+        project.tracks[0].midi_channel = channel;
+        for (axis, key, neutral, range) in [
+            (NoteAxis::Bend, "pitch_bend", 0, (-8192., 8191.)),
+            (NoteAxis::Pressure, "channel_pressure", 0, (0., 127.)),
+            (NoteAxis::Slide, "cc:74", 64, (0., 127.)),
+        ] {
+            let address = axis.address(&project, &project.tracks[0]);
+            assert_eq!(address, format!("midi:keys:{}:{key}", channel.unwrap_or(1)));
+            let target = project.curve_target(&address).unwrap();
+            assert!(target.supports_note_binding());
+            let domain = target.domain();
+            assert_eq!((domain.min, domain.max), range);
+            assert_eq!(axis.neutral(), neutral);
+            assert!(domain.contains(f64::from(neutral)));
+        }
+    }
+}
+
+#[test]
 fn vst2_curve_keys_use_canonical_zero_based_decimal_indices() {
     use crate::plugins::PluginFormat;
 

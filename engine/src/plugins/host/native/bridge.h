@@ -2,7 +2,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Version 8. Every pointer is borrowed for one call in the worker process.
+// Version 9. Every pointer is borrowed for one call in the worker process.
 // The main thread owns instances and UI. Only ready and process run on the
 // processing thread. The worker serializes both against all status queries.
 struct Note {
@@ -92,9 +92,13 @@ struct Api {
     int32_t (*ready)(void*);
 };
 static_assert(sizeof(Context)==48 && offsetof(Context, bar_number)==44 && sizeof(Change)==16);
-static_assert(sizeof(Block)==12072 && offsetof(Block, samples)==11048 && sizeof(AuxBuffer)==1024);
-static_assert(sizeof(Note)==24 && offsetof(Note, slot)==10 && offsetof(Note, flags)==11 &&
-              offsetof(Note, id)==12 && offsetof(Note, kind)==19 && offsetof(Note, bend)==20 &&
-              offsetof(Note, slide)==23);
+static_assert(sizeof(Block)==12072 && alignof(Block)==8 && offsetof(Block, notes)==4904 &&
+              offsetof(Block, samples)==11048 && sizeof(AuxBuffer)==1024);
+static_assert(sizeof(Note)==24 && alignof(Note)==8 && offsetof(Note, quarter)==0 &&
+              offsetof(Note, offset)==8 && offsetof(Note, slot)==10 && offsetof(Note, flags)==11 &&
+              offsetof(Note, id)==12 && offsetof(Note, key)==16 && offsetof(Note, velocity)==17 &&
+              offsetof(Note, channel)==18 && offsetof(Note, kind)==19 && offsetof(Note, bend)==20 &&
+              offsetof(Note, pressure)==22 && offsetof(Note, slide)==23);
+static_assert(offsetof(Api, create)==16);
 static_assert(sizeof(Status)==428 && offsetof(Status, flags)==420 &&
               sizeof(Parameter)==280 && sizeof(Api)==104 && sizeof(Shortcut)==32);

@@ -27,8 +27,138 @@ fn release(note: Note) -> Note {
 
 fn messages(members: &mut Members, note: Note) -> Vec<[u8; 3]> {
     let mut out = Vec::new();
-    assert!(members.send(note, |data| out.push(data)));
+    assert!(members.send(&[note], |_, data| out.push(data)));
     out
+}
+
+#[test]
+fn mpe_members_reserve_plain_live_and_fixed_channels_in_either_slot_order() {
+    for (expressive, plain) in [(0, 1), (1, 0)] {
+        let mut members = Members::default();
+        let a = Note {
+            offset: 7,
+            ..attack(expressive)
+        };
+        let b = Note {
+            offset: 7,
+            channel: 1,
+            flags: 0,
+            ..attack(plain)
+        };
+        let fixed = Note {
+            offset: 7,
+            channel: 2,
+            flags: Note::FIXED | Note::AXES,
+            ..attack(2)
+        };
+        let live = Note {
+            offset: 7,
+            channel: 3,
+            flags: 0,
+            ..attack(64)
+        };
+        let mut frame = [a, b, fixed, live];
+        frame.sort_unstable_by_key(|n| n.slot);
+        let mut out = Vec::new();
+        assert!(members.send(&frame, |offset, bytes| {
+            assert_eq!(offset, 7);
+            out.push(bytes);
+        }));
+        assert_eq!(
+            out,
+            [
+                [0x91, 60, 92],
+                [0x92, 60, 92],
+                [0x93, 60, 92],
+                [0xe4, 0, 0],
+                [0xd4, 127, 0],
+                [0xb4, 74, 22],
+                [0x94, 60, 92],
+            ]
+        );
+        assert_eq!(
+            messages(&mut members, release(a)),
+            [[0x84, 60, 0], [0xe4, 0, 64], [0xd4, 0, 0], [0xb4, 74, 64],]
+        );
+        for n in [b, fixed, live] {
+            assert_eq!(
+                messages(&mut members, release(n)),
+                [[0x80 | n.channel, 60, 0]]
+            );
+        }
+    }
+}
+
+#[test]
+fn mpe_members_reset_before_reuse_and_reserve_only_the_current_frame() {
+    let mut members = Members::default();
+    let old = attack(0);
+    messages(&mut members, old);
+    let a = Note { id: 2000, ..old };
+    let b = Note {
+        channel: 1,
+        flags: 0,
+        ..attack(64)
+    };
+    let c = Note {
+        offset: 1,
+        channel: 2,
+        flags: 0,
+        ..attack(65)
+    };
+    let mut out = Vec::new();
+    assert!(members.send(&[release(old), a, b, c], |offset, data| {
+        out.push((offset, data))
+    }));
+    assert_eq!(
+        &out[..5],
+        &[
+            (0, [0x81, 60, 0]),
+            (0, [0xe1, 0, 64]),
+            (0, [0xd1, 0, 0]),
+            (0, [0xb1, 74, 64]),
+            (0, [0x91, 60, 92]),
+        ]
+    );
+    assert_eq!(out[8], (0, [0x92, 60, 92]));
+    assert_eq!(
+        &out[9..],
+        &[
+            (1, [0x82, 60, 0]),
+            (1, [0xe2, 0, 64]),
+            (1, [0xd2, 0, 0]),
+            (1, [0xb2, 74, 64]),
+            (1, [0x92, 60, 92]),
+        ]
+    );
+    assert!(messages(&mut members, release(a)).is_empty());
+    assert_eq!(messages(&mut members, release(c)), [[0x82, 60, 0]]);
+}
+
+#[test]
+fn mpe_members_bound_a_full_packet_after_all_previous_slots_reset() {
+    let mut members = Members::default();
+    let plain = |slot| Note {
+        flags: 0,
+        ..attack(slot)
+    };
+    let held: Vec<_> = (0..128).map(plain).collect();
+    assert!(members.send(&held, |_, _| {}));
+    let mut reset = Vec::new();
+    members.reset(|data| reset.push(data));
+    assert_eq!(reset, vec![[0x80, 60, 0]; SLOTS]);
+    let mut full = held.clone();
+    full.extend(held.into_iter().map(|n| Note {
+        offset: 1,
+        ..release(n)
+    }));
+    let mut count = reset.len();
+    assert!(members.send(&full, |_, _| count += 1));
+    assert_eq!(count, SLOTS + NOTES);
+    assert!(count <= MESSAGES);
+    full.push(plain(0));
+    assert!(!members.send(&full, |_, _| panic!("published a prefix")));
+    members.reset(|_| panic!("unreleased voice"));
 }
 
 #[test]

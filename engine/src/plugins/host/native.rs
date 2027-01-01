@@ -43,10 +43,7 @@ type Handle = *mut c_void;
 type Sink = unsafe extern "C" fn(Handle, State, State) -> i32;
 #[repr(C)]
 struct Api {
-    version: u32,
-    size: u32,
-    block_size: u32,
-    status_size: u32,
+    header: bridge::ApiHeader,
     create: unsafe extern "C" fn(
         *const c_char,
         *const c_char,
@@ -92,7 +89,11 @@ unsafe extern "C" fn copy_state(context: Handle, component: State, controller: S
     }
     0
 }
-const _: () = assert!(size_of::<Api>() == 104 && size_of::<Parameter>() == 280);
+const _: () = assert!(
+    size_of::<Api>() == bridge::API_BYTES
+        && std::mem::offset_of!(Api, create) == 16
+        && size_of::<Parameter>() == 280
+);
 
 #[repr(C)]
 struct MappedParameter {
@@ -149,12 +150,7 @@ impl Bridge {
             let scale = std::mem::transmute::<_, EditorScale>(scale);
             let get: unsafe extern "C" fn() -> *const Api = std::mem::transmute(symbol);
             let ptr = get();
-            if ptr.is_null()
-                || (*ptr).version != bridge::ABI
-                || (*ptr).size as usize != size_of::<Api>()
-                || (*ptr).block_size as usize != size_of::<Block>()
-                || (*ptr).status_size as usize != size_of::<Status>()
-            {
+            if ptr.is_null() || !(*ptr).header.matches() {
                 return Err(format!(
                     "Incompatible VST3 bridge. Expected ABI {} and a {}-byte block. Install the matching velto_vst3.dll.",
                     bridge::ABI,

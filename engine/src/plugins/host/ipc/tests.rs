@@ -328,7 +328,10 @@ fn stereo_bus_metadata_rejects_old_or_mismatched_transport() {
     let bytes = transport_layout(devices).unwrap().bytes();
     assert_ne!(bytes, base);
     assert!(check_transport(VERSION, bytes, devices).is_ok());
-    assert!(check_transport(VERSION - 1, bytes, devices).is_err());
+    assert_eq!(VERSION, 22);
+    // IPC 21 had the same mapping size but a different interpretation of Note.
+    assert!(check_transport(21, bytes, devices).is_err());
+    assert!(check_transport(VERSION + 1, bytes, devices).is_err());
     for wrong in [base, bytes - 1, bytes + 1, u32::MAX] {
         assert!(check_transport(VERSION, wrong, devices).is_err());
     }

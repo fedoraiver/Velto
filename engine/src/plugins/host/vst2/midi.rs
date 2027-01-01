@@ -44,13 +44,12 @@ impl MidiBuffer {
         if reset {
             self.members.reset(|data| push(0, data));
         }
-        for &note in notes {
-            let Some(delta) = usize::from(note.offset).checked_sub(first) else {
-                return false;
-            };
-            if !self.members.send(note, |data| push(delta, data)) {
-                return false;
-            }
+        if notes.first().is_some_and(|n| usize::from(n.offset) < first)
+            || !self.members.send(notes, |offset, data| {
+                push(usize::from(offset) - first, data)
+            })
+        {
+            return false;
         }
         let count = self.list.count as usize;
         if count == 0 {

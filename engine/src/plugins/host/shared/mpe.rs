@@ -81,10 +81,38 @@ impl Members {
         Some(channel)
     }
 
-    pub(in super::super) fn send(&mut self, event: Note, mut emit: impl FnMut([u8; 3])) -> bool {
-        if !event.valid(FRAMES as u32) {
+    pub(in super::super) fn send(
+        &mut self,
+        notes: &[Note],
+        mut emit: impl FnMut(u16, [u8; 3]),
+    ) -> bool {
+        if notes.len() > NOTES
+            || !notes.is_sorted_by_key(|n| n.offset)
+            || !notes.iter().all(|n| n.valid(FRAMES as u32))
+        {
             return false;
         }
+        for frame in notes.chunk_by(|a, b| a.offset == b.offset) {
+            // Finish releases, then reserve every plain and fixed channel
+            // before borrowing any members, independent of slot order.
+            let priority = |n: &Note| match n.kind {
+                Note::OFF => 0,
+                Note::ON if n.flags & Note::AXES == 0 || n.flags & Note::FIXED != 0 => 1,
+                Note::ON => 2,
+                _ => 3,
+            };
+            for pass in 0..4 {
+                for &note in frame.iter().filter(|n| priority(n) == pass) {
+                    if !self.event(note, |data| emit(note.offset, data)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn event(&mut self, event: Note, mut emit: impl FnMut([u8; 3])) -> bool {
         let slot = usize::from(event.slot);
         if event.kind != Note::ON {
             // A stolen voice's later updates and release are harmless, even

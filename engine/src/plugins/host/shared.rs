@@ -15,6 +15,8 @@ use std::{
 pub(crate) mod metering;
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
 pub(super) mod mpe;
+mod notes;
+pub(crate) use notes::{BATCH_NOTES, NoteDelay, NotePackets};
 mod ring;
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 mod timing_tests;
@@ -139,14 +141,23 @@ pub(crate) struct Block {
 }
 const _: () = assert!(
     size_of::<Note>() == 24
+        && align_of::<Note>() == 8
+        && offset_of!(Note, quarter) == 0
+        && offset_of!(Note, offset) == 8
         && offset_of!(Note, slot) == 10
         && offset_of!(Note, flags) == 11
         && offset_of!(Note, id) == 12
+        && offset_of!(Note, key) == 16
+        && offset_of!(Note, velocity) == 17
+        && offset_of!(Note, channel) == 18
         && offset_of!(Note, kind) == 19
         && offset_of!(Note, bend) == 20
+        && offset_of!(Note, pressure) == 22
         && offset_of!(Note, slide) == 23
         && size_of::<Point>() == 16
         && size_of::<Block>() == 12072
+        && align_of::<Block>() == 8
+        && offset_of!(Block, notes) == 4904
         && offset_of!(Block, samples) == 11048
 );
 
@@ -163,7 +174,7 @@ pub(crate) struct Packet {
     plan: u64,
     submitted: u64,
     // Rust-only timing for VST2 automation splits. The native bridge still
-    // receives the ABI 8 Block and a separate borrowed array of buses.
+    // receives the ABI 9 Block and a separate borrowed array of buses.
     pub(crate) ramps: [Ramp; STAGES],
     pub(crate) block: Block,
     // Local storage only. The worker reads all inputs before reusing these

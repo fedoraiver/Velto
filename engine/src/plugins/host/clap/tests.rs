@@ -266,8 +266,8 @@ fn clap_ports_note_and_midi_records_preserve_all_sixteen_channels() {
                 (127, u16::from(1 - on))
             );
             let mut message = None;
-            assert!(members.send(source, |data| {
-                message = Some(Midi::new(u16::MAX, source.offset, data));
+            assert!(members.send(&[source], |offset, data| {
+                message = Some(Midi::new(u16::MAX, offset, data));
             }));
             let midi = message.unwrap();
             let status = if on == 1 { 0x90 } else { 0x80 };

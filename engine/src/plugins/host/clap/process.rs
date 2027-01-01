@@ -167,9 +167,10 @@ impl Processor {
                     events.push((events.len(), Event::Midi(midi)));
                 });
             }
-            for note in &block.notes[..block.count as usize] {
-                match target {
-                    NoteTarget::Clap(port) => {
+            let notes = &block.notes[..block.count as usize];
+            match target {
+                NoteTarget::Clap(port) => {
+                    for note in notes {
                         if note.kind != KeyEvent::EXPRESSION {
                             events.push((events.len(), Event::Key(Note::new(port, note))));
                         }
@@ -177,13 +178,13 @@ impl Processor {
                             events.push((events.len(), Event::Expression(e)));
                         });
                     }
-                    NoteTarget::Midi(port) => {
-                        if !self.members.send(*note, |data| {
-                            let event = Midi::new(port, note.offset, data);
-                            events.push((events.len(), Event::Midi(event)));
-                        }) {
-                            return false;
-                        }
+                }
+                NoteTarget::Midi(port) => {
+                    if !self.members.send(notes, |offset, data| {
+                        let event = Midi::new(port, offset, data);
+                        events.push((events.len(), Event::Midi(event)));
+                    }) {
+                        return false;
                     }
                 }
             }
