@@ -211,12 +211,13 @@ fn linked() -> (TempDir, Session, PathBuf, Vec<u8>) {
     let index = Manifest {
         version: 1,
         files: vec![File {
-            source: folder.join("lead.wav").to_str().unwrap().into(),
+            source: links::absolute_name(&folder.join("lead.wav")).unwrap(),
             path: "Media/0001-lead.wav".into(),
             bytes: 5,
             fingerprint: format!("{:x}", Sha256::digest(b"right")),
         }],
     };
+    index.validate().unwrap();
     let bytes = serde_json::to_vec_pretty(&index).unwrap();
     fs::write(dir.path().join(package::LINKS), &bytes).unwrap();
     (dir, s, folder, bytes)
@@ -459,7 +460,7 @@ fn batch_relink_second_link_collision_rolls_back_the_entire_batch() {
     ] {
         index.files.push(File {
             path: format!("Media/{path}"),
-            source: folder.join(name).to_str().unwrap().into(),
+            source: links::absolute_name(&folder.join(name)).unwrap(),
             bytes: 5,
             fingerprint: format!("{:x}", Sha256::digest(data)),
         });
