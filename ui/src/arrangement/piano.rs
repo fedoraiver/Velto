@@ -332,6 +332,7 @@ impl Canvas {
                 )
             })
             .inner?;
+        self.sync_version_notes(doc, status);
         self.selection.refresh(doc, status);
         let ids = self.selection.indices(doc, status);
         if rows.len() < 128 && ids.iter().any(|&i| !rows.visible(clip.notes[i].midi)) {

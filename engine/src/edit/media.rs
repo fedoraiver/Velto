@@ -51,7 +51,7 @@ pub fn media(project: &Project, source: &str, e: MediaEdit) -> Result<Edit, Stri
         if project
             .tracks
             .iter()
-            .flat_map(|t| &t.clips)
+            .flat_map(|t| t.all_clips())
             .any(|c| c.media.as_ref().is_some_and(|m| m.source == e.id))
         {
             return Err("Remove all placements before deleting a media reference.".into());
@@ -83,16 +83,56 @@ pub fn media(project: &Project, source: &str, e: MediaEdit) -> Result<Edit, Stri
         } else {
             let previous = previous.ok_or("Unknown media ID.")?;
             if (path != previous.path || bound.is_some())
-                && project.tracks.iter().flat_map(|t| &t.clips).any(|clip| {
-                    clip.media
-                        .as_ref()
-                        .is_some_and(|region| region.source == e.id && region.edits.ara.is_some())
-                })
+                && project
+                    .tracks
+                    .iter()
+                    .flat_map(|t| t.all_clips())
+                    .any(|clip| {
+                        clip.media.as_ref().is_some_and(|region| {
+                            region.source == e.id && region.edits.ara.is_some()
+                        })
+                    })
             {
                 return Err("Remove ARA bindings before relinking their media source.".into());
             }
             replace(&mut text, previous, Some(&path), bound);
         }
+    }
+    Ok(text.finish(None))
+}
+
+pub(crate) fn batch_relink(
+    project: &Project,
+    source: &str,
+    paths: &std::collections::BTreeMap<String, String>,
+) -> Result<Edit, String> {
+    if paths.is_empty() {
+        return Err("Select at least one missing media reference.".into());
+    }
+    if project
+        .tracks
+        .iter()
+        .flat_map(|t| t.all_clips())
+        .any(|clip| {
+            clip.media
+                .as_ref()
+                .is_some_and(|m| m.edits.ara.is_some() && paths.contains_key(&m.source))
+        })
+    {
+        return Err("Remove ARA bindings before relinking their media source.".into());
+    }
+    let mut text = Text::new(source, project);
+    for item in &project.media {
+        if let Some(path) = paths.get(&item.id) {
+            media::validate_path(path)?;
+            if path == &item.path {
+                return Err("The selected media path is unchanged.".into());
+            }
+            replace(&mut text, item, Some(path), None);
+        }
+    }
+    if text.patches.len() != paths.len() {
+        return Err("Unknown media ID.".into());
     }
     Ok(text.finish(None))
 }

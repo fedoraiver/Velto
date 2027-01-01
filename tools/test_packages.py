@@ -175,6 +175,48 @@ class PackageTests(unittest.TestCase):
         self.cli("inspect", self.manifest, error="duplicate action")
         self.assertEqual(self.snapshot(), before)
 
+    def test_mix_snapshots_macro_is_an_offline_project_edit(self):
+        macro = {"id": "user.mix", "name": "Mix", "description": "Recall a saved mix",
+                 "permissions": ["project.write"],
+                 "edits": [{"op": "edit_mix_snapshot", "action": "recall", "id": "room"}]}
+        self.assertEqual(packages.actions(json.dumps({"actions": [macro]})), [macro])
+        for invalid in [dict(macro, permissions=[]), dict(macro, edits=[dict(macro["edits"][0], revision=1)])]:
+            with self.assertRaisesRegex(ValueError, "Invalid macro"):
+                packages.actions(json.dumps({"actions": [invalid]}))
+
+    def test_modulation_and_vca_macros_require_project_write(self):
+        for edit in [{"op": "edit_modulation", "modulation": {"nodes": [], "connections": []}},
+                     {"op": "edit_vca", "action": "create", "id": "g", "name": "Kit"}]:
+            macro = {"id": "user.mixer", "name": "Mixer", "description": "Edit mixer controls",
+                     "permissions": ["project.write"], "edits": [edit]}
+            self.assertEqual(packages.actions(json.dumps({"actions": [macro]})), [macro])
+            for invalid in [dict(macro, permissions=["project.read"]),
+                            dict(macro, edits=[dict(edit, revision=1)])]:
+                with self.assertRaisesRegex(ValueError, "Invalid macro"):
+                    packages.actions(json.dumps({"actions": [invalid]}))
+
+    def test_parameter_macro_and_track_version_manifest_edits(self):
+        control = {"op": "edit_parameter_macro", "change": {"action": "add", "id": "space", "name": "Space"}}
+        version = {"op": "edit_track_version", "track": "keys", "action": "create", "name": "Alternate"}
+        tempo = {"op": "set_tempo", "tempo": 90}
+        macro = {"id": "user.edit", "name": "Edit", "description": "Edit the project",
+                 "permissions": ["project.write"]}
+
+        def read(entry):
+            return packages.actions(json.dumps({"actions": [entry]}))
+
+        for edit in [control, version]:
+            entry = dict(macro, edits=[edit])
+            self.assertEqual(read(entry), [entry])
+            for invalid in [dict(entry, permissions=["actions.invoke"]), dict(entry, edits=[dict(edit, revision=1)])]:
+                with self.assertRaisesRegex(ValueError, "Invalid macro"):
+                    read(invalid)
+        batch = dict(macro, edits=[version, tempo])
+        self.assertEqual(read(batch), [batch])
+        for edits in [[control, tempo], [version, control], [control, control]]:
+            with self.assertRaisesRegex(ValueError, "separately"):
+                read(dict(macro, edits=edits))
+
     def test_shared_script_and_macro(self):
         self.cli(*self.install, *self.approval())
         self.write(dict(self.example, id="user.other"))

@@ -2,7 +2,12 @@
 use super::*;
 use crate::{
     api::{TrackAction, TrackEdit},
-    model::{media::ClipParameter, parameters::Parameter, routing::SendRoute},
+    model::{
+        media::ClipParameter,
+        parameter_macros::{ParameterMacro, project_definition},
+        parameters::Parameter,
+        routing::SendRoute,
+    },
 };
 
 fn readable_query(entity: &str, filter: Option<&Value>) -> bool {
@@ -10,15 +15,28 @@ fn readable_query(entity: &str, filter: Option<&Value>) -> bool {
         "tracks" | "clips" | "patterns" | "notes" | "nodes" | "automation" | "media"
         | "curve_sources" | "curve_instances" | "curve_points" | "curve_presets" => true,
         // An unfiltered parameter query can reach a live plug-in adapter.
-        "parameters" => filter.is_some_and(|f| f.get("track").is_some_and(Value::is_string)),
+        "parameters" => filter.is_some_and(|f| {
+            f.get("track").is_some_and(Value::is_string)
+                || f["address"]
+                    .as_str()
+                    .is_some_and(|a| a.starts_with("macro:") || mixer_parameter(a))
+        }),
         _ => false,
     }
 }
 
+fn mixer_parameter(address: &str) -> bool {
+    address.starts_with("vca:")
+        || address.starts_with("modulator:")
+        || address.starts_with("modulation:")
+}
+
 fn project_parameter(project: &Project, address: &str) -> bool {
-    Parameter::resolve(project, address).is_some()
+    ParameterMacro::resolve(project, address).is_some()
+        || Parameter::resolve(project, address).is_some()
         || ClipParameter::resolve(project, address).is_some()
         || SendRoute::resolve(project, address).is_some()
+        || mixer_parameter(address)
 }
 
 impl Participant {
@@ -46,9 +64,12 @@ impl Participant {
             | PreviewCurveTransform { .. }
             | SampleCurve(_) => Ok(()),
             // Play is handled separately because it may open an output.
-            Pause {} | Stop {} | Seek { .. } | Loop { .. } | SetTransport { .. } => {
-                require(grant.global() && grant.has("transport"))
-            }
+            Pause {}
+            | Stop {}
+            | Seek { .. }
+            | Loop { .. }
+            | SetTransport { .. }
+            | ResetLevels { .. } => require(grant.global() && grant.has("transport")),
             Query { entity, filter, .. } if readable_query(entity, filter.as_ref()) => Ok(()),
             GetParameter { address, .. }
                 if doc
@@ -153,6 +174,10 @@ impl Grant {
                     }
                     _ => {}
                 },
+                Command::EditTrackVersion(_) => {
+                    placements_changed = true;
+                    curves_changed = true;
+                }
                 Command::EditClip(_) => placements_changed = true,
                 // A local clip name may identify a different shared source after a move.
                 Command::EditNote(e)
@@ -172,7 +197,10 @@ impl Grant {
         Ok(())
     }
 
-    fn parameter(&self, project: &Project, address: &str) -> Outcome<()> {
+    pub(super) fn parameter(&self, project: &Project, address: &str) -> Outcome<()> {
+        if mixer_parameter(address) {
+            return require(self.global() && self.has("edit"));
+        }
         if let Some((track, parameter)) = Parameter::resolve(project, address) {
             return require(
                 self.covers(&track.id) && (parameter != Parameter::Solo || self.global()),
@@ -205,6 +233,13 @@ impl Grant {
         desktop: bool,
     ) -> Outcome<()> {
         use Command::*;
+        require(crate::edit::track_groups::permitted(
+            project,
+            source,
+            command,
+            self.global(),
+            |id| self.covers(id),
+        ))?;
         match command {
             EditNote(e) => {
                 require(self.covers(&e.track))?;
@@ -229,6 +264,7 @@ impl Grant {
                     _ => Err(denied()),
                 }
             }
+            EditTrackVersion(e) => require(self.covers(&e.track)),
             EditClip(e) => require(
                 self.covers(&e.track) && e.target_track.as_deref().is_none_or(|id| self.covers(id)),
             ),
@@ -239,6 +275,7 @@ impl Grant {
                 output: None,
                 ..
             }) => require(self.covers(track)),
+            SetMidiChain { track, .. } => require(self.covers(track)),
             SetKeyMap {
                 track, instance, ..
             } => require(self.covers(track) && (instance.is_none() || self.has("plugins"))),
@@ -264,6 +301,42 @@ impl Grant {
             {
                 require(self.global() && self.has("edit"))
             }
+            EditParameterMacro { change, .. } => {
+                require(self.global() && self.has("structure"))?;
+                let plugins = change.address().is_some_and(|a| a.starts_with("plugin:"))
+                    || project
+                        .parameter_macros
+                        .iter()
+                        .any(|m| m.id == change.id() && m.uses_plugins());
+                require(!plugins || desktop && self.has("plugins"))
+            }
+            SetParameter {
+                revision,
+                address,
+                value,
+                record_at,
+            } if address.starts_with("macro:") => {
+                let control = ParameterMacro::resolve(project, address).ok_or_else(denied)?;
+                let position = value.number().ok_or_else(denied)?;
+                require(record_at.is_none() && (self.global() || !control.targets.is_empty()))?;
+                // Reuse the ordinary gate with the actual mapped switch value. This
+                // also checks linked peers and any solo cleared by a mute write.
+                for target in &control.targets {
+                    if target.address.starts_with("plugin:") {
+                        require(desktop && self.global() && self.has("plugins"))?;
+                        continue;
+                    }
+                    let field = project_definition(project, &target.address).ok_or_else(denied)?;
+                    let edit = SetParameter {
+                        revision: *revision,
+                        address: target.address.clone(),
+                        value: target.map(&field, position).map_err(invalid)?,
+                        record_at: None,
+                    };
+                    self.check_edit(project, source, &edit, desktop)?;
+                }
+                Ok(())
+            }
             SetParameter { address, .. } if address.starts_with("plugin:") => {
                 require(desktop && self.global() && self.has("plugins"))
             }
@@ -286,6 +359,9 @@ impl Grant {
                     require(self.has("plugins"))?;
                 }
                 Ok(())
+            }
+            EditMixSnapshot(_) | EditModulation { .. } | EditVca(_) => {
+                require(self.global() && self.has("edit") && self.has("structure"))
             }
             SetTempo { .. } | EditTimeMap { .. } | PersistProjectId { .. } | EditRouting(_) => {
                 require(self.global() && self.has("structure"))

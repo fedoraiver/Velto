@@ -1,0 +1,8 @@
+{
+  "Clips": "削波",
+  "Sample peak since reset": "复位后的样本峰值",
+  "True peak since reset": "复位后的真峰值",
+  "Frames above 0 dBFS on either channel": "任一声道超过 0 dBFS 的帧数",
+  "Reset this channel's peaks and clip count. RMS and peak hold stay live.": "复位此通道的峰值记录和削波计数。RMS 和峰值保持照常更新。",
+  "* True peak is incomplete. Some frames could not be analyzed.": "* 部分帧未能分析，真峰值记录不完整。"
+}

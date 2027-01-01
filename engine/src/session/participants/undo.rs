@@ -18,7 +18,9 @@ fn same_clips(before: &[Clip], after: &[Clip]) -> bool {
 }
 
 fn same_track(a: &Track, b: &Track) -> bool {
-    a.key_maps == b.key_maps
+    a.mix_uid == b.mix_uid
+        && a.key_maps == b.key_maps
+        && a.midi_chain == b.midi_chain
         && a.midi_channel == b.midi_channel
         && a.name == b.name
         && a.color == b.color
@@ -33,6 +35,7 @@ fn same_track(a: &Track, b: &Track) -> bool {
         && a.automation == b.automation
         && same_clips(&a.clips, &b.clips)
         && same_clips(&a.frozen_clips, &b.frozen_clips)
+        && a.same_versions(b)
 }
 
 fn same_media(before: &Project, after: &Project) -> bool {
@@ -68,6 +71,26 @@ impl DeltaScope<'_> {
                     && before.meter == after.meter
                     && before.bars == after.bars
                     && before.sections == after.sections
+                    && before.mix_snapshots == after.mix_snapshots
+                    && before.vcas.len() == after.vcas.len()
+                    && before.vcas.iter().zip(&after.vcas).all(|(a, b)| {
+                        a.id == b.id
+                            && a.name == b.name
+                            && a.tracks == b.tracks
+                            && (grant.global()
+                                || a.gain_db == b.gain_db
+                                    && a.mute == b.mute
+                                    && a.paused == b.paused
+                                    && a.automation == b.automation)
+                    })
+                    && (before.modulation == after.modulation
+                        || grant.global() && before.modulation.same_topology(&after.modulation))
+                    && before.track_groups.len() == after.track_groups.len()
+                    && before
+                        .track_groups
+                        .iter()
+                        .zip(&after.track_groups)
+                        .all(|(a, b)| a.same_definition(b))
                     && serde_json::to_vec(&before.time_map).map_err(|_| denied())?
                         == serde_json::to_vec(&after.time_map).map_err(|_| denied())?
                     && before
@@ -76,6 +99,28 @@ impl DeltaScope<'_> {
                         .map(|t| &t.id)
                         .eq(after.tracks.iter().map(|t| &t.id)),
             )?;
+        }
+        if before.parameter_macros != after.parameter_macros {
+            for (project, other) in [(before, after), (after, before)] {
+                for control in &project.parameter_macros {
+                    let counterpart = other.parameter_macros.iter().find(|m| m.id == control.id);
+                    if counterpart == Some(control) {
+                        continue;
+                    }
+                    require(!control.uses_plugins() || self.plugins && grant.global())?;
+                    if !self.structure {
+                        require(counterpart.is_some_and(|m| {
+                            m.name == control.name && m.targets == control.targets
+                        }))?;
+                        require(grant.global() || !control.targets.is_empty())?;
+                        for target in &control.targets {
+                            if !target.address.starts_with("plugin:") {
+                                grant.parameter(project, &target.address)?;
+                            }
+                        }
+                    }
+                }
+            }
         }
         if !same_media(before, after) {
             require(self.structure && self.files)?;
@@ -112,7 +157,8 @@ impl DeltaScope<'_> {
                     continue;
                 }
                 require(
-                    a.output == b.output
+                    a.mix_uid == b.mix_uid
+                        && a.output == b.output
                         && a.inserts == b.inserts
                         && a.sends.len() == b.sends.len()
                         && (grant.global() || a.solo == b.solo),

@@ -3,6 +3,7 @@ mod cleanup;
 
 use crate::model::devices::AudioSettings;
 use crate::model::midi_ports::RememberedInput;
+use crate::model::retrospective::Settings as RetrospectiveSettings;
 use crate::{
     i18n::Lang,
     model::{BackupSettings, keyboard::presets::Presets},
@@ -27,11 +28,15 @@ struct Settings {
     // Keep hardware preferences out of the client-writable desktop object.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     midi_inputs: Vec<RememberedInput>,
+    #[serde(default)]
+    retrospective_midi: RetrospectiveSettings,
     #[serde(
         default,
         skip_serializing_if = "crate::plugins::folders::Preferences::is_empty"
     )]
     plugin_folders: crate::plugins::folders::Preferences,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    uvr6_path: Option<String>,
     // Distinguish the last materialized list from a manual edit to desktop.keys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     keymap_snapshot: Option<String>,
@@ -88,6 +93,7 @@ fn decode(text: &str) -> Result<Decoded, String> {
     if let Some(audio) = &settings.audio {
         audio.validate()?;
     }
+    settings.retrospective_midi.validate()?;
     settings.backups.unwrap_or_default().validate()?;
     if let Some(recent) = settings.other.get("recent") {
         Vec::<String>::deserialize(recent).map_err(|e| format!("Invalid recent paths: {e}"))?;
@@ -275,6 +281,13 @@ impl SettingsStore {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn load_passive(path: PathBuf) -> Self {
+        let mut settings = Self::passive(path);
+        settings.load(read(&settings.path));
+        settings
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -341,6 +354,37 @@ impl SettingsStore {
         self.current.other.get("desktop")
     }
 
+    #[cfg(test)]
+    pub(crate) fn separation_fixture(path: PathBuf) -> Self {
+        let mut store = Self::passive(path);
+        let text = json!({"language":"en","uvr6_path":"UVR6","retained":[7]}).to_string();
+        fs::write(&store.path, &text).unwrap();
+        store.load(Ok(text));
+        store
+    }
+
+    pub(crate) fn uvr6_path(&self) -> Option<&str> {
+        self.source.as_ref()?;
+        self.current.uvr6_path.as_deref()
+    }
+
+    pub(crate) fn set_uvr6_path(&mut self, path: String) -> Result<(), String> {
+        let disk = read(&self.path)?;
+        if self.source.as_ref() != Some(&disk) {
+            return Err(CONFLICT.into());
+        }
+        // Keep pending desktop cleanup and every unrelated sparse field untouched.
+        let mut raw = cleanup::parse(&disk)?;
+        raw["uvr6_path"] = Value::String(path);
+        let text = encode(&raw)?;
+        let decoded = decode(&text)?;
+        if disk != text {
+            self.replace(&disk, &text)?;
+            self.accept(text, decoded.settings);
+        }
+        Ok(())
+    }
+
     pub(crate) fn plugin_folders(&self) -> &crate::plugins::folders::Preferences {
         &self.current.plugin_folders
     }
@@ -349,7 +393,23 @@ impl SettingsStore {
         &mut self,
         folders: crate::plugins::folders::Preferences,
     ) -> Result<(), String> {
-        self.save(None, None, None, None, None, Some(folders), None)
+        self.save(None, None, None, None, None, Some(folders), None, None)
+    }
+
+    pub(crate) fn retrospective_midi(&self) -> RetrospectiveSettings {
+        let mut settings = self.current.retrospective_midi;
+        if self.error.is_some() {
+            settings.enabled = false;
+        }
+        settings
+    }
+
+    pub(crate) fn set_retrospective_midi(
+        &mut self,
+        settings: RetrospectiveSettings,
+    ) -> Result<(), String> {
+        settings.validate()?;
+        self.save(None, None, None, None, None, None, None, Some(settings))
     }
 
     pub(crate) fn midi_inputs(&self) -> &[RememberedInput] {
@@ -363,7 +423,7 @@ impl SettingsStore {
             return Err("At most 128 MIDI input preferences can be saved.".into());
         }
         rows.push(input);
-        self.save(None, None, None, None, None, None, Some(rows))
+        self.save(None, None, None, None, None, None, Some(rows), None)
     }
 
     pub fn version(&self) -> Option<&str> {
@@ -429,12 +489,12 @@ impl SettingsStore {
         backups: Option<BackupSettings>,
         paths: Option<[String; 2]>,
     ) -> Result<(), String> {
-        self.save(language, desktop, backups, paths, None, None, None)
+        self.save(language, desktop, backups, paths, None, None, None, None)
     }
 
     pub fn configure_audio(&mut self, settings: AudioSettings) -> Result<(), String> {
         settings.validate()?;
-        self.save(None, None, None, None, Some(settings), None, None)
+        self.save(None, None, None, None, Some(settings), None, None, None)
     }
 
     fn save(
@@ -446,6 +506,7 @@ impl SettingsStore {
         audio: Option<AudioSettings>,
         plugin_folders: Option<crate::plugins::folders::Preferences>,
         midi_inputs: Option<Vec<RememberedInput>>,
+        retrospective_midi: Option<RetrospectiveSettings>,
     ) -> Result<(), String> {
         let disk = read(&self.path)?;
         let Decoded {
@@ -466,6 +527,7 @@ impl SettingsStore {
             ("language", language.is_some()),
             ("plugin_folders", plugin_folders.is_some()),
             ("midi_inputs", midi_inputs.is_some()),
+            ("retrospective_midi", retrospective_midi.is_some()),
             ("audio", audio.is_some()),
             ("backups", backups.is_some()),
             ("recent", paths.is_some()),
@@ -478,6 +540,9 @@ impl SettingsStore {
         }
         if let Some(folders) = plugin_folders {
             settings.plugin_folders = folders;
+        }
+        if let Some(recall) = retrospective_midi {
+            settings.retrospective_midi = recall;
         }
         if let Some(inputs) = midi_inputs {
             settings.midi_inputs = inputs;
@@ -864,4 +929,24 @@ mod tests {
         let saved: Value = serde_json::from_str(&read(&path).unwrap()).unwrap();
         assert_eq!(saved, json!({"language":"en","editor":{"theme":"night"}}));
     }
+}
+
+#[test]
+fn separation_location_is_private_sparse_and_rejects_stale_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = SettingsStore::separation_fixture(dir.path().join("fixture.json"));
+    store.set_uvr6_path("changed".into()).unwrap();
+    assert_eq!(store.uvr6_path(), Some("changed"));
+    assert!(store.describe()["settings"].get("uvr6_path").is_none());
+    let raw = cleanup::parse(&read(store.path()).unwrap()).unwrap();
+    assert_eq!(
+        raw,
+        json!({"language":"en","uvr6_path":"changed","retained":[7]})
+    );
+    fs::write(store.path(), r#"{"language":"en","uvr6_path":"other"}"#).unwrap();
+    assert_eq!(store.set_uvr6_path("stale".into()).unwrap_err(), CONFLICT);
+    assert_eq!(
+        cleanup::parse(&read(store.path()).unwrap()).unwrap()["uvr6_path"],
+        "other"
+    );
 }

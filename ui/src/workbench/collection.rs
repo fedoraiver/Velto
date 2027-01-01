@@ -316,7 +316,7 @@ impl Studio {
                 if widgets::path_field(ui, &mut self.file_path, hint, width).changed() {
                     state.preview = None;
                 }
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 if ui.button(t("Browse")).clicked() {
                     let mut dialog = rfd::FileDialog::new();
                     if let Some(parent) = Path::new(state.project_path(doc)).parent() {

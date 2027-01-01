@@ -36,7 +36,7 @@
 | 音频图 | [audio.rs](../../engine/src/audio.rs)、[graph.rs](../../engine/src/audio/graph.rs)、[控制数据](../../engine/src/audio/controls/mod.rs) | 准备路由和控制数据，交换计划和报告，分块处理音频并限制每块的帧数。 |
 | 设备与录音 | [devices.rs](../../engine/src/session/devices.rs)、[capture.rs](../../engine/src/audio/capture.rs)、[audio_recording.rs](../../engine/src/session/audio_recording.rs) | 检查输入权限和连接归属，将采集的帧送入队列，提交 WAV 引用和片段。 |
 | MIDI | [端口](../../engine/src/session/midi_ports/mod.rs)、[实时输入](../../engine/src/session/midi_input.rs)、[录制](../../engine/src/session/recording.rs)、[文件](../../engine/src/midi.rs) | 为获准端口和实时触发事件设置路由，录制音符与控制消息，导入导出 MIDI 文件。 |
-| 混音和分轨 | [exports.rs](../../engine/src/exports.rs)、[wav.rs](../../engine/src/audio/wav.rs)、[export_format.rs](../../engine/src/audio/export_format.rs) | 将工程版本快照加入导出队列，由后台线程写入 WAV 或 AIFF。 |
+| 混音和分轨 | [exports.rs](../../engine/src/exports.rs)、[wav.rs](../../engine/src/audio/wav.rs)、[codecs.rs](../../engine/src/audio/codecs.rs)、[export_format.rs](../../engine/src/audio/export_format.rs) | 将工程快照加入导出队列，由后台线程编码立体声文件。 |
 | 本机偏好 | [settings.rs](../../engine/src/settings.rs) · `SettingsStore` | 独立于工程加载、监听和保存语言、桌面、设备和备份偏好，提供当前配置路径和错误信息。 |
 | 工程包 | [package_workspace.rs](../../engine/src/package_workspace.rs)、[managed.rs](../../engine/src/session/managed.rs)、[pack.rs](../../engine/src/session/pack.rs) | 校验工程包和私有工作副本，用 `save_package` 写回原包，或用 `pack_project` 另存为独立工程包。 |
 | 归档与恢复 | [collect.rs](../../engine/src/session/collect.rs)、[templates.rs](../../engine/src/templates.rs)、[backups.rs](../../engine/src/session/backups.rs) | 导出归档目录，或从模板或经校验的备份创建新工程包。 |

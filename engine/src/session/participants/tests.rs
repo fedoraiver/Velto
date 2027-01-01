@@ -1,4 +1,8 @@
-//! In-memory authorization only. No engine, file, device or plug-in is opened.
+//! In-memory authorization checks. The track group dispatch tests use a temporary document.
+#[path = "track_groups.rs"]
+mod track_groups;
+#[path = "track_versions.rs"]
+mod track_versions;
 use super::*;
 
 #[path = "drafts/tests.rs"]
@@ -20,6 +24,33 @@ fn document() -> Document {
 
 fn command(value: Value) -> Command {
     serde_json::from_value(value).unwrap()
+}
+
+#[test]
+fn hosted_freeze_requires_all_four_local_capabilities() {
+    let doc = document();
+    let freeze = |request| {
+        command(json!({
+            "op":"freeze_track","revision":1,"track":"a","request_plugin_hosts":request
+        }))
+    };
+    let required = ["files", "structure", "edit", "plugins"];
+    let full = grant(&doc, "owner", &required).unwrap();
+    full.check_local(&doc, &freeze(true)).unwrap();
+    for missing in required {
+        let subset: Vec<_> = required.into_iter().filter(|&key| key != missing).collect();
+        let restricted = grant(&doc, "owner", &subset).unwrap();
+        assert_eq!(
+            restricted.check_local(&doc, &freeze(true)).unwrap_err().0,
+            "denied"
+        );
+        assert_eq!(
+            restricted.check_local(&doc, &freeze(false)).is_ok(),
+            missing == "plugins"
+        );
+    }
+    let remote = participant(&doc, "owner", &[]);
+    assert_eq!(remote.check(&doc, &freeze(true)).unwrap_err().0, "denied");
 }
 
 fn identity(actor_id: &str, role: &str, tracks: &[&str]) -> actors::Identity {
@@ -541,6 +572,33 @@ fn project_ownership_does_not_grant_private_operations_or_nested_management() {
 }
 
 #[test]
+fn levels_reset_requires_global_transport_access() {
+    let doc: Document = serde_json::from_value(json!({
+        "file":"", "source":"", "revision":1,
+        "project":{"id":"demo", "id_persisted":true, "title":"Demo", "tempo":120,
+            "meter":[4,4], "bars":1, "sections":[], "tracks":[]}
+    }))
+    .unwrap();
+    let mut client = Participant {
+        actor_id: "actor".into(),
+        actor: String::new(),
+        session_id: String::new(),
+        client_id: String::new(),
+        grant: grant(&doc, "owner", &["transport"]).unwrap(),
+    };
+    for target in [None, Some("a")] {
+        let reset = command(json!({"op":"reset_levels","project":"demo","track":target}));
+        client.check(&doc, &reset).unwrap();
+        client.grant.tracks.insert("a".into());
+        assert_eq!(client.check(&doc, &reset), Err(denied()));
+        client.grant.tracks.clear();
+        client.grant.capabilities.clear();
+        assert_eq!(client.check(&doc, &reset), Err(denied()));
+        client.grant.capabilities.insert("transport");
+    }
+}
+
+#[test]
 fn transport_grants_do_not_open_outputs_or_perform_live_input() {
     let doc = document();
     let mut client = participant(&doc, "owner", &[]);
@@ -589,6 +647,11 @@ fn private_commands_require_both_the_desktop_and_the_effective_capability() {
             vec!["devices", "edit", "files"],
         ),
         (json!({"op":"list_plugins"}), vec!["plugins"]),
+        (json!({"op":"list_plugin_trust"}), vec!["plugins", "files"]),
+        (
+            json!({"op":"revoke_plugin_trust","id":"opaque"}),
+            vec!["plugins", "files"],
+        ),
         (
             json!({"op":"discover_plugins","paths_version":"v"}),
             vec!["plugins", "files"],
@@ -674,6 +737,79 @@ fn private_plugin_edits_cannot_be_laundered_through_proposals_or_batches() {
     let proposal =
         command(json!({"op":"propose_transaction","revision":1,"title":"Adjust","edits":[edit]}));
     assert!(desktop.check(&doc, &proposal).is_err());
+}
+
+#[test]
+fn score_files_check_the_same_global_grants_for_commands_and_builtin_actions() {
+    let doc = document();
+    let runtime = crate::session::automation::Runtime::default();
+    let remote = participant(&doc, "owner", &[]);
+    let mut desktop = participant(&doc, "owner", &[]);
+    desktop.actor_id = actors::DESKTOP_ID.into();
+    for (op, args) in [
+        ("preview_music_xml", json!({"path":"part.xml"})),
+        (
+            "import_music_xml",
+            json!({"path":"part.xml","fingerprint":"a".repeat(64)}),
+        ),
+        ("export_music_xml", json!({"path":"copy.xml"})),
+        (
+            "export_score_print",
+            json!({"path":"score.html","track":"a"}),
+        ),
+    ] {
+        let info = runtime.describe(&format!("velto.{op}"), false).unwrap();
+        assert_eq!(info["handler"], op);
+        let edit = crate::model::command(op, args.clone()).unwrap();
+        let mut direct = edit.clone();
+        direct["revision"] = json!(doc.revision);
+        let direct = command(direct);
+        assert!(remote.check_draft_command(&doc, &direct).is_err());
+        let leaf = desktop
+            .grant
+            .action_command(&info, Some(&args), doc.revision)
+            .unwrap()
+            .unwrap();
+        assert!(remote.check(&doc, &leaf).is_err());
+        assert!(
+            desktop
+                .grant
+                .action_command(&info, Some(&json!({"op":"get"})), 1)
+                .is_err()
+        );
+        for (caps, allow_file, allow_import) in [
+            (&["edit", "structure"][..], false, false),
+            (&["files"][..], true, false),
+            (&["files", "edit"][..], true, false),
+            (&["files", "structure"][..], true, false),
+            (&["files", "edit", "structure"][..], true, true),
+        ] {
+            desktop.grant = grant(&doc, "owner", caps).unwrap();
+            let allowed = if op == "import_music_xml" {
+                allow_import
+            } else {
+                allow_file
+            };
+            for cmd in [&direct, &leaf] {
+                assert_eq!(desktop.check(&doc, cmd).is_ok(), allowed, "{op} {caps:?}");
+                assert_eq!(desktop.check_draft_command(&doc, cmd).is_ok(), allowed);
+            }
+        }
+        for wrapper in [
+            "transaction",
+            "preview_transaction",
+            "merge_transaction",
+            "propose_transaction",
+        ] {
+            let mut batch = json!({"op":wrapper,"revision":1,"edits":[edit]});
+            if wrapper == "propose_transaction" {
+                batch["title"] = json!("Score");
+            }
+            assert!(desktop.check(&doc, &command(batch)).is_err());
+        }
+        desktop.grant = Grant::new(&doc, "owner", &["a".into()], None).unwrap();
+        assert!(desktop.check(&doc, &leaf).is_err());
+    }
 }
 
 #[test]
@@ -786,5 +922,420 @@ fn scoped_mute_cannot_implicitly_remove_global_solo() {
             assert!(local.check(&doc, &cmd).is_err());
             owner.check(&doc, &cmd).unwrap();
         }
+    }
+}
+
+#[test]
+fn transient_pages_require_current_global_desktop_files_even_through_actions() {
+    let doc = document();
+    let arguments = json!({"clip_uid":"a:one","threshold_dbfs":-24,"media_generation":7});
+    let action = crate::session::automation::Runtime::default()
+        .describe("velto.read_media_transients", true)
+        .unwrap();
+    let direct = command(json!({"op":"read_media_transients","revision":doc.revision,
+        "clip_uid":"a:one","threshold_dbfs":-24,"media_generation":7}));
+    for (actor, tracks, capabilities, allowed) in [
+        (actors::DESKTOP_ID, vec![], vec!["files"], true),
+        (actors::DESKTOP_ID, vec![], vec![], false),
+        (actors::DESKTOP_ID, vec!["a"], vec!["files"], false),
+        ("remote", vec![], vec!["files", "edit"], false),
+    ] {
+        let mut owner = identity(actor, "owner", &tracks);
+        owner.capabilities = Some(capabilities.into_iter().map(str::to_owned).collect());
+        let mut clients = Participants::default();
+        clients.register(1, "test", owner, &doc).unwrap();
+        let client = &clients.connections[&1];
+        let inner = client
+            .grant
+            .action_command(&action, Some(&arguments), doc.revision)
+            .unwrap()
+            .unwrap();
+        for request in [&direct, &inner] {
+            assert_eq!(client.check(&doc, request).is_ok(), allowed);
+            assert_eq!(client.check_draft_command(&doc, request).is_ok(), allowed);
+        }
+    }
+}
+
+#[test]
+fn chain_presets_restricted_participants_cannot_use_the_desktop_library_or_write_state() {
+    use crate::{reload::Watcher, session::managed::Managed, settings::SettingsStore};
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("project.velto");
+    let text = "velto 1 id synthetic\ntitle \"Test\"\ntempo 120\nmeter 4/4\nbars 1\ntrack a \"A\"\ninsert slot 0\nend\nplugin_device fx a slot clap org.test.Fx - on\nfinish";
+    fs::write(&path, text).unwrap();
+    let mut s = Session::empty(
+        path.clone(),
+        SettingsStore::passive(root.join("unused.json")),
+        Watcher::passive(),
+    );
+    s.doc.source = text.into();
+    s.doc.project = Some(crate::format::parse(text).unwrap());
+    s.managed = Some(Managed::for_track_group_tests(path.clone()));
+    s.desktop_connection = Some(1);
+    for (id, actor) in [
+        (1, identity(actors::DESKTOP_ID, "owner", &[])),
+        (2, identity("limited", "contributor", &["a"])),
+        (3, identity("other", "owner", &[])),
+    ] {
+        s.participants
+            .register(id, "groups", actor, &s.doc)
+            .unwrap();
+    }
+    let revision = s.doc.revision;
+    for (op, args) in [
+        ("list_chain_presets", json!({})),
+        (
+            "save_chain_preset",
+            json!({"track":"a","name":"Restricted","revision":revision}),
+        ),
+        (
+            "preview_chain_preset",
+            json!({"track":"a","preset":"a".repeat(64),"revision":revision}),
+        ),
+        (
+            "apply_chain_preset",
+            json!({"track":"a","preset":"a".repeat(64),"revision":revision,"confirmation":"stale"}),
+        ),
+    ] {
+        let direct = crate::model::command(op, args.clone()).unwrap();
+        let action = json!({"op":"execute_action","id":format!("velto.{op}"),"arguments":args});
+        for body in [direct, action] {
+            let leaf = command(body.clone());
+            s.check_participant(1, &leaf).unwrap();
+            for id in [2, 3] {
+                let err = s
+                    .dispatch_scoped(id, command(body.clone()), "client", false, false)
+                    .unwrap_err();
+                assert_eq!(err.0, "denied", "{body}");
+            }
+            for missing in ["plugins", "files", "structure", "edit"] {
+                let grant = &mut s.participants.connections.get_mut(&1).unwrap().grant;
+                grant.capabilities.remove(missing);
+                assert_eq!(
+                    s.check_participant(1, &leaf).is_err(),
+                    matches!(missing, "plugins" | "files") || op == "apply_chain_preset"
+                );
+                s.participants
+                    .connections
+                    .get_mut(&1)
+                    .unwrap()
+                    .grant
+                    .capabilities
+                    .insert(missing);
+            }
+        }
+    }
+    assert_eq!(s.doc.revision, revision);
+    assert_eq!(s.doc.source, text);
+    assert_eq!(fs::read_to_string(path).unwrap(), text);
+    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    assert!(s.undo.is_empty() && s.redo.is_empty() && s.plugins.index.is_empty());
+}
+
+#[test]
+fn batch_relink_desktop_grant_replacement_and_draft_switch_never_revive_a_ticket() {
+    use crate::{reload::Watcher, session::managed::Managed, settings::SettingsStore};
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("project.velto");
+    let folder = root.join("found");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("missing.wav"), b"marker").unwrap();
+    let source = "velto 1 id synthetic\ntitle \"Test\"\ntempo 120\nmeter 4/4\nbars 2\nmedia a \"missing.wav\" 1\ntrack a \"A\"\nend\nfinish";
+    fs::write(&path, source).unwrap();
+    let mut s = Session::empty(
+        path.clone(),
+        SettingsStore::passive(root.join("unused.json")),
+        Watcher::passive(),
+    );
+    s.external(Ok(source.into()));
+    s.allow_media_dirs(vec![folder.clone()]).unwrap();
+    s.managed = Some(Managed::for_track_group_tests(path.clone()));
+    s.package_path = Some(root.join("synthetic.veltopack"));
+    s.connection = Some(17);
+    s.desktop_connection = Some(17);
+    s.actor_id = actors::DESKTOP_ID.into();
+    s.participants
+        .register(
+            17,
+            "groups",
+            identity(actors::DESKTOP_ID, "owner", &[]),
+            &s.doc,
+        )
+        .unwrap();
+    let rev = s.doc.revision;
+    let start = command(json!({"op":"preview_media_relink", "revision":rev, "directory":folder}));
+    let apply = command(
+        json!({"op":"apply_media_relink", "revision":rev,"preview_id":"ticket","choices":{"a":1}}),
+    );
+    let files = grant(&s.doc, "owner", &["files"]).unwrap();
+    let full = grant(&s.doc, "owner", &["files", "edit", "structure"]).unwrap();
+    let revoked = Grant::new(&s.doc, "revoked", &[], None).unwrap();
+    assert!(files.check_local(&s.doc, &start).is_ok());
+    assert!(files.check_local(&s.doc, &apply).is_err());
+    assert!(full.check_local(&s.doc, &apply).is_ok());
+    assert!(
+        participant(&s.doc, "owner", &[])
+            .check(&s.doc, &start)
+            .is_err()
+    );
+    for switch in [false, true] {
+        let reply = s
+            .preview_media_relink(rev, folder.to_str().unwrap())
+            .unwrap();
+        let id = reply["preview_id"].as_str().unwrap();
+        assert_eq!(s.relink_preview_id(), Some(id));
+        let mut page = reply.clone();
+        while page["state"] == "searching" {
+            std::thread::yield_now();
+            page = s.poll_media_relink(id).unwrap();
+        }
+        assert_eq!(page["items"][0]["candidates"], json!([1]));
+        if switch {
+            s.use_independent(17, true);
+            assert!(s.relink_preview_id().is_none());
+            s.use_independent(17, false);
+        } else {
+            // Exercise the epoch guard even if a cancellation notification was missed.
+            s.participants.update(actors::DESKTOP_ID, &revoked);
+            assert!(s.relink_preview_id().is_none());
+            assert!(s.check_participant(17, &start).is_err());
+            s.participants.update(actors::DESKTOP_ID, &full);
+        }
+        assert!(s.relink_preview_id().is_none());
+        assert!(s.poll_media_relink(id).is_err());
+        assert!(
+            s.apply_media_relink(rev, id, BTreeMap::from([("a".into(), 1)]))
+                .is_err()
+        );
+    }
+    assert_eq!(s.doc.revision, rev);
+    assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    assert!(s.undo.is_empty() && s.redo.is_empty());
+    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+}
+
+#[test]
+fn parameter_macros_check_mapped_group_members_solo_and_desktop_grants() {
+    let mut doc = document();
+    doc.source = doc
+        .source
+        .replace("track b \"B\"", "track b \"B\"\nsolo true")
+        .replace(
+            "finish",
+            &format!(
+                "track_group pair active gain,mute a b\n\
+            parameter_macro level 0 \"Level\"\nmacro_target level track:a:gain -12 0 forward\n\
+            parameter_macro cut 0 \"Cut\"\nmacro_target cut track:a:mute 0 1 reverse\n\
+            parameter_macro pan 0 \"Pan\"\nmacro_target pan track:a:pan -1 1 forward\n\
+            parameter_macro fx 0 \"Effect\"\nmacro_target fx plugin:fx:level 0 1 forward {0}\n\
+            plugin_state fx mock_state 1 sha256:1:{0}\nfinish",
+                "a".repeat(64)
+            ),
+        );
+    doc.project = Some(crate::format::parse(&doc.source).unwrap());
+    let one = participant(&doc, "contributor", &["a"]);
+    let pair = participant(&doc, "contributor", &["a", "b"]);
+    let global = participant(&doc, "editor", &[]);
+    let owner = participant(&doc, "owner", &[]);
+    let write = |id: &str, position: f64| json!({"op":"set_parameter","address":format!("macro:{id}"),"value":position});
+    let check = |caller: &Participant, edit: Value, ok: bool| {
+        let mut direct = edit.clone();
+        direct["revision"] = json!(1);
+        for body in [
+            direct,
+            json!({"op":"transaction","revision":1,"edits":[edit]}),
+            json!({"op":"preview_transaction","revision":1,"edits":[edit]}),
+        ] {
+            let result = caller.check(&doc, &command(body.clone()));
+            if ok {
+                result.unwrap()
+            } else {
+                assert_eq!(result.unwrap_err().0, "denied", "{body}");
+            }
+        }
+    };
+    check(&one, write("level", 0.25), false);
+    check(&one, write("pan", 0.25), true);
+    check(&pair, write("level", 0.25), true);
+    check(&pair, write("cut", 0.), false);
+    check(&pair, write("cut", 1.), true);
+    check(&global, write("cut", 0.), true);
+    check(&owner, write("fx", 0.5), false);
+    let rename = json!({"op":"edit_parameter_macro","change":{"action":"rename","id":"level","name":"Gain"}});
+    check(&pair, rename.clone(), false);
+    check(&global, rename, true);
+    let delete = json!({"op":"edit_parameter_macro","change":{"action":"delete","id":"fx"}});
+    check(&owner, delete, false);
+    let mut without_fx = doc.project.clone().unwrap();
+    without_fx.parameter_macros.pop();
+    assert!(
+        global
+            .grant
+            .check_delta(doc.project.as_ref().unwrap(), &without_fx)
+            .is_err()
+    );
+}
+
+#[test]
+fn modulation_and_vca_recheck_global_writes_and_scoped_history() {
+    let mut doc = document();
+    let patch = json!({"nodes":[{"id":"osc","source":{"kind":"lfo","waveform":"sine",
+        "rate_hz":1,"phase":0,"amplitude":1}}],
+        "connections":[{"id":"wire","source":"osc","target":"track:b:pan","depth":0.5,
+            "inverted":false,"bypass":false}]});
+    doc.source = doc.source.replace(
+        "finish",
+        &format!(
+            "modulation {patch}\nvca g \"Kit\" -4 active live\nmember a\nmember b\nend\nfinish"
+        ),
+    );
+    doc.project = Some(crate::format::parse(&doc.source).unwrap());
+    let editor = participant(&doc, "editor", &[]);
+    let scoped = participant(&doc, "editor", &["a"]);
+    let both = participant(&doc, "editor", &["a", "b"]);
+    let viewer = participant(&doc, "viewer", &[]);
+    let runtime = crate::session::automation::Runtime::default();
+    for op in ["edit_vca", "edit_modulation"] {
+        let info = runtime.describe(&format!("velto.{op}"), false).unwrap();
+        assert_eq!(info["permissions"], json!(["project.write"]));
+        assert_eq!(info["undo"], "single");
+        assert!(info["inputSchema"]["properties"]["revision"].is_object());
+    }
+    for mut row in [
+        json!({"op":"edit_modulation","modulation":patch}),
+        json!({"op":"edit_vca","id":"g","action":"delete"}),
+        json!({"op":"set_parameter","address":"vca:g:gain","value":-7}),
+        json!({"op":"set_parameter","address":"modulator:osc:rate_hz","value":2}),
+        json!({"op":"set_parameter","address":"modulation:wire:bypass","value":true}),
+        json!({"op":"edit_automation","address":"vca:g:gain","action":"add","beat":0,"value":1}),
+    ] {
+        for wrapper in ["transaction", "preview_transaction", "propose_transaction"] {
+            let body = json!({"op":wrapper,"revision":1,"edits":[row]});
+            if wrapper == "propose_transaction" {
+                assert!(scoped.grant.check_edits(&doc, &[row.clone()]).is_err());
+                continue;
+            }
+            let cmd = command(body);
+            editor.check(&doc, &cmd).unwrap();
+            assert!(scoped.check(&doc, &cmd).is_err());
+        }
+        row["revision"] = 1.into();
+        let cmd = command(row);
+        editor.check(&doc, &cmd).unwrap();
+        for denied in [&scoped, &both, &viewer] {
+            assert!(denied.check(&doc, &cmd).is_err());
+        }
+    }
+    let project = doc.project.as_ref().unwrap();
+    for address in [
+        "vca:g:gain",
+        "modulator:osc:rate_hz",
+        "modulation:wire:bypass",
+    ] {
+        viewer
+            .check(
+                &doc,
+                &command(json!({"op":"get_parameter","address":address})),
+            )
+            .unwrap();
+        viewer
+            .check(
+                &doc,
+                &command(json!({"op":"query","entity":"parameters","filter":{"address":address}})),
+            )
+            .unwrap();
+    }
+    for candidate in [
+        doc.source.replace("-4 active", "-7 active"),
+        doc.source.replace("member b\n", ""),
+        doc.source.replace("track:b:pan", "track:a:pan"),
+        doc.source.replace("\"bypass\":false", "\"bypass\":true"),
+    ] {
+        let after = crate::format::parse_with_id(&candidate, &project.id).unwrap();
+        editor.grant.check_delta(project, &after).unwrap();
+        assert!(scoped.grant.check_delta(project, &after).is_err());
+    }
+    let shifted = crate::format::parse_with_id(
+        &doc.source.replace("track a", "// annotation\ntrack a"),
+        &project.id,
+    )
+    .unwrap();
+    scoped.grant.check_delta(project, &shifted).unwrap();
+}
+
+#[test]
+fn midi_chain_scope_covers_actions_transactions_and_inverse_edits() {
+    let doc = document();
+    let writer = participant(&doc, "contributor", &["a"]);
+    let viewer = participant(&doc, "viewer", &[]);
+    let runtime = crate::session::automation::Runtime::default();
+    let info = runtime.describe("velto.set_midi_chain", true).unwrap();
+    assert_eq!(info["permissions"], json!(["project.write"]));
+    assert_eq!(info["undo"], "single");
+    for track in ["a", "b"] {
+        let args = json!({"track":track,"processors":[]});
+        let request = writer
+            .grant
+            .action_command(&info, Some(&args), 1)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(request, Command::SetMidiChain { revision: 1, .. }));
+        assert_eq!(writer.check(&doc, &request).is_ok(), track == "a");
+        assert!(viewer.check(&doc, &request).is_err());
+        let leaf = crate::model::command("set_midi_chain", args).unwrap();
+        for op in ["preview_transaction", "transaction", "propose_transaction"] {
+            let mut batch = json!({"op":op,"revision":1,"edits":[leaf]});
+            if op == "propose_transaction" {
+                batch["title"] = json!("Chain");
+            }
+            let batch = command(batch);
+            assert_eq!(writer.check(&doc, &batch).is_ok(), track == "a", "{op}");
+        }
+    }
+    let before = doc.project.as_ref().unwrap();
+    let mut after = before.clone();
+    after.tracks[1].midi_chain = serde_json::from_value(json!([
+        {"id":"x","operation":{"kind":"transpose","semitones":5}}
+    ]))
+    .unwrap();
+    assert!(writer.grant.check_delta(before, &after).is_err());
+    assert!(
+        participant(&doc, "editor", &[])
+            .grant
+            .check_delta(before, &after)
+            .is_ok()
+    );
+}
+
+#[test]
+fn midi_console_requires_global_desktop_device_and_edit_grants() {
+    let doc = document();
+    let leaf = json!({"op":"midi_console","action":"connect","input":"in",
+        "output":"out","protocol":"mackie_control"});
+    let cmd = command(leaf.clone());
+    let mut owner = participant(&doc, "owner", &[]);
+    assert!(owner.check(&doc, &cmd).is_err());
+    owner.actor_id = actors::DESKTOP_ID.into();
+    for caps in [vec!["edit"], vec!["devices"], vec!["edit", "devices"]] {
+        owner.grant = grant(&doc, "owner", &caps).unwrap();
+        assert_eq!(owner.check(&doc, &cmd).is_ok(), caps.len() == 2);
+        assert_eq!(
+            owner.check_draft_command(&doc, &cmd).is_ok(),
+            caps.len() == 2
+        );
+    }
+    assert!(owner.grant.check_edits(&doc, &[leaf]).is_err());
+    owner.grant.tracks.insert("a".into());
+    assert!(owner.check(&doc, &cmd).is_err());
+    let runtime = crate::session::automation::Runtime::default();
+    for mcp in [false, true] {
+        assert!(runtime.describe("velto.midi_console", mcp).is_err());
     }
 }

@@ -19,12 +19,29 @@ pub(super) struct Cause {
     // grant captured at dispatch can authorize deferred work.
     pub draft_epoch: u64,
     pub context_connection: Option<u64>,
+    // Retain the requested capability even if every device was bypassed.
+    freeze_plugin_request: bool,
     origin: String,
     operation: &'static str,
     private: bool,
 }
 
 impl Cause {
+    fn freeze_submission(&self, request_plugin_hosts: bool) -> Outcome<Self> {
+        if request_plugin_hosts
+            && (self.operation != "freeze_track" || !matches!(self.source, "gui" | "cli"))
+        {
+            return Err((
+                "denied",
+                "Request plugin freeze approval directly from the local GUI or CLI.".into(),
+            ));
+        }
+        Ok(Self {
+            freeze_plugin_request: request_plugin_hosts,
+            ..self.clone()
+        })
+    }
+
     pub(super) fn check_epoch(&self, current: Option<u64>) -> Outcome<()> {
         if current != Some(self.draft_epoch) {
             return Err(denied());
@@ -81,6 +98,7 @@ impl Runtime {
             source,
             draft_epoch: 0,
             context_connection: None,
+            freeze_plugin_request: false,
             origin: source.into(),
             operation,
             private: false,
@@ -341,6 +359,7 @@ pub(super) fn serve(
                 }
                 return session.get_keymaps(q, false);
             }
+            ReadQuery::MediaTransients(_) if !can_read_transients(info) => return Err(denied()),
             method => {
                 if !has(info, "project.read") {
                     return Err(denied());
@@ -354,6 +373,7 @@ pub(super) fn serve(
                     .ok_or_else(|| invalid("No valid project."))?;
                 return match method {
                     ReadQuery::Time(q) => super::super::time_map::convert(p, doc.revision, q),
+                    ReadQuery::MediaTransients(q) => return session.read_media_transients(q),
                     ReadQuery::MediaPeaks(q) => {
                         if !has(info, "media.read") || !has(info, "files.read") {
                             return Err(denied());
@@ -426,6 +446,22 @@ pub(super) fn serve(
     let _ = request.reply.try_send(reply);
 }
 
+fn export_metadata(
+    mut data: Value,
+    realtime: bool,
+    input: Option<&str>,
+    loudness: Option<crate::model::loudness::ExportLoudness>,
+) -> Value {
+    if let Some(settings) = loudness {
+        data["loudness"] = json!(settings);
+    }
+    if realtime {
+        data["realtime"] = json!(true);
+        data["realtime_input"] = json!(input);
+    }
+    data
+}
+
 impl Session {
     pub(in crate::session) fn run_command(
         &mut self,
@@ -435,15 +471,23 @@ impl Session {
         use Command::*;
         let op = match &cmd {
             EditTrack(_) => "edit_track",
+            EditTrackVersion(_) => "edit_track_version",
+            EditMixSnapshot(_) => "edit_mix_snapshot",
+            EditParameterMacro { .. } => "edit_parameter_macro",
+            EditModulation { .. } => "edit_modulation",
+            EditVca(_) => "edit_vca",
             EditNetwork { .. } => "edit_network",
             EditRouting(_) => "edit_routing",
             SetInstrumentParts { .. } => "set_instrument_parts",
             EditPluginDevice(_) => "edit_plugin_device",
+            ApplyChainPreset(_) => "apply_chain_preset",
             EditNote(_) => "edit_note",
             EditClip(_) => "edit_clip",
             EditMedia(_) => "edit_media",
+            ApplyMediaRelink { .. } => "apply_media_relink",
             SetTrack { .. } => "set_track",
             SetKeyMap { .. } => "set_key_map",
+            SetMidiChain { .. } => "set_midi_chain",
             SetParameter { .. } => "set_parameter",
             EditPluginParameter { .. } => "edit_plugin_parameter",
             EditAutomation(_) => "edit_automation",
@@ -459,12 +503,22 @@ impl Session {
             UndoChange { .. } => "undo_change",
             Transaction { .. } => "transaction",
             MidiRecording(_) => "midi_recording",
+            RetrospectiveMidi(request)
+                if matches!(
+                    request.action,
+                    crate::model::retrospective::Action::Recover
+                        | crate::model::retrospective::Action::Prepend
+                ) =>
+            {
+                "retrospective_midi"
+            }
             AudioRecording(_) => "audio_recording",
             Apply { .. } => "apply",
             Replace { .. } => "replace",
             Undo { .. } => "undo",
             Redo { .. } => "redo",
             ImportMidi { .. } => "import_midi",
+            ImportMusicXml { .. } => "import_music_xml",
             ImportMidiControls { .. } => "import_midi_controls",
             NewFromTemplate { .. } => "new_from_template",
             Select { .. } => "select",
@@ -474,13 +528,17 @@ impl Session {
             Loop { .. } => "loop",
             Seek { .. } => "seek",
             SetTransport { .. } => "set_transport",
+            ResetLevels { .. } => "reset_levels",
             ExportWav { .. } => "export_wav",
             QueueExports(_) => "queue_exports",
+            Separation(crate::model::separation::Request::Import { .. }) => "separation",
             Consolidate { .. } => "consolidate",
             FreezeTrack { .. } => "freeze_track",
             ThawTrack { .. } => "thaw_track",
             RetryExport { .. } => "retry_export",
             ExportMidi { .. } => "export_midi",
+            ExportMusicXml { .. } => "export_music_xml",
+            ExportScorePrint { .. } => "export_score_print",
             SetSettings { .. } => "set_settings",
             SetKeymap(_) => "set_keymap",
             ConfigureAudio { .. } => "configure_audio",
@@ -500,6 +558,18 @@ impl Session {
 
     pub(super) fn command_events(&mut self, cmd: Command, cause: &Cause) -> Outcome<Value> {
         use Command::*;
+        if matches!(cmd, Separation(_)) && cause.operation == "execute_action" {
+            return Err(denied());
+        }
+        let submission = if let FreezeTrack {
+            request_plugin_hosts,
+            ..
+        } = &cmd
+        {
+            Some(cause.freeze_submission(*request_plugin_hosts)?)
+        } else {
+            None
+        };
         // Resolve permissions on the leaf, including transactions produced by
         // actions. Never refresh a script's epoch when it queues an export.
         if cause.operation == "execute_action"
@@ -509,7 +579,24 @@ impl Session {
                 self.check_participant(self.desktop_connection.ok_or_else(denied)?, &cmd)
             })?;
         }
+        self.export.check_realtime_origin(
+            &cmd,
+            cause.source,
+            cause.operation == "execute_action",
+        )?;
         // A script launched from the desktop still carries its caller's origin.
+        if cause.operation == "execute_action"
+            && matches!(
+                &cmd,
+                ListPluginTrust {}
+                    | RevokePluginTrust { .. }
+                    | ControlPluginHost { .. }
+                    | ControlPluginEditor { .. }
+                    | EditAraClip { .. }
+            )
+        {
+            return Err(("denied", "Request native plug-in access directly.".into()));
+        }
         if cause.operation == "execute_action"
             && (matches!(&cmd,QueueExports(b) if b.request_plugin_hosts)
                 || matches!(&cmd,RetryExport{job,..} if self.export.needs_hosts(*job)))
@@ -520,15 +607,21 @@ impl Session {
             ));
         }
         let before = self.before_change();
-        let midi_export = matches!(cmd, ExportMidi { .. });
+        let synchronous_export = matches!(
+            cmd,
+            ExportMidi { .. } | ExportMusicXml { .. } | ExportScorePrint { .. }
+        );
         let export = match &cmd {
             ExportWav { .. } => Some(json!({"format":"wav", "bit_depth":16})),
             Consolidate { .. } | FreezeTrack { .. } => {
                 Some(json!({"format":"wav", "bit_depth":32}))
             }
-            QueueExports(batch) => {
-                Some(json!({"format":batch.format, "bit_depth":batch.bit_depth}))
-            }
+            QueueExports(batch) => Some(export_metadata(
+                json!({"format":batch.format, "bit_depth":batch.bit_depth}),
+                batch.realtime,
+                batch.realtime_input.as_deref(),
+                batch.loudness,
+            )),
             RetryExport { job, .. } => Some(
                 self.state
                     .exports
@@ -536,10 +629,19 @@ impl Session {
                     .find(|j| j.id == *job)
                     .map_or_else(
                         || json!({}),
-                        |j| json!({"format":j.format, "bit_depth":j.bit_depth}),
+                        |j| {
+                            export_metadata(
+                                json!({"format":j.format, "bit_depth":j.bit_depth}),
+                                j.realtime,
+                                j.realtime_input.as_deref(),
+                                j.loudness,
+                            )
+                        },
                     ),
             ),
             ExportMidi { .. } => Some(json!({"format":"midi"})),
+            ExportMusicXml { .. } => Some(json!({"format":"musicxml"})),
+            ExportScorePrint { .. } => Some(json!({"format":"html"})),
             _ => None,
         };
         let settings = matches!(
@@ -548,18 +650,24 @@ impl Session {
         );
         let transport = matches!(
             cmd,
-            Play {} | Stop {} | Pause {} | Loop { .. } | SetTransport { .. } | Seek { .. }
+            Play {}
+                | Stop {}
+                | Pause {}
+                | Loop { .. }
+                | SetTransport { .. }
+                | ResetLevels { .. }
+                | Seek { .. }
         );
         let select = matches!(cmd, Select { .. });
         let is_export = export.is_some();
-        if is_export && !midi_export {
-            self.automation.submitting = Some(cause.clone());
+        if is_export && !synchronous_export {
+            self.automation.submitting = Some(submission.unwrap_or_else(|| cause.clone()));
         }
         let result = self.execute_from(cmd, cause.source);
         self.automation.submitting = None;
         let revision = self.doc.revision;
         if let Some(mut data) = export
-            && (result.is_err() || midi_export)
+            && (result.is_err() || synchronous_export)
         {
             let state = if result.is_err() {
                 "failed"
@@ -706,6 +814,7 @@ impl Runtime {
                     revision: job.revision,
                     track: track.clone(),
                     sample_rate: Some(job.sample_rate),
+                    request_plugin_hosts: cause.freeze_plugin_request,
                 }
             } else {
                 Command::Consolidate {
@@ -740,10 +849,10 @@ impl Runtime {
         self.record(
             &cause,
             "export",
-            json!({
+            export_metadata(json!({
                 "revision":job.revision, "format":job.format, "bit_depth":job.bit_depth, "id":job.id,
                 "attempt":job.attempt, "state":job.state
-            }),
+            }), job.realtime, job.realtime_input.as_deref(), job.loudness),
         );
     }
 }

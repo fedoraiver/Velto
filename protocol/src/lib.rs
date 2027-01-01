@@ -1,29 +1,44 @@
 //! Wire data and a synchronous JSON client. No filesystem, audio or GUI dependency.
+pub mod chain_presets;
 pub mod conditions;
 pub mod curve_io;
 pub mod curves;
 pub mod devices;
 pub mod editor_surface;
+pub mod editor_timeline;
 pub mod history;
 pub mod key_map;
 pub mod keyboard;
+pub mod levels;
 pub mod live;
+pub mod loudness;
 pub mod manager;
 pub mod media;
+pub mod midi_chain;
 pub mod midi_learn;
 pub mod midi_ports;
+pub mod mix_snapshots;
+pub mod modulation;
 pub mod mouse;
 pub mod network;
 pub mod note_clipboard;
+pub mod parameter_macros;
 pub mod parameters;
 pub mod plugins;
 pub mod quantize;
+pub mod retrospective;
 pub mod routing;
+pub mod score;
+pub mod separation;
+pub mod session_view;
 pub mod source;
 pub use routing::Routing;
 pub mod settings;
 pub mod time_map;
 pub mod time_snap;
+pub mod track_groups;
+pub mod track_versions;
+pub mod vca;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -123,7 +138,15 @@ impl Client {
     /// The challenge is public to this socket. Only a reply via the inherited
     /// desktop pipe can associate the socket with the engine's child.
     pub fn connect_desktop(port: u16) -> Result<(Self, Option<u128>), String> {
-        Self::handshake(port, "desktop")
+        let connected = Self::handshake(port, "desktop")?;
+        #[cfg(target_os = "macos")]
+        {
+            let (client, _) = &connected;
+            velto_local::manager::engine_parent()
+                .and_then(|pid| manager::macos::check_connection(client.0.get_ref(), pid, None))
+                .map_err(|_| "Cannot verify the desktop's parent engine.")?;
+        }
+        Ok(connected)
     }
 
     fn handshake(port: u16, source: &'static str) -> Result<(Self, Option<u128>), String> {
@@ -163,8 +186,22 @@ impl Client {
                     | "save_package"
                     | "relink_media_link"
                     | "edit_ara_clip"
+                    | "list_chain_presets"
+                    | "save_chain_preset"
+                    | "preview_chain_preset"
+                    | "apply_chain_preset"
             )
-        ) || (request["op"] == "execute_action" && request["id"] == "velto.collect_project")
+        ) || (request["op"] == "execute_action"
+            && matches!(
+                request["id"].as_str(),
+                Some(
+                    "velto.collect_project"
+                        | "velto.list_chain_presets"
+                        | "velto.save_chain_preset"
+                        | "velto.preview_chain_preset"
+                        | "velto.apply_chain_preset"
+                )
+            ))
         {
             let socket = self.0.get_ref();
             let previous = socket.read_timeout().map_err(|e| e.to_string())?;
@@ -218,6 +255,11 @@ pub struct Status {
     pub peaks: [f32; 2],
     /// Stereo peaks in project track order, before applying the master gain.
     pub track_peaks: Vec<[f32; 2]>,
+    /// Node outputs followed by effective targets in connection order.
+    #[serde(default)]
+    pub modulation: Vec<f32>,
+    /// Session records by stable ID, independent of the live peak bars.
+    pub levels: levels::Levels,
     pub export: Option<ExportStatus>,
     #[serde(default)]
     pub exports: Vec<ExportJob>,
@@ -250,16 +292,41 @@ pub enum ExportFormat {
     #[default]
     Wav,
     Aiff,
+    Mp3,
+    Flac,
+    #[serde(rename = "ogg_vorbis")]
+    OggVorbis,
+    Aac,
 }
 
 impl ExportFormat {
-    pub const ALL: [Self; 2] = [Self::Wav, Self::Aiff];
+    pub const ALL: [Self; 6] = [
+        Self::Wav,
+        Self::Aiff,
+        Self::Mp3,
+        Self::Flac,
+        Self::OggVorbis,
+        Self::Aac,
+    ];
 
-    /// 16 and 24 mean signed PCM. 32 always means IEEE float.
+    pub fn is_lossy(self) -> bool {
+        matches!(self, Self::Mp3 | Self::OggVorbis | Self::Aac)
+    }
+
+    pub fn sample_rates(self) -> &'static [u32] {
+        match self {
+            Self::Mp3 => &[44100, 48000],
+            _ => &EXPORT_SAMPLE_RATES,
+        }
+    }
+
+    /// Lossy codecs accept only the request default and encode floating-point
+    /// input directly. PCM and FLAC use signed integers or IEEE float (WAV 32).
     pub fn bit_depths(self) -> &'static [u8] {
         match self {
             Self::Wav => &[16, 24, 32],
-            Self::Aiff => &[16, 24],
+            Self::Aiff | Self::Flac => &[16, 24],
+            Self::Mp3 | Self::OggVorbis | Self::Aac => &[16],
         }
     }
 
@@ -267,6 +334,10 @@ impl ExportFormat {
         match self {
             Self::Wav => &["wav"],
             Self::Aiff => &["aiff", "aif"],
+            Self::Mp3 => &["mp3"],
+            Self::Flac => &["flac"],
+            Self::OggVorbis => &["ogg"],
+            Self::Aac => &["aac"],
         }
     }
 
@@ -323,6 +394,10 @@ pub struct ExportJob {
     pub priority: i8,
     pub project: String,
     pub revision: u64,
+    #[serde(default)]
+    pub realtime: bool,
+    #[serde(default)]
+    pub realtime_input: Option<String>,
     pub source: Option<String>,
     pub through_master: bool,
     pub master_gain: f32,
@@ -333,6 +408,8 @@ pub struct ExportJob {
     pub bit_depth: u8,
     pub first_frame: u64,
     pub tail_frames: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loudness: Option<loudness::ExportLoudness>,
     pub frames: u64,
     pub written: u64,
     pub path: String,
@@ -370,14 +447,29 @@ pub struct Project {
     /// Logical instrument tracks share one physical processor and checkpoint.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub instrument_parts: Vec<plugins::InstrumentPart>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mix_snapshots: Vec<mix_snapshots::Snapshot>,
+    #[serde(default)]
+    pub modulation: modulation::Modulation,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vcas: Vec<vca::Vca>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameter_macros: Vec<parameter_macros::ParameterMacro>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub track_groups: Vec<track_groups::TrackGroup>,
     pub tracks: Vec<Track>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Track {
     pub id: String,
+    /// Assigned on first capture. Track copies must not inherit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mix_uid: Option<String>,
     #[serde(default, skip_serializing_if = "key_map::Maps::is_empty")]
     pub key_maps: key_map::Maps,
+    #[serde(default)]
+    pub midi_chain: Vec<midi_chain::Processor>,
     /// One-based note channel for arrangement controls and Standard MIDI File exchange.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub midi_channel: Option<u8>,
@@ -398,6 +490,9 @@ pub struct Track {
     /// Inactive pattern placements. Only `clips` feeds playback and export.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frozen_clips: Vec<Clip>,
+    /// Active placements stay in clips. Other versions retain their own placements.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub versions: Vec<track_versions::TrackVersion>,
     pub clips: Vec<Clip>,
     pub line: usize,
 }
@@ -405,7 +500,10 @@ pub struct Track {
 impl Track {
     /// Resource references and identity allocation include inactive placements.
     pub fn all_clips(&self) -> impl Iterator<Item = &Clip> {
-        self.clips.iter().chain(&self.frozen_clips)
+        self.clips
+            .iter()
+            .chain(&self.frozen_clips)
+            .chain(self.inactive_clips())
     }
 }
 

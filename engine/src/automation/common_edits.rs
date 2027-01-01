@@ -40,8 +40,10 @@ pub(super) fn descriptors() -> impl Iterator<Item = Value> {
             &["actions.invoke", "ui.write"]
         };
         let detail = match a {
+            Action::SessionView => "Show Session View without changing clips or starting playback. Disabled panels stay disabled.",
+            Action::Score => "Show the Score editor without editing or opening files. Disabled panels stay disabled.",
             Action::OctaveUp | Action::OctaveDown => "Shift selected notes or MIDI clips by 12 semitones in one undo step.",
-            Action::ToggleMute | Action::ToggleSolo => "Invert each selected track's switch in one undo step.",
+            Action::ToggleMute | Action::ToggleSolo => "Toggle selected tracks in one undo step. The first selected track in project order sets the target for each linked group.",
             Action::Deselect => "Clear the note or time selection and release the focused clip in Arrangement.",
             Action::CloseLastFloatingWindow => "Close the most recently focused floating window on the active desktop, subject to the same cancellation and draft protections as its close button.",
             Action::AutomateLastParameter => "Open the automation editor for this desktop's last confirmed, automatable parameter change. Does not create points or change the project.",
@@ -142,6 +144,7 @@ pub(super) struct Targets {
 impl Targets {
     pub(super) fn edits(&self, project: &Project, action: Action) -> Outcome<Vec<Value>> {
         let mut edits = Vec::new();
+        let mut toggled = HashSet::new();
         for t in project
             .tracks
             .iter()
@@ -149,12 +152,19 @@ impl Targets {
         {
             let shift: i16 = match action {
                 Action::ToggleMute | Action::ToggleSolo => {
-                    let (key, value) = if action == Action::ToggleMute {
-                        ("mute", !t.mute)
+                    use crate::model::track_groups::Link;
+                    let (link, value) = if action == Action::ToggleMute {
+                        (Link::Mute, !t.mute)
                     } else {
-                        ("solo", !t.solo)
+                        (Link::Solo, !t.solo)
                     };
-                    edits.push(json!({"op":"set_track","track":t.id,(key):value}));
+                    if let Some(group) = project.track_group(&t.id)
+                        && group.links(link)
+                        && !toggled.insert(&group.id)
+                    {
+                        continue;
+                    }
+                    edits.push(json!({"op":"set_track","track":t.id,(link.key()):value}));
                     continue;
                 }
                 Action::OctaveUp => 12,

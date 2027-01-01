@@ -1,13 +1,15 @@
 //! Offline rendering uses absolute project time and never opens a device.
-use super::{BLOCK, Playback, Project, Status, export_format::FileSpec, media::Loaded};
-use crate::model::{EXPORT_SAMPLE_RATES, ExportFormat, ExportJob, Routing, media::Source};
+use super::{BLOCK, Playback, Project, Status, codecs, export_format::FileSpec, media::Loaded};
+use crate::model::{
+    EXPORT_SAMPLE_RATES, ExportFormat, ExportJob, Routing, loudness::ExportLoudness, media::Source,
+};
 use crate::plugins::host::{
     Hosts,
     offline::{self, Frozen},
 };
 use std::{
     fs::File,
-    io::{self, BufWriter, Write},
+    io::{self, Cursor, Write},
     path::Path,
     sync::Arc,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
@@ -30,6 +32,20 @@ pub(crate) type Output = Result<Option<FreezeOutput>, String>;
 
 pub(crate) fn freeze_source(job: &ExportJob) -> Option<Source> {
     let selection = job.consolidation.as_ref()?;
+    if let Some(track) = &selection.freeze_track {
+        let nonce = selection.media_id.strip_prefix("frozen_")?;
+        if job.source.as_ref() != Some(track)
+            || job.through_master
+            || job.tail_frames != 0
+            || job.format != ExportFormat::Wav
+            || job.bit_depth != 32
+            || job.path != selection.media_path
+            || job.path != format!("Media/freeze_{nonce}.wav")
+            || !crate::package::freeze_path(&job.path)
+        {
+            return None;
+        }
+    }
     // Use the submitted project, even if the active project has changed.
     if selection.freeze_track.is_none()
         && !Path::new(&job.project)
@@ -56,6 +72,25 @@ pub(crate) struct Progress {
 }
 
 impl Progress {
+    // The encoder can still fail while flushing its last buffered block.
+    pub(super) fn record_encoded(&self, written: u64, total: u64) {
+        if written < total {
+            self.written.store(written, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn finish_encoding(&self, total: u64, result: io::Result<()>) -> io::Result<()> {
+        result?;
+        if self.cancelled() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Export cancelled.",
+            ));
+        }
+        self.written.store(total, Ordering::Relaxed);
+        Ok(())
+    }
+
     // Cancellation and publication compete for the same transition. Once
     // publication wins, the session cannot promise that no file will appear.
     pub(crate) fn cancel(&self) -> bool {
@@ -142,6 +177,20 @@ pub(crate) fn write_hosted(
     if progress.cancelled() {
         return Err("Export cancelled.".into());
     }
+    let freeze = job
+        .consolidation
+        .as_ref()
+        .is_some_and(|selection| selection.freeze_track.is_some());
+    let member = freeze_source(job);
+    if freeze != progress.package_freeze || (freeze && member.is_none()) {
+        return Err("Inconsistent package freeze request.".into());
+    }
+    if let Some(settings) = job.loudness {
+        if job.consolidation.is_some() || progress.package_freeze {
+            return Err("Loudness processing is limited to mix and stem exports.".into());
+        }
+        settings.validate_for_frames(job.frames)?;
+    }
     let path = Path::new(&job.path);
     let mut temp = if progress.package_freeze {
         None
@@ -164,7 +213,7 @@ pub(crate) fn write_hosted(
             job.end,
             job.sample_rate,
         )?;
-        if frozen.is_some() {
+        if !freeze && frozen.is_some() {
             return Err("Consolidation cannot use a hosted processor.".into());
         }
     }
@@ -198,10 +247,7 @@ pub(crate) fn write_hosted(
         target.routing().map_err(|(_, message)| message)?
     };
     let render_project = hosted.as_ref().map_or(&project, |plan| &plan.project);
-    if hosted.is_none()
-        && job.consolidation.is_none()
-        && !offline::required(render_project, &routing)?.is_empty()
-    {
+    if hosted.is_none() && !offline::required(render_project, &routing)?.is_empty() {
         return Err("Missing separate plugin export approval".into());
     }
     let state = Status {
@@ -224,6 +270,7 @@ pub(crate) fn write_hosted(
         super::media::Input::Export(media, progress),
         hosted.as_ref(),
         clip_worker.as_ref(),
+        None,
     )?;
     drop(project);
     drop(states);
@@ -233,9 +280,12 @@ pub(crate) fn write_hosted(
     if let Some(hosted) = hosted {
         plan.graph.attach(hosted, &state, job.sample_rate.into());
     }
-    let member = freeze_source(job);
+    if freeze {
+        plan.graph.prepare_freeze()?;
+    }
     let mut bytes = Vec::new();
-    let output: &mut dyn Write = if member.is_some() {
+    let mut package;
+    let output: &mut dyn codecs::Output = if member.is_some() {
         let size = FileSpec::new(job.format, job.bit_depth, job.frames)?.file_bytes();
         if size > crate::media::access::MAX_BYTES {
             return Err("Package WAV exceeds the 256 MiB media preparation limit.".into());
@@ -243,7 +293,8 @@ pub(crate) fn write_hosted(
         bytes
             .try_reserve_exact(size as usize)
             .map_err(|e| e.to_string())?;
-        &mut bytes
+        package = Cursor::new(&mut bytes);
+        &mut package
     } else {
         temp.as_mut().ok_or("Expected a package freeze job.")?
     };
@@ -253,6 +304,7 @@ pub(crate) fn write_hosted(
         job.sample_rate,
         job.format,
         job.bit_depth,
+        job.loudness,
         progress,
         job.tail_frames,
         &mut workers,
@@ -314,7 +366,7 @@ pub(crate) fn publish(
 #[cfg(test)]
 pub(super) fn render(
     plan: &mut Playback,
-    output: impl Write,
+    output: &mut Vec<u8>,
     rate: u32,
     format: ExportFormat,
     bits: u8,
@@ -322,10 +374,11 @@ pub(super) fn render(
 ) -> io::Result<()> {
     render_range(
         plan,
-        output,
+        Cursor::new(output),
         rate,
         format,
         bits,
+        None,
         progress,
         0,
         &mut Hosts::default(),
@@ -335,20 +388,21 @@ pub(super) fn render(
 
 fn render_range(
     plan: &mut Playback,
-    output: impl Write,
+    output: impl codecs::Output,
     rate: u32,
     format: ExportFormat,
     bits: u8,
+    loudness: Option<ExportLoudness>,
     progress: &Progress,
     tail: u32,
     workers: &mut Hosts,
     clip_worker: Option<&crate::plugins::host::ara::Worker>,
 ) -> io::Result<()> {
-    let mut out = BufWriter::with_capacity(64 * 1024, output);
     let total = plan.loop_end - plan.frame + u64::from(tail);
-    let spec = FileSpec::new(format, bits, total)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    spec.header(&mut out, rate)?;
+    let mut encoder = codecs::Encoder::new(output, format, bits, rate, total)?;
+    let mut pcm = super::loudness::Pcm::new(loudness, rate, bits, total, progress, |block| {
+        encoder.write_block(block)
+    })?;
     let mut block = [[0.; 2]; BLOCK];
     let mut written = 0;
     let mut verify = || {
@@ -390,9 +444,9 @@ fn render_range(
             n
         };
         verify()?;
-        spec.write_block(&mut out, &block[..frames])?;
+        pcm.write_block(&block[..frames])?;
         written += frames as u64;
-        progress.written.store(written, Ordering::Relaxed);
     }
-    out.flush()
+    pcm.finish()?;
+    progress.finish_encoding(total, encoder.finish())
 }

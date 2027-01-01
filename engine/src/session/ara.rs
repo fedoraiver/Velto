@@ -7,7 +7,6 @@ use crate::{
     model::{
         history::{Edit, Operation},
         media::{AraBinding, AraPlayback, Region},
-        plugins::{PluginCatalog, PluginFormat},
     },
     plugins::host::ara as native,
 };
@@ -45,34 +44,8 @@ fn region<'a>(project: &'a Project, uid: &str) -> Outcome<&'a Region> {
         .ok_or_else(|| invalid("ARA requires an active media clip UID."))
 }
 
-fn candidates(catalog: &PluginCatalog) -> impl Iterator<Item = (&str, &str, &str, &str)> {
-    catalog
-        .modules
-        .iter()
-        .filter_map(move |module| {
-            let fingerprint = module.fingerprint.as_deref()?;
-            (catalog.discovered
-                && !catalog.busy
-                && catalog.error.is_none()
-                && module.error.is_none()
-                && module.format == PluginFormat::Vst3
-                && !fingerprint.is_empty())
-            .then_some((module, fingerprint))
-        })
-        .flat_map(|(module, fingerprint)| {
-            module.classes.iter().map(move |class| {
-                (
-                    module.id.as_str(),
-                    class.cid.as_str(),
-                    class.name.as_str(),
-                    fingerprint,
-                )
-            })
-        })
-}
-
 #[derive(Clone)]
-struct Target {
+pub(super) struct Target {
     path: PathBuf,
     project_id: String,
     uid: String,
@@ -82,6 +55,12 @@ struct Target {
     source: Source,
     device: native::Device,
     rate: u32,
+}
+
+impl AsRef<str> for Target {
+    fn as_ref(&self) -> &str {
+        &self.uid
+    }
 }
 
 impl Target {
@@ -193,18 +172,43 @@ impl Live {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Runtime {
+// Cancellation only needs a clip ID and ownership of the launch result.
+// Keep it independent of the media snapshot and native worker.
+pub(super) struct Runtime<T = Target, W = native::Worker> {
     generation: u64,
-    pending: Option<open::Pending>,
-    draining: Option<open::Stage>,
+    pending: Option<open::Pending<T, W>>,
+    draining: Option<open::Stage<W>>,
     live: Option<Live>,
     error: Option<String>,
     #[cfg(test)]
     prompt: Option<fn(bool) -> bool>,
 }
 
+impl<T, W> Default for Runtime<T, W> {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            pending: None,
+            draining: None,
+            live: None,
+            error: None,
+            #[cfg(test)]
+            prompt: None,
+        }
+    }
+}
+
 impl Runtime {
+    fn availability(&self) -> Result<(), &'static str> {
+        // Existing permission tests supply an inert catalog and a local
+        // decision function. They still cannot bypass native launch checks.
+        #[cfg(test)]
+        if self.prompt.is_some() {
+            return Ok(());
+        }
+        native::availability()
+    }
+
     pub(super) fn blocker(&self) -> Option<&'static str> {
         if self.pending.is_some() {
             Some("Finish or cancel the ARA editor request first.")
@@ -290,6 +294,7 @@ impl Session {
         if !active {
             return Ok(None);
         }
+        native::availability().map_err(|error| ("unsupported", error.into()))?;
         let live = self.ara.live.as_ref().ok_or_else(denied)?;
         live.current(self)?;
         // The export planner restricts each output to one clip and pins
@@ -336,18 +341,22 @@ impl Session {
                 editors.insert(live.target.uid.clone(), row);
             }
         }
-        let candidates: Vec<_> = candidates(catalog)
-            .filter(|_| !self.discovery.busy())
-            .map(|(module_id, class_id, name, _)| {
-                json!({"module_id":module_id, "class_id":class_id, "name":name, "verified":false})
-            })
-            .collect();
+        let unavailable = self.ara.availability().err();
+        let candidates: Vec<_> = if unavailable.is_some() || self.discovery.busy() {
+            vec![]
+        } else {
+            native::candidates(catalog, None)
+                .map(|(module, class, _)| {
+                    json!({"module_id":module.id, "class_id":class.cid, "name":class.name, "verified":false})
+                })
+                .collect()
+        };
         let pending = self.ara.pending.as_ref().map(open::Pending::uid);
         Ok(json!({
             "revision":self.doc.revision, "project_id":project.id,
             "candidates":candidates, "editors":editors, "pending_clip_uid":pending,
             "busy":pending.is_some() || self.discovery.busy(),
-            "error":self.ara.error.as_ref().or(catalog.error.as_ref()).or(stale.as_ref())
+            "error":unavailable.or(self.ara.error.as_deref()).or(catalog.error.as_deref()).or(stale.as_deref())
         }))
     }
 
@@ -380,8 +389,7 @@ impl Session {
                 "Select a module and class together when opening ARA.",
             ));
         }
-        if action == "close" && self.ara.pending.as_ref().is_some_and(|p| p.uid() == uid) {
-            self.ara.cancel();
+        if self.ara.cancel_close(action, uid) {
             return self.list_ara_editors();
         }
         if self.ara.pending.is_some() {

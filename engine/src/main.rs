@@ -50,6 +50,7 @@ enum Call {
         challenge: Option<u128>,
         source: &'static str,
         request: Box<api::Command>,
+        socket: std::sync::Weak<()>,
         response: mpsc::Sender<String>,
     },
     Disconnect(u64),
@@ -65,10 +66,13 @@ impl Call {
                 challenge,
                 source,
                 request,
+                socket,
                 response,
             } => {
-                let _ =
-                    response.send(session.dispatch_socket(connection, *request, source, challenge));
+                session.export_socket = socket;
+                let body = session.dispatch_socket(connection, *request, source, challenge);
+                session.export_socket = Default::default();
+                let _ = response.send(body);
             }
             Call::Disconnect(connection) => session.disconnect(connection),
             #[cfg(all(windows, target_arch = "x86_64"))]
@@ -88,6 +92,28 @@ impl Drop for Connection<'_> {
         // failure. Only the network thread may wait for control queue space.
         let _ = self.tx.send(Call::Disconnect(self.id));
     }
+}
+
+fn accepted_long_request(body: &str, binding: bool, realtime: bool, retry: bool) -> bool {
+    (binding || realtime || retry)
+        && serde_json::from_str::<serde_json::Value>(body).is_ok_and(|v| {
+            v["ok"] == true && (binding || realtime || v["result"]["job"]["realtime"] == true)
+        })
+}
+
+#[test]
+fn realtime_export_keeps_only_accepted_requests_live() {
+    let failed = r#"{"ok":false,"code":"denied"}"#;
+    let queued = r#"{"ok":true,"result":{"jobs":[1]}}"#;
+    let retry = r#"{"ok":true,"result":{"job":{"realtime":true}}}"#;
+    assert!(!accepted_long_request(failed, false, true, false));
+    assert!(!accepted_long_request(failed, false, false, true));
+    assert!(!accepted_long_request(queued, false, false, false));
+    assert!(!accepted_long_request(queued, false, false, true));
+    assert!(accepted_long_request(queued, false, true, false));
+    assert!(accepted_long_request(retry, false, false, true));
+    assert!(accepted_long_request(queued, true, false, false));
+    assert!(!accepted_long_request(failed, true, false, false));
 }
 
 fn client(
@@ -137,6 +163,9 @@ fn client(
         return;
     };
     let _connection = Connection { id, tx };
+    // Drop the socket's sole strong reference before Connection::drop can
+    // block on the disconnect queue. No pending request prolongs its life.
+    let socket = Arc::new(());
     let mut live = false;
     while let Ok(message) = ws.read() {
         let Some(_request) = admission.request() else {
@@ -159,6 +188,8 @@ fn client(
                         live = ws.get_mut().set_read_timeout(None).is_ok();
                     }
                     let binding = matches!(request, api::Command::BindSession { .. });
+                    let realtime = matches!(&request, api::Command::QueueExports(b) if b.realtime);
+                    let retry = matches!(request, api::Command::RetryExport { .. });
                     let (response, result) = mpsc::channel();
                     if source == "client"
                         && matches!(request, api::Command::Sync { view: Some(_), .. })
@@ -168,6 +199,7 @@ fn client(
                     if tx
                         .send(Call::Request {
                             connection: id,
+                            socket: Arc::downgrade(&socket),
                             challenge,
                             request: Box::new(request),
                             source,
@@ -178,9 +210,7 @@ fn client(
                         break;
                     }
                     let Ok(body) = result.recv() else { break };
-                    if binding
-                        && serde_json::from_str::<serde_json::Value>(&body)
-                            .is_ok_and(|v| v["ok"] == true)
+                    if (binding || !live) && accepted_long_request(&body, binding, realtime, retry)
                     {
                         live = ws.get_mut().set_read_timeout(None).is_ok();
                     }
@@ -191,6 +221,7 @@ fn client(
                 }
             },
             Message::Close(_) => {
+                drop(socket);
                 let _ = ws.flush();
                 break;
             }
@@ -220,13 +251,19 @@ fn run() -> Result<(), String> {
         println!("{}", model::build_info());
         return Ok(());
     }
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     if args.len() == 1
         && env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--plugin-host"))
     {
         return plugins::host::child();
     }
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     if args.len() == 1
         && env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--plugin-probe"))
     {

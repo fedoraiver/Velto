@@ -26,6 +26,9 @@ pub(super) struct Step {
     pub source: String,
     pub id: u64,
     pub edit: Edit,
+    // Focus belongs to a live connection. It must not survive draft recovery.
+    #[serde(skip)]
+    pub version_focus: Option<super::track_versions::VersionFocus>,
 }
 
 pub(super) fn operation_name(edit: &Edit) -> String {
@@ -67,8 +70,12 @@ impl Session {
             .last()
             .ok_or_else(|| invalid("No history available."))?;
         if step.source == self.doc.source {
+            if let Some(result) = self.restore_relink_step(redo) {
+                return result;
+            }
             return Err(invalid("The history step matches the current project."));
         }
+        let focus = step.version_focus.clone();
         let history = Receipt {
             id: step.id,
             redo,
@@ -78,6 +85,10 @@ impl Session {
             step.source.clone(),
             if redo { Change::Redo } else { Change::Undo },
         )?;
+        if let Some(focus) = focus {
+            self.restore_version_focus(&focus, redo);
+        }
+        self.retrospective.history(history.id, redo);
         Ok(json!({"revision": self.doc.revision, "status": self.state, "history": history}))
     }
 
@@ -111,10 +122,29 @@ impl Session {
                 .zip(&after.tracks)
                 .filter(|(a, b)| a.id == b.id)
             {
-                for (name, changed) in [("mute", a.mute != b.mute), ("solo", a.solo != b.solo)] {
+                for (name, changed) in [
+                    ("mute", a.mute != b.mute),
+                    ("solo", a.solo != b.solo),
+                    ("gain", a.gain_db != b.gain_db),
+                    ("pan", a.pan != b.pan),
+                ] {
                     if changed {
                         target(&mut edit, &format!("track:{}:{name}", a.id));
                     }
+                }
+            }
+        }
+        if edit.operation == UpdateTrack
+            && let Some(before) = &self.doc.project
+            && let Some(id) = edit.targets.first().and_then(|s| s.strip_prefix("track:"))
+            && let Some(group) = before.track_group(id)
+            && group.links(crate::model::track_groups::Link::Color)
+        {
+            let colors: std::collections::HashMap<_, _> =
+                before.tracks.iter().map(|t| (&t.id, t.color)).collect();
+            for track in &after.tracks {
+                if colors.get(&track.id) != Some(&track.color) {
+                    target(&mut edit, &format!("track:{}", track.id));
                 }
             }
         }
@@ -172,7 +202,10 @@ pub(super) fn batch(
         let mut edit = outer.clone();
         // Recording commits can use a take ID with no destination fields.
         // Recover destinations from the actual decoded project writes.
-        if matches!(edit.operation, MidiRecording | AudioRecording) {
+        if matches!(
+            edit.operation,
+            MidiRecording | AudioRecording | RecoverMidi | PrependMidi
+        ) {
             for item in commands.iter().filter_map(describe) {
                 for address in item.targets {
                     target(&mut edit, &address);
@@ -255,6 +288,10 @@ pub(super) fn describe(command: &Command) -> Option<Edit> {
             }
             SetTrack
         }
+        C::SetMidiChain { track, .. } => {
+            target(&mut e, &format!("track:{track}:midi_chain"));
+            SetMidiChain
+        }
         C::SetKeyMap {
             track, instance, ..
         } => {
@@ -270,6 +307,13 @@ pub(super) fn describe(command: &Command) -> Option<Edit> {
             target(&mut e, address);
             e.start = *record_at;
             SetParameter
+        }
+        C::EditParameterMacro { change, .. } => {
+            target(&mut e, &format!("macro:{}", change.id()));
+            if let Some(address) = change.address() {
+                target(&mut e, address);
+            }
+            EditParameterMacro
         }
         C::EditPluginParameter { address, .. } => {
             target(&mut e, address);
@@ -318,6 +362,25 @@ pub(super) fn describe(command: &Command) -> Option<Edit> {
             target(&mut e, &format!("plugin:{instance}"));
             SetInstrumentParts
         }
+        C::EditModulation { .. } => EditModulation,
+        C::EditVca(edit) => {
+            target(&mut e, &format!("vca:{}", edit.id));
+            EditVca
+        }
+        C::EditMixSnapshot(edit) => {
+            use crate::model::mix_snapshots::Action;
+            target(&mut e, &format!("mix_snapshot:{}", edit.id));
+            match edit.action {
+                Action::Save => SaveMixSnapshot,
+                Action::Rename => RenameMixSnapshot,
+                Action::Recall => RecallMixSnapshot,
+                Action::Delete => DeleteMixSnapshot,
+            }
+        }
+        C::EditTrackVersion(edit) => {
+            target(&mut e, &format!("track:{}", edit.track));
+            EditTrackVersion
+        }
         C::EditTrack(edit) => {
             if let Some(id) = &edit.track {
                 target(&mut e, &format!("track:{id}"));
@@ -327,6 +390,18 @@ pub(super) fn describe(command: &Command) -> Option<Edit> {
                 TrackAction::Update => UpdateTrack,
                 TrackAction::Duplicate => DuplicateTrack,
                 TrackAction::Delete => DeleteTrack,
+                TrackAction::Group => {
+                    use crate::model::track_groups::GroupEdit;
+                    if let Some(
+                        GroupEdit::Create { id, .. }
+                        | GroupEdit::Update { id, .. }
+                        | GroupEdit::Delete { id },
+                    ) = &edit.group
+                    {
+                        target(&mut e, &format!("track_group:{id}"));
+                    }
+                    EditTrackGroup
+                }
             }
         }
         C::EditNetwork { network, .. } => {
@@ -351,6 +426,12 @@ pub(super) fn describe(command: &Command) -> Option<Edit> {
                 PointAction::Update => UpdateRoute,
                 PointAction::Delete => DeleteRoute,
             }
+        }
+        C::ApplyMediaRelink { choices, .. } => {
+            for id in choices.keys().take(4) {
+                target(&mut e, &format!("media:{id}"));
+            }
+            RelinkMedia
         }
         C::EditMedia(edit) => {
             target(&mut e, &format!("media:{}", edit.id));
@@ -426,13 +507,23 @@ pub(super) fn describe(command: &Command) -> Option<Edit> {
             }
         }
         C::ImportMidi { .. } => ImportMidi,
+        C::ImportMusicXml { .. } => ImportMusicXml,
         C::ImportMidiControls { track, beat, .. } => {
             target(&mut e, &format!("track:{track}"));
             e.start = *beat;
             ImportMidiControls
         }
         C::MidiRecording(_) => MidiRecording,
+        C::RetrospectiveMidi(request) => match request.action {
+            crate::model::retrospective::Action::Recover => RecoverMidi,
+            crate::model::retrospective::Action::Prepend => PrependMidi,
+            _ => return None,
+        },
         C::AudioRecording(_) => AudioRecording,
+        C::ApplyChainPreset(load) => {
+            target(&mut e, &format!("track:{}", load.track));
+            ApplyChainPreset
+        }
         C::EditPluginDevice(edit) => {
             if let Some(track) = &edit.track {
                 target(&mut e, &format!("track:{track}"));

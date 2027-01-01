@@ -119,9 +119,32 @@ mod system {
     }
 }
 
-// Managed multi-project operation is Windows x64 only. Keep the standalone
-// engine's original device access on other targets.
-#[cfg(not(all(windows, target_arch = "x86_64")))]
+#[cfg(all(target_os = "macos", not(test)))]
+mod system {
+    use velto_local::user_data;
+    pub(super) type Lease = std::fs::File;
+
+    pub(super) fn available() -> bool {
+        user_data::realtime_available()
+    }
+
+    pub(super) fn acquire() -> super::Outcome<Lease> {
+        user_data::acquire_realtime().map_err(|error| {
+            if error.kind() == std::io::ErrorKind::WouldBlock {
+                ("busy", "Another engine owns the realtime devices.".into())
+            } else {
+                super::super::io_error(error)
+            }
+        })
+    }
+}
+
+// Engine fixtures must never resolve the login account's device lease.
+// The local crate exercises contention and permission checks with temporary homes.
+#[cfg(not(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", not(test))
+)))]
 mod system {
     pub(super) struct Lease;
     pub(super) fn available() -> bool {
@@ -140,6 +163,20 @@ enum Mode {
     Background,
     Realtime,
     Sleeping,
+}
+
+impl Mode {
+    fn allows_realtime_export(self) -> bool {
+        matches!(self, Self::Foreground | Self::Realtime)
+    }
+}
+
+#[test]
+fn realtime_export_requires_foreground_or_reserved_mode() {
+    assert!(Mode::Foreground.allows_realtime_export());
+    assert!(Mode::Realtime.allows_realtime_export());
+    assert!(!Mode::Background.allows_realtime_export());
+    assert!(!Mode::Sleeping.allows_realtime_export());
 }
 
 #[derive(Default)]
@@ -185,17 +222,19 @@ impl Realtime {
         provider: &dyn Provider,
         state: &mut Status,
         pending: &mut Input,
+        project: &crate::model::Project,
     ) -> Outcome<&'a mut Audio> {
         if let Some(audio) = output {
             return Ok(audio);
         }
         self.acquire()?;
-        let mut audio = provider.output(&state.devices.settings).map_err(|e| {
-            state.audio_error = Some(e.clone());
-            ("audio", e)
-        })?;
+        let mut audio = provider
+            .open_output(&state.devices.settings, project)
+            .map_err(|e| {
+                state.audio_error = Some(e.clone());
+                ("audio", e)
+            })?;
         audio.live.attach(pending);
-        state.devices.output = audio.stream_info();
         Ok(output.insert(audio))
     }
 }
@@ -207,6 +246,8 @@ impl Session {
 
     pub(super) fn realtime_active(&self) -> bool {
         self.state.playing
+            || self.export.realtime_pending()
+            || self.separation.playing()
             || self.capture.is_some()
             || self.recording_active()
             || self.ports.has_connections()
@@ -241,6 +282,9 @@ impl Session {
             && let Some(reason) = self.managed_work_busy()
         {
             return Err(("busy", reason));
+        }
+        if !mode.allows_realtime_export() && self.export.realtime_pending() {
+            return Err(("busy", "Finish or cancel realtime export first.".into()));
         }
         if mode == Mode::Background && self.hosts.busy() {
             return Err(("busy", "A plugin start is pending.".into()));
@@ -287,16 +331,34 @@ impl Session {
             && let Some(mut audio) = self.audio.take()
         {
             audio.live.detach(&mut self.pending_midi);
+            audio.finish_levels(&mut self.state.levels);
             self.state.devices.output = None;
+            self.state.devices.active_bus_outputs.clear();
             self.state.peaks = [0.; 2];
             self.state.track_peaks.clear();
+            self.state.modulation.clear();
         }
     }
 
     pub(super) fn check_realtime_command(&self, command: &Command) -> Outcome<()> {
         use Command::*;
-        if !matches!(self.realtime.mode, Mode::Sleeping | Mode::Background) {
+        if self.export.realtime_pending()
+            && (matches!(command, AudioRecording(r) if r.action == crate::model::devices::TakeAction::Start)
+                || matches!(command, MidiRecording(r) if r.action == crate::model::live::RecordingAction::Start))
+        {
+            return Err((
+                "busy",
+                "Finish or cancel realtime export before recording.".into(),
+            ));
+        }
+        if self.realtime.mode.allows_realtime_export() {
             return Ok(());
+        }
+        if self.export.realtime_request(command) {
+            return Err((
+                "busy",
+                "Bring this session to the foreground before realtime export.".into(),
+            ));
         }
         let starts_plugin = match command {
             EditAraClip { action, .. } => {
@@ -312,6 +374,10 @@ impl Session {
             }
             | ScanPlugin { .. } => true,
             QueueExports(batch) => batch.request_plugin_hosts,
+            FreezeTrack {
+                request_plugin_hosts,
+                ..
+            } => *request_plugin_hosts,
             RetryExport { job, .. } => self.export.needs_hosts(*job),
             _ => false,
         };
@@ -327,12 +393,22 @@ impl Session {
                 Play {}
                     | SetAudioInput { armed: true, .. }
                     | ConnectMidiPort { .. }
+                    | MidiConsole { .. }
                     | ListAudioDevices {}
                     | ConfigureAudio { .. }
                     | ListMidiPorts {}
                     | DiscoverPlugins { .. }
                     | ExecuteAction { .. }
                     | PrepareMedia { .. }
+                    | PreviewMediaRelink { .. }
+                    | ApplyMediaRelink { .. }
+                    | Separation(
+                        crate::model::separation::Request::Start { .. }
+                            | crate::model::separation::Request::Audition {
+                                listen: Some(_),
+                                ..
+                            }
+                    )
                     | ExportWav { .. }
                     | QueueExports(_)
                     | RetryExport { .. }

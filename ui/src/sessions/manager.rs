@@ -142,7 +142,7 @@ impl Manager {
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 155.).max(60.);
                 widgets::path_field(ui, dir, t("Absolute folder path"), width);
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 if ui.button(t("Browse")).clicked()
                     && let Some(folder) = rfd::FileDialog::new().pick_folder()
                 {
@@ -169,7 +169,7 @@ impl Manager {
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 90.).max(60.);
             changed |= widgets::path_field(ui, &mut self.path, "name.veltopack", width).changed();
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if ui.button(t("Browse")).clicked() {
                 let mut dialog = rfd::FileDialog::new().add_filter("Velto", &["veltopack"]);
                 if let Some(dir) = Path::new(file).parent() {

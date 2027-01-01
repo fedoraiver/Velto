@@ -468,3 +468,72 @@ fn bases_are_bounded_single_use_and_bound_to_project_revision_and_ordered_edits(
     assert!(!valid(&merges, &first));
     assert_eq!(merges.0.len(), MAX_BASES);
 }
+
+#[test]
+fn track_group_replay_checks_relative_peers_colors_and_mutually_exclusive_switches() {
+    let before = SOURCE
+        .replace(
+            "track a ",
+            "track_group pair active gain,pan,color,mute,solo a b\ntrack a ",
+        )
+        .replace(
+            "gain -9",
+            "gain -9\n  pan 0.25\n  color #001122\n  mute false\n  solo false",
+        );
+    for (request, from, to) in [
+        (gain(), "gain -9", "gain -8"),
+        (
+            json!({"op":"set_parameter","address":"track:a:pan","value":0.2}),
+            "pan 0.25",
+            "pan 0.5",
+        ),
+        (
+            json!({"op":"edit_track","action":"update","track":"a","color":"#112233"}),
+            "color #001122",
+            "color #123456",
+        ),
+        (
+            json!({"op":"set_parameter","address":"track:a:solo","value":true}),
+            "mute false",
+            "mute true",
+        ),
+        (
+            json!({"op":"set_track","track":"a","mute":true}),
+            "solo false",
+            "solo true",
+        ),
+    ] {
+        let edits = [request];
+        let after = before.replace(from, to);
+        assert_eq!(check(&before, &after, &edits).unwrap_err().0, "conflict");
+        assert!(
+            check(
+                &before,
+                &before.replace("pair active", "pair paused"),
+                &edits
+            )
+            .is_err()
+        );
+        if edits[0]["op"] != "edit_track" {
+            let ordinary = Dependencies::capture(
+                &project(&before),
+                &before,
+                &edits,
+                &json!({"source":before}),
+                false,
+            )
+            .unwrap();
+            assert_eq!(
+                ordinary
+                    .check(&project(&after), &after, &edits)
+                    .unwrap_err()
+                    .0,
+                "conflict"
+            );
+        }
+    }
+    let paused = before.replace("pair active", "pair paused");
+    check(&paused, &paused.replace("gain -9", "gain -8"), &[gain()]).unwrap();
+    let point = json!({"op":"set_parameter","address":"track:a:gain","value":0,"record_at":1});
+    check(&before, &before.replace("gain -9", "gain -8"), &[point]).unwrap();
+}

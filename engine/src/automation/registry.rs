@@ -89,10 +89,20 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "seek"
                 | "select"
                 | "set_transport"
+                | "reset_levels"
                 | "edit_note"
                 | "edit_track"
+                | "edit_mix_snapshot"
+                | "edit_track_version"
+                | "edit_parameter_macro"
+                | "edit_modulation"
+                | "edit_vca"
                 | "edit_routing"
                 | "list_plugin_devices"
+                | "list_chain_presets"
+                | "save_chain_preset"
+                | "preview_chain_preset"
+                | "apply_chain_preset"
                 | "list_plugin_editors"
                 | "list_ara_editors"
                 | "set_instrument_parts"
@@ -100,9 +110,14 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "edit_plugin_device"
                 | "edit_clip"
                 | "edit_media"
+                | "preview_media_relink"
+                | "poll_media_relink"
+                | "cancel_media_relink"
+                | "apply_media_relink"
                 | "check_media"
                 | "prepare_media"
                 | "read_media_peaks"
+                | "read_media_transients"
                 | "edit_time_map"
                 | "convert_time"
                 | "set_tempo"
@@ -114,6 +129,7 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "purge_unused_data"
                 | "set_track"
                 | "set_key_map"
+                | "set_midi_chain"
                 | "get_parameter"
                 | "set_parameter"
                 | "edit_plugin_parameter"
@@ -146,6 +162,10 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "cancel_export"
                 | "retry_export"
                 | "export_midi"
+                | "preview_music_xml"
+                | "import_music_xml"
+                | "export_music_xml"
+                | "export_score_print"
                 | "collect_project"
                 | "pack_project"
                 | "list_backups"
@@ -176,11 +196,15 @@ pub(in crate::session) fn builtin() -> Catalog {
         };
         let (category, permission, undo) = match op {
             "midi_recording" => ("MIDI", "project.write", "single_on_commit"),
-            "play" | "pause" | "stop" | "loop" | "seek" | "select" | "set_transport" => {
-                ("Transport", "transport.write", "session")
-            }
+            "play" | "pause" | "stop" | "loop" | "seek" | "select" | "set_transport"
+            | "reset_levels" => ("Transport", "transport.write", "session"),
             "edit_note"
             | "edit_track"
+            | "edit_mix_snapshot"
+            | "edit_track_version"
+            | "edit_parameter_macro"
+            | "edit_modulation"
+            | "edit_vca"
             | "edit_media"
             | "edit_routing"
             | "edit_clip"
@@ -188,6 +212,7 @@ pub(in crate::session) fn builtin() -> Catalog {
             | "set_tempo"
             | "set_track"
             | "set_key_map"
+            | "set_midi_chain"
             | "set_parameter"
             | "edit_automation"
             | "edit_curves"
@@ -196,6 +221,7 @@ pub(in crate::session) fn builtin() -> Catalog {
             | "replace"
             | "transaction"
             | "import_midi"
+            | "import_music_xml"
             | "import_midi_controls" => ("Edit", "project.write", "single"),
             "reuse_resource"
             | "set_instrument_parts"
@@ -207,13 +233,23 @@ pub(in crate::session) fn builtin() -> Catalog {
             "revert_transaction" | "revert_commit" => ("History", "project.write", "single"),
             "undo" | "redo" => ("History", "project.write", "history"),
             "list_templates" => ("File", "templates.read", "none"),
+            "preview_music_xml" => ("File", "files.read", "none"),
+            "export_music_xml" | "export_score_print" => ("File", "files.write", "external"),
             "list_backups" => ("File", "backups.read", "none"),
             "recover_backup" => ("File", "files.write", "external"),
-            "check_media" | "read_media_peaks" => ("File", "media.read", "none"),
-            "prepare_media" => ("File", "media.read", "session"),
+            "check_media" | "read_media_peaks" | "read_media_transients" => {
+                ("File", "media.read", "none")
+            }
+            "prepare_media"
+            | "preview_media_relink"
+            | "poll_media_relink"
+            | "cancel_media_relink" => ("File", "media.read", "session"),
+            "apply_media_relink" => ("Edit", "project.write", "single"),
             "consolidate" | "freeze_track" => ("Edit", "project.write", "single_on_commit"),
             "thaw_track" => ("Edit", "project.write", "single"),
             "save_template" => ("File", "templates.write", "external"),
+            "save_chain_preset" => ("File", "files.write", "external"),
+            "apply_chain_preset" => ("Edit", "project.write", "single"),
             "new_from_template" => ("File", "files.write", "external"),
             "export_wav" | "queue_exports" | "cancel_export" | "retry_export" => {
                 ("File", "exports.write", "external")
@@ -231,6 +267,27 @@ pub(in crate::session) fn builtin() -> Catalog {
             _ => ("Read", "project.read", "none"),
         };
         let permissions = match op {
+            "list_chain_presets" | "preview_chain_preset" => {
+                vec![permission, "plugins.read", "files.read", "actions.invoke"]
+            }
+            "save_chain_preset" | "apply_chain_preset" => {
+                let mut grants = vec![
+                    permission,
+                    "project.read",
+                    "plugins.read",
+                    "plugins.write",
+                    "files.read",
+                    "actions.invoke",
+                ];
+                if op == "apply_chain_preset" {
+                    grants.push("files.write");
+                }
+                grants
+            }
+            "import_music_xml" => vec![permission, "files.read"],
+            "preview_music_xml" | "export_music_xml" | "export_score_print" => {
+                vec![permission, "project.read"]
+            }
             "list_plugin_devices" | "list_plugin_editors" | "list_ara_editors" => {
                 vec![permission, "plugins.read"]
             }
@@ -253,7 +310,20 @@ pub(in crate::session) fn builtin() -> Catalog {
                 vec![permission, "project.read"]
             }
             "check_media" => vec![permission, "project.read", "actions.invoke"],
-            "prepare_media" | "read_media_peaks" => {
+            "apply_media_relink" => vec![
+                permission,
+                "project.read",
+                "media.read",
+                "files.read",
+                "files.write",
+                "actions.invoke",
+            ],
+            "preview_media_relink"
+            | "poll_media_relink"
+            | "cancel_media_relink"
+            | "prepare_media"
+            | "read_media_peaks"
+            | "read_media_transients" => {
                 vec![permission, "project.read", "files.read", "actions.invoke"]
             }
             "collect_project" | "pack_project" => vec![

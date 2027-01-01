@@ -2,6 +2,9 @@
 #[cfg(test)]
 #[path = "midi_input/connections.rs"]
 mod connections;
+#[cfg(test)]
+#[path = "midi_input/midi_chain.rs"]
+mod midi_chain_tests;
 #[path = "midi_input/registry.rs"]
 pub(super) mod registry;
 #[cfg(test)]
@@ -50,27 +53,28 @@ impl Session {
                 .as_ref()
                 .ok_or_else(|| invalid("Fix the source before using this project."))?;
             self.realtime.acquire()?;
-            let opened =
-                self.provider
-                    .output(&self.state.devices.settings)
-                    .and_then(|mut audio| {
-                        // Editor activity may only use the existing generation.
-                        // Let prepare reject a rate mismatch without retiring it.
-                        if reconcile_hosts {
-                            self.hosts.reconcile_rate(audio.sample_rate());
-                        }
-                        let ara = self
-                            .ara
-                            .worker(project, &self.media, audio.sample_rate(), epoch);
-                        self.state.audio_error = audio.update_hosted(
-                            project,
-                            &self.state,
-                            &self.hosts,
-                            &mut self.media,
-                            ara,
-                        )?;
-                        Ok(audio)
-                    });
+            let opened = self
+                .provider
+                .open_output(&self.state.devices.settings, project)
+                .and_then(|mut audio| {
+                    // Editor activity may only use the existing generation.
+                    // Let prepare reject a rate mismatch without retiring it.
+                    if reconcile_hosts {
+                        self.hosts.reconcile_rate(audio.sample_rate());
+                    }
+                    let ara = self
+                        .ara
+                        .worker(project, &self.media, audio.sample_rate(), epoch);
+                    let warning = audio.update_hosted(
+                        project,
+                        &self.state,
+                        &self.hosts,
+                        &mut self.media,
+                        ara,
+                    )?;
+                    audio.report_published_plan(&mut self.state, warning);
+                    Ok(audio)
+                });
             self.audio = Some(opened.map_err(|message| {
                 self.state.audio_error = Some(message.clone());
                 ("audio", message)
@@ -80,7 +84,6 @@ impl Session {
                 .unwrap()
                 .live
                 .attach(&mut self.pending_midi);
-            self.state.devices.output = self.audio.as_ref().and_then(|audio| audio.stream_info());
         }
         Ok(())
     }
@@ -93,6 +96,7 @@ impl Session {
         if self.input_owner == Some(connection) {
             self.disarm();
         }
+        self.retrospective.disconnect(connection);
         self.recordings.disconnect(connection);
         self.automation.forget_windows(connection);
         self.live_input()

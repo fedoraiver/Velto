@@ -183,7 +183,7 @@ impl Project {
         let mut sources = HashMap::new();
         let mut archives = HashMap::new();
         let mut bound = HashSet::new();
-        for clip in self.tracks.iter().flat_map(|t| &t.clips) {
+        for clip in self.tracks.iter().flat_map(|t| t.all_clips()) {
             let Some(region) = &clip.media else { continue };
             let Some(ara) = &region.edits.ara else {
                 continue;

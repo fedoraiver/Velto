@@ -1,6 +1,81 @@
 use super::*;
 use crate::model::{ExportJob, ExportState};
 
+impl Runtime {
+    // Register the same private cause as a direct GUI submission without
+    // asking the queue to create a worker or resolve a module.
+    pub(in crate::session) fn register_freeze_fixture(&mut self, job: &ExportJob, epoch: u64) {
+        let mut cause = self
+            .cause("gui", "freeze_track")
+            .freeze_submission(true)
+            .unwrap();
+        cause.draft_epoch = epoch;
+        self.submitting = Some(cause);
+        self.export_event(job);
+        self.submitting = None;
+    }
+}
+
+#[test]
+fn hosted_freeze_rechecks_the_requested_capability_and_original_epoch() {
+    let mut runtime = Runtime::default();
+    for source in ["gui", "cli", "client", "mcp", "node"] {
+        let direct = runtime.cause(source, "freeze_track");
+        assert_eq!(
+            direct.freeze_submission(true).is_ok(),
+            matches!(source, "gui" | "cli")
+        );
+        let action = runtime
+            .action_cause(source, &json!({"id":"nested"}))
+            .unwrap();
+        assert_eq!(action.freeze_submission(true).err().unwrap().0, "denied");
+        assert!(
+            !action
+                .freeze_submission(false)
+                .unwrap()
+                .freeze_plugin_request
+        );
+    }
+    let mut job = queued_job(6);
+    job.consolidation = Some(crate::model::Consolidation {
+        freeze_track: Some("keys".into()),
+        clips: vec!["keys:a".into()],
+        media_id: "take".into(),
+        media_path: "Media/take.wav".into(),
+        committed_revision: None,
+        clip_uid: None,
+        error: None,
+    });
+    runtime.register_freeze_fixture(&job, 13);
+    job.state = ExportState::Completed;
+    for current in [None, Some(0), Some(14)] {
+        assert_eq!(
+            runtime
+                .check_replacement(&job, current, |_| panic!("stale grant"))
+                .unwrap_err()
+                .0,
+            "denied"
+        );
+    }
+    for valid in [false, true] {
+        let result = runtime.check_replacement(&job, Some(13), |command| {
+            assert!(matches!(command, Command::FreezeTrack {
+                revision: 6, sample_rate: Some(48000), track, request_plugin_hosts: true
+            } if track == "keys"));
+            valid.then_some(()).ok_or_else(denied)
+        });
+        assert_eq!(result.is_ok(), valid);
+    }
+    runtime.export_event(&job);
+    assert_eq!(
+        runtime
+            .check_replacement(&job, Some(13), |_| Ok(()))
+            .unwrap_err()
+            .0,
+        "denied"
+    );
+}
+
 #[test]
 fn draft_authority_for_worker_reads_and_completion_is_independent_of_selection() {
     let runtime = Runtime::default();
@@ -149,6 +224,8 @@ fn queued_job(revision: u64) -> ExportJob {
         project: "private project".into(),
         revision,
         source: None,
+        realtime: false,
+        realtime_input: None,
         through_master: true,
         master_gain: 0.,
         start: 0.,
@@ -158,12 +235,56 @@ fn queued_job(revision: u64) -> ExportJob {
         bit_depth: 16,
         first_frame: 0,
         tail_frames: 0,
+        loudness: None,
         frames: 1,
         written: 0,
         path: "private path".into(),
         error: None,
         consolidation: None,
     }
+}
+
+#[test]
+fn realtime_export_job_and_event_metadata_preserve_track_only() {
+    let mut job = queued_job(3);
+    let data = json!({"id":job.id});
+    assert_eq!(export_metadata(data.clone(), false, None, None), data);
+    job.realtime = true;
+    job.realtime_input = Some("line".into());
+    let roundtrip: ExportJob = serde_json::from_value(json!(&job)).unwrap();
+    assert!(roundtrip.realtime);
+    assert_eq!(
+        export_metadata(
+            data,
+            roundtrip.realtime,
+            roundtrip.realtime_input.as_deref(),
+            roundtrip.loudness,
+        ),
+        json!({"id":1, "realtime":true, "realtime_input":"line"})
+    );
+}
+
+#[test]
+fn export_metadata_keeps_loudness_and_realtime_input_without_private_paths() {
+    let settings = json!({"target_lufs":-18.0,"true_peak_dbtp":-1.5});
+    let mut job = queued_job(3);
+    job.loudness = Some(serde_json::from_value(settings.clone()).unwrap());
+    assert_eq!(
+        export_metadata(json!({}), false, None, job.loudness),
+        json!({"loudness":settings})
+    );
+    job.realtime = true;
+    job.realtime_input = Some("line".into());
+    let restored: ExportJob = serde_json::from_value(json!(&job)).unwrap();
+    assert_eq!(
+        export_metadata(
+            json!({"attempt":restored.attempt}),
+            restored.realtime,
+            restored.realtime_input.as_deref(),
+            restored.loudness,
+        ),
+        json!({"attempt":1, "realtime":true, "realtime_input":"line", "loudness":settings})
+    );
 }
 
 #[test]

@@ -1,6 +1,33 @@
 //! Local device preferences and live stream reports. Channels are one-based.
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+/// Bound the number of post-fader copies per live block, independently of the driver.
+pub const MAX_BUS_OUTPUTS: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BusOutput {
+    #[schemars(description = "Persisted ID of the project that owns this local assignment.")]
+    pub project_id: String,
+    #[schemars(
+        description = "Stable track or bus ID. Sends its post-fader signal independently of the master."
+    )]
+    pub track: String,
+    #[schemars(
+        description = "One physical output or two distinct outputs in L/R order, numbered from 1. Exclusive within the project."
+    )]
+    pub channels: Vec<u16>,
+}
+
+/// An exact source or destination within one direction, independent of display names.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PhysicalRoute {
+    pub device: String,
+    pub channels: Vec<u16>,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -21,9 +48,59 @@ pub struct AudioSettings {
         description = "One mono channel or two distinct channels in L/R order, starting at 1. Defaults to channel 1."
     )]
     pub input_channels: Vec<u16>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        description = "Local post-fader sends on the named output device. Up to 64 per project. Leave the master and other sends on distinct channels."
+    )]
+    pub bus_outputs: Vec<BusOutput>,
 }
 
 impl AudioSettings {
+    pub fn input_route(&self) -> &[u16] {
+        if self.input_channels.is_empty() {
+            &[1]
+        } else {
+            &self.input_channels
+        }
+    }
+
+    pub fn master_route(&self, channels: u16) -> &[u16] {
+        if !self.output_channels.is_empty() {
+            &self.output_channels
+        } else if channels == 1 {
+            &[1]
+        } else {
+            &[1, 2]
+        }
+    }
+
+    pub fn outputs_for<'a>(&'a self, project_id: &'a str) -> impl Iterator<Item = &'a BusOutput> {
+        self.bus_outputs
+            .iter()
+            .filter(move |bus| bus.project_id == project_id)
+    }
+
+    /// Never enlarge a stream to accommodate an unrelated project's sends.
+    pub fn for_project(&self, project_id: Option<&str>) -> Self {
+        let mut selected = self.clone();
+        selected
+            .bus_outputs
+            .retain(|bus| Some(bus.project_id.as_str()) == project_id);
+        selected
+    }
+
+    pub fn validate_project_outputs(&self, project: &crate::Project) -> Result<(), String> {
+        for bus in self.outputs_for(&project.id) {
+            if !project.id_persisted {
+                return Err("Persist the project ID before assigning physical outputs.".into());
+            }
+            if !project.tracks.iter().any(|track| track.id == bus.track) {
+                return Err(format!("Missing physical output track '{}'.", bus.track));
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         for id in [&self.input, &self.output].into_iter().flatten() {
             if id.trim().is_empty() || id.len() > 4096 || id.contains('\0') {
@@ -39,13 +116,46 @@ impl AudioSettings {
         {
             return Err("Buffer size must be between 1 and 65536 frames.".into());
         }
+        let valid = |route: &[u16]| match route {
+            [mono] => *mono != 0,
+            [left, right] => *left != 0 && *right != 0 && left != right,
+            _ => false,
+        };
         for route in [&self.output_channels, &self.input_channels] {
-            if route.len() > 2 || route.contains(&0) || (route.len() == 2 && route[0] == route[1]) {
+            if !route.is_empty() && !valid(route) {
                 return Err("Use one channel or two distinct channels numbered from 1.".into());
             }
         }
         if self.input.is_none() && !self.input_channels.is_empty() {
             return Err("Select an input device before routing its channels.".into());
+        }
+        if !self.bus_outputs.is_empty() && self.output.is_none() {
+            return Err("Select a specific output device before assigning buses.".into());
+        }
+        let mut projects = std::collections::HashMap::new();
+        for bus in &self.bus_outputs {
+            if [&bus.project_id, &bus.track]
+                .into_iter()
+                .any(|id| id.trim().is_empty() || id.len() > 4096 || id.contains('\0'))
+                || !valid(&bus.channels)
+            {
+                return Err(
+                    "Specify a project, track and one or two distinct physical outputs.".into(),
+                );
+            }
+            let (tracks, used) = projects
+                .entry(&bus.project_id)
+                .or_insert_with(|| (HashSet::new(), HashSet::new()));
+            if !tracks.insert(&bus.track) || tracks.len() > MAX_BUS_OUTPUTS {
+                return Err(
+                    "Assign at most 64 distinct tracks per project to physical outputs.".into(),
+                );
+            }
+            for &channel in &bus.channels {
+                if self.master_route(2).contains(&channel) || !used.insert(channel) {
+                    return Err(format!("Physical output {channel} is already assigned."));
+                }
+            }
         }
         Ok(())
     }
@@ -67,6 +177,34 @@ pub struct Endpoint {
     pub is_default: bool,
     pub default_rate: Option<u32>,
     pub formats: Vec<Format>,
+}
+
+impl Endpoint {
+    /// Match all constraints on the same advertised format. A missing buffer
+    /// range means the driver makes the final decision at stream creation.
+    pub fn compatible_formats(
+        &self,
+        sample_rate: Option<u32>,
+        buffer_frames: Option<u32>,
+    ) -> impl Iterator<Item = (&Format, u32)> {
+        let rate = sample_rate.or(self.default_rate);
+        self.formats.iter().filter_map(move |format| {
+            let hz = rate.or_else(|| {
+                (!self.id.starts_with("asio:") && !self.id.starts_with("coreaudio:"))
+                    .then_some(format.max_rate)
+            })?;
+            if format.channels == 0
+                || !(1..=768000).contains(&hz)
+                || !(format.min_rate..=format.max_rate).contains(&hz)
+                || buffer_frames
+                    .zip(format.buffer_frames)
+                    .is_some_and(|(frames, [min, max])| !(min..=max).contains(&frames))
+            {
+                return None;
+            }
+            Some((format, hz))
+        })
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -93,6 +231,15 @@ pub struct StreamInfo {
     pub xruns: u64,
 }
 
+impl StreamInfo {
+    pub fn physical_route(&self) -> PhysicalRoute {
+        PhysicalRoute {
+            device: self.id.clone(),
+            channels: self.route.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DeviceStatus {
@@ -105,6 +252,9 @@ pub struct DeviceStatus {
     pub recording: Option<TakeStatus>,
     pub recording_error: Option<String>,
     pub output: Option<StreamInfo>,
+    /// Local routes in the published live plan, excluding other projects.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub active_bus_outputs: Vec<BusOutput>,
     pub input: Option<StreamInfo>,
     pub armed_track: Option<String>,
     pub monitoring: bool,

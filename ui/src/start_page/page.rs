@@ -12,7 +12,7 @@ struct Page {
     reveal_status: bool,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn run() -> eframe::Result {
     let fonts = crate::theme::StartupFonts::start();
     let local = Local::load();
@@ -28,6 +28,7 @@ pub(crate) fn run() -> eframe::Result {
         "Velto",
         options,
         Box::new(move |cc| {
+            #[cfg(windows)]
             icon::install_taskbar_icon(cc);
             fonts.install(&cc.egui_ctx);
             local.theme.apply(&cc.egui_ctx);
@@ -40,11 +41,15 @@ pub(crate) fn run() -> eframe::Result {
     )
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl eframe::App for Page {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let pending = matches!(self.handoff, Handoff::Pending(..));
-        if self.handoff.poll() {
+        #[cfg(target_os = "macos")]
+        let confirmed = super::finder::poll(&mut self.handoff, ui.ctx());
+        #[cfg(windows)]
+        let confirmed = self.handoff.poll();
+        if confirmed {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
@@ -158,7 +163,7 @@ impl Page {
                                 .min_size(vec2(ui.available_width(), theme.font * 2. + 20.))
                                 .wrap();
                             if ui.add(button).clicked() {
-                                action = Some(Action::Recent(path.into()));
+                                action = Some(Action::Existing(path.into()));
                             }
                         }
                     });
@@ -173,11 +178,19 @@ mod tests {
     use super::*;
     use egui::{Context, RawInput, Rect, Shape};
 
-    #[cfg(windows)]
     #[test]
     fn ui_path_recent_button_shows_the_share_but_selects_the_original_package() {
         let ctx = Context::default();
-        let raw = r"\\?\UNC\studio\share\Sketch.veltopack";
+        #[cfg(windows)]
+        let (raw, label) = (
+            r"\\?\UNC\studio\share\Sketch.veltopack",
+            "Sketch.veltopack\n\\\\studio\\share\\Sketch.veltopack",
+        );
+        #[cfg(not(windows))]
+        let (raw, label) = (
+            "/Music/Live Set/Sketch.veltopack",
+            "Sketch.veltopack\n/Music/Live Set/Sketch.veltopack",
+        );
         let mut page = Page {
             local: Local {
                 recent: vec![raw.into()],
@@ -210,10 +223,7 @@ mod tests {
             .shapes
             .iter()
             .find_map(|s| match &s.shape {
-                Shape::Text(t)
-                    if t.galley.text()
-                        == "Sketch.veltopack\n\\\\studio\\share\\Sketch.veltopack" =>
-                {
+                Shape::Text(t) if t.galley.text() == label => {
                     Some(t.pos + t.galley.rect.center().to_vec2())
                 }
                 _ => None,
@@ -231,7 +241,7 @@ mod tests {
             ]
         };
         assert_eq!(frame(pointer(true)).1, None);
-        assert_eq!(frame(pointer(false)).1, Some(Action::Recent(raw.into())));
+        assert_eq!(frame(pointer(false)).1, Some(Action::Existing(raw.into())));
         assert_eq!(page.local.recent[0], raw);
     }
 

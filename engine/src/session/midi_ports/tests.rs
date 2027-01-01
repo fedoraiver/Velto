@@ -1,5 +1,7 @@
 //! In-memory drivers only. The session has no device stream or renderer.
 mod recovery;
+#[path = "../retrospective/ports.rs"]
+mod retrospective;
 mod timing;
 
 use super::*;
@@ -818,6 +820,56 @@ fn input_loss_overflow_and_route_changes_clean_up_only_their_source() {
 }
 
 #[test]
+fn coremidi_duplex_preserves_channel_identity_and_drops_a_lost_route() {
+    use crate::audio::{capture::Capture, devices::Provider};
+    use crate::model::devices::{AudioSettings, DeviceList};
+
+    struct NoAudio;
+    impl Provider for NoAudio {
+        fn list(&self) -> Result<DeviceList, String> {
+            panic!("A MIDI cable must not enumerate audio devices")
+        }
+        fn input(&self, _: &AudioSettings) -> Result<Capture, String> {
+            panic!("A MIDI cable must not arm a microphone")
+        }
+        fn output(&self, _: &AudioSettings) -> Result<Audio, String> {
+            panic!("A MIDI cable must not start playback")
+        }
+    }
+
+    let (_dir, mut s, fake) = fixture();
+    s.provider = Box::new(NoAudio);
+    let revision = s.doc.revision;
+    allow(&mut s);
+    connect(&mut s, OUT, &[]);
+    connect(&mut s, SECOND, &[]);
+    connect(&mut s, IN, &[OUT]);
+    fake.emit(IN, &[0x90, 60, 80]);
+    fake.emit(IN, &[0x9f, 60, 90]);
+    fake.emit(IN, &[0x80, 60, 0]);
+    s.poll_midi_ports();
+    assert_eq!(
+        fake.take(OUT),
+        vec![vec![0x90, 60, 80], vec![0x9f, 60, 90], vec![0x80, 60, 0]]
+    );
+    // The next snapshot omits the offline destination. Its remaining hold
+    // must be released without transferring the route to a same-named cable.
+    fake.0.borrow_mut().ports.retain(|p| p.id != OUT);
+    s.refresh_midi_ports();
+    assert_eq!(fake.take(OUT), vec![vec![0x8f, 60, 0]]);
+    assert!(s.ports.inputs[IN].targets.is_empty());
+    fake.emit(IN, &[0x9f, 62, 100]);
+    s.poll_midi_ports();
+    assert!(fake.take(SECOND).is_empty());
+    let page = s.ports.events(0, 4, false).unwrap();
+    assert_eq!(page["events"][3]["channel"], 16);
+    assert_eq!(page["events"][3]["timestamp_us"], 1234);
+    assert!(s.audio.is_none() && s.capture.is_none());
+    assert_eq!(s.doc.revision, revision);
+    assert!(s.undo.is_empty());
+}
+
+#[test]
 fn hardware_controls_are_continuous_and_channel_panic_is_local() {
     let (_dir, mut s, fake) = fixture();
     allow(&mut s);
@@ -1016,4 +1068,47 @@ fn pedal_up_follows_original_track_and_dropped_callback_releases_the_input() {
     s.poll_midi_ports();
     assert!(s.ports.inputs.is_empty());
     assert_eq!(s.live_input().len(), 0);
+}
+
+#[test]
+fn console_does_not_reenter_recording_stop_on_the_same_or_a_different_input() {
+    for port in [IN, OTHER] {
+        let (_dir, mut s, fake) = fixture();
+        allow(&mut s);
+        connect(&mut s, port, &[]);
+        let request = arm(&s, port);
+        let take = ok(&mut s, 1, request);
+        if port == IN {
+            ok(&mut s, 2, json!({"op":"disconnect_midi_port","port":IN}));
+        }
+        ok(
+            &mut s,
+            2,
+            json!({"op":"midi_console","action":"connect","input":IN,
+            "output":OUT,"protocol":"mackie_control"}),
+        );
+        fake.emit(IN, &[0x90, 0x10, 127]);
+        if port == OTHER {
+            let mut driver = fake.0.borrow_mut();
+            let stream = driver.sinks.get_mut(OTHER).unwrap();
+            stream.receive(10_000, &[0x90, 60, 100]);
+            stream.receive(510_000, &[0x80, 60, 0]);
+        }
+        let revision = s.doc.revision;
+        let reply = send(&mut s, 1, save_take(&take));
+        if port == IN {
+            assert_eq!(reply["code"], "invalid");
+            assert_eq!(s.doc.revision, revision);
+        } else {
+            assert_eq!(reply["result"]["recorded"], 1, "{reply}");
+            assert_eq!(s.doc.revision, revision + 1);
+        }
+        assert_eq!(s.ports.inputs[IN].stream.pending(), 1);
+        assert!(!s.recordings.is_recording());
+        let before = s.doc.revision;
+        s.poll_midi_ports();
+        assert_eq!(s.doc.revision, before + 1);
+        assert_eq!(s.ports.inputs[IN].stream.pending(), 0);
+        assert!(s.audio.is_none());
+    }
 }

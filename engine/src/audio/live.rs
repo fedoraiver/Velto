@@ -48,6 +48,7 @@ enum Event {
 #[derive(Default)]
 pub(crate) struct Input {
     held: Vec<Held>,
+    chains: super::midi_chain::Live,
     pub(super) published: u64,
     reserved: usize,
     start_positions: Vec<Option<u64>>,
@@ -56,7 +57,7 @@ pub(crate) struct Input {
 }
 
 pub(super) struct Voices {
-    monitor: triple_buffer::Output<Option<super::capture::Monitor>>,
+    pub(super) monitor: triple_buffer::Output<Option<super::capture::Monitor>>,
     pub(super) received: u64,
     slots: [Option<Voice>; POLYPHONY],
     events: HeapCons<Event>,
@@ -70,6 +71,7 @@ pub(super) fn queue(
     (
         Input {
             held: vec![],
+            chains: Default::default(),
             published: 0,
             reserved: 0,
             start_positions: vec![None; POLYPHONY],

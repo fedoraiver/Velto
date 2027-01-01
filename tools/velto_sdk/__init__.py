@@ -330,6 +330,10 @@ class Transaction:
     def edit_curves(self, changes):
         self.edit("edit_curves", changes=changes)
 
+    def edit_track_group(self, action, id, **fields):
+        """Create, update or delete a track group in the current transaction."""
+        self.edit("edit_track", action="group", group={"action": action, "id": id, **fields})
+
     def set_track(self, track, **fields):
         self.edit("set_track", track=track, **fields)
 
@@ -420,6 +424,15 @@ class Context(Snapshot):
         return _read("media/peaks", dict(revision=self.revision, clip_uid=clip_uid,
                                          start=start, end=end, columns=columns, offset=offset,
                                          limit=limit, media_generation=media_generation))
+
+    def read_media_transients(self, clip_uid, threshold_dbfs, *, media_generation, offset_frames=0):
+        """Read one page of source onsets using the clip's static direction."""
+        if "media_generation" not in self:
+            raise PermissionError("Onset reads require project.read, media.read and files.read.")
+        return _read("media/transients", dict(revision=self.revision, clip_uid=clip_uid,
+                                              threshold_dbfs=threshold_dbfs,
+                                              media_generation=media_generation,
+                                              offset_frames=offset_frames))
 
     def preview_curve_transform(self, kind, points, **options):
         """Quantize, resample or staircase native points without editing."""

@@ -2,6 +2,7 @@
 //! are independent, but removing their parent must not discard either child.
 use super::{Outcome, Project, Session, rows::Row};
 use crate::model::curves::Target;
+use serde::Deserialize;
 use std::collections::BTreeSet;
 
 #[derive(Default, PartialEq)]
@@ -54,10 +55,21 @@ impl Effects {
                     devices.insert(id);
                 }
                 "curve_preset" => global = true,
+                "macro_target" => {
+                    structure = true;
+                    plugins |= fields.next() == Some("plugin");
+                }
+                "track_group" => structure = true,
+                "modulation" => global = true,
+                "vca" => {
+                    global = true;
+                    structure |= matches!(fields.next(), None | Some("member" | "end"));
+                }
                 "project" if id == "comment" => global = true,
+                "mix_snapshot" | "mix_track" => structure = true,
                 "project" | "media" | "section" | "instrument_part" => structure = true,
                 "track" => match fields.next() {
-                    None | Some("output" | "insert") => structure = true,
+                    None | Some("mix_uid" | "output" | "insert") => structure = true,
                     Some("solo") => global = true,
                     _ => {}
                 },
@@ -153,6 +165,10 @@ impl Effects {
             let (track, property) = rest.split_once(':').unwrap();
             let parent = format!("track:{track}");
             self.reads.insert(parent.clone());
+            if property.starts_with("midi_processor:") {
+                // A reorder can move a different row from the one being undone.
+                self.objects.insert(format!("{parent}:midi_chain"));
+            }
             if let Some(uid) = property.strip_prefix("clip:") {
                 address = format!("clip:{uid}");
             } else if structural && matches!(property, "name" | "end") {
@@ -164,7 +180,14 @@ impl Effects {
                 self.blocked =
                     Some("Project identity and document boundaries require global undo.");
             }
-            "frozen_clip" => {
+            "track_version" => {
+                // A new active placement can be inserted without touching any
+                // declaration. Replaying just the switch could reparent it.
+                self.blocked = Some(
+                    "Use global undo to restore track versions and their placements together.",
+                );
+            }
+            "frozen_clip" | "frozen_media_clip" => {
                 self.blocked =
                     Some("Use global undo to restore frozen placements and their media together.");
             }
@@ -222,6 +245,58 @@ impl Effects {
                     self.reads.insert(format!("track:{track}:insert:{slot}"));
                 }
             }
+            "macro_target" => {
+                self.reads.insert(format!("macro:{id}"));
+                let target = words.next().unwrap();
+                if let Some((uid, _)) = crate::model::media::ClipParameter::parse(target) {
+                    self.reads.insert(format!("clip:{uid}"));
+                } else if let Some((kind, tail)) = target.split_once(':') {
+                    let owner = tail.split(':').next().unwrap();
+                    let prefix = if kind == "plugin" { "plugin" } else { "track" };
+                    self.reads.insert(format!("{prefix}:{owner}"));
+                }
+            }
+            "mix_track" => {
+                self.reads.insert(format!("mix_snapshot:{id}"));
+                let track = words.next().unwrap();
+                self.reads.insert(format!("track:{track}:mix_uid"));
+            }
+            "modulation" => {
+                // The entire patch is one row. Track identities on either
+                // side remain dependencies even for bypassed connections.
+                let data = row.text.trim_start().strip_prefix("modulation").unwrap();
+                if let Ok(patch) = crate::model::modulation::Modulation::deserialize(
+                    &mut serde_json::Deserializer::from_str(data),
+                ) {
+                    for node in patch.nodes {
+                        if let crate::model::modulation::Source::Envelope { track, .. } =
+                            node.source
+                        {
+                            self.reads.insert(format!("track:{track}"));
+                        }
+                    }
+                    for link in patch.connections {
+                        if let Some((track, _)) = link
+                            .target
+                            .strip_prefix("track:")
+                            .and_then(|v| v.split_once(':'))
+                        {
+                            self.reads.insert(format!("track:{track}"));
+                        }
+                    }
+                } else {
+                    self.blocked = Some("Cannot resolve modulation dependencies.");
+                }
+            }
+            "member" => {
+                self.reads.insert(format!("track:{id}"));
+                self.objects.insert(format!("vca_member:{id}"));
+            }
+            "track_group" => {
+                // The state and link mask precede the stable member IDs.
+                self.reads
+                    .extend(words.skip(2).map(|member| format!("track:{member}")));
+            }
             "instrument_part" => {
                 self.reads
                     .insert(format!("plugin:{}", words.next().unwrap()));
@@ -262,6 +337,15 @@ impl Effects {
                 }
             }
             _ => {}
+        }
+        if let Some(rest) = address.strip_prefix("vca:") {
+            let (group, field) = rest.split_once(':').unwrap();
+            let parent = format!("vca:{group}");
+            if structural && matches!(field, "header" | "end") {
+                address = parent;
+            } else {
+                self.reads.insert(parent);
+            }
         }
         self.objects.insert(address);
     }

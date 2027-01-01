@@ -1,0 +1,12 @@
+/a-version-request-can-clear-selected-notes-before-it-succeeds:
+  en: 32fd6703e1194329
+  zh: 718a927c8cb821b4
+/a-version-request-can-clear-selected-notes-before-it-succeeds/trigger-and-cause:
+  en: e928655978a8ecb7
+  zh: e40f750ca4a41bbc
+/a-version-request-can-clear-selected-notes-before-it-succeeds/fix:
+  en: 48eb7933414be1e9
+  zh: 5af55d5b28640b8d
+/a-version-request-can-clear-selected-notes-before-it-succeeds/verification-and-limits:
+  en: a5e115fca30179ea
+  zh: 2e0b6712be0a70f0

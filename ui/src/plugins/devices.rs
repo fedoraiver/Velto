@@ -188,6 +188,9 @@ impl Manager {
         track: &Track,
         zh: bool,
     ) -> Option<Value> {
+        if let Some(request) = self.chain_presets.show(ui, doc, track, zh) {
+            return Some(request);
+        }
         let t = |key| tr(zh, key);
         let mut request = None;
         let state = &mut self.devices;

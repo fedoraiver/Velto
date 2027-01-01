@@ -1,0 +1,20 @@
+{
+  "Edit modulation": "编辑调制",
+  "Edit VCA": "编辑 VCA",
+  "VCA groups": "VCA 编组",
+  "New VCA": "新建 VCA",
+  "Create VCA": "建立 VCA",
+  "Dissolve VCA": "解组",
+  "Remove the VCA and its points. Keep every track.": "删除 VCA 及其自动化点，保留所有轨道。",
+  "VCA members": "VCA 成员",
+  "Filter tracks": "筛选轨道",
+  "Track gain → post-fader gain (dB)": "轨道增益 → 推子后生效增益 (dB)",
+  "VCA base": "VCA 基值",
+  "Mute VCA post-fader output": "静音 VCA 成员的推子后输出",
+  "Resume VCA": "恢复 VCA",
+  "Pause VCA": "暂停 VCA",
+  "Automated offset": "自动化偏置",
+  "Effective offset": "生效偏置",
+  "Pre-fader sends and track settings stay unchanged.": "推子前发送和轨道设置保持不变。",
+  "Points replace the VCA base during playback. The last value holds.": "播放时从第一个自动化点起替代 VCA 基值，经过最后一点后保持该值。"
+}

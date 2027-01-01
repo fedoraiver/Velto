@@ -37,6 +37,12 @@
 /studio-tour/edit-a-clip-and-play-it-back:
   en: 1ef4dd476939e2e4
   zh: 66b677f228ba6cee
+/studio-tour/find-clips-in-session-view:
+  en: c2087b44d6dea633
+  zh: a5a7e1de28946fd7
+/studio-tour/edit-and-exchange-a-score:
+  en: 5cba0a10071570f2
+  zh: 880cb239f023e63c
 /studio-tour/arrange-sequence-and-mix:
   en: df1033767c6c5672
   zh: 44f2d91e26c03a18
@@ -56,8 +62,8 @@
   en: addb840d3d6cdd16
   zh: 55d29d105f327bfb
 /studio-tour/arrange-media-and-reconnect-files/prepare-a-source-for-this-session:
-  en: 0b0a63bd4b7a59c6
-  zh: 5b1047673a4f5d28
+  en: c4c8d893bfbc3524
+  zh: dc021ce778fca8db
 /studio-tour/edit-automation-under-a-track-in-arrangement:
   en: e50f3918b8bfb506
   zh: 815f21ce424e50f0
@@ -71,8 +77,8 @@
   en: d4a6eaac1dfbc028
   zh: 2bd6708b83f620aa
 /studio-tour/manage-files-and-preferences:
-  en: 50682d7afbfb7be7
-  zh: e3dd92b8679cde07
+  en: bf343e9e9c88d87f
+  zh: 86f618d804fb53ab
 /studio-tour/mouse-actions:
   en: a8b0dffb53ff0a72
   zh: 087d7f7402eae7c4

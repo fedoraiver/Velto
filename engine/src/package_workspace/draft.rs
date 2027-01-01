@@ -77,7 +77,7 @@ fn manifest(key: &Path) -> bool {
     key.starts_with(".velto-resources") && key.extension().is_some_and(|ext| ext == "json")
 }
 
-fn read_text(root: &Path, index: &Index) -> Result<String, String> {
+pub(super) fn read_text(root: &Path, index: &Index) -> Result<String, String> {
     let key = Path::new(PROJECT);
     let data = read_member(root, key, &index[key])?;
     let bytes = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data);
@@ -124,21 +124,12 @@ impl Workspace {
 
     fn fork_indexed(&self, desktop: bool, index: &Index, physical: &Index) -> Result<Self, String> {
         let _tree = self.check(physical).map_err(error)?;
-        let mut builder = tempfile::Builder::new();
-        builder
-            .prefix(".velto-draft-")
-            .suffix(".veltopack.workspace");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o700));
-        }
         let parent = std::env::temp_dir().canonicalize().map_err(error)?;
         Directories::new(vec![parent.clone()]).map_err(error)?;
-        let home = builder.tempdir_in(parent).map_err(error)?;
+        let home = storage::private_temp(&parent, Some(".velto-draft-")).map_err(error)?;
         let mut lease = Lease::acquire(home.path(), &self.package, true).map_err(error)?;
         let root = home.path().join("files");
-        fs::create_dir(&root).map_err(error)?;
+        storage::create_private_dir(&root).map_err(error)?;
         lease.pin_tree().map_err(error)?;
         fs::create_dir(root.join("Media")).map_err(error)?;
         let mut links = None;
@@ -182,6 +173,7 @@ impl Workspace {
             origin: self.origin.clone(),
             baseline: index.clone(),
             _project_lock: lock,
+            _interruption: None,
             draft: Some(Draft {
                 home,
                 base: index.clone(),

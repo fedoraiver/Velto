@@ -13,13 +13,14 @@ impl Job {
     }
 
     pub(super) fn cancel(&self) -> Option<Cancel> {
-        let embed_ticket = self.embed_ticket?;
+        let open_ticket = self.open_ticket?;
         Some(Cancel {
             file: self.file.clone(),
             project: self.project.clone(),
             instance: self.device.instance_id.clone(),
             generation: self.generation?,
-            embed_ticket,
+            open_ticket,
+            external: self.external,
         })
     }
 
@@ -39,6 +40,7 @@ impl Launches {
     pub(super) fn discard(&mut self, mut remove: impl FnMut(&Job) -> bool) {
         let mut keep = |job: &Job| {
             if remove(job) {
+                job.trace.mark(Stage::Cancelled);
                 self.cancellations.extend(job.cancel());
                 false
             } else {
@@ -55,11 +57,16 @@ impl Launches {
             if cancel.file == doc.file
                 && doc.project.as_ref().is_some_and(|p| p.id == cancel.project)
             {
-                return Some(json!({
+                let mut command = json!({
                     "op":"control_plugin_editor", "action":"close", "instance":cancel.instance,
                     "revision":doc.revision, "generation":cancel.generation,
-                    "embed_ticket":cancel.embed_ticket
-                }));
+                });
+                command[if cancel.external {
+                    "external_ticket"
+                } else {
+                    "embed_ticket"
+                }] = json!(cancel.open_ticket);
+                return Some(command);
             }
             self.cancellations.pop_front();
         }
@@ -68,6 +75,7 @@ impl Launches {
 
     pub(super) fn reject_placement(&mut self, ticket: u64, error: String) {
         if let Some(edit) = self.edits.get_mut(&ticket) {
+            edit.trace.mark(Stage::Failed);
             if edit.window.is_some() {
                 edit.state = PlacementState::Rejected(error);
             } else {
@@ -126,6 +134,7 @@ impl Launches {
         }
         self.serial += 1;
         edit.state = PlacementState::Pending(now);
+        edit.trace = timeline::retry(edit.trace, Stage::AddIntent);
         let request = edit.request.clone();
         self.edits.insert(self.serial, edit);
         Some((self.serial, request))
@@ -135,8 +144,9 @@ impl Launches {
         if let Some(mut job) = self.jobs.pop_front()
             && job.window.is_some()
         {
+            job.trace.mark(Stage::Failed);
             self.cancellations.extend(job.cancel());
-            job.embed_ticket = None;
+            job.open_ticket = None;
             job.ticket = None;
             job.deadline = None;
             self.failed.push((job, error.to_owned()));
@@ -156,6 +166,7 @@ impl Launches {
                     self.edits.remove(&id);
                 }
                 Action::Close => {
+                    std::mem::take(&mut edit.trace).mark(Stage::Cancelled);
                     edit.window = None;
                     edit.state = PlacementState::Pending(Instant::now());
                 }
@@ -175,6 +186,9 @@ impl Launches {
         if let Some(index) = self.failed.iter().position(|(job, _)| owns(&job.window)) {
             let (mut job, _) = self.failed.remove(index);
             if action == Action::Retry && job.matches(doc) {
+                job.traced_start = false;
+                job.trace = timeline::retry(job.trace, Stage::OpenIntent);
+                job.trace.mark(Stage::JobQueued);
                 job.step = Step::Inspect;
                 job.due = Instant::now();
                 self.jobs.push_back(job);
@@ -188,6 +202,7 @@ impl Launches {
                 && !job.check_catalog
                 && job.generation.is_none()
             {
+                std::mem::take(&mut job.trace).mark(Stage::Cancelled);
                 job.window = None;
             } else {
                 self.discard(|job| owns(&job.window));
@@ -263,6 +278,7 @@ impl Studio {
                 continue;
             }
             if !job.matches(doc) {
+                job.trace.mark(Stage::Cancelled);
                 launches.cancellations.extend(job.cancel());
                 continue;
             }
@@ -282,6 +298,7 @@ impl Studio {
                     Status::Working("Preparing the plug-in interface…"),
                 ) == Some(Action::Close)
                 {
+                    job.trace.mark(Stage::Cancelled);
                     launches.cancellations.extend(job.cancel());
                 } else {
                     if !window.folded {
@@ -302,10 +319,16 @@ impl Studio {
                     .wrapper
                     .finish_loading(id, generation, row, window, job.external)
                 {
+                    job.trace.mark(Stage::Handoff);
+                    #[cfg(all(windows, target_arch = "x86_64"))]
+                    if job.trace.enabled() && !job.external {
+                        self.wrapper.trace_open(id, generation, job.trace);
+                    }
                     continue;
                 }
                 job.step = Step::Preparing { generation };
             } else {
+                job.trace.mark(Stage::Cancelled);
                 launches.cancellations.extend(job.cancel());
                 continue;
             }

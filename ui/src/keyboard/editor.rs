@@ -118,7 +118,13 @@ struct Edit {
     index: Option<usize>,
     b: Binding,
     args: String,
-    recording: Option<Vec<String>>,
+    recording: Option<Recording>,
+}
+
+#[derive(Default)]
+struct Recording {
+    steps: Vec<String>,
+    clipboard: actions::ClipboardKeys,
 }
 
 impl Editor {
@@ -855,17 +861,31 @@ impl Edit {
     }
 
     fn record(&mut self, ui: &mut Ui, zh: bool) {
-        let Some(steps) = &mut self.recording else {
+        let Some(Recording { steps, clipboard }) = &mut self.recording else {
             return;
         };
+        // The recorder owns its gesture independently of any piano roll.
+        let editing = ui.ctx().text_edit_focused();
+        let active = ui.input_mut(|input| {
+            let active = !editing
+                && input.focused
+                && !input
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, Event::WindowFocused(false)));
+            clipboard.translate(input, "settings", active);
+            active
+        });
         let mut cancel = false;
-        for stroke in actions::strokes(ui.ctx(), self.b.physical) {
-            if stroke.rsplit('+').next() == Some("escape") {
-                cancel = true;
-                break;
-            }
-            if steps.len() < 8 {
-                steps.push(stroke);
+        if active {
+            for stroke in actions::strokes(ui.ctx(), self.b.physical) {
+                if stroke.rsplit('+').next() == Some("escape") {
+                    cancel = true;
+                    break;
+                }
+                if steps.len() < 8 {
+                    steps.push(stroke);
+                }
             }
         }
         ui.horizontal_wrapped(|ui| {
@@ -911,7 +931,7 @@ impl Edit {
             ui.selectable_value(&mut b.physical, true, t("Physical"));
             ui.selectable_value(&mut b.physical, false, t("Logical"));
             if ui.button(t("Record")).clicked() {
-                self.recording = Some(vec![]);
+                self.recording = Some(Recording::default());
             }
             ui.checkbox(&mut b.enabled, t("Enabled"));
         });
@@ -1177,7 +1197,7 @@ mod tests {
             crate::editor::live_tests::click(&ctx, &mut studio, 0, "Keyboard & Mouse").is_none()
         );
         let mut edit = Edit::new(&studio.desktop.keys, "f12", None);
-        edit.recording = Some(Vec::new());
+        edit.recording = Some(Recording::default());
         studio.settings.keyboard.edit = Some(edit);
         crate::floating::tests::escape(&ctx, &mut studio);
         assert!(!studio.settings.keyboard.recording());
@@ -1407,6 +1427,45 @@ mod tests {
     }
 
     #[test]
+    fn macos_command_recording_uses_native_clipboard_strokes_without_pasting_text() {
+        let ctx = Context::default();
+        let mut edit = Edit::new(&Desktop::default().keys, "f12", None);
+        edit.recording = Some(Recording::default());
+        let cmd = Modifiers::MAC_CMD | Modifiers::COMMAND;
+        let key = |key, pressed| Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers: cmd,
+            pressed,
+            repeat: false,
+        };
+        for events in [
+            vec![
+                key(Key::SuperLeft, true),
+                Event::ModifiersChanged(cmd),
+                Event::Copy,
+                key(Key::C, false),
+            ],
+            vec![Event::Cut, key(Key::X, false)],
+            vec![Event::Paste("ignored".into()), key(Key::V, false)],
+            vec![key(Key::V, false), key(Key::V, false)],
+        ] {
+            ctx.run_ui(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| edit.record(ui, false),
+            )
+            .drop_without_applying_deltas();
+        }
+        assert_eq!(edit.b.key, "f12");
+        crate::preferences::click_input(&ctx, "Use keys", |ui| edit.record(ui, false));
+        assert_eq!(edit.b.key, "ctrl+c ctrl+x ctrl+v ctrl+v ctrl+v");
+        assert!(edit.recording.is_none());
+    }
+
+    #[test]
     fn physical_highlight_recording_and_logical_capture_do_not_play() {
         let mut editor = Editor::default();
         let mut d = Desktop::default();
@@ -1416,7 +1475,7 @@ mod tests {
         for (physical, expected) in [(true, "a"), (false, "q")] {
             let mut edit = Edit::new(&d.keys, "", None);
             edit.b.physical = physical;
-            edit.recording = Some(Vec::new());
+            edit.recording = Some(Recording::default());
             editor.edit = Some(edit);
             let event = Event::Key {
                 key: Key::Q,
@@ -1436,10 +1495,8 @@ mod tests {
             );
             output.textures_delta.clear();
             assert!(editor.pressed.contains(&Key::A));
-            assert_eq!(
-                editor.edit.as_ref().unwrap().recording.as_ref().unwrap()[0],
-                expected
-            );
+            let recording = editor.edit.as_ref().unwrap().recording.as_ref().unwrap();
+            assert_eq!(recording.steps[0], expected);
             assert!(rx.try_recv().is_err());
         }
     }

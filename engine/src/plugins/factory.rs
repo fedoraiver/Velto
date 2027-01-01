@@ -1,12 +1,8 @@
-//! Only the probe child calls these Windows x64 VST3 ABI slots.
+//! Only the probe child calls these native VST3 ABI slots.
 //! See Steinberg pluginterfaces/base/{funknown,ipluginbase}.h and public.sdk/source/vst/utility/uid.h.
 use super::*;
+use crate::plugins::library::Library;
 use velto_protocol::plugins::PluginRole;
-use windows_sys::Win32::{
-    Foundation::{FreeLibrary, HMODULE},
-    System::LibraryLoader::*,
-};
-
 #[repr(C)]
 struct FactoryInfo {
     vendor: [u8; 64],
@@ -78,8 +74,14 @@ struct Factory2(*mut Factory);
 impl Factory2 {
     unsafe fn query(ptr: *mut Factory, vt: &VTable) -> Option<Self> {
         // IPluginFactory2 IID from ipluginbase.h in Windows COM byte order.
+        #[cfg(windows)]
         const IID: [u8; 16] = [
             0x50, 0xb6, 0x07, 0x00, 0x4b, 0xf2, 0x0b, 0x4c, 0xa4, 0x64, 0xed, 0xb9, 0xf0, 0x0b,
+            0x2a, 0xbb,
+        ];
+        #[cfg(target_os = "macos")]
+        const IID: [u8; 16] = [
+            0x00, 0x07, 0xb6, 0x50, 0xf2, 0x4b, 0x4c, 0x0b, 0xa4, 0x64, 0xed, 0xb9, 0xf0, 0x0b,
             0x2a, 0xbb,
         ];
         let mut out = null_mut();
@@ -125,11 +127,16 @@ fn string(data: &[u8]) -> String {
     String::from_utf8_lossy(data.split(|b| *b == 0).next().unwrap()).into_owned()
 }
 
-fn cid(mut bytes: [u8; 16]) -> String {
+fn cid(bytes: [u8; 16]) -> String {
     // UID::toString uses COM GUID fields on Windows.
-    bytes[..4].reverse();
-    bytes[4..6].reverse();
-    bytes[6..8].reverse();
+    #[cfg(windows)]
+    let bytes = {
+        let mut bytes = bytes;
+        bytes[..4].reverse();
+        bytes[4..6].reverse();
+        bytes[6..8].reverse();
+        bytes
+    };
     format!("{:032X}", u128::from_be_bytes(bytes))
 }
 
@@ -174,22 +181,40 @@ unsafe fn classes(ptr: *mut Factory, vt: &VTable) -> Result<Scan, String> {
     }
 }
 
-unsafe fn inspect(module: HMODULE) -> Result<Scan, String> {
-    // SAFETY: use only documented VST3 entry points while the DLL is loaded. A broken
-    // implementation may terminate or hang this child, never the control process.
+pub(super) fn enumerate(_path: &Path, binary: &Path) -> Result<Scan, String> {
+    #[cfg(target_os = "macos")]
+    let bundle = crate::plugins::macos::cf::bundle(_path, binary).map_err(|e| e.to_string())?;
+    let library = Library::open(binary)?;
+    // SAFETY: these are the platform VST3 entry points. The library and
+    // CFBundle (on macOS) outlive factory release and the exit call.
     unsafe {
-        let get = GetProcAddress(module, c"GetPluginFactory".as_ptr().cast())
-            .ok_or("Missing GetPluginFactory")?;
-        let get: GetFactory = std::mem::transmute(get);
-        let init = GetProcAddress(module, c"InitDll".as_ptr().cast());
-        let exit = GetProcAddress(module, c"ExitDll".as_ptr().cast());
-        if let Some(init) = init {
-            stage(ScanStage::Initializing);
-            let init: Lifecycle = std::mem::transmute(init);
-            if !init() {
-                return Err("InitDll failed".into());
+        let get: GetFactory = std::mem::transmute(
+            library
+                .get(c"GetPluginFactory")
+                .ok_or("Missing GetPluginFactory")?,
+        );
+        #[cfg(windows)]
+        let exit = {
+            if let Some(init) = library.get(c"InitDll") {
+                stage(ScanStage::Initializing);
+                let init: Lifecycle = std::mem::transmute(init);
+                if !init() {
+                    return Err("InitDll failed".into());
+                }
             }
-        }
+            library.get(c"ExitDll")
+        };
+        #[cfg(target_os = "macos")]
+        let exit = {
+            let init: unsafe extern "C" fn(*const std::ffi::c_void) -> bool =
+                std::mem::transmute(library.get(c"bundleEntry").ok_or("Missing bundleEntry")?);
+            let exit = library.get(c"bundleExit").ok_or("Missing bundleExit")?;
+            stage(ScanStage::Initializing);
+            if !init(bundle.as_ptr()) {
+                return Err("bundleEntry failed".into());
+            }
+            Some(exit)
+        };
         stage(ScanStage::Factory);
         let ptr = get();
         let result = if ptr.is_null() || (*ptr).vtable.is_null() {
@@ -207,30 +232,9 @@ unsafe fn inspect(module: HMODULE) -> Result<Scan, String> {
         if let Some(exit) = exit {
             let exit: Lifecycle = std::mem::transmute(exit);
             if !exit() {
-                return Err("ExitDll failed".into());
+                return Err("VST3 module exit failed".into());
             }
         }
-        result
-    }
-}
-
-pub(super) fn enumerate(binary: &Path) -> Result<Scan, String> {
-    let path = wide(binary.as_os_str());
-    // SAFETY: NUL-terminated absolute path, restricted dependency search, no escaping DLL pointers.
-    unsafe {
-        let module = LoadLibraryExW(
-            path.as_ptr(),
-            null_mut(),
-            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
-        );
-        if module.is_null() {
-            return Err(format!(
-                "Cannot load VST3 module: {}",
-                io::Error::last_os_error()
-            ));
-        }
-        let result = inspect(module);
-        FreeLibrary(module);
         result
     }
 }
@@ -248,4 +252,17 @@ fn extended_metadata_must_match_the_processor_and_identify_one_role() {
     assert_eq!(info.role(&[1; 16]), PluginRole::Unknown);
     info.sub_categories.fill(b'x');
     assert_eq!(info.role(&[1; 16]), PluginRole::Unknown);
+}
+
+#[test]
+fn vst3_native_class_ids_match_the_sdk_and_moduleinfo_spelling() {
+    #[cfg(windows)]
+    let bytes = [
+        0x33, 0x22, 0x11, 0, 0x55, 0x44, 0x77, 0x66, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+    ];
+    #[cfg(target_os = "macos")]
+    let bytes = [
+        0, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+    ];
+    assert_eq!(cid(bytes), "00112233445566778899AABBCCDDEEFF");
 }

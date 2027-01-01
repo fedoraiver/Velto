@@ -362,6 +362,10 @@ impl Access for Offline {
         })
     }
 
+    fn macro_cc_table(&self, field: &Definition) -> Option<&[u8]> {
+        self.grant.controls.get(&field.key)?.cc.as_deref()
+    }
+
     fn write_source(&self, field: &Definition) -> Value {
         let write = self.grant.controls[&field.key].write.as_ref().unwrap();
         json!({"provider":write.provider,"source":write.source,"id":write.key})
@@ -430,3 +434,7 @@ impl Access for Offline {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "runtime/parameter_macros.rs"]
+mod parameter_macros;

@@ -525,3 +525,112 @@ fn wal_locations_are_explicit_local_and_confined_to_the_selected_root() {
     assert!(beside.load(&package, PROJECT, ACTOR).unwrap() == Some(other));
     assert_eq!(fs::read(&package).unwrap(), b"opaque outer package");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_private_draft_modes_are_enforced_at_every_location() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let (_dir, package, data) = fixture();
+    let custom = tempfile::tempdir().unwrap();
+    let custom = custom.path().canonicalize().unwrap();
+    let scope = files::scope(&package, PROJECT, ACTOR).unwrap();
+    for (location, parent) in [
+        (Location::Local, local_root().unwrap()),
+        (
+            Location::BesidePackage,
+            package.parent().unwrap().to_owned(),
+        ),
+        (Location::Custom(custom.clone()), custom),
+    ] {
+        location.append(&package, PROJECT, ACTOR, &data).unwrap();
+        let root = parent.join("Velto/Drafts.v1").join(&scope);
+        let manifest = fs::read(root.join("manifest")).unwrap();
+        let source = fs::read(root.join(part_id(&scope, data.source.as_bytes()))).unwrap();
+        assert!(
+            !source
+                .windows(data.source.len())
+                .any(|s| s == data.source.as_bytes())
+        );
+        assert!(!manifest.windows(scope.len()).any(|s| s == scope.as_bytes()));
+        for path in [
+            parent.join("Velto"),
+            parent.join("Velto/Drafts.v1"),
+            root.clone(),
+            root.join("lock"),
+            root.join("manifest"),
+            root.join(part_id(&scope, data.source.as_bytes())),
+        ] {
+            let mode = if path.is_dir() { 0o700 } else { 0o600 };
+            assert_eq!(path.metadata().unwrap().mode() & 0o777, mode);
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode | 0o040)).unwrap();
+            assert!(location.load(&package, PROJECT, ACTOR).is_err());
+            assert!(location.append(&package, PROJECT, ACTOR, &data).is_err());
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(fs::read(root.join("manifest")).unwrap(), manifest);
+        }
+        assert!(location.load(&package, PROJECT, ACTOR).unwrap().as_ref() == Some(&data));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_swapping_a_pinned_draft_directory_cannot_redirect_publication_or_cleanup() {
+    use std::os::unix::fs::DirBuilderExt;
+    let (_dir, package, data) = fixture();
+    save(&package, PROJECT, ACTOR, &data).unwrap();
+    let root = root(&package, ACTOR);
+    let moved = root.with_file_name("moved");
+    let old = fs::read(root.join("manifest")).unwrap();
+    let scope = files::scope(&package, PROJECT, ACTOR).unwrap();
+    let store = files::Store::open(&Location::Local, &package, &scope, false)
+        .unwrap()
+        .unwrap();
+    let part = part_id(&scope, data.source.as_bytes());
+    assert!(
+        store
+            .publish(b"replacement", true, || {
+                fs::rename(&root, &moved).unwrap();
+                fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+                fs::write(root.join("manifest"), b"other manifest").unwrap();
+                fs::write(root.join(&part), b"other data").unwrap();
+                Ok(())
+            })
+            .is_err()
+    );
+    assert!(store.remove_head().is_err());
+    store.cleanup([part.as_str()]);
+    assert_eq!(fs::read(moved.join("manifest")).unwrap(), old);
+    assert!(moved.join(&part).is_file());
+    assert_eq!(fs::read(root.join("manifest")).unwrap(), b"other manifest");
+    assert_eq!(fs::read(root.join(part)).unwrap(), b"other data");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_journal_rechecks_each_part_before_replacing_the_manifest() {
+    let (_dir, package, data) = fixture();
+    save(&package, PROJECT, ACTOR, &data).unwrap();
+    let scope = files::scope(&package, PROJECT, ACTOR).unwrap();
+    let store = files::Store::open(&Location::Local, &package, &scope, false)
+        .unwrap()
+        .unwrap();
+    let root = root(&package, ACTOR);
+    let old = fs::read(root.join("manifest")).unwrap();
+    let id = part_id(&scope, data.source.as_bytes());
+    let (stamp, _) = store.read_part(&id, data.source.len()).unwrap();
+    let path = root.join(&id);
+    let held = root.join("held");
+    fs::rename(&path, &held).unwrap();
+    fs::copy(&held, &path).unwrap();
+    // A byte-identical copy has a different identity, even with intact permissions.
+    assert!(
+        store
+            .publish(b"new manifest", true, || store.verify_part(&id, &stamp))
+            .is_err()
+    );
+    assert_eq!(fs::read(root.join("manifest")).unwrap(), old);
+    let (stamp, _) = store.read_part(&id, data.source.len()).unwrap();
+    fs::write(&path, b"short").unwrap();
+    assert!(store.verify_part(&id, &stamp).is_err());
+    assert_eq!(fs::read(root.join("manifest")).unwrap(), old);
+}

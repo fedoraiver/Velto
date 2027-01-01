@@ -3,9 +3,16 @@ mod curves;
 mod incremental;
 mod key_map;
 mod media;
+mod midi_chain;
+mod mix_snapshots;
+mod modulation;
+mod parameter_macros;
 pub(crate) use incremental::ParseCache;
 pub(crate) use media::MediaBounds;
 mod time_map;
+mod track_groups;
+mod track_versions;
+mod vca;
 use crate::model::media::Region;
 use crate::model::parameters::{Curve, Parameter, Point};
 use crate::model::plugins::{PluginDevice, PluginFormat};
@@ -375,6 +382,7 @@ fn pattern(r: &mut Reader, beats: u32, count: &mut usize) -> Parsed<Pattern> {
 
 struct Placement {
     frozen: bool,
+    version: Option<String>,
     id: String,
     uid: String,
     pattern: String,
@@ -394,7 +402,9 @@ fn track(
 ) -> Parsed<(Track, Vec<Placement>)> {
     let mut track = Track {
         id,
+        mix_uid: None,
         key_maps: Default::default(),
+        midi_chain: Vec::new(),
         midi_channel: None,
         name: r.text()?,
         line: r.at,
@@ -410,6 +420,7 @@ fn track(
         automation: Vec::new(),
         clips: Vec::new(),
         frozen_clips: Vec::new(),
+        versions: Vec::new(),
     };
     let mut seen = HashSet::new();
     let mut ids = HashSet::new();
@@ -424,7 +435,16 @@ fn track(
         };
         if !matches!(
             key,
-            "clip" | "frozen_clip" | "media_clip" | "point" | "send" | "insert" | "key"
+            "clip"
+                | "frozen_clip"
+                | "media_clip"
+                | "track_version"
+                | "frozen_media_clip"
+                | "point"
+                | "send"
+                | "insert"
+                | "key"
+                | "midi_processor"
         ) && !seen.insert(key)
         {
             return Err(format!("Duplicate track property '{key}'."));
@@ -480,7 +500,9 @@ fn track(
                 });
             }
             "key" => key_map::read(r, &mut track.key_maps.track)?,
+            "midi_processor" => midi_chain::read(r, &mut track.midi_chain)?,
             "midi_channel" => track.midi_channel = Some(r.number("MIDI channel", 1, 16)?),
+            "mix_uid" => track.mix_uid = Some(r.id()?),
             "gain" => track.gain_db = r.number("Gain (dB)", -90.0, 12.0)?,
             "pan" => track.pan = r.number("Pan", -1.0, 1.0)?,
             "output" => {
@@ -535,7 +557,8 @@ fn track(
                 }
             }
             "color" => track.color = r.rgb("track")?,
-            "clip" | "frozen_clip" | "media_clip" => {
+            "track_version" => track_versions::read(r, &mut track)?,
+            "clip" | "frozen_clip" | "media_clip" | "frozen_media_clip" => {
                 *count += 1;
                 if *count > 20_000 {
                     return Err("Project exceeds the limit of 20,000 clips.".into());
@@ -546,7 +569,7 @@ fn track(
                 }
                 let start = r.bar_beat(bars)?;
                 let mut options = HashSet::new();
-                let mut media = if key == "media_clip" {
+                let mut media = if matches!(key, "media_clip" | "frozen_media_clip") {
                     Some(Region {
                         edits: Default::default(),
                         source: r.id()?,
@@ -565,6 +588,8 @@ fn track(
                 } else {
                     String::new()
                 };
+                let frozen = matches!(key, "frozen_clip" | "frozen_media_clip");
+                let mut version = None;
                 let (mut repeat, mut transpose, mut uid) = (None, None, None);
                 while r.more() {
                     match r.word("clip option")? {
@@ -574,6 +599,7 @@ fn track(
                         "transpose" if media.is_none() && transpose.is_none() => {
                             transpose = Some(r.number("Transposition in semitones", -127, 127)?)
                         }
+                        "version" if version.is_none() && !frozen => version = Some(r.id()?),
                         "uid" if uid.is_none() => {
                             let value = r.word("clip UID")?;
                             if !value
@@ -599,7 +625,8 @@ fn track(
                     }
                 }
                 placements.push(Placement {
-                    frozen: key == "frozen_clip",
+                    frozen,
+                    version,
                     uid: uid.unwrap_or_else(|| format!("{}:{id}", track.id)),
                     id,
                     pattern,
@@ -671,15 +698,22 @@ fn read(
             initial_grouping,
             ..Default::default()
         },
+        track_groups: Vec::new(),
         instrument_parts: Vec::new(),
+        mix_snapshots: Vec::new(),
+        parameter_macros: Vec::new(),
         curves: Default::default(),
+        modulation: Default::default(),
+        vcas: Vec::new(),
         sections: Vec::new(),
         media: Vec::new(),
         tracks: Vec::new(),
     };
     let beats = project.meter.0;
     let mut timing = time_map::Points::default();
+    let mut macros = parameter_macros::Pending::default();
     let mut curves = curves::Pending::default();
+    let mut modulation_line = None;
     let mut tracks = Vec::new();
     let mut sources = HashMap::new();
     let mut devices = HashMap::new();
@@ -691,6 +725,8 @@ fn read(
     loop {
         match r.next()? {
             Some(kind @ ("tempo_point" | "meter_point")) => timing.read(r, kind, project.bars)?,
+            Some(kind @ ("parameter_macro" | "macro_target")) => macros.read(r, kind)?,
+            Some("mix_snapshot") => mix_snapshots::read(r, &mut project.mix_snapshots)?,
             Some("instrument_key") => {
                 let id = r.id()?;
                 let (_, map) = instrument_keys
@@ -795,6 +831,14 @@ fn read(
                 project.sections.push((bar, r.text()?));
             }
             Some("pattern") => patterns.read(r, beats, &mut note_count)?,
+            Some("vca") => vca::read(r, &mut project, &mut point_count)?,
+            Some("track_group") => track_groups::read(r, &mut project)?,
+            Some("modulation") => {
+                if modulation_line.replace(r.at).is_some() {
+                    return Err("Use only one modulation declaration.".into());
+                }
+                modulation::read_line(r, &mut project)?;
+            }
             Some("track") => {
                 if tracks.len() >= 1024 {
                     return Err("Project exceeds the limit of 1,024 tracks.".into());
@@ -842,8 +886,12 @@ fn read(
                 point.id
             ));
         }
+        let mut owners = HashMap::new();
         for p in placements {
             r.at = p.line;
+            if let Some(version) = p.version {
+                owners.insert(p.line, version);
+            }
             if !placements_seen.insert(p.uid.clone()) {
                 return Err(format!("Duplicate clip UID '{}'.", p.uid));
             }
@@ -859,7 +907,12 @@ fn read(
                 let range = region
                     .range(&project, start)
                     .ok_or_else(|| format!("Media clip '{}' must fit in the project.", p.id))?;
-                track.clips.push(Clip {
+                let destination = if p.frozen {
+                    &mut track.frozen_clips
+                } else {
+                    &mut track.clips
+                };
+                destination.push(Clip {
                     uid: p.uid,
                     id: p.id,
                     media: Some(region),
@@ -945,6 +998,7 @@ fn read(
                 notes,
             });
         }
+        track_versions::partition(r, &mut track, owners)?;
         if !track.frozen_clips.is_empty()
             && (track.clips.len() != 1 || track.clips[0].media.is_none())
         {
@@ -952,7 +1006,7 @@ fn read(
             return Err("A frozen track requires exactly one active media clip. Thaw it before changing placements.".into());
         }
         for slot in &mut track.inserts {
-            if let Some((line, device)) = devices.remove(&(track.id.clone(), slot.id.clone())) {
+            if let Some((line, mut device)) = devices.remove(&(track.id.clone(), slot.id.clone())) {
                 if let Some(state) = states.get(&device.instance_id)
                     && let Err(reason) = validate_device_state(&device, state)
                 {
@@ -965,6 +1019,10 @@ fn read(
                         .instances
                         .insert(device.instance_id.clone(), map);
                 }
+                // The source retains each device's original switch and state.
+                // The rendered placement already contains this chain, so neither
+                // playback nor later exports may run it or admit its keys again.
+                device.bypassed |= !track.frozen_clips.is_empty();
                 slot.device = Some(device);
             }
         }
@@ -982,8 +1040,18 @@ fn read(
         r.at = part_lines[index];
         return Err(reason);
     }
+    mix_snapshots::validate(&project)?;
+    track_groups::validate(r, &project)?;
+    macros.resolve(r, &mut project, states)?;
+    vca::validate(r, &project)?;
     curves.resolve(r, &mut project)?;
     project.validate_ara_bindings()?;
+    if let Some(line) = modulation_line
+        && let Err(reason) = project.modulation.plan(&project)
+    {
+        r.at = line;
+        return Err(reason);
+    }
     if let Err((line, reason)) = crate::audio::validate_routing(&project) {
         // For a single destination, highlight its line. Otherwise identify the strip.
         r.at = lines

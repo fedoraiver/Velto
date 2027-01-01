@@ -222,6 +222,24 @@ pub(crate) fn navigate(
     selection: Option<Rect>,
     theme: &Theme,
 ) -> bool {
+    navigate_with_plot(ui, id, panel, body, body, x, y, kind, selection, theme)
+}
+
+/// A panel can have several plots sharing one set of scrollbars. Keep the
+/// wheel pivot and scroll distance relative to the plot under the pointer.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn navigate_with_plot(
+    ui: &mut Ui,
+    id: Id,
+    panel: &str,
+    body: Rect,
+    plot: Rect,
+    x: &mut Axis,
+    y: &mut Axis,
+    kind: Kind,
+    selection: Option<Rect>,
+    theme: &Theme,
+) -> bool {
     let ctx = ui.ctx();
     let state_id = id.with("zoom-input");
     if !body.is_positive() || !body.is_finite() || !ui.is_visible() || ui.is_sizing_pass() {
@@ -351,18 +369,25 @@ pub(crate) fn navigate(
             && (hit != Hit::Pan || !child_input(ui, kind))
         {
             hot = (hit != Hit::Pan).then_some(hit);
-            if let Some(wheel) = zoom_bindings::wheel(ctx, panel, kind, hit.wheel_axis()) {
+            let area = if hit == Hit::Pan && plot.is_positive() {
+                plot
+            } else {
+                body
+            };
+            let mut reference = shown;
+            for wheel in zoom_bindings::wheel(ctx, panel, kind, hit.wheel_axis()) {
                 match wheel {
                     Wheel::Zoom(factors) => {
-                        goal = goal.wheel(shown, factors, anchor(hit, pos, body));
+                        goal = goal.wheel(reference, factors, anchor(hit, pos, area));
                         owned = true;
                     }
                     Wheel::Pan(delta) if kind != Kind::Font => {
-                        goal = goal.pan(delta, body.size());
+                        goal = goal.pan(delta, area.size());
                         owned = true;
                     }
                     Wheel::Pan(_) => {}
                 }
+                reference = goal;
             }
         }
     }

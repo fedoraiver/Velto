@@ -1,12 +1,15 @@
 //! The native driver is reached only from the local picker or an opted-in session.
 use super::events::Sink;
 use crate::model::midi_ports::{Direction, MidiPort};
-use midir::{MidiInput, MidiOutput, MidiOutputConnection};
+use midir::{MidiIO, MidiInput, MidiInputPort, MidiOutput, MidiOutputConnection, MidiOutputPort};
 use sha2::{Digest, Sha256};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::mpsc::{self, Receiver},
 };
+
+#[cfg(any(target_os = "macos", test))]
+mod coremidi;
 
 pub(super) type Scan = Result<Vec<MidiPort>, String>;
 
@@ -52,6 +55,25 @@ fn outputs() -> Result<MidiOutput, String> {
     MidiOutput::new("Velto output").map_err(|e| e.to_string())
 }
 
+// Discovery, hot-plug checks and the last lookup before connect must all
+// apply the same identity and availability rules.
+fn ports<D: MidiIO>(
+    device: &D,
+    direction: Direction,
+    address: fn(&D::Port) -> String,
+) -> impl Iterator<Item = (D::Port, MidiPort)> {
+    let ports = device.ports().into_iter().map(move |port| {
+        let id = address(&port);
+        let name = device.port_name(&port).ok();
+        (port, id, name)
+    });
+    #[cfg(not(target_os = "macos"))]
+    let ports = ports.filter_map(|(port, id, name)| Some((port, id, name?)));
+    #[cfg(target_os = "macos")]
+    let ports = coremidi::available(ports, direction, coremidi::online);
+    ports.map(move |(port, id, name)| (port, endpoint(direction, id, name)))
+}
+
 impl Backend for Native {
     fn monitor(&self) -> Receiver<Scan> {
         // OS enumeration can wait for a driver. Never stall live event
@@ -67,35 +89,29 @@ impl Backend for Native {
 
     fn scan(&self) -> Result<Vec<MidiPort>, String> {
         guarded(|| {
-            let mut result = Vec::new();
             let input = inputs()?;
-            for port in input.ports() {
-                if let Ok(name) = input.port_name(&port) {
-                    result.push(endpoint(Direction::Input, port.id(), name));
-                }
-            }
             let output = outputs()?;
-            for port in output.ports() {
-                if let Ok(name) = output.port_name(&port) {
-                    result.push(endpoint(Direction::Output, port.id(), name));
-                }
-            }
-            Ok(result)
+            Ok(ports(&input, Direction::Input, MidiInputPort::id)
+                .map(|(_, port)| port)
+                .chain(ports(&output, Direction::Output, MidiOutputPort::id).map(|(_, port)| port))
+                .collect())
         })
     }
 
     fn input(&self, id: &str, sink: Sink) -> Result<Box<dyn FnOnce()>, String> {
         guarded(|| {
             let input = inputs()?;
-            let port = input
-                .ports()
-                .into_iter()
-                .find(|p| {
-                    input
-                        .port_name(p)
-                        .is_ok_and(|name| endpoint(Direction::Input, p.id(), name).id == id)
-                })
+            let port = ports(&input, Direction::Input, MidiInputPort::id)
+                .find_map(|(port, found)| (found.id == id).then_some(port))
                 .ok_or("MIDI input unavailable.")?;
+            // midir otherwise accumulates segmented SysEx in the CoreMIDI
+            // callback. Velto consumes only MIDI 1.0 channel messages.
+            #[cfg(target_os = "macos")]
+            let input = {
+                let mut input = input;
+                input.ignore(midir::Ignore::All);
+                input
+            };
             let connection = input
                 .connect(
                     &port,
@@ -114,14 +130,8 @@ impl Backend for Native {
     fn output(&self, id: &str) -> Result<Box<dyn SendMidi>, String> {
         guarded(|| {
             let output = outputs()?;
-            let port = output
-                .ports()
-                .into_iter()
-                .find(|p| {
-                    output
-                        .port_name(p)
-                        .is_ok_and(|name| endpoint(Direction::Output, p.id(), name).id == id)
-                })
+            let port = ports(&output, Direction::Output, MidiOutputPort::id)
+                .find_map(|(port, found)| (found.id == id).then_some(port))
                 .ok_or("MIDI output unavailable.")?;
             let connection = output.connect(&port, "Velto").map_err(|e| e.to_string())?;
             Ok(Box::new(NativeOutput(Some(connection))) as Box<dyn SendMidi>)

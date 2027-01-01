@@ -94,7 +94,7 @@ impl Editor {
                         crate::widgets::path_field(ui, path, "", f32::INFINITY);
                         let cancel = ui
                             .horizontal_wrapped(|ui| {
-                                #[cfg(windows)]
+                                #[cfg(any(windows, target_os = "macos"))]
                                 super::browse(ui, doc, path, zh);
                                 out = super::relink(ui, doc, source, path, zh);
                                 ui.small_button(text("Cancel")).clicked()

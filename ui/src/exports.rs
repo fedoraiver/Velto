@@ -1,15 +1,25 @@
 //! The dialog only builds public requests. The engine owns paths and job state.
 use super::*;
 use std::{collections::HashSet, path::Path};
+use velto_protocol::loudness::{ExportLoudness, MIN_TARGET_LUFS, MIN_TRUE_PEAK_DBTP};
 use velto_protocol::{
-    EXPORT_SAMPLE_RATES, ExportFormat, ExportJob, ExportState, MAX_EXPORT_JOBS, Project,
-    default_export_bit_depth,
+    ExportFormat, ExportJob, ExportState, MAX_EXPORT_JOBS, Project, default_export_bit_depth,
+    devices::DeviceStatus,
 };
+
+pub(super) fn progress_percent(written: u64, frames: u64) -> u8 {
+    // Converting large frame counts to f32 can lose the last frame.
+    (u128::from(written.min(frames)) * 100 / u128::from(frames.max(1))) as u8
+}
 
 fn format_label(format: ExportFormat) -> &'static str {
     match format {
         ExportFormat::Wav => "WAV",
         ExportFormat::Aiff => "AIFF",
+        ExportFormat::Mp3 => "MP3",
+        ExportFormat::Flac => "FLAC",
+        ExportFormat::OggVorbis => "Ogg Vorbis",
+        ExportFormat::Aac => "AAC",
     }
 }
 
@@ -26,6 +36,10 @@ fn extension_error(format: ExportFormat) -> &'static str {
     match format {
         ExportFormat::Wav => "Use .wav for WAV files.",
         ExportFormat::Aiff => "Use .aiff or .aif for AIFF files.",
+        ExportFormat::Mp3 => "Use .mp3 for MP3 files.",
+        ExportFormat::Flac => "Use .flac for FLAC files.",
+        ExportFormat::OggVorbis => "Use .ogg for Ogg Vorbis files.",
+        ExportFormat::Aac => "Use .aac for AAC files.",
     }
 }
 
@@ -46,7 +60,13 @@ pub(super) struct Dialog {
     format: ExportFormat,
     bit_depth: u8,
     request_plugin_hosts: bool,
+    realtime: bool,
+    realtime_input: Option<String>,
     tail_frames: u32,
+    target_enabled: bool,
+    target_lufs: f64,
+    ceiling_enabled: bool,
+    true_peak_dbtp: f64,
     retry: Option<(u64, String)>,
 }
 
@@ -59,6 +79,8 @@ impl Dialog {
                 mix: "mix.wav".into(),
                 rate: 48000,
                 bit_depth: default_export_bit_depth(),
+                target_lufs: -23.,
+                true_peak_dbtp: -1.,
                 end: p.beats(),
                 ..Default::default()
             };
@@ -113,8 +135,12 @@ impl Dialog {
                     .into_owned();
             }
         }
-        if !format.bit_depths().contains(&self.bit_depth) {
+        if !format.is_lossy() && !format.bit_depths().contains(&self.bit_depth) {
             self.bit_depth = *format.bit_depths().last().unwrap();
+        }
+        if !format.sample_rates().contains(&self.rate) {
+            self.rate = 48000;
+            self.tail_frames = self.tail_frames.min(30 * self.rate);
         }
         self.format = format;
     }
@@ -139,7 +165,7 @@ impl Dialog {
             if !paths.insert(name.to_lowercase()) {
                 return Err("Choose a different file name for each source.");
             }
-            let path = Path::new(self.directory.trim()).join(name);
+            let path = Path::new(&self.directory).join(name);
             outputs.push(json!({"source":source,"path":path,
                 "through_master":source.is_none() || self.through_master}));
             Ok(())
@@ -159,13 +185,92 @@ impl Dialog {
         if outputs.len() > MAX_EXPORT_JOBS {
             return Err("Select at most 128 sources per batch.");
         }
-        Ok(
-            json!({"op":"queue_exports","revision":revision,"start":self.start,
+        let mut request = json!({"op":"queue_exports","revision":revision,"start":self.start,
             "end":self.end,"sample_rate":self.rate,"format":self.format,
-            "bit_depth":self.bit_depth,"outputs":outputs,
+            "bit_depth":if self.format.is_lossy() { default_export_bit_depth() } else { self.bit_depth },
+            "outputs":outputs,
+            "realtime":self.realtime,"realtime_input":self.realtime_input,
             "request_plugin_hosts":self.request_plugin_hosts && p.plugin_devices().any(|(_,_,_,d)|!d.bypassed),
-            "tail_frames":self.tail_frames}),
-        )
+            "tail_frames":self.tail_frames});
+        if self.target_enabled || self.ceiling_enabled {
+            let settings = ExportLoudness {
+                target_lufs: self.target_enabled.then_some(self.target_lufs),
+                true_peak_dbtp: self.ceiling_enabled.then_some(self.true_peak_dbtp),
+            };
+            let rate = f64::from(self.rate);
+            let frames = p
+                .frame_at(self.end, rate)
+                .saturating_sub(p.frame_at(self.start, rate));
+            settings.validate_for_frames(frames.saturating_add(u64::from(self.tail_frames)))?;
+            request["loudness"] = json!(settings);
+        }
+        Ok(request)
+    }
+
+    fn realtime_settings(
+        &mut self,
+        ui: &mut Ui,
+        devices: &DeviceStatus,
+        zh: bool,
+    ) -> Result<(), &'static str> {
+        let t = |key: &str| tr(zh, key);
+        let changed = ui
+            .checkbox(&mut self.realtime, t("Realtime export"))
+            .changed();
+        if changed || !devices.monitoring || self.realtime_input != devices.armed_track {
+            self.realtime_input = None;
+        }
+        if !self.realtime {
+            return Ok(());
+        }
+        let Some(output) = &devices.output else {
+            self.realtime_input = None;
+            return Err("Start playback or monitoring to open the output first.");
+        };
+        if changed && self.format.sample_rates().contains(&output.sample_rate) {
+            self.rate = output.sample_rate;
+        }
+        ui.small(format!(
+            "{} · {} Hz",
+            t("Active output"),
+            output.sample_rate
+        ));
+        if self.rate != output.sample_rate {
+            self.realtime_input = None;
+            return Err("Match the sample rate to the active output.");
+        }
+        if devices.monitoring {
+            let Some(track) = devices.armed_track.as_deref().filter(|_| {
+                devices.owns_input
+                    && devices.input_allowed
+                    && devices.recording_allowed
+                    && devices
+                        .input
+                        .as_ref()
+                        .is_some_and(|i| i.sample_rate == self.rate)
+            }) else {
+                self.realtime_input = None;
+                return Err(
+                    "Use your own monitored input with recording permission at the output rate.",
+                );
+            };
+            let mut include = self.realtime_input.is_some();
+            if ui
+                .checkbox(
+                    &mut include,
+                    format!("{} · {}", t("Include monitored input"), track),
+                )
+                .changed()
+            {
+                self.realtime_input = devices.armed_track.clone().filter(|_| include);
+            }
+            if !include {
+                return Err(
+                    "Include the monitored track in every output or switch off monitoring.",
+                );
+            }
+        }
+        Ok(())
     }
 
     fn settings(&mut self, ui: &mut Ui, p: &Project, zh: bool) {
@@ -178,7 +283,7 @@ impl Dialog {
             ComboBox::from_id_salt("export_rate")
                 .selected_text(format!("{} Hz", self.rate))
                 .show_ui(ui, |ui| {
-                    for rate in EXPORT_SAMPLE_RATES {
+                    for &rate in self.format.sample_rates() {
                         ui.selectable_value(&mut self.rate, rate, format!("{rate} Hz"));
                     }
                 });
@@ -193,23 +298,26 @@ impl Dialog {
                     self.set_format(format);
                 }
             }
-            ui.separator();
-            ui.label(t("Bit depth"));
-            for &bits in self.format.bit_depths() {
-                ui.selectable_value(&mut self.bit_depth, bits, t(depth_label(bits)));
+            if !self.format.is_lossy() {
+                ui.separator();
+                ui.label(t("Bit depth"));
+                for &bits in self.format.bit_depths() {
+                    ui.selectable_value(&mut self.bit_depth, bits, t(depth_label(bits)));
+                }
             }
         });
         ui.horizontal(|ui| {
             ui.label(t("Folder"));
             let width = (ui.available_width() - 90.).max(80.);
             crate::widgets::path_field(ui, &mut self.directory, "", width);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if ui.button(t("Browse")).clicked()
                 && let Some(folder) = rfd::FileDialog::new()
                     .set_directory(Path::new(&self.file).parent().unwrap_or(Path::new(".")))
                     .pick_folder()
+                && let Some(path) = folder.to_str()
             {
-                self.directory = folder.to_string_lossy().into_owned();
+                self.directory = path.to_owned();
             }
         });
         ui.small(t("Relative paths use the current project folder."));
@@ -233,9 +341,11 @@ impl Dialog {
                 self.end = p.beats();
             }
         });
-        ui.small(t(
-            "Includes saved mixer and instrument automation. Live input is excluded.",
-        ));
+        if !self.realtime {
+            ui.small(t(
+                "Includes saved mixer and instrument automation. Live input is excluded.",
+            ));
+        }
         if p.plugin_devices().any(|(_, _, _, d)| !d.bypassed) {
             ui.checkbox(
                 &mut self.request_plugin_hosts,
@@ -246,6 +356,34 @@ impl Dialog {
             ui.label(t("Tail (frames)"));
             ui.add(DragValue::new(&mut self.tail_frames).range(0..=30 * self.rate));
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.target_enabled, t("Target loudness"));
+            ui.add_enabled(
+                self.target_enabled,
+                DragValue::new(&mut self.target_lufs)
+                    .range(MIN_TARGET_LUFS..=0.)
+                    .speed(0.1)
+                    .fixed_decimals(1)
+                    .suffix(" LUFS"),
+            );
+            ui.separator();
+            ui.checkbox(&mut self.ceiling_enabled, t("True peak ceiling"));
+            ui.add_enabled(
+                self.ceiling_enabled,
+                DragValue::new(&mut self.true_peak_dbtp)
+                    .range(MIN_TRUE_PEAK_DBTP..=0.)
+                    .speed(0.1)
+                    .fixed_decimals(1)
+                    .suffix(" dBTP"),
+            );
+        });
+        if self.target_enabled || self.ceiling_enabled {
+            ui.small(t(if self.ceiling_enabled {
+                "Each file uses one gain. The peak ceiling takes priority."
+            } else {
+                "Without a ceiling, the target is limited to 0 dBTP."
+            }));
+        }
         if !self.stems {
             ui.horizontal(|ui| {
                 ui.label(t("File name"));
@@ -365,14 +503,19 @@ impl Dialog {
                         });
                         ui.horizontal(|ui| {
                             ui.label(format!("#{}  ·  {state}", job.id));
-                            ui.label(format!(
-                                "{}  {}",
-                                format_label(job.format),
-                                t(depth_label(job.bit_depth))
-                            ));
+                            if job.format.is_lossy() {
+                                ui.label(format_label(job.format));
+                            } else {
+                                ui.label(format!(
+                                    "{}  {}",
+                                    format_label(job.format),
+                                    t(depth_label(job.bit_depth))
+                                ));
+                            }
+                            let percent = progress_percent(job.written, job.frames);
                             ui.add(
-                                ProgressBar::new(job.written as f32 / job.frames.max(1) as f32)
-                                    .show_percentage()
+                                ProgressBar::new(f32::from(percent) / 100.)
+                                    .text(format!("{percent}%"))
                                     .desired_width(90.),
                             );
                             if matches!(job.state, Queued | Running)
@@ -404,8 +547,26 @@ impl Dialog {
                                     job.end,
                                     job.sample_rate
                                 ));
+                                if let Some(settings) = job.loudness {
+                                    if let Some(target) = settings.target_lufs {
+                                        ui.label(format!(
+                                            "{}  {target} LUFS",
+                                            t("Target loudness")
+                                        ));
+                                    }
+                                    let ceiling = settings.true_peak_dbtp.unwrap_or(0.);
+                                    ui.label(format!("{}  {ceiling} dBTP", t("True peak ceiling")));
+                                }
                             });
                         });
+                        if job.realtime {
+                            let mut label =
+                                format!("{} · {} Hz", t("Realtime export"), job.sample_rate);
+                            if let Some(track) = &job.realtime_input {
+                                label.push_str(&format!(" · {} · {track}", t("Monitored input")));
+                            }
+                            ui.small(label);
+                        }
                         if let Some(error) = &job.error {
                             ui.colored_label(warning, error);
                         }
@@ -479,13 +640,19 @@ impl Studio {
                 {
                     self.exports.sync_project(doc, p, zh);
                     self.exports.settings(ui, p, zh);
-                    let cmd = self.exports.request(doc.revision, p);
+                    let cmd = self
+                        .exports
+                        .realtime_settings(ui, &self.state.devices, zh)
+                        .and_then(|_| self.exports.request(doc.revision, p));
                     ui.horizontal_wrapped(|ui| {
                         let clicked = ui
                             .add_enabled(cmd.is_ok(), Button::new(t("Add to queue")))
                             .clicked();
                         match cmd {
-                            Ok(cmd) if clicked => request = Some(cmd),
+                            Ok(cmd) if clicked => {
+                                self.exports.realtime_input = None;
+                                request = Some(cmd);
+                            }
                             Err(error) => {
                                 ui.small(t(error));
                             }
@@ -507,6 +674,7 @@ impl Studio {
             },
         );
         if !open {
+            self.exports.realtime_input = None;
             self.cancel_file_dialog();
         }
         request
@@ -611,6 +779,240 @@ mod tests {
     }
 
     #[test]
+    fn realtime_export_pointer_selects_only_the_current_monitor() {
+        let ctx = Context::default();
+        let doc = document();
+        let project = doc.project.as_ref().unwrap();
+        let mut dialog = Dialog::default();
+        dialog.sync_project(&doc, project, false);
+        dialog.directory = "Export folder ".into();
+        let mut devices: DeviceStatus = serde_json::from_value(json!({
+            "output":{"id":"out","name":"Out","sample_rate":44100,"sample_format":"f32","channels":2,"route":[1,2],"xruns":0},
+            "input":{"id":"in","name":"In","sample_rate":44100,"sample_format":"f32","channels":1,"route":[1],"xruns":0},
+            "monitoring":true, "armed_track":"one", "owns_input":true, "input_allowed":true, "recording_allowed":true
+        })).unwrap();
+        let frame = |dialog: &mut Dialog, devices: &DeviceStatus, events| {
+            let mut valid = false;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(700., 400.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    valid = dialog.realtime_settings(ui, devices, false).is_ok();
+                },
+            );
+            output.textures_delta.clear();
+            (valid, output.shapes)
+        };
+        let click = |dialog: &mut Dialog, devices: &DeviceStatus, label: &str| {
+            let (_, shapes) = frame(dialog, devices, vec![]);
+            let pos = shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.rect.center().to_vec2())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            for pressed in [true, false] {
+                frame(
+                    dialog,
+                    devices,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        assert_eq!(dialog.request(17, project).unwrap()["realtime"], false);
+        click(&mut dialog, &devices, "Realtime export");
+        assert!(dialog.realtime && dialog.realtime_input.is_none());
+        assert!(!frame(&mut dialog, &devices, vec![]).0);
+        click(&mut dialog, &devices, "Include monitored input · one");
+        assert!(frame(&mut dialog, &devices, vec![]).0);
+        dialog.target_enabled = true;
+        dialog.target_lufs = -18.;
+        dialog.ceiling_enabled = true;
+        dialog.true_peak_dbtp = -1.5;
+        let request = dialog.request(17, project).unwrap();
+        assert_eq!(
+            request["loudness"],
+            json!({"target_lufs":-18.0,"true_peak_dbtp":-1.5})
+        );
+        assert_eq!(request["realtime"], true);
+        assert_eq!(request["realtime_input"], "one");
+        assert_eq!(request["sample_rate"], 44100);
+        assert_eq!(
+            request["outputs"][0]["path"],
+            json!(Path::new("Export folder ").join("mix.wav"))
+        );
+        devices.armed_track = Some("two".into());
+        assert!(!frame(&mut dialog, &devices, vec![]).0);
+        assert!(dialog.realtime_input.is_none());
+        devices.monitoring = false;
+        assert!(frame(&mut dialog, &devices, vec![]).0);
+        assert!(dialog.request(17, project).unwrap()["realtime_input"].is_null());
+        devices.output = None;
+        assert!(!frame(&mut dialog, &devices, vec![]).0);
+    }
+
+    #[test]
+    fn realtime_export_queue_labels_preserve_job_and_paths() {
+        let doc = document();
+        let job: ExportJob = serde_json::from_value(json!({
+            "id":8, "attempt":1, "state":"failed", "priority":0, "project":doc.file,
+            "revision":17, "source":"one", "through_master":false, "master_gain":0.,
+            "start":0., "end":1., "sample_rate":48000, "format":"wav", "bit_depth":16,
+            "first_frame":0, "tail_frames":0, "frames":24000, "written":0, "path":"Exports/mix.wav",
+            "realtime":true, "realtime_input":"one", "loudness":{"target_lufs":-18.0}
+        }))
+        .unwrap();
+        let before = json!(&job);
+        for zh in [false, true] {
+            let mut output = Context::default().run_ui(Default::default(), |ui| {
+                assert!(
+                    Dialog::default()
+                        .queue(ui, &doc, std::slice::from_ref(&job), zh, Color32::RED)
+                        .is_none()
+                );
+            });
+            output.textures_delta.clear();
+            let expected = format!(
+                "{} · 48000 Hz · {} · one",
+                tr(zh, "Realtime export"),
+                tr(zh, "Monitored input")
+            );
+            assert!(
+                output
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == expected))
+            );
+        }
+        assert_ne!(tr(true, "Realtime export"), tr(false, "Realtime export"));
+        assert_eq!(before, json!(&job));
+    }
+
+    #[test]
+    fn macos_editor_export_folder_survives_display_and_queue_request() {
+        let doc = document();
+        let mut studio = Studio {
+            doc: Some(Box::new(doc.clone())),
+            file_action: Some(Action::Export),
+            ..Default::default()
+        };
+        let folder = if cfg!(windows) {
+            r"\\?\C:\Demo\Take 02"
+        } else {
+            "/Demo/Take 02 "
+        };
+        let project = doc.project.as_ref().unwrap();
+        studio.exports.sync_project(&doc, project, false);
+        studio.exports.directory = folder.into();
+        let ctx = Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            studio.exports.settings(ui, project, false);
+        });
+        output.textures_delta.clear();
+        let visible = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == label))
+        };
+        assert!(visible(crate::widgets::display_path(folder).as_ref()));
+        assert_eq!(visible("Browse"), cfg!(any(windows, target_os = "macos")));
+        let cmd = crate::editor::live_tests::click(&ctx, &mut studio, 0, "Add to queue").unwrap();
+        assert_eq!(cmd["op"], "queue_exports");
+        assert_eq!(cmd["revision"], doc.revision);
+        assert_eq!(
+            cmd["outputs"][0]["path"],
+            json!(Path::new(folder).join("mix.wav"))
+        );
+    }
+
+    #[test]
+    fn loudness_progress_never_rounds_incomplete_counts_to_full() {
+        assert_eq!(progress_percent(0, 0), 0);
+        assert_eq!(progress_percent(1, 4), 25);
+        assert_eq!(progress_percent(994, 1000), 99);
+        for total in [200, 1000, 1 << 30, u64::MAX] {
+            assert_eq!(progress_percent(total - 1, total), 99);
+            assert_eq!(progress_percent(total, total), 100);
+        }
+    }
+
+    #[test]
+    fn loudness_preview_counts_tail_frames_and_localizes_rejections() {
+        let mut doc = document();
+        let p = doc.project.as_mut().unwrap();
+        p.bars = 10_000;
+        let p = doc.project.as_ref().unwrap();
+        let mut dialog = Dialog::default();
+        dialog.sync_project(&doc, p, false);
+        dialog.target_enabled = true;
+        let limit = velto_protocol::loudness::MAX_LOUDNESS_FRAMES;
+        dialog.end = (limit - 1) as f64 * p.tempo / (60. * f64::from(dialog.rate));
+        dialog.tail_frames = 1;
+        let request = dialog.request(doc.revision, p).unwrap();
+        assert_eq!(request["loudness"], json!({"target_lufs":-23.0}));
+        assert_eq!(request["tail_frames"], 1);
+        dialog.tail_frames = 2;
+        let error = dialog.request(doc.revision, p).unwrap_err();
+        assert!(error.contains("including the tail"));
+        assert_ne!(tr(true, error), error);
+        dialog.target_enabled = false;
+        assert!(
+            dialog
+                .request(doc.revision, p)
+                .unwrap()
+                .get("loudness")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn loudness_controls_only_submit_enabled_options_and_remember_disabled_values() {
+        use crate::editor::live_tests::click;
+        let ctx = Context::default();
+        let mut studio = Studio {
+            doc: Some(Box::new(document())),
+            file_action: Some(Action::Export),
+            ..Default::default()
+        };
+        let request = |studio: &mut Studio| click(&ctx, studio, 0, "Add to queue").unwrap();
+        assert!(request(&mut studio).get("loudness").is_none());
+        assert!(click(&ctx, &mut studio, 0, "Target loudness").is_none());
+        assert_eq!(
+            request(&mut studio)["loudness"],
+            json!({"target_lufs":-23.0})
+        );
+        studio.exports.target_lufs = -14.5;
+        assert!(click(&ctx, &mut studio, 0, "True peak ceiling").is_none());
+        let both = json!({"target_lufs":-14.5,"true_peak_dbtp":-1.0});
+        assert_eq!(request(&mut studio)["loudness"], both);
+        assert!(click(&ctx, &mut studio, 0, "Target loudness").is_none());
+        assert_eq!(
+            request(&mut studio)["loudness"],
+            json!({"true_peak_dbtp":-1.0})
+        );
+        assert!(click(&ctx, &mut studio, 0, "Target loudness").is_none());
+        assert_eq!(request(&mut studio)["loudness"], both);
+        assert!(click(&ctx, &mut studio, 0, "Target loudness").is_none());
+        assert!(click(&ctx, &mut studio, 0, "True peak ceiling").is_none());
+        assert!(request(&mut studio).get("loudness").is_none());
+    }
+
+    #[test]
     fn buttons_submit_three_outputs_without_connecting_to_an_engine() {
         use crate::editor::live_tests::click;
         let ctx = Context::default();
@@ -642,6 +1044,73 @@ mod tests {
         );
         assert_eq!(outputs[2]["source"], "group");
         assert_eq!(studio.file_action, Some(Action::Export));
+    }
+
+    #[test]
+    fn codec_buttons_submit_the_matching_format_and_extension() {
+        use crate::editor::live_tests::click;
+        for (label, wire, extension) in [
+            ("MP3", "mp3", "mp3"),
+            ("FLAC", "flac", "flac"),
+            ("Ogg Vorbis", "ogg_vorbis", "ogg"),
+            ("AAC", "aac", "aac"),
+        ] {
+            let ctx = Context::default();
+            let mut studio = Studio {
+                doc: Some(Box::new(document())),
+                file_action: Some(Action::Export),
+                ..Default::default()
+            };
+            assert!(click(&ctx, &mut studio, 0, label).is_none());
+            let cmd = click(&ctx, &mut studio, 0, "Add to queue").unwrap();
+            assert_eq!(cmd["op"], "queue_exports");
+            assert_eq!(cmd["format"], wire);
+            assert_eq!(cmd["bit_depth"], 16);
+            assert_eq!(
+                cmd["outputs"][0]["path"],
+                json!(Path::new(".").join(format!("mix.{extension}")))
+            );
+        }
+    }
+
+    #[test]
+    fn codec_switches_keep_stem_names_and_use_supported_settings() {
+        let doc = document();
+        let project = doc.project.as_ref().unwrap();
+        let mut dialog = Dialog::default();
+        dialog.sync_project(&doc, project, false);
+        dialog.stems = true;
+        dialog.selected.insert("one".into());
+        dialog.names.insert("one".into(), "My take.WAV".into());
+        dialog.rate = 96000;
+        dialog.tail_frames = 30 * dialog.rate;
+        dialog.bit_depth = 32;
+        dialog.set_format(ExportFormat::Flac);
+        assert_eq!(dialog.bit_depth, 24);
+        assert_eq!(dialog.rate, 96000);
+        for format in [
+            ExportFormat::Mp3,
+            ExportFormat::OggVorbis,
+            ExportFormat::Aac,
+        ] {
+            dialog.set_format(format);
+            let request = dialog.request(doc.revision, project).unwrap();
+            assert_eq!(request["bit_depth"], 16);
+            assert_eq!(request["sample_rate"], 48000);
+            assert_eq!(request["tail_frames"], 30 * 48000);
+            assert_eq!(
+                request["outputs"][0]["path"],
+                json!(Path::new(".").join(format!("My take.{}", format.extensions()[0])))
+            );
+        }
+        dialog.set_format(ExportFormat::Flac);
+        assert_eq!(dialog.names["one"], "My take.flac");
+        assert_eq!(
+            dialog.request(doc.revision, project).unwrap()["bit_depth"],
+            24
+        );
+        dialog.names.insert("one".into(), "wrong.aac".into());
+        assert!(dialog.request(doc.revision, project).is_err());
     }
 
     #[test]

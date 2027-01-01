@@ -1,4 +1,6 @@
 //! Base parameter edits and beat-addressed automation share the existing save and transaction paths.
+use super::track_groups::Mix;
+pub(crate) use super::track_groups::clear_switches;
 use super::{Edit, Text, code, find_track, new_id, property, property_range};
 use crate::{
     api::{AutomationEdit, ParameterValue, PointAction},
@@ -18,8 +20,9 @@ pub(crate) fn declares_solo(source: &str, track: &Track) -> bool {
         || (track.mute && &source[property_range(source, Some(track.line), "solo")] == "true")
 }
 
-fn switches(
+pub(super) fn switches(
     source: &mut String,
+    line: usize,
     track: &Track,
     mute: Option<bool>,
     solo: Option<bool>,
@@ -31,12 +34,12 @@ fn switches(
         _ => (mute.unwrap_or(track.mute), solo.unwrap_or(track.solo)),
     };
     if next != (track.mute, track.solo) {
-        write_switches(source, track.line, next);
+        write_switches(source, line, next);
     }
     Ok(())
 }
 
-fn write_switches(source: &mut String, line: usize, next: (bool, bool)) {
+pub(super) fn write_switches(source: &mut String, line: usize, next: (bool, bool)) {
     for (key, enabled) in [("mute", next.0), ("solo", next.1)] {
         if enabled {
             property(source, Some(line), key, "true");
@@ -50,56 +53,6 @@ fn write_switches(source: &mut String, line: usize, next: (bool, bool)) {
     }
 }
 
-pub(crate) fn clear_switches(
-    project: &Project,
-    source: &str,
-    tracks: &[&str],
-) -> Result<Edit, String> {
-    let mut targets: std::collections::HashSet<_> = tracks.iter().copied().collect();
-    let mut text = Text::new(source, project);
-    for track in &project.tracks {
-        if targets.remove(track.id.as_str()) && (track.mute || track.solo) {
-            let range = track.line..text.end(track.line) + 1;
-            let mut block = text.lines[range.clone()].concat();
-            write_switches(&mut block, 1, (false, false));
-            text.patches.push((range, block));
-        }
-    }
-    if !targets.is_empty() {
-        return Err("Unknown track.".into());
-    }
-    Ok(text.finish(None))
-}
-
-fn base(
-    source: &mut String,
-    track: &Track,
-    parameter: Parameter,
-    value: ParameterValue,
-) -> Result<(), String> {
-    if !parameter.definition().accepts(&value) {
-        return Err(format!("Invalid type or range for {}.", parameter.key()));
-    }
-    let text = match value {
-        ParameterValue::Number(_) | ParameterValue::Integer(_) => {
-            let n = value.number().unwrap() as f32;
-            if parameter.value(track).as_f64() == Some(f64::from(n)) {
-                return Ok(());
-            }
-            n.to_string()
-        }
-        ParameterValue::Switch(b) if parameter == Parameter::Mute => {
-            return switches(source, track, Some(b), None);
-        }
-        ParameterValue::Switch(b) if parameter == Parameter::Solo => {
-            return switches(source, track, None, Some(b));
-        }
-        _ => return Err(format!("Invalid type or range for {}.", parameter.key())),
-    };
-    property(source, Some(track.line), parameter.key(), &text);
-    Ok(())
-}
-
 pub fn mix(
     project: &Project,
     source: &str,
@@ -110,29 +63,13 @@ pub fn mix(
     pan: Option<f32>,
 ) -> Result<Edit, String> {
     let track = find_track(project, track)?;
-    if mute.is_none() && solo.is_none() && gain.is_none() && pan.is_none() {
-        return Err("Specify at least one mix parameter.".into());
+    Mix {
+        mute,
+        solo,
+        gain,
+        pan,
     }
-    let mut source = source.to_owned();
-    switches(&mut source, track, mute, solo)?;
-    for (parameter, value) in [
-        (
-            Parameter::Gain,
-            gain.map(|n| ParameterValue::Number(n.into())),
-        ),
-        (
-            Parameter::Pan,
-            pan.map(|n| ParameterValue::Number(n.into())),
-        ),
-    ] {
-        if let Some(value) = value {
-            base(&mut source, track, parameter, value)?;
-        }
-    }
-    Ok(Edit {
-        source,
-        select: None,
-    })
+    .apply(project, source, track)
 }
 
 pub fn set(
@@ -143,6 +80,15 @@ pub fn set(
     value: ParameterValue,
     record_at: Option<f64>,
 ) -> Result<Edit, String> {
+    if address.starts_with("vca:") {
+        return super::vca::set(project, source, revision, address, value, record_at);
+    }
+    if address.starts_with("modulator:") || address.starts_with("modulation:") {
+        if record_at.is_some() {
+            return Err("Modulation parameters do not support recording.".into());
+        }
+        return super::modulation::set(project, source, &address, value);
+    }
     if address.starts_with("clip:") {
         return super::regions::parameters::set(
             project, source, revision, address, value, record_at,
@@ -199,15 +145,13 @@ pub fn set(
             },
         );
     }
-    let mut source = source.to_owned();
-    base(&mut source, track, parameter, value)?;
-    Ok(Edit {
-        source,
-        select: None,
-    })
+    Mix::parameter(parameter, &value)?.apply(project, source, track)
 }
 
 pub fn automation(project: &Project, source: &str, edit: AutomationEdit) -> Result<Edit, String> {
+    if edit.address.starts_with("vca:") {
+        return super::vca::automation(project, source, edit);
+    }
     if edit.address.starts_with("clip:") {
         return super::regions::parameters::automation(project, source, edit);
     }

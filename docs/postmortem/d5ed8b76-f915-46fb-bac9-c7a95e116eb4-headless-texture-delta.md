@@ -29,3 +29,21 @@ Source · [piano.rs](../../ui/src/keyboard/tests/piano.rs) · `07435dc` · `9cfb
 Related cases · [The timecode border fills a tall Transport panel](fbb47d36-171f-4e42-8c67-fe41c611dee2-timecode-stretched-frame.md)
 
 The same assertion interrupted all five collaboration panel tests. After disposing each frame's texture delta, the five tests passed in the 159-case headless run. See [the panel tests](../../ui/src/collaboration.rs).
+
+The [Finder reopen test](../../ui/src/start_page/finder.rs) also failed when dropping the frame after checking the restore and focus commands. Clearing the texture delta before reading the viewport output fixed the failure. All 13 selected startup and Finder tests passed without a native window. Actual Finder delivery and foreground activation remain unverified.
+
+## Folder picker frames
+
+The [grant field test](../../ui/src/workbench/project_open.rs) also dropped a nonempty texture delta after drawing its first simulated frame. It now clears that delta. `macos_grants_preserve_spaces_and_reject_multiline_picker_results` passed without a native picker.
+
+## RT21 mix snapshot menu
+
+All three [mixer toolbar tests](../../ui/src/panels/mixer/mix_snapshots/tests.rs) initially failed when the first simulated frame was dropped with one unapplied texture update. The headless harness has no renderer to consume it. In `644f23b9`, `Harness::frame` clears `output.textures_delta` after each `run_ui` call and retains the shapes and command for the pointer checks.
+
+After rebuilding, we listed the three `mix_snapshots` cases and ran each by exact name. All three passed. The clicks covered saving selected tracks, comparing snapshots with the same name before an explicit recall, cancelling deletion when the revision changed and blocking recall after a track ID was reused. Native windows and GPU uploads remain unverified.
+
+## Headless frames in the combined desktop
+
+The same assertion affected the [level meters](../../ui/src/panels/mixer/levels.rs) and [note expression menu](../../ui/src/curves/tests.rs). Clear each frame’s unused texture updates before inspecting shapes or handling the next input.
+
+The Windows meter selection went from eight of nine to nine of nine after `83d26417`, and note expression from 21 of 22 to 22 of 22 after `42ab31db`. At `7816104a` the Windows desktop and engine selection passed all 160 checks. The meter cases belonged to separate runs. These checks cover headless input and disposal. Native rendering and GPU texture uploads remain unverified.

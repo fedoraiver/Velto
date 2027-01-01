@@ -52,6 +52,7 @@ fn read_checked(path: &Path, limit: u64, expected: &[u8; 32]) -> Result<Vec<u8>,
 pub(super) struct Snapshot {
     dirs: BTreeMap<PathBuf, File>,
     files: BTreeMap<PathBuf, Entry>,
+    proofs: Vec<install::Proof>,
 }
 
 // The package writer checks the exact member names, project references,
@@ -85,6 +86,7 @@ impl Snapshot {
         let mut snapshot = Self {
             dirs: BTreeMap::new(),
             files: BTreeMap::new(),
+            proofs: Vec::new(),
         };
         let mut remaining = 2 * 1024 * MIB;
         snapshot.scan(root, &mut remaining).map_err(error)?;
@@ -121,6 +123,9 @@ impl Snapshot {
     }
 
     pub(super) fn verify(&self, root: &Path) -> Result<(), String> {
+        for proof in &self.proofs {
+            proof.verify()?;
+        }
         for (key, dir) in &self.dirs {
             storage::verify_directory(&root.join(key), dir).map_err(error)?;
         }
@@ -163,22 +168,63 @@ impl Snapshot {
         Ok(source)
     }
 
-    /// An invalid edit to known files may still be quarantined. A new file
-    /// must be selected by the package writer before we can even offer that.
+    /// Only an interrupted installation may open the saved version directly.
+    /// An ordinary dirty checkout still needs explicit managed recovery.
+    pub(super) fn interrupted(&self) -> bool {
+        !self.proofs.is_empty()
+    }
+
     pub(super) fn changes(
-        &self,
+        &mut self,
         root: &Path,
         saved: &Workspace,
+        direct: bool,
     ) -> Result<Option<Vec<PathBuf>>, String> {
         let base = &saved.baseline;
         let mut temp = tempfile::tempfile_in(saved.package.parent().unwrap()).map_err(error)?;
         let checked = package::write_indexed(root, &mut temp, saved.mode()).ok();
+        // A partially installed delta cannot be a draft. Check every extra
+        // file, even after finding the first receipt. An unrelated orphan
+        // must still block the entire recovery, without removing anything.
         for (key, file) in &self.files {
             if !base.contains_key(key)
                 && checked.as_ref().and_then(|index| index.get(key)) != Some(&file.hash)
             {
-                return Err(invalid().to_string());
+                self.proofs.push(
+                    install::Proof::check(root, &root.join(key), &file.version, &file.hash)
+                        .map_err(error)?,
+                );
             }
+        }
+        if self.interrupted() {
+            return Ok(None);
+        }
+        // A switched manifest can already select new media before the text
+        // changes. During first save it can also leave the old owner beside
+        // the new one. Direct open has no draft prompt, so require evidence
+        // for every differing resource before isolating either state.
+        if direct {
+            let project = Path::new(PROJECT);
+            let old_pool = crate::resource_pool::PackagePool::path(None);
+            let dual = base.contains_key(&old_pool)
+                && self.files.contains_key(&old_pool)
+                && checked
+                    .as_ref()
+                    .is_some_and(|index| !index.contains_key(&old_pool));
+            let same_text = self.files.get(project).map(|entry| &entry.hash) == base.get(project);
+            if (same_text || dual || checked.is_none())
+                && base.keys().all(|key| self.files.contains_key(key))
+            {
+                for (key, file) in &self.files {
+                    if key != project && base.get(key) != Some(&file.hash) {
+                        self.proofs.push(
+                            install::Proof::check(root, &root.join(key), &file.version, &file.hash)
+                                .map_err(error)?,
+                        );
+                    }
+                }
+            }
+            return Ok(None);
         }
         let Some(index) = checked else {
             return Ok(None);

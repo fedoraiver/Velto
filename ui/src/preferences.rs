@@ -2,6 +2,7 @@ mod catalog;
 mod cleanup;
 mod history;
 mod navigation;
+mod plugin_trust;
 
 pub(crate) use cleanup::SettingsCleanup;
 
@@ -34,6 +35,7 @@ fn notification_duration(seconds: f32) -> f32 {
 pub struct Desktop {
     pub theme: Appearance,
     pub curves: crate::curves::Settings,
+    pub session_view: velto_protocol::session_view::Preferences,
     pub piano_scale: crate::arrangement::PianoScale,
     pub piano_key_presets: velto_protocol::key_map::Presets,
     pub workspace: Workspace,
@@ -69,6 +71,7 @@ impl Default for Desktop {
         Self {
             theme: Default::default(),
             curves: Default::default(),
+            session_view: Default::default(),
             piano_scale: Default::default(),
             piano_key_presets: Default::default(),
             workspace: Default::default(),
@@ -180,6 +183,7 @@ const PAGES: &[(usize, &str)] = &[
 #[derive(Default)]
 pub struct Preferences {
     pub plugins: crate::plugins::Manager,
+    pub(super) plugin_trust: plugin_trust::Editor,
     sessions: crate::sessions::Sessions,
     collaboration: crate::collaboration::Collaboration,
     pub(crate) packages: crate::package_controls::PackageControls,
@@ -194,6 +198,8 @@ pub struct Preferences {
     history: Option<Box<history::Editor>>,
     pub keyboard: keyboard::Editor,
     pub ports: crate::midi_ports::Ports,
+    pub retrospective_midi: Option<velto_protocol::retrospective::Status>,
+    pub recall_controls: crate::retrospective::Controls,
     pub devices: crate::devices::Editor,
     pub learn: crate::midi_learn::Editor,
     page: usize,

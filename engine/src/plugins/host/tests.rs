@@ -17,12 +17,16 @@ fn idle_release_preserves_approvals_and_ignores_a_failed_start_without_state() {
         .resolve(&project, &Index::new(), &manager, "one", true)
         .unwrap();
     hosts.approval = Some(Approval {
+        project_id: project.id.clone(),
+        generation: rand::random_range(1..1u64 << 53),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        warm: None,
         restart: None,
         revision: 7,
         instance: "one".into(),
         isolated: true,
         chain,
-        decision: LocalDecision::TrustedDesktop(true),
+        decision: LocalDecision::TrustedDesktop(Some(Permit::once())),
     });
     assert!(hosts.needs_idle_check() && hosts.idle_release_busy());
     assert!(hosts.check_idle().unwrap_err().contains("one"));
@@ -35,6 +39,7 @@ fn idle_release_preserves_approvals_and_ignores_a_failed_start_without_state() {
     assert!(matches!(hosts.error, Some(HostError::Startup(_))));
 }
 
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 #[test]
 fn bridge_status_refreshes_without_loading_or_affecting_clap_or_vst2() {
     let dir = tempfile::tempdir().unwrap();
@@ -74,7 +79,7 @@ fn bridge_status_refreshes_without_loading_or_affecting_clap_or_vst2() {
     std::fs::write(&file, &bytes).unwrap();
     unavailable(bridge::Problem::Architecture);
     bytes[0x84] = 0x64;
-    bytes[0x48f] = b'5';
+    bytes[0x48f] = b'8';
     std::fs::write(&file, &bytes).unwrap();
     unavailable(bridge::Problem::Incompatible);
     std::fs::write(&file, bridge::tests::fixture()).unwrap();
@@ -87,6 +92,53 @@ fn bridge_status_refreshes_without_loading_or_affecting_clap_or_vst2() {
     assert_eq!(status["revision"], 42);
     std::fs::remove_file(&file).unwrap();
     unavailable(bridge::Problem::Missing);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn macos_bridge_preflight_requires_arm64_dylib_and_each_abi_export() {
+    use crate::plugins::macos::tests::thin;
+    use bridge::Problem::*;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().canonicalize().unwrap().join("velto_vst3.dylib");
+    assert!(bridge::path().unwrap().ends_with("velto_vst3.dylib"));
+    assert_eq!(bridge::check(&file), Err(Missing));
+    let names = [
+        bridge::API,
+        bridge::MARKER,
+        bridge::EDITOR_WINDOW,
+        bridge::EDITOR_SCALE,
+    ]
+    .map(|name| &name[..name.len() - 1]);
+    let probe = |bytes: &[u8]| {
+        std::fs::write(&file, bytes).unwrap();
+        bridge::check(&file)
+    };
+    let mut bytes = thin(&names);
+    assert_eq!(probe(&bytes), Err(Invalid));
+    bytes[12] = 6;
+    assert_eq!(probe(&bytes), Ok(()));
+    bytes[4] = 7;
+    assert_eq!(probe(&bytes), Err(Architecture));
+    assert_eq!(probe(&bridge::tests::fixture()), Err(Architecture));
+    for i in 0..names.len() {
+        let mut omitted = names.to_vec();
+        omitted.remove(i);
+        let mut bytes = thin(&omitted);
+        bytes[12] = 6;
+        assert_eq!(
+            probe(&bytes),
+            Err(if i == 0 { Invalid } else { Incompatible })
+        );
+    }
+    let status = Hosts::default().list_with_formats(42, |format| match format {
+        PluginFormat::Vst2 | PluginFormat::Clap => Ok(()),
+        PluginFormat::Vst3 => bridge::check(&file).map_err(bridge::Problem::message),
+    });
+    assert_eq!(
+        status["formats"],
+        json!({"clap":true,"vst3":false,"vst2":true})
+    );
 }
 
 fn automated() -> Project {
@@ -121,7 +173,10 @@ finish",
     .unwrap()
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn vst2_automation_sends_each_offset_only_to_the_matching_stage() {
     let p = automated_for("vst2", "FEED0042");
@@ -166,7 +221,10 @@ fn standard_curve_addresses_resolve_only_placed_instances_and_canonical_ids() {
     }
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn silent_metadata_drives_only_the_addressed_stage_and_rejects_unknown_ids() {
     let (mut hosts, _, _, _dir) = silent_host();
@@ -564,10 +622,10 @@ fn trusted_desktop_start_and_restart_still_require_current_devices_and_generatio
     let chain = hosts
         .requested_chain(&p, &index, &catalog, "two", false, None)
         .unwrap();
-    let no_prompt = |_: &[Device]| -> bool { panic!("Unexpected desktop confirmation") };
+    let no_prompt = |_: &[Device]| -> Option<Permit> { panic!("Unexpected desktop confirmation") };
     let start = launch_decision(true, &chain.devices, no_prompt).unwrap();
-    assert!(matches!(start, LocalDecision::TrustedDesktop(true)));
-    assert!(start.is_finished() && start.resolve().unwrap());
+    assert!(matches!(start, LocalDecision::TrustedDesktop(Some(_))));
+    assert!(start.is_finished() && start.resolve().unwrap().is_some());
 
     let initial = chain
         .devices
@@ -605,12 +663,16 @@ fn trusted_desktop_start_and_restart_still_require_current_devices_and_generatio
     assert!(restart(6).is_err());
     let chain = restart(7).unwrap();
     let decision = launch_decision(true, &chain.devices, no_prompt).unwrap();
-    assert!(matches!(decision, LocalDecision::TrustedDesktop(true)));
-    let other = launch_decision(false, &chain.devices, |_| false).unwrap();
+    assert!(matches!(decision, LocalDecision::TrustedDesktop(Some(_))));
+    let other = launch_decision(false, &chain.devices, |_| None).unwrap();
     assert!(matches!(other, LocalDecision::Prompt(_)));
-    assert!(!other.resolve().unwrap());
+    assert!(other.resolve().unwrap().is_none());
 
     hosts.approval = Some(Approval {
+        project_id: p.id.clone(),
+        generation: rand::random_range(1..1u64 << 53),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        warm: None,
         restart: Some(7),
         revision: 5,
         instance: "two".into(),
@@ -638,18 +700,24 @@ fn denied_or_outdated_prompt_never_creates_a_worker() {
     for approved in [false, true] {
         let chain = hosts.resolve(&p, &index, &catalog, "one", false).unwrap();
         hosts.approval = Some(Approval {
+            project_id: p.id.clone(),
+            generation: rand::random_range(1..1u64 << 53),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            warm: None,
             restart: None,
             revision: 5,
             instance: "one".into(),
             isolated: false,
             chain,
-            decision: LocalDecision::Prompt(std::thread::spawn(move || approved)),
+            decision: LocalDecision::Prompt(std::thread::spawn(move || {
+                approved.then(Permit::once)
+            })),
         });
         if approved {
             catalog.catalog.modules[0].path = "replaced".into()
         }
         hosts.launch(
-            true,
+            |_, _| true,
             &p,
             &index,
             &catalog,
@@ -670,7 +738,10 @@ fn denied_or_outdated_prompt_never_creates_a_worker() {
     }
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn silent_host() -> (Hosts, Project, Index, tempfile::TempDir) {
     let (p, catalog) = fixture();
     let dir = tempfile::tempdir().unwrap();
@@ -678,15 +749,19 @@ fn silent_host() -> (Hosts, Project, Index, tempfile::TempDir) {
     let mut hosts = Hosts::default();
     let chain = hosts.resolve(&p, &index, &catalog, "one", false).unwrap();
     hosts.approval = Some(Approval {
+        project_id: p.id.clone(),
+        generation: rand::random_range(1..1u64 << 53),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        warm: None,
         restart: None,
         revision: 5,
         instance: "one".into(),
         isolated: false,
         chain,
-        decision: LocalDecision::Prompt(std::thread::spawn(|| true)),
+        decision: LocalDecision::Prompt(std::thread::spawn(|| Some(Permit::once()))),
     });
     hosts.launch(
-        true,
+        |_, _| true,
         &p,
         &index,
         &catalog,
@@ -723,7 +798,10 @@ fn host_pipeline_scales_in_whole_blocks_with_a_fixed_ceiling() {
     }
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn host_pipeline_and_native_frames_share_the_group_insert_limit() {
     use crate::model::routing::MAX_INSERT_FRAMES;
@@ -750,7 +828,10 @@ fn host_pipeline_and_native_frames_share_the_group_insert_limit() {
     assert!(hosts.prepare(&p, 48_000).is_err());
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn silent_chain_latency_is_private_and_bypass_revokes_all_members() {
     let (mut hosts, mut p, index, _dir) = silent_host();
@@ -768,7 +849,10 @@ fn silent_chain_latency_is_private_and_bypass_revokes_all_members() {
     assert!(hosts.groups.is_empty() && !mapping.healthy());
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn retired_instrument_preserves_silence_and_latency_without_a_live_mapping() {
     let (mut hosts, p, _index, _dir) = silent_host();
@@ -921,7 +1005,10 @@ fn routed_slots_split_chains_align_keys_and_exclude_later_stem_dependencies() {
     assert!(offline::required(&bypass, &route).unwrap().is_empty());
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 mod recovery {
     use super::*;
 
@@ -936,15 +1023,19 @@ mod recovery {
         dir: &tempfile::TempDir,
     ) {
         hosts.approval = Some(Approval {
+            project_id: p.id.clone(),
+            generation: rand::random_range(1..1u64 << 53),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            warm: None,
             restart,
             revision: 5,
             instance: "two".into(),
             isolated: false,
             chain,
-            decision: LocalDecision::Prompt(std::thread::spawn(move || allow)),
+            decision: LocalDecision::Prompt(std::thread::spawn(move || allow.then(Permit::once))),
         });
         hosts.launch(
-            true,
+            |_, _| true,
             p,
             index,
             manager,

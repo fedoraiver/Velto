@@ -2,7 +2,7 @@
 use crate::theme::Theme;
 use serde_json::Value;
 use std::path::{Component, Path};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use std::{
     fs::{self, File},
     io::{self, BufReader, Read},
@@ -34,7 +34,9 @@ fn recent<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<String> {
             && !Path::new(path)
                 .components()
                 .any(|c| c == Component::ParentDir)
-            && !entries.iter().any(|p| p.eq_ignore_ascii_case(path))
+            && !entries
+                .iter()
+                .any(|p| p == path || (cfg!(windows) && p.eq_ignore_ascii_case(path)))
         {
             entries.push(path.to_owned());
             if entries.len() == 10 {
@@ -60,14 +62,16 @@ impl Local {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn load() -> Self {
-        let settings = directory("APPDATA", "Roaming")
-            .map(|dir| read(&dir.join("settings.json")))
-            .unwrap_or_default();
+        #[cfg(windows)]
+        let path = directory("APPDATA", "Roaming").map(|dir| dir.join("settings.json"));
+        #[cfg(target_os = "macos")]
+        let path = Some(velto_local::default_settings_path()).filter(|p| p.is_absolute());
+        let settings = path.map(|p| read(File::open(p))).unwrap_or_default();
         Self::from_values(
             settings,
-            &cache_path().map(|p| read(&p)).unwrap_or_default(),
+            &cache_path().map(|p| read_cache(&p)).unwrap_or_default(),
         )
     }
 }
@@ -89,24 +93,47 @@ fn cache_path() -> Option<PathBuf> {
     Some(directory("LOCALAPPDATA", "Local")?.join("recent-projects.json"))
 }
 
-#[cfg(windows)]
-fn read(path: &Path) -> Value {
-    File::open(path)
-        .ok()
+#[cfg(target_os = "macos")]
+fn cache_path() -> Option<PathBuf> {
+    Some(
+        velto_local::user_data::directory()
+            .ok()?
+            .join("recent-projects.json"),
+    )
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn read_cache(path: &Path) -> Value {
+    #[cfg(windows)]
+    let file = File::open(path);
+    #[cfg(target_os = "macos")]
+    let file = velto_local::manager::open_private(path);
+    read(file)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn read(file: io::Result<File>) -> Value {
+    file.ok()
         .and_then(|f| serde_json::from_reader(BufReader::new(f.take(8 * 1024 * 1024))).ok())
         .unwrap_or_default()
 }
 
 /// Publishing the path list is best effort and never modifies engine settings.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) fn remember(project: &str) -> io::Result<()> {
     let Some(cache) = cache_path() else {
         return Ok(());
     };
     fs::create_dir_all(cache.parent().unwrap())?;
     let temp = cache.with_extension(format!("{}.tmp", std::process::id()));
-    let mut file = File::create_new(&temp)?;
-    let entries = recent(std::iter::once(project).chain(paths(&read(&cache))));
+    let mut options = File::options();
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.write(true).create_new(true).open(&temp)?;
+    let entries = recent(std::iter::once(project).chain(paths(&read_cache(&cache))));
     let result = serde_json::to_writer(&mut file, &entries).map_err(io::Error::other);
     drop(file);
     let result = result.and_then(|_| fs::rename(&temp, &cache));
@@ -158,6 +185,13 @@ mod tests {
         let empty = Local::from_values(Value::Null, &json!({"recent":["relative.veltopack"]}));
         assert!(empty.recent.is_empty());
         assert!(!empty.zh);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn recent_paths_do_not_merge_distinct_case_sensitive_package_names() {
+        let paths = ["/Music/Demo.veltopack", "/Music/demo.veltopack"];
+        assert_eq!(recent(paths.into_iter()), paths);
     }
 
     #[test]

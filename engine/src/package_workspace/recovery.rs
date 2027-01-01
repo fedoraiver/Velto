@@ -35,18 +35,37 @@ fn error(e: io::Error) -> String {
 }
 
 impl Workspace {
+    pub(crate) fn open(path: &Path) -> Result<Self, String> {
+        let reason = match Self::open_clean(path) {
+            Ok(workspace) => return Ok(workspace),
+            Err(reason) => reason,
+        };
+        // Direct sessions have no recovery prompt. Keep both locks on the
+        // original tree, work only from a separate verified extraction and
+        // leave all recovery material in place for an authorized owner.
+        let path = package_path(path).map_err(error)?;
+        let Ok((mut workspace, recovery)) = Recovery::inspect(path, true) else {
+            return Err(reason);
+        };
+        if !recovery.verify()?.tree.interrupted() {
+            return Err(reason);
+        }
+        workspace._interruption = Some(Box::new(recovery));
+        Ok(workspace)
+    }
+
     /// The caller keeps the outer ProjectLock for the entire session.
     pub(crate) fn open_for_session(path: &Path) -> Result<(Self, Option<Recovery>), String> {
         let path = package_path(path).map_err(error)?;
         if internal(&path) {
             return Err("Choose a project outside the private package workspace.".into());
         }
-        match Self::open(&path) {
+        match Self::open_clean(&path) {
             Ok(workspace) => Ok((workspace, None)),
             Err(reason) => {
                 // Never infer a recoverable conflict from an error message.
                 // Reacquire both locks and check the entire tree independently.
-                let (workspace, recovery) = Recovery::inspect(path).map_err(|_| reason)?;
+                let (workspace, recovery) = Recovery::inspect(path, false).map_err(|_| reason)?;
                 Ok((workspace, Some(recovery)))
             }
         }
@@ -54,14 +73,11 @@ impl Workspace {
 
     fn saved_workspace(package: &Path) -> Result<Self, String> {
         let original = Version::read(package).map_err(error)?;
-        let temp = tempfile::Builder::new()
-            .prefix(".velto-session-")
-            .suffix(".veltopack.workspace")
-            .tempdir_in(package.parent().unwrap())
+        let temp = storage::private_temp(package.parent().unwrap(), Some(".velto-session-"))
             .map_err(error)?;
         let mut lease = Lease::acquire(temp.path(), package, true).map_err(error)?;
         let root = temp.path().join("files");
-        fs::create_dir(&root).map_err(error)?;
+        storage::create_private_dir(&root).map_err(error)?;
         lease.pin_tree().map_err(error)?;
         let (mode, baseline) = package::unpack_indexed(package, &root)?;
         let project = root.join(PROJECT);
@@ -77,6 +93,7 @@ impl Workspace {
             original: original.into(),
             lease: Some(lease.into()),
             draft: None,
+            _interruption: None,
             root,
             project,
             mode,
@@ -87,11 +104,13 @@ impl Workspace {
 }
 
 impl Recovery {
-    fn inspect(package: PathBuf) -> Result<(Workspace, Self), String> {
+    fn inspect(package: PathBuf, direct: bool) -> Result<(Workspace, Self), String> {
         let parent = storage::directory(package.parent().unwrap()).map_err(error)?;
         let home = package.with_added_extension("workspace");
         let root = home.join("files");
         let home_dir = storage::directory(&home).map_err(error)?;
+        #[cfg(target_os = "macos")]
+        velto_local::user_data::verify_private(&home_dir).map_err(error)?;
         // On Windows the byte-range lock prevents a second handle reading
         // the marker. Capture it before locking and check it again at handoff.
         let owner = snapshot::owner(&home).map_err(error)?;
@@ -103,8 +122,8 @@ impl Recovery {
         let project_lock = ProjectLock::acquire(&project)?;
         let original = Version::read(&package).map_err(error)?;
         let workspace = Workspace::saved_workspace(&package)?;
-        let tree = Snapshot::capture(&root)?;
-        let changes = tree.changes(&root, &workspace)?;
+        let mut tree = Snapshot::capture(&root)?;
+        let changes = tree.changes(&root, &workspace, direct)?;
         let recovery = Self {
             id: format!("{:032x}", rand::random::<u128>()),
             package,

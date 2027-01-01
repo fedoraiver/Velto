@@ -4,9 +4,12 @@
 /velto/start-velto-in-powershell:
   en: f29b60eeffa6f123
   zh: 018c968d281078d7
+/velto/use-the-start-page-and-manager-on-apple-silicon:
+  en: 1fa7194bae6d48be
+  zh: bee09087823bdbc4
 /velto/connect-directly-on-macos-with-apple-silicon:
-  en: dbe2cd8285e68216
-  zh: aab8644276137c7d
+  en: 0841c04f97bead90
+  zh: f04b3c9bcf426cca
 /velto/workspaces-in-managed-sessions:
   en: 118e3a83c7584c9d
   zh: af134b4385924eb7
@@ -20,8 +23,8 @@
   en: 80c1fa591b0caa58
   zh: cb73f03d067c387d
 /velto/one-operation-across-three-clients/operation-reference:
-  en: cdf7b870416fd3e0
-  zh: 6c9566ce7ad7fd56
+  en: 130411d58e148837
+  zh: 881ac1a4b0a8e2d9
 /velto/one-operation-across-three-clients/check-a-source-draft:
   en: 35b2eae6a107475a
   zh: 56c5bac4c53ea032
@@ -44,8 +47,8 @@
   en: d65a5b89248610aa
   zh: 8c29a41b82603441
 /velto/one-operation-across-three-clients/piano-key-maps:
-  en: fa8f99d1c1956cd4
-  zh: b90e71c9a986c678
+  en: 7fd272aaddc67e5a
+  zh: 8ec799f62bb02b0a
 /velto/one-operation-across-three-clients/track-parameters-and-automation:
   en: b84d1493e6f48e38
   zh: 9a266c8d5e024482
@@ -74,8 +77,8 @@
   en: 909f746b3564a494
   zh: cb512e97340d4486
 /velto/one-operation-across-three-clients/preparing-media-for-playback-and-export:
-  en: 84cd7d8d98a46ddb
-  zh: f9a526d54c6893eb
+  en: cc1b975eb27047a0
+  zh: 752eeaaef14f11a2
 /velto/one-operation-across-three-clients/reading-a-waveform:
   en: 8bb6f316bcbccb0b
   zh: 343c519d2d3ec170
@@ -83,8 +86,8 @@
   en: 8f75037c9413e889
   zh: 47351d2f1aa24104
 /velto/one-operation-across-three-clients/pitch-stretch-and-warp:
-  en: 35adff114eba9e5b
-  zh: 663bd6adbda8ecf6
+  en: 3b42e4890a907317
+  zh: 20ef828e0fa32d5f
 /velto/one-operation-across-three-clients/previewing-and-committing-a-batch:
   en: 30e01b86ef09d5b6
   zh: 020c9cc29e10bcca
@@ -104,17 +107,17 @@
   en: 2041dc59bf564ef5
   zh: 579c55ec444bea6e
 /velto/one-operation-across-three-clients/project-files-midi-and-audio:
-  en: 000e7fd2f290b14c
-  zh: 29cf81bbc6788f1f
+  en: b41e11aabd18e474
+  zh: 858149d117ec4381
 /velto/one-operation-across-three-clients/consolidate-media-clips:
   en: a2cfd21b8151acb2
   zh: e8e6868ffa43205c
-/velto/one-operation-across-three-clients/freeze-and-thaw-an-instrument-track:
-  en: 554674b568358b0e
-  zh: 429d7d926bab43db
+/velto/one-operation-across-three-clients/freeze-and-thaw-a-track:
+  en: 6b72ba4e0a7358df
+  zh: 010d601be111a886
 /velto/one-operation-across-three-clients/export-aligned-stems-and-manage-the-queue:
-  en: 220d3e8666cf2bc9
-  zh: d398ceab29051c55
+  en: 6fafb9572668a52a
+  zh: 26711daf9e7a6c11
 /velto/one-operation-across-three-clients/saving-conflicts-and-hot-reload:
   en: 01860d4cfc832947
   zh: 746203822cfc8a1a
@@ -128,8 +131,8 @@
   en: 7438bb952d1bad64
   zh: ff7a08dfa17aefa5
 /velto/current-limits:
-  en: fa8860a799190e94
-  zh: ec13c010dfcda4ce
+  en: 2daa8af1ab6fe3ec
+  zh: 4bfa8c8ebf787c7e
 /velto/tests:
   en: 28f18980ec99b825
   zh: 0b2922a8d9a53d7e

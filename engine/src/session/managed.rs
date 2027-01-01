@@ -10,8 +10,14 @@ use std::{
 };
 
 #[cfg(test)]
+#[path = "managed/direct_save_tests.rs"]
+mod direct_save_tests;
+#[cfg(test)]
 #[path = "managed/last_client_tests.rs"]
 mod last_client_tests;
+#[cfg(target_os = "macos")]
+#[path = "managed/macos.rs"]
+pub(super) mod macos;
 
 const HEADLESS_IDLE: Duration = Duration::from_secs(300);
 const EXIT_RETRY: Duration = Duration::from_secs(1);
@@ -34,6 +40,23 @@ pub(super) struct Managed {
 }
 
 impl Managed {
+    // The group dispatch fixture installs in-memory participants directly.
+    // Do not attach a package, acquire a lease or enroll an actor.
+    #[cfg(test)]
+    pub(super) fn for_track_group_tests(project: PathBuf) -> Self {
+        Self {
+            id: "groups".into(),
+            token: String::new(),
+            project,
+            port: 0,
+            idle_since: Instant::now(),
+            desktop_closed: Arc::default(),
+            retry_at: None,
+            closing: None,
+            creation: None,
+        }
+    }
+
     fn reset_idle(&mut self) {
         self.idle_since = Instant::now();
         self.retry_at = None;
@@ -43,8 +66,7 @@ impl Managed {
 /// The worker never publishes into a private workspace. Keep the previous
 /// project and index recoverable until the entire package has been replaced.
 pub(super) struct PackageFreeze<'a> {
-    path: &'a str,
-    bytes: &'a [u8],
+    members: Vec<(&'a str, &'a [u8])>,
     bom: bool,
     pub(super) index: crate::resource_pool::FreezeIndex,
 }
@@ -52,17 +74,23 @@ pub(super) struct PackageFreeze<'a> {
 impl<'a> PackageFreeze<'a> {
     pub(super) fn stage(
         session: &Session,
-        output: Option<&'a crate::audio::wav::FreezeOutput>,
+        outputs: &'a [crate::audio::wav::FreezeOutput],
         next: (&Project, &str, &crate::plugin_state::Index),
         recording: Option<&str>,
     ) -> Outcome<Option<Self>> {
-        let Some(output) = output else {
+        if outputs.is_empty() {
             return Ok(None);
-        };
-        let crate::audio::wav::FreezeTarget::Package(bytes) = &output.target else {
-            return Ok(None);
-        };
-        let source = &output.loaded.native;
+        }
+        let mut members = Vec::with_capacity(outputs.len());
+        for output in outputs {
+            let crate::audio::wav::FreezeTarget::Package(bytes) = &output.target else {
+                if outputs.len() == 1 {
+                    return Ok(None);
+                }
+                return Err(invalid("Expected package members."));
+            };
+            members.push((output.loaded.native.path.as_str(), bytes.as_slice()));
+        }
         let bom = std::fs::metadata(&session.path).map_err(io_error)?.len()
             == session.doc.source.len() as u64 + 3;
         let index = session
@@ -72,8 +100,7 @@ impl<'a> PackageFreeze<'a> {
             })
             .map_err(io_error)?;
         Ok(Some(Self {
-            path: &source.path,
-            bytes,
+            members,
             bom,
             index,
         }))
@@ -87,12 +114,12 @@ impl<'a> PackageFreeze<'a> {
     ) -> Outcome<()> {
         let replaced = publication.is_ok();
         let result = publication.and_then(|()| {
-            session
-                .workspace
-                .as_mut()
-                .ok_or_else(conflict)?
-                .save_freeze(self.path, self.bytes, text, self.index.stamp())
-                .map_err(|e| ("conflict", e))
+            let workspace = session.workspace.as_mut().ok_or_else(conflict)?;
+            match self.members.as_slice() {
+                [(path, bytes)] => workspace.save_freeze(path, bytes, text, self.index.stamp()),
+                members => workspace.save_freezes(members, text, self.index.stamp()),
+            }
+            .map_err(|e| ("conflict", e))
         });
         let Err((code, reason)) = result else {
             return Ok(());
@@ -126,13 +153,13 @@ impl Session {
     }
 
     pub(super) fn check_package_media(&self, project: &Project) -> Outcome<()> {
-        self.check_package_media_except(project, None)
+        self.check_package_media_except(project, &[])
     }
 
     pub(super) fn check_package_media_except(
         &self,
         project: &Project,
-        new_freeze: Option<&str>,
+        new_ids: &[&str],
     ) -> Outcome<()> {
         let Some(workspace) = self.workspace.as_ref() else {
             return Ok(());
@@ -151,9 +178,9 @@ impl Session {
             ));
         }
         // History can retain a media path even when the user immediately undoes the edit.
-        // The sole exception is the fresh ID of this engine-owned publication.
+        // Only fresh IDs of this engine-owned publication may be absent.
         if project.media.iter().any(|source| {
-            Some(source.id.as_str()) != new_freeze
+            !new_ids.contains(&source.id.as_str())
                 && !workspace.contains_media(&source.path)
                 && !self.package_links.contains(&source.path)
         }) {
@@ -209,11 +236,17 @@ impl Session {
         credentials: Option<(String, String)>,
         port: u16,
     ) {
+        self.separation.clear();
         self.lease = Some(lease);
         self.package_path = workspace.as_ref().map(|_| path.clone());
         self.workspace = workspace;
         self.refresh_links();
         self.restore_package_freezes();
+        // A stream bound before a session changed its trust domain is private
+        // to the old connection, even if a later port has the same name.
+        self.retrospective = Default::default();
+        self.retrospective
+            .configure(self.settings.retrospective_midi());
         self.managed = credentials.map(|(id, token)| Managed {
             id,
             token,
@@ -236,22 +269,23 @@ impl Session {
             .is_some_and(|w| w.mode() == "symlink")
         {
             self.package_links = self.link_targets().unwrap_or_default();
-            self.package_error = self.restore_media_links().err().map(|e| e.1);
+            self.media_relink.link_error = self.restore_media_links().err().map(|e| e.1);
         }
     }
 
     fn rollback_freeze_text(&self, proposed: &str, bom: bool) -> Outcome<()> {
-        let mut temp = NamedTempFile::new_in(self.path.parent().unwrap()).map_err(io_error)?;
+        let mut bytes = Vec::new();
         if bom {
-            temp.write_all(b"\xef\xbb\xbf").map_err(io_error)?;
+            bytes.extend_from_slice(b"\xef\xbb\xbf");
         }
-        temp.write_all(self.doc.source.as_bytes())
-            .map_err(io_error)?;
-        temp.as_file().sync_all().map_err(io_error)?;
+        bytes.extend_from_slice(self.doc.source.as_bytes());
+        let (temp, staged) =
+            crate::package_workspace::Staging::prepare(&self.path, &bytes).map_err(io_error)?;
         reload::replace(
             temp,
             &self.path,
             || {
+                staged.verify(&self.path).map_err(io_error)?;
                 let meta = self.path.symlink_metadata().map_err(io_error)?;
                 if !meta.is_file()
                     || crate::plugin_state::resources::linked(&meta)
@@ -272,7 +306,7 @@ impl Session {
         self.workspace.as_ref().map_or(Value::Null, |w| {
             json!({
                 "path":self.package_path, "media_mode":w.mode(), "dirty":self.package_dirty,
-                "managed":self.private_view(), "error":self.package_error,
+                "managed":self.private_view(), "error":self.relink_package_error(),
                 "links":self.package_links, "recovery":self.recovery_offer()
             })
         })
@@ -296,15 +330,20 @@ impl Session {
             .workspace
             .as_ref()
             .ok_or_else(|| invalid("Open a package first."))?;
+        #[cfg(test)]
+        direct_save_tests::after_source_check(&self.path);
         // Re-encoding a clean standalone project would strip an optional
         // protected history member and manufacture a content-free commit.
         let commit = if !self.project_id_persisted() {
             self.save_first_identity(message)?
         } else if !workspace.dirty() {
             workspace.verify_original().map_err(|e| ("conflict", e))?;
+            self.verify_source()?;
             Value::Null
         } else {
-            let (before, after) = workspace.preview_save().map_err(|e| ("conflict", e))?;
+            let (before, after) = workspace
+                .preview_save(&self.doc.source)
+                .map_err(|e| ("conflict", e))?;
             let pending = self.prepare_version(&before, &after, None, message)?;
             self.workspace
                 .as_mut()
@@ -526,6 +565,11 @@ impl Session {
                             | "transaction"
                             | "edit_note"
                             | "edit_track"
+                            | "edit_mix_snapshot"
+                            | "edit_track_version"
+                            | "edit_parameter_macro"
+                            | "edit_modulation"
+                            | "edit_vca"
                             | "set_track"
                             | "set_parameter"
                             | "resolve_proposal"
@@ -540,6 +584,7 @@ impl Session {
                             | "set_tempo"
                             | "edit_time_map"
                             | "set_key_map"
+                            | "set_midi_chain"
                             | "validate"
                             | "source_language"
                             | "undo"
@@ -565,6 +610,7 @@ impl Session {
                             | "seek"
                             | "loop"
                             | "set_transport"
+                            | "reset_levels"
                             | "pause"
                             | "stop"
                     )
@@ -850,6 +896,59 @@ mod tests {
         assert!(s.managed.as_ref().unwrap().idle_since >= leaving);
         assert!(s.managed.as_ref().unwrap().retry_at.is_none());
         assert!(!s.managed_exit(), "Headless CLI requests may reconnect");
+    }
+
+    #[test]
+    fn desktop_snapshots_distinguish_global_input_and_recording_access() {
+        let (_dir, mut s) = fixture();
+        let pipe = s.simulated_desktop();
+        pipe.send(Ok(DesktopReply::Connected(1))).unwrap();
+        s.poll_editor_bindings();
+        let initial = request(&mut s, 1, json!({"op":"get"}));
+        assert_eq!(
+            initial["result"]["status"]["devices"]["recording_allowed"],
+            true
+        );
+        let bind = json!({"op":"bind_session","session_id":"test","actor":"Producer"});
+        let actor = request(&mut s, 2, bind)["result"]["actor_id"].clone();
+        let owner = json!({"op":"set_participant","actor_id":actor,"role":"owner"});
+        assert_eq!(request(&mut s, 1, owner)["ok"], true);
+        for (scope, caps, input, recording) in [
+            (
+                json!(["a"]),
+                json!(["devices", "files", "edit"]),
+                false,
+                false,
+            ),
+            (json!([]), json!(["edit", "files"]), false, false),
+            (json!([]), json!(["devices", "edit"]), true, false),
+            (json!([]), json!(["devices", "files"]), true, false),
+            (json!([]), json!(["devices", "files", "edit"]), true, true),
+        ] {
+            let update = json!({"op":"set_participant","actor_id":"desktop","role":"owner",
+                "tracks":scope,"capabilities":caps});
+            assert_eq!(request(&mut s, 2, update)["ok"], true);
+            for (query, path) in [
+                (json!({"op":"sync"}), "/result/status/devices"),
+                (
+                    json!({"op":"get_context","fields":["transport"]}),
+                    "/result/transport/devices",
+                ),
+            ] {
+                let reply = request(&mut s, 1, query);
+                let devices = reply.pointer(path).unwrap_or_else(|| panic!("{reply}"));
+                assert_eq!(devices["input_allowed"], input);
+                assert_eq!(devices["recording_allowed"], recording);
+            }
+            let status = request(&mut s, 1, json!({"op":"audio_recording","action":"status"}));
+            if input {
+                assert_eq!(status["result"]["allowed"], recording);
+            } else {
+                assert_eq!(status["code"], "denied");
+            }
+            assert!(!s.state.devices.input_allowed && !s.state.devices.recording_allowed);
+            assert!(s.capture.is_none() && s.take.is_none());
+        }
     }
 
     #[test]

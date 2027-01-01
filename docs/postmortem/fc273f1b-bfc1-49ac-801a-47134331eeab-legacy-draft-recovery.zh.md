@@ -13,3 +13,7 @@
 ## 验证与限制
 
 `preserve_moves_the_complete_home_once_without_publishing` 和 `legacy_recovery_needs_the_verified_owner_and_never_gains_publication_rights` 已在 Windows 临时工程包上通过。后者保留并重开恢复的草稿，确认它仍不能覆盖原包。未打开用户工作目录。
+
+## Mac 上中断的工作区权限过宽
+
+旧版本可能留下权限为 `0755` 的目录和权限为 `0644` 的所有者文件。[工作区私有性检查](../../engine/src/package_workspace.rs)会在恢复流程确认归属前拒绝这些条目。诊断现已说明应完整保留目录。不能自动修改权限，也不能从中发布。临时样例 `macos_legacy_permissions_leave_the_workspace_and_package_untouched` 已通过，核对了原始内容及权限。未尝试恢复真实工程。

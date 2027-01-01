@@ -2,6 +2,7 @@
 //! of playback plans and never passes through the offline graph.
 use super::{
     Graph, Stereo,
+    channels::Layout,
     devices::{Stats, buffer_frames, config},
     graph::Channel,
     live::TrackId,
@@ -24,10 +25,15 @@ use std::sync::{
 };
 use triple_buffer::{Input, Output, TripleBuffer};
 
+#[cfg(any(target_os = "macos", test))]
+mod microphone;
+
 pub(crate) struct Capture {
     _stream: Option<cpal::Stream>,
+    #[cfg(target_os = "macos")]
+    access_checked: std::cell::Cell<std::time::Instant>,
     info: StreamInfo,
-    stats: Arc<Stats>,
+    pub(super) stats: Arc<Stats>,
     // The mixer uses the first feed. A worker can consume the same routed
     // input independently on the second feed, even with monitoring disabled.
     pub(crate) feeds: [Feed; 2],
@@ -35,7 +41,7 @@ pub(crate) struct Capture {
 
 pub(crate) struct Feed {
     writer: Input<Option<Subscription>>,
-    drops: Arc<AtomicU64>,
+    pub(super) drops: Arc<AtomicU64>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -44,6 +50,8 @@ pub(crate) struct CaptureTiming {
     // and driver clock nanoseconds. Never compare different stream origins.
     pub(crate) span: Option<(u64, u64)>,
     pub(crate) latency_ns: Option<u64>,
+    // Sampled only when the callback accepts the last block of this take.
+    pub(crate) end_xruns: Option<u64>,
 }
 
 struct Clock {
@@ -55,7 +63,7 @@ struct Clock {
 }
 
 impl Clock {
-    fn observe(&mut self, frames: usize, stamp: Option<(u64, u64)>) -> usize {
+    fn observe(&mut self, frames: usize, stamp: Option<(u64, u64)>, xruns: &AtomicU64) -> usize {
         let count = (frames as u64).min(self.limit - self.frames);
         if count == 0 {
             return 0;
@@ -70,7 +78,10 @@ impl Clock {
             self.first = None;
         }
         self.last = capture;
+        // The block is already in hand. Publish the cutoff before exposing
+        // any of its frames, including when monitoring continues past it.
         self.report.write(CaptureTiming {
+            end_xruns: (self.frames + count == self.limit).then(|| xruns.load(Relaxed)),
             span: self
                 .first
                 .zip(capture)
@@ -117,12 +128,14 @@ impl Feed {
         frames
     }
 
-    pub(crate) fn record(&mut self, capacity: usize, limit: u64) -> RecordingInput {
+    fn record(&mut self, capacity: usize, limit: u64, xruns: &AtomicU64) -> (RecordingInput, u64) {
         let (producer, frames) = HeapRb::new(capacity).split();
         let (report, timing) = TripleBuffer::default().split();
         // A callback finishing an older subscription must never charge a
         // newly armed take for its drops, including the end-of-block batch.
         let drops = Arc::<AtomicU64>::default();
+        // File creation and queue allocation are outside the subscription.
+        let start_xruns = xruns.load(Relaxed);
         self.writer.write(Some(Subscription {
             frames: producer,
             drops: drops.clone(),
@@ -134,11 +147,14 @@ impl Feed {
                 report,
             }),
         }));
-        RecordingInput {
-            frames,
-            drops,
-            timing,
-        }
+        (
+            RecordingInput {
+                frames,
+                drops,
+                timing,
+            },
+            start_xruns,
+        )
     }
 
     pub(crate) fn unsubscribe(&mut self) {
@@ -154,8 +170,7 @@ struct Source {
     destinations: [Destination; 2],
     stats: Arc<Stats>,
     channels: usize,
-    left: usize,
-    right: usize,
+    layout: Layout,
 }
 
 impl Source {
@@ -163,6 +178,11 @@ impl Source {
     where
         f32: FromSample<T>,
     {
+        #[cfg(not(target_os = "macos"))]
+        if !samples.len().is_multiple_of(self.channels) || self.stats.failed.load(Relaxed) {
+            self.stats.failed.store(true, Relaxed);
+            return;
+        }
         let frames = samples.chunks_exact(self.channels);
         self.stats.frames.store(frames.len() as u32, Relaxed);
         let mut counts = [0; 2];
@@ -170,7 +190,7 @@ impl Source {
             dest.queue.update();
             if let Some(sub) = dest.queue.output_buffer_mut() {
                 *count = match &mut sub.clock {
-                    Some(clock) => clock.observe(frames.len(), stamp),
+                    Some(clock) => clock.observe(frames.len(), stamp, &self.stats.xruns),
                     None => frames.len(),
                 };
             }
@@ -180,10 +200,7 @@ impl Source {
         }
         let mut drops = [0; 2];
         for (index, frame) in frames.enumerate() {
-            let pair = [
-                frame[self.left].to_sample::<f32>(),
-                frame[self.right].to_sample::<f32>(),
-            ];
+            let pair = self.layout.read(frame);
             for (i, dest) in self.destinations.iter_mut().enumerate() {
                 if index < counts[i]
                     && let Some(sub) = dest.queue.output_buffer_mut()
@@ -216,32 +233,33 @@ impl Source {
 }
 
 impl Capture {
-    fn pair(info: StreamInfo) -> (Self, Source) {
+    fn pair(info: StreamInfo) -> Result<(Self, Source), String> {
+        let layout = Layout::new(info.channels, &info.route)?;
         let (monitor, mixer) = Feed::pair();
         let (feed, worker) = Feed::pair();
         let stats = Arc::<Stats>::default();
-        let left = usize::from(info.route[0] - 1);
         let source = Source {
             destinations: [mixer, worker],
             stats: stats.clone(),
             channels: usize::from(info.channels),
-            left,
-            right: info.route.get(1).map_or(left, |n| usize::from(*n - 1)),
+            layout,
         };
-        (
+        Ok((
             Self {
                 _stream: None,
+                #[cfg(target_os = "macos")]
+                access_checked: std::cell::Cell::new(std::time::Instant::now()),
                 info,
                 stats,
                 feeds: [monitor, feed],
             },
             source,
-        )
+        ))
     }
 
     #[cfg(test)]
     pub(crate) fn simulated(info: StreamInfo) -> Self {
-        Self::pair(info).0
+        Self::pair(info).unwrap().0
     }
 
     #[cfg(test)]
@@ -256,8 +274,11 @@ impl Capture {
     where
         f32: FromSample<T>,
     {
+        // Only the session's authorized, explicit arm reaches this point.
+        #[cfg(target_os = "macos")]
+        microphone::system::authorize()?;
         let config = config(&info);
-        let (mut input, mut source) = Self::pair(info);
+        let (mut input, mut source) = Self::pair(info)?;
         let errors = input.stats.clone();
         let stream = device
             .build_input_stream(
@@ -271,7 +292,17 @@ impl Capture {
                             .ok()
                             .zip(u64::try_from(stamp.callback.as_nanos()).ok())
                     };
-                    #[cfg(not(target_os = "windows"))]
+                    #[cfg(target_os = "macos")]
+                    let timestamp = {
+                        if !source.stats.accepts_buffer(data.len(), source.channels) {
+                            return;
+                        }
+                        source.stats.capture_time(
+                            _callback.timestamp().callback,
+                            super::devices::coreaudio::now(),
+                        )
+                    };
+                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
                     let timestamp = None;
                     source.receive(data, timestamp);
                 },
@@ -279,7 +310,15 @@ impl Capture {
                 None,
             )
             .map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        super::devices::coreaudio::verify_opened(
+            super::devices::Direction::Input,
+            &device,
+            &input.info,
+        )?;
         input.info.buffer_frames = buffer_frames(&stream);
+        #[cfg(not(target_os = "macos"))]
+        super::devices::Direction::Input.recheck(&device, &input.info)?;
         stream.play().map_err(|e| e.to_string())?;
         input._stream = Some(stream);
         Ok(input)
@@ -288,8 +327,33 @@ impl Capture {
     pub(crate) fn sample_rate(&self) -> u32 {
         self.info.sample_rate
     }
+    // Admission and publication cannot rely on the periodic permission poll.
+    pub(crate) fn export_available(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if self._stream.is_some() && !microphone::system::authorized() {
+            self.stats.failed.store(true, Relaxed);
+        }
+        !self.stats.failed.load(Relaxed)
+    }
+
     pub(crate) fn failed(&self) -> bool {
+        // A revoked grant can leave a silent stream instead of a driver
+        // error. Poll only open hardware on the control thread, without UI.
+        #[cfg(target_os = "macos")]
+        if self._stream.is_some()
+            && microphone::revoked(
+                &self.access_checked,
+                std::time::Instant::now(),
+                microphone::system::authorized,
+            )
+        {
+            self.stats.failed.store(true, Relaxed);
+        }
         self.stats.failed.load(Relaxed)
+    }
+
+    pub(crate) fn record(&mut self, capacity: usize, limit: u64) -> (RecordingInput, u64) {
+        self.feeds[1].record(capacity, limit, &self.stats.xruns)
     }
 
     pub(crate) fn xruns(&self) -> u64 {
@@ -321,10 +385,10 @@ impl Capture {
 }
 
 pub(crate) struct Monitor {
-    track: TrackId,
-    route: Option<usize>,
-    frames: HeapCons<Stereo>,
-    stats: Arc<Stats>,
+    pub(super) track: TrackId,
+    pub(super) route: Option<usize>,
+    pub(super) frames: HeapCons<Stereo>,
+    pub(super) stats: Arc<Stats>,
 }
 
 impl Monitor {
@@ -352,7 +416,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn coreaudio_capture_keeps_the_chosen_slots_and_latches_driver_loss() {
+        use crate::audio::devices::Direction;
+        use crate::model::devices::{AudioSettings, DeviceList, Endpoint, Format};
+
+        let uid = "coreaudio:Studio:Aggregate";
+        let list = DeviceList {
+            inputs: vec![Endpoint {
+                id: uid.into(),
+                name: "Studio".into(),
+                is_default: true,
+                default_rate: Some(48000),
+                formats: vec![Format {
+                    channels: 8,
+                    min_rate: 48000,
+                    max_rate: 48000,
+                    sample_format: "f32".into(),
+                    buffer_frames: None,
+                }],
+            }],
+            ..Default::default()
+        };
+        for (route, slots) in [(vec![8, 2], (7, Some(1))), (vec![5], (4, None))] {
+            let settings = AudioSettings {
+                input: Some(uid.into()),
+                input_channels: route.clone(),
+                ..Default::default()
+            };
+            let info = Direction::Input.select(&list, &settings).unwrap();
+            let (mut capture, source) = Capture::pair(info).unwrap();
+            assert_eq!(source.channels, 8);
+            assert_eq!(source.layout.offsets, slots);
+            source.stats.error(cpal::ErrorKind::Xrun.into());
+            assert_eq!(capture.xruns(), 1);
+            assert!(!capture.failed());
+            let mut status = DeviceStatus::default();
+            capture.report(&mut status);
+            let report = status.input.unwrap();
+            assert_eq!(report.id, uid);
+            assert_eq!(report.route, route);
+            assert_eq!(report.xruns, 1);
+            source
+                .stats
+                .error(cpal::ErrorKind::DeviceNotAvailable.into());
+            assert!(capture.failed());
+            assert!(!source.stats.accepts_buffer(512, 8));
+        }
+    }
+
+    #[test]
     fn capture_span_uses_callback_starts_and_excludes_frames_after_punch_out() {
+        let xruns = AtomicU64::new(7);
         let (report, mut timing) = TripleBuffer::default().split();
         let mut clock = Clock {
             frames: 0,
@@ -361,14 +475,19 @@ mod tests {
             last: None,
             report,
         };
-        assert_eq!(clock.observe(0, Some((1, 2))), 0);
-        assert_eq!(clock.observe(192, Some((100, 120))), 192);
+        assert_eq!(clock.observe(0, Some((1, 2)), &xruns), 0);
+        assert_eq!(clock.observe(192, Some((100, 120)), &xruns), 192);
         assert_eq!(timing.read().span, None);
-        assert_eq!(clock.observe(256, Some((4_000_100, 6_000_100))), 256);
+        assert_eq!(
+            clock.observe(256, Some((4_000_100, 6_000_100)), &xruns),
+            256
+        );
         assert_eq!(timing.read().span, Some((192, 4_000_000)));
         assert_eq!(timing.read().latency_ns, Some(2_000_000));
-        assert_eq!(clock.observe(128, Some((9_333_434, 9_333_444))), 52);
-        assert_eq!(clock.observe(128, None), 0);
+        assert_eq!(clock.observe(128, Some((9_333_434, 9_333_444)), &xruns), 52);
+        xruns.fetch_add(1, Relaxed);
+        assert_eq!(clock.observe(128, None, &xruns), 0);
+        assert_eq!(timing.read().end_xruns, Some(7));
         assert_eq!(timing.read().span, Some((448, 9_333_334)));
         assert_eq!(timing.read().latency_ns, Some(10));
     }
@@ -376,6 +495,7 @@ mod tests {
     #[test]
     fn capture_timing_rejects_missing_reversed_and_discontinuous_stamps() {
         for stamp in [None, Some((0, 5)), Some((5, 5)), Some((7, 6)), Some((8, 9))] {
+            let xruns = AtomicU64::new(7);
             let (report, mut timing) = TripleBuffer::default().split();
             let mut clock = Clock {
                 frames: 0,
@@ -384,13 +504,13 @@ mod tests {
                 last: None,
                 report,
             };
-            clock.observe(4, Some((10, 15)));
-            clock.observe(4, stamp);
+            clock.observe(4, Some((10, 15)), &xruns);
+            clock.observe(4, stamp, &xruns);
             assert_eq!(timing.read().span, None);
             if stamp != Some((8, 9)) {
                 assert_eq!(timing.read().latency_ns, None);
             }
-            clock.observe(4, Some((20, 25)));
+            clock.observe(4, Some((20, 25)), &xruns);
             assert_eq!(timing.read().span, None);
         }
     }
@@ -398,9 +518,12 @@ mod tests {
     #[test]
     fn recording_drops_stay_with_the_subscription_that_overflowed() {
         let (mut feed, mut destination) = Feed::pair();
-        let old = feed.record(8, 20);
+        let xruns = AtomicU64::new(3);
+        let (old, first) = feed.record(8, 20, &xruns);
         destination.queue.update();
-        let new = feed.record(8, 20);
+        xruns.fetch_add(1, Relaxed);
+        let (new, second) = feed.record(8, 20, &xruns);
+        assert_eq!((first, second), (3, 4));
         let previous = destination.queue.output_buffer().as_ref().unwrap();
         previous.drops.fetch_add(3, Relaxed);
         assert_eq!(old.drops.load(Relaxed), 3);

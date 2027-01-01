@@ -13,3 +13,15 @@
 /tests-compile-but-the-benchmark-example-cannot-dispatch/visibility-inside-the-embedded-engine:
   en: d1c80f782d9d4f06
   zh: 8a13b539b64fe3de
+/tests-compile-but-the-benchmark-example-cannot-dispatch/apple-silicon-modules-in-the-example:
+  en: d647c9fa13c011ac
+  zh: 679af48391fa12b6
+/tests-compile-but-the-benchmark-example-cannot-dispatch/export-validation-across-module-boundaries:
+  en: 1e31971f067dc719
+  zh: fe3f73b75eb11fb0
+/tests-compile-but-the-benchmark-example-cannot-dispatch/level-meters-in-the-embedded-engine:
+  en: 6ad19b4ccfdc4025
+  zh: 290e628167c4585e
+/tests-compile-but-the-benchmark-example-cannot-dispatch/checking-a-main-file-under-the-benchmark-module:
+  en: e377b6e18767d452
+  zh: bf45c8d6a89073c8

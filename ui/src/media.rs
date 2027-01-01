@@ -3,6 +3,8 @@ mod edit;
 pub(crate) mod freeze;
 mod inspector;
 mod preparation;
+mod relink;
+pub(crate) mod separation;
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) use edit::{Editor, Target};
@@ -14,19 +16,75 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use velto_protocol::{Document, Project, Status, media::Source};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", test))]
+fn picked_media_path(project: &str, file: &std::path::Path) -> Option<String> {
+    use std::path::Path;
+
+    #[cfg(windows)]
+    fn disk_path(path: &Path) -> Option<&Path> {
+        use std::path::{Component, Prefix};
+        match path.components().next()? {
+            Component::Prefix(prefix) if path.is_absolute() => match prefix.kind() {
+                Prefix::VerbatimDisk(_) => Some(Path::new(&path.to_str()?[4..])),
+                Prefix::Disk(_) => Some(path),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    #[cfg(windows)]
+    let (project, file) = (disk_path(Path::new(project))?, disk_path(file)?);
+    let path = Path::new(project)
+        .parent()
+        .and_then(|base| file.strip_prefix(base).ok())
+        // A relative Media/ path names a package member, never a picked external file.
+        .filter(|relative| {
+            !relative
+                .iter()
+                .next()
+                .is_some_and(|s| s.eq_ignore_ascii_case("Media"))
+        })
+        .unwrap_or(file)
+        .to_str()?;
+    if path.chars().any(char::is_control) {
+        return None;
+    }
+    if cfg!(windows) {
+        let rest = if Path::new(path).is_absolute() {
+            &path[2..]
+        } else {
+            path
+        };
+        if rest.contains(':') {
+            return None;
+        }
+        Some(path.replace('\\', "/"))
+    } else {
+        // The engine treats backslashes as separators on every platform.
+        (!path.contains(['\\', ':']) && !path.starts_with("//")).then(|| path.to_owned())
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 fn browse(ui: &mut Ui, doc: &Document, path: &mut String, zh: bool) {
+    let warning = ui.next_auto_id().with("invalid_media_path");
     if ui.small_button(tr(zh, "Browse…")).clicked()
         && let Some(file) = rfd::FileDialog::new().pick_file()
     {
-        let project = std::path::Path::new(doc.file.strip_prefix(r"\\?\").unwrap_or(&doc.file));
-        let relative = project
-            .parent()
-            .and_then(|base| file.strip_prefix(base).ok());
-        *path = relative
-            .unwrap_or(&file)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let picked = picked_media_path(&doc.file, &file);
+        ui.data_mut(|d| d.insert_temp(warning, picked.is_none()));
+        if let Some(picked) = picked {
+            *path = picked;
+        }
+    }
+    if ui.data(|d| d.get_temp::<bool>(warning).unwrap_or(false)) {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            tr(
+                zh,
+                "Choose a local media file with a supported path. The current path is unchanged.",
+            ),
+        );
     }
 }
 
@@ -50,6 +108,7 @@ pub(super) struct Browser {
     path: String,
     states: HashMap<String, String>,
     bound: Bound,
+    relink: relink::Relink,
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -61,6 +120,18 @@ enum Bound {
 }
 
 impl Browser {
+    pub fn relink_request(&mut self, op: &str) -> Option<u64> {
+        self.relink.issue(op)
+    }
+
+    pub fn receive_relink(&mut self, serial: u64, op: &str, reply: &Value) {
+        self.relink.response(serial, op, reply);
+    }
+
+    pub fn sync_relink(&mut self, active: Option<&str>) {
+        self.relink.sync(active);
+    }
+
     pub fn receive(&mut self, result: &Value) {
         if self.revision.is_none() || result["revision"].as_u64() != self.revision {
             return;
@@ -154,6 +225,7 @@ impl Browser {
                 .and_then(|id| p.media.iter().find(|m| &m.id == id))
                 .map_or(String::new(), |m| m.path.clone());
         }
+        self.states.extend(self.relink.completed(doc.revision));
         let mut request = None;
         CollapsingHeader::new(text("Media")).default_open(!p.media.is_empty()).show(ui, |ui| {
             let names = FreezeNames::new(p, zh);
@@ -204,7 +276,7 @@ impl Browser {
                 });
             }
             ui.horizontal_wrapped(|ui| {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 browse(ui, doc, &mut self.path, zh);
                 if !p.media.is_empty() && ui.small_button(text("Check files")).clicked() {
                     request = Some(json!({"op":"check_media","revision":doc.revision}));
@@ -213,6 +285,11 @@ impl Browser {
             let unavailable = self.states.values().filter(|v| *v != "available").count();
             if unavailable != 0 {
                 ui.colored_label(ui.visuals().warn_fg_color, format!("{} · {unavailable}",text("Unavailable")));
+            }
+            if !p.media.is_empty()
+                && let Some(cmd) = self.relink.draw(ui, doc, zh)
+            {
+                request = Some(cmd);
             }
             if let Some(source) = selected && self.path == source.path
                 && let Some(cmd) = preparation.source(ui,doc,source,zh) {
@@ -245,6 +322,6 @@ impl Browser {
                 }
             });
         });
-        request
+        request.or_else(|| self.relink.poll_request(ui, doc.revision))
     }
 }

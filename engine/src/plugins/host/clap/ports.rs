@@ -1,13 +1,14 @@
 //! Validate declarations while the instance is inactive. Port IDs identify
 //! declarations. Process buffers and note events use the enumeration index.
-use super::abi::{AudioPort, Header, Midi, Note, NotePort};
+use super::abi::{AudioPort, Expression, Header, Midi, Note, NotePort};
 use crate::plugins::host::shared;
 use std::ffi::CStr;
 
 const MAIN: u32 = 1;
 const CLAP: u32 = 1;
 const MIDI: u32 = 2;
-pub(super) const DIALECTS: u32 = CLAP | MIDI;
+const MPE: u32 = 4;
+pub(super) const DIALECTS: u32 = CLAP | MIDI | MPE;
 
 pub(super) fn direction(input: bool) -> &'static str {
     if input { "input" } else { "output" }
@@ -74,7 +75,10 @@ pub(super) enum NoteTarget {
 impl Note {
     pub(super) fn new(port: i16, note: &shared::Note) -> Self {
         Self {
-            header: Header::new::<Self>(if note.on == 1 { 0 } else { 1 }, note.offset),
+            header: Header::new::<Self>(
+                u16::from(note.kind == shared::Note::OFF),
+                note.offset.into(),
+            ),
             note_id: note.id,
             port,
             channel: note.channel.into(),
@@ -84,18 +88,35 @@ impl Note {
     }
 }
 
+impl Expression {
+    pub(super) fn visit(port: i16, note: &shared::Note, mut emit: impl FnMut(Self)) {
+        use shared::Note as Event;
+        for (flag, expression_id, value) in [
+            (Event::BEND, 2, f64::from(note.bend) / 4096.),
+            (Event::PRESSURE, 6, f64::from(note.pressure) / 127.),
+            (Event::SLIDE, 5, f64::from(note.slide) / 127.),
+        ] {
+            if note.flags & flag != 0 {
+                emit(Self {
+                    header: Header::new::<Self>(4, note.offset.into()),
+                    expression_id,
+                    note_id: note.id,
+                    port,
+                    channel: note.channel.into(),
+                    key: note.key.into(),
+                    value,
+                });
+            }
+        }
+    }
+}
+
 impl Midi {
-    pub(super) fn new(port: u16, note: &shared::Note) -> Self {
-        // MIDI interprets a zero-velocity note-on as a release.
-        let (status, velocity) = if note.on == 1 {
-            (0x90, note.velocity.max(1))
-        } else {
-            (0x80, note.velocity)
-        };
+    pub(super) fn new(port: u16, offset: u16, data: [u8; 3]) -> Self {
         Self {
-            header: Header::new::<Self>(10, note.offset),
+            header: Header::new::<Self>(10, offset.into()),
             port,
-            data: [status | note.channel, note.key, velocity],
+            data,
         }
     }
 }
@@ -129,9 +150,9 @@ impl NoteTarget {
             if target.is_some() {
                 continue;
             }
-            let midi = port.supported & MIDI != 0;
+            let midi = port.supported & (MIDI | MPE) != 0;
             if port.supported & CLAP != 0
-                && !(midi && port.preferred == MIDI)
+                && !(matches!(port.preferred, MIDI | MPE) && port.supported & port.preferred != 0)
                 && let Ok(index) = i16::try_from(index)
             {
                 target = Some(Self::Clap(index));
@@ -142,7 +163,7 @@ impl NoteTarget {
         unique(&mut ids, "note input")?;
         if instrument && target.is_none() {
             return Err(
-                "CLAP instrument requires an addressable CLAP or MIDI 1.0 note input".into(),
+                "CLAP instrument requires an addressable CLAP, MPE or MIDI 1.0 note input".into(),
             );
         }
         Ok(target)

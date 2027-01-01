@@ -1,6 +1,7 @@
 //! Compile dependency levels before publication. Each strip writes only its
 //! own result. Destinations then pull edges in the original stable order.
 use super::controls::{Compiler, Expression, Fader, Midi, NoteExpression, Receiver, StripClock};
+use super::modulation::Runtime;
 use super::{Click, MAX_VOICES, Note, Project, Status, ara, live, media};
 use crate::model::{Routing, Track, routing::Tap};
 use crate::plugins::host::{
@@ -11,11 +12,13 @@ use std::{collections::BTreeMap, sync::Arc};
 mod dependencies;
 mod hosted;
 mod lane;
+mod levels;
 mod metering;
 mod parts;
 mod schedule;
 pub(super) use hosted::Clock;
 use hosted::{LocalSource, Midi as HostMidi};
+pub(super) use levels::LevelMeters;
 pub(crate) use metering::{TrackMeters, annotate_track_load};
 use parts::NoteTarget;
 use schedule::Schedule;
@@ -120,6 +123,9 @@ pub(super) struct Channel {
     measured_ns: [u64; 2],
     active: bool,
     fader: Option<Arc<Fader>>,
+    modulated: bool,
+    vca: super::vca::Gain,
+    fader_delay: Delay,
     latency: usize,
     source_delay: Delay,
     inserts: Vec<Insert>,
@@ -131,13 +137,13 @@ pub(super) struct Channel {
 /// All storage belongs to the plan. Advance even on silent fragments so a
 /// short voice or the end of a selection can drain through a longer delay.
 #[derive(Default)]
-struct Delay {
+pub(super) struct Delay {
     frames: Box<[Stereo]>,
     next: usize,
 }
 
 impl Delay {
-    fn new(frames: usize) -> Self {
+    pub(super) fn new(frames: usize) -> Self {
         Self {
             frames: vec![[0.; 2]; frames].into_boxed_slice(),
             next: 0,
@@ -156,7 +162,7 @@ impl Delay {
         output
     }
 
-    fn apply(&mut self, buffer: &mut [Stereo]) {
+    pub(super) fn apply(&mut self, buffer: &mut [Stereo]) {
         if !self.frames.is_empty() {
             for frame in buffer {
                 *frame = self.push(*frame);
@@ -190,7 +196,7 @@ fn bus_slot(buses: &[u32], address: usize) -> usize {
         .expect("routing collects every connected bus before graph compilation")
 }
 
-fn coefficients([db, pan]: Stereo) -> Stereo {
+pub(super) fn coefficients([db, pan]: Stereo) -> Stereo {
     let linear = 10f32.powf(db / 20.);
     // Unity at center preserves stereo signals routed through a bus.
     if pan == 0. {
@@ -209,10 +215,9 @@ impl Channel {
         route: &Routing,
         slots: &[usize],
         note_target: Option<NoteTarget>,
-        mut fader: Fader,
+        fader: Fader,
         midi: Midi,
     ) -> Self {
-        fader.prepare(coefficients);
         let timing = &route.timing[track];
         let inserts = t
             .inserts
@@ -266,6 +271,9 @@ impl Channel {
             active: false,
             // A processor retained only for other parts has no main strip to meter.
             fader: (route.channels[track] || route.sources[track]).then(|| Arc::new(fader)),
+            modulated: false,
+            vca: Default::default(),
+            fader_delay: Delay::new(timing.fader_delay),
             latency: timing.output_latency,
             source_delay: Delay::new(timing.source_delay),
             inserts,
@@ -337,12 +345,9 @@ impl Channel {
                 // Other parts' notes must not reach effects on the owner's main output.
                 let notes =
                     if !worker.instrument && self.note_target.is_some_and(NoteTarget::is_part) {
-                        &[][..]
+                        Some(&[][..])
                     } else {
-                        midi.notes(worker.instrument, frames).unwrap_or_else(|| {
-                            worker.fail();
-                            &[]
-                        })
+                        midi.notes(worker.instrument, frames)
                     };
                 host_clock.unwrap().submit(
                     worker,
@@ -360,10 +365,40 @@ impl Channel {
             // Its reserved pipeline latency applies once, after the join.
             slot.latency.apply(main);
         }
+        // The owner applies a modulated fader after its upstream detectors.
+        if !self.modulated {
+            self.apply_fader(frames, clock, |_, gains| gains);
+        }
+    }
+
+    pub(super) fn detector(&self, post: bool, frame: usize) -> f32 {
+        if !self.active || self.fader.is_none() {
+            return 0.;
+        }
+        let [l, r] = if post {
+            self.post[frame]
+        } else {
+            self.buffer[frame]
+        };
+        l.abs().max(r.abs())
+    }
+
+    pub(super) fn apply_fader(
+        &mut self,
+        frames: usize,
+        clock: Option<StripClock>,
+        mut transform: impl FnMut(usize, Stereo) -> Stereo,
+    ) {
         let peak = &mut self.peak;
+        let main = &self.buffer[..frames];
         if let Some(fader) = &self.fader {
             for (offset, (frame, input)) in self.post.iter_mut().zip(main.iter()).enumerate() {
-                let gain = fader.at(clock.and_then(|c| c.at(offset, self.latency)));
+                let at = clock.and_then(|c| c.at(offset, self.latency));
+                let gain = self.vca.apply(transform(offset, fader.at(at)), at);
+                if !self.active {
+                    continue;
+                }
+                let input = self.fader_delay.push(*input);
                 for i in 0..2 {
                     // Long chains of boosted buses must remain finite, even
                     // before an opposing channel or hard pan reaches the master.
@@ -409,10 +444,16 @@ struct Master {
     gain: f32,
     click: Option<Click>,
     click_delay: Delay,
+    freeze: bool,
 }
 
 impl Master {
     fn render(&mut self, start: Option<u64>, rate: f64, out: &mut [Stereo]) {
+        if self.freeze {
+            // A floating-point freeze is an intermediate strip signal. Its
+            // fader and the master limiter still follow it during playback.
+            return;
+        }
         for (i, frame) in out.iter_mut().enumerate() {
             let click = self
                 .click
@@ -420,13 +461,14 @@ impl Master {
                 .zip(start)
                 .map_or(0., |(c, frame)| c.sample(frame + i as u64, rate));
             let click = self.click_delay.push([click; 2])[0];
-            *frame = frame.map(|value| ((value + click) * self.gain).clamp(-1., 1.));
+            *frame = frame.map(|value| (value + click) * self.gain);
         }
     }
 }
 
 #[derive(Default)]
 struct Nodes {
+    modulation: Runtime,
     clock: Option<StripClock>,
     host_clock: Option<Arc<Clock>>,
     ara: Option<(usize, ara::Renderer)>,
@@ -439,6 +481,9 @@ struct Nodes {
 pub(super) struct Graph {
     nodes: Nodes,
     schedule: Schedule,
+    pub(super) outputs: super::channels::BusOutputs,
+    level_delays: Vec<Delay>,
+    levels: Option<levels::Capture>,
     pub(super) routes: BTreeMap<live::TrackId, usize>,
 }
 
@@ -454,6 +499,65 @@ fn channel_slots(routing: &Routing) -> (Vec<usize>, Vec<usize>) {
         slots[index] = slot;
     }
     (order, slots)
+}
+
+#[test]
+fn hosted_freeze_taps_only_the_isolated_output_before_mix_and_limiting() {
+    let project = crate::format::parse(
+        r#"velto 1
+title "Freeze routing"
+tempo 120
+meter 4/4
+bars 1
+track key "Detector"
+    send key post target:fx -6
+end
+track target "Target"
+    insert fx 0
+    gain -12
+end
+plugin_device fx target fx clap org.example.Comp - on
+finish"#,
+    )
+    .unwrap();
+    let mut route = project.routing().unwrap();
+    let make_graph = |route: &Routing| {
+        // Inspect the routing metadata without scheduling any processing.
+        let (order, slots) = channel_slots(route);
+        let mut compiler = Compiler::new(&project, 48000.).unwrap();
+        let mut graph = Graph::default();
+        for index in order {
+            let controls = compiler.track(index, route).unwrap();
+            graph.nodes.channels.push(Channel::new(
+                index,
+                &project.tracks[index],
+                route,
+                &slots,
+                None,
+                controls.fader,
+                controls.midi,
+            ));
+        }
+        graph
+    };
+    let mut mix = make_graph(&route);
+    assert!(mix.prepare_freeze().is_err());
+    assert!(!mix.nodes.master.freeze);
+    route.isolate(&project.tracks, 1, false);
+    let mut stem = make_graph(&route);
+    assert!(!stem.nodes.channels[1].outputs[0].pre);
+    stem.prepare_freeze().unwrap();
+    assert!(stem.nodes.master.freeze);
+    assert!(stem.nodes.channels[1].outputs[0].pre);
+    assert!(!stem.nodes.channels[0].outputs[0].pre);
+
+    let original = [[1.25, -1.5], [0.5, -0.25]];
+    let mut frozen = original;
+    stem.finish_output(&mut frozen);
+    assert_eq!(frozen, original);
+    let mut ordinary = original;
+    mix.finish_output(&mut ordinary);
+    assert_eq!(ordinary, [[1., -1.], [0.5, -0.25]]);
 }
 
 #[test]
@@ -514,13 +618,17 @@ finish"#,
 /// workers. Convert slot indices back to project track indices for clients.
 pub(crate) fn channel_levels(routing: &Routing) -> Vec<Vec<usize>> {
     let (order, slots) = channel_slots(routing);
-    let mut levels = dependencies::Dependencies::from_targets(order.iter().map(|&track| {
-        routing.edges[track]
-            .iter()
-            .filter(|edge| edge.enabled)
-            .map(|edge| edge.target.map(|target| slots[target]))
-    }))
-    .levels;
+    let mut levels = if let Some(plan) = routing.modulation_plan() {
+        super::modulation::levels(plan, routing, &slots)
+    } else {
+        dependencies::Dependencies::from_targets(order.iter().map(|&track| {
+            routing.edges[track]
+                .iter()
+                .filter(|edge| edge.enabled)
+                .map(|edge| edge.target.map(|target| slots[target]))
+        }))
+        .levels
+    };
     for slot in levels.iter_mut().flatten() {
         *slot = order[*slot];
     }
@@ -528,6 +636,25 @@ pub(crate) fn channel_levels(routing: &Routing) -> Vec<Vec<usize>> {
 }
 
 impl Graph {
+    pub(super) fn prepare_freeze(&mut self) -> Result<(), String> {
+        // Stem isolation leaves exactly one main output. Tap the signal
+        // after inserts, leaving all fader automation and sidechain taps
+        // untouched, including curves used as drivers by another lane.
+        let mut outputs = self
+            .nodes
+            .channels
+            .iter_mut()
+            .flat_map(|channel| &mut channel.outputs)
+            .filter(|output| output.target.is_none());
+        let output = outputs.next().ok_or("Missing track freeze output.")?;
+        if outputs.next().is_some() {
+            return Err("Freeze requires one isolated stereo output.".into());
+        }
+        output.pre = true;
+        self.nodes.master.freeze = true;
+        Ok(())
+    }
+
     pub(super) fn compile(
         p: &Project,
         state: &Status,
@@ -541,6 +668,8 @@ impl Graph {
         offline: bool,
     ) -> Result<Self, String> {
         let (order, slots) = channel_slots(&routing);
+        let modulation = Runtime::compile(p, &routing, &slots, rate, frame)?;
+        let vcas = super::vca::Plan::compile(p, rate)?;
         let mut compiler = Compiler::new(p, rate)?;
         let owners = parts::owners(p, &routing, &slots, |i| {
             hosted
@@ -568,7 +697,7 @@ impl Graph {
                         let mut voice = Note::new(
                             onset.start,
                             onset.end,
-                            note.midi,
+                            onset.midi,
                             onset.velocity,
                             t.sound,
                             rate,
@@ -585,6 +714,10 @@ impl Graph {
                     }
                 }
             }
+            let modulated = modulation.controls(index);
+            if !modulated {
+                controls.fader.prepare(coefficients);
+            }
             let mut channel = Channel::new(
                 index,
                 t,
@@ -594,6 +727,8 @@ impl Graph {
                 controls.fader,
                 controls.midi,
             );
+            channel.modulated = modulated;
+            channel.vca = vcas.for_track(index);
             if let Some(timeline) = media.get(index) {
                 Arc::get_mut(&mut channel.instrument).unwrap().media = timeline.clone();
             }
@@ -617,6 +752,7 @@ impl Graph {
             }
         }
         let master = Master {
+            freeze: false,
             gain: 10f32.powf(state.master_gain / 20.),
             click: state.metronome.then(|| Click::compile(p, rate)),
             click_delay: Delay::new(if state.metronome {
@@ -625,9 +761,16 @@ impl Graph {
                 0
             }),
         };
-        let schedule = Schedule::compile(&channels, offline);
+        let schedule = Schedule::compile(&channels, offline, &modulation);
+        // Prepare before either control-side or device-side priming.
+        let level_delays = if offline || routing.latency_frames == 0 {
+            Vec::new()
+        } else {
+            levels::alignment(&channels, routing.latency_frames)
+        };
         Ok(Self {
             nodes: Nodes {
+                modulation,
                 clock: (state.playing && frame < loop_end)
                     .then(|| StripClock::new(frame, loop_end, state.looping.then_some(loop_start))),
                 host_clock: None,
@@ -637,11 +780,22 @@ impl Graph {
                 peaks: vec![[0.; 2]; p.tracks.len()],
             },
             schedule,
+            outputs: Default::default(),
+            level_delays,
+            levels: None,
             routes,
         })
     }
 
+    pub(super) fn output_slot(&self, track: usize) -> Option<usize> {
+        self.nodes
+            .channels
+            .iter()
+            .position(|channel| channel.track == track)
+    }
+
     pub(super) fn begin_block(&mut self, frames: usize, rate: f64) {
+        self.outputs.begin_block();
         let release = (-6. * frames as f32 / rate as f32).exp();
         for peak in &mut self.nodes.peaks {
             *peak = peak.map(|x| x * release);
@@ -694,6 +848,25 @@ impl Graph {
         live: Option<&mut live::Voices>,
     ) {
         self.schedule.run(&mut self.nodes, start, rate, out, live);
+        // The scheduler has joined all strips. Their post-fader buffers are
+        // independent of master gain and the output clamp.
+        self.outputs.capture(out.len(), |slot| {
+            let channel = &self.nodes.channels[slot];
+            (channel.active && channel.fader.is_some()).then_some(&channel.post[..out.len()])
+        });
+        self.finish_output(out);
+    }
+
+    fn finish_output(&mut self, out: &mut [Stereo]) {
+        // Meter before limiting. A float freeze still has a fader and master
+        // stage ahead of it on playback, so preserve its full range.
+        self.capture_levels(out);
+        if self.nodes.master.freeze {
+            return;
+        }
+        for frame in out {
+            *frame = frame.map(|sample| sample.clamp(-1., 1.));
+        }
     }
 
     pub(super) fn rewind(&mut self) {
@@ -706,6 +879,14 @@ impl Graph {
 
     pub(super) fn peaks(&self) -> &[Stereo] {
         &self.nodes.peaks
+    }
+
+    pub(super) fn modulation(&self) -> &[f32] {
+        &self.nodes.modulation.readings
+    }
+
+    pub(super) fn passive_connections(&self) -> &[usize] {
+        &self.nodes.modulation.passive
     }
 
     pub(super) fn clear_peaks(&mut self) {

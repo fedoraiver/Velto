@@ -19,6 +19,26 @@ unsafe extern "system" {
     fn QueryPerformanceFrequency(value: *mut i64) -> i32;
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64", not(test)))]
+pub(super) fn ticks() -> u64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: a common monotonic origin for both processes. No allocation.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC_RAW, &mut now) } != 0 {
+        return 0;
+    }
+    (now.tv_sec as u64)
+        .saturating_mul(tick_rate())
+        .saturating_add(now.tv_nsec as u64)
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64", not(test)))]
+pub(super) const fn tick_rate() -> u64 {
+    1_000_000_000
+}
+
 // Instant has no wire representation. Only the request timestamp needs a
 // common monotonic clock across the two Windows processes.
 #[cfg(all(windows, target_arch = "x86_64", not(test)))]
@@ -41,7 +61,11 @@ pub(super) fn tick_rate() -> u64 {
     rate.max(0) as u64
 }
 
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[cfg(any(
+    test,
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn queue_ns(submitted: u64, received: u64, rate: u64) -> u64 {
     if submitted == 0 || received < submitted || rate == 0 {
         return UNKNOWN;
@@ -50,14 +74,22 @@ fn queue_ns(submitted: u64, received: u64, rate: u64) -> u64 {
     u64::try_from(ns).unwrap_or(UNKNOWN)
 }
 
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[cfg(any(
+    test,
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[derive(Default)]
 pub(in super::super) struct PacketTimings {
     ns: [u64; STAGES + 1],
     len: usize,
 }
 
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[cfg(any(
+    test,
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 impl PacketTimings {
     #[cfg(not(test))]
     pub(super) fn begin(&mut self, submitted: u64, rate: u64) {

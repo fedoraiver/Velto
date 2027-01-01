@@ -1,5 +1,5 @@
 //! Never derive the store location from a project, settings, or an environment
-//! variable supplied by a launcher. Managed Actor storage requires Windows x64.
+//! variable supplied by a launcher.
 use super::{Outcome, PathBuf, unavailable};
 
 #[cfg(all(not(test), windows, target_arch = "x86_64"))]
@@ -32,12 +32,25 @@ pub(super) fn protect(bytes: &mut [u8], encrypt: bool) -> Outcome<Vec<u8>> {
     crate::user_data::protect(bytes, encrypt).map_err(|_| unavailable())
 }
 
-#[cfg(all(not(test), not(all(windows, target_arch = "x86_64"))))]
+#[cfg(all(not(test), target_os = "macos"))]
+pub(super) fn local() -> Outcome<PathBuf> {
+    // The shared layout appends Velto to this OS-specific data root.
+    let mut root = velto_local::user_data::directory().map_err(|_| unavailable())?;
+    root.pop();
+    Ok(root)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn protect(bytes: &mut [u8], encrypt: bool) -> Outcome<Vec<u8>> {
+    crate::session::managed::macos::protect(bytes, encrypt).map_err(|_| unavailable())
+}
+
+#[cfg(not(any(test, target_os = "macos", all(windows, target_arch = "x86_64"))))]
 pub(super) fn local() -> Outcome<PathBuf> {
     Err(unavailable())
 }
 
-#[cfg(all(not(test), not(all(windows, target_arch = "x86_64"))))]
+#[cfg(not(any(test, target_os = "macos", all(windows, target_arch = "x86_64"))))]
 pub(super) fn protect(_: &mut [u8], _: bool) -> Outcome<Vec<u8>> {
     Err(unavailable())
 }
@@ -51,7 +64,7 @@ pub(super) fn local() -> Outcome<PathBuf> {
     ROOT.with(|root| root.path().canonicalize().map_err(|_| unavailable()))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 pub(super) fn protect(bytes: &mut [u8], encrypt: bool) -> Outcome<Vec<u8>> {
     use sha2::{Digest, Sha256};
 

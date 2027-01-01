@@ -730,8 +730,8 @@ export interface Capabilities {
   plugin_hosts: {
     formats: PluginFormatMap<{ editor: boolean; auxiliary_buses: number; requires_bridge: boolean }> & {
       vst3: { auxiliary_inputs: number; auxiliary_outputs: number };
-      clap: { api: string; editor_api: "win32_embedded"; main: string; notes: string; offline: string; state: string; event_output: boolean };
-      vst2: { auxiliary_inputs: number; auxiliary_outputs: number; requires_bridge: false };
+      clap: { api: string; editor_api: "win32_embedded" | "cocoa_embedded" | "unavailable"; main: string; notes: string; offline: string; state: string; event_output: boolean };
+      vst2: { editor_api: "win32_embedded" | "cocoa_embedded" | "unavailable"; auxiliary_inputs: number; auxiliary_outputs: number; requires_bridge: false };
     };
     routing: { operation: "edit_routing"; auxiliary_buses: number; auxiliary_inputs: number; auxiliary_outputs: number;
       input: string; output: string; write: string[] };
@@ -1120,7 +1120,7 @@ export interface SessionManager {
   closeSession(sessionId: string): Promise<{ session_id: string; closing: true }>;
 }
 
-/** Supply the absolute path of the trusted installation's velto-manager.exe. */
+/** Supply the absolute path of the trusted installation's velto-manager (macOS) or velto-manager.exe (Windows). */
 export function createManager(options: { managerPath: string }): SessionManager;
 
 export type Workspace = "shared" | "independent";

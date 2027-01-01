@@ -439,6 +439,7 @@ impl Curves {
         if !(1..=128).contains(&changes.len()) {
             return Err("Use 1 to 128 curve changes. Send each stroke as one point array.".into());
         }
+        project.check_version_curves(&changes)?;
         let mut next = self.clone();
         for change in changes {
             match change {
@@ -669,8 +670,7 @@ impl Curves {
             .iter()
             .map(|t| {
                 t.automation.len()
-                    + t.clips
-                        .iter()
+                    + t.all_clips()
                         .filter_map(|c| c.media.as_ref())
                         .map(|m| m.edits.envelope.len())
                         .sum::<usize>()
@@ -778,11 +778,19 @@ impl Project {
             });
         }
         if address.starts_with("clip:") {
-            return ClipParameter::resolve(self, address)
-                .filter(|(_, _, p)| p.domain().is_some())
-                .map(|(track, _, parameter)| Target::Clip {
-                    track: &track.id,
-                    parameter,
+            // Stored bindings and permission checks outlive the active version.
+            // ClipParameter::resolve stays limited to editable placements.
+            return ClipParameter::parse(address)
+                .filter(|(_, p)| p.domain().is_some())
+                .and_then(|(uid, parameter)| {
+                    let track = self
+                        .tracks
+                        .iter()
+                        .find(|t| t.all_clips().any(|c| c.uid == uid && c.media.is_some()))?;
+                    Some(Target::Clip {
+                        track: &track.id,
+                        parameter,
+                    })
                 })
                 .ok_or_else(|| format!("Unknown clip curve target '{address}'."));
         }

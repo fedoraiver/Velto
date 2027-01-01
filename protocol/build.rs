@@ -21,6 +21,11 @@ fn watch_git_path(name: &str) -> bool {
 }
 
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        cc::Build::new()
+            .file("src/manager/connection.c")
+            .compile("velto_connection");
+    }
     // One Cargo build unit supplies all four binaries. Watch their inputs even
     // when only one binary is requested, without observing target/ or runtime files.
     for path in [

@@ -291,6 +291,7 @@ fn template(tool: &Value, doc: &Document, state: &Status) -> Value {
     }) {
         match tool["name"].as_str() {
             Some("set_track") => args["gain"] = json!(track.gain_db),
+            Some("set_midi_chain") => args["processors"] = json!(track.midi_chain),
             Some("set_key_map") => args["map"] = json!(track.key_maps.track),
             Some("set_parameter") => args["value"] = json!(track.gain_db),
             Some("edit_automation") => {

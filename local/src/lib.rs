@@ -4,9 +4,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 pub mod editor;
+#[cfg(target_os = "macos")]
+pub mod manager;
 pub mod project_lock;
+#[cfg(target_os = "macos")]
+#[path = "user_data/macos.rs"]
+pub mod user_data;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod user_data;
 

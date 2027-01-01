@@ -493,3 +493,29 @@ fn text_edits_and_existing_drags_keep_their_wheel_input() {
         assert_eq!(h.view, view(Kind::Axes));
     }
 }
+
+#[test]
+fn macos_editor_mixed_motion_matches_three_frames_at_the_same_anchor() {
+    let mut one = Harness::new(Kind::Axes);
+    let mut split = Harness::new(Kind::Axes);
+    let pos = one.body.center() + vec2(20., -10.);
+    let events = [
+        wheel(-20., Modifiers::NONE),
+        Event::Zoom(1.75),
+        wheel(9., Modifiers::NONE),
+    ];
+    for h in [&mut one, &mut split] {
+        queue(&h.ctx, h.panel, Command::Reset);
+        h.frame(vec![Event::PointerMoved(pos)]);
+    }
+    let start = one.view;
+    assert!(one.frame(events.to_vec()));
+    for event in events {
+        assert!(split.frame(vec![event]));
+    }
+    assert!(one.view.matches(split.view));
+    assert!(one.view.axes[0].visible < start.axes[0].visible);
+    let done = one.view;
+    one.frame(vec![]);
+    assert!(one.view.matches(done));
+}

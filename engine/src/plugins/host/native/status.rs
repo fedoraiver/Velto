@@ -1,4 +1,4 @@
-//! Owner-thread policy for ABI 8. Tests provide only metadata, with no DLL,
+//! Owner-thread policy for ABI 9. Tests provide only metadata, with no DLL,
 //! editor, state stream or processing buffers.
 use super::super::Param;
 use std::collections::BTreeMap;
@@ -67,11 +67,14 @@ pub fn editor_result(action: &str, code: i32) -> Result<(), String> {
         10 => "the installed bridge declined the request and did not report the stage",
         11 => "the component has no edit controller",
         12 => "createView returned no editor and the controller exposes no IPlugView",
+        13 if cfg!(target_os = "macos") => "isPlatformTypeSupported did not accept NSView",
         13 => "isPlatformTypeSupported did not accept HWND",
         14 => "the worker could not register or verify the window class",
+        15 if cfg!(target_os = "macos") => "AppKit could not create the hidden editor frame",
         15 => "Windows could not create the hidden editor frame",
         16 => "the worker could not bind the frame to this editor",
         17 => "setFrame rejected the host frame",
+        18 if cfg!(target_os = "macos") => "attached rejected the hidden NSView",
         18 => "attached rejected the hidden HWND",
         19 => "getSize supplied no usable size before or after attachment",
         20 => "getSize reported an invalid client extent after attachment",

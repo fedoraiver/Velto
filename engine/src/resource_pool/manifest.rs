@@ -11,10 +11,9 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
 };
-use tempfile::NamedTempFile;
 
 const MAX_INDEX: u64 = 64 * 1024 * 1024;
 const FORMAT: u32 = 1;
@@ -214,10 +213,16 @@ impl Manifest {
         let dir = self.store.directory(false)?;
         let path = dir.join(self.name());
         if let Some(previous) = previous {
-            let mut file = NamedTempFile::new_in(dir)?;
-            file.write_all(&previous)?;
-            file.as_file().sync_all()?;
-            reload::replace(file, &path, || self.verify(), |e| e)
+            let (file, stage) = package_workspace::Staging::prepare(&path, &previous)?;
+            reload::replace(
+                file,
+                &path,
+                || {
+                    stage.verify(&path)?;
+                    self.verify()
+                },
+                |e| e,
+            )
         } else {
             self.verify()?;
             fs::remove_file(path)
@@ -461,15 +466,14 @@ impl Manifest {
         }
         let dir = self.store.directory(true)?;
         let path = dir.join(self.name());
-        let mut file = NamedTempFile::new_in(dir)?;
-        file.write_all(&bytes)?;
-        file.as_file().sync_all()?;
+        let (file, stage) = package_workspace::Staging::prepare(&path, &bytes)?;
         let mut receipt = package_workspace::internal(&path)
             .then(|| MemberVersion::staged(&file))
             .transpose()?;
         let staged = file.path().to_owned();
         let check = || {
             verify()?;
+            stage.verify(&path)?;
             if let Some(version) = &receipt {
                 version.verify(&staged).map_err(io::Error::other)?;
             }

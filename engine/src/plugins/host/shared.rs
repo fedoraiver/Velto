@@ -12,9 +12,25 @@ use std::{
         },
     },
 };
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod macos;
 pub(crate) mod metering;
+#[cfg(any(
+    test,
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub(super) mod mpe;
+mod notes;
+pub(crate) use notes::{BATCH_NOTES, NoteDelay, NotePackets};
 mod ring;
-#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[cfg(all(
+    test,
+    any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )
+))]
 mod timing_tests;
 pub(super) use ring::Layout;
 use ring::Shared;
@@ -53,12 +69,49 @@ const _: () = assert!(SLOTS * super::Schedule::SAFE_FRAMES >= MAX_PIPELINE_BLOCK
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Note {
     pub quarter: f64,
-    pub offset: u32,
+    pub offset: u16,
+    pub slot: u8,
+    pub flags: u8,
     pub id: i32,
     pub key: u8,
     pub velocity: u8,
     pub channel: u8,
-    pub on: u8,
+    pub kind: u8,
+    pub bend: i16,
+    pub pressure: u8,
+    pub slide: u8,
+}
+
+impl Note {
+    pub(crate) const OFF: u8 = 0;
+    pub(crate) const ON: u8 = 1;
+    pub(crate) const EXPRESSION: u8 = 2;
+    pub(crate) const BEND: u8 = 1;
+    pub(crate) const PRESSURE: u8 = 2;
+    pub(crate) const SLIDE: u8 = 4;
+    pub(crate) const AXES: u8 = Self::BEND | Self::PRESSURE | Self::SLIDE;
+    // A shared instrument part cannot borrow another part's MIDI channel.
+    pub(crate) const FIXED: u8 = 8;
+
+    fn valid(self, frames: u32) -> bool {
+        u32::from(self.offset) < frames
+            && self.quarter.is_finite()
+            && self.id >= 0
+            && self.slot < 128
+            && self.key < 128
+            && self.channel < 16
+            && self.velocity < 128
+            && (-8192..=8191).contains(&self.bend)
+            && self.pressure < 128
+            && self.slide < 128
+            && self.flags & !(Self::AXES | Self::FIXED) == 0
+            && match self.kind {
+                Self::OFF => self.flags == 0,
+                Self::ON => true,
+                Self::EXPRESSION => self.flags & Self::AXES != 0,
+                _ => false,
+            }
+    }
 }
 
 #[repr(C)]
@@ -100,8 +153,23 @@ pub(crate) struct Block {
 }
 const _: () = assert!(
     size_of::<Note>() == 24
+        && align_of::<Note>() == 8
+        && offset_of!(Note, quarter) == 0
+        && offset_of!(Note, offset) == 8
+        && offset_of!(Note, slot) == 10
+        && offset_of!(Note, flags) == 11
+        && offset_of!(Note, id) == 12
+        && offset_of!(Note, key) == 16
+        && offset_of!(Note, velocity) == 17
+        && offset_of!(Note, channel) == 18
+        && offset_of!(Note, kind) == 19
+        && offset_of!(Note, bend) == 20
+        && offset_of!(Note, pressure) == 22
+        && offset_of!(Note, slide) == 23
         && size_of::<Point>() == 16
         && size_of::<Block>() == 12072
+        && align_of::<Block>() == 8
+        && offset_of!(Block, notes) == 4904
         && offset_of!(Block, samples) == 11048
 );
 
@@ -118,14 +186,20 @@ pub(crate) struct Packet {
     plan: u64,
     submitted: u64,
     // Rust-only timing for VST2 automation splits. The native bridge still
-    // receives the ABI 8 Block and a separate borrowed array of buses.
+    // receives the ABI 9 Block and a separate borrowed array of buses.
     pub(crate) ramps: [Ramp; STAGES],
     pub(crate) block: Block,
     // Local storage only. The worker reads all inputs before reusing these
     // slots for outputs. Each direction has its own compact bus order.
     pub(crate) aux: Vec<Bus>,
     // Only the worker writes these fields. They never cross either ring.
-    #[cfg(all(windows, target_arch = "x86_64", not(test)))]
+    #[cfg(all(
+        not(test),
+        any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        )
+    ))]
     pub(super) timings: metering::PacketTimings,
 }
 
@@ -177,14 +251,9 @@ impl Packet {
                     && e.id != u32::MAX
                     && (0.0..=1.0).contains(&e.value)
             })
-            && b.notes[..b.count as usize].iter().all(|e| {
-                e.offset < b.frames
-                    && e.quarter.is_finite()
-                    && e.on <= 1
-                    && e.key < 128
-                    && e.channel < 16
-                    && e.velocity < 128
-            })
+            && b.notes[..b.count as usize]
+                .iter()
+                .all(|e| e.valid(b.frames))
     }
 
     fn matches_offline(&self, request: &Self, cancelled: &AtomicBool) -> bool {
@@ -236,10 +305,18 @@ fn stereo_bus_metadata_rejects_cancelled_stale_and_invalid_replies() {
 pub(super) struct Mapping {
     ptr: NonNull<Shared>,
     layout: Layout,
-    #[cfg(all(windows, target_arch = "x86_64", not(test)))]
+    #[cfg(all(
+        not(test),
+        any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        )
+    ))]
     tick_rate: u64,
     #[cfg(all(windows, target_arch = "x86_64"))]
     _section: std::os::windows::io::OwnedHandle,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    section: Option<std::fs::File>,
     pub(super) active: AtomicBool,
     pub(super) misses: AtomicU64,
     // Local generation totals. These counters are outside the worker ABI.
@@ -249,7 +326,7 @@ pub(super) struct Mapping {
     serial: AtomicU64,
 }
 
-// SAFETY: process-shared fields use naturally aligned x64 atomics or slots
+// SAFETY: process-shared fields use naturally aligned 64-bit atomics or slots
 // exclusively transferred by the two rings. The last Arc unmaps the view.
 unsafe impl Send for Mapping {}
 unsafe impl Sync for Mapping {}
@@ -305,25 +382,41 @@ impl Mapping {
             }
             (ptr, section)
         };
-        let map = Arc::new(Self {
-            ptr,
-            layout,
-            #[cfg(not(test))]
-            tick_rate: metering::tick_rate(),
-            _section: section,
-            active: AtomicBool::new(true),
-            misses: AtomicU64::new(0),
-            late_output_frames: AtomicU64::new(0),
-            queued_arrangement_note_ons: AtomicU64::new(0),
-            queued_live_note_ons: AtomicU64::new(0),
-            serial: AtomicU64::new(1),
-        });
+        let map = Self::from_view(ptr, layout, section);
         if create {
             map.data().publish(layout);
         } else if !map.data().matches(layout) {
             return Err("Incompatible plugin mapping strides".into());
         }
         Ok(map)
+    }
+
+    #[cfg(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
+    fn from_view(
+        ptr: NonNull<Shared>,
+        layout: Layout,
+        #[cfg(windows)] section: std::os::windows::io::OwnedHandle,
+        #[cfg(target_os = "macos")] section: Option<std::fs::File>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            ptr,
+            layout,
+            #[cfg(not(test))]
+            tick_rate: metering::tick_rate(),
+            #[cfg(windows)]
+            _section: section,
+            #[cfg(target_os = "macos")]
+            section,
+            active: AtomicBool::new(true),
+            misses: AtomicU64::new(0),
+            late_output_frames: AtomicU64::new(0),
+            queued_arrangement_note_ons: AtomicU64::new(0),
+            queued_live_note_ons: AtomicU64::new(0),
+            serial: AtomicU64::new(1),
+        })
     }
 
     fn data(&self) -> &Shared {
@@ -346,7 +439,10 @@ impl Mapping {
         let _ = self.data().fault.compare_exchange(0, 1, Release, Relaxed);
     }
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     pub(super) fn processor_failed(&self, index: usize) {
         let _ = self
             .data()
@@ -354,7 +450,10 @@ impl Mapping {
             .compare_exchange(0, 2 + index as u32, Release, Relaxed);
     }
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     pub(super) fn failed_processor(&self) -> Option<usize> {
         let index = self.data().fault.load(Acquire).checked_sub(2)? as usize;
         (index < STAGES).then_some(index)
@@ -380,7 +479,13 @@ impl Mapping {
         })
     }
 
-    #[cfg(all(windows, target_arch = "x86_64", not(test)))]
+    #[cfg(all(
+        not(test),
+        any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        )
+    ))]
     pub(super) fn consume(
         &self,
         generation: u64,
@@ -493,7 +598,13 @@ impl Endpoint {
         let start = self.position - self.schedule.pipeline_frames as i64;
         self.position += out.len() as i64;
         let stop = start + out.len() as i64;
-        #[cfg(all(windows, target_arch = "x86_64", not(test)))]
+        #[cfg(all(
+            not(test),
+            any(
+                all(windows, target_arch = "x86_64"),
+                all(target_os = "macos", target_arch = "aarch64")
+            )
+        ))]
         {
             self.request.submitted = metering::ticks();
         }

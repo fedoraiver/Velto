@@ -11,6 +11,13 @@ const PROJECT: &[&str] = &[
     "bars count",
     "section bar \"name\"",
     "track id \"name\"",
+    "modulation json",
+    "vca id \"name\" gain_db active|paused live|muted",
+    "mix_snapshot id count \"name\"",
+    "mix_track snapshot_id track_id mix_uid gain_db pan mute solo",
+    "parameter_macro id value \"name\"",
+    "macro_target macro_id address min max forward|reverse [binding_id]",
+    "track_group id active|paused gain,pan,color,mute,solo|none track track [more_tracks]",
     "pattern id bars | beats length",
     "tempo_point id bar:beat bpm [step|linear]",
     "meter_point id bar numerator/denominator [groups lengths] [accents lengths]",
@@ -28,19 +35,28 @@ const PROJECT: &[&str] = &[
 const TRACK: &[&str] = &[
     "sound sine|triangle|saw|square|noise",
     "color #RRGGBB",
+    "mix_uid id",
     "gain dB",
     "pan value",
     "mute true|false",
     "solo true|false",
     "midi_channel channel",
+    "midi_processor id transpose semitones | velocity percent offset | scale_cc controller percent [bypass]",
     "key midi [name \"name\"] [comment \"text\"] [color #RRGGBB] [keyswitch]",
     "point parameter id beat value linear|hold",
     "output track_id|@master",
     "send id pre|post target gain_db",
     "insert id latency_frames",
-    "clip id bar:beat pattern_id [repeat count] [transpose semitones] [uid value]",
+    "track_version id active|inactive \"name\" [selected clip_id]",
+    "clip id bar:beat pattern_id [repeat count] [transpose semitones] [uid value] [version id]",
     "frozen_clip id bar:beat pattern_id [options]",
-    "media_clip id bar:beat media_id offset_seconds duration_seconds [options]",
+    "frozen_media_clip id bar:beat media_id offset_seconds duration_seconds [options]",
+    "media_clip id bar:beat media_id offset_seconds duration_seconds [options] [version id]",
+    "end",
+];
+const VCA: &[&str] = &[
+    "member track_id",
+    "point gain id beat value linear|hold",
     "end",
 ];
 const PATTERN: &[&str] = &[
@@ -60,6 +76,7 @@ pub(super) fn signature(command: &str) -> Option<&'static str> {
         .iter()
         .chain(TRACK)
         .chain(PATTERN)
+        .chain(VCA)
         .copied()
         .find(|s| name(s) == command)
 }
@@ -75,8 +92,13 @@ fn context(source: &str, offset: usize) -> Option<(usize, Vec<Token>)> {
 
 fn reference(command: &str, field: usize) -> Option<&'static str> {
     match (command, field) {
+        ("macro_target", 1) => Some("parameter_macro"),
+        ("mix_track", 1) => Some("mix_snapshot"),
+        ("member", 1) | ("mix_track", 2) => Some("track"),
+        ("mix_track", 3) => Some("mix_uid"),
         ("clip" | "frozen_clip", 3) => Some("pattern"),
-        ("media_clip", 3) => Some("media"),
+        ("media_clip" | "frozen_media_clip", 3) => Some("media"),
+        ("track_group", 4..) => Some("track"),
         ("output", 1) | ("send" | "instrument_part", 3) | ("plugin_device", 2) => Some("track"),
         ("instrument_part", 2) | ("instrument_key" | "plugin_state", 1) => Some("plugin_device"),
         ("curve_instance", 2) | ("curve_point", 1) => Some("curve_source"),
@@ -152,6 +174,7 @@ fn commands(before: &str) -> &'static [&'static str] {
         match super::word(line.trim_start()) {
             "pattern" => return PATTERN,
             "track" => return TRACK,
+            "vca" => return VCA,
             "end" => break,
             _ => {}
         }

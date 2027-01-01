@@ -1,4 +1,7 @@
-import { win32 } from "node:path";
+import { posix, win32 } from "node:path";
+
+export const macOS = process.platform === "darwin";
+export const paths = macOS ? posix : win32;
 
 export class VeltoError extends Error {
   constructor(code, message, revision) {
@@ -39,11 +42,12 @@ export function nonempty(value) {
 }
 
 export function absolute(path) {
-  return nonempty(path) && win32.isAbsolute(path) && win32.parse(path).root.length > 1;
+  return nonempty(path) && !path.includes("\0") && paths.isAbsolute(path)
+    && (macOS || paths.parse(path).root.length > 1);
 }
 
 export function packageTarget(path) {
-  return nonempty(path) && win32.extname(path).toLowerCase() === ".veltopack"
+  return nonempty(path) && paths.extname(path).toLowerCase() === ".veltopack"
     && !/[\\/]$/.test(path) && !/\.veltopack\.workspace[\\/]/i.test(path);
 }
 

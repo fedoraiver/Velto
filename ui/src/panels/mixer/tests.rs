@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use velto_protocol::routing::Insert;
 
 mod arranged_cables;
+mod level_readings;
 
 struct Harness {
     ctx: Context,
@@ -516,6 +517,7 @@ fn auto_arrange_keeps_large_boards_readable_until_an_explicit_uniform_fit() {
     canvas.selected.insert("track_127".into());
     let view = Rect::from_min_size(pos2(40., 30.), vec2(940., 530.));
     let scene = Scene {
+        modulation: false,
         project,
         internal: &Default::default(),
         view,
@@ -608,6 +610,26 @@ fn uniform_fit_covers_negative_positions_and_leaves_room_to_zoom_out_in_tiny_vie
     let again = step(view, Some(zoom::Command::Fit));
     assert!((again.zoom - fit.zoom).abs() < 0.00001);
     assert!(again.origin.distance(fit.origin) < 0.01);
+}
+
+#[test]
+fn macos_editor_mixer_pinch_keeps_the_node_and_switch_target() {
+    let mut h = Harness::new(vec2(840., 560.));
+    h.theme.interface_animations = false;
+    let anchor = h.label("Bus");
+    let saved = h.board();
+    let before = h.canvas().camera.zoom;
+    let (_, request) = h.frame(vec![Event::PointerMoved(anchor), Event::Zoom(1.1)]);
+    assert_eq!(request, None);
+    assert!(h.canvas().camera.zoom > before);
+    assert!(h.label("Bus").distance(anchor) < 1.5);
+    assert_eq!(h.board(), saved);
+    assert_eq!(
+        h.click(h.label("M")),
+        Some(json!({
+            "op":"set_parameter","revision":3,"address":"track:other:mute","value":true
+        }))
+    );
 }
 
 #[test]

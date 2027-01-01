@@ -50,6 +50,34 @@ fn document(source: String, revision: u64) -> Document {
 }
 
 #[test]
+fn hosted_freeze_media_rows_require_global_history_in_both_directions() {
+    let original = document(
+        SOURCE
+            .replace(
+                "track a ",
+                "media src \"in.mock\" 1\r\nmedia out \"out.mock\" 1\r\ntrack a ",
+            )
+            .replace(
+                "  gain",
+                "  media_clip take 1:1 src 0 1 uid origin:take\r\n  gain",
+            ),
+        1,
+    );
+    let frozen = document(
+        original.source.replace(
+            "  media_clip take",
+            "  media_clip result 1:1 out 0 1\r\n  frozen_media_clip take",
+        ),
+        2,
+    );
+    for (a, b) in [(&original, &frozen), (&frozen, &original)] {
+        let patch = Patch::identify(a, b, true).unwrap();
+        assert!(patch.effects.objects.contains("clip:origin:take"));
+        assert!(patch.effects.blocked.unwrap().contains("global undo"));
+    }
+}
+
+#[test]
 fn selective_undo_preserves_other_actors_and_is_one_global_edit() {
     let (_dir, mut s) = session();
     edit(&mut s, "agent-1", "-6.00", "-3");
@@ -640,4 +668,78 @@ fn retired_transactions_cannot_be_addressed_after_eviction() {
     }
     assert_eq!(s.changes.entries.len(), LIMIT);
     assert!(s.undo_change(s.doc.revision, id, None).is_err());
+}
+
+#[test]
+fn modulation_and_vca_rows_restore_only_the_owned_bytes_and_reject_stale_edits() {
+    let patch = r#"modulation {"nodes":[{"id":"osc","source":{"kind":"lfo","waveform":"sine","rate_hz":1,"amplitude":1,"phase":0}}],"connections":[{"id":"wire","source":"osc","target":"track:b:pan","depth":0.5,"inverted":false,"bypass":false}]} // preserve"#;
+    let group =
+        "vca g \"A // B\" 0 active live\r\n  member a\r\n  point gain p 1 -3 hold\r\nend\r\n";
+    let text = SOURCE.replace("finish", &format!("{patch}\r\n{group}finish"));
+    let base = document(text.clone(), 1);
+    let rows = Rows::read(&base, true).unwrap();
+    for key in [
+        "modulation:patch",
+        "vca:g:header",
+        "vca:g:member:a",
+        "vca:g:point:gain:p",
+        "vca:g:end",
+    ] {
+        assert!(rows.get(key).is_some(), "{key}");
+    }
+    for edit in [
+        text.replace(group, ""),
+        text.replace("-3 hold", "-8 hold"),
+        text.replace("\"depth\":0.5", "\"depth\":0.8"),
+    ] {
+        replay(&text, edit.clone(), |s| s.replace("-6.00", "-5"));
+        let mine = document(edit, 2);
+        let other = document(text.replace("-6.00", "-4"), 3);
+        assert_eq!(
+            rebase_draft(&base, &mine, &other).unwrap_err().0,
+            "conflict"
+        );
+    }
+    let changed = document(text.replace("-3 hold", "-8 hold"), 2);
+    let dissolved = document(text.replace(group, ""), 3);
+    let a = Patch::identify(&base, &changed, true).unwrap();
+    let b = Patch::identify(&changed, &dissolved, true).unwrap();
+    assert_eq!(a.effects.overlap(&b.effects), Some("vca:g:point:gain:p"));
+    let shifted = document(text.replace("\"depth\":0.5", "\"depth\":0.1"), 2);
+    let wire = Patch::identify(&base, &shifted, true).unwrap();
+    assert!(wire.effects.reads.contains("track:b"));
+    assert!(b.effects.reads.contains("track:a"));
+    assert!(a.apply(&text, &rows).is_err());
+}
+
+#[test]
+fn midi_chain_row_ids_and_order_are_track_local_dependencies() {
+    let rows = "  midi_processor x transpose 4\r\n  midi_processor y velocity 80 0\r\n";
+    let source = SOURCE.replace("end\r\n", &format!("{rows}end\r\n"));
+    let base = document(source.clone(), 1);
+    let swapped = document(
+        source.replacen(
+            rows,
+            "  midi_processor y velocity 80 0\r\n  midi_processor x transpose 4\r\n",
+            1,
+        ),
+        2,
+    );
+    let reordered = Patch::identify(&base, &swapped, true).unwrap();
+    assert!(reordered.effects.objects.contains("track:a:midi_chain"));
+    let index = Rows::read(&swapped, true).unwrap();
+    assert!(index.get("track:a:midi_processor:x").is_some());
+    assert!(index.get("track:b:midi_processor:x").is_some());
+    assert_eq!(reordered.apply(&swapped.source, &index).unwrap(), source);
+    let first = document(source.replacen("velocity 80", "velocity 90", 1), 2);
+    let second = document(
+        source
+            .replace("velocity 80", "velocity 70")
+            .replacen("velocity 70", "velocity 80", 1),
+        2,
+    );
+    let same = Patch::identify(&base, &first, true).unwrap();
+    let other = Patch::identify(&base, &second, true).unwrap();
+    assert!(reordered.effects.overlap(&same.effects).is_some());
+    assert!(reordered.effects.overlap(&other.effects).is_none());
 }

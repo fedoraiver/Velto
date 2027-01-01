@@ -11,7 +11,7 @@ use std::{
 
 // Above the combined package limits, including its header and indexes.
 const MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-type Id = (u64, u64);
+pub(super) type Id = (u64, u64);
 
 fn unsafe_path() -> io::Error {
     io::Error::other(
@@ -38,7 +38,7 @@ pub(super) fn identity(file: &File) -> io::Result<Id> {
 }
 
 #[cfg(unix)]
-fn identity(file: &File) -> io::Result<Id> {
+pub(super) fn identity(file: &File) -> io::Result<Id> {
     use std::os::unix::fs::MetadataExt;
     let meta = file.metadata()?;
     if meta.is_file() && meta.nlink() != 1 {
@@ -48,7 +48,7 @@ fn identity(file: &File) -> io::Result<Id> {
 }
 
 #[cfg(not(any(unix, all(windows, target_arch = "x86_64"))))]
-fn identity(_: &File) -> io::Result<Id> {
+pub(super) fn identity(_: &File) -> io::Result<Id> {
     Err(unsafe_path())
 }
 
@@ -97,8 +97,34 @@ pub(crate) fn regular(path: &Path) -> io::Result<File> {
     open(path, false, false)
 }
 
-pub(super) fn directory(path: &Path) -> io::Result<File> {
+pub(crate) fn directory(path: &Path) -> io::Result<File> {
     open(path, true, false)
+}
+
+pub(super) fn private_temp(parent: &Path, prefix: Option<&str>) -> io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    if let Some(prefix) = prefix {
+        builder.prefix(prefix).suffix(".veltopack.workspace");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let temp = builder.tempdir_in(parent)?;
+    #[cfg(target_os = "macos")]
+    velto_local::user_data::verify_private(&directory(temp.path())?)?;
+    Ok(temp)
+}
+
+pub(super) fn create_private_dir(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    fs::create_dir(path)
 }
 
 pub(crate) fn verify_directory(path: &Path, pinned: &File) -> io::Result<()> {
@@ -147,7 +173,7 @@ pub(super) fn verify_member(root: &Path, key: &Path, hash: &[u8; 32]) -> io::Res
 pub(crate) struct Version {
     // Windows cannot replace an open destination with MoveFileEx. Keep
     // its volume/file ID and creation stamp, and reopen only for verification.
-    id: Id,
+    pub(super) id: Id,
     #[cfg(windows)]
     created: std::time::SystemTime,
     #[cfg(not(windows))]
@@ -278,9 +304,17 @@ pub(super) struct Lease {
 impl Lease {
     pub(super) fn acquire(home: &Path, package: &Path, fresh: bool) -> io::Result<Self> {
         let home_dir = directory(home)?;
+        #[cfg(target_os = "macos")]
+        velto_local::user_data::verify_private(&home_dir)?;
         let owner = home.join(OWNER);
         let mut file = if fresh {
-            File::options()
+            let mut options = File::options();
+            #[cfg(target_os = "macos")]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options
                 .read(true)
                 .write(true)
                 .create_new(true)
@@ -288,6 +322,8 @@ impl Lease {
         } else {
             open(&owner, false, true)?
         };
+        #[cfg(target_os = "macos")]
+        velto_local::user_data::verify_private(&file)?;
         file.try_lock().map_err(|_| {
             io::Error::other("The package workspace is already in use or cannot be locked.")
         })?;
@@ -373,6 +409,15 @@ impl Lease {
     }
 
     pub(super) fn verify(&self) -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            use velto_local::user_data::verify_private;
+            verify_private(self.home_dir.as_ref().unwrap())?;
+            verify_private(self.lock.as_ref().unwrap())?;
+            if let Some(tree) = &self.tree {
+                verify_private(tree)?;
+            }
+        }
         if identity(&directory(&self.home)?)? != identity(self.home_dir.as_ref().unwrap())?
             || identity(&regular(&self.home.join(OWNER))?)?
                 != identity(self.lock.as_ref().unwrap())?

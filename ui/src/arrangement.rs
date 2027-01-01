@@ -14,6 +14,9 @@ mod split;
 #[cfg(test)]
 pub(crate) mod tests;
 mod timeline;
+mod track_groups;
+mod track_versions;
+mod transients;
 mod waveforms;
 
 use crate::{
@@ -89,9 +92,11 @@ pub struct Canvas {
     zoom_factor: f32,
     tracks: View,
     pub(crate) automation: crate::curves::Tracks,
+    pub(crate) session_view: crate::session_view::View,
     track_drag: Option<reorder::Drag>,
     previews: previews::Previews,
     pub(crate) waveforms: waveforms::Waveforms,
+    pub(crate) transients: transients::Transients,
     roll: View,
     ghost_notes: piano::GhostNotes,
     pub(crate) piano_input: Option<crate::keyboard::PianoInput>,
@@ -100,6 +105,7 @@ pub struct Canvas {
     piano_focus: bool,
     opened: Option<(String, String)>,
     selection: piano::Selection,
+    version_notes: track_versions::NoteMemory,
     note_surface: Option<piano::NoteSurface>,
     piano_hover_blocked: bool,
     // An empty roll after a hover is never permission to edit the whole clip.
@@ -392,6 +398,7 @@ impl Canvas {
         self.automation.sync(doc);
         let pending = self.clip_drag.pending(ui.ctx(), doc, &mut self.tracks);
         let project = doc.project.as_ref()?;
+        let marker_seek = self.transients.controls(ui, zh);
         let timeline = ui.available_rect_before_wrap();
         let automatic = header_divider::automatic(timeline.width());
         let (left, preview) = header_divider::width(ui, timeline.width(), automatic, header_width);
@@ -411,7 +418,7 @@ impl Canvas {
         // A wider grid can clamp zoom and scroll. Keep those changes local until release.
         let mut preview_view = preview.then(|| self.tracks.clone());
         let tracks = preview_view.as_mut().unwrap_or(&mut self.tracks);
-        let mut t = ui
+        let Some(mut t) = ui
             .scope_builder(builder, |ui| {
                 tracks.open(
                     ui,
@@ -423,7 +430,10 @@ impl Canvas {
                     theme,
                 )
             })
-            .inner?;
+            .inner
+        else {
+            return marker_seek;
+        };
         t.slots = slots;
         self.curve_ruler = Some(t.curve_ruler(0.));
         let (order, drop_request) =
@@ -442,6 +452,11 @@ impl Canvas {
         t.menu = menu;
         t.hover = hover;
         self.automation_rows(&t, &order);
+        self.session_view.record_rows(
+            t.body,
+            t.row,
+            order.visible(&t).map(|(row, _)| (row.source, row.top)),
+        );
         // A drag or marquee must not resolve its source indices against an
         // earlier document. Clicks can still use the displayed placement.
         if pending.is_some() {
@@ -463,6 +478,7 @@ impl Canvas {
             zh,
             &mut self.previews,
             &mut self.waveforms,
+            &self.transients,
         );
         if self
             .marquee
@@ -471,6 +487,7 @@ impl Canvas {
         {
             self.marquee = None;
         }
+        self.sync_version_notes(doc, status);
         self.selection.refresh(doc, status);
         if let Some(pos) = t.hover {
             self.piano_hover_focus = false;
@@ -494,7 +511,10 @@ impl Canvas {
             result = Some(command);
         }
         if let Some(command) = headers::show(ui, &mut t, &order, displayed, theme, zh) {
-            self.clear_note_selection();
+            // The request may fail. Save or restore notes only on a confirmed version change.
+            if command["op"] != "edit_track_version" {
+                self.clear_note_selection();
+            }
             result = Some(command);
         }
         if let Some(pos) = t.hover {
@@ -583,6 +603,7 @@ impl Canvas {
         if !previewing_selection && let Some(m) = &self.marquee {
             m.draw(&t, theme, &order);
         }
+        let group_editor = ui.id().with(("track-groups", &doc.file, &project.id));
         if let Some(pos) = t.menu {
             let target = displayed_hit(&t, &order, projection, pos);
             let dispatch = if !t.response.secondary_clicked() {
@@ -592,7 +613,9 @@ impl Canvas {
             } else {
                 let empty_header =
                     pos.x < t.body.left() && pos.y >= t.body.top() && matches!(target, Hit::None);
-                if self.marquee.is_none() && !empty_header {
+                let version_menu = matches!(target, Hit::Header(track) | Hit::Toggle(track)
+                        if status.track.as_ref() == Some(&track.id));
+                if self.marquee.is_none() && !empty_header && !version_menu {
                     self.clear_note_selection();
                 }
                 click_action(&t, target, pos, self.gestures.right_erase)
@@ -625,9 +648,15 @@ impl Canvas {
                     match target {
                         Hit::Clip(track,clip,_) => {
                             crate::ara::clip_menu(ui, doc, clip, zh);
+                            let range = self.marquee.as_ref()
+                                .filter(|m| m.revision == doc.revision)
+                                .filter(|m| m.targets(project).any(|(_, c, _)| c.uid == clip.uid))
+                                .map(|m| m.range);
+                            crate::media::separation::clip_menu(ui, doc, clip, range, zh);
                             if menu_item(ui,zh,"Duplicate clip", hints.action(Action::Duplicate)) {
                                 result = Some(clip_request(doc.revision,"duplicate",track,clip));
                             }
+                            self.transients.menu(ui, clip, zh);
                             let end = clip.start + clip.length;
                             let point = t.beat(pos.x);
                             let at = t.snap.at(point, Some(clip.start));
@@ -666,11 +695,25 @@ impl Canvas {
                             }
                         }
                         Hit::Header(track) | Hit::Toggle(track) => {
+                            if let Some(request) = track_versions::menu(ui, doc, track, zh) {
+                                result = Some(request);
+                            }
+                            let group = ui.push_id(("track-group", doc.revision, &track.id), |ui| {
+                                track_groups::menu(
+                                    ui, group_editor, doc, project, track, self.marquee.as_ref(), zh,
+                                )
+                            });
+                            if let Some(request) = group.inner {
+                                result = Some(request);
+                            }
                             if menu_item(ui,zh,"Duplicate track", "") {
                                 result = Some(json!({"op":"edit_track","revision":doc.revision,"action":"duplicate","track":track.id}));
                             }
                             if project.tracks.len() > 1 && menu_item(ui,zh,"Delete track", "") {
                                 result = Some(json!({"op":"edit_track","revision":doc.revision,"action":"delete","track":track.id}));
+                            }
+                            if self.marquee.is_none() && result.as_ref().is_some_and(|cmd| cmd["op"] != "edit_track_version") {
+                                self.clear_note_selection();
                             }
                         }
                         Hit::None => {
@@ -689,6 +732,9 @@ impl Canvas {
                 });
             }
         }
+        if let Some(request) = track_groups::show(ui, group_editor, doc, project, zh) {
+            result = Some(request);
+        }
         // The playhead registers the divider with the handle excluded from its hit area.
         let seek = self.tracks.arrangement_playhead(
             ui,
@@ -699,7 +745,11 @@ impl Canvas {
             zh,
         );
         order.highlight(ui, &t, theme, zh);
-        drop_request.or(seek).or(result).or(follow_up)
+        drop_request
+            .or(seek)
+            .or(marker_seek)
+            .or(result)
+            .or(follow_up)
     }
 }
 
@@ -819,6 +869,7 @@ fn draw_tracks(
     zh: bool,
     previews: &mut previews::Previews,
     waveforms: &mut waveforms::Waveforms,
+    transients: &transients::Transients,
 ) {
     let project = order.project;
     let left = t.view.left();
@@ -928,7 +979,11 @@ fn draw_tracks(
                     color = color.gamma_multiply(theme.disabled_alpha);
                 }
                 let mapping = projection.and_then(|e| e.waveform(project, clip));
+                let projected = mapping.is_some();
                 waveforms.draw(t, &p, inner, clip, mapping, color, zh);
+                if !projected {
+                    transients.draw(t, &p, inner, clip, theme);
+                }
                 if r.width() < 12. {
                     continue;
                 }

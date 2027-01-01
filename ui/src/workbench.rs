@@ -118,8 +118,12 @@ impl Studio {
         window: &str,
     ) -> Option<Action> {
         use extensions::ShortcutScope;
-        let dialog = self.settings.open || self.file_action.is_some() || self.panel_editor.open;
-        let blocked = titlebar::confirming_close(ctx) || self.offline.is_some();
+        let dialog = self.settings.open
+            || self.file_action.is_some()
+            || self.panel_editor.open
+            || self.score.modal_open();
+        let blocked =
+            titlebar::confirming_close(ctx) || self.offline.is_some() || self.score.modal_open();
         let protected = self.detached.floating.blocked() || self.settings.keyboard.recording();
         let keyboard_owned = self.extensions.keyboard.owns_input(window);
         let scope = if dialog {
@@ -333,6 +337,19 @@ impl Studio {
             }
             ClearMuteSolo => return actions::clear_mute_solo(doc),
             Click => return Some(json!({"op":"set_transport","metronome":!s.metronome})),
+            RecoverMidi | PrependMidi => {
+                let operation = if action == RecoverMidi {
+                    velto_protocol::retrospective::Action::Recover
+                } else {
+                    velto_protocol::retrospective::Action::Prepend
+                };
+                return crate::retrospective::request(
+                    operation,
+                    doc,
+                    s,
+                    self.settings.retrospective_midi.as_ref()?,
+                );
+            }
             Undo | Redo => {
                 return self.replay_history(action, rev, Origin::capture(ctx));
             }
@@ -785,7 +802,7 @@ impl Studio {
                     {
                         self.collection.open.clear_grants();
                     }
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     if ui.button(t("Browse")).clicked() {
                         let mut dialog = rfd::FileDialog::new().add_filter(
                             ext,
@@ -937,7 +954,7 @@ impl Studio {
             Some(format!(
                 "{}  {:.0}%",
                 tr(zh, "Export audio"),
-                100. * status.written as f64 / status.frames.max(1) as f64
+                crate::exports::progress_percent(status.written, status.frames)
             ))
         } else {
             None

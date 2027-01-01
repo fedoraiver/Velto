@@ -14,14 +14,26 @@ use std::{
     },
 };
 
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[cfg(any(
+    test,
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 mod reader;
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[cfg(any(
+    test,
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 pub(crate) use reader::Reader;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) use windows::Transfer;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod macos;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) use macos::{Inheritance, Transfer};
 #[cfg(test)]
 mod tests;
 
@@ -156,7 +168,10 @@ impl Drop for Reservation {
 pub(crate) struct Snapshot {
     file: File,
     seal: [u8; HASH],
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     handed_off: AtomicBool,
     _reservation: Reservation,
 }
@@ -191,6 +206,9 @@ impl Source {
         check_cancelled(cancelled)?;
         let layout = self.info.layout()?;
         let reservation = Reservation::new(layout.data_bytes + layout.index_bytes as u64)?;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let (mut file, read_only) = macos::private_file()?;
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         let mut file = tempfile::tempfile().map_err(io_error)?;
         let mut index = Vec::new();
         index
@@ -216,10 +234,15 @@ impl Source {
         file.flush().map_err(io_error)?;
         let seal = self.info.seal(&index)?;
         check_cancelled(cancelled)?;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let file = read_only;
         Ok(Snapshot {
             file,
             seal,
-            #[cfg(all(windows, target_arch = "x86_64"))]
+            #[cfg(any(
+                all(windows, target_arch = "x86_64"),
+                all(target_os = "macos", target_arch = "aarch64")
+            ))]
             handed_off: AtomicBool::new(false),
             _reservation: reservation,
         })

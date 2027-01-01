@@ -8,7 +8,7 @@ const MISMATCH: &str = "The Manager did not confirm a desktop for the selected p
 
 /// The shared client verifies the sibling build, session ID, endpoint, reuse
 /// flag and exclusive creation. Also require the requested desktop and package.
-fn open(
+pub(super) fn open(
     choice: Choice,
     send: impl FnOnce(Value) -> Result<Value, String>,
     same_file: impl FnOnce(&Path, &Path) -> bool,
@@ -17,6 +17,9 @@ fn open(
         .path
         .to_str()
         .ok_or("Expected a UTF-8 project path.")?;
+    if path.trim() != path || path.chars().any(char::is_control) {
+        return Err("Enter an absolute project path.".into());
+    }
     let request = sessions::open_request("", path, choice.create, &[])?;
     let selected = request["project"]
         .as_str()
@@ -28,6 +31,14 @@ fn open(
         .as_str()
         .filter(|s| manager::is_package_path(s))
         .ok_or(MISMATCH)?;
+    #[cfg(target_os = "macos")]
+    if !result["desktop_pid"]
+        .as_u64()
+        .is_some_and(|pid| (1..=u32::MAX as u64).contains(&pid))
+        || result["desktop_pid"] == result["pid"]
+    {
+        return Err(MISMATCH.into());
+    }
     if result["desktop"] != true || !same_file(Path::new(&selected), Path::new(actual)) {
         return Err(MISMATCH.into());
     }
@@ -63,7 +74,10 @@ fn same_project(selected: &Path, actual: &Path) -> bool {
     matches!((identity(selected), identity(actual)), (Some(a), Some(b)) if a == b)
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "macos")]
+use velto_local::project_lock::same_project;
+
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) fn submit(
     choice: Choice,
     ctx: egui::Context,
@@ -110,7 +124,7 @@ mod tests {
                     assert_eq!(request, expected);
                     Ok(json!({
                         "session_id":"s_test", "pid":42, "port":50001,
-                        "build":velto_protocol::build_info(), "desktop":true,
+                        "build":velto_protocol::build_info(), "desktop":true,"desktop_pid":43,
                         "project":project(), "reused":!create
                     }))
                 },
@@ -126,6 +140,8 @@ mod tests {
         for path in [
             PathBuf::from("relative.veltopack"),
             project().with_extension("velto"),
+            project().with_file_name("Tune.veltopack "),
+            project().with_file_name("Tune\ncopy.veltopack"),
         ] {
             assert!(
                 open(

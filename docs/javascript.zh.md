@@ -163,7 +163,7 @@ try {
 }
 ```
 
-普通连接的 `get()` 快照必含 `build` 和 `midi_ports`。后者列出本机已批准的端口和连接状态，并始终提供 `desktop`、`auto_connect` 和 `remembered`。`status.exports` 中的每个导出任务都包含 `tail_frames`。受管参与者的 `get()` 包含 `build`、`session_id`、`revision`、`document`、`status`、`cursor`、`draft` 和 `package.dirty`。`package.dirty` 和 `draft.dirty` 都表示工作区是否有尚未发布的修改。
+普通连接的 `get()` 快照必含 `build` 和 `midi_ports`。后者列出本机已批准的端口和连接状态，并始终提供 `desktop`、`auto_connect` 和 `remembered`。`status.exports` 中的每个导出任务都包含 `tail_frames`、`format` 和 `bit_depth`。字段取值和采样率见[导出格式](export-formats.zh.md)。有损格式无论码率如何都报告 `16`。请等到状态为 `completed` 再确认文件已发布。受管参与者的 `get()` 包含 `build`、`session_id`、`revision`、`document`、`status`、`cursor`、`draft` 和 `package.dirty`。`package.dirty` 和 `draft.dirty` 都表示工作区是否有尚未发布的修改。
 
 调用返回引擎的 `result`。操作被拒绝时会抛出 `VeltoError`，其中包含 `code`、`message`，以及引擎提供的 `revision`（如有）。并发调用在同一条连接上依次执行。建立连接和每个已发送的请求分别计时，默认超时时间均为 8 秒。建立连接后，仅普通连接保留 30 秒空闲读取超时。超时、断连或回复格式错误会停止队列。若写入结果未知，请重新连接并读取当前状态，再决定是否重试。客户端不会自动重试。
 
@@ -312,7 +312,9 @@ async function prepareReviewedSource(client, revision, { id, path }, fingerprint
 
 `media` 的完整查询行必含布尔字段 `prepared`。`clips` 的完整查询行必含 `source_frames`、`output_seconds` 和 `unsupported_processing`。MIDI 片段的这三个字段均为 `null`。对于素材片段，`source_frames` 表示半开区间 `[start, end)`，未声明源帧边界时为 `null`。`output_seconds` 表示拉伸后的时长，单位为秒。使用 `fields` 时，请明确列出需要的字段。
 
-对于素材片段，`unsupported_processing` 为空数组表示基础处理方式支持当前编辑。数组中的 `pitch_shift`、`time_stretch` 或 `warp` 表示缺少相应处理能力。预听会跳过该片段，导出会被阻止。仅凭素材已准备或已安装插件无法确认是否支持 Warp。
+原生媒体支持[独立变调、时间伸缩和 Warp](media-stretch.zh.md)。在 `client.query("clips")` 的结果中，合法媒体片段返回 `unsupported_processing: []`。请在 `client.query("media")` 返回的素材源上另查 `prepared`。ARA 绑定即使旁通仍有自身限制。
+
+在 `client.query("tracks")` 的返回值中，通过 `items[].versions` 查找当前[版本](track-versions.zh.md)，通过 `items[].midi_channel` 读取轨道通道。采用隐式 `main` 版本时，版本列表为空。对[音符表情曲线](note-expression.zh.md)采样时提供 `address`、`beat` 和 `note_id`。`macro:<id>` 处的[参数宏](parameter-macros.zh.md)接受 `0..1` 的基础值，不接受 `beat` 或 `record_at`。宏编辑必须单独提交事务。
 
 在片段查询结果中，MIDI 片段的 `media` 和 `media_id` 为 null，素材片段的 `pattern` 为 null。`get()` 和预览返回的工程会省略相应字段。通过 `clip.media` 的 `source`、`offset_seconds` 和 `duration_seconds` 读取源区间。编辑片段实例时传入 `track` 和 `clip: uid`。例如，`slip` 接受绝对源偏移量，时间线上的位置和长度保持不变。素材源已声明帧边界时，可用 `offset_frames` 或 `duration_frames` 替换对应的秒数字段。包络点使用片段内的相对秒数和 dB。
 
@@ -354,7 +356,7 @@ const { jobs: [jobId] } = await client.consolidate(revision, {
 });
 ```
 
-对[内置乐器](guide.zh.md)调用 `client.freezeTrack(revision, { track: "keys" })`。按合并片段时的任务字段跟踪进度。成功后会将待保存改动和生成的 WAV 一并写入工程包并准备新素材。将最新修订号传给 `client.thawTrack(revision, "keys")` 可恢复乐器。素材资源及文件会保留。解冻后请保存工程包。
+在直连会话中，对[内置乐器](guide.zh.md)调用 `client.freezeTrack(revision, { track: "keys" })`。按合并片段时的任务字段跟踪进度。成功后会将待保存改动和生成的 WAV 一并写入工程包并准备新素材。将最新修订号传给 `client.thawTrack(revision, "keys")` 可恢复乐器。素材资源及文件会保留。解冻后请保存工程包。在受管会话中，需由经验证的桌面发起冻结，草稿须另行提交。
 
 ## 保存便携工程包
 
@@ -378,6 +380,10 @@ const save = () => client.packProject(revision, { ...options, preview_id: plan.p
 ## 查看可用操作并跟踪任务
 
 `listActions()` 返回本机操作目录，包括未向 MCP 公开的操作。检查 `error` 了解清单加载错误，通过 `describeAction(id)` 查看 `inputSchema`、`when` 和权限。内置操作和宏直接返回操作结果。调用脚本时，第二个参数传入 `{ arguments, selection, revision }`，使用查询选区时获得的修订号。默认调用来源是 `node`。
+
+按工程和轨道 ID 读取 `status.levels`。[电平表复位](level-meters.zh.md)动作需要 `transport.write`。省略 `track` 即可复位主输出。导出时查看 `status.exports[].loudness` 和 `realtime`。等任务进入 `completed` 再使用文件。[实时导出](realtime-export.zh.md)要求活动设备、原连接和所需授权持续有效。
+
+显示信任信息前先检查 `(await client.listCapabilities()).plugin_trust.supported`。如果已安装的 TypeScript 声明缺少该字段，请读取运行时返回值。信任和撤销信任由经验证的桌面处理。脚本不能为[冻结](hosted-freeze.zh.md)请求原生宿主，不能配置[分离](separation.zh.md)，也不能读取其他连接的[重链预览](batch-relink.zh.md)或私有 MIDI 输入。
 
 调用编辑脚本时可传入 `preview: true`，在任务完成后检查 `edits` 和 `base_revision`。跨轨选择时传入 `tracks`、`clip_uids` 和 `range`，范围的 `start` 和 `end` 使用工程拍位。通过 `change_id` 在[事件](events.zh.md)中跟踪任务。动作事件的 `origin` 为动作 ID，`source` 为客户端标识。
 

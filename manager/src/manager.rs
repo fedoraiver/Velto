@@ -1,21 +1,26 @@
-//! Per-user discovery for Windows. Business operations and final close
+//! Per-user session discovery. Business operations and final close
 //! authorization stay in the engine that owns the project.
 mod engine;
+#[cfg(windows)]
 mod peer;
+#[cfg_attr(target_os = "macos", path = "manager/macos/pipe.rs")]
 mod pipe;
+#[cfg_attr(target_os = "macos", path = "manager/macos/registry.rs")]
 mod registry;
 #[cfg(test)]
 mod tests;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::{
     env,
     io::{self, BufRead, Write},
-    os::windows::process::CommandExt,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
 };
+#[cfg(windows)]
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 type Result<T> = std::result::Result<T, Error>;
@@ -132,8 +137,14 @@ struct Registration {
 
 fn background_command(path: &Path) -> Command {
     let mut command = Command::new(path);
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
     command
-        .creation_flags(CREATE_NO_WINDOW)
         .env_remove(TOKEN)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -141,7 +152,10 @@ fn background_command(path: &Path) -> Command {
     command
 }
 
+#[cfg(windows)]
 const ENGINE: &str = "velto-engine.exe";
+#[cfg(target_os = "macos")]
+const ENGINE: &str = "velto-engine";
 fn engine_command() -> io::Result<Command> {
     Ok(background_command(
         &env::current_exe()?.with_file_name(ENGINE),
@@ -166,6 +180,7 @@ fn read_line(reader: impl BufRead) -> Result<Value> {
 }
 
 pub(crate) fn request() -> std::result::Result<(), String> {
+    #[cfg(windows)]
     velto_local::isolate_standard_pipes()?;
     let answer = read_line(io::stdin().lock())
         .and_then(|value| {
@@ -178,8 +193,11 @@ pub(crate) fn request() -> std::result::Result<(), String> {
 }
 
 pub(crate) fn run() -> std::result::Result<(), String> {
-    let me = peer::Identity::current().map_err(|e| e.to_string())?;
-    pipe::run(&me).map_err(|e| e.message)
+    #[cfg(windows)]
+    let result = pipe::run(&peer::Identity::current().map_err(|e| e.to_string())?);
+    #[cfg(target_os = "macos")]
+    let result = pipe::run();
+    result.map_err(|e| e.message)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,6 +296,8 @@ enum Action {
 
 trait Backend {
     fn same_project(&self, a: &Path, b: &Path) -> bool;
+    #[cfg(target_os = "macos")]
+    fn case_sensitive(&self, parent: &Path) -> bool;
     fn gone(&self, entry: &Registration) -> bool;
     fn save(&self, entries: &[Registration]) -> Result<()>;
     fn launch(
@@ -288,6 +308,8 @@ trait Backend {
         media_dirs: &[PathBuf],
     ) -> Result<Registration>;
     fn control(&self, entry: &Registration, action: Action) -> Result<Value>;
+    #[cfg(target_os = "macos")]
+    fn confirm_desktop(&self, engine: u32, desktop: u32, saved_as: bool) -> Result<()>;
 }
 
 struct Directory<B> {
@@ -305,11 +327,15 @@ impl<B: Backend> Directory<B> {
         Ok(())
     }
 
-    fn handle(&mut self, request: Request) -> Result<Value> {
+    fn refresh(&mut self) -> Result<()> {
         let before = self.entries.len();
         self.entries.retain(|entry| !self.backend.gone(entry));
         self.dirty |= before != self.entries.len();
-        self.persist()?;
+        self.persist()
+    }
+
+    fn handle(&mut self, request: Request) -> Result<Value> {
+        self.refresh()?;
         match request {
             Request::ListSessions {} => {
                 // One unresponsive or incompatible engine cannot disclose an
@@ -408,12 +434,20 @@ impl<B: Backend> Directory<B> {
         verify(&self.status(entry, Action::Status)?)?;
         let shown = self.status(entry, Action::Show)?;
         verify(&shown)?;
-        if expected.is_some() && (!shown.desktop || shown.desktop_pid.unwrap_or(0) == 0) {
+        if (expected.is_some() || cfg!(target_os = "macos"))
+            && (!shown.desktop || shown.desktop_pid.unwrap_or(0) == 0)
+        {
             return Err(Error::new(
                 "desktop_unconfirmed",
                 "The new project window could not be confirmed.",
             ));
         }
+        #[cfg(target_os = "macos")]
+        self.backend.confirm_desktop(
+            shown.endpoint.pid,
+            shown.desktop_pid.ok_or_else(Error::stale)?,
+            expected.is_some(),
+        )?;
         Ok(json!(shown))
     }
 
@@ -450,11 +484,24 @@ impl<B: Backend> Directory<B> {
         let entry = if let Some(entry) = self.entries.iter().find(|entry| {
             // A live registration can outlast a deleted project file.
             let registered = &entry.endpoint.project;
-            (mode != OpenMode::Open
-                && registered
-                    .as_os_str()
-                    .eq_ignore_ascii_case(project.as_os_str()))
-                || self.backend.same_project(registered, &project)
+            if self.backend.same_project(registered, &project) {
+                return true;
+            }
+            if mode == OpenMode::Open {
+                return false;
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(parent) = project.parent() {
+                return registered == &project
+                    || (registered.parent() == Some(parent)
+                        && registered
+                            .as_os_str()
+                            .eq_ignore_ascii_case(project.as_os_str())
+                        && !self.backend.case_sensitive(parent));
+            }
+            registered
+                .as_os_str()
+                .eq_ignore_ascii_case(project.as_os_str())
         }) {
             if mode != OpenMode::Open {
                 return Err(Error::exists());

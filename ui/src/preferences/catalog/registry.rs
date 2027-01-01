@@ -305,7 +305,9 @@ pub(super) static SETTINGS: &[Setting] = &[
     }),
     link("audio.channels", AUDIO, "Channel routing", |_, s, _| {
         let settings = &s.status.devices.settings;
-        !settings.output_channels.is_empty() || !settings.input_channels.is_empty()
+        !settings.output_channels.is_empty()
+            || !settings.input_channels.is_empty()
+            || !settings.bus_outputs.is_empty()
     }),
     link("audio.sample_rate", AUDIO, "Sample rate", |_, s, _| {
         s.status.devices.settings.sample_rate.is_some()
@@ -325,6 +327,12 @@ pub(super) static SETTINGS: &[Setting] = &[
         (MIDI_PORTS, "MIDI Learn"),
         "MIDI Learn",
         |d, _, _| !d.midi_bindings.is_empty(),
+    ),
+    link(
+        "retrospective_midi",
+        (MIDI_PORTS, "Retrospective MIDI"),
+        "Retrospective MIDI",
+        informational,
     ),
     link("midi_ports", PORTS, "MIDI ports", informational),
     link(

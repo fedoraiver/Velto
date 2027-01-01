@@ -1,24 +1,34 @@
 //! Narrow source edits keep comments, CRLF, property order and untouched blocks byte-for-byte.
 pub(crate) mod ara;
+pub(crate) mod chain_presets;
 mod clips;
 mod curves;
 mod key_map;
 mod media;
+pub(crate) mod midi_chain;
+pub(crate) mod mix_snapshots;
+pub(crate) mod modulation;
 mod notes;
+pub(crate) mod parameter_macros;
 pub mod parameters;
 pub(crate) mod parts;
+pub(crate) mod retrospective;
 pub(crate) use key_map::set as key_map;
 pub(crate) mod plugin_devices;
 mod regions;
 mod routing;
+pub(crate) mod separation;
 mod time_map;
+pub(crate) mod track_groups;
+pub(crate) mod track_versions;
+pub(crate) mod vca;
 
 pub use clips::{clip, place_pattern};
 pub(crate) use curves::curve_block;
 pub use curves::curves;
 pub(crate) use curves::write_curves;
-pub(crate) use media::map_media;
 pub use media::media;
+pub(crate) use media::{batch_relink, map_media};
 pub use notes::note_batch;
 mod network;
 pub use network::edit_network;
@@ -161,17 +171,48 @@ fn find_clip<'a>(track: &'a Track, id: &str) -> Result<&'a Clip, String> {
         .ok_or_else(|| "Unknown clip.".into())
 }
 
+// Effective bypass hides the stored switch on a frozen track. Compare that
+// switch separately, respecting quoted class IDs and trailing comments.
+pub(crate) fn device_switches(source: &str) -> std::collections::BTreeMap<&str, &str> {
+    source
+        .lines()
+        .filter_map(|line| {
+            let mut words = code(line).split_whitespace();
+            (words.next()? == "plugin_device").then_some(())?;
+            Some((words.next()?, words.next_back()?))
+        })
+        .collect()
+}
+
 /// Only switch the placement keyword. Preserve explicit UIDs, pattern options,
 /// indentation, comments and each line's original terminator.
-pub(crate) fn freeze(project: &Project, source: &str, id: &str) -> Result<Edit, String> {
+pub(crate) fn freeze(
+    project: &Project,
+    source: &str,
+    id: &str,
+    media_id: &str,
+) -> Result<Edit, String> {
     let track = find_track(project, id)?;
     let mut text = Text::new(source, project);
-    for clip in track.clips.iter().filter(|c| c.media.is_none()) {
+    let mut rendered = 0;
+    for clip in &track.clips {
+        if clip.media.as_ref().is_some_and(|m| m.source == media_id) {
+            rendered += 1;
+            continue;
+        }
         let row = text.lines[clip.line];
+        let keyword = if clip.media.is_some() {
+            "media_clip"
+        } else {
+            "clip"
+        };
         text.patches.push((
             clip.line..clip.line + 1,
-            row.replacen("clip", "frozen_clip", 1),
+            row.replacen(keyword, &format!("frozen_{keyword}"), 1),
         ));
+    }
+    if rendered != 1 || track.clips.len() < 2 || !track.frozen_clips.is_empty() {
+        return Err("Expected the original track and one new freeze placement.".into());
     }
     Ok(text.finish(None))
 }
@@ -185,10 +226,8 @@ pub(crate) fn thaw(project: &Project, source: &str, id: &str) -> Result<Edit, St
     let mut text = Text::new(source, project);
     for clip in &track.frozen_clips {
         let row = text.lines[clip.line];
-        text.patches.push((
-            clip.line..clip.line + 1,
-            row.replacen("frozen_clip", "clip", 1),
-        ));
+        text.patches
+            .push((clip.line..clip.line + 1, row.replacen("frozen_", "", 1)));
     }
     // A frozen track has exactly one media placement. Keep its source and file.
     text.replace(track.clips[0].line, "");
@@ -220,17 +259,26 @@ pub(crate) fn restore_source(
 
 pub fn track(project: &Project, source: &str, edit: TrackEdit) -> Result<Edit, String> {
     use TrackAction::*;
+    let changed = edit.name.is_some()
+        || edit.color.is_some()
+        || edit.sound.is_some()
+        || edit.output.is_some()
+        || edit.position.is_some();
+    if edit.action == Group {
+        if changed || edit.track.is_some() {
+            return Err("Group edits only accept the group field.".into());
+        }
+        return track_groups::edit(project, source, edit.group.ok_or("Specify a group edit.")?);
+    }
+    if edit.group.is_some() {
+        return Err("The group field requires the group action.".into());
+    }
     let mut text = Text::new(source, project);
     let existing = match (edit.action == Add, edit.track.as_deref()) {
         (true, None) => None,
         (false, Some(id)) => Some(find_track(project, id)?),
         _ => return Err("Omit track for add. Other actions require a track ID.".into()),
     };
-    let changed = edit.name.is_some()
-        || edit.color.is_some()
-        || edit.sound.is_some()
-        || edit.output.is_some()
-        || edit.position.is_some();
     if edit.action == Delete {
         if changed {
             return Err("Delete only accepts a track ID.".into());
@@ -249,19 +297,17 @@ pub fn track(project: &Project, source: &str, edit: TrackEdit) -> Result<Edit, S
         }
         let line = track.line;
         let end = text.end(line);
-        // Preserve comments, including a trailing comment after a quoted name with slashes.
         let mut comments = String::new();
-        for (i, row) in text.lines[line..=end].iter().enumerate() {
-            let tail = if i == 0 {
-                &row[row.find('"').unwrap() + quoted(&track.name).len()..]
-            } else {
-                row
-            };
-            if let Some(start) = tail.find("//") {
-                comments.push_str(&tail[start..]);
+        for row in &text.lines[line..=end] {
+            let body = row.trim_start();
+            let tail = body[code(body).len()..].trim_start();
+            if tail.starts_with("//") {
+                comments.push_str(tail);
             }
         }
         text.patches.push((line..end + 1, comments));
+        track_groups::remove_member(&mut text, project, &track.id);
+        vca::remove_member(&mut text, project, &track.id);
         return Ok(text.finish(None));
     }
     if edit.action == Update && !changed {
@@ -317,15 +363,12 @@ pub fn track(project: &Project, source: &str, edit: TrackEdit) -> Result<Edit, S
         if edit.action == Duplicate {
             block = block
                 .split_inclusive('\n')
-                .map(|line| {
-                    if matches!(
-                        code(line).split_whitespace().next(),
-                        Some("clip" | "frozen_clip" | "media_clip")
-                    ) {
+                .map(|line| match code(line).split_whitespace().next() {
+                    Some("mix_uid") => replace_body(line, ""),
+                    Some("clip" | "frozen_clip" | "media_clip" | "frozen_media_clip") => {
                         replace_body(line, &clips::without_uid(code(line)))
-                    } else {
-                        line.to_owned()
                     }
+                    _ => line.to_owned(),
                 })
                 .collect();
             let start = block.len() - block.trim_start()["track".len()..].trim_start().len();
@@ -339,6 +382,11 @@ pub fn track(project: &Project, source: &str, edit: TrackEdit) -> Result<Edit, S
         let nl = text.newline;
         format!("track {id} {}{nl}end{nl}", quoted(&name))
     };
+    if edit.action == Update
+        && let Some(value) = &edit.color
+    {
+        track_groups::color(&mut text, project, existing.unwrap(), value);
+    }
     for (key, value) in [
         ("sound", edit.sound),
         ("color", edit.color),
@@ -370,11 +418,16 @@ pub fn track(project: &Project, source: &str, edit: TrackEdit) -> Result<Edit, S
     text.insert(at, block);
     let selected = (!moving).then(|| {
         (
-            id,
+            id.clone(),
             existing.and_then(|t| t.clips.first().map(|c| c.id.clone())),
         )
     });
-    Ok(text.finish(selected))
+    let mut result = text.finish(selected);
+    if edit.action == Duplicate {
+        result.source =
+            track_versions::duplicate_bindings(project, existing.unwrap(), &id, &result.source)?;
+    }
+    Ok(result)
 }
 
 // An empty range marks where a missing property would be inserted.
@@ -427,6 +480,25 @@ pub fn property(source: &mut String, track_line: Option<usize>, key: &str, value
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deleting_track_retains_only_unquoted_comments() {
+        let header = "velto 1 id song\ntitle \"Song\"\ntempo 120\nmeter 4/4\nbars 1\n";
+        let block = r#"track a "A//B"// header
+  track_version main active "Take \"A//B\""// version
+  key 60 name "C//D" comment "dry//wet"
+  // keep
+end// end
+"#;
+        let rest = "track b \"B//C\"\nend\nfinish";
+        let source = format!("{header}{block}{rest}").replace('\n', "\r\n");
+        let project = crate::format::parse(&source).unwrap();
+        let request = serde_json::json!({"revision":1,"action":"delete","track":"a"});
+        let result = track(&project, &source, serde_json::from_value(request).unwrap()).unwrap();
+        let expected = format!("{header}// header\n// version\n// keep\n// end\n{rest}");
+        assert_eq!(result.source, expected.replace('\n', "\r\n"));
+        crate::format::parse(&result.source).unwrap();
+    }
+
     #[test]
     fn adjacent_comments_preserved_at_values_and_block_boundaries() {
         let mut text = "tempo 110//test\ntrack a \"A\"\nend//A\ntrack b \"B\"\n  mute false\nend\n"

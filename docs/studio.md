@@ -187,6 +187,24 @@ Right-click the piano roll and open **Piano roll scale**, or go to **Settings �
 
 **Clip edits and pattern edits have different scopes.** `Ripple` repeats a two-bar pattern twice. Editing a note through the piano roll or step editor targets the displayed occurrence. The engine gives the clip its own pattern when needed, so another placement such as `Coda` keeps its notes. To change all references together, edit the shared pattern in **Source** before detaching it.
 
+## Find clips in Session View
+
+Open **View → Session View**. Each track shows its active clips in their existing order. Click a track header or a clip to select it in Arrangement. A cell identifies a particular placement, even when several clips share one pattern. Empty cells do nothing. Selecting a cell never launches playback or creates a copy.
+
+Dock the matrix directly beside Arrangement with both top and bottom edges aligned. By default each track occupies one row. The rows follow Arrangement as you scroll vertically, resize tracks, reorder them or expand automation lanes. Stack the panels with matching left and right edges to see one track per column. Other layouts, including floating windows, also start in columns.
+
+Open **Direction** to set each of the three defaults independently. **Fix rows** or **Fix columns** keeps one orientation across layouts. **Automatic** resumes the saved choices. Choose **Apply** to save them on this desktop or **Cancel** to leave them unchanged. During a docking preview the matrix keeps its previous orientation.
+
+## Edit and exchange a score
+
+Open **View → Score** and choose a MIDI clip under **Score part**. Select a bar and a clef. Drag a note vertically to change its pitch on release, or select it to set its MIDI pitch, length and velocity. To add a note, choose **Insert note**, set its value and velocity, then click a line or space. The note must fit inside the clip. Each edit affects the displayed occurrence, just as in Piano roll. Undo restores the previous edit.
+
+- **Import MusicXML** accepts a local, uncompressed UTF-8 `score-partwise` file with a `.musicxml` or `.xml` extension, up to 4 MiB. Save or discard any Source draft first. Choose **Preview import** and check the parts, notes, bars, pitch range and meters. **Replace arrangement** replaces the whole arrangement in one undo step. A changed file or project requires a fresh preview. If runtime history cannot keep the old arrangement, Velto refuses the replacement. Check both the step and byte limits.
+- **Export MusicXML** writes all active MIDI parts to a new file. Exchange preserves concert pitches, lengths, velocities, meter changes and the initial tempo. Expand repeats and octave shifts before importing. Media, mix settings, later tempo changes and detailed engraving are outside this exchange.
+- **Print preview** shows one bar of a part. Choose one MIDI track or all parts. **Save print file** writes every bar of the chosen parts to a new local HTML file with vector notation. **Open print file** opens the saved file. Choose **Print / Save as PDF** there or cancel in the system dialog. Saving the file sends nothing to a printer.
+
+Relative paths start in the project folder. Both exports leave existing files untouched. In a managed session, file operations require a verified desktop with project-wide file access. Replacement also requires edit and structure permissions. You can bind `velto.session_view` and `velto.score` to show the panels. Neither action opens a file.
+
 ## Arrange, sequence and mix
 
 | Panel | Controls |
@@ -275,9 +293,9 @@ Start the engine with `--media-dir` or the Windows launcher with `-MediaDir` fol
 
 In Arrangement, zoom or scroll to inspect the [source waveform](guide.md) under the clip name. It follows cuts and timing edits. Fade lines and envelope points sit over the original peaks. **Not loaded** means the source still needs **Prepare**. In **Settings → Appearance → Canvas**, set **Waveform color** (`canvas.waveform_color`) or leave it unchecked to follow the panel accent. A fixed logarithmic display scale makes quiet peaks visible without changing gain. Scrolling past a loud transient leaves the height of a given peak unchanged.
 
-For a [built-in instrument track](guide.md), choose **Freeze track** in Inspector. In a direct session Velto saves all pending package edits and the generated WAV together. In a managed session, commit your draft separately. The package includes the WAV even in symbolic link mode. Velto prepares the active freeze automatically on completion and reopening. **Thaw track** restores the original placements. Save the package after thawing, undo or redo. The clip and export queue use the track name followed by **(Frozen)**. Duplicate names get short numbers. Track exports suggest editable filenames. Renaming the track leaves the protected package member intact.
+For an [eligible track](hosted-freeze.md), choose **Freeze track** in Inspector. In a direct session Velto saves all pending package edits and the generated WAV together. In a managed session, commit your draft separately. The package includes the WAV even in symbolic link mode. Velto prepares the active freeze automatically on completion and reopening. **Thaw track** restores the original placements. Save the package after thawing, undo or redo. The clip and export queue use the track name followed by **(Frozen)**. Duplicate names get short numbers. Track exports suggest editable filenames. Renaming the track leaves the protected package member intact.
 
-Select one placement to see any **Missing processing** warning. Inspector lists the capabilities the engine lacks for that clip, even when its source is prepared. Preview skips that clip and export is blocked. Pitch shifting, pitch-preserving time stretch and Warp each require explicit support. A plugin insert alone does not establish Warp support. You can keep editing the parameters and timing map.
+Select a prepared media clip to edit [pitch, stretch and Warp](media-stretch.md) independently. Check source availability and preparation before previewing or exporting. An ARA binding still limits time mapping and automation while bypassed. When enabled it requires a matching approved endpoint.
 
 When the clip parameter list includes **Pitch**, **Stretch ratio** or **Warp anchors**, Inspector offers those edits too. Pitch accepts −48 to +48 semitones. Stretch sets output length divided by source length, from 1/16 to 16 for each segment. Arrangement shows the output length. For an anchor, enter the local and source times in seconds. Both increase from the playback start even in reverse. You can instead enter a **Project beat** or an **Absolute source frame** at the declared source rate. Select an anchor inside the clip by ID to move or delete it. Extending the clip can reveal anchors hidden by a trim.
 
@@ -345,7 +363,7 @@ Check **Messages** for confirmation. If a save fails, review the error before re
 - Choose **File → Save as template** to save a snapshot. Choose **File → New from template**, select a name, enter an unused `.veltopack` path and click **Create project**. Template and backup snapshots omit media bytes. For projects with active or retained media, use **Save a copy…**.
 - After a crash, choose **File → Recover backup** to [save a recovered copy](guide.md) under a new name. The current project stays open. Change the interval and number of copies in **Settings → Backups and History → Automatic backups**, then click **Apply backup settings**.
 - In **Import MIDI**, choose **Add controls only** to add curves at the playhead on the selected track. **Replace arrangement** imports notes, controls and timing together. Either edit takes one undo. **Export MIDI** writes all three.
-- **Export audio** opens the [export queue](guide.md). Choose the full mix or select tracks and buses. Set the [format and bit depth](export-formats.md), sample rate, folder, names, beat range and signal path, then click **Add to queue**. Reopen this window to check paths and progress, cancel a job or retry a failure under a new name.
+- **Export audio** opens the [export queue](guide.md). Choose the full mix or select tracks and buses. Choose an [export format](export-formats.md) and, for WAV, AIFF or FLAC, the bit depth. Set the sample rate, folder, names, beat range and signal path, then click **Add to queue**. Reopen this window to check paths and progress, cancel a job or retry a failure under a new name.
 - Open **Settings → Appearance** to customize the theme.
 - **Settings → Workspace and Toolbar** lets you add, remove and reorder actions. **Input → Mouse** controls zoom direction, right-click erase, mouse actions, Shift snap bypass and drag sensitivity.
 - Desktop preferences save outside the project and its undo history. **Settings → General** switches the interface language. Engine diagnostics, command names and operation descriptions stay in English.

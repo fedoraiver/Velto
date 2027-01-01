@@ -1,0 +1,11 @@
+{
+  "The MIDI processor rows changed. Refresh the project.": "MIDI 处理器行已更改。请刷新工程。",
+  "Set MIDI chain": "设置 MIDI 处理链",
+  "MIDI chain": "MIDI 处理链",
+  "Add MIDI processor": "添加 MIDI 处理",
+  "Scale CC": "控制器缩放",
+  "Scale modulation, volume or expression for the built-in instrument.": "调整内置乐器的调制、音量或表情控制值。",
+  "Before the instrument, from top to bottom.": "送入乐器前，按从上到下的顺序处理。",
+  "Changing the active chain releases held notes on this track. Recordings and MIDI output ports keep the original input.": "更改生效的处理链会释放此轨的持音。录制和 MIDI 输出端口保留原始输入。",
+  "Example · input → instrument": "示例 · 输入 → 送入乐器"
+}

@@ -1,19 +1,26 @@
 //! Private desktop/worker mailbox. One full BGRA image, no frame backlog.
 //! The capture thread and the desktop never wait for one another.
 use std::{
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::NonNull,
     sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering::*},
 };
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::Mapping as OwnedHandle;
+#[cfg(windows)]
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+#[cfg(windows)]
 use windows_sys::Win32::{Foundation::*, Security::Cryptography::*, System::Memory::*};
 
+pub mod shared;
 mod transfer;
 pub use transfer::Update;
 
 const LIMIT: usize = 256 * 1024 * 1024;
 static RESERVED: AtomicUsize = AtomicUsize::new(0);
 pub const CAPACITY: usize = 128;
-const MAGIC: u32 = 0x5654_5802;
+const MAGIC: u32 = 0x5654_5803;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Input {
@@ -39,6 +46,8 @@ impl Input {
     pub const SHIFT: u8 = 1;
     pub const CTRL: u8 = 2;
     pub const ALT: u8 = 4;
+    #[cfg(target_os = "macos")]
+    pub const COMMAND: u8 = 8;
 
     fn encode(self) -> u64 {
         u64::from(self.kind)
@@ -76,10 +85,11 @@ struct Header {
     base: AtomicU64,
     damage: [AtomicU16; 4],
     input: [AtomicU64; CAPACITY],
+    shared: shared::Control,
 }
 
-// The revision and damage bounds fit in the original control cache line.
-const _: () = assert!(size_of::<Header>() == 64 + CAPACITY * 8);
+// Keep the CPU controls and input ring at their original offsets.
+const _: () = assert!(size_of::<Header>() == 128 + CAPACITY * 8);
 
 struct Reservation<'a> {
     reserved: &'a AtomicUsize,
@@ -144,7 +154,10 @@ impl Drop for FrameLock<'_> {
 impl Mailbox {
     pub fn create(size: [u32; 2]) -> Option<([u8; 16], Self)> {
         let mut nonce = [0u8; 16];
+        #[cfg(target_os = "macos")]
+        macos::random(&mut nonce)?;
         // SAFETY: use the system RNG with a writable fixed buffer.
+        #[cfg(windows)]
         if unsafe {
             BCryptGenRandom(
                 std::ptr::null_mut(),
@@ -172,46 +185,52 @@ impl Mailbox {
             return None;
         }
         let len = size_of::<Header>() + bytes;
-        let name: Vec<_> = format!(
-            "Local\\VeltoFrame_{pid}_{:032x}\0",
-            u128::from_le_bytes(nonce)
-        )
-        .encode_utf16()
-        .collect();
-        // SAFETY: the name is terminated. Each successful call returns one
-        // owned handle, including the rejected name-collision case.
-        let section = Section::open(desktop.then_some(&RESERVED), bytes, || unsafe {
-            let raw = if desktop {
-                let handle = CreateFileMappingW(
-                    INVALID_HANDLE_VALUE,
-                    std::ptr::null(),
-                    PAGE_READWRITE,
-                    0,
-                    len as u32,
-                    name.as_ptr(),
-                );
-                if !handle.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
-                    CloseHandle(handle);
+        #[cfg(target_os = "macos")]
+        let section = Section::open(desktop.then_some(&RESERVED), bytes, || {
+            macos::Mapping::open(nonce, len, desktop)
+        })?;
+        #[cfg(target_os = "macos")]
+        let ptr = section.handle.ptr;
+        #[cfg(windows)]
+        let (section, ptr) = {
+            let name: Vec<_> = format!(
+                "Local\\VeltoFrame_{pid}_{:032x}\0",
+                u128::from_le_bytes(nonce)
+            )
+            .encode_utf16()
+            .collect();
+            // SAFETY: the name is terminated. Each successful call returns one
+            // owned handle, including the rejected name-collision case.
+            let section = Section::open(desktop.then_some(&RESERVED), bytes, || unsafe {
+                let raw = if desktop {
+                    let handle = CreateFileMappingW(
+                        INVALID_HANDLE_VALUE,
+                        std::ptr::null(),
+                        PAGE_READWRITE,
+                        0,
+                        len as u32,
+                        name.as_ptr(),
+                    );
+                    if !handle.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
+                        CloseHandle(handle);
+                        return None;
+                    }
+                    handle
+                } else {
+                    OpenFileMappingW(FILE_MAP_WRITE, 0, name.as_ptr())
+                };
+                if raw.is_null() {
                     return None;
                 }
-                handle
-            } else {
-                OpenFileMappingW(FILE_MAP_WRITE, 0, name.as_ptr())
-            };
-            if raw.is_null() {
-                return None;
-            }
-            Some(OwnedHandle::from_raw_handle(raw))
-        })?;
-        // SAFETY: the view has a checked length, aligned header and one
-        // fixed-size byte range. Only local dimensions determine its length.
-        let view =
-            unsafe { MapViewOfFile(section.handle.as_raw_handle(), FILE_MAP_WRITE, 0, 0, len) };
-        let result = Self {
-            ptr: NonNull::new(view.Value.cast::<Header>())?,
-            section,
-            size,
+                Some(OwnedHandle::from_raw_handle(raw))
+            })?;
+            // SAFETY: the view has a checked length, aligned header and one
+            // fixed-size byte range. Only local dimensions determine its length.
+            let view =
+                unsafe { MapViewOfFile(section.handle.as_raw_handle(), FILE_MAP_WRITE, 0, 0, len) };
+            (section, NonNull::new(view.Value.cast::<Header>())?)
         };
+        let result = Self { ptr, section, size };
         let h = result.header();
         if desktop {
             h.desktop.store(pid, Relaxed);
@@ -228,6 +247,10 @@ impl Mailbox {
                 .is_err()
         {
             return None;
+        }
+        #[cfg(target_os = "macos")]
+        if !desktop {
+            result.section.handle.unlink()?;
         }
         Some(result)
     }
@@ -314,6 +337,7 @@ impl Drop for Mailbox {
             self.header().closed.store(1, Release);
         }
         // SAFETY: no outstanding accesses through this local view remain.
+        #[cfg(windows)]
         unsafe {
             UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
                 Value: self.ptr.as_ptr().cast(),

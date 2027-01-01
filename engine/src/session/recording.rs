@@ -92,6 +92,7 @@ impl Recordings {
 
 impl Session {
     pub(super) fn recording_transition(&mut self, stop: bool) {
+        self.retrospective.transition(&self.state);
         let Some(project) = &self.doc.project else {
             return;
         };
@@ -185,11 +186,45 @@ impl Session {
                 {
                     return Err(conflict());
                 }
-                if let Some(port) = &take.port {
-                    let id = port.id.clone();
-                    self.merge_midi_inputs(Instant::now(), Some((&id, port.stream)));
+                let stream = take.port.as_ref().map(|p| (p.id.clone(), p.stream));
+                let epoch = self
+                    .midi_edit_epoch()
+                    .ok_or_else(|| ("denied", "MIDI recording permission changed.".to_owned()))?;
+                if let Some((id, number)) = &stream {
+                    self.merge_midi_inputs(Instant::now(), Some((id, *number)));
                 }
-                let take = self.recordings.active.remove(&connection).unwrap();
+                // Draining can invalidate or remove a take. Do not consume
+                // a replacement, or commit against a changed grant or source.
+                let take = self
+                    .recordings
+                    .active
+                    .get(&connection)
+                    .filter(|t| Some(t.id) == take_id)
+                    .ok_or_else(conflict)?;
+                self.recording_base(&take.project_id, take.revision)?;
+                if self.midi_edit_epoch() != Some(epoch) {
+                    return Err(("denied", "MIDI recording permission changed.".into()));
+                }
+                let valid_stream = if let Some((id, number)) = &stream {
+                    self.ports.approved(id, self.trusted_device_request)?;
+                    self.ports
+                        .input_stream(id, self.trusted_device_request)
+                        .is_ok_and(|(current, _)| current == *number)
+                        && take
+                            .port
+                            .as_ref()
+                            .is_some_and(|p| p.id == *id && p.stream == *number)
+                } else {
+                    take.port.is_none()
+                };
+                let mut take = self
+                    .recordings
+                    .active
+                    .remove(&connection)
+                    .ok_or_else(conflict)?;
+                if !valid_stream {
+                    take.lost_stream();
+                }
                 self.commit_take(take, time_us, now)
             }
             Start | Commit => {

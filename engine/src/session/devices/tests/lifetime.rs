@@ -81,6 +81,82 @@ fn stream_loss_preserves_selection_and_recovery_until_the_next_take() {
 }
 
 #[test]
+fn stream_loss_keeps_the_written_marker_until_and_after_an_explicit_retry() {
+    for loss in ["input", "output", "duplex"] {
+        let (dir, mut s, opens) = fixture();
+        configure(&mut s);
+        s.allow_audio_input(true);
+        s.allow_audio_recording(true);
+        let revision = s.doc.revision;
+        let settings = s.state.devices.settings.clone();
+        assert_eq!(call(&mut s, arm(false), "cli")["ok"], true);
+        s.connection = Some(7);
+        let previous = s.begin_marker_take();
+        s.connection = None;
+        let path = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .contains(&previous)
+            })
+            .unwrap();
+        let marker = fs::read(&path).unwrap();
+        assert!(!marker.is_empty());
+        if loss != "output" {
+            s.capture.as_ref().unwrap().simulate_disconnect();
+        }
+        if loss != "input" {
+            let output = Direction::Output
+                .select(&s.provider.list().unwrap(), &settings)
+                .unwrap();
+            let audio = Audio::simulated_output(output);
+            audio.simulate_disconnect();
+            s.audio = Some(audio);
+        }
+        s.poll_devices();
+        let notice = s.state.devices.recording_error.clone().unwrap();
+        assert!(
+            notice.contains("Recover 480 frames") && notice.contains(&previous),
+            "{notice}"
+        );
+        assert!(s.capture.is_none() && s.input_owner.is_none() && s.take.is_none());
+        assert_eq!(s.state.devices.input_error.is_some(), loss != "output");
+        assert_eq!(s.state.audio_error.is_some(), loss != "input");
+        s.poll_devices();
+        assert_eq!(opens.load(Relaxed), 1);
+
+        // The provider reports the same display name under a different ID.
+        s.provider = Box::new(Fake {
+            opens: opens.clone(),
+            fault: Fault::ChangedInput,
+        });
+        assert_eq!(call(&mut s, arm(false), "cli")["code"], "audio");
+        assert!(s.capture.is_none() && s.input_owner.is_none());
+        assert_eq!(s.state.devices.settings, settings);
+        assert_eq!(s.state.devices.recording_error.as_ref(), Some(&notice));
+        s.provider = Box::new(Fake {
+            opens: opens.clone(),
+            ..Default::default()
+        });
+        assert_eq!(call(&mut s, arm(false), "cli")["ok"], true);
+        assert_eq!(opens.load(Relaxed), 3);
+        assert!(s.take.is_none() && !s.state.devices.monitoring);
+        assert_eq!(s.state.devices.recording_error.as_ref(), Some(&notice));
+        s.connection = Some(7);
+        let next = s.begin_marker_take();
+        assert_ne!(next, previous);
+        assert!(s.state.devices.recording_error.is_none());
+        s.disarm();
+        assert_eq!(fs::read(path).unwrap(), marker);
+        assert_eq!(s.doc.revision, revision);
+        assert!(s.undo.is_empty() && s.redo.is_empty());
+    }
+}
+
+#[test]
 fn private_retry_rejects_a_changed_input_before_monitoring() {
     let (_dir, mut s, opens) = fixture();
     configure(&mut s);

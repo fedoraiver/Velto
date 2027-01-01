@@ -651,7 +651,22 @@ impl Editor {
             } else {
                 false
             };
-            let navigating = self.viewport.navigate(ui, doc, body, selection, t, editing);
+            // The last painted lane includes its own scroll and divider offset.
+            // Its unclipped extent also covers blank space beyond Fit.
+            let plot = ui
+                .input(|i| i.pointer.hover_pos())
+                .and_then(|pos| {
+                    self.lanes.iter().find_map(|id| {
+                        let key = graphs.with(id);
+                        ui.ctx().read_response(key)?;
+                        ui.data(|d| d.get_temp::<Rect>(key.with("plot-area")))
+                            .filter(|area| area.contains(pos))
+                    })
+                })
+                .unwrap_or(body);
+            let navigating = self
+                .viewport
+                .navigate(ui, doc, body, plot, selection, t, editing);
             (
                 self.viewport.ruler(body),
                 Some(self.viewport.values),
@@ -715,7 +730,14 @@ impl Editor {
                     let Some(bounds) = rows.row(ui, id, settings, t, zh) else {
                         continue;
                     };
-                    let plot = ruler.plot(bounds.top() + 13., bounds.bottom() - 6., values);
+                    let top = bounds.top() + 13.;
+                    let bottom = bounds.bottom() - 6.;
+                    if !embedded {
+                        let area =
+                            Rect::from_x_y_ranges(header_end..=available.right(), top..=bottom);
+                        ui.data_mut(|d| d.insert_temp(graphs.with(id).with("plot-area"), area));
+                    }
+                    let plot = ruler.plot(top, bottom, values);
                     let Some(lane) = submitted.lane(c, id) else {
                         continue;
                     };
@@ -729,14 +751,19 @@ impl Editor {
                     if !navigating && header.clicked() {
                         self.focus_lane(&lane.i.id);
                     }
-                    header.on_hover_text(format!(
+                    let mut details = format!(
                         "{} → {}\n{} … {} {}",
                         lane.s.id,
                         lane.i.target,
                         lane.i.transform.from,
                         lane.i.transform.to,
                         lane.domain.unit
-                    ));
+                    );
+                    if let Some(note) = &lane.i.note_id {
+                        details.push('\n');
+                        details.push_str(note);
+                    }
+                    header.on_hover_text(details);
                     let lane = if !navigating
                         && let Some(request) =
                             self.interact(&response, plot, lane, doc, settings, snap)
@@ -779,7 +806,11 @@ impl Editor {
                     label_p.text(
                         label.left_center() + vec2(t.padding, gap),
                         Align2::LEFT_CENTER,
-                        format!("{} · {}", lane.i.id, lane.domain.unit),
+                        format!(
+                            "{} · {}",
+                            lane.i.note_id.as_ref().unwrap_or(&lane.i.id),
+                            lane.domain.unit
+                        ),
                         font,
                         t.muted,
                     );

@@ -32,12 +32,13 @@ async function socketFixture(t, options) {
   return { client, socket: sockets[0] };
 }
 
+const macOS = process.platform === "darwin";
 const endpoint = {
-  session_id: "s1", project: "D:\\Projects\\One.veltopack", port: 51500, pid: 42,
+  session_id: "s1", project: macOS ? "/Projects/One.veltopack" : "D:\\Projects\\One.veltopack", port: 51500, pid: 42,
   build: { id: "build", commit: "commit", built_at: "time" }, desktop: false,
 };
-const second = { ...endpoint, session_id: "s2", project: "D:\\Projects\\Two.veltopack", port: 51501, pid: 43 };
-const managerPath = "D:\\Velto Tools\\velto-manager.exe";
+const second = { ...endpoint, session_id: "s2", project: macOS ? "/Projects/Two.veltopack" : "D:\\Projects\\Two.veltopack", port: 51501, pid: 43 };
+const managerPath = macOS ? "/Velto Tools/velto-manager" : "D:\\Velto Tools\\velto-manager.exe";
 
 function mockManager(t) {
   const calls = [];
@@ -46,6 +47,7 @@ function mockManager(t) {
     assert.equal(file, managerPath);
     assert.deepEqual(args, ["--request"]);
     assert.equal(options.windowsHide, true);
+    assert.equal(options.timeout, macOS ? 105000 : 30000);
     assert.ok(!options.shell);
     assert.ok(!Object.keys(options.env).some(key => key.toUpperCase() === "VELTO_MANAGER_TOKEN"));
     const stdin = new EventEmitter();
@@ -62,9 +64,9 @@ function mockManager(t) {
 
 test("manager sends only lifecycle messages to stdin and preserves failure codes", async t => {
   const { manager, calls, replies } = mockManager(t);
-  const settings = "D:\\Velto Tools\\shared.json";
+  const settings = macOS ? "/Velto Tools/shared.json" : "D:\\Velto Tools\\shared.json";
   const first = { project: endpoint.project, desktop: false, settings, create: true };
-  const next = { project: second.project, desktop: false, settings, media_dirs: ["D:\\Media"] };
+  const next = { project: second.project, desktop: false, settings, media_dirs: [macOS ? "/Takes " : "D:\\Media"] };
   const previous = process.env.VELTO_MANAGER_TOKEN;
   process.env.VELTO_MANAGER_TOKEN = "test-only";
   t.after(() => {
@@ -91,8 +93,11 @@ test("manager sends only lifecycle messages to stdin and preserves failure codes
 test("manager rejects invalid paths, ambiguous sessions and malformed responses", async t => {
   const { manager, calls, replies } = mockManager(t);
   assert.throws(() => createManager({ managerPath: "velto-manager.exe" }), TypeError);
+  for (const other of ["/tmp/velto-manager.exe", macOS ? "D:\\velto-manager.exe" : "/tmp/velto-manager"]) {
+    assert.throws(() => createManager({ managerPath: other }), TypeError);
+  }
   for (const fields of [{ project: "relative" }, { settings: "relative" }, { desktop: 1 },
-    { create: "true" }, { media_dirs: ["D:\\Media", "relative"] }]) {
+    { create: "true" }, { media_dirs: [macOS ? "/Takes " : "D:\\Media", "relative"] }]) {
     await assert.rejects(manager.openSession({ project: endpoint.project, desktop: false, ...fields }), TypeError);
   }
   await assert.rejects(manager.closeSession(" "), TypeError);
@@ -169,7 +174,7 @@ test("only absolute packages can be opened, created, discovered or bound", async
 test("package creation never falls back to opening an existing project", async t => {
   const { manager, calls, replies } = mockManager(t);
   for (const desktop of [false, true]) {
-    const options = { project: "D:\\Projects\\New.VELTOPACK", desktop, create: true };
+    const options = { project: macOS ? "/Projects/New.VELTOPACK" : "D:\\Projects\\New.VELTOPACK", desktop, create: true };
     const created = { ...endpoint, project: options.project, desktop, reused: false };
     replies.push(JSON.stringify({ ok: true, result: created }),
       JSON.stringify({ ok: true, result: { ...created, reused: true } }),

@@ -4,10 +4,10 @@ use super::{Studio, Value, open_request, tr, widgets};
 use std::path::Path;
 use velto_protocol::{identifier, manager};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) use super::window::activate;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(super) fn activate(_: u32, _: &str) -> bool {
     false
 }
@@ -39,7 +39,7 @@ fn same_package(selected: &str, actual: &str) -> bool {
 impl Studio {
     // A newly launched GUI can paint a waiting screen before the first sync.
     // Only a usable snapshot can identify an editor for the saved project.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     pub(super) fn ready_project_id(&self) -> Option<&str> {
         let doc = self.doc.as_ref()?;
         let project = doc.project.as_ref()?;

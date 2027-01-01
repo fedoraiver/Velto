@@ -1,12 +1,18 @@
 /hosting-vst2-vst3-and-clap-in-velto:
-  en: 4b02b9a29b8dcfbd
-  zh: 31288915354bea1f
+  en: ec44ace631f9580e
+  zh: e6d66970b5a87c0d
 /hosting-vst2-vst3-and-clap-in-velto/start-and-stop-a-native-chain:
-  en: e7a4556200e67a5c
-  zh: 5bf35d5667e348bf
+  en: 883f208c4dc1aef4
+  zh: 6886631b363ee4b8
+/hosting-vst2-vst3-and-clap-in-velto/start-and-stop-a-native-chain/local-approval-and-file-identity:
+  en: 7e3fb8fa53268e51
+  zh: c7d68f393e04a86c
+/hosting-vst2-vst3-and-clap-in-velto/start-and-stop-a-native-chain/worker-startup:
+  en: 09a18a552827185c
+  zh: bd4e8516dbfe629b
 /hosting-vst2-vst3-and-clap-in-velto/place-an-open-editor-on-the-desktop:
-  en: 2d9ae2c6799ec2fa
-  zh: 6bba3e3e0629e827
+  en: 13c7f52b1790ac4e
+  zh: 61fab4c61aef7544
 /hosting-vst2-vst3-and-clap-in-velto/check-an-instrument-s-signal:
   en: 32ea7690a1ba7f92
   zh: 72588f09ced4bdc5
@@ -23,8 +29,8 @@
   en: cde252c8aab30e97
   zh: 3675bb3f30402952
 /hosting-vst2-vst3-and-clap-in-velto/use-a-clap-device:
-  en: 0be7c91a41c5964d
-  zh: c8f961510e63e764
+  en: c9d660d1a6d3c869
+  zh: 47524cfc42ff2ccb
 /hosting-vst2-vst3-and-clap-in-velto/route-auxiliary-buses-and-recover-a-failed-group:
   en: f4f31bfed79b5691
   zh: 1a59f64b04d6f2fb
@@ -35,8 +41,8 @@
   en: e9722b82a2dbe6bd
   zh: 29d06bf12afee24e
 /hosting-vst2-vst3-and-clap-in-velto/build-the-optional-bridge:
-  en: dd6d00d2f48e2c1e
-  zh: 19c7f94433e4f487
+  en: 21e59564173927f4
+  zh: ac32aa6ea30b8526
 /hosting-vst2-vst3-and-clap-in-velto/why-block-boundaries-decide-the-choice:
   en: 1658f920b0ac4b0d
   zh: 07f72e52c480d745
@@ -58,3 +64,6 @@
 /hosting-vst2-vst3-and-clap-in-velto/reproduce-the-control-check:
   en: ad98584334a0b41a
   zh: 9925df8d5b245f03
+/hosting-vst2-vst3-and-clap-in-velto/scope-of-the-windows-checks:
+  en: 5978b9fa3b65f06f
+  zh: 9a1348a5767eea80

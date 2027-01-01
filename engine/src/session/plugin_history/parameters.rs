@@ -15,6 +15,8 @@ mod fixture;
 #[path = "parameters/hosted.rs"]
 mod hosted;
 pub(super) use hosted::HostGrant;
+#[path = "../parameter_macros.rs"]
+pub(in crate::session) mod parameter_macros;
 #[path = "parameters/registry.rs"]
 mod registry;
 #[path = "parameters/runtime.rs"]
@@ -55,6 +57,10 @@ pub(crate) struct Binding {
 /// describes a single instance. It cannot be constructed by a wire request.
 pub(crate) trait Access {
     fn binding(&self) -> Result<Binding, String>;
+    /// Mapping data is part of a persistent macro binding, not a public endpoint.
+    fn macro_cc_table(&self, _field: &Definition) -> Option<&[u8]> {
+        None
+    }
     fn write_source(&self, field: &Definition) -> Value {
         json!({"provider":field.provider,"source":field.source})
     }
@@ -187,6 +193,7 @@ impl Binding {
             row["editor_generation"] = json!(self.editor_generation);
         }
         row["edit"] = self.edit_descriptor(instance, field);
+        row["macro_binding_id"] = self.macro_binding_id(instance, field, access);
         if field.writable {
             row["write_source"] = access.map_or_else(
                 || json!({"provider":field.provider,"source":field.source}),

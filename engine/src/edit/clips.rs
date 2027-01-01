@@ -25,7 +25,7 @@ fn media_duration(
     Ok(seconds)
 }
 
-fn clip_id(project: &Project, track: &Track) -> String {
+pub(super) fn clip_id(project: &Project, track: &Track) -> String {
     let origins = project
         .tracks
         .iter()
@@ -36,7 +36,7 @@ fn clip_id(project: &Project, track: &Track) -> String {
         });
     new_id(
         "clip",
-        track.clips.iter().map(|c| c.id.as_str()).chain(origins),
+        track.all_clips().map(|c| c.id.as_str()).chain(origins),
     )
 }
 
@@ -49,7 +49,10 @@ pub(super) fn without_uid(row: &str) -> String {
         row.into()
     };
     // Whole-track duplication copies validated rows directly, outside clip().
-    if parts.first() == Some(&"media_clip") {
+    if matches!(
+        parts.first().copied(),
+        Some("media_clip" | "frozen_media_clip")
+    ) {
         super::ara::fork_row(&mut copy);
     }
     copy
@@ -354,7 +357,7 @@ pub fn clip(
     let duplicate = edit.action == Duplicate;
     let target = find_track(project, edit.target_track.as_deref().unwrap_or(&track.id))?;
     let moved = target.id != track.id;
-    let id = if duplicate || (moved && target.clips.iter().any(|c| c.id == clip.id)) {
+    let id = if duplicate || (moved && target.all_clips().any(|c| c.id == clip.id)) {
         clip_id(project, target)
     } else {
         clip.id.clone()

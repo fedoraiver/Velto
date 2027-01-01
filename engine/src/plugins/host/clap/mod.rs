@@ -3,9 +3,12 @@
 mod abi;
 mod buffers;
 mod gui;
+#[cfg(windows)]
 pub(super) use gui::pump_messages;
 mod ports;
 mod process;
+#[cfg(windows)]
+mod reuse;
 mod state;
 
 use super::{Buses, Info, Param, shared::FRAMES};
@@ -22,6 +25,8 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+#[cfg(windows)]
+use {reuse::Editor, std::time::Instant};
 
 #[derive(Default)]
 struct Requests {
@@ -53,8 +58,9 @@ unsafe extern "C" fn extension(_: *const Host, id: *const c_char) -> *const c_vo
     // SAFETY: CLAP supplies a terminated extension ID.
     let id = unsafe { CStr::from_ptr(id) };
     if id == c"clap.gui" {
-        gui::host()
-    } else if id == c"clap.note-ports" {
+        return gui::host();
+    }
+    if id == c"clap.note-ports" {
         (&raw const NOTE_PORTS).cast()
     } else {
         null()
@@ -91,6 +97,9 @@ pub(super) struct Instance {
     _host: Box<Host>,
     requests: Box<Requests>,
     gui: Option<gui::Api>,
+    #[cfg(windows)]
+    frame: Editor<gui::Frame>,
+    #[cfg(target_os = "macos")]
     frame: Option<gui::Frame>,
     active: bool,
     stage: usize,
@@ -104,7 +113,7 @@ pub(super) struct Instance {
 
 impl Drop for Instance {
     fn drop(&mut self) {
-        self.frame.take();
+        self.frame = Default::default();
         // SAFETY: main thread, after joining the only processor thread.
         unsafe {
             let plugin = &*self.handle;
@@ -160,7 +169,7 @@ impl Instance {
                 _host: host,
                 requests,
                 gui: None,
-                frame: None,
+                frame: Default::default(),
                 active: false,
                 stage,
                 audio_inputs: 0,
@@ -183,9 +192,13 @@ impl Instance {
             {
                 return Err("Invalid CLAP instance or mismatched descriptor".into());
             }
+            let init = velto_protocol::editor_timeline::span(
+                velto_protocol::editor_timeline::Stage::VendorInit,
+            );
             if !(plugin.init.ok_or("Missing CLAP init")?)(handle) {
                 return Err("CLAP plugin initialization failed".into());
             }
+            init.finish(true);
             if let Some(render) = instance.extension::<Render>(c"clap.render") {
                 if (offline && (render.realtime_only)(handle))
                     || !(render.set)(handle, i32::from(offline))
@@ -196,7 +209,11 @@ impl Instance {
                 return Err("Offline CLAP processing requires explicit clap.render support".into());
             }
             if let Some(snapshot) = state {
+                let restore = velto_protocol::editor_timeline::span(
+                    velto_protocol::editor_timeline::Stage::PresetRestore,
+                );
                 instance.restore(snapshot)?;
+                restore.finish(true);
             }
             instance.check_ports(buses)?;
             if !offline {
@@ -340,11 +357,14 @@ impl Instance {
         self.ranges = ranges;
         Ok(())
     }
+}
 
-    pub(super) fn editor_window(&self) -> windows_sys::Win32::Foundation::HWND {
+#[cfg(windows)]
+impl Instance {
+    pub(super) fn editor_window(&self) -> *mut std::ffi::c_void {
         self.frame
             .as_ref()
-            .map_or(std::ptr::null_mut(), |frame| frame.hwnd)
+            .map_or(std::ptr::null_mut(), gui::Frame::window)
     }
 
     pub(super) fn scale_editor(
@@ -363,24 +383,54 @@ impl Instance {
             .as_mut()
             .is_some_and(|frame| frame.fit(width, height))
     }
+}
+
+impl Instance {
+    #[cfg(target_os = "macos")]
+    pub(super) fn window(&self) -> Option<&super::cocoa::Window> {
+        Some(&self.frame.as_ref()?.window)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn hide_editor(&mut self) {
+        self.frame.close(Instant::now(), gui::Frame::hide);
+    }
 
     pub(super) fn editor(&mut self, action: &str) -> bool {
         match action {
-            "open" if self.frame.is_none() => {
+            #[cfg(target_os = "macos")]
+            "open" => {
+                if self.frame.is_some() {
+                    return false;
+                }
                 self.frame = self
                     .gui
                     .and_then(|api| gui::Frame::open(api, self.handle, &self.requests.view));
                 self.frame.is_some()
             }
-            "close" => self.frame.take().is_some(),
-            "focus" | "open" => self.frame.as_ref().is_some_and(gui::Frame::focus),
+            #[cfg(windows)]
+            "open" => self.frame.open(Instant::now(), gui::Frame::resume, || {
+                gui::Frame::open(self.gui?, self.handle, &self.requests.view)
+            }),
+            "close" => {
+                let open = self.frame.as_ref().is_some();
+                self.frame = Default::default();
+                open
+            }
+            "focus" => self.frame.as_ref().is_some_and(gui::Frame::focus),
             _ => false,
         }
     }
+}
 
+impl Instance {
     pub(super) fn pump(&mut self) {
         if self.frame.as_mut().is_some_and(|f| !f.refresh()) {
-            self.frame.take();
+            self.frame = Default::default();
+        }
+        #[cfg(windows)]
+        if matches!(self.frame, Editor::Hidden(..)) {
+            self.frame.expire(Instant::now(), gui::Frame::parked);
         }
         if self.requests.callback.swap(false, Ordering::AcqRel) {
             // SAFETY: deferred to the worker's owning main thread.
@@ -406,7 +456,7 @@ impl Instance {
             let focused = self.frame.as_ref().is_some_and(gui::Frame::focused);
             Ok(Info {
                 editor_supported: self.gui.is_some(),
-                editor_open: self.frame.is_some(),
+                editor_open: self.frame.as_ref().is_some(),
                 editor_focused: focused,
                 // No CLAP frame key forwarding. The plug-in owns its text input.
                 text_input: focused,

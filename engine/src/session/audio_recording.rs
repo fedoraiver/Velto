@@ -1,5 +1,7 @@
 //! One socket owns the armed input and one uncommitted take. The input frame
 //! clock reaches the requested beat after count-in and ignores output seeks.
+#[path = "audio_recording/cleanup.rs"]
+mod cleanup;
 #[cfg(test)]
 #[path = "audio_recording/package_tests.rs"]
 mod package_tests;
@@ -25,7 +27,9 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 use std::{
+    fs::File,
     io::{self, Read, Seek},
+    path::Path,
     time::{Duration, Instant},
 };
 use tempfile::NamedTempFile;
@@ -42,6 +46,7 @@ trait Writer {
     fn checkpoint(&mut self, _frames: u64, _ready: bool) -> io::Result<()> {
         Ok(())
     }
+    fn discard(self: Box<Self>) -> io::Result<()>;
     fn finish(self: Box<Self>, frames: u64) -> io::Result<Finished>;
 }
 
@@ -61,13 +66,49 @@ struct Window<'a> {
 // operation accepts a path from a client, project, or directory listing.
 fn retain(temp: &mut NamedTempFile) -> io::Result<String> {
     temp.disable_cleanup(true);
-    access::check_published(temp.as_file(), temp.path())?;
+    access::check_published(temp.as_file(), temp.path())
+        .map_err(|e| io::Error::other(format!("Unverified recording location. {e}")))?;
     Ok(temp
         .path()
         .file_name()
         .unwrap()
         .to_string_lossy()
         .into_owned())
+}
+
+// A publication conflict can arrive long after finalization. Recheck the
+// open file and its name before recommending any manual recovery.
+fn verify_recovery(mut file: &File, path: &Path, expected: &str) -> io::Result<()> {
+    access::check_published(file, path)?;
+    let len = file.metadata()?.len();
+    if len > access::MAX_BYTES {
+        return Err(io::Error::other(
+            "Recording exceeds the package media size limit.",
+        ));
+    }
+    file.rewind()?;
+    let mut hash = Sha256::new();
+    if io::copy(&mut file.take(len + 1), &mut hash)? != len
+        || format!("{:x}", hash.finalize()) != expected
+        || file.metadata()?.len() != len
+    {
+        return Err(io::Error::other("Recording contents changed."));
+    }
+    access::check_published(file, path)
+}
+
+fn publication_error(
+    (code, message): (&'static str, String),
+    file: &File,
+    path: &Path,
+    hash: &str,
+) -> (&'static str, String) {
+    let name = path.file_name().unwrap().to_string_lossy();
+    let note = match verify_recovery(file, path, hash) {
+        Ok(()) => format!("Recover '{name}' next to the project package."),
+        Err(error) => format!("Unverified recording '{name}'. {error}"),
+    };
+    (code, format!("{message} {note}"))
 }
 
 pub(super) struct Take {
@@ -109,7 +150,11 @@ impl Take {
         let available = self.writer.pending() as u64;
         // Driver overruns do not identify a frame boundary. Sample their
         // counter after the queue snapshot and reject that entire batch.
-        let overruns = xruns().wrapping_sub(self.xruns);
+        // Read live first. A cutoff published between the two reads wins,
+        // so an overrun after punch-out cannot invalidate a complete batch.
+        let live = xruns();
+        let end = self.writer.timing().end_xruns.unwrap_or(live);
+        let overruns = end.wrapping_sub(self.xruns);
         if overruns != 0 {
             return Err(format!("Input interrupted by {overruns} driver overruns."));
         }
@@ -168,6 +213,12 @@ impl Take {
 impl Session {
     pub(crate) fn allow_audio_recording(&mut self, allowed: bool) {
         if !allowed {
+            if self.state.devices.recording_allowed
+                && self.state.devices.monitoring
+                && let Some(audio) = &self.audio
+            {
+                audio.realtime_export.invalidate();
+            }
             self.abort_take("Recording permission was revoked.");
         }
         self.state.devices.recording_allowed = allowed;
@@ -180,11 +231,15 @@ impl Session {
     }
 
     pub(super) fn abort_take(&mut self, reason: &str) {
-        if self.take.is_some() {
+        if let Some(take) = self.take.take() {
             self.unsubscribe_take();
-            self.take = None;
             self.state.devices.recording = None;
-            self.state.devices.recording_error = Some(reason.into());
+            self.state.devices.recording_error = Some(match take.writer.discard() {
+                Ok(()) => reason.into(),
+                Err(error) => {
+                    format!("{reason} Could not clean up the discarded recording. {error}")
+                }
+            });
         }
     }
 
@@ -201,7 +256,10 @@ impl Session {
         self.state.devices.recording = None;
         let frames = take.status.frames;
         let message = if frames == 0 {
-            format!("{reason} No complete frames to recover.")
+            match take.writer.discard() {
+                Ok(()) => format!("{reason} No complete frames to recover."),
+                Err(error) => format!("{reason} Could not clean up the empty recording. {error}"),
+            }
         } else {
             match take
                 .writer
@@ -248,7 +306,7 @@ impl Session {
     fn take_command(
         &mut self,
         request: AudioRecording,
-        open: impl FnOnce(&mut Self, u32, Window<'_>) -> io::Result<Box<dyn Writer>>,
+        open: impl FnOnce(&mut Self, u32, Window<'_>) -> io::Result<(Box<dyn Writer>, u64)>,
     ) -> Outcome<Value> {
         use TakeAction::*;
         let AudioRecording {
@@ -311,6 +369,11 @@ impl Session {
             let take = self.take.take().unwrap();
             self.state.devices.recording = None;
             if action == Cancel {
+                if let Err(error) = take.writer.discard() {
+                    self.state.devices.recording_error = Some(format!(
+                        "Recording cancelled. Could not clean up the discarded recording. {error}"
+                    ));
+                }
                 return Ok(json!({"cancelled":true,"take_id":take_id}));
             }
             let result = self.save_take(take);
@@ -381,7 +444,6 @@ impl Session {
             waiting: count_in.duration() > 0 || next < first,
             ready: false,
         };
-        let xruns = self.capture.as_ref().map_or(stream.xruns, |c| c.xruns());
         let timeout = Duration::from_secs(5)
             + Duration::from_secs_f64(
                 stream
@@ -395,7 +457,7 @@ impl Session {
             skip: count_in.duration() + (first - next),
             keep: limit - first,
         };
-        let writer = open(self, rate, window).map_err(io_error)?;
+        let (writer, xruns) = open(self, rate, window).map_err(io_error)?;
         self.take = Some(Take {
             writer,
             count_in,
@@ -507,20 +569,12 @@ impl Session {
         mut take: Finished,
     ) -> Outcome<Value> {
         let name = retain(&mut take.temp).map_err(io_error)?;
-        let result = self
-            .embed_take(s, path, &mut take)
-            .map_err(|(code, message)| {
-                (
-                    code,
-                    format!("{message} Recover '{name}' next to the project package."),
-                )
-            })?;
+        let result = self.embed_take(s, path, &mut take).map_err(|error| {
+            publication_error(error, take.temp.as_file(), take.temp.path(), &take.hash)
+        })?;
         // A committed package stays successful even if the recovery file was
         // replaced or could not be removed. Never unlink a replacement.
-        let temp = take.temp;
-        if let Err(error) = access::check_published(temp.as_file(), temp.path())
-            .and_then(|()| std::fs::remove_file(temp.path()))
-        {
+        if let Err(error) = cleanup::remove(take.temp) {
             self.state.devices.recording_error = Some(format!(
                 "Recording saved. Could not clean up '{name}' next to the project package. {error}"
             ));
@@ -532,6 +586,7 @@ impl Session {
         let timing = take.timing();
         let s = take.status;
         if s.frames == 0 {
+            take.writer.discard().map_err(io_error)?;
             return Err(invalid(
                 "No frames inside the recording range. Take discarded.",
             ));
@@ -544,9 +599,10 @@ impl Session {
         } else {
             let edits = self.take_edits(&s, &path)?;
             self.transaction(s.revision, edits.clone(), true)?;
-            let temp = take.writer.finish(s.frames).map_err(io_error)?.temp;
+            let Finished { temp, hash } = take.writer.finish(s.frames).map_err(io_error)?;
             let destination = self.path.with_file_name(&path);
-            temp.persist_noclobber(&destination)
+            let file = temp
+                .persist_noclobber(&destination)
                 .map_err(|e| io_error(e.error))?;
             // Never delete a published file. A racing edit or failed project
             // replacement leaves a recoverable source, with no partial edit.
@@ -556,12 +612,7 @@ impl Session {
                 false,
                 Some(Publication::Recording(&s.take_id)),
             )
-            .map_err(|(code, message)| {
-                (
-                    code,
-                    format!("{message} Recover {path} from the project directory."),
-                )
-            })?
+            .map_err(|error| publication_error(error, &file, &destination, &hash))?
         };
         result["media_id"] = json!(s.take_id);
         result["resource_id"] = json!(format!("media:{}", s.take_id));

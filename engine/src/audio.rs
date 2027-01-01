@@ -1,6 +1,8 @@
 //! The device preview and offline renderer share one sample mixer.
 pub(crate) mod ara;
 pub(crate) mod capture;
+pub(crate) mod channels;
+pub(crate) mod codecs;
 mod controls;
 pub(crate) mod devices;
 mod drain;
@@ -9,12 +11,17 @@ mod graph;
 #[cfg(test)]
 mod graph_tests;
 pub(crate) mod live;
+pub(crate) mod loudness;
 pub(crate) mod media;
+mod midi_chain;
+mod modulation;
+pub(crate) mod realtime_export;
+mod vca;
 pub(crate) mod wav;
 use graph::{BLOCK, Graph, Stereo};
 pub(crate) use graph::{annotate_track_load, channel_levels};
 
-use crate::model::devices::StreamInfo;
+use crate::model::devices::{BusOutput, DeviceStatus, StreamInfo};
 use crate::model::{Project, Routing, Sound, Status};
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
@@ -162,7 +169,9 @@ impl Playback {
         range_end: Option<u64>,
         sources: media::Input<'_>,
     ) -> Result<Self, String> {
-        Self::compiled(p, state, rate, routing, range_end, sources, None, None)
+        Self::compiled(
+            p, state, rate, routing, range_end, sources, None, None, None,
+        )
     }
 
     fn compiled(
@@ -174,6 +183,7 @@ impl Playback {
         sources: media::Input<'_>,
         hosted: Option<&crate::plugins::host::Plan>,
         worker: Option<&crate::plugins::host::ara::Worker>,
+        output: Option<&StreamInfo>,
     ) -> Result<Self, String> {
         let length = p.frame_at(p.beats(), rate).max(1);
         let mut frame = p.frame_at(state.beat, rate).min(length);
@@ -212,6 +222,9 @@ impl Playback {
         } else {
             media::Plan::default()
         };
+        let physical = output
+            .filter(|_| !offline && state.devices.settings.outputs_for(&p.id).next().is_some())
+            .map(|info| (info, channels::alignment(&routing)));
         let mut graph = Graph::compile(
             p,
             state,
@@ -224,6 +237,15 @@ impl Playback {
             hosted,
             offline,
         )?;
+        if let Some((info, alignment)) = physical {
+            graph.outputs = channels::BusOutputs::prepare(
+                p,
+                &state.devices.settings,
+                info,
+                &alignment,
+                |track| graph.output_slot(track),
+            )?;
+        }
         if let Some(mut renderer) = ara {
             renderer.level = media.ara_level;
             graph.attach_ara(renderer, p, state, rate, hosted.is_some())?;
@@ -257,6 +279,7 @@ impl Playback {
             while remaining > 0 {
                 let n = remaining.min(BLOCK);
                 plan.media_stream.wait(plan.input_frame, n)?;
+                plan.graph.outputs.begin_block();
                 plan.feed(rate, &mut discard[..n], None);
                 remaining -= n;
             }
@@ -318,6 +341,7 @@ impl Playback {
             let lead = self.graph.prime_ara(n);
             if lead != 0 {
                 out[..lead].fill([0.; 2]);
+                self.graph.outputs.skip(lead);
                 self.priming -= lead;
                 out = &mut out[lead..];
                 continue;
@@ -328,6 +352,7 @@ impl Playback {
             self.priming -= n;
             out = rest;
         }
+        self.graph.start_levels();
         while self.playing && !out.is_empty() {
             let (part, rest) = out.split_at_mut(self.fragment_len(out.len()));
             self.drain.schedule(
@@ -392,6 +417,8 @@ struct Report {
     editor_events: u64,
     peaks: Stereo,
     tracks: Vec<Stereo>,
+    modulation: Vec<f32>,
+    passive_connections: Vec<usize>,
 }
 
 impl Report {
@@ -411,6 +438,8 @@ fn idle_output_waits_for_the_last_live_event_and_its_tail() {
         editor_events: 0,
         peaks: [0.; 2],
         tracks: vec![],
+        modulation: vec![],
+        passive_connections: vec![],
     };
     assert!(!report.draining(0, 0));
     assert!(report.draining(0, 1));
@@ -435,7 +464,9 @@ struct Plan {
 /// from the previous rendered frame without retaining or dropping the old graph.
 struct Device {
     route: (usize, Option<usize>),
+    realtime_export: realtime_export::Callback,
     plans: Output<Option<Plan>>,
+    separation: Output<Option<media::separation::Audition>>,
     live: live::Voices,
     buffer: [Stereo; BLOCK],
     last: Stereo,
@@ -453,6 +484,7 @@ impl Device {
         }
         if let Some(old) = self.plans.output_buffer() {
             old.playback.media_stream.retire();
+            old.playback.graph.retire_levels();
         }
         self.plans.update()
     }
@@ -464,6 +496,16 @@ impl Device {
         rate: f64,
     ) {
         for block in out.chunks_mut(BLOCK * channels) {
+            let monitor_changed = self.realtime_export.update(&mut self.live);
+            if !monitor_changed
+                && self
+                    .realtime_export
+                    .write(block, channels, rate, self.route, &mut self.live)
+            {
+                self.last = [0.; 2];
+                self.fade = 0.;
+                continue;
+            }
             let count = block.len() / channels;
             let release = (-6. * count as f32 / rate as f32).exp();
             self.peaks = self.peaks.map(|x| x * release);
@@ -481,7 +523,8 @@ impl Device {
                 self.from = self.last;
                 self.fade = if self.last == [0.; 2] { 0. } else { 1. };
             }
-            self.live.begin_block(&playback.graph, changed, rate);
+            self.live
+                .begin_block(&playback.graph, changed || monitor_changed, rate);
             if let Some(issued) = editor_events {
                 playback.drain.observe(
                     issued.load(Ordering::Acquire),
@@ -490,7 +533,14 @@ impl Device {
                     playback.host_tail,
                 );
             }
+            let priming = playback.priming.min(count);
             playback.mix(rate, &mut self.buffer[..count], Some(&mut self.live));
+            media::separation::mix(
+                &mut self.separation,
+                &mut self.buffer[..count],
+                rate,
+                playback.playing,
+            );
             for (frame, &new) in block.chunks_exact_mut(channels).zip(&self.buffer) {
                 self.fade = (self.fade - 1. / (rate as f32 * 0.004)).max(0.);
                 for (i, sample) in new.into_iter().enumerate() {
@@ -498,14 +548,9 @@ impl Device {
                     self.peaks[i] = self.peaks[i].max(self.last[i].abs());
                 }
                 frame.fill(T::EQUILIBRIUM);
-                let (left, right) = self.route;
-                if let Some(right) = right {
-                    frame[left] = T::from_sample(self.last[0]);
-                    frame[right] = T::from_sample(self.last[1]);
-                } else {
-                    frame[left] = T::from_sample((self.last[0] + self.last[1]) * 0.5);
-                }
+                channels::write_frame(frame, self.route, self.last);
             }
+            playback.graph.outputs.write(block, channels, priming);
             let report = reports.input_buffer_mut();
             report.frame = playback.frame;
             report.wraps = playback.wraps;
@@ -515,6 +560,10 @@ impl Device {
             report.active = playback.playing || playback.drain.remaining > 0 || self.live.active();
             report.peaks = if report.active { self.peaks } else { [0.; 2] };
             report.tracks.copy_from_slice(playback.graph.peaks());
+            report
+                .modulation
+                .copy_from_slice(playback.graph.modulation());
+            playback.graph.publish_levels(report.active);
             reports.publish();
         }
     }
@@ -522,41 +571,53 @@ impl Device {
 
 pub struct Audio {
     _stream: Option<cpal::Stream>,
+    pub(crate) realtime_export: realtime_export::Port,
     plans: Input<Option<Plan>>,
+    pub(crate) separation: Input<Option<media::separation::Audition>>,
     reports: Option<Output<Report>>,
     media_monitor: media::Monitor,
     pub(crate) track_meters: Option<graph::TrackMeters>,
+    levels: graph::LevelMeters,
     editor_events: Option<Arc<AtomicU64>>,
     wraps: u64,
     pub(crate) live: live::Input,
     stats: Arc<devices::Stats>,
     info: Option<StreamInfo>,
+    active_bus_outputs: Vec<BusOutput>,
     pub(crate) monitor: Input<Option<capture::Monitor>>,
     rate: f64,
 }
 
 impl Audio {
     fn pair(rate: f64) -> (Self, Device) {
+        let (port, callback) = realtime_export::pair();
         let (plans, receiver) = TripleBuffer::default().split();
         let (monitor, subscriber) = TripleBuffer::default().split();
+        let (separation, review) = TripleBuffer::default().split();
         let (live, voices) = live::queue(rate, subscriber);
         let audio = Self {
             _stream: None,
+            realtime_export: port,
             plans,
+            separation,
             reports: None,
             media_monitor: media::Monitor::default(),
             track_meters: None,
+            levels: graph::LevelMeters::default(),
             editor_events: None,
             wraps: 0,
             live,
             stats: Arc::default(),
             info: None,
+            active_bus_outputs: Vec::new(),
             monitor,
             rate,
         };
         let device = Device {
             route: (0, Some(1)),
+            realtime_export: callback,
             plans: receiver,
+            separation: review,
             live: voices,
             buffer: [[0.; 2]; BLOCK],
             last: [0.; 2],
@@ -589,6 +650,21 @@ impl Audio {
         Some(info)
     }
 
+    pub(crate) fn report_output(&self, status: &mut DeviceStatus) {
+        status.output = self.stream_info();
+        status
+            .active_bus_outputs
+            .clone_from(&self.active_bus_outputs);
+    }
+
+    /// The command reply precedes the next device poll. Only the published
+    /// plan knows which of the configured sends the current mix admitted.
+    pub(crate) fn report_published_plan(&mut self, state: &mut Status, warning: Option<String>) {
+        state.audio_error = warning;
+        self.report_output(&mut state.devices);
+        self.levels.collect_retired(&mut state.levels);
+    }
+
     fn open<T: SizedSample + FromSample<f32>>(
         device: cpal::Device,
         mut info: StreamInfo,
@@ -597,20 +673,31 @@ impl Audio {
         let rate = config.sample_rate as f64;
         let channels = config.channels as usize;
         let (mut audio, mut renderer) = Self::pair(rate);
-        renderer.route = (
-            usize::from(info.route[0] - 1),
-            info.route.get(1).map(|n| usize::from(*n - 1)),
-        );
+        renderer.route = channels::Layout::new(info.channels, &info.route)?.offsets;
         let stats = audio.stats.clone();
         let errors = stats.clone();
         let stream = device
             .build_output_stream(
                 config,
                 move |out: &mut [T], _callback| {
+                    #[cfg(not(target_os = "macos"))]
+                    if !out.len().is_multiple_of(channels) || stats.failed.load(Ordering::Relaxed) {
+                        stats.failed.store(true, Ordering::Relaxed);
+                        out.fill(T::EQUILIBRIUM);
+                        return;
+                    }
                     #[cfg(target_os = "windows")]
                     {
                         let stamp = _callback.timestamp();
                         stats.timing(stamp.callback, stamp.playback);
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        if !stats.accepts_buffer(out.len(), channels) {
+                            out.fill(T::EQUILIBRIUM);
+                            return;
+                        }
+                        stats.timing(devices::coreaudio::now(), _callback.timestamp().callback);
                     }
                     stats
                         .frames
@@ -621,7 +708,11 @@ impl Audio {
                 None,
             )
             .map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        devices::coreaudio::verify_opened(devices::Direction::Output, &device, &info)?;
         info.buffer_frames = devices::buffer_frames(&stream);
+        #[cfg(not(target_os = "macos"))]
+        devices::Direction::Output.recheck(&device, &info)?;
         audio.info = Some(info);
         stream.play().map_err(|e| e.to_string())?;
         audio._stream = Some(stream);
@@ -660,6 +751,7 @@ impl Audio {
             media::Input::Preview(pool),
             plan.as_ref(),
             ara,
+            self.info.as_ref(),
         )?;
         // Scope the notification and its acknowledgement to this published
         // plan. An old worker cannot keep a replacement graph awake.
@@ -674,6 +766,9 @@ impl Audio {
         }
         let warning = playback.media_warning.take();
         self.track_meters = Some(playback.graph.track_meters(p));
+        playback
+            .graph
+            .attach_levels(&mut self.levels, p, self.rate as u32);
         self.media_monitor = playback.media_stream.monitor();
         self.live.reconcile(p);
         // Republish from the same playhead and pass, even when inputs are
@@ -688,8 +783,12 @@ impl Audio {
             editor_events: 0,
             peaks: [0.; 2],
             tracks: vec![[0.; 2]; p.tracks.len()],
+            modulation: playback.graph.modulation().to_vec(),
+            passive_connections: playback.graph.passive_connections().to_vec(),
         });
         self.reports = Some(reader);
+        self.active_bus_outputs = playback.graph.outputs.report(&state.devices.settings);
+        self.realtime_export.invalidate();
         self.plans.write(Some(Plan {
             playback,
             reports,
@@ -699,6 +798,7 @@ impl Audio {
         // The returned slot is exclusively ours again.
         if let Some(old) = self.plans.input_buffer_mut() {
             old.playback.media_stream.retire();
+            old.playback.graph.retire_levels();
         }
         Ok(warning)
     }
@@ -736,9 +836,14 @@ impl Audio {
         }
         status.peaks = report.peaks;
         status.track_peaks.clear();
+        status.modulation.clear();
         if report.active {
             status.track_peaks.extend_from_slice(&report.tracks);
+            status.modulation.extend_from_slice(&report.modulation);
+            modulation::refresh(project, status, &report.passive_connections);
         }
+        self.levels
+            .refresh(&mut status.levels, project, report.active);
         self.wraps = report.wraps;
         self.wraps
     }

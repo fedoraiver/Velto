@@ -123,6 +123,91 @@ fn export_attempts_deny_implicit_and_delegated_native_execution() {
 }
 
 #[test]
+fn realtime_loudness_batch_keeps_the_input_and_bounds_the_complete_tail() {
+    use crate::model::loudness::MAX_LOUDNESS_FRAMES as LIMIT;
+    let request = json!({
+        "op":"queue_exports", "revision":17, "outputs":[{"path":"mix.wav"}],
+        "sample_rate":48000, "realtime":true, "realtime_input":"line",
+        "tail_frames":2, "loudness":{"target_lufs":-18.0, "true_peak_dbtp":-1.5}
+    });
+    let Command::QueueExports(batch) = serde_json::from_value(request.clone()).unwrap() else {
+        panic!("Expected an export batch");
+    };
+    assert!(batch.realtime);
+    assert_eq!(batch.realtime_input.as_deref(), Some("line"));
+    assert_eq!(json!(batch.loudness), request["loudness"]);
+    assert_eq!(batch.output_frames(LIMIT - 2, 48000).unwrap(), LIMIT);
+    assert_eq!(
+        batch.output_frames(LIMIT - 1, 48000).unwrap_err().0,
+        "invalid"
+    );
+}
+
+#[test]
+fn loudness_budget_includes_the_tail_before_queue_admission() {
+    use crate::model::loudness::MAX_LOUDNESS_FRAMES as LIMIT;
+    let mut batch: ExportBatch = serde_json::from_value(json!({
+        "revision":1, "outputs":[{"path":"mix.wav"}], "tail_frames":2,
+        "loudness":{"true_peak_dbtp":-1}
+    }))
+    .unwrap();
+    assert_eq!(batch.output_frames(LIMIT - 2, 48000).unwrap(), LIMIT);
+    assert_eq!(
+        batch.output_frames(LIMIT - 1, 48000).unwrap_err().0,
+        "invalid"
+    );
+    assert!(batch.output_frames(u64::MAX, 48000).is_err());
+    batch.loudness = None;
+    assert_eq!(batch.output_frames(LIMIT - 1, 48000).unwrap(), LIMIT + 1);
+    batch.tail_frames = 30 * 48000 + 1;
+    assert!(batch.output_frames(1, 48000).is_err());
+}
+
+#[test]
+fn loudness_batch_rejects_invalid_settings_and_retries_the_frozen_request() {
+    let (_dir, mut s) = fixture();
+    // Keep all jobs pending, including the retry.
+    let _backup = s.background.try_start(Work::Backup, &mut None).unwrap();
+    let _discovery = s.background.try_start(Work::Discovery, &mut None).unwrap();
+    let revision = s.doc.revision;
+    let command = |settings: Value| {
+        serde_json::from_value(json!({
+            "op":"queue_exports","revision":revision,"loudness":settings,
+            "outputs":[{"path":"mix.aif"},{"path":"bus.aif","source":"bus"}],
+            "format":"aiff","bit_depth":24,"start":1,"end":2,"tail_frames":480
+        }))
+        .unwrap()
+    };
+    for invalid in [
+        json!({}),
+        json!({"target_lufs":1}),
+        json!({"true_peak_dbtp":-21}),
+    ] {
+        assert_eq!(
+            s.run_command(command(invalid), "cli").unwrap_err().0,
+            "invalid"
+        );
+        assert!(s.state.exports.is_empty() && s.export.snapshots.is_empty());
+        assert_eq!(s.export.next, 0);
+    }
+    let settings = json!({"target_lufs":-16.0, "true_peak_dbtp":-1.0});
+    let result = s.run_command(command(settings.clone()), "cli").unwrap();
+    assert_eq!(result["jobs"], json!([1, 2]));
+    for job in result["status"]["exports"].as_array().unwrap() {
+        assert_eq!(job["loudness"], settings);
+        assert_eq!(job["frames"], 24480);
+        assert_eq!(job["state"], "queued");
+    }
+    assert_eq!(s.cancel_export(2).unwrap()["job"]["loudness"], settings);
+    let retry = s.retry_export(2, Some("another.aif".into()), None).unwrap();
+    assert_eq!(retry["job"]["loudness"], settings);
+    assert_eq!(retry["job"]["attempt"], 2);
+    assert_eq!(retry["job"]["written"], 0);
+    assert!(s.export.active.is_none() && s.undo.is_empty());
+    assert_eq!(s.doc.revision, revision);
+}
+
+#[test]
 fn tail_frames_are_bounded_and_uniform_for_mix_and_stem_metadata() {
     let (_dir, mut s) = fixture();
     let revision = s.doc.revision;
@@ -277,6 +362,7 @@ fn export_job_snapshots_require_the_resolved_format_and_tail() {
 
 #[test]
 fn frame_limits_include_the_selected_container_and_stereo_frame_size() {
+    use crate::audio::export_format::FileSpec;
     use ExportFormat::*;
     for (format, bits, limit, overhead) in [
         (Wav, 16, u32::MAX, 36),

@@ -10,6 +10,7 @@ const MAX_STAGES: usize = 128;
 /// Only engine-owned jobs can attach a take ID or deactivate instrument clips.
 pub(super) enum Publication<'a> {
     Recording(&'a str),
+    Stems(&'a [crate::audio::wav::FreezeOutput]),
     Embedded {
         media_id: &'a str,
         output: Option<&'a crate::audio::wav::FreezeOutput>,
@@ -63,6 +64,10 @@ fn decode(revision: u64, edits: Vec<Value>) -> Outcome<VecDeque<Command>> {
                         | "edit_clip"
                         | "edit_media"
                         | "edit_track"
+                        | "edit_mix_snapshot"
+                        | "edit_track_version"
+                        | "edit_modulation"
+                        | "edit_vca"
                         | "edit_network"
                         | "edit_routing"
                         | "edit_plugin_device"
@@ -70,8 +75,10 @@ fn decode(revision: u64, edits: Vec<Value>) -> Outcome<VecDeque<Command>> {
                         | "set_tempo"
                         | "set_track"
                         | "set_key_map"
+                        | "set_midi_chain"
                         | "set_instrument_parts"
                         | "set_parameter"
+                        | "edit_parameter_macro"
                         | "edit_plugin_parameter"
                         | "edit_automation"
                         | "edit_curves"
@@ -127,6 +134,15 @@ impl Session {
         publication: Option<Publication<'_>>,
     ) -> Outcome<Value> {
         if queue.iter().any(|cmd| {
+            matches!(cmd, Command::EditParameterMacro { .. })
+                || matches!(cmd, Command::SetParameter { address, .. } if address.starts_with("macro:"))
+        }) {
+            if queue.len() != 1 || publication.is_some() {
+                return Err(invalid("Submit one macro operation separately."));
+            }
+            return self.parameter_macro_transaction(revision, queue.pop_front().unwrap(), preview);
+        }
+        if queue.iter().any(|cmd| {
             matches!(cmd, Command::EditPluginParameter { .. })
                 || matches!(cmd, Command::SetParameter {address, ..} if address.starts_with("plugin:"))
         }) {
@@ -159,7 +175,8 @@ impl Session {
         let count = queue.len();
         let mut source = self.doc.source.clone();
         let mut staged = None;
-        let mut selected = None;
+        let mut selected: Option<(String, Option<String>)> = None;
+        let mut version_focus = None;
         let (mut stages, mut bytes, mut expanded) = (0, 0, 0);
         while let Some(command) = queue.pop_front() {
             let project = staged.as_ref().unwrap_or(self.project()?);
@@ -179,6 +196,35 @@ impl Session {
             }
             let result = match command {
                 Command::EditTrack(e) => edit::track(project, &source, e).map_err(invalid)?,
+                Command::EditTrackVersion(e) => {
+                    let pending = self.prepare_version_focus(&e)?;
+                    let clip = match &selected {
+                        Some((track, clip)) if track == &e.track => clip.as_deref(),
+                        None if self.state.track.as_ref() == Some(&e.track) => {
+                            self.state.clip.as_deref()
+                        }
+                        _ => None,
+                    };
+                    let edit = edit::track_versions::edit(
+                        project,
+                        &source,
+                        e,
+                        clip,
+                        self.managed.is_none(),
+                    )
+                    .map_err(invalid)?;
+                    if edit.select.is_some() {
+                        version_focus = Some(pending);
+                    }
+                    edit
+                }
+                Command::EditModulation { modulation, .. } => {
+                    edit::modulation::replace(project, &source, modulation).map_err(invalid)?
+                }
+                Command::EditVca(e) => edit::vca::apply(project, &source, e).map_err(invalid)?,
+                Command::EditMixSnapshot(e) => {
+                    edit::mix_snapshots::apply(project, &source, &e).map_err(invalid)?
+                }
                 Command::EditRouting(e) => edit::routing(project, &source, e).map_err(invalid)?,
                 Command::EditClip(e) => {
                     edit::clip(project, &source, e, &reserved).map_err(invalid)?
@@ -220,6 +266,11 @@ impl Session {
                 Command::SetInstrumentParts {
                     instance, parts, ..
                 } => edit::parts::set(project, &source, &instance, &parts).map_err(invalid)?,
+                Command::SetMidiChain {
+                    track, processors, ..
+                } => {
+                    edit::midi_chain::set(project, &source, &track, &processors).map_err(invalid)?
+                }
                 Command::SetKeyMap {
                     track,
                     instance,
@@ -284,8 +335,24 @@ impl Session {
             }
             staged = Some(parsed);
         }
-        let (recording, freeze, new_id) = match publication {
-            Some(Publication::Recording(id)) => (Some(id), None, None),
+        let (recording, outputs, new_id): (Option<&str>, &[_], Option<&str>) = match publication {
+            Some(Publication::Recording(id)) => (Some(id), &[], None),
+            Some(Publication::Stems(outputs)) => {
+                if preview
+                    || self.workspace.is_none()
+                    || !(1..=4).contains(&outputs.len())
+                    || outputs.iter().enumerate().any(|(i, o)| {
+                        let source = &o.loaded.native;
+                        !matches!(o.target, crate::audio::wav::FreezeTarget::Package(_))
+                            || source.path != format!("Media/{}.wav", source.id)
+                            || !source.id.starts_with("import_")
+                            || outputs[..i].iter().any(|p| p.loaded.native.id == source.id)
+                    })
+                {
+                    return Err(invalid("Expected distinct new separation outputs."));
+                }
+                (None, outputs, None)
+            }
             Some(Publication::Embedded {
                 media_id,
                 output,
@@ -300,14 +367,18 @@ impl Session {
                 {
                     return Err(invalid("Missing or mismatched package media."));
                 }
-                (recording.then_some(media_id), output, Some(media_id))
+                (
+                    recording.then_some(media_id),
+                    output.map_or(&[][..], std::slice::from_ref),
+                    Some(media_id),
+                )
             }
             Some(Publication::Freeze {
                 track,
                 media_id,
                 output,
             }) => {
-                source = edit::freeze(staged.as_ref().unwrap(), &source, track)
+                source = edit::freeze(staged.as_ref().unwrap(), &source, track, media_id)
                     .map_err(invalid)?
                     .source;
                 staged = Some(
@@ -319,14 +390,18 @@ impl Session {
                 if !preview && output.is_none() {
                     return Err(invalid("Missing freeze result."));
                 }
-                (None, output, Some(media_id))
+                (
+                    None,
+                    output.map_or(&[][..], std::slice::from_ref),
+                    Some(media_id),
+                )
             }
-            None => (None, None, None),
+            None => (None, &[], None),
         };
         let changed = source != self.doc.source;
         if preview {
             if let Some(project) = &staged {
-                self.check_package_media_except(project, new_id)?;
+                self.check_package_media_except(project, new_id.as_slice())?;
                 self.hosts.check_buses(project).map_err(invalid)?;
             }
             if self.read().as_ref() != Ok(&self.doc.source) {
@@ -337,10 +412,13 @@ impl Session {
                 "source":source,"project":staged,"status":self.state}),
             );
         }
-        let version = self.save_with_publication(source, Change::Edit, recording, freeze)?;
+        let version = self.save_with_publication(source, Change::Edit, recording, outputs)?;
         if let Some((track, clip)) = selected {
             self.state.track = Some(track);
             self.state.clip = clip;
+        }
+        if let Some(focus) = version_focus {
+            self.commit_version_focus(revision, focus);
         }
         let mut reply = json!({"revision":self.doc.revision,"preview":false,"changed":changed,"count":count,"status":self.state});
         if let Some(version) = version {

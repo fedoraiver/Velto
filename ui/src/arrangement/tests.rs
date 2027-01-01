@@ -14,11 +14,18 @@ mod playhead_drag;
 mod reorder;
 mod routing;
 mod toolbar;
+#[path = "track_groups/header_tests.rs"]
+mod track_group_headers;
+#[path = "track_versions/header_tests.rs"]
+mod track_version_headers;
 
 pub(crate) fn document() -> (Document, Status) {
     let track = Track {
+        mix_uid: None,
         key_maps: Default::default(),
+        midi_chain: Vec::new(),
         frozen_clips: vec![],
+        versions: vec![],
         id: "keys".into(),
         midi_channel: None,
         name: "Keys".into(),
@@ -73,7 +80,12 @@ pub(crate) fn document() -> (Document, Status) {
         project: Some(Project {
             media: vec![],
             time_map: Default::default(),
+            track_groups: Vec::new(),
             instrument_parts: Vec::new(),
+            mix_snapshots: Vec::new(),
+            parameter_macros: Vec::new(),
+            modulation: Default::default(),
+            vcas: Vec::new(),
             curves: Default::default(),
             id: "example".into(),
             id_persisted: false,
@@ -324,6 +336,54 @@ impl Harness {
     fn middle_c(&self) -> f32 {
         let height = self.viewport.height();
         22. + (height - 26. - crate::zoom::BAR - height * 0.18) * 0.5
+    }
+}
+
+#[test]
+fn macos_editor_copy_drag_matches_windows_for_clips_and_notes() {
+    for piano in [false, true] {
+        let duplicate = |mods, detached| {
+            let mut h = Harness::in_window(piano, detached);
+            let (from, to) = if piano {
+                (h.point(1.2, h.middle_c()), h.point(3.2, h.middle_c()))
+            } else {
+                (h.point(4.5, 53.), h.point(9.5, 113.))
+            };
+            assert_eq!(h.button(from, true), None);
+            assert_eq!(
+                h.frame(vec![Event::ModifiersChanged(mods), Event::PointerMoved(to)]),
+                None
+            );
+            let request = h
+                .frame(vec![Event::PointerButton {
+                    pos: to,
+                    pressed: false,
+                    button: PointerButton::Primary,
+                    modifiers: mods,
+                }])
+                .unwrap();
+            assert_eq!(request["revision"], h.doc.revision);
+            assert_eq!(request["action"], "duplicate");
+            assert_eq!(h.frame(vec![]), None);
+            request
+        };
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        let cmd = Modifiers::MAC_CMD | Modifiers::COMMAND;
+        let expected = duplicate(ctrl, false);
+        assert_eq!(duplicate(ctrl, true), expected);
+        assert_eq!(duplicate(cmd, false), expected);
+        assert_eq!(duplicate(cmd, true), expected);
+        assert_eq!(expected["track"], "keys");
+        assert_eq!(expected["clip"], "a");
+        if piano {
+            assert_eq!(expected["op"], "edit_note");
+            assert_eq!(expected["note_id"], "note-1");
+            assert_eq!(expected["start"], 3.);
+        } else {
+            assert_eq!(expected["op"], "edit_clip");
+            assert_eq!(expected["target_track"], "other");
+            assert_eq!(expected["start"], 9.);
+        }
     }
 }
 

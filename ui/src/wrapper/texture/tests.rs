@@ -5,6 +5,71 @@ use velto_protocol::editor_surface::{EditorMetrics, Occlusion, Occlusions, Scale
 
 mod interaction;
 
+#[cfg(windows)]
+#[test]
+fn shared_texture_failure_rebinds_cpu_before_the_next_click_even_at_the_same_size() {
+    use velto_local::editor::shared::Slot;
+
+    let ctx = Context::default();
+    let size = [200, 100];
+    let mut live = Live::create(size, 1.).unwrap();
+    let old = live.key;
+    assert!(live.channel.offer_texture(1));
+    let worker = Mailbox::connect(old.nonce, size, std::process::id()).unwrap();
+    assert!(worker.accept_texture(1));
+    assert!(worker.publish_texture());
+    assert!(!live.has_frame());
+    assert!(live.channel.begin_texture_read());
+    live.gpu_frame = true;
+    live.presented = true;
+    live.input.buttons = 1;
+    assert!(live.has_frame());
+    live.restart_on_cpu();
+    assert!(!live.has_frame() && !live.presented);
+    assert!(!live.channel.finish_texture_read());
+    assert_eq!(live.input.buttons, 0);
+    let mut cancelled = vec![];
+    worker.drain(|event| cancelled.push(event));
+    assert_eq!(cancelled, [None]);
+    let mut client = Client {
+        live: Some(live),
+        requested: Some(size),
+        ..Default::default()
+    };
+    let mut surface = surface();
+    assert!(client.finish(&ctx, Some(&mut surface), true));
+    assert!(worker.closed());
+    let fresh = surface.stream.unwrap();
+    assert_ne!(old.nonce, fresh.nonce);
+    let cpu = Mailbox::connect(fresh.nonce, size, std::process::id()).unwrap();
+    assert_eq!(cpu.texture_slot(), Slot::Cpu);
+    assert!(!client.presented(size, 1.));
+    publish(&cpu, 11);
+    let p = rect().center();
+    ctx.run_ui(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400., 300.))),
+            focused: true,
+            events: vec![Event::PointerMoved(p), button(p, true)],
+            ..Default::default()
+        },
+        |ui| {
+            let r = ui.interact(
+                rect(),
+                Id::new("CPU fallback"),
+                egui::Sense::click_and_drag(),
+            );
+            client.paint(ui, rect(), &r, size);
+            assert!(client.finish(&ctx, Some(&mut surface), true));
+        },
+    )
+    .drop_without_applying_deltas();
+    assert!(client.presented(size, 1.));
+    assert_eq!(client.image_size(), Some(size));
+    assert_eq!(surface.stream, Some(fresh));
+    assert!(inputs(&cpu).is_empty());
+}
+
 fn surface() -> EditorSurface {
     EditorSurface {
         x: 10,
@@ -92,6 +157,36 @@ impl Harness {
         self.worker.drain(|e| forwarded.push(e));
         forwarded
     }
+}
+
+#[test]
+fn editor_timeline_only_consumes_the_visible_focused_pass_without_a_drag() {
+    let mut h = Harness::new();
+    let p = pos2(40., 35.);
+    let mut s = surface();
+    // A disabled trace still consumes painted at the final readiness check.
+    h.client.timeline.painted = true;
+    h.pass(&mut s, p, vec![], false);
+    assert!(h.client.timeline.painted);
+    s.occlusions
+        .push(Occlusion {
+            left: 35,
+            top: 30,
+            right: 50,
+            bottom: 42,
+        })
+        .unwrap();
+    h.pass(&mut s, p, vec![], true);
+    assert!(h.client.timeline.painted);
+    s.occlusions = Occlusions::EMPTY;
+    h.pass(&mut s, pos2(120., 26.), vec![], true);
+    assert!(h.client.timeline.painted);
+    egui::DragAndDrop::set_payload(&h.ctx, 7u32);
+    h.pass(&mut s, p, vec![], true);
+    assert!(h.client.timeline.painted);
+    egui::DragAndDrop::clear_payload(&h.ctx);
+    h.pass(&mut s, p, vec![], true);
+    assert!(!h.client.timeline.painted);
 }
 
 #[test]
@@ -485,6 +580,17 @@ fn texture_private_placement_binds_the_same_widget_that_displays_the_response_to
                     assert!(w.publish(&[5, 6, 7, 255].repeat(200 * 100), 800));
                 }
             });
+        }
+        if tick == 1 {
+            assert!(
+                view.texture.timeline.painted,
+                "first upload cannot certify input"
+            );
+        } else if tick == 3 {
+            assert!(
+                !view.texture.timeline.painted,
+                "the click reached the final pass"
+            );
         }
         if let Some(tex) = &view.texture.image {
             assert_eq!(*image.get_or_insert(tex.id()), tex.id());
@@ -969,4 +1075,23 @@ fn texture_scroll_and_viewport_resize_keep_the_full_client_at_fractional_dpi() {
     assert_eq!((full.surface.width, full.surface.height), (640, 360));
     assert_eq!((full.surface.scroll_x, full.surface.scroll_y), (0, 0));
     assert_eq!(full.rect.min, pos2(43. / scene.pixels, 282. / scene.pixels));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cocoa_command_is_distinct_from_control_in_focused_input() {
+    let mut h = Harness::new();
+    let p = pos2(60., 50.);
+    let events = [Modifiers::MAC_CMD, Modifiers::CTRL].map(|modifiers| Event::Key {
+        key: Key::ArrowLeft,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    });
+    let mut batch = vec![button(p, true), button(p, false)];
+    batch.extend(events);
+    let got = h.pass(&mut surface(), p, batch, true);
+    assert_eq!(got[2].unwrap().modifiers, Input::COMMAND);
+    assert_eq!(got[3].unwrap().modifiers, Input::CTRL);
 }

@@ -1,0 +1,22 @@
+{
+  "Velto · Local plug-in approval": "Velto · 本机插件确认",
+  "Load this plug-in with your Windows account privileges?": "允许以你的 Windows 账户权限加载此插件吗？",
+  "Open this plug-in's native editor with your Windows account privileges?": "允许以你的 Windows 账户权限打开此插件的原生编辑器吗？",
+  "Velto could not verify persistent trust. Only one-time approval is available.": "Velto 无法核验持久信任。本次只能选择单次允许或拒绝。",
+  "Trust allows eligible local clients to load this exact version and open its editor. This is not a sandbox.": "信任后，符合条件的本机客户端可加载这一版本并打开编辑器。插件不在沙盒中运行。",
+  "The fingerprint changed. Trust replaces the old version for both local loading and editor access.": "文件指纹已更改。信任新版本将替换旧版本的本机加载和编辑器访问授权。",
+  "Plug-in class": "插件类",
+  "Plug-in module": "插件模块",
+  "Trust scope": "信任范围",
+  "Local loading and editor access only. No exports, shortcuts or automatic saving.": "仅限本机加载和打开编辑器，不含导出、快捷键或自动保存。",
+  "Deny": "拒绝",
+  "Allow once": "仅允许本次",
+  "Trust this plug-in and don't ask again": "信任此插件，不再询问",
+  "Trusted local plug-ins": "已信任的本机插件",
+  "Trust applies to local loading and editor access for this file version. Revoking it affects future requests and leaves running plug-ins open.": "信任仅适用于此文件版本的本机加载和编辑器访问。撤销后，下次请求需重新确认，已运行的插件不会关闭。",
+  "View trusted plug-ins": "查看已信任的插件",
+  "The verified desktop could not update local plug-in trust. Refresh and try again.": "无法更新本机插件信任。请在已验证的桌面端刷新后重试。",
+  "No local plug-ins are trusted.": "暂无已信任的本机插件。",
+  "Plug-in identity": "插件标识",
+  "Revoke trust": "撤销信任"
+}

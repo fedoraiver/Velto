@@ -335,6 +335,8 @@ impl Session {
         if self.take.is_some() || self.recordings.is_recording() {
             return Err(("busy", "Finish recording before replacing a draft.".into()));
         }
+        self.media_relink.invalidate();
+        self.separation.clear();
         self.path = checkout.project().to_owned();
         self.workspace = Some(checkout);
         if !self.drafts.remote {
@@ -345,6 +347,7 @@ impl Session {
         self.drafts.seen = None;
         self.drafts.submission = None;
         self.drafts.retained = None;
+        self.retrospective.clear();
         self.doc = doc;
         self.read_error = None;
         self.plugins.reset(states);
@@ -370,6 +373,14 @@ impl Session {
         }
         self.sync_history();
         self.install(project);
+        if !self.drafts.remote
+            && self
+                .workspace
+                .as_ref()
+                .is_some_and(|w| w.mode() == "symlink")
+        {
+            self.refresh_relink_diagnostics();
+        }
         Ok(())
     }
 

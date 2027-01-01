@@ -10,14 +10,14 @@ use crate::plugin_state::{Snapshot, StateRef, resources::Store};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     io::{self, Read, Write},
-    os::windows::process::CommandExt,
-    process::{Child, Command, Stdio},
+    process::Child,
     sync::{Arc, atomic::Ordering, mpsc},
     thread,
     time::{Duration, Instant},
 };
+use velto_protocol::editor_timeline::{Stage, Trace};
 
-const VERSION: u32 = 21;
+const VERSION: u32 = 22;
 const LIMIT: usize = 1024 * 1024;
 // Module initialization and construction of the native view can each start
 // an entire sampler. Keep the normal control deadline for a responsive rack.
@@ -27,6 +27,8 @@ const PING: Duration = Duration::from_millis(100);
 
 mod ara;
 mod idle;
+#[cfg(windows)]
+pub(super) mod prewarm;
 
 #[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -203,6 +205,43 @@ fn check_transport(version: u32, mapping_bytes: u32, devices: &[Device]) -> Resu
 }
 
 impl Info {
+    pub(super) fn reports_editor(&self) -> bool {
+        self.editor_supported
+            || self.editor_open
+            || self.editor_focused
+            || self.text_input
+            || self.editor_metrics.is_some()
+            || !self.keys.is_empty()
+    }
+
+    fn platform_editor_allowed(&self, format: PluginFormat, approved: bool) -> bool {
+        #[cfg(all(target_os = "macos", not(test)))]
+        {
+            self.valid_cocoa_editor(format, approved)
+        }
+        #[cfg(any(windows, test))]
+        {
+            let _ = (format, approved);
+            true
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn valid_cocoa_editor(&self, format: PluginFormat, approved: bool) -> bool {
+        if format == PluginFormat::Vst3 && !super::macos_editor_ready() {
+            return !self.reports_editor();
+        }
+        self.keys.is_empty()
+            && self.editor_focused == self.text_input
+            && if self.editor_open {
+                approved
+                    && self.editor_supported
+                    && self.editor_metrics.is_some_and(|m| m.is_valid())
+            } else {
+                !self.editor_focused && self.editor_metrics.is_none()
+            }
+    }
+
     fn valid_editor_metrics(&self, approved: bool) -> bool {
         self.editor_metrics
             .is_none_or(|m| approved && self.editor_supported && self.editor_open && m.is_valid())
@@ -328,6 +367,11 @@ fn read_frame<T: DeserializeOwned>(r: &mut impl Read) -> io::Result<T> {
 }
 
 fn read_snapshot(r: &mut impl Read, reference: &StateRef) -> io::Result<Snapshot> {
+    receive_snapshot(r, reference, Trace::default())
+}
+
+fn receive_snapshot(r: &mut impl Read, reference: &StateRef, trace: Trace) -> io::Result<Snapshot> {
+    let receive = trace.span(Stage::StateReceive);
     let mut component = vec![0; reference.component.len()];
     r.read_exact(&mut component)?;
     let mut controller = reference.controller.as_ref().map(|key| vec![0; key.len()]);
@@ -338,9 +382,12 @@ fn read_snapshot(r: &mut impl Read, reference: &StateRef) -> io::Result<Snapshot
         component,
         controller,
     };
+    receive.finish(true);
+    let verify = trace.span(Stage::StateVerify);
     if StateRef::capture(&reference.plugin, reference.version, &state).as_ref() != Ok(reference) {
         return Err(io::Error::other("Plugin snapshot changed"));
     }
+    verify.finish(true);
     Ok(state)
 }
 
@@ -418,9 +465,16 @@ fn transfer(
         } = &call
         {
             document = matches!(mode, ara::Mode::Ara(_));
-            for device in devices {
+            for (index, device) in devices.iter().enumerate() {
                 if let Some(reference) = &device.state {
-                    write_snapshot(&mut w, &reference.load(&store)?)?;
+                    let trace = Trace::current().slot(index);
+                    let load = trace.span(Stage::StateLoad);
+                    let state = reference.load(&store)?;
+                    load.finish(true);
+                    let bytes =
+                        state.component.len() + state.controller.as_ref().map_or(0, Vec::len);
+                    trace.value(Stage::StateBytes, bytes as u64);
+                    write_snapshot(&mut w, &state)?;
                 }
             }
             write_initial(&mut w, initial.iter().flatten())?;
@@ -544,19 +598,67 @@ impl Worker {
         offline: bool,
         initial: Vec<Option<Checkpoint>>,
     ) -> Result<Self, String> {
-        let (mut worker, mapping_bytes) = Self::spawn(generation, devices, store, offline)?;
-        worker.send(
+        let (worker, bytes) = Self::spawn(
+            generation,
+            devices,
+            store,
+            offline,
+            #[cfg(target_os = "macos")]
+            None,
+        )?;
+        worker.start_rack(rate, bytes, initial)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn launch_live(
+        generation: u64,
+        rate: u32,
+        devices: &[Device],
+        store: Store,
+        initial: Vec<Option<Checkpoint>>,
+        warm: Option<prewarm::Pending>,
+        mut revalidate: impl FnMut() -> Result<(), String>,
+        permit: crate::plugins::trust::Permit,
+    ) -> Result<Self, String> {
+        let trace = if cfg!(test) {
+            Trace::default()
+        } else {
+            Trace::engine(generation)
+        };
+        let create = trace.span(Stage::HostCreate);
+        let (worker, bytes) = trace.scope(|| {
+            Self::spawn_checked(generation, devices, store, false, || {
+                prewarm::acquire(warm, || {
+                    revalidate()?;
+                    permit.validate()
+                })
+            })
+        })?;
+        create.finish(true);
+        trace.value(Stage::MappingBytes, u64::from(bytes));
+        revalidate()?;
+        let _lease = permit.commit()?;
+        worker.start_rack(rate, bytes, initial)
+    }
+
+    fn start_rack(
+        mut self,
+        rate: u32,
+        mapping_bytes: u32,
+        initial: Vec<Option<Checkpoint>>,
+    ) -> Result<Self, String> {
+        self.send(
             Call::Start {
                 mode: ara::Mode::Rack,
                 initial,
                 mapping_bytes,
                 rate,
-                offline,
-                devices: devices.to_vec(),
+                offline: self.offline,
+                devices: self.devices.clone(),
             },
             LOAD,
         )?;
-        Ok(worker)
+        Ok(self)
     }
 
     fn spawn(
@@ -564,9 +666,32 @@ impl Worker {
         devices: &[Device],
         store: Store,
         offline: bool,
+        #[cfg(target_os = "macos")] source: Option<crate::audio::media::ara::Inheritance>,
     ) -> Result<(Self, u32), String> {
-        let scope = format!("{:032x}", rand::random::<u128>());
+        Self::spawn_checked(
+            generation,
+            devices,
+            store,
+            offline,
+            #[cfg(windows)]
+            prewarm::Empty::cold,
+            #[cfg(target_os = "macos")]
+            source,
+        )
+    }
+
+    fn spawn_checked(
+        generation: u64,
+        devices: &[Device],
+        store: Store,
+        offline: bool,
+        #[cfg(windows)] create: impl FnOnce() -> Result<prewarm::Empty, String>,
+        #[cfg(target_os = "macos")] source: Option<crate::audio::media::ara::Inheritance>,
+    ) -> Result<(Self, u32), String> {
         let layout = transport_layout(devices)?;
+        #[cfg(windows)]
+        let empty = create()?;
+        let scope = format!("{:032x}", rand::random::<u128>());
         let map = Mapping::open(&scope, true, layout)?;
         let token = Token {
             version: VERSION,
@@ -574,23 +699,32 @@ impl Worker {
             generation,
             seq: 0,
         };
-        let mut cmd = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-        #[cfg(not(test))]
-        cmd.arg("--plugin-host");
-        #[cfg(test)]
-        cmd.args([
-            "--exact",
-            "plugins::host::ipc::fixture",
-            "--ignored",
-            "--nocapture",
-        ]);
-        let mut child = cmd
-            .creation_flags(0x08000000)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        let trace = Trace::current();
+        #[cfg(windows)]
+        let mut child = empty.into_child();
+        #[cfg(target_os = "macos")]
+        let mut child = {
+            use std::process::{Command, Stdio};
+            let mut cmd = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+            #[cfg(not(test))]
+            cmd.arg("--plugin-host");
+            #[cfg(test)]
+            cmd.args([
+                "--exact",
+                "plugins::host::ipc::fixture",
+                "--ignored",
+                "--nocapture",
+            ]);
+
+            crate::plugins::macos::prepare_child(&mut cmd);
+            map.inherit(&mut cmd).map_err(|e| e.to_string())?;
+            crate::audio::media::ara::Inheritance::install(&mut cmd, source);
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| e.to_string())?
+        };
         let input = child.stdin.take().unwrap();
         let output = child.stdout.take().unwrap();
         let (tx, incoming) = mpsc::sync_channel(1);
@@ -623,8 +757,8 @@ impl Worker {
         thread::Builder::new()
             .name("plugin-control".into())
             .spawn(move || {
-                if let Err(error) =
-                    transfer(input, output, store, incoming, &outgoing, &mut pending)
+                if let Err(error) = trace
+                    .scope(|| transfer(input, output, store, incoming, &outgoing, &mut pending))
                 {
                     // Only the outstanding local request can report a transfer
                     // failure. Never forward a foreign token or its payload.
@@ -747,12 +881,11 @@ impl Worker {
             || infos.len() != self.devices.len()
             || infos.iter().enumerate().any(|(i, s)| {
                 let device = &self.devices[i];
-                (self.offline
-                    && (s.editor_supported
-                        || s.editor_open
-                        || s.editor_focused
-                        || s.text_input
-                        || !s.keys.is_empty()))
+                (self.offline && s.reports_editor())
+                    || !s.platform_editor_allowed(
+                        device.format,
+                        self.approved_views[i] || (opening == Some(i) && accepted),
+                    )
                     || !s.valid_editor_metrics(
                         self.approved_views[i] || (opening == Some(i) && accepted),
                     )
@@ -1075,6 +1208,11 @@ impl Worker {
             LOAD,
         )?;
         self.opening = Some(index);
+        // Only the engine sees both the approved desktop ticket and the
+        // current control sequence. No timestamp crosses this boundary.
+        Trace::current()
+            .slot(index)
+            .value(Stage::OpenDispatch, self.token.seq);
         Ok(())
     }
 
@@ -1096,7 +1234,10 @@ impl Worker {
             DEADLINE,
         )?;
         let accepted = self.wait()?;
-        if accepted && action == "close" && self.infos.get(index).is_some_and(|s| !s.editor_open) {
+        if accepted
+            && matches!(action, "close" | "destroy")
+            && self.infos.get(index).is_some_and(|s| !s.editor_open)
+        {
             self.auto_save[index] = AutoSave::default();
         }
         Ok(accepted)
@@ -1161,7 +1302,11 @@ impl Drop for Worker {
 }
 
 pub(crate) fn child() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    crate::plugins::macos::watch_owner()?;
+    #[cfg(windows)]
     use windows_sys::Win32::System::{Com::*, Diagnostics::Debug::*};
+    #[cfg(windows)]
     // SAFETY: only the private worker's owning thread initializes the UI apartment.
     unsafe {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
@@ -1171,7 +1316,10 @@ pub(crate) fn child() -> Result<(), String> {
     }
     let result = serve().map_err(|e| e.to_string());
     // SAFETY: serve has torn down all controller and view bindings.
-    unsafe { CoUninitialize() }
+    #[cfg(windows)]
+    unsafe {
+        CoUninitialize()
+    }
     result
 }
 
@@ -1207,11 +1355,11 @@ fn read_startup(
     initial: &mut [Option<Checkpoint>],
 ) -> io::Result<Vec<Option<Snapshot>>> {
     let mut states = Vec::with_capacity(devices.len());
-    for d in devices {
+    for (index, d) in devices.iter().enumerate() {
         states.push(
             d.state
                 .as_ref()
-                .map(|reference| read_snapshot(input, reference))
+                .map(|reference| receive_snapshot(input, reference, Trace::current().slot(index)))
                 .transpose()?,
         );
     }
@@ -1241,7 +1389,7 @@ fn serve() -> io::Result<()> {
     }
     let (mut token, start): (Token, Call) = read_frame(&mut input)?;
     let Call::Start {
-        mut mode,
+        mode,
         mut initial,
         mapping_bytes,
         rate,
@@ -1266,6 +1414,9 @@ fn serve() -> io::Result<()> {
     {
         return Err(io::Error::other("Invalid plugin handshake"));
     }
+    #[cfg(target_os = "macos")]
+    mode.check_startup(crate::audio::media::ara::Inheritance::present())
+        .map_err(io::Error::other)?;
     let map = match Mapping::open(&token.scope, false, layout) {
         Ok(map) => map,
         Err(error) => return write_frame(&mut output, &(token, Reply::Err(error))),
@@ -1275,16 +1426,22 @@ fn serve() -> io::Result<()> {
         Ok(packet) => packet,
         Err(error) => return write_frame(&mut output, &(token, Reply::Err(error))),
     };
+    let mut mode = mode;
+    let trace = if offline || cfg!(test) || !matches!(mode, ara::Mode::Rack) {
+        Trace::default()
+    } else {
+        Trace::worker(token.generation)
+    };
     let overlap = !offline && initial.is_empty() && devices.iter().any(|d| d.state.is_some());
     let (states, binaries) = prepare_startup(
         overlap,
         || {
-            let states = read_startup(&mut input, &devices, &mut initial)?;
+            let states = trace.scope(|| read_startup(&mut input, &devices, &mut initial))?;
             mode.read_archive(&mut input)?;
             Ok(states)
         },
         #[cfg(not(test))]
-        || super::worker::Rack::verify(&devices),
+        || trace.scope(|| super::worker::Rack::verify(&devices)),
         #[cfg(test)]
         || Ok(()),
     )?;
@@ -1293,15 +1450,17 @@ fn serve() -> io::Result<()> {
         let requested = opened.is_some();
         #[cfg(test)]
         let () = verified;
-        let rack = super::worker::Rack::start(
-            &devices,
-            states,
-            rate,
-            offline,
-            #[cfg(not(test))]
-            verified,
-            opened,
-        )?;
+        let rack = trace.scope(|| {
+            super::worker::Rack::start(
+                &devices,
+                states,
+                rate,
+                offline,
+                #[cfg(not(test))]
+                verified,
+                opened,
+            )
+        })?;
         let bound = rack.has_document();
         if requested != bound {
             return Err("ARA companion binding was not confirmed.".into());
@@ -1312,6 +1471,7 @@ fn serve() -> io::Result<()> {
         Ok(r) => r,
         Err(e) => return write_frame(&mut output, &(token, Reply::Err(e))),
     };
+    let readback = trace.span(Stage::StateReadback);
     let mut bindings = match Binding::probe(&mut rack, &devices) {
         Ok(b) => b,
         Err(e) => return write_frame(&mut output, &(token, Reply::Err(e))),
@@ -1331,6 +1491,7 @@ fn serve() -> io::Result<()> {
             }
         }
     }
+    readback.finish(true);
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
         while let Ok(message) = read_frame::<(Token, Call)>(&mut input) {
@@ -1404,7 +1565,7 @@ fn serve() -> io::Result<()> {
         let result = (|| {
             let mut accepted = true;
             let mut editor_error = None;
-            #[cfg(not(test))]
+            #[cfg(all(windows, not(test)))]
             let mut mouse = super::mouse::Observer::default();
             let mut placement_failures = vec![false; devices.len()];
             let mut observe = false;
@@ -1525,7 +1686,7 @@ fn serve() -> io::Result<()> {
                         gesture,
                     })
                 });
-                #[cfg(not(test))]
+                #[cfg(all(windows, not(test)))]
                 let instrument_open = !offline
                     && reply
                         .as_ref()
@@ -1569,7 +1730,7 @@ fn serve() -> io::Result<()> {
                             Err(_) => return Ok(()),
                         }
                     }
-                    #[cfg(not(test))]
+                    #[cfg(all(windows, not(test)))]
                     mouse.target(if instrument_open {
                         rack.instrument_frame()
                     } else {
@@ -1580,7 +1741,7 @@ fn serve() -> io::Result<()> {
                     if let Ok(_guard) = exclusive.try_lock() {
                         rack.service();
                     }
-                    #[cfg(not(test))]
+                    #[cfg(all(windows, not(test)))]
                     if instrument_open {
                         map.editor_signal().publish(mouse.poll());
                     }
@@ -1689,7 +1850,14 @@ fn serve() -> io::Result<()> {
                         #[cfg(test)]
                         let result = rack.fixture_editor(index, &action);
                         #[cfg(not(test))]
-                        let result = rack.editor(index, &action);
+                        let result = if action == "open_embedded" {
+                            trace
+                                .slot(index)
+                                .request(token.seq)
+                                .scope(|| rack.editor(index, &action))
+                        } else {
+                            rack.editor(index, &action)
+                        };
                         match result {
                             Ok(accepted) => accepted,
                             Err(detail) => {

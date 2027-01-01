@@ -41,6 +41,21 @@ impl<'a> Targets<'a> {
         use Key::*;
         let mut targets = Targets::default();
         targets.edits(project, edits)?;
+        super::dependencies::linked_targets(project, edits, |id, link| {
+            use crate::model::track_groups::Link;
+            targets.selected.insert(Track(id));
+            match link {
+                Link::Color => {}
+                Link::Gain | Link::Pan => {
+                    targets.selected.insert(Parameter(id, link.key()));
+                }
+                Link::Mute | Link::Solo => {
+                    // Either switch can clear the other, including a masked solo.
+                    targets.selected.insert(Parameter(id, "mute"));
+                    targets.selected.insert(Parameter(id, "solo"));
+                }
+            }
+        });
         targets.curve_edges(project)?;
         let mut shared_tracks = HashSet::new();
         for part in &project.instrument_parts {
@@ -161,6 +176,7 @@ impl<'a> Targets<'a> {
                 owner.clips.iter().find(|c| c.id == id || c.uid == id)
             };
             match op {
+                "set_midi_chain" => {}
                 "set_track" => {
                     if edit["mute"].is_boolean() || edit["solo"].is_boolean() {
                         self.selected.insert(Parameter(track, "solo"));
@@ -169,6 +185,15 @@ impl<'a> Targets<'a> {
                     for key in ["gain", "pan", "mute", "solo"] {
                         if !edit[key].is_null() {
                             self.selected.insert(Parameter(track, key));
+                        }
+                    }
+                }
+                "edit_track_version" if last => {
+                    self.selected.insert(AllocateClip(track));
+                    for clip in owner.all_clips() {
+                        self.selected.insert(Clip(&clip.uid));
+                        if clip.media.is_none() {
+                            self.selected.insert(WholePattern(&clip.pattern));
                         }
                     }
                 }
@@ -380,8 +405,8 @@ impl Evidence {
                     }
                     PATTERN
                 }
-                "clip" | "media_clip" | "frozen_clip" => continue,
-                "sound" | "color" | "key" | "midi_channel" => {
+                "clip" | "media_clip" | "frozen_clip" | "frozen_media_clip" => continue,
+                "track_version" | "sound" | "color" | "key" | "midi_channel" | "midi_processor" => {
                     if !selected.contains(&Track(track)) {
                         continue;
                     }
@@ -447,4 +472,26 @@ impl Evidence {
         }
         Ok(())
     }
+}
+
+#[test]
+fn hosted_freeze_merge_tracks_only_selected_active_placements() {
+    let source = "velto 1 id song\ntitle \"Song\"\ntempo 120\nmeter 4/4\nbars 1\n\
+        media input \"in.mock\" 1\nmedia print \"out.mock\" 1\ntrack keys \"Keys\"\n\
+        frozen_media_clip take 1:1 input 0 1\nmedia_clip active 1:1 print 0 1\nend\nfinish";
+    let project = crate::format::parse(source).unwrap();
+    let edit = |id| serde_json::json!({"op":"edit_clip","action":"update","track":"keys","clip":id,"start":1});
+    assert!(Evidence::read(&project, source, &[edit("take")]).is_none());
+    let edits = [edit("active")];
+    let evidence = Evidence::read(&project, source, &edits).unwrap();
+    let other = source.replace("input 0 1", "input 0 0.5");
+    evidence
+        .check(&crate::format::parse(&other).unwrap(), &other, &edits)
+        .unwrap();
+    let changed = source.replace("print 0 1", "print 0 0.5");
+    assert!(
+        evidence
+            .check(&crate::format::parse(&changed).unwrap(), &changed, &edits)
+            .is_err()
+    );
 }

@@ -1,6 +1,8 @@
 //! The control thread is the sole consumer and file owner. The input callback
 //! only sees the second preallocated ring, independent of the monitor.
-use super::{CaptureTiming, Digest, Finished, Session, Sha256, Window, Writer, access, retain};
+use super::{
+    CaptureTiming, Digest, Finished, Session, Sha256, Window, Writer, access, cleanup, retain,
+};
 use crate::{
     audio::{capture::RecordingInput, export_format::FileSpec},
     model::ExportFormat,
@@ -25,21 +27,23 @@ pub(super) fn open(
     session: &mut Session,
     rate: u32,
     window: Window<'_>,
-) -> io::Result<Box<dyn Writer>> {
+) -> io::Result<(Box<dyn Writer>, u64)> {
     let spec = layout(window.keep)?;
     let output = Staging::new(temporary(session, window.take_id)?, rate)?;
     let capture = session
         .capture
         .as_mut()
         .ok_or_else(|| io::Error::other("Input unavailable."))?;
-    let feed = &mut capture.feeds[1];
-    let input = feed.record((rate as usize).max(131072), window.skip + window.keep);
-    Ok(Box::new(Wave {
-        input,
-        output,
-        spec,
-        bytes: Vec::new(),
-    }))
+    let (input, xruns) = capture.record((rate as usize).max(131072), window.skip + window.keep);
+    Ok((
+        Box::new(Wave {
+            input,
+            output,
+            spec,
+            bytes: Vec::new(),
+        }),
+        xruns,
+    ))
 }
 
 impl Writer for Wave {
@@ -82,6 +86,10 @@ impl Writer for Wave {
         self.output.checkpoint(frames, ready)
     }
 
+    fn discard(mut self: Box<Self>) -> io::Result<()> {
+        cleanup::remove(self.output.temp.take().unwrap())
+    }
+
     fn finish(self: Box<Self>, frames: u64) -> io::Result<Finished> {
         self.output.finish(frames)
     }
@@ -114,22 +122,27 @@ struct Staging {
 
 impl Drop for Staging {
     fn drop(&mut self) {
-        // Cancel and revocation destroy only the file opened by this take.
-        if let Some(file) = &mut self.temp
-            && ((self.synced != 0 && std::thread::panicking())
-                || access::check_published(file.as_file(), file.path()).is_err())
+        // Explicit cancellation reports cleanup failures to the user.
+        // Preserve checkpointed data if control unwinds unexpectedly.
+        if let Some(file) = self.temp.take()
+            && !(self.synced != 0 && std::thread::panicking())
         {
-            file.disable_cleanup(true);
+            let _ = cleanup::remove(file);
         }
     }
 }
 
 impl Staging {
     fn new(mut temp: NamedTempFile, rate: u32) -> io::Result<Self> {
+        // Never let NamedTempFile unlink a path after an identity check.
+        temp.disable_cleanup(true);
         // Never advertise the planned duration. The first completed batch
         // supplies the actual header, even for a very short recording.
         let header = layout(1)?.file_bytes() - FRAME_BYTES as u64;
-        temp.seek(SeekFrom::Start(header))?;
+        if let Err(error) = temp.seek(SeekFrom::Start(header)) {
+            let _ = cleanup::remove(temp);
+            return Err(error);
+        }
         Ok(Self {
             temp: Some(temp),
             rate,

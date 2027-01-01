@@ -119,8 +119,14 @@ fn classify(command: &str, index: usize, text: &str, previous: &str) -> Kind {
         (command, index, text),
         ("velto", 2, "id")
             | ("pattern", 2, "beats")
+            | ("midi_processor", 2, "transpose" | "velocity" | "scale_cc")
+            | ("midi_processor", 4.., "bypass")
             | ("note" | "step", 3.., "id")
             | ("clip" | "frozen_clip", 4.., "repeat" | "transpose" | "uid")
+            | ("clip", 4.., "version")
+            | ("media_clip", 6.., "version")
+            | ("track_version", 2, "active" | "inactive")
+            | ("track_version", 4, "selected")
             | ("media", 3, "frames")
             | ("meter" | "meter_point", 2.., "groups" | "accents")
             | (
@@ -129,7 +135,7 @@ fn classify(command: &str, index: usize, text: &str, previous: &str) -> Kind {
                 "name" | "comment" | "color" | "keyswitch"
             )
             | (
-                "media_clip",
+                "media_clip" | "frozen_media_clip",
                 6..,
                 "uid"
                     | "gain_db"
@@ -138,6 +144,7 @@ fn classify(command: &str, index: usize, text: &str, previous: &str) -> Kind {
                     | "fade_in_shape"
                     | "fade_out_shape"
                     | "reverse"
+                    | "muted"
                     | "pitch_semitones"
                     | "stretch_ratio"
                     | "envelope"

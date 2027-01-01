@@ -43,6 +43,9 @@ pub(super) fn row(project: &Project, id: &str, start: f64, region: &Region) -> S
         };
         write!(result, " {key} {shape}").unwrap();
     }
+    if e.muted {
+        result.push_str(" muted true")
+    }
     if e.reverse {
         result.push_str(" reverse true")
     }
@@ -140,6 +143,7 @@ pub(super) fn check(e: &ClipEdit, media: bool) -> Result<(), String> {
         || e.warp.is_some()
         || e.warp_edit.is_some()
         || e.reverse.is_some()
+        || e.muted.is_some()
         || e.envelope.is_some()
         || e.fade_in_seconds.is_some()
         || e.fade_in_shape.is_some()
@@ -211,6 +215,9 @@ pub(super) fn apply(
 ) -> Result<(), String> {
     if let Some(ratio) = e.stretch_ratio {
         region.edits.stretch(ratio);
+    }
+    if let Some(muted) = e.muted {
+        region.edits.muted = muted;
     }
     if let Some(reverse) = e.reverse {
         region.edits.reverse = reverse;

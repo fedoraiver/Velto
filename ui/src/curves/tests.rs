@@ -445,6 +445,116 @@ fn select_drag_on_a_segment_bends_it_without_moving_the_knots() {
 }
 
 #[test]
+fn mpe_menu_creates_one_private_lane_and_reopens_it_without_an_edit() {
+    // Drive the real menu without starting a desktop or polling its services.
+    for (label, control, neutral) in [
+        ("Pitch bend", "pitch_bend", 0.),
+        ("Note pressure", "channel_pressure", 0.),
+        ("Slide (CC 74)", "cc:74", 64.),
+    ] {
+        let ctx = Context::default();
+        let mut editor = Editor::default();
+        let (mut doc, status) = crate::arrangement::tests::document();
+        let track = &mut doc.project.as_mut().unwrap().tracks[0];
+        track.midi_channel = Some(6);
+        track.clips[0].notes[1].start = 0.;
+        let click = |editor: &mut Editor, doc: &Document, label: &str| {
+            let mut frame = |events: Vec<Event>| {
+                let mut command = None;
+                let mut out = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1250., 760.))),
+                        focused: true,
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            command = editor.binding_menu(ui, doc, &status, false, false);
+                        });
+                    },
+                );
+                out.textures_delta.clear();
+                let pos = out.shapes.iter().find_map(|shape| match &shape.shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.rect.center().to_vec2())
+                    }
+                    _ => None,
+                });
+                (command, pos)
+            };
+            assert!(frame(vec![]).0.is_none());
+            let pos = frame(vec![]).1.unwrap_or_else(|| panic!("Missing {label}"));
+            assert!(frame(vec![Event::PointerMoved(pos)]).0.is_none());
+            assert!(frame(vec![press(pos, true)]).0.is_none());
+            frame(vec![press(pos, false)]).0
+        };
+        let open = |editor: &mut Editor, doc: &Document| {
+            assert!(click(editor, doc, "+ Target").is_none());
+            assert!(click(editor, doc, "Note expression (MPE)").is_none());
+        };
+        editor.refresh(&doc, &status);
+        open(&mut editor, &doc);
+        let cmd = click(&mut editor, &doc, &format!("+ {label}")).unwrap();
+        assert_eq!(cmd["op"], "edit_curves");
+        assert_eq!(cmd["revision"], doc.revision);
+        assert_eq!(cmd["changes"].as_array().unwrap().len(), 2);
+        let p = doc.project.as_ref().unwrap();
+        let curves = p
+            .curves
+            .edited(p, serde_json::from_value(cmd["changes"].clone()).unwrap())
+            .unwrap();
+        let lane = curves.instances.last().unwrap();
+        let id = lane.id.clone();
+        let address = format!("midi:keys:6:{control}");
+        assert_eq!(lane.target, address);
+        assert_eq!(lane.note_id.as_deref(), Some("note-0"));
+        assert_eq!((lane.start, lane.length), (4., 0.5));
+        assert_eq!(
+            curves.at_for_note(&address, 4., Some("note-0")),
+            Some(neutral)
+        );
+        assert_eq!(curves.at_for_note(&address, 4., Some("note-1")), None);
+        assert_eq!(curves.at(&address, 4.), None);
+        doc.project.as_mut().unwrap().curves = curves;
+        doc.revision += 1;
+        editor.refresh(&doc, &status);
+        assert_eq!(editor.focus, id);
+        editor.focus_lane("");
+        editor.multi = true;
+        open(&mut editor, &doc);
+        assert!(click(&mut editor, &doc, label).is_none());
+        assert_eq!(editor.focus, id);
+        assert!(!editor.multi);
+    }
+}
+
+#[test]
+fn mpe_addresses_follow_the_part_channel_over_the_track_default() {
+    use velto_protocol::plugins::InstrumentPart;
+    let (doc, _) = crate::arrangement::tests::document();
+    let mut p = doc.project.unwrap();
+    p.tracks[0].midi_channel = Some(13);
+    p.instrument_parts.push(InstrumentPart {
+        id: "part".into(),
+        track: "keys".into(),
+        instance: "rack".into(),
+        name: "Keys".into(),
+        midi_channel: 6,
+        output: 1,
+        mixer_insert: None,
+    });
+    assert_eq!(
+        NoteAxis::ALL.map(|axis| axis.address(&p, &p.tracks[0])),
+        [
+            "midi:keys:6:pitch_bend",
+            "midi:keys:6:channel_pressure",
+            "midi:keys:6:cc:74",
+        ]
+    );
+}
+
+#[test]
 fn binding_flow_creates_a_lane_then_detaches_without_changing_instance_identity() {
     let mut r = Rig::new();
     let doc = r.studio.doc.as_mut().unwrap();

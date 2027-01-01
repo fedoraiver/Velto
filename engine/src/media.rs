@@ -15,16 +15,26 @@ pub(crate) fn isolate_selection(
     let Some(id) = &selection.freeze_track else {
         return isolate_clips(project, &selection.clips, start, end, sample_rate);
     };
-    let track = project
+    let index = project
         .tracks
         .iter()
-        .find(|t| &t.id == id)
+        .position(|t| &t.id == id)
         .ok_or("Unknown track.")?;
+    let track = &project.tracks[index];
     if !track.frozen_clips.is_empty() {
         return Err("This track is already frozen. Thaw it first.".into());
     }
+    if start != 0.
+        || end != project.beats()
+        || !track.clips.iter().map(|c| &c.uid).eq(&selection.clips)
+    {
+        return Err("Freeze requires the complete track and project range.".into());
+    }
+    if track.inserts.iter().any(|slot| slot.device.is_some()) {
+        return isolate_plugin_track(project, index);
+    }
     if !track.inserts.is_empty() {
-        return Err("Freeze supports built-in instruments without inserts or plug-ins. Remove the inserts first.".into());
+        return Err("Remove empty inserts before freezing a built-in instrument.".into());
     }
     if track.output.is_some()
         || !track.sends.is_empty()
@@ -45,12 +55,6 @@ pub(crate) fn isolate_selection(
     {
         return Err("Freeze requires a track with instrument notes and no media clips.".into());
     }
-    if start != 0.
-        || end != project.beats()
-        || !track.clips.iter().map(|c| &c.uid).eq(&selection.clips)
-    {
-        return Err("Freeze requires the complete track and project range.".into());
-    }
     for instance in &project.curves.instances {
         let target = project.curve_target(&instance.target)?;
         if target.track() == id && !matches!(target, crate::model::curves::Target::Parameter { .. })
@@ -61,6 +65,77 @@ pub(crate) fn isolate_selection(
     project.tracks.retain(|t| &t.id == id);
     project.media.clear();
     neutralize_track(project);
+    Ok(())
+}
+
+/// Render the strip after its last insert and before its fader. The source
+/// document keeps the fader, main output, sends and all sidechain addresses.
+fn isolate_plugin_track(project: &mut Project, index: usize) -> Result<(), String> {
+    use crate::model::routing::Tap;
+
+    let track = &project.tracks[index];
+    let id = &track.id;
+    if !track
+        .clips
+        .iter()
+        .any(|clip| clip.media.is_some() || !clip.notes.is_empty())
+    {
+        return Err("Freeze requires notes or media on the selected track.".into());
+    }
+    if project
+        .instrument_parts
+        .iter()
+        .any(|part| &part.track == id)
+        || track
+            .sends
+            .iter()
+            .any(|send| matches!(send.tap, Tap::Output { .. }))
+    {
+        return Err(
+            "A stereo freeze cannot preserve shared instrument parts or separate plug-in outputs."
+                .into(),
+        );
+    }
+    for t in &mut project.tracks {
+        t.solo = false;
+    }
+    let target = &mut project.tracks[index];
+    target.output = None;
+    target.sends.clear();
+    target.mute = false;
+
+    // Keep the original indices and bus layout for the offline host. Only
+    // sources admitted by the isolated stem can contribute media to the file.
+    let mut route = project.routing().map_err(|(_, reason)| reason)?;
+    for edge in route
+        .edges
+        .iter()
+        .flatten()
+        .filter(|e| e.target == Some(index))
+    {
+        // A main feed would play in the file and again through the live
+        // connection. A key can be disconnected by bypassing its processor.
+        let Some(slot) = edge.sidechain else {
+            return Err("Freeze a source track without incoming main outputs or sends. Sidechain inputs are supported.".into());
+        };
+        if project.tracks[index].inserts[slot].device.is_none() {
+            return Err("Connect sidechain inputs to placed devices before freezing.".into());
+        }
+    }
+    route.isolate(&project.tracks, index, false);
+    for (source, required) in project.tracks.iter().zip(route.sources) {
+        if !required {
+            continue;
+        }
+        for region in source.clips.iter().filter_map(|clip| clip.media.as_ref()) {
+            if region.edits.ara.as_ref().is_some_and(|ara| !ara.bypassed) {
+                return Err("Bypass active ARA processing before freezing this track or its sidechain inputs.".into());
+            }
+            if !region.edits.extensions.is_empty() {
+                return Err("Freeze cannot render unknown media clip extensions.".into());
+            }
+        }
+    }
     Ok(())
 }
 
@@ -78,7 +153,6 @@ pub(crate) fn isolate_clips(
     if selected.is_empty() || selected.len() != clips.len() {
         return Err("Select distinct media clip UIDs.".into());
     }
-    let requirements = crate::audio::media::Requirements::new(project);
     let mut track_id = None;
     let mut count = 0;
     for track in &project.tracks {
@@ -102,7 +176,6 @@ pub(crate) fn isolate_clips(
             {
                 return Err("Include each complete clip and at least one frame per clip.".into());
             }
-            requirements.check(clip, region)?;
             if !region.edits.extensions.is_empty() {
                 return Err("Consolidation cannot preserve unknown clip extensions.".into());
             }
@@ -133,6 +206,8 @@ pub(crate) fn isolate_clips(
 
 /// Leave the original mix in the document so it is applied exactly once.
 fn neutralize_track(project: &mut Project) {
+    project.modulation = Default::default();
+    project.vcas.clear();
     let track = &mut project.tracks[0];
     track.output = None;
     track.sends.clear();

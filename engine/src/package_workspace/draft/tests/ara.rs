@@ -121,7 +121,7 @@ fn ara_archive_direct_save_verifies_live_bytes_even_before_the_first_pool_entry(
     let digest = ara_archive::store(shared.project(), FIRST).unwrap();
     let source = bound(&text(&shared), &digest);
     fs::write(shared.project(), &source).unwrap();
-    let (_, preview) = shared.preview_save().unwrap();
+    let (_, preview) = shared.preview_save(&source).unwrap();
     let path = shared.root.join(format!(".velto-resources/{digest}.blob"));
     fs::write(&path, vec![0x55; FIRST.len()]).unwrap();
     assert!(shared.save_previewed(&preview).is_err());
@@ -295,4 +295,26 @@ fn ara_archive_rebases_only_reachable_verified_bytes_and_preserves_failed_public
     assert_eq!(ara_archive::load(draft.project(), &digest).unwrap(), FIRST);
     publish(&mut shared, &latest, &candidate, &valid);
     assert_eq!(ara_archive::load(shared.project(), &digest).unwrap(), FIRST);
+}
+
+#[test]
+fn interrupted_archive_before_text_is_isolated_and_never_adopted() {
+    let (_dir, shared) = fixture("copy", false);
+    let package = shared.package.clone();
+    let original = fs::read(&package).unwrap();
+    let project = shared.project().to_owned();
+    let pending = ara_archive::stage(&project, FIRST).unwrap();
+    let digest = pending.digest().to_owned();
+    drop(pending);
+    assert!(ara_archive::load(&project, &digest).is_err());
+    assert!(!shared.dirty());
+    // Leave exactly the installed bytes, as if interrupted before text publication.
+    ara_archive::stage(&project, FIRST).unwrap().commit();
+    drop(shared);
+    let (saved, ticket) = Workspace::open_for_session(&package).unwrap();
+    assert!(ticket.unwrap().candidate().is_err());
+    assert_eq!(text(&saved), SOURCE);
+    assert!(ara_archive::load(saved.project(), &digest).is_err());
+    assert_eq!(ara_archive::load(&project, &digest).unwrap(), FIRST);
+    assert_eq!(fs::read(&package).unwrap(), original);
 }

@@ -10,6 +10,8 @@ mod media_tests;
 #[cfg(test)]
 mod performance_tests;
 mod registry;
+#[cfg(test)]
+mod score_tests;
 mod selection;
 mod tap_tempo;
 mod timed_midi;
@@ -69,54 +71,96 @@ const PERMISSIONS: &[&str] = &[
 ];
 
 pub(super) fn capabilities() -> Value {
-    json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
+    let windows = cfg!(all(windows, target_arch = "x86_64"));
+    let mac = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    let editor_api = if windows {
+        "win32_embedded"
+    } else if mac {
+        "cocoa_embedded"
+    } else {
+        "unavailable"
+    };
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let vst3_editor = crate::plugins::host::macos_editor_ready();
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    let vst3_editor = windows;
+    let platform = if mac {
+        "macos_arm64"
+    } else if windows {
+        "windows_x64"
+    } else {
+        "unsupported"
+    };
+    let mut caps = json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
     "query":["tracks","media","clips","patterns","resources","notes","nodes","actions","parameters","automation","curve_sources","curve_instances","curve_points","curve_presets"],"scopes":["instance","pattern"],
     "selection":selection::FIELDS,"script_preview":true,
+    "parameter_macros":{"operation":"edit_parameter_macro","address":"macro:<id>",
+        "actions":["add","rename","delete","bind","remap","unbind"],
+        "value":"set_parameter","range":[0,1],"automatable":false,
+        "max_macros":crate::model::parameter_macros::MAX_MACROS,
+        "max_targets":crate::model::parameter_macros::MAX_TARGETS,
+        "plugin_binding":"macro_binding_id","write":"project.write","plugin_write":"plugins.write"},
+    "modulation":{"operation":"edit_modulation","read":"project.read","write":"project.write",
+        "max_nodes":crate::model::modulation::MAX_NODES,"max_connections":crate::model::modulation::MAX_CONNECTIONS},
+    "vcas":{"operation":"edit_vca","actions":["create","update","delete"],"read":"project.read",
+        "write":"project.write","max_groups":crate::model::vca::MAX_VCAS,"gain_address":"vca:<id>:gain"},
+    "mix_snapshots":{"operation":"edit_mix_snapshot","actions":["save","rename","recall","delete"],
+        "read":"project.read","write":"project.write","max_snapshots":crate::model::mix_snapshots::MAX_SNAPSHOTS,
+        "max_tracks":crate::model::mix_snapshots::MAX_TRACKS,"max_name_bytes":crate::model::mix_snapshots::MAX_NAME_BYTES},
+    "track_versions":{"operation":"edit_track_version","actions":["create","duplicate","activate","rename","delete"],
+        "max_versions":crate::model::track_versions::MAX_VERSIONS,"read":"project.read","write":"project.write"},
+    "track_groups":{"operation":"edit_track","action":"group","links":crate::model::track_groups::Link::ALL,
+        "query":"tracks","filter":"track_group","read":"project.read","write":"project.write"},
     "time_snap":{"settings":"desktop.snap_mode","modes":crate::model::time_snap::SnapMode::ALL,
         "context":["grid","snap_mode","snap","snap_bypassed"],"unit":"beats","read":"ui.read",
-        "magnet_points":crate::model::time_snap::TimeSnap::MAGNET_POINTS},
-    "key_maps":{"operation":"set_key_map","scopes":["track","instance"],"read":"project.read","write":"project.write",
-        "instance_read":"plugins.read","instance_write":"plugins.write"},
-    "devices":{"list":"devices.read","configure":"devices.write","arm_and_monitor":"audio.input","requires_engine_opt_in":true,
-        "trusted_desktop":["configure_audio","set_audio_input","audio_recording","list_midi_ports","connect_midi_port","remember_midi_input","disconnect_midi_port","read_midi_events","midi_input","midi_recording"],
-        "recording":{"action":"velto.audio_recording","permission":"audio.record","requires_armed_connection":true}},
-    "keyboard":{"actions":["keyboard.activate_layer","keyboard.create_layer","keyboard.bind","velto.set_keymap"],
+        "magnet_points":crate::model::time_snap::TimeSnap::MAGNET_POINTS}});
+    caps["midi_chain"] = json!({"operation":"set_midi_chain","read":"project.read","write":"project.write",
+        "max_processors":crate::model::midi_chain::MAX_PROCESSORS,"controllers":crate::model::midi_chain::CONTROLLERS});
+    caps["key_maps"] = json!({"operation":"set_key_map","scopes":["track","instance"],"read":"project.read","write":"project.write",
+        "instance_read":"plugins.read","instance_write":"plugins.write"});
+    caps["devices"] = json!({"list":"devices.read","configure":"devices.write","arm_and_monitor":"audio.input","requires_engine_opt_in":true,
+        "trusted_desktop":["configure_audio","set_audio_input","audio_recording","list_midi_ports","connect_midi_port","remember_midi_input","disconnect_midi_port","midi_console","read_midi_events","midi_input","midi_recording"],
+        "recording":{"action":"velto.audio_recording","permission":"audio.record","requires_armed_connection":true}});
+    caps["keyboard"] = json!({"actions":["keyboard.activate_layer","keyboard.create_layer","keyboard.bind","velto.set_keymap"],
         "presets":{"query":"get_keymaps","write":"set_keymap","schema":crate::model::keyboard::presets::SCHEMA},
-        "read":"ui.read","activate":"ui.write","persist":"keyboard.write"},
-    "midi_learn":{"settings":"desktop.midi_bindings","input":"read_midi_events",
+        "read":"ui.read","activate":"ui.write","persist":"keyboard.write"});
+    caps["midi_learn"] = json!({"settings":"desktop.midi_bindings","input":"read_midi_events",
         "sources":["note","cc"],"targets":["action","parameter"],"requires_focused_desktop":true,
         "max_bindings":crate::model::midi_learn::MAX_BINDINGS,"max_actions_per_page":crate::model::midi_learn::MAX_ACTIONS,
-        "idle_ms":crate::model::midi_learn::IDLE_MS},
-    "midi":{"actions":["midi.play_note","midi.cancel"],"permission":"midi.write","clock":"time_us",
+        "idle_ms":crate::model::midi_learn::IDLE_MS});
+    caps["midi"] = json!({"actions":["midi.play_note","midi.cancel"],"permission":"midi.write","clock":"time_us",
         "recording":{"action":"midi.recording","script_actions":["commit"],"overlap":["merge","replace"]},
-        "max_notes":timed_midi::LIMIT,"max_delay_ms":timed_midi::MAX_MS,"max_duration_ms":timed_midi::MAX_MS},
-    "plugin_devices":{"formats":["vst3","clap","vst2"],"operations":["list_plugin_devices","list_plugin_editors","edit_plugin_device","set_instrument_parts"],
+        "max_notes":timed_midi::LIMIT,"max_delay_ms":timed_midi::MAX_MS,"max_duration_ms":timed_midi::MAX_MS});
+    caps["chain_presets"] = json!({"operations":["list_chain_presets","save_chain_preset","preview_chain_preset","apply_chain_preset"],
+        "linear_only":true,"native_load":false,"skip_optional":crate::model::chain_presets::SKIP});
+    caps["plugin_devices"] = json!({"formats":["vst3","clap","vst2"],"operations":["list_plugin_devices","list_plugin_editors","edit_plugin_device","set_instrument_parts"],
         "instrument_parts":{"channels":16,"output":"positive_u32","owner_output":1,"mixer_insert":"annotation","external_audio_input":false,
             "requires":["first_slot_instrument","midi_channels","available_outputs"]},
         "read":["project.read","plugins.read"],"write":["project.write","plugins.write"],
-        "native_load":false,"native_gui":false},
-    "plugin_hosts":{"formats":{"vst3":{"editor":true,"dynamic_buses":true,
+        "native_load":false,"native_gui":false});
+    caps["plugin_hosts"] = json!({"formats":{"vst3":{"editor":vst3_editor,"dynamic_buses":true,
             "bus_layout":"vst3_negotiated_buses","requires_bridge":true},
         "vst2":{"dynamic_buses":true,"bus_layout":"vst2_pin_pairs","final_unpaired_pin":"mono",
-            "platform":"windows_x64","editor":cfg!(all(windows,target_arch="x86_64")),"editor_api":"win32_embedded","requires_bridge":false,
+            "platform":platform,"editor":windows || mac,"editor_api":editor_api,"requires_bridge":false,
             "main":"stereo_f32","notes":"midi","event_output":false},
-        "clap":{"api":"1.x","editor":cfg!(all(windows,target_arch="x86_64")),"editor_api":"win32_embedded",
+        "clap":{"api":"1.x","editor":windows || mac,"editor_api":editor_api,
             "dynamic_buses":true,"bus_layout":"clap_audio_ports","requires_bridge":false,"main":"stereo_f32",
             "native_audio_channels_per_port":[1,2],"notes":"first_compatible_clap_note_or_midi1_input_for_instruments","offline":"requires_clap.render","state":"clap.state","event_output":false}},
         "operations":["list_plugin_hosts","control_plugin_host"],"native_load":"local_confirmation","trusted_desktop":["start","restart"],
         "actions":["start","stop","restart","save_state"],"routing":{"operation":"edit_routing",
             "auxiliary_address":"positive_u32","transport":"routed_buses_only","realtime_budget":"host_validated",
             "input":"track:insert[:bus]","output":"insert:bus","write":["project.write","plugins.write"]},
-        "isolation":["chain","instance"],"editor_grant":false,"script_control":false},
-    "plugin_editor":{"operation":"control_plugin_editor","formats":["vst3","clap","vst2"],
+        "isolation":["chain","instance"],"editor_grant":false,"script_control":false});
+    caps["plugin_trust"] = json!({"supported":cfg!(all(windows,target_arch="x86_64")),"desktop_only":["list_plugin_trust","revoke_plugin_trust"],"grant":"native_confirmation","project_history":false});
+    caps["plugin_editor"] = json!({"operation":"control_plugin_editor","formats":["vst3","clap","vst2"],
         "clients":["gui","cli"],"trusted_desktop":["open"],"requires":["instance","generation","editor_supported"],
         "actions":["open","focus","close","enable_auto_save","disable_auto_save"],
         "auto_save":{"formats":["vst3"],"default":false,"approval":"local_confirmation","scope":"open_view",
-            "requires":["instance","generation","can_auto_save"],"triggers":["focus_loss","explicit_close"]}},
-    "plugin_discovery":{"formats":["vst3","clap","vst2"],"supported":cfg!(all(windows,target_arch="x86_64")),
+            "requires":["instance","generation","can_auto_save"],"triggers":["focus_loss","explicit_close"]}});
+    caps["plugin_discovery"] = json!({"formats":["vst3","clap","vst2"],"supported":windows || mac,
         "operations":["list_plugins","discover_plugins","scan_plugin","cancel_plugin_scan","set_plugin_paths"],"native_scan":"local_confirmation",
-        "trusted_desktop":["discover_plugins","scan_plugin","set_plugin_paths"],"desktop_only":["set_plugin_paths"]},
-    "plugin_parameters":{"version":crate::model::parameters::Definition::VERSION,
+        "trusted_desktop":["discover_plugins","scan_plugin","set_plugin_paths"],"desktop_only":["set_plugin_paths"]});
+    caps["plugin_parameters"] = json!({"version":crate::model::parameters::Definition::VERSION,
         "binding":"explicit_offline_fixture","address":"plugin:<instance_id>:<key>",
         "offline_mapping":{"version":1,"binding":"local_startup","write_route":"write_source"},
         "clap_automation":{"address":"plugin:<instance_id>:clap_<param_id>","operation":"edit_curves","unit":"normalized","base":"host_start"},
@@ -128,22 +172,105 @@ pub(super) fn capabilities() -> Value {
         "read":["project.read","plugins.read"],"write":["project.write","plugins.write"],
         "types":["number","integer","boolean","enum","string","curve","array"],
         "edit":{"operation":"edit_plugin_parameter","version":crate::model::parameters::ParameterChange::VERSION},
-        "max_edits":super::plugin_history::parameters::MAX_EDITS},
-    "piano_overlay":{"action":"ui.piano_overlay","permission":"ui.write","max_marks":crate::model::MAX_PIANO_MARKS},
-    "limits":{"page":500,"edits":8192,"events":events::HISTORY,"event_reads":scripts::events::MAX_READS,
-        "script_event_page":scripts::events::MAX_PAGE,"concurrent_jobs":4,"export_jobs":crate::model::MAX_EXPORT_JOBS,"concurrent_exports":1,"live_voices":crate::audio::live::POLYPHONY},"workers":["python","rust_wasm","rust_native","rust_process"],"rust_extensions":{"abi":1,"activation":"on_action","approval":"local_manifest_sha256","native_in_process":cfg!(all(windows,target_arch="x86_64"))}})
+        "max_edits":super::plugin_history::parameters::MAX_EDITS});
+    caps["piano_overlay"] = json!({"action":"ui.piano_overlay","permission":"ui.write","max_marks":crate::model::MAX_PIANO_MARKS});
+    caps["limits"] = json!({"page":500,"edits":8192,"events":events::HISTORY,"event_reads":scripts::events::MAX_READS,
+        "script_event_page":scripts::events::MAX_PAGE,"concurrent_jobs":4,"export_jobs":crate::model::MAX_EXPORT_JOBS,"concurrent_exports":1,"live_voices":crate::audio::live::POLYPHONY});
+    caps["workers"] = json!(["python", "rust_wasm", "rust_native", "rust_process"]);
+    caps["rust_extensions"] = json!({"abi":1,"activation":"on_action","approval":"local_manifest_sha256","native_in_process":windows || mac});
+    if mac {
+        let editor = &mut caps["plugin_editor"];
+        if !vst3_editor {
+            editor["formats"] = json!(["clap", "vst2"]);
+        }
+        editor["trusted_desktop"] = json!([]);
+        editor["actions"] = json!(["open", "focus", "close"]);
+        editor["auto_save"]["formats"] = json!([]);
+    }
+    caps
+}
+
+#[test]
+fn combined_capabilities_keep_project_controls_and_host_permissions() {
+    let caps = capabilities();
+    for (key, operation) in [
+        ("parameter_macros", "edit_parameter_macro"),
+        ("modulation", "edit_modulation"),
+        ("vcas", "edit_vca"),
+        ("mix_snapshots", "edit_mix_snapshot"),
+        ("track_versions", "edit_track_version"),
+        ("track_groups", "edit_track"),
+        ("midi_chain", "set_midi_chain"),
+    ] {
+        assert_eq!(caps[key]["operation"], operation, "{key}");
+        assert_eq!(caps[key]["write"], "project.write", "{key}");
+    }
+    assert_eq!(caps["plugin_trust"]["project_history"], false);
+    assert_eq!(caps["midi"]["permission"], "midi.write");
+    assert_eq!(caps["midi_learn"]["input"], "read_midi_events");
+    assert!(
+        caps["devices"]["trusted_desktop"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("midi_console"))
+    );
+    assert_eq!(caps["parameter_macros"]["plugin_write"], "plugins.write");
+    assert_eq!(caps["chain_presets"]["native_load"], false);
+    assert_eq!(caps["plugin_hosts"]["native_load"], "local_confirmation");
+    assert_eq!(caps["plugin_hosts"]["script_control"], false);
+    assert_eq!(caps["plugin_devices"]["native_gui"], false);
+    assert_eq!(caps["plugin_editor"]["operation"], "control_plugin_editor");
+    assert_eq!(
+        caps["plugin_discovery"]["native_scan"],
+        "local_confirmation"
+    );
+    assert_eq!(
+        caps["plugin_parameters"]["binding"],
+        "explicit_offline_fixture"
+    );
+    assert_eq!(caps["piano_overlay"]["permission"], "ui.write");
+    assert_eq!(caps["limits"]["concurrent_exports"], 1);
+    assert_eq!(caps["workers"][0], "python");
+    assert_eq!(caps["rust_extensions"]["approval"], "local_manifest_sha256");
+}
+
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn macos_native_capabilities_do_not_advertise_unavailable_editors() {
+    let caps = capabilities();
+    assert_eq!(caps["plugin_discovery"]["supported"], true);
+    assert_eq!(caps["rust_extensions"]["native_in_process"], true);
+    let formats = &caps["plugin_hosts"]["formats"];
+    assert_eq!(formats["vst2"]["platform"], "macos_arm64");
+    for name in ["vst2", "clap"] {
+        assert_eq!(formats[name]["editor"], true);
+        assert_eq!(formats[name]["editor_api"], "cocoa_embedded");
+    }
+    assert_eq!(formats["vst3"]["editor"], false);
+    assert_eq!(caps["plugin_editor"]["trusted_desktop"], json!([]));
+    assert_eq!(
+        caps["plugin_editor"]["actions"],
+        json!(["open", "focus", "close"])
+    );
+    assert_eq!(caps["plugin_hosts"]["editor_grant"], false);
 }
 
 #[test]
 fn plugin_capabilities_list_formats_without_a_single_format_hint() {
     let caps = capabilities();
+    let cocoa = cfg!(all(target_os = "macos", target_arch = "aarch64"));
     for key in ["plugin_editor", "plugin_discovery"] {
-        assert_eq!(caps[key]["formats"], json!(["vst3", "clap", "vst2"]));
+        let expected = if cocoa && key == "plugin_editor" {
+            json!(["clap", "vst2"])
+        } else {
+            json!(["vst3", "clap", "vst2"])
+        };
+        assert_eq!(caps[key]["formats"], expected);
         assert!(caps[key].get("format").is_none());
     }
     assert_eq!(
         caps["plugin_editor"]["auto_save"]["formats"],
-        json!(["vst3"])
+        if cocoa { json!([]) } else { json!(["vst3"]) }
     );
 }
 
@@ -181,6 +308,12 @@ fn has(info: &Value, permission: &str) -> bool {
     info["permissions"]
         .as_array()
         .is_some_and(|v| v.iter().any(|p| p == permission))
+}
+
+fn can_read_transients(info: &Value) -> bool {
+    ["project.read", "media.read", "files.read"]
+        .iter()
+        .all(|permission| has(info, permission))
 }
 
 fn check_script_resource(info: &Value, command: &Command) -> Outcome<()> {
@@ -256,7 +389,10 @@ fn check_plugin_edits(session: &Session, info: &Value, edits: &[Value]) -> Outco
         if edits.len() > 8192 {
             return Err(invalid("Use at most 8192 edits per transaction."));
         }
-        if edits.iter().any(|e| changes_plugin_send(p, e)) {
+        if edits
+            .iter()
+            .any(|e| changes_plugin_send(p, e) || macro_requires_plugin_write(p, e))
+        {
             return Err(denied());
         }
         let protected = p
@@ -311,6 +447,28 @@ fn check_plugin_edits(session: &Session, info: &Value, edits: &[Value]) -> Outco
         }
     }
     Ok(())
+}
+
+fn macro_requires_plugin_write(p: &crate::model::Project, edit: &Value) -> bool {
+    let protected = |address: &str| {
+        address.starts_with("plugin:")
+            || (address.starts_with("send:")
+                && changes_plugin_send(p, &json!({"op":"set_parameter","address":address})))
+    };
+    let id = match edit["op"].as_str() {
+        Some("set_parameter") => edit["address"]
+            .as_str()
+            .and_then(|a| a.strip_prefix("macro:")),
+        Some("edit_parameter_macro") => {
+            if edit["change"]["address"].as_str().is_some_and(protected) {
+                return true;
+            }
+            edit["change"]["id"].as_str()
+        }
+        _ => None,
+    };
+    id.and_then(|id| p.parameter_macros.iter().find(|m| m.id == id))
+        .is_some_and(|m| m.uses_plugins() || m.targets.iter().any(|t| protected(&t.address)))
 }
 
 fn changes_plugin_send(p: &crate::model::Project, e: &Value) -> bool {
@@ -855,8 +1013,21 @@ impl Session {
             && has(&info, "project.read")
         {
             ctx["project"]["tracks"] = json!(p.tracks);
+            ctx["project"]["mix_snapshots"] = json!(p.mix_snapshots);
+            let mut macros = p.parameter_macros.clone();
+            if !has(&info, "plugins.read") {
+                for control in &mut macros {
+                    control.targets.retain(|target| target.binding_id.is_none());
+                }
+            }
+            ctx["project"]["parameter_macros"] = json!(macros);
+            ctx["project"]["modulation"] = json!(p.modulation);
+            ctx["project"]["vcas"] = json!(p.vcas);
             ctx["project"]["curves"] = json!(p.curves);
             ctx["project"]["media"] = json!(p.media);
+            if can_read_transients(&info) {
+                ctx["media_generation"] = json!(self.media.generation());
+            }
             let mut parameters: Vec<_> = context::parameters(p).collect();
             if has(&info, "plugins.read") {
                 ctx["project"]["instrument_parts"] = json!(p.instrument_parts);
@@ -970,6 +1141,7 @@ impl Session {
                             | "velto.check_media"
                             | "velto.prepare_media"
                             | "velto.read_media_peaks"
+                            | "velto.read_media_transients"
                             | "velto.consolidate"
                             | "velto.freeze_track"
                             | "velto.thaw_track"
@@ -1072,6 +1244,43 @@ impl Session {
                     let target = self.automation.describe(action, t.cause.source == "mcp")?;
                     let op = target["handler"].as_str().ok_or_else(denied)?;
                     match op {
+                        "list_chain_presets"
+                        | "save_chain_preset"
+                        | "preview_chain_preset"
+                        | "apply_chain_preset"
+                            if target["kind"] == "builtin" =>
+                        {
+                            if t.status["preview"] == true
+                                || !target["permissions"]
+                                    .as_array()
+                                    .unwrap()
+                                    .iter()
+                                    .all(|p| has(&t.info, p.as_str().unwrap()))
+                            {
+                                return Err(denied());
+                            }
+                            if calls.len() != 1 || !edits.is_empty() {
+                                return Err(invalid(
+                                    "Run one chain preset action separately from edits.",
+                                ));
+                            }
+                            let mut request =
+                                crate::model::command(op, arguments.clone()).map_err(invalid)?;
+                            if op != "list_chain_presets" {
+                                if request.get("revision").is_some_and(|r| r != revision) {
+                                    return Err(super::conflict());
+                                }
+                                request["revision"] = json!(revision);
+                            }
+                            let cmd = serde_json::from_value(request)
+                                .map_err(|e| invalid(e.to_string()))?;
+                            let mut reply = self.command_events(cmd, &t.cause)?;
+                            if let Some(row) = reply.as_object_mut() {
+                                row.remove("status");
+                            }
+                            t.status["chain_presets"] = reply;
+                            return Ok(());
+                        }
                         "list_transactions" | "list_commits" | "undo" | "redo"
                         | "revert_transaction" | "revert_commit"
                             if target["kind"] == "builtin" =>
@@ -1334,10 +1543,20 @@ impl Session {
                             t.status["purge"] = result;
                             return Ok(());
                         }
-                        "save_template" | "new_from_template" | "recover_backup"
-                        | "collect_project" | "pack_project" | "check_media" | "prepare_media"
-                        | "read_media_peaks" | "consolidate" | "freeze_track" | "thaw_track"
-                        | "reuse_resource" | "protect_resource" => {
+                        "save_template"
+                        | "new_from_template"
+                        | "recover_backup"
+                        | "collect_project"
+                        | "pack_project"
+                        | "check_media"
+                        | "prepare_media"
+                        | "read_media_peaks"
+                        | "read_media_transients"
+                        | "consolidate"
+                        | "freeze_track"
+                        | "thaw_track"
+                        | "reuse_resource"
+                        | "protect_resource" => {
                             if matches!(op, "reuse_resource" | "protect_resource")
                                 && (!has(&t.info, "actions.invoke") || t.status["preview"] == true)
                             {
@@ -1361,6 +1580,7 @@ impl Session {
                             if matches!(
                                 op,
                                 "read_media_peaks"
+                                    | "read_media_transients"
                                     | "consolidate"
                                     | "freeze_track"
                                     | "thaw_track"
@@ -1379,7 +1599,10 @@ impl Session {
                                 t.status["collection"] = reply;
                             } else if matches!(
                                 op,
-                                "check_media" | "prepare_media" | "read_media_peaks"
+                                "check_media"
+                                    | "prepare_media"
+                                    | "read_media_peaks"
+                                    | "read_media_transients"
                             ) {
                                 t.status["media"] = reply;
                             } else if matches!(op, "consolidate" | "freeze_track") {
@@ -1388,8 +1611,8 @@ impl Session {
                             return Ok(());
                         }
                         "play" | "stop" | "pause" | "seek" | "loop" | "select"
-                        | "set_transport" | "export_wav" | "queue_exports" | "cancel_export"
-                        | "retry_export"
+                        | "set_transport" | "reset_levels" | "export_wav" | "queue_exports"
+                        | "cancel_export" | "retry_export"
                             if target["kind"] == "builtin" =>
                         {
                             let export = has(&target, "exports.write");
@@ -1417,6 +1640,11 @@ impl Session {
                         }
                         "edit_note"
                         | "edit_track"
+                        | "edit_mix_snapshot"
+                        | "edit_track_version"
+                        | "edit_parameter_macro"
+                        | "edit_modulation"
+                        | "edit_vca"
                         | "edit_media"
                         | "edit_network"
                         | "edit_routing"
@@ -1428,6 +1656,7 @@ impl Session {
                         | "set_tempo"
                         | "set_track"
                         | "set_key_map"
+                        | "set_midi_chain"
                         | "set_parameter"
                         | "edit_automation"
                         | "edit_curves"
@@ -1577,6 +1806,56 @@ impl Session {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn midi_script_edits_require_project_write_and_exclude_console_access() {
+    let (_dir, mut s) = plugin_permission_session(
+        "velto 1\ntitle \"Control\"\ntempo 120\nmeter 4/4\nbars 1\ntrack keys \"Keys\"\nend\nfinish",
+    );
+    let mut run = |permissions: &[&str], edit: Value, invoke: bool, preview: bool| {
+        let info = json!({"id":"user.chain","kind":"script","permissions":permissions});
+        let mut task = Task {
+            targets: None,
+            armed_connection: None,
+            worker: None,
+            status: json!({"base_revision":s.doc.revision,"preview":preview}),
+            cause: s.automation.action_cause("cli", &info).unwrap(),
+            info,
+            trigger: Trigger {
+                window: None,
+                sample: None,
+            },
+            catalog: 1,
+            stop_epoch: 0,
+        };
+        let mut reply = if invoke {
+            let mut args = edit;
+            let op = args.as_object_mut().unwrap().remove("op").unwrap();
+            let id = format!("velto.{}", op.as_str().unwrap());
+            json!({"edits":[],"actions":[{"id":id,"arguments":args}]})
+        } else {
+            json!({"edits":[edit],"actions":[]})
+        };
+        s.complete(&mut task, &mut reply).map(|_| task.status)
+    };
+    let chain = json!({"op":"set_midi_chain","track":"keys","processors":[
+        {"id":"shift","operation":{"kind":"transpose","semitones":12}}
+    ]});
+    let console = json!({"op":"midi_console","action":"connect","input":"in",
+        "output":"out","protocol":"mackie_control"});
+    let grants = ["project.write", "actions.invoke", "midi.write"];
+    for invoke in [false, true] {
+        assert!(run(&["actions.invoke"], chain.clone(), invoke, false).is_err());
+        assert!(run(&grants, console.clone(), invoke, false).is_err());
+        let status = run(&grants, chain.clone(), invoke, true).unwrap();
+        assert_eq!(status["edits"][0], chain);
+    }
+    run(&["project.write"], chain, false, false).unwrap();
+    assert_eq!(s.project().unwrap().tracks[0].midi_chain[0].id, "shift");
+    assert_eq!(s.undo.len(), 1);
+    assert!(!s.ports.has_connections());
+}
+
 #[test]
 fn device_script_edits_require_both_grants() {
     let dir = tempfile::tempdir().unwrap();
@@ -1714,4 +1993,121 @@ fn script_history_requires_an_explicit_current_target_and_never_publishes() {
         std::fs::read_to_string(&path).unwrap(),
         text.replace("tempo 120", "tempo 128")
     );
+}
+
+#[test]
+fn chain_presets_script_actions_recheck_every_grant_before_touching_the_library() {
+    use crate::{reload::Watcher, settings::SettingsStore};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut s = Session::empty(
+        root.join("project.velto"),
+        SettingsStore::passive(root.join("unused.json")),
+        Watcher::passive(),
+    );
+    for op in [
+        "list_chain_presets",
+        "preview_chain_preset",
+        "save_chain_preset",
+        "apply_chain_preset",
+    ] {
+        let id = format!("velto.{op}");
+        let target = s.automation.describe(&id, true).unwrap();
+        let mut grants = vec![
+            "actions.invoke",
+            "project.read",
+            "plugins.read",
+            "files.read",
+        ];
+        if matches!(op, "save_chain_preset" | "apply_chain_preset") {
+            grants.extend(["plugins.write", "files.write"]);
+        }
+        if op == "apply_chain_preset" {
+            grants.push("project.write");
+        }
+        assert_eq!(
+            target["permissions"].as_array().unwrap().len(),
+            grants.len()
+        );
+        for grant in &grants {
+            assert!(has(&target, grant));
+        }
+        for missing in 0..=grants.len() {
+            let mut available = grants.clone();
+            let preview = missing == grants.len();
+            if !preview {
+                available.remove(missing);
+            }
+            let info = json!({"id":"user.chain","kind":"script","permissions":available,"expose_to_mcp":false});
+            let mut task = Task {
+                targets: None,
+                armed_connection: None,
+                worker: None,
+                status: json!({"base_revision":s.doc.revision,"preview":preview}),
+                cause: s.automation.action_cause("cli", &info).unwrap(),
+                info,
+                trigger: Trigger {
+                    window: None,
+                    sample: None,
+                },
+                catalog: 1,
+                stop_epoch: 0,
+            };
+            let mut reply = json!({"edits":[],"actions":[{"id":id,"arguments":{}}]});
+            assert_eq!(s.complete(&mut task, &mut reply).unwrap_err().0, "denied");
+        }
+    }
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+    assert!(s.undo.is_empty() && s.redo.is_empty());
+}
+
+#[test]
+fn parameter_macros_require_plugin_write_for_old_new_and_indirect_routes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("macro.velto");
+    let source = format!(
+        "velto 1 id fake\ntitle \"Silent\"\ntempo 120\nmeter 4/4\nbars 1\n\
+        track a \"A\"\nsend key post b:slot 0\nend\ntrack b \"B\"\ninsert slot 0\nend\n\
+        plugin_device fx b slot vst3 0123456789ABCDEF0123456789ABCDEF - on\n\
+        parameter_macro level 0 \"Level\"\nmacro_target level track:a:gain -12 0 forward\n\
+        parameter_macro bus 0 \"Bus\"\nmacro_target bus send:a:key:gain -12 0 forward\n\
+        parameter_macro fx 0 \"Effect\"\nmacro_target fx plugin:fx:level 0 1 forward {}\nfinish",
+        "a".repeat(64)
+    );
+    std::fs::write(&path, &source).unwrap();
+    let mut session = Session::empty(
+        path,
+        crate::settings::SettingsStore::passive(dir.path().join("unused.json")),
+        crate::reload::Watcher::passive(),
+    );
+    session.external(Ok(source));
+    assert_eq!(session.doc.error, None);
+    let plain = json!({"permissions":["project.write"]});
+    let granted = json!({"permissions":["project.write","plugins.write"]});
+    let action = &session.automation.registry["velto.edit_parameter_macro"].info;
+    assert_eq!(action["permissions"], plain["permissions"]);
+    assert_eq!(action["undo"], "single");
+    check_plugin_edits(
+        &session,
+        &plain,
+        &[json!({"op":"set_parameter","address":"macro:level","value":1})],
+    )
+    .unwrap();
+    for edit in [
+        json!({"op":"set_parameter","address":"macro:fx","value":1}),
+        json!({"op":"set_parameter","address":"macro:bus","value":1}),
+        json!({"op":"edit_parameter_macro","change":{"action":"delete","id":"fx"}}),
+        json!({"op":"edit_parameter_macro","change":{"action":"unbind","id":"bus","address":"send:a:key:gain"}}),
+        json!({"op":"edit_parameter_macro","change":{"action":"bind","id":"level","address":"plugin:fx:level","min":0,"max":1,"reverse":false,"binding_id":"a".repeat(64)}}),
+        json!({"op":"edit_parameter_macro","change":{"action":"bind","id":"level","address":"send:a:key:gain","min":-12,"max":0,"reverse":false}}),
+    ] {
+        assert_eq!(
+            check_plugin_edits(&session, &plain, std::slice::from_ref(&edit))
+                .unwrap_err()
+                .0,
+            "denied"
+        );
+        check_plugin_edits(&session, &granted, &[edit]).unwrap();
+    }
 }

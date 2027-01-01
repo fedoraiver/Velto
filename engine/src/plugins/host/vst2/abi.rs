@@ -1,6 +1,6 @@
-//! Windows x64 VST 2.x wire layout. Only the prefix through the single-precision
+//! 64-bit VST 2.x wire layout. Only the prefix through the single-precision
 //! replacing callback is read. The module allocates and destroys the effect.
-use super::{Host, shared::NOTES};
+use super::{Host, shared::mpe};
 use std::{ffi::c_void, mem::offset_of, ptr::null_mut};
 
 pub(super) type Callback =
@@ -128,7 +128,7 @@ pub(super) struct Midi {
 }
 
 // A discontinuity can require old releases in addition to a full new packet.
-pub(super) const MAX_EVENTS: usize = NOTES * 2;
+pub(super) const MAX_EVENTS: usize = mpe::MESSAGES;
 #[repr(C)]
 pub(super) struct Events {
     pub count: i32,

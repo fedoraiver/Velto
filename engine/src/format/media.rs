@@ -119,6 +119,12 @@ pub(super) fn option<'a>(
                 edits.fade_out_shape = shape
             }
         }
+        "muted" => {
+            edits.muted = r
+                .word("muted")?
+                .parse()
+                .map_err(|_| "Use true or false for muted.")?
+        }
         "reverse" => {
             edits.reverse = r
                 .word("reverse")?

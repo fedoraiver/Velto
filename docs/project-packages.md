@@ -44,6 +44,8 @@ Velto opens `.veltopack` files. Keep an archive’s `project.velto`, `Media/`, `
 
 **Direct sessions.** When you start the engine without the Manager, clients share one working copy, selection and undo history. The first save advances the working revision if it adds the ID to the text. Later saves preserve the revision and history. Save before stopping the engine. Personal drafts and the managed recovery dialog are unavailable.
 
+If a save reports a source conflict, read the current text and revision again. Merge any external changes before retrying. Even a valid edit that keeps the same project ID can conflict. Velto ignores one leading UTF-8 byte order mark when comparing the working text with the request. The exact bytes in the save preview must still match at publication.
+
 Relative destinations for new projects, templates, recovery and exports resolve beside the outer package. For a new source or replacement, use **Browser → Media** with a WAV or AIFF in an authorized directory. Velto checks the bytes and copies them into the package. Keep workspace files under Velto's control. Links into temporary package storage are refused.
 
 ## Work with a managed workspace
@@ -112,6 +114,8 @@ If saving fails because the package changed, was replaced or became inaccessible
 The write-ahead log (WAL) and periodic workspace snapshots support recovery of unsaved edits independently of undo history. Recovering a draft does not create a Git commit. Check what was recovered before saving.
 
 After an interruption, check **Settings → Sessions** first. Return to the running session if it still owns the workspace. Never move a live workspace. Reopen the outer `.veltopack` through the Manager. If Velto cannot safely inspect the old workspace, keep the directory intact and note the path in the error.
+
+If a save stopped after installing a resource but before updating its references, Velto can open the saved package separately when it verifies every unreferenced addition. It leaves the earlier workspace intact. In a managed session, choose **Back up the workspace and open the saved version**. You cannot restore a partial installation as a draft. A direct session opens only the saved version and keeps the earlier workspace locked until you exit. Leave the workspace and nearby `.velto-install-….veltopack.workspace` and `.velto-stage-….veltopack.workspace` directories in their original locations. The receipts apply only there. If a file is unexplained or its receipt no longer matches, opening can still fail.
 
 An earlier shared workspace may contain other people's edits. Only the verified desktop with the `owner` role and project-wide `manage`, `edit` and `files` permissions can see and resolve the recovery prompt. Check the package path in the **Recover an earlier workspace?** dialog. A version 1 workspace identifies the package path but cannot prove which saved version the edits started from.
 

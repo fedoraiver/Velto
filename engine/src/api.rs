@@ -174,6 +174,15 @@ pub enum Command {
     )]
     ConvertTime(TimeQuery),
     #[schemars(
+        description = "Replace a track's ordered MIDI processors before its instrument in one undo step. Use up to 16 unique IDs per track. Supply an empty array to clear the chain. Notes, recordings and physical MIDI output remain unchanged."
+    )]
+    SetMidiChain {
+        revision: u64,
+        track: String,
+        #[schemars(length(max = 16))]
+        processors: Vec<crate::model::midi_chain::Processor>,
+    },
+    #[schemars(
         description = "Replace piano key labels, RGB colors, comments and keyswitch flags in one undo step. Supply the track ID and optionally a placed instrument instance ID. Each MIDI number (0 to 127) can occur once. Pass an empty keys array to clear the scope. This leaves notes unchanged."
     )]
     SetKeyMap {
@@ -183,7 +192,7 @@ pub enum Command {
         map: crate::model::key_map::KeyMap,
     },
     #[schemars(
-        description = "Set mix parameters by track ID. Enabling mute or solo clears the other on this track. Enabling both together is invalid. Gain is in dB and pan ranges from -1 to 1."
+        description = "Set mix parameters by track ID. Active group links apply gain and pan deltas and copy requested switches in one undo step. An out-of-range member rejects the edit. Enabling mute or solo clears the other on each affected track. Enabling both together is invalid. Gain is in dB and pan ranges from -1 to 1."
     )]
     SetTrack {
         revision: u64,
@@ -194,17 +203,24 @@ pub enum Command {
         pan: Option<f32>,
     },
     #[schemars(
-        description = "Read a track, send, media clip or bound plugin address from query entity parameters. Track, clip and hosted plugin automation accept a zero-based project beat. Standard hosted addresses without a beat report normalized startup values. Approved host adapter addresses read the current controller in mapped units without a beat. No audio or project changes."
+        description = "Read a track, send, VCA, modulator, modulation connection, media clip, macro or bound plugin address from query entity parameters. Use macro:<id> without a beat for its normalized base value. Track, clip, VCA gain and hosted plugin automation accept a zero-based project beat. Standard hosted addresses without a beat report normalized startup values. Approved host adapter addresses read the current controller in mapped units without a beat. No audio or project changes."
     )]
     GetParameter { address: String, beat: Option<f64> },
     #[schemars(
-        description = "Set a writable track, send, media clip or plugin address from query entity parameters. Use a number, integer, Boolean, enum choice, string, ordered curve [{id,x,y}], permutation of existing item IDs clip envelope [{id,seconds,gain_db,curve}] or warp [{id,seconds,source_seconds}] per descriptor. Enabling mute or solo clears the other on this track. Only track gain (dB), pan (-1 to 1) and clip gain (dB) accept record_at in project beats. Batch plugin writes for one bound instance separately. Use current generation addresses for mapped VST3 controls."
+        description = "Set a writable track, send, VCA, modulator, modulation connection, media clip, macro or plugin address from query entity parameters. Set macro:<id> to 0 through 1 without record_at to apply all targets in one undo step. Use a number, integer, Boolean, enum choice, string, ordered curve [{id,x,y}], permutation of existing item IDs clip envelope [{id,seconds,gain_db,curve}] or warp [{id,seconds,source_seconds}] per descriptor. Base track values follow active edit group links. Enabling mute or solo clears the other on each affected track. Automation points stay local. Only track gain (dB), pan (-1 to 1), VCA gain (dB) and clip gain (dB) accept record_at in project beats. Batch plugin writes for one bound instance separately. Use current generation addresses for mapped VST3 controls."
     )]
     SetParameter {
         revision: u64,
         address: String,
         value: ParameterValue,
         record_at: Option<f64>,
+    },
+    #[schemars(
+        description = "Add, rename or delete a project macro, or bind, remap or unbind one target. Use increasing native endpoints and reverse for inverted control. Copy macro_binding_id into binding_id for a writable plug-in field. Mapping edits leave base values unchanged. Apply with set_parameter on macro:<id>. Preview or commit each macro operation separately."
+    )]
+    EditParameterMacro {
+        revision: u64,
+        change: crate::model::parameter_macros::MacroChange,
     },
     #[schemars(
         description = "Edit a bound offline parameter by stable ID. Copy version and binding_id from the parameter's edit descriptor. Insert or move a point with normalized x and y, remove a point, or move an item to a zero-based position. Preview during a gesture and commit once on release. Batch with set_parameter on the same instance for one undo step."
@@ -217,7 +233,7 @@ pub enum Command {
         change: crate::model::parameters::ParameterChange,
     },
     #[schemars(
-        description = "Add, update or delete a track gain, pan or media clip gain point. Add requires project beat and value. Update and delete require point_id. For clips, use a beat inside the placement including its end. The outgoing curve is linear (default) or hold."
+        description = "Add, update or delete a track gain, pan, VCA gain or media clip gain point. Add requires project beat and value. Update and delete require point_id. For clips, use a beat inside the placement including its end. The outgoing curve is linear (default) or hold."
     )]
     EditAutomation(AutomationEdit),
     #[schemars(
@@ -246,9 +262,28 @@ pub enum Command {
     )]
     ExportCurve(crate::model::curve_io::Export),
     #[schemars(
-        description = "Add, duplicate, delete or update a track. Omit track for add. Changes can rename, set color (#RRGGBB), choose a sound, route output or reorder at a zero-based position."
+        description = "Add, duplicate, delete or update a track. Use action group with only group and revision to edit a track group in one undo step with global structure access. Linked colors follow updates. Copies start ungrouped. Omit track for add. Changes can rename, set color (#RRGGBB), choose a sound, route output or reorder at a zero-based position."
     )]
     EditTrack(TrackEdit),
+    #[schemars(
+        description = "Create or duplicate and activate a named arrangement, or activate, rename or delete a version by ID. Requires edit access to the track. Keep one to 128 versions, with one active. Finish recording and thaw the track first. One undo step per change."
+    )]
+    EditTrackVersion(crate::model::track_versions::TrackVersionEdit),
+    #[schemars(
+        description = "Save, rename, recall or delete a named mix snapshot. Save captures base gain (-90 to +12 dB), pan (-1 to 1), mute and solo. Recall requires every saved track ID and mix UID to match. Requires global edit and structure access. One undo step for a changed mix or snapshot."
+    )]
+    EditMixSnapshot(crate::model::mix_snapshots::Edit),
+    #[schemars(
+        description = "Replace the modulation patch in one undo step. Use up to 16 LFO or envelope nodes and 48 connections to track gain, pan or modulator inputs. Depth uses the target unit. Feedback including bypassed links is invalid. Requires global edit and structure access."
+    )]
+    EditModulation {
+        revision: u64,
+        modulation: crate::model::modulation::Modulation,
+    },
+    #[schemars(
+        description = "Create, update or delete a VCA in one undo step. Supply a name on creation. Tracks replaces all members. Gain (-90 to +12 dB, default 0) and mute affect post-fader output only. Paused bypasses both. Delete accepts only the ID. Requires global edit and structure access."
+    )]
+    EditVca(VcaRequest),
     #[schemars(
         description = "Add, update or delete a send or insert. Tap pre, post or insert:bus at -90 to +12 dB. Target a track or track:insert[:bus] sidechain. Auxiliary stereo buses require host support. Select positive auxiliary addresses independently. The host checks each selected address against the actual port layout and allocates transport buffers only for connected ports. VST2 pairs adjacent pins into buses, with a mono final bus for odd pin counts. No loading. Use stable IDs and zero-based insert positions. One undo step, also available in transactions."
     )]
@@ -273,6 +308,30 @@ pub enum Command {
     )]
     CheckMedia { revision: u64, id: Option<String> },
     #[schemars(
+        description = "Start a read-only missing media search under one absolute, authorized --media-dir folder. Keep this connection and revision. Returns preview_id and searching or ready. Expires after 120 seconds. Cannot be nested in a transaction."
+    )]
+    PreviewMediaRelink { revision: u64, directory: String },
+    #[schemars(
+        description = "Check this connection's missing media search. A ready result lists items, one-based candidate numbers, conflicts, skipped entries and limits. No project writes."
+    )]
+    PollMediaRelink { preview_id: String },
+    #[schemars(
+        description = "Cancel this connection's media search and discard its choices without editing the project."
+    )]
+    CancelMediaRelink { preview_id: String },
+    #[schemars(
+        description = "Recheck the ready preview and apply one batch as a single undo step. Map each selected media ID to a one-based candidate number. Omit skipped IDs and choose the same candidate for every ID sharing a package link. Link history is session-local. Cannot be nested in a transaction."
+    )]
+    ApplyMediaRelink {
+        revision: u64,
+        preview_id: String,
+        choices: std::collections::BTreeMap<String, u32>,
+    },
+    #[schemars(
+        description = "Verified desktop only. Inspect or prepare one current media clip, configure a local UVR6 executable and authorize one temporary copy of the clip or a range in project beats. Poll status, collect a single two- or four-stem WAV set, audition in seconds on existing output, then import explicitly selected stems in one undo step or cancel. UVR6 owns progress and Stop. A separation_ended error requires fresh inspection and consent."
+    )]
+    Separation(crate::model::separation::Request),
+    #[schemars(
         description = "Load a read-only WAV or AIFF snapshot for this session or unload it. Supply the exact media path. External files require a startup --media-dir. Embedded freezes are verified against the open package. Optionally pin a lowercase SHA-256 fingerprint. Unload takes only revision, id and action. No project or history change. Existing exports retain their snapshots."
     )]
     PrepareMedia {
@@ -286,6 +345,10 @@ pub enum Command {
         description = "Read signed source [min,max] pairs across both channels of a media clip before gain and effects. Divide [start,end) in zero-based project beats within clip_uid into 1 to 65536 equal columns. Page by offset (default 0), limit (1 to 1024, default 1024) and next_offset. Pin media_generation from get, sync or the first page to reject changed loads. Returns prepared false and no peaks until prepare_media. No file access or history changes."
     )]
     ReadMediaPeaks(crate::model::media::PeakQuery),
+    #[schemars(
+        description = "Read onset markers from one prepared source clip before processing. Pin revision and media_generation from the same get or sync. Use threshold_dbfs from -72 to 0 and offset_frames from zero or the previous next_offset_frames until null. Each page covers at most 65536 native frames in the clip's static direction. Beats follow the static reverse, stretch and Warp map. When reverse_automation_ignored is true, they may differ from playback. No preparation, project edit or undo step."
+    )]
+    ReadMediaTransients(crate::model::media::TransientQuery),
     #[schemars(
         description = "Edit one clip by ID or UID. Omit clip for add. Supply media_id to place media. Trim [start,end) in project beats, extending media up to source bounds. Slip changes only the absolute source offset. Crossfade two overlapping media clips. Add, update or duplicate with independent media pitch, stretch and warp settings. Transpose only MIDI. Split at a beat or give the left length. One undo step, batchable with transaction."
     )]
@@ -336,14 +399,27 @@ pub enum Command {
         master_gain: Option<f32>,
     },
     #[schemars(
+        description = "Reset sample peak, true peak, incomplete flag and clipped frames in status.levels for one stable track ID or the master (omit track). Requires the current project ID and transport access. Preserves live RMS and peak hold. Returns revision and status without a project edit or undo step."
+    )]
+    ResetLevels {
+        project: String,
+        track: Option<String>,
+    },
+    #[schemars(
         description = "Queue the whole mix as a new stereo 48 kHz 16-bit WAV. Follow the returned job ID in status.exports. Required plugin devices need queue_exports with a separate local prompt."
     )]
     ExportWav { path: String },
     #[schemars(
-        description = "Queue aligned stereo outputs from one snapshot. Choose WAV (PCM 16/24 or float 32) or AIFF (PCM 16/24) per batch. Returns job IDs in request order. Read status.exports for progress and subscribe to export for completion. No undo or overwrite.",
+        description = "Queue aligned stereo outputs from one snapshot. Realtime export requires a direct foreground GUI or CLI connection and an active output at the same rate. Keep the connection open until completion. Choose WAV (PCM 16/24 or float 32), AIFF or FLAC (PCM 16/24), MP3, Ogg Vorbis or AAC-LC (ADTS) per batch. Optional loudness and true peak settings apply independently to each file. Returns job IDs in request order. Read status.exports for progress and subscribe to export for completion. No undo or overwrite.",
         extend(
-            "if" = {"required":["format"], "properties":{"format":{"const":ExportFormat::Aiff}}},
-            "then" = {"properties":{"bit_depth":{"enum":ExportFormat::Aiff.bit_depths()}}}
+            "allOf" = [
+                {"if":{"required":["format"],"properties":{"format":{"enum":["aiff","flac"]}}},
+                 "then":{"properties":{"bit_depth":{"enum":ExportFormat::Aiff.bit_depths()}}}},
+                {"if":{"required":["format"],"properties":{"format":{"enum":["mp3","ogg_vorbis","aac"]}}},
+                 "then":{"properties":{"bit_depth":{"enum":ExportFormat::Mp3.bit_depths()}}}},
+                {"if":{"required":["format"],"properties":{"format":{"const":"mp3"}}},
+                 "then":{"properties":{"sample_rate":{"enum":ExportFormat::Mp3.sample_rates()}}}}
+            ]
         )
     )]
     QueueExports(ExportBatch),
@@ -359,16 +435,21 @@ pub enum Command {
         sample_rate: Option<u32>,
     },
     #[schemars(
-        description = "Freeze a built-in instrument track by stable ID to a new 32-bit float WAV for the whole project (44100, 48000 default or 96000 Hz). Requires direct master routing, no inserts, sends, inputs, media or instrument curves. The WAV is embedded and the package is saved, including pending edits. Follow status.exports[].consolidation for the prepared media and single undoable replacement. No plug-in execution."
+        description = "Freeze a built-in instrument or a track with plug-ins by stable ID in the open package. Embed a pre-fader stereo 32-bit float WAV for the whole project. Active plug-ins require fresh local approval. Direct sessions save pending edits too. Commit managed drafts separately. Follow status.exports[].consolidation for the prepared media and single undoable replacement."
     )]
     FreezeTrack {
         revision: u64,
         track: String,
         #[schemars(description = "44100, 48000 (default) or 96000 Hz.")]
         sample_rate: Option<u32>,
+        #[serde(default)]
+        #[schemars(
+            description = "Request separate local approval for each required offline plug-in chain, including sidechains. Direct GUI or CLI only. Defaults to false. Never grants permission."
+        )]
+        request_plugin_hosts: bool,
     },
     #[schemars(
-        description = "Thaw a frozen track by stable ID in one undo step. Restore its original pattern placements and remove only the frozen media placement. Keep the WAV, media resource and current track settings. Requires no media access."
+        description = "Thaw a frozen track by stable ID in one undo step. Restore the original note and media placements and stored plug-in bypass switches. Keep the WAV, media resource and current track settings. Requires no media access."
     )]
     ThawTrack { revision: u64, track: String },
     #[schemars(
@@ -376,7 +457,7 @@ pub enum Command {
     )]
     CancelExport { job: u64 },
     #[schemars(
-        description = "Requeue a failed or cancelled export with its original ID, snapshot, format and bit depth. Optionally change its path (relative to the original project, same format) or priority. Exports that use plugins require fresh approval from the local GUI or CLI. Consolidation and freeze require a fresh request. No undo."
+        description = "Requeue a failed or cancelled export with its original ID, snapshot, format and bit depth. Optionally change its path (relative to the original project, same format) or priority. Exports that use plugins require fresh approval from the local GUI or CLI. Realtime retries require a direct GUI or CLI request, the same revision, an active output and fresh input authorization when monitoring. Consolidation and freeze require a fresh request. No undo."
     )]
     RetryExport {
         job: u64,
@@ -411,6 +492,32 @@ pub enum Command {
     )]
     ExportMidi { path: String },
     #[schemars(
+        description = "Check a local uncompressed UTF-8 partwise MusicXML file (up to 4 MiB) against the current revision and undo limits. Return a summary and SHA-256 fingerprint without editing. Relative paths use the project directory."
+    )]
+    PreviewMusicXml { revision: u64, path: String },
+    #[schemars(
+        description = "Replace the entire arrangement with the previewed MusicXML notes, initial tempo and meters in one undo step. Reject a changed file, stale revision or insufficient runtime history."
+    )]
+    ImportMusicXml {
+        revision: u64,
+        path: String,
+        #[schemars(description = "Exact SHA-256 fingerprint returned by preview_music_xml.")]
+        fingerprint: String,
+    },
+    #[schemars(
+        description = "Write all MIDI parts, initial tempo and meters at this revision to a new local .musicxml or .xml file. Relative paths use the project directory. Never overwrite an existing file."
+    )]
+    ExportMusicXml { revision: u64, path: String },
+    #[schemars(
+        description = "Save printable sheet music at this revision to a new local HTML file. Never overwrite, open or print it. Relative paths use the project directory."
+    )]
+    ExportScorePrint {
+        revision: u64,
+        path: String,
+        #[schemars(description = "MIDI track ID. Omit for all MIDI parts.")]
+        track: Option<String>,
+    },
+    #[schemars(
         description = "Send live notes or controls without editing the project. Supply source, window, trigger_id, channel and either target or targets. Use note_on with note or chord with notes, both with velocity. Use cc with controller, value and optional release_value, program_change with program, pitch_bend or aftertouch with value, or sustain. Release with note_off using the original source, window and trigger_id. Panic takes source and an optional window."
     )]
     MidiInput(MidiInput),
@@ -418,6 +525,16 @@ pub enum Command {
         description = "Record MIDI notes, CC, pitch bend and channel pressure. Start with project_id, revision, targets and either beat or follow_transport on a persistent connection. Optional input_port and count_in_beats. Status includes count_in_remaining, waiting, ready and current_beat. Stop with take_id, project_id and revision to commit once, or cancel with take_id. Commit accepts up to 16384 timestamped messages, duration time_us, count_in_beats and loop_range."
     )]
     MidiRecording(crate::model::live::MidiRecording),
+    #[schemars(
+        description = "Read status, clear, recover or prepend private MIDI from an approved performance input on this direct connection. Managed sessions and delegated actions cannot access the buffer. Recover and prepend each commit one undoable edit and return clip_uid."
+    )]
+    RetrospectiveMidi(crate::model::retrospective::Request),
+    #[schemars(
+        description = "Replace local retrospective MIDI settings on the verified direct desktop. Disabling discards all buffered input. Does not edit the project or history."
+    )]
+    SetRetrospectiveMidi {
+        settings: crate::model::retrospective::Settings,
+    },
     #[schemars(
         description = "Refresh MIDI ports, connection status and input routes. The verified desktop sees all ports. Other clients see only IDs approved with --allow-midi. Does not open ports."
     )]
@@ -452,6 +569,15 @@ pub enum Command {
     )]
     DisconnectMidiPort { port: String },
     #[schemars(
+        description = "Connect or disconnect a dedicated MIDI console pair for this session. Supply action connect or disconnect, exact input and output IDs and protocol mackie_control. Connecting can move motor faders. Requires both approved ports or the verified desktop. Managed sessions require the desktop with global devices and edit access."
+    )]
+    MidiConsole {
+        action: String,
+        input: String,
+        output: String,
+        protocol: String,
+    },
+    #[schemars(
         description = "Read approved MIDI input before routing. Resume at cursor. To learn only new events, start at head and match each port to its current stream in streams. Timestamps are microseconds within each stream."
     )]
     ReadMidiEvents {
@@ -463,6 +589,14 @@ pub enum Command {
         description = "Read the VST3, VST2 and CLAP catalog without accessing plug-in files. Poll until busy is false. Each native scan reports its outcome, last known stage, elapsed_ms, limit_ms and declared_io in channels where known. Classes with a module error are for display only. The verified desktop also receives search_paths, paths_version and can_discover."
     )]
     ListPlugins {},
+    #[schemars(
+        description = "List local plug-in trust records for the current settings file. Requires a direct, verified Windows desktop request. Does not change the project."
+    )]
+    ListPluginTrust {},
+    #[schemars(
+        description = "Revoke one local plug-in trust record by its opaque list ID. Requires the verified Windows desktop. Invalidates pending approvals, leaves running instances open and does not change project history."
+    )]
+    RevokePluginTrust { id: String },
     #[schemars(
         description = "Replace the verified desktop's local plug-in folders using paths_version from list_plugins. An empty list disables every folder. Use reset with an empty list to restore defaults. Optionally start static discovery. No project history or permission grant to other clients."
     )]
@@ -479,6 +613,29 @@ pub enum Command {
         description = "List ordered offline VST3, VST2 and CLAP devices and unplaced states with preset and preset_version, plus retained preset resource rows with current users, slot references and protection. Never scans, grants access or runs plugin code."
     )]
     ListPluginDevices {},
+    #[schemars(
+        description = "List immutable presets in this settings file's local chain library. Returns summaries and a count of skipped manifests. No project changes or plug-in loading."
+    )]
+    ListChainPresets {},
+    #[schemars(
+        description = "Save a linear insert chain, committed state, parameter curves and routing in the local library. Returns the preset summary without changing the project or its history. Never saves loading permissions."
+    )]
+    SaveChainPreset {
+        #[schemars(description = "Current source project revision.")]
+        revision: u64,
+        #[schemars(description = "Source track ID outside a mixer network.")]
+        track: String,
+        #[schemars(description = "Chain name, 1 to 64 printable characters.")]
+        name: String,
+    },
+    #[schemars(
+        description = "Preview appending a local preset without writing files. Review selection, missing processors, required references and resolved routing. Only a valid selection returns a confirmation."
+    )]
+    PreviewChainPreset(crate::model::chain_presets::ChainLoad),
+    #[schemars(
+        description = "Append a chain in one undo step. Supply the unchanged selection and confirmation from preview_chain_preset. Rechecks identity and mappings and returns fresh instance and slot IDs. No plug-in starts."
+    )]
+    ApplyChainPreset(crate::model::chain_presets::ChainLoad),
     #[schemars(
         description = "Read current plug-in editor states, project identity, revision and host busy status without loading plug-ins or enumerating presets. Use list_plugin_hosts for the authoritative running generation."
     )]
@@ -517,7 +674,7 @@ pub enum Command {
     )]
     CheckPluginExit { revision: u64 },
     #[schemars(
-        description = "Start a Windows x64 VST3, VST2 or CLAP chain, restart a failed generation with its original devices and verified state, or stop a group. Only direct requests from the authenticated desktop can start or restart without local confirmation. Poll list_plugin_hosts until busy is false. Only save_state edits the project. VST2 and CLAP require explicit capture. Supply the current generation of a running instance with can_save_state to store its verified state in one undo step if changed. Local GUI and CLI requests only."
+        description = "Start a VST3, VST2 or CLAP chain on Windows x64 or macOS arm64, restart a failed generation with its original devices and verified state, or stop a group. Direct verified desktop requests retain default trust. Other eligible local starts and restarts require native consent or, on Windows, matching remembered trust. Poll list_plugin_hosts until busy is false. Only save_state edits the project. VST2 and CLAP require explicit capture. Supply the current generation of a running instance with can_save_state to store its verified state in one undo step if changed. Local GUI and CLI requests only."
     )]
     ControlPluginHost {
         revision: u64,
@@ -533,7 +690,7 @@ pub enum Command {
         generation: Option<u64>,
     },
     #[schemars(
-        description = "Local GUI or CLI only. Request open, focus or close on a running VST3, VST2 or CLAP instance with editor_supported using its current revision and generation. Only direct requests from the authenticated desktop can open without local confirmation. VST3 enable_auto_save always requires separate local confirmation. Automatic saving is off by default and requires an approved open view with can_auto_save. On observed focus loss or before explicit close, a verified change adds one project undo step. Use disable_auto_save to cancel or turn it off. Closing ends consent."
+        description = "Local GUI or CLI only. Request open, focus or close on a running VST3, VST2 or CLAP instance with editor_supported using its current revision and generation. Cocoa editors require separate local confirmation on every open, including on the authenticated desktop. On Windows, direct verified desktop opens retain default trust. Other eligible local opens require native consent or matching remembered trust. VST3 enable_auto_save always requires separate local confirmation. Automatic saving is off by default and requires an approved open view with can_auto_save. On observed focus loss or before explicit close, a verified change adds one project undo step. Use disable_auto_save to cancel or turn it off. Closing ends consent."
     )]
     ControlPluginEditor {
         revision: u64,
@@ -543,7 +700,13 @@ pub enum Command {
         #[schemars(
             description = "A unique nonzero desktop ticket for an initially hidden embedded open. Use the same ticket to cancel that open before placement."
         )]
+        #[schemars(range(min = 1))]
         embed_ticket: Option<u64>,
+        #[schemars(
+            range(min = 1),
+            description = "Unique nonzero ticket for an external open or its cancellation on the same connection before placement. Mutually exclusive with embed_ticket. Does not authorize opening."
+        )]
+        external_ticket: Option<u64>,
     },
     #[schemars(
         description = "Only the verified desktop can place an approved open editor. For a visible texture supply a fresh desktop-owned stream per editor size and lifetime. Supply a client rectangle in physical pixels, visibility, scale and at most eight optional input exclusions in physical client pixels (left/top inclusive, right/bottom exclusive), or null to restore the separate window. A pending result acknowledges queuing only. No project edit."
@@ -559,7 +722,7 @@ pub enum Command {
     )]
     EditPluginDevice(PluginDeviceEdit),
     #[schemars(
-        description = "Refresh Windows x64 VST3, VST2 and CLAP metadata and unchanged cache entries asynchronously without loading code. The engine-launched desktop can search default folders directly. Other clients need local approval for those folders."
+        description = "Refresh Windows x64 or macOS arm64 VST3, VST2 and CLAP metadata and unchanged cache entries asynchronously without loading code. The engine-launched desktop can search default folders directly. Other clients need local approval for those folders."
     )]
     DiscoverPlugins {
         #[schemars(
@@ -602,19 +765,23 @@ pub enum Command {
     )]
     AudioRecording(crate::model::devices::AudioRecording),
     #[schemars(
-        description = "Validate and replace local audio device preferences. Changing them stops streams and disarms input. Does not open streams or affect undo."
+        description = "Validate and replace local audio device preferences, including up to 64 post-fader bus outputs per project on a named device. Each physical output is exclusive within a project. Changing preferences stops streams and disarms input. Does not open streams or affect undo."
     )]
     ConfigureAudio {
         settings: crate::model::devices::AudioSettings,
     },
     #[schemars(
-        description = "Arm one track for the selected input, optionally enabling monitoring through its mixer strip. Supply the selected input ID and track ID. Requires a direct verified desktop request, --allow-audio-input or --allow-audio-recording. Send armed=false alone to release input. No recording or project edit."
+        description = "Arm one track for the selected input, optionally enabling monitoring through its mixer strip. Supply the selected input ID and track ID. Returns armed_track, monitoring and source (device and ordered channels, or null). Requires a direct verified desktop request, --allow-audio-input or --allow-audio-recording. Send armed=false alone to release input. No recording or project edit."
     )]
     SetAudioInput {
         armed: bool,
         input: Option<String>,
         track: Option<String>,
         monitor: Option<bool>,
+        #[schemars(
+            description = "When arming, require the selected one-based mono channel or ordered L/R pair to match exactly. Automatic input uses [1]. Omit to use the current selection."
+        )]
+        channels: Option<Vec<u16>>,
     },
     #[schemars(
         description = "Update the interface language (en or zh), replace desktop preferences including desktop.midi_bindings, or replace local backup settings (enabled, interval_seconds, keep). Read first to preserve other fields. Bindings never approve or connect MIDI ports."
@@ -880,7 +1047,7 @@ pub enum Command {
         selection: Option<Value>,
     },
     #[schemars(
-        description = "Page through tracks, media, clips, patterns, resources, notes, nodes, actions, parameters, automation, curve_sources, curve_instances, curve_presets or curve_points. Filter parameters by instance_id or address, automation by address, instances by target and points by source. Filter matches exact fields. For clips and notes use filter.tracks, filter.clip_uids and filter.range {start,end} for overlap in project beats. Choose columns with fields. Limit is 1 to 500."
+        description = "Page through tracks, media, clips, patterns, resources, notes, nodes, actions, parameters, automation, curve_sources, curve_instances, curve_presets or curve_points. Filter tracks by track_group to list group members in project order. Filter parameters by instance_id or address, automation by address, instances by target and points by source. Filter matches exact fields. For clips and notes use filter.tracks, filter.clip_uids and filter.range {start,end} for overlap in project beats. Choose columns with fields. Limit is 1 to 500."
     )]
     Query {
         entity: String,
@@ -924,7 +1091,7 @@ pub enum Command {
     )]
     PreviewTransaction { revision: u64, edits: Vec<Value> },
     #[schemars(
-        description = "Commit ordered edit_track, edit_routing, edit_media, edit_clip, edit_note, edit_time_map, set_track, set_key_map, set_instrument_parts, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. A separate batch accepts one edit_plugin_device or set_parameter and edit_plugin_parameter edits for one bound instance. Supply op in each edit and revision once at the top level."
+        description = "Commit ordered edit_track, edit_track_version, edit_mix_snapshot, edit_modulation, edit_vca, edit_routing, edit_media, edit_clip, edit_note, edit_time_map, set_track, set_midi_chain, set_key_map, set_instrument_parts, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. Submit edit_parameter_macro or set_parameter on a macro as the only edit. A separate batch accepts one edit_plugin_device or set_parameter and edit_plugin_parameter edits for one bound instance. Supply op in each edit and revision once at the top level."
     )]
     Transaction {
         revision: u64,
@@ -981,6 +1148,7 @@ pub enum TrackAction {
     Update,
     Duplicate,
     Delete,
+    Group,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -988,6 +1156,10 @@ pub enum TrackAction {
 pub struct TrackEdit {
     pub revision: u64,
     pub action: TrackAction,
+    #[schemars(
+        description = "Required only for action group. Supply a stable group ID and a create, update or delete operation."
+    )]
+    pub group: Option<crate::model::track_groups::GroupEdit>,
     pub track: Option<String>,
     pub name: Option<String>,
     pub color: Option<String>,
@@ -1138,6 +1310,10 @@ pub struct ClipEdit {
     #[schemars(description = "Read the same interval backwards. Keep timeline bounds.")]
     pub reverse: Option<bool>,
     #[schemars(
+        description = "Silence this media placement only. Retain its source, edits and ARA binding. Default false."
+    )]
+    pub muted: Option<bool>,
+    #[schemars(
         description = "Independent pitch shift from -48 to 48 semitones, default 0. Keeps duration."
     )]
     pub pitch_semitones: Option<f64>,
@@ -1248,7 +1424,17 @@ pub struct ExportBatch {
     pub revision: u64,
     #[serde(default)]
     #[schemars(
-        description = "Request fresh local plugin approval for each required offline chain and output. GUI or CLI only. Defaults to false. Never reuses live workers or grants permission."
+        description = "Use the active output clock for one mix or stem at a time. Never opens a device. Defaults to false. Routes requiring ARA are offline only."
+    )]
+    pub realtime: bool,
+    #[serde(default)]
+    #[schemars(
+        description = "For realtime export only. Explicit ID of the track already monitored by this connection. Requires input and recording permission, matching sample rates and an audible route to every output."
+    )]
+    pub realtime_input: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        description = "Request fresh local plugin approval for each required chain and output. GUI or CLI only. Defaults to false. Never reuses live workers or grants permission."
     )]
     pub request_plugin_hosts: bool,
     #[serde(default)]
@@ -1256,19 +1442,25 @@ pub struct ExportBatch {
         description = "Additional frames to drain after the exclusive end for every output, up to 30 seconds at the batch sample rate. Defaults to zero, including for infinite tails."
     )]
     pub tail_frames: u32,
+    #[schemars(
+        description = "Omit to bypass. Set target_lufs, true_peak_dbtp or both. The peak ceiling takes priority. Each output including its tail may use up to 1073741824 frames (8 GiB of temporary stereo floats)."
+    )]
+    pub loudness: Option<crate::model::loudness::ExportLoudness>,
     #[schemars(description = "One job per output, up to 128. Every path must be distinct.")]
     pub outputs: Vec<ExportOutput>,
     #[schemars(description = "Inclusive start in zero-based project beats, default 0.")]
     pub start: Option<f64>,
     #[schemars(description = "Exclusive end in project beats, default project end.")]
     pub end: Option<f64>,
-    #[schemars(description = "44100, 48000 (default) or 96000 Hz.")]
+    #[schemars(
+        description = "44100, 48000 or 96000 Hz. MP3 supports only 44100 or 48000 Hz. Defaults to the active output rate for realtime export and 48000 Hz for offline export."
+    )]
     pub sample_rate: Option<u32>,
     #[serde(default)]
-    #[schemars(with = "String", description = "Container for all outputs. Defaults to wav. Use .wav for wav and .aiff or .aif for aiff.", extend("enum" = ExportFormat::ALL))]
+    #[schemars(with = "String", description = "Container for all outputs. Defaults to wav. Use wav (.wav), aiff (.aiff or .aif), mp3 (.mp3), flac (.flac), ogg_vorbis (.ogg) or aac (.aac, ADTS).", extend("enum" = ExportFormat::ALL))]
     pub format: ExportFormat,
     #[serde(default = "default_export_bit_depth")]
-    #[schemars(description = "Signed PCM 16 (default) or 24 for either format. IEEE float 32 for WAV only.", extend("enum" = ExportFormat::Wav.bit_depths()))]
+    #[schemars(description = "WAV, AIFF and FLAC support signed PCM 16 (default) or 24. WAV also supports IEEE float 32. For lossy formats omit this field or use 16. It does not select a bitrate.", extend("enum" = ExportFormat::Wav.bit_depths()))]
     pub bit_depth: u8,
     #[schemars(description = "Higher priorities run first. Equal priorities use FIFO. Default 0.")]
     pub priority: Option<i8>,
@@ -1278,7 +1470,7 @@ pub struct ExportBatch {
 #[serde(deny_unknown_fields)]
 pub struct ExportOutput {
     #[schemars(
-        description = "Unused path relative to the project directory or absolute. Extension must match format (.wav, .aiff or .aif)."
+        description = "Unused path relative to the project directory or absolute. Extension must match format (.wav, .aiff, .aif, .mp3, .flac, .ogg or .aac)."
     )]
     pub path: String,
     #[schemars(
@@ -1510,6 +1702,51 @@ pub enum KeymapChange {
     },
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VcaAction {
+    Create,
+    Update,
+    Delete,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VcaRequest {
+    pub revision: u64,
+    pub action: VcaAction,
+    pub id: String,
+    pub name: Option<String>,
+    pub tracks: Option<Vec<String>>,
+    #[schemars(range(min = -90, max = 12))]
+    pub gain_db: Option<f64>,
+    pub mute: Option<bool>,
+    pub paused: Option<bool>,
+}
+
+// The outer command uses "op" and each separation request uses "action".
+// Declare all branch keys on the closed outer object. Once "op" is gone,
+// close each branch again to reject fields belonging to another action.
+fn separation_schema(args: &mut Value) {
+    let mut fields = serde_json::Map::new();
+    let mut actions = Vec::new();
+    for branch in args["oneOf"].as_array_mut().unwrap() {
+        branch["additionalProperties"] = json!(false);
+        let props = branch["properties"].as_object().unwrap();
+        actions.push(props["action"]["const"].clone());
+        for (key, value) in props {
+            if key != "action" {
+                fields.entry(key.as_str()).or_insert_with(|| value.clone());
+            }
+        }
+    }
+    fields.insert("action".into(), json!({"type":"string","enum":actions}));
+    args["type"] = json!("object");
+    args["properties"] = Value::Object(fields);
+    args["required"] = json!(["action"]);
+    args["additionalProperties"] = json!(false);
+}
+
 pub fn describe() -> Value {
     // Each tool is exported on its own, so it cannot reference the root schema's $defs.
     let schema = SchemaSettings::default()
@@ -1538,6 +1775,9 @@ pub fn describe() -> Value {
                 .as_array_mut()
                 .unwrap()
                 .retain(|key| key != "op");
+            if op["const"] == "separation" {
+                separation_schema(&mut args);
+            }
             json!({"name":op["const"],"description":desc,"inputSchema":args})
         })
         .collect::<Vec<_>>();
@@ -1547,6 +1787,144 @@ pub fn describe() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn realtime_export_schema_and_request_types() {
+        let manifest = describe();
+        let tool = manifest["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "queue_exports")
+            .unwrap();
+        let schema = &tool["inputSchema"];
+        let props = &schema["properties"];
+        assert_eq!(props["realtime"]["default"], false);
+        assert_eq!(props["realtime"]["type"], "boolean");
+        assert!(
+            props["realtime_input"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("recording permission")
+        );
+        assert!(
+            !schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|k| k == "realtime" || k == "realtime_input")
+        );
+        let mut request = json!({"op":"queue_exports","revision":4,"outputs":[{"path":"mix.wav"}]});
+        let parse = |value| match serde_json::from_value::<Command>(value).unwrap() {
+            Command::QueueExports(batch) => (batch.realtime, batch.realtime_input),
+            _ => unreachable!(),
+        };
+        assert_eq!(parse(request.clone()), (false, None));
+        request["realtime"] = json!(true);
+        request["realtime_input"] = json!("line");
+        assert_eq!(parse(request.clone()), (true, Some("line".into())));
+        for (key, value) in [
+            ("realtime", json!(1)),
+            ("realtime_input", json!(true)),
+            ("recording_ticket", json!("take")),
+        ] {
+            let mut invalid = request.clone();
+            invalid[key] = value;
+            assert!(serde_json::from_value::<Command>(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn hosted_freeze_catalog_requires_an_explicit_boolean_request() {
+        let manifest = describe();
+        let tool = manifest["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "freeze_track")
+            .unwrap();
+        let field = &tool["inputSchema"]["properties"]["request_plugin_hosts"];
+        assert_eq!(field["type"], "boolean");
+        assert_eq!(field["default"], false);
+        assert!(
+            field["description"]
+                .as_str()
+                .unwrap()
+                .contains("Direct GUI or CLI")
+        );
+        let mut request = json!({"op":"freeze_track","revision":1,"track":"keys"});
+        assert!(matches!(
+            serde_json::from_value::<Command>(request.clone()).unwrap(),
+            Command::FreezeTrack {
+                request_plugin_hosts: false,
+                ..
+            }
+        ));
+        for wrong in [json!(1), json!("true"), Value::Null] {
+            request["request_plugin_hosts"] = wrong;
+            assert!(serde_json::from_value::<Command>(request.clone()).is_err());
+        }
+    }
+
+    #[test]
+    fn loudness_catalog_and_requests_keep_settings_on_the_batch_only() {
+        let manifest = describe();
+        let tool = manifest["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "queue_exports")
+            .unwrap();
+        let schema = &tool["inputSchema"];
+        assert!(
+            !schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("loudness"))
+        );
+        // The optional object and its two independent controls each use anyOf.
+        let choices = schema["properties"]["loudness"]["anyOf"]
+            .as_array()
+            .unwrap();
+        assert!(choices.iter().any(|choice| choice["type"] == "null"));
+        let loudness = choices
+            .iter()
+            .find(|choice| choice["type"] == "object")
+            .unwrap();
+        assert_eq!(loudness["additionalProperties"], false);
+        let controls = loudness["anyOf"].as_array().unwrap();
+        assert_eq!(controls.len(), 2);
+        for (key, min) in [("target_lufs", -70.), ("true_peak_dbtp", -20.)] {
+            assert!(controls.iter().any(|control| {
+                control["required"] == json!([key])
+                    && control["properties"][key]["type"] == "number"
+            }));
+            let field = &loudness["properties"][key];
+            assert_eq!(field["minimum"].as_f64(), Some(min));
+            assert_eq!(field["maximum"].as_f64(), Some(0.));
+        }
+        let mut request = json!({"op":"queue_exports","revision":7,"outputs":[{"path":"mix.wav"}]});
+        let parse = |value| match serde_json::from_value::<Command>(value).unwrap() {
+            Command::QueueExports(batch) => batch.loudness,
+            _ => unreachable!(),
+        };
+        assert_eq!(parse(request.clone()), None);
+        let settings = json!({"target_lufs":-14.5, "true_peak_dbtp":-1.0});
+        request["loudness"] = settings.clone();
+        assert_eq!(json!(parse(request.clone())), settings);
+        request["outputs"][0]["loudness"] = settings.clone();
+        assert!(serde_json::from_value::<Command>(request).is_err());
+        for mut other in [
+            json!({"op":"export_wav","path":"mix.wav"}),
+            json!({"op":"freeze_track","revision":7,"track":"keys"}),
+            json!({"op":"consolidate","revision":7,"clips":["c"],"start":0,"end":1,"path":"c.wav"}),
+            json!({"op":"retry_export","job":1}),
+        ] {
+            assert!(serde_json::from_value::<Command>(other.clone()).is_ok());
+            other["loudness"] = settings.clone();
+            assert!(serde_json::from_value::<Command>(other).is_err());
+        }
+    }
 
     #[test]
     fn export_catalog_exposes_defaults_and_format_limits() {
@@ -1559,17 +1937,46 @@ mod tests {
             .unwrap();
         let schema = &tool["inputSchema"];
         let props = &schema["properties"];
-        assert_eq!(props["format"]["enum"], json!(["wav", "aiff"]));
+        assert_eq!(
+            props["format"]["enum"],
+            json!(["wav", "aiff", "mp3", "flac", "ogg_vorbis", "aac"])
+        );
         assert_eq!(props["format"]["default"], "wav");
         assert_eq!(props["bit_depth"]["enum"], json!([16, 24, 32]));
         assert_eq!(props["bit_depth"]["default"], 16);
-        assert_eq!(schema["if"]["properties"]["format"]["const"], "aiff");
+        let rules = &schema["allOf"];
         assert_eq!(
-            schema["then"]["properties"]["bit_depth"]["enum"],
+            rules[0]["if"]["properties"]["format"]["enum"],
+            json!(["aiff", "flac"])
+        );
+        assert_eq!(
+            rules[0]["then"]["properties"]["bit_depth"]["enum"],
             json!([16, 24])
         );
+        assert_eq!(
+            rules[1]["if"]["properties"]["format"]["enum"],
+            json!(["mp3", "ogg_vorbis", "aac"])
+        );
+        assert_eq!(
+            rules[1]["then"]["properties"]["bit_depth"]["enum"],
+            json!([16])
+        );
+        assert_eq!(rules[2]["if"]["properties"]["format"]["const"], "mp3");
+        assert_eq!(
+            rules[2]["then"]["properties"]["sample_rate"]["enum"],
+            json!([44100, 48000])
+        );
+        for format in ExportFormat::ALL {
+            let path = format!("mix.{}", format.extensions()[0]);
+            let cmd = serde_json::from_value::<Command>(json!({"op":"queue_exports","revision":1,"format":format,"outputs":[{"path":path}]})).unwrap();
+            let Command::QueueExports(batch) = cmd else {
+                panic!("unexpected export command")
+            };
+            assert_eq!(batch.format, format);
+            assert_eq!(batch.bit_depth, 16);
+        }
         for option in [
-            json!({"format":"mp3"}),
+            json!({"format":"mp4"}),
             json!({"bit_depth":"24"}),
             json!({"encoding":"float"}),
         ] {
@@ -1637,6 +2044,84 @@ mod tests {
     }
 
     #[test]
+    fn separation_schema_describes_and_decodes_each_closed_action() {
+        let catalog = describe();
+        let tool = catalog["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "separation")
+            .unwrap();
+        let schema = &tool["inputSchema"];
+        let fields = schema["properties"].as_object().unwrap();
+        let actions = fields["action"]["enum"].as_array().unwrap();
+        let branches = schema["oneOf"].as_array().unwrap();
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["required"], json!(["action"]));
+        assert!(!fields.contains_key("op"));
+        assert!(!schema.to_string().contains("\"$ref\""));
+        assert_eq!(actions.len(), 8);
+        assert_eq!(branches.len(), 8);
+        for mut input in [
+            json!({"action":"inspect","revision":1,"clip_uid":"t:c"}),
+            json!({"action":"configure","executable":"fixture"}),
+            json!({"action":"start","revision":1,"clip_uid":"t:c","media_generation":2,
+                "fingerprint":"fixture","executable":"fixture","authorized":true}),
+            json!({"action":"status","job":"one"}),
+            json!({"action":"collect","job":"one"}),
+            json!({"action":"audition","job":"one"}),
+            json!({"action":"import","job":"one","revision":1,"stems":["vocals"]}),
+            json!({"action":"cancel","job":"one"}),
+        ] {
+            let action = &input["action"];
+            assert!(actions.contains(action));
+            let branch = branches
+                .iter()
+                .find(|b| b["properties"]["action"]["const"] == *action)
+                .unwrap();
+            assert_eq!(branch["additionalProperties"], false);
+            let props = branch["properties"].as_object().unwrap();
+            for (key, property) in props {
+                if key != "action" {
+                    assert_eq!(&fields[key], property, "{action}.{key}");
+                }
+            }
+            let required = branch["required"].as_array().unwrap();
+            assert_eq!(required.len(), input.as_object().unwrap().len(), "{action}");
+            for key in required {
+                let name = key.as_str().unwrap();
+                assert!(props.contains_key(name) && input.get(name).is_some());
+            }
+            let extra = if action == "start" {
+                "job"
+            } else {
+                "authorized"
+            };
+            assert!(fields.contains_key(extra) && !props.contains_key(extra));
+            input["op"] = json!("separation");
+            assert!(matches!(
+                serde_json::from_value::<Command>(input.clone()).unwrap(),
+                Command::Separation(_)
+            ));
+            for key in required {
+                let mut missing = input.clone();
+                missing
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(key.as_str().unwrap());
+                assert!(serde_json::from_value::<Command>(missing).is_err());
+            }
+            input[extra] = if extra == "job" {
+                json!("one")
+            } else {
+                json!(true)
+            };
+            assert!(serde_json::from_value::<Command>(input).is_err());
+        }
+    }
+
+    #[test]
     fn every_schema_dispatches() {
         let manifest = describe();
         let tools = manifest["tools"].as_array().unwrap();
@@ -1667,12 +2152,38 @@ mod tests {
                         .unwrap();
                         continue;
                     }
+                    ("separation", "action") => {
+                        request[k] = json!("status");
+                        request["job"] = json!("one");
+                        continue;
+                    }
+                    ("edit_modulation", "modulation") => {
+                        request[k] = json!({"nodes":[], "connections":[]});
+                        continue;
+                    }
+                    ("set_retrospective_midi", "settings") => {
+                        request[k] = json!(crate::model::retrospective::Settings::default());
+                        continue;
+                    }
                     ("set_key_map", "map") => {
                         request[k] = json!({"keys":[]});
                         continue;
                     }
                     ("set_keymap", "change") => {
                         request[k] = json!({"action":"reset"});
+                        continue;
+                    }
+                    ("edit_parameter_macro", "change") => {
+                        request[k] = json!({"action":"add","id":"space","name":"Space"});
+                        continue;
+                    }
+                    ("edit_track_version", "track") => {
+                        request[k] = json!("keys");
+                        continue;
+                    }
+                    ("edit_track_version", "action") => {
+                        request[k] = json!("create");
+                        request["name"] = json!("Alternate");
                         continue;
                     }
                     ("edit_plugin_parameter", "change") => {

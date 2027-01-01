@@ -266,7 +266,7 @@ fn intervening_revision_or_unobserved_disk_save_keeps_published_file_separate() 
 }
 
 #[test]
-fn rejects_offline_unsupported_partial_and_ambiguous_inputs_before_submission() {
+fn rejects_offline_partial_and_ambiguous_inputs_before_submission() {
     let (dir, mut s) = setup();
     let original = s.doc.source.clone();
     let reject = |s: &mut Session, overrides: Value| {
@@ -282,8 +282,13 @@ fn rejects_offline_unsupported_partial_and_ambiguous_inputs_before_submission() 
     assert!(
         reject(&mut s, json!({"clips":["t:other"]}))
             .1
-            .contains("pitch_shift")
+            .contains("prepare_media")
     );
+    let mut selected = s.project().unwrap().clone();
+    crate::media::isolate_clips(&mut selected, &["t:other".into()], 0.5, 7., 48000).unwrap();
+    let region = selected.tracks[0].clips[0].media.as_ref().unwrap();
+    assert_eq!(region.edits.pitch_semitones, 2.);
+    assert_eq!(region.output_seconds(), 1.);
     for overrides in [
         json!({"clips":[]}),
         json!({"clips":["t:clip1","t:clip1"]}),

@@ -8,6 +8,8 @@ mod audio_recording;
 mod automation;
 #[path = "session/backups.rs"]
 mod backups;
+#[path = "session/chain_presets.rs"]
+mod chain_presets;
 #[path = "session/changes.rs"]
 mod changes;
 #[path = "session/client_context.rs"]
@@ -50,6 +52,8 @@ mod midi_input;
 mod midi_memory;
 #[path = "session/midi_ports/mod.rs"]
 pub(crate) mod midi_ports;
+#[path = "session/mix_snapshots.rs"]
+mod mix_snapshots;
 #[path = "session/pack.rs"]
 mod pack;
 #[path = "session/package_import.rs"]
@@ -70,12 +74,18 @@ mod realtime;
 mod recording;
 #[path = "session/resources.rs"]
 mod resources;
+#[path = "session/retrospective.rs"]
+mod retrospective;
+#[path = "score.rs"]
+mod score;
 #[path = "session/source_language.rs"]
 mod source_language;
 #[path = "templates.rs"]
 mod templates;
 #[path = "session/time_map.rs"]
 mod time_map;
+#[path = "session/track_versions.rs"]
+mod track_versions;
 #[path = "transaction.rs"]
 mod transaction;
 #[path = "audio/transport.rs"]
@@ -116,9 +126,32 @@ fn conflict() -> (&'static str, String) {
         "Project changed. Read the latest source and revision, then merge your edits.".into(),
     )
 }
+
+fn reset_levels(
+    doc: &Document,
+    state: &mut Status,
+    audio: Option<&mut Audio>,
+    project: &str,
+    track: Option<&str>,
+) -> Outcome<()> {
+    let current = doc
+        .project
+        .as_ref()
+        .ok_or_else(|| invalid("Fix the source before using this project."))?;
+    if current.id != project {
+        return Err(conflict());
+    }
+    state.levels.reset(current, track).map_err(invalid)?;
+    if let Some(audio) = audio {
+        audio.reset_levels(project, track);
+    }
+    Ok(())
+}
+
 enum Change {
     Edit,
     Device,
+    ParameterMacros(plugin_history::parameters::parameter_macros::Batch),
     ReusePlugin {
         instance: String,
         reference: crate::plugin_state::StateRef,
@@ -144,7 +177,9 @@ pub struct Session {
     automation: automation::Runtime,
     export: exports::Queue,
     media_dirs: crate::media::access::Directories,
+    media_relink: media::RelinkState,
     media: crate::audio::media::Pool,
+    separation: media::separation::Jobs,
     path: PathBuf,
     watcher: Watcher,
     doc: Document,
@@ -161,8 +196,11 @@ pub struct Session {
     pending_midi: crate::audio::live::Input,
     ports: midi_ports::Ports,
     recordings: recording::Recordings,
+    retrospective: retrospective::Buffer,
     connection: Option<u64>,
+    pub(crate) export_socket: std::sync::Weak<()>,
     trusted_plugin_request: bool,
+    local_plugin_request: bool,
     desktop_connection: Option<u64>,
     trusted_device_request: bool,
     undo: Vec<history::Step>,
@@ -194,6 +232,9 @@ impl Session {
         let settings = SettingsStore::open(config);
         let watcher = Watcher::start(path.clone());
         let mut session = Self::empty(path, settings, watcher);
+        session
+            .retrospective
+            .configure(session.settings.retrospective_midi());
         session.apply_audio_settings();
         session.external(session.read());
         session
@@ -218,7 +259,9 @@ impl Session {
             automation: Default::default(),
             export: Default::default(),
             media_dirs: Default::default(),
+            media_relink: Default::default(),
             media: Default::default(),
+            separation: Default::default(),
             path,
             watcher,
             temporary_id: identity::fresh(),
@@ -241,8 +284,11 @@ impl Session {
             pending_midi: Default::default(),
             ports: Default::default(),
             recordings: Default::default(),
+            retrospective: Default::default(),
             connection: None,
+            export_socket: Default::default(),
             trusted_plugin_request: false,
+            local_plugin_request: false,
             desktop_connection: None,
             trusted_device_request: false,
             undo: vec![],
@@ -283,9 +329,13 @@ impl Session {
         }
         self.poll_plugin_editor();
         self.poll_exports();
-        self.poll_midi_ports();
         self.settings.poll();
+        self.retrospective
+            .configure(self.settings.retrospective_midi());
+        self.retrospective.expire();
+        self.poll_midi_ports();
         self.poll_editor_bindings();
+        self.poll_separation();
         self.apply_audio_settings();
         if self.managed.is_some() {
             self.refresh();
@@ -316,6 +366,7 @@ impl Session {
         }
     }
     fn external(&mut self, update: Result<String, String>) {
+        self.separation.clear();
         self.package_dirty |= self.workspace.is_some();
         if self.private_view() {
             // A watcher event has no authenticated author, even if the previous
@@ -370,6 +421,7 @@ impl Session {
             .reconcile(&p, &self.plugins.index, &self.discovery, self.doc.revision);
         if self.doc.project.as_ref().is_some_and(|old| old.id != p.id) {
             self.media.clear();
+            self.retrospective.clear();
         }
         self.media.reconcile(&p);
         self.recordings.clear();
@@ -379,6 +431,7 @@ impl Session {
             self.disarm();
         }
         self.pending_midi.reconcile(&p);
+        self.state.levels.reconcile(&p);
         self.doc.error = None;
         self.clamp_region(p.beats());
         self.state.beat = self.state.beat.min(p.beats());
@@ -412,10 +465,14 @@ impl Session {
     fn refresh(&mut self) {
         // Export completion may commit a consolidation. Only poll between
         // commands, never inside a save or a revision-checked operation.
+        let playing = self.state.playing;
         self.poll_devices();
         if let (Some(a), Some(p)) = (&mut self.audio, &self.doc.project) {
             let pass = a.refresh(&mut self.state, p);
             self.recordings.observe(&self.state, p.beats(), pass);
+        }
+        if playing && !self.state.playing {
+            self.retrospective.transition(&self.state);
         }
     }
 
@@ -439,7 +496,7 @@ impl Session {
         Ok(())
     }
     fn save(&mut self, text: String, change: Change) -> Outcome<()> {
-        self.save_with_publication(text, change, None, None)
+        self.save_with_publication(text, change, None, &[])
             .map(|_| ())
     }
 
@@ -448,7 +505,7 @@ impl Session {
         mut text: String,
         change: Change,
         recording: Option<&str>,
-        freeze: Option<&crate::audio::wav::FreezeOutput>,
+        outputs: &[crate::audio::wav::FreezeOutput],
     ) -> Outcome<Option<String>> {
         if text.starts_with('\u{feff}') {
             text.remove(0);
@@ -457,29 +514,35 @@ impl Session {
             .parse_cache
             .parse_document(&text, &self.temporary_id)
             .map_err(invalid)?;
-        if let Some(output) = freeze
-            && !project.media.iter().any(|s| output.loaded.matches(s))
-        {
-            return Err(invalid("The packaged media declaration changed."));
+        let mut new_ids = Vec::with_capacity(outputs.len());
+        for output in outputs {
+            if !project.media.iter().any(|s| output.loaded.matches(s)) {
+                return Err(invalid("The packaged media declaration changed."));
+            }
+            new_ids.push(output.loaded.native.id.as_str());
         }
-        self.check_package_media_except(&project, freeze.map(|f| f.loaded.native.id.as_str()))?;
+        self.check_package_media_except(&project, &new_ids)?;
         if text == self.doc.source {
             return self.verify_source().map(|()| None);
         }
-        let mut temp = NamedTempFile::new_in(self.path.parent().unwrap()).map_err(io_error)?;
-        temp.write_all(text.as_bytes()).map_err(io_error)?;
-        temp.as_file().sync_all().map_err(io_error)?;
+        let (temp, staged) =
+            crate::package_workspace::Staging::prepare(&self.path, text.as_bytes())
+                .map_err(io_error)?;
         self.check_ara_change(&project)?;
-        self.check_device_change(&project, &states, &change)?;
+        self.check_device_write(&project, &text, &states, &change)?;
         if matches!(change, Change::Edit) {
             self.hosts.check_buses(&project).map_err(invalid)?;
         }
         let prepared = self.prepare_plugin_change(&states, &change)?;
         self.verify_source()?;
         let mut touched = Vec::new();
-        self.check_host_write(&change)?;
+        if let Change::ParameterMacros(batch) = &change {
+            self.check_macro_hosts(batch)?;
+        } else {
+            self.check_host_write(&change)?;
+        }
         let pending =
-            managed::PackageFreeze::stage(self, freeze, (&project, &text, &states), recording)?;
+            managed::PackageFreeze::stage(self, outputs, (&project, &text, &states), recording)?;
         let saved_package = pending.is_some();
         let recording_version = if let Some(publication) = &pending {
             publication.index.recording_version.clone()
@@ -498,7 +561,12 @@ impl Session {
                     temp,
                     &path,
                     || {
-                        self.recheck_plugin_write(&change, &prepared, &states)?;
+                        staged.verify(&path).map_err(io_error)?;
+                        if let Change::ParameterMacros(batch) = &change {
+                            self.recheck_parameter_macros(batch, &prepared, &states)?;
+                        } else {
+                            self.recheck_plugin_write(&change, &prepared, &states)?;
+                        }
                         self.verify_source()
                     },
                     io_error,
@@ -549,7 +617,11 @@ impl Session {
             .unwrap_or_else(|| history::operation_name(&edit));
         let previous = std::mem::replace(&mut self.doc.source, next.source);
         match change {
-            Change::Edit | Change::Device | Change::Plugin { .. } | Change::ReusePlugin { .. } => {
+            Change::Edit
+            | Change::Device
+            | Change::ParameterMacros(_)
+            | Change::Plugin { .. }
+            | Change::ReusePlugin { .. } => {
                 self.redo.clear();
                 self.media.discard_redo();
                 if self.doc.error.is_none() {
@@ -560,6 +632,7 @@ impl Session {
                             .clone()
                             .unwrap_or_else(|| history::operation_name(&edit)),
                         source: previous,
+                        version_focus: None,
                         id: next.revision,
                         edit,
                     });
@@ -578,7 +651,7 @@ impl Session {
         self.sync_history();
         self.doc.revision += 1;
         self.refresh();
-        if let Some(output) = freeze {
+        for output in outputs {
             self.media.install(output.loaded.clone());
         }
         self.install(next.project.unwrap());
@@ -644,11 +717,14 @@ impl Session {
                 command,
                 Command::DiscoverPlugins { .. }
                     | Command::ListPlugins {}
+                    | Command::ListPluginTrust {}
+                    | Command::RevokePluginTrust { .. }
                     | Command::SetPluginPaths { .. }
                     | Command::ScanPlugin { .. }
                     | Command::CancelPluginScan { .. }
                     | Command::ControlPluginHost { .. }
                     | Command::EditAraClip { .. }
+                    | Command::Separation(_)
                     | Command::CheckPluginExit { .. }
                     | Command::ControlPluginEditor { .. }
                     | Command::PlacePluginEditor { .. }
@@ -681,6 +757,16 @@ impl Session {
         self.trusted_plugin_request = self.desktop_plugin_request(&command, source, challenge);
         let desktop = source == "gui" && challenge.is_some_and(|nonce| self.desktop_matches(nonce));
         let desktop_sync = desktop && matches!(&command, Command::Sync { .. });
+        // A client label cannot grant desktop access. Only direct loopback
+        // operations may consult a prior native decision, never their callers.
+        self.local_plugin_request = cfg!(all(windows, target_arch = "x86_64"))
+            && (desktop || (self.managed.is_none() && matches!(source, "gui" | "cli")))
+            && matches!(
+                &command,
+                Command::ControlPluginHost { .. }
+                    | Command::ControlPluginEditor { .. }
+                    | Command::EditAraClip { .. }
+            );
         let history_request = matches!(
             &command,
             Command::Undo { .. } | Command::Redo { .. } | Command::UndoChange { .. }
@@ -688,7 +774,9 @@ impl Session {
         let keyboard =
             source == "client" && challenge.is_some_and(|nonce| self.desktop_midi_matches(nonce));
         if desktop && self.desktop_connection != Some(connection) {
+            self.separation.clear();
             if let Some(previous) = self.desktop_connection {
+                self.retrospective.disconnect(previous);
                 self.forget_client_context(previous);
                 self.drop_participant(previous);
             }
@@ -696,10 +784,15 @@ impl Session {
         }
         self.trusted_device_request = match &command {
             Command::MidiInput(_) | Command::MidiRecording(_) => desktop || keyboard,
+            Command::QueueExports(batch) if batch.realtime => desktop,
+            Command::RetryExport { job, .. } if self.export.is_realtime(*job) => desktop,
             Command::Get {}
             | Command::Sync { .. }
             | Command::ListAudioDevices {}
             | Command::ListMidiPorts {}
+            | Command::MidiConsole { .. }
+            | Command::RetrospectiveMidi(_)
+            | Command::SetRetrospectiveMidi { .. }
             | Command::ConnectMidiPort { .. }
             | Command::RememberMidiInput { .. }
             | Command::DisconnectMidiPort { .. }
@@ -714,6 +807,19 @@ impl Session {
         let verified_catalog = matches!(command, Command::Describe {})
             && challenge.is_some_and(|nonce| self.desktop_matches(nonce));
         self.drafts.reply_revision = None;
+        let snapshot = matches!(command, Command::Get {} | Command::Sync { .. });
+        self.retrospective.identify(connection, source, desktop);
+        if self.managed.is_none()
+            && (snapshot
+                || matches!(
+                    command,
+                    Command::ConnectMidiPort { .. }
+                        | Command::RetrospectiveMidi(_)
+                        | Command::SetRetrospectiveMidi { .. }
+                ))
+        {
+            self.retrospective.authorize(connection, desktop);
+        }
         let mut result = self.dispatch_scoped(
             connection,
             command,
@@ -721,26 +827,44 @@ impl Session {
             desktop || verified_catalog,
             keyboard,
         );
+        // Publish on this direct reply only, never on Status or a nested get.
+        if snapshot
+            && let Ok(reply) = &mut result
+            && let Some(status) = self.retrospective_status()
+        {
+            reply["retrospective_midi"] = json!(status);
+        }
+        self.retrospective.revoke();
         self.sync_midi_selection();
+        self.poll_separation();
         self.release_idle_realtime();
         self.trusted_plugin_request = false;
+        self.local_plugin_request = false;
         self.trusted_device_request = false;
         self.state.devices.owns_input = false;
         self.connection = None;
         if let Ok(reply) = &mut result {
+            if desktop_sync && let Some(events) = self.take_plugin_editor_events(connection) {
+                reply["plugin_editor_events"] = events;
+            }
             if desktop_sync && !self.editors.history.is_empty() {
                 reply["editor_history"] = json!(std::mem::take(&mut self.editors.history));
             }
             if keyboard_probe {
                 reply["desktop_midi"] = json!(keyboard);
             }
-            if desktop && (self.managed.is_none() || self.has_capability(connection, "devices")) {
+            if desktop {
+                let (input, recording) = if self.managed.is_some() {
+                    self.desktop_audio_access(connection)
+                } else {
+                    (true, true)
+                };
                 // Project writes can also return a status. Only modify the
                 // outgoing snapshot, never the grants seen by automation.
                 for path in ["/status/devices", "/transport/devices"] {
                     if let Some(Value::Object(devices)) = reply.pointer_mut(path) {
-                        devices.insert("input_allowed".into(), json!(true));
-                        devices.insert("recording_allowed".into(), json!(true));
+                        devices.insert("input_allowed".into(), json!(input));
+                        devices.insert("recording_allowed".into(), json!(recording));
                     }
                 }
             }
@@ -962,8 +1086,17 @@ impl Session {
                 return self.automation.unsubscribe(subscription, client == "mcp");
             }
             EditTrack(e) => self.arrange(e.revision, |p, s| edit::track(p, s, e))?,
+            EditTrackVersion(e) => self.edit_track_version(e)?,
+            EditMixSnapshot(e) => self.edit_mix_snapshot(e)?,
+            EditModulation {
+                revision,
+                modulation,
+            } => self.arrange(revision, |p, s| edit::modulation::replace(p, s, modulation))?,
+            EditVca(e) => self.arrange(e.revision, |p, s| edit::vca::apply(p, s, e))?,
             EditMedia(e) => self.edit_media_with_import(e)?,
+            Separation(request) => return self.separation_request(request),
             ReadMediaPeaks(query) => return self.read_media_peaks(query),
+            ReadMediaTransients(query) => return self.read_media_transients(query),
             PrepareMedia {
                 revision,
                 id,
@@ -979,6 +1112,17 @@ impl Session {
                     fingerprint.as_deref(),
                 );
             }
+            PreviewMediaRelink {
+                revision,
+                directory,
+            } => return self.preview_media_relink(revision, &directory),
+            PollMediaRelink { preview_id } => return self.poll_media_relink(&preview_id),
+            CancelMediaRelink { preview_id } => return self.cancel_media_relink(&preview_id),
+            ApplyMediaRelink {
+                revision,
+                preview_id,
+                choices,
+            } => self.apply_media_relink(revision, &preview_id, choices)?,
             CheckMedia { revision, id } => {
                 self.check(revision)?;
                 if let Some(error) = &self.doc.error {
@@ -1019,6 +1163,15 @@ impl Session {
             } => {
                 self.set_transport(metronome, loop_start, loop_end, master_gain)?;
             }
+            ResetLevels { project, track } => {
+                reset_levels(
+                    &self.doc,
+                    &mut self.state,
+                    self.audio.as_mut(),
+                    &project,
+                    track.as_deref(),
+                )?;
+            }
             ExportWav { path } => return self.export_wav(path),
             QueueExports(batch) => {
                 if batch.request_plugin_hosts && !matches!(client, "cli" | "gui") {
@@ -1051,8 +1204,15 @@ impl Session {
                 revision,
                 track,
                 sample_rate,
+                request_plugin_hosts,
             } => {
-                return self.freeze_track(revision, track, sample_rate);
+                if request_plugin_hosts && !matches!(client, "cli" | "gui") {
+                    return Err((
+                        "denied",
+                        "Only a local GUI or CLI can request plugin freeze prompts.".into(),
+                    ));
+                }
+                return self.freeze_track(revision, track, sample_rate, request_plugin_hosts);
             }
             ThawTrack { revision, track } => {
                 self.arrange(revision, |p, s| edit::thaw(p, s, &track))?;
@@ -1090,8 +1250,22 @@ impl Session {
                 );
             }
             ExportMidi { path } => self.export_midi(&path)?,
+            PreviewMusicXml { revision, path } => return self.preview_music_xml(revision, &path),
+            ImportMusicXml {
+                revision,
+                path,
+                fingerprint,
+            } => self.import_music_xml(revision, &path, &fingerprint)?,
+            ExportMusicXml { revision, path } => return self.export_music_xml(revision, &path),
+            ExportScorePrint {
+                revision,
+                path,
+                track,
+            } => return self.export_score_print(revision, &path, track.as_deref()),
             MidiInput(input) => return self.midi_input(input),
             MidiRecording(request) => return self.midi_recording(request),
+            RetrospectiveMidi(request) => return self.retrospective_midi(request),
+            SetRetrospectiveMidi { settings } => return self.set_retrospective_midi(settings),
             ListMidiPorts {} => {
                 self.refresh_midi_ports();
                 return Ok(json!(self.midi_port_status()));
@@ -1106,6 +1280,12 @@ impl Session {
                 targets,
                 reconnect,
             } => return self.remember_midi_input(&port, targets, reconnect),
+            MidiConsole {
+                action,
+                input,
+                output,
+                protocol,
+            } => return self.midi_console(&action, &input, &output, &protocol),
             DisconnectMidiPort { port } => return self.disconnect_midi_port(&port),
             ReadMidiEvents { since, limit } => {
                 return self
@@ -1134,6 +1314,26 @@ impl Session {
                     self.discovery.list()
                 });
             }
+            ListPluginTrust {} | RevokePluginTrust { .. } => {
+                if !cfg!(all(windows, target_arch = "x86_64"))
+                    || client != "gui"
+                    || !self.trusted_desktop()
+                    || self.connection.is_none()
+                    || self.connection != self.desktop_connection
+                {
+                    return Err((
+                        "denied",
+                        "Use the verified Windows desktop to manage plug-in trust.".into(),
+                    ));
+                }
+                let path = self.settings.path();
+                return if let RevokePluginTrust { id } = command {
+                    crate::plugins::trust::revoke(path, &id)
+                } else {
+                    crate::plugins::trust::list(path)
+                }
+                .map_err(invalid);
+            }
             SetPluginPaths {
                 paths_version,
                 paths,
@@ -1155,6 +1355,16 @@ impl Session {
                 );
             }
             ListPluginDevices {} => return self.list_plugin_devices(),
+            ListChainPresets {} => return self.list_chain_presets(),
+            SaveChainPreset {
+                revision,
+                track,
+                name,
+            } => {
+                return self.save_chain_preset(revision, &track, &name);
+            }
+            PreviewChainPreset(load) => return self.load_chain_preset(load, true),
+            ApplyChainPreset(load) => return self.load_chain_preset(load, false),
             ListPluginEditors {} => return self.list_plugin_editors(),
             ListAraEditors {} => return self.list_ara_editors(),
             EditAraClip {
@@ -1210,14 +1420,16 @@ impl Session {
                 generation,
                 action,
                 embed_ticket,
+                external_ticket,
             } => {
+                let ticket = match (embed_ticket, external_ticket) {
+                    (Some(_), Some(_)) => return Err(invalid("Specify only one editor ticket.")),
+                    (Some(id), None) => Some(plugin_editor::OpenTicket::Embedded(id)),
+                    (None, Some(id)) => Some(plugin_editor::OpenTicket::External(id)),
+                    (None, None) => None,
+                };
                 return self.control_plugin_editor(
-                    revision,
-                    &instance,
-                    generation,
-                    action,
-                    embed_ticket,
-                    client,
+                    revision, &instance, generation, action, ticket, client,
                 );
             }
             EditPluginDevice(edit) => return self.edit_plugin_device(edit, false),
@@ -1274,8 +1486,9 @@ impl Session {
                 input,
                 track,
                 monitor,
+                channels,
             } => {
-                return self.set_audio_input(armed, input, track, monitor, client);
+                return self.set_audio_input(armed, input, track, monitor, channels, client);
             }
             GetSettings {} => return Ok(self.settings.describe()),
             GetKeymaps(query) => return self.get_keymaps(query, client == "mcp"),
@@ -1429,6 +1642,7 @@ impl Session {
             } => {
                 let mut value = self.relink_media_link(revision, &path, &source)?;
                 if value["changed"] == true {
+                    self.separation.clear();
                     self.package_dirty |= self.workspace.is_some();
                     if self.private_view() {
                         self.doc.revision += 1;
@@ -1519,6 +1733,7 @@ impl Session {
                 result["cursor"] = json!(self.automation.cursor);
                 result["midi_ports"] = json!(self.midi_port_status());
                 result["media_generation"] = json!(self.media.generation());
+                result["media_relink_preview_id"] = json!(self.relink_preview_id());
                 result["revision"] = json!(current);
                 result["status"] = json!(self.state);
                 result["backup_error"] = json!(self.backups.error);
@@ -1589,6 +1804,9 @@ impl Session {
                 self.save(source, Change::Edit)?;
             }
             GetParameter { address, beat } => return self.get_parameter(&address, beat),
+            edit @ EditParameterMacro { revision, .. } => {
+                return self.parameter_macro_transaction(revision, edit, false);
+            }
             edit @ EditPluginParameter { revision, .. } => {
                 return self.plugin_transaction(revision, [edit], false);
             }
@@ -1598,6 +1816,18 @@ impl Session {
                 value,
                 record_at,
             } => {
+                if address.starts_with("macro:") {
+                    return self.parameter_macro_transaction(
+                        revision,
+                        SetParameter {
+                            revision,
+                            address,
+                            value,
+                            record_at,
+                        },
+                        false,
+                    );
+                }
                 if address.starts_with("plugin:") {
                     let edit = SetParameter {
                         revision,
@@ -1633,6 +1863,13 @@ impl Session {
                 );
             }
             ExportCurve(request) => return self.export_curve(request),
+            SetMidiChain {
+                revision,
+                track,
+                processors,
+            } => self.arrange(revision, |p, s| {
+                edit::midi_chain::set(p, s, &track, &processors)
+            })?,
             SetKeyMap {
                 revision,
                 track,
@@ -1683,6 +1920,7 @@ impl Session {
                     &mut *self.provider,
                     &mut self.state,
                     &mut self.pending_midi,
+                    project,
                 )?;
                 self.state.audio_error = None;
                 if audio.at_end(project, self.state.beat) {
@@ -1740,6 +1978,44 @@ mod identity_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn levels_reset_at_rest_rejects_stale_targets_and_keeps_history() {
+        let doc: Document = serde_json::from_value(json!({
+            "file":"", "revision":27, "source":"", "project":{
+                "id":"demo", "id_persisted":true, "title":"Demo", "tempo":120,
+                "meter":[4,4], "bars":1, "sections":[], "tracks":[]
+            }
+        }))
+        .unwrap();
+        let mut state = Status {
+            can_undo: true,
+            undo_id: Some(9),
+            peaks: [0.4, 0.3],
+            ..Default::default()
+        };
+        state.levels.reconcile(doc.project.as_ref().unwrap());
+        state.levels.master.clipped_frames = 5;
+        let before = json!(state);
+        assert_eq!(
+            reset_levels(&doc, &mut state, None, "stale", None)
+                .unwrap_err()
+                .0,
+            "conflict"
+        );
+        assert_eq!(
+            reset_levels(&doc, &mut state, None, "demo", Some("missing"))
+                .unwrap_err()
+                .0,
+            "invalid"
+        );
+        assert_eq!(json!(state), before);
+        reset_levels(&doc, &mut state, None, "demo", None).unwrap();
+        let mut expected = before;
+        expected["levels"]["master"]["clipped_frames"] = json!(0);
+        assert_eq!(json!(state), expected);
+        assert_eq!(doc.revision, 27);
+    }
 
     #[test]
     fn get_and_unchanged_sync_identify_the_engine_build() {

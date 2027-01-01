@@ -2,10 +2,14 @@
 //! survive an interrupted session, but never become the authority on reopen.
 mod draft;
 mod freeze;
+mod install;
 pub(crate) mod recovery;
+mod staging;
 mod storage;
+pub(crate) use staging::{Staging, WriteGuard};
 pub(crate) use storage::{
-    Version as MemberVersion, creation_receipt, regular as regular_member, verify_directory,
+    Version as MemberVersion, creation_receipt, directory as pin_directory,
+    regular as regular_member, verify_directory,
 };
 
 use crate::{media::access::Directories, package, reload};
@@ -35,6 +39,7 @@ pub(crate) struct Workspace {
     origin: draft::Origin,
     _project_lock: crate::project_lock::ProjectLock,
     draft: Option<draft::Draft>,
+    _interruption: Option<Box<recovery::Recovery>>,
 }
 
 fn package_path(path: &Path) -> io::Result<PathBuf> {
@@ -69,6 +74,8 @@ fn package_path(path: &Path) -> io::Result<PathBuf> {
 fn recovery(home: &Path, reason: impl std::fmt::Display) -> String {
     let hint = if cfg!(windows) {
         " To see hidden workspaces, enable Hidden items in File Explorer."
+    } else if cfg!(target_os = "macos") {
+        " Keep the entire folder, including owner and drafts. Do not change permissions or delete it."
     } else {
         ""
     };
@@ -79,7 +86,7 @@ fn recovery(home: &Path, reason: impl std::fmt::Display) -> String {
 }
 
 impl Workspace {
-    pub(crate) fn open(path: &Path) -> Result<Self, String> {
+    fn open_clean(path: &Path) -> Result<Self, String> {
         #[cfg(all(windows, target_arch = "x86_64"))]
         let hide = Lease::hide;
         #[cfg(not(all(windows, target_arch = "x86_64")))]
@@ -99,10 +106,10 @@ impl Workspace {
 
         // Unpack into a new, private directory, even on recovery. A sidecar
         // cannot vouch for its own contents or supply a trusted link target.
-        let stage = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
+        let stage = storage::private_temp(parent, None).map_err(|e| e.to_string())?;
         let (mode, baseline) = package::unpack_indexed(&path, stage.path())?;
         original.verify(&path)?;
-        let fresh = match fs::create_dir(&home) {
+        let fresh = match storage::create_private_dir(&home) {
             Ok(()) => true,
             Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
             Err(e) => {
@@ -155,7 +162,17 @@ impl Workspace {
             baseline,
             _project_lock: project_lock,
             draft: None,
+            _interruption: None,
         })
+    }
+
+    // Keep transient relink staging outside the inventory, on the same volume.
+    pub(crate) fn relink_stage(&self) -> io::Result<tempfile::TempDir> {
+        self.lease().verify()?;
+        storage::private_temp(
+            self.root.parent().unwrap().parent().unwrap(),
+            Some(".velto-relink-"),
+        )
     }
 
     pub(crate) fn project(&self) -> &Path {
@@ -238,11 +255,16 @@ impl Workspace {
 
     /// A standalone workspace may have unsaved edits directly in its tree.
     /// Check the collected inventory against those files, not the old index.
-    pub(crate) fn preview_save(&self) -> Result<(Vec<u8>, Vec<u8>), String> {
+    pub(crate) fn preview_save(&self, source: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
         self.check_writer()?;
         let (bytes, written) =
             package::preview(&self.root, &self.mode, None, &|name| self.root.join(name))
                 .map_err(|e| e.to_string())?;
+        // read_text strips one leading BOM and checks the raw bytes against
+        // the digest streamed into this preview. Never stage a later edit in Git.
+        if draft::read_text(&self.root, &written)? != source {
+            return Err("The working project changed before the save preview.".into());
+        }
         self.verify_freezes(&written, None)?;
         self.check(&self.physical_inventory(&written)?)
             .map_err(|e| e.to_string())?;
@@ -269,7 +291,7 @@ impl Workspace {
     fn write(
         &mut self,
         force: bool,
-        freeze: Option<freeze::Pending<'_>>,
+        freeze: Option<freeze::Pending>,
         expected: Option<&[u8]>,
     ) -> Result<(), String> {
         self.check_writer()?;
@@ -312,6 +334,7 @@ impl Workspace {
         // Delete only individually verified entries. A late arrival must
         // survive, even if it prevents an otherwise clean directory removal.
         tree.remove_links()?;
+        let _ = install::cleanup(&self.root);
         for relative in self.baseline.keys() {
             fs::remove_file(self.root.join(relative))?;
         }
@@ -334,6 +357,8 @@ impl Drop for Workspace {
             // Never recursively delete a replacement at the checkout path.
             if self.lease.as_ref().unwrap().verify().is_err() {
                 draft.home.disable_cleanup(true);
+            } else {
+                let _ = install::cleanup(&self.root);
             }
             return;
         }

@@ -25,7 +25,7 @@ pub(super) fn hide_plugin_details(row: &mut Value) {
 }
 
 pub(super) fn parameters(p: &Project) -> impl Iterator<Item = Value> + '_ {
-    p.tracks.iter().flat_map(|track| {
+    let tracks = p.tracks.iter().flat_map(|track| {
         Parameter::ALL
             .map(|key| key.describe(track))
             .into_iter()
@@ -41,6 +41,31 @@ pub(super) fn parameters(p: &Project) -> impl Iterator<Item = Value> + '_ {
                             .map(move |key| key.describe(track, clip, region))
                     }),
             )
+    });
+    tracks
+        .chain(p.parameter_macros.iter().map(|control| control.describe()))
+        .chain(p.modulation.parameters())
+        .chain(crate::model::vca::parameters(p))
+}
+
+fn track_row(project: &Project, t: &crate::model::Track) -> Value {
+    let versions: Vec<_> = t
+        .versions
+        .iter()
+        .map(|v| {
+            json!({
+                "id":v.id,"name":v.name,"active":v.active,
+                "clips":if v.active { t.clips.len() } else { v.clips.len() }
+            })
+        })
+        .collect();
+    json!({
+        "id":t.id,"name":t.name,"versions":versions,
+        "track_group":project.track_group(&t.id).map(|g| &g.id),
+        "sound":t.sound,"color":t.color,"gain_db":t.gain_db,"pan":t.pan,
+        "solo":t.solo,"mute":t.mute,"output":t.output,"sends":t.sends,"inserts":t.inserts,
+        "key_maps":t.key_maps,"midi_channel":t.midi_channel,"midi_chain":t.midi_chain,
+        "clips":t.clips.len(),"frozen":!t.frozen_clips.is_empty()
     })
 }
 
@@ -169,6 +194,9 @@ impl Session {
         address: &str,
         beat: Option<f64>,
     ) -> Outcome<Value> {
+        if address.starts_with("macro:") {
+            return self.get_parameter_macro(address, beat);
+        }
         if address.starts_with("plugin:") {
             if let Some(crate::model::curves::Target::Plugin { instance, .. }) =
                 crate::model::curves::Target::parse(address)
@@ -213,6 +241,20 @@ impl Session {
                 crate::model::routing::SendRoute::resolve(project, address)
             {
                 (send.describe(track), json!(send.gain_db))
+            } else if let Some(row) = crate::model::vca::parameter(project, address) {
+                let value = beat
+                    .and_then(|b| crate::model::vca::at(project, address, b))
+                    .map_or_else(|| row["value"].clone(), Value::from);
+                (row, value)
+            } else if address.starts_with("modulator:") || address.starts_with("modulation:") {
+                let row = project
+                    .modulation
+                    .parameters()
+                    .into_iter()
+                    .find(|p| p["address"] == address)
+                    .ok_or_else(|| invalid("Unknown modulation parameter."))?;
+                let value = row["value"].clone();
+                (row, value)
             } else {
                 let (track, key) = Parameter::resolve(project, address)
                     .ok_or_else(|| invalid("Unknown parameter address."))?;
@@ -401,6 +443,9 @@ impl Session {
                         emit(row)?;
                     }
                 }
+                for row in crate::model::vca::automation(project) {
+                    emit(row)?;
+                }
             }
             "curve_sources" => {
                 for source in &self.project()?.curves.sources {
@@ -449,8 +494,6 @@ impl Session {
                         .map(|m| (m.id.as_str(), m))
                         .collect::<HashMap<_, _>>()
                 });
-                let requirements =
-                    (entity == "clips").then(|| crate::audio::media::Requirements::new(project));
                 for t in &project.tracks {
                     if scope
                         .tracks
@@ -460,12 +503,11 @@ impl Session {
                         continue;
                     }
                     if entity == "tracks" {
-                        emit(
-                            json!({"id":t.id,"name":t.name,"sound":t.sound,"color":t.color,"gain_db":t.gain_db,"pan":t.pan,"solo":t.solo,"mute":t.mute,"output":t.output,"sends":t.sends,"inserts":t.inserts,"key_maps":t.key_maps,"clips":t.clips.len(),"frozen":!t.frozen_clips.is_empty()}),
-                        )?;
+                        emit(track_row(project, t))?;
                         continue;
                     }
-                    let retained = (entity == "patterns").then_some(&t.frozen_clips);
+                    let retained = (entity == "patterns")
+                        .then(|| t.frozen_clips.iter().chain(t.inactive_clips()));
                     for c in t.clips.iter().chain(retained.into_iter().flatten()) {
                         if scope
                             .clip_uids
@@ -487,7 +529,7 @@ impl Session {
                                     json!({"track":t.id,"id":c.id,"uid":c.uid,"pattern":c.media.is_none().then_some(&c.pattern),
                                     "media":c.media,"media_id":c.media.as_ref().map(|m| &m.source),"source_frames":frames,
                                     "output_seconds":c.media.as_ref().map(|m|m.output_seconds()),
-                                    "unsupported_processing":c.media.as_ref().map(|region|requirements.as_ref().unwrap().missing(c,region)),
+                                    "unsupported_processing":c.media.as_ref().map(|_| Vec::<&str>::new()),
                                     "start":c.start,"length":c.length,"notes":c.notes.len()}),
                                 )?;
                             }
@@ -547,4 +589,87 @@ pub(super) fn condition(ctx: &Value, when: &str) -> Outcome<()> {
         ));
     }
     Ok(())
+}
+
+#[test]
+fn track_queries_and_events_follow_midi_channel_only_edits() {
+    let parse = |channel: &str| {
+        crate::format::parse(&format!(
+            "velto 1 id song\ntitle \"Channels\"\ntempo 120\nmeter 4/4\nbars 1\n\
+             track keys \"Keys\"\n{channel}\nclip part 1:1 riff\nend\n\
+             pattern riff 1\nnote 1:1 C4 1\nend\nfinish"
+        ))
+        .unwrap()
+    };
+    let mut runtime = Runtime::default();
+    let mut before = parse("");
+    for (channel, expected) in [
+        ("midi_channel 2", json!(2)),
+        ("midi_channel 10", json!(10)),
+        ("", Value::Null),
+    ] {
+        let after = parse(channel);
+        let mut row = track_row(&after, &after.tracks[0]);
+        select(&mut row, &["midi_channel".into()]).unwrap();
+        assert_eq!(row, json!({"midi_channel":expected}));
+        runtime.compare_project(Some(&before), &after);
+        assert_eq!(
+            runtime.delta,
+            [("track", json!({"ids":["keys"],"count":1,"more":false}))]
+        );
+        before = after;
+    }
+}
+
+#[test]
+fn modulation_channel_levels_report_the_scheduler_order_after_filtering() {
+    let mut p = crate::format::parse(
+        "velto 1\ntitle \"Levels\"\ntempo 100\nmeter 4/4\nbars 1\n\
+        track kick \"Kick\"\noutput detector\nend\ntrack detector \"Detector\"\nend\n\
+        track keys \"Keys\"\noutput mix\nend\ntrack mix \"Mix\"\nend\ntrack aaa \"Dry\"\nend\nfinish",
+    )
+    .unwrap();
+    let plain = graph(&p);
+    assert_eq!(
+        plain["channel_levels"],
+        json!([
+            ["channel:aaa", "channel:keys", "channel:kick"],
+            ["channel:detector", "channel:mix"]
+        ])
+    );
+    p.modulation = serde_json::from_str(
+        r#"{
+        "nodes":[{"id":"env","source":{"kind":"envelope","track":"detector",
+            "tap":"pre","attack_ms":0,"release_ms":100,"sensitivity":1}}],
+        "connections":[{"id":"follow","source":"env","target":"track:keys:gain",
+            "depth":3,"inverted":false,"bypass":false}]
+    }"#,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let reported = graph(&p);
+        assert_eq!(reported["order"], plain["order"]);
+        assert_eq!(
+            reported["channel_levels"],
+            json!([
+                ["channel:aaa", "channel:keys", "channel:kick"],
+                ["channel:detector"],
+                ["channel:mix"]
+            ])
+        );
+        for (id, expected) in [
+            ("mix", json!([["keys", "kick"], ["detector"], ["mix"]])),
+            ("aaa", json!([["aaa"], [], []])),
+        ] {
+            let mut route = p.routing().unwrap();
+            let target = p.tracks.iter().position(|t| t.id == id).unwrap();
+            route.isolate(&p.tracks, target, false);
+            let actual: Vec<Vec<_>> = crate::audio::channel_levels(&route)
+                .into_iter()
+                .map(|level| level.into_iter().map(|i| &p.tracks[i].id).collect())
+                .collect();
+            assert_eq!(json!(actual), expected);
+        }
+        p.tracks.reverse();
+    }
 }

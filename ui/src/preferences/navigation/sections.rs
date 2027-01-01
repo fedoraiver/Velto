@@ -187,6 +187,11 @@ impl Preferences {
                 request = card(ui, focus, |ui| self.devices.draw(ui, state, project, zh));
             }
             MIDI_PORTS => {
+                if let Some(status) = &self.retrospective_midi {
+                    request = card(ui, at(&["Retrospective MIDI"]), |ui| {
+                        self.recall_controls.settings(ui, status, zh)
+                    });
+                }
                 card(ui, at(&["MIDI Learn"]), |ui| {
                     self.learn.draw(ui, d, extensions, project, &self.ports, zh)
                 });
@@ -205,6 +210,12 @@ impl Preferences {
                 request = card(ui, at(&["Plug-in search folders"]), |ui| {
                     self.plugins.draw(ui, zh)
                 });
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                if request.is_none() {
+                    request = card(ui, at(&["Trusted local plug-ins"]), |ui| {
+                        self.plugin_trust.draw(ui, zh)
+                    });
+                }
             }
             5 => request = card(ui, focus, |ui| extensions.settings(ui, d, zh)),
             HISTORY_SETTINGS => {

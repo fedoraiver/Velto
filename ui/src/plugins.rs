@@ -1,4 +1,5 @@
 //! Window-local controls. The engine verifies the desktop and each scan target.
+mod chain_presets;
 mod devices;
 pub(crate) mod diagnostic;
 pub(crate) mod editor_keys;
@@ -37,6 +38,7 @@ pub struct Manager {
     folders: folders::Folders,
     pub(crate) saving_paths: bool,
     devices: devices::Devices,
+    chain_presets: chain_presets::Panel,
     formats: placement::Formats,
     check_formats: bool,
     wrapper_hosts: hosts::WrapperHosts,
@@ -101,6 +103,9 @@ impl Manager {
     }
 
     pub fn receive(&mut self, op: &str, reply: &Value) {
+        if self.chain_presets.receive(op, reply) {
+            return;
+        }
         if op == "cancel_plugin_scan" {
             if reply["ok"] == true {
                 self.manual_scan = None;
@@ -199,7 +204,13 @@ impl Manager {
         let busy = self.catalog.busy || self.saving_paths || scanning;
         let mut request = self.folders.draw(ui, busy, zh);
         ui.horizontal_wrapped(|ui| {
-            ui.strong("VST2 + VST3 + CLAP  /  Windows x64");
+            ui.strong(if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                "VST2 + VST3 + CLAP  /  macOS arm64"
+            } else if cfg!(all(windows, target_arch = "x86_64")) {
+                "VST2 + VST3 + CLAP  /  Windows x64"
+            } else {
+                "VST2 + VST3 + CLAP"
+            });
             if ui
                 .add_enabled(
                     !busy && !self.folders.stale,
@@ -233,7 +244,11 @@ impl Manager {
         if !self.folders.available() {
             ui.weak(t("Discovery searches VST2, VST3, and CLAP paths. Folders specified at launch replace the defaults."));
         }
-        ui.weak(t("Connected clients can see results and file paths. Discovery only reads files. Scanning runs each selected module in a separate process with your Windows privileges. Only scan modules you trust."));
+        ui.weak(t(if cfg!(target_os = "macos") {
+            "Connected clients can see results and file paths. Discovery only reads files. Scanning runs each selected module in a separate process with your macOS privileges. Only scan modules you trust."
+        } else {
+            "Connected clients can see results and file paths. Discovery only reads files. Scanning runs each selected module in a separate process with your Windows privileges. Only scan modules you trust."
+        }));
         if let Some(error) = &self.catalog.error {
             ui.colored_label(ui.visuals().warn_fg_color, folder_error(error));
         }
