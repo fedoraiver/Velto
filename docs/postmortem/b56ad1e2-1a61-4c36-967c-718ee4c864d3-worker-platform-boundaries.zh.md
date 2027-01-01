@@ -17,3 +17,5 @@ Windows 分支在原本只用于 Windows 的模块中加入进程预热、文件
 静查已确认平台条件、描述符交接顺序和共用插件链中的两条路径。两端均需对引擎、界面和协议执行离线锁定的测试编译和普通构建。测试用的插件链省略了原生加载器，单独编译它会漏掉仅在生产构建中引入的模块。本次静查未运行工作进程、打开视图、加载桥接库或验证硬件。
 
 首次在 Apple 芯片平台编译合并后的测试目标时，又发现四处条件不一致。[MPE 编码器](../../engine/src/plugins/host/shared.rs)在测试中可见，生产构建的 CLAP 和 VST2 却找不到它。[恢复状态](../../engine/src/plugins/host/clap/state.rs)时尝试丢弃隐藏的 Cocoa 视图，两处[批准流程夹具](../../engine/src/plugins/host/ipc/tests.rs)还初始化了 Windows 专用的预热字段。[启动校验闭包](../../engine/src/plugins/host/mod.rs)仅在 Windows 调用处能推断出错误类型。修复后两个平台的工作进程都编译编码器，只有 Windows 清理隐藏视图和执行预热，共用闭包显式声明错误类型。
+
+修复后，引擎、界面和协议在 Apple 芯片平台上均通过了锁定依赖的离线测试编译和普通构建。逐项运行的 69 个单元测试全部通过，其中包括 [ABI 头部和导出符号检查](../../engine/src/plugins/host/bridge.rs)、[IPC 拒绝旧音符布局](../../engine/src/plugins/host/ipc/tests.rs)和 [CLAP 逐音符表情转换](../../engine/src/plugins/host/clap/tests.rs)。这些检查使用合成数据，未验证 Windows 预热、原生加载和 Cocoa 交互。
