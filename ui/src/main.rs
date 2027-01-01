@@ -286,7 +286,12 @@ impl eframe::App for Application {
                 let collection = workbench::Collection::handles(&cmd).then(|| cmd.clone());
                 let operation = cmd["op"].as_str().unwrap_or_default().to_owned();
                 let saving_paths = cmd["op"] == "set_plugin_paths";
-                if let Err(e) = s.send_ui_command(&self.remote, cmd, display) {
+                if let Some(serial) = s.media.relink_request(&operation) {
+                    if let Err(e) = self.remote.media_relink(serial, cmd) {
+                        s.media.receive_relink(serial, &operation, &Value::Null);
+                        s.fail_from(e, Some(s.notifications.command_origin));
+                    }
+                } else if let Err(e) = s.send_ui_command(&self.remote, cmd, display) {
                     if let Some(ticket) = display {
                         s.last_automation.rejected(ticket);
                         preview::reply(ui.ctx(), ticket, &Value::Null);
@@ -659,6 +664,10 @@ impl Studio {
                 }
                 Event::CurveTransfer(ticket, reply) => self.curves.transfer_response(ticket, reply),
                 Event::MediaPreview(ticket, reply) => self.clip_editor.receive(ticket, reply),
+                Event::MediaRelink(serial, op, reply) => {
+                    self.media.receive_relink(serial, &op, &reply)
+                }
+                Event::MediaRelinkSync(id) => self.media.sync_relink(id.as_deref()),
                 Event::Wrapper(ticket, reply) => self.wrapper_reply(ticket, &reply),
                 Event::MediaQuery(reply) => self.preparation.receive(&reply),
                 Event::MediaPeaks(ticket, page) => self.canvas.waveforms.receive(ticket, page),

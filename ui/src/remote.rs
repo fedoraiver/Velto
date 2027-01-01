@@ -49,6 +49,8 @@ pub enum Event {
     DraftClose(u64, Value),
     CurveTransfer(Instant, Value),
     MediaPreview(u64, Value),
+    MediaRelink(u64, String, Value),
+    MediaRelinkSync(Option<String>),
     MediaQuery(Value),
     Wrapper(u64, Value),
     MediaPeaks(Instant, Option<PeakPage>),
@@ -75,6 +77,7 @@ enum Destination {
     },
     Desktop,
     MediaPreview(u64),
+    MediaRelink(u64),
     MediaQuery,
     Wrapper(u64),
     Placement(Arc<Placement>),
@@ -191,6 +194,11 @@ impl Remote {
         self.tx
             .try_send((request, Destination::CurveTransfer(ticket)))
             .map_err(|_| "Request queue unavailable".to_string())
+    }
+    pub fn media_relink(&self, ticket: u64, request: Value) -> Result<(), String> {
+        self.tx
+            .try_send((request, Destination::MediaRelink(ticket)))
+            .map_err(|e| e.to_string())
     }
     pub fn media_preview(&self, ticket: u64, request: Value) -> Result<(), String> {
         self.tx
@@ -312,6 +320,7 @@ fn run_connection(
 ) -> Result<(), String> {
     let mut revision = None;
     let mut workspace = None;
+    let mut relink = None;
     let mut close_reply: Option<(u64, String, Value)> = None;
     let mut first_sync = true;
     let mut retries = if challenged { IDENTIFY_RETRIES } else { 0 };
@@ -424,6 +433,15 @@ fn run_connection(
             serde_json::from_value(result["status"].take()).map_err(|e| e.to_string())?;
         if result["package"].is_object() && result["draft"].is_object() {
             result["package"]["draft"] = result["draft"].clone();
+        }
+        let active = result["media_relink_preview_id"]
+            .as_str()
+            .map(str::to_owned);
+        if active != relink {
+            if events.send(Event::MediaRelinkSync(active.clone())).is_err() {
+                return Ok(());
+            }
+            relink = active;
         }
         let state = (
             result["session_id"].as_str().map(str::to_owned),
@@ -554,6 +572,13 @@ fn run_connection(
                         Event::DraftClose(ticket, response)
                     }
                     Destination::MediaPreview(ticket) => Event::MediaPreview(ticket, response),
+                    Destination::MediaRelink(ticket) => {
+                        // The next sync must confirm even a preview revoked before its first snapshot.
+                        if let Some(id) = response["result"]["preview_id"].as_str() {
+                            relink = Some(id.to_owned());
+                        }
+                        Event::MediaRelink(ticket, op, response)
+                    }
                     Destination::MediaQuery => Event::MediaQuery(response),
                     Destination::Wrapper(ticket) => Event::Wrapper(ticket, response),
                     Destination::Placement(_) => unreachable!(),

@@ -1,8 +1,10 @@
 //! Explicit, bounded discovery inside one existing grant. Keep only file identities.
 use super::{Directories, MAX_BYTES, denied, local, plain};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::Instant,
@@ -83,6 +85,36 @@ fn eligible(path: &Path) -> bool {
         })
 }
 
+fn checkpoint(progress: &Progress, expires: Instant) -> io::Result<()> {
+    if progress.cancel.load(Ordering::Relaxed) || Instant::now() >= expires {
+        return Err(io::Error::other("Media search cancelled or expired."));
+    }
+    Ok(())
+}
+
+fn search_hash(
+    file: &mut fs::File,
+    size: u64,
+    progress: &Progress,
+    expires: Instant,
+) -> io::Result<String> {
+    let mut digest = Sha256::new();
+    let mut buffer = [0; super::PAGE_BYTES];
+    let mut remaining = size;
+    while remaining != 0 {
+        checkpoint(progress, expires)?;
+        let n = remaining.min(buffer.len() as u64) as usize;
+        file.read_exact(&mut buffer[..n])?;
+        digest.update(&buffer[..n]);
+        remaining -= n as u64;
+    }
+    checkpoint(progress, expires)?;
+    if file.read(&mut buffer[..1])? != 0 {
+        return Err(super::changed());
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
+
 impl Directories {
     pub(crate) fn relink_directory(&self, path: &Path) -> io::Result<()> {
         let root = self
@@ -120,31 +152,27 @@ impl Directories {
         wanted: &[Wanted],
         progress: &Progress,
         expires: Instant,
+        alias: fn(&std::ffi::OsStr) -> bool,
     ) -> io::Result<Report> {
         let mut report = Report::default();
         let mut queue = vec![(root.clone(), 0)];
         let mut remaining = MAX_TOTAL;
         let mut attempts = 0;
         let mut paths = MAX_PATH_BYTES;
-        let cancelled = || progress.cancel.load(Ordering::Relaxed) || Instant::now() >= expires;
         while let Some((dir, depth)) = queue.pop() {
-            if cancelled() {
-                return Err(io::Error::other("Media search cancelled or expired."));
-            }
+            checkpoint(progress, expires)?;
             self.relink_directory(&dir)?;
             let entries = fs::read_dir(&dir)?;
             self.relink_directory(&dir)?;
             for entry in entries {
-                if cancelled() {
-                    return Err(io::Error::other("Media search cancelled or expired."));
-                }
+                checkpoint(progress, expires)?;
                 if progress.visited.load(Ordering::Relaxed) >= MAX_ENTRIES {
                     report.limited = true;
                     return Ok(report);
                 }
                 progress.visited.fetch_add(1, Ordering::Relaxed);
                 let path = entry?.path();
-                if !eligible(&path) {
+                if !eligible(&path) || path.file_name().is_none_or(alias) {
                     report.skipped += 1;
                     continue;
                 }
@@ -211,7 +239,22 @@ impl Directories {
                     report.skipped += 1;
                     continue;
                 };
-                let Ok((bytes, fingerprint)) = self.verify_original(&root, path) else {
+                let hash = |file: &mut fs::File, size| {
+                    if size != meta.len() {
+                        return Err(super::changed());
+                    }
+                    search_hash(file, size, progress, expires)
+                };
+                let result = self.read_verified_with(
+                    &root,
+                    path,
+                    None,
+                    super::ReadMode::Whole,
+                    |file, size| Ok(((), hash(file, size)?)),
+                    hash,
+                );
+                checkpoint(progress, expires)?;
+                let Ok(((), bytes, fingerprint)) = result else {
                     report.skipped += 1;
                     continue;
                 };
@@ -235,6 +278,7 @@ impl Directories {
             }
             self.relink_directory(&dir)?;
         }
+        checkpoint(progress, expires)?;
         Ok(report)
     }
 }

@@ -155,3 +155,55 @@ fn batch_relink_cancel_and_stale_poll_never_confirm_a_previous_choice() {
     assert!(frame(&ctx, &mut panel, &doc, vec![]).0.is_none());
     assert!(panel.ticket.is_none() && panel.review.is_none());
 }
+
+#[test]
+fn batch_relink_same_revision_revocation_and_late_replies_clear_the_panel() {
+    let mut panel = Relink {
+        open: true,
+        directory: FOLDER.into(),
+        revision: Some(7),
+        pending: Some("preview_media_relink"),
+        ..Default::default()
+    };
+    let op = "preview_media_relink";
+    let serial = panel.issue(op).unwrap();
+    panel.response(serial, op, &ready(7));
+    panel.sync(Some("example"));
+    assert_eq!(panel.choices["voice"], 1);
+    panel.pending = Some("poll_media_relink");
+    let old = panel.issue("poll_media_relink").unwrap();
+    panel.sync(None);
+    panel.sync(Some("example"));
+    panel.response(old, "poll_media_relink", &ready(7));
+    assert!(panel.review.is_none() && panel.ticket.is_none() && panel.choices.is_empty());
+    assert!(panel.directory.is_empty() && !panel.open);
+    panel.open = true;
+    panel.revision = Some(7);
+    panel.pending = Some(op);
+    let fresh = panel.issue(op).unwrap();
+    panel.response(serial, op, &ready(7));
+    assert!(panel.review.is_none());
+    let mut result = ready(7);
+    result["result"]["preview_id"] = json!("new");
+    panel.response(fresh, op, &result);
+    assert_eq!(panel.ticket.as_deref(), Some("new"));
+    panel.sync(Some("different"));
+    assert!(panel.review.is_none() && panel.choices.is_empty());
+}
+
+#[test]
+fn batch_relink_failed_request_clears_pending_and_allows_retry() {
+    let mut panel = Relink {
+        open: true,
+        directory: FOLDER.into(),
+        revision: Some(7),
+        pending: Some("preview_media_relink"),
+        ..Default::default()
+    };
+    let op = "preview_media_relink";
+    let serial = panel.issue(op).unwrap();
+    panel.response(serial, op, &json!({"ok":false,"code":"denied"}));
+    assert!(panel.pending.is_none() && panel.ticket.is_none() && panel.review.is_none());
+    assert!(panel.message.is_some());
+    assert_eq!(panel.directory, FOLDER);
+}

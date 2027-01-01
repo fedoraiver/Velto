@@ -44,6 +44,7 @@ pub(super) struct Relink {
     directory: String,
     revision: Option<u64>,
     pending: Option<&'static str>,
+    request_id: Option<u64>,
     ticket: Option<String>,
     poll: Option<Instant>,
     verified: u64,
@@ -61,6 +62,32 @@ impl Relink {
             message,
             ..Default::default()
         };
+    }
+
+    pub(super) fn issue(&mut self, op: &str) -> Option<u64> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        if self.pending != Some(op) && op != "cancel_media_relink" {
+            return None;
+        }
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        if self.pending == Some(op) {
+            self.request_id = Some(serial);
+        }
+        Some(serial)
+    }
+
+    pub(super) fn response(&mut self, serial: u64, op: &str, reply: &Value) {
+        if self.request_id == Some(serial) && self.pending == Some(op) {
+            self.request_id = None;
+            self.receive(op, reply);
+        }
+    }
+
+    pub(super) fn sync(&mut self, active: Option<&str>) {
+        if self.ticket.is_some() && self.ticket.as_deref() != active {
+            *self = Self::default();
+        }
     }
 
     pub(super) fn receive(&mut self, op: &str, reply: &Value) {
@@ -269,7 +296,7 @@ impl Relink {
                     f32::INFINITY,
                 );
                 ui.horizontal_wrapped(|ui| {
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     if ui.small_button(text("Browse…")).clicked()
                         && let Some(folder) = rfd::FileDialog::new().pick_folder()
                     {

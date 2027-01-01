@@ -146,6 +146,7 @@ pub struct Session {
     automation: automation::Runtime,
     export: exports::Queue,
     media_dirs: crate::media::access::Directories,
+    media_relink: media::RelinkState,
     media: crate::audio::media::Pool,
     path: PathBuf,
     watcher: Watcher,
@@ -220,6 +221,7 @@ impl Session {
             automation: Default::default(),
             export: Default::default(),
             media_dirs: Default::default(),
+            media_relink: Default::default(),
             media: Default::default(),
             path,
             watcher,
@@ -989,6 +991,17 @@ impl Session {
                     fingerprint.as_deref(),
                 );
             }
+            PreviewMediaRelink {
+                revision,
+                directory,
+            } => return self.preview_media_relink(revision, &directory),
+            PollMediaRelink { preview_id } => return self.poll_media_relink(&preview_id),
+            CancelMediaRelink { preview_id } => return self.cancel_media_relink(&preview_id),
+            ApplyMediaRelink {
+                revision,
+                preview_id,
+                choices,
+            } => self.apply_media_relink(revision, &preview_id, choices)?,
             CheckMedia { revision, id } => {
                 self.check(revision)?;
                 if let Some(error) = &self.doc.error {
@@ -1529,6 +1542,7 @@ impl Session {
                 result["cursor"] = json!(self.automation.cursor);
                 result["midi_ports"] = json!(self.midi_port_status());
                 result["media_generation"] = json!(self.media.generation());
+                result["media_relink_preview_id"] = json!(self.relink_preview_id());
                 result["revision"] = json!(current);
                 result["status"] = json!(self.state);
                 result["backup_error"] = json!(self.backups.error);

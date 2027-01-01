@@ -9,17 +9,19 @@ use tempfile::TempDir;
 
 fn fixture(media: &str) -> (TempDir, Session, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let folder = dir.path().join("found");
+    let folder = dir.path().canonicalize().unwrap().join("found");
     fs::create_dir(&folder).unwrap();
     let source = format!(
         "velto 1 id locate\ntitle \"Test\"\ntempo 120\nmeter 4/4\nbars 8\n{media}\ntrack t \"Track\"\n  media_clip one 1:1 a 0 1\nend\nfinish"
     );
     let path = dir.path().join("project.velto");
     fs::write(&path, source.replace('\n', "\r\n")).unwrap();
-    let mut session = Session::open(
+    let mut session = Session::empty(
         path.canonicalize().unwrap(),
-        dir.path().join("settings.json"),
+        crate::settings::SettingsStore::passive(dir.path().join("unused.json")),
+        crate::reload::Watcher::passive(),
     );
+    session.external(Ok(fs::read_to_string(&path).unwrap()));
     assert_eq!(session.doc.error, None);
     session.allow_media_dirs(vec![folder.clone()]).unwrap();
     session.connection = Some(17);
@@ -30,10 +32,18 @@ fn ready(session: &mut Session, folder: &Path) -> Value {
     let mut result = session
         .preview_media_relink(session.doc.revision, folder.to_str().unwrap())
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
     while result["state"] == "searching" {
-        assert!(Instant::now() < deadline);
-        thread::yield_now();
+        let worker = session
+            .media_relink
+            .preview
+            .as_ref()
+            .unwrap()
+            .worker
+            .as_ref()
+            .unwrap();
+        while !worker.is_finished() {
+            thread::yield_now();
+        }
         result = session
             .poll_media_relink(result["preview_id"].as_str().unwrap())
             .unwrap();
@@ -279,15 +289,7 @@ fn batch_relink_shared_link_conflicts_and_unrelated_same_source_history_are_safe
     fs::remove_file(&target).unwrap();
     let result = ready(&mut s, &folder);
     let source = s.doc.source.clone();
-    if let Err((_, error)) = apply(&mut s, &result, &[("a", 1), ("b", 1)]) {
-        assert!(
-            cfg!(windows) && error.contains("Allow file symlinks"),
-            "{error}"
-        );
-        assert!(s.undo.is_empty());
-        assert_eq!(fs::read(&index).unwrap(), before);
-        return;
-    }
+    apply(&mut s, &result, &[("a", 1), ("b", 1)]).unwrap();
     let after = fs::read(&index).unwrap();
     assert_ne!(after, before);
     assert_eq!(s.doc.source, source);
@@ -314,4 +316,181 @@ fn batch_relink_shared_link_conflicts_and_unrelated_same_source_history_are_safe
     assert_eq!(s.undo.len(), 1);
     assert_eq!(fs::read(&index).unwrap(), after);
     assert_eq!(s.doc.source, source);
+}
+
+#[test]
+fn batch_relink_shared_member_counts_once_and_updates_only_link_diagnostics() {
+    let (dir, mut s, folder, before) = linked();
+    let mut source = s.doc.source.clone();
+    let extra = (0..128)
+        .map(|n| format!("media duplicate{n} \"Media/0001-lead.wav\" 1\r\n"))
+        .collect::<String>();
+    source = source.replace("track t ", &format!("{extra}track t "));
+    fs::write(&s.path, &source).unwrap();
+    s.external(Ok(source));
+    s.package_error = Some("Unrelated package warning.".into());
+    s.refresh_relink_diagnostics();
+    assert!(s.media_relink.link_error.is_some());
+    let candidate = folder.join("moved.wav");
+    fs::write(&candidate, b"right").unwrap();
+    let result = ready(&mut s, &folder);
+    let rows = result["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 130);
+    assert_eq!(result["verified"], 1);
+    assert_eq!(fs::read(dir.path().join(package::LINKS)).unwrap(), before);
+    assert!(!dir.path().join("Media/0001-lead.wav").is_symlink());
+    let choices = rows
+        .iter()
+        .map(|row| (row["id"].as_str().unwrap(), 1))
+        .collect::<Vec<_>>();
+    apply(&mut s, &result, &choices).unwrap();
+    assert_eq!(s.relink_package_error(), s.package_error);
+    s.restore_step(false).unwrap();
+    assert!(s.media_relink.link_error.is_some());
+    assert!(
+        s.relink_package_error()
+            .unwrap()
+            .contains("Unrelated package warning.")
+    );
+    assert_eq!(fs::read(dir.path().join(package::LINKS)).unwrap(), before);
+    assert_eq!(fs::read(candidate).unwrap(), b"right");
+}
+
+#[test]
+fn batch_relink_second_link_collision_rolls_back_the_entire_batch() {
+    let (dir, mut s, folder) =
+        fixture("media a \"Media/0001-lead.wav\" 1\nmedia b \"Media/0002-bass.wav\" 1");
+    let media = dir.path().join("Media");
+    fs::create_dir(&media).unwrap();
+    let mut index = Manifest {
+        version: 1,
+        files: Vec::new(),
+    };
+    for (path, name, data) in [
+        ("0001-lead.wav", "lead.wav", b"first"),
+        ("0002-bass.wav", "bass.wav", b"other"),
+    ] {
+        index.files.push(File {
+            path: format!("Media/{path}"),
+            source: folder.join(name).to_str().unwrap().into(),
+            bytes: 5,
+            fingerprint: format!("{:x}", Sha256::digest(data)),
+        });
+        fs::write(folder.join(path), data).unwrap();
+    }
+    let bytes = index.encode().unwrap();
+    let descriptor = dir.path().join(package::LINKS);
+    fs::write(&descriptor, &bytes).unwrap();
+    let before = s.doc.clone();
+    let result = ready(&mut s, &folder);
+    let occupied = media.join("0002-bass.wav");
+    publication::COMPETING_FILE.set(Some(occupied.clone()));
+    assert!(apply(&mut s, &result, &[("a", 1), ("b", 2)]).is_err());
+    assert!(media.join("0001-lead.wav").symlink_metadata().is_err());
+    assert_eq!(fs::read(occupied).unwrap(), b"competing");
+    assert_eq!(fs::read(descriptor).unwrap(), bytes);
+    assert_eq!(fs::read(folder.join("0001-lead.wav")).unwrap(), b"first");
+    assert_eq!(fs::read(folder.join("0002-bass.wav")).unwrap(), b"other");
+    assert_eq!(s.doc.source, before.source);
+    assert_eq!(s.doc.revision, before.revision);
+    assert!(s.undo.is_empty() && s.redo.is_empty());
+}
+
+#[test]
+fn batch_relink_replaced_checkout_drops_only_unprovable_steps_in_both_stacks() {
+    for redo in [false, true] {
+        let (_dir, mut s, folder, _) = linked();
+        let original = s.doc.source.clone();
+        let edited = original.replace("tempo 120", "tempo 121");
+        s.save(edited.clone(), crate::session::Change::Edit)
+            .unwrap();
+        fs::write(folder.join("moved.wav"), b"right").unwrap();
+        let result = ready(&mut s, &folder);
+        apply(&mut s, &result, &[("a", 1), ("b", 1)]).unwrap();
+        if redo {
+            s.restore_step(false).unwrap();
+        }
+        let replacement = tempfile::tempdir().unwrap();
+        let new_path = replacement
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("project.velto");
+        fs::write(&new_path, &edited).unwrap();
+        fs::create_dir(new_path.with_file_name("Media")).unwrap();
+        let manifest = fs::read(s.path.with_file_name(package::LINKS)).unwrap();
+        fs::write(new_path.with_file_name(package::LINKS), &manifest).unwrap();
+        s.path = new_path;
+        s.rebind_relink_history();
+        s.sync_history();
+        assert_eq!(s.undo.len(), 1);
+        assert!(s.redo.is_empty() && s.media_relink.history.is_empty());
+        assert_eq!(s.state.undo_id, Some(s.undo[0].id));
+        assert_eq!(s.state.redo_id, None);
+        s.restore_step(false).unwrap();
+        assert_eq!(s.doc.source, original);
+        assert_eq!(
+            fs::read(s.path.with_file_name(package::LINKS)).unwrap(),
+            manifest
+        );
+    }
+}
+
+#[test]
+fn batch_relink_expired_publication_and_cancelled_worker_are_read_only() {
+    let (dir, mut s, folder, before) = linked();
+    fs::write(folder.join("moved.wav"), b"right").unwrap();
+    let result = ready(&mut s, &folder);
+    let mut preview = s
+        .take_relink_preview(result["preview_id"].as_str().unwrap())
+        .unwrap();
+    preview.expires = Instant::now();
+    let path = result["candidates"]["1"]["path"].as_str().unwrap();
+    let paths = BTreeMap::from([("a".into(), path.into()), ("b".into(), path.into())]);
+    assert_eq!(
+        s.publish_relink(&preview, &paths).unwrap_err().0,
+        "conflict"
+    );
+    let progress = preview.progress.clone();
+    drop(preview);
+    assert!(progress.cancel.load(Ordering::Relaxed));
+    let (scope, root) = s.media_dirs.relink_scope(&folder).unwrap();
+    assert!(
+        scope
+            .search_missing(root, &[], &progress, Instant::now() + LIFETIME, |_| false)
+            .is_err()
+    );
+    assert_eq!(fs::read(dir.path().join(package::LINKS)).unwrap(), before);
+    assert_eq!(fs::read_dir(dir.path().join("Media")).unwrap().count(), 0);
+    assert!(s.undo.is_empty() && s.redo.is_empty());
+}
+
+#[test]
+fn batch_relink_command_permissions_and_preview_id_are_connection_scoped() {
+    let (_dir, mut s, folder) = fixture("media a \"absent.wav\" 1");
+    let before = fs::read(&s.path).unwrap();
+    let rev = s.doc.revision;
+    let request = json!({"op":"preview_media_relink","revision":rev,"directory":folder});
+    let result = s.execute(serde_json::from_value(request).unwrap()).unwrap();
+    let id = result["preview_id"].as_str().unwrap();
+    assert_eq!(s.relink_preview_id(), Some(id));
+    s.connection = Some(19);
+    assert!(s.relink_preview_id().is_none());
+    s.connection = Some(17);
+    for op in [
+        "preview_media_relink",
+        "poll_media_relink",
+        "cancel_media_relink",
+        "apply_media_relink",
+    ] {
+        let edit = json!({"op":op,"preview_id":id});
+        assert!(s.transaction(rev, vec![edit], false).is_err());
+    }
+    let progress = s.media_relink.preview.as_ref().unwrap().progress.clone();
+    s.drop_participant(17);
+    assert!(progress.cancel.load(Ordering::Relaxed));
+    assert_eq!(s.relink_preview_id(), None);
+    assert_eq!(fs::read(&s.path).unwrap(), before);
+    assert_eq!(s.doc.revision, rev);
+    assert!(s.undo.is_empty() && s.redo.is_empty());
 }

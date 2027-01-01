@@ -362,6 +362,18 @@ impl Directories {
         mode: ReadMode,
         read: impl FnOnce(&mut File, u64) -> io::Result<(T, String)>,
     ) -> io::Result<(T, u64, String)> {
+        self.read_verified_with(project, name, pin, mode, read, fingerprint)
+    }
+
+    fn read_verified_with<T>(
+        &self,
+        project: &Path,
+        name: &str,
+        pin: Option<&str>,
+        mode: ReadMode,
+        read: impl FnOnce(&mut File, u64) -> io::Result<(T, String)>,
+        verify: impl FnOnce(&mut File, u64) -> io::Result<String>,
+    ) -> io::Result<(T, u64, String)> {
         let canonical = self.checked_path(project, name)?;
         let path = local(&canonical)?;
         let mut options = File::options();
@@ -392,7 +404,7 @@ impl Directories {
             return Err(changed());
         }
         file.rewind()?;
-        if fingerprint(&mut file, size)? != hash || self.checked(&path)? != canonical {
+        if verify(&mut file, size)? != hash || self.checked(&path)? != canonical {
             return Err(changed());
         }
         check_handle(&file, &canonical)?;

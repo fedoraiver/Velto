@@ -6,10 +6,10 @@ use std::{io::ErrorKind, path::PathBuf};
 
 #[path = "media/peaks.rs"]
 mod peaks;
-#[path = "media/transients.rs"]
-mod transients;
 #[path = "media/relink.rs"]
 mod relink;
+#[path = "media/transients.rs"]
+mod transients;
 pub(super) use relink::RelinkState;
 
 #[cfg(test)]

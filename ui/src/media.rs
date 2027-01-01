@@ -119,8 +119,16 @@ enum Bound {
 }
 
 impl Browser {
-    pub fn receive_relink(&mut self, op: &str, reply: &Value) {
-        self.relink.receive(op, reply);
+    pub fn relink_request(&mut self, op: &str) -> Option<u64> {
+        self.relink.issue(op)
+    }
+
+    pub fn receive_relink(&mut self, serial: u64, op: &str, reply: &Value) {
+        self.relink.response(serial, op, reply);
+    }
+
+    pub fn sync_relink(&mut self, active: Option<&str>) {
+        self.relink.sync(active);
     }
 
     pub fn receive(&mut self, result: &Value) {

@@ -276,6 +276,26 @@ pub enum Command {
     )]
     CheckMedia { revision: u64, id: Option<String> },
     #[schemars(
+        description = "Start a read-only missing media search under one absolute, authorized --media-dir folder. Keep this connection and revision. Returns preview_id and searching or ready. Expires after 120 seconds. Cannot be nested in a transaction."
+    )]
+    PreviewMediaRelink { revision: u64, directory: String },
+    #[schemars(
+        description = "Check this connection's missing media search. A ready result lists items, one-based candidate numbers, conflicts, skipped entries and limits. No project writes."
+    )]
+    PollMediaRelink { preview_id: String },
+    #[schemars(
+        description = "Cancel this connection's media search and discard its choices without editing the project."
+    )]
+    CancelMediaRelink { preview_id: String },
+    #[schemars(
+        description = "Recheck the ready preview and apply one batch as a single undo step. Map each selected media ID to a one-based candidate number. Omit skipped IDs and choose the same candidate for every ID sharing a package link. Link history is session-local. Cannot be nested in a transaction."
+    )]
+    ApplyMediaRelink {
+        revision: u64,
+        preview_id: String,
+        choices: std::collections::BTreeMap<String, u32>,
+    },
+    #[schemars(
         description = "Load a read-only WAV or AIFF snapshot for this session or unload it. Supply the exact media path. External files require a startup --media-dir. Embedded freezes are verified against the open package. Optionally pin a lowercase SHA-256 fingerprint. Unload takes only revision, id and action. No project or history change. Existing exports retain their snapshots."
     )]
     PrepareMedia {

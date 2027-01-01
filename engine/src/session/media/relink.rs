@@ -68,7 +68,8 @@ struct Inputs {
 
 struct Preview {
     id: String,
-    owner: Option<u64>,
+    owner: u64,
+    epoch: u64,
     actor: String,
     expires: Instant,
     directory: PathBuf,
@@ -89,25 +90,36 @@ pub(in crate::session) struct RelinkState {
     preview: Option<Preview>,
     worker: Weak<Progress>,
     history: BTreeMap<u64, publication::Repair>,
+    pub(in crate::session) link_error: Option<String>,
 }
 
 impl RelinkState {
     pub(in crate::session) fn disconnect(&mut self, connection: u64) {
-        if self
-            .preview
-            .as_ref()
-            .is_some_and(|p| p.owner == Some(connection))
-        {
+        if self.preview.as_ref().is_some_and(|p| p.owner == connection) {
             self.invalidate();
         }
     }
 
-    pub(super) fn invalidate(&mut self) {
+    pub(in crate::session) fn invalidate(&mut self) {
         self.preview = None;
     }
 }
 
 impl Preview {
+    fn check(&self, session: &Session) -> Outcome<()> {
+        session.check(self.inputs.revision)?;
+        if Some(self.owner) != session.connection
+            || self.actor != session.actor_id
+            || self.inputs.project != session.path
+            || session.relink_epoch() != Some(self.epoch)
+            || self.progress.cancel.load(Ordering::Relaxed)
+            || Instant::now() >= self.expires
+        {
+            return Err(stale());
+        }
+        Ok(())
+    }
+
     fn reply(&self) -> Value {
         let mut result = json!({
             "revision":self.inputs.revision, "preview_id":self.id,
@@ -153,11 +165,36 @@ impl Preview {
 }
 
 impl Session {
+    fn relink_epoch(&self) -> Option<u64> {
+        let connection = self.connection?;
+        if self.managed.is_some()
+            && (self.desktop_connection != Some(connection)
+                || !self.desktop_media_access(connection)
+                || !self.shares_workspace(connection))
+        {
+            return None;
+        }
+        self.draft_epoch()
+    }
+
+    pub(in crate::session) fn relink_preview_id(&self) -> Option<&str> {
+        let preview = self.media_relink.preview.as_ref()?;
+        preview.check(self).ok()?;
+        Some(&preview.id)
+    }
+
     fn relink_inputs(&mut self, revision: u64) -> Outcome<Inputs> {
         self.check(revision)?;
+        if let Some(error) = &self.doc.error {
+            return Err(invalid(error));
+        }
         let bom = self.collection_source()?;
         if let Some(workspace) = &self.workspace {
+            if workspace.project() != self.path {
+                return Err(stale());
+            }
             workspace.verify_original().map_err(|_| stale())?;
+            workspace.verify_resource_owners().map_err(|_| stale())?;
         }
         if self.project()?.media.len() > package::MAX_MEDIA {
             return Err(invalid("Check at most 4096 project media references."));
@@ -207,19 +244,26 @@ impl Session {
             .map(|item| &item.path)
             .collect();
         let mut rows = Vec::new();
+        let mut groups = BTreeSet::new();
         for (source, status) in project.media.iter().zip(&states) {
             if status["state"] != "missing" {
                 continue;
-            }
-            if rows.len() == MAX_REFERENCES {
-                return Err(invalid(
-                    "Locate at most 128 missing media references at once.",
-                ));
             }
             let path = &source.path;
             let mut pin = pins.get(path).map(|s| s.to_string());
             let mut reason = blocked.contains(&source.id).then_some("ara_bound");
             let link = links.as_ref().and_then(|index| index.get(path));
+            // All IDs of one link must fit into the same selection and undo step.
+            groups.insert(if link.is_some() {
+                (true, path)
+            } else {
+                (false, &source.id)
+            });
+            if groups.len() > MAX_REFERENCES {
+                return Err(invalid(
+                    "Locate at most 128 missing files or individual loose references at once.",
+                ));
+            }
             let mut original_only = None;
             let mut link_present = None;
             if let Some(file) = link {
@@ -282,11 +326,14 @@ impl Session {
         directory: &str,
     ) -> Outcome<Value> {
         self.check(revision)?;
+        let owner = self.connection.ok_or_else(denied)?;
+        let epoch = self.relink_epoch().ok_or_else(denied)?;
         if self.media_relink.preview.as_ref().is_some_and(|p| {
-            p.expires > Instant::now()
+            p.epoch == epoch
+                && p.expires > Instant::now()
                 && p.inputs.revision == revision
                 && p.inputs.project == self.path
-                && (p.owner != self.connection || p.actor != self.actor_id)
+                && (p.owner != owner || p.actor != self.actor_id)
         }) {
             return Err(("busy", "A media search is already open.".into()));
         }
@@ -320,7 +367,8 @@ impl Session {
             .collect();
         let mut preview = Preview {
             id: format!("{:032x}", rand::random::<u128>()),
-            owner: self.connection,
+            owner,
+            epoch,
             actor: self.actor_id.clone(),
             expires: Instant::now() + LIFETIME,
             directory: directory.clone(),
@@ -338,27 +386,34 @@ impl Session {
             preview.worker = Some(
                 thread::Builder::new()
                     .name("media-relink".into())
-                    .spawn(move || grants.search_missing(directory, &wanted, &progress, expires))
+                    .spawn(move || {
+                        grants.search_missing(
+                            directory,
+                            &wanted,
+                            &progress,
+                            expires,
+                            crate::session::backups::windows_alias,
+                        )
+                    })
                     .map_err(io_error)?,
             );
         }
         let result = preview.reply();
+        preview.check(self)?;
         self.media_relink.preview = Some(preview);
         Ok(result)
     }
 
     fn take_relink_preview(&mut self, id: &str) -> Outcome<Preview> {
         let preview = self.media_relink.preview.as_ref().ok_or_else(stale)?;
-        if preview.id != id || preview.owner != self.connection || preview.actor != self.actor_id {
-            return Err(stale());
-        }
-        let preview = self.media_relink.preview.take().unwrap();
-        if preview.expires <= Instant::now()
-            || preview.inputs.revision != self.doc.revision
-            || preview.inputs.project != self.path
+        if preview.id != id
+            || Some(preview.owner) != self.connection
+            || preview.actor != self.actor_id
         {
             return Err(stale());
         }
+        let preview = self.media_relink.preview.take().unwrap();
+        preview.check(self)?;
         Ok(preview)
     }
 
@@ -379,6 +434,7 @@ impl Session {
             preview.report = Some(report);
         }
         let result = preview.reply();
+        preview.check(self)?;
         self.media_relink.preview = Some(preview);
         Ok(result)
     }
@@ -418,9 +474,10 @@ impl Session {
             }
             paths.insert(id.clone(), file.path.clone());
         }
-        if preview.expires <= Instant::now() || self.relink_inputs(revision)? != preview.inputs {
+        if self.relink_inputs(revision)? != preview.inputs {
             return Err(stale());
         }
+        preview.check(self)?;
         if paths.keys().any(|id| {
             preview
                 .inputs
@@ -428,11 +485,12 @@ impl Session {
                 .iter()
                 .any(|row| &row.id == id && row.link_present.is_some())
         }) {
-            return self.publish_relink(&preview.inputs, &paths);
+            return self.publish_relink(&preview, &paths);
         }
-        self.arrange(revision, |project, text| {
-            edit::batch_relink(project, text, &paths)
-        })
+        let edit =
+            edit::batch_relink(self.project()?, &self.doc.source, &paths).map_err(invalid)?;
+        preview.check(self)?;
+        self.save(edit.source, crate::session::Change::Edit)
     }
 
     fn verify_relink_file(&self, directory: &Path, file: &Candidate) -> Outcome<()> {
@@ -443,6 +501,7 @@ impl Session {
             .media_dirs
             .checked_path(&self.path, &file.path)
             .map_err(|_| stale())?;
+        crate::package_workspace::check_destination(&canonical).map_err(invalid)?;
         let name = links::absolute_name(&canonical).map_err(|_| stale())?;
         if name != file.path || !Path::new(&name).starts_with(directory) {
             return Err(stale());
