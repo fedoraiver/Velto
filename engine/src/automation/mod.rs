@@ -126,15 +126,15 @@ pub(super) fn capabilities() -> Value {
         "idle_ms":crate::model::midi_learn::IDLE_MS},
     "midi":{"actions":["midi.play_note","midi.cancel"],"permission":"midi.write","clock":"time_us",
         "recording":{"action":"midi.recording","script_actions":["commit"],"overlap":["merge","replace"]},
-        "max_notes":timed_midi::LIMIT,"max_delay_ms":timed_midi::MAX_MS,"max_duration_ms":timed_midi::MAX_MS},
-    "chain_presets":{"operations":["list_chain_presets","save_chain_preset","preview_chain_preset","apply_chain_preset"],
-        "linear_only":true,"native_load":false,"skip_optional":crate::model::chain_presets::SKIP},
-    "plugin_devices":{"formats":["vst3","clap","vst2"],"operations":["list_plugin_devices","list_plugin_editors","edit_plugin_device","set_instrument_parts"],
+        "max_notes":timed_midi::LIMIT,"max_delay_ms":timed_midi::MAX_MS,"max_duration_ms":timed_midi::MAX_MS}});
+    caps["chain_presets"] = json!({"operations":["list_chain_presets","save_chain_preset","preview_chain_preset","apply_chain_preset"],
+        "linear_only":true,"native_load":false,"skip_optional":crate::model::chain_presets::SKIP});
+    caps["plugin_devices"] = json!({"formats":["vst3","clap","vst2"],"operations":["list_plugin_devices","list_plugin_editors","edit_plugin_device","set_instrument_parts"],
         "instrument_parts":{"channels":16,"output":"positive_u32","owner_output":1,"mixer_insert":"annotation","external_audio_input":false,
             "requires":["first_slot_instrument","midi_channels","available_outputs"]},
         "read":["project.read","plugins.read"],"write":["project.write","plugins.write"],
-        "native_load":false,"native_gui":false},
-    "plugin_hosts":{"formats":{"vst3":{"editor":vst3_editor,"dynamic_buses":true,
+        "native_load":false,"native_gui":false});
+    caps["plugin_hosts"] = json!({"formats":{"vst3":{"editor":vst3_editor,"dynamic_buses":true,
             "bus_layout":"vst3_negotiated_buses","requires_bridge":true},
         "vst2":{"dynamic_buses":true,"bus_layout":"vst2_pin_pairs","final_unpaired_pin":"mono",
             "platform":platform,"editor":windows || mac,"editor_api":editor_api,"requires_bridge":false,
@@ -146,16 +146,16 @@ pub(super) fn capabilities() -> Value {
         "actions":["start","stop","restart","save_state"],"routing":{"operation":"edit_routing",
             "auxiliary_address":"positive_u32","transport":"routed_buses_only","realtime_budget":"host_validated",
             "input":"track:insert[:bus]","output":"insert:bus","write":["project.write","plugins.write"]},
-        "isolation":["chain","instance"],"editor_grant":false,"script_control":false},
-    "plugin_editor":{"operation":"control_plugin_editor","formats":["vst3","clap","vst2"],
+        "isolation":["chain","instance"],"editor_grant":false,"script_control":false});
+    caps["plugin_editor"] = json!({"operation":"control_plugin_editor","formats":["vst3","clap","vst2"],
         "clients":["gui","cli"],"trusted_desktop":["open"],"requires":["instance","generation","editor_supported"],
         "actions":["open","focus","close","enable_auto_save","disable_auto_save"],
         "auto_save":{"formats":["vst3"],"default":false,"approval":"local_confirmation","scope":"open_view",
-            "requires":["instance","generation","can_auto_save"],"triggers":["focus_loss","explicit_close"]}},
-    "plugin_discovery":{"formats":["vst3","clap","vst2"],"supported":windows || mac,
+            "requires":["instance","generation","can_auto_save"],"triggers":["focus_loss","explicit_close"]}});
+    caps["plugin_discovery"] = json!({"formats":["vst3","clap","vst2"],"supported":windows || mac,
         "operations":["list_plugins","discover_plugins","scan_plugin","cancel_plugin_scan","set_plugin_paths"],"native_scan":"local_confirmation",
-        "trusted_desktop":["discover_plugins","scan_plugin","set_plugin_paths"],"desktop_only":["set_plugin_paths"]},
-    "plugin_parameters":{"version":crate::model::parameters::Definition::VERSION,
+        "trusted_desktop":["discover_plugins","scan_plugin","set_plugin_paths"],"desktop_only":["set_plugin_paths"]});
+    caps["plugin_parameters"] = json!({"version":crate::model::parameters::Definition::VERSION,
         "binding":"explicit_offline_fixture","address":"plugin:<instance_id>:<key>",
         "offline_mapping":{"version":1,"binding":"local_startup","write_route":"write_source"},
         "clap_automation":{"address":"plugin:<instance_id>:clap_<param_id>","operation":"edit_curves","unit":"normalized","base":"host_start"},
@@ -167,10 +167,12 @@ pub(super) fn capabilities() -> Value {
         "read":["project.read","plugins.read"],"write":["project.write","plugins.write"],
         "types":["number","integer","boolean","enum","string","curve","array"],
         "edit":{"operation":"edit_plugin_parameter","version":crate::model::parameters::ParameterChange::VERSION},
-        "max_edits":super::plugin_history::parameters::MAX_EDITS},
-    "piano_overlay":{"action":"ui.piano_overlay","permission":"ui.write","max_marks":crate::model::MAX_PIANO_MARKS},
-    "limits":{"page":500,"edits":8192,"events":events::HISTORY,"event_reads":scripts::events::MAX_READS,
-        "script_event_page":scripts::events::MAX_PAGE,"concurrent_jobs":4,"export_jobs":crate::model::MAX_EXPORT_JOBS,"concurrent_exports":1,"live_voices":crate::audio::live::POLYPHONY},"workers":["python","rust_wasm","rust_native","rust_process"],"rust_extensions":{"abi":1,"activation":"on_action","approval":"local_manifest_sha256","native_in_process":windows || mac}});
+        "max_edits":super::plugin_history::parameters::MAX_EDITS});
+    caps["piano_overlay"] = json!({"action":"ui.piano_overlay","permission":"ui.write","max_marks":crate::model::MAX_PIANO_MARKS});
+    caps["limits"] = json!({"page":500,"edits":8192,"events":events::HISTORY,"event_reads":scripts::events::MAX_READS,
+        "script_event_page":scripts::events::MAX_PAGE,"concurrent_jobs":4,"export_jobs":crate::model::MAX_EXPORT_JOBS,"concurrent_exports":1,"live_voices":crate::audio::live::POLYPHONY});
+    caps["workers"] = json!(["python", "rust_wasm", "rust_native", "rust_process"]);
+    caps["rust_extensions"] = json!({"abi":1,"activation":"on_action","approval":"local_manifest_sha256","native_in_process":windows || mac});
     if mac {
         let editor = &mut caps["plugin_editor"];
         if !vst3_editor {
@@ -181,6 +183,40 @@ pub(super) fn capabilities() -> Value {
         editor["auto_save"]["formats"] = json!([]);
     }
     caps
+}
+
+#[test]
+fn combined_capabilities_keep_project_controls_and_host_permissions() {
+    let caps = capabilities();
+    for (key, operation) in [
+        ("parameter_macros", "edit_parameter_macro"),
+        ("modulation", "edit_modulation"),
+        ("vcas", "edit_vca"),
+        ("mix_snapshots", "edit_mix_snapshot"),
+        ("track_versions", "edit_track_version"),
+        ("track_groups", "edit_track"),
+    ] {
+        assert_eq!(caps[key]["operation"], operation, "{key}");
+        assert_eq!(caps[key]["write"], "project.write", "{key}");
+    }
+    assert_eq!(caps["parameter_macros"]["plugin_write"], "plugins.write");
+    assert_eq!(caps["chain_presets"]["native_load"], false);
+    assert_eq!(caps["plugin_hosts"]["native_load"], "local_confirmation");
+    assert_eq!(caps["plugin_hosts"]["script_control"], false);
+    assert_eq!(caps["plugin_devices"]["native_gui"], false);
+    assert_eq!(caps["plugin_editor"]["operation"], "control_plugin_editor");
+    assert_eq!(
+        caps["plugin_discovery"]["native_scan"],
+        "local_confirmation"
+    );
+    assert_eq!(
+        caps["plugin_parameters"]["binding"],
+        "explicit_offline_fixture"
+    );
+    assert_eq!(caps["piano_overlay"]["permission"], "ui.write");
+    assert_eq!(caps["limits"]["concurrent_exports"], 1);
+    assert_eq!(caps["workers"][0], "python");
+    assert_eq!(caps["rust_extensions"]["approval"], "local_manifest_sha256");
 }
 
 #[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
