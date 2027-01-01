@@ -29,6 +29,36 @@ fn menu_id() -> Id {
     Id::new("uvr6-media-clip")
 }
 
+impl Target {
+    fn current(&self, doc: &Document) -> bool {
+        doc.error.is_none()
+            && self.file == doc.file
+            && self.revision == doc.revision
+            && doc.project.as_ref().is_some_and(|project| {
+                self.project == project.id
+                    && project
+                        .tracks
+                        .iter()
+                        .flat_map(|track| &track.clips)
+                        .any(|clip| {
+                            clip.uid == self.uid
+                                && clip.start == self.whole.start
+                                && clip.start + clip.length == self.whole.end
+                                && clip
+                                    .media
+                                    .as_ref()
+                                    .is_some_and(|r| !r.edits.muted && r.edits.ara.is_none())
+                        })
+            })
+    }
+}
+
+fn take_target(ctx: &Context, doc: &Document) -> Option<Target> {
+    ctx.data_mut(|d| d.remove_temp::<Option<Target>>(menu_id()))
+        .flatten()
+        .filter(|target| target.current(doc))
+}
+
 pub(crate) fn clip_menu(
     ui: &mut Ui,
     doc: &Document,
@@ -58,14 +88,14 @@ pub(crate) fn clip_menu(
         ui.ctx().data_mut(|d| {
             d.insert_temp(
                 menu_id(),
-                Target {
+                Some(Target {
                     file: doc.file.clone(),
                     project: project.id.clone(),
                     revision: doc.revision,
                     uid: clip.uid.clone(),
                     whole,
                     selection,
-                },
+                }),
             )
         });
         ui.close();
@@ -213,15 +243,14 @@ impl Panel {
         zh: bool,
         blocked: bool,
     ) -> Option<(u64, Value)> {
-        if self.target.as_ref().is_some_and(|target| {
-            target.revision != doc.revision
-                || target.file != doc.file
-                || doc.error.is_some()
-                || !doc.project.as_ref().is_some_and(|p| p.id == target.project)
-        }) {
+        if self
+            .target
+            .as_ref()
+            .is_some_and(|target| !target.current(doc))
+        {
             self.clear();
         }
-        if let Some(target) = ctx.data_mut(|d| d.remove_temp::<Target>(menu_id())) {
+        if let Some(target) = take_target(ctx, doc) {
             self.open(target);
         }
         let target = self.target.clone()?;

@@ -43,7 +43,7 @@ fn click(
     let mut request = None;
     let mut labels = Vec::new();
     let mut frame = |events| {
-        let output = ctx.run_ui(
+        let mut output = ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(560., 650.))),
                 events,
@@ -55,6 +55,7 @@ fn click(
                 }
             },
         );
+        output.textures_delta.clear();
         let mut found = None;
         for shape in output.shapes {
             if let Shape::Text(text) = shape.shape {
@@ -262,4 +263,54 @@ fn separation_failed_preparation_allows_immediate_reopening() {
     assert!(panel.job.is_none() && panel.selected.is_empty());
     panel.open(target());
     assert!(panel.inspect && panel.error.is_none());
+}
+
+#[test]
+fn separation_menu_consumes_only_current_active_placements_once() {
+    let (doc, _) = crate::media::tests::document();
+    let project = doc.project.as_ref().unwrap();
+    let clip = &project.tracks[0].clips[0];
+    let current = Target {
+        file: doc.file.clone(),
+        project: project.id.clone(),
+        revision: doc.revision,
+        uid: clip.uid.clone(),
+        whole: BeatRange {
+            start: clip.start,
+            end: clip.start + clip.length,
+        },
+        selection: None,
+    };
+    let ctx = Context::default();
+    assert!(take_target(&ctx, &doc).is_none());
+    for stale in [
+        Target {
+            file: "another.velto".into(),
+            ..current.clone()
+        },
+        Target {
+            project: "another".into(),
+            ..current.clone()
+        },
+        Target {
+            revision: 2,
+            ..current.clone()
+        },
+        Target {
+            uid: "gone".into(),
+            ..current.clone()
+        },
+    ] {
+        ctx.data_mut(|d| d.insert_temp(menu_id(), Some(stale)));
+        assert!(take_target(&ctx, &doc).is_none());
+    }
+    let mut hidden = doc.clone();
+    let track = &mut hidden.project.as_mut().unwrap().tracks[0];
+    track.frozen_clips.push(track.clips.remove(0));
+    ctx.data_mut(|d| d.insert_temp(menu_id(), Some(current.clone())));
+    assert!(take_target(&ctx, &hidden).is_none());
+    assert!(take_target(&ctx, &doc).is_none());
+    ctx.data_mut(|d| d.insert_temp(menu_id(), Some(current)));
+    assert_eq!(take_target(&ctx, &doc).unwrap().uid, clip.uid);
+    assert!(take_target(&ctx, &doc).is_none());
 }

@@ -17,7 +17,9 @@ track voice "Original"
   media_clip verse 2:1 mix 1 4 gain_db -6 // keep
 end
 track track1 "Other"
+  media_clip reuse 1:1 mix 0 1
 end
+track_group existing active mute voice track1
 finish
 "#;
 
@@ -41,7 +43,9 @@ fn fixture() -> (tempfile::TempDir, Session) {
         crate::reload::Watcher::passive(),
     );
     s.external(Ok(PROJECT.into()));
+    assert!(!workspace.contains_freeze("Media/source.wav"));
     s.attach_project(path, lease, Some(workspace), None, 0);
+    assert!(!s.media.prepared("mix"));
     assert!(s.doc.error.is_none() && s.audio.is_none());
     (dir, s)
 }
@@ -101,8 +105,14 @@ fn separation_selected_tracks_and_partial_mute_share_one_undo() {
     let p = s.project().unwrap();
     assert_eq!(p.tracks.len(), 4);
     assert_eq!(p.media.len(), 3);
-    assert_eq!(p.track_groups.len(), 1);
-    assert_eq!(p.track_groups[0].tracks, ["track2", "track3"]);
+    assert_eq!(p.track_groups.len(), 2);
+    let group = p.track_group("track2").unwrap();
+    assert_eq!(group.tracks, ["track2", "track3"]);
+    assert!(group.links.is_empty());
+    assert_eq!(p.track_group("voice").unwrap().id, "existing");
+    let other = &p.tracks[3];
+    assert_eq!(other.id, "track1");
+    assert!(!other.mute && !other.clips[0].media.as_ref().unwrap().edits.muted);
     let original = &p.tracks[0];
     assert!(!original.mute);
     assert_eq!(original.clips.len(), 3);
@@ -168,7 +178,8 @@ fn separation_single_stem_preserves_original_and_failure_is_atomic() {
     fs::remove_file(occupied).unwrap();
     commit(&mut s, &outputs[..1], false).unwrap();
     let p = s.project().unwrap();
-    assert!(p.track_groups.is_empty());
+    assert_eq!(p.track_groups.len(), 1);
+    assert!(p.track_group("track2").is_none());
     assert_eq!(p.tracks.len(), 3);
     assert_eq!(p.tracks[0].clips.len(), 1);
     assert!(!p.tracks[0].clips[0].media.as_ref().unwrap().edits.muted);
@@ -219,6 +230,18 @@ fn separation_unverified_desktop_and_replaced_source_cannot_resume() {
     s.poll_separation();
     assert!(s.separation.get("one", 9).is_ok());
     assert!(s.separation.get("one", 10).is_err());
+    let mut job = s.separation.active.take().unwrap();
+    job.epoch += 1;
+    assert!(!job.current(&s));
+    job.epoch -= 1;
+    job.uid = "missing".into();
+    assert!(!job.current(&s));
+    job.uid = "voice:verse".into();
+    job.fingerprint = "another".into();
+    assert!(!job.current(&s));
+    job.fingerprint = s.media.loaded(&source.id).unwrap().fingerprint.clone();
+    assert!(job.current(&s));
+    s.separation.active = Some(job);
     s.media.install_metadata(source);
     s.poll_separation();
     assert!(s.separation.active.is_none());

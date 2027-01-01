@@ -9,7 +9,6 @@
   "Remember location": "记住位置",
   "Whole clip": "整个片段",
   "Selected range": "选区",
-  "Project beats": "工程拍数",
   "Prepare this source before making a copy.": "请先准备这份素材，再制作临时副本。",
   "Velto sends only this temporary WAV copy to the local UVR6 window. It keeps the original and uploads nothing.": "Velto 只把此范围的临时 WAV 副本交给本机 UVR6，保留原件，不上传任何内容。",
   "Install models in UVR6 beforehand. This window starts offline.": "请事先在 UVR6 中安装模型。本次将离线启动独立窗口。",
