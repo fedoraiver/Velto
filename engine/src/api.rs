@@ -1527,12 +1527,13 @@ pub enum KeymapChange {
 }
 
 // The outer command uses "op" and each separation request uses "action".
-// A closed object must declare all branch keys at its own level too. Keep
-// the closed oneOf branches to reject fields belonging to another action.
+// Declare all branch keys on the closed outer object. Once "op" is gone,
+// close each branch again to reject fields belonging to another action.
 fn separation_schema(args: &mut Value) {
     let mut fields = serde_json::Map::new();
     let mut actions = Vec::new();
-    for branch in args["oneOf"].as_array().unwrap() {
+    for branch in args["oneOf"].as_array_mut().unwrap() {
+        branch["additionalProperties"] = json!(false);
         let props = branch["properties"].as_object().unwrap();
         actions.push(props["action"]["const"].clone());
         for (key, value) in props {
