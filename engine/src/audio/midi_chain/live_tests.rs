@@ -201,16 +201,51 @@ fn midi_chain_reorder_and_project_switch_invalidate_only_the_old_attacks() {
     input.press(2, &key("second"), &targets()).unwrap();
     p.id = "replacement".into();
     input.reconcile(&p);
+    // Only the corresponding attack may be cancelled. The queue owns
+    // slot reuse until the consumer has processed the preceding events.
     for _ in 0..2 {
-        assert!(matches!(next(&mut voices), Event::Start(0, _)));
+        let Event::Start(slot, _) = next(&mut voices) else {
+            panic!("Missing queued attack");
+        };
         assert!(matches!(
             next(&mut voices),
-            Event::Stop {
-                slots: 1,
-                cancel: true
-            }
+            Event::Stop { slots, cancel: true } if slots == 1 << slot
         ));
     }
     assert!(voices.events.try_pop().is_none());
     assert!(!input.has_notes());
+}
+
+#[test]
+fn midi_chain_first_plan_keeps_the_pedal_in_both_attach_orders() {
+    let (p, _, _) = fixture();
+    let pedal: MidiInput = serde_json::from_value(json!({
+        "action":"cc","controller":64,"value":127,"release_value":0,
+        "source":"keys","window":"main","trigger_id":"pedal","target":"keys","channel":2
+    }))
+    .unwrap();
+    for attach_first in [false, true] {
+        let mut pending = Input::default();
+        pending.reconcile(&p);
+        pending.press(1, &pedal, &targets()).unwrap();
+        let (_, monitor) = triple_buffer::TripleBuffer::default().split();
+        let (mut input, mut voices) = queue(48000., monitor);
+        if attach_first {
+            input.attach(&mut pending);
+            input.reconcile(&p);
+        } else {
+            input.reconcile(&p);
+            input.attach(&mut pending);
+        }
+        let note = key("held");
+        input.press(1, &note, &targets()).unwrap();
+        let Event::Start(_, voice) = next(&mut voices) else {
+            panic!("Missing transposed attack");
+        };
+        assert_eq!(voice.note.midi, 72);
+        assert_eq!(input.lift(1, &note), 1);
+        assert_eq!(input.len(), 1);
+        assert_eq!(input.lift(1, &pedal), 1);
+        assert_eq!(input.len(), 0);
+    }
 }

@@ -20,13 +20,16 @@ impl Live {
     /// Only changes in the active chain invalidate live attacks. An edit to
     /// a bypassed processor or an unrelated track must not cut a held note.
     pub(super) fn update<'a>(&mut self, project: &'a Project) -> (bool, HashSet<&'a str>) {
+        // A new queue can inherit held controls before its first plan.
+        // Installing the initial mapping is not an edit to those controls.
+        let initialized = self.project.is_some();
         let switched = self.project.as_ref().is_some_and(|id| id != &project.id);
         self.project = Some(project.id.clone());
         let mut changed = HashSet::new();
         let mut tracks = HashMap::new();
         for t in &project.tracks {
             let enabled = t.midi_chain.iter().filter(|p| !p.bypassed);
-            if self.track(&t.id).iter().ne(enabled.clone()) {
+            if initialized && self.track(&t.id).iter().ne(enabled.clone()) {
                 changed.insert(t.id.as_str());
             }
             if enabled.clone().next().is_some() {
