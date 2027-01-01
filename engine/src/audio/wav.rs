@@ -1,5 +1,5 @@
 //! Offline rendering uses absolute project time and never opens a device.
-use super::{BLOCK, Playback, Project, Status, export_format::FileSpec, media::Loaded};
+use super::{BLOCK, Playback, Project, Status, codecs, export_format::FileSpec, media::Loaded};
 use crate::model::{
     EXPORT_SAMPLE_RATES, ExportFormat, ExportJob, Routing, loudness::ExportLoudness, media::Source,
 };
@@ -9,7 +9,7 @@ use crate::plugins::host::{
 };
 use std::{
     fs::File,
-    io::{self, BufWriter, Write},
+    io::{self, Cursor, Write},
     path::Path,
     sync::Arc,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
@@ -284,7 +284,8 @@ pub(crate) fn write_hosted(
         plan.graph.prepare_freeze()?;
     }
     let mut bytes = Vec::new();
-    let output: &mut dyn Write = if member.is_some() {
+    let mut package;
+    let output: &mut dyn codecs::Output = if member.is_some() {
         let size = FileSpec::new(job.format, job.bit_depth, job.frames)?.file_bytes();
         if size > crate::media::access::MAX_BYTES {
             return Err("Package WAV exceeds the 256 MiB media preparation limit.".into());
@@ -292,7 +293,8 @@ pub(crate) fn write_hosted(
         bytes
             .try_reserve_exact(size as usize)
             .map_err(|e| e.to_string())?;
-        &mut bytes
+        package = Cursor::new(&mut bytes);
+        &mut package
     } else {
         temp.as_mut().ok_or("Expected a package freeze job.")?
     };
@@ -364,7 +366,7 @@ pub(crate) fn publish(
 #[cfg(test)]
 pub(super) fn render(
     plan: &mut Playback,
-    output: impl Write,
+    output: &mut Vec<u8>,
     rate: u32,
     format: ExportFormat,
     bits: u8,
@@ -372,7 +374,7 @@ pub(super) fn render(
 ) -> io::Result<()> {
     render_range(
         plan,
-        output,
+        Cursor::new(output),
         rate,
         format,
         bits,
@@ -386,7 +388,7 @@ pub(super) fn render(
 
 fn render_range(
     plan: &mut Playback,
-    output: impl Write,
+    output: impl codecs::Output,
     rate: u32,
     format: ExportFormat,
     bits: u8,
@@ -396,13 +398,10 @@ fn render_range(
     workers: &mut Hosts,
     clip_worker: Option<&crate::plugins::host::ara::Worker>,
 ) -> io::Result<()> {
-    let mut out = BufWriter::with_capacity(64 * 1024, output);
     let total = plan.loop_end - plan.frame + u64::from(tail);
-    let spec = FileSpec::new(format, bits, total)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    spec.header(&mut out, rate)?;
+    let mut encoder = codecs::Encoder::new(output, format, bits, rate, total)?;
     let mut pcm = super::loudness::Pcm::new(loudness, rate, bits, total, progress, |block| {
-        spec.write_block(&mut out, block)
+        encoder.write_block(block)
     })?;
     let mut block = [[0.; 2]; BLOCK];
     let mut written = 0;
@@ -449,5 +448,5 @@ fn render_range(
         written += frames as u64;
     }
     pcm.finish()?;
-    progress.finish_encoding(total, out.flush())
+    progress.finish_encoding(total, encoder.finish())
 }

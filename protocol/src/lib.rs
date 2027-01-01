@@ -284,16 +284,41 @@ pub enum ExportFormat {
     #[default]
     Wav,
     Aiff,
+    Mp3,
+    Flac,
+    #[serde(rename = "ogg_vorbis")]
+    OggVorbis,
+    Aac,
 }
 
 impl ExportFormat {
-    pub const ALL: [Self; 2] = [Self::Wav, Self::Aiff];
+    pub const ALL: [Self; 6] = [
+        Self::Wav,
+        Self::Aiff,
+        Self::Mp3,
+        Self::Flac,
+        Self::OggVorbis,
+        Self::Aac,
+    ];
 
-    /// 16 and 24 mean signed PCM. 32 always means IEEE float.
+    pub fn is_lossy(self) -> bool {
+        matches!(self, Self::Mp3 | Self::OggVorbis | Self::Aac)
+    }
+
+    pub fn sample_rates(self) -> &'static [u32] {
+        match self {
+            Self::Mp3 => &[44100, 48000],
+            _ => &EXPORT_SAMPLE_RATES,
+        }
+    }
+
+    /// Lossy codecs accept only the request default and encode floating-point
+    /// input directly. PCM and FLAC use signed integers or IEEE float (WAV 32).
     pub fn bit_depths(self) -> &'static [u8] {
         match self {
             Self::Wav => &[16, 24, 32],
-            Self::Aiff => &[16, 24],
+            Self::Aiff | Self::Flac => &[16, 24],
+            Self::Mp3 | Self::OggVorbis | Self::Aac => &[16],
         }
     }
 
@@ -301,6 +326,10 @@ impl ExportFormat {
         match self {
             Self::Wav => &["wav"],
             Self::Aiff => &["aiff", "aif"],
+            Self::Mp3 => &["mp3"],
+            Self::Flac => &["flac"],
+            Self::OggVorbis => &["ogg"],
+            Self::Aac => &["aac"],
         }
     }
 

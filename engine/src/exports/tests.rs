@@ -362,6 +362,7 @@ fn export_job_snapshots_require_the_resolved_format_and_tail() {
 
 #[test]
 fn frame_limits_include_the_selected_container_and_stereo_frame_size() {
+    use crate::audio::export_format::FileSpec;
     use ExportFormat::*;
     for (format, bits, limit, overhead) in [
         (Wav, 16, u32::MAX, 36),

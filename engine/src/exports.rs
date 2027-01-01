@@ -4,7 +4,7 @@ use super::{Outcome, Session, Value, invalid, io_error, json};
 use crate::{
     api::{Command, ExportBatch, ExportOutput},
     audio::ara,
-    audio::export_format::FileSpec,
+    audio::codecs,
     audio::media::Snapshot,
     audio::wav::{self, Progress},
     background::{Ticket, Work},
@@ -89,6 +89,10 @@ fn destination(project: &str, path: &str, format: ExportFormat) -> Outcome<Strin
         return Err(invalid(match format {
             ExportFormat::Wav => "WAV exports require a .wav destination.",
             ExportFormat::Aiff => "AIFF exports require an .aiff or .aif destination.",
+            ExportFormat::Mp3 => "MP3 exports require a .mp3 destination.",
+            ExportFormat::Flac => "FLAC exports require a .flac destination.",
+            ExportFormat::OggVorbis => "Ogg Vorbis exports require an .ogg destination.",
+            ExportFormat::Aac => "AAC exports require an .aac destination.",
         }));
     }
     let path = Path::new(project).with_file_name(path);
@@ -215,7 +219,14 @@ impl Session {
         // The tail drains the graph after the input schedule has ended.
         let input = first_frame..first_frame + frames;
         let frames = batch.output_frames(frames, rate)?;
-        let spec = FileSpec::new(batch.format, batch.bit_depth, frames).map_err(invalid)?;
+        let layout =
+            codecs::validate(batch.format, batch.bit_depth, rate, frames).map_err(invalid)?;
+        let package_size = || {
+            layout
+                .as_ref()
+                .map(|spec| spec.file_bytes())
+                .ok_or_else(|| invalid("Consolidation requires an uncompressed file."))
+        };
         let mut isolated;
         let p = if let Some(selection) = &consolidation {
             if batch.loudness.is_some() {
@@ -223,7 +234,7 @@ impl Session {
                     "Loudness processing is limited to mix and stem exports.",
                 ));
             }
-            if spec.file_bytes() > crate::media::access::MAX_BYTES {
+            if package_size()? > crate::media::access::MAX_BYTES {
                 return Err(invalid(
                     "Consolidated WAV exceeds the 256 MiB media preparation limit.",
                 ));
@@ -288,7 +299,7 @@ impl Session {
                 );
                 if let Some(workspace) = &self.workspace {
                     workspace
-                        .check_freeze(&selection.media_path, spec.file_bytes())
+                        .check_freeze(&selection.media_path, package_size()?)
                         .map_err(|e| ("conflict", e))?;
                 } else if selection.freeze_track.is_some() {
                     return Err(invalid("Freezing a track requires an open package."));

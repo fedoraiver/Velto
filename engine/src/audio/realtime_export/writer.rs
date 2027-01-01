@@ -2,7 +2,7 @@
 //! callback frames. It never advances playback to catch up with the device.
 use super::*;
 use crate::{
-    audio::{channels, export_format::FileSpec, loudness::Pcm},
+    audio::{channels, codecs::Encoder, loudness::Pcm},
     model::{ExportJob, Status},
     plugins::host::{
         Hosts,
@@ -10,7 +10,6 @@ use crate::{
     },
 };
 use std::{
-    io::{BufWriter, Write},
     path::Path,
     time::{Duration, Instant},
 };
@@ -250,10 +249,14 @@ pub(crate) fn write(
     }
     let parent = path.parent().ok_or("Invalid export directory.")?;
     let mut temp = NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    let spec = FileSpec::new(job.format, job.bit_depth, job.frames)?;
-    let mut out = BufWriter::new(&mut temp);
-    spec.header(&mut out, job.sample_rate)
-        .map_err(|e| e.to_string())?;
+    let mut encoder = Encoder::new(
+        &mut temp,
+        job.format,
+        job.bit_depth,
+        job.sample_rate,
+        job.frames,
+    )
+    .map_err(|e| e.to_string())?;
     let (mut hosts, pass, mut capture) = prepare(source, job, progress, media, frozen, binding)?;
     // Allocate scratch space before the device starts. Only the writer
     // consumes the captured blocks, even when normalization needs a second pass.
@@ -263,15 +266,14 @@ pub(crate) fn write(
         job.bit_depth,
         job.frames,
         progress,
-        |block| spec.write_block(&mut out, block),
+        |block| encoder.write_block(block),
     )
     .map_err(|e| e.to_string())?;
     control(Some(pass))?;
     capture.drain(&mut hosts, job.frames, |block| pcm.write_block(block))?;
     pcm.finish().map_err(|e| e.to_string())?;
     // Keep the final count for the session after its no-clobber publication.
-    out.flush().map_err(|e| e.to_string())?;
-    drop(out);
+    encoder.finish().map_err(|e| e.to_string())?;
     temp.as_file().sync_all().map_err(|e| e.to_string())?;
     hosts.verify_realtime_export(true)?;
     capture.check()?;

@@ -3,8 +3,8 @@ use super::*;
 use std::{collections::HashSet, path::Path};
 use velto_protocol::loudness::{ExportLoudness, MIN_TARGET_LUFS, MIN_TRUE_PEAK_DBTP};
 use velto_protocol::{
-    EXPORT_SAMPLE_RATES, ExportFormat, ExportJob, ExportState, MAX_EXPORT_JOBS, Project,
-    default_export_bit_depth, devices::DeviceStatus,
+    ExportFormat, ExportJob, ExportState, MAX_EXPORT_JOBS, Project, default_export_bit_depth,
+    devices::DeviceStatus,
 };
 
 pub(super) fn progress_percent(written: u64, frames: u64) -> u8 {
@@ -16,6 +16,10 @@ fn format_label(format: ExportFormat) -> &'static str {
     match format {
         ExportFormat::Wav => "WAV",
         ExportFormat::Aiff => "AIFF",
+        ExportFormat::Mp3 => "MP3",
+        ExportFormat::Flac => "FLAC",
+        ExportFormat::OggVorbis => "Ogg Vorbis",
+        ExportFormat::Aac => "AAC",
     }
 }
 
@@ -32,6 +36,10 @@ fn extension_error(format: ExportFormat) -> &'static str {
     match format {
         ExportFormat::Wav => "Use .wav for WAV files.",
         ExportFormat::Aiff => "Use .aiff or .aif for AIFF files.",
+        ExportFormat::Mp3 => "Use .mp3 for MP3 files.",
+        ExportFormat::Flac => "Use .flac for FLAC files.",
+        ExportFormat::OggVorbis => "Use .ogg for Ogg Vorbis files.",
+        ExportFormat::Aac => "Use .aac for AAC files.",
     }
 }
 
@@ -127,8 +135,12 @@ impl Dialog {
                     .into_owned();
             }
         }
-        if !format.bit_depths().contains(&self.bit_depth) {
+        if !format.is_lossy() && !format.bit_depths().contains(&self.bit_depth) {
             self.bit_depth = *format.bit_depths().last().unwrap();
+        }
+        if !format.sample_rates().contains(&self.rate) {
+            self.rate = 48000;
+            self.tail_frames = self.tail_frames.min(30 * self.rate);
         }
         self.format = format;
     }
@@ -175,7 +187,8 @@ impl Dialog {
         }
         let mut request = json!({"op":"queue_exports","revision":revision,"start":self.start,
             "end":self.end,"sample_rate":self.rate,"format":self.format,
-            "bit_depth":self.bit_depth,"outputs":outputs,
+            "bit_depth":if self.format.is_lossy() { default_export_bit_depth() } else { self.bit_depth },
+            "outputs":outputs,
             "realtime":self.realtime,"realtime_input":self.realtime_input,
             "request_plugin_hosts":self.request_plugin_hosts && p.plugin_devices().any(|(_,_,_,d)|!d.bypassed),
             "tail_frames":self.tail_frames});
@@ -214,7 +227,7 @@ impl Dialog {
             self.realtime_input = None;
             return Err("Start playback or monitoring to open the output first.");
         };
-        if changed && EXPORT_SAMPLE_RATES.contains(&output.sample_rate) {
+        if changed && self.format.sample_rates().contains(&output.sample_rate) {
             self.rate = output.sample_rate;
         }
         ui.small(format!(
@@ -270,7 +283,7 @@ impl Dialog {
             ComboBox::from_id_salt("export_rate")
                 .selected_text(format!("{} Hz", self.rate))
                 .show_ui(ui, |ui| {
-                    for rate in EXPORT_SAMPLE_RATES {
+                    for &rate in self.format.sample_rates() {
                         ui.selectable_value(&mut self.rate, rate, format!("{rate} Hz"));
                     }
                 });
@@ -285,10 +298,12 @@ impl Dialog {
                     self.set_format(format);
                 }
             }
-            ui.separator();
-            ui.label(t("Bit depth"));
-            for &bits in self.format.bit_depths() {
-                ui.selectable_value(&mut self.bit_depth, bits, t(depth_label(bits)));
+            if !self.format.is_lossy() {
+                ui.separator();
+                ui.label(t("Bit depth"));
+                for &bits in self.format.bit_depths() {
+                    ui.selectable_value(&mut self.bit_depth, bits, t(depth_label(bits)));
+                }
             }
         });
         ui.horizontal(|ui| {
@@ -488,11 +503,15 @@ impl Dialog {
                         });
                         ui.horizontal(|ui| {
                             ui.label(format!("#{}  ·  {state}", job.id));
-                            ui.label(format!(
-                                "{}  {}",
-                                format_label(job.format),
-                                t(depth_label(job.bit_depth))
-                            ));
+                            if job.format.is_lossy() {
+                                ui.label(format_label(job.format));
+                            } else {
+                                ui.label(format!(
+                                    "{}  {}",
+                                    format_label(job.format),
+                                    t(depth_label(job.bit_depth))
+                                ));
+                            }
                             let percent = progress_percent(job.written, job.frames);
                             ui.add(
                                 ProgressBar::new(f32::from(percent) / 100.)
@@ -1025,6 +1044,73 @@ mod tests {
         );
         assert_eq!(outputs[2]["source"], "group");
         assert_eq!(studio.file_action, Some(Action::Export));
+    }
+
+    #[test]
+    fn codec_buttons_submit_the_matching_format_and_extension() {
+        use crate::editor::live_tests::click;
+        for (label, wire, extension) in [
+            ("MP3", "mp3", "mp3"),
+            ("FLAC", "flac", "flac"),
+            ("Ogg Vorbis", "ogg_vorbis", "ogg"),
+            ("AAC", "aac", "aac"),
+        ] {
+            let ctx = Context::default();
+            let mut studio = Studio {
+                doc: Some(Box::new(document())),
+                file_action: Some(Action::Export),
+                ..Default::default()
+            };
+            assert!(click(&ctx, &mut studio, 0, label).is_none());
+            let cmd = click(&ctx, &mut studio, 0, "Add to queue").unwrap();
+            assert_eq!(cmd["op"], "queue_exports");
+            assert_eq!(cmd["format"], wire);
+            assert_eq!(cmd["bit_depth"], 16);
+            assert_eq!(
+                cmd["outputs"][0]["path"],
+                json!(Path::new(".").join(format!("mix.{extension}")))
+            );
+        }
+    }
+
+    #[test]
+    fn codec_switches_keep_stem_names_and_use_supported_settings() {
+        let doc = document();
+        let project = doc.project.as_ref().unwrap();
+        let mut dialog = Dialog::default();
+        dialog.sync_project(&doc, project, false);
+        dialog.stems = true;
+        dialog.selected.insert("one".into());
+        dialog.names.insert("one".into(), "My take.WAV".into());
+        dialog.rate = 96000;
+        dialog.tail_frames = 30 * dialog.rate;
+        dialog.bit_depth = 32;
+        dialog.set_format(ExportFormat::Flac);
+        assert_eq!(dialog.bit_depth, 24);
+        assert_eq!(dialog.rate, 96000);
+        for format in [
+            ExportFormat::Mp3,
+            ExportFormat::OggVorbis,
+            ExportFormat::Aac,
+        ] {
+            dialog.set_format(format);
+            let request = dialog.request(doc.revision, project).unwrap();
+            assert_eq!(request["bit_depth"], 16);
+            assert_eq!(request["sample_rate"], 48000);
+            assert_eq!(request["tail_frames"], 30 * 48000);
+            assert_eq!(
+                request["outputs"][0]["path"],
+                json!(Path::new(".").join(format!("My take.{}", format.extensions()[0])))
+            );
+        }
+        dialog.set_format(ExportFormat::Flac);
+        assert_eq!(dialog.names["one"], "My take.flac");
+        assert_eq!(
+            dialog.request(doc.revision, project).unwrap()["bit_depth"],
+            24
+        );
+        dialog.names.insert("one".into(), "wrong.aac".into());
+        assert!(dialog.request(doc.revision, project).is_err());
     }
 
     #[test]

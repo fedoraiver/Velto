@@ -26,12 +26,14 @@ impl FileSpec {
         let (limit, overhead) = match format {
             ExportFormat::Wav => (u32::MAX, if bits == 32 { 50 } else { 36 }),
             ExportFormat::Aiff => (i32::MAX as u32, 46),
+            _ => return Err("PCM file layout requires WAV or AIFF."),
         };
         let frame_bytes = u32::from(bits) / 8 * 2;
         if frames == 0 || frames > u64::from((limit - overhead) / frame_bytes) {
             return Err(match format {
                 ExportFormat::Wav => "Choose at least one frame within the 4 GiB WAV limit.",
                 ExportFormat::Aiff => "Choose at least one frame within the 2 GiB AIFF limit.",
+                _ => unreachable!("FileSpec only accepts WAV and AIFF"),
             });
         }
         let frames = frames as u32;
@@ -86,6 +88,7 @@ impl FileSpec {
                 out.write_all(&(8 + self.data_size).to_be_bytes())?;
                 out.write_all(&[0; 8]) // No offset or fixed block size.
             }
+            _ => unreachable!("FileSpec only accepts WAV and AIFF"),
         }
     }
 

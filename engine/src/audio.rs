@@ -2,6 +2,7 @@
 pub(crate) mod ara;
 pub(crate) mod capture;
 pub(crate) mod channels;
+pub(crate) mod codecs;
 mod controls;
 pub(crate) mod devices;
 mod drain;
