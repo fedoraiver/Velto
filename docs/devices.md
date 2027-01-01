@@ -6,12 +6,41 @@ English | [中文](devices.zh.md)
 
 ## Select devices and channels
 
-1. Open **Settings → Audio devices → Refresh devices**. The engine scans the default CPAL host on request. Hover over a device in the list to distinguish identical names by ID. Expand **Supported formats** for channel counts, sample rates and buffer ranges.
+1. Open **Settings → Audio devices**. **Refresh devices** scans the default CPAL host. On Windows, engines built with ASIO support can also load native drivers during this scan. Hover over a device in the list to distinguish identical names by ID. Expand **Supported formats** for channel counts, sample rates and buffer ranges.
 2. Leave **System default** selected for output or choose a specific device. Input starts off. Selecting an input saves a preference without opening a microphone.
 3. Choose **Automatic**, **Mono** or **Stereo** for each direction. Numbers start at 1. Stereo uses two distinct channels in left, right order. Automatic output uses channels 1 and 2 if available, otherwise channel 1. Automatic input uses channel 1. Mono input feeds both sides of the track. Mono output averages the stereo mix. Other output channels are silent.
 4. Leave **Sample rate** and **Buffer size** unchecked for the driver defaults or enter Hz and frames. The same requests apply to both directions. Click **Apply devices**. A changed configuration stops playback, releases active streams and disarms input. **Revert** discards the draft. **Device defaults** followed by **Apply devices** clears the selections even when the devices are gone.
 
 The engine opens output on demand for playback, live notes or monitoring. A missing named device never falls back to another device. Refresh the list and choose again. Driver support can change between selection and opening a stream.
+
+## Use ASIO on Windows
+
+WASAPI remains the default. For ASIO, use an engine built with the `asio` feature and the desktop launched and verified by that engine. **Refresh devices** can load installed ASIO drivers into the engine even before you choose a device.
+
+1. Choose **Foreground mode**. Finish recording and save any pending take before disarming input. Stop playback, release held notes and wait for output to close. Check that `status.devices.input` and `status.devices.output` are both `null`.
+2. Click **Refresh devices**. The engine scans ASIO only on a direct request from this desktop in foreground or real-time mode with both streams closed and the Velto device slot available to this session. In a managed session, the desktop also needs global device permission. A sleeping session returns `busy`.
+3. Select the ASIO device explicitly. Use the full ID from the list. If you use ASIO in both directions, select the same driver. If no default rate is available, choose a supported rate in Hz. Apply the settings.
+4. After restarting the engine, refresh again before playing or arming input. Saved IDs survive the restart. The ASIO list starts empty. If the device is missing, check the warnings and the driver before retrying.
+
+If output stays open, check for **Real-time mode** or connected [MIDI ports](midi-ports.md). Disconnecting a MIDI input turns off automatic reconnection. Disconnecting a MIDI output removes it from live routes.
+
+If another session holds the slot, the session is in the background or a stream is open, a successful request returns cached ASIO entries. Permitted CLI, MCP and script requests in direct sessions also use this cache. It can be empty or out of date.
+
+### Build the optional backend
+
+For a Windows x64 MSVC build, follow the [CPAL setup instructions](https://docs.rs/crate/cpal/0.18.2/source/README.md). In a fresh PowerShell session at the repository root, adjust the paths below. Point `CPAL_ASIO_DIR` to the SDK root containing `common` and `host/pc`. Without an explicit path the `asio-sys` 0.4.0 build script can try to download the SDK even when Cargo is offline.
+
+With ASIO SDK 2.3.5, add the root to the include paths for both MSVC and bindgen. Use forward slashes and an SDK path without spaces for these flags.
+
+```powershell
+$env:CPAL_ASIO_DIR = 'D:/SDK/ASIOSDK'
+$env:LIBCLANG_PATH = 'C:/Program Files/LLVM/bin'
+$env:CXXFLAGS = "/I$env:CPAL_ASIO_DIR"
+$env:BINDGEN_EXTRA_CLANG_ARGS = "-I$env:CPAL_ASIO_DIR"
+cargo build --locked -p velto-engine -p velto-ui --bins --features velto-engine/asio
+```
+
+For a [direct session](guide.md), use the engine and GUI from this build directory. Follow the guide’s temporary project example, skipping its default workspace build. Add `--desktop` to the engine command and skip the separate GUI command. The standard launcher builds with default features.
 
 ## Arm and monitor one track
 
@@ -89,6 +118,6 @@ Changing or revoking the trusted manifest disarms any input a script has armed o
 | `velto.set_audio_input` | `audio.input` and the engine startup flag for arming |
 | `velto.audio_recording` | `audio.record`, `audio.input`, `devices.read`, `project.write`, `files.write` and the recording startup flag |
 
-Inspect `status.devices` in `get`, `sync` or `status`. It includes the preferences, `input_allowed`, `armed_track`, `monitoring`, and active `input` and `output` details. Compare `requested_frames` with the last observed `callback_frames`, which may vary. `xruns` counts driver underruns or overruns. `monitor_drops` and `monitor_misses` count frames discarded when the queue fills and unavailable when it empties. Try a larger buffer if these counters keep rising.
+Inspect `status.devices` in `get`, `sync` or `status`. It includes the preferences, `input_allowed`, `armed_track`, `monitoring`, and active `input` and `output` details. For each stream, `requested_frames` is the requested buffer size and `callback_frames` is the latest callback size, which can vary. Windows also reports two values per stream. `buffer_frames` is the size reported by the stream at open. `timestamp_latency_ns` is the positive difference in nanoseconds between capture and callback on input or between callback and playback on output. Each direction is a separate estimate. Measuring round-trip latency requires a separate test. Unavailable values are `null`. `xruns` counts driver underruns or overruns. `monitor_drops` and `monitor_misses` count frames discarded when the queue fills and unavailable when it empties. Try a larger buffer if these counters keep rising.
 
 Read `status.devices.input_error` for input failures, `status.audio_error` for output failures and `settings_error` for settings reload problems. A rejected call also returns a code such as `denied`, `invalid`, `busy`, `settings` or `audio`. Restore the device or correct the settings, then explicitly retry.

@@ -1,0 +1,12 @@
+/midi-inputs-reached-a-shared-output-out-of-order:
+  en: ab9dbdaf013f0e48
+  zh: 37d420a7ba051825
+/midi-inputs-reached-a-shared-output-out-of-order/symptoms-and-reproduction:
+  en: b70a28eb0bf73160
+  zh: 34803233ea644541
+/midi-inputs-reached-a-shared-output-out-of-order/cause-and-fix:
+  en: aeaf1fd70388b970
+  zh: 6ae995c552678226
+/midi-inputs-reached-a-shared-output-out-of-order/checks-and-limits:
+  en: 0b57aa75b422b200
+  zh: 908fc50c27c77f0a

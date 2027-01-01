@@ -2,8 +2,14 @@
   en: e9c43d7671e535ee
   zh: e5162dd46f494e2a
 /audio-devices-and-input-monitoring/select-devices-and-channels:
-  en: c303a864150c2bea
-  zh: 73d8646d790b8fd4
+  en: 2f097605a27f451c
+  zh: 9d13f4c558cfa640
+/audio-devices-and-input-monitoring/use-asio-on-windows:
+  en: e9db4cf0cce4cb04
+  zh: 1808fee5a79b5bde
+/audio-devices-and-input-monitoring/use-asio-on-windows/build-the-optional-backend:
+  en: 32d1266cb131da93
+  zh: 3106cdbf35044189
 /audio-devices-and-input-monitoring/arm-and-monitor-one-track:
   en: 7b5984a6d239cd22
   zh: eeacfb4f4a63139f
@@ -20,5 +26,5 @@
   en: b7d0e36266abfaea
   zh: 1c7fbd0f59275ad6
 /audio-devices-and-input-monitoring/use-the-public-operations/scripts-and-diagnostics:
-  en: 0e90e22f02122f57
-  zh: 96a89918a461555b
+  en: 3354dd4233f4a71a
+  zh: f66173c99a96cc2f

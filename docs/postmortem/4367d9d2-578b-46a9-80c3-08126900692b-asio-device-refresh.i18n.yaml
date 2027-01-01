@@ -1,0 +1,12 @@
+/asio-discovery-can-load-native-drivers:
+  en: 1882a11e6d5c621b
+  zh: 301a8239010dc782
+/asio-discovery-can-load-native-drivers/requirement-and-risk:
+  en: c5ed16627ff00546
+  zh: d677ae3c990b9231
+/asio-discovery-can-load-native-drivers/separate-discovery-from-selection:
+  en: c45ff77036e1ce09
+  zh: 65a985f6419da118
+/asio-discovery-can-load-native-drivers/verification-and-limits:
+  en: ffac3beb1f17a069
+  zh: fee1499edf238b8c

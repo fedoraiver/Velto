@@ -1,0 +1,12 @@
+/changing-a-midi-route-could-retain-a-failed-output:
+  en: 429354c69c4e6df1
+  zh: eeaefc83360dd67e
+/changing-a-midi-route-could-retain-a-failed-output/symptoms-and-reproduction:
+  en: b20f31c6f4902688
+  zh: fc0441033422eef0
+/changing-a-midi-route-could-retain-a-failed-output/cause-and-fix:
+  en: e2dc137db5243e55
+  zh: a8bd4be9ef010aa8
+/changing-a-midi-route-could-retain-a-failed-output/checks-and-limits:
+  en: 700f0adbd85fd821
+  zh: 0b69a0fb50be2f64

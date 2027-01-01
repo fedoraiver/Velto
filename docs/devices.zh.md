@@ -6,12 +6,41 @@
 
 ## 选择设备和通道
 
-1. 打开**设置 → 音频设备 → 刷新设备**。引擎会按请求扫描 CPAL 默认音频系统。将鼠标悬停在列表中的设备上，可以通过 ID 区分同名设备。展开**支持的格式**，查看通道数、采样率和缓冲范围。
+1. 打开**设置 → 音频设备**。点击**刷新设备**会扫描 CPAL 默认音频系统。在 Windows 上，支持 ASIO 的引擎还可能在扫描期间加载原生驱动。将鼠标悬停在列表中的设备上，可以通过 ID 区分同名设备。展开**支持的格式**，查看通道数、采样率和缓冲范围。
 2. 输出可以保留**系统默认**，也可以指定设备。输入初始为关闭状态。选择输入只会保存偏好，不会打开麦克风。
 3. 为输入和输出分别选择**自动**、**单声道**或**立体声**。通道从 1 开始编号。立体声按左、右顺序使用两个不同通道。自动输出优先使用通道 1 和 2，只有一个通道时使用通道 1。自动输入使用通道 1。单声道输入同时送往音轨左右两侧。单声道输出取立体声混音的左右平均值。其余输出通道保持静音。
 4. 不勾选**采样率**和**缓冲大小**时使用驱动默认值，也可以分别输入 Hz 和帧数。这两项同时用于输入和输出。点击**应用设备设置**。配置发生变化时，引擎会停止播放、释放活动的流并解除输入准备。点击**还原**可以放弃草稿。即使设备已断开，也能先点击**设备默认值**，再点击**应用设备设置**清除选择。
 
 播放、现场演奏或监听时，引擎按需打开输出。指定设备丢失时，引擎不会自动换用其他设备。请刷新列表并重新选择。从选择设备到打开流之间，驱动支持的格式可能发生变化。
+
+## 在 Windows 上使用 ASIO
+
+默认音频系统仍为 WASAPI。要使用 ASIO，请选用启用了 `asio` 特性的引擎，并使用由该引擎启动并验证的桌面。即便尚未选择设备，点击**刷新设备**也可能将已安装的 ASIO 驱动加载到引擎中。
+
+1. 选择**前台**模式。先结束录制，保存待处理的录音，再解除输入准备。停止播放，松开按住的琴键，等待输出关闭。确认 `status.devices.input` 和 `status.devices.output` 均为 `null`。
+2. 点击**刷新设备**。仅当前台或实时模式下的桌面直接发出请求、输入和输出流均已关闭且本会话能独占 Velto 的实时设备使用权时，引擎才会扫描 ASIO。受管会话中的桌面还需具备全局设备权限。休眠会话返回 `busy`。
+3. 手动选择 ASIO 设备。使用列表中的完整 ID。若输入和输出均使用 ASIO，请选择同一驱动。若无默认采样率，请选择支持的采样率，单位为 Hz。应用设置。
+4. 每次重启引擎后，在播放或准备输入之前再次刷新。引擎会保留已保存的 ID，启动时 ASIO 列表为空。若找不到设备，请先检查警告和驱动，再重试。
+
+若输出仍未关闭，请检查是否处于**实时**模式或仍连接着 [MIDI 端口](midi-ports.zh.md)。断开 MIDI 输入会关闭自动重连，断开 MIDI 输出会将其移出现场路由。
+
+如果另一会话占用了设备、本会话在后台或仍有流打开，请求成功时返回缓存的 ASIO 条目。在直连会话中，获准的 CLI、MCP 和脚本请求也使用这份缓存。缓存可能为空或已经过时。
+
+### 构建可选后端
+
+在 Windows x64 上用 MSVC 构建时，请参阅 [CPAL 配置说明](https://docs.rs/crate/cpal/0.18.2/source/README.md)。在仓库根目录新开 PowerShell 会话，按实际安装位置调整以下路径。`CPAL_ASIO_DIR` 应指向包含 `common` 和 `host/pc` 的 SDK 根目录。未显式指定路径时，即使 Cargo 处于离线模式，`asio-sys` 0.4.0 的构建脚本也可能尝试下载 SDK。
+
+使用 ASIO SDK 2.3.5 时，请将根目录同时加入 MSVC 和 bindgen 的头文件搜索路径。以下参数中的 SDK 路径请用正斜杠，避免空格。
+
+```powershell
+$env:CPAL_ASIO_DIR = 'D:/SDK/ASIOSDK'
+$env:LIBCLANG_PATH = 'C:/Program Files/LLVM/bin'
+$env:CXXFLAGS = "/I$env:CPAL_ASIO_DIR"
+$env:BINDGEN_EXTRA_CLANG_ARGS = "-I$env:CPAL_ASIO_DIR"
+cargo build --locked -p velto-engine -p velto-ui --bins --features velto-engine/asio
+```
+
+启动[直连会话](guide.zh.md)时，请使用此构建目录中的引擎和 GUI。按指南中的示例创建临时工程，跳过默认的工作区构建步骤。给引擎命令加上 `--desktop`，跳过单独启动 GUI 的命令。标准启动脚本会按默认特性构建。
 
 ## 为一条音轨准备输入并监听
 
@@ -89,6 +118,6 @@
 | `velto.set_audio_input` | `audio.input`，准备输入时还需要引擎启动参数 |
 | `velto.audio_recording` | `audio.record`、`audio.input`、`devices.read`、`project.write`、`files.write` 和录音启动参数 |
 
-通过 `get`、`sync` 或 `status` 查看 `status.devices`。其中包含偏好、`input_allowed`、`armed_track`、`monitoring` 以及活动的 `input` 和 `output` 详情。可对照请求的 `requested_frames` 和最近一次观察到的 `callback_frames`，后者可能变化。`xruns` 统计驱动缓冲欠载或溢出的次数。`monitor_drops` 统计队列填满时丢弃的帧数，`monitor_misses` 统计队列为空时缺少的帧数。如果这些计数持续上升，可尝试增大缓冲。
+通过 `get`、`sync` 或 `status` 查看 `status.devices`。其中包含偏好、`input_allowed`、`armed_track`、`monitoring` 以及活动的 `input` 和 `output` 详情。每条流的 `requested_frames` 是请求的缓冲帧数，`callback_frames` 是最近一次回调的帧数，可能变化。Windows 还为每条流报告两个值。`buffer_frames` 是打开流时报告的缓冲帧数。`timestamp_latency_ns` 表示输入从采集到回调、输出从回调到播放的时间戳差值，单位为纳秒，只报告正值。两个方向各自估算，往返延迟需要另行实测。无法取得的值为 `null`。`xruns` 统计驱动缓冲欠载或溢出的次数。`monitor_drops` 统计队列填满时丢弃的帧数，`monitor_misses` 统计队列为空时缺少的帧数。如果这些计数持续上升，可尝试增大缓冲。
 
 输入故障查看 `status.devices.input_error`，输出故障查看 `status.audio_error`，设置重载问题查看 `settings_error`。调用被拒绝时还会返回 `denied`、`invalid`、`busy`、`settings` 或 `audio` 等错误码。恢复设备或修正设置后，请手动重试。
