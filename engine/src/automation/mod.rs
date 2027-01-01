@@ -92,6 +92,9 @@ pub(super) fn capabilities() -> Value {
     let mut caps = json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
     "query":["tracks","media","clips","patterns","resources","notes","nodes","actions","parameters","automation","curve_sources","curve_instances","curve_points","curve_presets"],"scopes":["instance","pattern"],
     "selection":selection::FIELDS,"script_preview":true,
+    "mix_snapshots":{"operation":"edit_mix_snapshot","actions":["save","rename","recall","delete"],
+        "read":"project.read","write":"project.write","max_snapshots":crate::model::mix_snapshots::MAX_SNAPSHOTS,
+        "max_tracks":crate::model::mix_snapshots::MAX_TRACKS,"max_name_bytes":crate::model::mix_snapshots::MAX_NAME_BYTES},
     "time_snap":{"settings":"desktop.snap_mode","modes":crate::model::time_snap::SnapMode::ALL,
         "context":["grid","snap_mode","snap","snap_bypassed"],"unit":"beats","read":"ui.read",
         "magnet_points":crate::model::time_snap::TimeSnap::MAGNET_POINTS},
@@ -912,6 +915,7 @@ impl Session {
             && has(&info, "project.read")
         {
             ctx["project"]["tracks"] = json!(p.tracks);
+            ctx["project"]["mix_snapshots"] = json!(p.mix_snapshots);
             ctx["project"]["curves"] = json!(p.curves);
             ctx["project"]["media"] = json!(p.media);
             let mut parameters: Vec<_> = context::parameters(p).collect();
@@ -1474,6 +1478,7 @@ impl Session {
                         }
                         "edit_note"
                         | "edit_track"
+                        | "edit_mix_snapshot"
                         | "edit_media"
                         | "edit_network"
                         | "edit_routing"

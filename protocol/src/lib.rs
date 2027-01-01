@@ -12,6 +12,7 @@ pub mod manager;
 pub mod media;
 pub mod midi_learn;
 pub mod midi_ports;
+pub mod mix_snapshots;
 pub mod mouse;
 pub mod network;
 pub mod note_clipboard;
@@ -378,12 +379,17 @@ pub struct Project {
     /// Logical instrument tracks share one physical processor and checkpoint.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub instrument_parts: Vec<plugins::InstrumentPart>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mix_snapshots: Vec<mix_snapshots::Snapshot>,
     pub tracks: Vec<Track>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Track {
     pub id: String,
+    /// Assigned on first capture. Track copies must not inherit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mix_uid: Option<String>,
     #[serde(default, skip_serializing_if = "key_map::Maps::is_empty")]
     pub key_maps: key_map::Maps,
     /// One-based note channel for arrangement controls and Standard MIDI File exchange.

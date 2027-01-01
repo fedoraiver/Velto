@@ -250,6 +250,10 @@ pub enum Command {
     )]
     EditTrack(TrackEdit),
     #[schemars(
+        description = "Save, rename, recall or delete a named mix snapshot. Save captures base gain (-90 to +12 dB), pan (-1 to 1), mute and solo. Recall requires every saved track ID and mix UID to match. Requires global edit and structure access. One undo step for a changed mix or snapshot."
+    )]
+    EditMixSnapshot(crate::model::mix_snapshots::Edit),
+    #[schemars(
         description = "Add, update or delete a send or insert. Tap pre, post or insert:bus at -90 to +12 dB. Target a track or track:insert[:bus] sidechain. Auxiliary stereo buses require host support. Select positive auxiliary addresses independently. The host checks each selected address against the actual port layout and allocates transport buffers only for connected ports. VST2 pairs adjacent pins into buses, with a mono final bus for odd pin counts. No loading. Use stable IDs and zero-based insert positions. One undo step, also available in transactions."
     )]
     EditRouting(RoutingEdit),
@@ -919,7 +923,7 @@ pub enum Command {
     )]
     PreviewTransaction { revision: u64, edits: Vec<Value> },
     #[schemars(
-        description = "Commit ordered edit_track, edit_routing, edit_media, edit_clip, edit_note, edit_time_map, set_track, set_key_map, set_instrument_parts, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. A separate batch accepts one edit_plugin_device or set_parameter and edit_plugin_parameter edits for one bound instance. Supply op in each edit and revision once at the top level."
+        description = "Commit ordered edit_track, edit_mix_snapshot, edit_routing, edit_media, edit_clip, edit_note, edit_time_map, set_track, set_key_map, set_instrument_parts, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. A separate batch accepts one edit_plugin_device or set_parameter and edit_plugin_parameter edits for one bound instance. Supply op in each edit and revision once at the top level."
     )]
     Transaction {
         revision: u64,

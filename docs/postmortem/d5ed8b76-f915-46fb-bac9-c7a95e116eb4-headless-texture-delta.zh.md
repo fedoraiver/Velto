@@ -25,3 +25,9 @@
 ## 目录选择器的测试帧
 
 [目录授权字段测试](../../ui/src/workbench/project_open.rs)在绘制首个模拟帧后也丢弃了非空的纹理变更。现在会明确清空该变更。`macos_grants_preserve_spaces_and_reject_multiline_picker_results` 无需打开原生选择器即可通过。
+
+## RT21 混音快照菜单
+
+[混音台工具栏测试](../../ui/src/panels/mixer/mix_snapshots/tests.rs)首次运行时三项均失败。释放首个模拟帧时还有一项纹理更新未应用，无窗夹具没有渲染器来处理它。`644f23b9` 中的 `Harness::frame` 在每次调用 `run_ui` 后清空 `output.textures_delta`，保留图形和命令供指针输入测试检查。
+
+重新编译后，先列出三项 `mix_snapshots` 用例，再按完整名称逐项运行，三项均通过。模拟点击覆盖了保存所选轨道、比较同名快照后明确点击召回、修订号变化时取消删除，以及轨道 ID 被复用时阻止召回。原生窗口和 GPU 上传仍未验证。

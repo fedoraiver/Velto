@@ -25,3 +25,9 @@ The [Finder reopen test](../../ui/src/start_page/finder.rs) also failed when dro
 ## Folder picker frames
 
 The [grant field test](../../ui/src/workbench/project_open.rs) also dropped a nonempty texture delta after drawing its first simulated frame. It now clears that delta. `macos_grants_preserve_spaces_and_reject_multiline_picker_results` passed without a native picker.
+
+## RT21 mix snapshot menu
+
+All three [mixer toolbar tests](../../ui/src/panels/mixer/mix_snapshots/tests.rs) initially failed when the first simulated frame was dropped with one unapplied texture update. The headless harness has no renderer to consume it. In `644f23b9`, `Harness::frame` clears `output.textures_delta` after each `run_ui` call and retains the shapes and command for the pointer checks.
+
+After rebuilding, we listed the three `mix_snapshots` cases and ran each by exact name. All three passed. The clicks covered saving selected tracks, comparing snapshots with the same name before an explicit recall, cancelling deletion when the revision changed and blocking recall after a track ID was reused. Native windows and GPU uploads remain unverified.

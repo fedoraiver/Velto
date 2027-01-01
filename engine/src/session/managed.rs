@@ -529,6 +529,7 @@ impl Session {
                             | "transaction"
                             | "edit_note"
                             | "edit_track"
+                            | "edit_mix_snapshot"
                             | "set_track"
                             | "set_parameter"
                             | "resolve_proposal"

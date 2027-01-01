@@ -63,6 +63,7 @@ fn decode(revision: u64, edits: Vec<Value>) -> Outcome<VecDeque<Command>> {
                         | "edit_clip"
                         | "edit_media"
                         | "edit_track"
+                        | "edit_mix_snapshot"
                         | "edit_network"
                         | "edit_routing"
                         | "edit_plugin_device"
@@ -179,6 +180,9 @@ impl Session {
             }
             let result = match command {
                 Command::EditTrack(e) => edit::track(project, &source, e).map_err(invalid)?,
+                Command::EditMixSnapshot(e) => {
+                    edit::mix_snapshots::apply(project, &source, &e).map_err(invalid)?
+                }
                 Command::EditRouting(e) => edit::routing(project, &source, e).map_err(invalid)?,
                 Command::EditClip(e) => {
                     edit::clip(project, &source, e, &reserved).map_err(invalid)?

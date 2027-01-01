@@ -175,6 +175,15 @@ class PackageTests(unittest.TestCase):
         self.cli("inspect", self.manifest, error="duplicate action")
         self.assertEqual(self.snapshot(), before)
 
+    def test_mix_snapshots_macro_is_an_offline_project_edit(self):
+        macro = {"id": "user.mix", "name": "Mix", "description": "Recall a saved mix",
+                 "permissions": ["project.write"],
+                 "edits": [{"op": "edit_mix_snapshot", "action": "recall", "id": "room"}]}
+        self.assertEqual(packages.actions(json.dumps({"actions": [macro]})), [macro])
+        for invalid in [dict(macro, permissions=[]), dict(macro, edits=[dict(macro["edits"][0], revision=1)])]:
+            with self.assertRaisesRegex(ValueError, "Invalid macro"):
+                packages.actions(json.dumps({"actions": [invalid]}))
+
     def test_shared_script_and_macro(self):
         self.cli(*self.install, *self.approval())
         self.write(dict(self.example, id="user.other"))

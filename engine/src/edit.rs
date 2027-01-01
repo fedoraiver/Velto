@@ -4,6 +4,7 @@ mod clips;
 mod curves;
 mod key_map;
 mod media;
+pub(crate) mod mix_snapshots;
 mod notes;
 pub mod parameters;
 pub(crate) mod parts;
@@ -317,15 +318,12 @@ pub fn track(project: &Project, source: &str, edit: TrackEdit) -> Result<Edit, S
         if edit.action == Duplicate {
             block = block
                 .split_inclusive('\n')
-                .map(|line| {
-                    if matches!(
-                        code(line).split_whitespace().next(),
-                        Some("clip" | "frozen_clip" | "media_clip")
-                    ) {
+                .map(|line| match code(line).split_whitespace().next() {
+                    Some("mix_uid") => replace_body(line, ""),
+                    Some("clip" | "frozen_clip" | "media_clip") => {
                         replace_body(line, &clips::without_uid(code(line)))
-                    } else {
-                        line.to_owned()
                     }
+                    _ => line.to_owned(),
                 })
                 .collect();
             let start = block.len() - block.trim_start()["track".len()..].trim_start().len();

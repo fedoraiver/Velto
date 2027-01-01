@@ -318,6 +318,16 @@ pub(super) fn describe(command: &Command) -> Option<Edit> {
             target(&mut e, &format!("plugin:{instance}"));
             SetInstrumentParts
         }
+        C::EditMixSnapshot(edit) => {
+            use crate::model::mix_snapshots::Action;
+            target(&mut e, &format!("mix_snapshot:{}", edit.id));
+            match edit.action {
+                Action::Save => SaveMixSnapshot,
+                Action::Rename => RenameMixSnapshot,
+                Action::Recall => RecallMixSnapshot,
+                Action::Delete => DeleteMixSnapshot,
+            }
+        }
         C::EditTrack(edit) => {
             if let Some(id) = &edit.track {
                 target(&mut e, &format!("track:{id}"));

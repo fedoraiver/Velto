@@ -16,6 +16,7 @@ const SIZE: Vec2 = vec2(1360., 850.);
 fn document() -> Document {
     let tracks = (0..TRACKS)
         .map(|row| Track {
+            mix_uid: None,
             key_maps: Default::default(),
             frozen_clips: vec![],
             inserts: vec![],
@@ -71,6 +72,7 @@ fn document() -> Document {
             bars: CLIPS as u32 * 4,
             time_map: Default::default(),
             instrument_parts: Vec::new(),
+            mix_snapshots: Vec::new(),
             curves: Default::default(),
             sections: vec![],
             tracks,

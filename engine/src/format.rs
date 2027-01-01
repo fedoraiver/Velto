@@ -3,6 +3,7 @@ mod curves;
 mod incremental;
 mod key_map;
 mod media;
+mod mix_snapshots;
 pub(crate) use incremental::ParseCache;
 pub(crate) use media::MediaBounds;
 mod time_map;
@@ -394,6 +395,7 @@ fn track(
 ) -> Parsed<(Track, Vec<Placement>)> {
     let mut track = Track {
         id,
+        mix_uid: None,
         key_maps: Default::default(),
         midi_channel: None,
         name: r.text()?,
@@ -481,6 +483,7 @@ fn track(
             }
             "key" => key_map::read(r, &mut track.key_maps.track)?,
             "midi_channel" => track.midi_channel = Some(r.number("MIDI channel", 1, 16)?),
+            "mix_uid" => track.mix_uid = Some(r.id()?),
             "gain" => track.gain_db = r.number("Gain (dB)", -90.0, 12.0)?,
             "pan" => track.pan = r.number("Pan", -1.0, 1.0)?,
             "output" => {
@@ -672,6 +675,7 @@ fn read(
             ..Default::default()
         },
         instrument_parts: Vec::new(),
+        mix_snapshots: Vec::new(),
         curves: Default::default(),
         sections: Vec::new(),
         media: Vec::new(),
@@ -691,6 +695,7 @@ fn read(
     loop {
         match r.next()? {
             Some(kind @ ("tempo_point" | "meter_point")) => timing.read(r, kind, project.bars)?,
+            Some("mix_snapshot") => mix_snapshots::read(r, &mut project.mix_snapshots)?,
             Some("instrument_key") => {
                 let id = r.id()?;
                 let (_, map) = instrument_keys
@@ -982,6 +987,7 @@ fn read(
         r.at = part_lines[index];
         return Err(reason);
     }
+    mix_snapshots::validate(&project)?;
     curves.resolve(r, &mut project)?;
     project.validate_ara_bindings()?;
     if let Err((line, reason)) = crate::audio::validate_routing(&project) {

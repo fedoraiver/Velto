@@ -367,7 +367,8 @@ fn remove_strip(text: &mut Text<'_>, track: &Track, name: &str) -> Result<(), St
         match code(raw).split_whitespace().next() {
             None => (),
             Some(
-                "track" | "gain" | "pan" | "mute" | "solo" | "insert" | "output" | "send" | "end",
+                "track" | "mix_uid" | "gain" | "pan" | "mute" | "solo" | "insert" | "output"
+                | "send" | "end",
             ) => text.replace(i, ""),
             _ => return Err(occupied()),
         }

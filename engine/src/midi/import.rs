@@ -69,6 +69,7 @@ fn map(
         meter: initial,
         time_map: Default::default(),
         instrument_parts: Vec::new(),
+        mix_snapshots: Vec::new(),
         curves: Default::default(),
         media: Default::default(),
         sections: vec![],

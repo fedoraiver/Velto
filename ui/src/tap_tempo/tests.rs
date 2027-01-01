@@ -14,6 +14,7 @@ fn studio() -> Studio {
                 id_persisted: false,
                 time_map: Default::default(),
                 instrument_parts: Vec::new(),
+                mix_snapshots: Vec::new(),
                 curves: Default::default(),
                 title: "Example".into(),
                 tempo: 108.,

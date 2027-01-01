@@ -18,7 +18,8 @@ fn same_clips(before: &[Clip], after: &[Clip]) -> bool {
 }
 
 fn same_track(a: &Track, b: &Track) -> bool {
-    a.key_maps == b.key_maps
+    a.mix_uid == b.mix_uid
+        && a.key_maps == b.key_maps
         && a.midi_channel == b.midi_channel
         && a.name == b.name
         && a.color == b.color
@@ -68,6 +69,7 @@ impl DeltaScope<'_> {
                     && before.meter == after.meter
                     && before.bars == after.bars
                     && before.sections == after.sections
+                    && before.mix_snapshots == after.mix_snapshots
                     && serde_json::to_vec(&before.time_map).map_err(|_| denied())?
                         == serde_json::to_vec(&after.time_map).map_err(|_| denied())?
                     && before
@@ -112,7 +114,8 @@ impl DeltaScope<'_> {
                     continue;
                 }
                 require(
-                    a.output == b.output
+                    a.mix_uid == b.mix_uid
+                        && a.output == b.output
                         && a.inserts == b.inserts
                         && a.sends.len() == b.sends.len()
                         && (grant.global() || a.solo == b.solo),
