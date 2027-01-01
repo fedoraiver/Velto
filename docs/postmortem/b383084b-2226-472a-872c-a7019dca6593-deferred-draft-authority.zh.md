@@ -13,3 +13,9 @@
 ## 验证与限制
 
 `draft_authority_for_worker_reads_and_completion_is_independent_of_selection`、`draft_authority_for_export_requires_original_epoch_and_current_command_grant` 和 `native_callback_cannot_reuse_a_worker_after_reauthorization` 的模拟消息测试已通过。未验证真实导出、设备或插件窗口。
+
+## 缺失素材搜索
+
+同一连接、同一修订上的[批量搜索](../batch-relink.zh.md)可能在重新授权后才完成。[引擎](../../engine/src/session/media/relink.rs)把预览标识绑定到发起连接、身份、工作副本、修订和授权代次。[桌面授权变化](../../engine/src/session/participants.rs)会取消未完成的搜索。即使桌面在轮询前重新获得权限，下次快照中的预览标识也为空。[素材面板](../../ui/src/media/relink.rs)丢弃失效选择，并按请求序号拒绝迟到的回包。该检查独立于[波形缓存失效机制](8bc12ae4-6a9f-4b91-ba33-16704d03db97-waveform-grant-changes.zh.md)。
+
+[内存授权检查](../../engine/src/session/participants/tests.rs)覆盖修订不变时的撤权、重新授权和工作区切换。[面板检查](../../ui/src/media/relink/tests.rs)模拟迟到的轮询和预览回包。[快照检查](../../engine/src/session/media/relink/tests.rs)验证其他连接看不到标识，且过期时即使修订和素材代次不变，标识也会清空。上述检查在 macOS arm64 上通过。尚未验证实际托管连接和账户存储。
