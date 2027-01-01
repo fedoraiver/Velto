@@ -180,7 +180,9 @@ impl Session {
             isolated = p.clone();
             crate::media::isolate_selection(&mut isolated, selection, start, end, rate)
                 .map_err(invalid)?;
-            if ara::selection_requires_host(&isolated, &selection.clips) {
+            if selection.freeze_track.is_none()
+                && ara::selection_requires_host(&isolated, &selection.clips)
+            {
                 // A replacement edits the project and needs the same local
                 // plugin permission as a separately requested hosted export.
                 batch.request_plugin_hosts = true;
@@ -337,7 +339,11 @@ impl Session {
 
         if !required.is_empty() || ara_uid.is_some() {
             if !batch.request_plugin_hosts {
-                if jobs[0].consolidation.is_some() {
+                if jobs[0]
+                    .consolidation
+                    .as_ref()
+                    .is_some_and(|c| c.freeze_track.is_some())
+                {
                     return Err((
                         "denied",
                         "Freezing with plug-ins requires request_plugin_hosts and separate local approval.".into(),

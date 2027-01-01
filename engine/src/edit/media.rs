@@ -51,7 +51,7 @@ pub fn media(project: &Project, source: &str, e: MediaEdit) -> Result<Edit, Stri
         if project
             .tracks
             .iter()
-            .flat_map(|t| &t.clips)
+            .flat_map(|t| t.all_clips())
             .any(|c| c.media.as_ref().is_some_and(|m| m.source == e.id))
         {
             return Err("Remove all placements before deleting a media reference.".into());
@@ -83,11 +83,15 @@ pub fn media(project: &Project, source: &str, e: MediaEdit) -> Result<Edit, Stri
         } else {
             let previous = previous.ok_or("Unknown media ID.")?;
             if (path != previous.path || bound.is_some())
-                && project.tracks.iter().flat_map(|t| &t.clips).any(|clip| {
-                    clip.media
-                        .as_ref()
-                        .is_some_and(|region| region.source == e.id && region.edits.ara.is_some())
-                })
+                && project
+                    .tracks
+                    .iter()
+                    .flat_map(|t| t.all_clips())
+                    .any(|clip| {
+                        clip.media.as_ref().is_some_and(|region| {
+                            region.source == e.id && region.edits.ara.is_some()
+                        })
+                    })
             {
                 return Err("Remove ARA bindings before relinking their media source.".into());
             }

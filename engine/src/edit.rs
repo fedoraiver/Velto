@@ -164,6 +164,19 @@ fn find_clip<'a>(track: &'a Track, id: &str) -> Result<&'a Clip, String> {
         .ok_or_else(|| "Unknown clip.".into())
 }
 
+// Effective bypass hides the stored switch on a frozen track. Compare that
+// switch separately, respecting quoted class IDs and trailing comments.
+pub(crate) fn device_switches(source: &str) -> std::collections::BTreeMap<&str, &str> {
+    source
+        .lines()
+        .filter_map(|line| {
+            let mut words = code(line).split_whitespace();
+            (words.next()? == "plugin_device").then_some(())?;
+            Some((words.next()?, words.next_back()?))
+        })
+        .collect()
+}
+
 /// Only switch the placement keyword. Preserve explicit UIDs, pattern options,
 /// indentation, comments and each line's original terminator.
 pub(crate) fn freeze(

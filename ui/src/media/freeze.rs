@@ -30,11 +30,7 @@ pub(crate) fn inspector(
         ui.strong(t("Frozen track"));
         (
             Button::new(t("Thaw track")),
-            if track.frozen_clips.iter().any(|clip| clip.media.is_some()) {
-                "Thaw track"
-            } else {
-                "Restore the original instrument clips."
-            },
+            "Restore the original clips and plug-in bypass settings.",
             "thaw_track",
         )
     } else if !track.clips.is_empty()
@@ -44,7 +40,7 @@ pub(crate) fn inspector(
         (
             Button::new(t("Freeze track")).small(),
             if hosted {
-                "Request separate plug-in approval for each export"
+                "Request separate approval for each plug-in chain before freezing."
             } else {
                 "Freeze track"
             },

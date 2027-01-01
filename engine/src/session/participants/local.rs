@@ -102,6 +102,10 @@ impl Grant {
 
             Query { entity, .. } if entity == "resources" => self.needs(&["files"]),
             QueueExports(batch) if batch.request_plugin_hosts => self.needs(&["files", "plugins"]),
+            FreezeTrack {
+                request_plugin_hosts: true,
+                ..
+            } => self.needs(&["files", "edit", "structure", "plugins"]),
             ExportWav { .. }
             | QueueExports(_)
             | CancelExport { .. }

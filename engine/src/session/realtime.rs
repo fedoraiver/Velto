@@ -338,6 +338,10 @@ impl Session {
             }
             | ScanPlugin { .. } => true,
             QueueExports(batch) => batch.request_plugin_hosts,
+            FreezeTrack {
+                request_plugin_hosts,
+                ..
+            } => *request_plugin_hosts,
             RetryExport { job, .. } => self.export.needs_hosts(*job),
             _ => false,
         };

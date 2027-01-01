@@ -982,13 +982,22 @@ fn hosted_freeze_preserves_state_switches_wiring_and_inactive_media_bindings() {
 
 #[test]
 fn hosted_freeze_denies_unapproved_or_unpinned_hosts_and_unsafe_routes_before_queueing() {
-    let (_dir, mut s) = setup(HOSTED);
+    let (_dir, path) = write_package(HOSTED, "copy");
+    let mut s = passive_package(&path);
     let before = s.doc.source.clone();
     let package = fs::read(s.output_base()).unwrap();
     assert_eq!(submit(&mut s).unwrap_err().0, "denied");
     let request = json!({"op":"freeze_track","revision":s.doc.revision,"track":"keys",
         "request_plugin_hosts":true});
     assert_eq!(run(&mut s, request.clone()).unwrap_err().0, "denied");
+    s.set_realtime_mode("background").unwrap();
+    assert_eq!(
+        s.run_command(serde_json::from_value(request.clone()).unwrap(), "gui")
+            .unwrap_err()
+            .0,
+        "busy"
+    );
+    s.set_realtime_mode("foreground").unwrap();
     let err = s
         .run_command(serde_json::from_value(request).unwrap(), "cli")
         .unwrap_err();
@@ -1013,7 +1022,8 @@ fn hosted_freeze_denies_unapproved_or_unpinned_hosts_and_unsafe_routes_before_qu
             "sidechain inputs to placed devices",
         ),
     ] {
-        let (_dir, mut s) = setup(&source);
+        let (_dir, path) = write_package(&source, "copy");
+        let mut s = passive_package(&path);
         assert!(submit(&mut s).unwrap_err().1.contains(diagnostic));
         assert!(s.state.exports.is_empty() && s.undo.is_empty());
     }
@@ -1094,4 +1104,203 @@ finish"#;
         s.read_project_media("Media/offline.wav", None).unwrap().0,
         b"unprepared marker"
     );
+}
+
+// No watchers, settings loads, actor store, queue worker or decoder. A reopened
+// package is inspected as text and opaque member bytes only.
+fn passive_package(package: &Path) -> Session {
+    let workspace = crate::package_workspace::Workspace::open(package).unwrap();
+    let path = workspace.project().to_owned();
+    let mut s = Session::empty(
+        path.clone(),
+        crate::settings::SettingsStore::passive(package.with_extension("unused.json")),
+        crate::reload::Watcher::passive(),
+    );
+    let text = fs::read_to_string(&path).unwrap();
+    let (project, index) = format::parse_document(&text, &s.temporary_id).unwrap();
+    s.doc.source = text;
+    s.doc.project = Some(project);
+    s.plugins.index = index;
+    s.workspace = Some(workspace);
+    s.package_path = Some(package.to_owned());
+    s
+}
+
+fn terminal_fixture(s: &mut Session, epoch: u64) -> (ExportJob, wav::FreezeOutput) {
+    let nonce = "0123456789abcdef0123456789abcdef";
+    let path = format!("Media/freeze_{nonce}.wav");
+    let mut job = ExportJob {
+        id: 17,
+        attempt: 1,
+        state: Queued,
+        priority: 0,
+        project: s.output_base().to_string_lossy().into_owned(),
+        revision: s.doc.revision,
+        source: Some("keys".into()),
+        through_master: false,
+        master_gain: 0.,
+        start: 0.,
+        end: 16.,
+        sample_rate: 48000,
+        format: ExportFormat::Wav,
+        bit_depth: 32,
+        first_frame: 0,
+        tail_frames: 0,
+        frames: 384000,
+        written: 0,
+        path: path.clone(),
+        error: None,
+        consolidation: Some(Consolidation {
+            freeze_track: Some("keys".into()),
+            clips: s.project().unwrap().tracks[1]
+                .clips
+                .iter()
+                .map(|c| c.uid.clone())
+                .collect(),
+            media_id: format!("frozen_{nonce}"),
+            media_path: path,
+            clip_uid: None,
+            committed_revision: None,
+            error: None,
+        }),
+    };
+    s.automation.register_freeze_fixture(&job, epoch);
+    job.state = Completed;
+    job.written = job.frames;
+    let output = wav::FreezeOutput {
+        target: wav::FreezeTarget::Package(b"inert member".to_vec()),
+        loaded: crate::audio::media::Loaded::metadata(wav::freeze_source(&job).unwrap(), true),
+    };
+    (job, output)
+}
+
+#[test]
+fn hosted_freeze_terminal_metadata_round_trips_enabled_devices_and_reopens() {
+    let text = HOSTED
+        .replace(
+            "track key ",
+            "media input \"Media/input.wav\" frames 48000 48000\ntrack key ",
+        )
+        .replace(
+            "    clip line",
+            "    media_clip old 2:1 input 0 1 uid kept:take // original\n    clip line",
+        );
+    let (_dir, package) = write_package(&text, "copy");
+    let mut s = passive_package(&package);
+    let initial = s.doc.source.clone();
+    let (job, output) = terminal_fixture(&mut s, 0);
+    let (revision, _) = s.commit_consolidation(&job, Some(output)).unwrap();
+    assert_eq!(revision, job.revision + 1);
+    assert_eq!(s.undo.len(), 1);
+    assert_eq!(resource(&s, "media:input")["references"][0]["frozen"], true);
+    let frozen = s.doc.source.clone();
+    assert!(frozen.contains("frozen_media_clip old 2:1 input 0 1 uid kept:take // original\r\n"));
+    assert!(frozen.contains("Compressor\" - on // keep"));
+    assert!(
+        s.project().unwrap().tracks[1]
+            .inserts
+            .iter()
+            .all(|slot| slot.device.as_ref().unwrap().bypassed)
+    );
+    for forged in [
+        frozen.replace("on // keep", "bypass // keep"),
+        frozen.replace("org.example.Compressor", "org.example.Other"),
+        frozen.replace("DEADBEEF - on", "DEADBEEF - bypass"),
+        frozen.replace(
+            "finish",
+            &format!(
+                "plugin_state off vst2_1234ABCD 1 sha256:1:{}\nfinish",
+                "a".repeat(64)
+            ),
+        ),
+    ] {
+        assert!(s.save(forged, crate::session::Change::Edit).is_err());
+        assert_eq!(s.doc.source, frozen);
+        assert_eq!(s.doc.revision, revision);
+    }
+    run(&mut s, json!({"op":"undo"})).unwrap();
+    assert_eq!(s.doc.source, initial);
+    assert!(
+        s.save(frozen.clone(), crate::session::Change::Edit)
+            .is_err()
+    );
+    run(&mut s, json!({"op":"redo"})).unwrap();
+    assert_eq!(s.doc.source, frozen);
+    drop(s);
+
+    let mut s = passive_package(&package);
+    assert_eq!(s.doc.source, frozen);
+    assert_eq!(
+        s.read_project_media(&job.path, None).unwrap().0,
+        b"inert member"
+    );
+    run(&mut s, json!({"op":"thaw_track","track":"keys"})).unwrap();
+    let restored = s.doc.source.clone();
+    let track = &s.project().unwrap().tracks[1];
+    assert_eq!(track.clips[0].uid, "kept:take");
+    assert_eq!(
+        track
+            .inserts
+            .iter()
+            .map(|slot| slot.device.as_ref().unwrap().bypassed)
+            .collect::<Vec<_>>(),
+        [false, false, true]
+    );
+    assert_eq!(track.sends.len(), 2);
+    assert_eq!(track.output.as_deref(), Some("bus"));
+    run(&mut s, json!({"op":"undo"})).unwrap();
+    assert_eq!(s.doc.source, frozen);
+    run(&mut s, json!({"op":"redo"})).unwrap();
+    assert_eq!(s.doc.source, restored);
+}
+
+#[test]
+fn hosted_freeze_terminal_metadata_rejects_revocation_and_rolls_back_conflicts() {
+    for revoked in [true, false] {
+        let (_dir, package) = write_package(HOSTED, "copy");
+        let mut s = passive_package(&package);
+        let original = s.doc.source.clone();
+        let stamp = s.resource_pool().unwrap().manifest_stamp();
+        let original_bytes = fs::read(&package).unwrap();
+        let (job, output) = terminal_fixture(&mut s, if revoked { 7 } else { 0 });
+        let err = if revoked {
+            s.commit_consolidation(&job, Some(output)).unwrap_err()
+        } else {
+            // Pass the admission checks, then replace the outer package so
+            // publication fails after the text and resource index are staged.
+            s.check_export_authority(&job).unwrap();
+            s.preview_consolidation(&job).unwrap();
+            fs::write(&package, b"competing writer").unwrap();
+            let media_id = &job.consolidation.as_ref().unwrap().media_id;
+            s.commit_export_edits(job.id, job.revision, vec![
+                json!({"op":"edit_media","action":"add","id":media_id,"path":job.path,"frames":job.frames,"sample_rate":job.sample_rate}),
+                json!({"op":"edit_clip","action":"add","track":"keys","start":0,"media_id":media_id,"duration_seconds":8}),
+            ], Some(crate::session::transaction::Publication::Freeze {
+                track: "keys", media_id, output: Some(&output)
+            })).unwrap_err()
+        };
+        assert_eq!(
+            err.0,
+            if revoked { "denied" } else { "conflict" },
+            "{err:?}"
+        );
+        assert_eq!(s.doc.source, original);
+        assert_eq!(s.doc.revision, job.revision);
+        assert_eq!(fs::read_to_string(&s.path).unwrap(), original);
+        if revoked {
+            assert_eq!(fs::read(&package).unwrap(), original_bytes);
+        } else {
+            assert_eq!(fs::read(&package).unwrap(), b"competing writer");
+        }
+        assert!(!s.path.with_file_name(&job.path).exists());
+        assert_eq!(s.resource_pool().unwrap().manifest_stamp(), stamp);
+        assert!(s.undo.is_empty() && s.redo.is_empty());
+        assert!(
+            !s.project().unwrap().tracks[1].inserts[0]
+                .device
+                .as_ref()
+                .unwrap()
+                .bypassed
+        );
+    }
 }

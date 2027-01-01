@@ -19,12 +19,29 @@ pub(super) struct Cause {
     // grant captured at dispatch can authorize deferred work.
     pub draft_epoch: u64,
     pub context_connection: Option<u64>,
+    // Retain the requested capability even if every device was bypassed.
+    freeze_plugin_request: bool,
     origin: String,
     operation: &'static str,
     private: bool,
 }
 
 impl Cause {
+    fn freeze_submission(&self, request_plugin_hosts: bool) -> Outcome<Self> {
+        if request_plugin_hosts
+            && (self.operation != "freeze_track" || !matches!(self.source, "gui" | "cli"))
+        {
+            return Err((
+                "denied",
+                "Request plugin freeze approval directly from the local GUI or CLI.".into(),
+            ));
+        }
+        Ok(Self {
+            freeze_plugin_request: request_plugin_hosts,
+            ..self.clone()
+        })
+    }
+
     pub(super) fn check_epoch(&self, current: Option<u64>) -> Outcome<()> {
         if current != Some(self.draft_epoch) {
             return Err(denied());
@@ -81,6 +98,7 @@ impl Runtime {
             source,
             draft_epoch: 0,
             context_connection: None,
+            freeze_plugin_request: false,
             origin: source.into(),
             operation,
             private: false,
@@ -505,6 +523,15 @@ impl Session {
 
     pub(super) fn command_events(&mut self, cmd: Command, cause: &Cause) -> Outcome<Value> {
         use Command::*;
+        let submission = if let FreezeTrack {
+            request_plugin_hosts,
+            ..
+        } = &cmd
+        {
+            Some(cause.freeze_submission(*request_plugin_hosts)?)
+        } else {
+            None
+        };
         // Resolve permissions on the leaf, including transactions produced by
         // actions. Never refresh a script's epoch when it queues an export.
         if cause.operation == "execute_action"
@@ -558,7 +585,7 @@ impl Session {
         let select = matches!(cmd, Select { .. });
         let is_export = export.is_some();
         if is_export && !midi_export {
-            self.automation.submitting = Some(cause.clone());
+            self.automation.submitting = Some(submission.unwrap_or_else(|| cause.clone()));
         }
         let result = self.execute_from(cmd, cause.source);
         self.automation.submitting = None;
@@ -711,6 +738,7 @@ impl Runtime {
                     revision: job.revision,
                     track: track.clone(),
                     sample_rate: Some(job.sample_rate),
+                    request_plugin_hosts: cause.freeze_plugin_request,
                 }
             } else {
                 Command::Consolidate {

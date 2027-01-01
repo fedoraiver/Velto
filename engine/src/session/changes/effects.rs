@@ -166,7 +166,7 @@ impl Effects {
                 self.blocked =
                     Some("Project identity and document boundaries require global undo.");
             }
-            "frozen_clip" => {
+            "frozen_clip" | "frozen_media_clip" => {
                 self.blocked =
                     Some("Use global undo to restore frozen placements and their media together.");
             }

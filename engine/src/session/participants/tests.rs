@@ -24,6 +24,33 @@ fn command(value: Value) -> Command {
     serde_json::from_value(value).unwrap()
 }
 
+#[test]
+fn hosted_freeze_requires_all_four_local_capabilities() {
+    let doc = document();
+    let freeze = |request| {
+        command(json!({
+            "op":"freeze_track","revision":1,"track":"a","request_plugin_hosts":request
+        }))
+    };
+    let required = ["files", "structure", "edit", "plugins"];
+    let full = grant(&doc, "owner", &required).unwrap();
+    full.check_local(&doc, &freeze(true)).unwrap();
+    for missing in required {
+        let subset: Vec<_> = required.into_iter().filter(|&key| key != missing).collect();
+        let restricted = grant(&doc, "owner", &subset).unwrap();
+        assert_eq!(
+            restricted.check_local(&doc, &freeze(true)).unwrap_err().0,
+            "denied"
+        );
+        assert_eq!(
+            restricted.check_local(&doc, &freeze(false)).is_ok(),
+            missing == "plugins"
+        );
+    }
+    let remote = participant(&doc, "owner", &[]);
+    assert_eq!(remote.check(&doc, &freeze(true)).unwrap_err().0, "denied");
+}
+
 fn identity(actor_id: &str, role: &str, tracks: &[&str]) -> actors::Identity {
     actors::Identity {
         actor_id: actor_id.into(),

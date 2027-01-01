@@ -386,16 +386,21 @@ pub enum Command {
         sample_rate: Option<u32>,
     },
     #[schemars(
-        description = "Freeze a built-in instrument track by stable ID to a new 32-bit float WAV for the whole project (44100, 48000 default or 96000 Hz). Requires direct master routing, no inserts, sends, inputs, media or instrument curves. The WAV is embedded and the package is saved, including pending edits. Follow status.exports[].consolidation for the prepared media and single undoable replacement. No plug-in execution."
+        description = "Freeze a built-in instrument or a track with plug-ins by stable ID in the open package. Embed a pre-fader stereo 32-bit float WAV for the whole project. Active plug-ins require fresh local approval. Direct sessions save pending edits too. Commit managed drafts separately. Follow status.exports[].consolidation for the prepared media and single undoable replacement."
     )]
     FreezeTrack {
         revision: u64,
         track: String,
         #[schemars(description = "44100, 48000 (default) or 96000 Hz.")]
         sample_rate: Option<u32>,
+        #[serde(default)]
+        #[schemars(
+            description = "Request separate local approval for each required offline plug-in chain, including sidechains. Direct GUI or CLI only. Defaults to false. Never grants permission."
+        )]
+        request_plugin_hosts: bool,
     },
     #[schemars(
-        description = "Thaw a frozen track by stable ID in one undo step. Restore its original pattern placements and remove only the frozen media placement. Keep the WAV, media resource and current track settings. Requires no media access."
+        description = "Thaw a frozen track by stable ID in one undo step. Restore the original note and media placements and stored plug-in bypass switches. Keep the WAV, media resource and current track settings. Requires no media access."
     )]
     ThawTrack { revision: u64, track: String },
     #[schemars(
@@ -1602,6 +1607,38 @@ pub fn describe() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosted_freeze_catalog_requires_an_explicit_boolean_request() {
+        let manifest = describe();
+        let tool = manifest["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "freeze_track")
+            .unwrap();
+        let field = &tool["inputSchema"]["properties"]["request_plugin_hosts"];
+        assert_eq!(field["type"], "boolean");
+        assert_eq!(field["default"], false);
+        assert!(
+            field["description"]
+                .as_str()
+                .unwrap()
+                .contains("Direct GUI or CLI")
+        );
+        let mut request = json!({"op":"freeze_track","revision":1,"track":"keys"});
+        assert!(matches!(
+            serde_json::from_value::<Command>(request.clone()).unwrap(),
+            Command::FreezeTrack {
+                request_plugin_hosts: false,
+                ..
+            }
+        ));
+        for wrong in [json!(1), json!("true"), Value::Null] {
+            request["request_plugin_hosts"] = wrong;
+            assert!(serde_json::from_value::<Command>(request.clone()).is_err());
+        }
+    }
 
     #[test]
     fn export_catalog_exposes_defaults_and_format_limits() {
