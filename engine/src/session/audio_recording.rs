@@ -1,5 +1,7 @@
 //! One socket owns the armed input and one uncommitted take. The input frame
 //! clock reaches the requested beat after count-in and ignores output seeks.
+#[path = "audio_recording/cleanup.rs"]
+mod cleanup;
 #[cfg(test)]
 #[path = "audio_recording/package_tests.rs"]
 mod package_tests;
@@ -44,6 +46,7 @@ trait Writer {
     fn checkpoint(&mut self, _frames: u64, _ready: bool) -> io::Result<()> {
         Ok(())
     }
+    fn discard(self: Box<Self>) -> io::Result<()>;
     fn finish(self: Box<Self>, frames: u64) -> io::Result<Finished>;
 }
 
@@ -222,11 +225,15 @@ impl Session {
     }
 
     pub(super) fn abort_take(&mut self, reason: &str) {
-        if self.take.is_some() {
+        if let Some(take) = self.take.take() {
             self.unsubscribe_take();
-            self.take = None;
             self.state.devices.recording = None;
-            self.state.devices.recording_error = Some(reason.into());
+            self.state.devices.recording_error = Some(match take.writer.discard() {
+                Ok(()) => reason.into(),
+                Err(error) => {
+                    format!("{reason} Could not clean up the discarded recording. {error}")
+                }
+            });
         }
     }
 
@@ -243,7 +250,10 @@ impl Session {
         self.state.devices.recording = None;
         let frames = take.status.frames;
         let message = if frames == 0 {
-            format!("{reason} No complete frames to recover.")
+            match take.writer.discard() {
+                Ok(()) => format!("{reason} No complete frames to recover."),
+                Err(error) => format!("{reason} Could not clean up the empty recording. {error}"),
+            }
         } else {
             match take
                 .writer
@@ -353,6 +363,11 @@ impl Session {
             let take = self.take.take().unwrap();
             self.state.devices.recording = None;
             if action == Cancel {
+                if let Err(error) = take.writer.discard() {
+                    self.state.devices.recording_error = Some(format!(
+                        "Recording cancelled. Could not clean up the discarded recording. {error}"
+                    ));
+                }
                 return Ok(json!({"cancelled":true,"take_id":take_id}));
             }
             let result = self.save_take(take);
@@ -553,10 +568,7 @@ impl Session {
         })?;
         // A committed package stays successful even if the recovery file was
         // replaced or could not be removed. Never unlink a replacement.
-        let temp = take.temp;
-        if let Err(error) = access::check_published(temp.as_file(), temp.path())
-            .and_then(|()| std::fs::remove_file(temp.path()))
-        {
+        if let Err(error) = cleanup::remove(take.temp) {
             self.state.devices.recording_error = Some(format!(
                 "Recording saved. Could not clean up '{name}' next to the project package. {error}"
             ));
@@ -568,6 +580,7 @@ impl Session {
         let timing = take.timing();
         let s = take.status;
         if s.frames == 0 {
+            take.writer.discard().map_err(io_error)?;
             return Err(invalid(
                 "No frames inside the recording range. Take discarded.",
             ));

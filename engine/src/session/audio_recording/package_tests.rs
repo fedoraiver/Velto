@@ -36,6 +36,9 @@ impl Writer for Marker {
         self.1 = true;
         Ok(())
     }
+    fn discard(self: Box<Self>) -> io::Result<()> {
+        cleanup::remove(self.0)
+    }
     fn finish(self: Box<Self>, frames: u64) -> io::Result<Finished> {
         assert_eq!(frames, 480);
         assert!(self.1);

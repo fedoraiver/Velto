@@ -63,6 +63,9 @@ impl Writer for Fake {
         m.kept += keep;
         Ok(())
     }
+    fn discard(self: Box<Self>) -> io::Result<()> {
+        cleanup::remove(self.1)
+    }
     fn finish(self: Box<Self>, frames: u64) -> io::Result<Finished> {
         let m = self.0.borrow();
         assert_eq!(m.kept as u64, frames);
