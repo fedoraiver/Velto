@@ -169,7 +169,7 @@ struct Receiver {
 }
 
 #[derive(Default)]
-pub(in crate::audio) struct LevelMeters {
+pub(in super::super) struct LevelMeters {
     current: Option<Receiver>,
     retired: Vec<Receiver>,
     worker: Option<Worker>,
@@ -178,7 +178,7 @@ pub(in crate::audio) struct LevelMeters {
 impl Graph {
     /// Attach only to the device plan, after control-thread priming. Keep a
     /// single analysis worker across edits, independent of the strip count.
-    pub(in crate::audio) fn attach_levels(
+    pub(in super::super) fn attach_levels(
         &mut self,
         meters: &mut LevelMeters,
         project: &Project,
@@ -232,7 +232,7 @@ impl Graph {
         });
     }
 
-    pub(in crate::audio) fn start_levels(&mut self) {
+    pub(in super::super) fn start_levels(&mut self) {
         if let Some(capture) = &mut self.levels {
             // Begin only after priming, even when output starts mid-block.
             capture.collecting = true;
@@ -240,13 +240,13 @@ impl Graph {
         }
     }
 
-    pub(in crate::audio) fn publish_levels(&mut self, active: bool) {
+    pub(in super::super) fn publish_levels(&mut self, active: bool) {
         if let Some(capture) = &mut self.levels {
             capture.publish(active);
         }
     }
 
-    pub(in crate::audio) fn retire_levels(&self) {
+    pub(in super::super) fn retire_levels(&self) {
         if let Some(capture) = &self.levels {
             capture.lifetime.retired.store(true, Ordering::Release);
         }
@@ -290,13 +290,13 @@ impl Receiver {
 }
 
 impl LevelMeters {
-    pub(in crate::audio) fn collect_retired(&mut self, levels: &mut Levels) {
+    pub(in super::super) fn collect_retired(&mut self, levels: &mut Levels) {
         let running = self.worker.as_ref().is_some_and(Worker::running);
         self.retired
             .retain_mut(|reader| !reader.collect(levels, None, running));
     }
 
-    pub(in crate::audio) fn refresh(
+    pub(in super::super) fn refresh(
         &mut self,
         levels: &mut Levels,
         project: &Project,
