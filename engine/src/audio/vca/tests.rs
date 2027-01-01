@@ -150,10 +150,18 @@ fn vca_stems_keep_the_trim_and_freeze_isolates_the_unmixed_source() {
     let source = GRAPH
         .replace("  send x pre pre 0\n  send y post post 0\n", "")
         .replace("member src", "member src\n  member pre");
-    let original = format::parse(&source).unwrap();
+    let mut original = format::parse(&source).unwrap();
+    original.modulation = serde_json::from_value(serde_json::json!({
+        "nodes":[{"id":"osc","source":{"kind":"lfo","waveform":"square",
+            "rate_hz":1,"phase":0,"amplitude":1}}],
+        "connections":[{"id":"wire","source":"osc","target":"track:src:gain",
+            "depth":6,"inverted":false,"bypass":false}]
+    }))
+    .unwrap();
     for through_master in [false, true] {
         let mut stem = original.clone();
         crate::audio::wav::isolate(&mut stem, "src", through_master).unwrap();
+        assert_eq!(stem.modulation, original.modulation);
         let gain = Plan::compile(&stem, RATE).unwrap().for_track(2);
         assert_eq!(gain.scale(Some(0)), linear(-6.));
     }
@@ -169,6 +177,7 @@ fn vca_stems_keep_the_trim_and_freeze_isolates_the_unmixed_source() {
     let mut copy = original.clone();
     crate::media::isolate_selection(&mut copy, &selection, 0., original.beats(), 48_000).unwrap();
     assert!(copy.vcas.is_empty());
+    assert!(copy.modulation.nodes.is_empty() && copy.modulation.connections.is_empty());
     let flat = Plan::compile(&copy, RATE).unwrap().for_track(0);
     assert_eq!(flat.scale(Some(0)), 1.);
     assert_eq!(original.vcas[0].tracks, ["src", "pre"]);
@@ -189,5 +198,37 @@ fn vca_offset_follows_modulation_without_clamping_back_to_member_range() {
         let [pre, post, _] = peaks(&p, offline);
         assert!(pre > 0.);
         assert!((post / pre - linear(15.)).abs() < 0.0001);
+    }
+}
+
+#[test]
+fn vca_tempo_and_gain_ramps_can_agree_only_at_the_midpoint() {
+    // Choose a tempo ratio where the middle frame lies on the chord
+    // between unity and 0.25 even though both quarter points miss it.
+    let fraction = 0.625_f64.ln() / 0.25_f64.ln();
+    let end_bpm = 60. * (1. / fraction - 1.).powi(2);
+    let end_db = 20. * 0.25_f64.log10();
+    let source = SOURCE
+        .replace("tempo 120", "tempo 60")
+        .replace(
+            "member right",
+            &format!("member right\n  point gain a 0 0 linear\n  point gain b 8 {end_db} hold"),
+        )
+        .replace(
+            "finish",
+            &format!("tempo_point ramp 3:1 {end_bpm} linear\nfinish"),
+        );
+    let p = format::parse(&source).unwrap();
+    let plan = Plan::compile(&p, RATE).unwrap();
+    let gain = plan.for_track(0);
+    let end = p.frame_at(8., RATE) - 1;
+    for k in 1..4 {
+        let frame = end * k / 4;
+        let expected = linear(
+            p.vcas[0]
+                .automated_db(p.beat_at_frame(frame, RATE))
+                .unwrap(),
+        );
+        assert!((gain.scale(Some(frame)) / expected - 1.).abs() < 0.00006);
     }
 }

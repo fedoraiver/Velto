@@ -122,6 +122,8 @@ pub(super) struct Channel {
     active: bool,
     fader: Option<Arc<Fader>>,
     modulated: bool,
+    vca: super::vca::Gain,
+    fader_delay: Delay,
     latency: usize,
     source_delay: Delay,
     inserts: Vec<Insert>,
@@ -268,6 +270,8 @@ impl Channel {
             // A processor retained only for other parts has no main strip to meter.
             fader: (route.channels[track] || route.sources[track]).then(|| Arc::new(fader)),
             modulated: false,
+            vca: Default::default(),
+            fader_delay: Delay::new(timing.fader_delay),
             latency: timing.output_latency,
             source_delay: Delay::new(timing.source_delay),
             inserts,
@@ -390,11 +394,12 @@ impl Channel {
         let main = &self.buffer[..frames];
         if let Some(fader) = &self.fader {
             for (offset, (frame, input)) in self.post.iter_mut().zip(main.iter()).enumerate() {
-                let value = fader.at(clock.and_then(|c| c.at(offset, self.latency)));
-                let gain = transform(offset, value);
+                let at = clock.and_then(|c| c.at(offset, self.latency));
+                let gain = self.vca.apply(transform(offset, fader.at(at)), at);
                 if !self.active {
                     continue;
                 }
+                let input = self.fader_delay.push(*input);
                 for i in 0..2 {
                     // Long chains of boosted buses must remain finite, even
                     // before an opposing channel or hard pan reaches the master.
@@ -546,13 +551,17 @@ finish"#,
 /// workers. Convert slot indices back to project track indices for clients.
 pub(crate) fn channel_levels(routing: &Routing) -> Vec<Vec<usize>> {
     let (order, slots) = channel_slots(routing);
-    let mut levels = dependencies::Dependencies::from_targets(order.iter().map(|&track| {
-        routing.edges[track]
-            .iter()
-            .filter(|edge| edge.enabled)
-            .map(|edge| edge.target.map(|target| slots[target]))
-    }))
-    .levels;
+    let mut levels = if let Some(plan) = routing.modulation_plan() {
+        super::modulation::levels(plan, routing, &slots)
+    } else {
+        dependencies::Dependencies::from_targets(order.iter().map(|&track| {
+            routing.edges[track]
+                .iter()
+                .filter(|edge| edge.enabled)
+                .map(|edge| edge.target.map(|target| slots[target]))
+        }))
+        .levels
+    };
     for slot in levels.iter_mut().flatten() {
         *slot = order[*slot];
     }
@@ -574,6 +583,7 @@ impl Graph {
     ) -> Result<Self, String> {
         let (order, slots) = channel_slots(&routing);
         let modulation = Runtime::compile(p, &routing, &slots, rate, frame)?;
+        let vcas = super::vca::Plan::compile(p, rate)?;
         let mut compiler = Compiler::new(p, rate)?;
         let owners = parts::owners(p, &routing, &slots, |i| {
             hosted
@@ -632,6 +642,7 @@ impl Graph {
                 controls.midi,
             );
             channel.modulated = modulated;
+            channel.vca = vcas.for_track(index);
             if let Some(timeline) = media.get(index) {
                 Arc::get_mut(&mut channel.instrument).unwrap().media = timeline.clone();
             }

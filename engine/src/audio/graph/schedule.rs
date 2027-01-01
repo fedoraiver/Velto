@@ -178,6 +178,9 @@ impl Channel {
             active: false,
             fader: self.fader.clone(),
             modulated: self.modulated,
+            vca: self.vca.clone(),
+            // Only the owner advances the delayed post-fader path.
+            fader_delay: Default::default(),
             latency: self.latency,
             source_delay: Default::default(),
             inserts: vec![],

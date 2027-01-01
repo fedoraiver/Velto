@@ -159,14 +159,19 @@ fn split(
     b: Key,
 ) -> Result<(), String> {
     let width = b.frame - a.frame;
-    if width > 1 && a.scale != b.scale {
+    // A tempo ramp can cancel the dB curvature just at the midpoint.
+    if width > 1
+        && a.scale != b.scale
+        && (1..=3).any(|k| {
+            let offset = (width * k / 4).max(1);
+            let actual = sample(a.frame + offset).scale;
+            let predicted = a.scale + (b.scale - a.scale) * (offset as f32 / width as f32);
+            (predicted - actual).abs() > actual * 0.00005
+        })
+    {
         let mid = sample(a.frame + width / 2);
-        let t = (mid.frame - a.frame) as f32 / width as f32;
-        let predicted = a.scale + (b.scale - a.scale) * t;
-        if (predicted - mid.scale).abs() > mid.scale * 0.00005 {
-            split(keys, remaining, sample, a, mid)?;
-            return split(keys, remaining, sample, mid, b);
-        }
+        split(keys, remaining, sample, a, mid)?;
+        return split(keys, remaining, sample, mid, b);
     }
     push(keys, b, remaining)
 }

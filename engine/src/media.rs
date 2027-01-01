@@ -133,6 +133,8 @@ pub(crate) fn isolate_clips(
 
 /// Leave the original mix in the document so it is applied exactly once.
 fn neutralize_track(project: &mut Project) {
+    project.modulation = Default::default();
+    project.vcas.clear();
     let track = &mut project.tracks[0];
     track.output = None;
     track.sends.clear();

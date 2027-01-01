@@ -11,6 +11,7 @@ mod graph_tests;
 pub(crate) mod live;
 pub(crate) mod media;
 mod modulation;
+mod vca;
 pub(crate) mod wav;
 use graph::{BLOCK, Graph, Stereo};
 pub(crate) use graph::{annotate_track_load, channel_levels};

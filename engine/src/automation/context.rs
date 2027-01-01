@@ -569,3 +569,56 @@ pub(super) fn condition(ctx: &Value, when: &str) -> Outcome<()> {
     }
     Ok(())
 }
+
+#[test]
+fn modulation_channel_levels_report_the_scheduler_order_after_filtering() {
+    let mut p = crate::format::parse(
+        "velto 1\ntitle \"Levels\"\ntempo 100\nmeter 4/4\nbars 1\n\
+        track kick \"Kick\"\noutput detector\nend\ntrack detector \"Detector\"\nend\n\
+        track keys \"Keys\"\noutput mix\nend\ntrack mix \"Mix\"\nend\ntrack aaa \"Dry\"\nend\nfinish",
+    )
+    .unwrap();
+    let plain = graph(&p);
+    assert_eq!(
+        plain["channel_levels"],
+        json!([
+            ["channel:aaa", "channel:keys", "channel:kick"],
+            ["channel:detector", "channel:mix"]
+        ])
+    );
+    p.modulation = serde_json::from_str(
+        r#"{
+        "nodes":[{"id":"env","source":{"kind":"envelope","track":"detector",
+            "tap":"pre","attack_ms":0,"release_ms":100,"sensitivity":1}}],
+        "connections":[{"id":"follow","source":"env","target":"track:keys:gain",
+            "depth":3,"inverted":false,"bypass":false}]
+    }"#,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let reported = graph(&p);
+        assert_eq!(reported["order"], plain["order"]);
+        assert_eq!(
+            reported["channel_levels"],
+            json!([
+                ["channel:aaa", "channel:keys", "channel:kick"],
+                ["channel:detector"],
+                ["channel:mix"]
+            ])
+        );
+        for (id, expected) in [
+            ("mix", json!([["keys", "kick"], ["detector"], ["mix"]])),
+            ("aaa", json!([["aaa"], [], []])),
+        ] {
+            let mut route = p.routing().unwrap();
+            let target = p.tracks.iter().position(|t| t.id == id).unwrap();
+            route.isolate(&p.tracks, target, false);
+            let actual: Vec<Vec<_>> = crate::audio::channel_levels(&route)
+                .into_iter()
+                .map(|level| level.into_iter().map(|i| &p.tracks[i].id).collect())
+                .collect();
+            assert_eq!(json!(actual), expected);
+        }
+        p.tracks.reverse();
+    }
+}

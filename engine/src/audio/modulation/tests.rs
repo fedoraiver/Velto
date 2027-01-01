@@ -85,3 +85,57 @@ fn modulation_intermodulation_applies_depth_polarity_and_bypass_before_clamping(
     );
     assert_eq!(plan.readings[2], 0.01);
 }
+
+#[test]
+fn modulation_square_polarity_matches_parallel_strips_after_1440_frames() {
+    let p = crate::format::parse(r#"velto 1
+title "Aligned controls"
+tempo 120
+meter 4/4
+bars 1
+track fast "Fast"
+  gain -12
+  clip c 1:1 wave
+end
+track slow "Slow"
+  gain -12
+  insert delay 1440
+  clip c 1:1 wave
+end
+pattern wave 1
+  note 1:1 A4 1 48
+end
+modulation {"nodes":[{"id":"osc","source":{"kind":"lfo","waveform":"square","rate_hz":20,"phase":0,"amplitude":1}}],"connections":[{"id":"a","source":"osc","target":"track:fast:gain","depth":6,"inverted":false,"bypass":false},{"id":"b","source":"osc","target":"track:slow:gain","depth":6,"inverted":false,"bypass":false}]}
+finish"#).unwrap();
+    let rate = 48000.;
+    for offline in [false, true] {
+        let mut graph = crate::audio::graph::Graph::compile(
+            &p,
+            &crate::model::Status {
+                playing: true,
+                ..Default::default()
+            },
+            rate,
+            0,
+            0,
+            p.frame_at(p.beats(), rate),
+            p.routing().unwrap(),
+            vec![],
+            None,
+            offline,
+        )
+        .unwrap();
+        let mut start = 0;
+        for n in 0..120 {
+            let frames = [17, 128, 91][n % 3];
+            graph.render(Some(start), rate, &mut [[0.; 2]; BLOCK][..frames], None);
+            let readings = graph.modulation();
+            start += frames as u64;
+            if start > 1440 {
+                let expected = |at: u64| if at % 2400 < 1200 { -6. } else { -18. };
+                assert_eq!(readings[1], expected(start - 1));
+                assert_eq!(readings[2], expected(start - 1 - 1440));
+            }
+        }
+    }
+}

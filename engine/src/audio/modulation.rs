@@ -6,11 +6,41 @@ use super::{
     graph::{Channel, coefficients},
 };
 use crate::model::{
-    modulation::{Input, Source, Step, Tap, Target, Waveform},
+    modulation::{Input, Plan, Source, Step, Tap, Target, Waveform},
     parameters::Parameter,
 };
 
+// Delay a control by the difference between its source and destination
+// clocks. Allocate every ring on the control thread, including detector taps.
+#[derive(Default)]
+struct Delay {
+    samples: Box<[f32]>,
+    next: usize,
+}
+
+impl Delay {
+    fn new(frames: usize) -> Self {
+        Self {
+            samples: vec![0.; frames].into_boxed_slice(),
+            next: 0,
+        }
+    }
+
+    fn push(&mut self, input: f32) -> f32 {
+        if self.samples.is_empty() {
+            return input;
+        }
+        let value = std::mem::replace(&mut self.samples[self.next], input);
+        self.next += 1;
+        if self.next == self.samples.len() {
+            self.next = 0;
+        }
+        value
+    }
+}
+
 struct Cord {
+    delay: Delay,
     signal: usize,
     amount: f32,
     reading: usize,
@@ -20,9 +50,9 @@ struct Cord {
 struct Inlet(Vec<Cord>);
 
 impl Inlet {
-    fn sum(&self, base: f32, signals: &[[f32; BLOCK]], frame: usize) -> f32 {
-        self.0.iter().fold(base, |sum, cord| {
-            sum + signals[cord.signal][frame] * cord.amount
+    fn sum(&mut self, base: f32, signals: &[[f32; BLOCK]], frame: usize) -> f32 {
+        self.0.iter_mut().fold(base, |sum, cord| {
+            sum + cord.delay.push(signals[cord.signal][frame]) * cord.amount
         })
     }
 
@@ -42,6 +72,7 @@ enum Generator {
     },
     Envelope {
         channel: Option<usize>,
+        delay: Delay,
         post: bool,
         attack: f32,
         release: f32,
@@ -76,6 +107,7 @@ fn waveform_at(waveform: Waveform, phase: f64) -> f32 {
 
 struct GeneratorState {
     generator: Generator,
+    warmup: usize,
     inputs: [Inlet; 2],
 }
 
@@ -88,7 +120,7 @@ impl GeneratorState {
         seconds: f64,
         report: Option<&mut [f32]>,
     ) -> f32 {
-        let [a, b] = &self.inputs;
+        let [a, b] = &mut self.inputs;
         match &mut self.generator {
             Generator::Lfo {
                 waveform,
@@ -102,12 +134,19 @@ impl GeneratorState {
                     a.report(report, hz);
                     b.report(report, amp);
                 }
+                // Feed all input rings during preroll. Start the oscillator at
+                // the requested phase when the last input clock reaches it.
+                if self.warmup != 0 {
+                    self.warmup -= 1;
+                    return 0.;
+                }
                 let out = waveform_at(*waveform, *phase) * amp;
                 *phase = (*phase + f64::from(hz) * seconds).fract();
                 out
             }
             Generator::Envelope {
                 channel,
+                delay,
                 post,
                 attack,
                 release,
@@ -119,7 +158,7 @@ impl GeneratorState {
                     a.report(report, gain);
                 }
                 let peak = channel.map_or(0., |i| channels[i].detector(*post, frame));
-                let target = (peak * gain).min(1.);
+                let target = (delay.push(peak) * gain).min(1.);
                 let k = if target > *level { *attack } else { *release };
                 *level += (target - *level) * k;
                 if *level < 1e-20 {
@@ -148,6 +187,23 @@ pub(super) struct Runtime {
     seconds: f64,
 }
 
+pub(super) fn levels(plan: &Plan, routing: &Routing, slots: &[usize]) -> Vec<Vec<usize>> {
+    plan.levels
+        .iter()
+        .map(|level| {
+            let mut tracks: Vec<_> = level
+                .tracks
+                .iter()
+                .copied()
+                .filter(|&i| routing.required[i])
+                .map(|i| slots[i])
+                .collect();
+            tracks.sort_unstable();
+            tracks
+        })
+        .collect()
+}
+
 impl Runtime {
     pub fn compile(
         p: &Project,
@@ -157,22 +213,27 @@ impl Runtime {
         frame: u64,
     ) -> Result<Self, String> {
         let patch = &p.modulation;
-        if patch.nodes.is_empty() && patch.connections.is_empty() {
+        let Some(plan) = routing.modulation_plan() else {
             return Ok(Self::default());
-        }
-        let plan = patch.plan(p)?;
+        };
         // An excluded track has no channel. Its slot placeholder may be zero,
         // which must never make an unrelated first strip the detector source.
         let slot = |i: usize| routing.required[i].then(|| slots[i]);
         let count = patch.nodes.len();
         let mut runtime = Self {
             seconds: rate.recip(),
+            levels: levels(plan, routing, slots),
+            steps: plan
+                .levels
+                .iter()
+                .map(|level| level.steps.clone())
+                .collect(),
             signals: vec![[0.; BLOCK]; count],
             readings: vec![0.; count + plan.links.len()],
             faders: (0..p.tracks.len()).map(|_| None).collect(),
             ..Default::default()
         };
-        for node in &patch.nodes {
+        for (index, node) in patch.nodes.iter().enumerate() {
             let generator = match &node.source {
                 Source::Lfo {
                     waveform,
@@ -199,6 +260,7 @@ impl Runtime {
                         .ok_or("Unknown envelope detector track.")?;
                     Generator::Envelope {
                         channel: slot(i),
+                        delay: Delay::new(routing.detector_delay(index)),
                         post: *tap == Tap::Post,
                         attack: smoothing(*attack_ms, rate),
                         release: smoothing(*release_ms, rate),
@@ -209,10 +271,11 @@ impl Runtime {
             };
             runtime.states.push(GeneratorState {
                 generator,
+                warmup: routing.modulator_latency(index),
                 inputs: Default::default(),
             });
         }
-        for (index, (signal, target)) in plan.links.into_iter().enumerate() {
+        for (index, (signal, target)) in plan.links.iter().copied().enumerate() {
             let input = match target {
                 Target::Node(i, key) => {
                     &mut runtime.states[i].inputs[usize::from(key == Input::Amplitude)]
@@ -227,6 +290,7 @@ impl Runtime {
             };
             input.0.push(Cord {
                 signal,
+                delay: Delay::new(routing.modulation_delay(index)),
                 amount: patch.connections[index].amount(),
                 reading: count + index,
             });
@@ -241,12 +305,6 @@ impl Runtime {
                     .extend(cords().map(|cord| cord.reading - count));
                 fader.slot = None;
             }
-        }
-        for level in plan.levels {
-            let mut tracks: Vec<_> = level.tracks.into_iter().filter_map(slot).collect();
-            tracks.sort_unstable();
-            runtime.levels.push(tracks);
-            runtime.steps.push(level.steps);
         }
         Ok(runtime)
     }
@@ -291,7 +349,7 @@ impl Runtime {
                     let Some(Fader {
                         slot: Some(i),
                         inputs: [gain, pan],
-                    }) = &self.faders[track]
+                    }) = &mut self.faders[track]
                     else {
                         continue;
                     };
