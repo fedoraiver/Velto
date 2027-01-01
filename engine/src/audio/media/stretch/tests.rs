@@ -1,6 +1,8 @@
 //! Synthetic placements only. The paging regression uses an anonymous snapshot
 //! and the media page producer. No plug-in, device or export writer.
-use super::super::{Input, Loaded, Pool, Progress, Project, Samples, Stereo, process::Automation};
+use super::super::{
+    Input, Loaded, Pool, Progress, Project, Samples, Stereo, process::Automation, storage::FRAMES,
+};
 use crate::media::access::{PAGE_BYTES, Pages};
 use std::sync::Arc;
 
@@ -286,14 +288,24 @@ fn preview_replay_and_partial_exports_match_across_page_and_warp_boundaries() {
         "stretch_ratio 1.5 warp pivot:0.817:0.4 gain_db -6 fade_in_seconds 0.1",
         "curve_source rise 1\ncurve_point rise low 0 0 linear\ncurve_point rise high 0.5 1 hold\n\
          curve_instance bend rise 1 3 clip:t:cut:pitch_semitones depth -4 7\n\
-         curve_instance flip rise 1 3 clip:t:cut:reverse switch 0 1",
+         curve_instance flip rise 1 2 clip:t:cut:reverse switch 0 1",
     );
-    let resident = source(&p, |i| (i % 137) as f32 / 137.);
+    // End the reverse override before the last half second. Only the second
+    // decoded block has negative left samples, so a late seek must read it.
+    let resident = source(&p, |i| {
+        let value = (i % 137) as f32 / 137.;
+        if 2000 + i < FRAMES {
+            value
+        } else {
+            -0.5 - 0.5 * value
+        }
+    });
     let expected = mix(&p, &resident, 48000);
     assert_eq!(expected.len(), 72000);
     assert_eq!(expected[0], [0.; 2]);
     assert!(expected.iter().all(|[l, r]| *l == -*r && l.abs() < 0.502));
     assert!(expected.iter().any(|frame| frame[0] > 0.25));
+    assert!(expected[65535..].iter().all(|frame| frame[0] < -0.24));
 
     let mut pool = Pool::default();
     let paged = paged_source(&resident);
