@@ -8,6 +8,8 @@ Follow the [domain reading order](docs/domain.md) to find the relevant terms, de
 
 Write all Issue and PR titles, bodies, comments, reviews, and replies in English, including drafts. Write code comments and documentation comments in English, including in examples.
 
+Commit each independent feature on its working branch as soon as it is complete. The main thread must regularly merge verified features into `master` without waiting for unrelated work to finish.
+
 ## Postmortems
 
 When diagnosing a problem, you can search `docs/postmortem/` directly by symptom, error text or module. Check whether the evidence still applies to the current code.
