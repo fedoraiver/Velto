@@ -142,7 +142,7 @@ fn weighting(rate: u32) -> [Biquad; 2] {
 // Annex 2 interpolation in floating point. Use a Blackman-windowed sinc
 // low-pass per fractional phase. The integer phase is the original sample.
 // 8x at 44.1 kHz and 4x at 48/96 kHz keep the grid at or above 192 kHz.
-const TAPS: usize = 48;
+pub(crate) const TAPS: usize = 48;
 
 struct TruePeak {
     phases: [[f64; TAPS]; 7],

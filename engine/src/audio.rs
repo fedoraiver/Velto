@@ -9,6 +9,7 @@ mod graph;
 #[cfg(test)]
 mod graph_tests;
 pub(crate) mod live;
+pub(crate) mod loudness;
 pub(crate) mod media;
 pub(crate) mod wav;
 use graph::{BLOCK, Graph, Stereo};

@@ -176,7 +176,11 @@ impl Dialog {
                 target_lufs: self.target_enabled.then_some(self.target_lufs),
                 true_peak_dbtp: self.ceiling_enabled.then_some(self.true_peak_dbtp),
             };
-            settings.validate()?;
+            let rate = f64::from(self.rate);
+            let frames = p
+                .frame_at(self.end, rate)
+                .saturating_sub(p.frame_at(self.start, rate));
+            settings.validate_for_frames(frames.saturating_add(u64::from(self.tail_frames)))?;
             request["loudness"] = json!(settings);
         }
         Ok(request)
@@ -447,6 +451,16 @@ impl Dialog {
                                     job.end,
                                     job.sample_rate
                                 ));
+                                if let Some(settings) = job.loudness {
+                                    if let Some(target) = settings.target_lufs {
+                                        ui.label(format!(
+                                            "{}  {target} LUFS",
+                                            t("Target loudness")
+                                        ));
+                                    }
+                                    let ceiling = settings.true_peak_dbtp.unwrap_or(0.);
+                                    ui.label(format!("{}  {ceiling} dBTP", t("True peak ceiling")));
+                                }
                             });
                         });
                         if let Some(error) = &job.error {
@@ -688,6 +702,35 @@ mod tests {
         assert_eq!(
             cmd["outputs"][0]["path"],
             json!(Path::new(folder).join("mix.wav"))
+        );
+    }
+
+    #[test]
+    fn loudness_preview_counts_tail_frames_and_localizes_rejections() {
+        let mut doc = document();
+        let p = doc.project.as_mut().unwrap();
+        p.bars = 10_000;
+        let p = doc.project.as_ref().unwrap();
+        let mut dialog = Dialog::default();
+        dialog.sync_project(&doc, p, false);
+        dialog.target_enabled = true;
+        let limit = velto_protocol::loudness::MAX_LOUDNESS_FRAMES;
+        dialog.end = (limit - 1) as f64 * p.tempo / (60. * f64::from(dialog.rate));
+        dialog.tail_frames = 1;
+        let request = dialog.request(doc.revision, p).unwrap();
+        assert_eq!(request["loudness"], json!({"target_lufs":-23.0}));
+        assert_eq!(request["tail_frames"], 1);
+        dialog.tail_frames = 2;
+        let error = dialog.request(doc.revision, p).unwrap_err();
+        assert!(error.contains("including the tail"));
+        assert_ne!(tr(true, error), error);
+        dialog.target_enabled = false;
+        assert!(
+            dialog
+                .request(doc.revision, p)
+                .unwrap()
+                .get("loudness")
+                .is_none()
         );
     }
 

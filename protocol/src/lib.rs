@@ -8,6 +8,7 @@ pub mod history;
 pub mod key_map;
 pub mod keyboard;
 pub mod live;
+pub mod loudness;
 pub mod manager;
 pub mod media;
 pub mod midi_learn;
@@ -343,6 +344,8 @@ pub struct ExportJob {
     pub bit_depth: u8,
     pub first_frame: u64,
     pub tail_frames: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loudness: Option<loudness::ExportLoudness>,
     pub frames: u64,
     pub written: u64,
     pub path: String,

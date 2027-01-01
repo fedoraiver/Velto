@@ -347,7 +347,7 @@ pub enum Command {
     )]
     ExportWav { path: String },
     #[schemars(
-        description = "Queue aligned stereo outputs from one snapshot. Choose WAV (PCM 16/24 or float 32) or AIFF (PCM 16/24) per batch. Returns job IDs in request order. Read status.exports for progress and subscribe to export for completion. No undo or overwrite.",
+        description = "Queue aligned stereo outputs from one snapshot. Choose WAV (PCM 16/24 or float 32) or AIFF (PCM 16/24) per batch. Optional loudness and true peak settings apply independently to each file. Returns job IDs in request order. Read status.exports for progress and subscribe to export for completion. No undo or overwrite.",
         extend(
             "if" = {"required":["format"], "properties":{"format":{"const":ExportFormat::Aiff}}},
             "then" = {"properties":{"bit_depth":{"enum":ExportFormat::Aiff.bit_depths()}}}
@@ -1264,6 +1264,10 @@ pub struct ExportBatch {
         description = "Additional frames to drain after the exclusive end for every output, up to 30 seconds at the batch sample rate. Defaults to zero, including for infinite tails."
     )]
     pub tail_frames: u32,
+    #[schemars(
+        description = "Omit to bypass. Set target_lufs, true_peak_dbtp or both. The peak ceiling takes priority. Each output including its tail may use up to 1073741824 frames (8 GiB of temporary stereo floats)."
+    )]
+    pub loudness: Option<crate::model::loudness::ExportLoudness>,
     #[schemars(description = "One job per output, up to 128. Every path must be distinct.")]
     pub outputs: Vec<ExportOutput>,
     #[schemars(description = "Inclusive start in zero-based project beats, default 0.")]
@@ -1555,6 +1559,53 @@ pub fn describe() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loudness_catalog_and_requests_keep_settings_on_the_batch_only() {
+        let manifest = describe();
+        let tool = manifest["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "queue_exports")
+            .unwrap();
+        let schema = &tool["inputSchema"];
+        let loudness = &schema["properties"]["loudness"];
+        assert!(
+            !schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("loudness"))
+        );
+        assert_eq!(loudness["additionalProperties"], false);
+        assert_eq!(loudness["anyOf"].as_array().unwrap().len(), 2);
+        for (key, min) in [("target_lufs", -70.), ("true_peak_dbtp", -20.)] {
+            let field = &loudness["properties"][key];
+            assert_eq!(field["minimum"].as_f64(), Some(min));
+            assert_eq!(field["maximum"].as_f64(), Some(0.));
+        }
+        let mut request = json!({"op":"queue_exports","revision":7,"outputs":[{"path":"mix.wav"}]});
+        let parse = |value| match serde_json::from_value::<Command>(value).unwrap() {
+            Command::QueueExports(batch) => batch.loudness,
+            _ => unreachable!(),
+        };
+        assert_eq!(parse(request.clone()), None);
+        let settings = json!({"target_lufs":-14.5, "true_peak_dbtp":-1.0});
+        request["loudness"] = settings.clone();
+        assert_eq!(json!(parse(request.clone())), settings);
+        request["outputs"][0]["loudness"] = settings.clone();
+        assert!(serde_json::from_value::<Command>(request).is_err());
+        for mut other in [
+            json!({"op":"export_wav","path":"mix.wav"}),
+            json!({"op":"freeze_track","revision":7,"track":"keys"}),
+            json!({"op":"consolidate","revision":7,"clips":["c"],"start":0,"end":1,"path":"c.wav"}),
+            json!({"op":"retry_export","job":1}),
+        ] {
+            assert!(serde_json::from_value::<Command>(other.clone()).is_ok());
+            other["loudness"] = settings.clone();
+            assert!(serde_json::from_value::<Command>(other).is_err());
+        }
+    }
 
     #[test]
     fn export_catalog_exposes_defaults_and_format_limits() {
