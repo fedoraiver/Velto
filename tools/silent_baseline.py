@@ -24,6 +24,7 @@ Exit codes are 0 for success, 1 for regressions or lost coverage, 2 for errors.
 """
 
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -119,6 +120,15 @@ def read_round(paths, conditions, seen):
             source = benchmark_source(data)
             methods[source] = data["method"]
             cases = data["cases"]
+            # Reformatting or copying a runner report must not add a round.
+            # Log-only fixtures have no capture timestamp and can be deterministic.
+            utc = label(data["run"]["utc"], "capture time")
+            timings = {name: case["batch_ns"] for name, case in cases.items()}
+            payload = json.dumps(timings, sort_keys=True).encode()
+            capture = (source, utc, hashlib.sha256(payload).digest())
+            if capture in seen:
+                raise ValueError(f"Reused benchmark capture {path}")
+            seen.add(capture)
         elif path.suffix.lower() in (".log", ".txt"):
             source, cases = read_log(path.read_text("utf-8-sig"))
         else:

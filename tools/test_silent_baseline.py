@@ -35,20 +35,29 @@ def log(source, lines):
 
 def mixer(click="1.125"):
     return log("mixer", [
-        f"{item} click_to_first_layout_ms={click} press_to_frame_ms=8.375" for item in LAYOUTS
+        f"{item} click_to_first_layout_ms={click} press_to_frame_ms=8.375 next_frame_ms=0.333"
+        for item in LAYOUTS
     ])
 
 
 def clock():
-    times = "Times { start: None, open: Some(8ms), measured: 216ms, full_host_reads: 1, probes: 1 }"
+    def times(start, opened, measured, probes):
+        return (f"Times {{ start: {start}, open: Some({opened}ms), measured: {measured}ms, "
+                f"full_host_reads: {1 if start == 'None' else 2}, probes: {probes} }}")
+
     return log("editor_launch/virtual_clock", [
-        f"simulated {path} queue to measured view fixed={times} adaptive={times.replace('216ms', '48ms')}"
-        for path in ("Reopen", "Add", "Cold")
+        f"simulated {path} queue to measured view fixed={fixed} adaptive={adaptive}"
+        for path, fixed, adaptive in [
+            ("Reopen", times("None", 8, 224, 1), times("None", 8, 64, 2)),
+            ("Add", times("Some(8ms)", 224, 440, 1), times("Some(8ms)", 88, 144, 4)),
+            ("Cold", times("Some(232ms)", 448, 664, 1), times("Some(96ms)", 176, 232, 4)),
+        ]
     ])
 
 
-def legacy(gui=False):
+def legacy(capture, gui=False):
     data = deepcopy(CONTEXT)
+    data["run"]["utc"] = f"2026-01-01T00:00:{capture:02d}+00:00"
     del data["fixture"]
     method = {"version": 1, "driver_sha256": "a" * 64, "samples": 20, "warmups": 1,
               "unit": "ns/op"}
@@ -75,8 +84,12 @@ class SilentMeasurementTests(unittest.TestCase):
 
     def test_capture_requires_a_complete_passing_exact_workload(self):
         good = mixer()
-        self.assertEqual(len(read_log(good)[1]), 12)
+        cases = read_log(good)[1]
+        self.assertEqual(len(cases), 18)
+        self.assertEqual(cases["five-direct/next_frame"]["batch_ns"], [333000])
         for bad in (good.replace("... ok", "... ignored"), good.replace("result: ok", "result: FAILED"),
+                    good.replace(" next_frame_ms=0.333", "", 1), good.split("25 filtered")[0],
+                    good.replace("    panels::", "    wrong::"), good.replace("running 1", "running 2"),
                     good.replace("1 passed", "0 passed"), good.replace("layout_ms", "layout_us"),
                     good.replace("tracks=5 ", "tracks=7 "), good.replace("1.125", "9.000"),
                     good.replace("panels::", "unrelated::"), good + "\n" + good,
@@ -84,6 +97,14 @@ class SilentMeasurementTests(unittest.TestCase):
                     "\n".join(line for line in good.splitlines() if "mixed-folds" not in line)):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 read_log(bad)
+
+    def test_virtual_clock_rejects_inconsistent_stages_and_counters(self):
+        good = clock()
+        for old, bad in [("Some(176ms)", "Some(oops)"), ("Some(96ms)", "None"),
+                         ("232ms", "200ms"), ("232ms", "665ms"),
+                         ("full_host_reads: 2", "full_host_reads: 1")]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                read_log(good.replace(old, bad))
 
     def test_editor_stages_remain_separate_from_virtual_and_preaggregated_values(self):
         headless = log("editor_launch/headless", [
@@ -137,12 +158,12 @@ class SilentBaselineTests(unittest.TestCase):
         self.assertEqual((row["median_ns"], row["p95_ns"]), (1625000, 2125000))
         self.assertTrue(row["p95_is_max_rank"])
         virtual = report["cases"]["editor_launch/virtual_clock/Cold/adaptive"]
-        self.assertEqual((virtual["kind"], virtual["median_ns"]), ("proxy", 48000000))
+        self.assertEqual((virtual["kind"], virtual["median_ns"]), ("proxy", 232000000))
         self.assertIn("editor_launch/native_click_to_interactive", report["missing"])
         self.assertIn("editor_launch/fixture_worker", report["missing"])
 
     def test_existing_runners_share_the_machine_but_keep_their_units_and_raw_batches(self):
-        rounds = [[self.save(f"engine{i}.json", legacy()), self.save(f"gui{i}.json", legacy(True))]
+        rounds = [[self.save(f"engine{i}.json", legacy(i)), self.save(f"gui{i}.json", legacy(i, True))]
                   for i in range(2)]
         report = baseline.collect(rounds)
         engine, gui = report["cases"]["engine/case"], report["cases"]["gui/case"]
@@ -154,11 +175,20 @@ class SilentBaselineTests(unittest.TestCase):
         for section, key, value in [("method", "unit", "ms/op"), ("method", "warmups", 7),
                                     ("method", "driver_sha256", "b" * 64), ("run", "commit", "abcdef0"),
                                     ("environment", "cpu", "other CPU")]:
-            bad = legacy()
+            bad = legacy(1)
             bad[section][key] = value
             self.save("engine1.json", bad)
             with self.subTest(key=key), self.assertRaises(ValueError):
                 baseline.collect(rounds)
+
+    def test_copied_json_is_not_an_independent_capture(self):
+        for gui in (False, True):
+            original = legacy(0, gui)
+            a = self.save("original.json", original)
+            original["cases"]["case"]["median_ns"] = 123
+            b = self.save("copy.json", json.dumps(original, indent=2, sort_keys=True))
+            with self.subTest(gui=gui), self.assertRaisesRegex(ValueError, "Reused benchmark"):
+                baseline.collect([[a], [b]], "lab1 idle")
 
     def test_missing_reused_and_mismatched_inputs_cannot_be_pooled(self):
         a, b = self.rounds()
@@ -170,7 +200,7 @@ class SilentBaselineTests(unittest.TestCase):
                 baseline.collect(bad)
 
     def test_compare_recomputes_stats_and_flags_tail_only_regression(self):
-        old = baseline.collect([[self.save(f"{i}.json", legacy())] for i in range(2)], "quiet")
+        old = baseline.collect([[self.save(f"{i}.json", legacy(i))] for i in range(2)], "quiet")
         new = deepcopy(old)
         key = "engine/case"
         old["cases"][key]["p95_ns"] = 0
@@ -212,7 +242,7 @@ class SilentBaselineTests(unittest.TestCase):
             self.assertEqual(baseline.main([
                 "--round", *map(str, a[:-1]), "--round", *map(str, b[:-1]),
                 "--baseline", str(previous), "--output", str(output)]), 1)
-        self.assertEqual(len(baseline.load(output)["comparison"]["missing"]), 12)
+        self.assertEqual(len(baseline.load(output)["comparison"]["missing"]), 18)
         popen.assert_not_called()
 
 

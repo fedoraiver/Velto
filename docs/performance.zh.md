@@ -2,7 +2,7 @@
 
 [English](performance.md) | 中文
 
-桌面端的测量方法见[无窗口界面验收与帧耗时](gui-benchmark.zh.md)。该脚本独立运行，只需 UI 测试程序。
+桌面端的测量方法见[无窗口界面验收与帧耗时](gui-benchmark.zh.md)。该脚本独立运行，使用 Cargo 的离线模式构建 UI 测试程序。
 
 ## 记录和对比两次运行
 
@@ -28,7 +28,7 @@ python -m unittest discover -s tools -p test_benchmark.py
 | `query/0`、`query/960` | 返回首尾各一页，每页 64 个音符，只取 `id` 和 `velocity` 字段。两次请求都要统计全部匹配的音符以返回 `total`。 |
 | `condition/simple`、`condition/compound` | 求值单个焦点标志，或对包含布尔值、字符串和数值检查的复合快捷键条件求值。每批计时包含 2,048 次求值，以降低计时器开销。 |
 
-Rust 使用 `Instant` 测量耗时。命令从请求解码完成后开始计时，到 `Session::dispatch` 序列化完响应时结束。编译、启动、生成测试数据、初始化会话、准备请求和检查响应均在计时区间外。检查失败会终止运行。
+Rust 使用 `Instant` 测量耗时。命令从请求解码完成后开始计时，到 `Session::dispatch_socket` 序列化完响应时结束。编译、启动、生成测试数据、初始化会话、准备请求和检查响应均在计时区间外。检查失败会终止运行。
 
 ## 阅读报告
 
@@ -43,3 +43,19 @@ JSON 记录 Git 提交和工作区状态、操作系统、CPU、Rust 版本、�
 [示例报告](performance-sample.json)包含全部 11 个用例第二次运行的原始样本，以及第一次运行的中位数和 p95。两次均使用 `3f8fb74` 的引擎和协议代码，运行环境为 Windows x64、Intel Core i5-13400 和 Rust 1.100.1。采样时基准文件尚未提交，因此 `dirty` 为真。
 
 测量期间还有其他构建任务在运行。同一份代码解析 1,024 行音符的中位耗时从 18.10 毫秒降到 6.50 毫秒，查询第一页的中位耗时却从 13.16 毫秒升到 15.66 毫秒。这些差异反映了两次运行间的波动。要判断代码改动的影响，请在机器空闲时重新采集基线。
+
+## 离线对比多轮结果
+
+[无声基线工具](../tools/silent_baseline.py)只读取已保存的结果，不启动 Velto，也不运行测试。每个 `--round` 代表同一构建、相同工作负载和机器条件下的一次独立采集。每份报告至少需要两轮。以下示例为每个构建各用两份混音台日志，每轮一份。报告须写到新路径。
+
+```powershell
+python .\tools\silent_baseline.py --help
+python .\tools\silent_baseline.py --round before.json a.log --round before.json b.log --output base.json
+python .\tools\silent_baseline.py --round after.json c.log --round after.json d.log --baseline base.json --regression-pct 10 --output report.json
+```
+
+- 如使用日志，在 `--help` 中查看完整测试名和环境说明 JSON 示例。用 `--exact --include-ignored --format pretty --color never --show-output` 逐项采集，每项测试的标准输出单独保存为 UTF-8 编码的 `.log` 或 `.txt`。采集全部 6 项测试需要 Windows x64。每轮附一份环境说明文件。示例中的 `before.json` 和 `after.json` 分别描述对应的构建。请如实记录环境、提交、工作树状态、机器负载和测试配置。
+- 每轮还可附上[引擎](../tools/benchmark.py)和[图形界面](../tools/gui_benchmark.py)生成的计时 JSON，各一份。运行 `gui_benchmark.py` 时请用 `--conditions` 记录实际负载。若报告中保留了默认值 `unspecified`，请注明负载后重新采集。用 `silent_baseline.py --conditions` 为引擎报告补充缺失的负载说明。补充的说明须与输入中已有的说明一致。引擎保留 ns/op，图形界面保留 ns/frame。只使用计时 JSON 时无需另附环境说明文件。
+- 对比的两组报告要轮数相同、条件相符。每个共同用例的方法、单位、批量和工作负载都要一致。工具合并样本后重新计算中位数和 p95。若某阶段输出的已是汇总值，每轮只计入一次该汇总值。少于 20 个样本时，`*` 表示 p95 取到了最大值。
+
+`measured` 表示各测试场景内的实测耗时，首次布局与下一帧分开计时。`proxy` 表示编辑器的模拟时钟结果。原生界面从点击到可交互的耗时和画面上屏时间均未测量。退出码 1 表示缺少原有用例，或任一统计值的增幅严格超过阈值（默认 0%）。判断是否由代码改动引起前，请先在稳定负载下复测。退出码 2 表示输入或输出错误。

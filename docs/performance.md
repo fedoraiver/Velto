@@ -2,7 +2,7 @@
 
 English | [中文](performance.zh.md)
 
-For the desktop, see [Headless studio checks and frame timings](gui-benchmark.md). Its separate runner needs only the UI test binary.
+For the desktop, see [Headless studio checks and frame timings](gui-benchmark.md). Its separate runner builds the UI test binary with Cargo in offline mode.
 
 ## Record and compare runs
 
@@ -28,7 +28,7 @@ The example generates a deterministic one-track, one-clip project with explicit 
 | `query/0`, `query/960` | Return the first or last 64 notes, projecting `id` and `velocity`. Both requests count every matching note for `total`. |
 | `condition/simple`, `condition/compound` | Evaluate a single focus flag or a compound shortcut rule with Boolean, string and numeric checks. Each timed batch contains 2,048 evaluations to reduce timer overhead. |
 
-Rust measures elapsed time with `Instant`. For commands the timer starts with a decoded request and ends after `Session::dispatch` serializes the response. Compilation, startup, fixture generation, session setup, request preparation and response checks are outside the timer. Failed checks stop the run.
+Rust measures elapsed time with `Instant`. For commands the timer starts with a decoded request and ends after `Session::dispatch_socket` serializes the response. Compilation, startup, fixture generation, session setup, request preparation and response checks are outside the timer. Failed checks stop the run.
 
 ## Read the report
 
@@ -43,3 +43,19 @@ Compare repeated runs under similar load. Background builds, file watchers, file
 The [sample report](performance-sample.json) contains the second run's raw samples and the first run's median and p95 for all 11 cases. Both runs used the engine and protocol from `3f8fb74` on Windows x64 with an Intel Core i5-13400 and Rust 1.100.1. The benchmark files were still uncommitted, so `dirty` is true.
 
 Other builds were running. With the same code, the median for parsing 1,024 rows fell from 18.10 to 6.50 ms while the first page query rose from 13.16 to 15.66 ms. These changes show how much timing varied between runs. Record a fresh baseline on a quiet machine before drawing conclusions about a code change.
+
+## Compare several rounds offline
+
+[Silent baseline](../tools/silent_baseline.py) reads saved results without starting Velto or running tests. Each `--round` represents an independent capture of the same build, workloads and machine conditions. Use at least two rounds per report. For example, use two Mixer logs per build, one per round. Save each report to a new path.
+
+```powershell
+python .\tools\silent_baseline.py --help
+python .\tools\silent_baseline.py --round before.json a.log --round before.json b.log --output base.json
+python .\tools\silent_baseline.py --round after.json c.log --round after.json d.log --baseline base.json --regression-pct 10 --output report.json
+```
+
+- For logs, use the exact test names and context JSON example in `--help`. Capture each test's standard output in its own UTF-8 `.log` or `.txt` file with `--exact --include-ignored --format pretty --color never --show-output`. Capturing all six tests requires Windows x64. Supply one context file per round. Here `before.json` and `after.json` describe the corresponding builds. Record the actual environment, commit, working tree state, load and fixture settings.
+- Each round can also include one timing JSON from each of [the engine](../tools/benchmark.py) and [the GUI](../tools/gui_benchmark.py). Pass actual load notes via `--conditions` when running `gui_benchmark.py`. If the report contains the default `unspecified`, record a new run with load notes. Use `silent_baseline.py --conditions` to supply missing load notes for engine reports. These notes must match any already in the inputs. The engine retains ns/op and the GUI ns/frame. JSON-only rounds need no separate context.
+- Compare equal round counts under matching conditions. Keep the method, unit, batch size and workload identical for each common case. The tool recomputes the median and p95 from pooled samples. For a stage that already reports a summary, each round contributes that summary once. With fewer than 20 samples, `*` marks a p95 at the maximum rank.
+
+`measured` covers elapsed time inside each fixture, including the first layout and the following frame separately. `proxy` marks simulated editor timing. Native click-to-interaction and screen presentation remain unmeasured. Exit 1 flags a lost case or a rise in either statistic strictly above the threshold (default 0%). Check repeatability under stable load before attributing a change to code. Exit 2 signals an input or output error.
