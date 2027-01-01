@@ -1,18 +1,12 @@
-//! CLAP 1.x Windows x64 entry and factory ABI (free-audio/clap, include/clap).
+//! CLAP 1.x native entry and factory ABI (free-audio/clap, include/clap).
 //! Only the scanner and the approved hosting child can open a module.
+use super::library::Library;
 use super::{MAX_CLASSES, PluginClass, PluginFormat, Scan, valid};
 use std::{
     ffi::{CString, c_char, c_void},
-    os::windows::ffi::OsStrExt,
     path::Path,
-    ptr::null_mut,
 };
 use velto_protocol::plugins::{PluginRole, ScanStage};
-use windows_sys::Win32::{
-    Foundation::{FreeLibrary, HMODULE},
-    System::LibraryLoader::*,
-};
-
 #[repr(C)]
 struct Entry {
     version: [u32; 3],
@@ -48,7 +42,7 @@ const _: () = assert!(
 );
 
 pub(super) struct Module {
-    dll: HMODULE,
+    _library: Library,
     deinit: Option<unsafe extern "C" fn()>,
     factory: *const Factory,
 }
@@ -60,7 +54,6 @@ impl Drop for Module {
             if let Some(deinit) = self.deinit {
                 deinit();
             }
-            FreeLibrary(self.dll);
         }
     }
 }
@@ -110,35 +103,27 @@ unsafe fn descriptor_role(features: *const *const c_char) -> PluginRole {
 
 impl Module {
     #[cfg(not(test))]
-    pub(super) fn open(file: &Path) -> Result<Self, String> {
-        Self::open_with_progress(file, |_| {})
+    pub(super) fn open(file: &Path, binary: &Path) -> Result<Self, String> {
+        Self::open_with_progress(file, binary, |_| {})
     }
 
-    pub(super) fn open_with_progress(file: &Path, stage: fn(ScanStage)) -> Result<Self, String> {
+    pub(super) fn open_with_progress(
+        file: &Path,
+        binary: &Path,
+        stage: fn(ScanStage),
+    ) -> Result<Self, String> {
         let path =
             CString::new(file.to_str().ok_or("Invalid CLAP path")?).map_err(|e| e.to_string())?;
-        let wide: Vec<_> = file.as_os_str().encode_wide().chain([0]).collect();
-        // SAFETY: use the locked absolute file in this isolated process. clap_entry
-        // is an exported data symbol. Its pointers live until FreeLibrary.
+        let library = Library::open(binary)?;
+        // SAFETY: clap_entry is a data symbol. The initialized module
+        // owns its library through deinit, including on factory errors.
         unsafe {
-            let dll = LoadLibraryExW(
-                wide.as_ptr(),
-                null_mut(),
-                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
-            );
-            if dll.is_null() {
-                return Err(format!(
-                    "Cannot load CLAP module: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
+            let symbol = library.get(c"clap_entry").ok_or("Missing clap_entry")?;
             let mut module = Self {
-                dll,
+                _library: library,
                 deinit: None,
                 factory: std::ptr::null(),
             };
-            let symbol =
-                GetProcAddress(dll, c"clap_entry".as_ptr().cast()).ok_or("Missing clap_entry")?;
             let entry = &*(symbol as *const Entry);
             if entry.version[0] != 1 {
                 return Err("Expected CLAP 1.x entry".into());

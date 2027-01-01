@@ -611,6 +611,26 @@ fn uniform_fit_covers_negative_positions_and_leaves_room_to_zoom_out_in_tiny_vie
 }
 
 #[test]
+fn macos_editor_mixer_pinch_keeps_the_node_and_switch_target() {
+    let mut h = Harness::new(vec2(840., 560.));
+    h.theme.interface_animations = false;
+    let anchor = h.label("Bus");
+    let saved = h.board();
+    let before = h.canvas().camera.zoom;
+    let (_, request) = h.frame(vec![Event::PointerMoved(anchor), Event::Zoom(1.1)]);
+    assert_eq!(request, None);
+    assert!(h.canvas().camera.zoom > before);
+    assert!(h.label("Bus").distance(anchor) < 1.5);
+    assert_eq!(h.board(), saved);
+    assert_eq!(
+        h.click(h.label("M")),
+        Some(json!({
+            "op":"set_parameter","revision":3,"address":"track:other:mute","value":true
+        }))
+    );
+}
+
+#[test]
 fn uniform_mixer_wheel_preserves_the_anchor_and_view_across_parent_changes() {
     let mut h = Harness::new(vec2(840., 560.));
     h.theme.interface_animations = false;

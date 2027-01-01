@@ -1,9 +1,11 @@
 //! UI-thread deadlines and capture-thread resource policy. No native calls.
 use super::FrameWatch;
+#[cfg(test)]
+use super::transport::HANDOFF;
 use std::time::{Duration, Instant};
+#[cfg(test)]
 use velto_protocol::editor_surface::EditorStream;
 
-const HANDOFF: Duration = Duration::from_secs(4);
 const STALL: Duration = Duration::from_secs(3);
 
 /// DWMWA_CLOAKED on a never-shown HWND cannot establish whether the first
@@ -46,61 +48,7 @@ pub fn reveal_window(
     false
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Binding {
-    Start,
-    Use,
-    Wait,
-    Restore,
-}
-
-/// The desktop can retire a mapping before its placement reaches the worker.
-/// Never retry a spent nonce every pump or extend the deadline on another miss.
-#[derive(Default)]
-pub struct Handoff {
-    since: Option<Instant>,
-    missing: Option<EditorStream>,
-}
-
-impl Handoff {
-    pub fn select(
-        &mut self,
-        now: Instant,
-        key: EditorStream,
-        size_matches: bool,
-        current: Option<(EditorStream, bool)>,
-    ) -> Binding {
-        if current == Some((key, true)) {
-            self.missing(key);
-        }
-        // A replacement already connected within the deadline gets its own
-        // first-frame check, even if this UI pump was delayed.
-        if size_matches && current == Some((key, false)) {
-            return Binding::Use;
-        }
-        if self.since.is_some_and(|t| now.duration_since(t) >= HANDOFF) {
-            return Binding::Restore;
-        }
-        self.since.get_or_insert(now);
-        if !size_matches || self.missing == Some(key) {
-            Binding::Wait
-        } else {
-            Binding::Start
-        }
-    }
-
-    pub fn missing(&mut self, key: EditorStream) {
-        self.missing = Some(key);
-    }
-
-    pub fn hide(&mut self) {
-        self.since = None;
-    }
-
-    pub fn ready(&mut self) {
-        *self = Self::default();
-    }
-}
+pub use super::transport::{Binding, Handoff};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Health {

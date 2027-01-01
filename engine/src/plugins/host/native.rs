@@ -5,14 +5,13 @@ use super::{
     shared::{Block, Bus, Packet},
 };
 use crate::plugin_state::Snapshot;
+use crate::plugins::library::{Library, symbol};
 use bridge::status::{self, Query, Runtime, Source, Status};
 use std::{
     ffi::{CString, c_char, c_void},
-    os::windows::ffi::OsStrExt,
     path::Path,
     ptr::null_mut,
 };
-use windows_sys::Win32::System::LibraryLoader::*;
 
 mod ara;
 
@@ -106,7 +105,7 @@ type Stage =
 
 type ReadRange = unsafe extern "C" fn(Handle, *const u16, f64, f64, *mut f64) -> i32;
 type EditorScale = unsafe extern "C" fn(Handle, u32, f32) -> i32;
-type EditorWindow = unsafe extern "C" fn(Handle, u32, u32) -> windows_sys::Win32::Foundation::HWND;
+type EditorWindow = unsafe extern "C" fn(Handle, u32, u32) -> Handle;
 pub(super) struct Bridge(
     &'static Api,
     Option<(Version, Stage)>,
@@ -118,36 +117,22 @@ pub(super) struct Bridge(
 
 impl Bridge {
     pub(super) fn load() -> Result<Self, String> {
-        let path: Vec<_> = bridge::path()
-            .map_err(bridge::Problem::message)?
-            .as_os_str()
-            .encode_wide()
-            .chain([0])
-            .collect();
+        let path = bridge::path().map_err(bridge::Problem::message)?;
+        bridge::check(&path).map_err(bridge::Problem::message)?;
+        let dll = Library::open(&path)?.retain_for_worker();
         // SAFETY: resolve only the packaged, trusted bridge in this worker.
         // Its module stays mapped until this single-purpose process exits.
         unsafe {
-            let dll = LoadLibraryExW(
-                path.as_ptr(),
-                null_mut(),
-                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
-            );
-            if dll.is_null() {
-                return Err(format!(
-                    "Cannot load velto_vst3.dll or its dependencies (Windows error {}).",
-                    std::io::Error::last_os_error()
-                        .raw_os_error()
-                        .unwrap_or_default()
-                ));
-            }
             let incompatible = bridge::Problem::Incompatible.message();
-            let _marker = GetProcAddress(dll, bridge::MARKER.as_ptr()).ok_or(incompatible)?;
-            let symbol = GetProcAddress(dll, bridge::API.as_ptr()).ok_or(incompatible)?;
-            let window = GetProcAddress(dll, bridge::EDITOR_WINDOW.as_ptr()).ok_or(incompatible)?;
-            let window = std::mem::transmute::<_, EditorWindow>(window);
-            let scale = GetProcAddress(dll, bridge::EDITOR_SCALE.as_ptr()).ok_or(incompatible)?;
-            let scale = std::mem::transmute::<_, EditorScale>(scale);
-            let get: unsafe extern "C" fn() -> *const Api = std::mem::transmute(symbol);
+            let required = |name: &[u8]| {
+                let name = std::ffi::CStr::from_bytes_with_nul(name).map_err(|_| incompatible)?;
+                symbol(dll, name).ok_or(incompatible)
+            };
+            required(bridge::MARKER)?;
+            let window = std::mem::transmute::<_, EditorWindow>(required(bridge::EDITOR_WINDOW)?);
+            let scale = std::mem::transmute::<_, EditorScale>(required(bridge::EDITOR_SCALE)?);
+            let get: unsafe extern "C" fn() -> *const Api =
+                std::mem::transmute(required(bridge::API)?);
             let ptr = get();
             if ptr.is_null()
                 || (*ptr).version != bridge::ABI
@@ -156,25 +141,30 @@ impl Bridge {
                 || (*ptr).status_size as usize != size_of::<Status>()
             {
                 return Err(format!(
-                    "Incompatible VST3 bridge. Expected ABI {} and a {}-byte block. Install the matching velto_vst3.dll.",
+                    "Incompatible VST3 bridge. Expected ABI {} and a {}-byte block. Install the matching {}.",
                     bridge::ABI,
-                    size_of::<Block>()
+                    size_of::<Block>(),
+                    bridge::FILE_NAME
                 ));
             }
-            let mapping = GetProcAddress(dll, c"velto_vst3_version_v1".as_ptr().cast())
-                .zip(GetProcAddress(dll, c"velto_vst3_stage_v1".as_ptr().cast()))
+            let mapping = symbol(dll, c"velto_vst3_version_v1")
+                .zip(symbol(dll, c"velto_vst3_stage_v1"))
                 .map(|(v, s)| {
                     (
                         std::mem::transmute::<_, Version>(v),
                         std::mem::transmute::<_, Stage>(s),
                     )
                 });
-            let range = GetProcAddress(dll, c"velto_vst3_read_range_v1".as_ptr().cast())
+            #[cfg(target_os = "macos")]
+            let range = None;
+            #[cfg(windows)]
+            let range = symbol(dll, c"velto_vst3_read_range_v1")
                 .map(|f| std::mem::transmute::<_, ReadRange>(f));
             let ara = ara::Exports::resolve(dll);
             Ok(Self(&*ptr, mapping, range, window, scale, ara))
         }
     }
+    #[cfg(windows)]
     pub(super) fn pump(&self) {
         // SAFETY: called only from the worker's main thread.
         unsafe { (self.0.pump)() }
@@ -341,16 +331,14 @@ pub(super) struct Instance {
     scale: EditorScale,
 }
 impl Instance {
-    pub(super) fn editor_window(
-        &self,
-        width: u32,
-        height: u32,
-    ) -> windows_sys::Win32::Foundation::HWND {
+    #[cfg(windows)]
+    pub(super) fn editor_window(&self, width: u32, height: u32) -> Handle {
         // SAFETY: this synchronous query/resize runs on the frame owner. No
         // native handle enters the public protocol or crosses the worker pipe.
         unsafe { (self.window)(self.ptr, width, height) }
     }
 
+    #[cfg(windows)]
     pub(super) fn scale_editor(
         &self,
         dpi: u32,
@@ -489,7 +477,7 @@ impl Instance {
             tail_frames: s.tail,
             parameters,
             instrument: s.instrument != 0,
-            editor_supported: !self.offline,
+            editor_supported: cfg!(windows) && !self.offline,
             editor_open: s.open != 0,
             editor_metrics: None,
             editor_focused: s.focused != 0,
@@ -509,6 +497,7 @@ impl Instance {
         // SAFETY: the UI-thread call copies these fixed-size sequences before returning.
         unsafe { (self.api.bindings)(self.ptr, id, bindings.as_ptr(), bindings.len() as u32) }
     }
+    #[cfg(windows)]
     pub(super) fn editor(&self, action: &str) -> Result<(), String> {
         if self.offline {
             return Err("Offline VST3 instances cannot open or control editors.".into());

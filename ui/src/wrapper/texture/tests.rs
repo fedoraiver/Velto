@@ -970,3 +970,22 @@ fn texture_scroll_and_viewport_resize_keep_the_full_client_at_fractional_dpi() {
     assert_eq!((full.surface.scroll_x, full.surface.scroll_y), (0, 0));
     assert_eq!(full.rect.min, pos2(43. / scene.pixels, 282. / scene.pixels));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cocoa_command_is_distinct_from_control_in_focused_input() {
+    let mut h = Harness::new();
+    let p = pos2(60., 50.);
+    let events = [Modifiers::MAC_CMD, Modifiers::CTRL].map(|modifiers| Event::Key {
+        key: Key::ArrowLeft,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    });
+    let mut batch = vec![button(p, true), button(p, false)];
+    batch.extend(events);
+    let got = h.pass(&mut surface(), p, batch, true);
+    assert_eq!(got[2].unwrap().modifiers, Input::COMMAND);
+    assert_eq!(got[3].unwrap().modifiers, Input::CTRL);
+}

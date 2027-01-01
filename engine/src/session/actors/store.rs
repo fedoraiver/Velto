@@ -9,7 +9,10 @@ use std::collections::BTreeSet;
 #[cfg(all(not(test), windows, target_arch = "x86_64"))]
 #[path = "windows.rs"]
 mod platform;
-#[cfg(test)]
+#[cfg(target_os = "macos")]
+#[path = "macos.rs"]
+pub(super) mod platform;
+#[cfg(all(test, not(target_os = "macos")))]
 #[path = "memory.rs"]
 pub(super) mod platform;
 
@@ -168,8 +171,8 @@ fn snapshot(vault: &platform::Vault, scope: &str, head: &[u8]) -> Outcome<Vec<u8
     Ok(bytes)
 }
 
-// The managed launch and its user-protected vault are Windows x64 only.
-#[cfg(not(any(test, all(windows, target_arch = "x86_64"))))]
+// No file or in-memory fallback on platforms without account protection.
+#[cfg(not(any(test, target_os = "macos", all(windows, target_arch = "x86_64"))))]
 mod platform {
     use super::{Outcome, unavailable};
     pub(super) enum Vault {}

@@ -189,7 +189,10 @@ pub(in super::super) fn authorize<'a>(
     if progress.cancelled() {
         return Err("Export cancelled.".into());
     }
-    if !start.device.confirm_export(frozen.language, job) {
+    if !start
+        .device
+        .confirm(frozen.language, &start.binding, Some(job))?
+    {
         return Err("Local ARA export permission was not granted.".into());
     }
     Ok(Some(Approved(frozen)))

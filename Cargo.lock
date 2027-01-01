@@ -3198,9 +3198,15 @@ dependencies = [
 name = "velto-engine"
 version = "0.1.0"
 dependencies = [
+ "block2 0.6.2",
+ "cc",
+ "coremidi-sys",
  "cpal",
+ "libc",
  "midir",
  "midly",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "png",
  "rand",
  "ringbuf",
@@ -3243,6 +3249,9 @@ dependencies = [
 name = "velto-local"
 version = "0.1.0"
 dependencies = [
+ "core-foundation 0.10.1",
+ "libc",
+ "rustix 1.1.7",
  "sha2",
  "tempfile",
  "windows-sys 0.61.2",
@@ -3253,8 +3262,10 @@ name = "velto-manager"
 version = "0.1.0"
 dependencies = [
  "rand",
+ "rustix 1.1.7",
  "serde",
  "serde_json",
+ "tempfile",
  "tungstenite",
  "velto-local",
  "velto-protocol",
@@ -3265,18 +3276,21 @@ dependencies = [
 name = "velto-protocol"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "chrono",
  "schemars",
  "serde",
  "serde_json",
  "sha2",
  "tungstenite",
+ "velto-local",
 ]
 
 [[package]]
 name = "velto-ui"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "eframe",
  "egui",
  "image",

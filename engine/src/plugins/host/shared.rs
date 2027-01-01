@@ -12,9 +12,17 @@ use std::{
         },
     },
 };
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod macos;
 pub(crate) mod metering;
 mod ring;
-#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[cfg(all(
+    test,
+    any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )
+))]
 mod timing_tests;
 pub(super) use ring::Layout;
 use ring::Shared;
@@ -125,7 +133,13 @@ pub(crate) struct Packet {
     // slots for outputs. Each direction has its own compact bus order.
     pub(crate) aux: Vec<Bus>,
     // Only the worker writes these fields. They never cross either ring.
-    #[cfg(all(windows, target_arch = "x86_64", not(test)))]
+    #[cfg(all(
+        not(test),
+        any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        )
+    ))]
     pub(super) timings: metering::PacketTimings,
 }
 
@@ -236,10 +250,18 @@ fn stereo_bus_metadata_rejects_cancelled_stale_and_invalid_replies() {
 pub(super) struct Mapping {
     ptr: NonNull<Shared>,
     layout: Layout,
-    #[cfg(all(windows, target_arch = "x86_64", not(test)))]
+    #[cfg(all(
+        not(test),
+        any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        )
+    ))]
     tick_rate: u64,
     #[cfg(all(windows, target_arch = "x86_64"))]
     _section: std::os::windows::io::OwnedHandle,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    section: Option<std::fs::File>,
     pub(super) active: AtomicBool,
     pub(super) misses: AtomicU64,
     // Local generation totals. These counters are outside the worker ABI.
@@ -249,7 +271,7 @@ pub(super) struct Mapping {
     serial: AtomicU64,
 }
 
-// SAFETY: process-shared fields use naturally aligned x64 atomics or slots
+// SAFETY: process-shared fields use naturally aligned 64-bit atomics or slots
 // exclusively transferred by the two rings. The last Arc unmaps the view.
 unsafe impl Send for Mapping {}
 unsafe impl Sync for Mapping {}
@@ -305,25 +327,41 @@ impl Mapping {
             }
             (ptr, section)
         };
-        let map = Arc::new(Self {
-            ptr,
-            layout,
-            #[cfg(not(test))]
-            tick_rate: metering::tick_rate(),
-            _section: section,
-            active: AtomicBool::new(true),
-            misses: AtomicU64::new(0),
-            late_output_frames: AtomicU64::new(0),
-            queued_arrangement_note_ons: AtomicU64::new(0),
-            queued_live_note_ons: AtomicU64::new(0),
-            serial: AtomicU64::new(1),
-        });
+        let map = Self::from_view(ptr, layout, section);
         if create {
             map.data().publish(layout);
         } else if !map.data().matches(layout) {
             return Err("Incompatible plugin mapping strides".into());
         }
         Ok(map)
+    }
+
+    #[cfg(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
+    fn from_view(
+        ptr: NonNull<Shared>,
+        layout: Layout,
+        #[cfg(windows)] section: std::os::windows::io::OwnedHandle,
+        #[cfg(target_os = "macos")] section: Option<std::fs::File>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            ptr,
+            layout,
+            #[cfg(not(test))]
+            tick_rate: metering::tick_rate(),
+            #[cfg(windows)]
+            _section: section,
+            #[cfg(target_os = "macos")]
+            section,
+            active: AtomicBool::new(true),
+            misses: AtomicU64::new(0),
+            late_output_frames: AtomicU64::new(0),
+            queued_arrangement_note_ons: AtomicU64::new(0),
+            queued_live_note_ons: AtomicU64::new(0),
+            serial: AtomicU64::new(1),
+        })
     }
 
     fn data(&self) -> &Shared {
@@ -346,7 +384,10 @@ impl Mapping {
         let _ = self.data().fault.compare_exchange(0, 1, Release, Relaxed);
     }
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     pub(super) fn processor_failed(&self, index: usize) {
         let _ = self
             .data()
@@ -354,7 +395,10 @@ impl Mapping {
             .compare_exchange(0, 2 + index as u32, Release, Relaxed);
     }
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     pub(super) fn failed_processor(&self) -> Option<usize> {
         let index = self.data().fault.load(Acquire).checked_sub(2)? as usize;
         (index < STAGES).then_some(index)
@@ -380,7 +424,13 @@ impl Mapping {
         })
     }
 
-    #[cfg(all(windows, target_arch = "x86_64", not(test)))]
+    #[cfg(all(
+        not(test),
+        any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        )
+    ))]
     pub(super) fn consume(
         &self,
         generation: u64,
@@ -493,7 +543,13 @@ impl Endpoint {
         let start = self.position - self.schedule.pipeline_frames as i64;
         self.position += out.len() as i64;
         let stop = start + out.len() as i64;
-        #[cfg(all(windows, target_arch = "x86_64", not(test)))]
+        #[cfg(all(
+            not(test),
+            any(
+                all(windows, target_arch = "x86_64"),
+                all(target_os = "macos", target_arch = "aarch64")
+            )
+        ))]
         {
             self.request.submitted = metering::ticks();
         }

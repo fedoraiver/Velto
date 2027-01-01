@@ -1,58 +1,77 @@
-//! One approved DLL snapshot per worker invocation. Native code shares the
+//! One approved library snapshot per worker invocation. Native code shares the
 //! engine's privileges and failure domain. Cancellation only discards results.
 
-#[cfg(not(all(windows, target_arch = "x86_64")))]
+#[cfg(any(test, target_os = "macos"))]
+mod macho;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod macos;
+
+#[cfg(not(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
 pub(super) fn run(
     _image: &[u8],
     _request: &[u8],
     _cancelled: &std::sync::atomic::AtomicBool,
     _deadline: std::time::Instant,
 ) -> Result<Vec<u8>, String> {
-    Err("Native Rust extensions require Windows x64.".into())
+    Err("Native Rust extensions require Windows x64 or macOS on Apple silicon.".into())
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 pub(super) fn run(
     image: &[u8],
     request: &[u8],
     cancelled: &std::sync::atomic::AtomicBool,
     deadline: std::time::Instant,
 ) -> Result<Vec<u8>, String> {
-    abi::check(cancelled, deadline)?;
-    abi::validate(image, request.len())?;
-    let snapshot = windows::Snapshot::stage(image)
-        .map_err(|e| format!("Cannot stage native Rust extension: {e}"))?;
-    abi::check(cancelled, deadline)?;
+    #[cfg(target_os = "macos")]
+    use macos::Snapshot;
+    #[cfg(windows)]
+    use windows::Snapshot;
+
+    crate::scripts::check(cancelled, deadline)?;
+    abi::validate_sizes(image.len(), request.len())?;
+    #[cfg(windows)]
+    abi::validate_dll(image)?;
+    #[cfg(target_os = "macos")]
+    super::Extension::validate_dylib(std::io::Cursor::new(image), image.len() as u64)?;
+    crate::scripts::check(cancelled, deadline)?;
+    let snapshot =
+        Snapshot::stage(image).map_err(|e| format!("Cannot stage native Rust extension: {e}"))?;
+    crate::scripts::check(cancelled, deadline)?;
     let result = snapshot.invoke(request, cancelled, deadline);
     drop(snapshot);
-    abi::check(cancelled, deadline)?;
+    crate::scripts::check(cancelled, deadline)?;
     result
 }
 
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[cfg(any(
+    test,
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 mod abi {
+    use crate::scripts::check;
+
     pub(super) type Entry = unsafe extern "C" fn(*const u8, u32, *mut u8, u32) -> u32;
 
-    pub(super) fn check(
-        cancelled: &std::sync::atomic::AtomicBool,
-        deadline: std::time::Instant,
-    ) -> Result<(), String> {
-        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
-            Err("Script cancelled.".into())
-        } else if std::time::Instant::now() >= deadline {
-            Err("Script timed out.".into())
-        } else {
-            Ok(())
-        }
-    }
-
-    pub(super) fn validate(image: &[u8], request_len: usize) -> Result<(), String> {
-        if request_len > 32 * 1024 * 1024 {
+    pub(super) fn validate_sizes(image_len: usize, request_len: usize) -> Result<(), String> {
+        if request_len > crate::scripts::MAX_INPUT {
             return Err("Script request exceeds 32 MiB.".into());
         }
-        if image.len() > 64 * 1024 * 1024 {
+        if image_len > 64 * 1024 * 1024 {
             return Err("Native Rust extension exceeds 64 MiB.".into());
         }
+        Ok(())
+    }
+
+    #[cfg(any(test, windows))]
+    pub(super) fn validate_dll(image: &[u8]) -> Result<(), String> {
         // LoadLibraryExW also accepts executables with unresolved imports.
         // Require an AMD64 PE32+ DLL before letting Windows validate the image.
         let header = image.get(0x3c..0x40).and_then(|bytes| {
@@ -76,7 +95,7 @@ mod abi {
         cancelled: &std::sync::atomic::AtomicBool,
         deadline: std::time::Instant,
     ) -> Result<Vec<u8>, String> {
-        let mut output = vec![0u8; 1024 * 1024];
+        let mut output = vec![0u8; crate::scripts::MAX_OUTPUT];
         check(cancelled, deadline)?;
         // SAFETY: The validated lengths fit u32. The buffers are disjoint and
         // live for this entire call. The approved extension must respect the
@@ -311,7 +330,7 @@ mod windows {
                 return Err("Native extension path changed.".into());
             }
             let name = wide(&path);
-            super::abi::check(cancelled, deadline)?;
+            crate::scripts::check(cancelled, deadline)?;
             // SAFETY: The verified absolute path and both pins outlive the
             // module. Loading itself runs approved native initialization code.
             let handle = unsafe {
@@ -328,7 +347,7 @@ mod windows {
                 ));
             }
             let module = Module(handle);
-            super::abi::check(cancelled, deadline)?;
+            crate::scripts::check(cancelled, deadline)?;
             // Reject loader redirection before resolving the entry point.
             let mut loaded = vec![0u16; name.len()];
             // SAFETY: The module is live and the buffer size is in UTF-16 units.

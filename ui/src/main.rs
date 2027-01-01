@@ -166,7 +166,12 @@ impl Studio {
 
 fn main() -> eframe::Result {
     use start_page::Launch;
-    let (port, private) = match Launch::parse(std::env::args_os().skip(1)) {
+    let launch = Launch::parse(std::env::args_os().skip(1));
+    #[cfg(target_os = "macos")]
+    if matches!(launch, Launch::Start | Launch::Editor { .. }) {
+        start_page::finder::install();
+    }
+    let (port, private) = match launch {
         Launch::Start => return start_page::run(),
         Launch::Editor { port, private } => (port, private),
         Launch::BuildInfo => {
@@ -211,6 +216,8 @@ fn main() -> eframe::Result {
                 .desktop_started(&cc.egui_ctx, private);
             studio.extensions.keyboard.connect(port, private);
             Ok(Box::new(Application {
+                #[cfg(target_os = "macos")]
+                finder: Default::default(),
                 studio,
                 editor_bindings: private.then(plugins::editor_keys::DesktopPipe::connect),
                 remote: Remote::start_with_desktop(port, private),
@@ -220,6 +227,8 @@ fn main() -> eframe::Result {
     )
 }
 struct Application {
+    #[cfg(target_os = "macos")]
+    finder: start_page::finder::Editor,
     studio: Studio,
     editor_bindings: Option<plugins::editor_keys::DesktopPipe>,
     remote: Remote,
@@ -229,9 +238,14 @@ impl eframe::App for Application {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let s = &mut self.studio;
         s.receive(ui.ctx(), &self.remote);
-        #[cfg(windows)]
+        #[cfg(target_os = "macos")]
+        self.finder.poll(ui.ctx(), s);
+        #[cfg(any(windows, target_os = "macos"))]
         if self.editor_bindings.is_some() {
+            #[cfg(windows)]
             s.publish_project_window(_frame);
+            #[cfg(target_os = "macos")]
+            s.publish_project_window(ui.ctx());
         }
         if s.applied != Some(s.desktop.theme.base) {
             s.desktop.theme.apply(ui.ctx());

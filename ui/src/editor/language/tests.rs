@@ -77,6 +77,48 @@ fn source_zoom_changes_only_the_raw_galley_and_keeps_the_draft_selection() {
 }
 
 #[test]
+fn macos_editor_source_command_wheel_and_pinch_respect_cleared_gestures() {
+    let ctx = Context::default();
+    let mut desktop = Desktop::default();
+    desktop.theme.base.interface_animations = false;
+    let mut draft = Draft::default();
+    let mut frame = |d: &Desktop, events| {
+        let mut size = 0.;
+        ctx.run_ui(
+            RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                crate::zoom_bindings::prepare(ui.ctx(), d);
+                size = draft.source_font(ui, &d.theme.base).size;
+            },
+        )
+        .drop_without_applying_deltas();
+        size
+    };
+    let pointer = Event::PointerMoved(pos2(80., 80.));
+    let initial = frame(&desktop, vec![pointer.clone()]);
+    let wheel = Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta: vec2(0., 32.),
+        phase: TouchPhase::Move,
+        modifiers: Modifiers::MAC_CMD | Modifiers::COMMAND,
+    };
+    let larger = frame(&desktop, vec![pointer.clone(), wheel.clone()]);
+    assert!(larger > initial);
+    let pinched = frame(&desktop, vec![pointer.clone(), Event::Zoom(1.1)]);
+    assert!(pinched > larger);
+    desktop.zoom_bindings.clear();
+    let restored = Desktop::load(json!(desktop)).unwrap();
+    assert_eq!(
+        frame(&restored, vec![pointer, wheel, Event::Zoom(1.1)]),
+        pinched
+    );
+    assert_eq!(ctx.zoom_factor(), 1.);
+}
+
+#[test]
 fn source_syntax_round_trip_preserves_colors_bindings_and_text() {
     let desktop = Desktop::load(json!({"keys":[],"theme":{"source_syntax":{
         "keyword":[9,1,1,255], "identifier":[9,2,2,255], "number":[9,3,3,255],

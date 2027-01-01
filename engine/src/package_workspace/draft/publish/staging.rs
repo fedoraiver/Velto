@@ -11,17 +11,7 @@ impl Staging {
     pub(super) fn new(workspace: &Workspace) -> Result<Self, String> {
         workspace.lease().verify().map_err(error)?;
         let home = workspace.root.parent().unwrap();
-        let mut builder = tempfile::Builder::new();
-        builder
-            .prefix(".velto-stage-")
-            .suffix(".veltopack.workspace");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o700));
-        }
-        let path = builder
-            .tempdir_in(home.parent().unwrap())
+        let path = storage::private_temp(home.parent().unwrap(), Some(".velto-stage-"))
             .map_err(error)?
             .keep();
         let directory = storage::directory(&path).map_err(error)?;
@@ -32,6 +22,8 @@ impl Staging {
     }
 
     pub(super) fn verify(&self) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        velto_local::user_data::verify_private(self.directory.as_ref().unwrap()).map_err(error)?;
         storage::verify_directory(&self.path, self.directory.as_ref().unwrap()).map_err(error)
     }
 

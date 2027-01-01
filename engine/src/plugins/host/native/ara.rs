@@ -1,8 +1,8 @@
 //! Optional ABI 8 exports. A document has no ordinary VST3 creation path.
-use super::{Bridge, CString, Device, GetProcAddress, Handle, Instance, Path, Snapshot, State};
+use super::{Bridge, CString, Device, Handle, Instance, Path, Snapshot, State, symbol};
 use crate::{
     audio::media::ara::Reader,
-    plugins::host::ara::{ARCHIVE_LIMIT, Opened},
+    plugins::host::ara::{ARCHIVE_LIMIT, EXPORTS, Opened},
 };
 use std::{
     ffi::c_char,
@@ -11,7 +11,6 @@ use std::{
     ptr::{null, null_mut},
     sync::Arc,
 };
-use windows_sys::Win32::Foundation::HMODULE;
 
 #[repr(C)]
 struct Clip {
@@ -60,14 +59,15 @@ pub(super) struct Exports {
 }
 
 impl Exports {
-    pub(super) unsafe fn resolve(dll: HMODULE) -> Option<Self> {
+    pub(super) unsafe fn resolve(dll: Handle) -> Option<Self> {
         // SAFETY: the trusted, ABI-checked bridge stays loaded for this process.
         // Probe is for discovery only. Create verifies the factory and binds
         // the required roles on the actual companion before any state restore.
         unsafe {
-            GetProcAddress(dll, c"velto_vst3_ara_probe_v1".as_ptr().cast())?;
-            let create = GetProcAddress(dll, c"velto_vst3_ara_create_v1".as_ptr().cast())?;
-            let archive = GetProcAddress(dll, c"velto_vst3_ara_archive_v1".as_ptr().cast())?;
+            let [probe, create, archive] = EXPORTS;
+            symbol(dll, probe)?;
+            let create = symbol(dll, create)?;
+            let archive = symbol(dll, archive)?;
             Some(Self {
                 create: std::mem::transmute::<_, Create>(create),
                 archive: std::mem::transmute::<_, Archive>(archive),
@@ -232,7 +232,7 @@ impl Instance {
     pub(in super::super) fn archive(&self) -> Result<Vec<u8>, String> {
         let document = self.document.as_ref().ok_or("Expected an ARA document.")?;
         let mut bytes = Vec::<u8>::new();
-        // SAFETY: the STA owns this handle and holds the processing gate.
+        // SAFETY: the control thread owns this handle and holds the processing gate.
         let code = unsafe { (document.archive)(self.ptr, (&raw mut bytes).cast(), copy_archive) };
         if code != 0 || bytes.is_empty() {
             return Err(error("archive", code));

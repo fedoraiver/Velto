@@ -483,7 +483,12 @@ fn coordinates(rect: Rect, pos: Pos2, size: [u32; 2]) -> Option<[i16; 2]> {
 }
 
 fn mod_bits(m: Modifiers) -> u8 {
-    u8::from(m.shift) * Input::SHIFT | u8::from(m.ctrl) * Input::CTRL | u8::from(m.alt) * Input::ALT
+    let flags = u8::from(m.shift) * Input::SHIFT
+        | u8::from(m.ctrl) * Input::CTRL
+        | u8::from(m.alt) * Input::ALT;
+    #[cfg(target_os = "macos")]
+    let flags = flags | u8::from(m.mac_cmd) * Input::COMMAND;
+    flags
 }
 
 fn virtual_key(key: Key) -> Option<u16> {

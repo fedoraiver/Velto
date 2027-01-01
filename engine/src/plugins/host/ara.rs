@@ -10,24 +10,135 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, atomic::AtomicBool};
-use velto_protocol::media::{AraBinding, AraPlayback};
+use velto_protocol::{
+    media::{AraBinding, AraPlayback},
+    plugins::{PluginCatalog, PluginClass, PluginModule},
+};
+
+#[cfg(not(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
+const UNAVAILABLE: &str = "ARA hosting is unavailable on this platform.";
 
 pub(super) const ARCHIVE_LIMIT: u32 = 64 * 1024 * 1024;
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const EDITOR_UNAVAILABLE: &str =
+    "ARA requires native editor support and local approval on this Mac.";
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const BRIDGE_UNAVAILABLE: &str =
+    "ARA requires the matching macOS arm64 VST3 bridge with ARA 2 support.";
+
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub(super) const EXPORTS: [&std::ffi::CStr; 3] = [
+    c"velto_vst3_ara_probe_v1",
+    c"velto_vst3_ara_create_v1",
+    c"velto_vst3_ara_archive_v1",
+];
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn check_bridge(path: &std::path::Path) -> Result<(), &'static str> {
+    let image = super::bridge::macos_image(path).map_err(|_| BRIDGE_UNAVAILABLE)?;
+    if !EXPORTS.iter().all(|name| image.function(name.to_bytes())) {
+        return Err(BRIDGE_UNAVAILABLE);
+    }
+    Ok(())
+}
+
+/// Listing and approval never load the bridge. Check again at both ends of
+/// startup, including for an export retry with a previously frozen document.
+pub(crate) fn availability() -> Result<(), &'static str> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        if !super::macos_editor_ready() {
+            return Err(EDITOR_UNAVAILABLE);
+        }
+        check_bridge(&super::bridge::path().map_err(|_| BRIDGE_UNAVAILABLE)?)
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        Ok(())
+    }
+    #[cfg(not(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )))]
+    {
+        Err(UNAVAILABLE)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Device(super::Device);
 
 impl Device {
-    pub(crate) fn confirm(&self, lang: crate::i18n::Lang) -> bool {
-        super::confirm(lang, std::slice::from_ref(&self.0), None)
-    }
-    pub(crate) fn confirm_export(
+    pub(crate) fn confirm(
         &self,
         language: crate::i18n::Lang,
-        job: &crate::model::ExportJob,
-    ) -> bool {
-        super::confirm(language, std::slice::from_ref(&self.0), Some(job))
+        binding: &AraBinding,
+        job: Option<&crate::model::ExportJob>,
+    ) -> Result<bool, String> {
+        availability()?;
+        binding.validate()?;
+        check_target(&self.0, binding)?;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            let message = self.approval_text(language, binding, job);
+            Ok(super::super::macos::alert(language, &message))
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            Ok(super::confirm(language, std::slice::from_ref(&self.0), job))
+        }
     }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn approval_text(
+        &self,
+        language: crate::i18n::Lang,
+        binding: &AraBinding,
+        job: Option<&crate::model::ExportJob>,
+    ) -> String {
+        let question = if job.is_some() {
+            "Run this ARA plug-in once for this export attempt? It receives a read-only copy of the entire source and runs with your macOS account privileges. Only approve trusted code. This is not a sandbox."
+        } else {
+            "Run this ARA plug-in once for this clip? It receives a read-only copy of the entire source and runs with your macOS account privileges. Only approve trusted code. This is not a sandbox. Editor access requires separate approval."
+        };
+        let table = (language == crate::i18n::Lang::Zh).then(|| {
+            serde_json::from_str::<Value>(include_str!("../../../../assets/locales/ara.zh-CN.json"))
+                .unwrap_or_default()
+        });
+        let translate =
+            |key: &'static str| table.as_ref().and_then(|t| t[key].as_str()).unwrap_or(key);
+        let mut text = translate(question).to_owned();
+        if let Some(job) = job {
+            text.push_str(&format!(
+                "\n\n#{}.{} / r{} / {} Hz\n{:?}\n→ {:?}",
+                job.id, job.attempt, job.revision, job.sample_rate, job.project, job.path
+            ));
+        }
+        text.push_str(&format!(
+            "\n\n{} · {}\n{} Hz · {} {} · {} {}\nSHA-256  {}\n\nVST3  {}\n{}\nSHA-256  {}",
+            self.0.instance.escape_debug(),
+            binding.modification_id.escape_debug(),
+            binding.sample_rate,
+            binding.channels,
+            translate("source channels"),
+            binding.source_frames,
+            translate("source frames"),
+            binding.source_fingerprint,
+            self.0.class_id,
+            self.0.path.escape_debug(),
+            self.0.fingerprint
+        ));
+        text
+    }
+
     pub(crate) fn state(&self) -> Option<&StateRef> {
         self.0.state.as_ref()
     }
@@ -46,6 +157,55 @@ impl Device {
     }
 }
 
+/// The picker and the execution request must agree on the exact class,
+/// module path and binary fingerprint. This inspects catalog metadata only.
+pub(crate) fn candidates<'a>(
+    catalog: &'a PluginCatalog,
+    selected_module: Option<&str>,
+) -> impl Iterator<Item = (&'a PluginModule, &'a PluginClass, &'a str)> {
+    catalog
+        .modules
+        .iter()
+        // A live session checks its target on every poll. Skip unrelated
+        // modules before hashing paths or traversing class metadata.
+        .filter(move |module| selected_module.is_none_or(|id| id == module.id))
+        .filter_map(move |module| {
+            let fingerprint = module.fingerprint.as_deref()?;
+            if !catalog.discovered
+                || catalog.busy
+                || catalog.error.is_some()
+                || module.error.is_some()
+                || module.format != PluginFormat::Vst3
+                || fingerprint.len() != 64
+                || !fingerprint
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || module.path.is_empty()
+                || module.path.contains('\0')
+                || module.id != super::super::discovery::module_id(&module.path)
+            {
+                return None;
+            }
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            if super::super::discovery::module_format(std::path::Path::new(&module.path))
+                != Ok(PluginFormat::Vst3)
+            {
+                return None;
+            }
+            Some((module, fingerprint))
+        })
+        .flat_map(|(module, fingerprint)| {
+            module
+                .classes
+                .iter()
+                .filter(move |class| {
+                    super::super::valid(module.format, class)
+                        && !class.cid.bytes().any(|b| b.is_ascii_lowercase())
+                })
+                .map(move |class| (module, class, fingerprint))
+        })
+}
+
 /// Resolve again after approval and compare the entire result. A matching
 /// fingerprint on a different catalog path cannot substitute for this module.
 pub(crate) fn device(
@@ -58,16 +218,9 @@ pub(crate) fn device(
     if !manager.catalog.discovered || manager.catalog.error.is_some() || manager.busy() {
         return Err("A current plugin catalog is required for ARA.".into());
     }
-    let module = manager
-        .catalog
-        .modules
-        .iter()
-        .find(|m| {
-            m.error.is_none()
-                && m.format == PluginFormat::Vst3
-                && m.id == binding.module_id
-                && m.fingerprint.as_ref() == Some(&binding.fingerprint)
-                && m.classes.iter().any(|c| c.cid == binding.class_id)
+    let (module, _, _) = candidates(&manager.catalog, Some(&binding.module_id))
+        .find(|(_, c, fingerprint)| {
+            *fingerprint == binding.fingerprint && c.cid == binding.class_id
         })
         .ok_or("Discover the pinned ARA companion first.")?;
     let d = super::Device {
@@ -222,7 +375,10 @@ impl Clip {
     }
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 pub(super) struct Opened {
     pub(super) clip: Clip,
     pub(super) reader: Arc<media::Reader>,
@@ -245,7 +401,10 @@ struct Pending {
     edit: Option<super::Gesture>,
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 pub(crate) fn launch(start: Start, store: Store, cancelled: &AtomicBool) -> Result<Worker, String> {
     use std::sync::atomic::Ordering;
     let Start {
@@ -266,7 +425,8 @@ pub(crate) fn launch(start: Start, store: Store, cancelled: &AtomicBool) -> Resu
         info: source.info().clone(),
     };
     clip.validate(&device.0, generation, rate, archive.as_deref())?;
-    #[cfg(not(test))]
+    availability()?;
+    #[cfg(all(windows, not(test)))]
     super::check_format(PluginFormat::Vst3)?;
     let snapshot = source.snapshot(cancelled)?;
     if cancelled.load(Ordering::Acquire) {
@@ -290,9 +450,12 @@ pub(crate) fn launch(start: Start, store: Store, cancelled: &AtomicBool) -> Resu
     })
 }
 
-#[cfg(not(all(windows, target_arch = "x86_64")))]
+#[cfg(not(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
 pub(crate) fn launch(_: Start, _: Store, _: &AtomicBool) -> Result<Worker, String> {
-    Err(super::UNAVAILABLE.into())
+    Err(UNAVAILABLE.into())
 }
 
 impl Worker {
@@ -452,7 +615,10 @@ impl Worker {
         {
             return Err("ARA document unavailable or awaiting confirmation.".into());
         }
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        ))]
         {
             let (archive, mut edit) = self.worker.ara_archive(checkpoint, &self.device.0)?;
             let state = edit.as_mut().and_then(|g| g.state.take());
@@ -461,10 +627,13 @@ impl Worker {
             }
             Ok(Checkpoint { archive, state })
         }
-        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        #[cfg(not(any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        )))]
         {
             let _ = checkpoint;
-            Err(super::UNAVAILABLE.into())
+            Err(UNAVAILABLE.into())
         }
     }
 
@@ -480,7 +649,10 @@ impl Worker {
 
     pub(crate) fn finish_checkpoint(&mut self, commit: bool) -> Result<(), String> {
         let pending = self.pending.take().ok_or("Missing ARA checkpoint.")?;
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        ))]
         {
             if let Some(edit) = pending.edit {
                 let after = edit.after.clone();
@@ -492,10 +664,13 @@ impl Worker {
             }
             Ok(())
         }
-        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        #[cfg(not(any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        )))]
         {
             let _ = (pending, commit);
-            Err(super::UNAVAILABLE.into())
+            Err(UNAVAILABLE.into())
         }
     }
 }
@@ -503,13 +678,132 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use velto_protocol::plugins::{
-        PluginCatalog, PluginClass, PluginModule, PluginRole, PluginSource,
-    };
+    use velto_protocol::plugins::{PluginRole, PluginSource};
 
     const UID: &str = "origin:voice";
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn macos_ara_requires_all_direct_exports_in_the_same_arm64_bridge() {
+        use super::super::bridge;
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join(bridge::FILE_NAME);
+        assert_eq!(check_bridge(&path), Err(BRIDGE_UNAVAILABLE));
+        // File bytes only. Use two-byte trie offsets and point every name
+        // at the same inert address in the fixture's executable range.
+        let mut image = crate::plugins::macos::tests::thin(&[]);
+        image[12..16].copy_from_slice(&6u32.to_le_bytes());
+        let mut trie = vec![0, 7];
+        let mut labels = vec![];
+        for name in [
+            bridge::API,
+            bridge::MARKER,
+            bridge::EDITOR_SCALE,
+            bridge::EDITOR_WINDOW,
+        ]
+        .into_iter()
+        .chain(EXPORTS.map(|s| s.to_bytes_with_nul()))
+        {
+            trie.push(b'_');
+            labels.push(288 + trie.len());
+            trie.extend_from_slice(name);
+            trie.extend([0xc0, 1]); // leaf at 192
+        }
+        assert!(trie.len() <= 192);
+        trie.resize(192, 0);
+        trie.extend([3, 0, 0x80, 2, 0]);
+        image[140..144].copy_from_slice(&(trie.len() as u32).to_le_bytes());
+        image[288..288 + trie.len()].copy_from_slice(&trie);
+        fs::write(&path, &image).unwrap();
+        assert_eq!(check_bridge(&path), Ok(()));
+        for pos in labels.into_iter().chain([4, 12, 288 + 193]) {
+            let mut bad = image.clone();
+            bad[pos] ^= 8;
+            fs::write(&path, bad).unwrap();
+            assert_eq!(check_bridge(&path), Err(BRIDGE_UNAVAILABLE), "byte {pos}");
+        }
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn macos_ara_approval_names_the_complete_source_and_export_attempt() {
+        use crate::{
+            i18n::Lang,
+            model::{ExportFormat, ExportJob, ExportState},
+        };
+        let path = "/synthetic/companion.vst3";
+        let device = Device(super::super::Device {
+            format: PluginFormat::Vst3,
+            buses: Default::default(),
+            instance: UID.into(),
+            class_id: "A".repeat(32),
+            module_id: crate::plugins::discovery::module_id(path),
+            fingerprint: "b".repeat(64),
+            path: path.into(),
+            slot: "m_take".into(),
+            position: 0,
+            state: None,
+        });
+        let binding = AraBinding {
+            module_id: device.0.module_id.clone(),
+            class_id: device.0.class_id.clone(),
+            fingerprint: device.0.fingerprint.clone(),
+            source_id: "s_take".into(),
+            source_fingerprint: "d".repeat(64),
+            sample_rate: 48000,
+            source_frames: 4000,
+            channels: 2,
+            modification_id: device.0.slot.clone(),
+            archive_digest: None,
+            bypassed: false,
+        };
+        let job = ExportJob {
+            id: 7,
+            attempt: 2,
+            state: ExportState::Running,
+            priority: 0,
+            project: "synthetic.veltopack".into(),
+            revision: 9,
+            source: None,
+            through_master: true,
+            master_gain: 0.,
+            start: 0.,
+            end: 1.,
+            sample_rate: 44100,
+            format: ExportFormat::Wav,
+            bit_depth: 16,
+            first_frame: 0,
+            tail_frames: 0,
+            frames: 1,
+            written: 0,
+            path: "unused.wav".into(),
+            error: None,
+            consolidation: None,
+        };
+        let live = device.approval_text(Lang::En, &binding, None);
+        assert!(live.contains("entire source") && live.contains("separate approval"));
+        assert!(!live.contains("unused.wav"));
+        let export = device.approval_text(Lang::En, &binding, Some(&job));
+        assert!(export.contains("#7.2 / r9 / 44100 Hz") && export.contains("unused.wav"));
+        for text in [&live, &export] {
+            for part in [
+                UID,
+                path,
+                &binding.source_fingerprint,
+                &binding.class_id,
+                &binding.fingerprint,
+            ] {
+                assert!(text.contains(part));
+            }
+        }
+        assert_ne!(device.approval_text(Lang::Zh, &binding, None), live);
+        assert_ne!(device.approval_text(Lang::Zh, &binding, Some(&job)), export);
+    }
+
     fn fixture(path: &str, archive: Option<Vec<u8>>) -> Start {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let path = &*format!("/synthetic/{path}.vst3");
         let declared = velto_protocol::media::Source {
             id: "take".into(),
             path: "never-opened.wav".into(),

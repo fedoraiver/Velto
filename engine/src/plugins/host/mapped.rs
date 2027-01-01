@@ -50,7 +50,13 @@ pub(crate) struct MappingTarget {
     pub writable: bool,
 }
 
-#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[cfg(all(
+    test,
+    any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )
+))]
 impl Manager {
     pub(crate) fn silent_mapping_module(&mut self, cid: &str) {
         use velto_protocol::plugins::{PluginClass, PluginModule, PluginSource};

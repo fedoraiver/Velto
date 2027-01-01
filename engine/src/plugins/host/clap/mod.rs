@@ -3,6 +3,7 @@
 mod abi;
 mod buffers;
 mod gui;
+#[cfg(windows)]
 pub(super) use gui::pump_messages;
 mod ports;
 mod process;
@@ -53,8 +54,9 @@ unsafe extern "C" fn extension(_: *const Host, id: *const c_char) -> *const c_vo
     // SAFETY: CLAP supplies a terminated extension ID.
     let id = unsafe { CStr::from_ptr(id) };
     if id == c"clap.gui" {
-        gui::host()
-    } else if id == c"clap.note-ports" {
+        return gui::host();
+    }
+    if id == c"clap.note-ports" {
         (&raw const NOTE_PORTS).cast()
     } else {
         null()
@@ -340,8 +342,11 @@ impl Instance {
         self.ranges = ranges;
         Ok(())
     }
+}
 
-    pub(super) fn editor_window(&self) -> windows_sys::Win32::Foundation::HWND {
+#[cfg(windows)]
+impl Instance {
+    pub(super) fn editor_window(&self) -> *mut std::ffi::c_void {
         self.frame
             .as_ref()
             .map_or(std::ptr::null_mut(), |frame| frame.hwnd)
@@ -363,6 +368,13 @@ impl Instance {
             .as_mut()
             .is_some_and(|frame| frame.fit(width, height))
     }
+}
+
+impl Instance {
+    #[cfg(target_os = "macos")]
+    pub(super) fn window(&self) -> Option<&super::cocoa::Window> {
+        Some(&self.frame.as_ref()?.window)
+    }
 
     pub(super) fn editor(&mut self, action: &str) -> bool {
         match action {
@@ -377,7 +389,9 @@ impl Instance {
             _ => false,
         }
     }
+}
 
+impl Instance {
     pub(super) fn pump(&mut self) {
         if self.frame.as_mut().is_some_and(|f| !f.refresh()) {
             self.frame.take();

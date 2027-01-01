@@ -14,19 +14,75 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use velto_protocol::{Document, Project, Status, media::Source};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", test))]
+fn picked_media_path(project: &str, file: &std::path::Path) -> Option<String> {
+    use std::path::Path;
+
+    #[cfg(windows)]
+    fn disk_path(path: &Path) -> Option<&Path> {
+        use std::path::{Component, Prefix};
+        match path.components().next()? {
+            Component::Prefix(prefix) if path.is_absolute() => match prefix.kind() {
+                Prefix::VerbatimDisk(_) => Some(Path::new(&path.to_str()?[4..])),
+                Prefix::Disk(_) => Some(path),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    #[cfg(windows)]
+    let (project, file) = (disk_path(Path::new(project))?, disk_path(file)?);
+    let path = Path::new(project)
+        .parent()
+        .and_then(|base| file.strip_prefix(base).ok())
+        // A relative Media/ path names a package member, never a picked external file.
+        .filter(|relative| {
+            !relative
+                .iter()
+                .next()
+                .is_some_and(|s| s.eq_ignore_ascii_case("Media"))
+        })
+        .unwrap_or(file)
+        .to_str()?;
+    if path.chars().any(char::is_control) {
+        return None;
+    }
+    if cfg!(windows) {
+        let rest = if Path::new(path).is_absolute() {
+            &path[2..]
+        } else {
+            path
+        };
+        if rest.contains(':') {
+            return None;
+        }
+        Some(path.replace('\\', "/"))
+    } else {
+        // The engine treats backslashes as separators on every platform.
+        (!path.contains(['\\', ':']) && !path.starts_with("//")).then(|| path.to_owned())
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 fn browse(ui: &mut Ui, doc: &Document, path: &mut String, zh: bool) {
+    let warning = ui.next_auto_id().with("invalid_media_path");
     if ui.small_button(tr(zh, "Browse…")).clicked()
         && let Some(file) = rfd::FileDialog::new().pick_file()
     {
-        let project = std::path::Path::new(doc.file.strip_prefix(r"\\?\").unwrap_or(&doc.file));
-        let relative = project
-            .parent()
-            .and_then(|base| file.strip_prefix(base).ok());
-        *path = relative
-            .unwrap_or(&file)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let picked = picked_media_path(&doc.file, &file);
+        ui.data_mut(|d| d.insert_temp(warning, picked.is_none()));
+        if let Some(picked) = picked {
+            *path = picked;
+        }
+    }
+    if ui.data(|d| d.get_temp::<bool>(warning).unwrap_or(false)) {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            tr(
+                zh,
+                "Choose a local media file with a supported path. The current path is unchanged.",
+            ),
+        );
     }
 }
 
@@ -204,7 +260,7 @@ impl Browser {
                 });
             }
             ui.horizontal_wrapped(|ui| {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 browse(ui, doc, &mut self.path, zh);
                 if !p.media.is_empty() && ui.small_button(text("Check files")).clicked() {
                     request = Some(json!({"op":"check_media","revision":doc.revision}));

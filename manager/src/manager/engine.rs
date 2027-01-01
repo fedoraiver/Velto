@@ -1,16 +1,12 @@
 //! Launch the adjacent engine and verify its endpoint before management.
 use super::{
     Action, Backend, Directory, Endpoint, Error, OpenMode, Registration, Result, TOKEN,
-    engine_command,
-    peer::{self, Identity},
-    read_line,
-    registry::Registry,
+    engine_command, read_line, registry::Registry,
 };
 use serde_json::{Value, json};
 use std::{
     io::{self, BufReader},
     net::{Ipv4Addr, TcpStream},
-    os::windows::io::AsHandle,
     path::{Path, PathBuf},
     process::{Child, Stdio},
     sync::mpsc,
@@ -19,8 +15,18 @@ use std::{
 };
 use tungstenite::Message;
 
-pub(super) struct Engines<'a> {
-    me: &'a Identity,
+#[cfg(windows)]
+use super::peer::{self, Identity};
+#[cfg(windows)]
+use std::os::windows::io::AsHandle;
+#[cfg(target_os = "macos")]
+use velto_local::manager::{self as local, Program};
+
+pub(super) struct Engines {
+    #[cfg(windows)]
+    me: Identity,
+    #[cfg(target_os = "macos")]
+    children: std::cell::RefCell<Vec<Child>>,
     registry: Registry,
 }
 
@@ -34,12 +40,18 @@ impl OpenMode {
     }
 }
 
-impl<'a> Directory<Engines<'a>> {
-    pub(super) fn load(me: &'a Identity) -> Result<Self> {
+impl Directory<Engines> {
+    pub(super) fn load(#[cfg(windows)] me: &Identity) -> Result<Self> {
         let registry = Registry::open()?;
         Ok(Self {
             entries: registry.load()?,
-            backend: Engines { me, registry },
+            backend: Engines {
+                #[cfg(windows)]
+                me: me.clone(),
+                #[cfg(target_os = "macos")]
+                children: std::cell::RefCell::new(Vec::new()),
+                registry,
+            },
             dirty: false,
         })
     }
@@ -109,14 +121,21 @@ fn finish_startup<T>(result: Result<T>, cancel: impl FnOnce() -> io::Result<()>)
     })
 }
 
-fn cancel_pending(child: &mut Child, me: &Identity) -> io::Result<()> {
+fn cancel_pending(child: &mut Child, #[cfg(windows)] me: &Identity) -> io::Result<()> {
     if child.try_wait()?.is_some() {
         return Ok(());
     }
     // Verify a duplicate of the spawn handle. Never reopen a PID from a
     // startup reply or the registry to terminate a process.
-    let handle = child.as_handle().try_clone_to_owned()?;
-    if let Err(error) = me.verify_engine(handle).and_then(|_| child.kill()) {
+    #[cfg(windows)]
+    let killed = me
+        .verify_engine(child.as_handle().try_clone_to_owned()?)
+        .and_then(|_| child.kill());
+    // Only this Child can reap the spawned Unix process. Its PID cannot be
+    // recycled while it is still pending, even if it has already exited.
+    #[cfg(target_os = "macos")]
+    let killed = child.kill();
+    if let Err(error) = killed {
         // The child may have exited while reporting a startup error.
         return match child.try_wait()? {
             Some(_) => Ok(()),
@@ -135,13 +154,33 @@ fn cancel_pending(child: &mut Child, me: &Identity) -> io::Result<()> {
     Ok(())
 }
 
-impl Backend for Engines<'_> {
+#[cfg(target_os = "macos")]
+impl Engines {
+    pub(super) fn reap(&self) {
+        self.children
+            .borrow_mut()
+            .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
+    }
+}
+
+impl Backend for Engines {
+    #[cfg(target_os = "macos")]
+    fn case_sensitive(&self, parent: &Path) -> bool {
+        velto_local::manager::case_sensitive(parent)
+    }
     fn same_project(&self, a: &Path, b: &Path) -> bool {
         velto_local::project_lock::same_project(a, b)
     }
 
     fn gone(&self, entry: &Registration) -> bool {
-        matches!(peer::original(entry.endpoint.pid, entry.created), Ok(None))
+        #[cfg(windows)]
+        let gone = matches!(peer::original(entry.endpoint.pid, entry.created), Ok(None));
+        #[cfg(target_os = "macos")]
+        let gone = matches!(
+            local::original(entry.endpoint.pid, entry.created),
+            Ok(false)
+        );
+        gone
     }
 
     fn save(&self, entries: &[Registration]) -> Result<()> {
@@ -178,6 +217,7 @@ impl Backend for Engines<'_> {
         }
         let mut child = command.spawn()?;
         let startup = (|| {
+            #[cfg(windows)]
             let created = peer::created(&child)?;
             let stdout = child.stdout.take().ok_or_else(Error::stale)?;
             let (tx, rx) = mpsc::channel();
@@ -198,9 +238,19 @@ impl Backend for Engines<'_> {
                 &id,
                 child.id(),
             )?;
+            #[cfg(target_os = "macos")]
+            let created = local::verify(child.id(), Program::Engine, Some(std::process::id()))?;
             Ok((endpoint, created))
         })();
-        let (endpoint, created) = finish_startup(startup, || cancel_pending(&mut child, self.me))?;
+        let (endpoint, created) = finish_startup(startup, || {
+            #[cfg(windows)]
+            let result = cancel_pending(&mut child, &self.me);
+            #[cfg(target_os = "macos")]
+            let result = cancel_pending(&mut child);
+            result
+        })?;
+        #[cfg(target_os = "macos")]
+        self.children.borrow_mut().push(child);
         Ok(Registration {
             endpoint,
             created,
@@ -210,21 +260,55 @@ impl Backend for Engines<'_> {
         })
     }
 
+    #[cfg(target_os = "macos")]
+    fn confirm_desktop(&self, engine: u32, desktop: u32, saved_as: bool) -> Result<()> {
+        let unconfirmed = || {
+            Error::new(
+                "desktop_unconfirmed",
+                "The project window could not be confirmed.",
+            )
+        };
+        let start =
+            local::verify(desktop, Program::Desktop, Some(engine)).map_err(|_| unconfirmed())?;
+        // Save As sends its own identity-bound request from the original GUI.
+        if !saved_as && !crate::model::manager::macos::focus(desktop, None).unwrap_or(false) {
+            return Err(unconfirmed());
+        }
+        if local::verify(desktop, Program::Desktop, Some(engine)).ok() != Some(start) {
+            return Err(unconfirmed());
+        }
+        Ok(())
+    }
+
     fn control(&self, entry: &Registration, action: Action) -> Result<Value> {
         let endpoint = &entry.endpoint;
-        let handle = peer::original(endpoint.pid, entry.created)?.ok_or_else(Error::stale)?;
-        let _process = self.me.verify_engine(handle)?;
+        #[cfg(windows)]
+        let _process = {
+            let handle = peer::original(endpoint.pid, entry.created)?.ok_or_else(Error::stale)?;
+            self.me.verify_engine(handle)?
+        };
+        #[cfg(target_os = "macos")]
+        if local::verify(endpoint.pid, Program::Engine, None)? != entry.created {
+            return Err(Error::stale());
+        }
         let addr = (Ipv4Addr::LOCALHOST, endpoint.port);
         let stream = TcpStream::connect_timeout(&addr.into(), Duration::from_secs(1))?;
         let timeout = Some(Duration::from_secs(5));
         stream.set_read_timeout(timeout)?;
         stream.set_write_timeout(timeout)?;
         stream.set_nodelay(true)?;
+        #[cfg(windows)]
         peer::check_connection(&stream, endpoint.pid)?;
         // The shared Client hides the connected socket. Use the same endpoint
         // on the verified stream, without reconnecting after the PID check.
         let url = format!("ws://127.0.0.1:{}{}", endpoint.port, crate::model::ENDPOINT);
         let (mut ws, _) = tungstenite::client(url, stream).map_err(|_| Error::stale())?;
+        #[cfg(target_os = "macos")]
+        crate::model::manager::macos::check_connection(
+            ws.get_ref(),
+            endpoint.pid,
+            Some(entry.created),
+        )?;
         let request = json!({
             "op":"manage_session",
             "session_id":endpoint.session_id,
@@ -302,7 +386,7 @@ mod tests {
     #[test]
     fn queued_ready_reply_transfers_ownership_even_at_the_deadline() {
         let (tx, rx) = mpsc::channel();
-        let project = Path::new(r"C:\Music\Score.veltopack");
+        let project = super::super::tests::score();
         let row = json!({"project":project,"pid":13,"session_id":"s_test","port":54500,
             "build":crate::model::build_info()});
         tx.send(Ok(row)).unwrap();
@@ -314,7 +398,7 @@ mod tests {
 
     #[test]
     fn startup_requires_a_matching_live_child_and_allocated_port() {
-        let project = Path::new(r"C:\Music\Score.veltopack");
+        let project = super::super::tests::score();
         let row = json!({"project":project,"pid":13,"session_id":"s_test","port":54500,
             "build":crate::model::build_info(),"desktop":false});
         let matches = |actual: &Path| actual == project;

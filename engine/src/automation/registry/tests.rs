@@ -46,15 +46,36 @@ fn rejected(path: &Path, actions: &[Value]) -> String {
     error
 }
 
+fn native_fixture() -> (&'static str, Vec<u8>) {
+    if cfg!(target_os = "macos") {
+        // Only the Mach-O header and LC_BUILD_VERSION, without code.
+        let header = [0xfeed_facfu32, 0x0100_000c, 0, 6, 1, 24, 0, 0];
+        let build = [0x32, 24, 1, 0, 0, 0];
+        let bytes = header
+            .into_iter()
+            .chain(build)
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        ("private.dylib", bytes)
+    } else {
+        ("private.dll", IMAGE.to_vec())
+    }
+}
+
 #[test]
 fn rust_manifest_requires_exact_raw_approval_and_keeps_pins_private() {
     let (dir, path) = setup();
     let mut actions = vec![entry()];
-    for (runtime, filename) in [("native", "private.dll"), ("process", "private.exe")] {
-        fs::write(dir.path().join(filename), IMAGE).unwrap();
+    let (library, bytes) = native_fixture();
+    for (runtime, filename, data) in [
+        ("native", library, bytes.as_slice()),
+        ("process", "private.exe", IMAGE),
+    ] {
+        fs::write(dir.path().join(filename), data).unwrap();
         let mut action = entry();
         action["id"] = json!(format!("user.{runtime}"));
         action["path"] = json!(filename);
+        action["sha256"] = json!(digest(data));
         action["rust"]["id"] = json!(format!("org.example.{runtime}"));
         action["rust"]["runtime"] = json!(runtime);
         actions.push(action);
@@ -76,7 +97,7 @@ fn rust_manifest_requires_exact_raw_approval_and_keeps_pins_private() {
         let file = action["path"].as_str().unwrap();
         let image = item.extension.as_ref().unwrap();
         assert_eq!(image.path, dir.path().join(file).canonicalize().unwrap());
-        assert_eq!(image.sha256, digest(IMAGE));
+        assert_eq!(image.sha256, digest(&fs::read(&image.path).unwrap()));
         assert_eq!(item.info["kind"], "script");
         assert_eq!(item.info["handler"], format!("rust_{}", image.runtime));
         assert_eq!(item.info["rust"], action["rust"]);
@@ -86,6 +107,34 @@ fn rust_manifest_requires_exact_raw_approval_and_keeps_pins_private() {
             !public.contains(file) && !public.contains(&image.sha256) && !public.contains(&pin)
         );
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn rust_manifest_macos_rejects_foreign_images_and_native_self_approval() {
+    let (dir, path) = setup();
+    let (library, bytes) = native_fixture();
+    let binary = dir.path().join(library);
+    let mut action = entry();
+    action["rust"]["runtime"] = json!("native");
+    action["path"] = json!("private.dll");
+    action["sha256"] = json!(digest(&bytes));
+    fs::write(dir.path().join("private.dll"), &bytes).unwrap();
+    assert!(rejected(&path, &[action.clone()]).contains("relative binary path"));
+
+    action["path"] = json!(library);
+    action["sha256"] = json!(digest(b"MZ"));
+    fs::write(&binary, b"MZ").unwrap();
+    assert!(rejected(&path, &[action.clone()]).contains("Mach-O"));
+
+    fs::write(&binary, &bytes).unwrap();
+    assert!(rejected(&path, &[action.clone()]).contains("SHA-256"));
+    action["sha256"] = json!(digest(&bytes));
+    let pin = write(&path, std::slice::from_ref(&action));
+    assert!(load(&path).is_err());
+    load_approved(&path, Some(&pin)).unwrap();
+    action["rust"]["allow_native"] = json!(true);
+    rejected(&path, &[action]);
 }
 
 #[test]

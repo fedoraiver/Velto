@@ -6,13 +6,18 @@ using namespace Steinberg;
 using Result = EditorResult;
 
 namespace {
+#ifdef __APPLE__
+const auto platform = kPlatformTypeNSView;
+#else
+const auto platform = kPlatformTypeHWND;
 constexpr float contentScale(UINT dpi, float zoom) {
     return static_cast<float>(dpi) / 96.f * zoom;
 }
 static_assert(contentScale(144, 1.25f) == 1.875f && contentScale(192, 0.5f) == 1.f);
+#endif
 
-// A ViewRect can have a nonzero origin. Only its physical extent belongs
-// to our client. Subtract in 64 bits before converting to Win32 coordinates.
+// A ViewRect can have a nonzero origin. Use its extent in native units.
+// Subtract in 64 bits before converting to a platform size.
 bool normalize(ViewRect& rect) {
     const auto width = int64_t(rect.right) - rect.left;
     const auto height = int64_t(rect.bottom) - rect.top;
@@ -23,8 +28,8 @@ bool normalize(ViewRect& rect) {
 }
 
 Result Editor::open(Vst::IEditController* controller) try {
-    if (GetCurrentThreadId() != owner) return Result::WrongOwner;
-    if (opening || view || hwnd) return Result::AlreadyOpen;
+    if (!onOwner()) return Result::WrongOwner;
+    if (opening || view || nativeParent()) return Result::AlreadyOpen;
     if (!controller) return Result::NoController;
 
     // Query only the already connected controller, and only on an approved
@@ -45,7 +50,7 @@ Result Editor::open(Vst::IEditController* controller) try {
 }
 
 Result Editor::attach() {
-    if (view->isPlatformTypeSupported(kPlatformTypeHWND) != kResultTrue)
+    if (view->isPlatformTypeSupported(platform) != kResultTrue)
         return Result::UnsupportedPlatform;
     const auto created = createFrame(view->canResize() == kResultTrue);
     if (created != Result::Ok) return created;
@@ -57,7 +62,7 @@ Result Editor::attach() {
     frameAccepted = frameResult == kResultOk;
     if (!current()) return Result::LostFrame;
     // Fixed views may not implement the resize callback. They must still
-    // accept attached(HWND) and supply a bounded size.
+    // accept the native parent and supply a bounded size.
     if (!frameAccepted && frameResult != kNotImplemented && frameResult != kResultFalse &&
         frameResult != kNoInterface) return Result::SetFrame;
 
@@ -73,7 +78,7 @@ Result Editor::attach() {
     if (!current()) return Result::LostFrame;
     // Some views cannot measure themselves until they have a parent.
     // Never publish the provisional window size as the vendor's extent.
-    attached = view->attached(hwnd, kPlatformTypeHWND) == kResultOk;
+    attached = view->attached(nativeParent(), platform) == kResultOk;
     if (!current()) return Result::LostFrame;
     if (!attached) return resizeFailure != Result::Ok ? resizeFailure : Result::Attach;
     if (scaleResult != 0) {
@@ -93,8 +98,9 @@ Result Editor::attach() {
     return size(rect, false);
 }
 
+#ifdef _WIN32
 int32_t Editor::scale(UINT dpi, float zoom) try {
-    if (GetCurrentThreadId() != owner || !current() || !dpi || !(zoom >= 0.25f && zoom <= 8.f))
+    if (!onOwner() || !current() || !dpi || !(zoom >= 0.25f && zoom <= 8.f))
         return -1;
     if (dpi == lastDpi && zoom == lastZoom) return scaleResult;
     lastDpi = dpi;
@@ -126,6 +132,8 @@ int32_t Editor::scale(UINT dpi, float zoom) try {
     return scaleResult = -1;
 }
 
+#endif
+
 Result Editor::size(Rect rect, bool fromView) {
     if (!current() || resizing) return Result::LostFrame;
     if (!normalize(rect)) return fromView ? Result::InvalidResize : Result::InvalidSize;
@@ -153,7 +161,7 @@ Result Editor::size(Rect rect, bool fromView) {
 }
 
 tresult PLUGIN_API Editor::resizeView(View* sender, Rect* rect) {
-    if (GetCurrentThreadId() != owner || !sender || sender != view.get() || !rect || resizing)
+    if (!onOwner() || !sender || sender != view.get() || !rect || resizing)
         return kResultFalse;
     const auto result = size(*rect, true);
     if (opening) resizeFailure = result;
@@ -163,7 +171,7 @@ tresult PLUGIN_API Editor::resizeView(View* sender, Rect* rect) {
 }
 
 Result Editor::close() {
-    if (GetCurrentThreadId() != owner) return Result::WrongOwner;
+    if (!onOwner()) return Result::WrongOwner;
     if (opening) {
         // A vendor call can run a nested message loop. Let it return before
         // removing the view, including when attached() itself dispatched close.
@@ -173,7 +181,7 @@ Result Editor::close() {
     if (!view) return Result::Ok;
     auto previous = std::move(view);
     Result result = Result::Ok;
-    // A failed removal must not leave a retained frame or a live HWND.
+    // A failed removal must not leave a retained frame or a live window.
     // Never let an SDK exception unwind through the window procedure.
     try {
         if (std::exchange(attached, false) && previous->removed() != kResultOk)

@@ -8,7 +8,10 @@ pub(crate) mod loading;
 mod native;
 #[cfg(test)]
 mod tests;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 mod texture;
 
 use crate::{Action, Document, Remote, Studio, plugins, tr};
@@ -85,7 +88,10 @@ struct Request {
 #[derive(Default)]
 struct View {
     ara: Option<Box<ara::Panel>>,
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     texture: texture::Client,
     generation: u64,
     title: String,
@@ -127,7 +133,10 @@ impl View {
             ui.weak(tr(zh, hint));
         }
         let fit = frame::NativeFit::measure(ui, metrics, scale);
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        ))]
         let fit = fit.with_texture(
             self.texture
                 .presented([metrics.width, metrics.height], scale),
@@ -135,7 +144,10 @@ impl View {
         );
         if ui.is_enabled() && ui.is_visible() {
             native::show(ui, geometry, id, scale, fit, |_ui, _rect, _response| {
-                #[cfg(all(windows, target_arch = "x86_64"))]
+                #[cfg(any(
+                    all(windows, target_arch = "x86_64"),
+                    all(target_os = "macos", target_arch = "aarch64")
+                ))]
                 if fit.previewing() {
                     self.texture
                         .preview(_ui, _rect, [metrics.width, metrics.height]);
@@ -174,7 +186,10 @@ impl View {
         if applied.and_then(|s| s.stream) != Some(stream) {
             return true;
         }
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        ))]
         if !self
             .texture
             .presented([stream.width, stream.height], surface.scale)
@@ -187,7 +202,10 @@ impl View {
     fn set_open(&mut self, open: bool) {
         self.open = open;
         // The next open can reuse the worker generation before the next frame.
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        ))]
         if !open {
             self.texture.reset_input();
         }
@@ -202,7 +220,10 @@ impl View {
     }
 
     fn set_mode(&mut self, mode: Mode) {
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        ))]
         if mode != Mode::Native {
             self.texture.reset_input();
         }
@@ -469,7 +490,10 @@ impl View {
     }
 
     fn fallback(&mut self, error: &str) {
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        ))]
         {
             self.texture = Default::default();
         }
@@ -859,7 +883,10 @@ impl Wrapper {
         }
     }
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     fn finish_textures(
         &mut self,
         ctx: &Context,
@@ -889,7 +916,10 @@ impl Wrapper {
             self.handoff = None;
             return;
         }
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        ))]
         self.finish_textures(ctx, &mut areas);
         for (id, view) in &mut self.views {
             view.dispatch(id, revision, areas.remove(id), |cmd| {

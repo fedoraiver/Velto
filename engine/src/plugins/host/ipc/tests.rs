@@ -21,6 +21,35 @@ fn device(id: &str) -> Device {
 }
 
 #[test]
+fn headless_workers_reject_editor_claims_even_without_an_open_window() {
+    assert!(!Info::default().reports_editor());
+    for info in [
+        Info {
+            editor_supported: true,
+            ..Default::default()
+        },
+        Info {
+            editor_open: true,
+            ..Default::default()
+        },
+        Info {
+            editor_focused: true,
+            ..Default::default()
+        },
+        Info {
+            text_input: true,
+            ..Default::default()
+        },
+        Info {
+            keys: vec![crate::plugins::host::Key { epoch: 1, index: 0 }],
+            ..Default::default()
+        },
+    ] {
+        assert!(info.reports_editor());
+    }
+}
+
+#[test]
 fn client_measurements_require_an_approved_open_view_and_valid_pixels() {
     use velto_protocol::editor_surface::{EditorMetrics, ScaleStatus};
     let metrics = EditorMetrics {
@@ -36,6 +65,13 @@ fn client_measurements_require_an_approved_open_view_and_valid_pixels() {
         editor_metrics: Some(metrics),
         ..Default::default()
     };
+    assert!(
+        Info {
+            editor_metrics: Some(metrics),
+            ..Default::default()
+        }
+        .reports_editor()
+    );
     let mut wire = Vec::new();
     write_frame(&mut wire, &info).unwrap();
     let reply: Info = read_frame(&mut wire.as_slice()).unwrap();
@@ -1314,4 +1350,38 @@ fn editor_attachment_refusal_keeps_the_same_host_and_allows_embedded_retry() {
     assert!(worker.wait().unwrap());
     assert_eq!(worker.child.id(), pid);
     assert!(worker.map.healthy());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cocoa_reply_needs_approval_matching_focus_and_live_metrics() {
+    use velto_protocol::editor_surface::{EditorMetrics, ScaleStatus};
+    let mut info = Info {
+        editor_supported: true,
+        ..Default::default()
+    };
+    assert!(info.valid_cocoa_editor(PluginFormat::Clap, false));
+    assert!(!info.valid_cocoa_editor(PluginFormat::Vst3, true));
+    assert!(Info::default().valid_cocoa_editor(PluginFormat::Vst3, false));
+    info.editor_open = true;
+    assert!(!info.valid_cocoa_editor(PluginFormat::Clap, true));
+    info.editor_metrics = Some(EditorMetrics {
+        width: 640,
+        height: 480,
+        dpi: 192,
+        scale: 1.,
+        scale_status: ScaleStatus::Applied,
+    });
+    assert!(!info.valid_cocoa_editor(PluginFormat::Clap, false));
+    assert!(info.valid_cocoa_editor(PluginFormat::Clap, true));
+    info.editor_focused = true;
+    assert!(!info.valid_cocoa_editor(PluginFormat::Clap, true));
+    info.text_input = true;
+    assert!(info.valid_cocoa_editor(PluginFormat::Clap, true));
+    info.keys
+        .push(crate::plugins::host::Key { epoch: 1, index: 1 });
+    assert!(!info.valid_cocoa_editor(PluginFormat::Clap, true));
+    info.keys.clear();
+    info.editor_open = false;
+    assert!(!info.valid_cocoa_editor(PluginFormat::Clap, true));
 }

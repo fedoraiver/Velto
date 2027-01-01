@@ -54,14 +54,11 @@ impl Workspace {
 
     fn saved_workspace(package: &Path) -> Result<Self, String> {
         let original = Version::read(package).map_err(error)?;
-        let temp = tempfile::Builder::new()
-            .prefix(".velto-session-")
-            .suffix(".veltopack.workspace")
-            .tempdir_in(package.parent().unwrap())
+        let temp = storage::private_temp(package.parent().unwrap(), Some(".velto-session-"))
             .map_err(error)?;
         let mut lease = Lease::acquire(temp.path(), package, true).map_err(error)?;
         let root = temp.path().join("files");
-        fs::create_dir(&root).map_err(error)?;
+        storage::create_private_dir(&root).map_err(error)?;
         lease.pin_tree().map_err(error)?;
         let (mode, baseline) = package::unpack_indexed(package, &root)?;
         let project = root.join(PROJECT);
@@ -92,6 +89,8 @@ impl Recovery {
         let home = package.with_added_extension("workspace");
         let root = home.join("files");
         let home_dir = storage::directory(&home).map_err(error)?;
+        #[cfg(target_os = "macos")]
+        velto_local::user_data::verify_private(&home_dir).map_err(error)?;
         // On Windows the byte-range lock prevents a second handle reading
         // the marker. Capture it before locking and check it again at handoff.
         let owner = snapshot::owner(&home).map_err(error)?;

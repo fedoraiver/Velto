@@ -164,9 +164,13 @@ fn ara_source_rejects_replaced_loads_and_mismatched_snapshot_indices() {
 #[test]
 fn ara_source_truncation_and_second_block_corruption_leave_output_untouched() {
     let source = install(&mut Pool::default(), 1, true, false);
-    let mut snapshot = source.snapshot(&AtomicBool::new(false)).unwrap();
-    let reader = open(&snapshot, source.info()).unwrap();
-    let file = &mut snapshot.file;
+    let snapshot = source.snapshot(&AtomicBool::new(false)).unwrap();
+    // Corrupt a separate writable copy. The Mac snapshot is already read-only.
+    let mut file = tempfile::tempfile().unwrap();
+    let mut original = snapshot.file.try_clone().unwrap();
+    original.rewind().unwrap();
+    io::copy(&mut original, &mut file).unwrap();
+    let reader = Reader::checked(file.try_clone().unwrap(), source.info(), snapshot.seal).unwrap();
     file.seek(SeekFrom::Start((FRAMES * 4) as u64)).unwrap();
     file.write_all(&[1]).unwrap();
     let mut out = [f32::NAN; 2];
@@ -176,7 +180,7 @@ fn ara_source_truncation_and_second_block_corruption_leave_output_untouched() {
     file.set_len((COUNT * 4 - 1) as u64).unwrap();
     assert!(reader.read(COUNT as i64 - 2, 2, &mut out).is_err());
     assert!(out.iter().all(|x| x.is_nan()));
-    assert!(open(&snapshot, source.info()).is_err());
+    assert!(Reader::checked(file, source.info(), snapshot.seal).is_err());
 }
 
 #[test]

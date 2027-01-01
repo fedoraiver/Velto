@@ -67,6 +67,16 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 In the **Code** layout, open **Source → Raw source**. Edit `tempo` and choose **Save project** to apply the draft to the working copy. Check `result.document.project.tempo` in a fresh `get`, then choose **File → Save** or send `save_package` with the latest revision. `result.document.file` identifies the binary package. Never save plain text to that path.
 
+## Use the start page and Manager on Apple silicon
+
+Follow the [local build and verification steps](macos-app.md) to package all four programs in one `Velto.app`. Open the app for the start page or use Finder to open an existing `.veltopack` with Velto. The Manager can reuse a matching session. Use the start page to create projects. Finder never creates a file or transfers media folder approvals. If a handoff reply is lost, check **Settings → Sessions** before retrying.
+
+Approve one external media folder per line. Trailing spaces are significant. The picker refuses folders containing line breaks. The Manager, recent projects, managed history and account keys use the home directory registered with macOS. Changing `HOME` or `--settings` cannot isolate this data. If permissions on an interrupted older workspace are too broad, preserve the package and the entire `.veltopack.workspace` directory, including the owner record and drafts. Do not change permissions, delete or overwrite the originals.
+
+Only one engine per account can hold the realtime devices at once. Read the microphone purpose on the first input request. Arm the input again after macOS grants access. If the device, active sample rate or channel layout cannot be confirmed, refresh and select again. CoreMIDI matches direction and unique ID. Another port with the same name cannot take over a route.
+
+Native Rust extensions require a reviewed, explicitly approved macOS arm64 `.dylib` and run inside the engine. Plug-ins run in separate workers. Choose native Mac bundles. Windows DLLs cannot be used. Each CLAP or VST2 [native editor](macos-plugin-editor.md) open requires separate consent. This build disables VST3 editors and [ARA documents](macos-ara.md). Existing ARA bindings can still be bypassed or removed with confirmation.
+
 ## Connect directly on macOS with Apple Silicon
 
 Use the Xcode command line tools, Git on `PATH` and a recent stable Rust toolchain. Check that `rustc -vV` reports `aarch64-apple-darwin` as the host. From the repository root, build the engine and GUI together. This example uses the default Cargo output directory and a temporary project copy, settings file and home directory.
@@ -78,7 +88,7 @@ cp assets/templates/Sketch.veltopack "$demo/Sketch.veltopack" &&
 HOME="$demo" target/debug/velto-engine "$demo/Sketch.veltopack" --settings "$demo/settings.json" --port 47351
 ```
 
-Wait for the engine to print its loopback address. In a second terminal at the repository root, connect to that port. If the engine cannot bind, choose an unused port in both commands. The Windows start page and Manager are outside this workflow.
+Wait for the engine to print its loopback address. In a second terminal at the repository root, connect to that port. If the engine cannot bind, choose an unused port in both commands. This direct connection skips the start page and Manager.
 
 ```sh
 target/debug/velto-gui --port 47351

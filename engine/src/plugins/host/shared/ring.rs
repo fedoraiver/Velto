@@ -81,6 +81,8 @@ pub(super) struct Shared {
     pub(super) plan: AtomicU64,
     pub(super) fault: AtomicU32,
     pub(super) editor: super::super::pointer::Signal,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(super) scope: [AtomicU64; 2],
     input_stride: AtomicU32,
     output_stride: AtomicU32,
     pub(super) processing: super::metering::RackMeter,
@@ -89,7 +91,11 @@ pub(super) struct Shared {
 impl Shared {
     // Equal totals can hide a different split between requests and replies.
     // Compare both strides once. Never consult shared sizes on the hot path.
-    #[cfg(any(test, all(windows, target_arch = "x86_64")))]
+    #[cfg(any(
+        test,
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     pub(super) fn publish(&self, layout: Layout) {
         self.input_stride
             .store(layout.inputs.stride as u32, Relaxed);
@@ -97,7 +103,11 @@ impl Shared {
             .store(layout.outputs.stride as u32, Release);
     }
 
-    #[cfg(any(test, all(windows, target_arch = "x86_64")))]
+    #[cfg(any(
+        test,
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     pub(super) fn matches(&self, layout: Layout) -> bool {
         self.output_stride.load(Acquire) as usize == layout.outputs.stride
             && self.input_stride.load(Relaxed) as usize == layout.inputs.stride
@@ -121,7 +131,10 @@ impl Mapping {
         self.ring(&self.data().outputs, self.layout.outputs)
     }
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     pub(in super::super) fn pending_input(&self) -> bool {
         let ring = &self.data().inputs;
         ring.read.load(Acquire) != ring.write.load(Acquire)

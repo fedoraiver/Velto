@@ -50,6 +50,12 @@ impl View {
             return;
         };
         let binding = region.edits.ara.as_ref();
+        let companion = binding.and_then(|b| status.candidates.iter().find(|c| c.matches(b)));
+        let can_start = companion.is_some() || row["generation"].is_u64();
+        let missing = status
+            .error
+            .as_deref()
+            .unwrap_or("Discover the pinned ARA companion first.");
         let mut mode = self.mode;
         if mode == Mode::Parameters {
             mode = Mode::Native;
@@ -76,10 +82,14 @@ impl View {
                             .clicked();
                     } else if ui
                         .add_enabled(
-                            !busy && !binding.bypassed,
+                            !busy && !binding.bypassed && can_start,
                             Button::new(t("Open ARA editor")),
                         )
-                        .on_disabled_hover_text(t("Enable the clip and wait for the editor."))
+                        .on_disabled_hover_text(t(if can_start {
+                            "Enable the clip and wait for the editor."
+                        } else {
+                            missing
+                        }))
                         .clicked()
                     {
                         edit = Some(command(doc.revision, uid, open_action(mode), None));
@@ -99,8 +109,14 @@ impl View {
                     } else {
                         ("Bypass", "bypass")
                     };
-                    if ui.add_enabled(!busy, Button::new(t(label))).clicked() {
+                    let toggle = ui.add_enabled(
+                        !busy && (!binding.bypassed || can_start),
+                        Button::new(t(label)),
+                    );
+                    if toggle.clicked() {
                         edit = Some(command(doc.revision, uid, action, None));
+                    } else if binding.bypassed && !can_start {
+                        toggle.on_disabled_hover_text(t(missing));
                     }
                     if ui
                         .add_enabled(!busy, Button::new(t("Remove ARA…")))
@@ -111,10 +127,7 @@ impl View {
                 }
             });
             if let Some(binding) = binding {
-                let name = status
-                    .candidates
-                    .iter()
-                    .find(|c| c.matches(binding))
+                let name = companion
                     .map(|c| c.name.as_str())
                     .unwrap_or(&binding.class_id);
                 ui.horizontal_wrapped(|ui| {
@@ -194,15 +207,17 @@ fn picker<'a>(
     enabled: bool,
 ) -> Option<&'a Candidate> {
     let t = |key| tr(zh, key);
+    if status.candidates.is_empty() {
+        if status.error.is_none() && !status.busy {
+            ui.weak(t(
+                "No candidates. Check the VST3 catalog in Plug-ins settings.",
+            ));
+        }
+        return None;
+    }
     ui.label(t(
         "Choose a trusted plug-in to open this clip. ARA support is checked on startup.",
     ));
-    if status.candidates.is_empty() {
-        ui.weak(t(
-            "No candidates. Check the VST3 catalog in Plug-ins settings.",
-        ));
-        return None;
-    }
     ui.add(TextEdit::singleline(search).hint_text(t("Filter plug-ins")));
     let filter = search.trim().to_lowercase();
     ScrollArea::vertical()

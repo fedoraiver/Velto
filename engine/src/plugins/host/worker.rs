@@ -5,7 +5,7 @@ use super::{Bindings, Info, PluginFormat};
 use super::{CaptureResult, Checkpoint, Device, Gesture, SaveMode};
 use crate::plugin_state::{Snapshot, StateRef};
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 #[path = "worker/surface.rs"]
 mod surface;
 

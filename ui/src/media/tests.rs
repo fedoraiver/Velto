@@ -575,6 +575,62 @@ fn ui_path_media_reference_is_unchanged_by_inspection_and_add_requests() {
 }
 
 #[test]
+fn macos_editor_media_picker_keeps_external_files_distinct_from_package_members() {
+    use std::path::Path;
+
+    let (mut doc, status) = document();
+    let (project, root) = if cfg!(windows) {
+        (r"\\?\C:\Demo\Song.veltopack", "C:/Demo")
+    } else {
+        ("/Demo/Song.veltopack", "/Demo")
+    };
+    doc.file = project.into();
+    let picked = |path: &str| super::picked_media_path(project, Path::new(path));
+    for external in [
+        format!("{root}/Media/voice.wav"),
+        format!("{root}/media/voice.wav"),
+        format!("{root} 2/voice.wav"),
+    ] {
+        assert_eq!(picked(&external).as_deref(), Some(external.as_str()));
+    }
+    #[cfg(not(windows))]
+    assert_eq!(picked(r"/Demo/Takes/one\two.wav"), None);
+
+    let relative = "Takes/Cafe\u{301} 02.wav";
+    let file = Path::new(root).join("Takes").join("Cafe\u{301} 02.wav");
+    let mut browser = Browser {
+        revision: Some(doc.revision),
+        path: super::picked_media_path(project, &file).unwrap(),
+        ..Default::default()
+    };
+    let ctx = Context::default();
+    let mut request = None;
+    let mut draw = |ui: &mut egui::Ui| {
+        if let Some(cmd) = browser.draw(ui, &doc, &status, false, &mut Default::default()) {
+            assert!(request.replace(cmd).is_none());
+        }
+    };
+    let mut output = ctx.run_ui(RawInput::default(), &mut draw);
+    output.textures_delta.clear();
+    let visible = |label: &str| {
+        output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == label))
+    };
+    assert!(visible(relative));
+    assert_eq!(visible("Browse…"), cfg!(any(windows, target_os = "macos")));
+    crate::preferences::click_input(&ctx, "Add at playhead", draw);
+    assert_eq!(
+        request.unwrap(),
+        json!({
+            "op":"edit_media","action":"add","id":"media3","path":relative,
+            "revision":doc.revision,"placement":{"track":"keys","start":status.beat}
+        })
+    );
+}
+
+#[test]
 fn relink_requires_an_explicit_click_and_keeps_the_source_id() {
     let (doc, status) = document();
     let ctx = Context::default();
@@ -629,4 +685,26 @@ fn relink_requires_an_explicit_click_and_keeps_the_source_id() {
         }
     }
     assert_eq!(doc.project.unwrap().media[0].path, "unavailable.mock");
+}
+
+#[cfg(windows)]
+#[test]
+fn picked_verbatim_disk_files_keep_identity_and_reject_non_disk_prefixes() {
+    use std::path::Path;
+    let project = r"\\?\C:\Demo\Song.veltopack";
+    let raw = r"\\?\C:\Demo\Takes\voice.wav";
+    let file = Path::new(raw);
+    assert_eq!(
+        super::picked_media_path(project, file).as_deref(),
+        Some("Takes/voice.wav")
+    );
+    assert_eq!(file.as_os_str(), raw);
+    for invalid in [
+        r"\\?\UNC\server\share\a.wav",
+        r"\\.\C:\a.wav",
+        r"\\?\Volume{abc}\a.wav",
+        r"C:\Demo\a.wav:stream",
+    ] {
+        assert_eq!(super::picked_media_path(project, Path::new(invalid)), None);
+    }
 }

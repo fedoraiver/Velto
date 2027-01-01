@@ -69,7 +69,27 @@ const PERMISSIONS: &[&str] = &[
 ];
 
 pub(super) fn capabilities() -> Value {
-    json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
+    let windows = cfg!(all(windows, target_arch = "x86_64"));
+    let mac = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    let editor_api = if windows {
+        "win32_embedded"
+    } else if mac {
+        "cocoa_embedded"
+    } else {
+        "unavailable"
+    };
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let vst3_editor = crate::plugins::host::macos_editor_ready();
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    let vst3_editor = windows;
+    let platform = if mac {
+        "macos_arm64"
+    } else if windows {
+        "windows_x64"
+    } else {
+        "unsupported"
+    };
+    let mut caps = json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
     "query":["tracks","media","clips","patterns","resources","notes","nodes","actions","parameters","automation","curve_sources","curve_instances","curve_points","curve_presets"],"scopes":["instance","pattern"],
     "selection":selection::FIELDS,"script_preview":true,
     "time_snap":{"settings":"desktop.snap_mode","modes":crate::model::time_snap::SnapMode::ALL,
@@ -95,12 +115,12 @@ pub(super) fn capabilities() -> Value {
             "requires":["first_slot_instrument","midi_channels","available_outputs"]},
         "read":["project.read","plugins.read"],"write":["project.write","plugins.write"],
         "native_load":false,"native_gui":false},
-    "plugin_hosts":{"formats":{"vst3":{"editor":true,"dynamic_buses":true,
+    "plugin_hosts":{"formats":{"vst3":{"editor":vst3_editor,"dynamic_buses":true,
             "bus_layout":"vst3_negotiated_buses","requires_bridge":true},
         "vst2":{"dynamic_buses":true,"bus_layout":"vst2_pin_pairs","final_unpaired_pin":"mono",
-            "platform":"windows_x64","editor":cfg!(all(windows,target_arch="x86_64")),"editor_api":"win32_embedded","requires_bridge":false,
+            "platform":platform,"editor":windows || mac,"editor_api":editor_api,"requires_bridge":false,
             "main":"stereo_f32","notes":"midi","event_output":false},
-        "clap":{"api":"1.x","editor":cfg!(all(windows,target_arch="x86_64")),"editor_api":"win32_embedded",
+        "clap":{"api":"1.x","editor":windows || mac,"editor_api":editor_api,
             "dynamic_buses":true,"bus_layout":"clap_audio_ports","requires_bridge":false,"main":"stereo_f32",
             "native_audio_channels_per_port":[1,2],"notes":"first_compatible_clap_note_or_midi1_input_for_instruments","offline":"requires_clap.render","state":"clap.state","event_output":false}},
         "operations":["list_plugin_hosts","control_plugin_host"],"native_load":"local_confirmation","trusted_desktop":["start","restart"],
@@ -113,7 +133,7 @@ pub(super) fn capabilities() -> Value {
         "actions":["open","focus","close","enable_auto_save","disable_auto_save"],
         "auto_save":{"formats":["vst3"],"default":false,"approval":"local_confirmation","scope":"open_view",
             "requires":["instance","generation","can_auto_save"],"triggers":["focus_loss","explicit_close"]}},
-    "plugin_discovery":{"formats":["vst3","clap","vst2"],"supported":cfg!(all(windows,target_arch="x86_64")),
+    "plugin_discovery":{"formats":["vst3","clap","vst2"],"supported":windows || mac,
         "operations":["list_plugins","discover_plugins","scan_plugin","cancel_plugin_scan","set_plugin_paths"],"native_scan":"local_confirmation",
         "trusted_desktop":["discover_plugins","scan_plugin","set_plugin_paths"],"desktop_only":["set_plugin_paths"]},
     "plugin_parameters":{"version":crate::model::parameters::Definition::VERSION,
@@ -131,19 +151,56 @@ pub(super) fn capabilities() -> Value {
         "max_edits":super::plugin_history::parameters::MAX_EDITS},
     "piano_overlay":{"action":"ui.piano_overlay","permission":"ui.write","max_marks":crate::model::MAX_PIANO_MARKS},
     "limits":{"page":500,"edits":8192,"events":events::HISTORY,"event_reads":scripts::events::MAX_READS,
-        "script_event_page":scripts::events::MAX_PAGE,"concurrent_jobs":4,"export_jobs":crate::model::MAX_EXPORT_JOBS,"concurrent_exports":1,"live_voices":crate::audio::live::POLYPHONY},"workers":["python","rust_wasm","rust_native","rust_process"],"rust_extensions":{"abi":1,"activation":"on_action","approval":"local_manifest_sha256","native_in_process":cfg!(all(windows,target_arch="x86_64"))}})
+        "script_event_page":scripts::events::MAX_PAGE,"concurrent_jobs":4,"export_jobs":crate::model::MAX_EXPORT_JOBS,"concurrent_exports":1,"live_voices":crate::audio::live::POLYPHONY},"workers":["python","rust_wasm","rust_native","rust_process"],"rust_extensions":{"abi":1,"activation":"on_action","approval":"local_manifest_sha256","native_in_process":windows || mac}});
+    if mac {
+        let editor = &mut caps["plugin_editor"];
+        if !vst3_editor {
+            editor["formats"] = json!(["clap", "vst2"]);
+        }
+        editor["trusted_desktop"] = json!([]);
+        editor["actions"] = json!(["open", "focus", "close"]);
+        editor["auto_save"]["formats"] = json!([]);
+    }
+    caps
+}
+
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn macos_native_capabilities_do_not_advertise_unavailable_editors() {
+    let caps = capabilities();
+    assert_eq!(caps["plugin_discovery"]["supported"], true);
+    assert_eq!(caps["rust_extensions"]["native_in_process"], true);
+    let formats = &caps["plugin_hosts"]["formats"];
+    assert_eq!(formats["vst2"]["platform"], "macos_arm64");
+    for name in ["vst2", "clap"] {
+        assert_eq!(formats[name]["editor"], true);
+        assert_eq!(formats[name]["editor_api"], "cocoa_embedded");
+    }
+    assert_eq!(formats["vst3"]["editor"], false);
+    assert_eq!(caps["plugin_editor"]["trusted_desktop"], json!([]));
+    assert_eq!(
+        caps["plugin_editor"]["actions"],
+        json!(["open", "focus", "close"])
+    );
+    assert_eq!(caps["plugin_hosts"]["editor_grant"], false);
 }
 
 #[test]
 fn plugin_capabilities_list_formats_without_a_single_format_hint() {
     let caps = capabilities();
+    let cocoa = cfg!(all(target_os = "macos", target_arch = "aarch64"));
     for key in ["plugin_editor", "plugin_discovery"] {
-        assert_eq!(caps[key]["formats"], json!(["vst3", "clap", "vst2"]));
+        let expected = if cocoa && key == "plugin_editor" {
+            json!(["clap", "vst2"])
+        } else {
+            json!(["vst3", "clap", "vst2"])
+        };
+        assert_eq!(caps[key]["formats"], expected);
         assert!(caps[key].get("format").is_none());
     }
     assert_eq!(
         caps["plugin_editor"]["auto_save"]["formats"],
-        json!(["vst3"])
+        if cocoa { json!([]) } else { json!(["vst3"]) }
     );
 }
 

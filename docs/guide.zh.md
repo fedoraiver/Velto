@@ -67,6 +67,16 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 在**源码**布局中打开**工程源码 → 原始源码**，编辑 `tempo`，点击**保存到工程**将草稿应用到工作副本。重新调用 `get` 核对 `result.document.project.tempo`，再选择**文件 → 保存**，或用最新修订号调用 `save_package`。`result.document.file` 指向二进制工程包，切勿向该路径写入纯文本。
 
+## 在 Apple Silicon Mac 上使用启动页和管理器
+
+按[本机构建与检查步骤](macos-app.zh.md)将四个程序打入同一个 `Velto.app`。打开应用可进入启动页，也可在 Finder 中用 Velto 打开已有的 `.veltopack`。管理器可复用匹配的会话。新建工程请使用启动页，Finder 不会新建文件，也不传递媒体目录授权。若未收到交接回复，请先在**设置 → 会话**中核对，再决定是否重试。
+
+外部媒体目录按行授权，保留名称末尾的空格。选择器会拒绝含换行的目录。管理器、最近工程、托管历史和账户密钥使用系统登记的主目录，修改 `HOME` 或 `--settings` 无法隔离这些数据。若旧版中断后留下的工作区因权限过宽被拒绝，请保留工程包和整个 `.veltopack.workspace` 目录，包括所有者记录和草稿。不要改权限、删除或覆盖原件。
+
+同一账户一次只允许一个引擎占用实时设备。首次请求输入时，请阅读麦克风用途说明。系统批准后需再次手动启用输入。若设备、有效采样率或通道布局无法确认，请刷新后重新选择。CoreMIDI 端口按方向和唯一标识匹配，重名端口不会自动接替原路由。
+
+原生 Rust 扩展要求经审核并明确授权的 macOS arm64 `.dylib`，在引擎进程内运行。插件使用单独的工作进程。请选择原生 Mac 插件包，Windows DLL 无法使用。CLAP 和 VST2 的[原生编辑器](macos-plugin-editor.zh.md)每次打开都需单独确认。当前构建禁用 VST3 编辑器和 [ARA 文档](macos-ara.zh.md)。对已有 ARA 绑定，仍可旁通或确认移除。
+
 ## 在 Apple Silicon Mac 上直连引擎
 
 准备好 Xcode 命令行工具、可通过 `PATH` 找到的 Git 和近期稳定版 Rust 工具链。运行 `rustc -vV`，确认主机目标为 `aarch64-apple-darwin`。在仓库根目录一起构建引擎和 GUI。示例使用 Cargo 默认输出目录，工程副本、设置文件和主目录均为临时创建。
@@ -78,7 +88,7 @@ cp assets/templates/Sketch.veltopack "$demo/Sketch.veltopack" &&
 HOME="$demo" target/debug/velto-engine "$demo/Sketch.veltopack" --settings "$demo/settings.json" --port 47351
 ```
 
-等引擎打印出本机回环地址后，在另一个终端进入仓库根目录，连接同一端口。如果引擎无法绑定端口，请将两条命令中的端口改为同一个空闲端口。此流程无需 Windows 启动页和管理器。
+等引擎打印出本机回环地址后，在另一个终端进入仓库根目录，连接同一端口。如果引擎无法绑定端口，请将两条命令中的端口改为同一个空闲端口。此直连流程跳过启动页和管理器。
 
 ```sh
 target/debug/velto-gui --port 47351

@@ -49,6 +49,9 @@ struct Prepared {
     rows: Keymap,
     reverse: bool,
     surfaces: HashMap<Id, Winners>,
+    frame: Option<u64>,
+    initial_modifiers: egui::Modifiers,
+    final_modifiers: egui::Modifiers,
 }
 
 fn state(ctx: &Context) -> Id {
@@ -57,8 +60,21 @@ fn state(ctx: &Context) -> Id {
 
 pub(crate) fn prepare(ctx: &Context, desktop: &Desktop) {
     let id = state(ctx);
+    let frame = ctx.cumulative_frame_nr();
+    let current = ctx.input(|i| i.modifiers);
     ctx.data_mut(|data| {
         let prepared = data.get_temp_mut_or_default::<Prepared>(id);
+        // Pinch events have no modifier snapshot. Keep the previous frame's
+        // state for pinches before the first modifier change in this viewport.
+        if prepared.frame != Some(frame) {
+            prepared.initial_modifiers = match prepared.frame {
+                Some(f) if f + 1 == frame => prepared.final_modifiers,
+                None if frame == 0 => egui::Modifiers::NONE,
+                _ => current,
+            };
+            prepared.frame = Some(frame);
+        }
+        prepared.final_modifiers = current;
         if prepared.rows != desktop.zoom_bindings {
             prepared.rows.clone_from(&desktop.zoom_bindings);
             prepared.surfaces.clear();
@@ -76,7 +92,12 @@ fn target(kind: Kind, hover: Option<Axis>) -> &'static str {
     }
 }
 
-fn effective(ctx: &Context, panel: &str, kind: Kind, hover: Option<Axis>) -> (Winners, bool) {
+fn effective(
+    ctx: &Context,
+    panel: &str,
+    kind: Kind,
+    hover: Option<Axis>,
+) -> (Winners, bool, egui::Modifiers) {
     let target = target(kind, hover);
     let id = state(ctx);
     let key = Id::new((panel, kind == Kind::Font, target));
@@ -91,7 +112,11 @@ fn effective(ctx: &Context, panel: &str, kind: Kind, hover: Option<Axis>) -> (Wi
             })
             .into()
         });
-        (winners.clone(), prepared.reverse)
+        (
+            winners.clone(),
+            prepared.reverse,
+            prepared.initial_modifiers,
+        )
     })
 }
 
@@ -114,7 +139,7 @@ fn button(input: Input) -> Option<PointerButton> {
 
 /// The viewport owns the chosen button from this press through release.
 pub(crate) fn pan(ctx: &Context, panel: &str) -> Option<PointerButton> {
-    let (winners, _) = effective(ctx, panel, Kind::Axes, None);
+    let (winners, ..) = effective(ctx, panel, Kind::Axes, None);
     ctx.input(|i| {
         let press = i.events.iter().find_map(|event| match event {
             Event::PointerButton {
@@ -173,15 +198,27 @@ fn motion(operation: Operation, kind: Kind, hover: Option<Axis>, delta: Vec2) ->
 
 const POINTS_PER_E_FOLD: f32 = 240.;
 
-pub(crate) fn wheel(ctx: &Context, panel: &str, kind: Kind, hover: Option<Axis>) -> Option<Wheel> {
-    let (winners, reverse) = effective(ctx, panel, kind, hover);
+pub(crate) fn wheel(
+    ctx: &Context,
+    panel: &str,
+    kind: Kind,
+    hover: Option<Axis>,
+) -> impl Iterator<Item = Wheel> {
+    let (winners, reverse, mut current) = effective(ctx, panel, kind, hover);
     let page = ctx.content_rect().size();
     ctx.input_mut(|i| {
-        let mut result = None;
+        let mut result = Vec::new();
         let mut consumed_scroll = false;
-        let current = i.modifiers;
         i.events.retain(|event| {
             let (input, delta, mods) = match event {
+                Event::ModifiersChanged(state) => {
+                    current = *state;
+                    return true;
+                }
+                Event::WindowFocused(false) => {
+                    current = egui::Modifiers::NONE;
+                    return true;
+                }
                 Event::MouseWheel {
                     unit,
                     delta,
@@ -213,12 +250,12 @@ pub(crate) fn wheel(ctx: &Context, panel: &str, kind: Kind, hover: Option<Axis>)
                 return true;
             };
             let next = motion(op, kind, hover, delta);
-            result = Some(match (result.take(), next) {
-                (None, value) => value,
-                (Some(Distance::Pan(a)), Distance::Pan(b)) => Distance::Pan(a + b),
-                (Some(Distance::Zoom(a)), Distance::Zoom(b)) => Distance::Zoom(a + b),
-                _ => return true,
-            });
+            // Combine adjacent samples only. Pan and zoom do not commute.
+            match (result.last_mut(), next) {
+                (Some(Distance::Pan(a)), Distance::Pan(b)) => *a += b,
+                (Some(Distance::Zoom(a)), Distance::Zoom(b)) => *a += b,
+                (_, distance) => result.push(distance),
+            }
             consumed_scroll |= input == Input::Wheel;
             false
         });
@@ -231,7 +268,7 @@ pub(crate) fn wheel(ctx: &Context, panel: &str, kind: Kind, hover: Option<Axis>)
             // ScrollArea also reads egui's aggregate after the raw event is gone.
             i.smooth_scroll_delta = Vec2::ZERO;
         }
-        result.map(|distance| match distance {
+        result.into_iter().map(move |distance| match distance {
             Distance::Pan(delta) => Wheel::Pan(delta),
             Distance::Zoom(delta) => {
                 let factor = |d: f32| (d / POINTS_PER_E_FOLD).clamp(-4., 4.).exp();
@@ -265,7 +302,7 @@ pub(crate) fn hint(
     hover: Option<Axis>,
     zh: bool,
 ) -> String {
-    let (winners, _) = effective(ctx, panel, kind, hover);
+    let (winners, ..) = effective(ctx, panel, kind, hover);
     winners
         .iter()
         .map(|&(gesture, op)| {

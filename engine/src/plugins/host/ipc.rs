@@ -10,12 +10,14 @@ use crate::plugin_state::{Snapshot, StateRef, resources::Store};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     io::{self, Read, Write},
-    os::windows::process::CommandExt,
     process::{Child, Command, Stdio},
     sync::{Arc, atomic::Ordering, mpsc},
     thread,
     time::{Duration, Instant},
 };
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 const VERSION: u32 = 21;
 const LIMIT: usize = 1024 * 1024;
@@ -203,6 +205,43 @@ fn check_transport(version: u32, mapping_bytes: u32, devices: &[Device]) -> Resu
 }
 
 impl Info {
+    pub(super) fn reports_editor(&self) -> bool {
+        self.editor_supported
+            || self.editor_open
+            || self.editor_focused
+            || self.text_input
+            || self.editor_metrics.is_some()
+            || !self.keys.is_empty()
+    }
+
+    fn platform_editor_allowed(&self, format: PluginFormat, approved: bool) -> bool {
+        #[cfg(all(target_os = "macos", not(test)))]
+        {
+            self.valid_cocoa_editor(format, approved)
+        }
+        #[cfg(any(windows, test))]
+        {
+            let _ = (format, approved);
+            true
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn valid_cocoa_editor(&self, format: PluginFormat, approved: bool) -> bool {
+        if format == PluginFormat::Vst3 && !super::macos_editor_ready() {
+            return !self.reports_editor();
+        }
+        self.keys.is_empty()
+            && self.editor_focused == self.text_input
+            && if self.editor_open {
+                approved
+                    && self.editor_supported
+                    && self.editor_metrics.is_some_and(|m| m.is_valid())
+            } else {
+                !self.editor_focused && self.editor_metrics.is_none()
+            }
+    }
+
     fn valid_editor_metrics(&self, approved: bool) -> bool {
         self.editor_metrics
             .is_none_or(|m| approved && self.editor_supported && self.editor_open && m.is_valid())
@@ -544,7 +583,14 @@ impl Worker {
         offline: bool,
         initial: Vec<Option<Checkpoint>>,
     ) -> Result<Self, String> {
-        let (mut worker, mapping_bytes) = Self::spawn(generation, devices, store, offline)?;
+        let (mut worker, mapping_bytes) = Self::spawn(
+            generation,
+            devices,
+            store,
+            offline,
+            #[cfg(target_os = "macos")]
+            None,
+        )?;
         worker.send(
             Call::Start {
                 mode: ara::Mode::Rack,
@@ -564,6 +610,7 @@ impl Worker {
         devices: &[Device],
         store: Store,
         offline: bool,
+        #[cfg(target_os = "macos")] source: Option<crate::audio::media::ara::Inheritance>,
     ) -> Result<(Self, u32), String> {
         let scope = format!("{:032x}", rand::random::<u128>());
         let layout = transport_layout(devices)?;
@@ -584,8 +631,15 @@ impl Worker {
             "--ignored",
             "--nocapture",
         ]);
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        #[cfg(target_os = "macos")]
+        {
+            crate::plugins::macos::prepare_child(&mut cmd);
+            map.inherit(&mut cmd).map_err(|e| e.to_string())?;
+            crate::audio::media::ara::Inheritance::install(&mut cmd, source);
+        }
         let mut child = cmd
-            .creation_flags(0x08000000)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -747,12 +801,11 @@ impl Worker {
             || infos.len() != self.devices.len()
             || infos.iter().enumerate().any(|(i, s)| {
                 let device = &self.devices[i];
-                (self.offline
-                    && (s.editor_supported
-                        || s.editor_open
-                        || s.editor_focused
-                        || s.text_input
-                        || !s.keys.is_empty()))
+                (self.offline && s.reports_editor())
+                    || !s.platform_editor_allowed(
+                        device.format,
+                        self.approved_views[i] || (opening == Some(i) && accepted),
+                    )
                     || !s.valid_editor_metrics(
                         self.approved_views[i] || (opening == Some(i) && accepted),
                     )
@@ -1161,7 +1214,11 @@ impl Drop for Worker {
 }
 
 pub(crate) fn child() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    crate::plugins::macos::watch_owner()?;
+    #[cfg(windows)]
     use windows_sys::Win32::System::{Com::*, Diagnostics::Debug::*};
+    #[cfg(windows)]
     // SAFETY: only the private worker's owning thread initializes the UI apartment.
     unsafe {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
@@ -1171,7 +1228,10 @@ pub(crate) fn child() -> Result<(), String> {
     }
     let result = serve().map_err(|e| e.to_string());
     // SAFETY: serve has torn down all controller and view bindings.
-    unsafe { CoUninitialize() }
+    #[cfg(windows)]
+    unsafe {
+        CoUninitialize()
+    }
     result
 }
 
@@ -1241,7 +1301,7 @@ fn serve() -> io::Result<()> {
     }
     let (mut token, start): (Token, Call) = read_frame(&mut input)?;
     let Call::Start {
-        mut mode,
+        mode,
         mut initial,
         mapping_bytes,
         rate,
@@ -1266,6 +1326,9 @@ fn serve() -> io::Result<()> {
     {
         return Err(io::Error::other("Invalid plugin handshake"));
     }
+    #[cfg(target_os = "macos")]
+    mode.check_startup(crate::audio::media::ara::Inheritance::present())
+        .map_err(io::Error::other)?;
     let map = match Mapping::open(&token.scope, false, layout) {
         Ok(map) => map,
         Err(error) => return write_frame(&mut output, &(token, Reply::Err(error))),
@@ -1275,6 +1338,7 @@ fn serve() -> io::Result<()> {
         Ok(packet) => packet,
         Err(error) => return write_frame(&mut output, &(token, Reply::Err(error))),
     };
+    let mut mode = mode;
     let overlap = !offline && initial.is_empty() && devices.iter().any(|d| d.state.is_some());
     let (states, binaries) = prepare_startup(
         overlap,
@@ -1404,7 +1468,7 @@ fn serve() -> io::Result<()> {
         let result = (|| {
             let mut accepted = true;
             let mut editor_error = None;
-            #[cfg(not(test))]
+            #[cfg(all(windows, not(test)))]
             let mut mouse = super::mouse::Observer::default();
             let mut placement_failures = vec![false; devices.len()];
             let mut observe = false;
@@ -1525,7 +1589,7 @@ fn serve() -> io::Result<()> {
                         gesture,
                     })
                 });
-                #[cfg(not(test))]
+                #[cfg(all(windows, not(test)))]
                 let instrument_open = !offline
                     && reply
                         .as_ref()
@@ -1569,7 +1633,7 @@ fn serve() -> io::Result<()> {
                             Err(_) => return Ok(()),
                         }
                     }
-                    #[cfg(not(test))]
+                    #[cfg(all(windows, not(test)))]
                     mouse.target(if instrument_open {
                         rack.instrument_frame()
                     } else {
@@ -1580,7 +1644,7 @@ fn serve() -> io::Result<()> {
                     if let Ok(_guard) = exclusive.try_lock() {
                         rack.service();
                     }
-                    #[cfg(not(test))]
+                    #[cfg(all(windows, not(test)))]
                     if instrument_open {
                         map.editor_signal().publish(mouse.poll());
                     }

@@ -492,7 +492,15 @@ fn chart(
                 plot.rect.contains(pos) && hit(plot, pos).is_some()
             })
     });
-    let navigating = window.navigate(ui, doc, body, selection, &theme, editing || pressed_point);
+    let navigating = window.navigate(
+        ui,
+        doc,
+        body,
+        body,
+        selection,
+        &theme,
+        editing || pressed_point,
+    );
     let plot = window.plot(body);
     let rect = plot.rect;
     if !rect.is_positive() {

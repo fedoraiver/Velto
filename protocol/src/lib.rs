@@ -123,7 +123,15 @@ impl Client {
     /// The challenge is public to this socket. Only a reply via the inherited
     /// desktop pipe can associate the socket with the engine's child.
     pub fn connect_desktop(port: u16) -> Result<(Self, Option<u128>), String> {
-        Self::handshake(port, "desktop")
+        let connected = Self::handshake(port, "desktop")?;
+        #[cfg(target_os = "macos")]
+        {
+            let (client, _) = &connected;
+            velto_local::manager::engine_parent()
+                .and_then(|pid| manager::macos::check_connection(client.0.get_ref(), pid, None))
+                .map_err(|_| "Cannot verify the desktop's parent engine.")?;
+        }
+        Ok(connected)
     }
 
     fn handshake(port: u16, source: &'static str) -> Result<(Self, Option<u128>), String> {

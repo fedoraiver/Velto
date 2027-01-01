@@ -264,9 +264,14 @@ impl Hosts {
         let diagnostic = format
             .and_then(|f| self.diagnostics[f.key()].as_str())
             .unwrap_or(match format {
+                Some(PluginFormat::Vst3) if cfg!(target_os = "macos") => {
+                    "VST3 host unavailable. Check the macOS arm64 bridge."
+                }
                 Some(PluginFormat::Vst3) => "VST3 host unavailable. Check the Windows x64 bridge.",
                 Some(PluginFormat::Vst2) => "VST2 host unavailable.",
-                Some(PluginFormat::Clap) => "Native plug-in hosting requires Windows x64.",
+                Some(PluginFormat::Clap) => {
+                    "Native plug-in hosting requires Windows x64 or macOS arm64."
+                }
                 None => "Enable the device and wait for an available host.",
             });
         let group = self.groups.get(instance);

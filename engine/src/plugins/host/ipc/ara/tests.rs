@@ -21,6 +21,20 @@ fn ara_archive_calls_are_exclusive_to_live_documents() {
     let request = Call::Archive { checkpoint: false };
     assert!(check_call(true, false, &request).is_ok());
     assert!(check_call(true, true, &request).is_err());
+    assert!(check_call(true, true, &Call::Idle(None)).is_ok());
+    assert!(check_call(true, true, &Call::Stop).is_ok());
+    assert!(
+        check_call(
+            true,
+            true,
+            &Call::Editor {
+                index: 0,
+                action: "open".into()
+            }
+        )
+        .is_err()
+    );
+    assert!(check_call(true, true, &Call::PlaceEditors(vec![])).is_err());
     assert!(check_call(false, false, &request).is_err());
     assert!(check_call(true, false, &Call::Capture(0)).is_err());
     assert!(check_call(false, false, &Call::Capture(0)).is_ok());
@@ -82,4 +96,51 @@ fn ara_refusals_require_a_bounded_diagnostic_and_no_success_flag() {
         refused.ara = Some(Reply::Refused(detail));
         assert!(read_reply(&mut io::empty(), &request, &mut refused).is_err());
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_document_start_requires_the_grant_and_platform_before_reading_state() {
+    use serde_json::json;
+    let body = b"saved document";
+    let mut mode: Mode = serde_json::from_value(json!({"Ara":{
+        "clip":{
+            "info":{"media_id":"take","fingerprint":"a".repeat(64),"generation":2,
+                    "source_rate":48000.0,"source_frames":1,"channels":1},
+            "binding":{"module_id":"b".repeat(64),"class_id":"C".repeat(32),
+                       "fingerprint":"d".repeat(64),"source_id":"source","source_fingerprint":"a".repeat(64),
+                       "sample_rate":48000,"source_frames":1,"channels":1,
+                       "modification_id":"modification","bypassed":false},
+            "playback":[48000f64.to_bits(),1,1,0,1,0,(1f64/48000.).to_bits()],
+            "name":null
+        },
+        "transfer":{"process":1,"handle":4,"identity":[1,2,3],"seal":vec![0;32]},
+        "size":body.len()
+    }})).unwrap();
+    assert!(mode.check_startup(false).is_err());
+    assert_eq!(
+        mode.check_startup(true),
+        crate::plugins::host::ara::availability()
+    );
+    assert!(mode.read_archive(&mut &body[1..]).is_err());
+    mode.read_archive(&mut &body[..]).unwrap();
+    let mut copied = vec![];
+    mode.write_archive(&mut copied).unwrap();
+    assert_eq!(copied, body);
+    let call = Call::Start {
+        mode,
+        initial: vec![],
+        mapping_bytes: 1,
+        rate: 48000,
+        offline: true,
+        devices: vec![],
+    };
+    let mut response = response(None);
+    assert!(read_reply(&mut io::empty(), &call, &mut response).is_err());
+    response.ara = Some(Reply::Bound);
+    response.release_error = Some("unexpected reply".into());
+    assert!(read_reply(&mut io::empty(), &call, &mut response).is_err());
+    response.release_error = None;
+    read_reply(&mut io::empty(), &call, &mut response).unwrap();
+    assert!(response.ara.is_none());
 }

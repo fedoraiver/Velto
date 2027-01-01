@@ -13,3 +13,7 @@ The new requirement separates commit, keep, discard and cancel in the [close dia
 ## Verification and limits
 
 `preserve_moves_the_complete_home_once_without_publishing` and `legacy_recovery_needs_the_verified_owner_and_never_gains_publication_rights` passed on Windows with temporary packages. The second test keeps and reopens the recovered draft and verifies that it cannot overwrite the original. No user workspace was opened.
+
+## An interrupted Mac workspace has broad permissions
+
+An older checkout can leave a directory with mode `0755` and an owner file with mode `0644`. The [private workspace check](../../engine/src/package_workspace.rs) refuses these entries before recovery can establish ownership. The diagnostic now explains how to preserve the entire directory. Never repair permissions automatically or publish from it. The temporary regression `macos_legacy_permissions_leave_the_workspace_and_package_untouched` passed and verified the original bytes and permissions. No real recovery was attempted.

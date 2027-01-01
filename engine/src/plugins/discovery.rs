@@ -1,9 +1,11 @@
 //! Filesystem-only discovery. Never map an executable in the engine.
 use super::*;
 use sha2::{Digest, Sha256};
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+use std::fs::File;
 use std::{
-    fs::{self, File, Metadata},
-    io::{self, Read, Seek, SeekFrom},
+    fs::{self, Metadata},
+    io::{self, Read},
     path::Path,
 };
 use velto_protocol::plugins::PluginRole;
@@ -31,6 +33,31 @@ fn checked(path: &Path) -> io::Result<Metadata> {
     unlinked_metadata(path)?.ok_or_else(|| io::Error::other(LINK_ERROR))
 }
 
+fn extension(format: PluginFormat) -> &'static str {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) && format == PluginFormat::Vst2 {
+        "vst"
+    } else {
+        format.extension()
+    }
+}
+
+pub(super) fn module_format(path: &Path) -> Result<PluginFormat, String> {
+    [PluginFormat::Vst3, PluginFormat::Clap, PluginFormat::Vst2]
+        .into_iter()
+        .find(|&format| {
+            path.is_absolute()
+                && path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(extension(format)))
+        })
+        .ok_or_else(|| "Invalid plug-in module path or format".into())
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(super) use super::macos::{Pin, open_binary};
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) type Pin = File;
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 fn package_binary(path: &Path) -> io::Result<PathBuf> {
     if checked(path)?.is_file() {
         return Ok(path.to_owned());
@@ -52,8 +79,10 @@ fn package_binary(path: &Path) -> io::Result<PathBuf> {
     Ok(binary)
 }
 
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 /// Keep the deny-write/delete handle open through LoadLibraryExW in the child.
 pub(super) fn open_binary(path: &Path) -> io::Result<(PathBuf, File, String)> {
+    use std::io::{Seek, SeekFrom};
     let binary = package_binary(path)?;
     let mut options = File::options();
     options.read(true);
@@ -103,9 +132,11 @@ fn metadata(path: &Path) -> Result<Option<Vec<PluginClass>>, String> {
             return Err(io::Error::other("moduleinfo.json exceeds 4 MiB"));
         }
         let mut bytes = Vec::new();
-        File::open(file)?
-            .take(MAX_METADATA + 1)
-            .read_to_end(&mut bytes)?;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let input = macos::regular(&file)?;
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        let input = File::open(file)?;
+        input.take(MAX_METADATA + 1).read_to_end(&mut bytes)?;
         if bytes.len() > MAX_METADATA as usize {
             return Err(io::Error::other("moduleinfo.json exceeds 4 MiB"));
         }
@@ -207,12 +238,16 @@ fn parse(mut bytes: Vec<u8>) -> Result<Vec<PluginClass>, String> {
     Ok(result)
 }
 
+pub(super) fn module_id(path: &str) -> String {
+    format!("{:x}", Sha256::digest(path.as_bytes()))
+}
+
 fn entry(path: &Path, format: PluginFormat) -> PluginModule {
     let path = path.to_string_lossy().into_owned();
     PluginModule {
         scan: None,
         format,
-        id: format!("{:x}", Sha256::digest(path.as_bytes())),
+        id: module_id(&path),
         path,
         fingerprint: None,
         source: PluginSource::File,
@@ -228,13 +263,20 @@ fn inspect(path: &Path, format: PluginFormat, cache: &Cache) -> Option<PluginMod
         Ok((binary, _, fingerprint)) => {
             module.fingerprint = Some(fingerprint);
             cache.apply(&mut module);
-            if binary != path && module.source == PluginSource::Cache && module.error.is_some() {
+            if format == PluginFormat::Vst3
+                && binary != path
+                && module.source == PluginSource::Cache
+                && module.error.is_some()
+            {
                 // Static package identities can still explain a failed scan.
                 // Keep the native error, source and eligibility intact.
                 if let Ok(Some(classes)) = metadata(path) {
                     module.classes = classes;
                 }
-            } else if binary != path && module.source != PluginSource::Cache {
+            } else if format == PluginFormat::Vst3
+                && binary != path
+                && module.source != PluginSource::Cache
+            {
                 match metadata(path) {
                     Ok(Some(classes)) => {
                         module.source = PluginSource::ModuleInfo;
@@ -248,7 +290,8 @@ fn inspect(path: &Path, format: PluginFormat, cache: &Cache) -> Option<PluginMod
         // VST2 folders often contain unrelated support DLLs. Keep them out of
         // the catalog and never offer a native scan for a rejected image.
         Err(e)
-            if format == PluginFormat::Vst2
+            if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                && format == PluginFormat::Vst2
                 && matches!(
                     e.kind(),
                     io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
@@ -256,7 +299,7 @@ fn inspect(path: &Path, format: PluginFormat, cache: &Cache) -> Option<PluginMod
         {
             return None;
         }
-        Err(e) => module.error = Some(format!("Cannot inspect x64 module: {e}")),
+        Err(e) => module.error = Some(format!("Cannot inspect plug-in module: {e}")),
     }
     Some(module)
 }
@@ -268,7 +311,7 @@ fn linked_entry(path: &Path, format: PluginFormat, is_root: bool) -> Option<Plug
     if !is_root
         && ![PluginFormat::Vst3, PluginFormat::Clap, PluginFormat::Vst2]
             .iter()
-            .any(|f| ext.eq_ignore_ascii_case(f.extension()))
+            .any(|f| ext.eq_ignore_ascii_case(extension(*f)))
     {
         return None;
     }
@@ -325,8 +368,11 @@ pub(super) fn discover(roots: &[Root], cache: &Cache) -> PluginCatalog {
             continue;
         }
         let ext = path.extension().unwrap_or_default();
-        if ext.eq_ignore_ascii_case(format.extension()) {
-            if format == PluginFormat::Vst2 && !meta.is_file() {
+        if ext.eq_ignore_ascii_case(extension(format)) {
+            if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                && format == PluginFormat::Vst2
+                && !meta.is_file()
+            {
                 continue;
             }
             let Some(module) = inspect(&path, format, cache) else {
@@ -341,6 +387,8 @@ pub(super) fn discover(roots: &[Root], cache: &Cache) -> PluginCatalog {
         } else if meta.is_dir()
             && !ext.eq_ignore_ascii_case("vst3")
             && !ext.eq_ignore_ascii_case("clap")
+            && !(cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                && ext.eq_ignore_ascii_case("vst"))
         {
             let mut children = Vec::new();
             match fs::read_dir(&path) {
@@ -391,7 +439,15 @@ mod tests {
             ("CustomFolder", PluginFormat::Vst3, true),
             ("Vendor/Synth.VsT3", PluginFormat::Vst3, false),
             ("Vendor/Effect.CLAP", PluginFormat::Clap, false),
-            ("Vendor/Legacy.DLL", PluginFormat::Vst2, false),
+            (
+                if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                    "Vendor/Legacy.VST"
+                } else {
+                    "Vendor/Legacy.DLL"
+                },
+                PluginFormat::Vst2,
+                false,
+            ),
         ] {
             let module = linked_entry(Path::new(path), format, is_root).unwrap();
             assert_eq!(module.path, path);

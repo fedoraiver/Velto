@@ -24,8 +24,13 @@ use std::sync::{
 };
 use triple_buffer::{Input, Output, TripleBuffer};
 
+#[cfg(any(target_os = "macos", test))]
+mod microphone;
+
 pub(crate) struct Capture {
     _stream: Option<cpal::Stream>,
+    #[cfg(target_os = "macos")]
+    access_checked: std::cell::Cell<std::time::Instant>,
     info: StreamInfo,
     stats: Arc<Stats>,
     // The mixer uses the first feed. A worker can consume the same routed
@@ -231,6 +236,8 @@ impl Capture {
         (
             Self {
                 _stream: None,
+                #[cfg(target_os = "macos")]
+                access_checked: std::cell::Cell::new(std::time::Instant::now()),
                 info,
                 stats,
                 feeds: [monitor, feed],
@@ -256,6 +263,9 @@ impl Capture {
     where
         f32: FromSample<T>,
     {
+        // Only the session's authorized, explicit arm reaches this point.
+        #[cfg(target_os = "macos")]
+        microphone::system::authorize()?;
         let config = config(&info);
         let (mut input, mut source) = Self::pair(info);
         let errors = input.stats.clone();
@@ -271,7 +281,17 @@ impl Capture {
                             .ok()
                             .zip(u64::try_from(stamp.callback.as_nanos()).ok())
                     };
-                    #[cfg(not(target_os = "windows"))]
+                    #[cfg(target_os = "macos")]
+                    let timestamp = {
+                        if !source.stats.accepts_buffer(data.len(), source.channels) {
+                            return;
+                        }
+                        source.stats.capture_time(
+                            _callback.timestamp().callback,
+                            super::devices::coreaudio::now(),
+                        )
+                    };
+                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
                     let timestamp = None;
                     source.receive(data, timestamp);
                 },
@@ -279,6 +299,12 @@ impl Capture {
                 None,
             )
             .map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        super::devices::coreaudio::verify_opened(
+            super::devices::Direction::Input,
+            &device,
+            &input.info,
+        )?;
         input.info.buffer_frames = buffer_frames(&stream);
         stream.play().map_err(|e| e.to_string())?;
         input._stream = Some(stream);
@@ -289,6 +315,18 @@ impl Capture {
         self.info.sample_rate
     }
     pub(crate) fn failed(&self) -> bool {
+        // A revoked grant can leave a silent stream instead of a driver
+        // error. Poll only open hardware on the control thread, without UI.
+        #[cfg(target_os = "macos")]
+        if self._stream.is_some()
+            && microphone::revoked(
+                &self.access_checked,
+                std::time::Instant::now(),
+                microphone::system::authorized,
+            )
+        {
+            self.stats.failed.store(true, Relaxed);
+        }
         self.stats.failed.load(Relaxed)
     }
 
@@ -350,6 +388,55 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coreaudio_capture_keeps_the_chosen_slots_and_latches_driver_loss() {
+        use crate::audio::devices::Direction;
+        use crate::model::devices::{AudioSettings, DeviceList, Endpoint, Format};
+
+        let uid = "coreaudio:Studio:Aggregate";
+        let list = DeviceList {
+            inputs: vec![Endpoint {
+                id: uid.into(),
+                name: "Studio".into(),
+                is_default: true,
+                default_rate: Some(48000),
+                formats: vec![Format {
+                    channels: 8,
+                    min_rate: 48000,
+                    max_rate: 48000,
+                    sample_format: "f32".into(),
+                    buffer_frames: None,
+                }],
+            }],
+            ..Default::default()
+        };
+        for (route, slots) in [(vec![8, 2], (7, 1)), (vec![5], (4, 4))] {
+            let settings = AudioSettings {
+                input: Some(uid.into()),
+                input_channels: route.clone(),
+                ..Default::default()
+            };
+            let info = Direction::Input.select(&list, &settings).unwrap();
+            let (mut capture, source) = Capture::pair(info);
+            assert_eq!(source.channels, 8);
+            assert_eq!((source.left, source.right), slots);
+            source.stats.error(cpal::ErrorKind::Xrun.into());
+            assert_eq!(capture.xruns(), 1);
+            assert!(!capture.failed());
+            let mut status = DeviceStatus::default();
+            capture.report(&mut status);
+            let report = status.input.unwrap();
+            assert_eq!(report.id, uid);
+            assert_eq!(report.route, route);
+            assert_eq!(report.xruns, 1);
+            source
+                .stats
+                .error(cpal::ErrorKind::DeviceNotAvailable.into());
+            assert!(capture.failed());
+            assert!(!source.stats.accepts_buffer(512, 8));
+        }
+    }
 
     #[test]
     fn capture_span_uses_callback_starts_and_excludes_frames_after_punch_out() {

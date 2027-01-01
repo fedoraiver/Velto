@@ -69,7 +69,7 @@ fn sid(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> io::Result<String
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Identity {
     pub user: String,
     integrity: String,

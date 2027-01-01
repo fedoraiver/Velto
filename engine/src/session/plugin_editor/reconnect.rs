@@ -268,4 +268,39 @@ mod tests {
         assert!(denied().1.contains("Save plug-in state"));
         assert!(denied().1.contains("discard unsaved edits"));
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cocoa_reopen_requires_local_consent_and_the_original_epoch() {
+        use super::super::{Editors, Requester, tests::wait};
+        use crate::{api::PluginEditorAction::Open, i18n::Lang};
+        let mut t = target();
+        t.format = PluginFormat::Clap;
+        let proof = Reopen {
+            epoch: 12,
+            connection: 5,
+        };
+        let mut editors = Editors::default();
+        let begin = |editors: &mut Editors| {
+            editors
+                .request(
+                    &t,
+                    false,
+                    Open,
+                    Lang::En,
+                    Requester::Reconnected(proof),
+                    None,
+                )
+                .unwrap();
+        };
+        begin(&mut editors);
+        editors.expire_requests(Some(12));
+        assert!(wait(&mut editors).is_none());
+        editors.prompt = Some(|_, _, _, _| Some(Grant::Open { shortcuts: false }));
+        begin(&mut editors);
+        editors.expire_requests(Some(13));
+        assert!(wait(&mut editors).is_none());
+        begin(&mut editors);
+        editors.expire_requests(Some(12));
+        assert_eq!(wait(&mut editors), Some((t, Grant::Reopen(proof))));
+    }
 }

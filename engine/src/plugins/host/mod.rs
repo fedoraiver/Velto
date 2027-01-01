@@ -15,9 +15,27 @@ use std::{sync::atomic::Ordering, thread::JoinHandle};
 use velto_protocol::plugins::DeclaredIo;
 
 pub(crate) mod ara;
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[cfg(any(
+    test,
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 mod bridge;
 mod buses;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[path = "worker/cocoa.rs"]
+mod cocoa;
+
+/// ABI 8 also describes bridges with no Cocoa editor. A symbol check cannot
+/// authorize a VST3 or ARA view until the bridge can prove this capability.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) const fn macos_editor_ready() -> bool {
+    false
+}
+#[cfg(all(target_os = "macos", target_arch = "aarch64", not(test)))]
+pub(crate) fn confirm_cocoa_editor(lang: Lang, message: &str) -> bool {
+    super::macos::alert(lang, message)
+}
 mod diagnostic;
 use diagnostic::Diagnostic;
 mod idle;
@@ -42,22 +60,49 @@ mod state;
 pub(crate) use plan::Plan;
 pub(crate) use state::SaveMode;
 use state::{AutoSave, CaptureResult};
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 mod ipc;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 pub(crate) use ipc::child;
-#[cfg(all(windows, target_arch = "x86_64", not(test)))]
+#[cfg(all(
+    not(test),
+    any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )
+))]
 mod clap;
 #[cfg(all(test, target_pointer_width = "64"))]
 #[path = "clap/tests.rs"]
 mod clap;
-#[cfg(all(windows, target_arch = "x86_64", not(test)))]
+#[cfg(all(
+    not(test),
+    any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )
+))]
 mod native;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 pub(crate) mod vst2;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 mod worker;
-#[cfg(not(all(windows, target_arch = "x86_64")))]
+#[cfg(not(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
 mod ipc {
     use super::*;
     pub(super) struct Worker {
@@ -127,11 +172,23 @@ mod ipc {
     }
 }
 
-#[cfg(not(all(windows, target_arch = "x86_64", not(test))))]
-const UNAVAILABLE: &str = "Native plug-in hosting requires Windows x64.";
+#[cfg(not(all(
+    not(test),
+    any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )
+)))]
+const UNAVAILABLE: &str = "Native plug-in hosting requires Windows x64 or macOS arm64.";
 
 fn check_format(format: PluginFormat) -> Result<(), &'static str> {
-    #[cfg(all(windows, target_arch = "x86_64", not(test)))]
+    #[cfg(all(
+        not(test),
+        any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        )
+    ))]
     {
         match format {
             PluginFormat::Vst2 | PluginFormat::Clap => Ok(()),
@@ -140,7 +197,13 @@ fn check_format(format: PluginFormat) -> Result<(), &'static str> {
                 .map_err(bridge::Problem::message),
         }
     }
-    #[cfg(not(all(windows, target_arch = "x86_64", not(test))))]
+    #[cfg(not(all(
+        not(test),
+        any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        )
+    )))]
     {
         let _ = format;
         Err(UNAVAILABLE)
@@ -1131,7 +1194,10 @@ impl Hosts {
 
     pub(crate) fn poll(&mut self, p: &Project) -> bool {
         let mut changed = false;
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        ))]
         {
             changed |= self.reap_idle();
         }
@@ -1216,9 +1282,20 @@ impl Hosts {
     }
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn confirm(lang: Lang, devices: &[Device], job: Option<&crate::model::ExportJob>) -> bool {
+    #[cfg(windows)]
     use windows_sys::{Win32::UI::WindowsAndMessaging::*, w};
+    #[cfg(target_os = "macos")]
+    let request = if job.is_some() {
+        "Run this plug-in chain once for this export attempt? Native code runs with your macOS account privileges. Only approve trusted code. This is not a sandbox."
+    } else {
+        "Run this plug-in chain once with your macOS account privileges? Only approve trusted code. This is not a sandbox. This approval does not grant editor access."
+    };
+    #[cfg(windows)]
     let request = if job.is_some() {
         "Run this plug-in chain once for this export attempt? Native code runs with your Windows account privileges. Only approve trusted code. This is not a sandbox."
     } else {
@@ -1256,7 +1333,13 @@ fn confirm(lang: Lang, devices: &[Device], job: Option<&crate::model::ExportJob>
             d.fingerprint
         ));
     }
+    #[cfg(target_os = "macos")]
+    {
+        super::macos::alert(lang, &message)
+    }
+    #[cfg(windows)]
     let text: Vec<_> = message.encode_utf16().chain([0]).collect();
+    #[cfg(windows)]
     // SAFETY: the OS dialog borrows this buffer only for its synchronous lifetime.
     unsafe {
         MessageBoxW(
@@ -1267,7 +1350,10 @@ fn confirm(lang: Lang, devices: &[Device], job: Option<&crate::model::ExportJob>
         ) == IDYES
     }
 }
-#[cfg(not(all(windows, target_arch = "x86_64")))]
+#[cfg(not(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
 fn confirm(_: Lang, _: &[Device], _: Option<&crate::model::ExportJob>) -> bool {
     false
 }

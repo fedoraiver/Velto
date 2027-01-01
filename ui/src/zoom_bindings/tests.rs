@@ -22,11 +22,11 @@ fn frame(desktop: &Desktop, kind: Kind, hover: Option<Axis>, events: Vec<Event>)
         },
         |ui| {
             prepare(ui.ctx(), desktop);
-            result = wheel(ui.ctx(), "piano", kind, hover);
+            result = wheel(ui.ctx(), "piano", kind, hover).next();
             if result.is_some() {
                 assert!(ui.input(|i| i.events.is_empty()));
                 assert_eq!(ui.input(|i| i.smooth_scroll_delta()), Vec2::ZERO);
-                assert_eq!(wheel(ui.ctx(), "piano", kind, hover), None);
+                assert_eq!(wheel(ui.ctx(), "piano", kind, hover).next(), None);
             } else {
                 assert_eq!(ui.input(|i| i.events.clone()), events);
             }
@@ -98,13 +98,90 @@ fn zoom_bindings_batch_wheel_events_and_preserve_unmatched_source_scroll() {
         |ui| {
             prepare(ui.ctx(), &d);
             let before = ui.input(|i| i.smooth_scroll_delta());
-            let result = wheel(ui.ctx(), "source", Kind::Font, None);
+            let result = wheel(ui.ctx(), "source", Kind::Font, None).next();
             assert!(matches!(result, Some(Wheel::Zoom(v)) if v.x > 1. && v.y == 1.));
             assert_eq!(ui.input(|i| i.events.clone()), [plain.clone()]);
             assert_eq!(ui.input(|i| i.smooth_scroll_delta()), before);
         },
     );
     output.textures_delta.clear();
+}
+
+#[test]
+fn macos_editor_pinch_uses_the_modifiers_at_each_sample() {
+    let ctx = Context::default();
+    let mut d = Desktop::load(json!({"zoom_bindings":[
+        {"key":"ctrl+pinch","command":"view.zoom_y","when":"panel == piano"},
+        {"key":"pinch","command":"view.zoom_x"}
+    ]}))
+    .unwrap();
+    let frame = |desktop: &Desktop, events, expected: Option<Vec2>, remaining: &[Event]| {
+        ctx.run_ui(
+            RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                prepare(ui.ctx(), desktop);
+                prepare(ui.ctx(), desktop);
+                let result = wheel(ui.ctx(), "piano", Kind::Axes, None).next();
+                match (result, expected) {
+                    (Some(Wheel::Zoom(actual)), Some(factors)) => {
+                        assert!((actual - factors).length() < 1e-5)
+                    }
+                    (None, None) => (),
+                    _ => panic!("Unexpected pinch result {result:?}"),
+                }
+                assert_eq!(ui.input(|i| i.events.clone()), remaining);
+            },
+        )
+        .drop_without_applying_deltas();
+    };
+    let command = Event::ModifiersChanged(Mods::MAC_CMD | Mods::COMMAND);
+    let release = Event::ModifiersChanged(Mods::NONE);
+    frame(
+        &d,
+        vec![command.clone()],
+        None,
+        std::slice::from_ref(&command),
+    );
+    frame(
+        &d,
+        vec![Event::Zoom(1.25), release.clone(), Event::Zoom(0.8)],
+        Some(vec2(0.8, 1.25)),
+        std::slice::from_ref(&release),
+    );
+    frame(
+        &d,
+        vec![command.clone(), Event::Zoom(1.5), release.clone()],
+        Some(vec2(1., 1.5)),
+        &[command, release],
+    );
+    d.zoom_bindings.clear();
+    let reloaded = Desktop::load(json!(d)).unwrap();
+    frame(&reloaded, vec![Event::Zoom(1.5)], None, &[Event::Zoom(1.5)]);
+}
+
+#[test]
+fn macos_editor_mixed_trackpad_motion_preserves_order() {
+    let pan = scroll(Mods::NONE, vec2(0.75, -3.5));
+    let pinch = Event::Zoom(2.);
+    Context::default()
+        .run_ui(
+            RawInput {
+                events: vec![pan.clone(), pinch, pan],
+                ..Default::default()
+            },
+            |ui| {
+                prepare(ui.ctx(), &Desktop::default());
+                let actual: Vec<_> = wheel(ui.ctx(), "arrangement", Kind::Axes, None).collect();
+                let shift = Wheel::Pan(vec2(-0.75, 3.5));
+                assert!(matches!(actual.as_slice(), [a, Wheel::Zoom(factor), b]
+                    if *a == shift && *b == shift && (*factor - Vec2::splat(2.)).length() < 1e-5));
+                assert!(ui.input(|i| i.events.is_empty()));
+            },
+        )
+        .drop_without_applying_deltas();
 }
 
 #[test]

@@ -1,4 +1,8 @@
 #include "editor.h"
+#ifdef _WIN32
+#include <ole2.h>
+static_assert(sizeof(wchar_t) == 2);
+#endif
 #include "bus_plan.h"
 #include "capture.h"
 #ifdef VELTO_ENABLE_ARA
@@ -11,11 +15,12 @@
 #include "public.sdk/source/vst/hosting/plugprovider.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
-#include <ole2.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <thread>
 
 using namespace Steinberg;
@@ -181,6 +186,7 @@ bool validStates(State main, State ui) {
         (main.data || (!main.size && !ui.data)) && (ui.data || !ui.size);
 }
 
+#ifdef _WIN32
 // The worker already owns a COM STA. Native editors can also use OLE
 // services such as drag and drop during controller or view construction.
 // Balance S_OK and S_FALSE after all of this device's SDK objects are gone.
@@ -191,8 +197,11 @@ struct EditorApartment {
     }
 };
 
+#endif
 struct Device {
+#ifdef _WIN32
     EditorApartment apartment;
+#endif
     Module::Ptr module;
 #ifdef VELTO_ENABLE_ARA
     std::shared_ptr<velto_ara::Factory> araFactory;
@@ -582,7 +591,9 @@ int32_t create(const char* path, const char* cid, uint32_t rate, uint32_t stage,
     const vst3_bus::Request request{{input_ids, input_count}, {output_ids, output_count}};
     if (auto error = vst3_bus::validate(request)) return error;
     auto device = std::make_unique<Device>();
+#ifdef _WIN32
     if (!offline) device->apartment.result = OleInitialize(nullptr);
+#endif
     device->stage = stage;
     device->mode = offline ? kOffline : kRealtime;
     if (auto err = device->load(path, cid)) return err;
@@ -677,7 +688,9 @@ int32_t editor(void* ptr, uint32_t op) try {
     auto& d = *static_cast<Device*>(ptr);
     if (!d.handler->onOwner()) return int32_t(EditorResult::WrongOwner);
     if (op == 1) {
+#ifdef _WIN32
         if (FAILED(d.apartment.result)) return int32_t(EditorResult::Ole);
+#endif
         const auto result = d.editor->open(d.controller);
 #ifdef VELTO_ENABLE_ARA
         if (result == EditorResult::Ok && d.document) d.document->select();
@@ -735,7 +748,11 @@ int32_t ready(void* ptr) {
     return 1;
 }
 void release(void* ptr) { delete static_cast<Device*>(ptr); }
+#ifdef _WIN32
 void pump() noexcept { Editor::pump(pendingGestures); }
+#else
+void pump() noexcept {}
+#endif
 int32_t capture(void* ptr, uint32_t mode, void* context, StateSink sink) try {
     if (!ptr) return -1;
     return static_cast<Device*>(ptr)->capture(mode, context, sink);
@@ -766,16 +783,22 @@ int32_t restore(void* ptr, State main, State ui) try {
     static_cast<Device*>(ptr)->handler->fail(Exception);
     return -1;
 }
+#ifdef _WIN32
 void bindings(void* ptr, uint64_t epoch, const Shortcut* map, uint32_t count) noexcept {
     static_cast<Device*>(ptr)->editor->bindings(epoch, map, count);
 }
+#else
+void bindings(void*, uint64_t, const Shortcut*, uint32_t) noexcept {}
+#endif
 }
 
 // The launcher and engine inspect this export without loading the bridge.
-extern "C" __declspec(dllexport) void velto_vst3_abi_8() {}
+extern "C" VELTO_EXPORT void velto_vst3_abi_8() {}
 
-extern "C" __declspec(dllexport) const Api* velto_vst3_api() {
+extern "C" VELTO_EXPORT const Api* velto_vst3_api() {
+#ifdef _WIN32
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+#endif
     static const Api api{8, sizeof(Api), sizeof(Block), sizeof(Status), create, parameter, inspect, editor,
                          process, release, pump, capture, restore, bindings, ready};
     return &api;
@@ -785,7 +808,7 @@ extern "C" __declspec(dllexport) const Api* velto_vst3_api() {
 // Invoked only by the approved single-module probe. Query the requested VST3
 // component, never any of its siblings. Do not initialize ARA or create a
 // controller, view, document, or processing setup during discovery.
-extern "C" __declspec(dllexport) int32_t velto_vst3_ara_probe_v1(
+extern "C" VELTO_EXPORT int32_t velto_vst3_ara_probe_v1(
     const char* path, const char* cid) try {
     if (!path || !*path || !cid || !*cid) return velto_ara::InvalidClip;
     auto device = std::make_unique<Device>();
@@ -806,7 +829,7 @@ extern "C" __declspec(dllexport) int32_t velto_vst3_ara_probe_v1(
 } catch (const std::bad_alloc&) { return vst3_bus::InsufficientStorage; }
 catch (...) { return -1; }
 
-extern "C" __declspec(dllexport) int32_t velto_vst3_ara_create_v1(
+extern "C" VELTO_EXPORT int32_t velto_vst3_ara_create_v1(
     const char* path, const char* cid, uint32_t rate, uint32_t stage, uint32_t offline,
     State main, State ui, const AraClip* clip, State archive, void** result) try {
     if (!result) return velto_ara::InvalidClip;
@@ -817,7 +840,9 @@ extern "C" __declspec(dllexport) int32_t velto_vst3_ara_create_v1(
     if (archive.size > velto_ara::archiveLimit || bool(archive.data) != bool(archive.size))
         return velto_ara::ArchiveFailed;
     auto device = std::make_unique<Device>();
+#ifdef _WIN32
     if (!offline) device->apartment.result = OleInitialize(nullptr);
+#endif
     device->stage = stage;
     device->mode = offline ? kOffline : kRealtime;
     if (auto error = device->load(path, cid)) return error == 2 ? velto_ara::FactoryMismatch : error;
@@ -834,7 +859,7 @@ extern "C" __declspec(dllexport) int32_t velto_vst3_ara_create_v1(
 } catch (const std::bad_alloc&) { return vst3_bus::InsufficientStorage; }
 catch (...) { return -1; }
 
-extern "C" __declspec(dllexport) int32_t velto_vst3_ara_archive_v1(
+extern "C" VELTO_EXPORT int32_t velto_vst3_ara_archive_v1(
     void* ptr, void* context, AraSink sink) try {
     if (!ptr || !sink) return velto_ara::InvalidClip;
     auto& d = *static_cast<Device*>(ptr);
@@ -854,7 +879,7 @@ catch (...) {
 
 // Required alongside the ABI 8 table. Report the view's content-scale
 // capability separately from whether its worker-owned frame can be placed.
-extern "C" __declspec(dllexport) int32_t velto_vst3_editor_scale_v1(
+extern "C" VELTO_EXPORT int32_t velto_vst3_editor_scale_v1(
     void* ptr, uint32_t dpi, float zoom) try {
     if (!ptr) return -1;
     auto& editor = static_cast<Device*>(ptr)->editor;
@@ -864,26 +889,29 @@ extern "C" __declspec(dllexport) int32_t velto_vst3_editor_scale_v1(
 
 // Required alongside the ABI 8 table.
 // Borrow only our own frame on its UI thread. Zero dimensions query without resizing.
-extern "C" __declspec(dllexport) HWND velto_vst3_editor_window_v2(
+extern "C" VELTO_EXPORT void* velto_vst3_editor_window_v2(
     void* ptr, uint32_t width, uint32_t height) try {
     return ptr ? static_cast<Device*>(ptr)->editor->window(width, height) : nullptr;
 } catch (...) { return nullptr; }
 
 // Optional exports alongside ABI 8.
-extern "C" __declspec(dllexport) int32_t velto_vst3_version_v1(void* ptr, char* out, uint32_t size) try {
+extern "C" VELTO_EXPORT int32_t velto_vst3_version_v1(void* ptr, char* out, uint32_t size) try {
     const auto& version = static_cast<Device*>(ptr)->provider->getClassInfo().version();
     if (version.empty() || version.size() > size) return -1;
     std::memcpy(out, version.data(), version.size());
     return int32_t(version.size());
 } catch (...) { return -1; }
 
+#ifdef _WIN32
 // The frame handle never crosses the worker boundary.
-extern "C" __declspec(dllexport) int32_t velto_vst3_read_range_v1(
+extern "C" VELTO_EXPORT int32_t velto_vst3_read_range_v1(
     void* ptr, const wchar_t* id, double minimum, double maximum, double* value) try {
     if (!ptr || !id || !value) return -1;
     auto& d = *static_cast<Device*>(ptr);
     return d.editor->readRange(id, minimum, maximum, *value) ? 0 : -1;
 } catch (...) { return -1; }
+
+#endif
 
 // Use only the approved factory. A zero-sample parameter flush on a private
 // processor leaves the live controller, its queue and the timeline untouched.
@@ -892,7 +920,7 @@ struct MappedParameter {
     double value;
 };
 static_assert(sizeof(MappedParameter) == 16);
-extern "C" __declspec(dllexport) int32_t velto_vst3_stage_v1(
+extern "C" VELTO_EXPORT int32_t velto_vst3_stage_v1(
     void* ptr, State main, State ui, const MappedParameter* edits, uint32_t count,
     void* context, StateSink sink) try {
     if (!ptr || !edits || !sink || !main.data || !validStates(main, ui)) return -1;

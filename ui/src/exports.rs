@@ -139,7 +139,7 @@ impl Dialog {
             if !paths.insert(name.to_lowercase()) {
                 return Err("Choose a different file name for each source.");
             }
-            let path = Path::new(self.directory.trim()).join(name);
+            let path = Path::new(&self.directory).join(name);
             outputs.push(json!({"source":source,"path":path,
                 "through_master":source.is_none() || self.through_master}));
             Ok(())
@@ -203,13 +203,14 @@ impl Dialog {
             ui.label(t("Folder"));
             let width = (ui.available_width() - 90.).max(80.);
             crate::widgets::path_field(ui, &mut self.directory, "", width);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if ui.button(t("Browse")).clicked()
                 && let Some(folder) = rfd::FileDialog::new()
                     .set_directory(Path::new(&self.file).parent().unwrap_or(Path::new(".")))
                     .pick_folder()
+                && let Some(path) = folder.to_str()
             {
-                self.directory = folder.to_string_lossy().into_owned();
+                self.directory = path.to_owned();
             }
         });
         ui.small(t("Relative paths use the current project folder."));
@@ -608,6 +609,44 @@ mod tests {
             source: String::new(),
             error: None,
         }
+    }
+
+    #[test]
+    fn macos_editor_export_folder_survives_display_and_queue_request() {
+        let doc = document();
+        let mut studio = Studio {
+            doc: Some(Box::new(doc.clone())),
+            file_action: Some(Action::Export),
+            ..Default::default()
+        };
+        let folder = if cfg!(windows) {
+            r"\\?\C:\Demo\Take 02"
+        } else {
+            "/Demo/Take 02 "
+        };
+        let project = doc.project.as_ref().unwrap();
+        studio.exports.sync_project(&doc, project, false);
+        studio.exports.directory = folder.into();
+        let ctx = Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            studio.exports.settings(ui, project, false);
+        });
+        output.textures_delta.clear();
+        let visible = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == label))
+        };
+        assert!(visible(crate::widgets::display_path(folder).as_ref()));
+        assert_eq!(visible("Browse"), cfg!(any(windows, target_os = "macos")));
+        let cmd = crate::editor::live_tests::click(&ctx, &mut studio, 0, "Add to queue").unwrap();
+        assert_eq!(cmd["op"], "queue_exports");
+        assert_eq!(cmd["revision"], doc.revision);
+        assert_eq!(
+            cmd["outputs"][0]["path"],
+            json!(Path::new(folder).join("mix.wav"))
+        );
     }
 
     #[test]
