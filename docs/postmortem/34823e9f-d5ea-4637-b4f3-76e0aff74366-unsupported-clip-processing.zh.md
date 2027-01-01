@@ -17,3 +17,9 @@
 核对位置 · [media.rs](../../engine/src/audio/media.rs) · [tests.rs](../../engine/src/session/media/tests.rs) · `3e32861` · `8a43373`
 
 相关案例 · [乐器宿主崩溃后回退到内置音色](b1c39b3f-baeb-4ef0-a104-deec2488c0e9-instrument-fallback-after-crash.zh.md)
+
+## 原生片段处理的需求变化
+
+原生处理器现已支持独立变调、保调拉伸和非线性 Warp。此前的拒绝行为符合当时的需求范围。即使素材离线，合法媒体片段实例现在也会返回 `unsupported_processing: []`。MIDI 仍返回 `null`。[查询与导出准入检查](../../engine/src/session/media/tests.rs)将处理能力和素材准备状态分开判断。[ARA 映射限制](../../protocol/src/media/ara.rs)仍适用于已绑定的片段，包括已旁通的片段。启用 ARA 后，如果没有匹配且已获授权的渲染器，仍不会回退到干声。
+
+另见[音高与时间控制](../media-stretch.zh.md)和[压缩时遗漏孤立起音](72448d97-1f4c-4bbc-8ea1-0ce2316fb385-compressed-clip-attacks.zh.md)。

@@ -233,7 +233,7 @@ fn offline_batch_is_rejected_before_any_worker_or_destination() {
 }
 
 #[test]
-fn query_and_export_admission_report_unavailable_clip_processing() {
+fn query_and_export_admission_support_warp_stretch_and_automated_pitch() {
     let (_dir, mut s) = fixture();
     let rows = |s: &mut Session| {
         s.execute(
@@ -246,10 +246,9 @@ fn query_and_export_admission_report_unavailable_clip_processing() {
             .clone()
     };
     let clips = rows(&mut s);
-    assert_eq!(
-        clips[0]["unsupported_processing"],
-        json!(["time_stretch", "warp"])
-    );
+    assert_eq!(clips[0]["unsupported_processing"], json!([]));
+    assert_eq!(clips[0]["output_seconds"], 4.);
+    assert_eq!(clips[0]["media"]["warp"][0]["id"], "middle");
     assert_eq!(clips[1]["unsupported_processing"], json!([]));
     let error = s
         .execute(
@@ -260,9 +259,7 @@ fn query_and_export_admission_report_unavailable_clip_processing() {
             .unwrap(),
         )
         .unwrap_err();
-    for detail in ["voice:first", "time_stretch", "warp"] {
-        assert!(error.1.contains(detail));
-    }
+    assert!(error.1.contains("take") && error.1.contains("prepare_media"));
     assert!(s.state.exports.is_empty() && s.audio.is_none());
     s.execute(serde_json::from_value(json!({
         "op":"edit_curves","revision":s.doc.revision,"changes":[
@@ -271,10 +268,7 @@ fn query_and_export_admission_report_unavailable_clip_processing() {
         {"action":"add_instance","instance":{"id":"pitch","source":"slide","start":12,"length":1,
             "target":"clip:voice:second:pitch_semitones","transform":{"id":"depth","from":0,"to":1}}}]
     })).unwrap()).unwrap();
-    assert_eq!(
-        rows(&mut s)[1]["unsupported_processing"],
-        json!(["pitch_shift"])
-    );
+    assert_eq!(rows(&mut s)[1]["unsupported_processing"], json!([]));
     let error = s
         .execute(
             serde_json::from_value(json!({
@@ -284,6 +278,15 @@ fn query_and_export_admission_report_unavailable_clip_processing() {
             .unwrap(),
         )
         .unwrap_err();
-    assert!(error.1.contains("pitch_shift") && error.1.contains("voice:second"));
+    assert!(error.1.contains("take") && error.1.contains("prepare_media"));
+    // Freeze exactly the ranges requested above, without running an export.
+    let project = s.project().unwrap().clone();
+    s.media.install_metadata(project.media[0].clone());
+    let mut route = project.routing().unwrap();
+    route.isolate(&project.tracks, 0, true);
+    for start in [4., 12.] {
+        let range = project.frame_at(start, 48000.)..project.frame_at(start + 1., 48000.);
+        s.media.freeze(&project, &route, 48000., range).unwrap();
+    }
     assert!(s.state.exports.is_empty() && s.audio.is_none());
 }

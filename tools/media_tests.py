@@ -74,13 +74,13 @@ def example(port, mode, cli, mcp):
     return plan, preview
 
 
-def verify_capabilities(call, expected):
-    # Preparation belongs to the source. Processing requirements belong to each use.
+def verify_capabilities(call):
+    # Native clip processing is available even while the source is offline.
     sources = call("query", entity="media")["items"]
     assert [(item["id"], item["prepared"]) for item in sources] == [("voice", False)]
     clips = call("query", entity="clips")["items"]
     needs = {item["uid"]: item["unsupported_processing"] for item in clips}
-    assert needs == {CLIP: expected, "double:take": [], "lead:guide": None}, needs
+    assert needs == {CLIP: [], "double:take": [], "lead:guide": None}, needs
 
 
 def verify_warp(package, port, cli, mcp, placeholder):
@@ -88,12 +88,12 @@ def verify_warp(package, port, cli, mcp, placeholder):
     before = project.read_bytes()
     plan, preview = example(port, "warp", cli, mcp)
     revision = plan["revision"]
-    verify_capabilities(mcp, [])
+    verify_capabilities(mcp)
     # A same-named external file cannot replace the exact package media path.
     denied = cli("prepare_media", id="voice", revision=revision, action="load",
                  path=str(package.parent / placeholder.name), success=False)
     assert denied["code"] == "invalid", denied
-    verify_capabilities(cli, [])
+    verify_capabilities(cli)
     assert mcp("describe_action", id="velto.edit_clip")["permissions"] == ["project.write"]
     assert mcp("execute_action", id="user.readonly", success=False)["code"] == "denied"
     action(cli, "readonly", denied=True)
@@ -114,7 +114,9 @@ def verify_warp(package, port, cli, mcp, placeholder):
     assert project.read_bytes() == before and cli("get")["revision"] == revision
     saved = action(cli, "align", revision=revision)
     assert saved["revision"] == revision + 1
-    verify_capabilities(mcp, ["pitch_shift", "time_stretch", "warp"])
+    verify_capabilities(mcp)
+    assert cli("get_parameter", address=f"clip:{CLIP}:pitch_semitones")["value"] == -3
+    assert cli("get_parameter", address=f"clip:{CLIP}:stretch_ratio")["value"] == 1.5
     assert project.read_bytes() == preview["source"].encode()
     assert placeholder.read_bytes() == PLACEHOLDER
     assert mcp("transaction", **plan, success=False)["code"] == "conflict"
@@ -136,7 +138,7 @@ def verify_warp(package, port, cli, mcp, placeholder):
     undone = cli("undo", revision=reverse["revision"])
     assert project.read_bytes() == preview["source"].encode()
     assert not mcp("undo", revision=undone["revision"])["status"]["can_undo"]
-    verify_capabilities(cli, [])
+    verify_capabilities(cli)
     assert project.read_bytes() == before
     print("PASS: Python Action permissions, JS warp, TypeScript frame mapping, conflicts and undo")
 
