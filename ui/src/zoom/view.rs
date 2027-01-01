@@ -23,12 +23,30 @@ impl Axis {
         self
     }
 
+    fn pan_padding(self, margin: f32) -> f32 {
+        (self.visible - self.total).max(0.) * 0.5 + margin * self.visible
+    }
+
+    fn with_pan_margin(mut self, margin: f32) -> Self {
+        let pad = self.pan_padding(margin);
+        self.total += 2. * pad;
+        self.offset += pad;
+        self
+    }
+
     /// A wheel or grip can leave extra space to preserve its anchor. Scrolling
     /// can bring that space back into view without jumping at the first tick.
     pub(super) fn pan(&mut self, by: f32) {
         let end = self.total - self.visible;
         self.offset =
             (self.offset + by).clamp(end.min(0.).min(self.offset), end.max(0.).max(self.offset));
+    }
+
+    pub(crate) fn pan_delta(self, by: f32, margin: f32) -> f32 {
+        let mut range = self.with_pan_margin(margin);
+        let start = range.offset;
+        range.pan(by);
+        range.offset - start
     }
 
     fn anchored(self, visible: f32, pivot: f32) -> Self {
@@ -60,9 +78,17 @@ impl Axis {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+struct PanSpace {
+    content: Vec2,
+    offset: Vec2,
+    margin: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct View {
     pub axes: [Axis; 2],
     pub kind: Kind,
+    pan_space: Option<PanSpace>,
 }
 
 impl View {
@@ -70,8 +96,50 @@ impl View {
         if !x.valid() || (kind != Kind::Font && !y.valid()) {
             return None;
         }
-        let view = Self { axes: [x, y], kind };
+        let view = Self {
+            axes: [x, y],
+            kind,
+            pan_space: None,
+        };
         Some(view.resize(view.spans(), Vec2::splat(0.5), 0))
+    }
+
+    // Panning and scrollbar geometry share the extended intervals. All
+    // scaling, anchoring and interpolation use the original content axes.
+    pub fn with_pan_margin(mut self, margin: f32) -> Self {
+        if margin > 0. {
+            self.pan_space = Some(PanSpace {
+                content: vec2(self.axes[0].total, self.axes[1].total),
+                offset: vec2(self.axes[0].offset, self.axes[1].offset),
+                margin,
+            });
+            self.axes = self.axes.map(|a| a.with_pan_margin(margin));
+        }
+        self
+    }
+
+    pub fn content(mut self) -> Self {
+        if let Some(space) = self.pan_space.take() {
+            for (i, a) in self.axes.iter_mut().enumerate() {
+                a.total = space.content[i];
+                // Adding a large pad can round away a small offset. Keep
+                // the original value on every axis that did not pan.
+                let pad = a.pan_padding(space.margin);
+                a.offset = if a.offset == space.offset[i] + pad {
+                    space.offset[i]
+                } else {
+                    a.offset - pad
+                };
+            }
+        }
+        self
+    }
+
+    fn transform_content(self, apply: impl FnOnce(Self) -> Self) -> Self {
+        match self.pan_space {
+            Some(space) => apply(self.content()).with_pan_margin(space.margin),
+            None => apply(self),
+        }
     }
 
     fn spans(self) -> Vec2 {
@@ -124,6 +192,10 @@ impl View {
     }
 
     pub fn wheel(self, shown: Self, factors: Vec2, pivot: Vec2) -> Self {
+        self.transform_content(|goal| goal.wheel_in_content(shown.content(), factors, pivot))
+    }
+
+    fn wheel_in_content(self, shown: Self, factors: Vec2, pivot: Vec2) -> Self {
         // Accumulate wheel steps on the goal, but take the content anchor
         // from the frame the user can see, even if the pointer has moved.
         let mut next = self.zoom(factors, pivot);
@@ -136,12 +208,14 @@ impl View {
     }
 
     pub fn grip(self, i: usize, leading: bool, delta: f32) -> Self {
-        let a = self.axes[i];
-        let mut span = self.spans();
-        span[i] = a.grip_span(a.visible + if leading { -delta } else { delta }, leading);
-        let mut pivot = Vec2::splat(0.5);
-        pivot[i] = if leading { 1. } else { 0. };
-        self.resize(span, pivot, i)
+        self.transform_content(|view| {
+            let a = view.axes[i];
+            let mut span = view.spans();
+            span[i] = a.grip_span(a.visible + if leading { -delta } else { delta }, leading);
+            let mut pivot = Vec2::splat(0.5);
+            pivot[i] = if leading { 1. } else { 0. };
+            view.resize(span, pivot, i)
+        })
     }
 
     pub fn pan(mut self, points: Vec2, size: Vec2) -> Self {
@@ -195,6 +269,10 @@ impl View {
     }
 
     pub fn command(self, command: Command, selection: Option<Rect>) -> Self {
+        self.transform_content(|view| view.content_command(command, selection))
+    }
+
+    fn content_command(self, command: Command, selection: Option<Rect>) -> Self {
         use Command::*;
         let center = Vec2::splat(0.5);
         let step = 1.4;
@@ -223,10 +301,13 @@ impl View {
     /// A new document, resize, or explicit reposition supersedes old motion.
     pub fn matches(self, other: Self) -> bool {
         let count = if self.kind == Kind::Font { 1 } else { 2 };
+        let left = self.content();
+        let right = other.content();
         self.kind == other.kind
+            && self.pan_space.map(|s| s.margin) == other.pan_space.map(|s| s.margin)
             && (0..count).all(|i| {
-                let a = self.axes[i];
-                let b = other.axes[i];
+                let a = left.axes[i];
+                let b = right.axes[i];
                 let near = |x: f32, y: f32| {
                     (x - y).abs() <= 8. * f32::EPSILON * x.abs().max(y.abs()).max(a.visible)
                 };
@@ -238,13 +319,15 @@ impl View {
             })
     }
 
-    pub fn interpolate(mut self, goal: Self, t: f32) -> Self {
+    pub fn interpolate(self, goal: Self, t: f32) -> Self {
         // Interpolate both span and origin with the same progress so the
         // content under the pointer remains stationary on every frame.
-        for (a, b) in self.axes.iter_mut().zip(goal.axes) {
-            a.visible += (b.visible - a.visible) * t;
-            a.offset += (b.offset - a.offset) * t;
-        }
-        self
+        self.transform_content(|mut from| {
+            for (a, b) in from.axes.iter_mut().zip(goal.content().axes) {
+                a.visible += (b.visible - a.visible) * t;
+                a.offset += (b.offset - a.offset) * t;
+            }
+            from
+        })
     }
 }

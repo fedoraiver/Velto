@@ -5,6 +5,7 @@ use velto_protocol::routing::Insert;
 
 mod arranged_cables;
 mod level_readings;
+mod pan_room;
 
 struct Harness {
     ctx: Context,

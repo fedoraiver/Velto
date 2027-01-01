@@ -6,6 +6,9 @@ use crate::{
 };
 use egui::{Id, Pos2, Rect, Ui, Vec2, emath::TSTransform, pos2};
 
+pub(super) const GUTTER: f32 = 18.;
+const PAN_MARGIN: f32 = 0.25;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Camera {
     pub origin: Pos2,
@@ -48,6 +51,15 @@ impl Camera {
         ]
     }
 
+    /// Constrain the toolbar hand's preview and release like the scrollbars.
+    pub fn pan_delta(self, view: Rect, bounds: Rect, drag: Vec2) -> Vec2 {
+        let [x, y] = self.axes(view, bounds.expand(GUTTER));
+        -Vec2::new(
+            x.pan_delta(-drag.x, PAN_MARGIN),
+            y.pan_delta(-drag.y, PAN_MARGIN),
+        )
+    }
+
     pub fn navigate(
         &mut self,
         ui: &mut Ui,
@@ -58,13 +70,17 @@ impl Camera {
         selection: Option<Rect>,
         theme: &Theme,
     ) -> bool {
-        // Include the sockets and cable gutters in the fitted area. In a
-        // single long row the short axis also needs room for the whole row
-        // at fit and for the same amount of zoom-out beyond it.
-        let bounds = bounds.expand(18.);
-        let fit = (bounds.size() / view.size()).max_elem();
-        let bounds = Rect::from_center_size(bounds.center(), view.size() * fit);
-        let selection = selection.map(|r| r.expand(18.).translate(-bounds.min.to_vec2()));
+        // Fit the cards and sockets. Only the Mixer adds travel relative to
+        // the current viewport. Module networks retain their fitted domain.
+        let mut bounds = bounds.expand(GUTTER);
+        let pan_margin = if panel == "mixer" {
+            PAN_MARGIN
+        } else {
+            let fit = (bounds.size() / view.size()).max_elem();
+            bounds = Rect::from_center_size(bounds.center(), view.size() * fit);
+            0.
+        };
+        let selection = selection.map(|r| r.expand(GUTTER).translate(-bounds.min.to_vec2()));
         let before = self.axes(view, bounds);
         let [mut x, mut y] = before;
         let active = zoom::navigate(
@@ -74,7 +90,10 @@ impl Camera {
             view,
             &mut x,
             &mut y,
-            Kind::Uniform,
+            zoom::Navigation {
+                kind: Kind::Uniform,
+                pan_margin,
+            },
             selection,
             theme,
         );
