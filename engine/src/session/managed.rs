@@ -303,7 +303,7 @@ impl Session {
             .as_ref()
             .ok_or_else(|| invalid("Open a package first."))?;
         #[cfg(test)]
-        direct_save_tests::after_source_check();
+        direct_save_tests::after_source_check(&self.path);
         // Re-encoding a clean standalone project would strip an optional
         // protected history member and manufacture a content-free commit.
         let commit = if !self.project_id_persisted() {
