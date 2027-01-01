@@ -41,6 +41,8 @@ mod preferences;
 mod preview;
 mod remote;
 mod resources;
+mod score;
+mod session_view;
 mod sessions;
 mod start_page;
 mod steps;
@@ -89,6 +91,8 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/key-map.zh-CN.json"),
             include_str!("../../assets/locales/curves.zh-CN.json"),
             include_str!("../../assets/locales/steps.zh-CN.json"),
+            include_str!("../../assets/locales/session-view.zh-CN.json"),
+            include_str!("../../assets/locales/score.zh-CN.json"),
             include_str!("../../assets/locales/extensions.zh-CN.json"),
             include_str!("../../assets/locales/keyboard.zh-CN.json"),
             include_str!("../../assets/locales/presets.zh-CN.json"),
@@ -397,6 +401,7 @@ struct Studio {
     recovery: draft_recovery::Dialog,
     palette: Palette,
     canvas: Canvas,
+    score: score::Editor,
     curves: curves::Editor,
     dock: Interaction,
     dock_preferences: Option<Box<Desktop>>,
@@ -641,6 +646,7 @@ impl Studio {
                 Event::MediaQuery(reply) => self.preparation.receive(&reply),
                 Event::MediaPeaks(ticket, page) => self.canvas.waveforms.receive(ticket, page),
                 Event::Response(op, reply, origin, ticket) => {
+                    self.score.receive(&op, &reply);
                     if op == "resolve_workspace_recovery" {
                         self.recovery_reply(&reply);
                     }
@@ -799,7 +805,7 @@ impl Studio {
             .wrappers(ui, &mut work, &doc)
             .map(|cmd| (cmd, main_origin));
         let mut source_panel = None;
-        let jobs = self.desktop.workspace.draw(
+        let mut jobs = self.desktop.workspace.draw(
             ui,
             work,
             &self.desktop.theme,
@@ -888,6 +894,7 @@ impl Studio {
             self.dock_preferences = None;
         }
         let preview_window = self.dock.preview_window();
+        self.prepare_session_view(ui, &mut jobs);
         for (panel, rect) in jobs {
             if rect.width() < 32. || rect.height() < 18. {
                 continue;
@@ -1007,6 +1014,7 @@ impl Studio {
             self.offline.is_none()
                 && !self.settings.open
                 && self.file_action.is_none()
+                && !self.score.modal_open()
                 && !self.panel_editor.open
         });
         self.extensions
@@ -1079,6 +1087,8 @@ impl Studio {
         let request = match p {
             Panel::Arrangement | Panel::Piano => self.timeline_panel(ui, p, doc),
             Panel::Curves => self.curve_panel(ui, doc, None),
+            Panel::SessionView => self.session_view_panel(ui, doc),
+            Panel::Score => self.score_panel(ui, doc),
             Panel::Transport => self.transport(ui, doc, action),
             Panel::Custom(id) => self.custom_panel(ui, id, doc, action),
             _ => {

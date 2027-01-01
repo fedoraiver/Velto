@@ -465,6 +465,7 @@ impl Session {
             Undo { .. } => "undo",
             Redo { .. } => "redo",
             ImportMidi { .. } => "import_midi",
+            ImportMusicXml { .. } => "import_music_xml",
             ImportMidiControls { .. } => "import_midi_controls",
             NewFromTemplate { .. } => "new_from_template",
             Select { .. } => "select",
@@ -481,6 +482,8 @@ impl Session {
             ThawTrack { .. } => "thaw_track",
             RetryExport { .. } => "retry_export",
             ExportMidi { .. } => "export_midi",
+            ExportMusicXml { .. } => "export_music_xml",
+            ExportScorePrint { .. } => "export_score_print",
             SetSettings { .. } => "set_settings",
             SetKeymap(_) => "set_keymap",
             ConfigureAudio { .. } => "configure_audio",
@@ -520,7 +523,10 @@ impl Session {
             ));
         }
         let before = self.before_change();
-        let midi_export = matches!(cmd, ExportMidi { .. });
+        let synchronous_export = matches!(
+            cmd,
+            ExportMidi { .. } | ExportMusicXml { .. } | ExportScorePrint { .. }
+        );
         let export = match &cmd {
             ExportWav { .. } => Some(json!({"format":"wav", "bit_depth":16})),
             Consolidate { .. } | FreezeTrack { .. } => {
@@ -540,6 +546,8 @@ impl Session {
                     ),
             ),
             ExportMidi { .. } => Some(json!({"format":"midi"})),
+            ExportMusicXml { .. } => Some(json!({"format":"musicxml"})),
+            ExportScorePrint { .. } => Some(json!({"format":"html"})),
             _ => None,
         };
         let settings = matches!(
@@ -552,14 +560,14 @@ impl Session {
         );
         let select = matches!(cmd, Select { .. });
         let is_export = export.is_some();
-        if is_export && !midi_export {
+        if is_export && !synchronous_export {
             self.automation.submitting = Some(cause.clone());
         }
         let result = self.execute_from(cmd, cause.source);
         self.automation.submitting = None;
         let revision = self.doc.revision;
         if let Some(mut data) = export
-            && (result.is_err() || midi_export)
+            && (result.is_err() || synchronous_export)
         {
             let state = if result.is_err() {
                 "failed"

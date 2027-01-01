@@ -70,6 +70,8 @@ mod realtime;
 mod recording;
 #[path = "session/resources.rs"]
 mod resources;
+#[path = "score.rs"]
+mod score;
 #[path = "session/source_language.rs"]
 mod source_language;
 #[path = "templates.rs"]
@@ -1090,6 +1092,18 @@ impl Session {
                 );
             }
             ExportMidi { path } => self.export_midi(&path)?,
+            PreviewMusicXml { revision, path } => return self.preview_music_xml(revision, &path),
+            ImportMusicXml {
+                revision,
+                path,
+                fingerprint,
+            } => self.import_music_xml(revision, &path, &fingerprint)?,
+            ExportMusicXml { revision, path } => return self.export_music_xml(revision, &path),
+            ExportScorePrint {
+                revision,
+                path,
+                track,
+            } => return self.export_score_print(revision, &path, track.as_deref()),
             MidiInput(input) => return self.midi_input(input),
             MidiRecording(request) => return self.midi_recording(request),
             ListMidiPorts {} => {

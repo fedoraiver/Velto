@@ -34,6 +34,7 @@ fn notification_duration(seconds: f32) -> f32 {
 pub struct Desktop {
     pub theme: Appearance,
     pub curves: crate::curves::Settings,
+    pub session_view: velto_protocol::session_view::Preferences,
     pub piano_scale: crate::arrangement::PianoScale,
     pub piano_key_presets: velto_protocol::key_map::Presets,
     pub workspace: Workspace,
@@ -69,6 +70,7 @@ impl Default for Desktop {
         Self {
             theme: Default::default(),
             curves: Default::default(),
+            session_view: Default::default(),
             piano_scale: Default::default(),
             piano_key_presets: Default::default(),
             workspace: Default::default(),

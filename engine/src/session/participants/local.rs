@@ -91,6 +91,9 @@ impl Grant {
             | CancelExport { .. }
             | RetryExport { .. }
             | ExportMidi { .. }
+            | PreviewMusicXml { .. }
+            | ExportMusicXml { .. }
+            | ExportScorePrint { .. }
             | PreviewCurveImport(_)
             | ExportCurve(_)
             | CheckMedia { .. }
@@ -114,7 +117,7 @@ impl Grant {
             {
                 self.needs(&["files", "edit", "structure", "plugins"])
             }
-            ImportMidi { .. } | Consolidate { .. } | FreezeTrack { .. } => {
+            ImportMidi { .. } | ImportMusicXml { .. } | Consolidate { .. } | FreezeTrack { .. } => {
                 self.needs(&["files", "edit", "structure"])
             }
             ReuseResource { id, instance, .. } => {
