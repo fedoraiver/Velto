@@ -239,7 +239,7 @@ fn score_modal_suppresses_custom_shortcuts_until_dismissed() {
     }];
     let press = |studio: &mut Studio| {
         let mut action = None;
-        let _ = ctx.run_ui(
+        let mut output = ctx.run_ui(
             RawInput {
                 focused: true,
                 events: [true, false]
@@ -259,6 +259,7 @@ fn score_modal_suppresses_custom_shortcuts_until_dismissed() {
                 action = studio.shortcut(ui.ctx(), &doc, Panel::Score, "main");
             },
         );
+        output.textures_delta.clear();
         action
     };
     for kind in [Kind::Print, Kind::Import, Kind::Export] {

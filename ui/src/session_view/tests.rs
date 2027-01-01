@@ -37,7 +37,7 @@ impl Harness {
 
     fn frame(&mut self, events: Vec<Event>) -> Option<Value> {
         let mut request = None;
-        let output = self.ctx.run_ui(
+        let mut output = self.ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(720., 540.))),
                 events,
@@ -47,6 +47,7 @@ impl Harness {
                 request = self.studio.session_view_panel(ui, &self.doc);
             },
         );
+        output.textures_delta.clear();
         self.labels = output
             .shapes
             .into_iter()
@@ -179,7 +180,7 @@ fn session_view_left_dock_schedules_arrangement_before_the_matrix_and_clears_sta
         Side::Left,
     ));
     let frame = |studio: &mut Studio| {
-        let _ = h.ctx.run_ui(
+        let mut output = h.ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400., 850.))),
                 ..Default::default()
@@ -221,6 +222,7 @@ fn session_view_left_dock_schedules_arrangement_before_the_matrix_and_clears_sta
                 }
             },
         );
+        output.textures_delta.clear();
     };
     frame(studio);
     assert_eq!(studio.canvas.session_view.placement, Placement::SideBySide);

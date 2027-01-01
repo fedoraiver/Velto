@@ -98,7 +98,7 @@ mod tests {
         };
         let mut frame = |workspace: &mut Workspace, dragging: bool| {
             let mut placement = None;
-            let _ = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900., 640.))),
                     ..Default::default()
@@ -122,6 +122,7 @@ mod tests {
                     }
                 },
             );
+            output.textures_delta.clear();
             placement
         };
         for (side, expected) in [
