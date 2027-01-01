@@ -28,7 +28,7 @@ pub(super) fn ids(project: &Project) -> impl Iterator<Item = &str> {
 }
 
 impl Board {
-    pub fn sync_modulation(&mut self, project: &Project, metrics: Metrics) -> Option<Pos2> {
+    pub(super) fn sync_modulation(&mut self, project: &Project, metrics: Metrics) -> Option<Pos2> {
         let x = ids(project).map(|id| self.0[id].at.x).fold(0., f32::min) - 1.;
         let mut added = None;
         let mut occupied: Vec<_> = project
