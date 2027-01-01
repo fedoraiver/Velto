@@ -1,0 +1,21 @@
+{
+  "MIDI recall off": "MIDI 回溯已关闭",
+  "MIDI recall on": "MIDI 回溯已开启",
+  "MIDI ready": "MIDI 可找回",
+  "Retrospective MIDI settings and memory": "MIDI 回溯设置与缓冲",
+  "Prepend previous performance": "向前追加上一段",
+  "Select the recovered clip to extend it. The original pause is preserved.": "选中刚找回的片段，向前追加上一段演奏，保留原来的停顿。",
+  "Recover MIDI": "一键找回",
+  "Recover the latest performance on the selected track. Stopped input starts at the playhead. Playing input keeps its original beats.": "在所选轨道找回最近一次演奏。停播时的即兴从当前播放头开始，播放中的演奏保留原拍位。",
+  "Retrospective MIDI": "MIDI 回溯",
+  "Only authorized MIDI performances stay in memory. Closing the project clears the buffer.": "只在内存中保留已授权的 MIDI 演奏，关闭工程即清空。",
+  "Disable and clear": "关闭并清空",
+  "Confirm clear": "确认清空",
+  "Unrecovered input will be lost. Clips already in the arrangement will stay.": "未找回的演奏将丢失，已放进编排的片段会保留。",
+  "Enable retrospective MIDI": "启用 MIDI 回溯",
+  "Buffer (minutes)": "缓冲时长（分钟）",
+  "Pause (seconds)": "分段停顿（秒）",
+  "The pause starts when all keys and sustain pedals are up. Recover immediately, even before the pause ends.": "松开所有琴键和延音踏板后开始计时。无需等到停顿结束即可找回。",
+  "Shortening the buffer discards older input.": "缩短时长会移除超出范围的演奏。",
+  "Clear MIDI buffer…": "清空回溯缓冲…"
+}
