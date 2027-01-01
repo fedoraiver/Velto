@@ -288,12 +288,14 @@ impl Session {
             return;
         };
         let cancelled = worker.progress.cancelled();
-        let result = check.and_then(|()| {
+        let verified = check.and_then(|()| {
             if cancelled {
                 return Err("Export cancelled.".into());
             }
             self.check_export_source(job)?;
-            self.validate_export(job, &control.reservation)?;
+            self.validate_export(job, &control.reservation)
+        });
+        let result = verified.and_then(|()| {
             if let Some(pass) = request.pass {
                 self.audio
                     .as_mut()
