@@ -167,6 +167,19 @@ impl Studio {
             return;
         }
         match action {
+            SessionView | Score => {
+                if let Some(p) = actions::panel(action)
+                    && !self.score.modal_open()
+                    && !self.desktop.workspace.disabled.contains(&p)
+                {
+                    self.desktop.workspace.apply(Op::Show(p));
+                    self.focus = Some(p);
+                    self.detached
+                        .floating
+                        .activate(floating::Target::Detached(p));
+                    ctx.request_repaint();
+                }
+            }
             ToggleGhostNotes => self.canvas.toggle_ghost_notes(),
             AutomateLastParameter => {
                 let held = if doc.is_none() { self.doc.take() } else { None };

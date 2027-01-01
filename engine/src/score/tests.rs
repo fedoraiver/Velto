@@ -244,3 +244,87 @@ fn score_preview_and_commit_reject_unretainable_undo_without_touching_the_projec
     .unwrap();
     assert_eq!(fs::read_to_string(file).unwrap(), PROJECT);
 }
+
+#[test]
+fn score_catalog_and_actions_use_the_same_revision_and_report_only_export_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("fixture.velto");
+    fs::write(&file, PROJECT).unwrap();
+    let mut s = Session::open(file.clone(), dir.path().join("private.json"));
+    let revision = s.doc.revision;
+    let run = |s: &mut Session, cmd| s.execute(serde_json::from_value(cmd).unwrap());
+    let catalog = run(&mut s, json!({"op":"describe"})).unwrap();
+    for op in [
+        "preview_music_xml",
+        "import_music_xml",
+        "export_music_xml",
+        "export_score_print",
+    ] {
+        let tool = catalog["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == op)
+            .unwrap();
+        assert!(!tool["description"].as_str().unwrap().is_empty());
+        let required = tool["inputSchema"]["required"].as_array().unwrap();
+        assert!(required.contains(&json!("revision")) && required.contains(&json!("path")));
+        assert_eq!(
+            required.contains(&json!("fingerprint")),
+            op == "import_music_xml"
+        );
+        assert!(!required.contains(&json!("track")));
+    }
+    for id in ["velto.session_view", "velto.score"] {
+        let info = s.automation.describe(id, true).unwrap();
+        assert_eq!(info["handler"], "workspace");
+        assert_eq!(info["permissions"], json!(["actions.invoke", "ui.write"]));
+    }
+    let alias = |op: &str, args: Value| {
+        json!({
+            "op":"execute_action","id":format!("velto.{op}"),"revision":revision,"arguments":args
+        })
+    };
+    let xml = "private-part.musicxml";
+    let print = "private-print.html";
+    let export = json!({"op":"export_music_xml","revision":revision,"path":xml});
+    let saved = run(&mut s, export.clone()).unwrap();
+    assert_eq!(saved["requested_path"], xml);
+    assert!(run(&mut s, export).is_err());
+    let preview = run(&mut s, alias("preview_music_xml", json!({"path":xml}))).unwrap();
+    let args = json!({"path":print,"track":"keys"});
+    let saved = run(&mut s, alias("export_score_print", args.clone())).unwrap();
+    assert_eq!(saved["requested_path"], print);
+    assert!(
+        !fs::read_to_string(dir.path().join(print))
+            .unwrap()
+            .contains("Bass")
+    );
+    let page = s
+        .automation
+        .changes(Some(0), Some(vec!["export".into()]), None, None, false)
+        .unwrap();
+    let events = page["events"].as_array().unwrap();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0]["data"]["format"], "musicxml");
+    assert_eq!(events[0]["data"]["state"], "completed");
+    assert_eq!(events[1]["data"]["state"], "failed");
+    assert_eq!(events[2]["data"]["format"], "html");
+    assert!(!page.to_string().contains("private-"));
+    assert!(s.undo.is_empty());
+    let import = alias(
+        "import_music_xml",
+        json!({"path":xml,"fingerprint":preview["fingerprint"]}),
+    );
+    run(&mut s, import).unwrap();
+    assert_eq!(s.undo.len(), 1);
+    assert_eq!(s.undo[0].edit.operation, Operation::ImportMusicXml);
+    assert_eq!(
+        run(&mut s, alias("export_score_print", args))
+            .unwrap_err()
+            .0,
+        "conflict"
+    );
+    run(&mut s, json!({"op":"undo","revision":revision+1})).unwrap();
+    assert_eq!(fs::read_to_string(file).unwrap(), PROJECT);
+}

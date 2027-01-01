@@ -10,6 +10,8 @@ mod media_tests;
 #[cfg(test)]
 mod performance_tests;
 mod registry;
+#[cfg(test)]
+mod score_tests;
 mod selection;
 mod tap_tempo;
 mod timed_midi;

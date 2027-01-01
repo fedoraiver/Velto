@@ -116,6 +116,8 @@ pub(super) const CLOSE_LAST_FLOATING_WINDOW: &str = "velto.close_last_floating_w
 /// Only these commands may be delivered to a desktop via a UI event.
 pub const WORKSPACE_ACTIONS: &[Action] = &[
     CloseLastFloatingWindow,
+    SessionView,
+    Score,
     ToggleArrangement,
     TogglePiano,
     ToggleGhostNotes,
