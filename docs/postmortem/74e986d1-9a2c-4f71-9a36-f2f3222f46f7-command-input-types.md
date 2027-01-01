@@ -14,4 +14,4 @@ Generate the network schema from the [strict edit types](../../protocol/src/netw
 
 ## Verification and limits
 
-On the isolated macOS candidate `566bd9f2`, the offline engine build and test compilation succeeded. Both `api::tests::every_schema_dispatches` and `api::tests::catalog_describes_network_edits_and_requires_explicit_tag_deletion` matched once and passed. The second test checks the self-contained network schema, unknown-field rejection in the schema, both tag values and omission. These checks inspect the catalog and parse requests. They do not run a network edit, change a Git tag or exercise an external client.
+Windows x64 and macOS arm64 both built the engine and compiled its tests offline at `566bd9f2`. On each platform, `api::tests::every_schema_dispatches` and `api::tests::catalog_describes_network_edits_and_requires_explicit_tag_deletion` each matched once and passed. The second test checks the self-contained network schema, rejection of unknown fields, both tag values and omission. These checks inspect the catalog and parse requests. They do not run a network edit, change a Git tag or exercise an external client.

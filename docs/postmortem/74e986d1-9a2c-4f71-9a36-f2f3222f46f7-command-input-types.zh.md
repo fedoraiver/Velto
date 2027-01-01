@@ -14,4 +14,4 @@
 
 ## 验证与边界
 
-macOS 独立候选 `566bd9f2` 的引擎离线构建和测试编译成功。`api::tests::every_schema_dispatches` 和 `api::tests::catalog_describes_network_edits_and_requires_explicit_tag_deletion` 均唯一命中并通过。第二项检查网络参数结构能否独立使用、是否声明拒绝未知字段，以及两种标签取值和省略字段的行为。这些检查只读取目录和解析请求，未执行网络编辑、修改 Git 标签或运行外部客户端。
+Windows x64 和 macOS arm64 均在 `566bd9f2` 上完成了引擎离线构建和测试编译。`api::tests::every_schema_dispatches` 和 `api::tests::catalog_describes_network_edits_and_requires_explicit_tag_deletion` 在两端都各命中一次并通过。第二项检查网络参数结构能否独立使用、是否声明拒绝未知字段，以及两种标签取值和省略字段的行为。这些检查只读取目录和解析请求，未执行网络编辑、修改 Git 标签或运行外部客户端。
