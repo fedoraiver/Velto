@@ -243,6 +243,12 @@ fn has(info: &Value, permission: &str) -> bool {
         .is_some_and(|v| v.iter().any(|p| p == permission))
 }
 
+fn can_read_transients(info: &Value) -> bool {
+    ["project.read", "media.read", "files.read"]
+        .iter()
+        .all(|permission| has(info, permission))
+}
+
 fn check_script_resource(info: &Value, command: &Command) -> Outcome<()> {
     if let Command::ReuseResource {
         instance: Some(api::ResourceInstance::Curve(instance)),
@@ -918,6 +924,9 @@ impl Session {
             ctx["project"]["mix_snapshots"] = json!(p.mix_snapshots);
             ctx["project"]["curves"] = json!(p.curves);
             ctx["project"]["media"] = json!(p.media);
+            if can_read_transients(&info) {
+                ctx["media_generation"] = json!(self.media.generation());
+            }
             let mut parameters: Vec<_> = context::parameters(p).collect();
             if has(&info, "plugins.read") {
                 ctx["project"]["instrument_parts"] = json!(p.instrument_parts);
@@ -1031,6 +1040,7 @@ impl Session {
                             | "velto.check_media"
                             | "velto.prepare_media"
                             | "velto.read_media_peaks"
+                            | "velto.read_media_transients"
                             | "velto.consolidate"
                             | "velto.freeze_track"
                             | "velto.thaw_track"
@@ -1395,10 +1405,20 @@ impl Session {
                             t.status["purge"] = result;
                             return Ok(());
                         }
-                        "save_template" | "new_from_template" | "recover_backup"
-                        | "collect_project" | "pack_project" | "check_media" | "prepare_media"
-                        | "read_media_peaks" | "consolidate" | "freeze_track" | "thaw_track"
-                        | "reuse_resource" | "protect_resource" => {
+                        "save_template"
+                        | "new_from_template"
+                        | "recover_backup"
+                        | "collect_project"
+                        | "pack_project"
+                        | "check_media"
+                        | "prepare_media"
+                        | "read_media_peaks"
+                        | "read_media_transients"
+                        | "consolidate"
+                        | "freeze_track"
+                        | "thaw_track"
+                        | "reuse_resource"
+                        | "protect_resource" => {
                             if matches!(op, "reuse_resource" | "protect_resource")
                                 && (!has(&t.info, "actions.invoke") || t.status["preview"] == true)
                             {
@@ -1422,6 +1442,7 @@ impl Session {
                             if matches!(
                                 op,
                                 "read_media_peaks"
+                                    | "read_media_transients"
                                     | "consolidate"
                                     | "freeze_track"
                                     | "thaw_track"
@@ -1440,7 +1461,10 @@ impl Session {
                                 t.status["collection"] = reply;
                             } else if matches!(
                                 op,
-                                "check_media" | "prepare_media" | "read_media_peaks"
+                                "check_media"
+                                    | "prepare_media"
+                                    | "read_media_peaks"
+                                    | "read_media_transients"
                             ) {
                                 t.status["media"] = reply;
                             } else if matches!(op, "consolidate" | "freeze_track") {

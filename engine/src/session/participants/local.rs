@@ -108,6 +108,7 @@ impl Grant {
             | CheckMedia { .. }
             | PrepareMedia { .. }
             | ReadMediaPeaks(_)
+            | ReadMediaTransients(_)
             | ListResources { .. }
             | PreviewPurgeUnusedData { .. }
             | ListBackups {}

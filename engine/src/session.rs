@@ -973,6 +973,7 @@ impl Session {
             EditMixSnapshot(e) => self.edit_mix_snapshot(e)?,
             EditMedia(e) => self.edit_media_with_import(e)?,
             ReadMediaPeaks(query) => return self.read_media_peaks(query),
+            ReadMediaTransients(query) => return self.read_media_transients(query),
             PrepareMedia {
                 revision,
                 id,

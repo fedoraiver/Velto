@@ -8,6 +8,7 @@ mod storage;
 mod stream;
 #[cfg(test)]
 mod tests;
+pub(crate) mod transients;
 
 pub(super) use stream::{Monitor, Stream};
 

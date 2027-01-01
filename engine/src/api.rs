@@ -290,6 +290,10 @@ pub enum Command {
     )]
     ReadMediaPeaks(crate::model::media::PeakQuery),
     #[schemars(
+        description = "Read onset markers from one prepared source clip before processing. Pin revision and media_generation from the same get or sync. Use threshold_dbfs from -72 to 0 and offset_frames from zero or the previous next_offset_frames until null. Each page covers at most 65536 native frames in the clip's static direction. Beats follow the static reverse, stretch and Warp map. When reverse_automation_ignored is true, they may differ from playback. No preparation, project edit or undo step."
+    )]
+    ReadMediaTransients(crate::model::media::TransientQuery),
+    #[schemars(
         description = "Edit one clip by ID or UID. Omit clip for add. Supply media_id to place media. Trim [start,end) in project beats, extending media up to source bounds. Slip changes only the absolute source offset. Crossfade two overlapping media clips. Add, update or duplicate with independent media pitch, stretch and warp settings. Transpose only MIDI. Split at a beat or give the left length. One undo step, batchable with transaction."
     )]
     EditClip(ClipEdit),

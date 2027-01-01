@@ -14,6 +14,7 @@ mod split;
 #[cfg(test)]
 pub(crate) mod tests;
 mod timeline;
+mod transients;
 mod waveforms;
 
 use crate::{
@@ -92,6 +93,7 @@ pub struct Canvas {
     track_drag: Option<reorder::Drag>,
     previews: previews::Previews,
     pub(crate) waveforms: waveforms::Waveforms,
+    pub(crate) transients: transients::Transients,
     roll: View,
     ghost_notes: piano::GhostNotes,
     pub(crate) piano_input: Option<crate::keyboard::PianoInput>,
@@ -392,6 +394,7 @@ impl Canvas {
         self.automation.sync(doc);
         let pending = self.clip_drag.pending(ui.ctx(), doc, &mut self.tracks);
         let project = doc.project.as_ref()?;
+        let marker_seek = self.transients.controls(ui, zh);
         let timeline = ui.available_rect_before_wrap();
         let automatic = header_divider::automatic(timeline.width());
         let (left, preview) = header_divider::width(ui, timeline.width(), automatic, header_width);
@@ -411,7 +414,7 @@ impl Canvas {
         // A wider grid can clamp zoom and scroll. Keep those changes local until release.
         let mut preview_view = preview.then(|| self.tracks.clone());
         let tracks = preview_view.as_mut().unwrap_or(&mut self.tracks);
-        let mut t = ui
+        let Some(mut t) = ui
             .scope_builder(builder, |ui| {
                 tracks.open(
                     ui,
@@ -423,7 +426,10 @@ impl Canvas {
                     theme,
                 )
             })
-            .inner?;
+            .inner
+        else {
+            return marker_seek;
+        };
         t.slots = slots;
         self.curve_ruler = Some(t.curve_ruler(0.));
         let (order, drop_request) =
@@ -463,6 +469,7 @@ impl Canvas {
             zh,
             &mut self.previews,
             &mut self.waveforms,
+            &self.transients,
         );
         if self
             .marquee
@@ -628,6 +635,7 @@ impl Canvas {
                             if menu_item(ui,zh,"Duplicate clip", hints.action(Action::Duplicate)) {
                                 result = Some(clip_request(doc.revision,"duplicate",track,clip));
                             }
+                            self.transients.menu(ui, clip, zh);
                             let end = clip.start + clip.length;
                             let point = t.beat(pos.x);
                             let at = t.snap.at(point, Some(clip.start));
@@ -699,7 +707,11 @@ impl Canvas {
             zh,
         );
         order.highlight(ui, &t, theme, zh);
-        drop_request.or(seek).or(result).or(follow_up)
+        drop_request
+            .or(seek)
+            .or(marker_seek)
+            .or(result)
+            .or(follow_up)
     }
 }
 
@@ -819,6 +831,7 @@ fn draw_tracks(
     zh: bool,
     previews: &mut previews::Previews,
     waveforms: &mut waveforms::Waveforms,
+    transients: &transients::Transients,
 ) {
     let project = order.project;
     let left = t.view.left();
@@ -928,7 +941,11 @@ fn draw_tracks(
                     color = color.gamma_multiply(theme.disabled_alpha);
                 }
                 let mapping = projection.and_then(|e| e.waveform(project, clip));
+                let projected = mapping.is_some();
                 waveforms.draw(t, &p, inner, clip, mapping, color, zh);
+                if !projected {
+                    transients.draw(t, &p, inner, clip, theme);
+                }
                 if r.width() < 12. {
                     continue;
                 }

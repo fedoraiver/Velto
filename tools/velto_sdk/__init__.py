@@ -421,6 +421,15 @@ class Context(Snapshot):
                                          start=start, end=end, columns=columns, offset=offset,
                                          limit=limit, media_generation=media_generation))
 
+    def read_media_transients(self, clip_uid, threshold_dbfs, *, media_generation, offset_frames=0):
+        """Read one page of source onsets using the clip's static direction."""
+        if "media_generation" not in self:
+            raise PermissionError("Onset reads require project.read, media.read and files.read.")
+        return _read("media/transients", dict(revision=self.revision, clip_uid=clip_uid,
+                                              threshold_dbfs=threshold_dbfs,
+                                              media_generation=media_generation,
+                                              offset_frames=offset_frames))
+
     def preview_curve_transform(self, kind, points, **options):
         """Quantize, resample or staircase native points without editing."""
         return _read("curve/transform", dict(kind=kind, points=points, **options))

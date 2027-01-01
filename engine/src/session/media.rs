@@ -6,6 +6,8 @@ use std::{io::ErrorKind, path::PathBuf};
 
 #[path = "media/peaks.rs"]
 mod peaks;
+#[path = "media/transients.rs"]
+mod transients;
 
 #[cfg(test)]
 #[path = "media/tests.rs"]

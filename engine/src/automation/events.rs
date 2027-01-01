@@ -341,6 +341,7 @@ pub(super) fn serve(
                 }
                 return session.get_keymaps(q, false);
             }
+            ReadQuery::MediaTransients(_) if !can_read_transients(info) => return Err(denied()),
             method => {
                 if !has(info, "project.read") {
                     return Err(denied());
@@ -354,6 +355,7 @@ pub(super) fn serve(
                     .ok_or_else(|| invalid("No valid project."))?;
                 return match method {
                     ReadQuery::Time(q) => super::super::time_map::convert(p, doc.revision, q),
+                    ReadQuery::MediaTransients(q) => return session.read_media_transients(q),
                     ReadQuery::MediaPeaks(q) => {
                         if !has(info, "media.read") || !has(info, "files.read") {
                             return Err(denied());

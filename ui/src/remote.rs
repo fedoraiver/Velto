@@ -11,7 +11,11 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use velto_protocol::{Client, Document, Status, media::PeakPage, midi_ports::MidiPorts};
+use velto_protocol::{
+    Client, Document, Status,
+    media::{PeakPage, TransientPage},
+    midi_ports::MidiPorts,
+};
 
 pub(crate) const DRAFT_CHANGED: &str =
     "The project or your draft changed. Review it before closing.";
@@ -48,6 +52,7 @@ pub enum Event {
     MediaQuery(Value),
     Wrapper(u64, Value),
     MediaPeaks(Instant, Option<PeakPage>),
+    MediaTransients(u64, Option<TransientPage>),
     Resources(u64, Value),
     SourceLanguage(u64, Value),
     PluginParameters(Instant, Value),
@@ -74,6 +79,7 @@ enum Destination {
     Wrapper(u64),
     Placement(Arc<Placement>),
     MediaPeaks(Instant),
+    MediaTransients(u64),
     Resources(u64),
     SourceLanguage(u64),
     PluginParameters(Instant),
@@ -234,6 +240,11 @@ impl Remote {
     pub fn media_peaks(&self, ticket: Instant, request: Value) -> bool {
         self.tx
             .try_send((request, Destination::MediaPeaks(ticket)))
+            .is_ok()
+    }
+    pub fn media_transients(&self, ticket: u64, request: Value) -> bool {
+        self.tx
+            .try_send((request, Destination::MediaTransients(ticket)))
             .is_ok()
     }
     pub fn read_midi(&self, since: Option<u64>, at: Instant) -> bool {
@@ -549,6 +560,14 @@ fn run_connection(
                     Destination::MediaPeaks(ticket) => Event::MediaPeaks(
                         ticket,
                         serde_json::from_value(response["result"].take()).ok(),
+                    ),
+                    Destination::MediaTransients(ticket) => Event::MediaTransients(
+                        ticket,
+                        if response["ok"] == true {
+                            serde_json::from_value(response["result"].take()).ok()
+                        } else {
+                            None
+                        },
                     ),
                     Destination::Resources(ticket) => Event::Resources(ticket, response),
                     Destination::SourceLanguage(version) => {

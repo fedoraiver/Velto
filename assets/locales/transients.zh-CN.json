@@ -1,0 +1,19 @@
+{
+  "Detect onsets…": "检测起音…",
+  "Onset preview": "起音预览",
+  "Accepted positions": "已接受的位置",
+  "Source frame interval": "源帧区间",
+  "Source frame": "源帧",
+  "Markers and seeks use the static clip direction. Reverse automation is ignored.": "标记和跳转按片段的静态方向定位，未计入反向自动化。",
+  "Onset threshold": "起音阈值",
+  "Detecting onsets": "正在检测起音",
+  "Slice candidates": "候选切片位置",
+  "Accept positions": "接受候选位置",
+  "Keep local markers without splitting the clip.": "只在本地保留标记，不分割片段。",
+  "No onsets above this threshold.": "此阈值下未检测到起音。",
+  "Clip boundary. No split possible.": "这里是片段边界，无法分割。",
+  "Click to exclude or restore this position.": "点击排除或恢复此位置。",
+  "Click to move the playhead here.": "点击将播放头移到此处。",
+  "Detection unavailable. Check the prepared source and try again.": "无法检测。请确认源素材已载入后重试。",
+  "Too many onsets to display. Try a shorter clip.": "起音过多，无法显示。请尝试较短的片段。"
+}

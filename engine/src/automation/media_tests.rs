@@ -407,3 +407,101 @@ impl Session {
         Ok(task.status)
     }
 }
+
+#[test]
+fn transient_script_reads_and_actions_require_each_grant_before_lookup() {
+    use scripts::events::{ReadQuery, Request};
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = Session::empty(
+        dir.path().join("absent.velto"),
+        crate::settings::SettingsStore::passive(dir.path().join("unused.json")),
+        crate::reload::Watcher::passive(),
+    );
+    let text = "velto 1\ntitle \"Read\"\ntempo 120\nmeter 4/4\nbars 1\ntrack t \"T\"\nend\nfinish";
+    session.doc.project = Some(crate::format::parse(text).unwrap());
+    session.doc.source = text.into();
+    let revision = session.doc.revision;
+    let args =
+        json!({"revision":revision,"clip_uid":"absent","threshold_dbfs":-24,"media_generation":0});
+    let id = "velto.read_media_transients";
+    let action = session.automation.describe(id, true).unwrap();
+    let all = ["media.read", "project.read", "files.read", "actions.invoke"];
+    assert_eq!(action["permissions"], json!(all));
+    assert_eq!(action["undo"], "none");
+    assert_eq!(
+        action["inputSchema"]["properties"]["threshold_dbfs"]["minimum"].as_f64(),
+        Some(-72.)
+    );
+    let required = action["inputSchema"]["required"].as_array().unwrap();
+    for key in ["revision", "media_generation", "clip_uid", "threshold_dbfs"] {
+        assert!(required.iter().any(|field| field == key));
+    }
+    assert!(!required.iter().any(|field| field == "offset_frames"));
+    for omitted in 0..=all.len() {
+        let mut permissions = all.to_vec();
+        if omitted < all.len() {
+            permissions.remove(omitted);
+        }
+        let info = json!({"id":"user.read","kind":"script","permissions":permissions});
+        let (reply, rx) = std::sync::mpsc::sync_channel(1);
+        events::serve(
+            &mut session,
+            &info,
+            &json!(revision),
+            Request {
+                query: ReadQuery::MediaTransients(serde_json::from_value(args.clone()).unwrap()),
+                reply,
+            },
+        );
+        let message = rx.try_recv().unwrap()["error"]["message"].clone();
+        if omitted < 3 {
+            assert_eq!(message, denied().1);
+        } else {
+            assert_eq!(message, "Unknown clip UID.");
+        }
+        let mut task = Task {
+            targets: None,
+            worker: None,
+            armed_connection: None,
+            status: json!({"base_revision":revision,"preview":false}),
+            cause: session.automation.action_cause("cli", &info).unwrap(),
+            info,
+            trigger: Trigger {
+                window: None,
+                sample: None,
+            },
+            catalog: 1,
+            stop_epoch: 0,
+        };
+        let call = json!({"id":id,"arguments":args});
+        let mut reply = json!({"edits":[], "actions":[call]});
+        let error = session.complete(&mut task, &mut reply.clone()).unwrap_err();
+        if omitted < all.len() {
+            assert_eq!(error.0, "denied");
+            continue;
+        }
+        assert_eq!(error.1, "Unknown clip UID.");
+        task.status["preview"] = json!(true);
+        assert_eq!(
+            session
+                .complete(&mut task, &mut reply.clone())
+                .unwrap_err()
+                .0,
+            "invalid"
+        );
+        task.status["preview"] = json!(false);
+        reply["actions"][0]["arguments"]["revision"] = json!(revision - 1);
+        assert_eq!(
+            session.complete(&mut task, &mut reply).unwrap_err().0,
+            "conflict"
+        );
+        let mut mixed = json!({"edits":[], "actions":[call,call]});
+        assert_eq!(
+            session.complete(&mut task, &mut mixed).unwrap_err().0,
+            "invalid"
+        );
+    }
+    assert_eq!(session.doc.revision, revision);
+    assert!(session.undo.is_empty() && session.redo.is_empty());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
