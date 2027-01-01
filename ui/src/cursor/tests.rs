@@ -571,8 +571,13 @@ fn arrangement_cursor_covers_empty_grid_and_releases_the_clip() {
         assert!(out.cursor_image.is_some());
     }
     run(Tool::Select, button(clip, true));
-    let dragging = run(Tool::Select, Event::PointerMoved(blank));
+    // The fixture has only two tracks. The grid below both is visible
+    // but cannot accept a clip, even while the pointer is captured.
+    let second_track = pos2(300., 104.);
+    let dragging = run(Tool::Select, Event::PointerMoved(second_track));
     assert_eq!(dragging.cursor_icon, CursorIcon::Grabbing);
+    let outside = run(Tool::Select, Event::PointerMoved(blank));
+    assert_eq!(outside.cursor_icon, CursorIcon::NotAllowed);
     let released = run(Tool::Select, button(blank, false));
     assert_eq!(released.cursor_icon, CursorIcon::Default);
     assert!(released.cursor_image.is_some());
