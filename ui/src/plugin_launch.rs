@@ -133,10 +133,14 @@ impl Studio {
         let placement = launches.track(&cmd, &self.desktop);
         let ticket = (preview.is_some() || placement.is_some())
             .then_some(CommandTicket { placement, preview });
+        let matrix_selection = self.canvas.session_view.selection.take().as_ref() == Some(&cmd);
         let sent = remote.send_from(cmd, Some(self.notifications.command_origin), ticket);
         if sent.is_ok() {
             if let Some(ticket) = placement {
                 launches.placement_queued(ticket);
+            }
+            if matrix_selection {
+                self.canvas.clear_note_selection();
             }
             self.grid_history.sent();
         } else if let (Some(ticket), Err(error)) = (placement, &sent) {

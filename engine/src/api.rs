@@ -419,6 +419,32 @@ pub enum Command {
     )]
     ExportMidi { path: String },
     #[schemars(
+        description = "Check a local uncompressed UTF-8 partwise MusicXML file (up to 4 MiB) against the current revision and undo limits. Return a summary and SHA-256 fingerprint without editing. Relative paths use the project directory."
+    )]
+    PreviewMusicXml { revision: u64, path: String },
+    #[schemars(
+        description = "Replace the entire arrangement with the previewed MusicXML notes, initial tempo and meters in one undo step. Reject a changed file, stale revision or insufficient runtime history."
+    )]
+    ImportMusicXml {
+        revision: u64,
+        path: String,
+        #[schemars(description = "Exact SHA-256 fingerprint returned by preview_music_xml.")]
+        fingerprint: String,
+    },
+    #[schemars(
+        description = "Write all MIDI parts, initial tempo and meters at this revision to a new local .musicxml or .xml file. Relative paths use the project directory. Never overwrite an existing file."
+    )]
+    ExportMusicXml { revision: u64, path: String },
+    #[schemars(
+        description = "Save printable sheet music at this revision to a new local HTML file. Never overwrite, open or print it. Relative paths use the project directory."
+    )]
+    ExportScorePrint {
+        revision: u64,
+        path: String,
+        #[schemars(description = "MIDI track ID. Omit for all MIDI parts.")]
+        track: Option<String>,
+    },
+    #[schemars(
         description = "Send live notes or controls without editing the project. Supply source, window, trigger_id, channel and either target or targets. Use note_on with note or chord with notes, both with velocity. Use cc with controller, value and optional release_value, program_change with program, pitch_bend or aftertouch with value, or sustain. Release with note_off using the original source, window and trigger_id. Panic takes source and an optional window."
     )]
     MidiInput(MidiInput),

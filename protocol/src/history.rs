@@ -47,6 +47,7 @@ pub enum Operation {
     DeletePoint,
     ImportMidi,
     ImportMidiControls,
+    ImportMusicXml,
     MidiRecording,
     AudioRecording,
     AddPlugin,

@@ -50,6 +50,7 @@ fn label(operation: Operation) -> &'static str {
         DeletePoint => "Delete automation point",
         ImportMidi => "Import MIDI",
         ImportMidiControls => "Import MIDI controls",
+        ImportMusicXml => "Import MusicXML",
         MidiRecording => "Commit MIDI recording",
         AudioRecording => "Commit audio recording",
         AddPlugin => "Add plug-in",

@@ -682,6 +682,79 @@ fn private_plugin_edits_cannot_be_laundered_through_proposals_or_batches() {
 }
 
 #[test]
+fn score_files_check_the_same_global_grants_for_commands_and_builtin_actions() {
+    let doc = document();
+    let runtime = crate::session::automation::Runtime::default();
+    let remote = participant(&doc, "owner", &[]);
+    let mut desktop = participant(&doc, "owner", &[]);
+    desktop.actor_id = actors::DESKTOP_ID.into();
+    for (op, args) in [
+        ("preview_music_xml", json!({"path":"part.xml"})),
+        (
+            "import_music_xml",
+            json!({"path":"part.xml","fingerprint":"a".repeat(64)}),
+        ),
+        ("export_music_xml", json!({"path":"copy.xml"})),
+        (
+            "export_score_print",
+            json!({"path":"score.html","track":"a"}),
+        ),
+    ] {
+        let info = runtime.describe(&format!("velto.{op}"), false).unwrap();
+        assert_eq!(info["handler"], op);
+        let edit = crate::model::command(op, args.clone()).unwrap();
+        let mut direct = edit.clone();
+        direct["revision"] = json!(doc.revision);
+        let direct = command(direct);
+        assert!(remote.check_draft_command(&doc, &direct).is_err());
+        let leaf = desktop
+            .grant
+            .action_command(&info, Some(&args), doc.revision)
+            .unwrap()
+            .unwrap();
+        assert!(remote.check(&doc, &leaf).is_err());
+        assert!(
+            desktop
+                .grant
+                .action_command(&info, Some(&json!({"op":"get"})), 1)
+                .is_err()
+        );
+        for (caps, allow_file, allow_import) in [
+            (&["edit", "structure"][..], false, false),
+            (&["files"][..], true, false),
+            (&["files", "edit"][..], true, false),
+            (&["files", "structure"][..], true, false),
+            (&["files", "edit", "structure"][..], true, true),
+        ] {
+            desktop.grant = grant(&doc, "owner", caps).unwrap();
+            let allowed = if op == "import_music_xml" {
+                allow_import
+            } else {
+                allow_file
+            };
+            for cmd in [&direct, &leaf] {
+                assert_eq!(desktop.check(&doc, cmd).is_ok(), allowed, "{op} {caps:?}");
+                assert_eq!(desktop.check_draft_command(&doc, cmd).is_ok(), allowed);
+            }
+        }
+        for wrapper in [
+            "transaction",
+            "preview_transaction",
+            "merge_transaction",
+            "propose_transaction",
+        ] {
+            let mut batch = json!({"op":wrapper,"revision":1,"edits":[edit]});
+            if wrapper == "propose_transaction" {
+                batch["title"] = json!("Score");
+            }
+            assert!(desktop.check(&doc, &command(batch)).is_err());
+        }
+        desktop.grant = Grant::new(&doc, "owner", &["a".into()], None).unwrap();
+        assert!(desktop.check(&doc, &leaf).is_err());
+    }
+}
+
+#[test]
 fn builtins_resolve_their_real_command_and_scripts_need_full_authority() {
     let doc = document();
     let limited = grant(&doc, "owner", &["transport"]).unwrap();

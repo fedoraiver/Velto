@@ -669,6 +669,40 @@ mod tests {
         )
     }
 
+    #[test]
+    fn session_view_only_clears_selection_after_the_matching_request_is_queued() {
+        let (remote, requests) = placement_remote(1);
+        let (doc, state) = crate::arrangement::tests::document();
+        let mut studio = crate::Studio::default();
+        studio.canvas.select_all(&doc, &state);
+        let before = studio.canvas.selection_context(&doc, &state);
+        assert!(!before["note_ids"].as_array().unwrap().is_empty());
+        let select = json!({"op":"select","track":"other"});
+        studio.canvas.session_view.selection = Some(select.clone());
+        studio
+            .send_ui_command(&remote, json!({"op":"status"}), None)
+            .unwrap();
+        assert_eq!(studio.canvas.selection_context(&doc, &state), before);
+        studio.canvas.session_view.selection = Some(select.clone());
+        assert!(
+            studio
+                .send_ui_command(&remote, select.clone(), None)
+                .is_err()
+        );
+        assert_eq!(studio.canvas.selection_context(&doc, &state), before);
+        assert!(studio.canvas.session_view.selection.is_none());
+        assert_eq!(requests.try_recv().unwrap().0["op"], "status");
+        studio.canvas.session_view.selection = Some(select.clone());
+        studio
+            .send_ui_command(&remote, select.clone(), None)
+            .unwrap();
+        assert_eq!(requests.try_recv().unwrap().0, select);
+        assert_eq!(
+            studio.canvas.selection_context(&doc, &state)["note_ids"],
+            json!([])
+        );
+    }
+
     fn placement(instance: &str, x: u64) -> Value {
         json!({"op":"place_plugin_editor","revision":7,"generation":3,
             "instance":instance,"surface":{"x":x,"y":1,"width":20,"height":30,
