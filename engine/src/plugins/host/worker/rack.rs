@@ -1,11 +1,15 @@
 //! One ordered rack per process. A mixed chain shares the same mapping,
 // generation, approval, control thread and failure boundary.
+#[cfg(windows)]
 #[path = "capture.rs"]
 mod capture;
+#[cfg(windows)]
 #[path = "placement.rs"]
 mod placement;
+#[cfg(windows)]
 #[path = "relay.rs"]
 mod relay;
+#[cfg(windows)]
 #[path = "surface.rs"]
 mod surface;
 
@@ -19,7 +23,6 @@ use crate::{
 };
 use std::{
     collections::HashMap,
-    fs::File,
     path::{Path, PathBuf},
 };
 
@@ -29,6 +32,7 @@ enum Instance {
     Clap(clap::Instance),
 }
 
+#[cfg(windows)]
 impl Instance {
     fn editor(&mut self, action: &str) -> Result<(), String> {
         let (format, accepted) = match self {
@@ -79,17 +83,19 @@ pub(in super::super) struct Rack {
     // Drop instances before unloading their DLLs and releasing file locks.
     instances: Vec<Instance>,
     ids: Vec<String>,
+    #[cfg(windows)]
     placements: Vec<placement::Placement>,
     modules: HashMap<PathBuf, Module>,
     bridge: Option<native::Bridge>,
-    _locks: Vec<File>,
+    _locks: Vec<discovery::Pin>,
 }
 
 pub(in super::super) struct Binaries {
     paths: Vec<PathBuf>,
-    locks: Vec<File>,
+    locks: Vec<discovery::Pin>,
 }
 
+#[cfg(windows)]
 impl Drop for Rack {
     fn drop(&mut self) {
         // Stop and pipe loss can bypass the explicit editor close command.
@@ -110,10 +116,8 @@ impl Rack {
         let mut paths = vec![];
         for device in devices {
             let path = Path::new(&device.path);
-            if !path.is_absolute()
-                || !path
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case(device.format.extension()))
+            if discovery::module_format(path)? != device.format
+                || discovery::module_id(&device.path) != device.module_id
             {
                 return Err("Invalid module path or format".into());
             }
@@ -133,7 +137,7 @@ impl Rack {
         rate: u32,
         offline: bool,
         binaries: Binaries,
-        document: Option<super::super::ara::Opened>,
+        #[cfg(windows)] document: Option<super::super::ara::Opened>,
     ) -> Result<Self, String> {
         let Binaries { paths, locks } = binaries;
         let bridge = devices
@@ -144,6 +148,7 @@ impl Rack {
         let mut rack = Self {
             instances: vec![],
             ids: devices.iter().map(|d| d.instance.clone()).collect(),
+            #[cfg(windows)]
             placements: devices
                 .iter()
                 .map(|_| placement::Placement::default())
@@ -152,6 +157,7 @@ impl Rack {
             bridge,
             _locks: locks,
         };
+        #[cfg(windows)]
         if let Some(opened) = document {
             let ([device], [file], [state]) = (devices, paths.as_slice(), states.as_slice()) else {
                 return Err("An ARA worker must own exactly one VST3 companion.".into());
@@ -167,24 +173,38 @@ impl Rack {
         }
         for ((device, file), state) in devices.iter().zip(paths).zip(states) {
             let stage = rack.instances.len();
+            #[cfg(target_os = "macos")]
+            rack._locks[stage].check(Path::new(&device.path))?;
             let instance = match device.format {
                 PluginFormat::Vst2 => Instance::Vst2(
-                    vst2::Instance::create(&file, device, rate, stage, offline, state.as_ref())
-                        .map_err(|e| format!("{}: {e}", device.instance))?,
+                    vst2::Instance::create(
+                        &file,
+                        &rack._locks[stage],
+                        device,
+                        rate,
+                        stage,
+                        offline,
+                        state.as_ref(),
+                    )
+                    .map_err(|e| format!("{}: {e}", device.instance))?,
                 ),
-                PluginFormat::Vst3 => Instance::Vst3(
-                    rack.bridge
-                        .as_ref()
-                        .unwrap()
-                        .create(&file, device, rate, stage, offline, state.as_ref())
-                        .map_err(|e| format!("{}: {e}", device.instance))?,
-                ),
+                PluginFormat::Vst3 => {
+                    #[cfg(target_os = "macos")]
+                    let file = rack.verified_bundle(stage, device, &file)?;
+                    Instance::Vst3(
+                        rack.bridge
+                            .as_ref()
+                            .unwrap()
+                            .create(&file, device, rate, stage, offline, state.as_ref())
+                            .map_err(|e| format!("{}: {e}", device.instance))?,
+                    )
+                }
                 PluginFormat::Clap => {
                     use std::collections::hash_map::Entry;
                     let module = match rack.modules.entry(file) {
                         Entry::Occupied(entry) => entry.into_mut(),
                         Entry::Vacant(entry) => {
-                            let module = Module::open(entry.key())?;
+                            let module = Module::open(Path::new(&device.path), entry.key())?;
                             entry.insert(module)
                         }
                     };
@@ -202,9 +222,24 @@ impl Rack {
                     )
                 }
             };
+            #[cfg(target_os = "macos")]
+            rack._locks[stage].check(Path::new(&device.path))?;
             rack.instances.push(instance);
         }
         Ok(rack)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn verified_bundle<'a>(
+        &self,
+        stage: usize,
+        device: &'a Device,
+        binary: &Path,
+    ) -> Result<&'a Path, String> {
+        let bundle = Path::new(&device.path);
+        crate::plugins::macos::cf::bundle(bundle, binary).map_err(|e| e.to_string())?;
+        self._locks[stage].check(bundle)?;
+        Ok(bundle)
     }
 
     // Only called on the control thread while the processor gate is held.
@@ -219,18 +254,26 @@ impl Rack {
     pub(in super::super) fn inspect(&mut self) -> Result<Vec<Info>, String> {
         self.instances
             .iter_mut()
-            .zip(&self.placements)
             .enumerate()
-            .map(|(index, (instance, placement))| {
-                let mut info = match instance {
+            .map(|(index, instance)| {
+                let info = match instance {
                     Instance::Vst2(v) => v.inspect(),
                     Instance::Vst3(v) => {
                         v.inspect().map_err(|e| format!("{}: {e}", self.ids[index]))
                     }
                     Instance::Clap(v) => v.inspect(),
                 }?;
-                if info.editor_open {
-                    info.editor_metrics = placement.metrics(instance);
+                #[cfg(windows)]
+                let info = {
+                    let mut info = info;
+                    if info.editor_open {
+                        info.editor_metrics = self.placements[index].metrics(instance);
+                    }
+                    info
+                };
+                #[cfg(target_os = "macos")]
+                if info.reports_editor() {
+                    return Err("Unexpected editor state in the macOS insert worker.".into());
                 }
                 Ok(info)
             })
@@ -248,6 +291,7 @@ impl Rack {
             .collect()
     }
 
+    #[cfg(windows)]
     pub(in super::super) fn editor(&mut self, index: usize, action: &str) -> Result<bool, String> {
         let instance = self
             .instances
@@ -293,6 +337,7 @@ impl Rack {
         Ok(true)
     }
 
+    #[cfg(windows)]
     pub(in super::super) fn place_editor(
         &mut self,
         index: usize,
@@ -308,15 +353,15 @@ impl Rack {
             .map_err(str::to_owned)
     }
 
-    pub(in super::super) fn instrument_frame(
-        &self,
-    ) -> Option<windows_sys::Win32::Foundation::HWND> {
+    #[cfg(windows)]
+    pub(in super::super) fn instrument_frame(&self) -> Option<*mut std::ffi::c_void> {
         if self.placements.first()?.hidden() {
             return None;
         }
         placement::frame(self.instances.first()?)
     }
 
+    #[cfg(windows)]
     pub(in super::super) fn pump(&mut self, placement_failures: &mut [bool]) {
         if let Some(bridge) = &self.bridge {
             bridge.pump();
@@ -342,6 +387,32 @@ impl Rack {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(in super::super) fn editor(&mut self, _: usize, _: &str) -> Result<bool, String> {
+        Err("Native plug-in editors are unavailable on macOS.".into())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in super::super) fn place_editor(
+        &mut self,
+        _: usize,
+        _: u32,
+        _: Option<velto_protocol::editor_surface::EditorSurface>,
+    ) -> Result<(), String> {
+        Err("Native plug-in editors are unavailable on macOS.".into())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in super::super) fn pump(&mut self, _: &mut [bool]) {
+        // Even without a view, a CLAP plug-in can request a main-thread callback.
+        crate::plugins::macos::cf::pump();
+        for instance in &mut self.instances {
+            if let Instance::Clap(plugin) = instance {
+                plugin.pump();
+            }
+        }
+    }
+
     pub(super) fn capture(&self, index: usize, mode: u32) -> Result<Option<Snapshot>, String> {
         match &self.instances[index] {
             Instance::Vst2(v) => v.capture(mode),
@@ -353,9 +424,22 @@ impl Rack {
     }
 
     pub(in super::super) fn has_document(&self) -> bool {
-        matches!(self.instances.as_slice(), [Instance::Vst3(v)] if v.has_document())
+        #[cfg(windows)]
+        {
+            matches!(self.instances.as_slice(), [Instance::Vst3(v)] if v.has_document())
+        }
+        #[cfg(target_os = "macos")]
+        {
+            false
+        }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(in super::super) fn archive(&self) -> Result<Vec<u8>, String> {
+        Err("ARA hosting is unavailable on this platform.".into())
+    }
+
+    #[cfg(windows)]
     pub(in super::super) fn archive(&self) -> Result<Vec<u8>, String> {
         let [Instance::Vst3(instance)] = self.instances.as_slice() else {
             return Err("Expected a single ARA companion.".into());

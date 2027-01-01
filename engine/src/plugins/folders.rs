@@ -22,7 +22,11 @@ type Key = (String, PluginFormat);
 
 fn key(path: &Path, format: PluginFormat) -> Key {
     let value = path.components().collect::<PathBuf>();
-    (value.to_string_lossy().to_lowercase(), format)
+    #[cfg(target_os = "macos")]
+    let value = value.to_string_lossy().into_owned();
+    #[cfg(not(target_os = "macos"))]
+    let value = value.to_string_lossy().to_lowercase();
+    (value, format)
 }
 
 fn digest(value: impl Serialize) -> String {
@@ -211,10 +215,10 @@ impl Manager {
         reset: bool,
         discover: bool,
     ) -> Result<Value> {
-        if !cfg!(all(windows, target_arch = "x86_64")) {
+        if !super::SUPPORTED {
             return Err((
                 "unsupported",
-                "Plug-in discovery requires Windows x64.".into(),
+                "Plug-in discovery requires Windows x64 or macOS arm64.".into(),
             ));
         }
         if self.job.is_some() {

@@ -5,7 +5,7 @@ use super::{Bindings, Info, PluginFormat};
 use super::{CaptureResult, Checkpoint, Device, Gesture, SaveMode};
 use crate::plugin_state::{Snapshot, StateRef};
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 #[path = "worker/surface.rs"]
 mod surface;
 
@@ -308,6 +308,7 @@ impl Binding {
 
 // An approved view can report its full client size before the desktop sends
 // any geometry. In that interval it must not take focus or pointer input.
+#[cfg(any(windows, test))]
 #[derive(Default)]
 enum Frame<P> {
     #[default]
@@ -316,6 +317,7 @@ enum Frame<P> {
     Attached(P),
 }
 
+#[cfg(any(windows, test))]
 impl<P> Frame<P> {
     fn initial(action: &str) -> Option<Self> {
         match action {

@@ -1,4 +1,4 @@
-//! Windows x64 VST 2.x wire layout. Only the prefix through the single-precision
+//! 64-bit VST 2.x wire layout. Only the prefix through the single-precision
 //! replacing callback is read. The module allocates and destroys the effect.
 use super::{Host, shared::NOTES};
 use std::{ffi::c_void, mem::offset_of, ptr::null_mut};

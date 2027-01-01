@@ -207,7 +207,7 @@ unsafe extern "C" fn callback(
                     || matches(b"sendVstMidiEvent\0")
                     || matches(b"sendVstTimeInfo\0")
                     || matches(b"startStopProcess\0")
-                    || (!host.offline && matches(b"sizeWindow\0")),
+                    || (cfg!(windows) && !host.offline && matches(b"sizeWindow\0")),
             )
         }
         // No MIDI output, host transport control or implicit history writes.

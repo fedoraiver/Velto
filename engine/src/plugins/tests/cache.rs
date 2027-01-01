@@ -77,7 +77,7 @@ fn reopening_custom_settings_restores_all_formats_and_only_invalidates_changed_i
     let config = dir.path().join("profiles").join("mix.local.json");
     stub(&root.join("Synth.clap"));
     stub(&root.join("Delay.vst3"));
-    fs::write(root.join("Echo.dll"), vst2_image(b"main")).unwrap();
+    vst2_stub(&root, "Echo");
     let roots = [PluginFormat::Vst2, PluginFormat::Vst3, PluginFormat::Clap]
         .map(|format| (root.clone(), format));
     let cache = Cache::for_settings(&SettingsStore::open(config.clone()));
@@ -112,7 +112,7 @@ fn reopening_custom_settings_restores_all_formats_and_only_invalidates_changed_i
     }
     assert_eq!(restored.modules[2].classes[0].cid, "org.example.MixedCase");
 
-    let path = root.join("Delay.vst3");
+    let path = payload(&root.join("Delay.vst3"));
     let mut bytes = fs::read(&path).unwrap();
     bytes[95] = 1;
     fs::write(path, bytes).unwrap();
@@ -185,7 +185,10 @@ fn invalid_records_and_cached_failures_are_isolated_by_module() {
     assert_eq!(catalog.modules[1].classes[0].name, "Second");
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 fn launch_restore_requires_an_existing_profile_cache_and_never_adds_desktop_roots() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -291,9 +294,8 @@ fn launch_restore_requires_an_existing_profile_cache_and_never_adds_desktop_root
     assert_eq!(reopened.catalog.modules.len(), 3);
     assert_eq!(reopened.catalog.modules[2].source, PluginSource::Cache);
     assert!(
-        reopened.catalog.modules[2]
-            .path
-            .ends_with("disabled\\Cached.clap")
+        Path::new(&reopened.catalog.modules[2].path)
+            .ends_with(Path::new("disabled").join("Cached.clap"))
     );
     assert_eq!(PROBES.load(Ordering::Relaxed), 0);
 

@@ -10,12 +10,14 @@ use crate::plugin_state::{Snapshot, StateRef, resources::Store};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     io::{self, Read, Write},
-    os::windows::process::CommandExt,
     process::{Child, Command, Stdio},
     sync::{Arc, atomic::Ordering, mpsc},
     thread,
     time::{Duration, Instant},
 };
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 const VERSION: u32 = 21;
 const LIMIT: usize = 1024 * 1024;
@@ -203,6 +205,15 @@ fn check_transport(version: u32, mapping_bytes: u32, devices: &[Device]) -> Resu
 }
 
 impl Info {
+    pub(super) fn reports_editor(&self) -> bool {
+        self.editor_supported
+            || self.editor_open
+            || self.editor_focused
+            || self.text_input
+            || self.editor_metrics.is_some()
+            || !self.keys.is_empty()
+    }
+
     fn valid_editor_metrics(&self, approved: bool) -> bool {
         self.editor_metrics
             .is_none_or(|m| approved && self.editor_supported && self.editor_open && m.is_valid())
@@ -406,6 +417,7 @@ fn transfer(
             return Err(io::Error::other("Missing fixture banner"));
         }
     }
+    #[cfg(windows)]
     let mut document = false;
     for (token, call) in incoming {
         *pending = token;
@@ -417,13 +429,19 @@ fn transfer(
             ..
         } = &call
         {
-            document = matches!(mode, ara::Mode::Ara(_));
+            #[cfg(windows)]
+            {
+                document = matches!(mode, ara::Mode::Ara(_));
+            }
+            #[cfg(target_os = "macos")]
+            let ara::Mode::Rack = mode;
             for device in devices {
                 if let Some(reference) = &device.state {
                     write_snapshot(&mut w, &reference.load(&store)?)?;
                 }
             }
             write_initial(&mut w, initial.iter().flatten())?;
+            #[cfg(windows)]
             mode.write_archive(&mut w)?;
         } else if let Call::Restore {
             after: Some(reference),
@@ -449,6 +467,7 @@ fn transfer(
         }
         if let Ok(reply) = &mut response.1 {
             ara::read_reply(&mut r, &call, reply)?;
+            #[cfg(windows)]
             if document
                 && reply.gesture.is_some()
                 && !matches!(call, Call::Archive { checkpoint: true })
@@ -583,8 +602,14 @@ impl Worker {
             "--ignored",
             "--nocapture",
         ]);
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        #[cfg(target_os = "macos")]
+        {
+            crate::plugins::macos::prepare_child(&mut cmd);
+            map.inherit(&mut cmd).map_err(|e| e.to_string())?;
+        }
         let mut child = cmd
-            .creation_flags(0x08000000)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -730,12 +755,7 @@ impl Worker {
             || infos.len() != self.devices.len()
             || infos.iter().enumerate().any(|(i, s)| {
                 let device = &self.devices[i];
-                (self.offline
-                    && (s.editor_supported
-                        || s.editor_open
-                        || s.editor_focused
-                        || s.text_input
-                        || !s.keys.is_empty()))
+                ((self.offline || cfg!(all(target_os = "macos", not(test)))) && s.reports_editor())
                     || !s.valid_editor_metrics(
                         self.approved_views[i] || (opening == Some(i) && accepted),
                     )
@@ -1019,7 +1039,10 @@ impl Worker {
     }
 
     pub(super) fn can_open(&self) -> bool {
-        self.map.healthy() && self.deadline.is_none() && self.gesture.is_none()
+        cfg!(any(windows, test))
+            && self.map.healthy()
+            && self.deadline.is_none()
+            && self.gesture.is_none()
     }
 
     pub(super) fn can_place_editors(&self) -> bool {
@@ -1134,7 +1157,11 @@ impl Drop for Worker {
 }
 
 pub(crate) fn child() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    crate::plugins::macos::watch_owner()?;
+    #[cfg(windows)]
     use windows_sys::Win32::System::{Com::*, Diagnostics::Debug::*};
+    #[cfg(windows)]
     // SAFETY: only the private worker's owning thread initializes the UI apartment.
     unsafe {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
@@ -1144,7 +1171,10 @@ pub(crate) fn child() -> Result<(), String> {
     }
     let result = serve().map_err(|e| e.to_string());
     // SAFETY: serve has torn down all controller and view bindings.
-    unsafe { CoUninitialize() }
+    #[cfg(windows)]
+    unsafe {
+        CoUninitialize()
+    }
     result
 }
 
@@ -1214,7 +1244,7 @@ fn serve() -> io::Result<()> {
     }
     let (mut token, start): (Token, Call) = read_frame(&mut input)?;
     let Call::Start {
-        mut mode,
+        mode,
         mut initial,
         mapping_bytes,
         rate,
@@ -1248,11 +1278,16 @@ fn serve() -> io::Result<()> {
         Ok(packet) => packet,
         Err(error) => return write_frame(&mut output, &(token, Reply::Err(error))),
     };
+    #[cfg(windows)]
+    let mut mode = mode;
+    #[cfg(target_os = "macos")]
+    let ara::Mode::Rack = mode;
     let overlap = !offline && initial.is_empty() && devices.iter().any(|d| d.state.is_some());
     let (states, binaries) = prepare_startup(
         overlap,
         || {
             let states = read_startup(&mut input, &devices, &mut initial)?;
+            #[cfg(windows)]
             mode.read_archive(&mut input)?;
             Ok(states)
         },
@@ -1262,8 +1297,12 @@ fn serve() -> io::Result<()> {
         || Ok(()),
     )?;
     let loaded: Result<_, String> = binaries.and_then(|verified| {
+        #[cfg(windows)]
         let opened = mode.open(&devices, &initial, token.generation, rate)?;
+        #[cfg(windows)]
         let requested = opened.is_some();
+        #[cfg(target_os = "macos")]
+        let requested = false;
         #[cfg(test)]
         let () = verified;
         let rack = super::worker::Rack::start(
@@ -1273,7 +1312,10 @@ fn serve() -> io::Result<()> {
             offline,
             #[cfg(not(test))]
             verified,
+            #[cfg(windows)]
             opened,
+            #[cfg(all(target_os = "macos", test))]
+            None,
         )?;
         let bound = rack.has_document();
         if requested != bound {
@@ -1377,7 +1419,7 @@ fn serve() -> io::Result<()> {
         let result = (|| {
             let mut accepted = true;
             let mut editor_error = None;
-            #[cfg(not(test))]
+            #[cfg(all(windows, not(test)))]
             let mut mouse = super::mouse::Observer::default();
             let mut placement_failures = vec![false; devices.len()];
             let mut observe = false;
@@ -1498,7 +1540,7 @@ fn serve() -> io::Result<()> {
                         gesture,
                     })
                 });
-                #[cfg(not(test))]
+                #[cfg(all(windows, not(test)))]
                 let instrument_open = !offline
                     && reply
                         .as_ref()
@@ -1542,7 +1584,7 @@ fn serve() -> io::Result<()> {
                             Err(_) => return Ok(()),
                         }
                     }
-                    #[cfg(not(test))]
+                    #[cfg(all(windows, not(test)))]
                     mouse.target(if instrument_open {
                         rack.instrument_frame()
                     } else {
@@ -1553,7 +1595,7 @@ fn serve() -> io::Result<()> {
                     if let Ok(_guard) = exclusive.try_lock() {
                         rack.service();
                     }
-                    #[cfg(not(test))]
+                    #[cfg(all(windows, not(test)))]
                     if instrument_open {
                         map.editor_signal().publish(mouse.poll());
                     }

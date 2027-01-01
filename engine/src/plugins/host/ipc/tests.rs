@@ -21,6 +21,35 @@ fn device(id: &str) -> Device {
 }
 
 #[test]
+fn headless_workers_reject_editor_claims_even_without_an_open_window() {
+    assert!(!Info::default().reports_editor());
+    for info in [
+        Info {
+            editor_supported: true,
+            ..Default::default()
+        },
+        Info {
+            editor_open: true,
+            ..Default::default()
+        },
+        Info {
+            editor_focused: true,
+            ..Default::default()
+        },
+        Info {
+            text_input: true,
+            ..Default::default()
+        },
+        Info {
+            keys: vec![crate::plugins::host::Key { epoch: 1, index: 0 }],
+            ..Default::default()
+        },
+    ] {
+        assert!(info.reports_editor());
+    }
+}
+
+#[test]
 fn client_measurements_require_an_approved_open_view_and_valid_pixels() {
     use velto_protocol::editor_surface::{EditorMetrics, ScaleStatus};
     let metrics = EditorMetrics {
@@ -36,6 +65,13 @@ fn client_measurements_require_an_approved_open_view_and_valid_pixels() {
         editor_metrics: Some(metrics),
         ..Default::default()
     };
+    assert!(
+        Info {
+            editor_metrics: Some(metrics),
+            ..Default::default()
+        }
+        .reports_editor()
+    );
     let mut wire = Vec::new();
     write_frame(&mut wire, &info).unwrap();
     let reply: Info = read_frame(&mut wire.as_slice()).unwrap();
