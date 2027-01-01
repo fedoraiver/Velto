@@ -2,7 +2,7 @@ use super::*;
 use canvas::Pen;
 use velto_protocol::score::ImportPreview;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Kind {
     Import,
     Export,
