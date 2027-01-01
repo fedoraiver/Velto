@@ -1,12 +1,12 @@
-/closing-a-floating-panel-moves-its-tab-to-the-end:
-  en: cbb39a834b5984a7
-  zh: 21b4ce08c7b07ff4
-/closing-a-floating-panel-moves-its-tab-to-the-end/symptom-and-cause:
-  en: 1073423e827c15cd
-  zh: 42f44ffc228828c4
-/closing-a-floating-panel-moves-its-tab-to-the-end/restore-the-group-and-position:
-  en: b95aebc51770d6b4
-  zh: 0c68b9511435cb4f
-/closing-a-floating-panel-moves-its-tab-to-the-end/verification-and-limits:
-  en: 825ab30bada1588d
-  zh: 4147cf6f945b3415
+/a-detached-panel-returns-to-the-wrong-tab-position-or-split:
+  en: 8e1a0fd7ed716bd1
+  zh: 849e2e33a526a33a
+/a-detached-panel-returns-to-the-wrong-tab-position-or-split/symptom-and-cause:
+  en: 25cba6b570318898
+  zh: 27247d141c6bb8d2
+/a-detached-panel-returns-to-the-wrong-tab-position-or-split/restore-the-group-and-position:
+  en: 1f3fe053963a6fc7
+  zh: 636bbaf8b232e639
+/a-detached-panel-returns-to-the-wrong-tab-position-or-split/verification-and-limits:
+  en: 140409607b0ab4d1
+  zh: d80458bd9fab982e

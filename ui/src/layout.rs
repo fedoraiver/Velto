@@ -8,7 +8,7 @@ use crate::{
 use egui::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::num::NonZeroU64 as GroupId;
+use std::num::NonZeroU64 as NodeId;
 
 mod preview;
 #[cfg(test)]
@@ -16,7 +16,7 @@ mod preview_tests;
 mod return_tabs;
 mod session_view;
 use preview::{Motion, Preview, tab_id};
-use return_tabs::TabOrigin;
+use return_tabs::{SplitOrigin, TabOrigin};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub enum Panel {
@@ -97,11 +97,13 @@ pub enum Side {
 pub enum Node {
     Group {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        id: Option<GroupId>,
+        id: Option<NodeId>,
         tabs: Vec<Panel>,
         active: Panel,
     },
     Split {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<NodeId>,
         vertical: bool,
         ratio: f32,
         first: Box<Self>,
@@ -118,29 +120,27 @@ impl Node {
     }
     fn split(vertical: bool, ratio: f32, a: Self, b: Self) -> Self {
         Self::Split {
+            id: None,
             vertical,
             ratio,
             first: Box::new(a),
             second: Box::new(b),
         }
     }
-    fn valid(&self, seen: &mut HashSet<Panel>, groups: &mut HashSet<GroupId>) -> bool {
+    fn valid(&self, seen: &mut HashSet<Panel>, ids: &mut HashSet<NodeId>) -> bool {
+        if self.id().is_some_and(|id| !ids.insert(id)) {
+            return false;
+        }
         match self {
-            Self::Group { id, tabs, active } => {
-                id.is_none_or(|id| groups.insert(id))
-                    && tabs.contains(active)
-                    && tabs.iter().all(|p| seen.insert(*p))
+            Self::Group { tabs, active, .. } => {
+                tabs.contains(active) && tabs.iter().all(|p| seen.insert(*p))
             }
             Self::Split {
                 ratio,
                 first,
                 second,
                 ..
-            } => {
-                (0.01..=0.99).contains(ratio)
-                    && first.valid(seen, groups)
-                    && second.valid(seen, groups)
-            }
+            } => (0.01..=0.99).contains(ratio) && first.valid(seen, ids) && second.valid(seen, ids),
         }
     }
     fn containing(&mut self, p: Panel) -> Option<&mut Self> {
@@ -191,6 +191,7 @@ impl Node {
                 ratio,
                 first,
                 second,
+                ..
             } => {
                 let span = if *vertical {
                     rect.height()
@@ -487,6 +488,8 @@ pub struct Workspace {
     pub windows: Vec<Detached>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hidden_windows: Vec<Detached>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    return_splits: Vec<SplitOrigin>,
 }
 impl Default for Workspace {
     fn default() -> Self {
@@ -552,24 +555,27 @@ impl Workspace {
             root: Some(Node::split(true, 0.05, Node::tabs(&[Transport]), center)),
             windows: vec![],
             hidden_windows: vec![],
+            return_splits: vec![],
         }
     }
     pub fn valid(&self, library: &Library) -> bool {
         let mut seen = HashSet::new();
+        let mut ids = HashSet::new();
         self.track_header_width
             .is_none_or(|width| width.is_finite() && width > 0.)
             && self
                 .root
                 .as_ref()
-                .is_none_or(|n| n.valid(&mut seen, &mut HashSet::new()))
+                .is_none_or(|n| n.valid(&mut seen, &mut ids))
             && self.windows.iter().chain(&self.hidden_windows).all(|w| {
                 seen.insert(w.panel)
                     && w.size.is_finite()
                     && w.size.x > 0.
                     && w.size.y > 0.
                     && w.pos.is_none_or(|p| p.is_finite())
-                    && w.valid_origin(library)
+                    && w.valid_origin(library, self.root.as_ref())
             })
+            && self.valid_return_splits(ids)
             && self.disabled.iter().all(|p| seen.insert(*p))
             && seen.iter().all(|p| library.contains(*p))
             && self
@@ -586,6 +592,7 @@ impl Workspace {
         }
         self.disabled.retain(|other| *other != p);
         self.hidden_windows.retain(|w| w.panel != p);
+        self.prune_return_splits();
         for w in self.windows.iter_mut().chain(&mut self.hidden_windows) {
             w.forget_neighbor(p);
         }
@@ -628,12 +635,11 @@ impl Workspace {
             self.return_window(p);
             return;
         }
-        if let Some(i) = self.hidden_windows.iter().position(|w| w.panel == panel) {
-            let window = self.hidden_windows.remove(i);
-            if matches!(action, Op::Show(_) | Op::Detach(_)) {
-                self.windows.push(window);
-                return;
-            }
+        if matches!(action, Op::Show(_) | Op::Detach(_))
+            && let Some(i) = self.hidden_windows.iter().position(|w| w.panel == panel)
+        {
+            self.windows.push(self.hidden_windows.remove(i));
+            return;
         }
         if let Op::Maximize(p) = action {
             if let Some(Node::Group { active, .. }) =
@@ -685,6 +691,10 @@ impl Workspace {
             self.root = None;
         }
         self.windows.retain(|w| w.panel != panel);
+        self.hidden_windows.retain(|w| w.panel != panel);
+        if matches!(action, Op::Move(..) | Op::Hide(_)) {
+            self.prune_return_splits();
+        }
         match action {
             Op::Hide(_) => return,
             Op::Detach(_) => {
@@ -713,6 +723,9 @@ impl Workspace {
                 _ => (Some(Piano), Side::Center),
             },
         };
+        self.dock(panel, target, side, matches!(action, Op::Show(_)));
+    }
+    fn dock(&mut self, panel: Panel, target: Option<Panel>, side: Side, showing: bool) {
         let Some(root) = self.root.as_mut() else {
             self.root = Some(Node::tabs(&[panel]));
             return;
@@ -741,7 +754,7 @@ impl Workspace {
                 0.05
             } else if side == Side::Center {
                 0.38
-            } else if matches!(action, Op::Show(_)) {
+            } else if showing {
                 0.28
             } else if target.is_some() {
                 0.46
