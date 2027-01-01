@@ -148,12 +148,48 @@ fn equal_length_edits_after_verification_cannot_enter_the_package() {
         MARKER.len() as u64
     );
     let member = format!("Media/{id}.wav");
-    let (code, _) = s
+    let (code, message) = s
         .save_package_take(&take.status, &member, finished)
         .unwrap_err();
     assert_eq!(code, "conflict");
+    assert!(
+        message.contains("Unverified recording") && !message.contains("Recover"),
+        "{message}"
+    );
+    assert_eq!(fs::read(&recoveries(&path)[0]).unwrap(), b"changed!!");
     assert!(s.undo.is_empty() && s.project().unwrap().media.is_empty());
     assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn publication_errors_never_recommend_missing_replaced_or_damaged_files() {
+    for change in [
+        "intact", "truncate", "tamper", "moved", "replaced", "oversize",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut temp = NamedTempFile::new_in(dir.path()).unwrap();
+        temp.write_all(MARKER).unwrap();
+        let name = retain(&mut temp).unwrap();
+        let path = temp.path();
+        let hash = format!("{:x}", Sha256::digest(MARKER));
+        match change {
+            "intact" => {}
+            "truncate" => temp.as_file().set_len(1).unwrap(),
+            "tamper" => fs::write(path, b"changed!!").unwrap(),
+            "oversize" => temp.as_file().set_len(access::MAX_BYTES + 1).unwrap(),
+            _ => {
+                fs::rename(path, dir.path().join("moved")).unwrap();
+                if change == "replaced" {
+                    fs::write(path, MARKER).unwrap();
+                }
+            }
+        }
+        let (code, reason) = publication_error(conflict(), temp.as_file(), path, &hash);
+        assert_eq!(code, "conflict");
+        assert!(reason.contains(&name) && !reason.contains(&*dir.path().to_string_lossy()));
+        assert_eq!(reason.contains("Recover"), change == "intact", "{reason}");
+        assert_eq!(reason.contains("Unverified recording"), change != "intact");
+    }
 }
 
 #[test]
@@ -410,6 +446,10 @@ fn failed_package_take_preserves_only_the_recovery_copy_outside_the_workspace() 
         let text = fs::read(&s.path).unwrap();
         let (_, reason) = stop(&mut s, &id).unwrap_err();
         assert_eq!(s.state.devices.recording_error.as_ref(), Some(&reason));
+        assert!(
+            reason.contains("Recover") && !reason.contains("Unverified"),
+            "{reason}"
+        );
         assert!(s.take.is_none() && s.state.devices.recording.is_none());
         assert_eq!(s.doc.revision, revision);
         assert!(s.undo.is_empty() && s.redo.is_empty());
