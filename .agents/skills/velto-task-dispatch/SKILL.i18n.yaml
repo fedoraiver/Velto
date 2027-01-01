@@ -1,6 +1,6 @@
 /dispatch-velto-tasks:
-  en: 6014133079bdc6d1
-  zh: 1f60d16b26fb514f
+  en: af264c2a072ec06a
+  zh: 92b03a0572b6721a
 /dispatch-velto-tasks/when-the-skill-may-run:
   en: 93e92c1034b0120d
   zh: 2b469104b7e65468
@@ -8,23 +8,41 @@
   en: 88d9c55bcd458653
   zh: 16e76bd7113200f6
 /dispatch-velto-tasks/2-reconcile-the-pool-with-actual-work:
-  en: 2ca688053e262612
-  zh: 909f40ee4c245bbc
+  en: 51e4663e5b77b412
+  zh: 94b9c7322fae8c28
 /dispatch-velto-tasks/3-record-and-schedule:
-  en: 02c52f408514c244
-  zh: 51453650f1126f65
+  en: e168969ceaebcd28
+  zh: d223db3ceab16ad8
+/dispatch-velto-tasks/3-record-and-schedule/parallel-module-integration:
+  en: cdaf739f51304c14
+  zh: 25010cb9e4c41d99
 /dispatch-velto-tasks/4-choose-the-model-and-worktree:
   en: eba00486acded5b9
   zh: db2350dd0647353d
+/dispatch-velto-tasks/4-choose-the-model-and-worktree/cross-platform-integration:
+  en: 634b49f6b6abbfcd
+  zh: 76495cc3a6610a7a
 /dispatch-velto-tasks/5-launch-and-confirm:
-  en: 86c0616f4271c93a
-  zh: 20b5b61905645f61
+  en: 6d974bfeb950b320
+  zh: eec1fd85ba0455d5
 /dispatch-velto-tasks/6-handle-delayed-and-conflicting-reports:
   en: cb73085b940c68f3
   zh: 2147b26e4086f31c
+/dispatch-velto-tasks/6-handle-delayed-and-conflicting-reports/review-queued-notifications-in-batches:
+  en: 66efe934c3676f29
+  zh: 1d6f19f71a29ab5c
 /dispatch-velto-tasks/7-integrate-and-verify:
-  en: 657707aca8b804dd
-  zh: 57e25f673792c366
+  en: 6e6443eabd5a1dc1
+  zh: f301e91dd1371e62
+/dispatch-velto-tasks/7-integrate-and-verify/prepare-cargo-dependencies-before-offline-builds:
+  en: 4fcfc10197713cf1
+  zh: 3e1bfcb767a75b3a
+/dispatch-velto-tasks/7-integrate-and-verify/local-merge-queue:
+  en: 92ef8c9e6a42c41a
+  zh: 7bb62eba372b542e
+/dispatch-velto-tasks/7-integrate-and-verify/platform-verification-and-final-acceptance:
+  en: f4b23ca18229bd65
+  zh: 58c22eb0091d0331
 /dispatch-velto-tasks/8-report-and-resume:
-  en: 47d2b15007e79315
-  zh: cc833e62159b52d0
+  en: 3c2bd72097241fde
+  zh: 906a152ee71d5bef
