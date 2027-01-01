@@ -609,19 +609,23 @@ pub enum Command {
     )]
     AudioRecording(crate::model::devices::AudioRecording),
     #[schemars(
-        description = "Validate and replace local audio device preferences. Changing them stops streams and disarms input. Does not open streams or affect undo."
+        description = "Validate and replace local audio device preferences, including up to 64 post-fader bus outputs per project on a named device. Each physical output is exclusive within a project. Changing preferences stops streams and disarms input. Does not open streams or affect undo."
     )]
     ConfigureAudio {
         settings: crate::model::devices::AudioSettings,
     },
     #[schemars(
-        description = "Arm one track for the selected input, optionally enabling monitoring through its mixer strip. Supply the selected input ID and track ID. Requires a direct verified desktop request, --allow-audio-input or --allow-audio-recording. Send armed=false alone to release input. No recording or project edit."
+        description = "Arm one track for the selected input, optionally enabling monitoring through its mixer strip. Supply the selected input ID and track ID. Returns armed_track, monitoring and source (device and ordered channels, or null). Requires a direct verified desktop request, --allow-audio-input or --allow-audio-recording. Send armed=false alone to release input. No recording or project edit."
     )]
     SetAudioInput {
         armed: bool,
         input: Option<String>,
         track: Option<String>,
         monitor: Option<bool>,
+        #[schemars(
+            description = "When arming, require the selected one-based mono channel or ordered L/R pair to match exactly. Automatic input uses [1]. Omit to use the current selection."
+        )]
+        channels: Option<Vec<u16>>,
     },
     #[schemars(
         description = "Update the interface language (en or zh), replace desktop preferences including desktop.midi_bindings, or replace local backup settings (enabled, interval_seconds, keep). Read first to preserve other fields. Bindings never approve or connect MIDI ports."

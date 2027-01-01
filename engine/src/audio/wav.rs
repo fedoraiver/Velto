@@ -224,6 +224,7 @@ pub(crate) fn write_hosted(
         super::media::Input::Export(media, progress),
         hosted.as_ref(),
         clip_worker.as_ref(),
+        None,
     )?;
     drop(project);
     drop(states);

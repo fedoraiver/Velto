@@ -25,11 +25,9 @@ pub(in super::super) fn verify_opened(
 fn matches_stream(current: &Endpoint, info: &StreamInfo) -> bool {
     current.id == info.id
         && current.default_rate == Some(info.sample_rate)
-        && current.formats.iter().any(|f| {
-            f.channels == info.channels
-                && f.sample_format == info.sample_format
-                && (f.min_rate..=f.max_rate).contains(&info.sample_rate)
-        })
+        && current
+            .compatible_formats(Some(info.sample_rate), info.requested_frames)
+            .any(|(f, _)| f.channels == info.channels && f.sample_format == info.sample_format)
 }
 
 #[cfg(target_os = "macos")]

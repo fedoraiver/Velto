@@ -1,6 +1,9 @@
 //! Device discovery and stream negotiation run on the control thread.
-use super::{Audio, capture::Capture};
-use crate::model::devices::{AudioSettings, DeviceList, Endpoint, Format, StreamInfo};
+use super::{Audio, capture::Capture, channels::Layout};
+use crate::model::{
+    Project,
+    devices::{AudioSettings, DeviceList, Endpoint, Format, StreamInfo},
+};
 use cpal::{
     BufferSize, Device, SampleFormat, StreamConfig, SupportedBufferSize, SupportedStreamConfig,
     SupportedStreamConfigRange,
@@ -25,6 +28,21 @@ pub(crate) trait Provider {
     }
     fn output(&self, settings: &AudioSettings) -> Result<Audio, String>;
     fn input(&self, settings: &AudioSettings) -> Result<Capture, String>;
+
+    fn open_output(&self, settings: &AudioSettings, project: &Project) -> Result<Audio, String> {
+        settings.validate()?;
+        settings.validate_project_outputs(project)?;
+        let selected = settings.for_project(Some(&project.id));
+        let audio = self.output(&selected)?;
+        let info = audio
+            .stream_info()
+            .ok_or_else(|| Direction::Output.unavailable())?;
+        if audio.failed() {
+            return Err(Direction::Output.unavailable());
+        }
+        Direction::Output.verify_opened(&info, &selected, Some(&project.id))?;
+        Ok(audio)
+    }
 }
 
 #[derive(Default)]
@@ -307,39 +325,36 @@ impl Direction {
             Self::Input => &list.inputs,
             Self::Output => &list.outputs,
         };
-        let endpoint =
-            match self.id(settings) {
-                Some(id) => self.unique_match(devices.iter().filter(|d| d.id == id))?,
-                None if matches!(self, Self::Output) => {
-                    let default = devices
-                        .iter()
-                        .find(|d| d.is_default && !is_asio(&d.id))
-                        .ok_or_else(|| self.unavailable())?;
-                    if is_coreaudio(&default.id) {
-                        self.unique_match(devices.iter().filter(|d| {
-                            d.id == default.id || (d.is_default && is_coreaudio(&d.id))
-                        }))?;
-                    }
-                    default
+        let endpoint = match self.id(settings) {
+            Some(id) => self.unique_match(devices.iter().filter(|d| d.id == id))?,
+            None if matches!(self, Self::Output) => {
+                let default =
+                    self.unique_match(devices.iter().filter(|d| d.is_default && !is_asio(&d.id)))?;
+                // A second entry can have the same Core Audio UID without the default flag.
+                if is_coreaudio(&default.id) {
+                    self.unique_match(devices.iter().filter(|d| d.id == default.id))?;
                 }
-                None => return Err(self.unavailable()),
-            };
+                default
+            }
+            None => return Err(self.unavailable()),
+        };
         self.choose(endpoint, settings)
     }
 
     fn choose(self, endpoint: &Endpoint, settings: &AudioSettings) -> Result<StreamInfo, String> {
+        settings.validate()?;
         // Probe reads the ID again after enumeration. Hotplug may have changed it.
         if self.id(settings).is_some_and(|id| id != endpoint.id) {
             return Err(self.unavailable());
         }
         let asio = is_asio(&endpoint.id);
-        if is_coreaudio(&endpoint.id) {
-            settings.validate()?;
-            if settings.sample_rate.is_none() && endpoint.default_rate.is_none() {
-                return Err(
-                    "Core Audio reported no default sample rate. Select a supported rate.".into(),
-                );
-            }
+        if is_coreaudio(&endpoint.id)
+            && settings.sample_rate.is_none()
+            && endpoint.default_rate.is_none()
+        {
+            return Err(
+                "Core Audio reported no default sample rate. Select a supported rate.".into(),
+            );
         }
         if asio {
             if let (Some(input), Some(output)) = (&settings.input, &settings.output)
@@ -360,34 +375,30 @@ impl Direction {
             Self::Input => &settings.input_channels,
             Self::Output => &settings.output_channels,
         };
-        let required = route.iter().copied().max().unwrap_or(1);
-        let mut candidates = endpoint.formats.iter().filter_map(|f| {
-            let rate = settings
-                .sample_rate
-                .or(endpoint.default_rate)
-                .unwrap_or(f.max_rate);
-            if f.channels < required
-                || !(f.min_rate..=f.max_rate).contains(&rate)
-                || rate == 0
-                || (settings.sample_rate.is_none() && rate > 768000)
-            {
-                return None;
+        let mut required = route.iter().copied().max().unwrap_or(1);
+        if matches!(self, Self::Output) {
+            for bus in &settings.bus_outputs {
+                for &channel in &bus.channels {
+                    required = required.max(channel);
+                }
             }
-            if let (Some(frames), Some([min, max])) = (settings.buffer_frames, f.buffer_frames)
-                && !(min..=max).contains(&frames)
-            {
-                return None;
-            }
-            Some((f, rate))
-        });
+        }
+        let candidates = endpoint
+            .compatible_formats(settings.sample_rate, settings.buffer_frames)
+            .filter(|(format, _)| format.channels >= required);
         let automatic_stereo = route.is_empty() && matches!(self, Self::Output);
-        let selected = if asio {
-            // CPAL lists the full default layout, then prefixes starting at mono.
-            // Open only the channels needed, preferring stereo for automatic output.
-            candidates.min_by_key(|(f, _)| (automatic_stereo && f.channels == 1, f.channels))
-        } else {
-            candidates.next()
-        };
+        // Preserve host preference order except for automatic stereo and
+        // prefix-based ASIO layouts. Do not open extra capture channels.
+        let selected = candidates.min_by_key(|(f, _)| {
+            (
+                automatic_stereo && f.channels == 1,
+                if asio || matches!(self, Self::Input) {
+                    f.channels
+                } else {
+                    0
+                },
+            )
+        });
         let Some((f, rate)) = selected else {
             return Err(format!(
                 "Unsupported {} channels, sample rate or buffer size for {}.",
@@ -395,14 +406,9 @@ impl Direction {
                 endpoint.name
             ));
         };
-        let route = if route.is_empty() {
-            if automatic_stereo && f.channels >= 2 {
-                vec![1, 2]
-            } else {
-                vec![1]
-            }
-        } else {
-            route.clone()
+        let route = match self {
+            Self::Input => settings.input_route().to_vec(),
+            Self::Output => settings.master_route(f.channels).to_vec(),
         };
         Ok(StreamInfo {
             id: endpoint.id.clone(),
@@ -417,6 +423,59 @@ impl Direction {
             timestamp_latency_ns: None,
             xruns: 0,
         })
+    }
+
+    /// Repeat the identity and layout checks on the reported stream before
+    /// publishing it to a consumer. A different valid pair is still a mismatch.
+    pub(crate) fn verify_opened(
+        self,
+        info: &StreamInfo,
+        settings: &AudioSettings,
+        project_id: Option<&str>,
+    ) -> Result<(), String> {
+        let route = match self {
+            Self::Input => settings.input_route(),
+            Self::Output => settings.master_route(info.channels),
+        };
+        if self
+            .id(settings)
+            .map_or(matches!(self, Self::Input) || is_asio(&info.id), |id| {
+                id != info.id
+            })
+            || info.id.is_empty()
+            || info.route != route
+            || !(1..=768000).contains(&info.sample_rate)
+            || settings
+                .sample_rate
+                .is_some_and(|rate| rate != info.sample_rate)
+            || settings.buffer_frames != info.requested_frames
+        {
+            return Err(self.unavailable());
+        }
+        Layout::new(info.channels, route)?;
+        if let (Self::Output, Some(id)) = (self, project_id) {
+            for bus in settings.outputs_for(id) {
+                Layout::new(info.channels, &bus.channels)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// CPAL does not offer a stream layout getter. Re-probe the exact device
+    /// after building the stopped stream, without enumerating another host.
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn recheck(self, device: &Device, info: &StreamInfo) -> Result<(), String> {
+        let endpoint = self.endpoint(device, false)?;
+        if endpoint.id != info.id
+            || !endpoint
+                .compatible_formats(Some(info.sample_rate), info.requested_frames)
+                .any(|(format, _)| {
+                    format.channels == info.channels && format.sample_format == info.sample_format
+                })
+        {
+            return Err(self.unavailable());
+        }
+        Ok(())
     }
 }
 

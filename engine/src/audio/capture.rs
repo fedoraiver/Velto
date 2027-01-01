@@ -2,6 +2,7 @@
 //! of playback plans and never passes through the offline graph.
 use super::{
     Graph, Stereo,
+    channels::Layout,
     devices::{Stats, buffer_frames, config},
     graph::Channel,
     live::TrackId,
@@ -169,8 +170,7 @@ struct Source {
     destinations: [Destination; 2],
     stats: Arc<Stats>,
     channels: usize,
-    left: usize,
-    right: usize,
+    layout: Layout,
 }
 
 impl Source {
@@ -178,6 +178,11 @@ impl Source {
     where
         f32: FromSample<T>,
     {
+        #[cfg(not(target_os = "macos"))]
+        if !samples.len().is_multiple_of(self.channels) || self.stats.failed.load(Relaxed) {
+            self.stats.failed.store(true, Relaxed);
+            return;
+        }
         let frames = samples.chunks_exact(self.channels);
         self.stats.frames.store(frames.len() as u32, Relaxed);
         let mut counts = [0; 2];
@@ -195,10 +200,7 @@ impl Source {
         }
         let mut drops = [0; 2];
         for (index, frame) in frames.enumerate() {
-            let pair = [
-                frame[self.left].to_sample::<f32>(),
-                frame[self.right].to_sample::<f32>(),
-            ];
+            let pair = self.layout.read(frame);
             for (i, dest) in self.destinations.iter_mut().enumerate() {
                 if index < counts[i]
                     && let Some(sub) = dest.queue.output_buffer_mut()
@@ -231,19 +233,18 @@ impl Source {
 }
 
 impl Capture {
-    fn pair(info: StreamInfo) -> (Self, Source) {
+    fn pair(info: StreamInfo) -> Result<(Self, Source), String> {
+        let layout = Layout::new(info.channels, &info.route)?;
         let (monitor, mixer) = Feed::pair();
         let (feed, worker) = Feed::pair();
         let stats = Arc::<Stats>::default();
-        let left = usize::from(info.route[0] - 1);
         let source = Source {
             destinations: [mixer, worker],
             stats: stats.clone(),
             channels: usize::from(info.channels),
-            left,
-            right: info.route.get(1).map_or(left, |n| usize::from(*n - 1)),
+            layout,
         };
-        (
+        Ok((
             Self {
                 _stream: None,
                 #[cfg(target_os = "macos")]
@@ -253,12 +254,12 @@ impl Capture {
                 feeds: [monitor, feed],
             },
             source,
-        )
+        ))
     }
 
     #[cfg(test)]
     pub(crate) fn simulated(info: StreamInfo) -> Self {
-        Self::pair(info).0
+        Self::pair(info).unwrap().0
     }
 
     #[cfg(test)]
@@ -277,7 +278,7 @@ impl Capture {
         #[cfg(target_os = "macos")]
         microphone::system::authorize()?;
         let config = config(&info);
-        let (mut input, mut source) = Self::pair(info);
+        let (mut input, mut source) = Self::pair(info)?;
         let errors = input.stats.clone();
         let stream = device
             .build_input_stream(
@@ -316,6 +317,8 @@ impl Capture {
             &input.info,
         )?;
         input.info.buffer_frames = buffer_frames(&stream);
+        #[cfg(not(target_os = "macos"))]
+        super::devices::Direction::Input.recheck(&device, &input.info)?;
         stream.play().map_err(|e| e.to_string())?;
         input._stream = Some(stream);
         Ok(input)
@@ -425,16 +428,16 @@ mod tests {
             }],
             ..Default::default()
         };
-        for (route, slots) in [(vec![8, 2], (7, 1)), (vec![5], (4, 4))] {
+        for (route, slots) in [(vec![8, 2], (7, Some(1))), (vec![5], (4, None))] {
             let settings = AudioSettings {
                 input: Some(uid.into()),
                 input_channels: route.clone(),
                 ..Default::default()
             };
             let info = Direction::Input.select(&list, &settings).unwrap();
-            let (mut capture, source) = Capture::pair(info);
+            let (mut capture, source) = Capture::pair(info).unwrap();
             assert_eq!(source.channels, 8);
-            assert_eq!((source.left, source.right), slots);
+            assert_eq!(source.layout.offsets, slots);
             source.stats.error(cpal::ErrorKind::Xrun.into());
             assert_eq!(capture.xruns(), 1);
             assert!(!capture.failed());

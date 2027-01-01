@@ -96,6 +96,25 @@ impl Session {
                 "Finish recording before changing audio devices.".into(),
             ));
         }
+        // A settings write may retain assignments for other projects, but
+        // cannot create a new send for a project we cannot identify here.
+        let current = &self.state.devices.settings;
+        for bus in &settings.bus_outputs {
+            if self
+                .doc
+                .project
+                .as_ref()
+                .is_none_or(|p| p.id != bus.project_id)
+                && (settings.output != current.output || !current.bus_outputs.contains(bus))
+            {
+                return Err(invalid("Assign physical outputs in their owning project."));
+            }
+        }
+        if let Some(project) = &self.doc.project {
+            settings
+                .validate_project_outputs(project)
+                .map_err(invalid)?;
+        }
         // Resetting to the system defaults must also work on a disconnected host.
         if settings != AudioSettings::default() {
             let list = self.provider.list().map_err(|e| ("audio", e))?;
@@ -104,8 +123,10 @@ impl Session {
                 || settings.sample_rate.is_some()
                 || settings.buffer_frames.is_some()
             {
+                let selected =
+                    settings.for_project(self.doc.project.as_ref().map(|p| p.id.as_str()));
                 Direction::Output
-                    .select(&list, &settings)
+                    .select(&list, &selected)
                     .map_err(|e| ("audio", e))?;
             }
             if settings.input.is_some() {
@@ -156,6 +177,7 @@ impl Session {
         self.stop_timed();
         self.audio = None;
         self.state.devices.output = None;
+        self.state.devices.active_bus_outputs.clear();
         self.state.playing = false;
         self.state.peaks = [0.; 2];
         self.state.track_peaks.clear();
@@ -193,7 +215,7 @@ impl Session {
                     Some("Audio output disconnected. Restore the device and retry.".into());
                 return;
             }
-            self.state.devices.output = output.stream_info();
+            output.report_output(&mut self.state.devices);
         }
         if let Some(input) = &mut self.capture {
             if input_failed {
@@ -212,14 +234,15 @@ impl Session {
         input: Option<String>,
         track: Option<String>,
         monitor: Option<bool>,
+        channels: Option<Vec<u16>>,
         client: &str,
     ) -> Outcome<Value> {
         // A disarm after a disconnect also clears the input diagnostic.
         self.check_input_access()?;
         if !armed {
-            if input.is_some() || track.is_some() || monitor == Some(true) {
+            if input.is_some() || track.is_some() || monitor == Some(true) || channels.is_some() {
                 return Err(invalid(
-                    "Disarm with armed=false and no input, track or monitoring.",
+                    "Disarm with armed=false and no input, channels, track or monitoring.",
                 ));
             }
             self.disarm();
@@ -228,6 +251,14 @@ impl Session {
             let state = &self.state.devices;
             if input.is_none() || input != state.settings.input {
                 return Err(invalid("Supply the currently selected audio input ID."));
+            }
+            if channels
+                .as_deref()
+                .is_some_and(|route| route != state.settings.input_route())
+            {
+                return Err(invalid(
+                    "The selected input channels changed. Refresh and arm again.",
+                ));
             }
             let track = track
                 .filter(|id| {
@@ -276,9 +307,12 @@ impl Session {
                 ));
             }
         }
-        Ok(
-            json!({"armed_track":self.state.devices.armed_track,"monitoring":self.state.devices.monitoring}),
-        )
+        let state = &self.state.devices;
+        Ok(json!({
+            "armed_track":state.armed_track,
+            "monitoring":state.monitoring,
+            "source":state.input.as_ref().map(|info| info.physical_route()),
+        }))
     }
 
     fn open_selected_input(&mut self) -> Outcome<()> {
@@ -289,7 +323,13 @@ impl Session {
             .input(&state.settings)
             .map_err(|e| ("audio", e))?;
         input.report(state);
-        if input.failed() || state.input.as_ref().map(|i| &i.id) != state.settings.input.as_ref() {
+        if input.failed()
+            || state.input.as_ref().is_none_or(|info| {
+                Direction::Input
+                    .verify_opened(info, &state.settings, None)
+                    .is_err()
+            })
+        {
             return Err(("audio", INPUT_DISCONNECTED.into()));
         }
         self.capture = Some(input);
@@ -327,5 +367,173 @@ impl Session {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod channel_tests {
+    use super::*;
+    use crate::{
+        audio::{Audio, capture::Capture, devices::Provider},
+        model::devices::{BusOutput, DeviceList, StreamInfo},
+        reload::Watcher,
+        settings::SettingsStore,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    };
+
+    struct InputOnly(Arc<AtomicUsize>);
+
+    impl Provider for InputOnly {
+        fn list(&self) -> Result<DeviceList, String> {
+            unreachable!("Arming must not refresh the device catalog.")
+        }
+
+        fn output(&self, _: &AudioSettings) -> Result<Audio, String> {
+            unreachable!("A rejected input must not reach the monitor.")
+        }
+
+        fn input(&self, settings: &AudioSettings) -> Result<Capture, String> {
+            let mut route = settings.input_route().to_vec();
+            if self.0.fetch_add(1, Relaxed) == 0 {
+                route.reverse();
+            }
+            Ok(Capture::simulated(StreamInfo {
+                id: "usb".into(),
+                name: "Studio".into(),
+                sample_rate: 48000,
+                sample_format: "f32".into(),
+                channels: 4,
+                route,
+                requested_frames: None,
+                callback_frames: None,
+                buffer_frames: None,
+                timestamp_latency_ns: None,
+                xruns: 0,
+            }))
+        }
+    }
+
+    fn silent_session() -> (tempfile::TempDir, Session, Arc<AtomicUsize>) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = Session::empty(
+            dir.path().join("silent.velto"),
+            SettingsStore::passive(dir.path().join("settings.json")),
+            Watcher::passive(),
+        );
+        session.doc.project = Some(crate::format::parse_with_id(
+            "velto 1 id song\ntitle \"Silent\"\ntempo 120\nmeter 4/4\nbars 1\ntrack keys \"Keys\"\nend\nfinish",
+            "temporary",
+        ).unwrap());
+        let opens = Arc::<AtomicUsize>::default();
+        session.provider = Box::new(InputOnly(opens.clone()));
+        session.state.devices.settings = AudioSettings {
+            input: Some("usb".into()),
+            input_channels: vec![4, 1],
+            ..Default::default()
+        };
+        (dir, session, opens)
+    }
+
+    #[test]
+    fn physical_input_checks_permission_and_expected_channels_before_open_and_again_after() {
+        let (_dir, mut session, opens) = silent_session();
+        let settings = session.state.devices.settings.clone();
+        let arm = |s: &mut Session, channels, monitor| {
+            s.set_audio_input(
+                true,
+                Some("usb".into()),
+                Some("keys".into()),
+                Some(monitor),
+                channels,
+                "cli",
+            )
+        };
+        assert_eq!(
+            arm(&mut session, Some(vec![4, 1]), false).unwrap_err().0,
+            "denied"
+        );
+        session.allow_audio_input(true);
+        assert_eq!(
+            arm(&mut session, Some(vec![1, 4]), true).unwrap_err().0,
+            "invalid"
+        );
+        assert_eq!(opens.load(Relaxed), 0);
+        assert_eq!(
+            arm(&mut session, Some(vec![4, 1]), true).unwrap_err().0,
+            "audio"
+        );
+        assert!(session.capture.is_none() && session.state.devices.input.is_none());
+        assert_eq!(session.state.devices.settings, settings);
+        session.poll_devices();
+        assert_eq!(opens.load(Relaxed), 1);
+        let result = arm(&mut session, None, false).unwrap();
+        assert_eq!(result["source"], json!({"device":"usb","channels":[4,1]}));
+        assert_eq!(opens.load(Relaxed), 2);
+        session.allow_audio_input(false);
+        assert!(session.capture.is_none() && !session.state.devices.monitoring);
+    }
+
+    #[test]
+    fn physical_duplex_loss_clears_active_routes_and_requires_authorized_rearm() {
+        let (_dir, mut session, opens) = silent_session();
+        let revision = session.doc.revision;
+        session.connection = Some(7);
+        session.allow_audio_input(true);
+        let arm = |s: &mut Session| {
+            s.set_audio_input(
+                true,
+                Some("usb".into()),
+                Some("keys".into()),
+                Some(false),
+                Some(vec![4, 1]),
+                "gui",
+            )
+        };
+        // The first opening reports the selected pair in reverse order.
+        assert_eq!(arm(&mut session).unwrap_err().0, "audio");
+        arm(&mut session).unwrap();
+        assert_eq!(session.input_owner, Some(7));
+        let state = &mut session.state.devices;
+        state.settings.output = Some("usb".into());
+        state.settings.bus_outputs.push(BusOutput {
+            project_id: "song".into(),
+            track: "keys".into(),
+            channels: vec![4, 3],
+        });
+        let settings = state.settings.clone();
+        let mut output = state.input.clone().unwrap();
+        output.route = vec![1, 2];
+        state.output = Some(output.clone());
+        state.active_bus_outputs = settings.bus_outputs.clone();
+        session.audio = Some(Audio::simulated_output(output));
+        session.capture.as_ref().unwrap().simulate_disconnect();
+        session.audio.as_ref().unwrap().simulate_disconnect();
+        session.poll_devices();
+        let state = &session.state.devices;
+        assert!(state.input_error.is_some() && session.state.audio_error.is_some());
+        assert!(state.input.is_none() && state.output.is_none());
+        assert!(state.active_bus_outputs.is_empty() && state.armed_track.is_none());
+        assert!(session.capture.is_none() && session.audio.is_none());
+        assert!(session.input_owner.is_none() && !state.monitoring);
+        assert_eq!(state.settings, settings);
+        session.poll_devices();
+        assert_eq!(opens.load(Relaxed), 2);
+        session.allow_audio_input(false);
+        assert_eq!(arm(&mut session).unwrap_err().0, "denied");
+        session.allow_audio_input(true);
+        session.poll_devices();
+        assert_eq!(opens.load(Relaxed), 2);
+        assert_eq!(
+            arm(&mut session).unwrap()["source"]["channels"],
+            json!([4, 1])
+        );
+        assert_eq!(opens.load(Relaxed), 3);
+        assert!(session.audio.is_none() && session.state.devices.active_bus_outputs.is_empty());
+        assert_eq!(session.state.devices.settings, settings);
+        assert_eq!(session.doc.revision, revision);
+        assert!(session.undo.is_empty() && session.redo.is_empty());
     }
 }

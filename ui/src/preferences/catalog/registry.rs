@@ -305,7 +305,9 @@ pub(super) static SETTINGS: &[Setting] = &[
     }),
     link("audio.channels", AUDIO, "Channel routing", |_, s, _| {
         let settings = &s.status.devices.settings;
-        !settings.output_channels.is_empty() || !settings.input_channels.is_empty()
+        !settings.output_channels.is_empty()
+            || !settings.input_channels.is_empty()
+            || !settings.bus_outputs.is_empty()
     }),
     link("audio.sample_rate", AUDIO, "Sample rate", |_, s, _| {
         s.status.devices.settings.sample_rate.is_some()
