@@ -161,6 +161,82 @@ fn cross_track_commit_is_atomic_even_when_the_last_target_disappears() {
 }
 
 #[test]
+fn arrangement_clip_group_move_is_atomic_and_undoes_in_one_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("move.velto");
+    let original = r#"velto 1
+title "Arrangement selection"
+meter 4/4
+tempo 120
+bars 8
+media mic "absent.mock" 10
+track a "First"
+  clip Echo 2:1 riff
+end
+track b "Second"
+  media_clip Mist 2:3 mic 1 2
+end
+track c "Third"
+  clip Skip 3:1 riff
+end
+track d "Fourth"
+  clip Skip 5:1 riff
+end
+pattern riff 1
+  note 1:1 C4 1 90
+end
+finish"#
+        .replace('\n', "\r\n");
+    fs::write(&path, &original).unwrap();
+    let mut s = Session::open(path, dir.path().join("settings.json"));
+    assert_eq!(s.doc.error, None);
+    let revision = s.doc.revision;
+    let media = s.project().unwrap().tracks[1].clips[0].media.clone();
+    // Move three placements two beats left and one track down. The fourth
+    // shares a local name with a moving clip, but is outside the selection.
+    let edits = vec![
+        json!({"op":"edit_clip","action":"update","track":"c","clip":"c:Skip","target_track":"d","start":6}),
+        json!({"op":"edit_clip","action":"update","track":"b","clip":"b:Mist","target_track":"c","start":4}),
+        json!({"op":"edit_clip","action":"update","track":"a","clip":"a:Echo","target_track":"b","start":2}),
+    ];
+    let mut bad = edits.clone();
+    bad[2]["clip"] = json!("missing");
+    assert_eq!(
+        s.transaction(revision, bad, false).unwrap_err().0,
+        "invalid"
+    );
+    assert_eq!(s.doc.revision, revision);
+    assert_eq!(s.doc.source, original);
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), original);
+    assert!(s.undo.is_empty());
+
+    save(&mut s, json!({"op":"transaction","edits":edits}));
+    assert_eq!(s.undo.len(), 1);
+    let tracks = &s.project().unwrap().tracks;
+    let placements: Vec<_> = tracks
+        .iter()
+        .flat_map(|t| {
+            t.clips
+                .iter()
+                .map(move |c| (t.id.as_str(), c.uid.as_str(), c.start))
+        })
+        .collect();
+    assert_eq!(
+        placements,
+        [
+            ("b", "a:Echo", 2.),
+            ("c", "b:Mist", 4.),
+            ("d", "d:Skip", 16.),
+            ("d", "c:Skip", 6.),
+        ]
+    );
+    assert_eq!(tracks[2].clips[0].media, media);
+    save(&mut s, json!({"op":"undo"}));
+    assert_eq!(s.doc.source, original);
+    assert!(s.undo.is_empty());
+}
+
+#[test]
 fn decimal_cut_keeps_touching_notes_on_opposite_sides() {
     let (mut s, _dir) = session();
     let source = s.doc.source.replace(

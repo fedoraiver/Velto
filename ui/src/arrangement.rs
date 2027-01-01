@@ -238,7 +238,7 @@ impl Canvas {
                 .targets(p)
                 .filter_map(|(track, clip, _)| crate::media::Target::new(track, clip))
                 .map(|mut target| {
-                    target.selection = Some(m.range);
+                    target.selection = m.time_range();
                     target
                 })
                 .collect();
@@ -462,7 +462,71 @@ impl Canvas {
         if pending.is_some() {
             t.gesture = t.gesture.filter(|g| !g.drag || !t.body.contains(g.origin));
         }
-        let drag = self.clip_drag.drag(&t, &order, status, self.tool);
+        if self
+            .marquee
+            .as_ref()
+            .is_some_and(|m| m.revision != doc.revision)
+        {
+            self.marquee = None;
+        }
+        let selecting = t.gesture.filter(|g| {
+            if self.tool != Tool::Select || !g.drag || !t.body.contains(g.origin) {
+                return false;
+            }
+            match hit(&t, &order, g.origin) {
+                Hit::Space(_) | Hit::None => true,
+                Hit::Clip(..) => g.modifiers.alt,
+                _ => false,
+            }
+        });
+        let mut live = selecting.and_then(|g| marquee::Marquee::drag(&t, project, doc.revision, g));
+        if let Some(g) = selecting.filter(|g| g.commit) {
+            let previous = self.marquee.take();
+            self.clear_note_selection();
+            self.marquee = match previous {
+                Some(m) if g.modifiers.shift => m.extend(project, live.take()),
+                _ => live.take(),
+            };
+        }
+        let toggle = t
+            .gesture
+            .filter(|g| {
+                !g.drag
+                    && g.commit
+                    && g.modifiers.shift
+                    && self.tool == Tool::Select
+                    && pending.is_none()
+            })
+            .and_then(|g| match hit(&t, &order, g.origin) {
+                Hit::Clip(track, clip, _) => Some((track, clip)),
+                _ => None,
+            });
+        if let Some((track, clip)) = toggle {
+            let old = self.marquee.take();
+            self.clear_note_selection();
+            self.marquee = marquee::Marquee::toggle(old, project, doc.revision, track, clip);
+        }
+        let drag = self
+            .clip_drag
+            .drag(&t, &order, status, self.tool, self.marquee.as_ref());
+        if let Some(drag) = &drag
+            && !drag.keep_selection
+        {
+            self.clear_note_selection();
+        }
+        let showing_box = selecting.is_some_and(|g| !g.commit);
+        let stored = self
+            .marquee
+            .as_ref()
+            .filter(|_| !showing_box || selecting.is_some_and(|g| g.modifiers.shift));
+        let highlighted = (showing_box || stored.is_some()).then(|| {
+            stored
+                .into_iter()
+                .chain(live.as_ref())
+                .flat_map(|m| m.targets(project))
+                .map(|(_, clip, _)| clip.uid.as_str())
+                .collect::<std::collections::HashSet<_>>()
+        });
         let projection = drag
             .as_ref()
             .and_then(|drag| drag.placement.as_deref())
@@ -473,6 +537,7 @@ impl Canvas {
             &t,
             &order,
             projection,
+            highlighted.as_ref(),
             displayed,
             theme,
             zh,
@@ -480,13 +545,6 @@ impl Canvas {
             &mut self.waveforms,
             &self.transients,
         );
-        if self
-            .marquee
-            .as_ref()
-            .is_some_and(|m| m.revision != doc.revision)
-        {
-            self.marquee = None;
-        }
         self.sync_version_notes(doc, status);
         self.selection.refresh(doc, status);
         if let Some(pos) = t.hover {
@@ -531,9 +589,7 @@ impl Canvas {
                 Hit::None => (),
             }
         }
-        let mut previewing_selection = false;
         if let Some(drag) = &drag {
-            self.clear_note_selection();
             if t.gesture.is_some_and(|g| !g.commit) {
                 cursor::mark(ui, t.body, drag.cursor);
                 if let Some(edit) = &drag.placement {
@@ -546,9 +602,6 @@ impl Canvas {
         } else if let Some(g) = t.gesture {
             let target = displayed_hit(&t, &order, projection, g.origin);
             let blank = t.body.contains(g.origin) && matches!(target, Hit::Space(_) | Hit::None);
-            let selecting = self.tool == Tool::Select
-                && g.drag
-                && (blank || g.modifiers.alt && matches!(target, Hit::Clip(..)));
             let click = !g.drag && g.commit && self.tool == Tool::Select;
             let dispatch = if click {
                 click_action(&t, target, g.origin, false)
@@ -556,18 +609,27 @@ impl Canvas {
                 Dispatch::Unbound
             };
             let bound = blank && dispatch == Dispatch::Consumed;
-            if !selecting && !bound && (!matches!(target, Hit::None) || blank && click) {
+            let member = click
+                && matches!(target, Hit::Clip(_, clip, _) if
+                self.marquee.as_ref().is_some_and(|m| m.targets(project).any(|(_,c,_)| c.uid == clip.uid)));
+            if selecting.is_none()
+                && toggle.is_none()
+                && !member
+                && !bound
+                && (!matches!(target, Hit::None) || blank && click)
+            {
                 self.clear_note_selection();
             }
             match target {
                 _ if bound => (),
-                _ if selecting => {
-                    if g.commit {
-                        self.clear_note_selection();
-                        self.marquee = marquee::Marquee::drag(&t, project, doc.revision, g);
-                    } else {
+                _ if toggle.is_some() => {
+                    if self.marquee.is_none() {
+                        result = self.deselect_clip(doc, status);
+                    }
+                }
+                _ if selecting.is_some() => {
+                    if !g.commit {
                         cursor::mark(ui, t.body, Kind::Select);
-                        previewing_selection = true;
                         marquee::Marquee::preview(&t, theme, g);
                     }
                 }
@@ -599,9 +661,6 @@ impl Canvas {
                 }
                 _ => (),
             }
-        }
-        if !previewing_selection && let Some(m) = &self.marquee {
-            m.draw(&t, theme, &order);
         }
         let group_editor = ui.id().with(("track-groups", &doc.file, &project.id));
         if let Some(pos) = t.menu {
@@ -651,7 +710,7 @@ impl Canvas {
                             let range = self.marquee.as_ref()
                                 .filter(|m| m.revision == doc.revision)
                                 .filter(|m| m.targets(project).any(|(_, c, _)| c.uid == clip.uid))
-                                .map(|m| m.range);
+                                .and_then(|m| m.time_range());
                             crate::media::separation::clip_menu(ui, doc, clip, range, zh);
                             if menu_item(ui,zh,"Duplicate clip", hints.action(Action::Duplicate)) {
                                 result = Some(clip_request(doc.revision,"duplicate",track,clip));
@@ -823,7 +882,7 @@ fn hit<'a>(t: &Timeline, order: &reorder::Rows<'a>, pos: Pos2) -> Hit<'a> {
 fn displayed_hit<'a>(
     t: &Timeline,
     order: &reorder::Rows<'a>,
-    projection: Option<&'a clip_drag::Placement>,
+    projection: Option<&'a clip_drag::Projection>,
     pos: Pos2,
 ) -> Hit<'a> {
     let Some(index) = t.lane_at(pos.y) else {
@@ -863,7 +922,8 @@ fn displayed_hit<'a>(
 fn draw_tracks(
     t: &Timeline,
     order: &reorder::Rows<'_>,
-    projection: Option<&clip_drag::Placement>,
+    projection: Option<&clip_drag::Projection>,
+    highlighted: Option<&std::collections::HashSet<&str>>,
     status: &Status,
     theme: &Theme,
     zh: bool,
@@ -926,11 +986,25 @@ fn draw_tracks(
             if !r.intersects(grid.clip_rect()) {
                 continue;
             }
+            let focused = if let Some(p) = projection.filter(|p| p.group()) {
+                p.contains(clip)
+            } else if let Some(selection) = highlighted.filter(|_| projection.is_none()) {
+                selection.contains(clip.uid.as_str())
+            } else {
+                selected && status.clip.as_ref() == Some(&clip.id)
+            };
             if r.height() < 16. {
                 grid.rect_filled(r, 0, ink.gamma_multiply(if audible { 0.78 } else { 0.28 }));
+                if focused {
+                    grid.rect_stroke(
+                        r,
+                        0,
+                        (theme.stroke.max(1.4), theme.feedback()),
+                        StrokeKind::Inside,
+                    );
+                }
                 continue;
             }
-            let focused = selected && status.clip.as_ref() == Some(&clip.id);
             let over = t.hover.is_some_and(|p| r.contains(p));
             let alpha = if !audible {
                 0.09

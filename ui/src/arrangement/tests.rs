@@ -3,6 +3,7 @@ use super::*;
 use velto_protocol::{Note, Sound};
 
 mod clip_handoff;
+mod clip_marquee;
 mod drag_previews;
 mod empty_marquee;
 mod empty_track_menu;

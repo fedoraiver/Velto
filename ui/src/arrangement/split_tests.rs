@@ -72,6 +72,7 @@ fn marquee_uses_one_project_range_across_tracks_and_never_falls_back_to_focus() 
     };
     let canvas = Canvas {
         marquee: Some(Marquee {
+            explicit: false,
             revision: doc.revision,
             range,
             lanes: 0..=1,

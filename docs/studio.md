@@ -222,7 +222,11 @@ Relative paths start in the project folder. Both exports leave existing files un
 
 With **Select**, drag from any blank area of the Arrangement grid, including the margins and corners. You can also Alt-drag from inside a clip. A box entirely in the margins selects nothing. In both Arrangement and Piano roll, the edges of the box follow the pointer in either direction without snapping, even within a single grid step. Drawing and moving still use the snap mode.
 
-In Arrangement, the rectangle selects notes that overlap the highlighted beats on the enclosed tracks. Delete and transpose affect the complete notes, including sustained notes that cross an edge. Duplication shifts them by the range width within each original clip. A change that would exceed any clip boundary fails for the entire selection. Each edit takes one undo step. The arrangement range clears on a new project revision.
+In **Arrangement**, use **Select** to drag a box from empty space. Hold **Alt** to start over a clip. The box disappears when you release the mouse. Each clip it overlapped stays highlighted, even if only part of the clip was inside. Touching an edge alone does not select a clip. **Shift**-drag another box to add clips or **Shift**-click a clip to toggle it.
+
+Drag the body of any highlighted clip to move the group. The clip you grab snaps to the grid. The others keep their offsets in beats and tracks. The group stops at the project boundaries. Hold **Ctrl** (**Command** on macOS) while dragging to copy the group. Undo reverses the whole move or copy in one step. Dragging an edge still edits only that clip.
+
+For note edits, the box selects notes that overlap its beat range on the selected tracks. Delete and transpose affect the complete notes, including sustained notes that cross an edge. Duplication shifts them by the range width within each original clip. A change that would exceed any clip boundary fails for the entire selection. Each edit takes one undo step. The arrangement range clears on a new project revision.
 
 In the arrangement or piano roll, **Ctrl+D** duplicates the selection, **Delete** removes it and the up and down arrows transpose by semitones. The piano roll follows selected notes by ID when edits change their order. Deleted notes drop out of the selection.
 

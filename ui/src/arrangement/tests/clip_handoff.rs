@@ -379,13 +379,16 @@ fn marquee_is_local_and_released_without_guides_or_a_ticket() {
             .unwrap()
             .0
     };
-    // The live box follows the pointer. The stored range covers the selected rows.
+    // Keep the range for editing, but remove its fill and outline on release.
     assert_eq!(extent(&h), Rect::from_two_pos(a, b));
-    let area = Rect::from_min_max(h.row_point(3.75, 0.), h.row_point(5., 2.));
     assert_eq!(h.button(b, false), None);
     assert_eq!(preview::dispatch(&h.ctx, None), None);
     for _ in 0..12 {
-        assert_eq!(extent(&h), area);
+        assert!(
+            !h.rectangles
+                .iter()
+                .any(|(_, fill)| *fill == h.theme.feedback().gamma_multiply(0.14))
+        );
         let selection = h.canvas.context(&h.doc, &h.status);
         assert_eq!(selection["tracks"], json!(["keys", "other"]));
         assert_eq!(selection["clip_uids"], json!(["test-clip"]));

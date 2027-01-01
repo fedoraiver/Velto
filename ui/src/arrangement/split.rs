@@ -52,7 +52,7 @@ impl Canvas {
                 return None;
             }
             area.targets(doc.project.as_ref()?)
-                .filter_map(|(t, c, indices)| edit(t, c, indices, Some(area.range)))
+                .filter_map(|(t, c, indices)| edit(t, c, indices, area.time_range()))
                 .collect()
         } else {
             let (track, clip) = selected(doc, status)?;

@@ -231,6 +231,7 @@ pub(super) fn menu(
     if menu_item(ui, zh, title, "") {
         let lanes = selection
             .filter(|m| m.revision == doc.revision)
+            .filter(|m| m.time_range().is_some())
             .map(|m| m.lanes.clone());
         let draft = Draft::new(project, doc.revision, track, lanes);
         ui.data_mut(|d| d.insert_temp(editor, draft));

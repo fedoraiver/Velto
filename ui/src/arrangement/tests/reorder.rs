@@ -347,7 +347,7 @@ fn track_reorder_keeps_the_pressed_id_and_geometry_after_scrolling() {
 }
 
 #[test]
-fn track_reorder_outlines_only_the_original_marquee_tracks() {
+fn track_reorder_follows_the_selected_clip_without_restoring_the_box() {
     let mut h = tracks();
     h.theme.canvas.feedback = Some(Color32::from_rgb(229, 153, 23));
     let from = h.point(3.75, 50.);
@@ -359,34 +359,30 @@ fn track_reorder_outlines_only_the_original_marquee_tracks() {
     assert_eq!(selection["tracks"], json!(["keys", "other"]));
     let header = header_point(&h, 14.);
     let last = header + vec2(0., 150.);
-    let first = label_y(&h, "Keys");
     assert_eq!(h.button(header, true), None);
     assert_eq!(h.frame(vec![Event::PointerMoved(last)]), None);
-    for name in ["Keys", "Bass"] {
-        let top =
-            h.viewport.top() + timeline::arrangement_header(false) + label_y(&h, name) - first;
-        assert!(h.rectangles.iter().any(|(r, c)| {
-            *c == h.theme.feedback().gamma_multiply(0.14)
-                && r.left() > header.x
-                && (r.top() - top).abs() <= 1.
-        }));
-    }
-    settle(&mut h);
-    let outlines: Vec<_> = h
-        .rectangles
-        .iter()
-        .filter_map(|(r, c)| {
-            (*c == h.theme.feedback().gamma_multiply(0.14) && r.left() > header.x).then_some(r)
-        })
-        .collect();
-    assert_eq!(outlines.len(), 2);
-    assert!(outlines[0].contains(h.point(4., 53.)));
-    assert!(outlines[1].contains(h.point(4., 173.)));
-    assert_eq!(h.frame(vec![Event::PointerGone]), None);
-    assert_eq!(h.button(last, false), None);
-    let restored = h.canvas.context(&h.doc, &h.status);
-    for key in ["tracks", "clip_uids", "range", "note_ids"] {
-        assert_eq!(restored[key], selection[key]);
+    for _ in 0..12 {
+        let focus = Stroke::new(h.theme.stroke.max(1.4), h.theme.feedback());
+        let selected: Vec<_> = h
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Rect(r) if r.stroke == focus && r.rect.left() > header.x => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(selected.len(), 1);
+        assert!((selected[0].center().y - label_y(&h, "Keys")).abs() < Harness::TRACK_HEIGHT * 0.5);
+        assert!(
+            !h.rectangles
+                .iter()
+                .any(|(r, c)| *c == h.theme.feedback().gamma_multiply(0.14) && r.left() > header.x)
+        );
+        assert_eq!(
+            h.canvas.context(&h.doc, &h.status)["clip_uids"],
+            selection["clip_uids"]
+        );
+        assert_eq!(h.frame(vec![]), None);
     }
 }
 

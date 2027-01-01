@@ -30,6 +30,7 @@ pub(super) struct Marquee {
     pub revision: u64,
     pub(super) range: BeatRange,
     pub(super) lanes: std::ops::RangeInclusive<usize>,
+    explicit: bool,
     groups: Vec<Group>,
 }
 
@@ -76,24 +77,25 @@ impl Marquee {
         let mut groups = Vec::new();
         for lane in lanes.clone() {
             for (i, clip) in project.tracks[lane].clips.iter().enumerate() {
+                let r = clip_rect(t, t.y(t.slots.start(lane)), clip.start, clip.length);
                 if !range.overlaps(clip.start, clip.length)
-                    || !bounds.intersects(clip_rect(
-                        t,
-                        t.y(t.slots.start(lane)),
-                        clip.start,
-                        clip.length,
-                    ))
+                    || r.top() >= bounds.bottom()
+                    || r.bottom() <= bounds.top()
                 {
                     continue;
                 }
-                let indices = clip
-                    .notes
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, n)| {
-                        range.overlaps(clip.start + n.start, n.length).then_some(i)
-                    })
-                    .collect();
+                // The live preview only needs placements. Resolve note occurrences on release.
+                let indices = if g.commit {
+                    clip.notes
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, n)| {
+                            range.overlaps(clip.start + n.start, n.length).then_some(i)
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 groups.push(Group {
                     lane,
                     clip: i,
@@ -105,29 +107,86 @@ impl Marquee {
             revision,
             range,
             lanes,
+            explicit: false,
             groups,
         })
     }
 
-    pub fn draw(&self, t: &Timeline, theme: &Theme, order: &reorder::Rows<'_>) {
-        let p = t.p.with_clip_rect(t.body);
-        // A preview can separate selected tracks. Keep the stored selection
-        // in project order and outline each contiguous run of visible rows.
-        let mut rows = order
-            .visible(t)
-            .filter_map(|(row, _)| self.lanes.contains(&row.source).then_some(row.top))
-            .peekable();
-        while let Some(start) = rows.next() {
-            let mut end = start + t.row;
-            while let Some(next) = rows.next_if(|top| (*top - end).abs() < 0.01) {
-                end = next + t.row;
+    pub fn time_range(&self) -> Option<BeatRange> {
+        (!self.explicit).then_some(self.range)
+    }
+
+    pub fn members(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.groups.iter().map(|g| (g.lane, g.clip))
+    }
+
+    pub fn contains(&self, lane: usize, clip: usize) -> bool {
+        self.groups
+            .binary_search_by_key(&(lane, clip), |g| (g.lane, g.clip))
+            .is_ok()
+    }
+
+    // Disjoint selections have a bounding box for Fit, but no continuous edit range.
+    fn explicit(project: &Project, revision: u64, mut groups: Vec<Group>) -> Option<Self> {
+        groups.sort_by_key(|g| (g.lane, g.clip));
+        groups.dedup_by(|later, first| {
+            if (later.lane, later.clip) != (first.lane, first.clip) {
+                return false;
             }
-            let rect = Rect::from_min_max(
-                pos2(t.x(self.range.start), start),
-                pos2(t.x(self.range.end), end),
-            );
-            theme.outline(&p, rect, 0);
+            first.indices.append(&mut later.indices);
+            first.indices.sort_unstable();
+            first.indices.dedup();
+            true
+        });
+        let lanes = groups.first()?.lane..=groups.last()?.lane;
+        let mut range = BeatRange {
+            start: f64::INFINITY,
+            end: 0.,
+        };
+        for g in &groups {
+            let clip = &project.tracks[g.lane].clips[g.clip];
+            range.start = range.start.min(clip.start);
+            range.end = range.end.max(clip.start + clip.length);
         }
+        Some(Self {
+            revision,
+            range,
+            lanes,
+            groups,
+            explicit: true,
+        })
+    }
+
+    pub fn extend(mut self, project: &Project, other: Option<Self>) -> Option<Self> {
+        if let Some(other) = other {
+            self.groups.extend(other.groups);
+        }
+        Self::explicit(project, self.revision, self.groups)
+    }
+
+    pub fn toggle(
+        previous: Option<Self>,
+        project: &Project,
+        revision: u64,
+        track: &Track,
+        clip: &Clip,
+    ) -> Option<Self> {
+        let lane = project.tracks.iter().position(|t| t.id == track.id)?;
+        let index = track.clips.iter().position(|c| c.uid == clip.uid)?;
+        let mut groups = previous.map_or_else(Vec::new, |m| m.groups);
+        if let Some(i) = groups
+            .iter()
+            .position(|g| (g.lane, g.clip) == (lane, index))
+        {
+            groups.remove(i);
+        } else {
+            groups.push(Group {
+                lane,
+                clip: index,
+                indices: (0..clip.notes.len()).collect(),
+            });
+        }
+        Self::explicit(project, revision, groups)
     }
 
     pub(super) fn targets<'a>(
@@ -147,10 +206,11 @@ impl Marquee {
             clips.push(&clip.uid);
             ids.extend(indices.iter().map(|&i| &clip.notes[i].id));
         }
-        view["range"] = json!(self.range);
+        view["range"] = json!(self.time_range());
         view["tracks"] = json!(
             self.lanes
                 .clone()
+                .filter(|&i| !self.explicit || self.groups.iter().any(|g| g.lane == i))
                 .map(|i| &project.tracks[i].id)
                 .collect::<Vec<_>>()
         );
