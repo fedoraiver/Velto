@@ -8,7 +8,7 @@ fn request(revision: u64, group: GroupEdit) -> Value {
     json!({"op":"edit_track", "action":"group", "revision":revision, "group":group})
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Draft {
     revision: u64,
     creating: bool,

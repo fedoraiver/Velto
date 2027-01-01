@@ -211,3 +211,29 @@ fn managed_group_changes_are_structural_and_pause_is_reversible() {
     fx.accept(ONE, edit);
     assert_eq!(fx.session.project().unwrap().tracks[1].gain_db, -6.);
 }
+
+#[test]
+fn managed_replay_rechecks_new_members_and_the_switch_a_peer_would_lose() {
+    let mut fx = Fixture::new("gain,solo", "");
+    let preview = |edits: Value| json!({"op":"merge_transaction","preview":true,"edits":edits});
+    let mut solo = preview(json!([{"op":"set_parameter","address":"track:a:solo","value":true}]));
+    let base = fx.accept(GLOBAL, solo.clone());
+    solo["preview"] = json!(false);
+    solo["base"] = base["base"].clone();
+    solo["revision"] = base["revision"].clone();
+    fx.accept(PAIR, json!({"op":"set_track","track":"b","mute":true}));
+    fx.reject(GLOBAL, solo, "conflict");
+
+    let mut gain = preview(json!([{"op":"set_track","track":"a","gain":-8}]));
+    let base = fx.accept(PAIR, gain.clone());
+    gain["preview"] = json!(false);
+    gain["base"] = base["base"].clone();
+    gain["revision"] = base["revision"].clone();
+    fx.accept(
+        GLOBAL,
+        json!({"op":"edit_track","action":"group","group":{
+            "action":"update","id":"pair","tracks":["a","b","c"]
+        }}),
+    );
+    fx.reject(PAIR, gain, "denied");
+}

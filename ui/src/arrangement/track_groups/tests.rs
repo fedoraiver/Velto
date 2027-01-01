@@ -62,7 +62,7 @@ fn frame(
     events: Vec<Event>,
 ) -> (Option<Value>, Vec<(String, Pos2)>) {
     let mut request = None;
-    let output = ctx.run_ui(
+    let mut output = ctx.run_ui(
         RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(760., 590.))),
             events,
@@ -80,6 +80,7 @@ fn frame(
             }
         },
     );
+    output.textures_delta.clear();
     let labels = output
         .shapes
         .iter()

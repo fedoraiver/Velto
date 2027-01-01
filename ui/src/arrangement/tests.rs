@@ -14,6 +14,8 @@ mod playhead_drag;
 mod reorder;
 mod routing;
 mod toolbar;
+#[path = "track_groups/header_tests.rs"]
+mod track_group_headers;
 
 pub(crate) fn document() -> (Document, Status) {
     let track = Track {
