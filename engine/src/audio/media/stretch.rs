@@ -41,11 +41,12 @@ pub(super) struct Voice<'a> {
     anchor: f64,
     phase: Vec<f64>,
     output: Vec<Stereo>,
+    pins: Vec<(usize, f64)>,
     alignment: alignment::Search,
 }
 
 impl<'a> Voice<'a> {
-    pub(super) fn new(clock: &'a SourceClock, region: &'a Region) -> Self {
+    pub(super) fn new(clock: &'a SourceClock, region: &'a Region, length: u64) -> Self {
         // A nominal 40 ms window with 50% overlap. Shorten grains for short
         // cuts. Scratch never scales with clip length.
         let seconds = 0.020_f64.min(region.duration_seconds * 0.5);
@@ -54,13 +55,14 @@ impl<'a> Voice<'a> {
             clock,
             region,
             hop,
-            length: (region.output_seconds() * clock.rate).ceil().max(1.) as u64,
+            length,
             native_length: region.duration_seconds * clock.native as f64,
             span: 0..0,
             anchor: 0.,
             phase: Vec::with_capacity(hop as usize),
             output: Vec::with_capacity(hop as usize),
-            alignment: Default::default(),
+            pins: Vec::with_capacity(hop as usize),
+            alignment: alignment::Search::new(clock.native),
         }
     }
 
@@ -98,7 +100,7 @@ impl<'a> Voice<'a> {
         if seconds >= self.region.output_seconds() {
             self.length
         } else {
-            (seconds * self.clock.rate).round() as u64
+            ((seconds * self.clock.rate).round() as u64).min(self.length)
         }
     }
 
@@ -142,7 +144,7 @@ impl<'a> Voice<'a> {
                 let end = (start + width.max(1)).min(boundary).min(next);
                 let fixed = end == next || end == boundary;
                 self.span = start..end;
-                self.overlap(reader, pitch, fixed, at)?;
+                self.overlap(reader, pitch, fixed, at, check)?;
             }
         }
         Ok(self.output[(at - self.span.start) as usize])
@@ -154,6 +156,7 @@ impl<'a> Voice<'a> {
         pitch: &impl Fn(u64) -> f64,
         fixed: bool,
         at: u64,
+        check: &impl Fn() -> Result<(), String>,
     ) -> Result<(), String> {
         let rate = self.clock.native as f64 / self.clock.rate;
         let original_time =
@@ -208,6 +211,14 @@ impl<'a> Voice<'a> {
             }
             return Ok(());
         }
+        // A compressed hop can advance farther than both grains together.
+        // Even when they just meet, both weights approach zero at the join.
+        // Pin isolated attacks before crossfading, without changing the
+        // alignment carried into the next hop or the pitch integral.
+        self.pins.clear();
+        if right - left > travel + 1e-7 {
+            self.pin_attacks(reader, left, right, check)?;
+        }
         let read = |reader: &mut Reader<'_>, d: f64| {
             // Reflect the grain tails within the cut rather than sustaining a
             // single sample when an extreme stretch outlasts the source.
@@ -219,15 +230,71 @@ impl<'a> Voice<'a> {
             };
             self.clock.read_distance(reader, reverse, d)
         };
-        for &phase in &self.phase {
-            self.output.push(read(reader, left + phase)?);
+        let mut from = 0;
+        let mut origin = left;
+        let mut start = 0.;
+        let n = self.phase.len();
+        for (to, distance) in self.pins.iter().copied().chain([(n, right)]) {
+            let end = if to == n { n as f64 } else { to as f64 + 0.5 };
+            let offset = self.phase.get(to).copied().unwrap_or(travel);
+            for &phase in &self.phase[from..to] {
+                self.output.push(read(reader, origin + phase)?);
+            }
+            for i in from..to {
+                let other = read(reader, distance - (offset - self.phase[i]))?;
+                let x = (i as f64 + 0.5 - start) / (end - start);
+                let weight = x * x * (3. - 2. * x);
+                let frame = &mut self.output[i];
+                for channel in 0..2 {
+                    frame[channel] = interpolate(frame[channel], other[channel], weight);
+                }
+            }
+            if to < n {
+                self.output.push(read(reader, distance)?);
+                from = to + 1;
+                origin = distance - offset;
+                start = end;
+            }
         }
-        for (i, (frame, &phase)) in self.output.iter_mut().zip(&self.phase).enumerate() {
-            let other = read(reader, right - (travel - phase))?;
-            let x = (i as f64 + 0.5) / self.phase.len() as f64;
-            let weight = x * x * (3. - 2. * x);
-            for channel in 0..2 {
-                frame[channel] = interpolate(frame[channel], other[channel], weight);
+        Ok(())
+    }
+
+    fn pin_attacks(
+        &mut self,
+        reader: &mut Reader<'_>,
+        left: f64,
+        right: f64,
+        check: &impl Fn() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut centers = self.clock.centers(self.region.edits.reverse, left, right);
+        let n = self.phase.len();
+        // One candidate per ~20 ms of source, at most one per output frame.
+        // Split evenly so a short remainder cannot turn into a false attack.
+        let width = (self.clock.native as usize / 50).max(32);
+        let groups = centers.len().div_ceil(width).min(n);
+        for remaining in (1..=groups).rev() {
+            let count = centers.len() / remaining;
+            let (mut energy, mut peak, mut distance) = (0., 0., 0.);
+            for (i, (index, d)) in centers.by_ref().take(count).enumerate() {
+                if i % 4096 == 0 {
+                    check()?;
+                }
+                let [l, r] = reader.frame(index)?;
+                let power = f64::from(l.abs().max(r.abs())).powi(2);
+                energy += power;
+                if power > peak {
+                    peak = power;
+                    distance = d;
+                }
+            }
+            // Require a 12 dB crest over the local mean square. For very
+            // short cuts accept only a single non-silent native center.
+            if peak > 0. && energy <= peak * (count as f64 / 16.).max(1.) {
+                let at = ((distance - left) * n as f64 / (right - left)) as usize;
+                let at = at.min(n - 1);
+                if self.pins.last().is_none_or(|&(last, _)| last < at) {
+                    self.pins.push((at, distance));
+                }
             }
         }
         Ok(())

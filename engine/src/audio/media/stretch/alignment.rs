@@ -3,13 +3,20 @@
 //! on the native clock even when the pitch changes during the overlap.
 use super::{Reader, SourceClock, Stereo};
 
-#[derive(Default)]
 pub(super) struct Search {
     reference: Vec<Stereo>,
     candidates: Vec<Stereo>,
 }
 
 impl Search {
+    pub(super) fn new(native: u64) -> Self {
+        let limit = (native / 100).min(4096) as usize;
+        Self {
+            reference: Vec::with_capacity(limit),
+            candidates: Vec::with_capacity(3 * limit),
+        }
+    }
+
     pub(super) fn shift(
         &mut self,
         reader: &mut Reader<'_>,

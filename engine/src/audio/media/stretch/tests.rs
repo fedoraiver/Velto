@@ -1,6 +1,8 @@
-//! In-memory numeric fixtures only. No file, plug-in, worker or audio device.
+//! Synthetic placements only. The paging regression uses an anonymous snapshot
+//! and the media page producer. No plug-in, device or export writer.
 use super::super::{Input, Loaded, Pool, Progress, Project, Samples, Stereo, process::Automation};
-use std::{ops::Range, sync::Arc};
+use crate::media::access::{PAGE_BYTES, Pages};
+use std::sync::Arc;
 
 const RATE: usize = 8000;
 
@@ -202,6 +204,83 @@ fn cancellation_during_seek_alignment_precedes_any_output_write() {
 }
 
 #[test]
+fn compression_keeps_isolated_attacks_at_cuts_grain_edges_and_gaps() {
+    // At 4:1 the first 160 output frames used only 0..160 and 480..640.
+    // The isolated attack at source frame 320 belongs at output frame 80.
+    for reverse in [false, true] {
+        for speed in [2, 4, 16] {
+            let p = project(
+                &format!("stretch_ratio {} reverse {reverse}", 1. / speed as f64),
+                "",
+            );
+            for hit in [
+                0, 1, 159, 160, 319, 320, 321, 479, 480, 639, 640, 641, 7679, 7998, 7999,
+            ] {
+                let impulse = source(&p, |i| if i == hit { 1. } else { 0. });
+                let output = mix(&p, &impulse, RATE);
+                let offset = if reverse { RATE - 1 - hit } else { hit };
+                let at = offset / speed;
+                assert_eq!(output.len(), RATE / speed);
+                assert_eq!(output[at], [1., -1.], "{reverse} {speed} {hit}");
+                assert!(
+                    output
+                        .iter()
+                        .enumerate()
+                        .all(|(i, f)| i == at || f[0].abs() < 1e-5),
+                    "Repeated attack: {reverse} {speed} {hit}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn compression_pins_separate_attacks_inside_a_warp_segment() {
+    for reverse in [false, true] {
+        let p = project(&format!("warp fast:0.1:0.4 reverse {reverse}"), "");
+        let impulse = source(&p, |i| {
+            let offset = if reverse { RATE - 1 - i } else { i };
+            match offset {
+                178 => 0.5,
+                320 => -1.,
+                3199 => 0.75,
+                _ => 0.,
+            }
+        });
+        let output = mix(&p, &impulse, RATE);
+        assert_eq!(output[44], [0.5, -0.5]);
+        assert_eq!(output[80], [-1., 1.]);
+        assert_eq!(output[799], [0.75, -0.75]);
+    }
+}
+
+fn paged_source(loaded: &Loaded) -> Arc<Loaded> {
+    let Samples::Resident(frames) = &loaded.samples else {
+        unreachable!()
+    };
+    let size = (frames.len() * 8) as u32;
+    let mut wav = Vec::from(*b"RIFF");
+    wav.extend((size + 36).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend(3u16.to_le_bytes());
+    wav.extend(2u16.to_le_bytes());
+    wav.extend((RATE as u32).to_le_bytes());
+    wav.extend((RATE as u32 * 8).to_le_bytes());
+    wav.extend(8u16.to_le_bytes());
+    wav.extend(32u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(size.to_le_bytes());
+    for sample in frames.iter().flatten() {
+        wav.extend(sample.to_le_bytes());
+    }
+    assert!(wav.len() > PAGE_BYTES);
+    let len = wav.len() as u64;
+    let (pages, fingerprint) = Pages::copy(wav.as_slice(), len, len).unwrap();
+    Loaded::paged(loaded.native.clone(), pages, fingerprint).unwrap()
+}
+
+#[test]
 fn preview_replay_and_partial_exports_match_across_page_and_warp_boundaries() {
     let p = project(
         "stretch_ratio 1.5 warp pivot:0.817:0.4 gain_db -6 fade_in_seconds 0.1",
@@ -209,43 +288,78 @@ fn preview_replay_and_partial_exports_match_across_page_and_warp_boundaries() {
          curve_instance bend rise 1 3 clip:t:cut:pitch_semitones depth -4 7\n\
          curve_instance flip rise 1 3 clip:t:cut:reverse switch 0 1",
     );
-    let mut pool = Pool::default();
-    pool.install(source(&p, |i| (i % 137) as f32 / 137.));
-    let route = p.routing().unwrap();
-    let origin = 6000;
-    let full = origin..origin + 18000;
-    let snapshot = pool.freeze(&p, &route, 12000., full.clone()).unwrap();
-    let preview = Input::Preview(&mut pool)
-        .compile(&p, &route, 12000., full, origin, true, None)
-        .unwrap();
-    assert!(preview.warning.is_none());
-    let mut expected = vec![[0.; 2]; 18000];
-    assert!(preview.tracks[0].mix(origin, &mut expected, false));
+    let resident = source(&p, |i| (i % 137) as f32 / 137.);
+    let expected = mix(&p, &resident, 48000);
+    assert_eq!(expected.len(), 72000);
     assert_eq!(expected[0], [0.; 2]);
     assert!(expected.iter().all(|[l, r]| *l == -*r && l.abs() < 0.502));
     assert!(expected.iter().any(|frame| frame[0] > 0.25));
-    let progress = Progress::default();
-    let compare = |range: Range<usize>| {
-        let at = origin + range.start as u64;
-        let mut part = vec![[0.; 2]; range.len()];
-        assert!(preview.tracks[0].mix(at, &mut part, false));
-        assert_eq!(part, expected[range.clone()]);
-        let export = Input::Export(&snapshot, &progress)
+
+    let mut pool = Pool::default();
+    let paged = paged_source(&resident);
+    assert!(matches!(&paged.samples, Samples::Paged { .. }));
+    pool.install(paged);
+    let route = p.routing().unwrap();
+    let origin = p.frame_at(p.tracks[0].clips[0].start, 48000.);
+    let full = origin..origin + expected.len() as u64;
+    let snapshot = pool.freeze(&p, &route, 48000., full.clone()).unwrap();
+    let compare = |plan: &super::super::Plan, offset: usize, end: usize| {
+        assert!(plan.warning.is_none());
+        // An odd fragment length straddles output pages. Advance only after
+        // reading the same fragment twice, just as a speculative reader may.
+        for i in (offset..end).step_by(127) {
+            let at = origin + i as u64;
+            let n = (end - i).min(127);
+            plan.stream.wait(at, n).unwrap();
+            for _ in 0..2 {
+                let mut part = [[9.; 2]; 127];
+                assert!(plan.tracks[0].mix(at, &mut part[..n], false));
+                assert_eq!(&part[..n], &expected[i..i + n], "offset {i}");
+            }
+            plan.stream.consumed(at, n);
+        }
+        plan.stream.check().unwrap();
+    };
+    {
+        let preview = Input::Preview(&mut pool)
+            .compile(&p, &route, 48000., full.clone(), origin, true, None)
+            .unwrap();
+        assert!(preview.stream.enabled() && preview.tracks[0].paged.is_some());
+        compare(&preview, 0, expected.len());
+        compare(&preview, 0, 129);
+        let seek = Input::Preview(&mut pool)
             .compile(
                 &p,
                 &route,
-                12000.,
-                at..at + part.len() as u64,
-                at,
+                48000.,
+                full.clone(),
+                origin + 65535,
                 false,
                 None,
             )
             .unwrap();
-        part.fill([9.; 2]);
-        assert!(export.tracks[0].mix(at, &mut part, false));
-        assert_eq!(part, expected[range]);
-    };
-    for range in [16384..18000, 9803..9806, 1..16384, 0..1, 8191..8193] {
-        compare(range);
+        assert!(seek.stream.enabled());
+        compare(&seek, 65535, expected.len());
+        compare(&preview, 129, 258);
     }
+    pool.unload("take");
+    let progress = Progress::default();
+    for range in [
+        1..65537,
+        17..65554,
+        16383..16385,
+        39215..39218,
+        65535..72000,
+    ] {
+        let span = origin + range.start as u64..origin + range.end as u64;
+        let export = Input::Export(&snapshot, &progress)
+            .compile(&p, &route, 48000., span.clone(), span.start, false, None)
+            .unwrap();
+        assert_eq!(export.stream.enabled(), range.len() > 65536);
+        compare(&export, range.start, range.end);
+    }
+    assert!(progress.cancel());
+    let cancelled =
+        Input::Export(&snapshot, &progress).compile(&p, &route, 48000., full, origin, false, None);
+    assert_eq!(cancelled.err().as_deref(), Some("Export cancelled."));
 }

@@ -125,6 +125,38 @@ impl SourceClock {
         taps.read(reader)
     }
 
+    /// Native indices in playback order, paired with their center distances.
+    /// Round each absolute edge once, including half-frame ties in reverse.
+    pub(super) fn centers(
+        &self,
+        reverse: bool,
+        start: f64,
+        end: f64,
+    ) -> impl ExactSizeIterator<Item = (usize, f64)> + '_ {
+        let phase = if reverse {
+            -self.end_phase
+        } else {
+            self.start_phase
+        };
+        let edge = |distance: f64| {
+            let at = distance + phase;
+            let offset = if reverse {
+                (at - 0.5).ceil()
+            } else {
+                (at + 0.5).floor()
+            };
+            (offset as usize).min((self.last - self.first + 1) as usize)
+        };
+        (edge(start)..edge(end)).map(move |offset| {
+            let index = if reverse {
+                self.last as usize - offset
+            } else {
+                self.first as usize + offset
+            };
+            (index, offset as f64 + 0.5 - phase)
+        })
+    }
+
     fn bounded(&self, base: i64, phase: f64) -> Taps {
         let shift = phase.floor();
         let left = base + shift as i64;
@@ -225,12 +257,15 @@ impl<'a> Automation<'a> {
         let clock;
         let mut source = if let Some(reader) = reader {
             clock = SourceClock::new(region, &reader.source.native, rate)?;
-            let processed = stretch::needed(region, pitch.is_some());
-            let primary = processed.then(|| stretch::Voice::new(&clock, region));
+            let length = stretch::needed(region, pitch.is_some()).then(|| {
+                self.project.frame_at(clip.start + clip.length, rate)
+                    - self.project.frame_at(clip.start, rate)
+            });
+            let primary = length.map(|n| stretch::Voice::new(&clock, region, n));
             let flipped = alternate
                 .as_ref()
-                .filter(|_| processed)
-                .map(|map| stretch::Voice::new(&clock, map));
+                .zip(length)
+                .map(|(map, n)| stretch::Voice::new(&clock, map, n));
             Some((reader, &clock, primary, flipped))
         } else {
             None
@@ -278,4 +313,30 @@ impl<'a> Automation<'a> {
         }
         Ok(())
     }
+}
+
+#[test]
+fn compressed_hops_partition_native_centers_at_fractional_cuts() {
+    // Absolute cut [1.25, 3.625) rounds to indices 1..4. Splitting at 2.5
+    // assigns index 2 to the same physical side in either direction.
+    let source = Source {
+        id: "id".into(),
+        path: String::new(),
+        frames: Some(10),
+        sample_rate: Some(32768),
+        duration_seconds: None,
+        line: 0,
+    };
+    let region = Region {
+        source: source.id.clone(),
+        offset_seconds: 1.25 / 32768.,
+        duration_seconds: 2.375 / 32768.,
+        edits: Default::default(),
+    };
+    let clock = SourceClock::new(&region, &source, 8000.).unwrap();
+    let positions = |reverse, a, b| clock.centers(reverse, a, b).collect::<Vec<_>>();
+    assert_eq!(positions(false, 0., 1.25), [(1, 0.25), (2, 1.25)]);
+    assert_eq!(positions(false, 1.25, 2.375), [(3, 2.25)]);
+    assert_eq!(positions(true, 0., 1.125), [(3, 0.125)]);
+    assert_eq!(positions(true, 1.125, 2.375), [(2, 1.125), (1, 2.125)]);
 }
