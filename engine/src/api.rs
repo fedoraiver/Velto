@@ -1526,6 +1526,28 @@ pub enum KeymapChange {
     },
 }
 
+// The outer command uses "op" and each separation request uses "action".
+// A closed object must declare all branch keys at its own level too. Keep
+// the closed oneOf branches to reject fields belonging to another action.
+fn separation_schema(args: &mut Value) {
+    let mut fields = serde_json::Map::new();
+    let mut actions = Vec::new();
+    for branch in args["oneOf"].as_array().unwrap() {
+        let props = branch["properties"].as_object().unwrap();
+        actions.push(props["action"]["const"].clone());
+        for (key, value) in props {
+            if key != "action" {
+                fields.entry(key.as_str()).or_insert_with(|| value.clone());
+            }
+        }
+    }
+    fields.insert("action".into(), json!({"type":"string","enum":actions}));
+    args["type"] = json!("object");
+    args["properties"] = Value::Object(fields);
+    args["required"] = json!(["action"]);
+    args["additionalProperties"] = json!(false);
+}
+
 pub fn describe() -> Value {
     // Each tool is exported on its own, so it cannot reference the root schema's $defs.
     let schema = SchemaSettings::default()
@@ -1554,6 +1576,9 @@ pub fn describe() -> Value {
                 .as_array_mut()
                 .unwrap()
                 .retain(|key| key != "op");
+            if op["const"] == "separation" {
+                separation_schema(&mut args);
+            }
             json!({"name":op["const"],"description":desc,"inputSchema":args})
         })
         .collect::<Vec<_>>();
@@ -1600,6 +1625,84 @@ mod tests {
     }
 
     #[test]
+    fn separation_schema_describes_and_decodes_each_closed_action() {
+        let catalog = describe();
+        let tool = catalog["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "separation")
+            .unwrap();
+        let schema = &tool["inputSchema"];
+        let fields = schema["properties"].as_object().unwrap();
+        let actions = fields["action"]["enum"].as_array().unwrap();
+        let branches = schema["oneOf"].as_array().unwrap();
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["required"], json!(["action"]));
+        assert!(!fields.contains_key("op"));
+        assert!(!schema.to_string().contains("\"$ref\""));
+        assert_eq!(actions.len(), 8);
+        assert_eq!(branches.len(), 8);
+        for mut input in [
+            json!({"action":"inspect","revision":1,"clip_uid":"t:c"}),
+            json!({"action":"configure","executable":"fixture"}),
+            json!({"action":"start","revision":1,"clip_uid":"t:c","media_generation":2,
+                "fingerprint":"fixture","executable":"fixture","authorized":true}),
+            json!({"action":"status","job":"one"}),
+            json!({"action":"collect","job":"one"}),
+            json!({"action":"audition","job":"one"}),
+            json!({"action":"import","job":"one","revision":1,"stems":["vocals"]}),
+            json!({"action":"cancel","job":"one"}),
+        ] {
+            let action = &input["action"];
+            assert!(actions.contains(action));
+            let branch = branches
+                .iter()
+                .find(|b| b["properties"]["action"]["const"] == *action)
+                .unwrap();
+            assert_eq!(branch["additionalProperties"], false);
+            let props = branch["properties"].as_object().unwrap();
+            for (key, property) in props {
+                if key != "action" {
+                    assert_eq!(&fields[key], property, "{action}.{key}");
+                }
+            }
+            let required = branch["required"].as_array().unwrap();
+            assert_eq!(required.len(), input.as_object().unwrap().len(), "{action}");
+            for key in required {
+                let name = key.as_str().unwrap();
+                assert!(props.contains_key(name) && input.get(name).is_some());
+            }
+            let extra = if action == "start" {
+                "job"
+            } else {
+                "authorized"
+            };
+            assert!(fields.contains_key(extra) && !props.contains_key(extra));
+            input["op"] = json!("separation");
+            assert!(matches!(
+                serde_json::from_value::<Command>(input.clone()).unwrap(),
+                Command::Separation(_)
+            ));
+            for key in required {
+                let mut missing = input.clone();
+                missing
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(key.as_str().unwrap());
+                assert!(serde_json::from_value::<Command>(missing).is_err());
+            }
+            input[extra] = if extra == "job" {
+                json!("one")
+            } else {
+                json!(true)
+            };
+            assert!(serde_json::from_value::<Command>(input).is_err());
+        }
+    }
+
+    #[test]
     fn every_schema_dispatches() {
         let manifest = describe();
         let tools = manifest["tools"].as_array().unwrap();
@@ -1619,6 +1722,11 @@ mod tests {
                 assert!(property.is_object(), "Missing {name}.{k} schema");
                 // Structured inputs need a valid variant even in a minimal request.
                 match (name, k) {
+                    ("separation", "action") => {
+                        request[k] = json!("status");
+                        request["job"] = json!("one");
+                        continue;
+                    }
                     ("set_key_map", "map") => {
                         request[k] = json!({"keys":[]});
                         continue;
