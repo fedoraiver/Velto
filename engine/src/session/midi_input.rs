@@ -96,6 +96,7 @@ impl Session {
         if self.input_owner == Some(connection) {
             self.disarm();
         }
+        self.retrospective.disconnect(connection);
         self.recordings.disconnect(connection);
         self.automation.forget_windows(connection);
         self.live_input()

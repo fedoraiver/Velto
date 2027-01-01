@@ -187,6 +187,11 @@ impl Preferences {
                 request = card(ui, focus, |ui| self.devices.draw(ui, state, project, zh));
             }
             MIDI_PORTS => {
+                if let Some(status) = &self.retrospective_midi {
+                    request = card(ui, at(&["Retrospective MIDI"]), |ui| {
+                        self.recall_controls.settings(ui, status, zh)
+                    });
+                }
                 card(ui, at(&["MIDI Learn"]), |ui| {
                     self.learn.draw(ui, d, extensions, project, &self.ports, zh)
                 });

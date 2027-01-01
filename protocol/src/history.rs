@@ -58,6 +58,8 @@ pub enum Operation {
     ImportMidiControls,
     ImportMusicXml,
     MidiRecording,
+    RecoverMidi,
+    PrependMidi,
     AudioRecording,
     AddPlugin,
     PlacePlugin,

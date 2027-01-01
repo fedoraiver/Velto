@@ -14,6 +14,7 @@ impl Session {
             self.forget_client_context(owner);
             self.drop_participant(owner);
             self.separation.clear();
+            self.retrospective.disconnect(owner);
             self.desktop_connection = None;
             if self.input_owner == Some(owner) && !self.state.devices.recording_allowed {
                 self.disarm();

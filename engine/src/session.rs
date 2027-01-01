@@ -74,6 +74,8 @@ mod realtime;
 mod recording;
 #[path = "session/resources.rs"]
 mod resources;
+#[path = "session/retrospective.rs"]
+mod retrospective;
 #[path = "score.rs"]
 mod score;
 #[path = "session/source_language.rs"]
@@ -194,6 +196,7 @@ pub struct Session {
     pending_midi: crate::audio::live::Input,
     ports: midi_ports::Ports,
     recordings: recording::Recordings,
+    retrospective: retrospective::Buffer,
     connection: Option<u64>,
     pub(crate) export_socket: std::sync::Weak<()>,
     trusted_plugin_request: bool,
@@ -229,6 +232,9 @@ impl Session {
         let settings = SettingsStore::open(config);
         let watcher = Watcher::start(path.clone());
         let mut session = Self::empty(path, settings, watcher);
+        session
+            .retrospective
+            .configure(session.settings.retrospective_midi());
         session.apply_audio_settings();
         session.external(session.read());
         session
@@ -278,6 +284,7 @@ impl Session {
             pending_midi: Default::default(),
             ports: Default::default(),
             recordings: Default::default(),
+            retrospective: Default::default(),
             connection: None,
             export_socket: Default::default(),
             trusted_plugin_request: false,
@@ -322,8 +329,11 @@ impl Session {
         }
         self.poll_plugin_editor();
         self.poll_exports();
-        self.poll_midi_ports();
         self.settings.poll();
+        self.retrospective
+            .configure(self.settings.retrospective_midi());
+        self.retrospective.expire();
+        self.poll_midi_ports();
         self.poll_editor_bindings();
         self.poll_separation();
         self.apply_audio_settings();
@@ -411,6 +421,7 @@ impl Session {
             .reconcile(&p, &self.plugins.index, &self.discovery, self.doc.revision);
         if self.doc.project.as_ref().is_some_and(|old| old.id != p.id) {
             self.media.clear();
+            self.retrospective.clear();
         }
         self.media.reconcile(&p);
         self.recordings.clear();
@@ -454,10 +465,14 @@ impl Session {
     fn refresh(&mut self) {
         // Export completion may commit a consolidation. Only poll between
         // commands, never inside a save or a revision-checked operation.
+        let playing = self.state.playing;
         self.poll_devices();
         if let (Some(a), Some(p)) = (&mut self.audio, &self.doc.project) {
             let pass = a.refresh(&mut self.state, p);
             self.recordings.observe(&self.state, p.beats(), pass);
+        }
+        if playing && !self.state.playing {
+            self.retrospective.transition(&self.state);
         }
     }
 
@@ -761,6 +776,7 @@ impl Session {
         if desktop && self.desktop_connection != Some(connection) {
             self.separation.clear();
             if let Some(previous) = self.desktop_connection {
+                self.retrospective.disconnect(previous);
                 self.forget_client_context(previous);
                 self.drop_participant(previous);
             }
@@ -775,6 +791,8 @@ impl Session {
             | Command::ListAudioDevices {}
             | Command::ListMidiPorts {}
             | Command::MidiConsole { .. }
+            | Command::RetrospectiveMidi(_)
+            | Command::SetRetrospectiveMidi { .. }
             | Command::ConnectMidiPort { .. }
             | Command::RememberMidiInput { .. }
             | Command::DisconnectMidiPort { .. }
@@ -789,6 +807,19 @@ impl Session {
         let verified_catalog = matches!(command, Command::Describe {})
             && challenge.is_some_and(|nonce| self.desktop_matches(nonce));
         self.drafts.reply_revision = None;
+        let snapshot = matches!(command, Command::Get {} | Command::Sync { .. });
+        self.retrospective.identify(connection, source, desktop);
+        if self.managed.is_none()
+            && (snapshot
+                || matches!(
+                    command,
+                    Command::ConnectMidiPort { .. }
+                        | Command::RetrospectiveMidi(_)
+                        | Command::SetRetrospectiveMidi { .. }
+                ))
+        {
+            self.retrospective.authorize(connection, desktop);
+        }
         let mut result = self.dispatch_scoped(
             connection,
             command,
@@ -796,6 +827,14 @@ impl Session {
             desktop || verified_catalog,
             keyboard,
         );
+        // Publish on this direct reply only, never on Status or a nested get.
+        if snapshot
+            && let Ok(reply) = &mut result
+            && let Some(status) = self.retrospective_status()
+        {
+            reply["retrospective_midi"] = json!(status);
+        }
+        self.retrospective.revoke();
         self.sync_midi_selection();
         self.poll_separation();
         self.release_idle_realtime();
@@ -1225,6 +1264,8 @@ impl Session {
             } => return self.export_score_print(revision, &path, track.as_deref()),
             MidiInput(input) => return self.midi_input(input),
             MidiRecording(request) => return self.midi_recording(request),
+            RetrospectiveMidi(request) => return self.retrospective_midi(request),
+            SetRetrospectiveMidi { settings } => return self.set_retrospective_midi(settings),
             ListMidiPorts {} => {
                 self.refresh_midi_ports();
                 return Ok(json!(self.midi_port_status()));

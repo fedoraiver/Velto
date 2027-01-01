@@ -503,6 +503,15 @@ impl Session {
             UndoChange { .. } => "undo_change",
             Transaction { .. } => "transaction",
             MidiRecording(_) => "midi_recording",
+            RetrospectiveMidi(request)
+                if matches!(
+                    request.action,
+                    crate::model::retrospective::Action::Recover
+                        | crate::model::retrospective::Action::Prepend
+                ) =>
+            {
+                "retrospective_midi"
+            }
             AudioRecording(_) => "audio_recording",
             Apply { .. } => "apply",
             Replace { .. } => "replace",

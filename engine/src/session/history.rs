@@ -88,6 +88,7 @@ impl Session {
         if let Some(focus) = focus {
             self.restore_version_focus(&focus, redo);
         }
+        self.retrospective.history(history.id, redo);
         Ok(json!({"revision": self.doc.revision, "status": self.state, "history": history}))
     }
 
@@ -201,7 +202,10 @@ pub(super) fn batch(
         let mut edit = outer.clone();
         // Recording commits can use a take ID with no destination fields.
         // Recover destinations from the actual decoded project writes.
-        if matches!(edit.operation, MidiRecording | AudioRecording) {
+        if matches!(
+            edit.operation,
+            MidiRecording | AudioRecording | RecoverMidi | PrependMidi
+        ) {
             for item in commands.iter().filter_map(describe) {
                 for address in item.targets {
                     target(&mut edit, &address);
@@ -510,6 +514,11 @@ pub(super) fn describe(command: &Command) -> Option<Edit> {
             ImportMidiControls
         }
         C::MidiRecording(_) => MidiRecording,
+        C::RetrospectiveMidi(request) => match request.action {
+            crate::model::retrospective::Action::Recover => RecoverMidi,
+            crate::model::retrospective::Action::Prepend => PrependMidi,
+            _ => return None,
+        },
         C::AudioRecording(_) => AudioRecording,
         C::ApplyChainPreset(load) => {
             target(&mut e, &format!("track:{}", load.track));

@@ -526,6 +526,16 @@ pub enum Command {
     )]
     MidiRecording(crate::model::live::MidiRecording),
     #[schemars(
+        description = "Read status, clear, recover or prepend private MIDI from an approved performance input on this direct connection. Managed sessions and delegated actions cannot access the buffer. Recover and prepend each commit one undoable edit and return clip_uid."
+    )]
+    RetrospectiveMidi(crate::model::retrospective::Request),
+    #[schemars(
+        description = "Replace local retrospective MIDI settings on the verified direct desktop. Disabling discards all buffered input. Does not edit the project or history."
+    )]
+    SetRetrospectiveMidi {
+        settings: crate::model::retrospective::Settings,
+    },
+    #[schemars(
         description = "Refresh MIDI ports, connection status and input routes. The verified desktop sees all ports. Other clients see only IDs approved with --allow-midi. Does not open ports."
     )]
     ListMidiPorts {},
@@ -2149,6 +2159,10 @@ mod tests {
                     }
                     ("edit_modulation", "modulation") => {
                         request[k] = json!({"nodes":[], "connections":[]});
+                        continue;
+                    }
+                    ("set_retrospective_midi", "settings") => {
+                        request[k] = json!(crate::model::retrospective::Settings::default());
                         continue;
                     }
                     ("set_key_map", "map") => {

@@ -3,6 +3,7 @@ mod cleanup;
 
 use crate::model::devices::AudioSettings;
 use crate::model::midi_ports::RememberedInput;
+use crate::model::retrospective::Settings as RetrospectiveSettings;
 use crate::{
     i18n::Lang,
     model::{BackupSettings, keyboard::presets::Presets},
@@ -27,6 +28,8 @@ struct Settings {
     // Keep hardware preferences out of the client-writable desktop object.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     midi_inputs: Vec<RememberedInput>,
+    #[serde(default)]
+    retrospective_midi: RetrospectiveSettings,
     #[serde(
         default,
         skip_serializing_if = "crate::plugins::folders::Preferences::is_empty"
@@ -90,6 +93,7 @@ fn decode(text: &str) -> Result<Decoded, String> {
     if let Some(audio) = &settings.audio {
         audio.validate()?;
     }
+    settings.retrospective_midi.validate()?;
     settings.backups.unwrap_or_default().validate()?;
     if let Some(recent) = settings.other.get("recent") {
         Vec::<String>::deserialize(recent).map_err(|e| format!("Invalid recent paths: {e}"))?;
@@ -277,6 +281,13 @@ impl SettingsStore {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn load_passive(path: PathBuf) -> Self {
+        let mut settings = Self::passive(path);
+        settings.load(read(&settings.path));
+        settings
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -382,7 +393,23 @@ impl SettingsStore {
         &mut self,
         folders: crate::plugins::folders::Preferences,
     ) -> Result<(), String> {
-        self.save(None, None, None, None, None, Some(folders), None)
+        self.save(None, None, None, None, None, Some(folders), None, None)
+    }
+
+    pub(crate) fn retrospective_midi(&self) -> RetrospectiveSettings {
+        let mut settings = self.current.retrospective_midi;
+        if self.error.is_some() {
+            settings.enabled = false;
+        }
+        settings
+    }
+
+    pub(crate) fn set_retrospective_midi(
+        &mut self,
+        settings: RetrospectiveSettings,
+    ) -> Result<(), String> {
+        settings.validate()?;
+        self.save(None, None, None, None, None, None, None, Some(settings))
     }
 
     pub(crate) fn midi_inputs(&self) -> &[RememberedInput] {
@@ -396,7 +423,7 @@ impl SettingsStore {
             return Err("At most 128 MIDI input preferences can be saved.".into());
         }
         rows.push(input);
-        self.save(None, None, None, None, None, None, Some(rows))
+        self.save(None, None, None, None, None, None, Some(rows), None)
     }
 
     pub fn version(&self) -> Option<&str> {
@@ -462,12 +489,12 @@ impl SettingsStore {
         backups: Option<BackupSettings>,
         paths: Option<[String; 2]>,
     ) -> Result<(), String> {
-        self.save(language, desktop, backups, paths, None, None, None)
+        self.save(language, desktop, backups, paths, None, None, None, None)
     }
 
     pub fn configure_audio(&mut self, settings: AudioSettings) -> Result<(), String> {
         settings.validate()?;
-        self.save(None, None, None, None, Some(settings), None, None)
+        self.save(None, None, None, None, Some(settings), None, None, None)
     }
 
     fn save(
@@ -479,6 +506,7 @@ impl SettingsStore {
         audio: Option<AudioSettings>,
         plugin_folders: Option<crate::plugins::folders::Preferences>,
         midi_inputs: Option<Vec<RememberedInput>>,
+        retrospective_midi: Option<RetrospectiveSettings>,
     ) -> Result<(), String> {
         let disk = read(&self.path)?;
         let Decoded {
@@ -499,6 +527,7 @@ impl SettingsStore {
             ("language", language.is_some()),
             ("plugin_folders", plugin_folders.is_some()),
             ("midi_inputs", midi_inputs.is_some()),
+            ("retrospective_midi", retrospective_midi.is_some()),
             ("audio", audio.is_some()),
             ("backups", backups.is_some()),
             ("recent", paths.is_some()),
@@ -511,6 +540,9 @@ impl SettingsStore {
         }
         if let Some(folders) = plugin_folders {
             settings.plugin_folders = folders;
+        }
+        if let Some(recall) = retrospective_midi {
+            settings.retrospective_midi = recall;
         }
         if let Some(inputs) = midi_inputs {
             settings.midi_inputs = inputs;

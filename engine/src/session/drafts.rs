@@ -347,6 +347,7 @@ impl Session {
         self.drafts.seen = None;
         self.drafts.submission = None;
         self.drafts.retained = None;
+        self.retrospective.clear();
         self.doc = doc;
         self.read_error = None;
         self.plugins.reset(states);

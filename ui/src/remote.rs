@@ -42,6 +42,7 @@ pub enum Event {
     Automation(Value),
     EditorHistory(Value),
     MidiPorts(MidiPorts),
+    RetrospectiveMidi(Option<velto_protocol::retrospective::Status>),
     MidiPortReply(Value),
     MidiRead(Instant, Value),
     ProjectSession(Option<String>, Value),
@@ -347,6 +348,7 @@ fn run_connection(
     let mut retries = if challenged { IDENTIFY_RETRIES } else { 0 };
     let mut last_preferences = None;
     let mut last_ports = None;
+    let mut last_recall = None;
     let (mut cursor, mut generation) = (None::<u64>, None::<u64>);
     let mut buffered = None;
     let mut editor_watch: Option<Watch> = None;
@@ -443,6 +445,13 @@ fn run_connection(
         }
         // Publish a changed settings version before a MIDI save releases the
         // desktop writer, even if the UI drains events midway through sync.
+        let recall = serde_json::from_value(result["retrospective_midi"].take()).ok();
+        if last_recall != recall {
+            last_recall = recall;
+            if events.send(Event::RetrospectiveMidi(recall)).is_err() {
+                return Ok(());
+            }
+        }
         let ports: MidiPorts =
             serde_json::from_value(result["midi_ports"].take()).unwrap_or_default();
         if last_ports.as_ref() != Some(&ports) {
