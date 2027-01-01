@@ -310,8 +310,10 @@ fn retrospective_authorized_fifo_only_no_learn_replay_or_injected_input() {
     ok(&mut s, 1, off());
     assert_eq!(status(&mut s)["can_clear"], false);
     note(&fake, IN, 8_000_000, 60);
-    note(&fake, OTHER, 1, 73);
     s.poll_midi_ports();
+    // A newer onset can already be queued at recovery. Its device timestamp
+    // is smaller, but AU06 orders these streams by callback arrival.
+    note(&fake, OTHER, 1, 73);
     let request = write(&s, None);
     let nested = json!({"op":"transaction","revision":s.doc.revision,"edits":[request.clone()]});
     assert_eq!(send(&mut s, 1, nested)["ok"], false);
