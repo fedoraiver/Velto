@@ -135,7 +135,7 @@ fn classify(command: &str, index: usize, text: &str, previous: &str) -> Kind {
                 "name" | "comment" | "color" | "keyswitch"
             )
             | (
-                "media_clip",
+                "media_clip" | "frozen_media_clip",
                 6..,
                 "uid"
                     | "gain_db"
@@ -144,6 +144,7 @@ fn classify(command: &str, index: usize, text: &str, previous: &str) -> Kind {
                     | "fade_in_shape"
                     | "fade_out_shape"
                     | "reverse"
+                    | "muted"
                     | "pitch_semitones"
                     | "stretch_ratio"
                     | "envelope"

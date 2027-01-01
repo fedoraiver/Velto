@@ -48,6 +48,27 @@ pub(super) fn parameters(p: &Project) -> impl Iterator<Item = Value> + '_ {
         .chain(crate::model::vca::parameters(p))
 }
 
+fn track_row(project: &Project, t: &crate::model::Track) -> Value {
+    let versions: Vec<_> = t
+        .versions
+        .iter()
+        .map(|v| {
+            json!({
+                "id":v.id,"name":v.name,"active":v.active,
+                "clips":if v.active { t.clips.len() } else { v.clips.len() }
+            })
+        })
+        .collect();
+    json!({
+        "id":t.id,"name":t.name,"versions":versions,
+        "track_group":project.track_group(&t.id).map(|g| &g.id),
+        "sound":t.sound,"color":t.color,"gain_db":t.gain_db,"pan":t.pan,
+        "solo":t.solo,"mute":t.mute,"output":t.output,"sends":t.sends,"inserts":t.inserts,
+        "key_maps":t.key_maps,"midi_channel":t.midi_channel,"midi_chain":t.midi_chain,
+        "clips":t.clips.len(),"frozen":!t.frozen_clips.is_empty()
+    })
+}
+
 fn graph(p: &Project) -> Value {
     let Ok(plan) = p.routing() else {
         return Value::Null;
@@ -482,19 +503,7 @@ impl Session {
                         continue;
                     }
                     if entity == "tracks" {
-                        let versions: Vec<_> = t
-                            .versions
-                            .iter()
-                            .map(|v| {
-                                json!({
-                                    "id":v.id,"name":v.name,"active":v.active,
-                                    "clips":if v.active { t.clips.len() } else { v.clips.len() }
-                                })
-                            })
-                            .collect();
-                        emit(
-                            json!({"id":t.id,"name":t.name,"versions":versions,"track_group":project.track_group(&t.id).map(|g| &g.id),"sound":t.sound,"color":t.color,"gain_db":t.gain_db,"pan":t.pan,"solo":t.solo,"mute":t.mute,"output":t.output,"sends":t.sends,"inserts":t.inserts,"key_maps":t.key_maps,"midi_chain":t.midi_chain,"clips":t.clips.len(),"frozen":!t.frozen_clips.is_empty()}),
-                        )?;
+                        emit(track_row(project, t))?;
                         continue;
                     }
                     let retained = (entity == "patterns")
@@ -580,6 +589,36 @@ pub(super) fn condition(ctx: &Value, when: &str) -> Outcome<()> {
         ));
     }
     Ok(())
+}
+
+#[test]
+fn track_queries_and_events_follow_midi_channel_only_edits() {
+    let parse = |channel: &str| {
+        crate::format::parse(&format!(
+            "velto 1 id song\ntitle \"Channels\"\ntempo 120\nmeter 4/4\nbars 1\n\
+             track keys \"Keys\"\n{channel}\nclip part 1:1 riff\nend\n\
+             pattern riff 1\nnote 1:1 C4 1\nend\nfinish"
+        ))
+        .unwrap()
+    };
+    let mut runtime = Runtime::default();
+    let mut before = parse("");
+    for (channel, expected) in [
+        ("midi_channel 2", json!(2)),
+        ("midi_channel 10", json!(10)),
+        ("", Value::Null),
+    ] {
+        let after = parse(channel);
+        let mut row = track_row(&after, &after.tracks[0]);
+        select(&mut row, &["midi_channel".into()]).unwrap();
+        assert_eq!(row, json!({"midi_channel":expected}));
+        runtime.compare_project(Some(&before), &after);
+        assert_eq!(
+            runtime.delta,
+            [("track", json!({"ids":["keys"],"count":1,"more":false}))]
+        );
+        before = after;
+    }
 }
 
 #[test]

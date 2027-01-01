@@ -297,16 +297,12 @@ pub fn track(project: &Project, source: &str, edit: TrackEdit) -> Result<Edit, S
         }
         let line = track.line;
         let end = text.end(line);
-        // Preserve comments, including a trailing comment after a quoted name with slashes.
         let mut comments = String::new();
-        for (i, row) in text.lines[line..=end].iter().enumerate() {
-            let tail = if i == 0 {
-                &row[row.find('"').unwrap() + quoted(&track.name).len()..]
-            } else {
-                row
-            };
-            if let Some(start) = tail.find("//") {
-                comments.push_str(&tail[start..]);
+        for row in &text.lines[line..=end] {
+            let body = row.trim_start();
+            let tail = body[code(body).len()..].trim_start();
+            if tail.starts_with("//") {
+                comments.push_str(tail);
             }
         }
         text.patches.push((line..end + 1, comments));
@@ -484,6 +480,25 @@ pub fn property(source: &mut String, track_line: Option<usize>, key: &str, value
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deleting_track_retains_only_unquoted_comments() {
+        let header = "velto 1 id song\ntitle \"Song\"\ntempo 120\nmeter 4/4\nbars 1\n";
+        let block = r#"track a "A//B"// header
+  track_version main active "Take \"A//B\""// version
+  key 60 name "C//D" comment "dry//wet"
+  // keep
+end// end
+"#;
+        let rest = "track b \"B//C\"\nend\nfinish";
+        let source = format!("{header}{block}{rest}").replace('\n', "\r\n");
+        let project = crate::format::parse(&source).unwrap();
+        let request = serde_json::json!({"revision":1,"action":"delete","track":"a"});
+        let result = track(&project, &source, serde_json::from_value(request).unwrap()).unwrap();
+        let expected = format!("{header}// header\n// version\n// keep\n// end\n{rest}");
+        assert_eq!(result.source, expected.replace('\n', "\r\n"));
+        crate::format::parse(&result.source).unwrap();
+    }
+
     #[test]
     fn adjacent_comments_preserved_at_values_and_block_boundaries() {
         let mut text = "tempo 110//test\ntrack a \"A\"\nend//A\ntrack b \"B\"\n  mute false\nend\n"

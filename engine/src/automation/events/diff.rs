@@ -99,6 +99,7 @@ fn same_track((i, a): (usize, &Track), (j, b): (usize, &Track)) -> bool {
         && a.sends == b.sends
         && a.inserts == b.inserts
         && a.key_maps == b.key_maps
+        && a.midi_channel == b.midi_channel
         && a.midi_chain == b.midi_chain
 }
 

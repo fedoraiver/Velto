@@ -144,3 +144,26 @@ fn modulation_and_vca_source_commands_resolve_forward_members() {
         );
     }
 }
+
+#[test]
+fn frozen_media_assistance_keeps_the_source_but_disallows_a_version_suffix() {
+    let source = "media take \"a.wav\" 4\ntrack t \"Keys\"\nfrozen_media_clip a 1:1 take 0 2 uid saved muted true\nend";
+    let media = source.rfind("take").unwrap();
+    let hint = hover(source, media).unwrap();
+    assert_eq!(hint.declaration_line, Some(1));
+    assert!(hint.signature.starts_with("frozen_media_clip "));
+    assert!(!hint.signature.contains("version"));
+    let partial = &source[..media + 2];
+    assert!(
+        complete(partial, partial.len())
+            .iter()
+            .any(|c| c.text == "take")
+    );
+    let keys: Vec<_> = tokens(source)
+        .filter(|t| t.kind == Kind::Keyword)
+        .map(|t| &source[t.start..t.end])
+        .collect();
+    assert!(keys.contains(&"frozen_media_clip"));
+    assert!(keys.contains(&"uid"));
+    assert!(keys.contains(&"muted"));
+}

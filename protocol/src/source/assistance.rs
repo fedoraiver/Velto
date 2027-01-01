@@ -50,6 +50,7 @@ const TRACK: &[&str] = &[
     "track_version id active|inactive \"name\" [selected clip_id]",
     "clip id bar:beat pattern_id [repeat count] [transpose semitones] [uid value] [version id]",
     "frozen_clip id bar:beat pattern_id [options]",
+    "frozen_media_clip id bar:beat media_id offset_seconds duration_seconds [options]",
     "media_clip id bar:beat media_id offset_seconds duration_seconds [options] [version id]",
     "end",
 ];
@@ -96,7 +97,7 @@ fn reference(command: &str, field: usize) -> Option<&'static str> {
         ("member", 1) | ("mix_track", 2) => Some("track"),
         ("mix_track", 3) => Some("mix_uid"),
         ("clip" | "frozen_clip", 3) => Some("pattern"),
-        ("media_clip", 3) => Some("media"),
+        ("media_clip" | "frozen_media_clip", 3) => Some("media"),
         ("track_group", 4..) => Some("track"),
         ("output", 1) | ("send" | "instrument_part", 3) | ("plugin_device", 2) => Some("track"),
         ("instrument_part", 2) | ("instrument_key" | "plugin_state", 1) => Some("plugin_device"),
