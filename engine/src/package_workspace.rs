@@ -240,11 +240,16 @@ impl Workspace {
 
     /// A standalone workspace may have unsaved edits directly in its tree.
     /// Check the collected inventory against those files, not the old index.
-    pub(crate) fn preview_save(&self) -> Result<(Vec<u8>, Vec<u8>), String> {
+    pub(crate) fn preview_save(&self, source: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
         self.check_writer()?;
         let (bytes, written) =
             package::preview(&self.root, &self.mode, None, &|name| self.root.join(name))
                 .map_err(|e| e.to_string())?;
+        // read_text strips one leading BOM and checks the raw bytes against
+        // the digest streamed into this preview. Never stage a later edit in Git.
+        if draft::read_text(&self.root, &written)? != source {
+            return Err("The working project changed before the save preview.".into());
+        }
         self.verify_freezes(&written, None)?;
         self.check(&self.physical_inventory(&written)?)
             .map_err(|e| e.to_string())?;

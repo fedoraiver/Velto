@@ -261,7 +261,7 @@ impl Workspace {
         self.check_writer()?;
         let (index, physical) = self.identity_inputs(before, after, project_id)?;
         if self.origin.persisted {
-            return self.preview_save();
+            return self.preview_save(before);
         }
         let mut candidate = self.fork_indexed(false, &index, &physical)?;
         let target = candidate.restore_indexed(after, &Entries::new())?;

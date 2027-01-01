@@ -77,7 +77,7 @@ fn manifest(key: &Path) -> bool {
     key.starts_with(".velto-resources") && key.extension().is_some_and(|ext| ext == "json")
 }
 
-fn read_text(root: &Path, index: &Index) -> Result<String, String> {
+pub(super) fn read_text(root: &Path, index: &Index) -> Result<String, String> {
     let key = Path::new(PROJECT);
     let data = read_member(root, key, &index[key])?;
     let bytes = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data);

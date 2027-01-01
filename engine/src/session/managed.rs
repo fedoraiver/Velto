@@ -10,6 +10,9 @@ use std::{
 };
 
 #[cfg(test)]
+#[path = "managed/direct_save_tests.rs"]
+mod direct_save_tests;
+#[cfg(test)]
 #[path = "managed/last_client_tests.rs"]
 mod last_client_tests;
 #[cfg(target_os = "macos")]
@@ -299,15 +302,20 @@ impl Session {
             .workspace
             .as_ref()
             .ok_or_else(|| invalid("Open a package first."))?;
+        #[cfg(test)]
+        direct_save_tests::after_source_check();
         // Re-encoding a clean standalone project would strip an optional
         // protected history member and manufacture a content-free commit.
         let commit = if !self.project_id_persisted() {
             self.save_first_identity(message)?
         } else if !workspace.dirty() {
             workspace.verify_original().map_err(|e| ("conflict", e))?;
+            self.verify_source()?;
             Value::Null
         } else {
-            let (before, after) = workspace.preview_save().map_err(|e| ("conflict", e))?;
+            let (before, after) = workspace
+                .preview_save(&self.doc.source)
+                .map_err(|e| ("conflict", e))?;
             let pending = self.prepare_version(&before, &after, None, message)?;
             self.workspace
                 .as_mut()

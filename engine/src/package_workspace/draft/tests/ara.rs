@@ -121,7 +121,7 @@ fn ara_archive_direct_save_verifies_live_bytes_even_before_the_first_pool_entry(
     let digest = ara_archive::store(shared.project(), FIRST).unwrap();
     let source = bound(&text(&shared), &digest);
     fs::write(shared.project(), &source).unwrap();
-    let (_, preview) = shared.preview_save().unwrap();
+    let (_, preview) = shared.preview_save(&source).unwrap();
     let path = shared.root.join(format!(".velto-resources/{digest}.blob"));
     fs::write(&path, vec![0x55; FIRST.len()]).unwrap();
     assert!(shared.save_previewed(&preview).is_err());
