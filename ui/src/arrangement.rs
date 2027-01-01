@@ -15,6 +15,7 @@ mod split;
 pub(crate) mod tests;
 mod timeline;
 mod track_groups;
+mod track_versions;
 mod transients;
 mod waveforms;
 
@@ -103,6 +104,7 @@ pub struct Canvas {
     piano_focus: bool,
     opened: Option<(String, String)>,
     selection: piano::Selection,
+    version_notes: track_versions::NoteMemory,
     note_surface: Option<piano::NoteSurface>,
     piano_hover_blocked: bool,
     // An empty roll after a hover is never permission to edit the whole clip.
@@ -479,6 +481,7 @@ impl Canvas {
         {
             self.marquee = None;
         }
+        self.sync_version_notes(doc, status);
         self.selection.refresh(doc, status);
         if let Some(pos) = t.hover {
             self.piano_hover_focus = false;
@@ -502,7 +505,10 @@ impl Canvas {
             result = Some(command);
         }
         if let Some(command) = headers::show(ui, &mut t, &order, displayed, theme, zh) {
-            self.clear_note_selection();
+            // The request may fail. Save or restore notes only on a confirmed version change.
+            if command["op"] != "edit_track_version" {
+                self.clear_note_selection();
+            }
             result = Some(command);
         }
         if let Some(pos) = t.hover {
@@ -601,7 +607,9 @@ impl Canvas {
             } else {
                 let empty_header =
                     pos.x < t.body.left() && pos.y >= t.body.top() && matches!(target, Hit::None);
-                if self.marquee.is_none() && !empty_header {
+                let version_menu = matches!(target, Hit::Header(track) | Hit::Toggle(track)
+                        if status.track.as_ref() == Some(&track.id));
+                if self.marquee.is_none() && !empty_header && !version_menu {
                     self.clear_note_selection();
                 }
                 click_action(&t, target, pos, self.gestures.right_erase)
@@ -676,6 +684,9 @@ impl Canvas {
                             }
                         }
                         Hit::Header(track) | Hit::Toggle(track) => {
+                            if let Some(request) = track_versions::menu(ui, doc, track, zh) {
+                                result = Some(request);
+                            }
                             let group = ui.push_id(("track-group", doc.revision, &track.id), |ui| {
                                 track_groups::menu(
                                     ui, group_editor, doc, project, track, self.marquee.as_ref(), zh,
@@ -689,6 +700,9 @@ impl Canvas {
                             }
                             if project.tracks.len() > 1 && menu_item(ui,zh,"Delete track", "") {
                                 result = Some(json!({"op":"edit_track","revision":doc.revision,"action":"delete","track":track.id}));
+                            }
+                            if self.marquee.is_none() && result.as_ref().is_some_and(|cmd| cmd["op"] != "edit_track_version") {
+                                self.clear_note_selection();
                             }
                         }
                         Hit::None => {

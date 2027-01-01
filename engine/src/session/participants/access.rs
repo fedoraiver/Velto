@@ -164,6 +164,10 @@ impl Grant {
                     }
                     _ => {}
                 },
+                Command::EditTrackVersion(_) => {
+                    placements_changed = true;
+                    curves_changed = true;
+                }
                 Command::EditClip(_) => placements_changed = true,
                 // A local clip name may identify a different shared source after a move.
                 Command::EditNote(e)
@@ -247,6 +251,7 @@ impl Grant {
                     _ => Err(denied()),
                 }
             }
+            EditTrackVersion(e) => require(self.covers(&e.track)),
             EditClip(e) => require(
                 self.covers(&e.track) && e.target_track.as_deref().is_none_or(|id| self.covers(id)),
             ),

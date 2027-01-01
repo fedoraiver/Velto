@@ -1,6 +1,8 @@
 //! In-memory authorization checks. The track group dispatch tests use a temporary document.
 #[path = "track_groups.rs"]
 mod track_groups;
+#[path = "track_versions.rs"]
+mod track_versions;
 use super::*;
 
 #[path = "drafts/tests.rs"]

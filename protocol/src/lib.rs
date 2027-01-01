@@ -28,6 +28,7 @@ pub mod settings;
 pub mod time_map;
 pub mod time_snap;
 pub mod track_groups;
+pub mod track_versions;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -433,6 +434,9 @@ pub struct Track {
     /// Inactive pattern placements. Only `clips` feeds playback and export.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frozen_clips: Vec<Clip>,
+    /// Active placements stay in clips. Other versions retain their own placements.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub versions: Vec<track_versions::TrackVersion>,
     pub clips: Vec<Clip>,
     pub line: usize,
 }
@@ -440,7 +444,10 @@ pub struct Track {
 impl Track {
     /// Resource references and identity allocation include inactive placements.
     pub fn all_clips(&self) -> impl Iterator<Item = &Clip> {
-        self.clips.iter().chain(&self.frozen_clips)
+        self.clips
+            .iter()
+            .chain(&self.frozen_clips)
+            .chain(self.inactive_clips())
     }
 }
 

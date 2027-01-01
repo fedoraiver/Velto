@@ -187,6 +187,15 @@ impl<'a> Targets<'a> {
                         }
                     }
                 }
+                "edit_track_version" if last => {
+                    self.selected.insert(AllocateClip(track));
+                    for clip in owner.all_clips() {
+                        self.selected.insert(Clip(&clip.uid));
+                        if clip.media.is_none() {
+                            self.selected.insert(WholePattern(&clip.pattern));
+                        }
+                    }
+                }
                 "edit_track"
                     if action == Some("update")
                         && edit["position"].is_null()
@@ -396,7 +405,7 @@ impl Evidence {
                     PATTERN
                 }
                 "clip" | "media_clip" | "frozen_clip" => continue,
-                "sound" | "color" | "key" | "midi_channel" => {
+                "track_version" | "sound" | "color" | "key" | "midi_channel" => {
                     if !selected.contains(&Track(track)) {
                         continue;
                     }

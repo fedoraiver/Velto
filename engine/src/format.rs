@@ -9,6 +9,7 @@ pub(crate) use incremental::ParseCache;
 pub(crate) use media::MediaBounds;
 mod time_map;
 mod track_groups;
+mod track_versions;
 use crate::model::media::Region;
 use crate::model::parameters::{Curve, Parameter, Point};
 use crate::model::plugins::{PluginDevice, PluginFormat};
@@ -378,6 +379,7 @@ fn pattern(r: &mut Reader, beats: u32, count: &mut usize) -> Parsed<Pattern> {
 
 struct Placement {
     frozen: bool,
+    version: Option<String>,
     id: String,
     uid: String,
     pattern: String,
@@ -414,6 +416,7 @@ fn track(
         automation: Vec::new(),
         clips: Vec::new(),
         frozen_clips: Vec::new(),
+        versions: Vec::new(),
     };
     let mut seen = HashSet::new();
     let mut ids = HashSet::new();
@@ -428,7 +431,14 @@ fn track(
         };
         if !matches!(
             key,
-            "clip" | "frozen_clip" | "media_clip" | "point" | "send" | "insert" | "key"
+            "clip"
+                | "frozen_clip"
+                | "media_clip"
+                | "track_version"
+                | "point"
+                | "send"
+                | "insert"
+                | "key"
         ) && !seen.insert(key)
         {
             return Err(format!("Duplicate track property '{key}'."));
@@ -540,6 +550,7 @@ fn track(
                 }
             }
             "color" => track.color = r.rgb("track")?,
+            "track_version" => track_versions::read(r, &mut track)?,
             "clip" | "frozen_clip" | "media_clip" => {
                 *count += 1;
                 if *count > 20_000 {
@@ -570,6 +581,7 @@ fn track(
                 } else {
                     String::new()
                 };
+                let mut version = None;
                 let (mut repeat, mut transpose, mut uid) = (None, None, None);
                 while r.more() {
                     match r.word("clip option")? {
@@ -578,6 +590,9 @@ fn track(
                         }
                         "transpose" if media.is_none() && transpose.is_none() => {
                             transpose = Some(r.number("Transposition in semitones", -127, 127)?)
+                        }
+                        "version" if version.is_none() && key != "frozen_clip" => {
+                            version = Some(r.id()?)
                         }
                         "uid" if uid.is_none() => {
                             let value = r.word("clip UID")?;
@@ -605,6 +620,7 @@ fn track(
                 }
                 placements.push(Placement {
                     frozen: key == "frozen_clip",
+                    version,
                     uid: uid.unwrap_or_else(|| format!("{}:{id}", track.id)),
                     id,
                     pattern,
@@ -854,8 +870,12 @@ fn read(
                 point.id
             ));
         }
+        let mut owners = HashMap::new();
         for p in placements {
             r.at = p.line;
+            if let Some(version) = p.version {
+                owners.insert(p.line, version);
+            }
             if !placements_seen.insert(p.uid.clone()) {
                 return Err(format!("Duplicate clip UID '{}'.", p.uid));
             }
@@ -957,6 +977,7 @@ fn read(
                 notes,
             });
         }
+        track_versions::partition(r, &mut track, owners)?;
         if !track.frozen_clips.is_empty()
             && (track.clips.len() != 1 || track.clips[0].media.is_none())
         {

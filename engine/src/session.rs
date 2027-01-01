@@ -80,6 +80,8 @@ mod source_language;
 mod templates;
 #[path = "session/time_map.rs"]
 mod time_map;
+#[path = "session/track_versions.rs"]
+mod track_versions;
 #[path = "transaction.rs"]
 mod transaction;
 #[path = "audio/transport.rs"]
@@ -580,6 +582,7 @@ impl Session {
                             .clone()
                             .unwrap_or_else(|| history::operation_name(&edit)),
                         source: previous,
+                        version_focus: None,
                         id: next.revision,
                         edit,
                     });
@@ -987,6 +990,7 @@ impl Session {
                 return self.automation.unsubscribe(subscription, client == "mcp");
             }
             EditTrack(e) => self.arrange(e.revision, |p, s| edit::track(p, s, e))?,
+            EditTrackVersion(e) => self.edit_track_version(e)?,
             EditMixSnapshot(e) => self.edit_mix_snapshot(e)?,
             EditMedia(e) => self.edit_media_with_import(e)?,
             ReadMediaPeaks(query) => return self.read_media_peaks(query),

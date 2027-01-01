@@ -129,7 +129,9 @@ impl<'a> Rows<'a> {
                 "mix_uid" | "mute" | "solo" | "midi_channel" | "sound" | "color" | "output" => {
                     format!("track:{}:{kind}", track?)
                 }
-                "send" | "insert" | "key" => format!("track:{}:{kind}:{}", track?, words.next()?),
+                "track_version" | "send" | "insert" | "key" => {
+                    format!("track:{}:{kind}:{}", track?, words.next()?)
+                }
                 "point" => format!("track:{}:point:{}:{}", track?, words.next()?, words.next()?),
                 "velto" | "title" | "tempo" | "meter" | "bars" | "finish" => {
                     format!("project:{kind}")

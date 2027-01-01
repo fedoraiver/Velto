@@ -64,6 +64,7 @@ fn decode(revision: u64, edits: Vec<Value>) -> Outcome<VecDeque<Command>> {
                         | "edit_media"
                         | "edit_track"
                         | "edit_mix_snapshot"
+                        | "edit_track_version"
                         | "edit_network"
                         | "edit_routing"
                         | "edit_plugin_device"
@@ -170,7 +171,8 @@ impl Session {
         let count = queue.len();
         let mut source = self.doc.source.clone();
         let mut staged = None;
-        let mut selected = None;
+        let mut selected: Option<(String, Option<String>)> = None;
+        let mut version_focus = None;
         let (mut stages, mut bytes, mut expanded) = (0, 0, 0);
         while let Some(command) = queue.pop_front() {
             let project = staged.as_ref().unwrap_or(self.project()?);
@@ -190,6 +192,28 @@ impl Session {
             }
             let result = match command {
                 Command::EditTrack(e) => edit::track(project, &source, e).map_err(invalid)?,
+                Command::EditTrackVersion(e) => {
+                    let pending = self.prepare_version_focus(&e)?;
+                    let clip = match &selected {
+                        Some((track, clip)) if track == &e.track => clip.as_deref(),
+                        None if self.state.track.as_ref() == Some(&e.track) => {
+                            self.state.clip.as_deref()
+                        }
+                        _ => None,
+                    };
+                    let edit = edit::track_versions::edit(
+                        project,
+                        &source,
+                        e,
+                        clip,
+                        self.managed.is_none(),
+                    )
+                    .map_err(invalid)?;
+                    if edit.select.is_some() {
+                        version_focus = Some(pending);
+                    }
+                    edit
+                }
                 Command::EditMixSnapshot(e) => {
                     edit::mix_snapshots::apply(project, &source, &e).map_err(invalid)?
                 }
@@ -355,6 +379,9 @@ impl Session {
         if let Some((track, clip)) = selected {
             self.state.track = Some(track);
             self.state.clip = clip;
+        }
+        if let Some(focus) = version_focus {
+            self.commit_version_focus(revision, focus);
         }
         let mut reply = json!({"revision":self.doc.revision,"preview":false,"changed":changed,"count":count,"status":self.state});
         if let Some(version) = version {

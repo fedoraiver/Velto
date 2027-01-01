@@ -16,12 +16,15 @@ mod routing;
 mod toolbar;
 #[path = "track_groups/header_tests.rs"]
 mod track_group_headers;
+#[path = "track_versions/header_tests.rs"]
+mod track_version_headers;
 
 pub(crate) fn document() -> (Document, Status) {
     let track = Track {
         mix_uid: None,
         key_maps: Default::default(),
         frozen_clips: vec![],
+        versions: vec![],
         id: "keys".into(),
         midi_channel: None,
         name: "Keys".into(),

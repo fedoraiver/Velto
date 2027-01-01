@@ -135,6 +135,7 @@ impl Canvas {
     ) -> bool {
         self.piano_hover_blocked = !active;
         self.clear_piano_hover();
+        self.sync_version_notes(doc, status);
         self.selection.refresh(doc, status);
         if !active || self.marquee.is_some() {
             self.piano_hover_focus = false;

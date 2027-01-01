@@ -94,6 +94,7 @@ fn same_track((i, a): (usize, &Track), (j, b): (usize, &Track)) -> bool {
         && a.mute == b.mute
         && a.solo == b.solo
         && a.frozen_clips.is_empty() == b.frozen_clips.is_empty()
+        && a.same_versions(b)
         && a.output == b.output
         && a.sends == b.sends
         && a.inserts == b.inserts

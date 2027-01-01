@@ -170,6 +170,13 @@ impl Effects {
                 self.blocked =
                     Some("Project identity and document boundaries require global undo.");
             }
+            "track_version" => {
+                // A new active placement can be inserted without touching any
+                // declaration. Replaying just the switch could reparent it.
+                self.blocked = Some(
+                    "Use global undo to restore track versions and their placements together.",
+                );
+            }
             "frozen_clip" => {
                 self.blocked =
                     Some("Use global undo to restore frozen placements and their media together.");

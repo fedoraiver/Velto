@@ -437,6 +437,7 @@ impl Session {
         use Command::*;
         let op = match &cmd {
             EditTrack(_) => "edit_track",
+            EditTrackVersion(_) => "edit_track_version",
             EditMixSnapshot(_) => "edit_mix_snapshot",
             EditParameterMacro { .. } => "edit_parameter_macro",
             EditNetwork { .. } => "edit_network",

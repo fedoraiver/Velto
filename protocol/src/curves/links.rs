@@ -25,7 +25,7 @@ impl Curves {
         }
         let mut index = HashMap::new();
         for t in tracks {
-            for c in &t.clips {
+            for c in t.all_clips() {
                 for n in &c.notes {
                     index.insert(
                         (t.id.as_str(), n.id.as_str()),

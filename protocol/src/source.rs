@@ -121,6 +121,10 @@ fn classify(command: &str, index: usize, text: &str, previous: &str) -> Kind {
             | ("pattern", 2, "beats")
             | ("note" | "step", 3.., "id")
             | ("clip" | "frozen_clip", 4.., "repeat" | "transpose" | "uid")
+            | ("clip", 4.., "version")
+            | ("media_clip", 6.., "version")
+            | ("track_version", 2, "active" | "inactive")
+            | ("track_version", 4, "selected")
             | ("media", 3, "frames")
             | ("meter" | "meter_point", 2.., "groups" | "accents")
             | (

@@ -25,18 +25,18 @@ impl Session {
         let (Some(workspace), Some(project)) = (&self.workspace, &self.doc.project) else {
             return;
         };
-        let active: std::collections::HashSet<_> = project
+        let referenced: std::collections::HashSet<_> = project
             .tracks
             .iter()
-            .flat_map(|track| &track.clips)
+            .flat_map(|track| track.all_clips())
             .filter_map(|clip| clip.media.as_ref().map(|r| &r.source))
             .collect();
-        // Keep only the active IDs. Each installation changes the remaining
+        // Include retained versions for later switches. Each installation changes the remaining
         // playback budget, so admit one verified member at a time in source order.
         let mut first_error = None;
         for source in &project.media {
             let path = &source.path;
-            if !active.contains(&source.id) || !workspace.contains_freeze(path) {
+            if !referenced.contains(&source.id) || !workspace.contains_freeze(path) {
                 continue;
             }
             let stem = path
