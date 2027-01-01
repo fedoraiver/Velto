@@ -128,7 +128,10 @@ impl Input {
 
     fn state(&self, route: &Held) -> ChannelState {
         let mut state = ChannelState::default();
-        let chain = self.chains.track(route.input.target.as_deref().unwrap());
+        let Some(track) = route.input.target.as_deref() else {
+            return state;
+        };
+        let chain = self.chains.track(track);
         for h in self.held.iter().filter(|h| h.same_route(route)) {
             let m = &h.input;
             state.slots |= h.slots;
@@ -240,6 +243,9 @@ impl Input {
                 self.adjust(self.held.last().unwrap(), &mut batch);
                 continue;
             }
+            let (Some(velocity), Some(channel)) = (input.velocity, input.channel) else {
+                return Err("Expected MIDI note velocity and channel.");
+            };
             let state = self.state(&entry);
             let chain = self.chains.track(track);
             for &pitch in input.pitches() {
@@ -252,7 +258,7 @@ impl Input {
                 }
                 used |= 1 << slot;
                 entry.slots |= 1 << slot;
-                let (pitch, velocity) = midi_chain::note(chain, pitch, input.velocity.unwrap());
+                let (pitch, velocity) = midi_chain::note(chain, pitch, velocity);
                 let note = Note::new(0, u64::MAX, pitch, velocity, state.sound(*sound), self.rate);
                 batch.push(Event::Start(
                     slot,
@@ -263,7 +269,7 @@ impl Input {
                         age: 0,
                         fresh: true,
                         pitch_age: 0.,
-                        channel: input.channel.unwrap(),
+                        channel,
                         controls: state.controls,
                     },
                 ));

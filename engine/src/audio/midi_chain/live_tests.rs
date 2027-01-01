@@ -249,3 +249,16 @@ fn midi_chain_first_plan_keeps_the_pedal_in_both_attach_orders() {
         assert_eq!(input.len(), 0);
     }
 }
+
+#[test]
+fn midi_chain_incomplete_note_cannot_reserve_a_queue_slot() {
+    let (_, mut input, mut voices) = fixture();
+    let mut message = key("missing");
+    message.velocity = None;
+    assert!(input.press(1, &message, &targets()).is_err());
+    message.velocity = Some(64);
+    message.channel = None;
+    assert!(input.press(1, &message, &targets()).is_err());
+    assert!(!input.has_notes());
+    assert!(voices.events.try_pop().is_none());
+}
