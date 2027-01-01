@@ -1,10 +1,8 @@
 //! The source grant exists only in Start. Opaque document bytes never use
 //! the JSON frame, a component/controller reference or an editor gesture.
 use super::{Binding, Call, CaptureResult, Gesture, Response, SaveMode};
-#[cfg(windows)]
 use super::{Checkpoint, Device, Duration, LOAD, Store, Worker};
 use crate::plugins::host::{ara::ARCHIVE_LIMIT, worker::Rack};
-#[cfg(windows)]
 use crate::{
     audio::media::ara as media,
     plugins::host::ara::{Clip, Opened},
@@ -12,7 +10,6 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{self, Read};
-#[cfg(windows)]
 use std::{
     io::Write,
     sync::{
@@ -23,17 +20,14 @@ use std::{
 
 // Allow for serialization and two 64 MiB hashes without extending the
 // heartbeat deadline or allowing an unbounded document call.
-#[cfg(windows)]
 const SAVE: Duration = Duration::from_secs(15);
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Mode {
     Rack,
-    #[cfg(windows)]
     Ara(Box<Grant>),
 }
 
-#[cfg(windows)]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Grant {
@@ -57,8 +51,16 @@ fn read_bytes(input: &mut impl Read, size: u32) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-#[cfg(windows)]
 impl Mode {
+    #[cfg(target_os = "macos")]
+    pub(super) fn check_startup(&self, inherited: bool) -> Result<(), &'static str> {
+        match (self, inherited) {
+            (Self::Rack, false) => Ok(()),
+            (Self::Ara(_), true) => crate::plugins::host::ara::availability(),
+            _ => Err("Unexpected or missing ARA source grant."),
+        }
+    }
+
     pub(super) fn write_archive(&self, output: &mut impl Write) -> io::Result<()> {
         if let Self::Ara(grant) = self
             && let Some(bytes) = &grant.archive
@@ -102,7 +104,7 @@ impl Mode {
         } = *grant;
         clip.validate(device, generation, rate, archive.as_deref())?;
         // No third-party code has run in the child. Verify the one-use
-        // read-only handle against the media identity before loading a DLL.
+        // read-only grant against the media identity before loading a module.
         let reader = Arc::new(media::Reader::open(transfer, &clip.info)?);
         Ok(Some(Opened {
             clip,
@@ -137,7 +139,10 @@ impl Reply {
 
 pub(super) fn check_call(is_ara: bool, offline: bool, call: &Call) -> io::Result<()> {
     let invalid = match call {
-        Call::Archive { .. } => !is_ara || offline,
+        // An offline document can only be polled or stopped. In particular
+        // it cannot receive desktop bindings, editor or checkpoint requests.
+        _ if is_ara && offline => !matches!(call, Call::Idle(None) | Call::Stop),
+        Call::Archive { .. } => !is_ara,
         Call::PrepareRelease { .. }
         | Call::Mapped(_)
         | Call::Capture(_)
@@ -168,16 +173,22 @@ pub(super) fn read_reply(input: &mut impl Read, call: &Call, r: &mut Response) -
         return Err(invalid());
     }
     match (call, &mut r.ara) {
-        #[cfg(windows)]
         (
             Call::Start {
                 mode: Mode::Ara(_), ..
             },
             Some(Reply::Bound),
-        ) if r.accepted && r.gesture.is_none() && r.infos.len() == 1 => {
+        ) if r.accepted
+            && r.gesture.is_none()
+            && r.infos.len() == 1
+            && r.capture_error.is_none()
+            && r.editor_error.is_none()
+            && r.release_error.is_none()
+            && r.mapped.is_none()
+            && r.placement_failures.is_empty() =>
+        {
             r.ara = None;
         }
-        #[cfg(windows)]
         (
             Call::Start {
                 mode: Mode::Ara(_), ..
@@ -232,7 +243,6 @@ pub(super) fn capture(
     }
 }
 
-#[cfg(windows)]
 impl Worker {
     pub(in super::super) fn launch_ara(
         generation: u64,
@@ -246,10 +256,22 @@ impl Worker {
         cancelled: &AtomicBool,
     ) -> Result<Self, String> {
         let devices = std::slice::from_ref(device);
-        let (mut worker, mapping_bytes) = Self::spawn(generation, devices, store, offline)?;
+        #[cfg(target_os = "macos")]
+        let (source, transfer) = snapshot.grant()?;
+        let (mut worker, mapping_bytes) = Self::spawn(
+            generation,
+            devices,
+            store,
+            offline,
+            #[cfg(target_os = "macos")]
+            Some(source),
+        )?;
         // From spawn onward Worker::drop owns termination and reaping on
         // every error, including failed duplication and cancellation.
+        #[cfg(windows)]
         let transfer = snapshot.handoff(&worker.child)?;
+        #[cfg(target_os = "macos")]
+        let transfer = transfer.for_child(&worker.child);
         if cancelled.load(Ordering::Acquire) {
             return Err("ARA launch cancelled.".into());
         }
@@ -342,7 +364,9 @@ mod tests;
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_insert_handshake_refuses_document_grants() {
-    assert!(serde_json::from_str::<Mode>(r#""Rack""#).is_ok());
+    let rack = serde_json::from_str::<Mode>(r#""Rack""#).unwrap();
+    assert!(rack.check_startup(false).is_ok());
+    assert!(rack.check_startup(true).is_err());
     assert!(serde_json::from_str::<Mode>(r#"{"Ara":{}}"#).is_err());
     assert!(check_call(false, false, &Call::Archive { checkpoint: false }).is_err());
 }

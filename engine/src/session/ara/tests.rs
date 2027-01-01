@@ -2,7 +2,9 @@
 //! Windows test worker recognizes the fixture path. No audio output is opened.
 use super::*;
 use crate::{plugin_state::Snapshot, reload::Watcher, settings::SettingsStore};
-use velto_protocol::plugins::{PluginClass, PluginModule, PluginRole, PluginSource};
+use velto_protocol::plugins::{
+    PluginCatalog, PluginClass, PluginFormat, PluginModule, PluginRole, PluginSource,
+};
 
 const UID: &str = "origin:voice";
 const CLASS: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -37,7 +39,9 @@ fn module(path: &str) -> PluginModule {
     }
 }
 
-fn fixture(path: &str) -> (tempfile::TempDir, Session) {
+fn metadata(path: &str) -> (tempfile::TempDir, Session) {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let path = &*format!("/synthetic/{path}.vst3");
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("project.velto");
     std::fs::write(&file, TEXT).unwrap();
@@ -47,9 +51,18 @@ fn fixture(path: &str) -> (tempfile::TempDir, Session) {
         Watcher::passive(),
     );
     session.doc.source = TEXT.into();
-    let project = crate::format::parse(TEXT).unwrap();
-    let declared = project.media[0].clone();
-    session.doc.project = Some(project);
+    session.doc.project = Some(crate::format::parse(TEXT).unwrap());
+    session.discovery.set_test_catalog(PluginCatalog {
+        discovered: true,
+        modules: vec![module(path)],
+        ..Default::default()
+    });
+    (dir, session)
+}
+
+fn fixture(path: &str) -> (tempfile::TempDir, Session) {
+    let (dir, mut session) = metadata(path);
+    let declared = session.project().unwrap().media[0].clone();
     let mut wav = Vec::from(*b"RIFF");
     wav.extend(96036u32.to_le_bytes());
     wav.extend(b"WAVEfmt ");
@@ -68,11 +81,6 @@ fn fixture(path: &str) -> (tempfile::TempDir, Session) {
         .decode_embedded(declared, &wav, document::digest(&wav))
         .unwrap();
     session.media.install(loaded);
-    session.discovery.set_test_catalog(PluginCatalog {
-        discovered: true,
-        modules: vec![module(path)],
-        ..Default::default()
-    });
     session.ara.prompt = Some(|_| false);
     (dir, session)
 }
@@ -113,6 +121,91 @@ fn settle(session: &mut Session) -> Value {
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     session.list_ara_editors().unwrap()
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn macos_ara_status_and_requests_use_the_same_production_gate() {
+    // No mock approval, media, native module or session polling.
+    let (_dir, mut session) = metadata("example");
+    let revision = session.doc.revision;
+    let status = session.list_ara_editors().unwrap();
+    assert_eq!(status["editors"], json!({}));
+    assert_eq!(status["pending_clip_uid"], Value::Null);
+    assert_eq!(status["busy"], false);
+    assert_eq!(
+        native::candidates(session.discovery.catalog(), None).count(),
+        1
+    );
+    let reason = native::availability().expect_err("No ARA bridge in the Rust-only test directory");
+    assert_eq!(status["error"], reason);
+    assert_eq!(status["candidates"], json!([]));
+    for action in ["open", "open_embedded", "enable"] {
+        assert_eq!(
+            request(&mut session, action).unwrap_err(),
+            ("unsupported", reason.into())
+        );
+        assert!(session.ara.pending.is_none() && session.ara.live.is_none());
+        assert_eq!(session.doc.revision, revision);
+        assert!(session.undo.is_empty() && session.redo.is_empty());
+    }
+    assert_eq!(std::fs::read_to_string(&session.path).unwrap(), TEXT);
+
+    // An already-bound project cannot turn a rejected launch into an
+    // offline export. Bypassing the placement needs no native resources.
+    let mut binding = metadata_binding(&session.discovery.catalog().modules[0]);
+    for bypassed in [false, true] {
+        binding.bypassed = bypassed;
+        let edit = edit::ara::bind(session.project().unwrap(), TEXT, UID, binding.clone()).unwrap();
+        session.doc.project = Some(crate::format::parse(&edit.source).unwrap());
+        let frozen = session.freeze_ara(48000);
+        if bypassed {
+            assert!(matches!(frozen, Ok(None)));
+        } else {
+            assert_eq!(frozen.err(), Some(("unsupported", reason.into())));
+        }
+        session.doc.project = Some(crate::format::parse(TEXT).unwrap());
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn macos_ara_candidates_require_a_current_pinned_vst3_class() {
+    let pinned = module("/synthetic/companion.vst3");
+    let mut catalog = PluginCatalog {
+        discovered: true,
+        modules: vec![
+            pinned.clone(),
+            module("/synthetic/other.dll"),
+            module("relative.vst3"),
+        ],
+        ..Default::default()
+    };
+    let ids = |catalog: &PluginCatalog| {
+        native::candidates(catalog, None)
+            .map(|(m, c, _)| (m.id.clone(), c.cid.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&catalog), [(pinned.id.clone(), CLASS.into())]);
+    catalog.busy = true;
+    assert!(ids(&catalog).is_empty());
+    catalog.busy = false;
+    catalog.error = Some("Catalog unavailable".into());
+    assert!(ids(&catalog).is_empty());
+    catalog.error = None;
+    let changes: [fn(&mut PluginModule); 6] = [
+        |m| m.path.push_str(".vst3"),
+        |m| m.format = PluginFormat::Clap,
+        |m| m.fingerprint = None,
+        |m| m.fingerprint = Some("0".into()),
+        |m| m.classes[0].cid = "0".repeat(32),
+        |m| m.error = Some("Unavailable".into()),
+    ];
+    for change in changes {
+        catalog.modules[0] = pinned.clone();
+        change(&mut catalog.modules[0]);
+        assert!(ids(&catalog).is_empty());
+    }
 }
 
 #[test]
@@ -212,10 +305,26 @@ fn ara_cancel_and_stale_approvals_never_publish_or_launch() {
     }
 }
 
+fn metadata_binding(m: &PluginModule) -> AraBinding {
+    edit::ara::new_binding(
+        &m.id,
+        CLASS,
+        m.fingerprint.as_ref().unwrap(),
+        &crate::audio::media::ara::Info {
+            media_id: "take".into(),
+            fingerprint: "a".repeat(64),
+            generation: 1,
+            source_rate: 48000.,
+            source_frames: 48000,
+            channels: 1,
+        },
+    )
+    .unwrap()
+}
+
 #[test]
 fn ara_envelope_authenticates_owner_and_distinguishes_absent_and_empty_streams() {
-    let (_dir, session) = fixture("fixture-ara");
-    let mut b = binding(&session);
+    let mut b = metadata_binding(&module("/synthetic/companion.vst3"));
     for state in [
         None,
         Some(Snapshot {

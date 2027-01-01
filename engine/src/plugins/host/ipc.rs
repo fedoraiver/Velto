@@ -417,7 +417,6 @@ fn transfer(
             return Err(io::Error::other("Missing fixture banner"));
         }
     }
-    #[cfg(windows)]
     let mut document = false;
     for (token, call) in incoming {
         *pending = token;
@@ -429,19 +428,13 @@ fn transfer(
             ..
         } = &call
         {
-            #[cfg(windows)]
-            {
-                document = matches!(mode, ara::Mode::Ara(_));
-            }
-            #[cfg(target_os = "macos")]
-            let ara::Mode::Rack = mode;
+            document = matches!(mode, ara::Mode::Ara(_));
             for device in devices {
                 if let Some(reference) = &device.state {
                     write_snapshot(&mut w, &reference.load(&store)?)?;
                 }
             }
             write_initial(&mut w, initial.iter().flatten())?;
-            #[cfg(windows)]
             mode.write_archive(&mut w)?;
         } else if let Call::Restore {
             after: Some(reference),
@@ -467,7 +460,6 @@ fn transfer(
         }
         if let Ok(reply) = &mut response.1 {
             ara::read_reply(&mut r, &call, reply)?;
-            #[cfg(windows)]
             if document
                 && reply.gesture.is_some()
                 && !matches!(call, Call::Archive { checkpoint: true })
@@ -562,7 +554,14 @@ impl Worker {
         offline: bool,
         initial: Vec<Option<Checkpoint>>,
     ) -> Result<Self, String> {
-        let (mut worker, mapping_bytes) = Self::spawn(generation, devices, store, offline)?;
+        let (mut worker, mapping_bytes) = Self::spawn(
+            generation,
+            devices,
+            store,
+            offline,
+            #[cfg(target_os = "macos")]
+            None,
+        )?;
         worker.send(
             Call::Start {
                 mode: ara::Mode::Rack,
@@ -582,6 +581,7 @@ impl Worker {
         devices: &[Device],
         store: Store,
         offline: bool,
+        #[cfg(target_os = "macos")] source: Option<crate::audio::media::ara::Inheritance>,
     ) -> Result<(Self, u32), String> {
         let scope = format!("{:032x}", rand::random::<u128>());
         let layout = transport_layout(devices)?;
@@ -608,6 +608,7 @@ impl Worker {
         {
             crate::plugins::macos::prepare_child(&mut cmd);
             map.inherit(&mut cmd).map_err(|e| e.to_string())?;
+            crate::audio::media::ara::Inheritance::install(&mut cmd, source);
         }
         let mut child = cmd
             .stdin(Stdio::piped())
@@ -1269,6 +1270,9 @@ fn serve() -> io::Result<()> {
     {
         return Err(io::Error::other("Invalid plugin handshake"));
     }
+    #[cfg(target_os = "macos")]
+    mode.check_startup(crate::audio::media::ara::Inheritance::present())
+        .map_err(io::Error::other)?;
     let map = match Mapping::open(&token.scope, false, layout) {
         Ok(map) => map,
         Err(error) => return write_frame(&mut output, &(token, Reply::Err(error))),
@@ -1278,16 +1282,12 @@ fn serve() -> io::Result<()> {
         Ok(packet) => packet,
         Err(error) => return write_frame(&mut output, &(token, Reply::Err(error))),
     };
-    #[cfg(windows)]
     let mut mode = mode;
-    #[cfg(target_os = "macos")]
-    let ara::Mode::Rack = mode;
     let overlap = !offline && initial.is_empty() && devices.iter().any(|d| d.state.is_some());
     let (states, binaries) = prepare_startup(
         overlap,
         || {
             let states = read_startup(&mut input, &devices, &mut initial)?;
-            #[cfg(windows)]
             mode.read_archive(&mut input)?;
             Ok(states)
         },
@@ -1297,12 +1297,8 @@ fn serve() -> io::Result<()> {
         || Ok(()),
     )?;
     let loaded: Result<_, String> = binaries.and_then(|verified| {
-        #[cfg(windows)]
         let opened = mode.open(&devices, &initial, token.generation, rate)?;
-        #[cfg(windows)]
         let requested = opened.is_some();
-        #[cfg(target_os = "macos")]
-        let requested = false;
         #[cfg(test)]
         let () = verified;
         let rack = super::worker::Rack::start(
@@ -1312,10 +1308,7 @@ fn serve() -> io::Result<()> {
             offline,
             #[cfg(not(test))]
             verified,
-            #[cfg(windows)]
             opened,
-            #[cfg(all(target_os = "macos", test))]
-            None,
         )?;
         let bound = rack.has_document();
         if requested != bound {

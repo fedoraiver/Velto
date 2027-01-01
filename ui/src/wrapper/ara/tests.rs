@@ -331,3 +331,52 @@ fn ara_placement_focus_and_close_do_not_use_device_control_or_stale_status() {
         assert!(rig.wrapper.views.contains_key("fx"));
     }
 }
+
+#[test]
+fn ara_unavailable_hides_picker_but_keeps_bypass_and_removal() {
+    let mut rig = Rig::new();
+    let reason = "ARA requires native editor support and local approval on this Mac.";
+    let unavailable = |revision| {
+        let mut reply = status(revision, Value::Null);
+        reply["result"]["candidates"] = json!([]);
+        reply["result"]["error"] = json!(reason);
+        reply
+    };
+    rig.poll(2, &unavailable(3));
+    let labels = rig.frame(vec![]);
+    assert!(labels.iter().any(|(text, _)| text == reason));
+    assert!(
+        !labels
+            .iter()
+            .any(|(text, _)| text.contains("trusted plug-in") || text.contains("VST3 catalog"))
+    );
+    assert_ne!(tr(true, reason), reason);
+    rig.wrapper.clear();
+    rig.bind();
+    rig.wrapper.raise_ara(&mut rig.editors, &rig.doc, UID);
+    rig.poll(3, &unavailable(4));
+    rig.click("Open ARA editor");
+    assert!(rig.editors.queued.is_none());
+    rig.click("Bypass");
+    assert_eq!(
+        rig.editors.queued.take(),
+        Some(command(4, UID, "bypass", None))
+    );
+    rig.doc.project.as_mut().unwrap().tracks[0].clips[0]
+        .media
+        .as_mut()
+        .unwrap()
+        .edits
+        .ara
+        .as_mut()
+        .unwrap()
+        .bypassed = true;
+    rig.doc.revision = 5;
+    rig.poll(4, &unavailable(5));
+    rig.click("Enable ARA");
+    assert!(rig.editors.queued.is_none());
+    rig.click("Remove ARA…");
+    assert!(rig.editors.queued.is_none());
+    rig.click("Remove");
+    assert_eq!(rig.editors.queued, Some(command(5, UID, "remove", None)));
+}
