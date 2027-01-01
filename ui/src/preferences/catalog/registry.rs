@@ -326,6 +326,12 @@ pub(super) static SETTINGS: &[Setting] = &[
         "MIDI Learn",
         |d, _, _| !d.midi_bindings.is_empty(),
     ),
+    link(
+        "retrospective_midi",
+        (MIDI_PORTS, "Retrospective MIDI"),
+        "Retrospective MIDI",
+        informational,
+    ),
     link("midi_ports", PORTS, "MIDI ports", informational),
     link(
         "midi_reconnect",

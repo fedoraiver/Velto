@@ -214,6 +214,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retrospective_local_actions_are_configurable() {
+        use crate::actions::{Action as Local, CATALOG, resolve};
+        for (action, id) in [
+            (Local::RecoverMidi, "velto.recover_midi"),
+            (Local::PrependMidi, "velto.prepend_midi"),
+        ] {
+            assert_eq!(resolve(id), Some(action));
+            assert_eq!(action.id(), id);
+            assert_eq!(
+                CATALOG
+                    .iter()
+                    .filter(|(_, _, command)| *command == id)
+                    .count(),
+                1
+            );
+        }
+        assert!(resolve("velto.retrospective_midi").is_none());
+        assert!(resolve("velto.set_retrospective_midi").is_none());
+    }
+
+    #[test]
     fn retrospective_actions_send_selected_identity_and_no_input_data() {
         let mut doc = Document {
             revision: 83,

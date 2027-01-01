@@ -20,6 +20,7 @@ pub mod note_clipboard;
 pub mod parameters;
 pub mod plugins;
 pub mod quantize;
+pub mod retrospective;
 pub mod routing;
 pub mod score;
 pub mod session_view;

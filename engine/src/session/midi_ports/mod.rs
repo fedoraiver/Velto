@@ -393,12 +393,15 @@ impl Session {
             return Err("Expected up to 32 exact IDs from --list-midi-ports.".into());
         }
         self.ports.allowed = ids.into_iter().collect();
+        self.retrospective
+            .check_streams(&self.ports, self.desktop_connection);
         self.refresh_midi_ports();
         Ok(())
     }
 
     fn close_input(&mut self, id: &str) {
         if let Some(input) = self.ports.inputs.remove(id) {
+            self.retrospective.lost_stream(input.number);
             self.recordings.lost_stream(input.number);
             self.live_input()
                 .release(|h| h.connection == DRIVER && h.input.source == id);
@@ -613,7 +616,17 @@ impl Session {
                         self.ports.output_ready(target, desktop)?;
                     }
                     let (sink, stream) = events::queue();
-                    let close = self.ports.backend.input(&id, sink).map_err(driver_error)?;
+                    // A driver may send its first packet before input() returns.
+                    let number = self.ports.history.next_stream();
+                    if let Some(connection) = self.connection
+                        && self.retrospective.authorized_input(connection, desktop)
+                    {
+                        self.retrospective.connect(number, connection, desktop, &id);
+                    }
+                    let close = self.ports.backend.input(&id, sink).map_err(|error| {
+                        self.retrospective.lost_stream(number);
+                        driver_error(error)
+                    })?;
                     let shared_number = self
                         .ports
                         .allowed
@@ -623,7 +636,7 @@ impl Session {
                         id,
                         Input {
                             stream,
-                            number: self.ports.history.next_stream(),
+                            number,
                             shared_number,
                             targets,
                             selection: self.state.track.clone(),
@@ -649,7 +662,6 @@ impl Session {
         if self.ports.inputs.is_empty() && self.ports.outputs.is_empty() {
             return;
         }
-        self.check_console_access();
         if self.ports.scan.is_none() && self.ports.last_scan.elapsed() >= Duration::from_secs(2) {
             self.ports.scan = Some(self.ports.backend.monitor());
         }
@@ -664,13 +676,17 @@ impl Session {
                 self.update_ports(result);
             }
         }
-        if self.recordings.following_port() {
+        if self.recordings.following_port() || self.state.playing {
             self.refresh();
         }
         self.merge_midi_inputs(Instant::now(), None);
     }
 
     pub(super) fn merge_midi_inputs(&mut self, cutoff: Instant, stop: Option<(&str, u64)>) {
+        // Both ordinary polling and explicit recall can drain control packets.
+        if stop.is_none() {
+            self.check_console_access();
+        }
         // A stale take cannot consume packets from a replacement stream.
         if let Some((id, stream)) = stop
             && (self.ports.console_port(id)
@@ -753,6 +769,7 @@ impl Session {
                 }
                 continue;
             }
+            self.retrospective.input(&event, arrived, &self.state);
             self.recordings.port_input(&event, arrived);
             let message = input.message(&event);
             if let Some(stream) = input.shared_number {

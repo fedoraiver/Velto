@@ -304,3 +304,56 @@ fn retrospective_clear_disable_and_identity_changes_fence_pending_packets() {
     buffer.identify(7, "mcp", false);
     assert!(!buffer.status(OWNER).can_recover);
 }
+
+#[test]
+fn retrospective_private_commands_reject_delegation_and_persist_settings() {
+    use crate::{reload::Watcher, settings::SettingsStore};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("prefs.json");
+    std::fs::write(&path, r#"{"language":"en","recent":["synthetic"]}"#).unwrap();
+    let mut s = Session::empty(
+        tmp.path().join("unused.velto"),
+        SettingsStore::load_passive(path.clone()),
+        Watcher::passive(),
+    );
+    let revision = s.doc.revision;
+    assert!(s.retrospective_status().is_none());
+    let settings = Settings {
+        enabled: false,
+        buffer_minutes: 2,
+        pause_seconds: 9,
+    };
+    assert_eq!(s.set_retrospective_midi(settings).unwrap_err().0, "denied");
+    let request = serde_json::from_value(json!({"action":"clear"})).unwrap();
+    assert_eq!(s.retrospective_midi(request).unwrap_err().0, "denied");
+    for name in [
+        "velto.retrospective_midi",
+        "velto.set_retrospective_midi",
+        "velto.recover_midi",
+        "velto.prepend_midi",
+    ] {
+        assert!(s.automation.describe(name, false).is_err());
+        assert!(s.automation.describe(name, true).is_err());
+    }
+    assert_eq!(s.settings.retrospective_midi(), Settings::default());
+    s.settings.set_retrospective_midi(settings).unwrap();
+    let mut saved = SettingsStore::load_passive(path.clone());
+    assert_eq!(saved.retrospective_midi(), settings);
+    let public = saved.describe();
+    assert_eq!(public["settings"]["recent"], json!(["synthetic"]));
+    assert!(public["settings"].get("retrospective_midi").is_none());
+    assert!(
+        saved
+            .set_retrospective_midi(Settings {
+                pause_seconds: 0,
+                ..settings
+            })
+            .is_err()
+    );
+    let external = r#"{"language":"en","retrospective_midi":{"enabled":true,"buffer_minutes":9,"pause_seconds":3}}"#;
+    std::fs::write(&path, external).unwrap();
+    assert!(saved.set_retrospective_midi(settings).is_err());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), external);
+    assert_eq!(s.doc.revision, revision);
+    assert!(s.undo.is_empty() && s.redo.is_empty());
+}

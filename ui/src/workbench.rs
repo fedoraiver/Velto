@@ -337,6 +337,19 @@ impl Studio {
             }
             ClearMuteSolo => return actions::clear_mute_solo(doc),
             Click => return Some(json!({"op":"set_transport","metronome":!s.metronome})),
+            RecoverMidi | PrependMidi => {
+                let operation = if action == RecoverMidi {
+                    velto_protocol::retrospective::Action::Recover
+                } else {
+                    velto_protocol::retrospective::Action::Prepend
+                };
+                return crate::retrospective::request(
+                    operation,
+                    doc,
+                    s,
+                    self.settings.retrospective_midi.as_ref()?,
+                );
+            }
             Undo | Redo => {
                 return self.replay_history(action, rev, Origin::capture(ctx));
             }

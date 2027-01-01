@@ -1,4 +1,7 @@
 {
+  "search.retrospective_midi": "回溯 找回 停顿 缓冲 追加 MIDI",
+  "search.velto.recover_midi": "找回 MIDI 回溯",
+  "search.velto.prepend_midi": "向前追加 MIDI 回溯",
   "MIDI recall off": "MIDI 回溯已关闭",
   "MIDI recall on": "MIDI 回溯已开启",
   "MIDI ready": "MIDI 可找回",

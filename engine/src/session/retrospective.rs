@@ -55,6 +55,12 @@ impl Buffer {
             .filter(|o| o.connection == connection && o.desktop == desktop);
     }
 
+    pub(super) fn authorized_input(&mut self, connection: u64, desktop: bool) -> bool {
+        self.direct
+            .take()
+            .is_some_and(|o| o.connection == connection && o.desktop == desktop)
+    }
+
     pub(super) fn revoke(&mut self) {
         self.direct = None;
         self.caller = None;
@@ -195,17 +201,22 @@ impl Session {
         })
     }
 
-    pub(super) fn retrospective_status(&mut self) -> Status {
-        let Some(owner) = self.retrospective_owner() else {
-            return Status {
-                settings: Settings {
-                    enabled: false,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-        };
-        self.retrospective.status(owner)
+    pub(super) fn retrospective_status(&mut self) -> Option<Status> {
+        let owner = self.retrospective.direct.take()?;
+        (self.retrospective_owner() == Some(owner)).then(|| self.retrospective.status(owner))
+    }
+
+    pub(super) fn set_retrospective_midi(&mut self, settings: Settings) -> Outcome<Value> {
+        let owner = self.retrospective.direct.take().ok_or_else(denied)?;
+        if !owner.desktop || self.retrospective_owner() != Some(owner) {
+            return Err(denied());
+        }
+        settings.validate().map_err(invalid)?;
+        self.settings
+            .set_retrospective_midi(settings)
+            .map_err(|error| ("settings", error))?;
+        self.retrospective.configure(settings);
+        Ok(json!(self.retrospective.status(owner)))
     }
 
     pub(super) fn retrospective_midi(&mut self, request: Request) -> Outcome<Value> {
@@ -245,11 +256,22 @@ impl Session {
             return Ok(json!(self.retrospective.status(owner)));
         }
 
-        let revision = revision.unwrap();
+        let revision = revision.ok_or_else(conflict)?;
         self.check(revision)?;
         if self.doc.error.is_some() || Some(&self.project()?.id) != project_id.as_ref() {
             return Err(conflict());
         }
+        self.verify_source()?;
+        // The shared drain can process a console edit. Check both the
+        // document and the original owner's live stream again afterwards.
+        if self.state.playing {
+            self.refresh();
+        }
+        self.merge_midi_inputs(Instant::now(), None);
+        if self.retrospective_owner() != Some(owner) {
+            return Err(denied());
+        }
+        self.check(revision)?;
         self.verify_source()?;
         let (number, stream) = self
             .retrospective
