@@ -217,6 +217,11 @@ impl Session {
         self.workspace = workspace;
         self.refresh_links();
         self.restore_package_freezes();
+        // A stream bound before a session changed its trust domain is private
+        // to the old connection, even if a later port has the same name.
+        self.retrospective = Default::default();
+        self.retrospective
+            .configure(self.settings.retrospective_midi());
         self.managed = credentials.map(|(id, token)| Managed {
             id,
             token,

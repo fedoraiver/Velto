@@ -198,6 +198,8 @@ pub struct Preferences {
     history: Option<Box<history::Editor>>,
     pub keyboard: keyboard::Editor,
     pub ports: crate::midi_ports::Ports,
+    pub retrospective_midi: Option<velto_protocol::retrospective::Status>,
+    pub recall_controls: crate::retrospective::Controls,
     pub devices: crate::devices::Editor,
     pub learn: crate::midi_learn::Editor,
     page: usize,

@@ -52,6 +52,8 @@ fn label(operation: Operation) -> &'static str {
         ImportMidiControls => "Import MIDI controls",
         ImportMusicXml => "Import MusicXML",
         MidiRecording => "Commit MIDI recording",
+        RecoverMidi => "Recover MIDI",
+        PrependMidi => "Prepend previous performance",
         AudioRecording => "Commit audio recording",
         AddPlugin => "Add plug-in",
         PlacePlugin => "Place plug-in",

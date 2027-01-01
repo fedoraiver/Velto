@@ -92,6 +92,7 @@ impl Recordings {
 
 impl Session {
     pub(super) fn recording_transition(&mut self, stop: bool) {
+        self.retrospective.transition(&self.state);
         let Some(project) = &self.doc.project else {
             return;
         };

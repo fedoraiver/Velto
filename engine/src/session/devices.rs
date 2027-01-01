@@ -13,6 +13,7 @@ impl Session {
         if let Some(owner) = self.desktop_connection {
             self.forget_client_context(owner);
             self.drop_participant(owner);
+            self.retrospective.disconnect(owner);
             self.desktop_connection = None;
             if self.input_owner == Some(owner) && !self.state.devices.recording_allowed {
                 self.disarm();

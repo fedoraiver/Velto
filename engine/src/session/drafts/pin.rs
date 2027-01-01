@@ -58,6 +58,7 @@ impl Session {
     // prepared media and plug-in state, including on a parked checkout.
     fn install_identity(&mut self, next: Document, history: (Vec<Step>, Vec<Step>)) {
         self.watcher.saved(&next.source);
+        self.retrospective.clear();
         self.doc = next;
         self.purge_preview = None;
         self.merges = Default::default();

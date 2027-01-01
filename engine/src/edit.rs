@@ -8,6 +8,7 @@ pub(crate) mod midi_chain;
 mod notes;
 pub mod parameters;
 pub(crate) mod parts;
+pub(crate) mod retrospective;
 pub(crate) use key_map::set as key_map;
 pub(crate) mod plugin_devices;
 mod regions;

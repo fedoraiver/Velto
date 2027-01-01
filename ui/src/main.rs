@@ -42,6 +42,7 @@ mod preferences;
 mod preview;
 mod remote;
 mod resources;
+mod retrospective;
 mod score;
 mod session_view;
 mod sessions;
@@ -107,6 +108,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/midi-ports.zh-CN.json"),
             include_str!("../../assets/locales/midi_chain.zh-CN.json"),
             include_str!("../../assets/locales/midi-console.zh-CN.json"),
+            include_str!("../../assets/locales/retrospective.zh-CN.json"),
             include_str!("../../assets/locales/plugins.zh-CN.json"),
             include_str!("../../assets/locales/plugin-trust.zh-CN.json"),
             include_str!("../../assets/locales/ruler-band.zh-CN.json"),
@@ -551,6 +553,12 @@ impl Studio {
                 Event::EditorHistory(reply) => {
                     self.history_response("editor_history", &reply, None);
                 }
+                Event::RetrospectiveMidi(status) => {
+                    self.settings.retrospective_midi = status;
+                    if status.is_none() {
+                        self.settings.recall_controls = Default::default();
+                    }
+                }
                 Event::MidiPorts(ports) => {
                     devices::console::sync(ctx, ports.console.as_ref());
                     self.settings.ports.update(ports);
@@ -586,6 +594,8 @@ impl Studio {
                     self.tap.project_changed(&mut self.extensions.pending);
                     devices::console::sync(ctx, None);
                     self.settings.ports = Default::default();
+                    self.settings.retrospective_midi = None;
+                    self.settings.recall_controls = Default::default();
                     self.extensions.clear_pending();
                     self.extensions.keyboard.reload();
                     self.curves.cancel();
@@ -1099,6 +1109,14 @@ impl Studio {
             }
         }
         self.open_plugin_from_panel(ui.ctx(), &doc);
+        if let Some(status) = &self.settings.retrospective_midi
+            && let Some(request) =
+                self.settings
+                    .recall_controls
+                    .bar(&mut bar, &doc, &self.state, status, zh)
+        {
+            out = Some((request, main_origin));
+        }
         self.status_bar(&mut bar, &doc, port);
         self.finish_floating(ui.ctx(), &doc);
         self.notifications.paint(

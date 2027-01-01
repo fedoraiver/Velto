@@ -1,5 +1,7 @@
 //! In-memory drivers only. The session has no device stream or renderer.
 mod recovery;
+#[path = "../retrospective/ports.rs"]
+mod retrospective;
 mod timing;
 
 use super::*;
