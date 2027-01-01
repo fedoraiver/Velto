@@ -10,6 +10,7 @@ pub mod keyboard;
 pub mod live;
 pub mod manager;
 pub mod media;
+pub mod midi_chain;
 pub mod midi_learn;
 pub mod midi_ports;
 pub mod mouse;
@@ -378,6 +379,8 @@ pub struct Track {
     pub id: String,
     #[serde(default, skip_serializing_if = "key_map::Maps::is_empty")]
     pub key_maps: key_map::Maps,
+    #[serde(default)]
+    pub midi_chain: Vec<midi_chain::Processor>,
     /// One-based note channel for arrangement controls and Standard MIDI File exchange.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub midi_channel: Option<u8>,

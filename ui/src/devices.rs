@@ -1,4 +1,5 @@
 //! Edit a local draft. Only explicit clicks request discovery or a stream.
+pub(crate) mod console;
 use crate::tr;
 use egui::{Button, ComboBox, DragValue, Ui};
 use serde_json::{Value, json};

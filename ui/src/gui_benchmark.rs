@@ -17,6 +17,7 @@ fn document() -> Document {
     let tracks = (0..TRACKS)
         .map(|row| Track {
             key_maps: Default::default(),
+            midi_chain: Vec::new(),
             frozen_clips: vec![],
             inserts: vec![],
             sends: vec![],

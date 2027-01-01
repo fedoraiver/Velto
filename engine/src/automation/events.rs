@@ -444,6 +444,7 @@ impl Session {
             EditMedia(_) => "edit_media",
             SetTrack { .. } => "set_track",
             SetKeyMap { .. } => "set_key_map",
+            SetMidiChain { .. } => "set_midi_chain",
             SetParameter { .. } => "set_parameter",
             EditPluginParameter { .. } => "edit_plugin_parameter",
             EditAutomation(_) => "edit_automation",

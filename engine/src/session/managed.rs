@@ -540,6 +540,7 @@ impl Session {
                             | "set_tempo"
                             | "edit_time_map"
                             | "set_key_map"
+                            | "set_midi_chain"
                             | "validate"
                             | "source_language"
                             | "undo"

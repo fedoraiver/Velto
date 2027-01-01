@@ -103,3 +103,52 @@ fn midi_chain_revision_and_history_restore_the_exact_source() {
     assert_eq!(send(json!({"op":"redo","revision":rev+2}))["ok"], true);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
 }
+
+#[test]
+fn midi_chain_action_query_and_transaction_share_one_ordered_chain() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("chain.velto");
+    std::fs::write(&path, SOURCE).unwrap();
+    let mut session = Session::open(path.clone(), directory.path().join("test.json"));
+    let mut send = |request: Value| -> Value {
+        let cmd = serde_json::from_value(request).unwrap();
+        serde_json::from_str(&session.dispatch_from(1, cmd, "mcp")).unwrap()
+    };
+    let read = json!({"op":"query","entity":"tracks","fields":["id","midi_chain"]});
+    let result = send(read.clone());
+    let revision = result["result"]["revision"].as_u64().unwrap();
+    let mut chain = result["result"]["items"][0]["midi_chain"].clone();
+    chain.as_array_mut().unwrap().reverse();
+    let args = json!({"track":"keys","processors":chain,"revision":revision});
+    let action = json!({"op":"execute_action","id":"velto.set_midi_chain","arguments":args});
+    let response = send(action.clone());
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(
+        send(read.clone())["result"]["items"][0]["midi_chain"],
+        chain
+    );
+    assert_eq!(send(action)["ok"], false);
+    let clear = json!({"op":"set_midi_chain","track":"keys","processors":[]});
+    let denied = json!({"op":"midi_console","action":"connect","input":"x",
+        "output":"y","protocol":"mackie_control"});
+    let mut batch = json!({"op":"transaction","revision":revision+1,"edits":[clear,denied]});
+    assert_eq!(send(batch.clone())["ok"], false);
+    assert_eq!(
+        send(read.clone())["result"]["items"][0]["midi_chain"],
+        chain
+    );
+    batch["edits"][1] = json!({"op":"set_track","track":"keys","gain":-9});
+    batch["op"] = json!("preview_transaction");
+    assert_eq!(send(batch.clone())["ok"], true);
+    assert_eq!(send(read.clone())["result"]["revision"], revision + 1);
+    batch["op"] = json!("transaction");
+    assert_eq!(send(batch)["ok"], true);
+    assert_eq!(
+        send(read.clone())["result"]["items"][0]["midi_chain"],
+        json!([])
+    );
+    assert_eq!(send(json!({"op":"undo","revision":revision+2}))["ok"], true);
+    assert_eq!(send(read)["result"]["items"][0]["midi_chain"], chain);
+    assert_eq!(send(json!({"op":"undo","revision":revision+3}))["ok"], true);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), SOURCE);
+}

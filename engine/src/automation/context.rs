@@ -461,7 +461,7 @@ impl Session {
                     }
                     if entity == "tracks" {
                         emit(
-                            json!({"id":t.id,"name":t.name,"sound":t.sound,"color":t.color,"gain_db":t.gain_db,"pan":t.pan,"solo":t.solo,"mute":t.mute,"output":t.output,"sends":t.sends,"inserts":t.inserts,"key_maps":t.key_maps,"clips":t.clips.len(),"frozen":!t.frozen_clips.is_empty()}),
+                            json!({"id":t.id,"name":t.name,"sound":t.sound,"color":t.color,"gain_db":t.gain_db,"pan":t.pan,"solo":t.solo,"mute":t.mute,"output":t.output,"sends":t.sends,"inserts":t.inserts,"key_maps":t.key_maps,"midi_chain":t.midi_chain,"clips":t.clips.len(),"frozen":!t.frozen_clips.is_empty()}),
                         )?;
                         continue;
                     }

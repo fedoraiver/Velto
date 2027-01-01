@@ -26,6 +26,7 @@ mod last_automation;
 mod layout;
 mod locale;
 mod media;
+mod midi_chain;
 mod midi_learn;
 mod midi_ports;
 mod mouse;
@@ -100,6 +101,8 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/media.zh-CN.json"),
             include_str!("../../assets/locales/resources.zh-CN.json"),
             include_str!("../../assets/locales/midi-ports.zh-CN.json"),
+            include_str!("../../assets/locales/midi_chain.zh-CN.json"),
+            include_str!("../../assets/locales/midi-console.zh-CN.json"),
             include_str!("../../assets/locales/plugins.zh-CN.json"),
             include_str!("../../assets/locales/ruler-band.zh-CN.json"),
             include_str!("../../assets/locales/sparse-routing.zh-CN.json"),
@@ -514,7 +517,10 @@ impl Studio {
                 Event::EditorHistory(reply) => {
                     self.history_response("editor_history", &reply, None);
                 }
-                Event::MidiPorts(ports) => self.settings.ports.update(ports),
+                Event::MidiPorts(ports) => {
+                    devices::console::sync(ctx, ports.console.as_ref());
+                    self.settings.ports.update(ports);
+                }
                 Event::MidiPortReply(reply) => self.settings.ports.port_reply(reply),
                 Event::MidiRead(at, reply) => self.controller.receive(at, reply),
                 Event::DraftClose(ticket, reply) => self.draft_close.reply(ticket, reply),
@@ -542,6 +548,7 @@ impl Studio {
                     self.settings.learn.cancel();
                     self.resources = Default::default();
                     self.tap.project_changed(&mut self.extensions.pending);
+                    devices::console::sync(ctx, None);
                     self.settings.ports = Default::default();
                     self.extensions.clear_pending();
                     self.extensions.keyboard.reload();

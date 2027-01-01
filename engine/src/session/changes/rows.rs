@@ -129,6 +129,7 @@ impl<'a> Rows<'a> {
                 "mute" | "solo" | "midi_channel" | "sound" | "color" | "output" => {
                     format!("track:{}:{kind}", track?)
                 }
+                "midi_processor" => format!("track:{}:midi_processor:{}", track?, words.next()?),
                 "send" | "insert" | "key" => format!("track:{}:{kind}:{}", track?, words.next()?),
                 "point" => format!("track:{}:point:{}:{}", track?, words.next()?, words.next()?),
                 "velto" | "title" | "tempo" | "meter" | "bars" | "finish" => {

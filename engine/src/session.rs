@@ -700,6 +700,7 @@ impl Session {
             | Command::Sync { .. }
             | Command::ListAudioDevices {}
             | Command::ListMidiPorts {}
+            | Command::MidiConsole { .. }
             | Command::ConnectMidiPort { .. }
             | Command::RememberMidiInput { .. }
             | Command::DisconnectMidiPort { .. }
@@ -1106,6 +1107,12 @@ impl Session {
                 targets,
                 reconnect,
             } => return self.remember_midi_input(&port, targets, reconnect),
+            MidiConsole {
+                action,
+                input,
+                output,
+                protocol,
+            } => return self.midi_console(&action, &input, &output, &protocol),
             DisconnectMidiPort { port } => return self.disconnect_midi_port(&port),
             ReadMidiEvents { since, limit } => {
                 return self
@@ -1633,6 +1640,13 @@ impl Session {
                 );
             }
             ExportCurve(request) => return self.export_curve(request),
+            SetMidiChain {
+                revision,
+                track,
+                processors,
+            } => self.arrange(revision, |p, s| {
+                edit::midi_chain::set(p, s, &track, &processors)
+            })?,
             SetKeyMap {
                 revision,
                 track,

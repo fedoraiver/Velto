@@ -11,6 +11,7 @@ pub enum Operation {
     Replace,
     SetTempo,
     SetKeyMap,
+    SetMidiChain,
     SetTrack,
     SetParameter,
     EditPluginParameter,

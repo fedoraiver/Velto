@@ -118,7 +118,7 @@ impl Ports {
     pub fn receive(&mut self, op: &str, reply: &Value) {
         if matches!(
             op,
-            "list_midi_ports" | "connect_midi_port" | "disconnect_midi_port"
+            "list_midi_ports" | "connect_midi_port" | "disconnect_midi_port" | "midi_console"
         ) {
             self.error = reply["error"].as_str().map(str::to_owned);
         }
@@ -200,6 +200,12 @@ impl Ports {
                 .ports
                 .iter()
                 .filter(|p| p.direction == direction)
+                .filter(|p| {
+                    self.catalog
+                        .console
+                        .as_ref()
+                        .is_none_or(|c| c.input != p.id && c.output != p.id)
+                })
             {
                 ui.separator();
                 ui.push_id(&port.id, |ui| {
@@ -262,7 +268,7 @@ impl Ports {
                 });
             }
         }
-        request
+        crate::devices::console::draw(ui, &self.catalog, project, zh).or(request)
     }
 }
 

@@ -3,6 +3,7 @@ mod curves;
 mod incremental;
 mod key_map;
 mod media;
+mod midi_chain;
 pub(crate) use incremental::ParseCache;
 pub(crate) use media::MediaBounds;
 mod time_map;
@@ -395,6 +396,7 @@ fn track(
     let mut track = Track {
         id,
         key_maps: Default::default(),
+        midi_chain: Vec::new(),
         midi_channel: None,
         name: r.text()?,
         line: r.at,
@@ -424,7 +426,14 @@ fn track(
         };
         if !matches!(
             key,
-            "clip" | "frozen_clip" | "media_clip" | "point" | "send" | "insert" | "key"
+            "clip"
+                | "frozen_clip"
+                | "media_clip"
+                | "point"
+                | "send"
+                | "insert"
+                | "key"
+                | "midi_processor"
         ) && !seen.insert(key)
         {
             return Err(format!("Duplicate track property '{key}'."));
@@ -480,6 +489,7 @@ fn track(
                 });
             }
             "key" => key_map::read(r, &mut track.key_maps.track)?,
+            "midi_processor" => midi_chain::read(r, &mut track.midi_chain)?,
             "midi_channel" => track.midi_channel = Some(r.number("MIDI channel", 1, 16)?),
             "gain" => track.gain_db = r.number("Gain (dB)", -90.0, 12.0)?,
             "pan" => track.pan = r.number("Pan", -1.0, 1.0)?,

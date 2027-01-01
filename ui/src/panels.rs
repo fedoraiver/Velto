@@ -199,6 +199,7 @@ pub fn inspector(
                 if ui.selectable_label(current==name,name).clicked(){out=Some(update(doc,track,"sound",json!(name)));}
             }
         });
+        if let Some(v)=crate::midi_chain::inspector(ui,doc,track,zh,sensitivity){out=Some(v);}
         if let Some(v)=plugins.inspector(ui,doc,project,track,zh){out=Some(v);}
         if let Some(v)=crate::media::freeze::inspector(ui,doc,track,zh,collection,freeze_blocked){out=Some(v);}
         ui.separator();

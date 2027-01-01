@@ -1,4 +1,6 @@
 {
+  "The MIDI processor rows changed. Refresh the project.": "MIDI 处理器行已更改。请刷新工程。",
+  "Set MIDI chain": "设置 MIDI 处理链",
   "MIDI chain": "MIDI 处理链",
   "Add MIDI processor": "添加 MIDI 处理",
   "Scale CC": "控制器缩放",

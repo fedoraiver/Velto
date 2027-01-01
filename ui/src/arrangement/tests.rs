@@ -18,6 +18,7 @@ mod toolbar;
 pub(crate) fn document() -> (Document, Status) {
     let track = Track {
         key_maps: Default::default(),
+        midi_chain: Vec::new(),
         frozen_clips: vec![],
         id: "keys".into(),
         midi_channel: None,

@@ -42,7 +42,25 @@ pub struct MidiPorts {
     pub os_virtual_ports: bool,
     pub create_virtual_port: bool,
     pub ports: Vec<MidiPort>,
+    pub console: Option<MidiConsole>,
     pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct MidiConsole {
+    pub input: String,
+    /// Keep the confirmed name reserved across a change of endpoint ID.
+    pub input_name: String,
+    pub output: String,
+    pub protocol: String,
+    pub connected: bool,
+    pub error: Option<String>,
+    /// Zero-based index of the first track in the bank.
+    pub bank: usize,
+    /// One-based strip numbers.
+    pub touched: Vec<u8>,
+    /// Transient track gains in thousandths of a decibel.
+    pub preview: BTreeMap<String, i32>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]

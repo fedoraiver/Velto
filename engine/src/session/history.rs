@@ -255,6 +255,10 @@ pub(super) fn describe(command: &Command) -> Option<Edit> {
             }
             SetTrack
         }
+        C::SetMidiChain { track, .. } => {
+            target(&mut e, &format!("track:{track}:midi_chain"));
+            SetMidiChain
+        }
         C::SetKeyMap {
             track, instance, ..
         } => {

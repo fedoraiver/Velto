@@ -174,6 +174,15 @@ pub enum Command {
     )]
     ConvertTime(TimeQuery),
     #[schemars(
+        description = "Replace a track's ordered MIDI processors before its instrument in one undo step. Use up to 16 unique IDs per track. Supply an empty array to clear the chain. Notes, recordings and physical MIDI output remain unchanged."
+    )]
+    SetMidiChain {
+        revision: u64,
+        track: String,
+        #[schemars(length(max = 16))]
+        processors: Vec<crate::model::midi_chain::Processor>,
+    },
+    #[schemars(
         description = "Replace piano key labels, RGB colors, comments and keyswitch flags in one undo step. Supply the track ID and optionally a placed instrument instance ID. Each MIDI number (0 to 127) can occur once. Pass an empty keys array to clear the scope. This leaves notes unchanged."
     )]
     SetKeyMap {
@@ -450,6 +459,15 @@ pub enum Command {
         description = "Release held messages and close one approved MIDI port. Removes this output from input routes."
     )]
     DisconnectMidiPort { port: String },
+    #[schemars(
+        description = "Connect or disconnect a dedicated MIDI console pair for this session. Supply action connect or disconnect, exact input and output IDs and protocol mackie_control. Connecting can move motor faders. Requires both approved ports or the verified desktop. Managed sessions require the desktop with global devices and edit access."
+    )]
+    MidiConsole {
+        action: String,
+        input: String,
+        output: String,
+        protocol: String,
+    },
     #[schemars(
         description = "Read approved MIDI input before routing. Resume at cursor. To learn only new events, start at head and match each port to its current stream in streams. Timestamps are microseconds within each stream."
     )]
@@ -919,7 +937,7 @@ pub enum Command {
     )]
     PreviewTransaction { revision: u64, edits: Vec<Value> },
     #[schemars(
-        description = "Commit ordered edit_track, edit_routing, edit_media, edit_clip, edit_note, edit_time_map, set_track, set_key_map, set_instrument_parts, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. A separate batch accepts one edit_plugin_device or set_parameter and edit_plugin_parameter edits for one bound instance. Supply op in each edit and revision once at the top level."
+        description = "Commit ordered edit_track, edit_routing, edit_media, edit_clip, edit_note, edit_time_map, set_track, set_midi_chain, set_key_map, set_instrument_parts, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. A separate batch accepts one edit_plugin_device or set_parameter and edit_plugin_parameter edits for one bound instance. Supply op in each edit and revision once at the top level."
     )]
     Transaction {
         revision: u64,

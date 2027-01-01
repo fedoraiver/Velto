@@ -14,6 +14,7 @@ fn label(operation: Operation) -> &'static str {
         Replace => "Replace project text",
         SetTempo => "Set tempo",
         SetKeyMap => "Set key map",
+        SetMidiChain => "Set MIDI chain",
         SetTrack => "Set track mix",
         SetParameter => "Set parameter",
         EditPluginParameter => "Edit plug-in parameter",
