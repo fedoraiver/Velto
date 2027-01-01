@@ -32,12 +32,13 @@ impl Writer for Marker {
     }
     fn consume(&mut self, skip: usize, keep: usize) -> io::Result<()> {
         assert_eq!((skip, keep), (0, 480));
+        self.0.write_all(MARKER)?;
         self.1 = true;
         Ok(())
     }
-    fn finish(mut self: Box<Self>, frames: u64) -> io::Result<Finished> {
+    fn finish(self: Box<Self>, frames: u64) -> io::Result<Finished> {
         assert_eq!(frames, 480);
-        self.0.write_all(MARKER)?;
+        assert!(self.1);
         Ok(Finished {
             temp: self.0,
             hash: format!("{:x}", Sha256::digest(MARKER)),
@@ -214,6 +215,88 @@ fn discard_and_revocation_remove_the_staging_file_even_after_progress() {
         }
         assert!(recoveries(&path).is_empty(), "{cause}");
         assert!(s.take.is_none() && s.undo.is_empty());
+    }
+}
+
+#[test]
+fn managed_grant_changes_stop_only_the_original_owners_unauthorized_work() {
+    for change in ["viewer", "revoked", "devices", "scope", "files", "edit"] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("managed.velto");
+        fs::write(&file, SOURCE).unwrap();
+        let file = file.canonicalize().unwrap();
+        let lease = crate::project_lock::ProjectLock::acquire(&file).unwrap();
+        let mut s = Session::open(file.clone(), dir.path().join("settings.json"));
+        s.attach_project(
+            file.clone(),
+            lease,
+            None,
+            Some(("test".into(), "private".into())),
+            0,
+        );
+        s.desktop_connection = Some(17);
+        s.register_desktop(17, "test").unwrap();
+        let revision = s.doc.revision;
+        let id = begin(&mut s);
+        s.capture = Some(crate::audio::capture::Capture::simulated(
+            s.state.devices.input.clone().unwrap(),
+        ));
+        s.state.devices.monitoring = true;
+        let marker = recoveries(&file).pop().unwrap();
+        assert_eq!(fs::read(&marker).unwrap(), MARKER);
+
+        // The stored policy must keep a managing owner. This proposal passes
+        // the live capability check, then fails in the grant store.
+        let (_, error) = s
+            .set_participant("desktop", "viewer", &[], None)
+            .unwrap_err();
+        assert!(error.contains("Keep at least one owner"), "{error}");
+        assert_eq!(s.desktop_audio_access(17), (true, true));
+        let manager = s.bind_session(22, "test", "Desktop", None).unwrap();
+        s.set_participant(manager["actor_id"].as_str().unwrap(), "owner", &[], None)
+            .unwrap();
+        assert_eq!(s.desktop_audio_access(22), (false, false));
+        assert_eq!(s.state.devices.recording.as_ref().unwrap().take_id, id);
+        assert!(s.capture.is_some() && s.state.devices.monitoring);
+        assert_eq!(fs::read(&marker).unwrap(), MARKER);
+
+        s.connection = Some(22);
+        let role = match change {
+            "viewer" | "revoked" => change,
+            _ => "owner",
+        };
+        let tracks = if change == "scope" {
+            vec!["keys".into()]
+        } else {
+            vec![]
+        };
+        let caps: Vec<String> = ["devices", "files", "edit"]
+            .into_iter()
+            .filter(|key| *key != change)
+            .map(String::from)
+            .collect();
+        s.set_participant("desktop", role, &tracks, (role == "owner").then_some(&caps))
+            .unwrap();
+        // No poll between the successful grant change and these assertions.
+        let armed = matches!(change, "files" | "edit");
+        assert_eq!(s.desktop_audio_access(17), (armed, false));
+        assert_eq!(s.capture.is_some(), armed);
+        assert_eq!(s.input_owner, armed.then_some(17));
+        assert_eq!(s.state.devices.monitoring, armed);
+        assert_eq!(s.state.devices.armed_track.is_some(), armed);
+        assert!(s.take.is_none() && s.state.devices.recording.is_none());
+        assert!(!marker.exists());
+        let reason = s.state.devices.recording_error.as_deref().unwrap();
+        assert!(!reason.contains("Recover"));
+        s.set_participant("desktop", "owner", &[], None).unwrap();
+        s.connection = Some(17);
+        assert_eq!(s.desktop_audio_access(17), (true, true));
+        assert_eq!(s.input_owner, armed.then_some(17));
+        assert!(stop(&mut s, &id).is_err());
+        assert!(s.take.is_none() && s.undo.is_empty() && s.redo.is_empty());
+        assert_eq!(s.doc.revision, revision);
+        assert_eq!(fs::read_to_string(&file).unwrap(), SOURCE);
+        assert!(recoveries(&file).is_empty());
     }
 }
 

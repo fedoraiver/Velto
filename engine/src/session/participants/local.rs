@@ -6,7 +6,19 @@ use crate::{
     model::{devices::TakeAction, live::RecordingAction},
 };
 
+const AUDIO_RECORDING: &[&str] = &["devices", "files", "edit"];
+
 impl Session {
+    pub(in crate::session) fn desktop_audio_access(&self, connection: u64) -> (bool, bool) {
+        let Some(p) = self.participant(connection).filter(|p| p.desktop()) else {
+            return (false, false);
+        };
+        (
+            p.grant.needs(&["devices"]).is_ok(),
+            p.grant.needs(AUDIO_RECORDING).is_ok(),
+        )
+    }
+
     pub(in crate::session) fn desktop_media_access(&self, connection: u64) -> bool {
         self.participant(connection)
             .is_some_and(|p| p.desktop() && p.grant.needs(&["files"]).is_ok())
@@ -49,7 +61,7 @@ impl Grant {
             | ReadMidiEvents { .. } => self.needs(&["devices"]),
             AudioRecording(request) => match request.action {
                 TakeAction::Status | TakeAction::Cancel => self.needs(&["devices"]),
-                TakeAction::Start | TakeAction::Stop => self.needs(&["devices", "files", "edit"]),
+                TakeAction::Start | TakeAction::Stop => self.needs(AUDIO_RECORDING),
             },
             MidiRecording(request) => match request.action {
                 RecordingAction::Status | RecordingAction::Cancel => self.needs(&["devices"]),

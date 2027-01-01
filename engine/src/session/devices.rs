@@ -22,7 +22,27 @@ impl Session {
     }
 
     pub(super) fn recording_allowed(&self) -> bool {
-        self.state.devices.recording_allowed || self.trusted_device_request
+        (self.state.devices.recording_allowed || self.trusted_device_request)
+            && (self.managed.is_none()
+                || self
+                    .connection
+                    .is_some_and(|id| self.desktop_audio_access(id).1))
+    }
+
+    pub(super) fn recheck_audio_owner(&mut self) {
+        // The caller changing the grant may be a different manager. Only
+        // the original, still-bound desktop can keep this input and take.
+        let Some(owner) = self.input_owner else {
+            return;
+        };
+        if self.managed.is_none() {
+            return;
+        }
+        match self.desktop_audio_access(owner) {
+            (false, _) => self.disarm(),
+            (true, false) => self.abort_take("Recording permission was revoked."),
+            (true, true) => {}
+        }
     }
 
     pub(crate) fn allow_audio_input(&mut self, allowed: bool) {
