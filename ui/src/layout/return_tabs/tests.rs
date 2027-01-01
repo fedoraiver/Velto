@@ -12,6 +12,220 @@ fn tabs(workspace: &mut Workspace, panel: Panel) -> &[Panel] {
     tabs
 }
 
+fn mixer_workspace(editors: &[Panel]) -> Workspace {
+    let top = Node::split(false, 0.37, Node::tabs(editors), Node::tabs(&[Arrangement]));
+    let work = Node::split(true, 0.63, top, Node::tabs(&[Curves]));
+    Workspace {
+        root: Some(Node::split(false, 0.19, Node::tabs(&[Inspector]), work)),
+        ..Workspace::default()
+    }
+}
+
+// IDs are assigned lazily. Compare every visible group, divider and tab in order.
+fn shape(node: &Node) -> serde_json::Value {
+    match node {
+        Node::Group { tabs, .. } => json!(tabs),
+        Node::Split {
+            vertical,
+            ratio,
+            first,
+            second,
+            ..
+        } => {
+            json!([vertical, ratio, shape(first), shape(second)])
+        }
+    }
+}
+
+#[test]
+fn closing_a_lone_mixer_restores_the_top_left_split_after_reload() {
+    let mut d = mixer_workspace(&[Mixer]);
+    let expected = shape(d.root.as_ref().unwrap());
+    d.apply(Op::Detach(Mixer));
+    assert!(!d.root.as_ref().unwrap().contains(Mixer));
+    let mut desktop = Desktop::load(json!({"workspace": d, "layouts": {"Mix": d}})).unwrap();
+    for d in [
+        &mut desktop.workspace,
+        desktop.layouts.get_mut("Mix").unwrap(),
+    ] {
+        d.apply(Op::Return(Mixer));
+        assert_eq!(shape(d.root.as_ref().unwrap()), expected);
+        assert!(d.active(Mixer) && d.windows.is_empty() && d.valid(&desktop.panels));
+    }
+}
+
+#[test]
+fn returning_around_a_subtree_keeps_live_dividers_and_tab_edits() {
+    let mut d = mixer_workspace(&[Mixer]);
+    d.apply(Op::Detach(Inspector));
+    let Some(Node::Split { ratio, .. }) = &mut d.root else {
+        unreachable!()
+    };
+    *ratio = 0.72;
+    d.apply(Op::Move(Steps, Some(Mixer), Side::Tab(0)));
+    d.apply(Op::Move(Source, None, Side::Above));
+    let mut expected = d.root.clone().unwrap();
+    let Node::Split { second, .. } = &mut expected else {
+        unreachable!()
+    };
+    **second = Node::split(false, 0.19, Node::tabs(&[Inspector]), (**second).clone());
+    d.apply(Op::Return(Inspector));
+    assert_eq!(shape(d.root.as_ref().unwrap()), shape(&expected));
+    assert!(d.valid(&Library::default()));
+}
+
+#[test]
+fn hidden_and_visible_tabs_restore_one_split_in_either_return_order() {
+    for first in [Mixer, Steps] {
+        let mut d = mixer_workspace(&[Mixer, Steps]);
+        let expected = shape(d.root.as_ref().unwrap());
+        d.apply(Op::Detach(Mixer));
+        assert!(!d.toggle(Mixer));
+        d.apply(Op::Detach(Steps));
+        let mut d: Workspace = serde_json::from_value(json!(d)).unwrap();
+        if first == Steps {
+            d.apply(Op::Return(Steps));
+            assert!(!d.visible(Mixer));
+        }
+        assert!(d.toggle(Mixer));
+        d.apply(Op::Return(Mixer));
+        if first == Mixer {
+            d.apply(Op::Return(Steps));
+        }
+        assert_eq!(shape(d.root.as_ref().unwrap()), expected);
+        assert!(d.valid(&Library::default()));
+    }
+}
+
+#[test]
+fn nested_groups_can_all_detach_and_return_in_any_order() {
+    let orders = [
+        [Mixer, Arrangement, Curves],
+        [Mixer, Curves, Arrangement],
+        [Arrangement, Mixer, Curves],
+        [Arrangement, Curves, Mixer],
+        [Curves, Mixer, Arrangement],
+        [Curves, Arrangement, Mixer],
+    ];
+    for detach in orders {
+        for close in orders {
+            let mut d = mixer_workspace(&[Mixer]);
+            d.apply(Op::Hide(Inspector));
+            let expected = shape(d.root.as_ref().unwrap());
+            for p in detach {
+                d.apply(Op::Detach(p));
+                assert!(d.valid(&Library::default()));
+            }
+            assert!(d.root.is_none());
+            let mut d: Workspace = serde_json::from_value(json!(d)).unwrap();
+            for p in close {
+                d.apply(Op::Return(p));
+                assert!(d.active(p) && d.valid(&Library::default()));
+            }
+            assert_eq!(
+                shape(d.root.as_ref().unwrap()),
+                expected,
+                "{detach:?} -> {close:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_drop_takes_precedence_and_a_missing_anchor_uses_the_default_side() {
+    let mut d = mixer_workspace(&[Mixer]);
+    d.apply(Op::Detach(Mixer));
+    let mut explicit = d.clone();
+    explicit.apply(Op::Move(Mixer, Some(Inspector), Side::Tab(0)));
+    let dropped = explicit.clone();
+    explicit.apply(Op::Return(Mixer));
+    assert!(explicit == dropped && explicit.valid(&Library::default()));
+    assert!(explicit.return_splits.is_empty());
+    assert_eq!(tabs(&mut explicit, Mixer), [Mixer, Inspector]);
+
+    d.apply(Op::Move(Arrangement, Some(Curves), Side::Center));
+    d.apply(Op::Detach(Inspector));
+    d.apply(Op::Return(Mixer));
+    assert!(
+        matches!(d.root.as_ref(), Some(Node::Split { vertical: true, second, .. })
+        if second.contains(Mixer))
+    );
+    assert_eq!(tabs(&mut d, Curves), [Curves, Arrangement]);
+    assert!(d.valid(&Library::default()));
+}
+
+#[test]
+fn dropping_one_floating_group_preserves_the_other_groups_outer_split() {
+    let mut d = mixer_workspace(&[Mixer]);
+    d.apply(Op::Detach(Mixer));
+    d.apply(Op::Detach(Arrangement));
+    d.apply(Op::Move(Arrangement, Some(Inspector), Side::Center));
+    d.apply(Op::Return(Arrangement));
+    d.apply(Op::Return(Mixer));
+    let expected = Node::split(
+        false,
+        0.19,
+        Node::tabs(&[Inspector, Arrangement]),
+        Node::split(true, 0.63, Node::tabs(&[Mixer]), Node::tabs(&[Curves])),
+    );
+    assert_eq!(shape(d.root.as_ref().unwrap()), shape(&expected));
+    assert!(d.return_splits.is_empty() && d.valid(&Library::default()));
+}
+
+#[test]
+fn saved_splits_reject_invalid_ids_links_and_ratios() {
+    let mut d = mixer_workspace(&[Mixer]);
+    d.apply(Op::Detach(Mixer));
+    let split = d.return_splits[0];
+    let library = Library::default();
+    for bad in [
+        SplitOrigin { ratio: 0., ..split },
+        SplitOrigin {
+            ratio: f32::NAN,
+            ..split
+        },
+        SplitOrigin {
+            id: split.first,
+            ..split
+        },
+        SplitOrigin {
+            first: split.second,
+            ..split
+        },
+        SplitOrigin {
+            second: split.id,
+            ..split
+        },
+        SplitOrigin {
+            second: NodeId::MAX,
+            ..split
+        },
+    ] {
+        d.return_splits[0] = bad;
+        assert!(!d.valid(&library));
+    }
+    d.return_splits[0] = split;
+    for collision in [split.second, split.first, split.id] {
+        let mut duplicate = d.clone();
+        let Some(Node::Split { id, .. }) = &mut duplicate.root else {
+            unreachable!()
+        };
+        *id = Some(collision);
+        assert!(!duplicate.valid(&library));
+    }
+
+    let mut saved = json!(d);
+    saved["return_splits"][0]["ratio"] = json!(1.1);
+    assert!(Desktop::load(json!({"layouts": {"Mix": saved}})).is_err());
+    // Older layouts did not record a collapsed split.
+    saved.as_object_mut().unwrap().remove("return_splits");
+    let mut legacy = Desktop::load(json!({"workspace": saved}))
+        .unwrap()
+        .workspace;
+    legacy.apply(Op::Return(Mixer));
+    assert!(legacy.active(Mixer) && legacy.valid(&library));
+}
+
 #[test]
 fn first_middle_and_last_slots_survive_detach_reload_and_return() {
     for (index, &panel) in EDITORS.iter().enumerate() {
