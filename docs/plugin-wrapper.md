@@ -28,7 +28,7 @@ Close the loading window to cancel just that opening request. The project edit a
 | --- | --- |
 | **Retry placement** | After a rejected addition or replacement, resubmit that edit against its original revision. |
 | **Check before retrying** | If confirmation is missing, Velto checks the project and revision before resubmitting. If either has changed, inspect the track before trying again. |
-| **Retry** | For a device already placed, check its host again and reuse the running instance. If the host failed, open **Plug-in devices** in **Inspector** for recovery options. |
+| **Retry** | For a device already placed, check its host again. Velto reuses a matching running instance or checks the saved plug-in against the catalog before starting it. Retry never places a second copy. If the host failed, open **Plug-in devices** in **Inspector** for recovery options. |
 
 ## Choose a view
 
@@ -52,7 +52,7 @@ Drag a corner of a floating **Native** view to scale the current image proportio
 
 The percentage menu offers zoom levels from 50% to 200% in steps of 25 percentage points. **Parameters** scales its text and controls within this wrapper. In **Native**, the percentage shows the requested zoom. Velto combines it with the display scale for VST3 and CLAP. VST2 controls its own size. A scaling error or an unsupported zoom other than 100% produces a hint. The editor can stay embedded at its actual size. Use the horizontal or vertical scrollbar to reach clipped controls.
 
-Drag the title to move the image with its frame. Dragging Settings elsewhere leaves the editor in place. Panels, menus and custom controls above it cover only their own area. Click a visible control to give that editor keyboard focus. A drag that starts in the editor can continue outside the viewport until release. Switching apps or losing focus cancels the gesture.
+Drag the title to move the image with its frame. Dragging Settings elsewhere leaves the editor in place. Panels, menus and custom controls above it cover only their own area. Click a visible control to give that editor keyboard focus. The editor then receives text, arrow keys, Tab and Escape until focus moves elsewhere. A drag that starts in the editor can continue outside the viewport until release. Use the scrollbars to move the viewport. The wheel over the editor goes to the plug-in. Switching apps or losing focus cancels the gesture.
 
 Only the main studio supports embedding. Inactive tabs, minimization, modal dialogs, unmeasured popups or more than eight intersecting upper layers can suspend capture and input. The device stays running. Select its tab again or dismiss the obstruction to resume.
 

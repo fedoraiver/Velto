@@ -18,4 +18,4 @@ The [drag handler](../../ui/src/arrangement/clip_drag.rs) snaps the grabbed clip
 
 The [pointer regressions](../../ui/src/arrangement/tests/clip_marquee.rs) check the release frame, dragging from each member, track and time limits, copies, Shift, cancellation and delayed replies. The [engine regression](../../engine/src/edit/range_tests.rs) checks a rejected final edit, a same-name bystander and one undo against the original project text.
 
-Verification is pending. Native pointer input and playback have not been tested.
+The isolated move, rollback and undo test passed on Windows and macOS. On both systems the first release check matched unrelated wide rectangles. After restricting it to the dragged beats and rows, macOS passed the release, pointer exit and group drag checks. Native pointer input and playback remain untested.

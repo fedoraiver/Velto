@@ -28,4 +28,4 @@ Windows x64 上的五项无声检查复现了错误丢失或被替换。覆盖�
 
 按实例读取对应的 `failed[].error`，已知代次时还须核对代次。同时保留结构化的 VST3 诊断。编辑器消失时，额外读取一次完整宿主状态用于诊断。这次读取不能打开替代实例。后台通知、[检查器](../../ui/src/plugins/hosts.rs)和[重新加载抽屉](../../ui/src/wrapper/controls.rs)现在都使用该组留存的原因。组建立前的故障仍可能只有启动错误。另见[目录刷新与启动请求的竞争](2bbec8a1-febd-446f-932c-be801161fbbb-cold-plugin-catalog.zh.md)。
 
-静态核对追踪了宿主应答中的字段在各处的使用。定向 Rust 格式、语法、界面路径及空白检查均通过。新增的[应答夹具](../../ui/src/plugin_launch/tests/recovery.rs)、检查器检查和[重新加载回归](../../ui/src/wrapper/controls/tests.rs)尚未编译或运行。真实故障和原生窗口仍待验证。
+静态核对追踪了宿主应答中的字段在各处的使用。定向 Rust 格式、语法、界面路径及空白检查均通过。新增的[应答夹具](../../ui/src/plugin_launch/tests/recovery.rs)、检查器检查和[重新加载回归](../../ui/src/wrapper/controls/tests.rs)均使用模拟应答在 macOS 上验证通过。真实故障和原生窗口仍待验证。

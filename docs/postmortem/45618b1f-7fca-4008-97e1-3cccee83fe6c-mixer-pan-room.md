@@ -18,4 +18,4 @@ The [toolbar hand](../../ui/src/panels/mixer/canvas.rs), canvas pan and scrollba
 
 Static review traced the card bounds, both camera callers, scrollbars and zoom commands. Targeted `rustfmt --check`, Git whitespace checks and `doc_sync.py` for this pair passed.
 
-The six [headless regressions](../../ui/src/panels/mixer/tests/pan_room.rs) cover travel across aspect ratios and zoom levels, scrollbar thumbs and grips, animated selection and refitting, module network isolation, unchanged offsets and agreement between the two drag modes without changing the layout or project. No build or test ran during this change. Compilation, headless results and native interaction on macOS and Windows remain unverified.
+The six [headless regressions](../../ui/src/panels/mixer/tests/pan_room.rs) cover travel across aspect ratios and zoom levels, scrollbar thumbs and grips, animated selection and refitting, module network isolation, unchanged offsets and agreement between the two drag modes without changing the layout or project. All six passed on macOS. Native interaction remains unverified.

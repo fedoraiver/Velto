@@ -14,7 +14,7 @@ Report a held pan separately for each viewport using the button captured from th
 
 ## Checks and limits
 
-Static inspection covered capture, cancellation and final cursor output. Targeted Rust formatting, whitespace and bilingual document checks passed. The build and the following [headless tests](../../ui/src/cursor/tests/pan.rs) remain pending. Native cursor composition and physical mouse input remain unverified.
+Static inspection covered capture, cancellation and final cursor output. Targeted Rust formatting, whitespace and bilingual document checks passed. The following four [headless tests](../../ui/src/cursor/tests/pan.rs) passed on macOS. A separate clip drag check now distinguishes a valid track from empty space below the last track. The corrected check passed on macOS. Native cursor composition and physical mouse input remain unverified.
 
 - `captured_pan_keeps_move_at_limits_and_restores_hover_on_release` checks the main viewport image and the detached viewport's painted texture.
 - `cancelled_pan_yields_immediately_and_cannot_restart_while_held` covers a changed view, focus loss and pointer exit.

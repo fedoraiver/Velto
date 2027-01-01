@@ -24,4 +24,4 @@
 
 现在会话在请求授权或预留工作进程前将这些冲突报为 `busy`。[启动队列](../../ui/src/plugin_launch.rs)重新查询宿主，核实已运行实例的身份后再打开编辑器。如果刚放置的设备仍需启动，队列会在原有时限内等待目录刷新并核对固定信息。用户主动[重试](../../ui/src/plugin_launch/loading.rs)时，可以像手动打开一样恢复空目录。目录查询遭拒后，本次尝试结束。如果对应模块有错误，且没有与固定信息完全匹配的可用副本，就显示该模块的错误。启动被拒、指纹变更或出现[故障代次](e9b11688-dee3-480d-b751-c4c21a8f241e-worker-failure-cause.zh.md)都不会授权自动重启。
 
-静态核对比较了改动前后的查找条件和应答分支。定向 Rust 格式、语法、界面路径及空白检查均通过。会话检查 `launch_contention_is_busy_before_requesting_approval` 和[桌面应答夹具](../../ui/src/plugin_launch/tests/recovery.rs)覆盖并发冲突、拒绝、重试及固定信息变更，尚未编译或运行。未打开工程，未启动查找任务、工作进程或插件，尚未核实特定安装环境中的失败原因。
+静态核对比较了改动前后的查找条件和应答分支。定向 Rust 格式、语法、界面路径及空白检查均通过。会话检查 `launch_contention_is_busy_before_requesting_approval` 和[桌面应答夹具](../../ui/src/plugin_launch/tests/recovery.rs)覆盖并发冲突、拒绝、重试及固定信息变更，使用模拟应答在 macOS 上验证通过。未打开真实工程，未启动查找任务、工作进程或插件，尚未核实特定安装环境中的失败原因。

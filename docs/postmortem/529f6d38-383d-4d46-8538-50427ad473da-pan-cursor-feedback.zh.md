@@ -14,7 +14,7 @@
 
 ## 检查与局限
 
-已静态核对手势捕获、取消和最终指针输出路径。定向 Rust 格式检查、空白检查和双语文档检查均已通过。构建和以下[无窗测试](../../ui/src/cursor/tests/pan.rs)尚待执行。系统指针合成和实体鼠标输入仍未实测。
+已静态核对手势捕获、取消和最终指针输出路径。定向 Rust 格式检查、空白检查和双语文档检查均已通过。以下四项[无窗测试](../../ui/src/cursor/tests/pan.rs)均在 macOS 上通过。另一项片段拖动检查现已区分有效轨道和末轨下方的空白区域，修正后也在 macOS 上通过。系统指针合成和实体鼠标输入仍未实测。
 
 - `captured_pan_keeps_move_at_limits_and_restores_hover_on_release` 检查主视口的指针图像和分离视口绘制的指针纹理。
 - `cancelled_pan_yields_immediately_and_cannot_restart_while_held` 覆盖视图变化、失焦和指针移出窗口。
