@@ -7,6 +7,9 @@
 /an-egui-input-test-aborts-after-its-assertions/cause-and-fix:
   en: 62cc0797a9a061e7
   zh: f6cd43d4598fb7cb
+/an-egui-input-test-aborts-after-its-assertions/repeated-failures-in-module-tests:
+  en: 4693387dbd48ca7c
+  zh: 1b8804737a2cd568
 /an-egui-input-test-aborts-after-its-assertions/checks-and-limits:
   en: ed886bd1625376f4
   zh: aeaa5090acbf468a

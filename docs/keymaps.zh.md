@@ -16,7 +16,9 @@
 
 要使用 FL Studio 的鼠标手势，可以将 **FL Studio** 同时应用到键盘和鼠标，或仅应用到鼠标。保持默认的选择工具，左击钢琴卷帘空白处即可添加音符，右击音符只删除命中的实例，撤销一次即可还原。编排区右键不会继承这一擦除操作。可对照 [FL Studio、Cubase、Live 和 REAPER 的鼠标映射](keymaps/k13.zh.md)及 [Studio One、Pro Tools、Logic Pro 和 Bitwig 的鼠标映射](keymaps/k14.zh.md)。
 
-所有出厂鼠标预设都用双击编排标尺将循环范围重置为全曲。绑定 `arrangement-ruler` 在 `mouseTarget == arrangement_ruler` 时响应 `double_left`，执行 `velto.reset_loop_range`，保留当前选择和循环开关状态。要清除已选片段或当前有效的框选范围并保留循环范围，请在标尺菜单中选择**取消选择片段**。也可以单独绑定 `velto.deselect`。菜单会显示生效的绑定。
+所有出厂鼠标预设都用双击编排标尺下方的循环色带将循环范围重置为全曲。绑定 `arrangement-ruler` 在 `mouseTarget == arrangement_loop_band` 时响应 `double_left`，执行 `velto.reset_loop_range`，保留当前选择和循环开关状态。要清除已选片段或当前有效的框选范围并保留循环范围，请在标尺菜单中选择**取消选择片段**。也可以单独绑定 `velto.deselect`。菜单会显示生效的绑定。
+
+标尺两行使用 `mouseTarget == arrangement_ruler`。若只想更换重置手势，同时保留普通的标尺单击定位，请将目标保留为循环色带。对于没有预设快照的旧列表，只有整行与原出厂绑定完全一致且没有用户覆盖记录时，Velto 才会将目标迁移到色带。改绑、移除和显式清空的结果都会保留。
 
 要基于 FL Studio 布局自定义混音器快捷键，先选 **FL Studio**。如果鼓层和混音器共用按键，保持**冲突时保留切层键**关闭即可使用混音器快捷键。开启后，切层键也会参与匹配。应用预设，输入 **My Studio** 并选择**另存为**。保持**保存完整副本**关闭即可只记录相对于基础预设的差异。在默认层查找 `velto.toggle_mixer`，录入新键并移除不需要的绑定。
 

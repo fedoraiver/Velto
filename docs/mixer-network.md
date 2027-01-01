@@ -11,16 +11,16 @@ Use **Mixer** to arrange channels and connect tracks. Open **Chains** to build a
 - Drag the title of a track, bus or **Master**. To move several nodes, drag a box from empty space, then drag any selected title. Release inside the canvas to keep the positions. Moving outside the canvas or losing focus cancels the drag.
 - Scroll or drag the background with the middle mouse button to pan. **Pan view** lets you pan with the primary button. Turn it off to box-select again. Use **−** and **+** to zoom, **Focus selection** to return to the controls or **Fit all** to find a missing node.
 - Use the triangle on a title to collapse or expand a node. If controls are hidden, zoom in and expand it to see the meter, gain, pan, mute, solo and devices. Click a track title to select it for automation.
-- **Auto arrange** groups tracks by their main destination. Each group wraps independently to suit the canvas and the size of its expanded and folded nodes. Buses collect their inputs from the left. Sends and sidechains help place related channels close together. You can still move any node by hand.
+- **Auto arrange** groups tracks by their main destination. Each group wraps independently using the sizes of its expanded and folded nodes. Mixer aims for a compact, roughly square layout with inputs to the left of their buses. Sends and sidechains help bring related channels closer. You can still move any node by hand.
 - **Single row** puts the tracks in Arrangement order followed by Master. In a narrow panel, look for both layout commands under **Mixer layout** or **…**. Both follow the interface animation setting.
 
-For a large project, **Auto arrange** can leave part of the layout outside the view to keep the controls usable. Pan to reach other channels or click **Fit all** to see the whole signal path. Widen the panel and choose **Auto arrange** again to use the extra space. Resizing the panel alone preserves your layout.
+Changing the panel’s proportions leaves the result of **Auto arrange** unchanged. On large projects, **Auto arrange** can leave some channels outside the view to keep the controls usable. Pan to reach them or choose **Fit all** to see the whole signal path without moving any nodes.
 
 The desktop saves each node's position and folded state under `desktop.mixer_layouts[project.id]`, keyed by `track.id` or `@master`. Pan, zoom and box selection belong to the current view. To change project order, drag a track header in Arrangement. Canvas layout changes leave the project revision and undo history alone.
 
 ## Connect tracks
 
-Mixer shows all three kinds of cable together. Curves leave and enter the sockets horizontally and bend around other nodes when space allows. Hover over a node to trace its inputs and outputs. Hover over a curve to check its endpoints. Where cables cross, click the branch you want a little away from the crossing. Arrangement has its own routing controls.
+Mixer shows all three kinds of cable together. Cables run behind cards and through gaps where space allows. Hover over a node to trace its inputs and outputs, or over a visible segment to check the endpoints. Tracing, selecting or reconnecting a cable brings it to the front along the same path. Click an exposed segment away from a crossing to pick one cable. Clicking over a card still operates its controls.
 
 | To do this | Drag from | Drop on | Result |
 | --- | --- | --- | --- |
@@ -124,7 +124,9 @@ The engine preserves unrelated source inserts and sends. Before removing a gener
 
 ## Check routing and latency
 
-The engine uses the same `Project::routing` graph for ordinary tracks and networks. Shorter paths wait for the latest input at a merge, bus, sidechain join or Master. Request `{"op":"get_context","fields":["graph"]}` to inspect order, edges and delays in frames. Scripts need `graph.read`. New slots reserve zero frames. A running worker replaces the occupied reservations with the native delays plus 1,024 pipeline frames per worker. A valid offline plan cannot guarantee that the live chain fits.
+The engine uses the same `Project::routing` graph for ordinary tracks and networks. Shorter paths wait for the latest input at a merge, bus, sidechain join or Master. For example, if the main input reaches an insert at frame 3 and its sidechain reaches it at frame 13, the main input waits 10 frames. With a 7-frame insert delay, the auxiliary outputs leave at frame 20. Later inserts on the same strip affect only the signal that continues through them.
+
+Request `{"op":"get_context","fields":["graph"]}` to inspect order, edges and delays in frames. Scripts need `graph.read`. New slots reserve zero frames. The graph reports project reservations. For a running group, read `hosts[].latency_frames` in the `list_plugin_hosts` response. The live plan replaces the occupied slots’ reservations with this group total, which includes the sum of native delays and one [pipeline delay](plugin-host.md) at the current sample rate. A valid offline plan cannot guarantee that the live chain fits.
 
 - Each network allows up to 64 nodes, 128 edges and 64 groups. The declaration including its prefix must fit in 16 KiB. The project source limit is 4 MiB.
 - Generated tracks count toward the 1,024-track project limit. Allow up to 16 inserts and 16 sends per track, 2,048 inserts and sends combined across the project.

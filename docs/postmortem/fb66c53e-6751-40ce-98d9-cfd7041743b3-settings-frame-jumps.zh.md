@@ -23,3 +23,9 @@
 用户将可拖动的要求扩展到全部 Velto 自有窗口。**打开工程**和**保存当前工程包**也使用了固定锚点。[文件对话框](../../ui/src/workbench.rs)改为仅在初次显示时居中。[模态窗口标题](../../ui/src/widgets/modal.rs)在模态层内接收拖动，移动时遮罩仍有效。即使拖动在确认按钮上结束，也必须重新点击才能执行。系统文件选择器和厂商编辑器内部控件仍由各自的窗口系统管理。
 
 模拟输入用例 `open_project_title_drag_preserves_media_grants_and_corner_resize`、`save_current_package_title_drag_still_requires_a_separate_valid_click` 和 `modal_title_drag_keeps_the_backdrop_and_requires_a_new_restore_click` 均已通过。尚未实机验证窗口行为。
+
+## 分组导航与返回搜索结果
+
+**需求变更。** 设置页现在分为四组。点击结果打开详细编辑器时，如果当帧的列表提前结束，滚动位置就可能因列表变短而被截断。[导航逻辑](../../ui/src/preferences/navigation.rs)先绘完列表再打开目标。结果列表和各个页面分别保存滚动位置。窄窗口用分类选择器替换侧栏，搜索框仍然可见。
+
+[模拟输入](../../ui/src/preferences/navigation/tests.rs)在 1220 × 840 和 540 × 490 逻辑点下验证通过，覆盖固定搜索框、返回位置、窄窗分类选择和重置确认。[另一项测试](../../ui/src/theme/hover_tests.rs)在每逻辑点对应 1、1.25、1.5 和 2 像素时比较了标题栏按钮。尚未验证原生窗口跨屏移动。
