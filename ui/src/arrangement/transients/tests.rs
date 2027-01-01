@@ -317,9 +317,10 @@ fn transient_reverse_warning_stays_visible_through_acceptance_and_seek() {
     let warning = "Markers and seeks use the static clip direction. Reverse automation is ignored.";
     let visible = |state: &mut Transients| {
         let ctx = Context::default();
-        let output = ctx.run_ui(RawInput::default(), |ui| {
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
             assert!(state.controls(ui, false).is_none());
         });
+        output.textures_delta.clear();
         assert!(
             output
                 .shapes
@@ -336,4 +337,77 @@ fn transient_reverse_warning_stays_visible_through_acceptance_and_seek() {
     );
     visible(&mut state);
     assert_ne!(tr(true, warning), warning);
+}
+
+#[test]
+fn transient_snapshot_events_invalidate_reviews_without_a_revision_change() {
+    use crate::remote::Event as RemoteEvent;
+    use std::time::Instant;
+
+    let (mut doc, clip, _) = fixture();
+    let mut studio = crate::Studio::default();
+    let snapshot = |doc: Option<Document>, generation| {
+        RemoteEvent::Snapshot(
+            Instant::now(),
+            doc.map(Box::new),
+            Box::default(),
+            generation,
+        )
+    };
+    studio.receive_events([snapshot(Some(doc.clone()), Some(7))]);
+    studio.canvas.transients.begin(&clip);
+    for offset in [0, 65_536] {
+        let (ticket, page) = next(&mut studio.canvas.transients, offset);
+        studio.receive_events([RemoteEvent::MediaTransients(ticket, Some(page))]);
+    }
+    studio.canvas.transients.accept();
+    studio.receive_events([snapshot(None, Some(7))]);
+    assert!(studio.canvas.transients.accepted.is_some());
+    studio.receive_events([snapshot(None, None)]);
+    assert!(studio.canvas.transients.accepted.is_none());
+    studio.receive_events([snapshot(None, Some(7))]);
+    studio.canvas.transients.begin(&clip);
+    let (ticket, late) = next(&mut studio.canvas.transients, 0);
+    studio.receive_events([RemoteEvent::Offline("Disconnected".into())]);
+    assert!(studio.canvas.transients.preview.is_none());
+    studio.receive_events([snapshot(Some(doc.clone()), Some(7))]);
+    studio.canvas.transients.begin(&clip);
+    let (current, fresh) = next(&mut studio.canvas.transients, 0);
+    studio.receive_events([RemoteEvent::MediaTransients(ticket, Some(late))]);
+    assert!(
+        studio
+            .canvas
+            .transients
+            .preview
+            .as_ref()
+            .unwrap()
+            .markers()
+            .is_empty()
+    );
+    studio.receive_events([RemoteEvent::MediaTransients(current, Some(fresh))]);
+    assert_eq!(
+        studio
+            .canvas
+            .transients
+            .preview
+            .as_ref()
+            .unwrap()
+            .markers()
+            .len(),
+        3
+    );
+    doc.project.as_mut().unwrap().media[0].path = "replacement.mock".into();
+    studio.receive_events([snapshot(Some(doc), Some(7))]);
+    assert!(studio.canvas.transients.preview.is_none());
+    studio.canvas.transients.begin(&clip);
+    finish(&mut studio.canvas.transients);
+    studio.canvas.transients.accept();
+    studio.receive_events([RemoteEvent::Response(
+        "prepare_media".into(),
+        json!({"ok":true, "result":{}}),
+        None,
+        None,
+    )]);
+    assert!(studio.canvas.transients.accepted.is_none());
+    assert!(studio.canvas.transients.session.is_none());
 }

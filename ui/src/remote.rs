@@ -563,7 +563,11 @@ fn run_connection(
                     ),
                     Destination::MediaTransients(ticket) => Event::MediaTransients(
                         ticket,
-                        serde_json::from_value(response["result"].take()).ok(),
+                        if response["ok"] == true {
+                            serde_json::from_value(response["result"].take()).ok()
+                        } else {
+                            None
+                        },
                     ),
                     Destination::Resources(ticket) => Event::Resources(ticket, response),
                     Destination::SourceLanguage(version) => {
