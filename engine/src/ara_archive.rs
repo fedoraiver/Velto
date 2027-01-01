@@ -10,10 +10,9 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
 };
-use tempfile::NamedTempFile;
 
 #[cfg(test)]
 mod tests;
@@ -119,9 +118,8 @@ pub(crate) fn stage(project: &Path, bytes: &[u8]) -> Result<Pending, String> {
             if e.kind() != io::ErrorKind::NotFound {
                 return Err(e);
             }
-            let mut temp = NamedTempFile::new_in(parent)?;
-            temp.write_all(bytes)?;
-            temp.as_file().sync_all()?;
+            let (temp, staged) = package_workspace::Staging::prepare(&path, bytes)?;
+            staged.verify(&path)?;
             package_workspace::verify_directory(parent, &directory)?;
             match temp.persist_noclobber(&path) {
                 Ok(file) => {
