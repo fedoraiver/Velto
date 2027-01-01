@@ -1,5 +1,9 @@
 {
   "Mix snapshots": "混音快照",
+  "Save mix snapshot": "保存混音快照",
+  "Rename mix snapshot": "重命名混音快照",
+  "Recall mix snapshot": "切换混音快照",
+  "Delete mix snapshot": "删除混音快照",
   "Restores base gain (dB), pan, mute and solo on saved tracks and buses.": "恢复已保存轨道和总线的基础增益（dB）、声像、静音和独奏。",
   "Automation, routing, sends, plug-ins, master gain and arrangement stay unchanged.": "自动化、路由、发送、插件、主输出增益和编排保持原样。",
   "Save current mix…": "保存当前混音…",

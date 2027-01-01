@@ -78,6 +78,28 @@ fn completion_and_hover_follow_context_and_forward_ids_without_editing() {
 }
 
 #[test]
+fn mix_snapshots_offer_project_and_track_commands_and_resolve_saved_ids() {
+    let source = "track keys \"Keys\"\n  mix_uid strip\nend\nmix_snapshot room 1 \"A\"\nmix_track room keys strip -6 0 false false";
+    let row = source.rfind("mix_track").unwrap();
+    for (id, line) in [("room", 4), ("keys", 1), ("strip", 2)] {
+        let offset = row + source[row..].find(id).unwrap();
+        let info = hover(source, offset).unwrap();
+        assert_eq!(info.declaration_line, Some(line));
+        assert!(info.signature.starts_with("mix_track "));
+        let prefix = &source[..offset + 1];
+        assert_eq!(complete(prefix, prefix.len())[0].text, id);
+    }
+    let commands = |prefix: &str| {
+        complete(prefix, prefix.len())
+            .into_iter()
+            .map(|item| item.text)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(commands("mix_"), ["mix_snapshot", "mix_track"]);
+    assert_eq!(commands("track keys \"Keys\"\nmix_"), ["mix_uid"]);
+}
+
+#[test]
 fn oversized_lines_and_dense_drafts_have_bounded_spans() {
     let line = format!("{}\nfinish", "t".repeat(MAX_LINE + 1));
     let spans: Vec<_> = tokens(&line).collect();

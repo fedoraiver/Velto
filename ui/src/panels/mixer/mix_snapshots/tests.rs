@@ -1,4 +1,4 @@
-//! Pointer input against the same popup used by the mixer, with no engine or native window.
+//! Pointer input through the mixer toolbar, with no engine or native window.
 use super::*;
 
 struct Harness {
@@ -43,7 +43,21 @@ impl Harness {
                 ..Default::default()
             },
             |ui| {
-                ui.horizontal(|ui| command = editor(ui, &self.doc, false));
+                use super::super::{Canvas, Controls, Manager, Mixer, Theme};
+                let mixer = Mixer {
+                    doc: &self.doc,
+                    project: self.doc.project.as_ref().unwrap(),
+                    status: &Default::default(),
+                    controls: Controls {
+                        theme: &Theme::default(),
+                        options: Default::default(),
+                        sensitivity: 1.,
+                        zh: false,
+                    },
+                    plugins: &Manager::default(),
+                    effects_height: 0.,
+                };
+                command = mixer.toolbar(ui, &mut Canvas::default(), &mut None, |_| {});
             },
         );
         (output, command)
@@ -91,6 +105,8 @@ impl Harness {
 
 #[test]
 fn comparing_same_named_snapshots_only_emits_an_explicit_recall() {
+    assert_ne!(tr(true, "Mix snapshots"), "Mix snapshots");
+    assert_ne!(tr(true, "Recall mix snapshot"), "Recall mix snapshot");
     let h = Harness::new();
     assert_eq!(h.click("Mix snapshots"), None);
     assert_eq!(h.click("Recall mix"), None);

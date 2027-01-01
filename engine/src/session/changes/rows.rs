@@ -126,7 +126,7 @@ impl<'a> Rows<'a> {
                     // A move changes the parent even if the UID and bytes match.
                     format!("track:{}:clip:{}", track?, clips.get(&(index + 1))?)
                 }
-                "mute" | "solo" | "midi_channel" | "sound" | "color" | "output" => {
+                "mix_uid" | "mute" | "solo" | "midi_channel" | "sound" | "color" | "output" => {
                     format!("track:{}:{kind}", track?)
                 }
                 "send" | "insert" | "key" => format!("track:{}:{kind}:{}", track?, words.next()?),
@@ -134,7 +134,7 @@ impl<'a> Rows<'a> {
                 "velto" | "title" | "tempo" | "meter" | "bars" | "finish" => {
                     format!("project:{kind}")
                 }
-                "curve_point" | "instrument_key" => {
+                "curve_point" | "instrument_key" | "mix_track" => {
                     format!("{kind}:{}:{}", words.next()?, words.next()?)
                 }
                 "curve_instance" => {
@@ -145,7 +145,7 @@ impl<'a> Rows<'a> {
                     format!("curve_instance:{id}")
                 }
                 "curve_source" | "curve_preset" | "section" | "media" | "plugin_device"
-                | "plugin_state" | "instrument_part" => {
+                | "plugin_state" | "instrument_part" | "mix_snapshot" => {
                     format!("{kind}:{}", words.next()?)
                 }
                 "tempo_point" | "meter_point" => format!("time_point:{}", words.next()?),

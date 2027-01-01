@@ -98,7 +98,7 @@ impl DeltaScope<'_> {
                 Block::Track(track) => {
                     self.grant.covers(track)
                         && match kind {
-                            "output" | "insert" => self.structure,
+                            "mix_uid" | "output" | "insert" => self.structure,
                             "solo" => global,
                             "send" => rest.split_whitespace().nth(2).is_some_and(|target| {
                                 self.grant

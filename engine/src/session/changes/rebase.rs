@@ -45,9 +45,12 @@ fn structural(effects: &Effects) -> Option<&str> {
         let mut parts = key.split(':');
         match parts.next()? {
             "track" => match parts.nth(1) {
-                None | Some("output" | "send" | "insert" | "solo") => Some(key.as_str()),
+                None | Some("mix_uid" | "output" | "send" | "insert" | "solo") => {
+                    Some(key.as_str())
+                }
                 _ => None,
             },
+            "mix_snapshot" | "mix_track" => Some(key.as_str()),
             "plugin" | "instrument_part" | "instrument_key" => Some(key.as_str()),
             _ => None,
         }

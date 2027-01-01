@@ -178,6 +178,7 @@ fn save_project_id_uses_the_visible_revision_and_guards_drafts() {
                 media: vec![],
                 time_map: Default::default(),
                 instrument_parts: Vec::new(),
+                mix_snapshots: Vec::new(),
                 curves: Default::default(),
                 id: "temporary".into(),
                 id_persisted: false,

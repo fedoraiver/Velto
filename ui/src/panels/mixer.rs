@@ -3,6 +3,7 @@
 mod board;
 mod canvas;
 mod managed;
+mod mix_snapshots;
 mod network;
 #[cfg(test)]
 mod tests;
@@ -164,7 +165,8 @@ impl Mixer<'_> {
         let doc = self.doc;
         let project = self.project;
         ui.horizontal(|ui| {
-            let mut command = network::editor(ui, doc, self.status, zh, self.controls.theme);
+            let mut command = network::editor(ui, doc, self.status, zh, self.controls.theme)
+                .or(mix_snapshots::editor(ui, doc, zh));
             let writable = ui.is_enabled() && doc.error.is_none();
             let tools = |ui: &mut Ui| {
                 let add = ui.push_id((&doc.file, &project.id, doc.revision), |ui| {

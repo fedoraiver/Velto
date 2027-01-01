@@ -50,6 +50,8 @@ mod midi_input;
 mod midi_memory;
 #[path = "session/midi_ports/mod.rs"]
 pub(crate) mod midi_ports;
+#[path = "session/mix_snapshots.rs"]
+mod mix_snapshots;
 #[path = "session/pack.rs"]
 mod pack;
 #[path = "session/package_import.rs"]
@@ -962,6 +964,7 @@ impl Session {
                 return self.automation.unsubscribe(subscription, client == "mcp");
             }
             EditTrack(e) => self.arrange(e.revision, |p, s| edit::track(p, s, e))?,
+            EditMixSnapshot(e) => self.edit_mix_snapshot(e)?,
             EditMedia(e) => self.edit_media_with_import(e)?,
             ReadMediaPeaks(query) => return self.read_media_peaks(query),
             PrepareMedia {

@@ -66,6 +66,10 @@ fn catalog_and_document_expose_the_same_snapshot_contract() {
         .find(|tool| tool["name"] == "edit_mix_snapshot")
         .unwrap();
     let fields = &tool["inputSchema"]["properties"];
+    assert_eq!(
+        fields["action"]["enum"],
+        json!(["save", "rename", "recall", "delete"])
+    );
     for key in ["revision", "action", "id", "name", "tracks"] {
         assert!(fields[key].is_object(), "{key}");
     }
@@ -77,6 +81,21 @@ fn catalog_and_document_expose_the_same_snapshot_contract() {
     }
     let (_dir, mut s) = session();
     run(&mut s, save("A")).unwrap();
+    let action = s
+        .automation
+        .describe("velto.edit_mix_snapshot", false)
+        .unwrap();
+    assert_eq!(action["permissions"], json!(["project.write"]));
+    assert_eq!(action["undo"], "single");
+    assert_eq!(action["inputSchema"], tool["inputSchema"]);
+    let events = s
+        .automation
+        .changes(Some(0), Some(vec!["project".into()]), None, None, false)
+        .unwrap();
+    assert_eq!(
+        events["events"].as_array().unwrap().last().unwrap()["operation"],
+        "edit_mix_snapshot"
+    );
     let document = serde_json::to_value(&s.doc).unwrap();
     let p = &document["project"];
     let first = &p["mix_snapshots"][0]["tracks"][0];
@@ -147,7 +166,12 @@ fn preview_switch_and_undo_preserve_unselected_tracks_and_automation() {
     assert!(s.doc.source.contains("clip c 1:1 riff\r\n"));
     assert!(!s.doc.source.replace("\r\n", "").contains('\n'));
     let after = s.doc.source.clone();
-    run(&mut s, json!({"op":"undo"})).unwrap();
+    let undo = run(&mut s, json!({"op":"undo"})).unwrap();
+    assert_eq!(undo["history"]["edit"]["operation"], "recall_mix_snapshot");
+    assert_eq!(
+        undo["history"]["edit"]["targets"],
+        json!(["mix_snapshot:A"])
+    );
     assert_eq!(s.doc.source, before);
     let revision = s.doc.revision;
     run(&mut s, recall("B")).unwrap();
@@ -260,6 +284,7 @@ fn scoped_edits_cannot_recall_a_global_mix_directly_or_in_a_batch() {
     direct["revision"] = revision.into();
     for request in [
         direct,
+        json!({"op":"preview_transaction","revision":revision,"edits":[recall("A")]}),
         json!({"op":"transaction","revision":revision,"edits":[
             {"op":"set_track","track":"a","pan":1},recall("A")
         ]}),
@@ -271,10 +296,103 @@ fn scoped_edits_cannot_recall_a_global_mix_directly_or_in_a_batch() {
         s.set_participant(actor, "editor", &[], Some(&["edit".into()]))
             .unwrap();
         assert_eq!(s.check_participant(1, &command).unwrap_err().0, "denied");
+        s.set_participant(
+            actor,
+            "editor",
+            &[],
+            Some(&["structure".into(), "propose".into()]),
+        )
+        .unwrap();
+        assert_eq!(s.check_participant(1, &command).unwrap_err().0, "denied");
         s.set_participant(actor, "editor", &[], None).unwrap();
         s.check_participant(1, &command).unwrap();
     }
     assert_eq!(s.doc.revision, revision);
+}
+
+#[test]
+fn managed_history_preserves_snapshot_rows_and_protects_identity_after_scope_changes() {
+    let (_dir, mut s) = session();
+    let path = s.path.clone();
+    let lease = ProjectLock::acquire(&path).unwrap();
+    s.attach_project(
+        path,
+        lease,
+        None,
+        Some(("test".into(), "private".into())),
+        0,
+    );
+    s.actor_desktop().unwrap();
+    let bound = s.bind_session(1, "test", "Writer", None).unwrap();
+    let actor = bound["actor_id"].as_str().unwrap();
+    s.set_participant(actor, "editor", &[], None).unwrap();
+    s.actor_id = actor.into();
+    let original = s.doc.clone();
+    run(&mut s, save("A")).unwrap();
+    let saved = s.doc.clone();
+    let desktop = s.enter_client_context(1);
+    let changes = s.list_changes().unwrap();
+    let entry = &changes["changes"][0];
+    assert_eq!(entry["can_undo"], true, "{changes}");
+    assert_eq!(
+        entry["objects"],
+        json!([
+            "mix_snapshot:A",
+            "mix_track:A:a",
+            "mix_track:A:track1",
+            "track:a:mix_uid",
+            "track:track1:mix_uid"
+        ])
+    );
+    s.leave_client_context(1, desktop);
+    run(&mut s, save("B")).unwrap();
+    let desktop = s.enter_client_context(1);
+    let changes = s.list_changes().unwrap();
+    assert_eq!(
+        changes["changes"][0]["blocked_by"],
+        json!([changes["changes"][1]["transaction_id"]])
+    );
+    assert_eq!(changes["changes"][1]["can_undo"], true);
+    s.leave_client_context(1, desktop);
+    s.set_participant(
+        actor,
+        "editor",
+        &[],
+        Some(&["edit".into(), "propose".into(), "undo".into()]),
+    )
+    .unwrap();
+    for source in [
+        saved.source.replace("mix_uid mix_1", "mix_uid other"),
+        saved.source.replace("mix_uid mix_1", "mix_uid   mix_1"),
+        saved
+            .source
+            .replace("mix_snapshot A 2", "mix_snapshot A  2"),
+        saved.source.replace("mix_track A a", "mix_track A   a"),
+    ] {
+        assert_ne!(source, saved.source);
+        let mut changed = saved.clone();
+        changed.project = Some(format::parse(&source).unwrap());
+        changed.source = source;
+        assert_eq!(
+            s.check_draft_text(actor, &saved, &changed, true)
+                .unwrap_err()
+                .0,
+            "denied"
+        );
+    }
+    assert_eq!(
+        s.check_draft_text(actor, &original, &saved, true)
+            .unwrap_err()
+            .0,
+        "denied"
+    );
+    let desktop = s.enter_client_context(1);
+    assert_eq!(
+        s.undo_change(s.doc.revision, None, None).unwrap_err().0,
+        "denied"
+    );
+    s.leave_client_context(1, desktop);
+    assert_eq!(s.project().unwrap().mix_snapshots.len(), 2);
 }
 
 #[test]

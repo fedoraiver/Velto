@@ -91,6 +91,7 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "set_transport"
                 | "edit_note"
                 | "edit_track"
+                | "edit_mix_snapshot"
                 | "edit_routing"
                 | "list_plugin_devices"
                 | "list_plugin_editors"
@@ -181,6 +182,7 @@ pub(in crate::session) fn builtin() -> Catalog {
             }
             "edit_note"
             | "edit_track"
+            | "edit_mix_snapshot"
             | "edit_media"
             | "edit_routing"
             | "edit_clip"

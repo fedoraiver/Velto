@@ -55,9 +55,10 @@ impl Effects {
                 }
                 "curve_preset" => global = true,
                 "project" if id == "comment" => global = true,
+                "mix_snapshot" | "mix_track" => structure = true,
                 "project" | "media" | "section" | "instrument_part" => structure = true,
                 "track" => match fields.next() {
-                    None | Some("output" | "insert") => structure = true,
+                    None | Some("mix_uid" | "output" | "insert") => structure = true,
                     Some("solo") => global = true,
                     _ => {}
                 },
@@ -221,6 +222,11 @@ impl Effects {
                     self.reads.insert(format!("track:{track}"));
                     self.reads.insert(format!("track:{track}:insert:{slot}"));
                 }
+            }
+            "mix_track" => {
+                self.reads.insert(format!("mix_snapshot:{id}"));
+                let track = words.next().unwrap();
+                self.reads.insert(format!("track:{track}:mix_uid"));
             }
             "instrument_part" => {
                 self.reads

@@ -287,6 +287,9 @@ impl Grant {
                 }
                 Ok(())
             }
+            EditMixSnapshot(_) => {
+                require(self.global() && self.has("edit") && self.has("structure"))
+            }
             SetTempo { .. } | EditTimeMap { .. } | PersistProjectId { .. } | EditRouting(_) => {
                 require(self.global() && self.has("structure"))
             }

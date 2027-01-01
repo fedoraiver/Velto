@@ -17,6 +17,7 @@ mod toolbar;
 
 pub(crate) fn document() -> (Document, Status) {
     let track = Track {
+        mix_uid: None,
         key_maps: Default::default(),
         frozen_clips: vec![],
         id: "keys".into(),
@@ -74,6 +75,7 @@ pub(crate) fn document() -> (Document, Status) {
             media: vec![],
             time_map: Default::default(),
             instrument_parts: Vec::new(),
+            mix_snapshots: Vec::new(),
             curves: Default::default(),
             id: "example".into(),
             id_persisted: false,

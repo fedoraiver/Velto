@@ -11,6 +11,8 @@ const PROJECT: &[&str] = &[
     "bars count",
     "section bar \"name\"",
     "track id \"name\"",
+    "mix_snapshot id count \"name\"",
+    "mix_track snapshot_id track_id mix_uid gain_db pan mute solo",
     "pattern id bars | beats length",
     "tempo_point id bar:beat bpm [step|linear]",
     "meter_point id bar numerator/denominator [groups lengths] [accents lengths]",
@@ -28,6 +30,7 @@ const PROJECT: &[&str] = &[
 const TRACK: &[&str] = &[
     "sound sine|triangle|saw|square|noise",
     "color #RRGGBB",
+    "mix_uid id",
     "gain dB",
     "pan value",
     "mute true|false",
@@ -75,6 +78,9 @@ fn context(source: &str, offset: usize) -> Option<(usize, Vec<Token>)> {
 
 fn reference(command: &str, field: usize) -> Option<&'static str> {
     match (command, field) {
+        ("mix_track", 1) => Some("mix_snapshot"),
+        ("mix_track", 2) => Some("track"),
+        ("mix_track", 3) => Some("mix_uid"),
         ("clip" | "frozen_clip", 3) => Some("pattern"),
         ("media_clip", 3) => Some("media"),
         ("output", 1) | ("send" | "instrument_part", 3) | ("plugin_device", 2) => Some("track"),
