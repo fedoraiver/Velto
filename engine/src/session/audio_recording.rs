@@ -109,7 +109,11 @@ impl Take {
         let available = self.writer.pending() as u64;
         // Driver overruns do not identify a frame boundary. Sample their
         // counter after the queue snapshot and reject that entire batch.
-        let overruns = xruns().wrapping_sub(self.xruns);
+        // Read live first. A cutoff published between the two reads wins,
+        // so an overrun after punch-out cannot invalidate a complete batch.
+        let live = xruns();
+        let end = self.writer.timing().end_xruns.unwrap_or(live);
+        let overruns = end.wrapping_sub(self.xruns);
         if overruns != 0 {
             return Err(format!("Input interrupted by {overruns} driver overruns."));
         }
@@ -248,7 +252,7 @@ impl Session {
     fn take_command(
         &mut self,
         request: AudioRecording,
-        open: impl FnOnce(&mut Self, u32, Window<'_>) -> io::Result<Box<dyn Writer>>,
+        open: impl FnOnce(&mut Self, u32, Window<'_>) -> io::Result<(Box<dyn Writer>, u64)>,
     ) -> Outcome<Value> {
         use TakeAction::*;
         let AudioRecording {
@@ -381,7 +385,6 @@ impl Session {
             waiting: count_in.duration() > 0 || next < first,
             ready: false,
         };
-        let xruns = self.capture.as_ref().map_or(stream.xruns, |c| c.xruns());
         let timeout = Duration::from_secs(5)
             + Duration::from_secs_f64(
                 stream
@@ -395,7 +398,7 @@ impl Session {
             skip: count_in.duration() + (first - next),
             keep: limit - first,
         };
-        let writer = open(self, rate, window).map_err(io_error)?;
+        let (writer, xruns) = open(self, rate, window).map_err(io_error)?;
         self.take = Some(Take {
             writer,
             count_in,

@@ -49,6 +49,8 @@ pub(crate) struct CaptureTiming {
     // and driver clock nanoseconds. Never compare different stream origins.
     pub(crate) span: Option<(u64, u64)>,
     pub(crate) latency_ns: Option<u64>,
+    // Sampled only when the callback accepts the last block of this take.
+    pub(crate) end_xruns: Option<u64>,
 }
 
 struct Clock {
@@ -60,7 +62,7 @@ struct Clock {
 }
 
 impl Clock {
-    fn observe(&mut self, frames: usize, stamp: Option<(u64, u64)>) -> usize {
+    fn observe(&mut self, frames: usize, stamp: Option<(u64, u64)>, xruns: &AtomicU64) -> usize {
         let count = (frames as u64).min(self.limit - self.frames);
         if count == 0 {
             return 0;
@@ -75,7 +77,10 @@ impl Clock {
             self.first = None;
         }
         self.last = capture;
+        // The block is already in hand. Publish the cutoff before exposing
+        // any of its frames, including when monitoring continues past it.
         self.report.write(CaptureTiming {
+            end_xruns: (self.frames + count == self.limit).then(|| xruns.load(Relaxed)),
             span: self
                 .first
                 .zip(capture)
@@ -122,12 +127,14 @@ impl Feed {
         frames
     }
 
-    pub(crate) fn record(&mut self, capacity: usize, limit: u64) -> RecordingInput {
+    fn record(&mut self, capacity: usize, limit: u64, xruns: &AtomicU64) -> (RecordingInput, u64) {
         let (producer, frames) = HeapRb::new(capacity).split();
         let (report, timing) = TripleBuffer::default().split();
         // A callback finishing an older subscription must never charge a
         // newly armed take for its drops, including the end-of-block batch.
         let drops = Arc::<AtomicU64>::default();
+        // File creation and queue allocation are outside the subscription.
+        let start_xruns = xruns.load(Relaxed);
         self.writer.write(Some(Subscription {
             frames: producer,
             drops: drops.clone(),
@@ -139,11 +146,14 @@ impl Feed {
                 report,
             }),
         }));
-        RecordingInput {
-            frames,
-            drops,
-            timing,
-        }
+        (
+            RecordingInput {
+                frames,
+                drops,
+                timing,
+            },
+            start_xruns,
+        )
     }
 
     pub(crate) fn unsubscribe(&mut self) {
@@ -175,7 +185,7 @@ impl Source {
             dest.queue.update();
             if let Some(sub) = dest.queue.output_buffer_mut() {
                 *count = match &mut sub.clock {
-                    Some(clock) => clock.observe(frames.len(), stamp),
+                    Some(clock) => clock.observe(frames.len(), stamp, &self.stats.xruns),
                     None => frames.len(),
                 };
             }
@@ -330,6 +340,10 @@ impl Capture {
         self.stats.failed.load(Relaxed)
     }
 
+    pub(crate) fn record(&mut self, capacity: usize, limit: u64) -> (RecordingInput, u64) {
+        self.feeds[1].record(capacity, limit, &self.stats.xruns)
+    }
+
     pub(crate) fn xruns(&self) -> u64 {
         self.stats.xruns.load(Relaxed)
     }
@@ -440,6 +454,7 @@ mod tests {
 
     #[test]
     fn capture_span_uses_callback_starts_and_excludes_frames_after_punch_out() {
+        let xruns = AtomicU64::new(7);
         let (report, mut timing) = TripleBuffer::default().split();
         let mut clock = Clock {
             frames: 0,
@@ -448,14 +463,19 @@ mod tests {
             last: None,
             report,
         };
-        assert_eq!(clock.observe(0, Some((1, 2))), 0);
-        assert_eq!(clock.observe(192, Some((100, 120))), 192);
+        assert_eq!(clock.observe(0, Some((1, 2)), &xruns), 0);
+        assert_eq!(clock.observe(192, Some((100, 120)), &xruns), 192);
         assert_eq!(timing.read().span, None);
-        assert_eq!(clock.observe(256, Some((4_000_100, 6_000_100))), 256);
+        assert_eq!(
+            clock.observe(256, Some((4_000_100, 6_000_100)), &xruns),
+            256
+        );
         assert_eq!(timing.read().span, Some((192, 4_000_000)));
         assert_eq!(timing.read().latency_ns, Some(2_000_000));
-        assert_eq!(clock.observe(128, Some((9_333_434, 9_333_444))), 52);
-        assert_eq!(clock.observe(128, None), 0);
+        assert_eq!(clock.observe(128, Some((9_333_434, 9_333_444)), &xruns), 52);
+        xruns.fetch_add(1, Relaxed);
+        assert_eq!(clock.observe(128, None, &xruns), 0);
+        assert_eq!(timing.read().end_xruns, Some(7));
         assert_eq!(timing.read().span, Some((448, 9_333_334)));
         assert_eq!(timing.read().latency_ns, Some(10));
     }
@@ -463,6 +483,7 @@ mod tests {
     #[test]
     fn capture_timing_rejects_missing_reversed_and_discontinuous_stamps() {
         for stamp in [None, Some((0, 5)), Some((5, 5)), Some((7, 6)), Some((8, 9))] {
+            let xruns = AtomicU64::new(7);
             let (report, mut timing) = TripleBuffer::default().split();
             let mut clock = Clock {
                 frames: 0,
@@ -471,13 +492,13 @@ mod tests {
                 last: None,
                 report,
             };
-            clock.observe(4, Some((10, 15)));
-            clock.observe(4, stamp);
+            clock.observe(4, Some((10, 15)), &xruns);
+            clock.observe(4, stamp, &xruns);
             assert_eq!(timing.read().span, None);
             if stamp != Some((8, 9)) {
                 assert_eq!(timing.read().latency_ns, None);
             }
-            clock.observe(4, Some((20, 25)));
+            clock.observe(4, Some((20, 25)), &xruns);
             assert_eq!(timing.read().span, None);
         }
     }
@@ -485,9 +506,12 @@ mod tests {
     #[test]
     fn recording_drops_stay_with_the_subscription_that_overflowed() {
         let (mut feed, mut destination) = Feed::pair();
-        let old = feed.record(8, 20);
+        let xruns = AtomicU64::new(3);
+        let (old, first) = feed.record(8, 20, &xruns);
         destination.queue.update();
-        let new = feed.record(8, 20);
+        xruns.fetch_add(1, Relaxed);
+        let (new, second) = feed.record(8, 20, &xruns);
+        assert_eq!((first, second), (3, 4));
         let previous = destination.queue.output_buffer().as_ref().unwrap();
         previous.drops.fetch_add(3, Relaxed);
         assert_eq!(old.drops.load(Relaxed), 3);

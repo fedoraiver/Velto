@@ -105,10 +105,10 @@ fn begin(s: &mut Session) -> String {
         "project_id":s.project().unwrap().id,"beat":1,"track":"keys","input":"input"});
     let status = s
         .take_command(serde_json::from_value(request).unwrap(), |s, _, window| {
-            Ok(Box::new(Marker(
-                writer::temporary(s, window.take_id)?,
-                false,
-            )))
+            Ok((
+                Box::new(Marker(writer::temporary(s, window.take_id)?, false)),
+                s.state.devices.input.as_ref().unwrap().xruns,
+            ))
         })
         .unwrap();
     s.poll_take();

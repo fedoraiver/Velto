@@ -25,21 +25,23 @@ pub(super) fn open(
     session: &mut Session,
     rate: u32,
     window: Window<'_>,
-) -> io::Result<Box<dyn Writer>> {
+) -> io::Result<(Box<dyn Writer>, u64)> {
     let spec = layout(window.keep)?;
     let output = Staging::new(temporary(session, window.take_id)?, rate)?;
     let capture = session
         .capture
         .as_mut()
         .ok_or_else(|| io::Error::other("Input unavailable."))?;
-    let feed = &mut capture.feeds[1];
-    let input = feed.record((rate as usize).max(131072), window.skip + window.keep);
-    Ok(Box::new(Wave {
-        input,
-        output,
-        spec,
-        bytes: Vec::new(),
-    }))
+    let (input, xruns) = capture.record((rate as usize).max(131072), window.skip + window.keep);
+    Ok((
+        Box::new(Wave {
+            input,
+            output,
+            spec,
+            bytes: Vec::new(),
+        }),
+        xruns,
+    ))
 }
 
 impl Writer for Wave {

@@ -116,10 +116,13 @@ fn start(s: &Session) -> Value {
 fn command(s: &mut Session, counts: &Shared, request: Value) -> Outcome<Value> {
     s.take_command(serde_json::from_value(request).unwrap(), |s, rate, _| {
         assert_eq!(rate, 1000);
-        Ok(Box::new(Fake(
-            counts.clone(),
-            NamedTempFile::new_in(s.path.parent().unwrap())?,
-        )))
+        Ok((
+            Box::new(Fake(
+                counts.clone(),
+                NamedTempFile::new_in(s.path.parent().unwrap())?,
+            )),
+            s.state.devices.input.as_ref().unwrap().xruns,
+        ))
     })
 }
 
@@ -182,6 +185,7 @@ fn input_clock_keeps_fractional_anchors_and_reports_only_observed_timing() {
     c.borrow_mut().timing = CaptureTiming {
         span: Some((501, 500_999_990)),
         latency_ns: Some(2_000_000),
+        end_xruns: None,
     };
     s.state.beat = 12.;
     c.borrow_mut().pending = 37;
@@ -543,6 +547,34 @@ fn project_edits_invalidate_the_original_take_without_an_extra_undo_step() {
     assert!(s.take.is_none() && s.state.devices.recording.is_none());
     assert!(s.project().unwrap().media.is_empty());
     assert_eq!(s.project().unwrap().tempo, 110.);
+}
+
+#[test]
+fn punch_out_excludes_only_overruns_after_the_last_accepted_block() {
+    for (cutoff, complete) in [(Some(7), true), (Some(8), false), (None, false)] {
+        let (_dir, mut s, c) = fixture();
+        let mut request = start(&s);
+        request["beat"] = json!(0.);
+        request["punch"] = json!({"start":0.,"end":1.});
+        command(&mut s, &c, request).unwrap();
+        let limit = s.take.as_ref().unwrap().limit as usize;
+        c.borrow_mut().pending = 17;
+        s.poll_take();
+        c.borrow_mut().pending = limit - 17;
+        c.borrow_mut().timing.end_xruns = cutoff;
+        s.state.devices.input.as_mut().unwrap().xruns = 9;
+        s.poll_take();
+        if complete {
+            assert_eq!(c.borrow().kept, limit);
+            assert!(s.state.devices.recording.as_ref().unwrap().ready);
+            assert!(s.state.devices.recording_error.is_none());
+        } else {
+            unchanged(&s);
+            assert_eq!(c.borrow().kept, 17);
+            let reason = s.state.devices.recording_error.as_deref().unwrap();
+            assert!(reason.contains("driver overruns") && reason.contains("Recover 17 frames"));
+        }
+    }
 }
 
 #[test]
