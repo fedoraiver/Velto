@@ -23,3 +23,9 @@ Related cases · [Isolated Cargo builds still wait on the same directory](5fafcd
 The ARA integration hit the same difference in module layout. The benchmark nests the engine under `engine`, so `pub(in crate::audio)` failed with E0433 even though the engine binary could resolve that path. The seven declarations in [offline authorization](../../engine/src/audio/ara/offline.rs) and [the hosted clock](../../engine/src/audio/graph/hosted.rs) now use `pub(in super::super)`. Both builds keep these helpers inside the audio module.
 
 On Windows x64, `cargo test --workspace --locked --offline --no-run` passed at `1c2c0955` with the engine development optimization level set to 0. The separate tests for ARA clip routing, worker startup, archive recovery and editor grants also passed with synthetic inputs. These checks did not measure benchmark performance or exercise a vendor plug-in.
+
+## Checking a main file under the benchmark module
+
+The [worker binary guard](../../engine/src/plugins/host/worker/binaries.rs) repeated this error with an absolute host path. Its visibility now uses the enclosing modules in both layouts. The [synthetic image checks](../../engine/src/plugins/host/worker/binaries/tests.rs) cover live file identity, repeated slots, changed bytes and replacement. They cannot establish the identity of dependencies or prove verification before VST3 initialization.
+
+The Windows x64 engine binary and benchmark example compiled together. All six synthetic image tests passed. The example was never run.
