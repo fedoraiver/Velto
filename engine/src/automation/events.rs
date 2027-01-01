@@ -440,6 +440,8 @@ impl Session {
             EditTrackVersion(_) => "edit_track_version",
             EditMixSnapshot(_) => "edit_mix_snapshot",
             EditParameterMacro { .. } => "edit_parameter_macro",
+            EditModulation { .. } => "edit_modulation",
+            EditVca(_) => "edit_vca",
             EditNetwork { .. } => "edit_network",
             EditRouting(_) => "edit_routing",
             SetInstrumentParts { .. } => "set_instrument_parts",

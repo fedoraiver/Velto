@@ -352,6 +352,7 @@ mod tests {
             first_frame: 0,
             frames: 96000,
             tail_frames: 0,
+            loudness: None,
             written: 0,
             path: "mix.wav".into(),
             error: None,

@@ -158,6 +158,7 @@ fn queued_job(revision: u64) -> ExportJob {
         bit_depth: 16,
         first_frame: 0,
         tail_frames: 0,
+        loudness: None,
         frames: 1,
         written: 0,
         path: "private path".into(),

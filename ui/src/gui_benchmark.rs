@@ -76,6 +76,8 @@ fn document() -> Document {
             instrument_parts: Vec::new(),
             mix_snapshots: Vec::new(),
             parameter_macros: Vec::new(),
+            modulation: Default::default(),
+            vcas: Vec::new(),
             curves: Default::default(),
             sections: vec![],
             tracks,

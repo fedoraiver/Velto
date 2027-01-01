@@ -65,6 +65,8 @@ fn decode(revision: u64, edits: Vec<Value>) -> Outcome<VecDeque<Command>> {
                         | "edit_track"
                         | "edit_mix_snapshot"
                         | "edit_track_version"
+                        | "edit_modulation"
+                        | "edit_vca"
                         | "edit_network"
                         | "edit_routing"
                         | "edit_plugin_device"
@@ -214,6 +216,10 @@ impl Session {
                     }
                     edit
                 }
+                Command::EditModulation { modulation, .. } => {
+                    edit::modulation::replace(project, &source, modulation).map_err(invalid)?
+                }
+                Command::EditVca(e) => edit::vca::apply(project, &source, e).map_err(invalid)?,
                 Command::EditMixSnapshot(e) => {
                     edit::mix_snapshots::apply(project, &source, &e).map_err(invalid)?
                 }

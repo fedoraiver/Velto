@@ -98,6 +98,10 @@ pub(super) fn capabilities() -> Value {
         "max_macros":crate::model::parameter_macros::MAX_MACROS,
         "max_targets":crate::model::parameter_macros::MAX_TARGETS,
         "plugin_binding":"macro_binding_id","write":"project.write","plugin_write":"plugins.write"},
+    "modulation":{"operation":"edit_modulation","read":"project.read","write":"project.write",
+        "max_nodes":crate::model::modulation::MAX_NODES,"max_connections":crate::model::modulation::MAX_CONNECTIONS},
+    "vcas":{"operation":"edit_vca","actions":["create","update","delete"],"read":"project.read",
+        "write":"project.write","max_groups":crate::model::vca::MAX_VCAS,"gain_address":"vca:<id>:gain"},
     "mix_snapshots":{"operation":"edit_mix_snapshot","actions":["save","rename","recall","delete"],
         "read":"project.read","write":"project.write","max_snapshots":crate::model::mix_snapshots::MAX_SNAPSHOTS,
         "max_tracks":crate::model::mix_snapshots::MAX_TRACKS,"max_name_bytes":crate::model::mix_snapshots::MAX_NAME_BYTES},
@@ -966,6 +970,8 @@ impl Session {
                 }
             }
             ctx["project"]["parameter_macros"] = json!(macros);
+            ctx["project"]["modulation"] = json!(p.modulation);
+            ctx["project"]["vcas"] = json!(p.vcas);
             ctx["project"]["curves"] = json!(p.curves);
             ctx["project"]["media"] = json!(p.media);
             if can_read_transients(&info) {
@@ -1586,6 +1592,8 @@ impl Session {
                         | "edit_mix_snapshot"
                         | "edit_track_version"
                         | "edit_parameter_macro"
+                        | "edit_modulation"
+                        | "edit_vca"
                         | "edit_media"
                         | "edit_network"
                         | "edit_routing"

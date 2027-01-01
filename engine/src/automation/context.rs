@@ -42,7 +42,10 @@ pub(super) fn parameters(p: &Project) -> impl Iterator<Item = Value> + '_ {
                     }),
             )
     });
-    tracks.chain(p.parameter_macros.iter().map(|control| control.describe()))
+    tracks
+        .chain(p.parameter_macros.iter().map(|control| control.describe()))
+        .chain(p.modulation.parameters())
+        .chain(crate::model::vca::parameters(p))
 }
 
 fn graph(p: &Project) -> Value {
@@ -217,6 +220,20 @@ impl Session {
                 crate::model::routing::SendRoute::resolve(project, address)
             {
                 (send.describe(track), json!(send.gain_db))
+            } else if let Some(row) = crate::model::vca::parameter(project, address) {
+                let value = beat
+                    .and_then(|b| crate::model::vca::at(project, address, b))
+                    .map_or_else(|| row["value"].clone(), Value::from);
+                (row, value)
+            } else if address.starts_with("modulator:") || address.starts_with("modulation:") {
+                let row = project
+                    .modulation
+                    .parameters()
+                    .into_iter()
+                    .find(|p| p["address"] == address)
+                    .ok_or_else(|| invalid("Unknown modulation parameter."))?;
+                let value = row["value"].clone();
+                (row, value)
             } else {
                 let (track, key) = Parameter::resolve(project, address)
                     .ok_or_else(|| invalid("Unknown parameter address."))?;
@@ -405,6 +422,9 @@ impl Session {
                         emit(row)?;
                     }
                 }
+                for row in crate::model::vca::automation(project) {
+                    emit(row)?;
+                }
             }
             "curve_sources" => {
                 for source in &self.project()?.curves.sources {
@@ -560,4 +580,57 @@ pub(super) fn condition(ctx: &Value, when: &str) -> Outcome<()> {
         ));
     }
     Ok(())
+}
+
+#[test]
+fn modulation_channel_levels_report_the_scheduler_order_after_filtering() {
+    let mut p = crate::format::parse(
+        "velto 1\ntitle \"Levels\"\ntempo 100\nmeter 4/4\nbars 1\n\
+        track kick \"Kick\"\noutput detector\nend\ntrack detector \"Detector\"\nend\n\
+        track keys \"Keys\"\noutput mix\nend\ntrack mix \"Mix\"\nend\ntrack aaa \"Dry\"\nend\nfinish",
+    )
+    .unwrap();
+    let plain = graph(&p);
+    assert_eq!(
+        plain["channel_levels"],
+        json!([
+            ["channel:aaa", "channel:keys", "channel:kick"],
+            ["channel:detector", "channel:mix"]
+        ])
+    );
+    p.modulation = serde_json::from_str(
+        r#"{
+        "nodes":[{"id":"env","source":{"kind":"envelope","track":"detector",
+            "tap":"pre","attack_ms":0,"release_ms":100,"sensitivity":1}}],
+        "connections":[{"id":"follow","source":"env","target":"track:keys:gain",
+            "depth":3,"inverted":false,"bypass":false}]
+    }"#,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let reported = graph(&p);
+        assert_eq!(reported["order"], plain["order"]);
+        assert_eq!(
+            reported["channel_levels"],
+            json!([
+                ["channel:aaa", "channel:keys", "channel:kick"],
+                ["channel:detector"],
+                ["channel:mix"]
+            ])
+        );
+        for (id, expected) in [
+            ("mix", json!([["keys", "kick"], ["detector"], ["mix"]])),
+            ("aaa", json!([["aaa"], [], []])),
+        ] {
+            let mut route = p.routing().unwrap();
+            let target = p.tracks.iter().position(|t| t.id == id).unwrap();
+            route.isolate(&p.tracks, target, false);
+            let actual: Vec<Vec<_>> = crate::audio::channel_levels(&route)
+                .into_iter()
+                .map(|level| level.into_iter().map(|i| &p.tracks[i].id).collect())
+                .collect();
+            assert_eq!(json!(actual), expected);
+        }
+        p.tracks.reverse();
+    }
 }

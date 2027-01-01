@@ -193,6 +193,7 @@ fn ara_clip_offline_requires_a_separate_snapshot_only_for_the_audible_route() {
         first_frame: 0,
         frames: 96_000,
         tail_frames: 0,
+        loudness: None,
         written: 0,
         path: "unused.wav".into(),
         error: None,

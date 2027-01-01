@@ -21,6 +21,64 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use velto_protocol::{Document, Status, Track};
 
+// The modulation overlay uses the same obstacle guides and exposed segments
+// for cable painting and picking as the audio routing layer.
+pub(super) fn modulation_paths(
+    ui: &Ui,
+    snapshot: Id,
+    rects: &HashMap<String, Rect>,
+    pairs: &[(Pos2, Pos2)],
+    animation: Option<&[(Pos2, Pos2)]>,
+    pointer: Option<Pos2>,
+) -> Vec<(Vec<Pos2>, f32)> {
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+    type Cache = (Id, std::sync::Arc<Vec<paths::Path>>);
+    let cache = ui.id().with("modulation-paths");
+    let mut cards: Vec<_> = rects.iter().collect();
+    cards.sort_unstable_by_key(|(id, _)| *id);
+    let mut key = snapshot;
+    for (id, rect) in cards {
+        key = key.with((
+            id,
+            rect.min.x.to_bits(),
+            rect.min.y.to_bits(),
+            rect.max.x.to_bits(),
+            rect.max.y.to_bits(),
+        ));
+    }
+    let routed = ui
+        .data(|d| d.get_temp::<Cache>(cache))
+        .filter(|(id, _)| *id == key)
+        .map(|(_, paths)| paths)
+        .unwrap_or_else(|| {
+            let mut router = paths::Router::new(rects);
+            let mut lanes = paths::Lanes::default();
+            let paths: Vec<_> = pairs
+                .iter()
+                .map(|&(from, to)| router.route(from, to, lanes.next(from, to)))
+                .collect();
+            let paths = std::sync::Arc::new(paths);
+            ui.data_mut(|d| d.insert_temp(cache, (key, paths.clone())));
+            paths
+        });
+    routed
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            let distance = pointer.map_or(f32::INFINITY, |p| path.distance_sq(p));
+            let points = if let Some(pairs) = animation {
+                let (from, to) = pairs[index];
+                path.follow(from, to).points
+            } else {
+                path.points.clone()
+            };
+            (points, distance)
+        })
+        .collect()
+}
+
 struct Drag {
     canvas: Id,
     snapshot: Id,

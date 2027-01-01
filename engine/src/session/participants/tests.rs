@@ -1050,3 +1050,90 @@ fn parameter_macros_check_mapped_group_members_solo_and_desktop_grants() {
             .is_err()
     );
 }
+
+#[test]
+fn modulation_and_vca_recheck_global_writes_and_scoped_history() {
+    let mut doc = document();
+    let patch = json!({"nodes":[{"id":"osc","source":{"kind":"lfo","waveform":"sine",
+        "rate_hz":1,"phase":0,"amplitude":1}}],
+        "connections":[{"id":"wire","source":"osc","target":"track:b:pan","depth":0.5,
+            "inverted":false,"bypass":false}]});
+    doc.source = doc.source.replace(
+        "finish",
+        &format!(
+            "modulation {patch}\nvca g \"Kit\" -4 active live\nmember a\nmember b\nend\nfinish"
+        ),
+    );
+    doc.project = Some(crate::format::parse(&doc.source).unwrap());
+    let editor = participant(&doc, "editor", &[]);
+    let scoped = participant(&doc, "editor", &["a"]);
+    let both = participant(&doc, "editor", &["a", "b"]);
+    let viewer = participant(&doc, "viewer", &[]);
+    let runtime = crate::session::automation::Runtime::default();
+    for op in ["edit_vca", "edit_modulation"] {
+        let info = runtime.describe(&format!("velto.{op}"), false).unwrap();
+        assert_eq!(info["permissions"], json!(["project.write"]));
+        assert_eq!(info["undo"], "single");
+        assert!(info["inputSchema"]["properties"]["revision"].is_object());
+    }
+    for mut row in [
+        json!({"op":"edit_modulation","modulation":patch}),
+        json!({"op":"edit_vca","id":"g","action":"delete"}),
+        json!({"op":"set_parameter","address":"vca:g:gain","value":-7}),
+        json!({"op":"set_parameter","address":"modulator:osc:rate_hz","value":2}),
+        json!({"op":"set_parameter","address":"modulation:wire:bypass","value":true}),
+        json!({"op":"edit_automation","address":"vca:g:gain","action":"add","beat":0,"value":1}),
+    ] {
+        for wrapper in ["transaction", "preview_transaction", "propose_transaction"] {
+            let body = json!({"op":wrapper,"revision":1,"edits":[row]});
+            if wrapper == "propose_transaction" {
+                assert!(scoped.grant.check_edits(&doc, &[row.clone()]).is_err());
+                continue;
+            }
+            let cmd = command(body);
+            editor.check(&doc, &cmd).unwrap();
+            assert!(scoped.check(&doc, &cmd).is_err());
+        }
+        row["revision"] = 1.into();
+        let cmd = command(row);
+        editor.check(&doc, &cmd).unwrap();
+        for denied in [&scoped, &both, &viewer] {
+            assert!(denied.check(&doc, &cmd).is_err());
+        }
+    }
+    let project = doc.project.as_ref().unwrap();
+    for address in [
+        "vca:g:gain",
+        "modulator:osc:rate_hz",
+        "modulation:wire:bypass",
+    ] {
+        viewer
+            .check(
+                &doc,
+                &command(json!({"op":"get_parameter","address":address})),
+            )
+            .unwrap();
+        viewer
+            .check(
+                &doc,
+                &command(json!({"op":"query","entity":"parameters","filter":{"address":address}})),
+            )
+            .unwrap();
+    }
+    for candidate in [
+        doc.source.replace("-4 active", "-7 active"),
+        doc.source.replace("member b\n", ""),
+        doc.source.replace("track:b:pan", "track:a:pan"),
+        doc.source.replace("\"bypass\":false", "\"bypass\":true"),
+    ] {
+        let after = crate::format::parse_with_id(&candidate, &project.id).unwrap();
+        editor.grant.check_delta(project, &after).unwrap();
+        assert!(scoped.grant.check_delta(project, &after).is_err());
+    }
+    let shifted = crate::format::parse_with_id(
+        &doc.source.replace("track a", "// annotation\ntrack a"),
+        &project.id,
+    )
+    .unwrap();
+    scoped.grant.check_delta(project, &shifted).unwrap();
+}

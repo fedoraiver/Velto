@@ -354,6 +354,11 @@ pub(super) fn describe(command: &Command) -> Option<Edit> {
             target(&mut e, &format!("plugin:{instance}"));
             SetInstrumentParts
         }
+        C::EditModulation { .. } => EditModulation,
+        C::EditVca(edit) => {
+            target(&mut e, &format!("vca:{}", edit.id));
+            EditVca
+        }
         C::EditMixSnapshot(edit) => {
             use crate::model::mix_snapshots::Action;
             target(&mut e, &format!("mix_snapshot:{}", edit.id));

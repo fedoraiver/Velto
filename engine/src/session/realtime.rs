@@ -316,6 +316,7 @@ impl Session {
             self.state.devices.active_bus_outputs.clear();
             self.state.peaks = [0.; 2];
             self.state.track_peaks.clear();
+            self.state.modulation.clear();
         }
     }
 
