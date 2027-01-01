@@ -312,4 +312,54 @@ fn physical_outputs_reject_duplicate_tracks_shared_channels_and_unpinned_devices
     settings.output_channels = vec![1];
     settings.bus_outputs.push(bus("song", "pad", &[2]));
     settings.validate().unwrap();
+
+    settings.bus_outputs = (0..64)
+        .map(|i| bus("song", &format!("t{i}"), &[i + 2]))
+        .collect();
+    settings.bus_outputs.push(bus("other", "pad", &[2]));
+    settings.validate().unwrap();
+    settings.bus_outputs.push(bus("song", "extra", &[66]));
+    assert!(settings.validate().is_err());
+}
+
+#[test]
+fn physical_first_reply_reports_the_published_plan_without_a_device_poll() {
+    use crate::model::Status;
+    use serde_json::json;
+
+    let mut state = Status::default();
+    let bus = BusOutput {
+        project_id: "song".into(),
+        track: "drums".into(),
+        channels: vec![4, 3],
+    };
+    state.devices.settings.output = Some(ASIO.into());
+    state.devices.settings.bus_outputs = vec![
+        bus.clone(),
+        BusOutput {
+            project_id: "other".into(),
+            ..bus.clone()
+        },
+    ];
+    let info = Direction::Output
+        .choose(
+            &endpoint(ASIO, 48000),
+            &state.devices.settings.for_project(Some("song")),
+        )
+        .unwrap();
+    let mut audio = Audio::simulated_output(info);
+    // Seed only the control-side result of publication. No graph or callback.
+    audio.active_bus_outputs = vec![bus.clone()];
+    audio.report_published_plan(&mut state, Some("Media unavailable".into()));
+    let reply = json!({"status": state});
+    let devices = &reply["status"]["devices"];
+    assert_eq!(devices["output"]["route"], json!([1, 2]));
+    assert_eq!(devices["active_bus_outputs"], json!([bus]));
+    assert_eq!(state.audio_error.as_deref(), Some("Media unavailable"));
+
+    audio.active_bus_outputs.clear();
+    audio.report_published_plan(&mut state, None);
+    assert!(state.devices.active_bus_outputs.is_empty());
+    assert!(state.audio_error.is_none());
+    assert_eq!(state.devices.settings.bus_outputs.len(), 2);
 }

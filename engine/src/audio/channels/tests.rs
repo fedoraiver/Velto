@@ -46,6 +46,25 @@ fn fixture() -> (Project, AudioSettings, StreamInfo) {
 }
 
 #[test]
+fn physical_layout_and_plan_metadata_exclude_sidechain_only_strips() {
+    assert_eq!(Layout::new(6, &[6, 2]).unwrap().offsets, (5, Some(1)));
+    assert_eq!(Layout::new(6, &[2]).unwrap().offsets, (1, None));
+    for bad in [&[][..], &[0], &[7], &[1, 1], &[1, 2, 3]] {
+        assert!(Layout::new(6, bad).is_err());
+    }
+    let (project, settings, info) = fixture();
+    let mut routing = project.routing().unwrap();
+    routing.channels[1] = false;
+    routing.sources[1] = true;
+    let plan = BusOutputs::prepare(&project, &settings, &info, &alignment(&routing), |track| {
+        assert_eq!(track, 0);
+        Some(0)
+    })
+    .unwrap();
+    assert_eq!(plan.report(&settings), settings.bus_outputs[..1]);
+}
+
+#[test]
 fn physical_buses_use_stable_ids_and_disjoint_post_fader_fragments() {
     let (mut project, settings, info) = fixture();
     project.tracks.reverse();

@@ -612,6 +612,13 @@ impl Audio {
             .clone_from(&self.active_bus_outputs);
     }
 
+    /// The command reply precedes the next device poll. Only the published
+    /// plan knows which of the configured sends the current mix admitted.
+    pub(crate) fn report_published_plan(&self, state: &mut Status, warning: Option<String>) {
+        state.audio_error = warning;
+        self.report_output(&mut state.devices);
+    }
+
     fn open<T: SizedSample + FromSample<f32>>(
         device: cpal::Device,
         mut info: StreamInfo,

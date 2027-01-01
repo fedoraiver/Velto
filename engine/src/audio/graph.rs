@@ -131,13 +131,13 @@ pub(super) struct Channel {
 /// All storage belongs to the plan. Advance even on silent fragments so a
 /// short voice or the end of a selection can drain through a longer delay.
 #[derive(Default)]
-struct Delay {
+pub(super) struct Delay {
     frames: Box<[Stereo]>,
     next: usize,
 }
 
 impl Delay {
-    fn new(frames: usize) -> Self {
+    pub(super) fn new(frames: usize) -> Self {
         Self {
             frames: vec![[0.; 2]; frames].into_boxed_slice(),
             next: 0,
@@ -156,7 +156,7 @@ impl Delay {
         output
     }
 
-    fn apply(&mut self, buffer: &mut [Stereo]) {
+    pub(super) fn apply(&mut self, buffer: &mut [Stereo]) {
         if !self.frames.is_empty() {
             for frame in buffer {
                 *frame = self.push(*frame);
@@ -439,6 +439,7 @@ struct Nodes {
 pub(super) struct Graph {
     nodes: Nodes,
     schedule: Schedule,
+    pub(super) outputs: super::channels::BusOutputs,
     pub(super) routes: BTreeMap<live::TrackId, usize>,
 }
 
@@ -637,11 +638,20 @@ impl Graph {
                 peaks: vec![[0.; 2]; p.tracks.len()],
             },
             schedule,
+            outputs: Default::default(),
             routes,
         })
     }
 
+    pub(super) fn output_slot(&self, track: usize) -> Option<usize> {
+        self.nodes
+            .channels
+            .iter()
+            .position(|channel| channel.track == track)
+    }
+
     pub(super) fn begin_block(&mut self, frames: usize, rate: f64) {
+        self.outputs.begin_block();
         let release = (-6. * frames as f32 / rate as f32).exp();
         for peak in &mut self.nodes.peaks {
             *peak = peak.map(|x| x * release);
@@ -694,6 +704,12 @@ impl Graph {
         live: Option<&mut live::Voices>,
     ) {
         self.schedule.run(&mut self.nodes, start, rate, out, live);
+        // The scheduler has joined all strips. Their post-fader buffers are
+        // independent of the gain and limiting already applied to the master.
+        self.outputs.capture(out.len(), |slot| {
+            let channel = &self.nodes.channels[slot];
+            (channel.active && channel.fader.is_some()).then_some(&channel.post[..out.len()])
+        });
     }
 
     pub(super) fn rewind(&mut self) {

@@ -375,7 +375,9 @@ mod channel_tests {
     use super::*;
     use crate::{
         audio::{Audio, capture::Capture, devices::Provider},
-        model::devices::{DeviceList, StreamInfo},
+        model::devices::{BusOutput, DeviceList, StreamInfo},
+        reload::Watcher,
+        settings::SettingsStore,
     };
     use std::sync::{
         Arc,
@@ -414,20 +416,31 @@ mod channel_tests {
         }
     }
 
-    #[test]
-    fn physical_input_checks_permission_and_expected_channels_before_open_and_again_after() {
+    fn silent_session() -> (tempfile::TempDir, Session, Arc<AtomicUsize>) {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("silent.velto");
-        std::fs::write(&path, crate::package::sketch_source()).unwrap();
-        let mut session = Session::open(path, dir.path().join("settings.json"));
+        let mut session = Session::empty(
+            dir.path().join("silent.velto"),
+            SettingsStore::passive(dir.path().join("settings.json")),
+            Watcher::passive(),
+        );
+        session.doc.project = Some(crate::format::parse_with_id(
+            "velto 1 id song\ntitle \"Silent\"\ntempo 120\nmeter 4/4\nbars 1\ntrack keys \"Keys\"\nend\nfinish",
+            "temporary",
+        ).unwrap());
         let opens = Arc::<AtomicUsize>::default();
         session.provider = Box::new(InputOnly(opens.clone()));
-        let settings = AudioSettings {
+        session.state.devices.settings = AudioSettings {
             input: Some("usb".into()),
             input_channels: vec![4, 1],
             ..Default::default()
         };
-        session.state.devices.settings = settings.clone();
+        (dir, session, opens)
+    }
+
+    #[test]
+    fn physical_input_checks_permission_and_expected_channels_before_open_and_again_after() {
+        let (_dir, mut session, opens) = silent_session();
+        let settings = session.state.devices.settings.clone();
         let arm = |s: &mut Session, channels, monitor| {
             s.set_audio_input(
                 true,
@@ -461,5 +474,66 @@ mod channel_tests {
         assert_eq!(opens.load(Relaxed), 2);
         session.allow_audio_input(false);
         assert!(session.capture.is_none() && !session.state.devices.monitoring);
+    }
+
+    #[test]
+    fn physical_duplex_loss_clears_active_routes_and_requires_authorized_rearm() {
+        let (_dir, mut session, opens) = silent_session();
+        let revision = session.doc.revision;
+        session.connection = Some(7);
+        session.allow_audio_input(true);
+        let arm = |s: &mut Session| {
+            s.set_audio_input(
+                true,
+                Some("usb".into()),
+                Some("keys".into()),
+                Some(false),
+                Some(vec![4, 1]),
+                "gui",
+            )
+        };
+        // The first opening reports the selected pair in reverse order.
+        assert_eq!(arm(&mut session).unwrap_err().0, "audio");
+        arm(&mut session).unwrap();
+        assert_eq!(session.input_owner, Some(7));
+        let state = &mut session.state.devices;
+        state.settings.output = Some("usb".into());
+        state.settings.bus_outputs.push(BusOutput {
+            project_id: "song".into(),
+            track: "keys".into(),
+            channels: vec![4, 3],
+        });
+        let settings = state.settings.clone();
+        let mut output = state.input.clone().unwrap();
+        output.route = vec![1, 2];
+        state.output = Some(output.clone());
+        state.active_bus_outputs = settings.bus_outputs.clone();
+        session.audio = Some(Audio::simulated_output(output));
+        session.capture.as_ref().unwrap().simulate_disconnect();
+        session.audio.as_ref().unwrap().simulate_disconnect();
+        session.poll_devices();
+        let state = &session.state.devices;
+        assert!(state.input_error.is_some() && session.state.audio_error.is_some());
+        assert!(state.input.is_none() && state.output.is_none());
+        assert!(state.active_bus_outputs.is_empty() && state.armed_track.is_none());
+        assert!(session.capture.is_none() && session.audio.is_none());
+        assert!(session.input_owner.is_none() && !state.monitoring);
+        assert_eq!(state.settings, settings);
+        session.poll_devices();
+        assert_eq!(opens.load(Relaxed), 2);
+        session.allow_audio_input(false);
+        assert_eq!(arm(&mut session).unwrap_err().0, "denied");
+        session.allow_audio_input(true);
+        session.poll_devices();
+        assert_eq!(opens.load(Relaxed), 2);
+        assert_eq!(
+            arm(&mut session).unwrap()["source"]["channels"],
+            json!([4, 1])
+        );
+        assert_eq!(opens.load(Relaxed), 3);
+        assert!(session.audio.is_none() && session.state.devices.active_bus_outputs.is_empty());
+        assert_eq!(session.state.devices.settings, settings);
+        assert_eq!(session.doc.revision, revision);
+        assert!(session.undo.is_empty() && session.redo.is_empty());
     }
 }

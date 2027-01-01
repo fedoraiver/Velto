@@ -221,7 +221,6 @@ impl Realtime {
                 ("audio", e)
             })?;
         audio.live.attach(pending);
-        audio.report_output(&mut state.devices);
         Ok(output.insert(audio))
     }
 }

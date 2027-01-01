@@ -35,7 +35,7 @@ impl Session {
                 .ara
                 .worker(project, &self.media, audio.sample_rate(), epoch);
             match audio.update_hosted(project, &self.state, &self.hosts, &mut self.media, ara) {
-                Ok(warning) => self.state.audio_error = warning,
+                Ok(warning) => audio.report_published_plan(&mut self.state, warning),
                 Err(message) => {
                     self.state.playing = false;
                     self.state.audio_error = Some(message);

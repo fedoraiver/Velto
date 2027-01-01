@@ -1284,8 +1284,9 @@ impl Session {
                 input,
                 track,
                 monitor,
+                channels,
             } => {
-                return self.set_audio_input(armed, input, track, monitor, client);
+                return self.set_audio_input(armed, input, track, monitor, channels, client);
             }
             GetSettings {} => return Ok(self.settings.describe()),
             GetKeymaps(query) => return self.get_keymaps(query, client == "mcp"),
@@ -1693,6 +1694,7 @@ impl Session {
                     &mut *self.provider,
                     &mut self.state,
                     &mut self.pending_midi,
+                    project,
                 )?;
                 self.state.audio_error = None;
                 if audio.at_end(project, self.state.beat) {

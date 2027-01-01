@@ -62,22 +62,25 @@ impl Session {
                     let ara = self
                         .ara
                         .worker(project, &self.media, audio.sample_rate(), epoch);
-                    self.state.audio_error = audio.update_hosted(
+                    let warning = audio.update_hosted(
                         project,
                         &self.state,
                         &self.hosts,
                         &mut self.media,
                         ara,
                     )?;
+                    audio.report_published_plan(&mut self.state, warning);
                     Ok(audio)
                 });
             self.audio = Some(opened.map_err(|message| {
                 self.state.audio_error = Some(message.clone());
                 ("audio", message)
             })?);
-            let audio = self.audio.as_mut().unwrap();
-            audio.live.attach(&mut self.pending_midi);
-            audio.report_output(&mut self.state.devices);
+            self.audio
+                .as_mut()
+                .unwrap()
+                .live
+                .attach(&mut self.pending_midi);
         }
         Ok(())
     }
