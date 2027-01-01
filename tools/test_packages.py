@@ -227,6 +227,16 @@ class PackageTests(unittest.TestCase):
             else:
                 folder.unlink()
 
+    def test_mouse_and_snap_conditions_keep_their_operand_types(self):
+        rule = "mouseTarget == note && snap_mode == 'relative' && snap && !snap_bypassed"
+        self.write(dict(self.example, when=rule))
+        self.cli(*self.install, *self.approval())
+        self.assertEqual(self.installed()[0]["when"], rule)
+        for invalid in ("mouseTarget", "!snap_mode", "snap == relative", "snap_bypassed != 'false'"):
+            with self.subTest(rule=invalid):
+                self.write(dict(self.example, when=invalid))
+                self.cli("inspect", self.manifest, error="Invalid condition")
+
     def test_invalid_manifests_and_limits(self):
         for change in (
             {"id": "velto.play"}, {"name": None}, {"when": "!unknown"},
@@ -378,14 +388,15 @@ class PackageTests(unittest.TestCase):
                                           capture_output=True, timeout=10, check=True)
                 capabilities = json.loads(response.stdout)["result"]
                 self.assertEqual(set(capabilities["permissions"]), packages.PERMISSIONS)
+                # Exercise every advertised key with an operand of its protocol type.
+                values = {"panel": "piano", "window": "main", "tool": "draw", "grid": "0.5",
+                          "mouseTarget": "note", "snap_mode": "relative"}
                 for key in capabilities["conditions"]:
-                    # Exercise the actual parser against every key the engine exposes.
-                    expression = f"{key} == 'piano'" if key in ("panel", "window", "tool") else key
-                    if key == "grid":
-                        expression = "grid == 0.5"
-                    packages.condition(expression)
+                    packages.condition(f"{key} == {values[key]}" if key in values else key)
                 self.write(dict(self.example, description="Updated action",
-                                when="notesSelected && (!playing || panel == 'piano')"))
+                                when="notesSelected && (!playing || panel == 'piano')"
+                                     " && mouseTarget == note && snap_mode == relative"
+                                     " && snap && !snap_bypassed"))
                 command("upgrade", "notes", "2.0.0", relative, *self.approval())
                 updated = {self.example["id"]: "Updated action"}
                 wait_for(updated)

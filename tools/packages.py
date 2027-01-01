@@ -152,11 +152,11 @@ def condition(rule):
             expression(depth + 1)
             require(take() == ")", error)
         elif key not in ("true", "false"):
-            string = key in ("panel", "window", "tool")
+            string = key in ("panel", "window", "tool", "mouseTarget", "snap_mode")
             boolean = key in (
                 "windowFocus", "textInputFocus", "terminalFocus", "pianoRollFocus",
                 "arrangementFocus", "notesSelected", "clipSelected", "trackSelected",
-                "playing", "hasProject",
+                "playing", "hasProject", "snap", "snap_bypassed",
             )
             require(string or boolean or key == "grid", error)
             if tokens and tokens[-1] in ("==", "!="):
