@@ -155,6 +155,58 @@ fn native_frames_and_project_seconds_follow_trims_slips_moves_and_tempo() {
 }
 
 #[test]
+fn hosted_freeze_retains_ara_sources_and_forks_only_the_copied_modification() {
+    let text = bound();
+    let bypassed = set_bypassed(&parse(&text).unwrap(), &text, UID, true)
+        .unwrap()
+        .source;
+    let text = bypassed
+        .replace(
+            "track a ",
+            "media printed \"print.mock\" frames 48000 48000\ntrack a ",
+        )
+        .replace(
+            "  media_clip take",
+            "  media_clip output 1:1 printed 0 1\n  frozen_media_clip take",
+        );
+    let project = parse(&text).unwrap();
+    let original = binding_of(&project.tracks[0].frozen_clips[0]);
+    assert!(original.bypassed);
+    assert!(playback(&project, UID, &info()).is_err());
+    for (request, reason) in [
+        (
+            json!({"revision":1,"action":"delete","id":"mic"}),
+            "Remove all placements",
+        ),
+        (
+            json!({"revision":1,"action":"relink","id":"mic","path":"new.mock"}),
+            "Remove ARA bindings",
+        ),
+    ] {
+        let error = edit::media(&project, &text, serde_json::from_value(request).unwrap())
+            .err()
+            .unwrap();
+        assert!(error.contains(reason), "{error}");
+    }
+    let copy = edit::track(
+        &project,
+        &text,
+        serde_json::from_value(json!({
+            "revision":1,"action":"duplicate","track":"a"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let copies = parse(&copy.source).unwrap();
+    assert_eq!(binding_of(&copies.tracks[0].frozen_clips[0]), original);
+    let copied = binding_of(&copies.tracks[1].frozen_clips[0]);
+    assert_ne!(copied.modification_id, original.modification_id);
+    let mut expected = original.clone();
+    expected.modification_id.clone_from(&copied.modification_id);
+    assert_eq!(copied, &expected);
+}
+
+#[test]
 fn copy_split_track_duplicate_and_delete_keep_independent_modifications() {
     let text = bound();
     let p = parse(&text).unwrap();

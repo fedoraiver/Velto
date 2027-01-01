@@ -215,7 +215,9 @@ impl Session {
             isolated = p.clone();
             crate::media::isolate_selection(&mut isolated, selection, start, end, rate)
                 .map_err(invalid)?;
-            if ara::selection_requires_host(&isolated, &selection.clips) {
+            if selection.freeze_track.is_none()
+                && ara::selection_requires_host(&isolated, &selection.clips)
+            {
                 // A replacement edits the project and needs the same local
                 // plugin permission as a separately requested hosted export.
                 batch.request_plugin_hosts = true;
@@ -262,7 +264,12 @@ impl Session {
         let mut ara_uid = None;
         for mut output in batch.outputs {
             if let Some(selection) = &consolidation {
-                output.source = Some(p.tracks[0].id.clone());
+                output.source = Some(
+                    selection
+                        .freeze_track
+                        .clone()
+                        .unwrap_or_else(|| p.tracks[0].id.clone()),
+                );
                 if let Some(workspace) = &self.workspace {
                     workspace
                         .check_freeze(&selection.media_path, spec.file_bytes())
@@ -326,7 +333,10 @@ impl Session {
                             .freeze(p, &route, f64::from(rate), input.clone())
                             .map_err(invalid)?
                     };
-                    let instances = if consolidation.is_none() {
+                    let instances = if consolidation
+                        .as_ref()
+                        .is_none_or(|selection| selection.freeze_track.is_some())
+                    {
                         offline::required(p, &route).map_err(invalid)?
                     } else {
                         Vec::new()
@@ -380,6 +390,16 @@ impl Session {
 
         if !required.is_empty() || ara_uid.is_some() {
             if !batch.request_plugin_hosts {
+                if jobs[0]
+                    .consolidation
+                    .as_ref()
+                    .is_some_and(|c| c.freeze_track.is_some())
+                {
+                    return Err((
+                        "denied",
+                        "Freezing with plug-ins requires request_plugin_hosts and separate local approval.".into(),
+                    ));
+                }
                 return Err((
                     "denied",
                     "Export requires plugin processing. Use queue_exports with request_plugin_hosts or explicitly bypass the devices.".into(),
@@ -410,6 +430,8 @@ impl Session {
                 .map_err(invalid)?,
             ))
         };
+        // Keep the pinned resources private until the replacement has passed
+        // the same transaction preview as a built-in instrument freeze.
         if jobs[0].consolidation.is_some() {
             if self.workspace.is_some() {
                 self.media

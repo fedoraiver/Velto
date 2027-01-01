@@ -5,8 +5,13 @@ use crate::media;
 use crate::session::{conflict, transaction::Publication};
 
 enum Replacement {
-    Consolidate { path: String },
-    Freeze { track: String },
+    Consolidate {
+        path: String,
+    },
+    Freeze {
+        track: String,
+        request_plugin_hosts: bool,
+    },
 }
 
 impl Session {
@@ -28,11 +33,12 @@ impl Session {
         )
     }
 
-    pub(in crate::session) fn freeze_track(
+    pub(in super::super) fn freeze_track(
         &mut self,
         revision: u64,
         track: String,
         sample_rate: Option<u32>,
+        request_plugin_hosts: bool,
     ) -> Outcome<Value> {
         self.check(revision)?;
         let p = self.project()?;
@@ -47,7 +53,10 @@ impl Session {
             clips,
             0.0..p.beats(),
             sample_rate,
-            Replacement::Freeze { track },
+            Replacement::Freeze {
+                track,
+                request_plugin_hosts,
+            },
         )
     }
 
@@ -64,11 +73,17 @@ impl Session {
             return Err(invalid(error));
         }
         let nonce = format!("{:032x}", rand::random::<u128>());
-        let (path, freeze_track, prefix) = match replacement {
-            Replacement::Freeze { track } => {
-                (format!("Media/freeze_{nonce}.wav"), Some(track), "frozen")
-            }
-            Replacement::Consolidate { path } => (path, None, "consolidated"),
+        let (path, freeze_track, prefix, request_plugin_hosts) = match replacement {
+            Replacement::Freeze {
+                track,
+                request_plugin_hosts,
+            } => (
+                format!("Media/freeze_{nonce}.wav"),
+                Some(track),
+                "frozen",
+                request_plugin_hosts,
+            ),
+            Replacement::Consolidate { path } => (path, None, "consolidated", false),
         };
         media::validate_path(&path).map_err(invalid)?;
         let path = path.replace('\\', "/");
@@ -127,7 +142,9 @@ impl Session {
                 priority: None,
                 realtime: false,
                 realtime_input: None,
-                request_plugin_hosts: false,
+                request_plugin_hosts,
+                // The replacement covers the entire project, including all in-range
+                // releases. A tail beyond that boundary cannot be placed on the track.
                 tail_frames: 0,
             },
             Some(selection),

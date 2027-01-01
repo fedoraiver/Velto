@@ -435,6 +435,7 @@ fn track(
                 | "frozen_clip"
                 | "media_clip"
                 | "track_version"
+                | "frozen_media_clip"
                 | "point"
                 | "send"
                 | "insert"
@@ -551,7 +552,7 @@ fn track(
             }
             "color" => track.color = r.rgb("track")?,
             "track_version" => track_versions::read(r, &mut track)?,
-            "clip" | "frozen_clip" | "media_clip" => {
+            "clip" | "frozen_clip" | "media_clip" | "frozen_media_clip" => {
                 *count += 1;
                 if *count > 20_000 {
                     return Err("Project exceeds the limit of 20,000 clips.".into());
@@ -562,7 +563,7 @@ fn track(
                 }
                 let start = r.bar_beat(bars)?;
                 let mut options = HashSet::new();
-                let mut media = if key == "media_clip" {
+                let mut media = if matches!(key, "media_clip" | "frozen_media_clip") {
                     Some(Region {
                         edits: Default::default(),
                         source: r.id()?,
@@ -581,6 +582,7 @@ fn track(
                 } else {
                     String::new()
                 };
+                let frozen = matches!(key, "frozen_clip" | "frozen_media_clip");
                 let mut version = None;
                 let (mut repeat, mut transpose, mut uid) = (None, None, None);
                 while r.more() {
@@ -591,9 +593,7 @@ fn track(
                         "transpose" if media.is_none() && transpose.is_none() => {
                             transpose = Some(r.number("Transposition in semitones", -127, 127)?)
                         }
-                        "version" if version.is_none() && key != "frozen_clip" => {
-                            version = Some(r.id()?)
-                        }
+                        "version" if version.is_none() && !frozen => version = Some(r.id()?),
                         "uid" if uid.is_none() => {
                             let value = r.word("clip UID")?;
                             if !value
@@ -619,7 +619,7 @@ fn track(
                     }
                 }
                 placements.push(Placement {
-                    frozen: key == "frozen_clip",
+                    frozen,
                     version,
                     uid: uid.unwrap_or_else(|| format!("{}:{id}", track.id)),
                     id,
@@ -891,7 +891,12 @@ fn read(
                 let range = region
                     .range(&project, start)
                     .ok_or_else(|| format!("Media clip '{}' must fit in the project.", p.id))?;
-                track.clips.push(Clip {
+                let destination = if p.frozen {
+                    &mut track.frozen_clips
+                } else {
+                    &mut track.clips
+                };
+                destination.push(Clip {
                     uid: p.uid,
                     id: p.id,
                     media: Some(region),
@@ -985,7 +990,7 @@ fn read(
             return Err("A frozen track requires exactly one active media clip. Thaw it before changing placements.".into());
         }
         for slot in &mut track.inserts {
-            if let Some((line, device)) = devices.remove(&(track.id.clone(), slot.id.clone())) {
+            if let Some((line, mut device)) = devices.remove(&(track.id.clone(), slot.id.clone())) {
                 if let Some(state) = states.get(&device.instance_id)
                     && let Err(reason) = validate_device_state(&device, state)
                 {
@@ -998,6 +1003,10 @@ fn read(
                         .instances
                         .insert(device.instance_id.clone(), map);
                 }
+                // The source retains each device's original switch and state.
+                // The rendered placement already contains this chain, so neither
+                // playback nor later exports may run it or admit its keys again.
+                device.bypassed |= !track.frozen_clips.is_empty();
                 slot.device = Some(device);
             }
         }

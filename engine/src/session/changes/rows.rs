@@ -122,7 +122,7 @@ impl<'a> Rows<'a> {
                         format!("{scope}:{n}")
                     }
                 }
-                "clip" | "media_clip" | "frozen_clip" => {
+                "clip" | "media_clip" | "frozen_clip" | "frozen_media_clip" => {
                     // A move changes the parent even if the UID and bytes match.
                     format!("track:{}:clip:{}", track?, clips.get(&(index + 1))?)
                 }

@@ -481,7 +481,7 @@ impl Session {
             crate::package_workspace::Staging::prepare(&self.path, text.as_bytes())
                 .map_err(io_error)?;
         self.check_ara_change(&project)?;
-        self.check_device_change(&project, &states, &change)?;
+        self.check_device_write(&project, &text, &states, &change)?;
         if matches!(change, Change::Edit) {
             self.hosts.check_buses(&project).map_err(invalid)?;
         }
@@ -1097,8 +1097,15 @@ impl Session {
                 revision,
                 track,
                 sample_rate,
+                request_plugin_hosts,
             } => {
-                return self.freeze_track(revision, track, sample_rate);
+                if request_plugin_hosts && !matches!(client, "cli" | "gui") {
+                    return Err((
+                        "denied",
+                        "Only a local GUI or CLI can request plugin freeze prompts.".into(),
+                    ));
+                }
+                return self.freeze_track(revision, track, sample_rate, request_plugin_hosts);
             }
             ThawTrack { revision, track } => {
                 self.arrange(revision, |p, s| edit::thaw(p, s, &track))?;

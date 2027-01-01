@@ -1,4 +1,5 @@
 {
   "Connect to the engine and save or discard any source draft first.": "请先连接引擎，并保存或放弃源码草稿。",
-  "Restore the original instrument clips.": "恢复原有的乐器片段。"
+  "Request separate approval for each plug-in chain before freezing.": "冻结前为每条插件链单独请求授权。",
+  "Restore the original clips and plug-in bypass settings.": "恢复原有片段和插件旁通设置。"
 }

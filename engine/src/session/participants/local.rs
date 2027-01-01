@@ -131,6 +131,10 @@ impl Grant {
                 self.realtime_export(batch.realtime_input.is_some(), batch.request_plugin_hosts)
             }
             QueueExports(batch) if batch.request_plugin_hosts => self.needs(&["files", "plugins"]),
+            FreezeTrack {
+                request_plugin_hosts: true,
+                ..
+            } => self.needs(&["files", "edit", "structure", "plugins"]),
             ExportWav { .. }
             | QueueExports(_)
             | CancelExport { .. }

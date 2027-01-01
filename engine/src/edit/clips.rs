@@ -49,7 +49,10 @@ pub(super) fn without_uid(row: &str) -> String {
         row.into()
     };
     // Whole-track duplication copies validated rows directly, outside clip().
-    if parts.first() == Some(&"media_clip") {
+    if matches!(
+        parts.first().copied(),
+        Some("media_clip" | "frozen_media_clip")
+    ) {
         super::ara::fork_row(&mut copy);
     }
     copy

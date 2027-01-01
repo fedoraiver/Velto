@@ -5,6 +5,7 @@ use crate::{
     api::PluginDeviceEdit,
     model::{
         Project,
+        history::Operation,
         plugins::{PluginDevice, PluginFormat},
     },
     resource_pool::Content,
@@ -30,7 +31,104 @@ fn matches(device: &PluginDevice, binding: &Binding) -> bool {
         && device.fingerprint.as_deref() == binding.module.as_ref().map(|m| m.fingerprint.as_str())
 }
 
+// A freeze adds just one media declaration and the printed placement. Undo
+// reverses the same source pair. A thaw retains the declaration. Comparing
+// the inverse byte for byte also checks the original (masked) device switches,
+// every slot, state reference, wire and all unrelated tracks.
+fn exact_freeze_edit(
+    active: (&Project, &str, &Index),
+    frozen: (&Project, &str, &Index),
+    operation: Operation,
+) -> bool {
+    let (before, original, states) = active;
+    let (after, printed, retained) = frozen;
+    if states != retained {
+        return false;
+    }
+    let Some(track) = after
+        .tracks
+        .iter()
+        .zip(&before.tracks)
+        .find_map(|(new, old)| {
+            (new.id == old.id && !new.frozen_clips.is_empty() && old.frozen_clips.is_empty())
+                .then_some(new)
+        })
+    else {
+        return false;
+    };
+    let Ok(restored) = edit::thaw(after, printed, &track.id) else {
+        return false;
+    };
+    if operation == Operation::ThawTrack {
+        return restored.source == original;
+    }
+    let Some(region) = &track.clips[0].media else {
+        return false;
+    };
+    let Some(member) = after.media.iter().find(|m| m.id == region.source) else {
+        return false;
+    };
+    // edit_media inserts the new declaration immediately before the first
+    // track, so removing the printed clip cannot change its row number.
+    operation == Operation::FreezeTrack
+        && member.line + 1 == after.tracks[0].line
+        && !before.media.iter().any(|m| m.id == member.id)
+        && crate::package::freeze_path(&member.path)
+        && member
+            .id
+            .strip_prefix("frozen_")
+            .is_some_and(|nonce| member.path == format!("Media/freeze_{nonce}.wav"))
+        && restored
+            .source
+            .split_inclusive('\n')
+            .enumerate()
+            .filter_map(|(i, line)| (i + 1 != member.line).then_some(line))
+            .eq(original.split_inclusive('\n'))
+}
+
 impl Session {
+    pub(in crate::session) fn check_device_write(
+        &self,
+        project: &Project,
+        text: &str,
+        states: &Index,
+        change: &Change,
+    ) -> Outcome<()> {
+        let operation = match change {
+            Change::Edit => self.history_edit.as_ref(),
+            Change::Undo => self.undo.last().map(|step| &step.edit),
+            Change::Redo => self.redo.last().map(|step| &step.edit),
+            _ => None,
+        }
+        .map(|edit| edit.operation);
+        if self.doc.error.is_none() {
+            let current = self.project()?;
+            if let Some(op @ (Operation::FreezeTrack | Operation::ThawTrack)) = operation {
+                let old = (current, self.doc.source.as_str(), &self.plugins.index);
+                let new = (project, text, states);
+                let freezing = (op == Operation::FreezeTrack) != matches!(change, Change::Undo);
+                let (active, frozen) = if freezing { (old, new) } else { (new, old) };
+                if !exact_freeze_edit(active, frozen, op) {
+                    return Err(invalid(
+                        "Unexpected change to a frozen track or its devices.",
+                    ));
+                }
+                return Ok(());
+            }
+            if matches!(change, Change::Edit)
+                && [current, project]
+                    .into_iter()
+                    .any(|p| p.plugin_devices().any(|(t, ..)| !t.frozen_clips.is_empty()))
+                && edit::device_switches(&self.doc.source) != edit::device_switches(text)
+            {
+                return Err(invalid(
+                    "Use edit_plugin_device to change a plugin device or its state.",
+                ));
+            }
+        }
+        self.check_device_change(project, states, change)
+    }
+
     pub(super) fn check_device_binding(&self, id: &str, binding: &Binding) -> Outcome<()> {
         let placed = self
             .project()?

@@ -177,7 +177,7 @@ impl Effects {
                     "Use global undo to restore track versions and their placements together.",
                 );
             }
-            "frozen_clip" => {
+            "frozen_clip" | "frozen_media_clip" => {
                 self.blocked =
                     Some("Use global undo to restore frozen placements and their media together.");
             }

@@ -161,7 +161,9 @@ pub(crate) fn duplicate_bindings(
     for line in first + 1..text.end(first) {
         let body = code(text.lines[line]);
         let mut words = body.split_whitespace();
-        let Some(kind @ ("clip" | "media_clip" | "frozen_clip")) = words.next() else {
+        let Some(kind @ ("clip" | "media_clip" | "frozen_clip" | "frozen_media_clip")) =
+            words.next()
+        else {
             continue;
         };
         let local = words.next().ok_or("Missing copied clip ID.")?;

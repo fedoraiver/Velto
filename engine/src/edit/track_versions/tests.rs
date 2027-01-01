@@ -326,3 +326,33 @@ fn track_versions_reject_invalid_owners_selections_and_frozen_changes() {
     let restored = change(&hand, Activate, Some(MAIN), None).unwrap();
     assert!(restored.source.contains("x_tag version // keep"));
 }
+
+#[test]
+fn track_versions_copy_rebinds_frozen_media_alongside_an_inactive_version() {
+    let source = SONG
+        .replace("clip lead", "frozen_clip lead")
+        .replace("media_clip take", "frozen_media_clip take")
+        .replace(
+            "  gain -8",
+            "  gain -8\n  track_version main active \"Main\"\n  track_version alt inactive \"Alt\"\n  \
+             media_clip print 1:1 mic 0 1\n  media_clip saved 1:1 mic 0 1 version alt",
+        );
+    let project = whole_track(&source);
+    let copy = &project.tracks[1];
+    assert_eq!(copy.clips.len(), 1);
+    assert_eq!(copy.clips[0].id, "print");
+    assert_eq!(copy.frozen_clips.len(), 2);
+    assert_eq!(copy.inactive_clips().next().unwrap().id, "saved");
+    let take = &copy.frozen_clips[1];
+    assert_eq!(take.uid, format!("{}:take", copy.id));
+    assert_eq!(take.media.as_ref().unwrap().source, "mic");
+    assert!(
+        project
+            .curves
+            .instances
+            .iter()
+            .any(|lane| lane.target == format!("clip:{}:gain_db", take.uid))
+    );
+    let invalid = source.replace("uid home:take", "uid home:take version alt");
+    assert!(parse(&invalid).is_err());
+}

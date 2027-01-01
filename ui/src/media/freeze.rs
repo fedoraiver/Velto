@@ -20,18 +20,30 @@ pub(crate) fn inspector(
     }
     let t = |key: &str| tr(zh, key);
     let enabled = doc.error.is_none() && !blocked;
+    let hosted = track.frozen_clips.is_empty()
+        && track
+            .inserts
+            .iter()
+            .any(|slot| slot.device.as_ref().is_some_and(|d| !d.bypassed));
     let (button, hint, op) = if !track.frozen_clips.is_empty() {
         ui.separator();
         ui.strong(t("Frozen track"));
         (
             Button::new(t("Thaw track")),
-            "Restore the original instrument clips.",
+            "Restore the original clips and plug-in bypass settings.",
             "thaw_track",
         )
-    } else if !track.clips.is_empty() && track.clips.iter().all(|clip| clip.media.is_none()) {
+    } else if !track.clips.is_empty()
+        && (track.inserts.iter().any(|slot| slot.device.is_some())
+            || track.clips.iter().all(|clip| clip.media.is_none()))
+    {
         (
             Button::new(t("Freeze track")).small(),
-            "Freeze track",
+            if hosted {
+                "Request separate approval for each plug-in chain before freezing."
+            } else {
+                "Freeze track"
+            },
             "freeze_track",
         )
     } else {
@@ -43,5 +55,11 @@ pub(crate) fn inspector(
             t("Connect to the engine and save or discard any source draft first.")
         }))
         .clicked()
-        .then(|| json!({"op":op,"revision":doc.revision,"track":track.id}))
+        .then(|| {
+            let mut request = json!({"op":op,"revision":doc.revision,"track":track.id});
+            if hosted {
+                request["request_plugin_hosts"] = json!(true);
+            }
+            request
+        })
 }

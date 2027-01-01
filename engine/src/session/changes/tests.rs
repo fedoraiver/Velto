@@ -50,6 +50,34 @@ fn document(source: String, revision: u64) -> Document {
 }
 
 #[test]
+fn hosted_freeze_media_rows_require_global_history_in_both_directions() {
+    let original = document(
+        SOURCE
+            .replace(
+                "track a ",
+                "media src \"in.mock\" 1\r\nmedia out \"out.mock\" 1\r\ntrack a ",
+            )
+            .replace(
+                "  gain",
+                "  media_clip take 1:1 src 0 1 uid origin:take\r\n  gain",
+            ),
+        1,
+    );
+    let frozen = document(
+        original.source.replace(
+            "  media_clip take",
+            "  media_clip result 1:1 out 0 1\r\n  frozen_media_clip take",
+        ),
+        2,
+    );
+    for (a, b) in [(&original, &frozen), (&frozen, &original)] {
+        let patch = Patch::identify(a, b, true).unwrap();
+        assert!(patch.effects.objects.contains("clip:origin:take"));
+        assert!(patch.effects.blocked.unwrap().contains("global undo"));
+    }
+}
+
+#[test]
 fn selective_undo_preserves_other_actors_and_is_one_global_edit() {
     let (_dir, mut s) = session();
     edit(&mut s, "agent-1", "-6.00", "-3");

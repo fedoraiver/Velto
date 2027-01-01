@@ -30,6 +30,20 @@ pub(crate) type Output = Result<Option<FreezeOutput>, String>;
 
 pub(crate) fn freeze_source(job: &ExportJob) -> Option<Source> {
     let selection = job.consolidation.as_ref()?;
+    if let Some(track) = &selection.freeze_track {
+        let nonce = selection.media_id.strip_prefix("frozen_")?;
+        if job.source.as_ref() != Some(track)
+            || job.through_master
+            || job.tail_frames != 0
+            || job.format != ExportFormat::Wav
+            || job.bit_depth != 32
+            || job.path != selection.media_path
+            || job.path != format!("Media/freeze_{nonce}.wav")
+            || !crate::package::freeze_path(&job.path)
+        {
+            return None;
+        }
+    }
     // Use the submitted project, even if the active project has changed.
     if selection.freeze_track.is_none()
         && !Path::new(&job.project)
@@ -142,6 +156,14 @@ pub(crate) fn write_hosted(
     if progress.cancelled() {
         return Err("Export cancelled.".into());
     }
+    let freeze = job
+        .consolidation
+        .as_ref()
+        .is_some_and(|selection| selection.freeze_track.is_some());
+    let member = freeze_source(job);
+    if freeze != progress.package_freeze || (freeze && member.is_none()) {
+        return Err("Inconsistent package freeze request.".into());
+    }
     let path = Path::new(&job.path);
     let mut temp = if progress.package_freeze {
         None
@@ -164,7 +186,7 @@ pub(crate) fn write_hosted(
             job.end,
             job.sample_rate,
         )?;
-        if frozen.is_some() {
+        if !freeze && frozen.is_some() {
             return Err("Consolidation cannot use a hosted processor.".into());
         }
     }
@@ -198,10 +220,7 @@ pub(crate) fn write_hosted(
         target.routing().map_err(|(_, message)| message)?
     };
     let render_project = hosted.as_ref().map_or(&project, |plan| &plan.project);
-    if hosted.is_none()
-        && job.consolidation.is_none()
-        && !offline::required(render_project, &routing)?.is_empty()
-    {
+    if hosted.is_none() && !offline::required(render_project, &routing)?.is_empty() {
         return Err("Missing separate plugin export approval".into());
     }
     let state = Status {
@@ -234,7 +253,9 @@ pub(crate) fn write_hosted(
     if let Some(hosted) = hosted {
         plan.graph.attach(hosted, &state, job.sample_rate.into());
     }
-    let member = freeze_source(job);
+    if freeze {
+        plan.graph.prepare_freeze()?;
+    }
     let mut bytes = Vec::new();
     let output: &mut dyn Write = if member.is_some() {
         let size = FileSpec::new(job.format, job.bit_depth, job.frames)?.file_bytes();
