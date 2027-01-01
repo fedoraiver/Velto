@@ -1136,6 +1136,8 @@ fn terminal_fixture(s: &mut Session, epoch: u64) -> (ExportJob, wav::FreezeOutpu
         priority: 0,
         project: s.output_base().to_string_lossy().into_owned(),
         revision: s.doc.revision,
+        realtime: false,
+        realtime_input: None,
         source: Some("keys".into()),
         through_master: false,
         master_gain: 0.,
