@@ -2,6 +2,7 @@
 //! are independent, but removing their parent must not discard either child.
 use super::{Outcome, Project, Session, rows::Row};
 use crate::model::curves::Target;
+use serde::Deserialize;
 use std::collections::BTreeSet;
 
 #[derive(Default, PartialEq)]
@@ -55,6 +56,11 @@ impl Effects {
                 }
                 "curve_preset" => global = true,
                 "track_group" => structure = true,
+                "modulation" => global = true,
+                "vca" => {
+                    global = true;
+                    structure |= matches!(fields.next(), None | Some("member" | "end"));
+                }
                 "project" if id == "comment" => global = true,
                 "mix_snapshot" | "mix_track" => structure = true,
                 "project" | "media" | "section" | "instrument_part" => structure = true,
@@ -229,6 +235,37 @@ impl Effects {
                 let track = words.next().unwrap();
                 self.reads.insert(format!("track:{track}:mix_uid"));
             }
+            "modulation" => {
+                // The entire patch is one row. Track identities on either
+                // side remain dependencies even for bypassed connections.
+                let data = row.text.trim_start().strip_prefix("modulation").unwrap();
+                if let Ok(patch) = crate::model::modulation::Modulation::deserialize(
+                    &mut serde_json::Deserializer::from_str(data),
+                ) {
+                    for node in patch.nodes {
+                        if let crate::model::modulation::Source::Envelope { track, .. } =
+                            node.source
+                        {
+                            self.reads.insert(format!("track:{track}"));
+                        }
+                    }
+                    for link in patch.connections {
+                        if let Some((track, _)) = link
+                            .target
+                            .strip_prefix("track:")
+                            .and_then(|v| v.split_once(':'))
+                        {
+                            self.reads.insert(format!("track:{track}"));
+                        }
+                    }
+                } else {
+                    self.blocked = Some("Cannot resolve modulation dependencies.");
+                }
+            }
+            "member" => {
+                self.reads.insert(format!("track:{id}"));
+                self.objects.insert(format!("vca_member:{id}"));
+            }
             "track_group" => {
                 // The state and link mask precede the stable member IDs.
                 self.reads
@@ -274,6 +311,15 @@ impl Effects {
                 }
             }
             _ => {}
+        }
+        if let Some(rest) = address.strip_prefix("vca:") {
+            let (group, field) = rest.split_once(':').unwrap();
+            let parent = format!("vca:{group}");
+            if structural && matches!(field, "header" | "end") {
+                address = parent;
+            } else {
+                self.reads.insert(parent);
+            }
         }
         self.objects.insert(address);
     }

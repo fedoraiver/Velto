@@ -641,3 +641,45 @@ fn retired_transactions_cannot_be_addressed_after_eviction() {
     assert_eq!(s.changes.entries.len(), LIMIT);
     assert!(s.undo_change(s.doc.revision, id, None).is_err());
 }
+
+#[test]
+fn modulation_and_vca_rows_restore_only_the_owned_bytes_and_reject_stale_edits() {
+    let patch = r#"modulation {"nodes":[{"id":"osc","source":{"kind":"lfo","waveform":"sine","rate_hz":1,"amplitude":1,"phase":0}}],"connections":[{"id":"wire","source":"osc","target":"track:b:pan","depth":0.5,"inverted":false,"bypass":false}]} // preserve"#;
+    let group =
+        "vca g \"A // B\" 0 active live\r\n  member a\r\n  point gain p 1 -3 hold\r\nend\r\n";
+    let text = SOURCE.replace("finish", &format!("{patch}\r\n{group}finish"));
+    let base = document(text.clone(), 1);
+    let rows = Rows::read(&base, true).unwrap();
+    for key in [
+        "modulation:patch",
+        "vca:g:header",
+        "vca:g:member:a",
+        "vca:g:point:gain:p",
+        "vca:g:end",
+    ] {
+        assert!(rows.get(key).is_some(), "{key}");
+    }
+    for edit in [
+        text.replace(group, ""),
+        text.replace("-3 hold", "-8 hold"),
+        text.replace("\"depth\":0.5", "\"depth\":0.8"),
+    ] {
+        replay(&text, edit.clone(), |s| s.replace("-6.00", "-5"));
+        let mine = document(edit, 2);
+        let other = document(text.replace("-6.00", "-4"), 3);
+        assert_eq!(
+            rebase_draft(&base, &mine, &other).unwrap_err().0,
+            "conflict"
+        );
+    }
+    let changed = document(text.replace("-3 hold", "-8 hold"), 2);
+    let dissolved = document(text.replace(group, ""), 3);
+    let a = Patch::identify(&base, &changed, true).unwrap();
+    let b = Patch::identify(&changed, &dissolved, true).unwrap();
+    assert_eq!(a.effects.overlap(&b.effects), Some("vca:g:point:gain:p"));
+    let shifted = document(text.replace("\"depth\":0.5", "\"depth\":0.1"), 2);
+    let wire = Patch::identify(&base, &shifted, true).unwrap();
+    assert!(wire.effects.reads.contains("track:b"));
+    assert!(b.effects.reads.contains("track:a"));
+    assert!(a.apply(&text, &rows).is_err());
+}
