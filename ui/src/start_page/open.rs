@@ -17,6 +17,9 @@ fn open(
         .path
         .to_str()
         .ok_or("Expected a UTF-8 project path.")?;
+    if path.trim() != path || path.chars().any(char::is_control) {
+        return Err("Enter an absolute project path.".into());
+    }
     let request = sessions::open_request("", path, choice.create, &[])?;
     let selected = request["project"]
         .as_str()
@@ -63,7 +66,10 @@ fn same_project(selected: &Path, actual: &Path) -> bool {
     matches!((identity(selected), identity(actual)), (Some(a), Some(b)) if a == b)
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "macos")]
+use velto_local::project_lock::same_project;
+
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) fn submit(
     choice: Choice,
     ctx: egui::Context,
@@ -126,6 +132,8 @@ mod tests {
         for path in [
             PathBuf::from("relative.veltopack"),
             project().with_extension("velto"),
+            project().with_file_name("Tune.veltopack "),
+            project().with_file_name("Tune\ncopy.veltopack"),
         ] {
             assert!(
                 open(

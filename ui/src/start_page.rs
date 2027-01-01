@@ -1,22 +1,22 @@
 //! Decide how to start before constructing a studio, connecting or opening any devices.
 use std::ffi::OsString;
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod handoff;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod local;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod open;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod page;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) use page::run;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(super) fn run() -> eframe::Result {
     eprintln!(
-        "The project start page requires Windows. Use velto-gui --port <port> to connect to an engine."
+        "The project start page requires Windows or macOS. Use velto-gui --port <port> to connect to an engine."
     );
     std::process::exit(1)
 }

@@ -15,11 +15,15 @@ struct Mock {
     fail_save: Cell<bool>,
     busy: Cell<bool>,
     raced: Cell<bool>,
+    #[cfg(target_os = "macos")]
+    activations: RefCell<Vec<(u32, u32, bool)>>,
+    #[cfg(target_os = "macos")]
+    unconfirmed: Cell<bool>,
 }
 
 impl Backend for Mock {
     fn same_project(&self, a: &Path, b: &Path) -> bool {
-        a == b || (a == score() && b == Path::new(r"C:\Music\Hardlink.veltopack"))
+        a == b || (a == score() && b == music("Hardlink.veltopack"))
     }
 
     fn gone(&self, entry: &Registration) -> bool {
@@ -61,6 +65,17 @@ impl Backend for Mock {
         })
     }
 
+    #[cfg(target_os = "macos")]
+    fn confirm_desktop(&self, engine: u32, desktop: u32, saved_as: bool) -> Result<()> {
+        self.activations
+            .borrow_mut()
+            .push((engine, desktop, saved_as));
+        if self.unconfirmed.get() {
+            return Err(Error::new("desktop_unconfirmed", "No window."));
+        }
+        Ok(())
+    }
+
     fn control(&self, entry: &Registration, action: Action) -> Result<Value> {
         self.calls.borrow_mut().push(action);
         if action == Action::ClaimOwner {
@@ -99,8 +114,12 @@ fn directory() -> Directory<Mock> {
     }
 }
 
-fn score() -> PathBuf {
-    r"C:\Music\Score.veltopack".into()
+fn music(name: &str) -> PathBuf {
+    Path::new(if cfg!(windows) { "C:/Music" } else { "/Music" }).join(name)
+}
+
+pub(super) fn score() -> PathBuf {
+    music("Score.veltopack")
 }
 
 fn claim_score(manager: &mut Directory<Mock>) -> Result<Value> {
@@ -117,14 +136,7 @@ fn serial_open_reuses_one_engine_and_never_publishes_secrets() {
         .open(score(), true, Open, None, vec![], None)
         .unwrap();
     let other = manager
-        .open(
-            r"C:\Music\Other.veltopack".into(),
-            false,
-            Open,
-            None,
-            vec![],
-            None,
-        )
+        .open(music("Other.veltopack"), false, Open, None, vec![], None)
         .unwrap();
     assert_eq!(first["session_id"], again["session_id"]);
     assert_eq!(first["reused"], false);
@@ -223,16 +235,17 @@ fn only_the_creator_reply_receives_the_owner_credential() {
 #[test]
 fn all_open_modes_require_an_external_package_path() {
     check_package_path(&score()).unwrap();
+    #[cfg(windows)]
     check_package_path(Path::new(r"\\?\C:\Music\Score.VELTOPACK")).unwrap();
     let mut manager = directory();
     for project in [
-        "relative.veltopack",
-        r"C:\Music\Score.velto",
-        r"C:\Music\Other.txt",
-        r"C:\Music\Other:Score.veltopack",
-        r"C:\Music\..\Score.veltopack",
-        r"C:\Music\Score.veltopack.workspace\files\project.velto",
-        r"C:\Music\Score.VELTOPACK.WORKSPACE\files\Nested.veltopack",
+        PathBuf::from("relative.veltopack"),
+        music("Score.velto"),
+        music("Other.txt"),
+        music("Other:Score.veltopack"),
+        music("../Score.veltopack"),
+        music("Score.veltopack.workspace/files/project.velto"),
+        music("Score.VELTOPACK.WORKSPACE/files/Nested.veltopack"),
     ] {
         for (create, claim_owner) in [(false, false), (true, false), (true, true)] {
             let request = serde_json::from_value(json!({
@@ -275,8 +288,8 @@ fn package_creation_never_reuses_a_live_registration_or_retries_a_collision() {
         manager.backend.calls.borrow_mut().clear();
         for target in [
             score(),
-            r"C:\Music\Hardlink.veltopack".into(),
-            r"C:\Music\SCORE.veltopack".into(),
+            music("Hardlink.veltopack"),
+            music("SCORE.veltopack"),
         ] {
             assert_eq!(
                 manager
@@ -360,8 +373,8 @@ fn invalid_or_lost_owner_replies_are_private_and_never_retried() {
 #[test]
 fn hard_links_reuse_only_with_identical_media_approvals() {
     let mut manager = directory();
-    let alias = PathBuf::from(r"C:\Music\Hardlink.veltopack");
-    let roots = vec![PathBuf::from(r"D:\Recordings")];
+    let alias = music("Hardlink.veltopack");
+    let roots = vec![music("Recordings")];
     let first = manager
         .open(score(), false, Open, None, roots.clone(), None)
         .unwrap();
@@ -372,7 +385,7 @@ fn hard_links_reuse_only_with_identical_media_approvals() {
     let mut expected = first;
     expected["reused"] = true.into();
     assert_eq!(reused, expected);
-    for changed in [vec![], vec![PathBuf::from(r"D:\Other")]] {
+    for changed in [vec![], vec![music("Other")]] {
         assert_eq!(
             manager
                 .open(alias.clone(), true, Open, None, changed, None)
@@ -389,12 +402,12 @@ fn hard_links_reuse_only_with_identical_media_approvals() {
 #[test]
 fn private_or_source_registrations_are_never_listed_or_shown() {
     for project in [
-        r"C:\Music\Score.velto",
-        r"C:\Music\Score.veltopack.workspace\files\Other.veltopack",
+        music("Score.velto"),
+        music("Score.veltopack.workspace/files/Other.veltopack"),
     ] {
         let mut manager = directory();
         let mut entry = manager.backend.launch(&score(), None, Open, &[]).unwrap();
-        entry.endpoint.project = project.into();
+        entry.endpoint.project = project;
         manager.entries.push(entry);
         assert_eq!(
             manager.handle(Request::ListSessions {}).unwrap()["sessions"],
@@ -416,7 +429,7 @@ fn private_or_source_registrations_are_never_listed_or_shown() {
 #[test]
 fn restart_recovers_only_confirmed_engines_and_rechecks_settings() {
     let mut original = directory();
-    let path = PathBuf::from(r"C:\Music\isolated.json");
+    let path = music("isolated.json");
     original
         .open(score(), false, Open, Some(path.clone()), vec![], None)
         .unwrap();
@@ -435,7 +448,7 @@ fn restart_recovers_only_confirmed_engines_and_rechecks_settings() {
                 score(),
                 false,
                 Open,
-                Some(r"C:\Other.json".into()),
+                Some(music("Other.json")),
                 vec![],
                 None
             )
@@ -579,4 +592,27 @@ fn saved_as_checks_identity_before_showing_the_new_or_reused_desktop() {
     assert_eq!(opened["desktop_pid"], 121);
     assert_ne!(opened["desktop_pid"], opened["pid"]);
     assert_eq!(opened["reused"], true);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn failed_desktop_handoff_keeps_the_registered_engine_and_never_creates_twice() {
+    let mut manager = directory();
+    manager.backend.unconfirmed.set(true);
+    let failed = manager
+        .open(score(), true, Create, None, vec![], None)
+        .unwrap_err();
+    assert_eq!(failed.code, "desktop_unconfirmed");
+    assert_eq!(manager.entries.len(), 1);
+    assert!(!manager.dirty);
+    manager.backend.unconfirmed.set(false);
+    let opened = manager
+        .open(score(), true, Open, None, vec![], Some("created_project"))
+        .unwrap();
+    assert_eq!(opened["reused"], true);
+    assert_eq!(*manager.backend.launches.borrow(), [Create]);
+    assert_eq!(
+        *manager.backend.activations.borrow(),
+        [(1, 121, false), (1, 121, true)]
+    );
 }

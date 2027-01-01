@@ -1,4 +1,7 @@
 //! Managed session discovery and lifecycle. Project operations stay on the bound WebSocket.
+#[cfg(target_os = "macos")]
+pub mod macos;
+
 use serde_json::Value;
 use std::{
     env,
@@ -70,10 +73,17 @@ impl Endpoint {
             }
             Ok(client)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            let client = crate::Client::connect_as(self.port, source)?;
+            macos::check_connection(client.0.get_ref(), self.pid, None)
+                .map_err(|_| "Cannot verify the managed engine process.")?;
+            Ok(client)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = (self.port, self.pid, source);
-            Err("Managed endpoint verification requires Windows.".into())
+            Err("Managed endpoint verification requires Windows or macOS.".into())
         }
     }
 

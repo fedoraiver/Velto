@@ -8,7 +8,8 @@ use std::{
 };
 
 mod handoff;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(target_os = "macos", path = "project_open/macos.rs")]
 mod window;
 
 type Reply = Receiver<Result<Value, String>>;
@@ -24,7 +25,7 @@ pub(super) struct OpenProject {
     pending: Option<Pending>,
     created: VecDeque<Value>,
     private_desktop: bool,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     window: Option<window::Published>,
 }
 
@@ -87,7 +88,7 @@ impl Studio {
         ));
         ui.label(t("Only grant access to trusted folders. A path in a package does not grant access. Links require a verified manifest and approved originals."));
         widgets::path_list_field(ui, &mut open.directories);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if ui.button(t("Add media folder")).clicked()
             && let Some(dir) = rfd::FileDialog::new().pick_folder()
             && let Some(dir) = dir.to_str()
