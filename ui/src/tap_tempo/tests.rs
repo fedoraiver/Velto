@@ -16,6 +16,7 @@ fn studio() -> Studio {
                 track_groups: Vec::new(),
                 instrument_parts: Vec::new(),
                 mix_snapshots: Vec::new(),
+                parameter_macros: Vec::new(),
                 curves: Default::default(),
                 title: "Example".into(),
                 tempo: 108.,

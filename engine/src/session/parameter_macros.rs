@@ -39,7 +39,11 @@ impl Binding {
         }
         let mut stable = field.clone();
         let route = if let Some(adapter) = access {
-            adapter.write_source(field)
+            let mut route = adapter.write_source(field);
+            if let Some(table) = adapter.macro_cc_table(field) {
+                route["cc_sha256"] = json!(registry::digest(table));
+            }
+            route
         } else {
             let Some(key) = host_key(&field.key) else {
                 return Value::Null;
@@ -72,6 +76,24 @@ type Updates = Vec<(String, Update)>;
 pub(in crate::session) struct Batch {
     pins: BTreeMap<String, Vec<(String, String)>>,
     changes: BTreeMap<String, Change>,
+}
+
+impl Batch {
+    fn check_pins(
+        &self,
+        instance: &str,
+        binding: &Binding,
+        access: Option<&dyn Access>,
+    ) -> Outcome<()> {
+        let pins = self.pins.get(instance).ok_or_else(denied)?;
+        for (key, pin) in pins {
+            let field = binding.field(key)?;
+            if binding.macro_binding_id(instance, field, access) != pin.as_str() {
+                return Err(denied());
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Session {
@@ -154,14 +176,9 @@ impl Session {
     }
 
     fn check_macro_pins(&self, batch: &Batch, states: &Index) -> Outcome<()> {
-        for (instance, pins) in &batch.pins {
+        for instance in batch.pins.keys() {
             let (access, binding) = self.macro_fields(instance, states)?;
-            for (key, pin) in pins {
-                let field = binding.field(key)?;
-                if binding.macro_binding_id(instance, field, access) != pin.as_str() {
-                    return Err(denied());
-                }
-            }
+            batch.check_pins(instance, &binding, access)?;
         }
         Ok(())
     }
@@ -206,6 +223,7 @@ impl Session {
             .ok_or_else(|| invalid("Unknown parameter macro."))?
             .clone();
         let mut project_edits = Vec::new();
+        let mut mix_values = Vec::new();
         let mut plugins: BTreeMap<&str, Vec<&MacroTarget>> = BTreeMap::new();
         let mut switches = HashSet::new();
         for target in &control.targets {
@@ -224,6 +242,9 @@ impl Session {
             {
                 return Err(invalid("A macro cannot enable both mute and solo."));
             }
+            if Parameter::resolve(project, &target.address).is_some() {
+                mix_values.push((&target.address, value.clone()));
+            }
             project_edits
                 .push(json!({"op":"set_parameter","address":target.address,"value":value}));
         }
@@ -239,10 +260,25 @@ impl Session {
             self.doc.source.clone()
         } else {
             let preview = self.transaction(revision, project_edits, true)?;
-            preview["source"]
+            let source = preview["source"]
                 .as_str()
-                .ok_or_else(|| invalid("Missing staged project source."))?
-                .to_owned()
+                .ok_or_else(|| invalid("Missing staged project source."))?;
+            // Group moves and implicit switch clears may overwrite an earlier
+            // target. Compare final base values at the track's native precision.
+            if !mix_values.is_empty() && !self.project()?.track_groups.is_empty() {
+                let staged = format::parse_with_id(source, &self.temporary_id).map_err(invalid)?;
+                for (address, value) in mix_values {
+                    let (track, parameter) = Parameter::resolve(&staged, address)
+                        .ok_or_else(|| invalid("Missing staged track parameter."))?;
+                    let expected = value
+                        .number()
+                        .map_or_else(|| json!(value), |n| json!(n as f32));
+                    if parameter.value(track) != expected {
+                        return Err(invalid("Linked tracks have conflicting macro targets."));
+                    }
+                }
+            }
+            source.to_owned()
         };
         let mut references = Index::new();
         let mut remaining = 256 * 1024 * 1024_usize;
@@ -344,6 +380,7 @@ impl Session {
                 let active = self.plugins.active.get(id).ok_or_else(denied)?;
                 let staged = restore(active.as_ref(), state)?;
                 self.verify_parameter_restore(id, staged.as_ref(), state, proposal)?;
+                batch.check_pins(id, binding, staged.parameters())?;
                 prepared.insert(id.clone(), staged);
             }
             if let Some(old) = self.plugins.index.get(id) {
@@ -362,6 +399,7 @@ impl Session {
         next: &Index,
     ) -> Outcome<Instances> {
         let prepared = self.verify_macro_instances(batch, next)?;
+        self.check_macro_pins(batch, &self.plugins.index)?;
         self.verify_source()?;
         let store = Store::beside(&self.path);
         for (id, change) in &batch.changes {
@@ -386,8 +424,13 @@ impl Session {
         prepared: &Instances,
         next: &Index,
     ) -> Outcome<()> {
-        for change in batch.changes.values() {
+        for (id, change) in &batch.changes {
             self.recheck_plugin_write(change, prepared, next)?;
+            if let Some(staged) = prepared.get(id) {
+                let access = staged.parameters().ok_or_else(denied)?;
+                let binding = self.resolve_binding(id, access)?;
+                batch.check_pins(id, &binding, Some(access))?;
+            }
         }
         self.check_macro_pins(batch, next)
     }

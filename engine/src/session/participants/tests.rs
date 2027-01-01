@@ -822,3 +822,65 @@ fn transient_pages_require_current_global_desktop_files_even_through_actions() {
         }
     }
 }
+
+#[test]
+fn parameter_macros_check_mapped_group_members_solo_and_desktop_grants() {
+    let mut doc = document();
+    doc.source = doc
+        .source
+        .replace("track b \"B\"", "track b \"B\"\nsolo true")
+        .replace(
+            "finish",
+            &format!(
+                "track_group pair active gain,mute a b\n\
+            parameter_macro level 0 \"Level\"\nmacro_target level track:a:gain -12 0 forward\n\
+            parameter_macro cut 0 \"Cut\"\nmacro_target cut track:a:mute 0 1 reverse\n\
+            parameter_macro pan 0 \"Pan\"\nmacro_target pan track:a:pan -1 1 forward\n\
+            parameter_macro fx 0 \"Effect\"\nmacro_target fx plugin:fx:level 0 1 forward {0}\n\
+            plugin_state fx mock_state 1 sha256:1:{0}\nfinish",
+                "a".repeat(64)
+            ),
+        );
+    doc.project = Some(crate::format::parse(&doc.source).unwrap());
+    let one = participant(&doc, "contributor", &["a"]);
+    let pair = participant(&doc, "contributor", &["a", "b"]);
+    let global = participant(&doc, "editor", &[]);
+    let owner = participant(&doc, "owner", &[]);
+    let write = |id: &str, position: f64| json!({"op":"set_parameter","address":format!("macro:{id}"),"value":position});
+    let check = |caller: &Participant, edit: Value, ok: bool| {
+        let mut direct = edit.clone();
+        direct["revision"] = json!(1);
+        for body in [
+            direct,
+            json!({"op":"transaction","revision":1,"edits":[edit]}),
+            json!({"op":"preview_transaction","revision":1,"edits":[edit]}),
+        ] {
+            let result = caller.check(&doc, &command(body.clone()));
+            if ok {
+                result.unwrap()
+            } else {
+                assert_eq!(result.unwrap_err().0, "denied", "{body}");
+            }
+        }
+    };
+    check(&one, write("level", 0.25), false);
+    check(&one, write("pan", 0.25), true);
+    check(&pair, write("level", 0.25), true);
+    check(&pair, write("cut", 0.), false);
+    check(&pair, write("cut", 1.), true);
+    check(&global, write("cut", 0.), true);
+    check(&owner, write("fx", 0.5), false);
+    let rename = json!({"op":"edit_parameter_macro","change":{"action":"rename","id":"level","name":"Gain"}});
+    check(&pair, rename.clone(), false);
+    check(&global, rename, true);
+    let delete = json!({"op":"edit_parameter_macro","change":{"action":"delete","id":"fx"}});
+    check(&owner, delete, false);
+    let mut without_fx = doc.project.clone().unwrap();
+    without_fx.parameter_macros.pop();
+    assert!(
+        global
+            .grant
+            .check_delta(doc.project.as_ref().unwrap(), &without_fx)
+            .is_err()
+    );
+}

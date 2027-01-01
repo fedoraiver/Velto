@@ -17,6 +17,7 @@ pub enum Operation {
     RecallMixSnapshot,
     DeleteMixSnapshot,
     SetParameter,
+    EditParameterMacro,
     EditPluginParameter,
     EditTimeMap,
     EditCurves,

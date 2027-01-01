@@ -290,6 +290,13 @@ pub(super) fn describe(command: &Command) -> Option<Edit> {
             e.start = *record_at;
             SetParameter
         }
+        C::EditParameterMacro { change, .. } => {
+            target(&mut e, &format!("macro:{}", change.id()));
+            if let Some(address) = change.address() {
+                target(&mut e, address);
+            }
+            EditParameterMacro
+        }
         C::EditPluginParameter { address, .. } => {
             target(&mut e, address);
             EditPluginParameter

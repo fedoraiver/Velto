@@ -85,6 +85,28 @@ impl DeltaScope<'_> {
                         .eq(after.tracks.iter().map(|t| &t.id)),
             )?;
         }
+        if before.parameter_macros != after.parameter_macros {
+            for (project, other) in [(before, after), (after, before)] {
+                for control in &project.parameter_macros {
+                    let counterpart = other.parameter_macros.iter().find(|m| m.id == control.id);
+                    if counterpart == Some(control) {
+                        continue;
+                    }
+                    require(!control.uses_plugins() || self.plugins && grant.global())?;
+                    if !self.structure {
+                        require(counterpart.is_some_and(|m| {
+                            m.name == control.name && m.targets == control.targets
+                        }))?;
+                        require(grant.global() || !control.targets.is_empty())?;
+                        for target in &control.targets {
+                            if !target.address.starts_with("plugin:") {
+                                grant.parameter(project, &target.address)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if !same_media(before, after) {
             require(self.structure && self.files)?;
         }

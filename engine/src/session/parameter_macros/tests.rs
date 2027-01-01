@@ -8,13 +8,21 @@ use crate::{
 use std::{cell::Cell, fs, rc::Rc};
 use tempfile::TempDir;
 
+fn reopen(path: std::path::PathBuf) -> Session {
+    let settings = crate::settings::SettingsStore::passive(path.with_file_name("unused.json"));
+    let mut session = Session::empty(path, settings, crate::reload::Watcher::passive());
+    session.external(session.read());
+    assert_eq!(session.doc.error, None);
+    session
+}
+
 fn fixture() -> (TempDir, Session) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("project.velto");
     let source = "velto 1 id song\ntitle \"Macro\"\nmeter 4/4\ntempo 120\nbars 8\n\
         track keys \"Keys\"\n  gain -12 // keep\nend\ntrack bus \"Bus\"\nend\nfinish";
     fs::write(&path, source.replace('\n', "\r\n")).unwrap();
-    let session = Session::open(path, dir.path().join("prefs/settings.json"));
+    let session = reopen(path);
     assert_eq!(session.doc.error, None);
     (dir, session)
 }
@@ -52,7 +60,7 @@ fn read(s: &mut Session, address: &str) -> Value {
 
 #[test]
 fn preview_commit_reopen_unbind_and_undo_use_one_public_parameter() {
-    let (dir, mut s) = fixture();
+    let (_dir, mut s) = fixture();
     make(&mut s);
     change(
         &mut s,
@@ -90,7 +98,7 @@ fn preview_commit_reopen_unbind_and_undo_use_one_public_parameter() {
     run(&mut s, json!({"op":"redo"})).unwrap();
     let path = s.path.clone();
     drop(s);
-    let mut s = Session::open(path, dir.path().join("prefs/settings.json"));
+    let mut s = reopen(path);
     assert_eq!(read(&mut s, "macro:space"), 0.75);
     change(
         &mut s,
@@ -151,6 +159,9 @@ enum Fault {
     Denied,
     Route,
     Restore,
+    Write,
+    WrongValue,
+    StagedRoute,
 }
 
 struct Mock {
@@ -165,7 +176,11 @@ impl Adapter for Mock {
         }
         Ok(Box::new(Self {
             state: state.clone(),
-            fault: self.fault.clone(),
+            fault: if self.fault.get() == Fault::StagedRoute {
+                Rc::new(Cell::new(Fault::Route))
+            } else {
+                self.fault.clone()
+            },
         }))
     }
 
@@ -235,6 +250,12 @@ impl Access for Mock {
             return Err("Expected an integer.".into());
         };
         state.component[0] = *level as u8;
+        if self.fault.get() == Fault::Write {
+            return Err("Rejected the detached write.".into());
+        }
+        if self.fault.get() == Fault::WrongValue {
+            state.component[0] += 1;
+        }
         Ok(())
     }
 }
@@ -298,14 +319,23 @@ fn hosted_field_identity_survives_only_the_generation_change() {
 
 #[test]
 fn mixed_instances_recheck_grants_and_roll_back_as_one_history_entry() {
-    let (dir, mut s) = fixture();
+    let (_dir, mut s) = fixture();
     make(&mut s);
     attach(&mut s, "a");
     let fault = attach(&mut s, "b");
     let source = s.doc.source.clone();
     let steps = s.undo.len();
     let revision = s.doc.revision;
-    for failure in [Fault::Denied, Fault::Route, Fault::Restore] {
+    let index = s.plugins.index.clone();
+    let history = json!([s.undo, s.redo]);
+    for failure in [
+        Fault::Denied,
+        Fault::Route,
+        Fault::Restore,
+        Fault::Write,
+        Fault::WrongValue,
+        Fault::StagedRoute,
+    ] {
         fault.set(failure);
         assert!(run(&mut s, set(0.25)).is_err());
         assert!(
@@ -319,11 +349,23 @@ fn mixed_instances_recheck_grants_and_roll_back_as_one_history_entry() {
         assert_eq!(s.doc.source, source);
         assert_eq!(fs::read_to_string(&s.path).unwrap(), source);
         assert_eq!(s.undo.len(), steps);
+        assert_eq!(s.plugins.index, index);
+        assert_eq!(json!([s.undo, s.redo]), history);
         assert_eq!(read(&mut s, "plugin:a:level"), 5);
+        assert_eq!(read(&mut s, "plugin:b:level"), 5);
         assert_eq!(read(&mut s, "track:keys:gain"), -12.);
     }
     fault.set(Fault::None);
+    let preview = run(
+        &mut s,
+        json!({"op":"preview_transaction","edits":[set(0.25)]}),
+    )
+    .unwrap();
+    assert_eq!(s.doc.source, source);
+    assert_eq!(s.plugins.index, index);
+    assert_eq!(json!([s.undo, s.redo]), history);
     run(&mut s, set(0.25)).unwrap();
+    assert_eq!(s.doc.source, preview["source"]);
     assert_eq!(s.undo.len(), steps + 1);
     assert_eq!(read(&mut s, "plugin:a:level"), 30);
     assert_eq!(read(&mut s, "plugin:b:level"), 70);
@@ -332,9 +374,13 @@ fn mixed_instances_recheck_grants_and_roll_back_as_one_history_entry() {
     assert_eq!(s.doc.source, source);
     assert_eq!(read(&mut s, "plugin:a:level"), 5);
     assert_eq!(read(&mut s, "plugin:b:level"), 5);
+    run(&mut s, json!({"op":"redo"})).unwrap();
+    assert_eq!(read(&mut s, "plugin:b:level"), 70);
+    assert_eq!(read(&mut s, "plugin:a:level"), 30);
+    run(&mut s, json!({"op":"undo"})).unwrap();
     let path = s.path.clone();
     drop(s);
-    let mut s = Session::open(path, dir.path().join("prefs/settings.json"));
+    let mut s = reopen(path);
     assert!(run(&mut s, set(1.)).is_err());
     assert_eq!(s.doc.source, source);
     assert!(s.plugins.active.is_empty());
@@ -343,4 +389,93 @@ fn mixed_instances_recheck_grants_and_roll_back_as_one_history_entry() {
         json!({"action":"unbind","id":"space","address":"plugin:b:level"}),
     )
     .unwrap();
+}
+
+#[test]
+fn linked_mix_targets_must_agree_before_any_instance_is_published() {
+    let (_dir, mut s) = fixture();
+    let grouped = s
+        .doc
+        .source
+        .replace("finish", "track_group pair active gain keys bus\r\nfinish");
+    fs::write(&s.path, &grouped).unwrap();
+    s.external(Ok(grouped));
+    make(&mut s);
+    attach(&mut s, "a");
+    change(
+        &mut s,
+        json!({"action":"bind","id":"space","address":"track:bus:gain",
+        "min":-24,"max":0,"reverse":false}),
+    )
+    .unwrap();
+    let before = json!([s.doc, s.undo, s.redo, s.plugins.index]);
+    for action in [
+        set(0.25),
+        json!({"op":"preview_transaction","edits":[set(0.25)]}),
+    ] {
+        let error = run(&mut s, action).unwrap_err();
+        assert!(error.1.contains("conflicting macro targets"), "{error:?}");
+        assert_eq!(json!([s.doc, s.undo, s.redo, s.plugins.index]), before);
+        assert_eq!(fs::read_to_string(&s.path).unwrap(), s.doc.source);
+        assert_eq!(read(&mut s, "plugin:a:level"), 5);
+    }
+    change(
+        &mut s,
+        json!({"action":"unbind","id":"space","address":"track:bus:gain"}),
+    )
+    .unwrap();
+    let old = read(&mut s, "track:bus:gain").as_f64().unwrap();
+    let steps = s.undo.len();
+    run(&mut s, set(0.25)).unwrap();
+    assert_eq!(read(&mut s, "track:bus:gain"), old - 6.);
+    assert_eq!(read(&mut s, "plugin:a:level"), 30);
+    assert_eq!(s.undo.len(), steps + 1);
+    run(&mut s, json!({"op":"undo"})).unwrap();
+    assert_eq!(read(&mut s, "track:bus:gain"), old);
+    assert_eq!(read(&mut s, "plugin:a:level"), 5);
+}
+
+#[test]
+fn mixed_macro_transactions_and_cross_instance_pins_never_publish_a_prefix() {
+    let (_dir, mut s) = fixture();
+    make(&mut s);
+    attach(&mut s, "a");
+    attach(&mut s, "b");
+    change(
+        &mut s,
+        json!({"action":"unbind","id":"space","address":"plugin:b:level"}),
+    )
+    .unwrap();
+    let pin = run(
+        &mut s,
+        json!({"op":"get_parameter","address":"plugin:a:level"}),
+    )
+    .unwrap()["parameter"]["macro_binding_id"]
+        .clone();
+    change(&mut s, json!({"action":"add","id":"other","name":"Other"})).unwrap();
+    run(&mut s, set(0.75)).unwrap();
+    run(&mut s, json!({"op":"undo"})).unwrap();
+    let before = json!([s.doc, s.undo, s.redo, s.plugins.index]);
+    let bind = json!({"action":"bind","id":"other","address":"plugin:b:level",
+        "min":0,"max":100,"reverse":false,"binding_id":pin});
+    assert_eq!(change(&mut s, bind).unwrap_err().0, "denied");
+    let rename = json!({"op":"edit_parameter_macro","change":{"action":"rename","id":"space","name":"Moved"}});
+    for op in ["transaction", "preview_transaction"] {
+        for edits in [
+            json!([{"op":"set_tempo","tempo":90},set(0.25)]),
+            json!([set(0.5),{"op":"set_parameter","address":"plugin:a:level","value":2}]),
+            json!([rename, set(0.5)]),
+        ] {
+            assert!(run(&mut s, json!({"op":op,"edits":edits})).is_err());
+            assert_eq!(json!([s.doc, s.undo, s.redo, s.plugins.index]), before);
+            assert_eq!(fs::read_to_string(&s.path).unwrap(), s.doc.source);
+        }
+    }
+    let preview = run(&mut s, json!({"op":"preview_transaction","edits":[rename]})).unwrap();
+    assert_eq!(json!([s.doc, s.undo, s.redo, s.plugins.index]), before);
+    run(&mut s, json!({"op":"transaction","edits":[rename]})).unwrap();
+    assert_eq!(s.doc.source, preview["source"]);
+    let undo = run(&mut s, json!({"op":"undo"})).unwrap();
+    assert_eq!(undo["history"]["edit"]["operation"], "edit_parameter_macro");
+    assert_eq!(undo["history"]["edit"]["targets"][0], "macro:space");
 }

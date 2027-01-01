@@ -73,6 +73,7 @@ fn decode(revision: u64, edits: Vec<Value>) -> Outcome<VecDeque<Command>> {
                         | "set_key_map"
                         | "set_instrument_parts"
                         | "set_parameter"
+                        | "edit_parameter_macro"
                         | "edit_plugin_parameter"
                         | "edit_automation"
                         | "edit_curves"
@@ -127,6 +128,15 @@ impl Session {
         preview: bool,
         publication: Option<Publication<'_>>,
     ) -> Outcome<Value> {
+        if queue.iter().any(|cmd| {
+            matches!(cmd, Command::EditParameterMacro { .. })
+                || matches!(cmd, Command::SetParameter { address, .. } if address.starts_with("macro:"))
+        }) {
+            if queue.len() != 1 || publication.is_some() {
+                return Err(invalid("Submit one macro operation separately."));
+            }
+            return self.parameter_macro_transaction(revision, queue.pop_front().unwrap(), preview);
+        }
         if queue.iter().any(|cmd| {
             matches!(cmd, Command::EditPluginParameter { .. })
                 || matches!(cmd, Command::SetParameter {address, ..} if address.starts_with("plugin:"))

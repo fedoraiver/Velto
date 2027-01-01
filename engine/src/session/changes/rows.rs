@@ -148,6 +148,8 @@ impl<'a> Rows<'a> {
                 | "plugin_state" | "instrument_part" | "mix_snapshot" => {
                     format!("{kind}:{}", words.next()?)
                 }
+                "parameter_macro" => format!("macro:{}", words.next()?),
+                "macro_target" => format!("macro_target:{}:{}", words.next()?, words.next()?),
                 "track_group" => format!("track_group:{}", words.next()?),
                 "tempo_point" | "meter_point" => format!("time_point:{}", words.next()?),
                 _ => return None,

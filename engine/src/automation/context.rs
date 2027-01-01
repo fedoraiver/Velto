@@ -25,7 +25,7 @@ pub(super) fn hide_plugin_details(row: &mut Value) {
 }
 
 pub(super) fn parameters(p: &Project) -> impl Iterator<Item = Value> + '_ {
-    p.tracks.iter().flat_map(|track| {
+    let tracks = p.tracks.iter().flat_map(|track| {
         Parameter::ALL
             .map(|key| key.describe(track))
             .into_iter()
@@ -41,7 +41,8 @@ pub(super) fn parameters(p: &Project) -> impl Iterator<Item = Value> + '_ {
                             .map(move |key| key.describe(track, clip, region))
                     }),
             )
-    })
+    });
+    tracks.chain(p.parameter_macros.iter().map(|control| control.describe()))
 }
 
 fn graph(p: &Project) -> Value {
@@ -169,6 +170,9 @@ impl Session {
         address: &str,
         beat: Option<f64>,
     ) -> Outcome<Value> {
+        if address.starts_with("macro:") {
+            return self.get_parameter_macro(address, beat);
+        }
         if address.starts_with("plugin:") {
             if let Some(crate::model::curves::Target::Plugin { instance, .. }) =
                 crate::model::curves::Target::parse(address)

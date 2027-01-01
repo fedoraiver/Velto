@@ -438,6 +438,7 @@ impl Session {
         let op = match &cmd {
             EditTrack(_) => "edit_track",
             EditMixSnapshot(_) => "edit_mix_snapshot",
+            EditParameterMacro { .. } => "edit_parameter_macro",
             EditNetwork { .. } => "edit_network",
             EditRouting(_) => "edit_routing",
             SetInstrumentParts { .. } => "set_instrument_parts",

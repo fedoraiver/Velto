@@ -194,17 +194,24 @@ pub enum Command {
         pan: Option<f32>,
     },
     #[schemars(
-        description = "Read a track, send, media clip or bound plugin address from query entity parameters. Track, clip and hosted plugin automation accept a zero-based project beat. Standard hosted addresses without a beat report normalized startup values. Approved host adapter addresses read the current controller in mapped units without a beat. No audio or project changes."
+        description = "Read a track, send, media clip, macro or bound plugin address from query entity parameters. Use macro:<id> without a beat for its normalized base value. Track, clip and hosted plugin automation accept a zero-based project beat. Standard hosted addresses without a beat report normalized startup values. Approved host adapter addresses read the current controller in mapped units without a beat. No audio or project changes."
     )]
     GetParameter { address: String, beat: Option<f64> },
     #[schemars(
-        description = "Set a writable track, send, media clip or plugin address from query entity parameters. Use a number, integer, Boolean, enum choice, string, ordered curve [{id,x,y}], permutation of existing item IDs clip envelope [{id,seconds,gain_db,curve}] or warp [{id,seconds,source_seconds}] per descriptor. Base track values follow active edit group links. Enabling mute or solo clears the other on each affected track. Automation points stay local. Only track gain (dB), pan (-1 to 1) and clip gain (dB) accept record_at in project beats. Batch plugin writes for one bound instance separately. Use current generation addresses for mapped VST3 controls."
+        description = "Set a writable track, send, media clip, macro or plugin address from query entity parameters. Set macro:<id> to 0 through 1 without record_at to apply all targets in one undo step. Use a number, integer, Boolean, enum choice, string, ordered curve [{id,x,y}], permutation of existing item IDs clip envelope [{id,seconds,gain_db,curve}] or warp [{id,seconds,source_seconds}] per descriptor. Base track values follow active edit group links. Enabling mute or solo clears the other on each affected track. Automation points stay local. Only track gain (dB), pan (-1 to 1) and clip gain (dB) accept record_at in project beats. Batch plugin writes for one bound instance separately. Use current generation addresses for mapped VST3 controls."
     )]
     SetParameter {
         revision: u64,
         address: String,
         value: ParameterValue,
         record_at: Option<f64>,
+    },
+    #[schemars(
+        description = "Add, rename or delete a project macro, or bind, remap or unbind one target. Use increasing native endpoints and reverse for inverted control. Copy macro_binding_id into binding_id for a writable plug-in field. Mapping edits leave base values unchanged. Apply with set_parameter on macro:<id>. Preview or commit each macro operation separately."
+    )]
+    EditParameterMacro {
+        revision: u64,
+        change: crate::model::parameter_macros::MacroChange,
     },
     #[schemars(
         description = "Edit a bound offline parameter by stable ID. Copy version and binding_id from the parameter's edit descriptor. Insert or move a point with normalized x and y, remove a point, or move an item to a zero-based position. Preview during a gesture and commit once on release. Batch with set_parameter on the same instance for one undo step."
@@ -927,7 +934,7 @@ pub enum Command {
     )]
     PreviewTransaction { revision: u64, edits: Vec<Value> },
     #[schemars(
-        description = "Commit ordered edit_track, edit_mix_snapshot, edit_routing, edit_media, edit_clip, edit_note, edit_time_map, set_track, set_key_map, set_instrument_parts, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. A separate batch accepts one edit_plugin_device or set_parameter and edit_plugin_parameter edits for one bound instance. Supply op in each edit and revision once at the top level."
+        description = "Commit ordered edit_track, edit_mix_snapshot, edit_routing, edit_media, edit_clip, edit_note, edit_time_map, set_track, set_key_map, set_instrument_parts, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. Submit edit_parameter_macro or set_parameter on a macro as the only edit. A separate batch accepts one edit_plugin_device or set_parameter and edit_plugin_parameter edits for one bound instance. Supply op in each edit and revision once at the top level."
     )]
     Transaction {
         revision: u64,
@@ -1617,6 +1624,10 @@ mod tests {
                     }
                     ("set_keymap", "change") => {
                         request[k] = json!({"action":"reset"});
+                        continue;
+                    }
+                    ("edit_parameter_macro", "change") => {
+                        request[k] = json!({"action":"add","id":"space","name":"Space"});
                         continue;
                     }
                     ("edit_plugin_parameter", "change") => {

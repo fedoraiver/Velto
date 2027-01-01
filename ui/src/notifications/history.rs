@@ -20,6 +20,7 @@ fn label(operation: Operation) -> &'static str {
         RecallMixSnapshot => "Recall mix snapshot",
         DeleteMixSnapshot => "Delete mix snapshot",
         SetParameter => "Set parameter",
+        EditParameterMacro => "Edit parameter macro",
         EditPluginParameter => "Edit plug-in parameter",
         EditTimeMap => "Edit tempo and meter",
         EditCurves => "Edit curves",
