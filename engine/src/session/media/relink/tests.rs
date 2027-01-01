@@ -378,6 +378,7 @@ fn batch_relink_shared_link_conflicts_and_unrelated_same_source_history_are_safe
     assert_ne!(after, before);
     assert_eq!(s.doc.source, source);
     assert_eq!(s.undo.len(), 1);
+    assert!(s.undo[0].version_focus.is_none());
     let mut unrelated = Step {
         id: s.doc.revision + 1,
         ..s.undo[0].clone()
@@ -391,9 +392,11 @@ fn batch_relink_shared_link_conflicts_and_unrelated_same_source_history_are_safe
     s.undo.pop();
     assert_eq!(fs::read(&index).unwrap(), after);
     s.restore_step(false).unwrap();
+    assert!(s.redo.last().unwrap().version_focus.is_none());
     assert_eq!(fs::read(&index).unwrap(), before);
     assert!(target.symlink_metadata().is_err());
     s.restore_step(true).unwrap();
+    assert!(s.undo.last().unwrap().version_focus.is_none());
     assert_eq!(fs::read(&index).unwrap(), after);
     fs::write(folder.join("moved.wav"), b"other").unwrap();
     assert!(s.restore_step(false).is_err());

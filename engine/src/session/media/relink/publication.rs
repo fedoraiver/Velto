@@ -587,6 +587,7 @@ impl Session {
             source: self.doc.source.clone(),
             id,
             edit,
+            version_focus: None,
         });
         self.media_relink.history.insert(id, repair);
         self.finish_repair();
