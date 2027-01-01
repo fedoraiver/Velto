@@ -25,7 +25,7 @@ fn media_duration(
     Ok(seconds)
 }
 
-fn clip_id(project: &Project, track: &Track) -> String {
+pub(super) fn clip_id(project: &Project, track: &Track) -> String {
     let origins = project
         .tracks
         .iter()

@@ -17,7 +17,7 @@ pub(super) use offline::authorize;
 mod tests;
 
 pub(super) fn enabled(region: &Region) -> bool {
-    region.edits.ara.as_ref().is_some_and(|b| !b.bypassed)
+    !region.edits.muted && region.edits.ara.as_ref().is_some_and(|b| !b.bypassed)
 }
 
 pub(crate) fn selection_requires_host(project: &Project, clips: &[String]) -> bool {

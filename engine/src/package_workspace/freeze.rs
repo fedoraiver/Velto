@@ -3,9 +3,8 @@ use super::*;
 use crate::media::access::{Prepared, ReadMode};
 use sha2::{Digest, Sha256};
 
-pub(super) struct Pending<'a> {
-    path: &'a str,
-    audio: [u8; 32],
+pub(super) struct Pending {
+    members: Index,
     project: [u8; 32],
     manifest: Option<[u8; 32]>,
 }
@@ -111,52 +110,78 @@ impl Workspace {
         project_text: &str,
         manifest_stamp: Option<[u8; 32]>,
     ) -> Result<(), String> {
-        let pending = Pending {
-            path,
-            audio: Sha256::digest(bytes).into(),
+        self.save_freezes(&[(path, bytes)], project_text, manifest_stamp)
+    }
+
+    /// One manifest, one text revision and one package replacement for every
+    /// checked stem. Keep physical receipts until the last member is accepted.
+    pub(crate) fn save_freezes(
+        &mut self,
+        members: &[(&str, &[u8])],
+        project_text: &str,
+        manifest_stamp: Option<[u8; 32]>,
+    ) -> Result<(), String> {
+        let mut pending = Pending {
+            members: Index::new(),
             project: Sha256::digest(project_text.as_bytes()).into(),
             manifest: manifest_stamp,
         };
         let media = self.root.join("Media");
-        let target = self.root.join(path);
-        let guard = self
-            .freeze_destination(path, bytes.len() as u64)
-            .map_err(|e| e.to_string())?;
-        let stage = || -> io::Result<Version> {
-            let (temp, staged) = Staging::prepare(&target, bytes)?;
-            staged.verify(&target)?;
-            self.lease().verify()?;
-            storage::verify_directory(&media, &guard)?;
-            let file = temp.persist_noclobber(&target).map_err(|e| e.error)?;
-            Version::published(file, pending.audio)
-        };
-        let version = stage().map_err(|e| e.to_string())?;
-        let result = if self.draft.is_some() {
-            let mut accepted = self.baseline.clone();
-            accepted.insert(PathBuf::from(path), pending.audio);
-            self.draft_index(&accepted).and_then(|index| {
+        let guard = storage::directory(&media).map_err(|e| e.to_string())?;
+        let mut published = Vec::with_capacity(members.len());
+        let publish = |published: &mut Vec<(PathBuf, Version)>| -> Result<(), String> {
+            for &(path, bytes) in members {
+                let target = self.root.join(path);
+                let stage = || -> io::Result<Version> {
+                    let _destination = self.freeze_destination(path, bytes.len() as u64)?;
+                    let (temp, staged) = Staging::prepare(&target, bytes)?;
+                    let receipt = Version::staged(&temp)?;
+                    staged.verify(&target)?;
+                    self.lease().verify()?;
+                    storage::verify_directory(&media, &guard)?;
+                    let file = temp.persist_noclobber(&target).map_err(|e| e.error)?;
+                    Ok(receipt.after_publish(file))
+                };
+                let receipt = stage().map_err(|e| e.to_string())?;
+                published.push((target, receipt));
+                pending
+                    .members
+                    .insert(path.into(), Sha256::digest(bytes).into());
+            }
+            #[cfg(test)]
+            if let Some(after) = AFTER_STEMS.take() {
+                after(&media);
+            }
+            for (target, receipt) in published.iter() {
+                receipt.verify(target)?;
+            }
+            if self.draft.is_some() {
+                let mut accepted = self.baseline.clone();
+                accepted.extend(pending.members.clone());
+                let index = self.draft_index(&accepted)?;
                 self.verify_freezes(&index, Some(pending))?;
                 self.verify_original()?;
-                // Only the newly generated member becomes readable. The
-                // shared baseline and the draft's other changes stay intact.
                 self.baseline = accepted;
                 Ok(())
-            })
-        } else {
-            self.write(true, Some(pending), None)
+            } else {
+                self.write(true, Some(pending), None)
+            }
         };
-        if let Err(reason) = result {
-            let rollback = || -> Result<(), String> {
-                self.lease().verify().map_err(|e| e.to_string())?;
-                storage::verify_directory(&media, &guard).map_err(|e| e.to_string())?;
-                version.verify(&target)?;
-                fs::remove_file(&target).map_err(|e| e.to_string())
-            };
-            if let Err(error) = rollback() {
-                return Err(format!(
-                    "{reason} Could not roll back '{}'. {error}",
-                    target.display()
-                ));
+        if let Err(mut reason) = publish(&mut published) {
+            // A foreign replacement of one member must not strand our others.
+            for (target, receipt) in published.into_iter().rev() {
+                let rollback = || -> Result<(), String> {
+                    self.lease().verify().map_err(|e| e.to_string())?;
+                    storage::verify_directory(&media, &guard).map_err(|e| e.to_string())?;
+                    receipt.verify(&target)?;
+                    fs::remove_file(&target).map_err(|e| e.to_string())
+                };
+                if let Err(error) = rollback() {
+                    reason.push_str(&format!(
+                        " Could not roll back '{}'. {error}",
+                        target.display()
+                    ));
+                }
             }
             return Err(reason);
         }
@@ -166,7 +191,7 @@ impl Workspace {
     pub(super) fn verify_freezes(
         &self,
         written: &Index,
-        pending: Option<Pending<'_>>,
+        pending: Option<Pending>,
     ) -> Result<(), String> {
         // A manual save must never adopt a replacement, a newly injected
         // file, or a missing historical copy as its new baseline.
@@ -178,7 +203,9 @@ impl Workspace {
         for path in written.keys() {
             if path.to_str().is_some_and(package::freeze_path)
                 && !self.baseline.contains_key(path)
-                && pending.as_ref().is_none_or(|p| path != Path::new(p.path))
+                && pending
+                    .as_ref()
+                    .is_none_or(|p| !p.members.contains_key(path))
             {
                 return Err("Unexpected new package freeze.".into());
             }
@@ -191,7 +218,10 @@ impl Workspace {
                         && path.extension().is_some_and(|s| s == "json")
                 })
                 .map(|(_, stamp)| *stamp);
-            if written.get(Path::new(pending.path)) != Some(&pending.audio)
+            if pending
+                .members
+                .iter()
+                .any(|(path, hash)| written.get(path) != Some(hash))
                 || written.get(Path::new(PROJECT)) != Some(&pending.project)
                 || manifest != pending.manifest
             {
@@ -199,5 +229,17 @@ impl Workspace {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static AFTER_STEMS: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+impl Workspace {
+    pub(crate) fn after_stems_published(hook: fn(&Path)) {
+        AFTER_STEMS.set(Some(hook));
     }
 }

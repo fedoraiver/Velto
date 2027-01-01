@@ -8,7 +8,8 @@ mod staging;
 mod storage;
 pub(crate) use staging::{Staging, WriteGuard};
 pub(crate) use storage::{
-    Version as MemberVersion, creation_receipt, regular as regular_member, verify_directory,
+    Version as MemberVersion, creation_receipt, directory as pin_directory,
+    regular as regular_member, verify_directory,
 };
 
 use crate::{media::access::Directories, package, reload};
@@ -21,10 +22,6 @@ use std::{
 };
 use storage::{Lease, Version, verify_tree};
 use tempfile::NamedTempFile;
-
-pub(crate) fn pin_relink_directory(path: &Path) -> io::Result<fs::File> {
-    storage::directory(path)
-}
 
 type Index = BTreeMap<PathBuf, [u8; 32]>;
 const PROJECT: &str = "project.velto";
@@ -294,7 +291,7 @@ impl Workspace {
     fn write(
         &mut self,
         force: bool,
-        freeze: Option<freeze::Pending<'_>>,
+        freeze: Option<freeze::Pending>,
         expected: Option<&[u8]>,
     ) -> Result<(), String> {
         self.check_writer()?;

@@ -153,6 +153,7 @@ pub struct Session {
     media_dirs: crate::media::access::Directories,
     media_relink: media::RelinkState,
     media: crate::audio::media::Pool,
+    separation: media::separation::Jobs,
     path: PathBuf,
     watcher: Watcher,
     doc: Document,
@@ -229,6 +230,7 @@ impl Session {
             media_dirs: Default::default(),
             media_relink: Default::default(),
             media: Default::default(),
+            separation: Default::default(),
             path,
             watcher,
             temporary_id: identity::fresh(),
@@ -297,6 +299,7 @@ impl Session {
         self.poll_midi_ports();
         self.settings.poll();
         self.poll_editor_bindings();
+        self.poll_separation();
         self.apply_audio_settings();
         if self.managed.is_some() {
             self.refresh();
@@ -327,6 +330,7 @@ impl Session {
         }
     }
     fn external(&mut self, update: Result<String, String>) {
+        self.separation.clear();
         self.package_dirty |= self.workspace.is_some();
         if self.private_view() {
             // A watcher event has no authenticated author, even if the previous
@@ -450,7 +454,7 @@ impl Session {
         Ok(())
     }
     fn save(&mut self, text: String, change: Change) -> Outcome<()> {
-        self.save_with_publication(text, change, None, None)
+        self.save_with_publication(text, change, None, &[])
             .map(|_| ())
     }
 
@@ -459,7 +463,7 @@ impl Session {
         mut text: String,
         change: Change,
         recording: Option<&str>,
-        freeze: Option<&crate::audio::wav::FreezeOutput>,
+        outputs: &[crate::audio::wav::FreezeOutput],
     ) -> Outcome<Option<String>> {
         if text.starts_with('\u{feff}') {
             text.remove(0);
@@ -468,12 +472,14 @@ impl Session {
             .parse_cache
             .parse_document(&text, &self.temporary_id)
             .map_err(invalid)?;
-        if let Some(output) = freeze
-            && !project.media.iter().any(|s| output.loaded.matches(s))
-        {
-            return Err(invalid("The packaged media declaration changed."));
+        let mut new_ids = Vec::with_capacity(outputs.len());
+        for output in outputs {
+            if !project.media.iter().any(|s| output.loaded.matches(s)) {
+                return Err(invalid("The packaged media declaration changed."));
+            }
+            new_ids.push(output.loaded.native.id.as_str());
         }
-        self.check_package_media_except(&project, freeze.map(|f| f.loaded.native.id.as_str()))?;
+        self.check_package_media_except(&project, &new_ids)?;
         if text == self.doc.source {
             return self.verify_source().map(|()| None);
         }
@@ -494,7 +500,7 @@ impl Session {
             self.check_host_write(&change)?;
         }
         let pending =
-            managed::PackageFreeze::stage(self, freeze, (&project, &text, &states), recording)?;
+            managed::PackageFreeze::stage(self, outputs, (&project, &text, &states), recording)?;
         let saved_package = pending.is_some();
         let recording_version = if let Some(publication) = &pending {
             publication.index.recording_version.clone()
@@ -603,7 +609,7 @@ impl Session {
         self.sync_history();
         self.doc.revision += 1;
         self.refresh();
-        if let Some(output) = freeze {
+        for output in outputs {
             self.media.install(output.loaded.clone());
         }
         self.install(next.project.unwrap());
@@ -674,6 +680,7 @@ impl Session {
                     | Command::CancelPluginScan { .. }
                     | Command::ControlPluginHost { .. }
                     | Command::EditAraClip { .. }
+                    | Command::Separation(_)
                     | Command::CheckPluginExit { .. }
                     | Command::ControlPluginEditor { .. }
                     | Command::PlacePluginEditor { .. }
@@ -713,6 +720,7 @@ impl Session {
         let keyboard =
             source == "client" && challenge.is_some_and(|nonce| self.desktop_midi_matches(nonce));
         if desktop && self.desktop_connection != Some(connection) {
+            self.separation.clear();
             if let Some(previous) = self.desktop_connection {
                 self.forget_client_context(previous);
                 self.drop_participant(previous);
@@ -749,6 +757,7 @@ impl Session {
             keyboard,
         );
         self.sync_midi_selection();
+        self.poll_separation();
         self.release_idle_realtime();
         self.trusted_plugin_request = false;
         self.trusted_device_request = false;
@@ -997,6 +1006,7 @@ impl Session {
             EditTrackVersion(e) => self.edit_track_version(e)?,
             EditMixSnapshot(e) => self.edit_mix_snapshot(e)?,
             EditMedia(e) => self.edit_media_with_import(e)?,
+            Separation(request) => return self.separation_request(request),
             ReadMediaPeaks(query) => return self.read_media_peaks(query),
             ReadMediaTransients(query) => return self.read_media_transients(query),
             PrepareMedia {
@@ -1493,6 +1503,7 @@ impl Session {
             } => {
                 let mut value = self.relink_media_link(revision, &path, &source)?;
                 if value["changed"] == true {
+                    self.separation.clear();
                     self.package_dirty |= self.workspace.is_some();
                     if self.private_view() {
                         self.doc.revision += 1;

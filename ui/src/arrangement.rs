@@ -642,6 +642,11 @@ impl Canvas {
                     match target {
                         Hit::Clip(track,clip,_) => {
                             crate::ara::clip_menu(ui, doc, clip, zh);
+                            let range = self.marquee.as_ref()
+                                .filter(|m| m.revision == doc.revision)
+                                .filter(|m| m.targets(project).any(|(_, c, _)| c.uid == clip.uid))
+                                .map(|m| m.range);
+                            crate::media::separation::clip_menu(ui, doc, clip, range, zh);
                             if menu_item(ui,zh,"Duplicate clip", hints.action(Action::Duplicate)) {
                                 result = Some(clip_request(doc.revision,"duplicate",track,clip));
                             }

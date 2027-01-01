@@ -97,7 +97,7 @@ pub(crate) fn regular(path: &Path) -> io::Result<File> {
     open(path, false, false)
 }
 
-pub(super) fn directory(path: &Path) -> io::Result<File> {
+pub(crate) fn directory(path: &Path) -> io::Result<File> {
     open(path, true, false)
 }
 

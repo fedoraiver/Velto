@@ -22,6 +22,7 @@ pub mod parameters;
 pub mod plugins;
 pub mod quantize;
 pub mod routing;
+pub mod separation;
 pub mod source;
 pub use routing::Routing;
 pub mod settings;

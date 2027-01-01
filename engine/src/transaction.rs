@@ -10,6 +10,7 @@ const MAX_STAGES: usize = 128;
 /// Only engine-owned jobs can attach a take ID or deactivate instrument clips.
 pub(super) enum Publication<'a> {
     Recording(&'a str),
+    Stems(&'a [crate::audio::wav::FreezeOutput]),
     Embedded {
         media_id: &'a str,
         output: Option<&'a crate::audio::wav::FreezeOutput>,
@@ -322,8 +323,24 @@ impl Session {
             }
             staged = Some(parsed);
         }
-        let (recording, freeze, new_id) = match publication {
-            Some(Publication::Recording(id)) => (Some(id), None, None),
+        let (recording, outputs, new_id): (Option<&str>, &[_], Option<&str>) = match publication {
+            Some(Publication::Recording(id)) => (Some(id), &[], None),
+            Some(Publication::Stems(outputs)) => {
+                if preview
+                    || self.workspace.is_none()
+                    || !(1..=4).contains(&outputs.len())
+                    || outputs.iter().enumerate().any(|(i, o)| {
+                        let source = &o.loaded.native;
+                        !matches!(o.target, crate::audio::wav::FreezeTarget::Package(_))
+                            || source.path != format!("Media/{}.wav", source.id)
+                            || !source.id.starts_with("import_")
+                            || outputs[..i].iter().any(|p| p.loaded.native.id == source.id)
+                    })
+                {
+                    return Err(invalid("Expected distinct new separation outputs."));
+                }
+                (None, outputs, None)
+            }
             Some(Publication::Embedded {
                 media_id,
                 output,
@@ -338,7 +355,11 @@ impl Session {
                 {
                     return Err(invalid("Missing or mismatched package media."));
                 }
-                (recording.then_some(media_id), output, Some(media_id))
+                (
+                    recording.then_some(media_id),
+                    output.map_or(&[][..], std::slice::from_ref),
+                    Some(media_id),
+                )
             }
             Some(Publication::Freeze {
                 track,
@@ -357,14 +378,18 @@ impl Session {
                 if !preview && output.is_none() {
                     return Err(invalid("Missing freeze result."));
                 }
-                (None, output, Some(media_id))
+                (
+                    None,
+                    output.map_or(&[][..], std::slice::from_ref),
+                    Some(media_id),
+                )
             }
-            None => (None, None, None),
+            None => (None, &[], None),
         };
         let changed = source != self.doc.source;
         if preview {
             if let Some(project) = &staged {
-                self.check_package_media_except(project, new_id)?;
+                self.check_package_media_except(project, new_id.as_slice())?;
                 self.hosts.check_buses(project).map_err(invalid)?;
             }
             if self.read().as_ref() != Ok(&self.doc.source) {
@@ -375,7 +400,7 @@ impl Session {
                 "source":source,"project":staged,"status":self.state}),
             );
         }
-        let version = self.save_with_publication(source, Change::Edit, recording, freeze)?;
+        let version = self.save_with_publication(source, Change::Edit, recording, outputs)?;
         if let Some((track, clip)) = selected {
             self.state.track = Some(track);
             self.state.clip = clip;

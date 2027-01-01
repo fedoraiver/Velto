@@ -99,6 +99,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/time-map.zh-CN.json"),
             include_str!("../../assets/locales/transport.zh-CN.json"),
             include_str!("../../assets/locales/media.zh-CN.json"),
+            include_str!("../../assets/locales/separation.zh-CN.json"),
             include_str!("../../assets/locales/transients.zh-CN.json"),
             include_str!("../../assets/locales/resources.zh-CN.json"),
             include_str!("../../assets/locales/midi-ports.zh-CN.json"),
@@ -315,6 +316,20 @@ impl eframe::App for Application {
                     s.settings.plugins.saving_paths = true;
                 }
             }
+            if let Some(doc) = s.doc.as_deref()
+                && let Some((ticket, command)) = s.separation.draw(
+                    ui.ctx(),
+                    doc,
+                    s.settings.zh,
+                    titlebar::confirming_close(ui.ctx())
+                        || s.detached.floating.blocked()
+                        || s.settings.keyboard.recording(),
+                )
+                && let Err(error) = self.remote.separation(ticket, command)
+            {
+                s.separation
+                    .receive(ticket, &json!({"ok":false,"error":error}));
+            }
             s.poll_plugin_launches(&self.remote);
             s.wrapper_poll(ui.ctx(), &self.remote);
             if let Some(cmd) = s.preparation.take_request()
@@ -402,6 +417,7 @@ struct Studio {
     media: media::Browser,
     preparation: media::Preparation,
     clip_editor: media::Editor,
+    separation: media::separation::Panel,
     resources: resources::Manager,
     plugin_launches: plugin_launch::Launches,
     wrapper: wrapper::Wrapper,
@@ -546,6 +562,7 @@ impl Studio {
                 Event::MidiRead(at, reply) => self.controller.receive(at, reply),
                 Event::DraftClose(ticket, reply) => self.draft_close.reply(ticket, reply),
                 Event::Offline(msg) => {
+                    self.separation.clear();
                     self.detached.floating = Default::default();
                     self.recovery = Default::default();
                     self.draft_close.disconnect(&self.collection.package);
@@ -584,6 +601,7 @@ impl Studio {
                     self.collection.set_package(package);
                 }
                 Event::Snapshot(received, doc, status, generation) => {
+                    self.separation.sync(generation);
                     self.offline = None;
                     self.grid_history
                         .snapshot(self.doc.as_deref(), doc.as_deref(), &status);
@@ -672,6 +690,7 @@ impl Studio {
                     self.media.receive_relink(serial, &op, &reply)
                 }
                 Event::MediaRelinkSync(id) => self.media.sync_relink(id.as_deref()),
+                Event::Separation(ticket, reply) => self.separation.receive(ticket, &reply),
                 Event::Wrapper(ticket, reply) => self.wrapper_reply(ticket, &reply),
                 Event::MediaQuery(reply) => self.preparation.receive(&reply),
                 Event::MediaPeaks(ticket, page) => self.canvas.waveforms.receive(ticket, page),

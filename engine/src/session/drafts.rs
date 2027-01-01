@@ -336,6 +336,7 @@ impl Session {
             return Err(("busy", "Finish recording before replacing a draft.".into()));
         }
         self.media_relink.invalidate();
+        self.separation.clear();
         self.path = checkout.project().to_owned();
         self.workspace = Some(checkout);
         if !self.drafts.remote {

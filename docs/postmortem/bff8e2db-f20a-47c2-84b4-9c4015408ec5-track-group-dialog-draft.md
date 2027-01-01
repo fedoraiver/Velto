@@ -13,3 +13,7 @@ Derive `Default` for the [dialog draft](../../ui/src/arrangement/track_groups.rs
 ## Checks and limits
 
 The second offline test build succeeded. All three [dialog tests](../../ui/src/arrangement/track_groups/tests.rs) passed, including applying a local draft and discarding it after a revision change. The [header menu test](../../ui/src/arrangement/track_groups/header_tests.rs) also passed for pause, resume and ungroup. No native window or graphics backend was started.
+
+## Separation menu target
+
+The same `E0277` stopped the first offline UI test build for the [separation menu](../../ui/src/media/separation.rs). Its target includes a real beat range. Both sides now store and take `Option<Target>`, so an empty slot cannot invent a placement. Before opening the panel, check the file, project, revision, active clip UID, bounds and eligibility. The [menu regression](../../ui/src/media/separation/tests.rs) covers absent, stale and frozen targets and consumes a valid choice once. The headless click helper also clears texture updates before inspecting shapes. The offline test build then succeeded on macOS arm64. The menu regression and the headless scope and path check both passed. Native menus remain unverified.

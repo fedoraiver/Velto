@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     model::history::{Edit, Operation, Receipt},
     package::links::File,
-    package_workspace::{MemberVersion, pin_relink_directory, regular_member, verify_directory},
+    package_workspace::{MemberVersion, pin_directory, regular_member, verify_directory},
     session::{collect::publish, history},
 };
 use std::io::{Read, Write};
@@ -238,8 +238,8 @@ impl Repair {
         }
         let root = session.path.parent().ok_or_else(stale)?;
         let media = root.join("Media");
-        let root_pin = pin_relink_directory(root).map_err(io_error)?;
-        let media_pin = pin_relink_directory(&media).map_err(io_error)?;
+        let root_pin = pin_directory(root).map_err(io_error)?;
+        let media_pin = pin_directory(&media).map_err(io_error)?;
         let original = MemberVersion::published(
             regular_member(&index).map_err(io_error)?,
             <sha2::Sha256 as sha2::Digest>::digest(before).into(),
@@ -256,7 +256,7 @@ impl Repair {
                 .tempdir_in(root),
         }
         .map_err(io_error)?;
-        let stage_pin = pin_relink_directory(stage.path()).map_err(io_error)?;
+        let stage_pin = pin_directory(stage.path()).map_err(io_error)?;
         let locations = || -> Outcome<()> {
             verify_directory(root, &root_pin).map_err(|_| stale())?;
             verify_directory(&media, &media_pin).map_err(|_| stale())?;

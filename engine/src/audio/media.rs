@@ -4,6 +4,8 @@ pub(crate) mod ara;
 mod decode;
 mod peaks;
 mod process;
+#[path = "separation.rs"]
+pub(crate) mod separation;
 mod storage;
 mod stream;
 mod stretch;
@@ -405,7 +407,7 @@ pub(super) fn placement<'a>(
     rate: f64,
     range: &Range<u64>,
 ) -> Option<(&'a Region, Range<u64>)> {
-    let region = clip.media.as_ref()?;
+    let region = clip.media.as_ref().filter(|r| !r.edits.muted)?;
     let first = p.frame_at(clip.start, rate);
     let end = p.frame_at(clip.start + clip.length, rate);
     let span = first.max(range.start)..end.min(range.end);

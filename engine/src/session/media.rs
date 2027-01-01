@@ -8,6 +8,8 @@ use std::{io::ErrorKind, path::PathBuf};
 mod peaks;
 #[path = "media/relink.rs"]
 mod relink;
+#[path = "media/separation.rs"]
+pub(crate) mod separation;
 #[path = "media/transients.rs"]
 mod transients;
 pub(super) use relink::RelinkState;
@@ -29,7 +31,12 @@ impl Session {
             .tracks
             .iter()
             .flat_map(|track| track.all_clips())
-            .filter_map(|clip| clip.media.as_ref().map(|r| &r.source))
+            .filter_map(|clip| {
+                clip.media
+                    .as_ref()
+                    .filter(|r| !r.edits.muted)
+                    .map(|r| &r.source)
+            })
             .collect();
         // Include retained versions for later switches. Each installation changes the remaining
         // playback budget, so admit one verified member at a time in source order.
@@ -74,6 +81,7 @@ impl Session {
     pub(crate) fn allow_media_dirs(&mut self, roots: Vec<PathBuf>) -> Result<(), String> {
         self.media_dirs = Directories::new(roots).map_err(|e| e.to_string())?;
         self.media_relink.invalidate();
+        self.separation.clear();
         Ok(())
     }
 
@@ -149,6 +157,7 @@ impl Session {
                 json!({"revision":revision,"id":id,"prepared":false})
             }
         };
+        self.poll_separation();
         if self.state.playing {
             self.refresh();
             self.update_audio();
