@@ -141,6 +141,13 @@ impl<T: Send + 'static> Lane<T> {
         }
     }
 
+    // Acknowledge publication in FIFO order without taking the queued result.
+    #[cfg(test)]
+    pub(super) fn confirm_publication(&mut self, timeout: std::time::Duration) {
+        self.send(Request::Notify);
+        self.notified.recv_timeout(timeout).unwrap();
+    }
+
     /// Export only. FIFO order covers completion between the poll and Notify.
     /// A failed worker disconnects the channel even if Notify is still queued.
     pub(super) fn wait(&mut self) -> &mut T {
@@ -274,9 +281,7 @@ mod tests {
             let result = if round % 2 == 0 {
                 lane.wait()
             } else {
-                // Synchronize after publication without letting wait reclaim the value.
-                lane.send(Request::Notify);
-                lane.notified.recv_timeout(TIMEOUT).unwrap();
+                lane.confirm_publication(TIMEOUT);
                 lane.ready().unwrap()
             };
             assert_eq!(std::ptr::from_ref(result.as_ref()), original);

@@ -27,6 +27,7 @@ struct Counts {
     skipped: usize,
     kept: usize,
     drops: u64,
+    overflow_after_snapshot: Option<usize>,
     fail_write: bool,
     fail_close: bool,
     race: Option<PathBuf>,
@@ -41,7 +42,13 @@ impl Writer for Fake {
         self.0.borrow().timing
     }
     fn pending(&self) -> usize {
-        self.0.borrow().pending
+        let mut counts = self.0.borrow_mut();
+        let snapshot = counts.pending;
+        if let Some(extra) = counts.overflow_after_snapshot.take() {
+            counts.pending += extra;
+            counts.drops += 1;
+        }
+        snapshot
     }
     fn dropped(&self) -> u64 {
         self.0.borrow().drops
@@ -561,6 +568,45 @@ fn interruption_keeps_only_the_known_contiguous_prefix() {
             "{message}"
         );
     }
+}
+
+#[test]
+fn overflow_after_snapshot_preserves_the_entire_pre_gap_prefix() {
+    for initial in [0, 17] {
+        let (_dir, mut s, c) = fixture();
+        begin(&mut s, &c);
+        c.borrow_mut().pending = initial;
+        c.borrow_mut().overflow_after_snapshot = Some(9);
+        s.poll_take();
+        unchanged(&s);
+        assert_eq!(c.borrow().kept, initial + 9);
+        assert_eq!(c.borrow().pending, 0);
+        let error = s.state.devices.recording_error.as_deref().unwrap();
+        assert!(
+            error.contains(&format!("Recover {} frames", initial + 9)),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn overflow_tail_is_rejected_when_the_driver_overruns_between_snapshots() {
+    let (_dir, mut s, c) = fixture();
+    begin(&mut s, &c);
+    c.borrow_mut().pending = 17;
+    c.borrow_mut().overflow_after_snapshot = Some(9);
+    let mut take = s.take.take().unwrap();
+    let counter = std::cell::Cell::new(take.xruns);
+    let error = take
+        .advance(s.project().unwrap(), || {
+            let n = counter.get();
+            counter.set(n + 1);
+            n
+        })
+        .unwrap_err();
+    assert!(error.contains("driver overruns"), "{error}");
+    assert_eq!(c.borrow().kept, 17);
+    assert_eq!(c.borrow().pending, 9);
 }
 
 #[test]

@@ -218,6 +218,17 @@ impl Input {
                 return Err("Live control limit reached.");
             }
         }
+        // A lift can free a slot before its start reaches the consumer.
+        // Count only starts still in the ring, even if some older stops remain.
+        let pending = self.events.as_ref().map_or(0, |q| q.occupied_len() as u64);
+        let mut queued = 0;
+        if notes != 0 && pending != 0 {
+            for (slot, position) in self.start_positions.iter().enumerate() {
+                if position.is_some_and(|n| self.published.wrapping_sub(n) < pending) {
+                    queued |= 1u64 << slot;
+                }
+            }
+        }
         let mut batch = Vec::with_capacity(starts);
         for (mut entry, (track, sound)) in entries.drain(..).zip(targets) {
             if !input.action.is_note() {
@@ -228,7 +239,13 @@ impl Input {
             }
             let state = self.state(&entry);
             for &pitch in input.pitches() {
-                let slot = used.trailing_ones() as usize;
+                // Prefer a spare slot. At capacity only a released slot may be reused.
+                let busy = used | queued;
+                let free = if busy == u64::MAX { !used } else { !busy };
+                let slot = free.trailing_zeros() as usize;
+                if let Some(position) = self.start_positions.get_mut(slot) {
+                    *position = Some(self.published.wrapping_add(batch.len() as u64 + 1));
+                }
                 used |= 1 << slot;
                 entry.slots |= 1 << slot;
                 let note = Note::new(
@@ -329,6 +346,11 @@ impl Input {
             false
         });
         if slots != 0 {
+            for (slot, position) in self.start_positions.iter_mut().enumerate() {
+                if slots & (1 << slot) != 0 {
+                    *position = None;
+                }
+            }
             self.publish(&[Event::Stop {
                 slots,
                 cancel: true,
@@ -360,13 +382,17 @@ impl Input {
 mod tests {
     use super::*;
 
+    fn note(pitch: u8) -> MidiInput {
+        serde_json::from_value(serde_json::json!({
+            "action":"note_on","source":"keys","window":"main","trigger_id":pitch.to_string(),
+            "target":"bass","channel":1,"note":pitch,"velocity":92
+        }))
+        .unwrap()
+    }
+
     #[test]
     fn queued_tap_preserves_the_attack_only_for_a_normal_release() {
-        let note: MidiInput = serde_json::from_value(serde_json::json!({
-            "action":"note_on","source":"keys","window":"main","trigger_id":"tap",
-            "target":"bass","channel":1,"note":41,"velocity":92
-        }))
-        .unwrap();
+        let note = note(41);
         for cancel in [false, true] {
             let (_, monitor) = triple_buffer::TripleBuffer::default().split();
             let (mut input, mut voices) = super::super::queue(48000., monitor);
@@ -382,10 +408,81 @@ mod tests {
             assert_eq!(voices.received, 0);
             voices.begin_block(&Default::default(), false, 48000.);
             assert_eq!(voices.received, input.published);
-            let voice = voices.slots[0].unwrap();
-            assert_eq!(voice.fresh, !cancel);
-            assert_eq!(voice.note.end, 576);
+            if cancel {
+                assert!(voices.slots[0].is_none());
+            } else {
+                let voice = voices.slots[0].unwrap();
+                assert!(voice.fresh);
+                assert_eq!(voice.note.end, 576);
+            }
         }
+    }
+
+    #[test]
+    fn adjacent_queued_taps_do_not_steal_a_pending_attack_when_slots_are_free() {
+        let (_, monitor) = triple_buffer::TripleBuffer::default().split();
+        let (mut input, mut voices) = super::super::queue(48000., monitor);
+        let targets = [("bass".into(), Sound::Sine)];
+        input.press(1, &note(41), &targets).unwrap();
+        assert_eq!(input.lift(1, &note(41)), 1);
+        input.press(1, &note(43), &targets).unwrap();
+        assert_eq!(input.release(|_| true), 1);
+        voices.begin_block(&Default::default(), false, 48000.);
+        assert_eq!(voices.received, 4);
+        assert_eq!(voices.slots.iter().flatten().count(), 1);
+        let voice = voices.slots[0].unwrap();
+        assert!(voice.fresh);
+        assert_eq!(voice.note.end, 576);
+        assert_eq!(voice.note.midi, 41);
+    }
+
+    #[test]
+    fn a_busy_queue_protects_only_unconsumed_starts_when_reusing_released_slots() {
+        let (_, monitor) = triple_buffer::TripleBuffer::default().split();
+        let (mut input, mut voices) = super::super::queue(48000., monitor);
+        let targets = [("bass".into(), Sound::Sine)];
+        input.published = u64::MAX - POLYPHONY as u64 - 1;
+        voices.received = input.published;
+        // Start slot zero in a separate block. The other 63 starts have
+        // also been consumed when the next tap takes slot zero.
+        input.press(1, &note(0), &targets).unwrap();
+        voices.begin_block(&Default::default(), false, 48000.);
+        for pitch in 1..POLYPHONY as u8 {
+            input.press(1, &note(pitch), &targets).unwrap();
+        }
+        voices.begin_block(&Default::default(), false, 48000.);
+        for voice in voices.slots.iter_mut().flatten() {
+            voice.fresh = false;
+        }
+        assert_eq!(input.lift(1, &note(0)), 1);
+        input.press(2, &note(70), &targets).unwrap();
+        assert_eq!(input.lift(2, &note(70)), 1);
+        assert_eq!(input.lift(1, &note(1)), 1);
+        input.press(2, &note(71), &targets).unwrap();
+        assert_eq!(input.release(|h| h.connection == 2), 1);
+        voices.begin_block(&Default::default(), false, 48000.);
+        let tap = voices.slots[0].unwrap();
+        assert!(tap.fresh);
+        assert_eq!(tap.note.midi, 70);
+        assert!(voices.slots[1].is_none());
+        assert_eq!(input.len(), POLYPHONY - 2);
+    }
+
+    #[test]
+    fn forced_release_preserves_the_tail_after_the_first_fragment() {
+        let (_, monitor) = triple_buffer::TripleBuffer::default().split();
+        let (mut input, mut voices) = super::super::queue(48000., monitor);
+        let note = note(41);
+        input
+            .press(1, &note, &[("bass".into(), Sound::Sine)])
+            .unwrap();
+        voices.begin_block(&Default::default(), false, 48000.);
+        let voice = voices.slots[0].as_mut().unwrap();
+        voice.fresh = false;
+        voice.age = 128;
+        assert_eq!(input.release(|_| true), 1);
+        voices.begin_block(&Default::default(), false, 48000.);
+        assert_eq!(voices.slots[0].unwrap().note.end, 128 + 576);
     }
 
     #[test]

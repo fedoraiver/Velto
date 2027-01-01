@@ -66,6 +66,7 @@ mod ipc {
         pub(super) gesture: Option<Gesture>,
         pub(super) opening: Option<usize>,
         pub(super) editor_error: Option<(usize, String)>,
+        pub(super) control_error: Option<String>,
         pub(super) bindings: Option<Bindings>,
         pub(super) approved_views: Vec<bool>,
         pub(super) placements: Vec<placement::Slot>,
@@ -87,6 +88,9 @@ mod ipc {
         }
         pub(super) fn poll(&mut self) -> Result<(), String> {
             Err(UNAVAILABLE.into())
+        }
+        pub(super) fn fail_control(&mut self, _: &str) {
+            self.map.fail();
         }
         pub(super) fn can_open(&self) -> bool {
             false
@@ -451,10 +455,15 @@ impl Group {
         }
     }
 
-    fn fallback(&self) -> Option<Fallback> {
+    fn fallback(&self, cause: Option<&str>) -> Option<Fallback> {
         Some(Fallback {
             generation: self.generation,
-            error: None,
+            error: self
+                .worker
+                .control_error
+                .as_deref()
+                .or(cause)
+                .map(recovery::retained_error),
             chain: self.chain.clone(),
             latency: self.latency(false).total_frames(),
             instrument: self.worker.infos.first()?.instrument,
@@ -1138,8 +1147,8 @@ impl Hosts {
                     true
                 }
                 Err(e) => {
-                    if let Some(fallback) = g.fallback() {
-                        self.failed.push(fallback.with_error(&e));
+                    if let Some(fallback) = g.fallback(Some(&e)) {
+                        self.failed.push(fallback);
                     }
                     if let Some(mut detail) = Diagnostic::parse(&g.chain, g.generation, &e) {
                         // A rejected restart keeps its earlier checkpoint. Report the

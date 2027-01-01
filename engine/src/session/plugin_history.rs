@@ -292,9 +292,18 @@ impl Session {
         self.write_plugin_state(target, state)
     }
 
+    // An unchanged capture skips prepare_plugin_change. Its saved streams
+    // still have to be readable before we report success or close the editor.
+    pub(super) fn verify_unchanged_plugin_state(&self, instance: &str) -> Outcome<()> {
+        if let Some(saved) = self.plugins.index.get(instance) {
+            self.checked_snapshot(instance, saved)?;
+        }
+        self.verify_source()
+    }
+
     fn write_plugin_state(&mut self, target: Target<'_>, state: Snapshot) -> Outcome<()> {
         let Some(source) = self.plugin_edit(target, &state)? else {
-            return self.verify_source();
+            return self.verify_unchanged_plugin_state(target.instance);
         };
         self.save_plugin_change(
             source,

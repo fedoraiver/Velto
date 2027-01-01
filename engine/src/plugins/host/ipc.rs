@@ -516,6 +516,7 @@ pub(super) struct Worker {
     offline: bool,
     deadline: Option<Instant>,
     fault_requested: bool,
+    pub(super) control_error: Option<String>,
     preparing_release: bool,
     stopping: bool,
     pub(super) opening: Option<usize>,
@@ -610,6 +611,7 @@ impl Worker {
             offline,
             deadline: None,
             fault_requested: false,
+            control_error: None,
             preparing_release: false,
             stopping: false,
             opening: None,
@@ -634,6 +636,19 @@ impl Worker {
         Ok((worker, layout.bytes()))
     }
 
+    // A synchronous caller can consume the only copy of a fatal reply before
+    // poll retires this generation. Never save a refusal or a foreign payload.
+    pub(super) fn fail_control(&mut self, reason: &str) {
+        self.map.fail();
+        self.control_error.get_or_insert_with(|| {
+            let detail = super::recovery::retained_error(reason);
+            match self.map.failed_processor() {
+                Some(index) => processing_report(&self.devices, index, detail),
+                None => detail,
+            }
+        });
+    }
+
     fn send(&mut self, call: Call, timeout: Duration) -> Result<(), String> {
         if self.deadline.is_some() {
             return Err("Plugin control channel busy".into());
@@ -643,9 +658,11 @@ impl Worker {
             Call::Editor { index, .. } => Some(*index),
             _ => None,
         };
-        self.tx
-            .try_send((self.token.clone(), call))
-            .map_err(|_| "Plugin control pipe closed")?;
+        self.tx.try_send((self.token.clone(), call)).map_err(|_| {
+            let reason = "Plugin control pipe closed";
+            self.fail_control(reason);
+            reason
+        })?;
         self.editor_call = editor_call;
         if editor_call.is_some() {
             self.editor_error = None;
@@ -831,19 +848,26 @@ impl Worker {
         Ok(accepted)
     }
 
-    fn receive(&self) -> Result<Wire, String> {
+    fn receive(&mut self) -> Result<Wire, String> {
         let duration = self
             .deadline
             .unwrap()
             .saturating_duration_since(Instant::now());
-        self.rx
-            .recv_timeout(duration)
-            .map_err(|_| "Plugin timeout or broken pipe".into())
+        self.rx.recv_timeout(duration).map_err(|_| {
+            let reason = "Plugin timeout or broken pipe";
+            self.fail_control(reason);
+            reason.into()
+        })
+    }
+
+    fn accept_control(&mut self, reply: Wire) -> Result<bool, String> {
+        self.accept(reply)
+            .inspect_err(|reason| self.fail_control(reason))
     }
 
     fn wait(&mut self) -> Result<bool, String> {
         let reply = self.receive()?;
-        self.accept(reply)
+        self.accept_control(reply)
     }
 
     pub(super) fn capture(
@@ -934,7 +958,7 @@ impl Worker {
             .as_mut()
             .ok()
             .map(|r| (r.mapped.take(), r.gesture.take()));
-        if !self.accept(reply)? || !self.map.healthy() {
+        if !self.accept_control(reply)? || !self.map.healthy() {
             return Err("VST3 mapping refused".into());
         }
         let Some((Some(values), staged)) = result else {
@@ -970,6 +994,9 @@ impl Worker {
 
     pub(super) fn poll(&mut self) -> Result<(), String> {
         if !self.map.healthy() {
+            if let Some(reason) = self.control_error.take() {
+                return Err(reason);
+            }
             if let Some(index) = self.map.failed_processor() {
                 return self.poll_fault(index);
             }

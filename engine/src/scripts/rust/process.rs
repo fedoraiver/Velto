@@ -193,10 +193,12 @@ mod platform {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::ptr::{null, null_mut};
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{
-        ERROR_BROKEN_PIPE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_SHARING_VIOLATION, ERROR_USER_MAPPED_FILE,
+        HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE,
@@ -273,6 +275,8 @@ mod platform {
     pub(super) struct Child {
         process: OwnedHandle,
         job: OwnedHandle,
+        image: PathBuf,
+        _directory_lock: File,
     }
 
     impl Child {
@@ -299,13 +303,18 @@ mod platform {
         fn drop(&mut self) {
             // A descendant can keep the working directory open even after
             // the leader exits. Bound cleanup separately from the call.
-            let end = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            let budget = Duration::from_secs(1);
+            let end = Instant::now() + budget;
             let job = self.job.as_raw_handle();
-            // SAFETY: this private job contains only this invocation. Closing
-            // its last handle also enforces kill-on-close.
-            unsafe { TerminateJobObject(job, 1) };
+            // Termination is asynchronous. Job accounting can reach zero
+            // before the process has finished releasing its executable.
+            // SAFETY: both owned handles belong to this invocation.
+            unsafe {
+                TerminateJobObject(job, 1);
+                WaitForSingleObject(self.process.as_raw_handle(), budget.as_millis() as u32);
+            }
             let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-            while std::time::Instant::now() < end {
+            while Instant::now() < end {
                 // SAFETY: the buffer matches the requested information class.
                 let result = unsafe {
                     QueryInformationJobObject(
@@ -319,8 +328,25 @@ mod platform {
                 if result == 0 || info.ActiveProcesses == 0 {
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(1));
+                std::thread::sleep(Duration::from_millis(1));
             }
+            retry_image_removal(end, || std::fs::remove_file(&self.image));
+        }
+    }
+
+    // A descendant can still have the same image mapped. Retry only this file
+    // while its directory is pinned. TempDir::close checks the final cleanup.
+    pub(super) fn retry_image_removal(end: Instant, mut remove: impl FnMut() -> io::Result<()>) {
+        while let Err(error) = remove() {
+            if Instant::now() >= end
+                || !matches!(
+                    error.raw_os_error().map(|code| code as u32),
+                    Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_USER_MAPPED_FILE)
+                )
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -399,7 +425,7 @@ mod platform {
         check: impl Fn() -> io::Result<()>,
     ) -> io::Result<(Child, File, Output)> {
         let directory = std::path::absolute(directory)?;
-        let _directory_lock = OpenOptions::new()
+        let directory_lock = OpenOptions::new()
             .read(true)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
@@ -483,7 +509,13 @@ mod platform {
             ))?;
             drop(OwnedHandle::from_raw_handle(info.hThread));
             let process = OwnedHandle::from_raw_handle(info.hProcess);
-            Ok((Child { process, job }, writer, Output(reader)))
+            let child = Child {
+                process,
+                job,
+                image: path,
+                _directory_lock: directory_lock,
+            };
+            Ok((child, writer, Output(reader)))
         }
     }
 }

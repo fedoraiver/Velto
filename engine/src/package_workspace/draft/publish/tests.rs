@@ -133,6 +133,30 @@ fn corrupted_rollback_bytes_never_overwrite_the_recoverable_checkout() {
 }
 
 #[test]
+fn later_title_edit_keeps_the_new_member_and_the_original_preimage() {
+    let (dir, shared) = fixture("copy", false);
+    let package = shared.package.clone();
+    let original = fs::read(&package).unwrap();
+    let source = with_media(SOURCE, "new", NEW);
+    let later = source.replace("Test", "Concurrent title");
+    assert_ne!(later, source);
+    let entries = Entries::from([(PathBuf::from(NEW), b"inert member".to_vec())]);
+    let result: Result<(), String> = shared.install(&source, &entries, |_| {
+        fs::write(shared.project(), &later).unwrap();
+        Err("Injected failure after a concurrent edit.".into())
+    });
+    assert!(result.unwrap_err().contains("Could not roll back"));
+    assert_eq!(fs::read(&package).unwrap(), original);
+    assert_eq!(fs::read_to_string(shared.project()).unwrap(), later);
+    assert_eq!(fs::read_to_string(rollback_file(&dir)).unwrap(), SOURCE);
+    assert_eq!(fs::read(shared.root.join(NEW)).unwrap(), b"inert member");
+    drop(shared);
+    let (saved, recovery) = Workspace::open_for_session(&package).unwrap();
+    assert_eq!(fs::read_to_string(saved.project()).unwrap(), SOURCE);
+    assert_eq!(recovery.unwrap().candidate().unwrap(), (later, entries));
+}
+
+#[test]
 fn inaccessible_project_during_rollback_keeps_its_dependencies_and_preimage() {
     let (dir, shared) = fixture("copy", false);
     let source = with_media(SOURCE, "new", NEW);

@@ -112,6 +112,35 @@ fn late_result_is_discarded_across_two_device_passes_and_lane_reuse() {
 }
 
 #[test]
+fn preview_reuses_a_queued_late_result_only_as_scratch() {
+    let stage = Stage::partition(&[0, 1, 2, 3], 1, 2, |_| true);
+    let (release, gate) = mpsc::channel();
+    let mut lane = Lane::new(markers(&stage.remote[0]), move |batch, _| {
+        assert!(!batch.completed);
+        batch.completed = true;
+        // Hold back a complete result until the owner has taken every slot.
+        assert_eq!(gate.recv_timeout(LIMIT).unwrap(), batch.generation);
+    })
+    .unwrap();
+
+    for generation in 1..=32 {
+        let mut visit = Visit {
+            generation,
+            ..Default::default()
+        };
+        stage.execute(std::slice::from_mut(&mut lane), false, &mut visit);
+        assert_eq!(visit.prepared, 1);
+        assert_eq!(visit.local, [0, 2, 3, 1]);
+        assert!(visit.adopted.is_empty());
+
+        release.send(generation).unwrap();
+        // Leave this result in the queue for the next preview to encounter.
+        lane.confirm_publication(LIMIT);
+    }
+    assert_eq!(lane.ready().unwrap().generation, 32);
+}
+
+#[test]
 fn preview_overload_takes_each_slot_once_and_leaves_later_levels_local() {
     let sources = Stage::partition(&[0, 1, 2, 3, 4, 5, 6, 7], 1, 2, |_| true);
     let level = Stage::partition(&[10, 11, 12, 13], 1, 2, |_| true);

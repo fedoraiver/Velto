@@ -298,6 +298,103 @@ fn capture_commit_failed_replace_keeps_the_live_edit_and_both_preimages() {
 }
 
 #[test]
+fn capture_commit_unchanged_save_rechecks_component_and_keeps_redo() {
+    let (_dir, mut s) = fixture();
+    gesture(&mut s, 0);
+    assert_eq!(request(&mut s, 2, "undo")["ok"], true);
+    let source = s.doc.source.clone();
+    let revision = s.doc.revision;
+    let key = &s.plugins.index["fx"].component;
+    let path = Store::beside(&s.path)
+        .directory(false)
+        .unwrap()
+        .join(format!("{}.blob", key.digest()));
+    let original = fs::read(&path).unwrap();
+    let mut corrupt = original.clone();
+    corrupt[0] ^= 1;
+    fs::write(&path, &corrupt).unwrap();
+
+    let reply = save_native(&mut s, "cli", 7);
+    assert_eq!(reply["code"], "io", "{reply}");
+    assert_eq!(fs::read(&path).unwrap(), corrupt);
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), source);
+    assert_eq!(s.doc.source, source);
+    assert_eq!(s.doc.revision, revision);
+    assert_eq!((s.undo.len(), s.redo.len()), (0, 1));
+    assert!(s.hosts.contains("fx", 7) && s.hosts.contains("second", 7));
+
+    fs::write(path, &original).unwrap();
+    assert_eq!(save_native(&mut s, "gui", 7)["ok"], true);
+    assert_eq!(s.doc.revision, revision);
+    assert_eq!(request(&mut s, 2, "redo")["ok"], true);
+    assert_eq!(state(&s, "fx").component[0], 4);
+}
+
+#[test]
+fn capture_commit_package_reopens_only_the_saved_snapshot_without_a_worker() {
+    let (dir, seed) = fixture();
+    let name = "silent.veltopack";
+    let rev = seed.doc.revision;
+    let plan = seed.pack_project(rev, name, None, "copy").unwrap();
+    seed.pack_project(rev, name, plan["preview_id"].as_str(), "copy")
+        .unwrap();
+    drop(seed);
+    let path = dir.path().join(name).canonicalize().unwrap();
+    let open = || {
+        let lease = crate::project_lock::ProjectLock::acquire(&path).unwrap();
+        let workspace = crate::package_workspace::Workspace::open(&path).unwrap();
+        let mut s = Session::open(
+            workspace.project().to_owned(),
+            dir.path().join("package.json"),
+        );
+        s.attach_project(path.clone(), lease, Some(workspace), None, 0);
+        assert!(s.doc.error.is_none() && !s.hosts.running("fx"));
+        s
+    };
+    let mut s = open();
+    let original = state(&s, "fx");
+    let package = fs::read(&path).unwrap();
+    let revision = s.doc.revision;
+    s.hosts
+        .silent_chain(s.doc.project.as_ref().unwrap(), &s.plugins.index, &s.path);
+    s.hosts.editor("fx", 7, "open").unwrap();
+    s.hosts.silent_input(0, "silent");
+    s.hosts.silent_input(0, "silent_controller");
+    let blocked = deny_replace(&s);
+    assert_eq!(save_native(&mut s, "gui", 7)["code"], "io");
+    drop(blocked);
+    assert_eq!(state(&s, "fx"), original);
+    assert_eq!(s.doc.revision, revision);
+    assert!(s.undo.is_empty() && s.redo.is_empty());
+    assert_eq!(save_native(&mut s, "gui", 7)["ok"], true);
+    let mut expected = original.clone();
+    expected.component[0] += 1;
+    expected.controller.as_mut().unwrap().push(42);
+    assert_eq!(state(&s, "fx"), expected);
+    assert_eq!((s.doc.revision, s.undo.len()), (revision + 1, 1));
+    assert_eq!(request(&mut s, 2, "undo")["ok"], true);
+    assert_eq!(state(&s, "fx"), original);
+    assert_eq!(request(&mut s, 1, "redo")["ok"], true);
+    assert_eq!(state(&s, "fx"), expected);
+    assert_eq!(fs::read(&path).unwrap(), package);
+    let saved = s.plugins.index["fx"].clone();
+    s.save_package(s.doc.revision).unwrap();
+    drop(s);
+
+    let reopened = open();
+    assert_eq!(reopened.plugins.index["fx"], saved);
+    assert_eq!(state(&reopened, "fx"), expected);
+    assert!(!reopened.plugins.index.contains_key("second"));
+    assert!(!reopened.hosts.auto_save_enabled("fx", 7));
+    assert!(
+        reopened.host_status()["failed"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn capture_commit_unreadable_manual_and_notified_snapshots_can_be_retried() {
     let (_dir, mut s) = fixture();
     let original = s.doc.source.clone();
@@ -334,6 +431,8 @@ fn capture_commit_sticky_processor_failure_still_retires_the_group() {
     let status = s.host_status();
     assert_eq!(status["failed"][0]["generation"], 7);
     assert_eq!(status["failed"][0]["restartable"], true);
+    assert!(status["failed"][0]["error"].is_string());
+    assert_eq!(status["failed"][0]["error"], reply["error"]);
     assert_eq!(state(&s, "fx").component[0], 1);
 }
 

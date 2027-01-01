@@ -592,6 +592,10 @@ impl Session {
                     // Reopen on route changes so no earlier queued packets cross routes.
                     self.realtime.acquire()?;
                     self.close_input(&id);
+                    // Releasing the old route can close a failed destination.
+                    for target in targets.iter().filter(|t| t.starts_with("midi:")) {
+                        self.ports.output_ready(target, desktop)?;
+                    }
                     let (sink, stream) = events::queue();
                     let close = self.ports.backend.input(&id, sink).map_err(driver_error)?;
                     let shared_number = self
@@ -645,49 +649,62 @@ impl Session {
         if self.recordings.following_port() {
             self.refresh();
         }
-        // Driver clocks have unrelated origins. Merge FIFO heads by callback
-        // arrival, using port ID only to break ties. Lost streams go first.
+        self.merge_midi_inputs(Instant::now(), None);
+    }
+
+    pub(super) fn merge_midi_inputs(&mut self, cutoff: Instant, stop: Option<(&str, u64)>) {
+        // A stale take cannot consume packets from a replacement stream.
+        if let Some((id, stream)) = stop
+            && self.ports.inputs.get(id).is_none_or(|i| i.number != stream)
+        {
+            return;
+        }
+
+        // Compare callback arrivals, never driver timestamps. Use one cutoff
+        // even if another callback runs while we visit the individual rings.
         let mut ready: BinaryHeap<_> = self
             .ports
             .inputs
             .iter()
             .filter_map(|(id, input)| {
-                let arrived = if input.active() {
-                    Some(input.stream.arrival()?)
-                } else {
-                    None
-                };
-                // Packets arriving during dispatch must compete with every
-                // other stream again on the next poll, including idle ones.
-                Some(Reverse((arrived, id.clone(), input.stream.pending())))
+                if !input.active() {
+                    return Some(Reverse((None, id.clone(), 0)));
+                }
+                let pending = input.stream.pending_through(cutoff);
+                (pending != 0).then(|| Reverse((input.stream.arrival(), id.clone(), pending)))
             })
             .collect();
-        // Share the bounded budget so a newer packet cannot overtake an
-        // older one simply because its stream hit a per-port batch boundary.
-        for remaining in (1..=ready.len() * POLL_BATCH).rev() {
+        // Stop needs the recorded stream's entire queued prefix. Consume only
+        // the events preceding its last packet on other streams.
+        let budget = if let Some((id, _)) = stop {
+            if !ready.iter().any(|Reverse((_, port, _))| port == id) {
+                self.drain_midi_input(id, 0);
+                return;
+            }
+            ready.iter().map(|Reverse((_, _, n))| (*n).max(1)).sum()
+        } else {
+            ready.len() * POLL_BATCH
+        };
+        for remaining in (1..=budget).rev() {
             let Some(Reverse((_, id, pending))) = ready.pop() else {
                 break;
             };
             if ready.is_empty() {
-                self.drain_midi_input(&id, Some(remaining.min(pending)));
+                self.drain_midi_input(&id, remaining.min(pending));
                 break;
             }
-            self.drain_midi_input(&id, Some(1));
+            self.drain_midi_input(&id, pending.min(1));
             if pending > 1
                 && let Some(arrived) = self.ports.inputs.get(&id).and_then(|i| i.stream.arrival())
             {
                 ready.push(Reverse((Some(arrived), id, pending - 1)));
+            } else if stop.is_some_and(|(port, _)| port == id) {
+                break;
             }
         }
     }
 
-    pub(super) fn drain_midi_input(&mut self, id: &str, limit: Option<usize>) {
-        let Some(input) = self.ports.inputs.get(id) else {
-            return;
-        };
-        // Stop consumes the finite queue snapshot, even if more than one
-        // normal poll's worth of packets arrived since the last poll.
-        let pending = limit.unwrap_or_else(|| input.stream.pending());
+    fn drain_midi_input(&mut self, id: &str, pending: usize) {
         for _ in 0..pending {
             let input = self.ports.inputs.get_mut(id).unwrap();
             if !input.active() {

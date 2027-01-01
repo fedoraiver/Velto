@@ -192,13 +192,14 @@ impl Playback {
         }
         let first = if state.looping { loop_start } else { frame };
         let offline = matches!(sources, media::Input::Export(..));
-        let clock = (state.playing && frame < loop_end).then(|| {
+        let playing = state.playing && frame < loop_end;
+        let clock = playing.then(|| {
             controls::StripClock::new(frame, loop_end, state.looping.then_some(loop_start))
         });
         let ara =
             ara::Renderer::prepare(p, &routing, worker, &sources, rate, first..loop_end, clock)?;
         let latency = routing.latency_frames + ara.as_ref().map_or(0, |r| r.latency);
-        let media = if state.playing {
+        let media = if playing {
             sources.compile(
                 p,
                 &routing,
@@ -238,7 +239,7 @@ impl Playback {
             host_tail: 0,
             frame,
             length,
-            playing: state.playing && frame < loop_end,
+            playing,
             looping: state.looping,
             loop_start,
             loop_end,
@@ -296,6 +297,18 @@ impl Playback {
         self.mix(rate, out, None);
     }
 
+    fn fragment_len(&self, available: usize) -> usize {
+        let remaining = self.loop_end - self.frame;
+        // Input may wrap before output because of routing latency. Account
+        // for that prefix before a missing first page can stop playback.
+        let until_wrap = if self.looping && self.input_frame < self.loop_end {
+            remaining.min(self.loop_end - self.input_frame)
+        } else {
+            remaining
+        };
+        until_wrap.min(available.min(BLOCK) as u64) as usize
+    }
+
     fn mix(&mut self, rate: f64, mut out: &mut [Stereo], mut live: Option<&mut live::Voices>) {
         self.graph.begin_block(out.len(), rate);
         while self.priming != 0 && !out.is_empty() {
@@ -316,8 +329,7 @@ impl Playback {
             out = rest;
         }
         while self.playing && !out.is_empty() {
-            let frames = (self.loop_end - self.frame).min(BLOCK as u64) as usize;
-            let (part, rest) = out.split_at_mut(frames.min(out.len()));
+            let (part, rest) = out.split_at_mut(self.fragment_len(out.len()));
             self.drain.schedule(
                 part.len(),
                 live.as_ref().is_some_and(|v| v.active()),
@@ -433,6 +445,18 @@ struct Device {
 }
 
 impl Device {
+    fn adopt_plan(&mut self) -> bool {
+        // Only this reader clears the update flag. Signal the old producer
+        // before returning its slot, without dropping the graph or joining.
+        if !self.plans.updated() {
+            return false;
+        }
+        if let Some(old) = self.plans.output_buffer() {
+            old.playback.media_stream.retire();
+        }
+        self.plans.update()
+    }
+
     fn write<T: SizedSample + FromSample<f32>>(
         &mut self,
         out: &mut [T],
@@ -443,7 +467,7 @@ impl Device {
             let count = block.len() / channels;
             let release = (-6. * count as f32 / rate as f32).exp();
             self.peaks = self.peaks.map(|x| x * release);
-            let changed = self.plans.update();
+            let changed = self.adopt_plan();
             let Some(Plan {
                 playback,
                 reports,
@@ -671,6 +695,11 @@ impl Audio {
             reports,
             editor_events: self.editor_events.clone(),
         }));
+        // Publication can also supersede a plan the device never adopted.
+        // The returned slot is exclusively ours again.
+        if let Some(old) = self.plans.input_buffer_mut() {
+            old.playback.media_stream.retire();
+        }
         Ok(warning)
     }
 
@@ -807,8 +836,8 @@ mod tests {
             state.beat = beat;
             audio.update(&p, &state).unwrap();
         }
-        assert!(device.plans.update());
-        assert!(!device.plans.update());
+        assert!(device.adopt_plan());
+        assert!(!device.adopt_plan());
         let old = device.plans.output_buffer_mut().as_mut().unwrap();
         assert_eq!(old.playback.frame, 200);
         state.beat = 0.6;
@@ -818,7 +847,7 @@ mod tests {
         audio.refresh(&mut state, &p);
         assert!(state.playing);
         assert_eq!(state.beat, 0.6);
-        assert!(device.plans.update());
+        assert!(device.adopt_plan());
         assert_eq!(
             device
                 .plans

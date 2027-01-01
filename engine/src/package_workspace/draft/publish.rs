@@ -81,14 +81,9 @@ impl Change {
         fs::remove_file(&self.path).map_err(error)
     }
 
-    fn metadata_may_remain(&self, workspace: &Workspace, target: &Index) -> bool {
+    fn is_metadata(&self, workspace: &Workspace) -> bool {
         let key = self.path.strip_prefix(&workspace.root).unwrap();
-        (key == Path::new(PROJECT) || key == Path::new(package::LINKS) || manifest(key))
-            && workspace
-                .lease()
-                .verify()
-                .and_then(|()| storage::member_matches(&workspace.root, key, &target[key]))
-                .unwrap_or(true)
+        key == Path::new(PROJECT) || key == Path::new(package::LINKS) || manifest(key)
     }
 }
 
@@ -382,9 +377,10 @@ impl Workspace {
                 reason.push_str(&format!(
                     " Could not roll back a workspace member. {detail}"
                 ));
-                // Earlier writes may still be referenced by this text or
-                // manifest. Leave the dependencies and their preimages intact.
-                if change.metadata_may_remain(self, &target) {
+                // A later edit can change the digest and still reference the
+                // installed members. Keep dependencies and their preimages
+                // whenever we cannot restore the original metadata.
+                if change.is_metadata(self) {
                     for mut old in changes.filter_map(|change| change.previous) {
                         reason.push_str(&old.retain());
                     }

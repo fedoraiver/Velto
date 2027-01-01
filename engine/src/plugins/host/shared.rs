@@ -346,7 +346,7 @@ impl Mapping {
         let _ = self.data().fault.compare_exchange(0, 1, Release, Relaxed);
     }
 
-    #[cfg(all(windows, target_arch = "x86_64", not(test)))]
+    #[cfg(all(windows, target_arch = "x86_64"))]
     pub(super) fn processor_failed(&self, index: usize) {
         let _ = self
             .data()

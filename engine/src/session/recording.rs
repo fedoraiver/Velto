@@ -187,7 +187,7 @@ impl Session {
                 }
                 if let Some(port) = &take.port {
                     let id = port.id.clone();
-                    self.drain_midi_input(&id, None);
+                    self.merge_midi_inputs(Instant::now(), Some((&id, port.stream)));
                 }
                 let take = self.recordings.active.remove(&connection).unwrap();
                 self.commit_take(take, time_us, now)

@@ -1,4 +1,4 @@
-//! Metadata and opaque byte markers only. No worker, graph or audio device.
+//! Metadata and opaque byte markers only. No device or rendered samples.
 use super::*;
 use crate::media::access::{MAX_BYTES, PAGE_BYTES};
 
@@ -139,4 +139,114 @@ finish"#,
     assert!(Arc::ptr_eq(&job.0["take"], &original));
     assert_ne!(job.0["take"].fingerprint, next.0["take"].fingerprint);
     assert!(job.0["take"].reader().peak(0..1).is_err());
+}
+
+// The first clip is far beyond the primed window. The producer can fill
+// empty pages and park without opening a file or processing any samples.
+fn long_project() -> (Project, Pool) {
+    let project = crate::format::parse(
+        r#"velto 1
+title "Page ownership"
+tempo 120
+meter 4/4
+bars 1024
+media take "marker.wav" frames 38400000 48000
+track a "A"
+  media_clip late 100:1 take 0 800
+end
+finish"#,
+    )
+    .unwrap();
+    let mut pool = Pool::default();
+    pool.install_metadata(project.media[0].clone());
+    (project, pool)
+}
+
+#[test]
+fn streamed_media_full_loop_seek_to_rounded_end_has_no_input_window() {
+    let (project, mut pool) = long_project();
+    let end = project.beats();
+    for beat in [end, end - 0.25 / 24000.] {
+        let state = crate::model::Status {
+            playing: true,
+            looping: true,
+            beat,
+            ..Default::default()
+        };
+        let plan = super::super::Playback::routed(
+            &project,
+            &state,
+            48000.,
+            project.routing().unwrap(),
+            None,
+            Input::Preview(&mut pool),
+        )
+        .unwrap();
+        assert_eq!(plan.frame, plan.length);
+        assert!(!plan.playing);
+        assert!(!plan.media_stream.enabled());
+        assert!(plan.media_warning.is_none());
+    }
+}
+
+#[test]
+fn streamed_media_replaced_plans_release_sources_without_another_edit() {
+    use std::time::{Duration, Instant};
+    for adopted in [false, true] {
+        let (project, mut pool) = long_project();
+        let source = Arc::downgrade(&pool.current.0["take"]);
+        let (mut audio, mut device) = super::super::Audio::pair(48000.);
+        let state = crate::model::Status {
+            playing: true,
+            ..Default::default()
+        };
+        let hosts = Default::default();
+        audio
+            .update_hosted(&project, &state, &hosts, &mut pool, None)
+            .unwrap();
+        if adopted {
+            assert!(device.adopt_plan());
+            assert!(!device.adopt_plan());
+        }
+        audio
+            .update_hosted(&project, &Default::default(), &hosts, &mut pool, None)
+            .unwrap();
+        pool.unload("take");
+        if adopted {
+            assert!(source.upgrade().is_some());
+        }
+        assert!(device.adopt_plan());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while source.strong_count() != 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(source.strong_count(), 0, "adopted = {adopted}");
+        assert!(audio.media_monitor.error().is_none());
+    }
+}
+
+#[test]
+fn streamed_media_empty_lead_in_recycles_a_bounded_window_across_seeks() {
+    let (project, mut pool) = long_project();
+    let routing = project.routing().unwrap();
+    let range = 0..project.frame_at(project.beats(), 48000.);
+    let mut compile = |frame| {
+        Input::Preview(&mut pool)
+            .compile(&project, &routing, 48000., range.clone(), frame, true, None)
+            .unwrap()
+    };
+    let first = compile(0);
+    assert!(first.stream.enabled());
+    let second = compile(9 * 16384);
+    assert!(second.stream.enabled());
+    // Move the owner across several windows without requesting any audio.
+    for i in 9..25 {
+        let at = i * 16384;
+        second.stream.prime(at).unwrap();
+        assert!(second.stream.ready(at, 128));
+        second.stream.consumed(at, 128);
+    }
+    assert!(first.stream.ready(0, 128));
+    assert!(first.stream.check().is_ok());
+    assert!(second.stream.check().is_ok());
 }

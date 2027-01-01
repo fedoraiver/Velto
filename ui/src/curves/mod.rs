@@ -162,6 +162,7 @@ pub(crate) struct Editor {
     selected: Selection,
     clipboard: Vec<CurvePoint>,
     draft: Option<Curves>,
+    track_binding: Option<CurveInstance>,
     shared_edit: Option<(Id, u64, String)>,
     binding: bind::Binding,
     transfer: transfer::Transfer,
@@ -222,7 +223,12 @@ impl Editor {
         if let Some(points) = &mut self.automation {
             points.cancel();
         }
-        self.draft = None;
+        let editing_track = self.embedded.is_some_and(|(p, ..)| p == Panel::Arrangement);
+        self.draft = self
+            .draft
+            .take()
+            .filter(|_| editing_track)
+            .and_then(|draft| tracks::target::refresh_draft(project, draft.instances.first()?));
         self.shared_edit = None;
         self.embedded_graphs.clear();
         let c = &project.curves;
@@ -231,7 +237,7 @@ impl Editor {
         {
             let id = id.clone();
             self.pending_lane = None;
-            if Lane::get(c, &id).is_some() {
+            if (!editing_track || self.focus == id) && Lane::get(c, &id).is_some() {
                 if !self.lanes.contains(&id) {
                     self.lanes.push(id.clone());
                 }
@@ -252,18 +258,27 @@ impl Editor {
         {
             self.lanes.push(i.id.clone());
         }
-        if !self.lanes.contains(&self.focus) {
+        if editing_track {
+            // The first lane in the separate Curves panel can belong to another
+            // track. Never direct Arrangement shortcuts there after a refresh.
+            let current = Lane::get(self.draft.as_ref().unwrap_or(c), &self.focus);
+            if !current.is_some_and(|lane| self.track_binding.as_ref() == Some(lane.i)) {
+                self.focus_lane("");
+            }
+        } else if !self.lanes.contains(&self.focus) {
             self.focus = self.lanes.first().cloned().unwrap_or_default();
         }
+        let c = self.draft.as_ref().unwrap_or(c);
         self.selected.retain(|id, ids| {
             let Some(s) = c.source(id) else { return false };
             let valid: HashSet<_> = s.points.iter().map(|p| p.id.as_str()).collect();
             ids.retain(|id| valid.contains(id.as_str()));
             !ids.is_empty()
-                && self
-                    .lanes
-                    .iter()
-                    .any(|i| Lane::get(c, i).is_some_and(|l| l.s.id == *id))
+                && (self.draft.is_some()
+                    || self
+                        .lanes
+                        .iter()
+                        .any(|i| Lane::get(c, i).is_some_and(|l| l.s.id == *id)))
         });
     }
 
@@ -301,7 +316,10 @@ impl Editor {
         self.embedded_graphs.clear();
         if panel == Panel::Curves && ctx.input(|i| i.focused) {
             self.embedded = None;
-            if self.draft.is_some() && self.drag.is_none() && self.preview.is_none() {
+            if (self.draft.is_some() || self.focus.is_empty())
+                && self.drag.is_none()
+                && self.preview.is_none()
+            {
                 self.focus_lane(&self.lanes.first().cloned().unwrap_or_default());
             }
         }
@@ -346,6 +364,7 @@ impl Editor {
         if self.focus != id {
             self.focus = id.into();
             self.draft = None;
+            self.track_binding = None;
             self.selected.clear();
             self.picked = None;
             self.cancel();

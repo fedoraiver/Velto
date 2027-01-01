@@ -1,4 +1,4 @@
-//! In-memory transport checks. No fixture executable or child process is used.
+//! In-memory transport and temporary file checks. No child process is started.
 use super::{CHUNK, MAX_IMAGE, MAX_REPLY, MAX_REQUEST, exchange, run, validate_sizes, verify};
 use std::cell::Cell;
 use std::io::{self, Read, Write};
@@ -247,4 +247,41 @@ fn cancellation_or_deadline_at_exit_discards_even_a_complete_reply() {
         .unwrap_err();
         assert_eq!(error.to_string(), reason);
     }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn cleanup_retries_a_locked_image_only_within_the_remaining_budget() {
+    use super::platform::retry_image_removal;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::Duration;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("extension.exe");
+    std::fs::write(&path, b"fixture").unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&path)
+        .unwrap();
+
+    let mut lock = Some(lock);
+    let mut attempts = 0;
+    retry_image_removal(Instant::now(), || {
+        attempts += 1;
+        assert_eq!(attempts, 1);
+        std::fs::remove_file(&path)
+    });
+    assert!(path.exists());
+    retry_image_removal(Instant::now() + Duration::from_secs(1), || {
+        let result = std::fs::remove_file(&path);
+        if let Some(handle) = lock.take() {
+            assert!(result.is_err());
+            drop(handle);
+        }
+        result
+    });
+    assert!(!path.exists());
+    dir.close().unwrap();
 }

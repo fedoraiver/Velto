@@ -17,7 +17,7 @@ fn overlapping_output_owners_keep_one_attack_across_a_dense_poll_boundary() {
     for port in [IN, OTHER] {
         connect(&mut s, port, &[OUT]);
     }
-    let start = Instant::now();
+    let start = Instant::now() - Duration::from_millis(2);
     let at = |us| start + Duration::from_micros(us);
     // The earlier key belongs to the lexically later port and has a much
     // larger driver timestamp. Both owners are down at the first boundary.
@@ -53,7 +53,7 @@ fn dense_monitor_preserves_stream_clocks_and_fifo_through_ring_wraps() {
     for port in [IN, OTHER] {
         connect(&mut s, port, &[]);
     }
-    let start = Instant::now();
+    let start = Instant::now() - Duration::from_millis(2);
     let mut expected = vec![];
     for wave in 0..3 {
         for i in 0..128 {
@@ -107,7 +107,7 @@ fn arrivals_during_dispatch_rejoin_the_next_poll_in_order() {
 
     let (_dir, mut s, fake) = fixture();
     allow(&mut s);
-    let start = Instant::now();
+    let start = Instant::now() - Duration::from_millis(2);
     s.ports.outputs.insert(
         OUT.into(),
         Output::new(Box::new(Relay(fake.clone(), start))),
@@ -185,4 +185,99 @@ fn loss_during_the_last_stop_packet_invalidates_the_take() {
     assert!(s.ports.inputs.is_empty());
     assert_eq!(s.doc.revision, revision);
     assert!(s.undo.is_empty() && s.audio.is_none());
+}
+
+#[test]
+fn recording_stop_merges_overlapping_owners_only_through_the_take() {
+    let (_dir, mut s, fake) = fixture();
+    allow(&mut s);
+    connect(&mut s, OUT, &[]);
+    for id in [IN, OTHER] {
+        connect(&mut s, id, &[OUT]);
+    }
+    let request = arm(&s, IN);
+    let take = ok(&mut s, 1, request);
+    let at = Instant::now();
+    arrive(&fake, IN, at, 10_000, &[0x90, 60, 83]);
+    s.poll_midi_ports();
+    assert_eq!(fake.take(OUT), vec![vec![0x90, 60, 83]]);
+    // The first port releases while the other input still owns this key.
+    let at = Instant::now();
+    arrive(&fake, OTHER, at, 1, &[0x90, 60, 99]);
+    let later = Instant::now().max(at + Duration::from_nanos(1));
+    arrive(&fake, IN, later, 510_000, &[0x80, 60, 0]);
+    arrive(&fake, OTHER, later, 2, &[0x80, 60, 0]);
+    let result = ok(&mut s, 1, save_take(&take));
+    assert_eq!(result["recorded"], 1);
+    assert_eq!(s.undo.len(), 1);
+    assert_eq!(s.ports.history.cursor, 3);
+    assert_eq!(s.ports.history.events[1].port, OTHER);
+    assert!(fake.take(OUT).is_empty());
+    assert_eq!(s.ports.inputs[OTHER].stream.pending(), 1);
+    s.poll_midi_ports();
+    assert_eq!(fake.take(OUT), vec![vec![0x80, 60, 0]]);
+}
+
+#[test]
+fn stale_recording_stop_leaves_a_reconnected_input_queued() {
+    let (_dir, mut s, fake) = fixture();
+    allow(&mut s);
+    connect(&mut s, IN, &[]);
+    let request = arm(&s, IN);
+    let take = ok(&mut s, 1, request);
+    ok(&mut s, 2, json!({"op":"disconnect_midi_port","port":IN}));
+    connect(&mut s, IN, &[]);
+    fake.emit(IN, &[0xc0, 1]);
+    assert_eq!(send(&mut s, 1, save_take(&take))["code"], "invalid");
+    assert_eq!(s.ports.history.cursor, 0);
+    assert_eq!(s.ports.inputs[IN].stream.pending(), 1);
+    s.poll_midi_ports();
+    assert_eq!(s.ports.history.cursor, 1);
+    assert!(s.undo.is_empty());
+}
+
+#[test]
+fn rerouting_rechecks_outputs_after_a_failed_release() {
+    let (_dir, mut s, fake) = fixture();
+    allow(&mut s);
+    connect(&mut s, OUT, &[]);
+    connect(&mut s, SECOND, &[]);
+    connect(&mut s, IN, &[OUT]);
+    fake.emit(IN, &[0x90, 60, 84]);
+    s.poll_midi_ports();
+    assert_eq!(fake.take(OUT), vec![vec![0x90, 60, 84]]);
+    fake.0.borrow_mut().failed = Some(OUT.into());
+    let request = json!({"op":"connect_midi_port","port":IN,"targets":[OUT,SECOND]});
+    assert_eq!(send(&mut s, 1, request)["code"], "invalid");
+    assert!(!s.ports.outputs.contains_key(OUT));
+    assert!(!s.ports.inputs.contains_key(IN));
+    assert!(!fake.0.borrow().sinks.contains_key(IN));
+    connect(&mut s, IN, &[SECOND]);
+    fake.emit(IN, &[0x90, 60, 85]);
+    s.poll_midi_ports();
+    assert_eq!(fake.take(SECOND), vec![vec![0x90, 60, 85]]);
+}
+
+#[test]
+fn common_cutoff_keeps_newer_packets_for_the_next_merge() {
+    let (_dir, mut s, fake) = fixture();
+    allow(&mut s);
+    for id in [IN, OTHER] {
+        connect(&mut s, id, &[]);
+    }
+    let now = Instant::now();
+    let later = now + Duration::from_micros(1);
+    let last = later + Duration::from_micros(1);
+    arrive(&fake, OTHER, now, 90, &[0xc0, 0]);
+    // Model a visit to IN before its callback and to OTHER after its callback.
+    arrive(&fake, OTHER, last, 91, &[0xc0, 2]);
+    s.merge_midi_inputs(now, None);
+    assert_eq!(s.ports.history.cursor, 1);
+    assert_eq!(s.control_timeout(), Duration::ZERO);
+    arrive(&fake, IN, later, 600, &[0xc0, 1]);
+    s.merge_midi_inputs(last, None);
+    let events = &s.ports.history.events;
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[1].bytes, [0xc0, 1]);
+    assert_eq!(events[2].bytes, [0xc0, 2]);
 }

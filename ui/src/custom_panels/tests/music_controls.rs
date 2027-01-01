@@ -311,6 +311,27 @@ fn knob_drag_stages_one_base_edit_and_discards_cancelled_or_stale_input() {
 }
 
 #[test]
+fn exact_entry_accepts_the_first_keystroke_and_selects_only_once() {
+    let ctx = Context::default();
+    let mut s = track_studio();
+    panel_with(&mut s, Kind::Fader(Number::Track("track:keys:pan".into())));
+    assert!(click(&ctx, &mut s, "0.000").is_none());
+    // Type immediately, before another idle frame can settle the popup.
+    for text in ["-", "0.625"] {
+        assert!(
+            frame(&ctx, &mut s, vec![Event::Text(text.into())])
+                .1
+                .is_none()
+        );
+    }
+    assert_eq!(
+        click(&ctx, &mut s, "Apply"),
+        Some(json!({"op":"set_parameter","address":"track:keys:pan","revision":42,"value":-0.625}))
+    );
+    assert!(frame(&ctx, &mut s, vec![]).1.is_none());
+}
+
+#[test]
 fn exact_entry_preserves_precision_and_rejects_invalid_or_cancelled_values() {
     let ctx = Context::default();
     let mut s = track_studio();

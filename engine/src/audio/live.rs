@@ -50,6 +50,7 @@ pub(crate) struct Input {
     held: Vec<Held>,
     pub(super) published: u64,
     reserved: usize,
+    start_positions: Vec<Option<u64>>,
     events: Option<HeapProd<Event>>,
     rate: f64,
 }
@@ -71,6 +72,7 @@ pub(super) fn queue(
             held: vec![],
             published: 0,
             reserved: 0,
+            start_positions: vec![None; POLYPHONY],
             events: Some(events),
             rate,
         },
@@ -110,26 +112,30 @@ impl Voices {
                     voice.route = graph.routes.get(&voice.track).copied();
                     self.slots[slot] = Some(voice);
                 }
-                Event::Stop { slots, cancel } => self.for_slots(slots, |voice| {
-                    // A normal key-up can arrive in the same batch as its
-                    // press. Panic and disconnect must cancel pending attacks.
-                    voice.fresh &= !cancel;
-                    voice.note.end = voice.age + (0.012 * rate).round().max(1.) as u64;
+                Event::Stop { slots, cancel } => self.for_slots(slots, |slot| {
+                    let Some(voice) = slot else { return };
+                    // A cancelled attack has no tail. A normal queued tap still
+                    // needs its first fragment, including on a hosted track.
+                    if cancel && voice.fresh {
+                        *slot = None;
+                    } else {
+                        voice.note.end = voice.age + (0.012 * rate).round().max(1.) as u64;
+                    }
                 }),
-                Event::Adjust { slots, controls } => self.for_slots(slots, |voice| {
-                    voice.controls = controls;
+                Event::Adjust { slots, controls } => self.for_slots(slots, |slot| {
+                    if let Some(voice) = slot {
+                        voice.controls = controls;
+                    }
                 }),
             }
         }
     }
 
-    fn for_slots(&mut self, mut slots: u64, mut apply: impl FnMut(&mut Voice)) {
+    fn for_slots(&mut self, mut slots: u64, mut apply: impl FnMut(&mut Option<Voice>)) {
         while slots != 0 {
             let slot = slots.trailing_zeros() as usize;
             slots &= slots - 1;
-            if let Some(voice) = &mut self.slots[slot] {
-                apply(voice);
-            }
+            apply(&mut self.slots[slot]);
         }
     }
 

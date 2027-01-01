@@ -19,7 +19,7 @@ impl Hosts {
             if group.rate == rate {
                 return true;
             }
-            if let Some(fallback) = group.fallback() {
+            if let Some(fallback) = group.fallback(None) {
                 self.failed.push(fallback)
             }
             false

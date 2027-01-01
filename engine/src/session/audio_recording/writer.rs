@@ -7,7 +7,7 @@ use crate::{
 };
 use ringbuf::traits::{Consumer, Observer};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::Ordering::Acquire;
 use tempfile::NamedTempFile;
 
 struct Wave {
@@ -52,7 +52,7 @@ impl Writer for Wave {
     }
 
     fn dropped(&self) -> u64 {
-        self.input.drops.load(Relaxed)
+        self.input.drops.load(Acquire)
     }
 
     fn consume(&mut self, skip: usize, mut keep: usize) -> io::Result<()> {

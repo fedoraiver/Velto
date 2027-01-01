@@ -209,7 +209,7 @@ fn queued_presses_keep_each_selection_and_release_the_original_targets() {
     fake.emit(IN, &[0x90, 62, 91]);
     ok(&mut s, 1, json!({"op":"select","track":"keys"}));
     fake.emit(IN, &[0x90, 64, 92]);
-    s.drain_midi_input(IN, Some(1));
+    s.drain_midi_input(IN, 1);
     assert_eq!(held_tracks(&mut s, 60), ["keys", "bass"]);
     s.poll_midi_ports();
     assert_eq!(held_tracks(&mut s, 60), ["keys", "bass"]);

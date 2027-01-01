@@ -17,7 +17,10 @@ use ringbuf::{
 };
 use std::sync::{
     Arc,
-    atomic::{AtomicU64, Ordering::Relaxed},
+    atomic::{
+        AtomicU64,
+        Ordering::{Relaxed, Release},
+    },
 };
 use triple_buffer::{Input, Output, TripleBuffer};
 
@@ -189,7 +192,7 @@ impl Source {
                     // Publish the first gap before any subsequent frame can
                     // reach a consumer that is concurrently finishing a take.
                     if drops[i] == 0 {
-                        sub.drops.fetch_add(1, Relaxed);
+                        sub.drops.fetch_add(1, Release);
                     }
                     drops[i] += 1;
                     if let Some(clock) = &mut sub.clock {

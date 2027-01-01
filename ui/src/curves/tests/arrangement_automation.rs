@@ -100,6 +100,21 @@ fn track_automation_double_click_creates_only_the_clicked_parameter_on_release()
             .curves
             .sources[0]
     );
+    // The first edit materializes the draft. Further shortcuts must address
+    // that exact instance, even though the standalone editor has other lanes.
+    let id = i.id.clone();
+    let source = source.id.clone();
+    let doc = r.studio.doc.as_mut().unwrap();
+    doc.project.as_mut().unwrap().curves = edited;
+    doc.revision += 1;
+    crate::preview::document(&r.ctx, doc.revision);
+    r.settle();
+    assert!(r.studio.curves.draft.is_none());
+    assert_eq!(r.studio.curves.focus, id);
+    assert!(r.command(Action::CurveAll).is_none());
+    let delete = r.command(Action::CurveDelete).unwrap();
+    assert_eq!(delete["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(delete["changes"][0]["source"], source);
 }
 
 #[test]
@@ -335,4 +350,116 @@ fn automation_plugin_address_resolves_the_real_owner_and_reuses_project_data() {
     let doc = rig.studio.doc.as_ref().unwrap();
     assert_eq!(doc.revision, 4);
     assert_eq!(doc.project.as_ref().unwrap().curves.instances.len(), 4);
+}
+
+#[test]
+fn native_track_shortcuts_keep_their_target_after_sync() {
+    use velto_protocol::parameters::{Parameter, Point};
+    let mut r = arrangement();
+    let doc = r.studio.doc.as_mut().unwrap();
+    let p = doc.project.as_mut().unwrap();
+    // Leave a different track's independent curve first in the full editor.
+    p.curves.instances.retain(|i| i.id == "independent");
+    p.tracks[1].automation.push(Point {
+        id: "native".into(),
+        beat: 2.,
+        parameter: Parameter::Pan,
+        value: 0.,
+        curve: Default::default(),
+    });
+    doc.revision += 1;
+    r.studio.desktop.keys = [("j", Action::CurveAll), ("k", Action::CurveDelete)]
+        .into_iter()
+        .map(|(key, action)| Binding {
+            key: key.into(),
+            command: action.id().into(),
+            when: "panel == curves".into(),
+            ..Default::default()
+        })
+        .collect();
+    reveal(&mut r, "other", "track:other:pan").unwrap();
+    r.settle();
+    let graph = plot(&r, 1, 0);
+    r.start(graph.pos(2., 0.5));
+    let end = graph.pos(3., 0.25);
+    let update = r
+        .frame(vec![Event::PointerMoved(end), press(end, false)])
+        .unwrap();
+    assert_eq!(update["edits"][0]["point_id"], "native");
+    let doc = r.studio.doc.as_mut().unwrap();
+    let point = &mut doc.project.as_mut().unwrap().tracks[1].automation[0];
+    point.beat = update["edits"][0]["beat"].as_f64().unwrap();
+    point.value = update["edits"][0]["value"].as_f64().unwrap();
+    doc.revision += 1;
+    crate::preview::document(&r.ctx, doc.revision);
+    r.settle();
+    assert!(r.frame(vec![key(Key::J)]).is_none());
+    let delete = r.frame(vec![key(Key::K)]).unwrap();
+    assert_eq!(
+        delete,
+        json!({"op":"transaction","revision":5,"edits":[{
+            "op":"edit_automation","address":"track:other:pan","action":"delete","point_id":"native"
+        }]})
+    );
+}
+
+#[test]
+fn track_shortcuts_stop_when_the_focused_instance_disappears_or_changes_target() {
+    for rebind in [false, true] {
+        let mut r = arrangement();
+        let doc = r.studio.doc.as_mut().unwrap();
+        doc.project.as_mut().unwrap().curves.instances.remove(1);
+        doc.revision += 1;
+        reveal(&mut r, "keys", "midi:keys:1:cc:11").unwrap();
+        r.settle();
+        let knot = plot(&r, 0, 0).pos(4., 0.5);
+        r.start(knot);
+        assert!(r.frame(vec![press(knot, false)]).is_none());
+        assert_eq!(r.studio.curves.focus, "independent");
+        let doc = r.studio.doc.as_mut().unwrap();
+        let p = doc.project.as_mut().unwrap();
+        if rebind {
+            p.curves.instances[1].target = "midi:other:1:cc:11".into();
+        } else {
+            p.curves.instances.pop();
+        }
+        p.curves.validate(p).unwrap();
+        doc.revision += 1;
+        r.settle();
+        assert!(r.command(Action::CurveAll).is_none());
+        assert!(r.studio.curves.selected.is_empty());
+        assert!(r.command(Action::CurveDelete).is_none());
+        r.studio.desktop.workspace.apply(Op::Show(Panel::Curves));
+        r.studio
+            .desktop
+            .workspace
+            .apply(Op::Maximize(Panel::Curves));
+        r.studio.focus = Some(Panel::Curves);
+        r.settle();
+        assert_eq!(r.studio.curves.focus, "main");
+    }
+}
+
+#[test]
+fn track_draft_does_not_follow_a_gap_shortened_by_a_new_instance() {
+    let mut r = arrangement();
+    reveal(&mut r, "other", "track:other:pan").unwrap();
+    r.settle();
+    let pos = plot(&r, 1, 0).pos(2., 0.25);
+    r.start(pos);
+    assert!(r.frame(vec![press(pos, false)]).is_none());
+    assert!(r.studio.curves.draft.is_some());
+    let doc = r.studio.doc.as_mut().unwrap();
+    let p = doc.project.as_mut().unwrap();
+    let mut bound = instance("late", "shared", "track:other:pan");
+    bound.start = 8.;
+    bound.length = 8.;
+    p.curves.instances.push(bound);
+    p.curves.validate(p).unwrap();
+    doc.revision += 1;
+    r.settle();
+    assert!(r.studio.curves.draft.is_none());
+    assert!(r.studio.curves.focus.is_empty());
+    assert!(r.command(Action::CurveAll).is_none());
+    assert!(r.studio.curves.selected.is_empty());
 }

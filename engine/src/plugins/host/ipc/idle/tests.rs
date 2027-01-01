@@ -377,6 +377,12 @@ fn idle_release_waits_through_slow_and_unknown_exits_and_retains_abnormal_recove
     assert_eq!(hosts.failed.len(), 2);
     assert!(hosts.failed.iter().all(|f| f.has_checkpoint()));
     assert!(matches!(&hosts.error, Some(HostError::Other(s)) if s.contains("stage=exit")));
+    hosts.error = None;
+    for group in &hosts.failed {
+        let instance = if group.generation == 7 { "one" } else { "two" };
+        let cause = group.error.as_deref().unwrap();
+        assert!(cause.starts_with(&format!("{instance} [stage=exit] Plugin shutdown failed:")));
+    }
     assert!(!hosts.release_idle(&project, &index, &store));
 }
 

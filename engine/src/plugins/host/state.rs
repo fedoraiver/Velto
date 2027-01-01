@@ -274,7 +274,7 @@ impl Hosts {
         match result {
             Ok(()) if commit => device.state = current.get(&device.instance).cloned(),
             Ok(()) => {}
-            Err(reason) => self.retire_states(&[generation], current, reason),
+            Err(reason) => self.retire_state(generation, current, reason),
         }
     }
 
@@ -344,7 +344,7 @@ impl Hosts {
             Err(error) => Err(error),
         };
         if let Err(e) = &capture {
-            self.retire_states(&[generation], current, e.clone());
+            self.retire_state(generation, current, e.clone());
         }
         capture
     }
@@ -390,7 +390,10 @@ impl Hosts {
             target.check_size()?;
             for (index, (old, new)) in g.chain.devices.iter().zip(&target.devices).enumerate() {
                 if old.state != new.state {
-                    g.worker.restore(index, old, new.state.as_ref())?;
+                    if let Err(reason) = g.worker.restore(index, old, new.state.as_ref()) {
+                        g.worker.fail_control(&reason);
+                        return Err(reason);
+                    }
                 }
             }
             g.chain = target;
@@ -398,25 +401,38 @@ impl Hosts {
         Ok(())
     }
 
-    pub(crate) fn retire_states(&mut self, touched: &[u64], original: &Index, error: String) {
-        // A rollback can involve several groups. Only the matching slot
-        // owns the diagnostic, even when all touched workers must retire.
-        if let Some(detail) = super::Diagnostic::for_state_change(
-            self.groups.iter().map(|g| (g.generation, &g.chain)),
-            touched,
-            &error,
-        ) {
-            detail.remember(&mut self.diagnostics);
-        } else {
-            self.error = Some(super::HostError::Other(error));
+    pub(crate) fn retire_state(&mut self, generation: u64, original: &Index, error: String) {
+        if let Some(g) = self.groups.iter_mut().find(|g| g.generation == generation) {
+            g.worker.fail_control(&error);
         }
+        self.retire_states(&[generation], original, error);
+    }
+
+    pub(crate) fn retire_states(&mut self, touched: &[u64], original: &Index, error: String) {
+        // A file error or a later preflight refusal can roll back a single
+        // healthy group. Only an identified worker owns a failure.
+        let failed = self
+            .groups
+            .iter()
+            .filter(|g| touched.contains(&g.generation))
+            .find_map(|g| g.worker.control_error.as_deref().map(|reason| (g, reason)));
+        let detail = if let Some((g, reason)) = failed {
+            super::Diagnostic::parse(&g.chain, g.generation, reason)
+        } else {
+            super::Diagnostic::for_state_change(
+                self.groups.iter().map(|g| (g.generation, &g.chain)),
+                touched,
+                &error,
+            )
+        };
         self.groups.retain_mut(|g| {
             if !touched.contains(&g.generation) {
                 return true;
             }
             g.worker.map.fail();
             g.chain.follow(original);
-            if let Some(fallback) = g.fallback() {
+            let owns_failure = detail.as_ref().is_some_and(|d| d.belongs_to(&g.chain));
+            if let Some(fallback) = g.fallback(owns_failure.then_some(error.as_str())) {
                 self.failed.push(fallback);
             }
             self.missed = self
@@ -424,6 +440,11 @@ impl Hosts {
                 .saturating_add(g.worker.map.misses.load(Ordering::Relaxed));
             false
         });
+        if let Some(detail) = detail {
+            detail.remember(&mut self.diagnostics);
+        } else {
+            self.error = Some(super::HostError::Other(error));
+        }
     }
 }
 

@@ -558,6 +558,7 @@ mod tests {
         events: Vec<Event>,
         size: egui::Vec2,
     ) -> (egui::FullOutput, Option<Value>) {
+        manager.parameters.sync(doc);
         let p = doc.project.as_ref().unwrap();
         let mut request = None;
         let mut output = ctx.run_ui(

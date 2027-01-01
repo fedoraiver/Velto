@@ -22,6 +22,7 @@ impl Segment<'_> {
         } else {
             editor.select_instance(&self.id);
         }
+        editor.track_binding = Some(self.lane().i.clone());
     }
 }
 
@@ -47,6 +48,21 @@ pub(in crate::curves) fn segments<'a>(
         result.push(gap);
     }
     result
+}
+
+/// A native edit changes track points without creating a curve instance.
+/// Rebuild the focused gap from the new snapshot only if its binding still fits.
+pub(in crate::curves) fn refresh_draft(
+    project: &Project,
+    binding: &CurveInstance,
+) -> Option<Curves> {
+    let (track, _) = Parameter::resolve(project, &binding.target)?;
+    segments(project, track, &binding.target, None)
+        .into_iter()
+        .find_map(|segment| match segment.curves {
+            Cow::Owned(next) if next.instances.first() == Some(binding) => Some(next),
+            _ => None,
+        })
 }
 
 pub(in crate::curves) fn at<'a>(

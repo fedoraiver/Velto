@@ -1,6 +1,7 @@
 // Link the production attachment code against an in-memory frame. No actual
 // windows, vendor modules, worker, message pump or processing are involved.
 #include "editor.h"
+#include "capture.h"
 #include "pluginterfaces/gui/iplugviewcontentscalesupport.h"
 #include <cstring>
 #undef NDEBUG
@@ -142,7 +143,34 @@ struct Vendor final : U::Implements<U::Directly<IEditController, IPlugView, IPlu
 };
 }
 
+static void captureNotifications() {
+    uint32_t queued = 2;
+    bool first = true, second = true;
+    int reads = 0;
+    auto capture = [&](uint32_t mode, bool& pending, int32_t result) {
+        return velto_vst3::captureState(mode, false, pending, queued, [&] {
+            ++reads;
+            if (mode == 1) assert(pending);
+            return result;
+        });
+    };
+    assert(capture(0, first, 0) == 1);
+    assert(capture(2, first, 0) == -1);
+    assert(reads == 0 && first && queued == 2);
+    assert(capture(1, first, 1) == 1);
+    assert(first && queued == 2);
+    // An unreadable state must leave the live editor available for manual
+    // retry, without replaying this gesture or consuming the other editor's.
+    assert(capture(1, first, -1) == -1);
+    assert(!first && second && queued == 1);
+    assert(capture(1, first, 0) == 1 && reads == 2);
+    assert(capture(0, first, 0) == 0 && queued == 1);
+    assert(capture(1, second, 0) == 0);
+    assert(!second && queued == 0 && reads == 4);
+}
+
 int main() {
+    captureNotifications();
     using Result = EditorResult;
     auto editor = owned(new Editor);
     assert(editor->open(nullptr) == Result::NoController);

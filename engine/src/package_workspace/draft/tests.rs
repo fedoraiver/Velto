@@ -340,7 +340,12 @@ fn failed_commit_rolls_back_only_its_own_writes() {
             text(&shared),
             if interfere { "external change" } else { SOURCE }
         );
-        assert!(!shared.root.join(NEW).exists());
+        if interfere {
+            // Even invalid edits do not establish that the media is unused.
+            assert_eq!(fs::read(shared.root.join(NEW)).unwrap(), MARKER);
+        } else {
+            assert!(!shared.root.join(NEW).exists());
+        }
         assert_eq!(fs::read(&shared.package).unwrap(), original);
     }
 }

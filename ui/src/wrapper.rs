@@ -148,8 +148,12 @@ impl View {
         Some(fit)
     }
 
+    fn native_active(&self) -> bool {
+        self.open && self.mode == Mode::Native && !self.dismissing()
+    }
+
     fn waiting_for_stream(&self) -> bool {
-        if !self.open || self.mode != Mode::Native || self.dismissing() {
+        if !self.native_active() {
             return false;
         }
         let Some(surface) = self
@@ -178,6 +182,15 @@ impl View {
             return true;
         }
         false
+    }
+
+    fn set_open(&mut self, open: bool) {
+        self.open = open;
+        // The next open can reuse the worker generation before the next frame.
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if !open {
+            self.texture.reset_input();
+        }
     }
 
     fn forget_placement(&mut self) {
@@ -376,7 +389,7 @@ impl View {
             return false;
         }
         if closed {
-            self.open = false;
+            self.set_open(false);
             self.forget_placement();
             self.mode = Mode::Parameters;
             if !self.dismissing() {
@@ -573,7 +586,7 @@ impl Wrapper {
             v.forget_placement();
             v.failure = None;
         }
-        v.open = native;
+        v.set_open(native);
         self.frames.open(instance, &v.title);
         self.next = None;
     }
@@ -675,7 +688,7 @@ impl Wrapper {
                 .is_some()
             {
                 v.mode = Mode::Parameters;
-                v.open = false;
+                v.set_open(false);
                 v.forget_placement();
                 v.request = None;
             }
@@ -846,6 +859,27 @@ impl Wrapper {
         }
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn finish_textures(
+        &mut self,
+        ctx: &Context,
+        areas: &mut std::collections::HashMap<String, EditorSurface>,
+    ) {
+        // A newly visible tab can sort before the tab yielding its quota.
+        // Retire all obsolete streams before reserving any replacement.
+        for (id, view) in &mut self.views {
+            view.texture.prepare(areas.get(id), view.native_active());
+        }
+        for (id, view) in &mut self.views {
+            if view.native_active() && !view.texture.finish_prepared(ctx, areas.get_mut(id)) {
+                view.fallback("Editor capture unavailable. Use the separate editor window.");
+                // Even the very first allocation can fail while the native
+                // frame is still waiting for its first placement.
+                view.retry = Some(Instant::now());
+            }
+        }
+    }
+
     fn flush(&mut self, ctx: &Context, revision: u64, remote: &Remote) {
         if ctx.will_discard() {
             return;
@@ -855,23 +889,9 @@ impl Wrapper {
             self.handoff = None;
             return;
         }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        self.finish_textures(ctx, &mut areas);
         for (id, view) in &mut self.views {
-            #[cfg(all(windows, target_arch = "x86_64"))]
-            {
-                if !view.open || view.mode == Mode::External {
-                    view.texture = Default::default();
-                }
-                if !view.texture.finish(
-                    ctx,
-                    areas.get_mut(id),
-                    view.open && view.mode == Mode::Native && !view.dismissing(),
-                ) {
-                    view.fallback("Editor capture unavailable. Use the separate editor window.");
-                    // Even the very first allocation can fail while the native
-                    // frame is still waiting for its first placement.
-                    view.retry = Some(Instant::now());
-                }
-            }
             view.dispatch(id, revision, areas.remove(id), |cmd| {
                 self.serial += 1;
                 remote.wrapper(self.serial, cmd)?;

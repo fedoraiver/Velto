@@ -239,15 +239,21 @@ struct Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         // Playback graphs retire on the control or export thread.
-        self.window.stopped.store(true, Ordering::Release);
+        self.stop();
         if let Some(handle) = self.handle.take() {
-            handle.thread().unpark();
             let _ = handle.join();
         }
     }
 }
 
 impl Worker {
+    fn stop(&self) {
+        self.window.stopped.store(true, Ordering::Release);
+        if let Some(handle) = &self.handle {
+            handle.thread().unpark();
+        }
+    }
+
     fn wait_for(&self, ready: impl Fn() -> bool) -> Result<(), String> {
         loop {
             if let Some(error) = self.window.failure.error() {
@@ -342,6 +348,12 @@ impl Stream {
         Ok((timelines, stream))
     }
 
+    pub(in super::super) fn retire(&self) {
+        if let Some(worker) = &self.0 {
+            worker.stop();
+        }
+    }
+
     pub(super) fn enabled(&self) -> bool {
         self.0.is_some()
     }
@@ -399,6 +411,7 @@ impl Stream {
         }
         if !worker.advance(at) || !w.contains(at, n) {
             w.failure.missed.store(true, Ordering::Release);
+            worker.stop();
             return false;
         }
         true
@@ -412,6 +425,7 @@ impl Stream {
         let w = &worker.window;
         if w.index(at) != w.index(last) && !worker.advance(last) {
             w.failure.missed.store(true, Ordering::Release);
+            worker.stop();
         }
     }
 }
@@ -446,6 +460,35 @@ mod tests {
         a.pages[0].index.store(a.first, Ordering::Release);
         assert!(old.ready(7, 128));
         assert_eq!(a.retired.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn streamed_media_delayed_input_wrap_accounts_for_the_available_prefix() {
+        let (stream, w) = fixture(7, 100000);
+        w.pages[0].index.store(w.first, Ordering::Release);
+        let mut playback = crate::audio::Playback {
+            frame: 99872,
+            input_frame: 100000,
+            looping: true,
+            loop_start: w.range.start,
+            loop_end: w.range.end,
+            media_stream: stream,
+            ..Default::default()
+        };
+        let n = playback.fragment_len(128);
+        assert_eq!(n, 7);
+        assert!(playback.media_stream.ready(playback.input_frame, n));
+        playback.frame += n as u64;
+        playback.input_frame += n as u64;
+        assert_eq!(playback.frame, 99879);
+        let next = playback.fragment_len(128 - n);
+        assert_eq!(next, 121);
+        assert!(!playback.media_stream.ready(playback.loop_start, next));
+        assert_eq!(
+            playback.media_stream.monitor().error().as_deref(),
+            Some(MISSED)
+        );
+        assert!(w.stopped.load(Ordering::Acquire));
     }
 
     #[test]

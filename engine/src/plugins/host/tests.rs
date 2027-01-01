@@ -1128,9 +1128,16 @@ mod recovery {
         assert_ne!(hosts.groups[0].generation, g);
         assert!(hosts.stop("two", Some(g)).is_err());
         let status = hosts.list(5);
-        assert_eq!(status["hosts"][0]["instances"][0]["editor_open"], false);
-        assert!(!status.to_string().contains("initial"));
-        assert!(!status.to_string().contains("\"keys\":"));
+        let instance = &status["hosts"][0]["instances"][0];
+        assert_eq!(instance["editor_open"], false);
+        assert!(instance.get("initial").is_none());
+        assert!(instance.get("keys").is_none());
+
+        // The track ID "keys" is public, even when editor keystrokes are private.
+        let load = &status["track_load"]["keys"];
+        let group = &hosts.groups[0];
+        assert_eq!(load["host_generations"], json!([group.generation]));
+        assert_eq!(load["host_mapping_bytes"], group.worker.map.mapping_bytes());
     }
 
     #[test]
@@ -1201,6 +1208,12 @@ mod recovery {
         assert!(hosts.groups.is_empty());
         assert!(hosts.failed[0].has_checkpoint());
         assert!(hosts.failed[0].chain.current(&p, &index));
+        // The worker can observe the failed mapping before the confirmation arrives.
+        let Some(HostError::Other(reason)) = hosts.error.take() else {
+            panic!("Missing capture failure");
+        };
+        assert!(!reason.is_empty());
+        assert_eq!(hosts.failed[0].error.as_deref(), Some(reason.as_str()));
         assert_eq!(index["two"].load(&store).unwrap(), edit.state);
     }
 

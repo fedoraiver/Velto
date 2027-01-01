@@ -62,6 +62,12 @@ struct Drag {
     frame: u64,
 }
 
+#[derive(Clone, Default)]
+struct Entry {
+    text: String,
+    focus: bool,
+}
+
 impl Controls<'_> {
     fn horizontal(&self, kind: ShapeKind) -> bool {
         match kind {
@@ -236,7 +242,11 @@ impl Controls<'_> {
         // Keyboard and assistive activation of the dial open the same exact editor.
         let open = entry.clicked() || (r.clicked() && !r.clicked_by(PointerButton::Primary));
         if open {
-            ui.data_mut(|d| d.insert_temp(id, reading.exact(reading.value)));
+            let draft = Entry {
+                text: reading.exact(reading.value),
+                focus: true,
+            };
+            ui.data_mut(|d| d.insert_temp(id, draft));
             Popup::toggle_id(ui.ctx(), id);
         }
         let mut applied = None;
@@ -248,27 +258,33 @@ impl Controls<'_> {
                 self.theme.apply_style(ui.style_mut());
                 ui.set_width(232.);
                 ui.label(details);
-                let mut text = ui
-                    .data_mut(|d| d.remove_temp::<String>(id))
+                let mut draft = ui
+                    .data_mut(|d| d.remove_temp::<Entry>(id))
                     .unwrap_or_default();
-                let field = ui.add(
-                    TextEdit::singleline(&mut text)
-                        .font(self.theme.font_id(TextRole::Value))
-                        .char_limit(64)
-                        .desired_width(f32::INFINITY),
-                );
-                if open {
-                    field.request_focus();
-                    let mut state = TextEdit::load_state(ui.ctx(), field.id).unwrap_or_default();
+                let field = id.with("value");
+                // A sizing pass cannot keep focus. Select once before the first
+                // visible TextEdit consumes input so even the first key replaces the value.
+                if draft.focus && !ui.is_sizing_pass() {
+                    draft.focus = false;
+                    ui.memory_mut(|m| m.request_focus(field));
+                    let mut state = TextEdit::load_state(ui.ctx(), field).unwrap_or_default();
                     state
                         .cursor
                         .set_char_range(Some(egui::text::CCursorRange::two(
                             egui::text::CCursor::default(),
-                            egui::text::CCursor::new(text.chars().count()),
+                            egui::text::CCursor::new(draft.text.chars().count()),
                         )));
-                    state.store(ui.ctx(), field.id);
+                    state.store(ui.ctx(), field);
                 }
-                let parsed = text
+                ui.add(
+                    TextEdit::singleline(&mut draft.text)
+                        .id(field)
+                        .font(self.theme.font_id(TextRole::Value))
+                        .char_limit(64)
+                        .desired_width(f32::INFINITY),
+                );
+                let parsed = draft
+                    .text
                     .trim()
                     .parse::<f64>()
                     .ok()
@@ -288,13 +304,13 @@ impl Controls<'_> {
                         ui.close();
                     }
                     if ui.button(tr(self.zh, "Default value")).clicked() {
-                        text = reading.default.to_string();
+                        draft.text = reading.default.to_string();
                     }
                     if ui.button(tr(self.zh, "Cancel")).clicked() {
                         ui.close();
                     }
                 });
-                ui.data_mut(|d| d.insert_temp(id, text));
+                ui.data_mut(|d| d.insert_temp(id, draft));
             });
         applied
     }

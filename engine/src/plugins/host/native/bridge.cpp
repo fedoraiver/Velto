@@ -1,5 +1,6 @@
 #include "editor.h"
 #include "bus_plan.h"
+#include "capture.h"
 #ifdef VELTO_ENABLE_ARA
 #include "ara_host.h"
 #endif
@@ -346,9 +347,12 @@ struct Device {
         if (!handler->onOwner() || !sink || mode > 2 || handler->fault || (handler->flags & fatalFlags))
             return -1;
         if (mode != 2 && handler->blocked()) return 1;
-        if (mode == 1 && !handler->pending) return 1;
-        if (mode == 0 && (handler->editing || handler->pending)) return 1;
-        if (handler->editing || (mode != 1 && handler->pending)) return -1;
+        return velto_vst3::captureState(mode, handler->editing, handler->pending, pendingGestures,
+            [&] { return readState(mode, context, sink, points, count, live); });
+    }
+
+    int32_t readState(uint32_t mode, void* context, StateSink sink,
+                      const Handler::Point* points, uint32_t count, const Device* live) {
         StateStream main, ui;
         const auto saved = component->getState(&main);
         const auto code = saved == kResultOk && controller ? controller->getState(&ui) : kNotImplemented;
@@ -401,8 +405,6 @@ struct Device {
         if (mode != 2 && handler->blocked()) return 1;
         if (sink(context, a, b) != 0) return -1;
         handler->tracking = true;
-        if (handler->pending) --pendingGestures;
-        handler->pending = false;
         return 0;
     }
 

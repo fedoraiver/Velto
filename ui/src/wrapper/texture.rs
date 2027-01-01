@@ -252,44 +252,53 @@ impl Client {
         });
     }
 
-    /// Only the final pass can enqueue input. A replacement instance or a
-    /// closed view drops the entire previous mailbox, including late frames.
-    pub(super) fn finish(
+    pub(super) fn prepare(&mut self, surface: Option<&EditorSurface>, active: bool) {
+        let Some(surface) = surface.filter(|_| active) else {
+            self.reset_input();
+            return;
+        };
+        if !surface.visible {
+            // A painted modal backdrop can keep the last image, never its input.
+            self.live = None;
+            self.pass = None;
+            if self.requested.take().is_none() {
+                self.image = None;
+            }
+        } else if self.live.as_ref().is_none_or(|live| {
+            self.requested != Some(live.channel.size()) || live.scale != surface.scale
+        }) {
+            // A zoom can change the content before new metrics arrive.
+            self.live = None;
+            self.pass = None;
+        }
+    }
+
+    #[cfg(test)]
+    fn finish(&mut self, ctx: &Context, surface: Option<&mut EditorSurface>, active: bool) -> bool {
+        self.prepare(surface.as_deref(), active);
+        !active || self.finish_prepared(ctx, surface)
+    }
+
+    /// Only the final pass can enqueue input. All views have released obsolete
+    /// mailboxes before any visible view tries to allocate a new one.
+    pub(super) fn finish_prepared(
         &mut self,
         ctx: &Context,
         surface: Option<&mut EditorSurface>,
-        active: bool,
     ) -> bool {
-        let requested = self.requested.take();
-        let mut pass = self.pass.take();
-        let Some(surface) = surface.filter(|_| active) else {
-            self.reset_input();
+        let Some(surface) = surface else {
             return true;
         };
         surface.stream = None;
         if !surface.visible {
-            // A painted modal backdrop may keep the image. A missing tab
-            // cannot carry an old picture or queued events into its next use.
-            self.live = None;
-            if requested.is_none() {
-                self.image = None;
-            }
             return true;
         }
-        let Some(size) = requested else {
+        let Some(size) = self.requested.take() else {
             return false;
         };
-        // Bind only the final placement. A zoom can change the content before
-        // new metrics arrive, including when the pixel dimensions stay equal.
-        if self
-            .live
-            .as_ref()
-            .is_none_or(|live| live.channel.size() != size || live.scale != surface.scale)
-        {
-            // Release the old section before reserving its replacement.
-            self.live = None;
+        let pass = self.pass.take();
+        if self.live.is_none() {
             self.live = Live::create(size, surface.scale);
-            pass = None;
         }
         let Some(live) = &mut self.live else {
             return false;

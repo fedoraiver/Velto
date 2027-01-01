@@ -338,7 +338,7 @@ impl View {
                 && row["pending"] == false
             {
                 self.generation = generation;
-                self.open = true;
+                self.set_open(true);
                 self.failure = None;
                 self.forget_placement();
             } else {
@@ -358,7 +358,7 @@ impl View {
         if generation != Some(self.generation) {
             // The worker was lost or replaced. Keep Save and the refusal
             // visible, but never mount a new generation on a status poll.
-            self.open = false;
+            self.set_open(false);
             self.request = None;
             self.forget_placement();
             self.request_error = Some(status.error.as_deref().unwrap_or(CHANGED).to_owned());

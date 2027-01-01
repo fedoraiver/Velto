@@ -100,6 +100,20 @@ impl Stream {
         self.rx.occupied_len()
     }
 
+    pub fn pending_through(&self, cutoff: Instant) -> usize {
+        // Arrivals on one callback are monotonic. Snapshot both halves of a
+        // wrapped ring together without removing newer packets.
+        let (first, second) = self.rx.as_slices();
+        let mut count = 0;
+        for packets in [first, second] {
+            if packets.last().is_some_and(|p| p.arrived > cutoff) {
+                return count + packets.partition_point(|p| p.arrived <= cutoff);
+            }
+            count += packets.len();
+        }
+        count
+    }
+
     pub fn arrival(&self) -> Option<Instant> {
         self.rx.first().map(|packet| packet.arrived)
     }

@@ -251,7 +251,7 @@ impl Session {
                 .capture_state(project, &self.plugins.index, instance, generation, mode)
             {
                 Ok(Some(c)) => c,
-                Ok(None) => return self.verify_source(),
+                Ok(None) => return self.verify_unchanged_plugin_state(instance),
                 Err(e) => {
                     if active && !self.hosts.contains(instance, generation) {
                         self.update_audio();
@@ -406,7 +406,7 @@ impl Session {
                     .ok();
                 if let Err((_, reason)) = self.editors.grants.ready(generation, current) {
                     self.hosts
-                        .retire_states(&[generation], &self.plugins.index, reason);
+                        .retire_state(generation, &self.plugins.index, reason);
                 }
             } else {
                 self.editors.grants.starting = None;
@@ -425,7 +425,7 @@ impl Session {
             match capture {
                 Err(reason) => {
                     self.hosts
-                        .retire_states(&[generation], &self.plugins.index, reason);
+                        .retire_state(generation, &self.plugins.index, reason);
                     self.update_audio();
                 }
                 Ok(c) => {

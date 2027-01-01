@@ -105,11 +105,7 @@ impl Take {
         })
     }
 
-    fn advance(&mut self, project: &Project, xruns: impl FnOnce() -> u64) -> Result<(), String> {
-        if self.status.ready {
-            return Ok(());
-        }
-        // Snapshot once so even a continuously refilled ring bounds one poll.
+    fn consume_snapshot(&mut self, xruns: &impl Fn() -> u64) -> Result<(u64, u64), String> {
         let available = self.writer.pending() as u64;
         // Driver overruns do not identify a frame boundary. Sample their
         // counter after the queue snapshot and reject that entire batch.
@@ -127,16 +123,29 @@ impl Take {
             self.next += count;
             self.elapsed += lead;
             self.progress = Instant::now();
-        } else if self.progress.elapsed() > self.timeout {
-            return Err("The input stream stopped delivering frames.".into());
         }
         self.status.frames = self.next.saturating_sub(self.first);
         self.status.count_in_remaining = self.count_in.remaining(self.elapsed);
         self.status.waiting = self.status.count_in_remaining > 0 || self.next < self.first;
         self.status.ready = self.next == self.limit;
+        Ok((lead, count))
+    }
+
+    fn advance(&mut self, project: &Project, xruns: impl Fn() -> u64) -> Result<(), String> {
+        if self.status.ready {
+            return Ok(());
+        }
+        let (lead, count) = self.consume_snapshot(&xruns)?;
         let dropped = self.writer.dropped();
         if dropped != 0 {
+            // The recording producer stops at the first gap. One final
+            // snapshot covers the prefix queued during the first write.
+            // Reject it too if the driver reported an unlocated overrun.
+            self.consume_snapshot(&xruns)?;
             return Err(format!("Input interrupted by {dropped} dropped frames."));
+        }
+        if lead + count == 0 && self.progress.elapsed() > self.timeout {
+            return Err("The input stream stopped delivering frames.".into());
         }
         self.writer
             .checkpoint(self.status.frames, self.status.ready)

@@ -801,6 +801,125 @@ mod worker_recovery {
     }
 
     #[test]
+    fn synchronous_editor_and_capture_failures_survive_polling_without_losing_a_peer() {
+        let (project, manager) = fixture();
+        let index = Index::new();
+        let dir = tempfile::tempdir().unwrap();
+        let mut hosts = Hosts::default();
+        for (generation, id) in [(7, "one"), (8, "two"), (9, "three")] {
+            let chain = hosts.resolve(&project, &index, &manager, id, true).unwrap();
+            hosts.groups.push(group(generation, chain, &dir));
+        }
+        let healthy = hosts.groups[2].worker.map.clone();
+        let editor = "Plugin control transfer failed: Unexpected plugin response token";
+        hosts.groups[0].worker.send(Call::Stale, DEADLINE).unwrap();
+        assert_eq!(hosts.editor("one", 7, "focus").unwrap_err(), editor);
+        let capture = "two: VST3 [stage=inspect reason=io_changed flags=0x0000000A] Bus change.";
+        queue_error(&mut hosts.groups[1].worker, 8, capture);
+        let result = hosts.capture_state(&project, &index, "two", 8, SaveMode::Manual);
+        assert_eq!(result.err().as_deref(), Some(capture));
+
+        hosts.poll(&project);
+        hosts.error = None;
+        let list = hosts.list(5);
+        assert_eq!(list["failed"].as_array().unwrap().len(), 2);
+        for (generation, cause) in [(7, editor), (8, capture)] {
+            let row = list["failed"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["generation"] == generation)
+                .unwrap();
+            assert_eq!(row["error"], cause);
+            assert_eq!(row["restartable"], true);
+        }
+        assert!(!list.to_string().contains("Stale payload"));
+        assert_eq!(list["diagnostics"][0]["instance"], "two");
+        assert_eq!(list["hosts"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            list["track_load"]["keys"]["host_generations"],
+            serde_json::json!([9])
+        );
+        assert_eq!(
+            list["track_load"]["keys"]["host_mapping_bytes"],
+            healthy.mapping_bytes()
+        );
+        assert!(healthy.healthy() && Arc::ptr_eq(&healthy, &hosts.groups[0].worker.map));
+    }
+
+    #[test]
+    fn state_rollback_keeps_the_failure_only_on_its_own_generation() {
+        let (project, manager) = fixture();
+        let index = Index::new();
+        let dir = tempfile::tempdir().unwrap();
+        let mut hosts = Hosts::default();
+        for (generation, id) in [(7, "one"), (8, "two")] {
+            let chain = hosts.resolve(&project, &index, &manager, id, true).unwrap();
+            hosts.groups.push(group(generation, chain, &dir));
+        }
+        let reason = "two: VST3 [stage=restore reason=exception flags=0x00000000] Restore failed.";
+        hosts.retire_states(&[7, 8], &index, reason.into());
+        let status = hosts.list(5);
+        assert_eq!(status["failed"][0]["generation"], 7);
+        assert!(status["failed"][0]["error"].is_null());
+        assert_eq!(status["failed"][1]["generation"], 8);
+        assert_eq!(status["failed"][1]["error"], reason);
+        assert_eq!(status["diagnostics"][0]["generation"], 8);
+        assert!(hosts.failed.iter().all(|group| group.has_checkpoint()));
+    }
+
+    #[test]
+    fn rollback_uses_the_workers_own_control_failure_and_never_blames_a_bystander() {
+        let (project, manager) = fixture();
+        let index = Index::new();
+        let dir = tempfile::tempdir().unwrap();
+        let mut hosts = Hosts::default();
+        for (generation, id) in [(7, "one"), (8, "two"), (9, "three")] {
+            let chain = hosts.resolve(&project, &index, &manager, id, true).unwrap();
+            hosts.groups.push(group(generation, chain, &dir));
+        }
+        let reason = format!("Plugin timeout or broken pipe {}", "…".repeat(2100));
+        let failing = &mut hosts.groups[1].worker;
+        queue_error(failing, 8, &reason);
+        assert_eq!(failing.wait().unwrap_err(), reason);
+        hosts.retire_states(&[7, 8], &index, reason.clone());
+        hosts.retire_states(&[9], &index, "Project publication failed".into());
+        assert_eq!(hosts.failed.len(), 3);
+        assert!(hosts.failed[0].error.is_none());
+        assert_eq!(
+            hosts.failed[1].error,
+            Some(reason.chars().take(2048).collect())
+        );
+        assert!(hosts.failed[2].error.is_none());
+    }
+
+    #[test]
+    fn first_processor_fault_survives_a_second_fault_and_map_shutdown() {
+        let (project, manager) = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let mut hosts = Hosts::default();
+        let chain = hosts
+            .resolve(&project, &Index::new(), &manager, "one", false)
+            .unwrap();
+        let mut g = group(7, chain, &dir);
+        g.worker.map.processor_failed(1);
+        g.worker.map.processor_failed(0);
+        g.worker.map.fail();
+        queue_error(&mut g.worker, 7, "one: Another slot reported an error.");
+        hosts.groups.push(g);
+        assert!(hosts.poll(&project));
+        let status = hosts.list(5);
+        assert_eq!(status["diagnostics"][0]["instance"], "two");
+        assert_eq!(status["diagnostics"][0]["reason"], "processing_failed");
+        assert!(
+            status["failed"][0]["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("two: VST3 ")
+        );
+    }
+
+    #[test]
     fn stale_restart_error_cannot_replace_the_original_fault_or_checkpoint() {
         let (project, manager) = fixture();
         let index = Index::new();

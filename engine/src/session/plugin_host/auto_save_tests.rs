@@ -230,6 +230,32 @@ fn disabling_or_losing_the_view_cancels_pending_checks_and_keeps_manual_save() {
 }
 
 #[test]
+fn capture_commit_unchanged_close_rechecks_controller_before_dismissing() {
+    let (_dir, mut s) = fixture();
+    let source = s.doc.source.clone();
+    let revision = s.doc.revision;
+    enable(&mut s, "fx");
+    let key = s.plugins.index["fx"].controller.as_ref().unwrap();
+    let path = Store::beside(&s.path)
+        .directory(false)
+        .unwrap()
+        .join(format!("{}.blob", key.digest()));
+    let bytes = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    let reply = editor(&mut s, "gui", "fx", 7, "close");
+    assert_eq!(reply["code"], "io", "{reply}");
+    assert!(!path.exists());
+    assert_eq!(s.editor_status()["fx"]["editor_open"], true);
+    assert!(s.editor_status()["fx"]["auto_save_error"].is_string());
+    assert!(s.hosts.auto_save_enabled("fx", 7));
+    fs::write(path, bytes).unwrap();
+    assert_eq!(editor(&mut s, "gui", "fx", 7, "close")["ok"], true);
+    assert_eq!(s.editor_status()["fx"]["editor_open"], false);
+    assert!(!s.hosts.auto_save_enabled("fx", 7));
+    assert_unpublished(&s, &source, revision);
+}
+
+#[test]
 fn capture_commit_failed_close_retains_consent_and_retries_the_same_controller_edit() {
     let (_dir, mut s) = fixture();
     let original = s.doc.source.clone();

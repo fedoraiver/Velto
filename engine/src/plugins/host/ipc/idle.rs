@@ -94,7 +94,7 @@ impl Group {
         let reason = reply.1.as_mut().ok().and_then(|r| r.release_error.take());
         let accepted = self
             .worker
-            .accept(reply)
+            .accept_control(reply)
             .map_err(|_| self.idle_error(0, stage, "The plugin reply could not be verified."))?;
         if !accepted {
             return Err(
@@ -208,14 +208,12 @@ impl Hosts {
                 return true;
             };
             if !status.success() {
-                self.error = Some(HostError::Other(group.idle_error(
-                    0,
-                    "exit",
-                    &format!("Plugin shutdown failed: {status}"),
-                )));
-                if let Some(fallback) = group.fallback() {
+                let reason =
+                    group.idle_error(0, "exit", &format!("Plugin shutdown failed: {status}"));
+                if let Some(fallback) = group.fallback(Some(&reason)) {
                     self.failed.push(fallback);
                 }
+                self.error = Some(HostError::Other(reason));
             }
             false
         });
