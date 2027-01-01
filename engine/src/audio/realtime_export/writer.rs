@@ -2,7 +2,7 @@
 //! callback frames. It never advances playback to catch up with the device.
 use super::*;
 use crate::{
-    audio::{channels, export_format::FileSpec},
+    audio::{channels, export_format::FileSpec, loudness::Pcm},
     model::{ExportJob, Status},
     plugins::host::{
         Hosts,
@@ -255,16 +255,21 @@ pub(crate) fn write(
     spec.header(&mut out, job.sample_rate)
         .map_err(|e| e.to_string())?;
     let (mut hosts, pass, mut capture) = prepare(source, job, progress, media, frozen, binding)?;
+    // Allocate scratch space before the device starts. Only the writer
+    // consumes the captured blocks, even when normalization needs a second pass.
+    let mut pcm = Pcm::new(
+        job.loudness,
+        job.sample_rate,
+        job.bit_depth,
+        job.frames,
+        progress,
+        |block| spec.write_block(&mut out, block),
+    )
+    .map_err(|e| e.to_string())?;
     control(Some(pass))?;
-    let mut written = 0;
-    capture.drain(&mut hosts, job.frames, |block| {
-        spec.write_block(&mut out, block)?;
-        written += block.len() as u64;
-        if written < job.frames {
-            progress.written.store(written, Ordering::Relaxed);
-        }
-        Ok(())
-    })?;
+    capture.drain(&mut hosts, job.frames, |block| pcm.write_block(block))?;
+    pcm.finish().map_err(|e| e.to_string())?;
+    // Keep the final count for the session after its no-clobber publication.
     out.flush().map_err(|e| e.to_string())?;
     drop(out);
     temp.as_file().sync_all().map_err(|e| e.to_string())?;

@@ -19,10 +19,16 @@ fn readable_query(entity: &str, filter: Option<&Value>) -> bool {
             f.get("track").is_some_and(Value::is_string)
                 || f["address"]
                     .as_str()
-                    .is_some_and(|a| a.starts_with("macro:"))
+                    .is_some_and(|a| a.starts_with("macro:") || mixer_parameter(a))
         }),
         _ => false,
     }
+}
+
+fn mixer_parameter(address: &str) -> bool {
+    address.starts_with("vca:")
+        || address.starts_with("modulator:")
+        || address.starts_with("modulation:")
 }
 
 fn project_parameter(project: &Project, address: &str) -> bool {
@@ -30,6 +36,7 @@ fn project_parameter(project: &Project, address: &str) -> bool {
         || Parameter::resolve(project, address).is_some()
         || ClipParameter::resolve(project, address).is_some()
         || SendRoute::resolve(project, address).is_some()
+        || mixer_parameter(address)
 }
 
 impl Participant {
@@ -188,6 +195,9 @@ impl Grant {
     }
 
     pub(super) fn parameter(&self, project: &Project, address: &str) -> Outcome<()> {
+        if mixer_parameter(address) {
+            return require(self.global() && self.has("edit"));
+        }
         if let Some((track, parameter)) = Parameter::resolve(project, address) {
             return require(
                 self.covers(&track.id) && (parameter != Parameter::Solo || self.global()),
@@ -346,7 +356,7 @@ impl Grant {
                 }
                 Ok(())
             }
-            EditMixSnapshot(_) => {
+            EditMixSnapshot(_) | EditModulation { .. } | EditVca(_) => {
                 require(self.global() && self.has("edit") && self.has("structure"))
             }
             SetTempo { .. } | EditTimeMap { .. } | PersistProjectId { .. } | EditRouting(_) => {

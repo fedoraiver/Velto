@@ -563,6 +563,8 @@ impl Session {
                             | "edit_mix_snapshot"
                             | "edit_track_version"
                             | "edit_parameter_macro"
+                            | "edit_modulation"
+                            | "edit_vca"
                             | "set_track"
                             | "set_parameter"
                             | "resolve_proposal"

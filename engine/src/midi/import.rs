@@ -72,6 +72,8 @@ fn map(
         instrument_parts: Vec::new(),
         mix_snapshots: Vec::new(),
         parameter_macros: Vec::new(),
+        modulation: Default::default(),
+        vcas: Vec::new(),
         curves: Default::default(),
         media: Default::default(),
         sections: vec![],

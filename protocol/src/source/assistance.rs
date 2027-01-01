@@ -11,6 +11,8 @@ const PROJECT: &[&str] = &[
     "bars count",
     "section bar \"name\"",
     "track id \"name\"",
+    "modulation json",
+    "vca id \"name\" gain_db active|paused live|muted",
     "mix_snapshot id count \"name\"",
     "mix_track snapshot_id track_id mix_uid gain_db pan mute solo",
     "parameter_macro id value \"name\"",
@@ -50,6 +52,11 @@ const TRACK: &[&str] = &[
     "media_clip id bar:beat media_id offset_seconds duration_seconds [options] [version id]",
     "end",
 ];
+const VCA: &[&str] = &[
+    "member track_id",
+    "point gain id beat value linear|hold",
+    "end",
+];
 const PATTERN: &[&str] = &[
     "note bar:beat pitch duration [velocity] [id key]",
     "step pitch \"cells\" [velocity] [id key]",
@@ -67,6 +74,7 @@ pub(super) fn signature(command: &str) -> Option<&'static str> {
         .iter()
         .chain(TRACK)
         .chain(PATTERN)
+        .chain(VCA)
         .copied()
         .find(|s| name(s) == command)
 }
@@ -84,7 +92,7 @@ fn reference(command: &str, field: usize) -> Option<&'static str> {
     match (command, field) {
         ("macro_target", 1) => Some("parameter_macro"),
         ("mix_track", 1) => Some("mix_snapshot"),
-        ("mix_track", 2) => Some("track"),
+        ("member", 1) | ("mix_track", 2) => Some("track"),
         ("mix_track", 3) => Some("mix_uid"),
         ("clip" | "frozen_clip", 3) => Some("pattern"),
         ("media_clip", 3) => Some("media"),
@@ -164,6 +172,7 @@ fn commands(before: &str) -> &'static [&'static str] {
         match super::word(line.trim_start()) {
             "pattern" => return PATTERN,
             "track" => return TRACK,
+            "vca" => return VCA,
             "end" => break,
             _ => {}
         }

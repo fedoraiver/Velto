@@ -123,6 +123,21 @@ fn summary(job: &ExportJob) -> ExportStatus {
     }
 }
 
+impl ExportBatch {
+    fn output_frames(&self, input: u64, rate: u32) -> Outcome<u64> {
+        if self.tail_frames > 30 * rate {
+            return Err(invalid("Export tails cannot exceed 30 seconds."));
+        }
+        let frames = input
+            .checked_add(u64::from(self.tail_frames))
+            .ok_or_else(|| invalid("Export frame count overflow."))?;
+        if let Some(settings) = self.loudness {
+            settings.validate_for_frames(frames).map_err(invalid)?;
+        }
+        Ok(frames)
+    }
+}
+
 impl Session {
     pub(super) fn export_wav(&mut self, path: String) -> Outcome<Value> {
         let target = destination(
@@ -141,6 +156,7 @@ impl Session {
             realtime_input: None,
             request_plugin_hosts: false,
             tail_frames: 0,
+            loudness: None,
             outputs: vec![ExportOutput {
                 path,
                 source: None,
@@ -198,15 +214,15 @@ impl Session {
         let (first_frame, frames) = wav::frame_range(p, start, end, rate).map_err(invalid)?;
         // The tail drains the graph after the input schedule has ended.
         let input = first_frame..first_frame + frames;
-        if batch.tail_frames > 30 * rate {
-            return Err(invalid("Export tails cannot exceed 30 seconds."));
-        }
-        let frames = frames
-            .checked_add(u64::from(batch.tail_frames))
-            .ok_or_else(|| invalid("Export frame count overflow."))?;
+        let frames = batch.output_frames(frames, rate)?;
         let spec = FileSpec::new(batch.format, batch.bit_depth, frames).map_err(invalid)?;
         let mut isolated;
         let p = if let Some(selection) = &consolidation {
+            if batch.loudness.is_some() {
+                return Err(invalid(
+                    "Loudness processing is limited to mix and stem exports.",
+                ));
+            }
             if spec.file_bytes() > crate::media::access::MAX_BYTES {
                 return Err(invalid(
                     "Consolidated WAV exceeds the 256 MiB media preparation limit.",
@@ -380,6 +396,7 @@ impl Session {
                 bit_depth: batch.bit_depth,
                 first_frame,
                 tail_frames: batch.tail_frames,
+                loudness: batch.loudness,
                 frames,
                 written: 0,
                 path,

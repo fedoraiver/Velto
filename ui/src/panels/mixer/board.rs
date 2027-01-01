@@ -28,6 +28,34 @@ pub(super) fn ids(project: &Project) -> impl Iterator<Item = &str> {
 }
 
 impl Board {
+    pub(super) fn sync_modulation(&mut self, project: &Project, metrics: Metrics) -> Option<Pos2> {
+        let x = ids(project).map(|id| self.0[id].at.x).fold(0., f32::min) - 1.;
+        let mut added = None;
+        let mut occupied: Vec<_> = project
+            .modulation
+            .nodes
+            .iter()
+            .filter_map(|node| self.0.get(&format!("modulator:{}", node.id)).map(|n| n.at))
+            .collect();
+        for node in &project.modulation.nodes {
+            let key = format!("modulator:{}", node.id);
+            self.0.entry(key).or_insert_with(|| {
+                let mut at = pos2(x, 0.);
+                let step = 148. / metrics.pitch.y;
+                while occupied
+                    .iter()
+                    .any(|p| (p.x - x).abs() < 0.9 && (p.y - at.y).abs() < step * 0.95)
+                {
+                    at.y += step;
+                }
+                occupied.push(at);
+                added.get_or_insert((at.to_vec2() * metrics.pitch).to_pos2());
+                Node { at, folded: false }
+            });
+        }
+        added
+    }
+
     pub fn sync(&mut self, project: &Project) {
         // Keep deleted positions for undo, but never include them in fit or hit tests.
         let mut x = 0_f32;

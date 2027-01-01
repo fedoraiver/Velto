@@ -937,7 +937,7 @@ impl Studio {
             Some(format!(
                 "{}  {:.0}%",
                 tr(zh, "Export audio"),
-                100. * status.written as f64 / status.frames.max(1) as f64
+                crate::exports::progress_percent(status.written, status.frames)
             ))
         } else {
             None

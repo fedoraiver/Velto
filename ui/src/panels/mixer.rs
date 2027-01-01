@@ -7,6 +7,7 @@ mod mix_snapshots;
 mod network;
 #[cfg(test)]
 mod tests;
+mod vca;
 mod viewport;
 
 pub(crate) use board::Layouts;
@@ -16,7 +17,7 @@ pub(crate) use network::{close_network, network_focused};
 use super::{color, mixer_effects, routing, switches};
 use crate::{
     music_controls::{Controls, Number, ShapeKind, meter},
-    patchbay::{Surface, View, nodes, routes::MASTER},
+    patchbay::{Surface, View, modulation, nodes, routes::MASTER},
     plugins::Manager,
     theme::{State, Theme},
     tr,
@@ -59,7 +60,11 @@ pub(crate) fn mixer(
         .unwrap_or_default();
     canvas.sync(project, &status.track);
     let mut tool = None;
-    let command = mixer.toolbar(ui, &mut canvas, &mut tool, automation_links);
+    let mut command = mixer.toolbar(ui, &mut canvas, &mut tool, automation_links);
+    if canvas.modulation.open {
+        let patch = canvas.modulation.tools(ui, doc, status, mixer.controls.zh);
+        command = command.or(patch);
+    }
     let (_, view) = ui.allocate_space(ui.available_size().max(Vec2::ZERO));
     let mut child = crate::layout::child(ui, view, id, Layout::top_down(Align::Min));
     let edit = mixer.draw(&mut child, board, &mut canvas, tool, id);
@@ -166,7 +171,16 @@ impl Mixer<'_> {
         let project = self.project;
         ui.horizontal(|ui| {
             let mut command = network::editor(ui, doc, self.status, zh, self.controls.theme)
-                .or(mix_snapshots::editor(ui, doc, zh));
+                .or(mix_snapshots::editor(ui, doc, zh))
+                .or(vca::editor(ui, self));
+            let short = ui.available_width() < 280.;
+            if ui.add(Button::selectable(canvas.modulation.open, tr(zh, if short { "Mod" } else { "Modulation" })).small())
+                .on_hover_text(tr(zh, "Connect modulators to mixer parameters")).clicked() {
+                canvas.modulation.toggle();
+                if canvas.modulation.open {
+                    canvas.modulation.focus = project.modulation.nodes.first().map(|n| n.id.clone());
+                }
+            }
             let writable = ui.is_enabled() && doc.error.is_none();
             let tools = |ui: &mut Ui| {
                 let add = ui.push_id((&doc.file, &project.id, doc.revision), |ui| {
@@ -248,15 +262,36 @@ impl Mixer<'_> {
             return None;
         }
         let managed = managed(ui.ctx(), self.doc);
+        let mut metrics = self.metrics(ui);
+        let modulation = canvas.modulation.open;
+        if modulation {
+            metrics.size.y += 48.;
+            metrics.pitch.y += 48.;
+            metrics.folded += 48.;
+            let added = board.sync_modulation(self.project, metrics);
+            let focus = canvas.modulation.focus.take().and_then(|id| {
+                board
+                    .0
+                    .get(&format!("modulator:{id}"))
+                    .map(|node| metrics.bounds(*node).min)
+            });
+            if let Some(at) = focus.or(added) {
+                let size = view.size() / canvas.camera.zoom;
+                let top = (at.y + 132. - size.y).max(-16.).min(at.y - 16.);
+                canvas.camera.origin = pos2(at.x - 24., top);
+            }
+        }
         let scene = Scene {
+            modulation,
             project: self.project,
             internal: &managed.internal,
             view,
-            metrics: self.metrics(ui),
+            metrics,
             snapshot: ui.id().with((
                 ui.ctx().viewport_id(),
                 self.doc.revision,
                 self.doc.error.is_some(),
+                modulation,
             )),
             animate: theme.transitions_enabled(ui),
         };
@@ -275,6 +310,21 @@ impl Mixer<'_> {
         let background = ui.interact(view, scene.snapshot.with("space"), Sense::click_and_drag());
         if !canvas.pan {
             canvas.background(ui, &background, &scene);
+        }
+        if modulation {
+            let mut editor = std::mem::take(&mut canvas.modulation);
+            let command = editor.draw(
+                ui,
+                self.doc,
+                self.status,
+                zh,
+                &target,
+                rects,
+                transform,
+                |ui, response, key| canvas.title(ui, response, &scene, key),
+            );
+            canvas.modulation = editor;
+            return command.or(self.cards(ui, board, canvas, &scene, &target, rects));
         }
         nodes::draw(ui, wiring, &target, animation.as_ref(), transform, |ui| {
             self.cards(ui, board, canvas, &scene, &target, rects)
@@ -431,9 +481,17 @@ impl Mixer<'_> {
                 toggle = Some(id);
             }
 
+            let extra = if scene.modulation
+                && let Some(track) = track
+            {
+                modulation::track_inputs(ui, self.project, self.status, track, shown, scale, zh);
+                48.
+            } else {
+                0.
+            };
             let content = rect
                 .shrink2(vec2(14., 7.) * scale)
-                .with_min_y(rect.top() + 32. * scale);
+                .with_min_y(rect.top() + (32. + extra) * scale);
             if !content.is_positive() {
                 continue;
             }

@@ -83,6 +83,7 @@ impl<'a> Rows<'a> {
             }
             if !next.nodes.iter().any(|n| n.id == node.id) {
                 remove_strip(text, track, &node.name)?;
+                crate::edit::vca::remove_member(text, project, &track.id);
             }
         }
 

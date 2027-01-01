@@ -446,7 +446,15 @@ pub(super) fn serve(
     let _ = request.reply.try_send(reply);
 }
 
-fn export_metadata(mut data: Value, realtime: bool, input: Option<&str>) -> Value {
+fn export_metadata(
+    mut data: Value,
+    realtime: bool,
+    input: Option<&str>,
+    loudness: Option<crate::model::loudness::ExportLoudness>,
+) -> Value {
+    if let Some(settings) = loudness {
+        data["loudness"] = json!(settings);
+    }
     if realtime {
         data["realtime"] = json!(true);
         data["realtime_input"] = json!(input);
@@ -466,6 +474,8 @@ impl Session {
             EditTrackVersion(_) => "edit_track_version",
             EditMixSnapshot(_) => "edit_mix_snapshot",
             EditParameterMacro { .. } => "edit_parameter_macro",
+            EditModulation { .. } => "edit_modulation",
+            EditVca(_) => "edit_vca",
             EditNetwork { .. } => "edit_network",
             EditRouting(_) => "edit_routing",
             SetInstrumentParts { .. } => "set_instrument_parts",
@@ -581,6 +591,7 @@ impl Session {
                 json!({"format":batch.format, "bit_depth":batch.bit_depth}),
                 batch.realtime,
                 batch.realtime_input.as_deref(),
+                batch.loudness,
             )),
             RetryExport { job, .. } => Some(
                 self.state
@@ -594,6 +605,7 @@ impl Session {
                                 json!({"format":j.format, "bit_depth":j.bit_depth}),
                                 j.realtime,
                                 j.realtime_input.as_deref(),
+                                j.loudness,
                             )
                         },
                     ),
@@ -803,7 +815,7 @@ impl Runtime {
             export_metadata(json!({
                 "revision":job.revision, "format":job.format, "bit_depth":job.bit_depth, "id":job.id,
                 "attempt":job.attempt, "state":job.state
-            }), job.realtime, job.realtime_input.as_deref()),
+            }), job.realtime, job.realtime_input.as_deref(), job.loudness),
         );
     }
 }

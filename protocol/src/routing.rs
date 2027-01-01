@@ -1,5 +1,7 @@
 //! Resolve stable project IDs once, before allocating the engine's delay lines.
+mod modulation;
 use crate::{Project, Track};
+use modulation::{Controls, Pass};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -189,11 +191,14 @@ pub struct InsertTiming {
 pub struct StripTiming {
     pub source_delay: usize,
     pub inserts: Vec<InsertTiming>,
+    /// Additional wait between the pre-fader tap and a later detector.
+    pub fader_delay: usize,
     pub output_latency: usize,
 }
 
 #[derive(Debug)]
 pub struct Routing {
+    controls: Controls,
     pub outputs: Vec<Option<usize>>,
     pub edges: Vec<Vec<Edge>>,
     pub order: Vec<usize>,
@@ -361,6 +366,7 @@ impl Project {
             ));
         }
         let mut route = Routing {
+            controls: Controls::compile(self).map_err(|error| (1, error))?,
             outputs: edges.iter().map(|row| row[0].target).collect(),
             order,
             edges,
@@ -383,26 +389,70 @@ impl Project {
     }
 }
 
+fn passes<'a>(
+    order: &'a [usize],
+    split: &'a [(usize, Pass)],
+) -> impl DoubleEndedIterator<Item = (usize, Pass)> + 'a {
+    order
+        .iter()
+        .take(if split.is_empty() { order.len() } else { 0 })
+        .map(|&i| (i, Pass::Whole))
+        .chain(split.iter().copied())
+}
+
 impl Routing {
+    /// Shared by dependency inspection and the audio scheduler.
+    pub fn modulation_plan(&self) -> Option<&crate::modulation::Plan> {
+        self.controls.plan.as_ref()
+    }
+
+    pub fn modulation_delay(&self, link: usize) -> usize {
+        self.controls.link_delay[link]
+    }
+
+    pub fn detector_delay(&self, node: usize) -> usize {
+        self.controls.detector_delay[node]
+    }
+
+    pub fn modulator_latency(&self, node: usize) -> usize {
+        self.controls.latency[node]
+    }
+
     /// Align local input and all bus feeds, then the main and key at each insert.
     /// Retain the same timing across mute/solo changes.
     fn align(&mut self, tracks: &[Track]) -> Result<(), Diagnostic> {
         let mut frames = 0;
-        for &i in &self.order {
-            let strip = &mut self.timing[i];
-            let mut latency = strip.source_delay;
-            frames += latency;
-            for (slot, timing) in tracks[i].inserts.iter().zip(&mut strip.inserts) {
-                timing.arrival = timing.arrival.max(latency);
-                timing.main_delay = timing.arrival - latency;
-                frames += timing.main_delay + slot.latency_frames;
-                latency = timing.arrival + slot.latency_frames;
-                if latency > MAX_PATH_FRAMES {
-                    return Err((tracks[i].line, "Routing path exceeds 65536 frames.".into()));
+        for index in 0..self.controls.passes.len().max(self.order.len()) {
+            let (i, pass) = if self.controls.passes.is_empty() {
+                (self.order[index], Pass::Whole)
+            } else {
+                self.controls.passes[index]
+            };
+            if pass == Pass::Node || pass == Pass::Post {
+                frames += self.controls.align(i, pass, &mut self.timing);
+                if pass == Pass::Node {
+                    continue;
                 }
+            } else {
+                let strip = &mut self.timing[i];
+                let mut latency = strip.source_delay;
+                frames += latency;
+                for (slot, timing) in tracks[i].inserts.iter().zip(&mut strip.inserts) {
+                    timing.arrival = timing.arrival.max(latency);
+                    timing.main_delay = timing.arrival - latency;
+                    frames += timing.main_delay + slot.latency_frames;
+                    latency = timing.arrival + slot.latency_frames;
+                    if latency > MAX_PATH_FRAMES {
+                        return Err((tracks[i].line, "Routing path exceeds 65536 frames.".into()));
+                    }
+                }
+                strip.output_latency = latency;
             }
-            strip.output_latency = latency;
+            let latency = self.timing[i].output_latency;
             for edge in &self.edges[i] {
+                if !pass.carries(&tracks[i], edge) {
+                    continue;
+                }
                 if let Some((slot, bus)) = edge.output_bus {
                     self.timing[i].inserts[slot].output_buses.push(bus as u32);
                 }
@@ -435,11 +485,20 @@ impl Routing {
                     (Some(j), None) => self.timing[j].source_delay,
                     (Some(j), Some(k)) => self.timing[j].inserts[k].arrival,
                 };
-                let departure = edge
-                    .output_bus
-                    .map_or(self.timing[i].output_latency, |(k, _)| {
+                let departure = edge.output_bus.map_or_else(
+                    || {
+                        let strip = &self.timing[i];
+                        strip.output_latency
+                            - if edge.post(&tracks[i]) {
+                                0
+                            } else {
+                                strip.fader_delay
+                            }
+                    },
+                    |(k, _)| {
                         self.timing[i].inserts[k].arrival + tracks[i].inserts[k].latency_frames
-                    });
+                    },
+                );
                 edge.delay_frames = arrival - departure;
                 frames += edge.delay_frames;
             }
@@ -489,8 +548,32 @@ impl Routing {
         self.required.clone_from(&self.channels);
         self.required_inserts.fill(0);
         let mut keys = vec![false; tracks.len()];
-        for &i in self.order.iter().rev() {
+        let mut nodes = vec![false; self.controls.inputs.len()];
+        let mut post = vec![false; self.controls.faders.len()];
+        for (i, pass) in passes(&self.order, &self.controls.passes).rev() {
+            if pass == Pass::Node {
+                if nodes[i] {
+                    for &(from, _) in &self.controls.inputs[i] {
+                        nodes[from] = true;
+                    }
+                    if let Some((track, after)) = self.controls.detectors[i]
+                        && !tracks[track].mute
+                    {
+                        post[track] |= after;
+                        self.required[track] = true;
+                        self.required_inserts[track] = tracks[track].inserts.len();
+                        if !self.channels[track] {
+                            keys[track] = true;
+                            self.sources[track] = true;
+                        }
+                    }
+                }
+                continue;
+            }
             for e in &mut self.edges[i] {
+                if !pass.carries(&tracks[i], e) {
+                    continue;
+                }
                 if e.part_return {
                     // Recompute after stem isolation and key admission. Even a
                     // muted owner may have to run its first insert for a part.
@@ -521,6 +604,14 @@ impl Routing {
                 if e.enabled {
                     let end = e.output_bus.map_or(tracks[i].inserts.len(), |(k, _)| k + 1);
                     self.required_inserts[i] = self.required_inserts[i].max(end);
+                    if pass == Pass::Post {
+                        post[i] = true;
+                    }
+                }
+            }
+            if pass == Pass::Post && post[i] {
+                for &(from, _) in &self.controls.faders[i] {
+                    nodes[from] = true;
                 }
             }
         }

@@ -9,11 +9,13 @@ pub mod history;
 pub mod key_map;
 pub mod keyboard;
 pub mod live;
+pub mod loudness;
 pub mod manager;
 pub mod media;
 pub mod midi_learn;
 pub mod midi_ports;
 pub mod mix_snapshots;
+pub mod modulation;
 pub mod mouse;
 pub mod network;
 pub mod note_clipboard;
@@ -30,6 +32,7 @@ pub mod time_map;
 pub mod time_snap;
 pub mod track_groups;
 pub mod track_versions;
+pub mod vca;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -246,6 +249,9 @@ pub struct Status {
     pub peaks: [f32; 2],
     /// Stereo peaks in project track order, before applying the master gain.
     pub track_peaks: Vec<[f32; 2]>,
+    /// Node outputs followed by effective targets in connection order.
+    #[serde(default)]
+    pub modulation: Vec<f32>,
     pub export: Option<ExportStatus>,
     #[serde(default)]
     pub exports: Vec<ExportJob>,
@@ -365,6 +371,8 @@ pub struct ExportJob {
     pub bit_depth: u8,
     pub first_frame: u64,
     pub tail_frames: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loudness: Option<loudness::ExportLoudness>,
     pub frames: u64,
     pub written: u64,
     pub path: String,
@@ -404,6 +412,10 @@ pub struct Project {
     pub instrument_parts: Vec<plugins::InstrumentPart>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mix_snapshots: Vec<mix_snapshots::Snapshot>,
+    #[serde(default)]
+    pub modulation: modulation::Modulation,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vcas: Vec<vca::Vca>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parameter_macros: Vec<parameter_macros::ParameterMacro>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

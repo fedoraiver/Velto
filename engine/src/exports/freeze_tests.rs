@@ -1148,6 +1148,7 @@ fn terminal_fixture(s: &mut Session, epoch: u64) -> (ExportJob, wav::FreezeOutpu
         bit_depth: 32,
         first_frame: 0,
         tail_frames: 0,
+        loudness: None,
         frames: 384000,
         written: 0,
         path: path.clone(),

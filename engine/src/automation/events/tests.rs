@@ -235,6 +235,7 @@ fn queued_job(revision: u64) -> ExportJob {
         bit_depth: 16,
         first_frame: 0,
         tail_frames: 0,
+        loudness: None,
         frames: 1,
         written: 0,
         path: "private path".into(),
@@ -247,7 +248,7 @@ fn queued_job(revision: u64) -> ExportJob {
 fn realtime_export_job_and_event_metadata_preserve_track_only() {
     let mut job = queued_job(3);
     let data = json!({"id":job.id});
-    assert_eq!(export_metadata(data.clone(), false, None), data);
+    assert_eq!(export_metadata(data.clone(), false, None, None), data);
     job.realtime = true;
     job.realtime_input = Some("line".into());
     let roundtrip: ExportJob = serde_json::from_value(json!(&job)).unwrap();
@@ -256,9 +257,33 @@ fn realtime_export_job_and_event_metadata_preserve_track_only() {
         export_metadata(
             data,
             roundtrip.realtime,
-            roundtrip.realtime_input.as_deref()
+            roundtrip.realtime_input.as_deref(),
+            roundtrip.loudness,
         ),
         json!({"id":1, "realtime":true, "realtime_input":"line"})
+    );
+}
+
+#[test]
+fn export_metadata_keeps_loudness_and_realtime_input_without_private_paths() {
+    let settings = json!({"target_lufs":-18.0,"true_peak_dbtp":-1.5});
+    let mut job = queued_job(3);
+    job.loudness = Some(serde_json::from_value(settings.clone()).unwrap());
+    assert_eq!(
+        export_metadata(json!({}), false, None, job.loudness),
+        json!({"loudness":settings})
+    );
+    job.realtime = true;
+    job.realtime_input = Some("line".into());
+    let restored: ExportJob = serde_json::from_value(json!(&job)).unwrap();
+    assert_eq!(
+        export_metadata(
+            json!({"attempt":restored.attempt}),
+            restored.realtime,
+            restored.realtime_input.as_deref(),
+            restored.loudness,
+        ),
+        json!({"attempt":1, "realtime":true, "realtime_input":"line", "loudness":settings})
     );
 }
 

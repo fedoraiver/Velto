@@ -182,6 +182,7 @@ impl Session {
         self.state.playing = false;
         self.state.peaks = [0.; 2];
         self.state.track_peaks.clear();
+        self.state.modulation.clear();
     }
 
     pub(super) fn disarm(&mut self) {

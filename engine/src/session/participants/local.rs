@@ -287,6 +287,53 @@ fn realtime_export_checks_each_managed_capability_and_scope() {
 }
 
 #[test]
+fn loudness_options_preserve_export_file_and_host_permissions() {
+    let doc = Document {
+        file: String::new(),
+        revision: 1,
+        project: None,
+        source: String::new(),
+        error: None,
+    };
+    let grant = |keys: &[&str]| {
+        let capabilities: Vec<_> = keys.iter().map(|key| key.to_string()).collect();
+        Grant::new(&doc, "owner", &[], Some(&capabilities)).unwrap()
+    };
+    let request = |prompt| {
+        serde_json::from_value(json!({
+            "op":"queue_exports","revision":1,"outputs":[{"path":"mix.wav"}],
+            "loudness":{"target_lufs":-23},"request_plugin_hosts":prompt
+        }))
+        .unwrap()
+    };
+    for command in [
+        request(false),
+        Command::CancelExport { job: 1 },
+        Command::RetryExport {
+            job: 1,
+            path: None,
+            priority: None,
+        },
+    ] {
+        assert_eq!(
+            grant(&[]).check_local(&doc, &command).unwrap_err().0,
+            "denied"
+        );
+        grant(&["files"]).check_local(&doc, &command).unwrap();
+    }
+    assert_eq!(
+        grant(&["files"])
+            .check_local(&doc, &request(true))
+            .unwrap_err()
+            .0,
+        "denied"
+    );
+    grant(&["files", "plugins"])
+        .check_local(&doc, &request(true))
+        .unwrap();
+}
+
+#[test]
 fn clear_mute_solo_requires_global_edit_access() {
     let project = crate::format::parse(
         "velto 1\ntitle \"Mix\"\ntempo 120\nmeter 4/4\nbars 1\ntrack a \"A\"\nend\nfinish",

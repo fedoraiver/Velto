@@ -1,6 +1,7 @@
 //! Compile dependency levels before publication. Each strip writes only its
 //! own result. Destinations then pull edges in the original stable order.
 use super::controls::{Compiler, Expression, Fader, Midi, NoteExpression, Receiver, StripClock};
+use super::modulation::Runtime;
 use super::{Click, MAX_VOICES, Note, Project, Status, ara, live, media};
 use crate::model::{Routing, Track, routing::Tap};
 use crate::plugins::host::{
@@ -120,6 +121,9 @@ pub(super) struct Channel {
     measured_ns: [u64; 2],
     active: bool,
     fader: Option<Arc<Fader>>,
+    modulated: bool,
+    vca: super::vca::Gain,
+    fader_delay: Delay,
     latency: usize,
     source_delay: Delay,
     inserts: Vec<Insert>,
@@ -190,7 +194,7 @@ fn bus_slot(buses: &[u32], address: usize) -> usize {
         .expect("routing collects every connected bus before graph compilation")
 }
 
-fn coefficients([db, pan]: Stereo) -> Stereo {
+pub(super) fn coefficients([db, pan]: Stereo) -> Stereo {
     let linear = 10f32.powf(db / 20.);
     // Unity at center preserves stereo signals routed through a bus.
     if pan == 0. {
@@ -209,10 +213,9 @@ impl Channel {
         route: &Routing,
         slots: &[usize],
         note_target: Option<NoteTarget>,
-        mut fader: Fader,
+        fader: Fader,
         midi: Midi,
     ) -> Self {
-        fader.prepare(coefficients);
         let timing = &route.timing[track];
         let inserts = t
             .inserts
@@ -266,6 +269,9 @@ impl Channel {
             active: false,
             // A processor retained only for other parts has no main strip to meter.
             fader: (route.channels[track] || route.sources[track]).then(|| Arc::new(fader)),
+            modulated: false,
+            vca: Default::default(),
+            fader_delay: Delay::new(timing.fader_delay),
             latency: timing.output_latency,
             source_delay: Delay::new(timing.source_delay),
             inserts,
@@ -360,10 +366,40 @@ impl Channel {
             // Its reserved pipeline latency applies once, after the join.
             slot.latency.apply(main);
         }
+        // The owner applies a modulated fader after its upstream detectors.
+        if !self.modulated {
+            self.apply_fader(frames, clock, |_, gains| gains);
+        }
+    }
+
+    pub(super) fn detector(&self, post: bool, frame: usize) -> f32 {
+        if !self.active || self.fader.is_none() {
+            return 0.;
+        }
+        let [l, r] = if post {
+            self.post[frame]
+        } else {
+            self.buffer[frame]
+        };
+        l.abs().max(r.abs())
+    }
+
+    pub(super) fn apply_fader(
+        &mut self,
+        frames: usize,
+        clock: Option<StripClock>,
+        mut transform: impl FnMut(usize, Stereo) -> Stereo,
+    ) {
         let peak = &mut self.peak;
+        let main = &self.buffer[..frames];
         if let Some(fader) = &self.fader {
             for (offset, (frame, input)) in self.post.iter_mut().zip(main.iter()).enumerate() {
-                let gain = fader.at(clock.and_then(|c| c.at(offset, self.latency)));
+                let at = clock.and_then(|c| c.at(offset, self.latency));
+                let gain = self.vca.apply(transform(offset, fader.at(at)), at);
+                if !self.active {
+                    continue;
+                }
+                let input = self.fader_delay.push(*input);
                 for i in 0..2 {
                     // Long chains of boosted buses must remain finite, even
                     // before an opposing channel or hard pan reaches the master.
@@ -433,6 +469,7 @@ impl Master {
 
 #[derive(Default)]
 struct Nodes {
+    modulation: Runtime,
     clock: Option<StripClock>,
     host_clock: Option<Arc<Clock>>,
     ara: Option<(usize, ara::Renderer)>,
@@ -572,13 +609,17 @@ finish"#,
 /// workers. Convert slot indices back to project track indices for clients.
 pub(crate) fn channel_levels(routing: &Routing) -> Vec<Vec<usize>> {
     let (order, slots) = channel_slots(routing);
-    let mut levels = dependencies::Dependencies::from_targets(order.iter().map(|&track| {
-        routing.edges[track]
-            .iter()
-            .filter(|edge| edge.enabled)
-            .map(|edge| edge.target.map(|target| slots[target]))
-    }))
-    .levels;
+    let mut levels = if let Some(plan) = routing.modulation_plan() {
+        super::modulation::levels(plan, routing, &slots)
+    } else {
+        dependencies::Dependencies::from_targets(order.iter().map(|&track| {
+            routing.edges[track]
+                .iter()
+                .filter(|edge| edge.enabled)
+                .map(|edge| edge.target.map(|target| slots[target]))
+        }))
+        .levels
+    };
     for slot in levels.iter_mut().flatten() {
         *slot = order[*slot];
     }
@@ -618,6 +659,8 @@ impl Graph {
         offline: bool,
     ) -> Result<Self, String> {
         let (order, slots) = channel_slots(&routing);
+        let modulation = Runtime::compile(p, &routing, &slots, rate, frame)?;
+        let vcas = super::vca::Plan::compile(p, rate)?;
         let mut compiler = Compiler::new(p, rate)?;
         let owners = parts::owners(p, &routing, &slots, |i| {
             hosted
@@ -662,6 +705,10 @@ impl Graph {
                     }
                 }
             }
+            let modulated = modulation.controls(index);
+            if !modulated {
+                controls.fader.prepare(coefficients);
+            }
             let mut channel = Channel::new(
                 index,
                 t,
@@ -671,6 +718,8 @@ impl Graph {
                 controls.fader,
                 controls.midi,
             );
+            channel.modulated = modulated;
+            channel.vca = vcas.for_track(index);
             if let Some(timeline) = media.get(index) {
                 Arc::get_mut(&mut channel.instrument).unwrap().media = timeline.clone();
             }
@@ -703,9 +752,10 @@ impl Graph {
                 0
             }),
         };
-        let schedule = Schedule::compile(&channels, offline);
+        let schedule = Schedule::compile(&channels, offline, &modulation);
         Ok(Self {
             nodes: Nodes {
+                modulation,
                 clock: (state.playing && frame < loop_end)
                     .then(|| StripClock::new(frame, loop_end, state.looping.then_some(loop_start))),
                 host_clock: None,
@@ -799,6 +849,14 @@ impl Graph {
 
     pub(super) fn peaks(&self) -> &[Stereo] {
         &self.nodes.peaks
+    }
+
+    pub(super) fn modulation(&self) -> &[f32] {
+        &self.nodes.modulation.readings
+    }
+
+    pub(super) fn passive_connections(&self) -> &[usize] {
+        &self.nodes.modulation.passive
     }
 
     pub(super) fn clear_peaks(&mut self) {

@@ -146,6 +146,7 @@ impl Session {
                 // The replacement covers the entire project, including all in-range
                 // releases. A tail beyond that boundary cannot be placed on the track.
                 tail_frames: 0,
+                loudness: None,
             },
             Some(selection),
         )
