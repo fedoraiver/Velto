@@ -49,7 +49,9 @@ struct Input {
 
 impl Drop for Input {
     fn drop(&mut self) {
-        self.close.take().unwrap()();
+        if let Some(close) = self.close.take() {
+            close();
+        }
     }
 }
 
@@ -512,6 +514,7 @@ impl Session {
         // A second device with the same name may have appeared since the
         // desktop chose its candidate. Explicit connections still use the ID.
         if automatic {
+            self.ports.check_automatic_input(port)?;
             if port.direction != Direction::Input
                 || self
                     .ports
@@ -670,7 +673,8 @@ impl Session {
     pub(super) fn merge_midi_inputs(&mut self, cutoff: Instant, stop: Option<(&str, u64)>) {
         // A stale take cannot consume packets from a replacement stream.
         if let Some((id, stream)) = stop
-            && self.ports.inputs.get(id).is_none_or(|i| i.number != stream)
+            && (self.ports.console_port(id)
+                || self.ports.inputs.get(id).is_none_or(|i| i.number != stream))
         {
             return;
         }
@@ -681,6 +685,10 @@ impl Session {
             .ports
             .inputs
             .iter()
+            // Stop may merge performance streams, but must not reenter
+            // SetTrack and invalidate the take. Leave control packets queued
+            // for the next ordinary poll, even on a different physical port.
+            .filter(|(id, _)| stop.is_none() || !self.ports.console_port(id))
             .filter_map(|(id, input)| {
                 if !input.active() {
                     return Some(Reverse((None, id.clone(), 0)));
@@ -717,13 +725,17 @@ impl Session {
                 break;
             }
         }
-        self.send_console_feedback();
+        if stop.is_none() {
+            self.send_console_feedback();
+        }
     }
 
     fn drain_midi_input(&mut self, id: &str, pending: usize) {
         let console = self.ports.console_port(id);
         for _ in 0..pending {
-            let input = self.ports.inputs.get_mut(id).unwrap();
+            let Some(input) = self.ports.inputs.get_mut(id) else {
+                return;
+            };
             if !input.active() {
                 break;
             }

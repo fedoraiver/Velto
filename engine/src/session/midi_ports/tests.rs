@@ -1017,3 +1017,46 @@ fn pedal_up_follows_original_track_and_dropped_callback_releases_the_input() {
     assert!(s.ports.inputs.is_empty());
     assert_eq!(s.live_input().len(), 0);
 }
+
+#[test]
+fn console_does_not_reenter_recording_stop_on_the_same_or_a_different_input() {
+    for port in [IN, OTHER] {
+        let (_dir, mut s, fake) = fixture();
+        allow(&mut s);
+        connect(&mut s, port, &[]);
+        let request = arm(&s, port);
+        let take = ok(&mut s, 1, request);
+        if port == IN {
+            ok(&mut s, 2, json!({"op":"disconnect_midi_port","port":IN}));
+        }
+        ok(
+            &mut s,
+            2,
+            json!({"op":"midi_console","action":"connect","input":IN,
+            "output":OUT,"protocol":"mackie_control"}),
+        );
+        fake.emit(IN, &[0x90, 0x10, 127]);
+        if port == OTHER {
+            let mut driver = fake.0.borrow_mut();
+            let stream = driver.sinks.get_mut(OTHER).unwrap();
+            stream.receive(10_000, &[0x90, 60, 100]);
+            stream.receive(510_000, &[0x80, 60, 0]);
+        }
+        let revision = s.doc.revision;
+        let reply = send(&mut s, 1, save_take(&take));
+        if port == IN {
+            assert_eq!(reply["code"], "invalid");
+            assert_eq!(s.doc.revision, revision);
+        } else {
+            assert_eq!(reply["result"]["recorded"], 1, "{reply}");
+            assert_eq!(s.doc.revision, revision + 1);
+        }
+        assert_eq!(s.ports.inputs[IN].stream.pending(), 1);
+        assert!(!s.recordings.is_recording());
+        let before = s.doc.revision;
+        s.poll_midi_ports();
+        assert_eq!(s.doc.revision, before + 1);
+        assert_eq!(s.ports.inputs[IN].stream.pending(), 0);
+        assert!(s.audio.is_none());
+    }
+}

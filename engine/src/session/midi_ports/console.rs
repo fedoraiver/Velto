@@ -26,6 +26,7 @@ struct Link {
 // reopen either endpoint while the user is troubleshooting the controller.
 pub(super) struct Console {
     input: String,
+    input_name: String,
     output: String,
     protocol: String,
     desktop: Option<u64>,
@@ -56,6 +57,19 @@ impl Ports {
             .is_some_and(|c| c.input == id || c.output == id)
     }
 
+    pub(super) fn check_automatic_input(&self, port: &MidiPort) -> Outcome<()> {
+        // Drivers can assign a new ID after a cable loss. Automatic routes
+        // are keyed by name, so reserve that name until explicit release.
+        if self
+            .console
+            .as_ref()
+            .is_some_and(|c| c.input_name == port.name)
+        {
+            return Err(("busy", "Release the MIDI console pair first.".into()));
+        }
+        Ok(())
+    }
+
     pub(super) fn connection_count(&self) -> usize {
         self.inputs.len()
             + self.outputs.len()
@@ -75,6 +89,7 @@ impl Ports {
         self.approved(&console.output, desktop).ok()?;
         let mut status = MidiConsole {
             input: console.input.clone(),
+            input_name: console.input_name.clone(),
             output: console.output.clone(),
             protocol: console.protocol.clone(),
             connected: console.link.is_some(),
@@ -144,7 +159,7 @@ impl Session {
             None
         };
         let epoch = self
-            .draft_epoch()
+            .midi_edit_epoch()
             .ok_or_else(|| ("denied", "MIDI console permission changed.".into()))?;
         if self.doc.error.is_some() || self.read_error.is_some() {
             return Err(invalid(
@@ -157,6 +172,15 @@ impl Session {
         if !pair_available(&self.ports.available, input, output) {
             return Err(driver_error("MIDI console port unavailable.".into()));
         }
+
+        let input_name = self
+            .ports
+            .available
+            .iter()
+            .find(|p| p.id == input && p.direction == Direction::Input)
+            .ok_or_else(|| driver_error("MIDI console port unavailable.".into()))?
+            .name
+            .clone();
 
         // Open only on this explicit request. A failed second open drops the
         // first handle without publishing a partially connected pair.
@@ -181,6 +205,7 @@ impl Session {
         );
         self.ports.console = Some(Console {
             input: input.into(),
+            input_name,
             output: output.into(),
             protocol: protocol.into(),
             desktop: owner,
@@ -237,15 +262,12 @@ impl Session {
         };
         let approved = if let Some(owner) = console.desktop {
             self.desktop_connection == Some(owner)
-                && (self.managed.is_none()
-                    || (self.has_capability(owner, "devices")
-                        && self.has_capability(owner, "edit")))
         } else {
             self.managed.is_none()
                 && self.ports.allowed.contains(&console.input)
                 && self.ports.allowed.contains(&console.output)
         };
-        if !approved || self.draft_epoch() != Some(link.epoch) {
+        if !approved || self.midi_edit_epoch() != Some(link.epoch) {
             self.lose_console("MIDI console permission changed.".into());
         } else if self.doc.error.is_some()
             || self.read_error.is_some()
@@ -297,7 +319,11 @@ impl Session {
         let Some(link) = &mut console.link else {
             return Ok(());
         };
-        let input = &self.ports.inputs[&console.input];
+        let input = self
+            .ports
+            .inputs
+            .get(&console.input)
+            .ok_or("MIDI console input lost.")?;
         if !input.active() {
             return Err("MIDI console input lost.".into());
         }

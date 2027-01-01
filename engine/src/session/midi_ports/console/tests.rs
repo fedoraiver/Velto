@@ -385,14 +385,162 @@ fn console_and_performance_inputs_share_arrival_order_and_overload_budget() {
         sink.receive_at(at + Duration::from_micros(65), 0, &[0xe0, 0, 0]);
         sink.receive_at(at + Duration::from_micros(66), 0, &[0x90, 0x68, 0]);
     }
-    s.poll_midi_ports();
+    s.merge_midi_inputs(at + Duration::from_micros(66), None);
     assert_eq!(s.ports.history.cursor, 63);
     assert_eq!(s.ports.status(true).console.unwrap().touched, [1]);
     assert!(s.undo.is_empty());
     assert_eq!(s.midi_port_poll_interval(), Duration::ZERO);
-    s.poll_midi_ports();
+    s.merge_midi_inputs(at + Duration::from_micros(66), None);
     assert_eq!(s.project().unwrap().tracks[0].gain_db, -90.);
     assert_eq!(s.ports.history.cursor, 63);
     assert_eq!(s.undo.len(), 1);
     assert!(s.audio.is_none());
+}
+
+#[test]
+fn console_touch_returning_to_the_motor_position_is_a_no_op() {
+    let (_dir, session, _) = fixture();
+    let adapter = protocol::adapter("mackie_control").unwrap();
+    let mut surface = Surface::default();
+    let project = session.project().unwrap();
+    let mut sent = Vec::new();
+    surface
+        .feedback(adapter, project, |bytes| {
+            sent.push(*bytes);
+            Ok(())
+        })
+        .unwrap();
+    let mut snapshot = MidiConsole::default();
+    let at = Instant::now();
+    let feed = |surface: &mut Surface, packet: [u8; 3]| {
+        assert!(surface.receive(adapter, at, &packet, project, 1).is_none());
+    };
+    feed(&mut surface, [0x90, 0x68, 127]);
+    feed(&mut surface, [0xe0, 0, 0]);
+    surface.snapshot(&mut snapshot);
+    assert_eq!(snapshot.preview["t0"], -90_000);
+    feed(&mut surface, sent[0]);
+    let mut returned = MidiConsole::default();
+    surface.snapshot(&mut returned);
+    assert!(returned.preview.is_empty());
+    feed(&mut surface, [0x80, 0x68, 0]);
+}
+
+// Inject directly into in-memory queues. No device discovery or system lease.
+fn queue_input(session: &mut Session, id: &str, number: u64) -> events::Sink {
+    let (sink, stream) = events::queue();
+    session.ports.inputs.insert(
+        id.into(),
+        Input {
+            stream,
+            number,
+            shared_number: None,
+            targets: vec![],
+            selection: None,
+            queued_selections: Default::default(),
+            close: Some(Box::new(|| {})),
+        },
+    );
+    sink
+}
+
+#[test]
+fn console_stop_merge_defers_an_earlier_switch_and_rejects_a_reused_id() {
+    let (_dir, mut s, fake) = fixture();
+    let mut controller = queue_input(&mut s, IN, 0);
+    let mut performance = queue_input(&mut s, KEYS, 12);
+    s.ports.allowed.extend([IN.to_owned(), OUT.to_owned()]);
+    s.ports.console = Some(Console {
+        input: IN.into(),
+        input_name: "Surface".into(),
+        output: OUT.into(),
+        protocol: "mackie_control".into(),
+        desktop: None,
+        link: Some(Link {
+            device: Box::new(Output(fake.clone())),
+            adapter: protocol::adapter("mackie_control").unwrap(),
+            surface: Surface::default(),
+            project: s.project().unwrap().id.clone(),
+            epoch: 0,
+        }),
+        error: None,
+    });
+    let revision = s.doc.revision;
+    let at = Instant::now();
+    controller.receive_at(at, 100, &[0x90, 0x10, 127]);
+    performance.receive_at(at, 1, &[0xb0, 11, 100]);
+    s.merge_midi_inputs(at, Some((IN, 11)));
+    s.merge_midi_inputs(at, Some((KEYS, 11)));
+    assert_eq!(s.ports.inputs[KEYS].stream.pending(), 1);
+    s.merge_midi_inputs(at, Some((KEYS, 12)));
+    assert_eq!(s.ports.inputs[IN].stream.pending(), 1);
+    assert_eq!(s.ports.history.cursor, 1);
+    assert_eq!(s.ports.history.events[0].stream, 12);
+    assert_eq!(s.ports.history.events[0].bytes, [0xb0, 11, 100]);
+    assert_eq!(s.doc.revision, revision);
+    assert!(s.undo.is_empty() && fake.take().is_empty());
+    s.merge_midi_inputs(at, None);
+    assert_eq!(s.ports.history.cursor, 1);
+    assert_eq!(s.doc.revision, revision + 1);
+    assert!(s.project().unwrap().tracks[0].mute);
+    assert_eq!(s.undo.len(), 1);
+    controller.receive_at(at, 101, &[0x90, 0x11, 127]);
+    s.ports.allowed.remove(OUT);
+    s.check_console_access();
+    assert!(!s.ports.inputs.contains_key(IN));
+    assert!(s.ports.console_status(false).is_none());
+    assert_eq!(s.undo.len(), 1);
+}
+
+#[test]
+fn console_pair_cannot_borrow_desktop_access_through_actions_or_transactions() {
+    let (_dir, mut s, fake) = fixture();
+    let mut args = pair("connect");
+    args.as_object_mut().unwrap().remove("op");
+    let revision = s.doc.revision;
+    for body in [
+        pair("connect"),
+        json!({"op":"execute_action","origin":"gui","id":"velto.midi_console","arguments":args}),
+        json!({"op":"transaction","revision":revision,"edits":[pair("connect")]}),
+        json!({"op":"execute_action","id":"velto.transaction",
+            "arguments":{"edits":[pair("connect")]}}),
+    ] {
+        assert_eq!(send(&mut s, body)["ok"], false);
+    }
+    assert_eq!(s.doc.revision, revision);
+    assert_eq!(fake.0.borrow().opened, 0);
+    assert!(s.ports.console.is_none());
+}
+
+#[test]
+fn console_loss_blocks_automatic_input_with_the_same_name_and_a_new_id() {
+    let mut ports = Ports::default();
+    let replacement = MidiPort {
+        id: KEYS.into(),
+        name: "MIDI Keyboard".into(),
+        direction: Direction::Input,
+        connected: false,
+        targets: vec![],
+    };
+    ports.console = Some(Console {
+        input: IN.into(),
+        input_name: replacement.name.clone(),
+        output: OUT.into(),
+        protocol: "mackie_control".into(),
+        desktop: None,
+        link: None,
+        error: Some("MIDI console input lost.".into()),
+    });
+    assert_eq!(
+        ports.check_automatic_input(&replacement).unwrap_err().0,
+        "busy"
+    );
+    ports.require_performance_port(&replacement.id).unwrap();
+    assert!(ports.require_performance_port(IN).is_err());
+    assert_eq!(
+        ports.console_status(true).unwrap().input_name,
+        replacement.name
+    );
+    ports.remove_console();
+    ports.check_automatic_input(&replacement).unwrap();
 }

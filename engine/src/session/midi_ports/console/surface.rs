@@ -107,9 +107,10 @@ impl Surface {
         revision: u64,
     ) -> Option<Command> {
         let control = adapter.decode(bytes)?;
-        // Use callback arrival, never the device clock or drain time. Lamp-off
-        // packets cannot edit, and should always release the button latch.
-        if matches!(control, Control::Fader(..) | Control::Switch(_, _, true))
+        // Unheld motors are ignored below. During touch the motor is paused,
+        // and the user can legitimately return to its last transmitted value.
+        // Filter only lamp-on echoes. Lamp-off always releases the latch.
+        if matches!(control, Control::Switch(_, _, true))
             && self.echoes.iter().rev().any(|(at, packet)| {
                 bytes == packet
                     && arrived
@@ -216,10 +217,12 @@ impl Surface {
                 let at = Instant::now();
                 send(&packet)?;
                 strip.sent[slot] = Some(value);
-                if self.echoes.len() == ECHO_LIMIT {
-                    self.echoes.pop_front();
+                if matches!(value, Feedback::Lamp(_, _, true)) {
+                    if self.echoes.len() == ECHO_LIMIT {
+                        self.echoes.pop_front();
+                    }
+                    self.echoes.push_back((at, packet));
                 }
-                self.echoes.push_back((at, packet));
             }
         }
         Ok(())
