@@ -145,7 +145,7 @@ fn track_versions_batch_ignores_shared_focus_and_keeps_the_selected_copy() {
         json!({"op":"transaction","edits":[activate,duplicate]}),
     );
     assert_eq!(first["status"]["clip"], Value::Null);
-    send(&mut s, 1, activate);
+    send(&mut s, 1, activate.clone());
     send(&mut s, 1, json!({"op":"select","track":"a","clip":"one"}));
     send(&mut s, 2, json!({"op":"select","track":"b","clip":"two"}));
     let batch = send(

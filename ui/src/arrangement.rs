@@ -505,7 +505,10 @@ impl Canvas {
             result = Some(command);
         }
         if let Some(command) = headers::show(ui, &mut t, &order, displayed, theme, zh) {
-            self.clear_note_selection();
+            // The request may fail. Save or restore notes only on a confirmed version change.
+            if command["op"] != "edit_track_version" {
+                self.clear_note_selection();
+            }
             result = Some(command);
         }
         if let Some(pos) = t.hover {
@@ -604,7 +607,9 @@ impl Canvas {
             } else {
                 let empty_header =
                     pos.x < t.body.left() && pos.y >= t.body.top() && matches!(target, Hit::None);
-                if self.marquee.is_none() && !empty_header {
+                let version_menu = matches!(target, Hit::Header(track) | Hit::Toggle(track)
+                        if status.track.as_ref() == Some(&track.id));
+                if self.marquee.is_none() && !empty_header && !version_menu {
                     self.clear_note_selection();
                 }
                 click_action(&t, target, pos, self.gestures.right_erase)
@@ -695,6 +700,9 @@ impl Canvas {
                             }
                             if project.tracks.len() > 1 && menu_item(ui,zh,"Delete track", "") {
                                 result = Some(json!({"op":"edit_track","revision":doc.revision,"action":"delete","track":track.id}));
+                            }
+                            if self.marquee.is_none() && result.as_ref().is_some_and(|cmd| cmd["op"] != "edit_track_version") {
+                                self.clear_note_selection();
                             }
                         }
                         Hit::None => {

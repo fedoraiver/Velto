@@ -46,6 +46,18 @@ fn track_versions_restore_notes_by_occurrence_after_reorder_and_forget_another_d
     status.clip = None;
     canvas.sync_version_notes(&doc, &status);
     doc.revision += 1;
+    let track = &mut doc.project.as_mut().unwrap().tracks[0];
+    switch(track, false);
+    // A new occurrence at the same index cannot inherit the missing note's selection.
+    track.clips[0].notes[0].id = "replacement".into();
+    status.clip = Some("a".into());
+    canvas.sync_version_notes(&doc, &status);
+    assert_eq!(canvas.selection.indices(&doc, &status), &[1]);
+    doc.revision += 1;
+    switch(&mut doc.project.as_mut().unwrap().tracks[0], true);
+    status.clip = None;
+    canvas.sync_version_notes(&doc, &status);
+    doc.revision += 1;
     doc.file = "other.velto".into();
     switch(&mut doc.project.as_mut().unwrap().tracks[0], false);
     status.clip = Some("a".into());
