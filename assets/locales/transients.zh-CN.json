@@ -4,6 +4,7 @@
   "Accepted positions": "已接受的位置",
   "Source frame interval": "源帧区间",
   "Source frame": "源帧",
+  "Markers and seeks use the static clip direction. Reverse automation is ignored.": "标记和跳转按片段的静态方向定位，未计入反向自动化。",
   "Onset threshold": "起音阈值",
   "Detecting onsets": "正在检测起音",
   "Slice candidates": "候选切片位置",

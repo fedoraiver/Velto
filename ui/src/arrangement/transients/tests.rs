@@ -11,7 +11,7 @@ fn fixture() -> (Document, Clip, Transients) {
     (doc, clip, state)
 }
 
-fn next(state: &mut Transients, offset: u64) -> (Instant, TransientPage) {
+fn next(state: &mut Transients, offset: u64) -> (u64, TransientPage) {
     let mut ticket = None;
     state.enqueue(|at, body| {
         assert_eq!(
@@ -53,6 +53,7 @@ fn next(state: &mut Transients, offset: u64) -> (Instant, TransientPage) {
         sample_rate: 48_000,
         channels: 2,
         reverse: false,
+        reverse_automation_ignored: false,
         source_start_frame: 48_000,
         source_end_frame: 144_000,
         start_beat: 4.,
@@ -158,7 +159,7 @@ fn transient_cancel_ignores_late_pages_and_restores_accepted_positions() {
 
 #[test]
 fn transient_review_rejects_mixed_versions_gaps_and_out_of_range_markers() {
-    for fault in 0..8 {
+    for fault in 0..15 {
         let (_, _, mut state) = fixture();
         let (ticket, page) = next(&mut state, 0);
         state.receive(ticket, Some(page));
@@ -173,7 +174,14 @@ fn transient_review_rejects_mixed_versions_gaps_and_out_of_range_markers() {
             4 => page.markers[0].source_frame = 48_001,
             5 => page.clip_uid = "keys:right".into(),
             6 => page.markers[0].source_seconds = 1.5,
-            _ => page.revision += 1,
+            7 => page.revision += 1,
+            8 => page.reverse_automation_ignored = true,
+            9 => page.end_offset_frames -= 1,
+            10 => page.next_offset_frames = Some(96_000),
+            11 => page.id = "other".into(),
+            12 => page.channels = 1,
+            13 => page.reverse = true,
+            _ => page.offset_frames -= 1,
         }
         state.receive(ticket, Some(page));
         let review = state.preview.as_ref().unwrap();
@@ -202,4 +210,130 @@ fn transient_review_accepts_descending_source_frames_and_discards_a_stale_revisi
     doc.revision += 1;
     state.sync(Some(&doc), Some(7));
     assert!(state.accepted.is_none());
+}
+
+#[test]
+fn transient_disconnect_revocation_and_reprepare_discard_every_old_ticket() {
+    for reason in 0..4 {
+        let (mut doc, clip, mut state) = fixture();
+        finish(&mut state);
+        state.accept();
+        state.begin(&clip);
+        let (old, stale) = next(&mut state, 0);
+        match reason {
+            0 => state.sync(None, None),
+            1 => state.sync(Some(&doc), None),
+            2 => state.sync(Some(&doc), Some(8)),
+            _ => {
+                doc.error = Some("Invalid source.".into());
+                state.sync(Some(&doc), Some(7));
+                doc.error = None;
+            }
+        }
+        assert!(state.preview.is_none() && state.accepted.is_none());
+        if reason != 2 {
+            state.begin(&clip);
+            assert!(state.preview.is_none());
+        }
+        state.receive(old, Some(stale.clone()));
+        assert!(state.preview.is_none() && state.accepted.is_none());
+        state.sync(Some(&doc), Some(7));
+        state.begin(&clip);
+        let (current, fresh) = next(&mut state, 0);
+        assert_ne!(old, current);
+        state.receive(old, Some(stale));
+        assert!(state.preview.as_ref().unwrap().markers().is_empty());
+        state.receive(current, Some(fresh));
+        assert_eq!(state.preview.as_ref().unwrap().markers().len(), 3);
+        state.sync(Some(&doc), None);
+        assert!(state.preview.is_none());
+    }
+}
+
+#[test]
+fn transient_read_failure_cannot_reveal_an_earlier_acceptance_on_cancel() {
+    let (_, clip, mut state) = fixture();
+    finish(&mut state);
+    state.accept();
+    state.begin(&clip);
+    let (ticket, page) = next(&mut state, 0);
+    state.receive(ticket, Some(page));
+    let (ticket, late) = next(&mut state, 65_536);
+    state.receive(ticket, None);
+    state.receive(ticket, Some(late));
+    assert!(state.preview.as_ref().unwrap().markers().is_empty());
+    assert!(click(&mut state, "Cancel").is_none());
+    assert!(state.preview.is_none() && state.accepted.is_none());
+}
+
+#[test]
+fn transient_review_owns_each_boundary_once_and_follows_empty_pages() {
+    for reverse in [false, true] {
+        for empty in [false, true] {
+            let (_, mut clip, mut state) = fixture();
+            clip.media.as_mut().unwrap().edits.reverse = reverse;
+            state.begin(&clip);
+            for (offset, frames) in [(0, [0, 65_535]), (65_536, [65_536, 95_999])] {
+                let (ticket, mut page) = next(&mut state, offset);
+                page.reverse = reverse;
+                page.markers.clear();
+                for frame in frames {
+                    if empty && offset == 0 {
+                        continue;
+                    }
+                    let source_frame = if reverse {
+                        144_000 - frame
+                    } else {
+                        48_000 + frame
+                    };
+                    let local_seconds = frame as f64 / 48_000.;
+                    page.markers.push(TransientMarker {
+                        source_frame,
+                        source_seconds: source_frame as f64 / 48_000.,
+                        local_seconds,
+                        beat: 4. + 2. * local_seconds,
+                        peak_dbfs: -10.,
+                        slice_candidate: frame != 0,
+                    });
+                }
+                state.receive(ticket, Some(page));
+            }
+            state.accept();
+            let review = state.accepted.unwrap();
+            assert_eq!(review.markers().len(), if empty { 2 } else { 3 });
+            assert_eq!(review.query.offset_frames, 96_000);
+        }
+    }
+}
+
+#[test]
+fn transient_reverse_warning_stays_visible_through_acceptance_and_seek() {
+    let (_, _, mut state) = fixture();
+    for offset in [0, 65_536] {
+        let (ticket, mut page) = next(&mut state, offset);
+        page.reverse_automation_ignored = true;
+        state.receive(ticket, Some(page));
+    }
+    let warning = "Markers and seeks use the static clip direction. Reverse automation is ignored.";
+    let visible = |state: &mut Transients| {
+        let ctx = Context::default();
+        let output = ctx.run_ui(RawInput::default(), |ui| {
+            assert!(state.controls(ui, false).is_none());
+        });
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == warning))
+        );
+    };
+    visible(&mut state);
+    assert!(click(&mut state, "Accept positions").is_none());
+    visible(&mut state);
+    assert_eq!(
+        click(&mut state, "1.500 s"),
+        Some(json!({"op":"seek","beat":7.}))
+    );
+    visible(&mut state);
+    assert_ne!(tr(true, warning), warning);
 }

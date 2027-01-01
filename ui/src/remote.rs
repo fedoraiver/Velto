@@ -52,7 +52,7 @@ pub enum Event {
     MediaQuery(Value),
     Wrapper(u64, Value),
     MediaPeaks(Instant, Option<PeakPage>),
-    MediaTransients(Instant, Option<TransientPage>),
+    MediaTransients(u64, Option<TransientPage>),
     Resources(u64, Value),
     SourceLanguage(u64, Value),
     PluginParameters(Instant, Value),
@@ -79,7 +79,7 @@ enum Destination {
     Wrapper(u64),
     Placement(Arc<Placement>),
     MediaPeaks(Instant),
-    MediaTransients(Instant),
+    MediaTransients(u64),
     Resources(u64),
     SourceLanguage(u64),
     PluginParameters(Instant),
@@ -242,7 +242,7 @@ impl Remote {
             .try_send((request, Destination::MediaPeaks(ticket)))
             .is_ok()
     }
-    pub fn media_transients(&self, ticket: Instant, request: Value) -> bool {
+    pub fn media_transients(&self, ticket: u64, request: Value) -> bool {
         self.tx
             .try_send((request, Destination::MediaTransients(ticket)))
             .is_ok()

@@ -4,7 +4,10 @@ use super::{Theme, Timeline, menu_item};
 use crate::{remote::Remote, tr};
 use egui::{Button, Painter, Rect, Slider, Ui, pos2};
 use serde_json::{Value, json};
-use std::{collections::HashSet, time::Instant};
+use std::{
+    collections::HashSet,
+    sync::atomic::{AtomicU64, Ordering},
+};
 use velto_protocol::{
     BeatRange, Clip, Document,
     media::{TransientMarker, TransientPage, TransientQuery},
@@ -27,7 +30,7 @@ pub(crate) struct Transients {
 #[derive(Clone, Copy, PartialEq)]
 enum State {
     Ready,
-    Pending(Instant),
+    Pending(u64),
     Complete,
     Failed(&'static str),
 }
@@ -108,19 +111,21 @@ impl Transients {
         self.enqueue(|ticket, request| remote.media_transients(ticket, request));
     }
 
-    fn enqueue(&mut self, send: impl FnOnce(Instant, Value) -> bool) {
+    fn enqueue(&mut self, send: impl FnOnce(u64, Value) -> bool) {
         let Some(review) = self.preview.as_mut().filter(|r| r.state == State::Ready) else {
             return;
         };
         let mut request = json!(review.query);
         request["op"] = "read_media_transients".into();
-        let ticket = Instant::now();
+        // Never reuse an in-flight ticket when a canvas or connection is replaced.
+        static NEXT_TICKET: AtomicU64 = AtomicU64::new(1);
+        let ticket = NEXT_TICKET.fetch_add(1, Ordering::Relaxed);
         if send(ticket, request) {
             review.state = State::Pending(ticket);
         }
     }
 
-    pub(crate) fn receive(&mut self, ticket: Instant, page: Option<TransientPage>) {
+    pub(crate) fn receive(&mut self, ticket: u64, page: Option<TransientPage>) {
         let Some(review) = self
             .preview
             .as_mut()
@@ -129,6 +134,8 @@ impl Transients {
             return;
         };
         if let Err(message) = review.append(page) {
+            // A denied read can arrive before the snapshot that revokes access.
+            self.accepted = None;
             review.prefix = None;
             review.state = State::Failed(message);
         }
@@ -180,6 +187,7 @@ impl Review {
             || page.next_offset_frames != (next < length).then_some(next)
             || self.prefix.as_ref().is_some_and(|old| {
                 old.fingerprint != page.fingerprint
+                    || old.reverse_automation_ignored != page.reverse_automation_ignored
                     || old.sample_rate != page.sample_rate
                     || old.channels != page.channels
             })

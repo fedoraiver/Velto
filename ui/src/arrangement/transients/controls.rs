@@ -17,6 +17,12 @@ impl Transients {
                 };
                 let header = ui.strong(tr(zh, title));
                 if let Some(page) = &review.prefix {
+                    if page.reverse_automation_ignored {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            tr(zh, "Markers and seeks use the static clip direction. Reverse automation is ignored."),
+                        );
+                    }
                     header.on_hover_text(format!(
                         "{} · {} Hz · {} ch\n{} [{}, {})\nr{} · v{} · {}",
                         page.clip_uid,

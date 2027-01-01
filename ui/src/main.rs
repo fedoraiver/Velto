@@ -98,6 +98,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/time-map.zh-CN.json"),
             include_str!("../../assets/locales/transport.zh-CN.json"),
             include_str!("../../assets/locales/media.zh-CN.json"),
+            include_str!("../../assets/locales/transients.zh-CN.json"),
             include_str!("../../assets/locales/resources.zh-CN.json"),
             include_str!("../../assets/locales/midi-ports.zh-CN.json"),
             include_str!("../../assets/locales/plugins.zh-CN.json"),
@@ -355,6 +356,7 @@ impl eframe::App for Application {
                 s.resources.fail(e);
             }
             s.canvas.waveforms.request(&self.remote);
+            s.canvas.transients.request(&self.remote);
             if s.can_save()
                 && !ui.input(|i| i.pointer.any_down())
                 && (s.grid_history.awaiting_save()
@@ -541,6 +543,7 @@ impl Studio {
                     self.grid_history = Default::default();
                     self.engine_build = None;
                     self.canvas.waveforms = Default::default();
+                    self.canvas.transients.sync(None, None);
                     self.collection.disconnect();
                     self.settings.sync_session(None, &Value::Null);
                     self.playhead = Default::default();
@@ -577,6 +580,8 @@ impl Studio {
                     if let Some(doc) = doc {
                         self.playhead = Default::default();
                         self.canvas.clear_previews();
+                        // A replacement document can reuse both numeric guards after reconnect.
+                        self.canvas.transients.sync(None, None);
                         if let Some(previous) = self.doc.as_deref() {
                             self.canvas.retain_mix_selection(previous, &doc);
                         }
@@ -606,6 +611,7 @@ impl Studio {
                         self.notice.clear();
                     }
                     self.canvas.waveforms.sync(self.doc.as_deref(), generation);
+                    self.canvas.transients.sync(self.doc.as_deref(), generation);
                     if let Some(project) = self.doc.as_ref().and_then(|d| d.project.as_ref()) {
                         self.playhead.observe(received, project, &self.state);
                     }
@@ -654,6 +660,9 @@ impl Studio {
                 Event::Wrapper(ticket, reply) => self.wrapper_reply(ticket, &reply),
                 Event::MediaQuery(reply) => self.preparation.receive(&reply),
                 Event::MediaPeaks(ticket, page) => self.canvas.waveforms.receive(ticket, page),
+                Event::MediaTransients(ticket, page) => {
+                    self.canvas.transients.receive(ticket, page)
+                }
                 Event::Response(op, reply, origin, ticket) => {
                     if op == "resolve_workspace_recovery" {
                         self.recovery_reply(&reply);
@@ -671,6 +680,7 @@ impl Studio {
                         self.preparation.completed(&reply);
                         if reply["ok"] == true {
                             self.canvas.waveforms = Default::default();
+                            self.canvas.transients.sync(None, None);
                         }
                     }
                     if op == "seek" && reply["ok"] == true {
