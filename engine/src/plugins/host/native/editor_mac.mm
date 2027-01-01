@@ -1,4 +1,4 @@
-// ABI 8 view implementation for the isolated bridge. The Rust host still
+// ABI 9 view implementation for the isolated bridge. The Rust host still
 // refuses VST3 editor requests until it can distinguish this bridge from
 // an ABI-compatible headless build before advertising editor support.
 #import <AppKit/AppKit.h>

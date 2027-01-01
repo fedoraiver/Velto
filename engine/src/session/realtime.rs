@@ -350,6 +350,7 @@ impl Session {
                 Play {}
                     | SetAudioInput { armed: true, .. }
                     | ConnectMidiPort { .. }
+                    | MidiConsole { .. }
                     | ListAudioDevices {}
                     | ConfigureAudio { .. }
                     | ListMidiPorts {}

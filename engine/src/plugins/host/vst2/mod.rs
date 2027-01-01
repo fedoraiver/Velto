@@ -58,7 +58,7 @@ impl Component {
         rate: u32,
         buses: Buses,
         offline: bool,
-        initializing: impl FnOnce(),
+        initializing: impl FnOnce(&Library) -> Result<(), String>,
     ) -> Result<Self, String> {
         let host = Arc::new(Host {
             rate,
@@ -81,7 +81,7 @@ impl Component {
         // SAFETY: only the probe and approved rack can open a verified image.
         // The component keeps its library loaded through effClose.
         unsafe {
-            initializing();
+            initializing(&library)?;
             let raw = host.create(std::mem::transmute::<_, Entry>(symbol));
             if raw.is_null() || !raw.is_aligned() || (*raw).magic != i32::from_be_bytes(*b"VstP") {
                 return Err("Invalid VST2 effect".into());
@@ -171,8 +171,9 @@ pub(in super::super) fn scan(
     binary: &Path,
     pin: &Pin,
 ) -> Result<Vec<PluginClass>, String> {
-    let plugin = Component::open(binary, pin, 48_000, Buses::default(), true, || {
-        probe::stage(ScanStage::Initializing)
+    let plugin = Component::open(binary, pin, 48_000, Buses::default(), true, |_| {
+        probe::stage(ScanStage::Initializing);
+        Ok(())
     })?;
     probe::stage(ScanStage::Enumerating);
     let mut name = plugin.text(Op::Name, 0);
@@ -246,11 +247,16 @@ impl Instance {
         stage: usize,
         offline: bool,
         state: Option<&Snapshot>,
+        verify: impl FnOnce(&Library) -> Result<(), String>,
     ) -> Result<Self, String> {
         if device.format != PluginFormat::Vst2 || stage >= shared::STAGES || rate == 0 {
             return Err("Invalid VST2 setup".into());
         }
-        let plugin = Component::open(path, pin, rate, device.buses.clone(), offline, || {})?;
+        let init = velto_protocol::editor_timeline::span(
+            velto_protocol::editor_timeline::Stage::VendorInit,
+        );
+        let plugin = Component::open(path, pin, rate, device.buses.clone(), offline, verify)?;
+        init.finish(true);
         if !plugin.id().eq_ignore_ascii_case(&device.class_id) {
             return Err("VST2 uniqueID differs from the approved class".into());
         }
@@ -292,7 +298,11 @@ impl Instance {
         let handle = instance.plugin.handle;
         let raw = handle.raw;
         if let Some(snapshot) = state {
+            let restore = velto_protocol::editor_timeline::span(
+                velto_protocol::editor_timeline::Stage::PresetRestore,
+            );
             instance.restore(snapshot)?;
+            restore.finish(true);
         }
         let host = &instance.plugin.host;
         for (output, channels) in [(false, io.inputs), (true, io.outputs)] {

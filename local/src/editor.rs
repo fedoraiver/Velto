@@ -13,13 +13,14 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 #[cfg(windows)]
 use windows_sys::Win32::{Foundation::*, Security::Cryptography::*, System::Memory::*};
 
+pub mod shared;
 mod transfer;
 pub use transfer::Update;
 
 const LIMIT: usize = 256 * 1024 * 1024;
 static RESERVED: AtomicUsize = AtomicUsize::new(0);
 pub const CAPACITY: usize = 128;
-const MAGIC: u32 = 0x5654_5802;
+const MAGIC: u32 = 0x5654_5803;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Input {
@@ -84,10 +85,11 @@ struct Header {
     base: AtomicU64,
     damage: [AtomicU16; 4],
     input: [AtomicU64; CAPACITY],
+    shared: shared::Control,
 }
 
-// The revision and damage bounds fit in the original control cache line.
-const _: () = assert!(size_of::<Header>() == 64 + CAPACITY * 8);
+// Keep the CPU controls and input ring at their original offsets.
+const _: () = assert!(size_of::<Header>() == 128 + CAPACITY * 8);
 
 struct Reservation<'a> {
     reserved: &'a AtomicUsize,

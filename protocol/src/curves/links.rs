@@ -2,6 +2,42 @@
 use super::*;
 use std::{borrow::Cow, collections::HashMap};
 
+/// Native MIDI domains for occurrence-bound expression. A channel address
+/// alone is never a note binding. Always pair it with the occurrence ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteAxis {
+    Bend,
+    Pressure,
+    Slide,
+}
+
+impl NoteAxis {
+    pub const ALL: [Self; 3] = [Self::Bend, Self::Pressure, Self::Slide];
+
+    pub fn address(self, project: &Project, track: &crate::Track) -> String {
+        let channel = project
+            .instrument_parts
+            .iter()
+            .find(|part| part.track == track.id)
+            .map(|part| part.midi_channel)
+            .or(track.midi_channel)
+            .unwrap_or(1);
+        let control = match self {
+            Self::Bend => "pitch_bend",
+            Self::Pressure => "channel_pressure",
+            Self::Slide => "cc:74",
+        };
+        format!("midi:{}:{channel}:{control}", track.id)
+    }
+
+    pub fn neutral(self) -> i16 {
+        match self {
+            Self::Bend | Self::Pressure => 0,
+            Self::Slide => 64,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AxisLink {

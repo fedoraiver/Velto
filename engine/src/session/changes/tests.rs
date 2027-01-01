@@ -641,3 +641,35 @@ fn retired_transactions_cannot_be_addressed_after_eviction() {
     assert_eq!(s.changes.entries.len(), LIMIT);
     assert!(s.undo_change(s.doc.revision, id, None).is_err());
 }
+
+#[test]
+fn midi_chain_row_ids_and_order_are_track_local_dependencies() {
+    let rows = "  midi_processor x transpose 4\r\n  midi_processor y velocity 80 0\r\n";
+    let source = SOURCE.replace("end\r\n", &format!("{rows}end\r\n"));
+    let base = document(source.clone(), 1);
+    let swapped = document(
+        source.replacen(
+            rows,
+            "  midi_processor y velocity 80 0\r\n  midi_processor x transpose 4\r\n",
+            1,
+        ),
+        2,
+    );
+    let reordered = Patch::identify(&base, &swapped, true).unwrap();
+    assert!(reordered.effects.objects.contains("track:a:midi_chain"));
+    let index = Rows::read(&swapped, true).unwrap();
+    assert!(index.get("track:a:midi_processor:x").is_some());
+    assert!(index.get("track:b:midi_processor:x").is_some());
+    assert_eq!(reordered.apply(&swapped.source, &index).unwrap(), source);
+    let first = document(source.replacen("velocity 80", "velocity 90", 1), 2);
+    let second = document(
+        source
+            .replace("velocity 80", "velocity 70")
+            .replacen("velocity 70", "velocity 80", 1),
+        2,
+    );
+    let same = Patch::identify(&base, &first, true).unwrap();
+    let other = Patch::identify(&base, &second, true).unwrap();
+    assert!(reordered.effects.overlap(&same.effects).is_some());
+    assert!(reordered.effects.overlap(&other.effects).is_none());
+}

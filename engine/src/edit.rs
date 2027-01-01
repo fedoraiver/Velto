@@ -4,6 +4,7 @@ mod clips;
 mod curves;
 mod key_map;
 mod media;
+pub(crate) mod midi_chain;
 mod notes;
 pub mod parameters;
 pub(crate) mod parts;

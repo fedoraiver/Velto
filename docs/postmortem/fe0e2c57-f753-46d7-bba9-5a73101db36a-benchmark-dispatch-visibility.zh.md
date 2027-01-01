@@ -27,3 +27,9 @@ ARA 集成再次遇到模块层级差异。基准示例把引擎放在 `engine` 
 ## 示例中的 Apple 芯片平台模块
 
 Apple 芯片平台的程序可以构建，但编译示例时出现 20 个 E0433 错误。麦克风、Core Audio、原生 Rust 快照和插件模块的可见范围使用了绝对路径。改用相对于外层模块的路径后，两种根模块下的可见边界一致。参见 [Core Audio](../../engine/src/audio/devices/coreaudio.rs) 和[私有快照](../../engine/src/scripts/rust/native/macos/snapshot.rs)。arm64 上离线锁定构建和 `cargo test --workspace --locked --offline --no-run` 均通过。未执行基准测试。
+
+## 在基准模块中核对主文件
+
+[工作进程的二进制文件保护](../../engine/src/plugins/host/worker/binaries.rs)用宿主绝对模块路径时再次出现同一错误。现在两种布局都按外层模块限定可见性。[合成映像检查](../../engine/src/plugins/host/worker/binaries/tests.rs)覆盖当前文件身份、重复槽位、字节变化和替换。检查无法确认依赖项身份，也不能证明 VST3 在初始化前完成核验。
+
+Windows x64 引擎程序与基准示例已一起编译通过。六条合成映像测试全部通过，未运行示例。

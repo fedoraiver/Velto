@@ -10,6 +10,7 @@ mod graph;
 mod graph_tests;
 pub(crate) mod live;
 pub(crate) mod media;
+mod midi_chain;
 pub(crate) mod wav;
 use graph::{BLOCK, Graph, Stereo};
 pub(crate) use graph::{annotate_track_load, channel_levels};

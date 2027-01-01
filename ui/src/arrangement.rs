@@ -89,6 +89,7 @@ pub struct Canvas {
     zoom_factor: f32,
     tracks: View,
     pub(crate) automation: crate::curves::Tracks,
+    pub(crate) session_view: crate::session_view::View,
     track_drag: Option<reorder::Drag>,
     previews: previews::Previews,
     pub(crate) waveforms: waveforms::Waveforms,
@@ -442,6 +443,11 @@ impl Canvas {
         t.menu = menu;
         t.hover = hover;
         self.automation_rows(&t, &order);
+        self.session_view.record_rows(
+            t.body,
+            t.row,
+            order.visible(&t).map(|(row, _)| (row.source, row.top)),
+        );
         // A drag or marquee must not resolve its source indices against an
         // earlier document. Clicks can still use the displayed placement.
         if pending.is_some() {

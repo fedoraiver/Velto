@@ -1,6 +1,7 @@
 //! Only process startup supplies the shared allowlist. Direct requests from
 //! the verified desktop can use other ports without changing that allowlist.
 mod backend;
+pub(crate) mod console;
 mod events;
 pub(super) use events::raw_message;
 mod output;
@@ -48,7 +49,9 @@ struct Input {
 
 impl Drop for Input {
     fn drop(&mut self) {
-        self.close.take().unwrap()();
+        if let Some(close) = self.close.take() {
+            close();
+        }
     }
 }
 
@@ -131,6 +134,7 @@ pub(super) struct Ports {
     available: Vec<MidiPort>,
     inputs: BTreeMap<String, Input>,
     outputs: BTreeMap<String, Output>,
+    console: Option<console::Console>,
     scan_error: Option<String>,
     error: Option<String>,
     shared_error: Option<String>,
@@ -148,6 +152,7 @@ impl Default for Ports {
             available: vec![],
             inputs: Default::default(),
             outputs: Default::default(),
+            console: None,
             scan_error: None,
             error: None,
             shared_error: None,
@@ -168,7 +173,7 @@ impl Ports {
         self.approved(id, desktop)?;
         self.inputs
             .get(id)
-            .filter(|i| i.active())
+            .filter(|i| i.active() && !self.console_port(id))
             .and_then(|i| Some((i.number, i.visible_number(desktop)?)))
             .ok_or_else(|| invalid("Expected a connected MIDI input."))
     }
@@ -210,6 +215,11 @@ impl Ports {
             .cloned()
             .collect();
         for port in &mut ports {
+            // Only the pair snapshot may advertise a console connection.
+            // An open control port is never a recording input or a note target.
+            if self.console_port(&port.id) {
+                continue;
+            }
             if let Some(input) = self.inputs.get(&port.id) {
                 port.connected = true;
                 port.targets.clone_from(&input.targets);
@@ -228,6 +238,7 @@ impl Ports {
             remembered: vec![],
             os_virtual_ports: true,
             create_virtual_port: false,
+            console: self.console_status(desktop),
             ports,
             error: self.error(desktop),
         }
@@ -253,6 +264,7 @@ impl Ports {
         let streams: BTreeMap<_, _> = self
             .inputs
             .iter()
+            .filter(|(id, _)| !self.console_port(id))
             .filter_map(|(id, input)| Some((id, input.visible_number(desktop)?)))
             .collect();
         Ok(
@@ -400,6 +412,7 @@ impl Session {
     }
 
     pub(super) fn close_desktop_ports(&mut self) {
+        self.close_desktop_console();
         let private: Vec<_> = self
             .ports
             .inputs
@@ -437,6 +450,7 @@ impl Session {
                 vec![]
             }
         };
+        self.check_console_ports(&available);
         let gone: Vec<_> = self
             .ports
             .inputs
@@ -465,6 +479,7 @@ impl Session {
     ) -> Outcome<Value> {
         let desktop = self.trusted_device_request;
         self.ports.approved(&id, desktop)?;
+        self.ports.require_performance_port(&id)?;
         if automatic {
             if !desktop || !id.starts_with("midi:in:") {
                 return Err((
@@ -499,6 +514,7 @@ impl Session {
         // A second device with the same name may have appeared since the
         // desktop chose its candidate. Explicit connections still use the ID.
         if automatic {
+            self.ports.check_automatic_input(port)?;
             if port.direction != Direction::Input
                 || self
                     .ports
@@ -554,7 +570,7 @@ impl Session {
         }
         if !self.ports.inputs.contains_key(&id)
             && !self.ports.outputs.contains_key(&id)
-            && self.ports.inputs.len() + self.ports.outputs.len() >= MAX_PORTS
+            && self.ports.connection_count() >= MAX_PORTS
         {
             return Err(("busy", "At most 32 MIDI ports can be connected.".into()));
         }
@@ -623,6 +639,7 @@ impl Session {
 
     pub(super) fn disconnect_midi_port(&mut self, id: &str) -> Outcome<Value> {
         self.ports.approved(id, self.trusted_device_request)?;
+        self.ports.require_performance_port(id)?;
         self.close_input(id);
         self.ports.close_output(id);
         Ok(json!(self.midi_port_status()))
@@ -632,6 +649,7 @@ impl Session {
         if self.ports.inputs.is_empty() && self.ports.outputs.is_empty() {
             return;
         }
+        self.check_console_access();
         if self.ports.scan.is_none() && self.ports.last_scan.elapsed() >= Duration::from_secs(2) {
             self.ports.scan = Some(self.ports.backend.monitor());
         }
@@ -655,7 +673,8 @@ impl Session {
     pub(super) fn merge_midi_inputs(&mut self, cutoff: Instant, stop: Option<(&str, u64)>) {
         // A stale take cannot consume packets from a replacement stream.
         if let Some((id, stream)) = stop
-            && self.ports.inputs.get(id).is_none_or(|i| i.number != stream)
+            && (self.ports.console_port(id)
+                || self.ports.inputs.get(id).is_none_or(|i| i.number != stream))
         {
             return;
         }
@@ -666,6 +685,10 @@ impl Session {
             .ports
             .inputs
             .iter()
+            // Stop may merge performance streams, but must not reenter
+            // SetTrack and invalidate the take. Leave control packets queued
+            // for the next ordinary poll, even on a different physical port.
+            .filter(|(id, _)| stop.is_none() || !self.ports.console_port(id))
             .filter_map(|(id, input)| {
                 if !input.active() {
                     return Some(Reverse((None, id.clone(), 0)));
@@ -702,11 +725,17 @@ impl Session {
                 break;
             }
         }
+        if stop.is_none() {
+            self.send_console_feedback();
+        }
     }
 
     fn drain_midi_input(&mut self, id: &str, pending: usize) {
+        let console = self.ports.console_port(id);
         for _ in 0..pending {
-            let input = self.ports.inputs.get_mut(id).unwrap();
+            let Some(input) = self.ports.inputs.get_mut(id) else {
+                return;
+            };
             if !input.active() {
                 break;
             }
@@ -717,6 +746,13 @@ impl Session {
             else {
                 break;
             };
+            if console {
+                if let Err((_, error)) = self.console_event(arrived, &event.bytes) {
+                    self.lose_console(error);
+                    return;
+                }
+                continue;
+            }
             self.recordings.port_input(&event, arrived);
             let message = input.message(&event);
             if let Some(stream) = input.shared_number {
@@ -739,7 +775,17 @@ impl Session {
         if let Some(input) = self.ports.inputs.get(id)
             && !input.active()
         {
-            let error = if input.stream.disconnected() {
+            let disconnected = input.stream.disconnected();
+            if console {
+                let reason = if disconnected {
+                    "MIDI console input lost."
+                } else {
+                    "MIDI console input overflow."
+                };
+                self.lose_console(reason.into());
+                return;
+            }
+            let error = if disconnected {
                 format!("MIDI input disconnected: {id}")
             } else {
                 format!("MIDI input queue overflow. Reconnect {id}.")

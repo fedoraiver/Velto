@@ -1,4 +1,4 @@
-//! Optional ABI 8 exports. A document has no ordinary VST3 creation path.
+//! Optional ABI 9 exports. A document has no ordinary VST3 creation path.
 use super::{Bridge, CString, Device, Handle, Instance, Path, Snapshot, State, symbol};
 use crate::{
     audio::media::ara::Reader,

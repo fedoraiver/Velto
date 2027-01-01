@@ -62,7 +62,7 @@ function Assert-VeltoBridgeImage {
         $addresses = Get-VeltoBridgeOffset $reader.ReadUInt32() (4 * $functions)
         $pointers = Get-VeltoBridgeOffset $reader.ReadUInt32() (4 * $names)
         $ordinals = Get-VeltoBridgeOffset $reader.ReadUInt32() (2 * $names)
-        $required = @('velto_vst3_api', 'velto_vst3_abi_8', 'velto_vst3_editor_window_v2', 'velto_vst3_editor_scale_v1')
+        $required = @('velto_vst3_api', 'velto_vst3_abi_9', 'velto_vst3_editor_window_v2', 'velto_vst3_editor_scale_v1')
         $nameLimit = ($required | Measure-Object -Property Length -Maximum).Maximum + 1
         for ($i = 0; $i -lt $names; $i++) {
             $stream.Position = $pointers + 4 * $i

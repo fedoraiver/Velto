@@ -239,6 +239,7 @@ impl Grant {
                 output: None,
                 ..
             }) => require(self.covers(track)),
+            SetMidiChain { track, .. } => require(self.covers(track)),
             SetKeyMap {
                 track, instance, ..
             } => require(self.covers(track) && (instance.is_none() || self.has("plugins"))),

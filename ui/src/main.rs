@@ -26,6 +26,7 @@ mod last_automation;
 mod layout;
 mod locale;
 mod media;
+mod midi_chain;
 mod midi_learn;
 mod midi_ports;
 mod mouse;
@@ -41,6 +42,8 @@ mod preferences;
 mod preview;
 mod remote;
 mod resources;
+mod score;
+mod session_view;
 mod sessions;
 mod start_page;
 mod steps;
@@ -89,6 +92,8 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/key-map.zh-CN.json"),
             include_str!("../../assets/locales/curves.zh-CN.json"),
             include_str!("../../assets/locales/steps.zh-CN.json"),
+            include_str!("../../assets/locales/session-view.zh-CN.json"),
+            include_str!("../../assets/locales/score.zh-CN.json"),
             include_str!("../../assets/locales/extensions.zh-CN.json"),
             include_str!("../../assets/locales/keyboard.zh-CN.json"),
             include_str!("../../assets/locales/presets.zh-CN.json"),
@@ -100,7 +105,10 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/media.zh-CN.json"),
             include_str!("../../assets/locales/resources.zh-CN.json"),
             include_str!("../../assets/locales/midi-ports.zh-CN.json"),
+            include_str!("../../assets/locales/midi_chain.zh-CN.json"),
+            include_str!("../../assets/locales/midi-console.zh-CN.json"),
             include_str!("../../assets/locales/plugins.zh-CN.json"),
+            include_str!("../../assets/locales/plugin-trust.zh-CN.json"),
             include_str!("../../assets/locales/ruler-band.zh-CN.json"),
             include_str!("../../assets/locales/sparse-routing.zh-CN.json"),
             include_str!("../../assets/locales/last-automation.zh-CN.json"),
@@ -203,6 +211,8 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             #[cfg(windows)]
             icon::install_taskbar_icon(cc);
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            wrapper::texture::install_gpu(cc);
             let window_frame = window_frame::install(cc);
             let mut studio = Studio {
                 window_frame,
@@ -220,7 +230,7 @@ fn main() -> eframe::Result {
                 finder: Default::default(),
                 studio,
                 editor_bindings: private.then(plugins::editor_keys::DesktopPipe::connect),
-                remote: Remote::start_with_desktop(port, private),
+                remote: Remote::start_with_desktop(port, private, Some(cc.egui_ctx.clone())),
                 last_save: Instant::now(),
             }))
         }),
@@ -272,6 +282,7 @@ impl eframe::App for Application {
             .publish(&s.views[..s.views.len().min(MAX_SYNC_VIEWS)]);
         s.poll_draft_close(ui.ctx(), &self.remote, request.is_some());
         let display = preview::dispatch(ui.ctx(), request.as_ref().filter(|_| s.offline.is_none()));
+        s.score.dispatched(request.as_ref(), display);
         s.automation_dispatched(
             ui.ctx(),
             request.as_ref().filter(|_| s.offline.is_none()),
@@ -283,8 +294,18 @@ impl eframe::App for Application {
                 let collection = workbench::Collection::handles(&cmd).then(|| cmd.clone());
                 let operation = cmd["op"].as_str().unwrap_or_default().to_owned();
                 let saving_paths = cmd["op"] == "set_plugin_paths";
-                if let Err(e) = s.send_ui_command(&self.remote, cmd, display) {
+                if matches!(
+                    operation.as_str(),
+                    "list_plugin_trust" | "revoke_plugin_trust"
+                ) {
+                    // Keep the private reply out of the command palette and history.
+                    if let Err(e) = self.remote.plugin_status(cmd, None) {
+                        s.settings.plugin_trust.receive(&operation, &Value::Null);
+                        s.fail(e);
+                    }
+                } else if let Err(e) = s.send_ui_command(&self.remote, cmd, display) {
                     if let Some(ticket) = display {
+                        s.score.receive(ticket, &operation, &Value::Null);
                         s.last_automation.rejected(ticket);
                         preview::reply(ui.ctx(), ticket, &Value::Null);
                     }
@@ -411,6 +432,7 @@ struct Studio {
     recovery: draft_recovery::Dialog,
     palette: Palette,
     canvas: Canvas,
+    score: score::Editor,
     curves: curves::Editor,
     dock: Interaction,
     dock_preferences: Option<Box<Desktop>>,
@@ -524,15 +546,21 @@ impl Studio {
                         }
                     }
                 }
+                Event::PluginEditorEvents(events) => self.plugin_editor_events(&events),
                 Event::Automation(meta) => self.automation(ctx, meta),
                 Event::EditorHistory(reply) => {
                     self.history_response("editor_history", &reply, None);
                 }
-                Event::MidiPorts(ports) => self.settings.ports.update(ports),
+                Event::MidiPorts(ports) => {
+                    devices::console::sync(ctx, ports.console.as_ref());
+                    self.settings.ports.update(ports);
+                }
                 Event::MidiPortReply(reply) => self.settings.ports.port_reply(reply),
                 Event::MidiRead(at, reply) => self.controller.receive(at, reply),
                 Event::DraftClose(ticket, reply) => self.draft_close.reply(ticket, reply),
                 Event::Offline(msg) => {
+                    self.settings.plugin_trust = Default::default();
+                    self.score = Default::default();
                     self.detached.floating = Default::default();
                     self.recovery = Default::default();
                     self.draft_close.disconnect(&self.collection.package);
@@ -556,6 +584,7 @@ impl Studio {
                     self.settings.learn.cancel();
                     self.resources = Default::default();
                     self.tap.project_changed(&mut self.extensions.pending);
+                    devices::console::sync(ctx, None);
                     self.settings.ports = Default::default();
                     self.extensions.clear_pending();
                     self.extensions.keyboard.reload();
@@ -642,6 +671,11 @@ impl Studio {
                 Event::PluginParameters(ticket, reply) => {
                     self.settings.plugins.parameters.receive(ticket, reply)
                 }
+                Event::PluginStatus(None, op, reply)
+                    if matches!(op.as_str(), "list_plugin_trust" | "revoke_plugin_trust") =>
+                {
+                    self.settings.plugin_trust.receive(&op, &reply);
+                }
                 Event::PluginStatus(None, op, reply) => self.settings.plugins.receive(&op, &reply),
                 Event::PluginStatus(Some(ticket), op, reply) if plugins::is_scan_ticket(ticket) => {
                     self.settings.plugins.scan_reply(ticket, &op, &reply);
@@ -655,6 +689,9 @@ impl Studio {
                 Event::MediaQuery(reply) => self.preparation.receive(&reply),
                 Event::MediaPeaks(ticket, page) => self.canvas.waveforms.receive(ticket, page),
                 Event::Response(op, reply, origin, ticket) => {
+                    if let Some(id) = ticket.as_ref().and_then(|t| t.preview) {
+                        self.score.receive(id, &op, &reply);
+                    }
                     if op == "resolve_workspace_recovery" {
                         self.recovery_reply(&reply);
                     }
@@ -813,7 +850,7 @@ impl Studio {
             .wrappers(ui, &mut work, &doc)
             .map(|cmd| (cmd, main_origin));
         let mut source_panel = None;
-        let jobs = self.desktop.workspace.draw(
+        let mut jobs = self.desktop.workspace.draw(
             ui,
             work,
             &self.desktop.theme,
@@ -902,6 +939,7 @@ impl Studio {
             self.dock_preferences = None;
         }
         let preview_window = self.dock.preview_window();
+        self.prepare_session_view(ui, &mut jobs);
         for (panel, rect) in jobs {
             if rect.width() < 32. || rect.height() < 18. {
                 continue;
@@ -995,6 +1033,9 @@ impl Studio {
         if let Some(cmd) = self.file_dialog(ui.ctx(), &doc) {
             out = Some((cmd, main_origin));
         }
+        if let Some(cmd) = self.score.show_dialog(ui.ctx(), &doc, zh) {
+            out = Some((cmd, main_origin));
+        }
         if let Some(cmd) = self.time_map_dialog(ui.ctx(), &doc) {
             out = Some((cmd, main_origin));
         }
@@ -1021,6 +1062,7 @@ impl Studio {
             self.offline.is_none()
                 && !self.settings.open
                 && self.file_action.is_none()
+                && !self.score.modal_open()
                 && !self.panel_editor.open
         });
         self.extensions
@@ -1093,6 +1135,8 @@ impl Studio {
         let request = match p {
             Panel::Arrangement | Panel::Piano => self.timeline_panel(ui, p, doc),
             Panel::Curves => self.curve_panel(ui, doc, None),
+            Panel::SessionView => self.session_view_panel(ui, doc),
+            Panel::Score => self.score_panel(ui, doc),
             Panel::Transport => self.transport(ui, doc, action),
             Panel::Custom(id) => self.custom_panel(ui, id, doc, action),
             _ => {

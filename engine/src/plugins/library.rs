@@ -54,6 +54,11 @@ impl Library {
         Ok(Self(handle))
     }
 
+    #[cfg(all(windows, not(test)))]
+    pub(super) fn handle(&self) -> *mut c_void {
+        self.0.as_ptr()
+    }
+
     pub(super) fn get(&self, name: &CStr) -> Option<*mut c_void> {
         // SAFETY: this object owns a live loader reference.
         unsafe { symbol(self.0.as_ptr(), name) }

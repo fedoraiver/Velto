@@ -20,6 +20,8 @@ On the next frame the studio can draw, look for a small window in the current th
 
 For a new embedded view, the loading window stays until Velto has measured the matching editor. The floating wrapper expands around the window's last center in about 200 ms, allowing for the title, wrapped toolbar and workspace edges. Turn off **Interface animations** to go straight to the final size. The worker keeps its source window out of sight. The image appears when the first matching frame arrives.
 
+The first upload cannot receive a click. On a later pass Velto checks focus, the top layer, visible bounds, occlusions and drag state. A notification or a retained image cannot enable input. On Windows the [host](plugin-host.md) can transfer a shared texture or fall back to a new CPU stream. A new stream waits for its own first image.
+
 Close the loading window to cancel just that opening request. The project edit and automatic background startup can still finish. If the request fails or times out, hover over a truncated error to read it before retrying.
 
 | Button | What happens |
@@ -100,7 +102,19 @@ These session actions require a current desktop context and queue a UI event for
 ## Desktop integration
 
 - For a new embedded view, the verified desktop sends `control_plugin_editor` with `action: open` and a nonzero `embed_ticket`. This optional field is valid only for `open` and `close`. To cancel before the first accepted placement, send `close` on the same connection with the same instance, generation and ticket. A ticket grants no permissions.
+- An external launch uses `external_ticket` instead. Supply at most one ticket. Only the original connection, instance, generation and ticket can cancel that launch. A late result after cancellation or loss of authority destroys the view. The first accepted placement, including `surface: null`, ends the ticket. A normal close without a ticket can retain an eligible CLAP view.
+- A verified desktop can receive `editor_watch` on a launch reply and `plugin_editor_events` on a successful `sync`. The phases `host_ready`, `window_created` and `client_measured` only advance the next status read. When no event arrives, the desktop keeps polling. Stale watches, project revisions, generations and tickets are discarded.
 - In `place_plugin_editor`, a visible [surface](../protocol/src/editor_surface.rs) requires `surface.stream` for the current editor and client size. The desktop excludes up to eight regions in `surface.occlusions` from new pointer hits. Coordinates are physical pixels from the main client origin, left and top inclusive, right and bottom exclusive. Use `visible: false` to suspend the view or `surface: null` for a separate window.
-- Use matching engine and worker builds with private IPC version 19. The [VST3 bridge](plugin-host.md) must provide ABI 8 and all four required exports, including `velto_vst3_editor_window_v2`.
+- Use matching engine and worker builds with private IPC version 22. The [VST3 bridge](plugin-host.md) must provide ABI 9 and all four required exports, including `velto_vst3_abi_9` and `velto_vst3_editor_window_v2`.
 
 This guide describes the [desktop implementation](../ui/src/wrapper.rs) and [worker placement rules](../engine/src/plugins/host/worker/surface.rs). Real plug-ins, display scaling, focus behavior, audio and MIDI remain unverified.
+
+## Interpret an isolated launch trace
+
+Collection is off by default. For an isolated run, `VELTO_EDITOR_TIMELINE_DIR` names a fresh absolute directory. Each process records up to 512 observations within 180 seconds. The [offline reader](../tools/editor_timeline.py) joins an approved open to its dispatch and worker sequence. It keeps each clock local. A manual open attached to an existing background start owns no startup duration. Combined vendor creation and state restoration remain one observation when the API cannot separate them.
+
+The first interactive observation requires a final eligible pass over the editor. GPU delivery reports zero CPU mailbox upload bytes and a separate four-byte sample readback. Later displayed frames use a delivery counter independent of CPU mailbox updates. Queued input confirms submission only. A later frame can reflect unrelated animation. Synthetic records and virtual clocks cannot establish real launch speed.
+
+## What the isolated checks covered
+
+The Windows run passed 26 desktop checks using synthetic replies, local mailboxes and headless egui. These include [private status events](postmortem/20465f03-6b3a-4b38-b960-808ae32708e6-editor-watch.md), [cancelling a separate editor](postmortem/cf01d865-0e61-44b8-a158-60c3602973f1-editor-cancellation.md) and [retiring an unread texture](postmortem/1b29e042-b074-4952-ba13-8b12d177f2b5-retired-editor-texture.md). The [trace reader checks](../tools/test_editor_timeline.py) passed eight generated cases. Actual GPU transfers, native window focus, capture recovery, vendor behavior and launch speed still require separate validation.

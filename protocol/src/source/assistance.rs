@@ -33,6 +33,7 @@ const TRACK: &[&str] = &[
     "mute true|false",
     "solo true|false",
     "midi_channel channel",
+    "midi_processor id transpose semitones | velocity percent offset | scale_cc controller percent [bypass]",
     "key midi [name \"name\"] [comment \"text\"] [color #RRGGBB] [keyswitch]",
     "point parameter id beat value linear|hold",
     "output track_id|@master",

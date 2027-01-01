@@ -71,10 +71,12 @@ impl Instance {
         }))
     }
 
-    pub(in super::super) fn restore(&self, snapshot: &Snapshot) -> Result<(), String> {
+    pub(in super::super) fn restore(&mut self, snapshot: &Snapshot) -> Result<(), String> {
         if snapshot.controller.is_some() {
             return Err("CLAP does not accept controller streams".into());
         }
+        // A hidden view may still display the old program after a state load.
+        self.frame.discard_hidden();
         let mut bytes = snapshot.component.as_slice();
         let stream = Reader {
             ctx: (&raw mut bytes).cast(),

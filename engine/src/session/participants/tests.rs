@@ -589,6 +589,11 @@ fn private_commands_require_both_the_desktop_and_the_effective_capability() {
             vec!["devices", "edit", "files"],
         ),
         (json!({"op":"list_plugins"}), vec!["plugins"]),
+        (json!({"op":"list_plugin_trust"}), vec!["plugins", "files"]),
+        (
+            json!({"op":"revoke_plugin_trust","id":"opaque"}),
+            vec!["plugins", "files"],
+        ),
         (
             json!({"op":"discover_plugins","paths_version":"v"}),
             vec!["plugins", "files"],
@@ -674,6 +679,79 @@ fn private_plugin_edits_cannot_be_laundered_through_proposals_or_batches() {
     let proposal =
         command(json!({"op":"propose_transaction","revision":1,"title":"Adjust","edits":[edit]}));
     assert!(desktop.check(&doc, &proposal).is_err());
+}
+
+#[test]
+fn score_files_check_the_same_global_grants_for_commands_and_builtin_actions() {
+    let doc = document();
+    let runtime = crate::session::automation::Runtime::default();
+    let remote = participant(&doc, "owner", &[]);
+    let mut desktop = participant(&doc, "owner", &[]);
+    desktop.actor_id = actors::DESKTOP_ID.into();
+    for (op, args) in [
+        ("preview_music_xml", json!({"path":"part.xml"})),
+        (
+            "import_music_xml",
+            json!({"path":"part.xml","fingerprint":"a".repeat(64)}),
+        ),
+        ("export_music_xml", json!({"path":"copy.xml"})),
+        (
+            "export_score_print",
+            json!({"path":"score.html","track":"a"}),
+        ),
+    ] {
+        let info = runtime.describe(&format!("velto.{op}"), false).unwrap();
+        assert_eq!(info["handler"], op);
+        let edit = crate::model::command(op, args.clone()).unwrap();
+        let mut direct = edit.clone();
+        direct["revision"] = json!(doc.revision);
+        let direct = command(direct);
+        assert!(remote.check_draft_command(&doc, &direct).is_err());
+        let leaf = desktop
+            .grant
+            .action_command(&info, Some(&args), doc.revision)
+            .unwrap()
+            .unwrap();
+        assert!(remote.check(&doc, &leaf).is_err());
+        assert!(
+            desktop
+                .grant
+                .action_command(&info, Some(&json!({"op":"get"})), 1)
+                .is_err()
+        );
+        for (caps, allow_file, allow_import) in [
+            (&["edit", "structure"][..], false, false),
+            (&["files"][..], true, false),
+            (&["files", "edit"][..], true, false),
+            (&["files", "structure"][..], true, false),
+            (&["files", "edit", "structure"][..], true, true),
+        ] {
+            desktop.grant = grant(&doc, "owner", caps).unwrap();
+            let allowed = if op == "import_music_xml" {
+                allow_import
+            } else {
+                allow_file
+            };
+            for cmd in [&direct, &leaf] {
+                assert_eq!(desktop.check(&doc, cmd).is_ok(), allowed, "{op} {caps:?}");
+                assert_eq!(desktop.check_draft_command(&doc, cmd).is_ok(), allowed);
+            }
+        }
+        for wrapper in [
+            "transaction",
+            "preview_transaction",
+            "merge_transaction",
+            "propose_transaction",
+        ] {
+            let mut batch = json!({"op":wrapper,"revision":1,"edits":[edit]});
+            if wrapper == "propose_transaction" {
+                batch["title"] = json!("Score");
+            }
+            assert!(desktop.check(&doc, &command(batch)).is_err());
+        }
+        desktop.grant = Grant::new(&doc, "owner", &["a".into()], None).unwrap();
+        assert!(desktop.check(&doc, &leaf).is_err());
+    }
 }
 
 #[test]
@@ -786,5 +864,75 @@ fn scoped_mute_cannot_implicitly_remove_global_solo() {
             assert!(local.check(&doc, &cmd).is_err());
             owner.check(&doc, &cmd).unwrap();
         }
+    }
+}
+
+#[test]
+fn midi_chain_scope_covers_actions_transactions_and_inverse_edits() {
+    let doc = document();
+    let writer = participant(&doc, "contributor", &["a"]);
+    let viewer = participant(&doc, "viewer", &[]);
+    let runtime = crate::session::automation::Runtime::default();
+    let info = runtime.describe("velto.set_midi_chain", true).unwrap();
+    assert_eq!(info["permissions"], json!(["project.write"]));
+    assert_eq!(info["undo"], "single");
+    for track in ["a", "b"] {
+        let args = json!({"track":track,"processors":[]});
+        let request = writer
+            .grant
+            .action_command(&info, Some(&args), 1)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(request, Command::SetMidiChain { revision: 1, .. }));
+        assert_eq!(writer.check(&doc, &request).is_ok(), track == "a");
+        assert!(viewer.check(&doc, &request).is_err());
+        let leaf = crate::model::command("set_midi_chain", args).unwrap();
+        for op in ["preview_transaction", "transaction", "propose_transaction"] {
+            let mut batch = json!({"op":op,"revision":1,"edits":[leaf]});
+            if op == "propose_transaction" {
+                batch["title"] = json!("Chain");
+            }
+            let batch = command(batch);
+            assert_eq!(writer.check(&doc, &batch).is_ok(), track == "a", "{op}");
+        }
+    }
+    let before = doc.project.as_ref().unwrap();
+    let mut after = before.clone();
+    after.tracks[1].midi_chain = serde_json::from_value(json!([
+        {"id":"x","operation":{"kind":"transpose","semitones":5}}
+    ]))
+    .unwrap();
+    assert!(writer.grant.check_delta(before, &after).is_err());
+    assert!(
+        participant(&doc, "editor", &[])
+            .grant
+            .check_delta(before, &after)
+            .is_ok()
+    );
+}
+
+#[test]
+fn midi_console_requires_global_desktop_device_and_edit_grants() {
+    let doc = document();
+    let leaf = json!({"op":"midi_console","action":"connect","input":"in",
+        "output":"out","protocol":"mackie_control"});
+    let cmd = command(leaf.clone());
+    let mut owner = participant(&doc, "owner", &[]);
+    assert!(owner.check(&doc, &cmd).is_err());
+    owner.actor_id = actors::DESKTOP_ID.into();
+    for caps in [vec!["edit"], vec!["devices"], vec!["edit", "devices"]] {
+        owner.grant = grant(&doc, "owner", &caps).unwrap();
+        assert_eq!(owner.check(&doc, &cmd).is_ok(), caps.len() == 2);
+        assert_eq!(
+            owner.check_draft_command(&doc, &cmd).is_ok(),
+            caps.len() == 2
+        );
+    }
+    assert!(owner.grant.check_edits(&doc, &[leaf]).is_err());
+    owner.grant.tracks.insert("a".into());
+    assert!(owner.check(&doc, &cmd).is_err());
+    let runtime = crate::session::automation::Runtime::default();
+    for mcp in [false, true] {
+        assert!(runtime.describe("velto.midi_console", mcp).is_err());
     }
 }

@@ -174,6 +174,15 @@ pub enum Command {
     )]
     ConvertTime(TimeQuery),
     #[schemars(
+        description = "Replace a track's ordered MIDI processors before its instrument in one undo step. Use up to 16 unique IDs per track. Supply an empty array to clear the chain. Notes, recordings and physical MIDI output remain unchanged."
+    )]
+    SetMidiChain {
+        revision: u64,
+        track: String,
+        #[schemars(length(max = 16))]
+        processors: Vec<crate::model::midi_chain::Processor>,
+    },
+    #[schemars(
         description = "Replace piano key labels, RGB colors, comments and keyswitch flags in one undo step. Supply the track ID and optionally a placed instrument instance ID. Each MIDI number (0 to 127) can occur once. Pass an empty keys array to clear the scope. This leaves notes unchanged."
     )]
     SetKeyMap {
@@ -410,6 +419,32 @@ pub enum Command {
     )]
     ExportMidi { path: String },
     #[schemars(
+        description = "Check a local uncompressed UTF-8 partwise MusicXML file (up to 4 MiB) against the current revision and undo limits. Return a summary and SHA-256 fingerprint without editing. Relative paths use the project directory."
+    )]
+    PreviewMusicXml { revision: u64, path: String },
+    #[schemars(
+        description = "Replace the entire arrangement with the previewed MusicXML notes, initial tempo and meters in one undo step. Reject a changed file, stale revision or insufficient runtime history."
+    )]
+    ImportMusicXml {
+        revision: u64,
+        path: String,
+        #[schemars(description = "Exact SHA-256 fingerprint returned by preview_music_xml.")]
+        fingerprint: String,
+    },
+    #[schemars(
+        description = "Write all MIDI parts, initial tempo and meters at this revision to a new local .musicxml or .xml file. Relative paths use the project directory. Never overwrite an existing file."
+    )]
+    ExportMusicXml { revision: u64, path: String },
+    #[schemars(
+        description = "Save printable sheet music at this revision to a new local HTML file. Never overwrite, open or print it. Relative paths use the project directory."
+    )]
+    ExportScorePrint {
+        revision: u64,
+        path: String,
+        #[schemars(description = "MIDI track ID. Omit for all MIDI parts.")]
+        track: Option<String>,
+    },
+    #[schemars(
         description = "Send live notes or controls without editing the project. Supply source, window, trigger_id, channel and either target or targets. Use note_on with note or chord with notes, both with velocity. Use cc with controller, value and optional release_value, program_change with program, pitch_bend or aftertouch with value, or sustain. Release with note_off using the original source, window and trigger_id. Panic takes source and an optional window."
     )]
     MidiInput(MidiInput),
@@ -451,6 +486,15 @@ pub enum Command {
     )]
     DisconnectMidiPort { port: String },
     #[schemars(
+        description = "Connect or disconnect a dedicated MIDI console pair for this session. Supply action connect or disconnect, exact input and output IDs and protocol mackie_control. Connecting can move motor faders. Requires both approved ports or the verified desktop. Managed sessions require the desktop with global devices and edit access."
+    )]
+    MidiConsole {
+        action: String,
+        input: String,
+        output: String,
+        protocol: String,
+    },
+    #[schemars(
         description = "Read approved MIDI input before routing. Resume at cursor. To learn only new events, start at head and match each port to its current stream in streams. Timestamps are microseconds within each stream."
     )]
     ReadMidiEvents {
@@ -462,6 +506,14 @@ pub enum Command {
         description = "Read the VST3, VST2 and CLAP catalog without accessing plug-in files. Poll until busy is false. Each native scan reports its outcome, last known stage, elapsed_ms, limit_ms and declared_io in channels where known. Classes with a module error are for display only. The verified desktop also receives search_paths, paths_version and can_discover."
     )]
     ListPlugins {},
+    #[schemars(
+        description = "List local plug-in trust records for the current settings file. Requires a direct, verified Windows desktop request. Does not change the project."
+    )]
+    ListPluginTrust {},
+    #[schemars(
+        description = "Revoke one local plug-in trust record by its opaque list ID. Requires the verified Windows desktop. Invalidates pending approvals, leaves running instances open and does not change project history."
+    )]
+    RevokePluginTrust { id: String },
     #[schemars(
         description = "Replace the verified desktop's local plug-in folders using paths_version from list_plugins. An empty list disables every folder. Use reset with an empty list to restore defaults. Optionally start static discovery. No project history or permission grant to other clients."
     )]
@@ -516,7 +568,7 @@ pub enum Command {
     )]
     CheckPluginExit { revision: u64 },
     #[schemars(
-        description = "Start a VST3, VST2 or CLAP chain on Windows x64 or macOS arm64, restart a failed generation with its original devices and verified state, or stop a group. Only direct requests from the authenticated desktop can start or restart without local confirmation. Poll list_plugin_hosts until busy is false. Only save_state edits the project. VST2 and CLAP require explicit capture. Supply the current generation of a running instance with can_save_state to store its verified state in one undo step if changed. Local GUI and CLI requests only."
+        description = "Start a VST3, VST2 or CLAP chain on Windows x64 or macOS arm64, restart a failed generation with its original devices and verified state, or stop a group. Direct verified desktop requests retain default trust. Other eligible local starts and restarts require native consent or, on Windows, matching remembered trust. Poll list_plugin_hosts until busy is false. Only save_state edits the project. VST2 and CLAP require explicit capture. Supply the current generation of a running instance with can_save_state to store its verified state in one undo step if changed. Local GUI and CLI requests only."
     )]
     ControlPluginHost {
         revision: u64,
@@ -532,7 +584,7 @@ pub enum Command {
         generation: Option<u64>,
     },
     #[schemars(
-        description = "Local GUI or CLI only. Request open, focus or close on a running VST3, VST2 or CLAP instance with editor_supported using its current revision and generation. Opening a Cocoa editor requires separate local confirmation each time, including on the authenticated desktop. On Windows only direct requests from the authenticated desktop can open without local confirmation. VST3 enable_auto_save always requires separate local confirmation. Automatic saving is off by default and requires an approved open view with can_auto_save. On observed focus loss or before explicit close, a verified change adds one project undo step. Use disable_auto_save to cancel or turn it off. Closing ends consent."
+        description = "Local GUI or CLI only. Request open, focus or close on a running VST3, VST2 or CLAP instance with editor_supported using its current revision and generation. Cocoa editors require separate local confirmation on every open, including on the authenticated desktop. On Windows, direct verified desktop opens retain default trust. Other eligible local opens require native consent or matching remembered trust. VST3 enable_auto_save always requires separate local confirmation. Automatic saving is off by default and requires an approved open view with can_auto_save. On observed focus loss or before explicit close, a verified change adds one project undo step. Use disable_auto_save to cancel or turn it off. Closing ends consent."
     )]
     ControlPluginEditor {
         revision: u64,
@@ -542,7 +594,13 @@ pub enum Command {
         #[schemars(
             description = "A unique nonzero desktop ticket for an initially hidden embedded open. Use the same ticket to cancel that open before placement."
         )]
+        #[schemars(range(min = 1))]
         embed_ticket: Option<u64>,
+        #[schemars(
+            range(min = 1),
+            description = "Unique nonzero ticket for an external open or its cancellation on the same connection before placement. Mutually exclusive with embed_ticket. Does not authorize opening."
+        )]
+        external_ticket: Option<u64>,
     },
     #[schemars(
         description = "Only the verified desktop can place an approved open editor. For a visible texture supply a fresh desktop-owned stream per editor size and lifetime. Supply a client rectangle in physical pixels, visibility, scale and at most eight optional input exclusions in physical client pixels (left/top inclusive, right/bottom exclusive), or null to restore the separate window. A pending result acknowledges queuing only. No project edit."
@@ -919,7 +977,7 @@ pub enum Command {
     )]
     PreviewTransaction { revision: u64, edits: Vec<Value> },
     #[schemars(
-        description = "Commit ordered edit_track, edit_routing, edit_media, edit_clip, edit_note, edit_time_map, set_track, set_key_map, set_instrument_parts, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. A separate batch accepts one edit_plugin_device or set_parameter and edit_plugin_parameter edits for one bound instance. Supply op in each edit and revision once at the top level."
+        description = "Commit ordered edit_track, edit_routing, edit_media, edit_clip, edit_note, edit_time_map, set_track, set_midi_chain, set_key_map, set_instrument_parts, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. A separate batch accepts one edit_plugin_device or set_parameter and edit_plugin_parameter edits for one bound instance. Supply op in each edit and revision once at the top level."
     )]
     Transaction {
         revision: u64,

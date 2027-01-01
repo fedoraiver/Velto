@@ -1,4 +1,4 @@
-//! Owner-thread policy for ABI 8. Tests provide only metadata, with no DLL,
+//! Owner-thread policy for ABI 9. Tests provide only metadata, with no DLL,
 //! editor, state stream or processing buffers.
 use super::super::Param;
 use std::collections::BTreeMap;

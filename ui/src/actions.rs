@@ -45,6 +45,8 @@ pub fn panel(action: Action) -> Option<Panel> {
     Some(match action {
         Piano => Panel::Piano,
         Curves => Panel::Curves,
+        SessionView => Panel::SessionView,
+        Score => Panel::Score,
         Mixer => Panel::Mixer,
         Steps => Panel::Steps,
         Source => Panel::Source,

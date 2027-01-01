@@ -14,6 +14,7 @@ mod preview;
 #[cfg(test)]
 mod preview_tests;
 mod return_tabs;
+mod session_view;
 use preview::{Motion, Preview, tab_id};
 use return_tabs::TabOrigin;
 
@@ -30,11 +31,13 @@ pub enum Panel {
     Api,
     Curves,
     Resources,
+    SessionView,
+    Score,
     Custom(u64),
 }
 use self::Panel::*;
 impl Panel {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Transport,
         Arrangement,
         Inspector,
@@ -46,10 +49,13 @@ impl Panel {
         Api,
         Curves,
         Resources,
+        SessionView,
+        Score,
     ];
     pub fn id(self) -> String {
         match self {
             Custom(id) => format!("custom.{id}"),
+            SessionView => "session_view".into(),
             _ => format!("{self:?}").to_ascii_lowercase(),
         }
     }
@@ -66,6 +72,8 @@ impl Panel {
             Api => "Actions",
             Curves => "Curves",
             Resources => "Resource Manager",
+            SessionView => "Session View",
+            Score => "Score",
             Custom(id) => return library.title(id, zh),
         };
         tr(zh, name)

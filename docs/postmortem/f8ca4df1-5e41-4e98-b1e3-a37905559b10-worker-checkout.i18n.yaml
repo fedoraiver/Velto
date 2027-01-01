@@ -1,0 +1,12 @@
+/an-empty-worker-can-outlive-the-request-that-reserved-it:
+  en: b722a17e4afa537d
+  zh: 686dbd4ac66e6d80
+/an-empty-worker-can-outlive-the-request-that-reserved-it/trigger-and-symptoms:
+  en: ce80956bc0b4ac2f
+  zh: eb7b1496f544eadc
+/an-empty-worker-can-outlive-the-request-that-reserved-it/cause-and-fix:
+  en: 5af2b43f769898d6
+  zh: ed427354c4c19a69
+/an-empty-worker-can-outlive-the-request-that-reserved-it/checks-and-limits:
+  en: c457f10a3c062533
+  zh: 12f9ebbc3a8e1d0c

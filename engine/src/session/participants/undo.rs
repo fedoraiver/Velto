@@ -19,6 +19,7 @@ fn same_clips(before: &[Clip], after: &[Clip]) -> bool {
 
 fn same_track(a: &Track, b: &Track) -> bool {
     a.key_maps == b.key_maps
+        && a.midi_chain == b.midi_chain
         && a.midi_channel == b.midi_channel
         && a.name == b.name
         && a.color == b.color

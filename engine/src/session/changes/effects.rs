@@ -153,6 +153,10 @@ impl Effects {
             let (track, property) = rest.split_once(':').unwrap();
             let parent = format!("track:{track}");
             self.reads.insert(parent.clone());
+            if property.starts_with("midi_processor:") {
+                // A reorder can move a different row from the one being undone.
+                self.objects.insert(format!("{parent}:midi_chain"));
+            }
             if let Some(uid) = property.strip_prefix("clip:") {
                 address = format!("clip:{uid}");
             } else if structural && matches!(property, "name" | "end") {

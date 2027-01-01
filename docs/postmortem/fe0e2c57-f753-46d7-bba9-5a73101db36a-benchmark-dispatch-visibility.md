@@ -27,3 +27,9 @@ On Windows x64, `cargo test --workspace --locked --offline --no-run` passed at `
 ## Apple silicon modules in the example
 
 The Apple silicon binary built, but compiling examples produced 20 E0433 errors. The microphone, Core Audio, native Rust snapshot and plug-in modules used absolute visibility paths. Restricting visibility relative to their enclosing modules keeps the same boundary under both roots. See [Core Audio](../../engine/src/audio/devices/coreaudio.rs) and [private snapshots](../../engine/src/scripts/rust/native/macos/snapshot.rs). The locked offline workspace build and `cargo test --workspace --locked --offline --no-run` passed on arm64. The benchmark was never run.
+
+## Checking a main file under the benchmark module
+
+The [worker binary guard](../../engine/src/plugins/host/worker/binaries.rs) repeated this error with an absolute host path. Its visibility now uses the enclosing modules in both layouts. The [synthetic image checks](../../engine/src/plugins/host/worker/binaries/tests.rs) cover live file identity, repeated slots, changed bytes and replacement. They cannot establish the identity of dependencies or prove verification before VST3 initialization.
+
+The Windows x64 engine binary and benchmark example compiled together. All six synthetic image tests passed. The example was never run.

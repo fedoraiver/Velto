@@ -157,6 +157,12 @@ impl Number {
     // The caller already has the authoritative value for this address. In
     // particular, painting a track header need not resolve its track again.
     pub fn display(&self, ctx: &Context, doc: &Document, base: f64) -> f64 {
+        let base = match self {
+            Self::Track(address) if doc.error.is_none() => {
+                crate::devices::console::preview(ctx, address).unwrap_or(base)
+            }
+            _ => base,
+        };
         let key = self.key(doc);
         let Some(pending) = preview::get::<Pending>(ctx, key) else {
             return base;

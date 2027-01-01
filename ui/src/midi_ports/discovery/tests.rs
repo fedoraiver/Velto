@@ -223,3 +223,28 @@ fn remembered_routes_require_every_destination_and_preserve_monitor_only() {
     catalog.remembered[0].reconnect = false;
     assert_eq!(d.candidate(&catalog, &project()), None);
 }
+
+#[test]
+fn console_reservation_blocks_saved_and_first_use_by_name_until_released() {
+    let mut catalog = desktop();
+    catalog.ports = vec![input("replacement", KEYS)];
+    catalog.console = Some(velto_protocol::midi_ports::MidiConsole {
+        input: "old".into(),
+        input_name: KEYS.into(),
+        output: "feedback".into(),
+        ..Default::default()
+    });
+    let d = Discovery::default();
+    assert!(d.candidate(&catalog, &project()).is_none());
+    catalog.remembered.push(RememberedInput {
+        name: KEYS.into(),
+        targets: vec![],
+        reconnect: true,
+    });
+    assert!(d.candidate(&catalog, &project()).is_none());
+    catalog.console = None;
+    assert_eq!(
+        d.candidate(&catalog, &project()).unwrap()["port"],
+        "replacement"
+    );
+}

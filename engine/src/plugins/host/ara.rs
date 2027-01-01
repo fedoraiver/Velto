@@ -77,6 +77,36 @@ pub(crate) fn availability() -> Result<(), &'static str> {
 pub(crate) struct Device(super::Device);
 
 impl Device {
+    pub(crate) fn trust_identity(&self) -> super::Identity {
+        self.0.trust_identity()
+    }
+    pub(crate) fn confirm_load(
+        &self,
+        lang: crate::i18n::Lang,
+        binding: &AraBinding,
+        settings: Option<&std::path::Path>,
+    ) -> Option<super::Permit> {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            let _ = settings;
+            self.confirm(lang, binding, None)
+                .ok()?
+                .then(super::Permit::once)
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            availability().ok()?;
+            binding.validate().ok()?;
+            check_target(&self.0, binding).ok()?;
+            super::trust::confirm(
+                settings,
+                lang,
+                super::Purpose::Load,
+                [(self.trust_identity(), self.0.instance.clone())],
+            )
+        }
+    }
+
     pub(crate) fn confirm(
         &self,
         language: crate::i18n::Lang,
@@ -401,12 +431,32 @@ struct Pending {
     edit: Option<super::Gesture>,
 }
 
+pub(crate) fn launch(start: Start, store: Store, cancelled: &AtomicBool) -> Result<Worker, String> {
+    prepare(start, store, cancelled)?.launch(cancelled)
+}
+
+// Split snapshot I/O from dispatch so the session can revalidate a pending
+// live decision after preparation. Offline attempts keep their own approval.
+pub(crate) struct Prepared {
+    generation: u64,
+    rate: u32,
+    offline: bool,
+    device: Device,
+    store: Store,
+    snapshot: media::Snapshot,
+    clip: Clip,
+    archive: Option<Vec<u8>>,
+}
+
 #[cfg(any(
     all(windows, target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
-pub(crate) fn launch(start: Start, store: Store, cancelled: &AtomicBool) -> Result<Worker, String> {
-    use std::sync::atomic::Ordering;
+pub(crate) fn prepare(
+    start: Start,
+    store: Store,
+    cancelled: &AtomicBool,
+) -> Result<Prepared, String> {
     let Start {
         generation,
         rate,
@@ -429,33 +479,71 @@ pub(crate) fn launch(start: Start, store: Store, cancelled: &AtomicBool) -> Resu
     #[cfg(all(windows, not(test)))]
     super::check_format(PluginFormat::Vst3)?;
     let snapshot = source.snapshot(cancelled)?;
-    if cancelled.load(Ordering::Acquire) {
-        return Err("ARA launch cancelled.".into());
-    }
-    let worker = ipc::Worker::launch_ara(
-        generation, rate, &device.0, store, offline, &snapshot, clip, archive, cancelled,
-    )?;
-    Ok(Worker {
-        worker,
-        _source: snapshot,
+    Ok(Prepared {
         generation,
-        device,
+        rate,
         offline,
-        pipeline: if offline {
-            0
-        } else {
-            shared::live_pipeline_frames(rate)
-        },
-        pending: None,
+        device,
+        store,
+        snapshot,
+        clip,
+        archive,
     })
+}
+
+impl Prepared {
+    #[cfg(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
+    pub(crate) fn launch(self, cancelled: &AtomicBool) -> Result<Worker, String> {
+        use std::sync::atomic::Ordering;
+        let Self {
+            generation,
+            rate,
+            offline,
+            device,
+            store,
+            snapshot,
+            clip,
+            archive,
+        } = self;
+        if cancelled.load(Ordering::Acquire) {
+            return Err("ARA launch cancelled.".into());
+        }
+        let worker = ipc::Worker::launch_ara(
+            generation, rate, &device.0, store, offline, &snapshot, clip, archive, cancelled,
+        )?;
+        Ok(Worker {
+            worker,
+            _source: snapshot,
+            generation,
+            device,
+            offline,
+            pipeline: if offline {
+                0
+            } else {
+                shared::live_pipeline_frames(rate)
+            },
+            pending: None,
+        })
+    }
+
+    #[cfg(not(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )))]
+    pub(crate) fn launch(self, _: &AtomicBool) -> Result<Worker, String> {
+        Err(super::UNAVAILABLE.into())
+    }
 }
 
 #[cfg(not(any(
     all(windows, target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
 )))]
-pub(crate) fn launch(_: Start, _: Store, _: &AtomicBool) -> Result<Worker, String> {
-    Err(UNAVAILABLE.into())
+pub(crate) fn prepare(_: Start, _: Store, _: &AtomicBool) -> Result<Prepared, String> {
+    Err(super::UNAVAILABLE.into())
 }
 
 impl Worker {

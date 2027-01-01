@@ -79,6 +79,7 @@ impl Proposal<'_> {
             | "velto.set_tempo"
             | "velto.set_track"
             | "velto.set_key_map"
+            | "velto.set_midi_chain"
             | "velto.set_parameter"
             | "velto.edit_automation"
             | "velto.edit_curves"

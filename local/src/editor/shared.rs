@@ -1,0 +1,236 @@
+//! Optional, single-slot GPU transport for one authenticated editor mailbox.
+//! No peer-supplied pointers, handles, names, dimensions or fence values.
+use super::Mailbox;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
+
+#[repr(C, align(64))]
+pub(super) struct Control {
+    state: AtomicU32,
+    adapter: AtomicU64,
+}
+
+// A freshly zeroed section needs no renderer or capability exchange.
+const CPU: u32 = 0;
+const OFFER: u32 = 1;
+const WRITE: u32 = 2;
+const READY: u32 = 3;
+const READ: u32 = 4;
+const RETIRED: u32 = 5;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Slot {
+    Cpu,
+    Offered,
+    Writable,
+    Ready,
+    Reading,
+}
+
+/// Both sides derive this from the same single-use placement nonce. The
+/// desktop creates the resource before sending that placement to the worker.
+pub fn texture_name(nonce: [u8; 16]) -> Vec<u16> {
+    format!("Local\\VeltoEditor_{:032x}\0", u128::from_le_bytes(nonce))
+        .encode_utf16()
+        .collect()
+}
+
+pub fn adapter_id(low: u32, high: i32) -> u64 {
+    u64::from(low) | (high as u64) << 32
+}
+
+impl Mailbox {
+    fn advance(&self, desktop: bool, from: u32, to: u32) -> bool {
+        self.section.desktop.is_some() == desktop
+            && !self.closed()
+            && self
+                .header()
+                .shared
+                .state
+                .compare_exchange(from, to, AcqRel, Acquire)
+                .is_ok()
+    }
+
+    /// Called before exposing the nonce. A rejected offer stays on CPU for
+    /// this entire placement, including after a late completion callback.
+    pub fn offer_texture(&self, adapter: u64) -> bool {
+        if adapter == 0 || self.section.desktop.is_none() || self.closed() {
+            return false;
+        }
+        let control = &self.header().shared;
+        control
+            .adapter
+            .compare_exchange(0, adapter, Relaxed, Relaxed)
+            .is_ok()
+            && self.advance(true, CPU, OFFER)
+    }
+
+    pub fn texture_slot(&self) -> Slot {
+        if self.closed() {
+            return Slot::Cpu;
+        }
+        match self.header().shared.state.load(Acquire) {
+            OFFER => Slot::Offered,
+            WRITE => Slot::Writable,
+            READY => Slot::Ready,
+            READ => Slot::Reading,
+            _ => Slot::Cpu,
+        }
+    }
+
+    /// Only the mailbox's capture thread can claim the single producer slot.
+    pub fn accept_texture(&self, adapter: u64) -> bool {
+        adapter != 0
+            && self.texture_slot() == Slot::Offered
+            && self.header().shared.adapter.load(Relaxed) == adapter
+            && self.advance(false, OFFER, WRITE)
+    }
+
+    /// Publish only after the D3D11 copy has completed on the GPU.
+    pub fn publish_texture(&self) -> bool {
+        self.advance(false, WRITE, READY)
+    }
+
+    pub fn begin_texture_read(&self) -> bool {
+        self.advance(true, READY, READ)
+    }
+
+    /// Only the completion of the desktop GPU copy authorizes another write.
+    pub fn finish_texture_read(&self) -> bool {
+        self.advance(true, READ, WRITE)
+    }
+
+    /// A timed-out frame can feed the CPU path only if the desktop has not
+    /// started reading it. Never touch a resource still on its GPU queue.
+    pub fn reclaim_texture(&self) -> bool {
+        self.advance(false, READY, RETIRED)
+    }
+
+    pub fn retire_texture(&self) {
+        self.header().shared.state.store(RETIRED, Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::{CAPACITY, Header, Input, MAGIC};
+    use std::mem::offset_of;
+
+    const SIZE: [u32; 2] = [3, 2];
+
+    fn pair() -> (Mailbox, Mailbox) {
+        let (nonce, ui) = Mailbox::create(SIZE).unwrap();
+        let worker = Mailbox::connect(nonce, SIZE, std::process::id()).unwrap();
+        (ui, worker)
+    }
+
+    #[test]
+    fn shared_texture_layout_rejects_the_old_pixel_offset_before_claiming() {
+        assert_eq!(offset_of!(Header, input), 64);
+        assert_eq!(offset_of!(Header, shared), 64 + CAPACITY * 8);
+        assert_eq!(size_of::<Control>(), 64);
+        assert_eq!(size_of::<Header>(), 128 + CAPACITY * 8);
+        let (nonce, ui) = Mailbox::create(SIZE).unwrap();
+        let pid = std::process::id();
+        ui.header().magic.store(0x5654_5802, Release);
+        assert!(Mailbox::connect(nonce, SIZE, pid).is_none());
+        assert_eq!(ui.header().worker.load(Relaxed), 0);
+        ui.header().magic.store(MAGIC, Release);
+        let worker = Mailbox::connect(nonce, SIZE, pid).unwrap();
+        for view in [&ui, &worker] {
+            let offset = view.pixels() as usize - view.ptr.as_ptr() as usize;
+            assert_eq!(offset + 24, 128 + CAPACITY * 8 + 24);
+        }
+        assert_eq!(ui.section.desktop.as_ref().unwrap().bytes, 24);
+        assert!(worker.publish(&[41; 24], 12));
+        let mut bytes = vec![];
+        assert_eq!(ui.read(0, &mut bytes).unwrap().size, [3, 2]);
+        assert_eq!(bytes, [41; 24]);
+        assert_eq!(ui.texture_slot(), Slot::Cpu);
+    }
+
+    #[test]
+    fn shared_texture_requires_both_luid_halves_and_one_reader_per_completed_copy() {
+        let (ui, worker) = pair();
+        let adapter = adapter_id(17, -2);
+        assert!(!worker.offer_texture(adapter));
+        assert!(!ui.offer_texture(0));
+        assert!(ui.offer_texture(adapter));
+        assert!(!ui.offer_texture(1));
+        assert!(!ui.accept_texture(adapter));
+        assert!(!worker.accept_texture(adapter_id(17, -1)));
+        assert!(!worker.accept_texture(adapter_id(18, -2)));
+        assert!(worker.accept_texture(adapter));
+        assert!(!worker.accept_texture(adapter));
+        for _ in 0..64 {
+            assert_eq!(worker.texture_slot(), Slot::Writable);
+            assert!(!ui.begin_texture_read());
+            assert!(!ui.publish_texture());
+            assert!(worker.publish_texture());
+            assert!(!worker.publish_texture());
+            assert!(!worker.begin_texture_read());
+            assert!(ui.begin_texture_read());
+            assert!(!ui.begin_texture_read());
+            assert!(!worker.reclaim_texture());
+            assert!(!worker.publish_texture());
+            assert!(!worker.finish_texture_read());
+            assert!(ui.finish_texture_read());
+            assert!(!ui.finish_texture_read());
+        }
+        assert_eq!(ui.sequence(), 0);
+        assert!(worker.publish_texture());
+        assert!(ui.begin_texture_read());
+        worker.retire_texture();
+        assert!(!ui.finish_texture_read());
+        assert!(!ui.offer_texture(adapter));
+        assert_eq!(worker.texture_slot(), Slot::Cpu);
+        assert!(worker.publish(&[1; 24], 12));
+        assert_eq!(ui.sequence(), 1);
+    }
+
+    #[test]
+    fn shared_texture_timeout_reclaims_only_an_unread_frame_and_preserves_cpu_damage() {
+        let (ui, worker) = pair();
+        assert!(ui.offer_texture(1));
+        assert!(worker.accept_texture(1));
+        assert!(worker.publish_texture());
+        assert!(worker.reclaim_texture());
+        assert!(!ui.begin_texture_read());
+        assert!(!worker.publish_texture());
+        let mut frame = [3; 24];
+        assert!(worker.publish(&frame, 12));
+        let mut bytes = Vec::new();
+        let full = ui.read(0, &mut bytes).unwrap();
+        assert_eq!(bytes, frame);
+        frame[23] = 9;
+        assert!(worker.publish(&frame, 12));
+        let patch = ui.read(full.sequence, &mut bytes).unwrap();
+        assert_eq!((patch.origin, patch.size), ([2, 1], [1, 1]));
+        assert_eq!(bytes, [3, 3, 3, 9]);
+    }
+
+    #[test]
+    fn shared_texture_disconnect_and_bad_control_cannot_grant_input_or_recycle_a_slot() {
+        let (ui, worker) = pair();
+        assert_ne!(texture_name([1; 16]), texture_name([2; 16]));
+        assert!(ui.offer_texture(1));
+        assert!(worker.accept_texture(1));
+        ui.cancel();
+        assert!(worker.publish_texture());
+        assert!(ui.begin_texture_read());
+        assert!(ui.finish_texture_read());
+        assert!(!ui.send(Input {
+            kind: Input::DOWN,
+            modifiers: 0,
+            code: 0,
+            x: 0,
+            y: 0,
+        }));
+        ui.header().shared.state.store(u32::MAX, Release);
+        assert_eq!(worker.texture_slot(), Slot::Cpu);
+        assert!(!worker.publish_texture());
+        drop(ui);
+        assert!(worker.closed());
+        assert!(!worker.publish_texture());
+    }
+}

@@ -15,3 +15,9 @@ Commit `6d693f2` changed the local list to `EventList events{256 + 128}`. The br
 Comparing both loop bounds with the allocation gives a maximum of 384 entries. With no held notes the maximum remains 256. [`part_note_ids_preserve_channels_across_overlaps_releases_and_reuse`](../../engine/src/audio/graph/hosted.rs) checks release identity and ordering on the Rust side. It does not exercise the native list.
 
 The earlier MSVC build succeeded. This review checked source only. The full reset case with 128 held notes and 256 incoming events remains unverified at runtime. No evidence establishes that MODO BASS encountered this boundary. See also [a lost short note](2f6a263b-b5d2-479b-ba3f-95d558e3533c-queued-live-tap.md) and [premature foreground output closure](47e980c7-58cb-446f-9425-ca4afacd4aa0-foreground-output-tail.md).
+
+## Allow for expression on every attack
+
+The [per-note expression](../note-expression.md) change lets one input record produce a note event plus tuning, pressure and brightness. The earlier 384-entry bound applied to the previous event format. The [bridge](../../engine/src/plugins/host/native/bridge.cpp) now reserves `4 * 256 + 128` entries. Static inspection confirmed a maximum of 1152 including the initial releases. The [MIDI byte regression](../../engine/src/plugins/host/shared/mpe/tests.rs) passed with 128 old releases followed by 256 incoming records on the MIDI path. It cannot verify native VST3 delivery. The current bridge has not been compiled or run in this check.
+
+See also [dense note batches](9e804524-7378-443d-b50f-3c91b35c9636-dense-note-packets.md) and [rejecting older layouts](2e217b91-7944-4692-ad78-c560963d9055-note-layout-version.md).

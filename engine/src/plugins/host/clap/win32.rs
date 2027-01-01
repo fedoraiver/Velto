@@ -1,24 +1,40 @@
+use super::reuse::Resume;
 use std::{
     ptr::{null, null_mut},
-    sync::OnceLock,
+    sync::{OnceLock, atomic::AtomicIsize},
 };
 use windows_sys::{
     Win32::{
         Foundation::*,
-        System::LibraryLoader::GetModuleHandleW,
-        UI::{HiDpi::*, WindowsAndMessaging::*},
+        System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
+        UI::{
+            Controls::WM_MOUSELEAVE, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*,
+        },
     },
     w,
 };
 
 const STYLE: u32 = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
 const CLASS: *const u16 = w!("Velto.CLAP.Frame");
+// Keep the identity in the window itself. A recycled HWND can have the right
+// class and thread but belong to a different CLAP instance in this rack.
+const CLOSING: isize = 1;
+const HIDDEN: isize = 2;
+const FLAGS: isize = CLOSING | HIDDEN;
 unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // SAFETY: this class belongs to the worker. Defer destruction until callbacks return.
     unsafe {
         if msg == WM_CLOSE {
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 1);
+            let tag = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, tag | CLOSING);
             return 0;
+        }
+        if msg == WM_WINDOWPOSCHANGING
+            && lp != 0
+            && GetWindowLongPtrW(hwnd, GWLP_USERDATA) & HIDDEN != 0
+        {
+            // Only placement can reveal the measured parent after open.
+            (*(lp as *mut WINDOWPOS)).flags &= !SWP_SHOWWINDOW;
         }
         DefWindowProcW(hwnd, msg, wp, lp)
     }
@@ -39,7 +55,8 @@ pub(in super::super) fn pump_messages() {
 }
 
 pub(super) struct Frame {
-    pub(super) hwnd: HWND,
+    hwnd: HWND,
+    tag: isize,
     plugin: Handle,
     api: Api,
     req: *const Requests,
@@ -51,6 +68,7 @@ pub(super) struct Frame {
 impl Frame {
     pub(super) fn open(api: Api, plugin: Handle, req: &Requests) -> Option<Self> {
         static REGISTERED: OnceLock<bool> = OnceLock::new();
+        static NEXT: AtomicIsize = AtomicIsize::new(4);
         // SAFETY: Instance retains the DLL, host requests and plug-in for the
         // frame lifetime. After create, every failure drops the partial view.
         unsafe {
@@ -84,12 +102,23 @@ impl Frame {
             if hwnd.is_null() {
                 return None;
             }
-            if !api.create.unwrap()(plugin, PLATFORM.as_ptr(), false) {
+            let tag = NEXT.fetch_add(4, Ordering::Relaxed);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, tag | HIDDEN);
+            if tag == 0 || GetWindowLongPtrW(hwnd, GWLP_USERDATA) != (tag | HIDDEN) {
                 DestroyWindow(hwnd);
+                return None;
+            }
+            req.close.store(false, Ordering::Release);
+            req.size.store(0, Ordering::Release);
+            if !api.create.unwrap()(plugin, PLATFORM.as_ptr(), false) {
+                if GetWindowLongPtrW(hwnd, GWLP_USERDATA) & !FLAGS == tag {
+                    DestroyWindow(hwnd);
+                }
                 return None;
             }
             let mut frame = Self {
                 hwnd,
+                tag,
                 api,
                 plugin,
                 req,
@@ -97,10 +126,9 @@ impl Frame {
                 size: (0, 0),
                 dpi: 0,
             };
-            req.close.store(false, Ordering::Release);
-            req.size.store(0, Ordering::Release);
             req.active.store(true, Ordering::Release);
-            if !frame.scale()
+            if !frame.live()
+                || !frame.scale()
                 || !api.parent.unwrap()(
                     plugin,
                     &Parent {
@@ -108,15 +136,197 @@ impl Frame {
                         view: hwnd,
                     },
                 )
-                || !api.show.unwrap()(plugin)
+                || !frame.show()
+                || !frame.ready_for_placement()
             {
                 return None;
             }
-            frame.shown = true;
-            if !frame.refresh() {
-                return None;
-            }
             Some(frame)
+        }
+    }
+
+    pub(super) fn window(&self) -> HWND {
+        // SAFETY: read only the host's opaque identity on the owning thread.
+        unsafe {
+            if GetWindowThreadProcessId(self.hwnd, null_mut()) == GetCurrentThreadId()
+                && GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) & !FLAGS == self.tag
+            {
+                self.hwnd
+            } else {
+                null_mut()
+            }
+        }
+    }
+
+    fn closing(&self) -> bool {
+        // SAFETY: the instance owns requests until after the frame is dropped.
+        unsafe {
+            (*self.req).close.load(Ordering::Acquire)
+                || GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) & !HIDDEN == (self.tag | CLOSING)
+        }
+    }
+
+    fn live(&self) -> bool {
+        !self.window().is_null() && !self.closing()
+    }
+
+    fn show(&mut self) -> bool {
+        // SAFETY: this instance owns the created view. Keep its parent hidden
+        // through show and any synchronous resize or close callbacks.
+        unsafe {
+            if !self.live() || !self.api.show.unwrap()(self.plugin) {
+                return false;
+            }
+            self.shown = true;
+            self.refresh()
+        }
+    }
+
+    fn ready_for_placement(&self) -> bool {
+        // SAFETY: release the visibility guard only once callbacks and input
+        // checks have finished and the original parent is still hidden.
+        unsafe {
+            self.live()
+                && IsWindowVisible(self.hwnd) == 0
+                && SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, self.tag) == (self.tag | HIDDEN)
+        }
+    }
+
+    fn owns_input(&self, target: HWND) -> bool {
+        // SAFETY: never send cleanup to an owned dialog, another plug-in or
+        // the studio, even when a handler transfers capture synchronously.
+        unsafe {
+            !target.is_null()
+                && self.live()
+                && GetWindowThreadProcessId(target, null_mut()) == GetCurrentThreadId()
+                && GetAncestor(target, GA_ROOT) == self.hwnd
+        }
+    }
+
+    fn idle(&self) -> bool {
+        // SAFETY: a filtered peek includes the frame's children. Fall back to
+        // destruction instead of removing messages from the worker's queue.
+        unsafe {
+            let mut msg = MSG::default();
+            for (first, last) in [
+                (WM_INPUT, WM_INPUT),
+                (WM_KEYFIRST, WM_KEYLAST),
+                (WM_IME_STARTCOMPOSITION, WM_IME_COMPOSITION),
+                (WM_MOUSEFIRST, WM_MOUSELAST),
+                (WM_NCMOUSEMOVE, WM_NCXBUTTONDBLCLK),
+                (WM_NCMOUSEHOVER, WM_MOUSELEAVE),
+                (WM_TOUCH, WM_TOUCH),
+                (WM_POINTERUPDATE, WM_POINTERLEAVE),
+                (WM_CLOSE, WM_CLOSE),
+            ] {
+                if !self.live() || PeekMessageW(&mut msg, self.hwnd, first, last, PM_NOREMOVE) != 0
+                {
+                    return false;
+                }
+            }
+            self.inactive()
+                && GetWindow(self.hwnd, GW_ENABLEDPOPUP) == self.hwnd
+                && self.owns_children()
+        }
+    }
+
+    fn owns_children(&self) -> bool {
+        #[derive(Default)]
+        struct Children {
+            owned: bool,
+            visible: bool,
+        }
+        unsafe extern "system" fn visit(child: HWND, data: LPARAM) -> i32 {
+            // SAFETY: enumeration is synchronous. A foreign thread has its
+            // own input queue, which this worker cannot check or cancel.
+            unsafe {
+                let children = &mut *(data as *mut Children);
+                children.owned =
+                    GetWindowThreadProcessId(child, null_mut()) == GetCurrentThreadId();
+                // The host parent is still hidden, so check the child style.
+                children.visible |= GetWindowLongW(child, GWL_STYLE) as u32 & WS_VISIBLE != 0;
+                i32::from(children.owned)
+            }
+        }
+        let mut children = Children::default();
+        // SAFETY: the local state outlives all callbacks. Also decline a
+        // parent with no remaining vendor child, even if hide returned true.
+        unsafe { EnumChildWindows(self.hwnd, Some(visit), (&raw mut children) as LPARAM) };
+        children.owned && (!self.shown || children.visible)
+    }
+
+    fn inactive(&self) -> bool {
+        // SAFETY: check the host parent without calling the hidden plug-in.
+        unsafe {
+            self.live()
+                && !self.owns_input(GetFocus())
+                && !self.owns_input(GetCapture())
+                && GetActiveWindow() != self.hwnd
+                && GetWindow(self.hwnd, GW_OWNER).is_null()
+                && GetWindowLongW(self.hwnd, GWL_STYLE) as u32
+                    & (WS_CHILD | WS_POPUP | WS_DISABLED | WS_VISIBLE | WS_MINIMIZE | WS_MAXIMIZE)
+                    == 0
+        }
+    }
+
+    pub(super) fn parked(&self) -> bool {
+        // SAFETY: a hidden GUI loses eligibility if its child disappears.
+        self.inactive()
+            && unsafe {
+                GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) == (self.tag | HIDDEN)
+                    && !GetWindow(self.hwnd, GW_CHILD).is_null()
+            }
+    }
+
+    pub(super) fn hide(&mut self) -> bool {
+        // SAFETY: placement has already stopped the relay and hidden the
+        // parent. Native focus and capture may still belong to a child.
+        unsafe {
+            if !self.live()
+                || IsWindowVisible(self.hwnd) != 0
+                || SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, self.tag | HIDDEN) != self.tag
+            {
+                return false;
+            }
+            let target = GetCapture();
+            if self.owns_input(target) {
+                SendMessageW(target, WM_CANCELMODE, 0, 0);
+                if self.owns_input(target) && GetCapture() == target {
+                    ReleaseCapture();
+                }
+            }
+            if self.owns_input(GetFocus()) {
+                SetFocus(null_mut());
+            }
+            if !self.idle() || !self.parked() {
+                return false;
+            }
+            let req = &*self.req;
+            req.active.store(false, Ordering::Release);
+            req.size.store(0, Ordering::Release);
+            self.shown = false;
+            self.api.hide.unwrap()(self.plugin) && self.idle() && self.parked()
+        }
+    }
+
+    pub(super) fn resume(&mut self) -> Resume {
+        if !self.idle() || !self.parked() {
+            return Resume::Recreate;
+        }
+        // SAFETY: the original instance and host still own this GUI. Refresh
+        // native DPI and size before placement negotiates a new Wrapper zoom.
+        unsafe {
+            let req = &*self.req;
+            req.size.store(0, Ordering::Release);
+            req.active.store(true, Ordering::Release);
+        }
+        if self.scale() && self.parked() && self.show() && self.idle() && self.ready_for_placement()
+        {
+            Resume::Shown
+        } else if self.closing() {
+            Resume::Cancelled
+        } else {
+            Resume::Recreate
         }
     }
 
@@ -128,7 +338,7 @@ impl Frame {
                 set(self.plugin, f64::from(self.dpi) / 96.);
             }
             let (mut w, mut h) = (0, 0);
-            self.api.size.unwrap()(self.plugin, &mut w, &mut h) && self.resize(w, h)
+            self.live() && self.api.size.unwrap()(self.plugin, &mut w, &mut h) && self.resize(w, h)
         }
     }
 
@@ -181,7 +391,7 @@ impl Frame {
     }
 
     fn resize(&mut self, w: u32, h: u32) -> bool {
-        if !valid(w, h) {
+        if !valid(w, h) || !self.live() {
             return false;
         }
         let mut bounds = RECT {
@@ -213,17 +423,14 @@ impl Frame {
             }
         }
         self.size = (w, h);
-        true
+        self.live()
     }
 
     pub(super) fn refresh(&mut self) -> bool {
         // SAFETY: requests remain allocated until after Frame::drop.
         unsafe {
             let req = &*self.req;
-            if req.close.load(Ordering::Acquire)
-                || IsWindow(self.hwnd) == 0
-                || GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != 0
-            {
+            if !self.live() {
                 return false;
             }
             if GetWindowLongW(self.hwnd, GWL_STYLE) as u32 & WS_POPUP == 0
@@ -243,16 +450,19 @@ impl Frame {
         true
     }
     pub(super) fn focus(&self) -> bool {
+        if !self.live() {
+            return false;
+        }
         // SAFETY: only the owning worker invokes this method.
         unsafe {
             if IsIconic(self.hwnd) != 0 {
                 ShowWindow(self.hwnd, SW_RESTORE);
             }
-            SetForegroundWindow(self.hwnd) != 0
+            self.live() && SetForegroundWindow(self.hwnd) != 0
         }
     }
     pub(super) fn focused(&self) -> bool {
-        unsafe { GetForegroundWindow() == self.hwnd }
+        self.live() && unsafe { GetForegroundWindow() == self.hwnd }
     }
 }
 
@@ -266,7 +476,9 @@ impl Drop for Frame {
                 self.api.hide.unwrap()(self.plugin);
             }
             self.api.destroy.unwrap()(self.plugin);
-            DestroyWindow(self.hwnd);
+            if !self.window().is_null() {
+                DestroyWindow(self.hwnd);
+            }
         }
     }
 }

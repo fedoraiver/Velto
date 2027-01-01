@@ -13,18 +13,16 @@ mod relay;
 #[path = "surface.rs"]
 mod surface;
 
+use super::binaries::{Binaries, Binary};
 use crate::{
     plugin_state::Snapshot,
     plugins::{
         clap::Module,
-        discovery,
         host::{Bindings, Device, Info, PluginFormat, clap, native, shared::Packet, vst2},
     },
 };
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashMap, path::PathBuf};
+use velto_protocol::editor_timeline::{Stage, Trace};
 
 enum Instance {
     Vst2(vst2::Instance),
@@ -86,14 +84,10 @@ pub(in super::super) struct Rack {
     instances: Vec<Instance>,
     ids: Vec<String>,
     placements: Vec<placement::Placement>,
+    pending_mounts: HashMap<usize, Trace>,
     modules: HashMap<PathBuf, Module>,
     bridge: Option<native::Bridge>,
-    _locks: Vec<discovery::Pin>,
-}
-
-pub(in super::super) struct Binaries {
-    paths: Vec<PathBuf>,
-    locks: Vec<discovery::Pin>,
+    binaries: Vec<Binary>,
 }
 
 impl Drop for Rack {
@@ -111,24 +105,8 @@ impl Drop for Rack {
 impl Rack {
     // This part only reads and pins files. Loading a DLL, initializing COM
     // objects and restoring state all stay on the original control thread.
-    pub(in super::super) fn verify(devices: &[Device]) -> Result<Binaries, String> {
-        let mut locks = vec![];
-        let mut paths = vec![];
-        for device in devices {
-            let path = Path::new(&device.path);
-            if discovery::module_format(path)? != device.format
-                || discovery::module_id(&device.path) != device.module_id
-            {
-                return Err("Invalid module path or format".into());
-            }
-            let (binary, lock, hash) = discovery::open_binary(path).map_err(|e| e.to_string())?;
-            if hash != device.fingerprint {
-                return Err("Plugin binary changed after approval".into());
-            }
-            locks.push(lock);
-            paths.push(binary);
-        }
-        Ok(Binaries { paths, locks })
+    pub(in super::super) fn verify(devices: &[Device]) -> Result<Binaries<'_>, String> {
+        Binaries::verify(devices)
     }
 
     pub(in super::super) fn start(
@@ -136,10 +114,16 @@ impl Rack {
         states: Vec<Option<Snapshot>>,
         rate: u32,
         offline: bool,
-        binaries: Binaries,
+        binaries: Binaries<'_>,
         document: Option<super::super::ara::Opened>,
     ) -> Result<Self, String> {
-        let Binaries { paths, locks } = binaries;
+        #[cfg(windows)]
+        let (binaries, _parents) = binaries.bind(devices)?;
+        #[cfg(target_os = "macos")]
+        let binaries = binaries.bind(devices)?;
+        if states.len() != devices.len() {
+            return Err("Plugin startup state count mismatch".into());
+        }
         let bridge = devices
             .iter()
             .any(|d| d.format == PluginFormat::Vst3)
@@ -153,95 +137,112 @@ impl Rack {
                 .map(|_| placement::Placement::default())
                 .collect(),
             modules: HashMap::new(),
+            pending_mounts: HashMap::new(),
             bridge,
-            _locks: locks,
+            binaries,
         };
         if let Some(opened) = document {
-            let ([device], [file], [state]) = (devices, paths.as_slice(), states.as_slice()) else {
+            let ([device], [binary], [state]) =
+                (devices, rack.binaries.as_slice(), states.as_slice())
+            else {
                 return Err("An ARA worker must own exactly one VST3 companion.".into());
             };
+            binary.before_load(device)?;
             #[cfg(target_os = "macos")]
-            let file = rack.verified_bundle(0, device, file)?;
+            let file = binary.vst3_bundle()?;
+            #[cfg(windows)]
+            let file = &binary.path;
             let instance = rack
                 .bridge
                 .as_ref()
                 .ok_or("ARA requires VST3.")?
                 .create_ara(file, device, rate, offline, state.as_ref(), opened)
                 .map_err(|e| format!("{}: {e}", device.instance))?;
+            #[cfg(windows)]
+            binary.loaded_vst3()?;
             #[cfg(target_os = "macos")]
-            rack._locks[0].check(Path::new(&device.path))?;
+            binary.file.check(std::path::Path::new(&device.path))?;
             rack.instances.push(Instance::Vst3(instance));
             return Ok(rack);
         }
-        for ((device, file), state) in devices.iter().zip(paths).zip(states) {
+        for ((device, binary), state) in devices.iter().zip(&rack.binaries).zip(states) {
             let stage = rack.instances.len();
-            #[cfg(target_os = "macos")]
-            rack._locks[stage].check(Path::new(&device.path))?;
+            binary.before_load(device)?;
+            let file = &binary.path;
+            let trace = Trace::current().slot(stage);
+            // Several ABIs combine initialization, state and activation in
+            // one call. Only report a separate restore when observed inside.
+            let create = trace.span(if state.is_some() {
+                Stage::CreateWithState
+            } else {
+                Stage::CreateInstance
+            });
             let instance = match device.format {
                 PluginFormat::Vst2 => Instance::Vst2(
-                    vst2::Instance::create(
-                        &file,
-                        &rack._locks[stage],
-                        device,
-                        rate,
-                        stage,
-                        offline,
-                        state.as_ref(),
-                    )
-                    .map_err(|e| format!("{}: {e}", device.instance))?,
+                    trace
+                        .scope(|| {
+                            vst2::Instance::create(
+                                file,
+                                &binary.file,
+                                device,
+                                rate,
+                                stage,
+                                offline,
+                                state.as_ref(),
+                                |library| binary.verify_library(library),
+                            )
+                        })
+                        .map_err(|e| format!("{}: {e}", device.instance))?,
                 ),
                 PluginFormat::Vst3 => {
                     #[cfg(target_os = "macos")]
-                    let file = rack.verified_bundle(stage, device, &file)?;
-                    Instance::Vst3(
-                        rack.bridge
-                            .as_ref()
-                            .unwrap()
-                            .create(&file, device, rate, stage, offline, state.as_ref())
-                            .map_err(|e| format!("{}: {e}", device.instance))?,
-                    )
+                    let file = binary.vst3_bundle()?;
+                    let instance = rack
+                        .bridge
+                        .as_ref()
+                        .unwrap()
+                        .create(file, device, rate, stage, offline, state.as_ref())
+                        .map_err(|e| format!("{}: {e}", device.instance))?;
+                    #[cfg(windows)]
+                    binary.loaded_vst3()?;
+                    Instance::Vst3(instance)
                 }
                 PluginFormat::Clap => {
                     use std::collections::hash_map::Entry;
-                    let module = match rack.modules.entry(file) {
+                    let module = match rack.modules.entry(file.clone()) {
                         Entry::Occupied(entry) => entry.into_mut(),
                         Entry::Vacant(entry) => {
-                            let module = Module::open(Path::new(&device.path), entry.key())?;
+                            let module = Module::open(
+                                std::path::Path::new(&device.path),
+                                entry.key(),
+                                |library| binary.verify_library(library),
+                            )?;
                             entry.insert(module)
                         }
                     };
                     Instance::Clap(
-                        clap::Instance::create(
-                            module,
-                            &device.class_id,
-                            rate,
-                            stage,
-                            offline,
-                            state.as_ref(),
-                            device.buses.clone(),
-                        )
-                        .map_err(|e| format!("{}: {e}", device.instance))?,
+                        trace
+                            .scope(|| {
+                                clap::Instance::create(
+                                    module,
+                                    &device.class_id,
+                                    rate,
+                                    stage,
+                                    offline,
+                                    state.as_ref(),
+                                    device.buses.clone(),
+                                )
+                            })
+                            .map_err(|e| format!("{}: {e}", device.instance))?,
                     )
                 }
             };
             #[cfg(target_os = "macos")]
-            rack._locks[stage].check(Path::new(&device.path))?;
+            binary.before_load(device)?;
+            create.finish(true);
             rack.instances.push(instance);
         }
         Ok(rack)
-    }
-
-    #[cfg(target_os = "macos")]
-    fn verified_bundle<'a>(
-        &self,
-        stage: usize,
-        device: &'a Device,
-        binary: &Path,
-    ) -> Result<&'a Path, String> {
-        let bundle = Path::new(&device.path);
-        crate::plugins::macos::cf::bundle(bundle, binary).map_err(|e| e.to_string())?;
-        self._locks[stage].check(bundle)?;
-        Ok(bundle)
     }
 
     // Only called on the control thread while the processor gate is held.
@@ -304,10 +305,16 @@ impl Rack {
             if placement::frame(instance).is_some() {
                 return Err("The plugin editor is already open.".into());
             }
+            let trace = Trace::current();
+            let open = trace.span(Stage::VendorOpen);
             instance.editor("open")?;
+            open.finish(true);
             // All formats construct an invisible frame. Only the worker
             // decides when the measured client can be shown.
-            if !initial.present(instance) {
+            let check = trace.span(Stage::FrameCheck);
+            let presented = initial.present(instance);
+            check.finish(presented);
+            if !presented {
                 let reason = if placement::frame(instance).is_none() {
                     "The worker could not verify the new editor frame."
                 } else {
@@ -319,11 +326,18 @@ impl Rack {
                 };
             }
             *placement = initial;
+            if trace.enabled() && action == "open_embedded" {
+                self.pending_mounts.insert(index, trace);
+            }
             return Ok(true);
         }
-        if action == "close" {
-            // Release captured input while the instance still owns the frame.
-            placement.before_close(instance);
+        if matches!(action, "close" | "destroy") {
+            self.pending_mounts.remove(&index);
+            if action == "destroy" {
+                placement.before_close(instance);
+                return instance.editor("close").map(|()| true);
+            }
+            return placement.close(instance).map(|()| true);
         } else if action == "focus" {
             if placement.hidden() {
                 return Err("The hidden plugin editor cannot receive focus.".into());
@@ -349,9 +363,26 @@ impl Rack {
             .instances
             .get_mut(index)
             .ok_or("Unknown plugin instance")?;
-        self.placements[index]
+        // Record only the first visible stream of this exact open. Moving or
+        // resizing an attached editor must not inflate the launch samples.
+        let mount = if !self.pending_mounts.is_empty()
+            && surface
+                .as_ref()
+                .is_some_and(|s| s.visible && s.stream.is_some())
+        {
+            self.pending_mounts
+                .remove(&index)
+                .map(|t| t.span(Stage::Mount))
+        } else {
+            None
+        };
+        let result = self.placements[index]
             .place(instance, desktop_pid, surface)
-            .map_err(str::to_owned)
+            .map_err(str::to_owned);
+        if let Some(mount) = mount {
+            mount.finish(result.is_ok() && self.placements[index].attached().is_some());
+        }
+        result
     }
 
     #[cfg(windows)]
@@ -414,8 +445,8 @@ impl Rack {
         instance.archive()
     }
 
-    pub(super) fn restore(&self, index: usize, state: &Snapshot) -> Result<(), String> {
-        match &self.instances[index] {
+    pub(super) fn restore(&mut self, index: usize, state: &Snapshot) -> Result<(), String> {
+        match &mut self.instances[index] {
             Instance::Vst2(v) => v.restore(state),
             Instance::Vst3(v) => v
                 .restore(state)

@@ -19,7 +19,7 @@ Wrapper zoom changes the embedded image resolution. The vendor controls the Coco
 | --- | --- |
 | CLAP | Requires a non-floating `cocoa` GUI, lifecycle callbacks, a bounded size and a child view attached to the worker's parent. Floating-only GUIs are unavailable. |
 | VST2 | Requires a native Mac instance with an editor flag. The worker checks attachment and size at open. Its main thread services idle and bounded size requests. |
-| VST3 | Disabled. The [Cocoa bridge source](../engine/src/plugins/host/native/editor_mac.mm) needs the pinned SDK and a verifiable capability before worker integration. ABI 8 exports alone cannot establish support. |
+| VST3 | Disabled. The [Cocoa bridge source](../engine/src/plugins/host/native/editor_mac.mm) needs the pinned SDK and a verifiable capability before worker integration. ABI 9 exports alone cannot establish support. |
 
 Read `plugin_hosts.formats` in `list_capabilities` for the host implementation. The CLAP and VST2 adapter reports `editor_api: "cocoa_embedded"`. Check `editor_supported` for the running generation, then `editor_open`, errors and metrics in `list_plugin_editors`. A successful request can still be pending. Neither a launch ticket nor a restored layout authorizes an open. Scripts have no native input channel. Desktop undo forwarding, editor-triggered audio preview and automatic state saving are unavailable in this adapter.
 
