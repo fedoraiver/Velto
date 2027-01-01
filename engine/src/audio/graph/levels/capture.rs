@@ -13,7 +13,6 @@ const HOPS: usize = (RMS_WINDOW_MS / RMS_STEP_MS) as usize;
 pub(super) struct Packet {
     pub epoch: u32,
     pub frames: usize,
-    pub peak: f32,
     pub end: bool,
     pub gap: bool,
     pub samples: [Stereo; BLOCK],
@@ -156,7 +155,6 @@ impl Tap {
             let packet = Packet {
                 epoch: self.reading.epoch,
                 frames: if peak == 0. && end { 0 } else { frames },
-                peak,
                 end,
                 gap: self.gap,
                 samples: self.samples,

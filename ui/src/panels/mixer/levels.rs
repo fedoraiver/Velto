@@ -1,8 +1,8 @@
 //! Historical readings are separate from the fader's live stereo peak hold.
-use super::{Mixer, State, Track, tr};
+use super::{Mixer, State, Theme, Track, tr};
 use egui::*;
 use serde_json::{Value, json};
-use velto_protocol::levels::{Level, RMS_WINDOW_MS};
+use velto_protocol::levels::{Level, Levels, RMS_WINDOW_MS};
 
 fn db(amplitude: f32) -> String {
     if amplitude > 0. && amplitude.is_finite() {
@@ -64,34 +64,53 @@ pub(super) fn height(ui: &Ui) -> f32 {
     3. * row_height(ui) + ui.spacing().interact_size.y + 2. * ui.spacing().item_spacing.y
 }
 
+pub(super) struct Readout<'a> {
+    levels: &'a Levels,
+    project: &'a str,
+    track: Option<&'a str>,
+    theme: &'a Theme,
+    zh: bool,
+}
+
 impl Mixer<'_> {
-    fn reading(&self, track: Option<&Track>) -> Level {
-        let levels = &self.status.levels;
-        if levels.project != self.project.id {
+    pub(super) fn level_readout<'a>(&'a self, track: Option<&'a Track>) -> Readout<'a> {
+        Readout {
+            levels: &self.status.levels,
+            project: &self.project.id,
+            track: track.map(|t| t.id.as_str()),
+            theme: self.controls.theme,
+            zh: self.controls.zh,
+        }
+    }
+}
+
+impl Readout<'_> {
+    fn reading(&self) -> Level {
+        if self.levels.project != self.project {
             return Level::default();
         }
-        match track {
-            Some(track) => levels.tracks.get(&track.id).copied().unwrap_or_default(),
-            None => levels.master,
+        match self.track {
+            Some(id) => self.levels.tracks.get(id).copied().unwrap_or_default(),
+            None => self.levels.master,
         }
     }
 
-    fn reset_levels(&self, track: Option<&Track>) -> Value {
-        let mut request = json!({"op":"reset_levels", "project":self.project.id});
-        if let Some(track) = track {
-            request["track"] = json!(track.id);
+    fn reset_levels(&self) -> Value {
+        let mut request = json!({"op":"reset_levels", "project":self.project});
+        if let Some(id) = self.track {
+            request["track"] = json!(id);
         }
         request
     }
 
-    pub(super) fn level_readout(&self, ui: &mut Ui, track: Option<&Track>) -> Option<Value> {
-        let zh = self.controls.zh;
-        let theme = self.controls.theme;
+    pub(super) fn expanded(&self, ui: &mut Ui) -> Option<Value> {
+        let zh = self.zh;
+        let theme = self.theme;
         let width = ui.available_width();
         let line = row_height(ui);
         let (bounds, response) =
             ui.allocate_exact_size(vec2(width, 3. * line), Sense::focusable_noninteractive());
-        let level = self.reading(track);
+        let level = self.reading();
         if ui.is_rect_visible(bounds) {
             let painter = ui.painter_at(bounds);
             let font = TextStyle::Small.resolve(ui.style());
@@ -141,17 +160,11 @@ impl Mixer<'_> {
                 ui.label(details(level, zh));
             })
             .clicked()
-            .then(|| self.reset_levels(track))
+            .then(|| self.reset_levels())
     }
 
-    pub(super) fn compact_levels(
-        &self,
-        ui: &mut Ui,
-        track: Option<&Track>,
-        row: Rect,
-        scale: f32,
-    ) -> (Rect, Option<Value>) {
-        let level = self.reading(track);
+    pub(super) fn compact(&self, ui: &mut Ui, row: Rect, scale: f32) -> (Rect, Option<Value>) {
+        let level = self.reading();
         let label = if level.clipped_frames != 0 {
             format!("! {}", level.clipped_frames)
         } else if level.true_peak > 1. {
@@ -163,9 +176,9 @@ impl Mixer<'_> {
         };
         let badge = row.with_min_x(row.right() - (44. * scale).min(row.width() * 0.45));
         let ink = if level.clipped_frames == 0 && level.true_peak <= 1. {
-            self.controls.theme.warning
+            self.theme.warning
         } else {
-            self.controls.theme.color(State::Error)
+            self.theme.color(State::Error)
         };
         let response = ui
             .interact(badge, ui.id().with("clip-count"), Sense::click())
@@ -174,7 +187,7 @@ impl Mixer<'_> {
             WidgetInfo::labeled(
                 WidgetType::Button,
                 response.enabled(),
-                &details(level, self.controls.zh),
+                &details(level, self.zh),
             )
         });
         ui.painter_at(badge).text(
@@ -188,10 +201,110 @@ impl Mixer<'_> {
             row.with_max_x(badge.left() - 2. * scale),
             response
                 .on_hover_ui(|ui| {
-                    ui.label(details(level, self.controls.zh));
+                    ui.label(details(level, self.zh));
                 })
                 .clicked()
-                .then(|| self.reset_levels(track)),
+                .then(|| self.reset_levels()),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixer_levels_headless_readout_resets_one_strip_and_preserves_units() {
+        let mut levels = Levels {
+            project: "demo".into(),
+            ..Default::default()
+        };
+        let value = Level {
+            rms: [0.125, 0.25],
+            sample_peak: 0.5,
+            true_peak: 1.25,
+            true_peak_incomplete: true,
+            clipped_frames: 0,
+        };
+        levels.tracks.insert("bus".into(), value);
+        levels.master.clipped_frames = 9;
+        let theme = Theme::default();
+        for (track, folded, label) in [
+            (Some("bus"), false, "Clips 0   ↺ Reset"),
+            (Some("bus"), true, "TP!"),
+            (None, true, "! 9"),
+        ] {
+            let view = Readout {
+                levels: &levels,
+                project: "demo",
+                track,
+                theme: &theme,
+                zh: false,
+            };
+            let ctx = Context::default();
+            let frame = |events| {
+                let mut command = None;
+                let output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(240., 130.))),
+                        focused: true,
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        command = if folded {
+                            let (row, _) = ui.allocate_exact_size(vec2(180., 18.), Sense::hover());
+                            view.compact(ui, row, 1.).1
+                        } else {
+                            view.expanded(ui)
+                        };
+                    },
+                );
+                (output, command)
+            };
+            let (output, _) = frame(vec![]);
+            let find = |label| {
+                output.shapes.iter().find_map(|item| match &item.shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.rect.center().to_vec2())
+                    }
+                    _ => None,
+                })
+            };
+            if !folded {
+                for unit in ["-12.0 dBFS", "-6.0 dBFS", "+1.9 dBTP*"] {
+                    assert!(find(unit).is_some(), "Missing {unit}");
+                }
+            }
+            let pos = find(label).unwrap_or_else(|| panic!("Missing {label}"));
+            let click = |pressed| {
+                frame(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: PointerButton::Primary,
+                        modifiers: Modifiers::NONE,
+                    },
+                ])
+                .1
+            };
+            assert_eq!(click(true), None);
+            let expected = if track.is_some() {
+                json!({"op":"reset_levels","project":"demo","track":"bus"})
+            } else {
+                json!({"op":"reset_levels","project":"demo"})
+            };
+            assert_eq!(click(false), Some(expected));
+        }
+        let stale = Readout {
+            levels: &levels,
+            project: "different",
+            track: Some("bus"),
+            theme: &theme,
+            zh: true,
+        };
+        assert_eq!(stale.reading(), Level::default());
+        assert_ne!(details(value, true), details(value, false));
     }
 }

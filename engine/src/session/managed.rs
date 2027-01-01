@@ -595,6 +595,7 @@ impl Session {
                             | "seek"
                             | "loop"
                             | "set_transport"
+                            | "reset_levels"
                             | "pause"
                             | "stop"
                     )

@@ -473,6 +473,7 @@ impl Device {
         }
         if let Some(old) = self.plans.output_buffer() {
             old.playback.media_stream.retire();
+            old.playback.graph.retire_levels();
         }
         self.plans.update()
     }
@@ -619,9 +620,10 @@ impl Audio {
 
     /// The command reply precedes the next device poll. Only the published
     /// plan knows which of the configured sends the current mix admitted.
-    pub(crate) fn report_published_plan(&self, state: &mut Status, warning: Option<String>) {
+    pub(crate) fn report_published_plan(&mut self, state: &mut Status, warning: Option<String>) {
         state.audio_error = warning;
         self.report_output(&mut state.devices);
+        self.levels.collect_retired(&mut state.levels);
     }
 
     fn open<T: SizedSample + FromSample<f32>>(
@@ -754,6 +756,7 @@ impl Audio {
         // The returned slot is exclusively ours again.
         if let Some(old) = self.plans.input_buffer_mut() {
             old.playback.media_stream.retire();
+            old.playback.graph.retire_levels();
         }
         Ok(warning)
     }

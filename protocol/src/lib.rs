@@ -8,6 +8,7 @@ pub mod editor_surface;
 pub mod history;
 pub mod key_map;
 pub mod keyboard;
+pub mod levels;
 pub mod live;
 pub mod loudness;
 pub mod manager;
@@ -244,6 +245,8 @@ pub struct Status {
     pub peaks: [f32; 2],
     /// Stereo peaks in project track order, before applying the master gain.
     pub track_peaks: Vec<[f32; 2]>,
+    /// Session records by stable ID, independent of the live peak bars.
+    pub levels: levels::Levels,
     pub export: Option<ExportStatus>,
     #[serde(default)]
     pub exports: Vec<ExportJob>,

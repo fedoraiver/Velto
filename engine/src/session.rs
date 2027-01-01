@@ -120,6 +120,28 @@ fn conflict() -> (&'static str, String) {
         "Project changed. Read the latest source and revision, then merge your edits.".into(),
     )
 }
+
+fn reset_levels(
+    doc: &Document,
+    state: &mut Status,
+    audio: Option<&mut Audio>,
+    project: &str,
+    track: Option<&str>,
+) -> Outcome<()> {
+    let current = doc
+        .project
+        .as_ref()
+        .ok_or_else(|| invalid("Fix the source before using this project."))?;
+    if current.id != project {
+        return Err(conflict());
+    }
+    state.levels.reset(current, track).map_err(invalid)?;
+    if let Some(audio) = audio {
+        audio.reset_levels(project, track);
+    }
+    Ok(())
+}
+
 enum Change {
     Edit,
     Device,
@@ -385,6 +407,7 @@ impl Session {
             self.disarm();
         }
         self.pending_midi.reconcile(&p);
+        self.state.levels.reconcile(&p);
         self.doc.error = None;
         self.clamp_region(p.beats());
         self.state.beat = self.state.beat.min(p.beats());
@@ -1043,6 +1066,15 @@ impl Session {
                 master_gain,
             } => {
                 self.set_transport(metronome, loop_start, loop_end, master_gain)?;
+            }
+            ResetLevels { project, track } => {
+                reset_levels(
+                    &self.doc,
+                    &mut self.state,
+                    self.audio.as_mut(),
+                    &project,
+                    track.as_deref(),
+                )?;
             }
             ExportWav { path } => return self.export_wav(path),
             QueueExports(batch) => {
@@ -1778,6 +1810,44 @@ mod identity_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn levels_reset_at_rest_rejects_stale_targets_and_keeps_history() {
+        let doc: Document = serde_json::from_value(json!({
+            "file":"", "revision":27, "source":"", "project":{
+                "id":"demo", "id_persisted":true, "title":"Demo", "tempo":120,
+                "meter":[4,4], "bars":1, "sections":[], "tracks":[]
+            }
+        }))
+        .unwrap();
+        let mut state = Status {
+            can_undo: true,
+            undo_id: Some(9),
+            peaks: [0.4, 0.3],
+            ..Default::default()
+        };
+        state.levels.reconcile(doc.project.as_ref().unwrap());
+        state.levels.master.clipped_frames = 5;
+        let before = json!(state);
+        assert_eq!(
+            reset_levels(&doc, &mut state, None, "stale", None)
+                .unwrap_err()
+                .0,
+            "conflict"
+        );
+        assert_eq!(
+            reset_levels(&doc, &mut state, None, "demo", Some("missing"))
+                .unwrap_err()
+                .0,
+            "invalid"
+        );
+        assert_eq!(json!(state), before);
+        reset_levels(&doc, &mut state, None, "demo", None).unwrap();
+        let mut expected = before;
+        expected["levels"]["master"]["clipped_frames"] = json!(0);
+        assert_eq!(json!(state), expected);
+        assert_eq!(doc.revision, 27);
+    }
 
     #[test]
     fn get_and_unchanged_sync_identify_the_engine_build() {

@@ -32,6 +32,21 @@ pub struct Levels {
 }
 
 impl Levels {
+    /// Retain only strips that still belong to this project, even at rest.
+    pub fn reconcile(&mut self, project: &Project) {
+        if self.project != project.id {
+            *self = Self {
+                project: project.id.clone(),
+                ..Default::default()
+            };
+        }
+        let mut old = std::mem::take(&mut self.tracks);
+        for track in &project.tracks {
+            self.tracks
+                .insert(track.id.clone(), old.remove(&track.id).unwrap_or_default());
+        }
+    }
+
     /// A session operation. The caller verifies the requested project ID.
     /// Keep the live RMS window and the client's independent peak hold.
     pub fn reset(&mut self, project: &Project, track: Option<&str>) -> Result<(), String> {

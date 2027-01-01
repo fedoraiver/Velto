@@ -1514,8 +1514,8 @@ impl Session {
                             return Ok(());
                         }
                         "play" | "stop" | "pause" | "seek" | "loop" | "select"
-                        | "set_transport" | "export_wav" | "queue_exports" | "cancel_export"
-                        | "retry_export"
+                        | "set_transport" | "reset_levels" | "export_wav" | "queue_exports"
+                        | "cancel_export" | "retry_export"
                             if target["kind"] == "builtin" =>
                         {
                             let export = has(&target, "exports.write");

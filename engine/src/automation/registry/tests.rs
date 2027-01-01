@@ -11,6 +11,29 @@ use std::{
 const IMAGE: &[u8] = b"\0\xffunloaded";
 const BINARY: &str = "bin/private.wasm";
 
+#[test]
+fn levels_action_exposes_project_and_optional_track_with_transport_permission() {
+    let catalog = super::builtin();
+    let action = &catalog["velto.reset_levels"].info;
+    assert_eq!(action["permissions"], json!(["transport.write"]));
+    assert_eq!(action["undo"], "session");
+    assert_eq!(action["inputSchema"]["required"], json!(["project"]));
+    assert!(action["inputSchema"]["properties"]["track"].is_object());
+    assert!(
+        action["description"]
+            .as_str()
+            .unwrap()
+            .contains("status.levels")
+    );
+    for request in [
+        json!({"op":"reset_levels"}),
+        json!({"op":"reset_levels","project":"demo","revision":42}),
+        json!({"op":"reset_levels","project":"demo","track":2}),
+    ] {
+        assert!(serde_json::from_value::<crate::api::Command>(request).is_err());
+    }
+}
+
 fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }

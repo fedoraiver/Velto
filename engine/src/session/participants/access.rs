@@ -46,9 +46,12 @@ impl Participant {
             | PreviewCurveTransform { .. }
             | SampleCurve(_) => Ok(()),
             // Play is handled separately because it may open an output.
-            Pause {} | Stop {} | Seek { .. } | Loop { .. } | SetTransport { .. } => {
-                require(grant.global() && grant.has("transport"))
-            }
+            Pause {}
+            | Stop {}
+            | Seek { .. }
+            | Loop { .. }
+            | SetTransport { .. }
+            | ResetLevels { .. } => require(grant.global() && grant.has("transport")),
             Query { entity, filter, .. } if readable_query(entity, filter.as_ref()) => Ok(()),
             GetParameter { address, .. }
                 if doc

@@ -175,7 +175,9 @@ impl Session {
         self.recordings.lost_transport();
         self.disarm();
         self.stop_timed();
-        self.audio = None;
+        if let Some(audio) = self.audio.take() {
+            audio.finish_levels(&mut self.state.levels);
+        }
         self.state.devices.output = None;
         self.state.devices.active_bus_outputs.clear();
         self.state.playing = false;

@@ -442,6 +442,7 @@ pub(super) struct Graph {
     nodes: Nodes,
     schedule: Schedule,
     pub(super) outputs: super::channels::BusOutputs,
+    level_delays: Vec<Delay>,
     levels: Option<levels::Capture>,
     pub(super) routes: BTreeMap<live::TrackId, usize>,
 }
@@ -630,6 +631,12 @@ impl Graph {
             }),
         };
         let schedule = Schedule::compile(&channels, offline);
+        // Prepare before either control-side or device-side priming.
+        let level_delays = if offline || routing.latency_frames == 0 {
+            Vec::new()
+        } else {
+            levels::alignment(&channels, routing.latency_frames)
+        };
         Ok(Self {
             nodes: Nodes {
                 clock: (state.playing && frame < loop_end)
@@ -642,6 +649,7 @@ impl Graph {
             },
             schedule,
             outputs: Default::default(),
+            level_delays,
             levels: None,
             routes,
         })
@@ -716,9 +724,7 @@ impl Graph {
         });
         // The scheduler has adopted exactly one result for each strip. Meter
         // the summed bus before the output clamp hides overloads.
-        if let Some(levels) = &mut self.levels {
-            levels.capture(&self.nodes.channels, out);
-        }
+        self.capture_levels(out);
         for frame in out {
             *frame = frame.map(|sample| sample.clamp(-1., 1.));
         }

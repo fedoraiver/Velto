@@ -89,6 +89,7 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "seek"
                 | "select"
                 | "set_transport"
+                | "reset_levels"
                 | "edit_note"
                 | "edit_track"
                 | "edit_mix_snapshot"
@@ -186,9 +187,8 @@ pub(in crate::session) fn builtin() -> Catalog {
         };
         let (category, permission, undo) = match op {
             "midi_recording" => ("MIDI", "project.write", "single_on_commit"),
-            "play" | "pause" | "stop" | "loop" | "seek" | "select" | "set_transport" => {
-                ("Transport", "transport.write", "session")
-            }
+            "play" | "pause" | "stop" | "loop" | "seek" | "select" | "set_transport"
+            | "reset_levels" => ("Transport", "transport.write", "session"),
             "edit_note"
             | "edit_track"
             | "edit_mix_snapshot"

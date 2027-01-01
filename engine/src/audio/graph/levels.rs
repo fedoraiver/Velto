@@ -1,6 +1,6 @@
 //! Preview-only taps. Each published plan owns its own return path so late
 //! callback and analysis results cannot be attributed to a replacement plan.
-use super::{BLOCK, Channel, Graph, Project, Status, Stereo};
+use super::{BLOCK, Channel, Delay, Graph, Project, Stereo};
 use crate::{
     audio::Audio,
     model::levels::{Level, Levels},
@@ -8,7 +8,7 @@ use crate::{
 use ringbuf::{HeapRb, traits::Split};
 use std::sync::{
     Arc,
-    atomic::{AtomicU32, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
 };
 use triple_buffer::{Input, Output, triple_buffer};
 
@@ -28,6 +28,14 @@ struct Shared {
     true_peak: AtomicU64,
 }
 
+// Retirement follows the last report, including for a skipped publication.
+// Completion follows the last interpolator flush on the analysis thread.
+#[derive(Default)]
+struct Lifetime {
+    retired: AtomicBool,
+    finished: AtomicBool,
+}
+
 #[derive(Clone, Copy, Default)]
 struct Reading {
     epoch: u32,
@@ -38,31 +46,72 @@ struct Reading {
 }
 
 pub(super) struct Capture {
+    lifetime: Arc<Lifetime>,
     taps: Vec<Tap>,
     reports: Input<Vec<Reading>>,
     frames: usize,
     collecting: bool,
 }
 
+pub(super) fn alignment(channels: &[Channel], latency: usize) -> Vec<Delay> {
+    channels
+        .iter()
+        .map(|channel| {
+            if channel.fader.is_some() {
+                Delay::new(latency.saturating_sub(channel.latency))
+            } else {
+                Delay::default()
+            }
+        })
+        .collect()
+}
+
+impl Graph {
+    pub(super) fn capture_levels(&mut self, master: &[Stereo]) {
+        let mut capture = self.levels.as_mut().filter(|c| c.collecting);
+        if capture.is_none() && self.level_delays.is_empty() {
+            return;
+        }
+        if let Some(c) = &mut capture {
+            c.begin(master);
+        }
+        // Priming advances the per-strip delays but must never publish the
+        // discarded master. An inactive source can still have delayed output.
+        let mut aligned = [[0.; 2]; BLOCK];
+        for (slot, channel) in self.nodes.channels.iter().enumerate() {
+            let post = (channel.active && channel.fader.is_some())
+                .then_some(&channel.post[..master.len()]);
+            let frames = if let Some(delay) = self.level_delays.get_mut(slot)
+                && !delay.frames.is_empty()
+            {
+                let part = &mut aligned[..master.len()];
+                for (index, frame) in part.iter_mut().enumerate() {
+                    *frame = delay.push(post.map_or([0.; 2], |p| p[index]));
+                }
+                Some(&*part)
+            } else {
+                post
+            };
+            if let (Some(c), Some(frames)) = (&mut capture, frames) {
+                c.taps[channel.track + 1].copy(c.frames, frames);
+            }
+        }
+        if let Some(c) = capture {
+            c.frames += master.len();
+        }
+    }
+}
+
 impl Capture {
     // Slot zero is always the master. Track indices are local to this plan
     // and never leave the graph as identities.
-    pub(super) fn capture(&mut self, channels: &[Channel], master: &[Stereo]) {
-        if !self.collecting {
-            return;
-        }
+    fn begin(&mut self, master: &[Stereo]) {
         if self.frames == 0 {
             for tap in &mut self.taps {
                 tap.start();
             }
         }
         self.taps[0].copy(self.frames, master);
-        for channel in channels {
-            if channel.active && channel.fader.is_some() {
-                self.taps[channel.track + 1].copy(self.frames, &channel.post[..master.len()]);
-            }
-        }
-        self.frames += master.len();
     }
 
     fn publish(&mut self, active: bool) {
@@ -82,11 +131,14 @@ struct Strip {
     id: Option<String>,
     shared: Arc<Shared>,
     previous_count: u64,
+    removed: bool,
 }
 
 impl Strip {
-    fn refresh(&mut self, level: &mut Level, reading: Reading, active: bool) {
-        level.rms = if active { reading.rms } else { [0.; 2] };
+    fn refresh(&mut self, level: &mut Level, reading: Reading, active: Option<bool>) {
+        if let Some(active) = active {
+            level.rms = if active { reading.rms } else { [0.; 2] };
+        }
         let epoch = self.shared.reset.load(Ordering::Acquire);
         if reading.epoch != epoch {
             return;
@@ -112,11 +164,14 @@ struct Receiver {
     strips: Vec<Strip>,
     reports: Output<Vec<Reading>>,
     remap: bool,
+    lifetime: Arc<Lifetime>,
+    analyzing: bool,
 }
 
 #[derive(Default)]
 pub(in crate::audio) struct LevelMeters {
     current: Option<Receiver>,
+    retired: Vec<Receiver>,
     worker: Option<Worker>,
 }
 
@@ -129,7 +184,7 @@ impl Graph {
         project: &Project,
         rate: u32,
     ) {
-        if !meters.worker.as_ref().is_some_and(Worker::running) {
+        if meters.worker.is_none() {
             meters.worker = Worker::new();
         }
         let count = project.tracks.len() + 1;
@@ -148,19 +203,28 @@ impl Graph {
                 id,
                 shared,
                 previous_count: 0,
+                removed: false,
             });
         }
-        if let Some(worker) = &mut meters.worker {
-            worker.install(analyzers);
-        }
+        let lifetime = Arc::new(Lifetime::default());
+        let analyzing = meters
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.install(analyzers, lifetime.clone()));
         let (reports, reader) = triple_buffer(&vec![Reading::default(); count]);
+        if let Some(old) = meters.current.take() {
+            meters.retired.push(old);
+        }
         meters.current = Some(Receiver {
             project: project.id.clone(),
             strips,
             reports: reader,
             remap: true,
+            lifetime: lifetime.clone(),
+            analyzing,
         });
         self.levels = Some(Capture {
+            lifetime,
             taps,
             reports,
             frames: 0,
@@ -181,71 +245,113 @@ impl Graph {
             capture.publish(active);
         }
     }
+
+    pub(in crate::audio) fn retire_levels(&self) {
+        if let Some(capture) = &self.levels {
+            capture.lifetime.retired.store(true, Ordering::Release);
+        }
+    }
 }
 
-impl LevelMeters {
-    pub(in crate::audio) fn refresh(
-        &mut self,
-        levels: &mut Levels,
-        project: &Project,
-        active: bool,
-    ) {
-        let Some(reader) = &mut self.current else {
-            return;
-        };
-        if reader.project != project.id {
-            return;
+impl Receiver {
+    // Check completion before reading. An acquire after the snapshot could
+    // otherwise remove the reader without observing its final publication.
+    fn collect(&mut self, levels: &mut Levels, active: Option<bool>, running: bool) -> bool {
+        if self.project != levels.project {
+            return true;
         }
-        if levels.project != project.id {
-            reader.remap = true;
-            *levels = Levels {
-                project: project.id.clone(),
-                ..Default::default()
-            };
-        }
-        if std::mem::take(&mut reader.remap) {
-            let mut old = std::mem::take(&mut levels.tracks);
-            for track in &project.tracks {
-                let level = old.remove(&track.id).unwrap_or_default();
-                levels.tracks.insert(track.id.clone(), level);
+        let retired = self.lifetime.retired.load(Ordering::Acquire);
+        let finished = self.lifetime.finished.load(Ordering::Acquire);
+        let lost = !finished && (!self.analyzing || !running);
+        for (strip, &reading) in self.strips.iter_mut().zip(self.reports.read()) {
+            if strip.removed {
+                continue;
             }
-        }
-        let analyzing = self.worker.as_ref().is_some_and(Worker::running);
-        for (strip, &reading) in reader.strips.iter_mut().zip(reader.reports.read()) {
             let level = match strip.id.as_deref() {
                 None => &mut levels.master,
                 Some(id) => {
                     let Some(level) = levels.tracks.get_mut(id) else {
+                        strip.removed = true;
                         continue;
                     };
                     level
                 }
             };
             strip.refresh(level, reading, active);
-            level.true_peak_incomplete |= !analyzing && level.sample_peak > 0.;
+            if lost
+                && reading.epoch == strip.shared.reset.load(Ordering::Acquire)
+                && reading.sample_peak > 0.
+            {
+                level.true_peak_incomplete = true;
+            }
+        }
+        retired && (finished || lost)
+    }
+}
+
+impl LevelMeters {
+    pub(in crate::audio) fn collect_retired(&mut self, levels: &mut Levels) {
+        let running = self.worker.as_ref().is_some_and(Worker::running);
+        self.retired
+            .retain_mut(|reader| !reader.collect(levels, None, running));
+    }
+
+    pub(in crate::audio) fn refresh(
+        &mut self,
+        levels: &mut Levels,
+        project: &Project,
+        active: bool,
+    ) {
+        if let Some(reader) = &mut self.current
+            && reader.project == project.id
+        {
+            if std::mem::take(&mut reader.remap) || levels.project != project.id {
+                levels.reconcile(project);
+            }
+            reader.collect(
+                levels,
+                Some(active),
+                self.worker.as_ref().is_some_and(Worker::running),
+            );
+        }
+        self.collect_retired(levels);
+    }
+
+    fn reset(&mut self, project: &str, track: Option<&str>) {
+        for reader in self.current.iter_mut().chain(&mut self.retired) {
+            if reader.project == project
+                && let Some(strip) = reader.strips.iter_mut().find(|s| s.id.as_deref() == track)
+            {
+                strip.shared.reset.fetch_add(1, Ordering::Release);
+                strip.previous_count = 0;
+            }
         }
     }
 
-    fn reset(&mut self, project: &Project, track: Option<&str>) {
-        if let Some(reader) = &mut self.current
-            && reader.project == project.id
-            && let Some(strip) = reader.strips.iter_mut().find(|s| s.id.as_deref() == track)
-        {
-            strip.shared.reset.fetch_add(1, Ordering::Release);
-            strip.previous_count = 0;
+    fn finish(&mut self, levels: &mut Levels) {
+        if let Some(last) = self.current.take() {
+            self.retired.push(last);
+        }
+        for reader in &self.retired {
+            reader.lifetime.retired.store(true, Ordering::Release);
+        }
+        // Join only on the control thread, after the stream has closed.
+        drop(self.worker.take());
+        self.collect_retired(levels);
+        levels.master.rms = [0.; 2];
+        for level in levels.tracks.values_mut() {
+            level.rms = [0.; 2];
         }
     }
 }
 
 impl Audio {
-    pub(crate) fn reset_levels(
-        &mut self,
-        status: &mut Status,
-        project: &Project,
-        track: Option<&str>,
-    ) -> Result<(), String> {
-        status.levels.reset(project, track)?;
+    pub(crate) fn reset_levels(&mut self, project: &str, track: Option<&str>) {
         self.levels.reset(project, track);
-        Ok(())
+    }
+
+    pub(crate) fn finish_levels(mut self, levels: &mut Levels) {
+        drop(self._stream.take());
+        self.levels.finish(levels);
     }
 }

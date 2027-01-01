@@ -512,7 +512,7 @@ impl Mixer<'_> {
             return None;
         }
         let (row, _) = ui.allocate_exact_size(vec2(width, 12. * scale), Sense::hover());
-        let (bar, reset) = self.compact_levels(ui, track, row, scale);
+        let (bar, reset) = self.level_readout(track).compact(ui, row, scale);
         meter(ui, bar, peak, self.controls.options.hold, theme, name, zh);
         if ui.available_height() < 24. * scale {
             return reset;
@@ -621,6 +621,6 @@ impl Mixer<'_> {
         {
             command = Some(gain.write(ui.ctx(), self.doc, value));
         }
-        self.level_readout(ui, track).or(command)
+        self.level_readout(track).expanded(ui).or(command)
     }
 }

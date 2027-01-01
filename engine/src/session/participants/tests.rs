@@ -543,6 +543,33 @@ fn project_ownership_does_not_grant_private_operations_or_nested_management() {
 }
 
 #[test]
+fn levels_reset_requires_global_transport_access() {
+    let doc: Document = serde_json::from_value(json!({
+        "file":"", "source":"", "revision":1,
+        "project":{"id":"demo", "id_persisted":true, "title":"Demo", "tempo":120,
+            "meter":[4,4], "bars":1, "sections":[], "tracks":[]}
+    }))
+    .unwrap();
+    let mut client = Participant {
+        actor_id: "actor".into(),
+        actor: String::new(),
+        session_id: String::new(),
+        client_id: String::new(),
+        grant: grant(&doc, "owner", &["transport"]).unwrap(),
+    };
+    for target in [None, Some("a")] {
+        let reset = command(json!({"op":"reset_levels","project":"demo","track":target}));
+        client.check(&doc, &reset).unwrap();
+        client.grant.tracks.insert("a".into());
+        assert_eq!(client.check(&doc, &reset), Err(denied()));
+        client.grant.tracks.clear();
+        client.grant.capabilities.clear();
+        assert_eq!(client.check(&doc, &reset), Err(denied()));
+        client.grant.capabilities.insert("transport");
+    }
+}
+
+#[test]
 fn transport_grants_do_not_open_outputs_or_perform_live_input() {
     let doc = document();
     let mut client = participant(&doc, "owner", &[]);
