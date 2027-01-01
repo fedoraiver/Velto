@@ -213,6 +213,12 @@ impl Take {
 impl Session {
     pub(crate) fn allow_audio_recording(&mut self, allowed: bool) {
         if !allowed {
+            if self.state.devices.recording_allowed
+                && self.state.devices.monitoring
+                && let Some(audio) = &self.audio
+            {
+                audio.realtime_export.invalidate();
+            }
             self.abort_take("Recording permission was revoked.");
         }
         self.state.devices.recording_allowed = allowed;

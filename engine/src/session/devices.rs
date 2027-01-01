@@ -186,6 +186,9 @@ impl Session {
     pub(super) fn disarm(&mut self) {
         self.abort_take("Audio input was released during recording.");
         if let Some(audio) = self.audio.as_mut() {
+            if self.state.devices.monitoring {
+                audio.realtime_export.invalidate();
+            }
             audio.monitor.write(None);
         }
         self.capture = None;
@@ -360,8 +363,10 @@ impl Session {
                     self.state.devices.input_error = Some(message.into());
                     return Err(invalid(message));
                 }
+                output.realtime_export.invalidate();
                 output.monitor.write(Some(input.monitor(track)));
             } else {
+                output.realtime_export.invalidate();
                 output.monitor.write(None);
                 input.stop_monitor();
             }

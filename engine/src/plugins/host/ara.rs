@@ -766,6 +766,8 @@ mod tests {
             project: "synthetic.veltopack".into(),
             revision: 9,
             source: None,
+            realtime: false,
+            realtime_input: None,
             through_master: true,
             master_gain: 0.,
             start: 0.,

@@ -125,6 +125,8 @@ impl Session {
                 format: ExportFormat::Wav,
                 bit_depth: 32,
                 priority: None,
+                realtime: false,
+                realtime_input: None,
                 request_plugin_hosts: false,
                 tail_frames: 0,
             },

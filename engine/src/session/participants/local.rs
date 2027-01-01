@@ -19,6 +19,23 @@ impl Session {
         )
     }
 
+    // Recheck the original desktop, including managed sessions without a
+    // package. A later grant for the same actor cannot resume this attempt.
+    pub(in crate::session) fn realtime_export_epoch(
+        &self,
+        connection: u64,
+        input: bool,
+        plugins: bool,
+    ) -> Outcome<Option<u64>> {
+        if self.managed.is_none() {
+            return Ok(None);
+        }
+        let participant = self.participant(connection).ok_or_else(denied)?;
+        require(participant.desktop())?;
+        participant.grant.realtime_export(input, plugins)?;
+        Ok(Some(self.participants.desktop_epoch))
+    }
+
     pub(in crate::session) fn desktop_media_access(&self, connection: u64) -> bool {
         self.participant(connection)
             .is_some_and(|p| p.desktop() && p.grant.needs(&["files"]).is_ok())
@@ -28,6 +45,15 @@ impl Session {
 impl Grant {
     fn needs(&self, keys: &[&str]) -> Outcome<()> {
         require(self.global() && keys.iter().all(|key| self.has(key)))
+    }
+
+    fn realtime_export(&self, input: bool, plugins: bool) -> Outcome<()> {
+        self.needs(if input {
+            AUDIO_RECORDING
+        } else {
+            &["devices", "files"]
+        })?;
+        require(!plugins || self.has("plugins"))
     }
 
     pub(super) fn check_local(&self, doc: &Document, command: &Command) -> Outcome<()> {
@@ -101,6 +127,9 @@ impl Grant {
             }
 
             Query { entity, .. } if entity == "resources" => self.needs(&["files"]),
+            QueueExports(batch) if batch.realtime => {
+                self.realtime_export(batch.realtime_input.is_some(), batch.request_plugin_hosts)
+            }
             QueueExports(batch) if batch.request_plugin_hosts => self.needs(&["files", "plugins"]),
             ExportWav { .. }
             | QueueExports(_)
@@ -203,6 +232,40 @@ impl Grant {
         }
         Ok(None)
     }
+}
+
+#[test]
+fn realtime_export_checks_each_managed_capability_and_scope() {
+    let grant = |keys: &[&str]| {
+        Grant::for_project(
+            None,
+            "owner",
+            &[],
+            Some(&keys.iter().map(|k| k.to_string()).collect::<Vec<_>>()),
+        )
+        .unwrap()
+    };
+    for keys in [&["files"][..], &["devices"], &["edit", "plugins"]] {
+        assert!(grant(keys).realtime_export(false, false).is_err());
+    }
+    let basic = grant(&["files", "devices"]);
+    assert!(basic.realtime_export(false, false).is_ok());
+    assert!(basic.realtime_export(true, false).is_err());
+    assert!(basic.realtime_export(false, true).is_err());
+    assert!(
+        grant(&["files", "devices", "edit"])
+            .realtime_export(true, false)
+            .is_ok()
+    );
+    assert!(
+        grant(&["files", "devices", "plugins"])
+            .realtime_export(true, true)
+            .is_err()
+    );
+    let mut full = grant(&["files", "devices", "plugins", "edit"]);
+    assert!(full.realtime_export(true, true).is_ok());
+    full.tracks.insert("line".into());
+    assert!(full.realtime_export(false, false).is_err());
 }
 
 #[test]

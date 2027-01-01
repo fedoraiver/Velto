@@ -24,14 +24,22 @@ use std::{
 
 #[path = "exports/consolidate.rs"]
 mod consolidate;
+#[path = "exports/realtime.rs"]
+mod realtime;
 #[cfg(test)]
 #[path = "exports/tests.rs"]
 mod tests;
 
+enum Rendered {
+    Offline(Option<wav::FreezeOutput>),
+    Realtime(crate::audio::realtime_export::Publication),
+}
+
 struct Worker {
     id: u64,
     progress: Arc<Progress>,
-    handle: JoinHandle<wav::Output>,
+    handle: JoinHandle<Result<Rendered, String>>,
+    realtime: Option<realtime::Control>,
 }
 
 pub(super) struct Queue {
@@ -40,6 +48,7 @@ pub(super) struct Queue {
     media: HashMap<u64, Arc<Snapshot>>,
     hosted: HashMap<u64, Arc<Frozen>>,
     ara: HashMap<u64, ara::Frozen>,
+    realtime: HashMap<u64, Option<realtime::Reservation>>,
     waiting: Option<Ticket>,
     active: Option<Worker>,
     render: fn(&str, &ExportJob, &Progress, &Snapshot) -> wav::Output,
@@ -53,6 +62,7 @@ impl Default for Queue {
             media: HashMap::new(),
             hosted: HashMap::new(),
             ara: HashMap::new(),
+            realtime: HashMap::new(),
             waiting: None,
             active: None,
             render: wav::write_file,
@@ -127,6 +137,8 @@ impl Session {
         }
         self.queue_exports(ExportBatch {
             revision: self.doc.revision,
+            realtime: false,
+            realtime_input: None,
             request_plugin_hosts: false,
             tail_frames: 0,
             outputs: vec![ExportOutput {
@@ -159,7 +171,30 @@ impl Session {
         let p = self.project()?;
         let start = batch.start.unwrap_or(0.);
         let end = batch.end.unwrap_or_else(|| p.beats());
-        let rate = batch.sample_rate.unwrap_or(48000);
+        let rate = batch.sample_rate.unwrap_or_else(|| {
+            if batch.realtime {
+                self.audio
+                    .as_ref()
+                    .map_or(48000, |audio| audio.sample_rate())
+            } else {
+                48000
+            }
+        });
+        let reservation = if batch.realtime {
+            if consolidation.is_some() {
+                return Err(invalid("Realtime export supports mixes and stems only."));
+            }
+            Some(self.reserve_export(
+                rate,
+                batch.realtime_input.as_deref(),
+                batch.request_plugin_hosts,
+            )?)
+        } else {
+            if batch.realtime_input.is_some() {
+                return Err(invalid("A monitored input requires realtime export."));
+            }
+            None
+        };
         let (first_frame, frames) = wav::frame_range(p, start, end, rate).map_err(invalid)?;
         // The tail drains the graph after the input schedule has ended.
         let input = first_frame..first_frame + frames;
@@ -273,6 +308,17 @@ impl Session {
                     if let Some(target) = selected {
                         route.isolate(&p.tracks, target, through_master);
                     }
+                    if let Some(id) = &batch.realtime_input
+                        && !p
+                            .tracks
+                            .iter()
+                            .enumerate()
+                            .any(|(i, track)| &track.id == id && route.sources[i])
+                    {
+                        return Err(invalid(
+                            "Every output must include the monitored input track.",
+                        ));
+                    }
                     let snapshot = if p.media.is_empty() {
                         Snapshot::default()
                     } else {
@@ -289,6 +335,9 @@ impl Session {
                     required.extend(instances);
                     let clip =
                         ara::required(p, &route, rate.into(), input.clone()).map_err(invalid)?;
+                    if batch.realtime {
+                        realtime::check_route(clip.is_some())?;
+                    }
                     entry.insert((Arc::new(snapshot), needs_hosts, clip))
                 }
             };
@@ -309,6 +358,8 @@ impl Session {
                 priority: batch.priority.unwrap_or(0),
                 project: self.output_base().to_string_lossy().into_owned(),
                 revision: batch.revision,
+                realtime: batch.realtime,
+                realtime_input: batch.realtime_input.clone(),
                 source: output.source,
                 through_master,
                 master_gain: self.state.master_gain,
@@ -378,6 +429,11 @@ impl Session {
             }
         }
         let ids: Vec<_> = jobs.iter().map(|j| j.id).collect();
+        if let Some(reservation) = reservation {
+            for &id in &ids {
+                self.export.realtime.insert(id, Some(reservation.clone()));
+            }
+        }
         self.export.next += ids.len() as u64;
         self.export.media.extend(media);
         let mut evict = (self.state.exports.len() + jobs.len()).saturating_sub(LIMIT);
@@ -406,6 +462,12 @@ impl Session {
         let mut jobs = HashSet::with_capacity(self.export.media.len());
         let mut revisions = HashSet::with_capacity(self.export.snapshots.len());
         for job in &self.state.exports {
+            if job.realtime
+                && job.state.finished()
+                && let Some(reservation) = self.export.realtime.get_mut(&job.id)
+            {
+                *reservation = None;
+            }
             if retains_snapshot(job) {
                 jobs.insert(job.id);
                 revisions.insert(job.revision);
@@ -414,6 +476,7 @@ impl Session {
         self.export.media.retain(|id, _| jobs.contains(id));
         self.export.hosted.retain(|id, _| jobs.contains(id));
         self.export.ara.retain(|id, _| jobs.contains(id));
+        self.export.realtime.retain(|id, _| jobs.contains(id));
         self.export
             .snapshots
             .retain(|revision, _| revisions.contains(revision));
@@ -457,7 +520,7 @@ impl Session {
         path: Option<String>,
         priority: Option<i8>,
     ) -> Outcome<Value> {
-        let jobs = &mut self.state.exports;
+        let jobs = &self.state.exports;
         let index = jobs
             .iter()
             .position(|j| j.id == id)
@@ -471,6 +534,18 @@ impl Session {
         if !matches!(job.state, Cancelled | Failed) {
             return Err(invalid("Only a failed or cancelled export can be retried."));
         }
+        let reservation = if job.realtime {
+            self.check(job.revision)?;
+            realtime::check_route(self.export.ara.contains_key(&id))?;
+            self.check_export_source(job).map_err(invalid)?;
+            Some(self.reserve_export(
+                job.sample_rate,
+                job.realtime_input.as_deref(),
+                self.export.needs_hosts(id),
+            )?)
+        } else {
+            None
+        };
         let path = match path {
             Some(path) => destination(&job.project, &path, job.format)?,
             None => job.path.clone(),
@@ -487,6 +562,10 @@ impl Session {
                 "The destination already exists. Choose a new file.",
             ));
         }
+        if let Some(reservation) = reservation {
+            self.export.realtime.insert(id, Some(reservation));
+        }
+        let jobs = &mut self.state.exports;
         let mut job = jobs.remove(index);
         job.attempt += 1;
         job.state = Queued;
@@ -535,11 +614,18 @@ impl Session {
         let render = self.export.render;
         let frozen = self.export.hosted.get(&job.id).cloned();
         let ara = self.export.ara.get(&job.id).cloned();
+        let (attempt, realtime) = realtime::channel(self.export.realtime.get(&job.id));
         job.state = Running;
         let plan = job.clone();
         match Builder::new()
             .name("velto-export".into())
             .spawn(permit.guard(move || {
+                if plan.realtime {
+                    return attempt
+                        .ok_or("Missing realtime export reservation.")?
+                        .write(&source, &plan, &control, &media, frozen.as_deref())
+                        .map(Rendered::Realtime);
+                }
                 if frozen.is_some() || ara.is_some() {
                     wav::write_hosted(
                         &source,
@@ -552,12 +638,14 @@ impl Session {
                 } else {
                     render(&source, &plan, &control, &media)
                 }
+                .map(Rendered::Offline)
             })) {
             Ok(handle) => {
                 self.export.active = Some(Worker {
                     id: job.id,
                     handle,
                     progress,
+                    realtime,
                 })
             }
             Err(e) => {
@@ -573,6 +661,7 @@ impl Session {
     }
 
     pub(super) fn poll_exports(&mut self) {
+        self.poll_realtime_export();
         if self.export.waiting.as_ref().is_some_and(|t| !t.ready()) {
             return;
         }
@@ -589,14 +678,25 @@ impl Session {
                 self.state.export.as_mut().unwrap().written = job.written;
                 return;
             }
-            let result = self
-                .export
-                .active
-                .take()
-                .unwrap()
+            let worker = self.export.active.take().unwrap();
+            let result = worker
                 .handle
                 .join()
-                .unwrap_or_else(|_| Err("The export worker stopped unexpectedly.".into()));
+                .unwrap_or_else(|_| Err("The export worker stopped unexpectedly.".into()))
+                .and_then(|rendered| match rendered {
+                    Rendered::Offline(output) => Ok(output),
+                    Rendered::Realtime(publication) => {
+                        let control = worker.realtime.ok_or("Missing realtime export control.")?;
+                        self.publish_realtime_export(
+                            &self.state.exports[index],
+                            control,
+                            &worker.progress,
+                            publication,
+                        )?;
+                        Ok(None)
+                    }
+                });
+            let job = &mut self.state.exports[index];
             let mut publication = None;
             if job.state == Cancelling {
                 job.state = Cancelled;

@@ -109,6 +109,20 @@ fn start_chains<W>(
     Ok(workers)
 }
 
+fn monitored_instrument_rejects_audio<'a>(
+    input: &str,
+    devices: impl Iterator<Item = (&'a str, usize, bool, u32, super::PluginFormat)>,
+) -> bool {
+    devices
+        .into_iter()
+        .any(|(track, slot, instrument, inputs, format)| {
+            track == input
+                && slot == 0
+                && instrument
+                && (inputs == 0 || format != super::PluginFormat::Vst2)
+        })
+}
+
 impl Frozen {
     pub(crate) fn capture(
         p: &Project,
@@ -188,7 +202,7 @@ impl Frozen {
                     job.sample_rate,
                     &chain.devices,
                     Store::beside(&snapshot),
-                    true,
+                    !job.realtime,
                     vec![],
                 )?;
                 Ok(Group {
@@ -205,10 +219,34 @@ impl Frozen {
         )?;
         let mut hosts = Hosts {
             groups,
-            offline: Some(cancelled),
+            offline: (!job.realtime).then_some(cancelled),
             ..Default::default()
         };
-        hosts.verify_export(false)?;
+        if job.realtime {
+            hosts.verify_realtime_export(false)?;
+            if let Some(input) = &job.realtime_input
+                && monitored_instrument_rejects_audio(
+                    input,
+                    hosts.groups.iter().flat_map(|group| {
+                        group.chain.devices.iter().zip(&group.worker.infos).map(
+                            move |(device, info)| {
+                                (
+                                    group.chain.track.as_str(),
+                                    device.position,
+                                    info.instrument,
+                                    info.audio_inputs,
+                                    device.format,
+                                )
+                            },
+                        )
+                    }),
+                )
+            {
+                return Err("The monitored instrument cannot receive audio input.".into());
+            }
+        } else {
+            hosts.verify_export(false)?;
+        }
         let plan = hosts
             .prepare(p, job.sample_rate)?
             .ok_or("Missing plugin export plan")?;
@@ -270,6 +308,33 @@ impl Frozen {
 }
 
 impl Hosts {
+    // Private online workers use the normal presentation delay and never
+    // wait in exchange(). Even one late reply can leave dry audio in a file.
+    pub(crate) fn verify_realtime_export(&mut self, final_check: bool) -> Result<(), String> {
+        if self.offline.is_some() {
+            return Err("A realtime export cannot use offline plugin workers.".into());
+        }
+        let check = |groups: &[Group]| {
+            for g in groups {
+                if !g.ready() || g.worker.map.misses.load(Ordering::Relaxed) != 0 {
+                    return Err(format!(
+                        "Realtime plugin export for '{}' failed or missed its deadline.",
+                        g.chain.track
+                    ));
+                }
+            }
+            Ok(())
+        };
+        check(&self.groups)?;
+        if final_check {
+            for g in &mut self.groups {
+                g.worker.verify()?;
+            }
+            check(&self.groups)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn verify_export(&mut self, final_check: bool) -> Result<(), String> {
         let Some(cancelled) = &self.offline else {
             return if self.groups.is_empty() {
@@ -347,6 +412,8 @@ mod tests {
             start: 0.,
             end: 4.,
             sample_rate: 48000,
+            realtime: false,
+            realtime_input: None,
             format: ExportFormat::Wav,
             bit_depth: 16,
             first_frame: 0,
@@ -357,6 +424,51 @@ mod tests {
             error: None,
             consolidation: None,
         }
+    }
+
+    #[test]
+    fn realtime_export_monitor_checks_slot_zero_across_groups() {
+        use crate::model::plugins::PluginFormat::{Vst2, Vst3};
+        let fx = ("line", 1, false, 2, Vst3);
+        let synth = ("line", 0, true, 0, Vst3);
+        let other = ("other", 0, true, 0, Vst3);
+        let rejects = |rows: &[_]| monitored_instrument_rejects_audio("line", rows.iter().copied());
+        assert!(rejects(&[fx, other, synth]));
+        assert!(rejects(&[synth, fx]));
+        assert!(rejects(&[fx, ("line", 0, true, 2, Vst3)]));
+        assert!(rejects(&[fx, ("line", 0, true, 0, Vst2)]));
+        assert!(!rejects(&[fx, other, ("line", 0, true, 2, Vst2)]));
+        assert!(!rejects(&[other, fx]));
+    }
+
+    #[test]
+    fn realtime_export_rejects_offline_endpoints_before_device_submission() {
+        let mut hosts = Hosts {
+            offline: Some(Arc::default()),
+            ..Default::default()
+        };
+        assert!(hosts.verify_realtime_export(false).is_err());
+        hosts.verify_export(false).unwrap();
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn realtime_export_rejects_one_late_reply_even_when_the_silent_chain_is_healthy() {
+        let (project, _) = super::super::tests::fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let mut hosts = Hosts::default();
+        hosts.silent_chain(&project, &Index::new(), &dir.path().join("silent.velto"));
+        let plan = hosts.prepare(&project, 48000).unwrap().unwrap();
+        assert!(plan.endpoints[&(0, 0)].schedule.pipeline_frames > 0);
+        hosts.verify_realtime_export(true).unwrap();
+        hosts.groups[0]
+            .worker
+            .map
+            .misses
+            .store(1, Ordering::Relaxed);
+        assert!(hosts.groups[0].ready());
+        assert!(hosts.verify_realtime_export(false).is_err());
+        assert!(hosts.verify_realtime_export(true).is_err());
     }
 
     #[test]

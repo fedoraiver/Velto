@@ -56,7 +56,7 @@ pub(crate) struct Input {
 }
 
 pub(super) struct Voices {
-    monitor: triple_buffer::Output<Option<super::capture::Monitor>>,
+    pub(super) monitor: triple_buffer::Output<Option<super::capture::Monitor>>,
     pub(super) received: u64,
     slots: [Option<Voice>; POLYPHONY],
     events: HeapCons<Event>,
