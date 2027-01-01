@@ -273,6 +273,90 @@ fn batch_relink_protects_all_aliases_of_an_ara_bound_link() {
 }
 
 #[test]
+fn batch_relink_protects_inactive_ara_aliases_and_expires_on_version_switch() {
+    use crate::model::media::AraBinding;
+
+    let (_dir, mut s, folder, manifest) = linked();
+    let pin = format!("{:x}", Sha256::digest(b"right"));
+    let binding = AraBinding {
+        module_id: "a".repeat(64),
+        class_id: "B".repeat(32),
+        fingerprint: "c".repeat(64),
+        source_id: AraBinding::source_id("a", &pin),
+        source_fingerprint: pin,
+        sample_rate: 48000,
+        source_frames: 48000,
+        channels: 1,
+        modification_id: "original".into(),
+        archive_digest: None,
+        bypassed: true,
+    };
+    let source = s.doc.source.replace(
+        "media_clip one 1:1 a 0 1",
+        &format!("media_clip one 1:1 a 0 1 ara {binding}"),
+    );
+    fs::write(&s.path, &source).unwrap();
+    s.external(Ok(source));
+    assert_eq!(s.doc.error, None);
+    let change = |s: &mut Session, mut command: Value| {
+        command["op"] = json!("edit_track_version");
+        command["track"] = json!("t");
+        command["revision"] = json!(s.doc.revision);
+        s.execute(serde_json::from_value(command).unwrap()).unwrap();
+    };
+    change(&mut s, json!({"action":"create","name":"Empty"}));
+    let project = s.project().unwrap();
+    let track = &project.tracks[0];
+    assert!(track.clips.is_empty() && track.frozen_clips.is_empty());
+    assert_eq!(track.inactive_clips().count(), 1);
+    let paths = BTreeMap::from([("a".into(), "replacement.wav".into())]);
+    assert!(
+        edit::batch_relink(project, &s.doc.source, &paths).is_err_and(|err| err.contains("ARA"))
+    );
+
+    // The archived placement is the only use. Neither alias may start a search.
+    let revision = s.doc.revision;
+    let inputs = s.relink_inputs(revision).unwrap();
+    assert_eq!(inputs.rows.len(), 2);
+    assert!(
+        inputs
+            .rows
+            .iter()
+            .all(|row| row.blocked == Some("ara_bound"))
+    );
+    let preview = s
+        .preview_media_relink(revision, folder.to_str().unwrap())
+        .unwrap();
+    let id = preview["preview_id"].as_str().unwrap();
+    assert_eq!(s.relink_preview_id(), Some(id));
+    assert_eq!(preview["state"], "ready");
+    assert_eq!(preview["items"][0]["uses"], 1);
+    assert_eq!(preview["items"][1]["uses"], 0);
+    assert_eq!(preview["candidates"], json!({}));
+    assert!(s.media_relink.preview.as_ref().unwrap().worker.is_none());
+
+    change(&mut s, json!({"action":"activate","version":"main"}));
+    assert_eq!(s.doc.revision, revision + 1);
+    assert_eq!(s.project().unwrap().tracks[0].clips.len(), 1);
+    assert_eq!(s.relink_preview_id(), None);
+    let after = s.doc.source.clone();
+    let undo = s.undo.len();
+    assert_eq!(
+        apply(&mut s, &preview, &[("b", 1)]).unwrap_err().0,
+        "conflict"
+    );
+    assert_eq!(s.poll_media_relink(id).unwrap_err().0, "conflict");
+    assert_eq!(s.doc.source, after);
+    assert_eq!(s.undo.len(), undo);
+    assert_eq!(s.read().unwrap(), after);
+    assert_eq!(
+        fs::read(s.path.with_file_name(package::LINKS)).unwrap(),
+        manifest
+    );
+    assert!(s.audio.is_none());
+}
+
+#[test]
 fn batch_relink_shared_link_conflicts_and_unrelated_same_source_history_are_safe() {
     let (dir, mut s, folder, before) = linked();
     fs::write(folder.join("moved.wav"), b"right").unwrap();
