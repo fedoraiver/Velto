@@ -4,6 +4,7 @@ use super::Project;
 use crate::model::{
     Routing, Track,
     curves::{PreparedLane as Lane, Target},
+    midi_chain::{self, Processor},
     parameters::Parameter,
     plugins::InstrumentPart,
 };
@@ -113,13 +114,15 @@ impl<'a> Compiler<'a> {
             .or(track.midi_channel)
             .unwrap_or(1);
         let fader = Fader::compile(self, track, &lanes)?;
-        let (midi, bindings) = if routing.sources[index] {
+        let (mut midi, mut bindings) = if routing.sources[index] {
             Midi::compile(self, lanes.midi, channel)?
         } else {
             Default::default()
         };
+        midi.process_chain(&mut bindings, &track.midi_chain);
         Ok(Controls {
             part: lanes.part,
+            processors: &track.midi_chain,
             channel,
             fader,
             midi,
@@ -131,6 +134,7 @@ impl<'a> Compiler<'a> {
 
 pub(super) struct Controls<'a> {
     pub part: Option<&'a InstrumentPart>,
+    processors: &'a [Processor],
     pub channel: u8,
     pub fader: Fader,
     pub midi: Midi,
@@ -140,6 +144,7 @@ pub(super) struct Controls<'a> {
 
 pub(super) struct Onset<'a> {
     pub id: &'a str,
+    pub midi: u8,
     pub start: u64,
     pub end: u64,
     pub velocity: u8,
@@ -160,8 +165,14 @@ impl Controls<'_> {
         let start = p.frame_at(beat, rate);
         let end = p.frame_at(beat + note.length, rate);
         let expression = self.bindings.remove(note.id.as_str());
+        let velocity = self
+            .velocity
+            .at_for_note(beat, &note.id)
+            .map_or(note.velocity, |v| v as u8);
+        let (midi, velocity) = midi_chain::note(self.processors, note.midi, velocity);
         Onset {
             id: &note.id,
+            midi,
             start,
             end: if end > start {
                 expression
@@ -171,10 +182,7 @@ impl Controls<'_> {
             } else {
                 end
             },
-            velocity: self
-                .velocity
-                .at_for_note(beat, &note.id)
-                .map_or(note.velocity, |v| v as u8),
+            velocity,
             pitch_origin: expression
                 .as_ref()
                 .and_then(|e| e.pitch_origin)

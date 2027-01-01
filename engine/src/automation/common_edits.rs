@@ -40,6 +40,8 @@ pub(super) fn descriptors() -> impl Iterator<Item = Value> {
             &["actions.invoke", "ui.write"]
         };
         let detail = match a {
+            Action::SessionView => "Show Session View without changing clips or starting playback. Disabled panels stay disabled.",
+            Action::Score => "Show the Score editor without editing or opening files. Disabled panels stay disabled.",
             Action::OctaveUp | Action::OctaveDown => "Shift selected notes or MIDI clips by 12 semitones in one undo step.",
             Action::ToggleMute | Action::ToggleSolo => "Toggle selected tracks in one undo step. The first selected track in project order sets the target for each linked group.",
             Action::Deselect => "Clear the note or time selection and release the focused clip in Arrangement.",

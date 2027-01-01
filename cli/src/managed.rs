@@ -136,6 +136,7 @@ fn agent_operation(op: &str) -> bool {
                 | "audio_recording"
                 | "connect_midi_port"
                 | "disconnect_midi_port"
+                | "midi_console"
         )
 }
 

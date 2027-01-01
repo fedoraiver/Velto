@@ -176,6 +176,7 @@ impl<'a> Targets<'a> {
                 owner.clips.iter().find(|c| c.id == id || c.uid == id)
             };
             match op {
+                "set_midi_chain" => {}
                 "set_track" => {
                     if edit["mute"].is_boolean() || edit["solo"].is_boolean() {
                         self.selected.insert(Parameter(track, "solo"));
@@ -405,7 +406,7 @@ impl Evidence {
                     PATTERN
                 }
                 "clip" | "media_clip" | "frozen_clip" | "frozen_media_clip" => continue,
-                "track_version" | "sound" | "color" | "key" | "midi_channel" => {
+                "track_version" | "sound" | "color" | "key" | "midi_channel" | "midi_processor" => {
                     if !selected.contains(&Track(track)) {
                         continue;
                     }

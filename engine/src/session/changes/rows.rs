@@ -135,7 +135,7 @@ impl<'a> Rows<'a> {
                 "mix_uid" | "mute" | "solo" | "midi_channel" | "sound" | "color" | "output" => {
                     format!("track:{}:{kind}", track?)
                 }
-                "track_version" | "send" | "insert" | "key" => {
+                "track_version" | "midi_processor" | "send" | "insert" | "key" => {
                     format!("track:{}:{kind}:{}", track?, words.next()?)
                 }
                 "modulation" => "modulation:patch".into(),

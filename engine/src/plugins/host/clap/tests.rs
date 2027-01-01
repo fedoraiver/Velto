@@ -7,6 +7,8 @@ mod abi;
 mod buffers;
 #[path = "ports.rs"]
 mod ports;
+#[path = "reuse.rs"]
+mod reuse;
 
 use super::{Buses, shared};
 use abi::{AudioPort, Midi, Note, NotePort};
@@ -208,12 +210,14 @@ fn note_port(id: u32, supported: u32, preferred: u32) -> NotePort {
 
 #[test]
 fn clap_ports_choose_a_supported_note_dialect_and_check_remaining_inputs() {
-    assert_eq!(DIALECTS, 3);
+    assert_eq!(DIALECTS, 7);
     for (supported, preferred, target) in [
         (1, 1, NoteTarget::Clap(1)),
         (2, 2, NoteTarget::Midi(1)),
         (3, 1, NoteTarget::Clap(1)),
         (3, 2, NoteTarget::Midi(1)),
+        (4, 4, NoteTarget::Midi(1)),
+        (5, 4, NoteTarget::Midi(1)),
     ] {
         let selected = NoteTarget::select(true, 2, 0, |i| {
             Ok(if i == 0 {
@@ -228,7 +232,7 @@ fn clap_ports_choose_a_supported_note_dialect_and_check_remaining_inputs() {
     for (input, output) in [(0, 0), (1, 1), (65537, 0)] {
         assert!(NoteTarget::select(true, input, output, |_| unreachable!()).is_err());
     }
-    for (id, supported) in [(u32::MAX, 1), (1, 0), (1, 4), (1, 8)] {
+    for (id, supported) in [(u32::MAX, 1), (1, 0), (1, 8)] {
         assert!(NoteTarget::select(true, 1, 0, |_| Ok(note_port(id, supported, 1))).is_err());
     }
     assert!(NoteTarget::select(false, 1, 0, |_| unreachable!()).is_err());
@@ -241,14 +245,15 @@ fn clap_ports_choose_a_supported_note_dialect_and_check_remaining_inputs() {
 #[test]
 fn clap_ports_note_and_midi_records_preserve_all_sixteen_channels() {
     for channel in 0..16 {
-        for on in [0, 1] {
+        let mut members = shared::mpe::Members::default();
+        for on in [1, 0] {
             let source = shared::Note {
                 offset: 127,
                 id: 37,
                 key: 127,
                 channel,
                 velocity: 127,
-                on,
+                kind: on,
                 ..Default::default()
             };
             let note = Note::new(42, &source);
@@ -260,11 +265,41 @@ fn clap_ports_note_and_midi_records_preserve_all_sixteen_channels() {
                 (note.header.time, note.header.kind),
                 (127, u16::from(1 - on))
             );
-            let midi = Midi::new(u16::MAX, &source);
+            let mut message = None;
+            assert!(members.send(&[source], |offset, data| {
+                message = Some(Midi::new(u16::MAX, offset, data));
+            }));
+            let midi = message.unwrap();
             let status = if on == 1 { 0x90 } else { 0x80 };
             assert_eq!(midi.port, u16::MAX);
             assert_eq!((midi.header.time, midi.header.kind), (127, 10));
             assert_eq!(midi.data, [status | channel, 127, 127]);
         }
+    }
+}
+
+#[test]
+fn mpe_clap_preserves_the_occurrence_and_native_expression_units() {
+    let mut note = shared::Note {
+        kind: shared::Note::ON,
+        flags: shared::Note::AXES,
+        offset: 37,
+        id: 54321,
+        key: 60,
+        channel: 15,
+        bend: -8192,
+        pressure: 127,
+        slide: 64,
+        ..Default::default()
+    };
+    for kind in [shared::Note::ON, shared::Note::EXPRESSION] {
+        note.kind = kind;
+        let mut changes = Vec::new();
+        abi::Expression::visit(9, &note, |e| {
+            assert_eq!((e.header.kind, e.header.time), (4, 37));
+            assert_eq!((e.port, e.channel, e.key, e.note_id), (9, 15, 60, 54321));
+            changes.push((e.expression_id, e.value));
+        });
+        assert_eq!(changes, [(2, -2.), (6, 1.), (5, 64. / 127.)]);
     }
 }

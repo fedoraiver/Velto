@@ -103,8 +103,12 @@ unsafe fn descriptor_role(features: *const *const c_char) -> PluginRole {
 
 impl Module {
     #[cfg(not(test))]
-    pub(super) fn open(file: &Path, binary: &Path) -> Result<Self, String> {
-        Self::open_with_progress(file, binary, |_| {})
+    pub(super) fn open(
+        file: &Path,
+        binary: &Path,
+        verify: impl FnOnce(&Library) -> Result<(), String>,
+    ) -> Result<Self, String> {
+        Self::load(file, binary, |_| {}, verify)
     }
 
     pub(super) fn open_with_progress(
@@ -112,9 +116,19 @@ impl Module {
         binary: &Path,
         stage: fn(ScanStage),
     ) -> Result<Self, String> {
+        Self::load(file, binary, stage, |_| Ok(()))
+    }
+
+    fn load(
+        file: &Path,
+        binary: &Path,
+        stage: fn(ScanStage),
+        verify: impl FnOnce(&Library) -> Result<(), String>,
+    ) -> Result<Self, String> {
         let path =
             CString::new(file.to_str().ok_or("Invalid CLAP path")?).map_err(|e| e.to_string())?;
         let library = Library::open(binary)?;
+        verify(&library)?;
         // SAFETY: clap_entry is a data symbol. The initialized module
         // owns its library through deinit, including on factory errors.
         unsafe {

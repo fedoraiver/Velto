@@ -74,6 +74,8 @@ mod realtime;
 mod recording;
 #[path = "session/resources.rs"]
 mod resources;
+#[path = "score.rs"]
+mod score;
 #[path = "session/source_language.rs"]
 mod source_language;
 #[path = "templates.rs"]
@@ -195,6 +197,7 @@ pub struct Session {
     connection: Option<u64>,
     pub(crate) export_socket: std::sync::Weak<()>,
     trusted_plugin_request: bool,
+    local_plugin_request: bool,
     desktop_connection: Option<u64>,
     trusted_device_request: bool,
     undo: Vec<history::Step>,
@@ -278,6 +281,7 @@ impl Session {
             connection: None,
             export_socket: Default::default(),
             trusted_plugin_request: false,
+            local_plugin_request: false,
             desktop_connection: None,
             trusted_device_request: false,
             undo: vec![],
@@ -698,6 +702,8 @@ impl Session {
                 command,
                 Command::DiscoverPlugins { .. }
                     | Command::ListPlugins {}
+                    | Command::ListPluginTrust {}
+                    | Command::RevokePluginTrust { .. }
                     | Command::SetPluginPaths { .. }
                     | Command::ScanPlugin { .. }
                     | Command::CancelPluginScan { .. }
@@ -736,6 +742,16 @@ impl Session {
         self.trusted_plugin_request = self.desktop_plugin_request(&command, source, challenge);
         let desktop = source == "gui" && challenge.is_some_and(|nonce| self.desktop_matches(nonce));
         let desktop_sync = desktop && matches!(&command, Command::Sync { .. });
+        // A client label cannot grant desktop access. Only direct loopback
+        // operations may consult a prior native decision, never their callers.
+        self.local_plugin_request = cfg!(all(windows, target_arch = "x86_64"))
+            && (desktop || (self.managed.is_none() && matches!(source, "gui" | "cli")))
+            && matches!(
+                &command,
+                Command::ControlPluginHost { .. }
+                    | Command::ControlPluginEditor { .. }
+                    | Command::EditAraClip { .. }
+            );
         let history_request = matches!(
             &command,
             Command::Undo { .. } | Command::Redo { .. } | Command::UndoChange { .. }
@@ -758,6 +774,7 @@ impl Session {
             | Command::Sync { .. }
             | Command::ListAudioDevices {}
             | Command::ListMidiPorts {}
+            | Command::MidiConsole { .. }
             | Command::ConnectMidiPort { .. }
             | Command::RememberMidiInput { .. }
             | Command::DisconnectMidiPort { .. }
@@ -783,10 +800,14 @@ impl Session {
         self.poll_separation();
         self.release_idle_realtime();
         self.trusted_plugin_request = false;
+        self.local_plugin_request = false;
         self.trusted_device_request = false;
         self.state.devices.owns_input = false;
         self.connection = None;
         if let Ok(reply) = &mut result {
+            if desktop_sync && let Some(events) = self.take_plugin_editor_events(connection) {
+                reply["plugin_editor_events"] = events;
+            }
             if desktop_sync && !self.editors.history.is_empty() {
                 reply["editor_history"] = json!(std::mem::take(&mut self.editors.history));
             }
@@ -1190,6 +1211,18 @@ impl Session {
                 );
             }
             ExportMidi { path } => self.export_midi(&path)?,
+            PreviewMusicXml { revision, path } => return self.preview_music_xml(revision, &path),
+            ImportMusicXml {
+                revision,
+                path,
+                fingerprint,
+            } => self.import_music_xml(revision, &path, &fingerprint)?,
+            ExportMusicXml { revision, path } => return self.export_music_xml(revision, &path),
+            ExportScorePrint {
+                revision,
+                path,
+                track,
+            } => return self.export_score_print(revision, &path, track.as_deref()),
             MidiInput(input) => return self.midi_input(input),
             MidiRecording(request) => return self.midi_recording(request),
             ListMidiPorts {} => {
@@ -1206,6 +1239,12 @@ impl Session {
                 targets,
                 reconnect,
             } => return self.remember_midi_input(&port, targets, reconnect),
+            MidiConsole {
+                action,
+                input,
+                output,
+                protocol,
+            } => return self.midi_console(&action, &input, &output, &protocol),
             DisconnectMidiPort { port } => return self.disconnect_midi_port(&port),
             ReadMidiEvents { since, limit } => {
                 return self
@@ -1233,6 +1272,26 @@ impl Session {
                 } else {
                     self.discovery.list()
                 });
+            }
+            ListPluginTrust {} | RevokePluginTrust { .. } => {
+                if !cfg!(all(windows, target_arch = "x86_64"))
+                    || client != "gui"
+                    || !self.trusted_desktop()
+                    || self.connection.is_none()
+                    || self.connection != self.desktop_connection
+                {
+                    return Err((
+                        "denied",
+                        "Use the verified Windows desktop to manage plug-in trust.".into(),
+                    ));
+                }
+                let path = self.settings.path();
+                return if let RevokePluginTrust { id } = command {
+                    crate::plugins::trust::revoke(path, &id)
+                } else {
+                    crate::plugins::trust::list(path)
+                }
+                .map_err(invalid);
             }
             SetPluginPaths {
                 paths_version,
@@ -1320,14 +1379,16 @@ impl Session {
                 generation,
                 action,
                 embed_ticket,
+                external_ticket,
             } => {
+                let ticket = match (embed_ticket, external_ticket) {
+                    (Some(_), Some(_)) => return Err(invalid("Specify only one editor ticket.")),
+                    (Some(id), None) => Some(plugin_editor::OpenTicket::Embedded(id)),
+                    (None, Some(id)) => Some(plugin_editor::OpenTicket::External(id)),
+                    (None, None) => None,
+                };
                 return self.control_plugin_editor(
-                    revision,
-                    &instance,
-                    generation,
-                    action,
-                    embed_ticket,
-                    client,
+                    revision, &instance, generation, action, ticket, client,
                 );
             }
             EditPluginDevice(edit) => return self.edit_plugin_device(edit, false),
@@ -1761,6 +1822,13 @@ impl Session {
                 );
             }
             ExportCurve(request) => return self.export_curve(request),
+            SetMidiChain {
+                revision,
+                track,
+                processors,
+            } => self.arrange(revision, |p, s| {
+                edit::midi_chain::set(p, s, &track, &processors)
+            })?,
             SetKeyMap {
                 revision,
                 track,

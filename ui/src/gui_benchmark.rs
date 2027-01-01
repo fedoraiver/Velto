@@ -18,6 +18,7 @@ fn document() -> Document {
         .map(|row| Track {
             mix_uid: None,
             key_maps: Default::default(),
+            midi_chain: Vec::new(),
             frozen_clips: vec![],
             versions: vec![],
             inserts: vec![],

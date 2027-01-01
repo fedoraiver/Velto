@@ -10,6 +10,8 @@ mod media_tests;
 #[cfg(test)]
 mod performance_tests;
 mod registry;
+#[cfg(test)]
+mod score_tests;
 mod selection;
 mod tap_tempo;
 mod timed_midi;
@@ -111,22 +113,24 @@ pub(super) fn capabilities() -> Value {
         "query":"tracks","filter":"track_group","read":"project.read","write":"project.write"},
     "time_snap":{"settings":"desktop.snap_mode","modes":crate::model::time_snap::SnapMode::ALL,
         "context":["grid","snap_mode","snap","snap_bypassed"],"unit":"beats","read":"ui.read",
-        "magnet_points":crate::model::time_snap::TimeSnap::MAGNET_POINTS},
-    "key_maps":{"operation":"set_key_map","scopes":["track","instance"],"read":"project.read","write":"project.write",
-        "instance_read":"plugins.read","instance_write":"plugins.write"},
-    "devices":{"list":"devices.read","configure":"devices.write","arm_and_monitor":"audio.input","requires_engine_opt_in":true,
-        "trusted_desktop":["configure_audio","set_audio_input","audio_recording","list_midi_ports","connect_midi_port","remember_midi_input","disconnect_midi_port","read_midi_events","midi_input","midi_recording"],
-        "recording":{"action":"velto.audio_recording","permission":"audio.record","requires_armed_connection":true}},
-    "keyboard":{"actions":["keyboard.activate_layer","keyboard.create_layer","keyboard.bind","velto.set_keymap"],
+        "magnet_points":crate::model::time_snap::TimeSnap::MAGNET_POINTS}});
+    caps["midi_chain"] = json!({"operation":"set_midi_chain","read":"project.read","write":"project.write",
+        "max_processors":crate::model::midi_chain::MAX_PROCESSORS,"controllers":crate::model::midi_chain::CONTROLLERS});
+    caps["key_maps"] = json!({"operation":"set_key_map","scopes":["track","instance"],"read":"project.read","write":"project.write",
+        "instance_read":"plugins.read","instance_write":"plugins.write"});
+    caps["devices"] = json!({"list":"devices.read","configure":"devices.write","arm_and_monitor":"audio.input","requires_engine_opt_in":true,
+        "trusted_desktop":["configure_audio","set_audio_input","audio_recording","list_midi_ports","connect_midi_port","remember_midi_input","disconnect_midi_port","midi_console","read_midi_events","midi_input","midi_recording"],
+        "recording":{"action":"velto.audio_recording","permission":"audio.record","requires_armed_connection":true}});
+    caps["keyboard"] = json!({"actions":["keyboard.activate_layer","keyboard.create_layer","keyboard.bind","velto.set_keymap"],
         "presets":{"query":"get_keymaps","write":"set_keymap","schema":crate::model::keyboard::presets::SCHEMA},
-        "read":"ui.read","activate":"ui.write","persist":"keyboard.write"},
-    "midi_learn":{"settings":"desktop.midi_bindings","input":"read_midi_events",
+        "read":"ui.read","activate":"ui.write","persist":"keyboard.write"});
+    caps["midi_learn"] = json!({"settings":"desktop.midi_bindings","input":"read_midi_events",
         "sources":["note","cc"],"targets":["action","parameter"],"requires_focused_desktop":true,
         "max_bindings":crate::model::midi_learn::MAX_BINDINGS,"max_actions_per_page":crate::model::midi_learn::MAX_ACTIONS,
-        "idle_ms":crate::model::midi_learn::IDLE_MS},
-    "midi":{"actions":["midi.play_note","midi.cancel"],"permission":"midi.write","clock":"time_us",
+        "idle_ms":crate::model::midi_learn::IDLE_MS});
+    caps["midi"] = json!({"actions":["midi.play_note","midi.cancel"],"permission":"midi.write","clock":"time_us",
         "recording":{"action":"midi.recording","script_actions":["commit"],"overlap":["merge","replace"]},
-        "max_notes":timed_midi::LIMIT,"max_delay_ms":timed_midi::MAX_MS,"max_duration_ms":timed_midi::MAX_MS}});
+        "max_notes":timed_midi::LIMIT,"max_delay_ms":timed_midi::MAX_MS,"max_duration_ms":timed_midi::MAX_MS});
     caps["chain_presets"] = json!({"operations":["list_chain_presets","save_chain_preset","preview_chain_preset","apply_chain_preset"],
         "linear_only":true,"native_load":false,"skip_optional":crate::model::chain_presets::SKIP});
     caps["plugin_devices"] = json!({"formats":["vst3","clap","vst2"],"operations":["list_plugin_devices","list_plugin_editors","edit_plugin_device","set_instrument_parts"],
@@ -147,6 +151,7 @@ pub(super) fn capabilities() -> Value {
             "auxiliary_address":"positive_u32","transport":"routed_buses_only","realtime_budget":"host_validated",
             "input":"track:insert[:bus]","output":"insert:bus","write":["project.write","plugins.write"]},
         "isolation":["chain","instance"],"editor_grant":false,"script_control":false});
+    caps["plugin_trust"] = json!({"supported":cfg!(all(windows,target_arch="x86_64")),"desktop_only":["list_plugin_trust","revoke_plugin_trust"],"grant":"native_confirmation","project_history":false});
     caps["plugin_editor"] = json!({"operation":"control_plugin_editor","formats":["vst3","clap","vst2"],
         "clients":["gui","cli"],"trusted_desktop":["open"],"requires":["instance","generation","editor_supported"],
         "actions":["open","focus","close","enable_auto_save","disable_auto_save"],
@@ -195,10 +200,20 @@ fn combined_capabilities_keep_project_controls_and_host_permissions() {
         ("mix_snapshots", "edit_mix_snapshot"),
         ("track_versions", "edit_track_version"),
         ("track_groups", "edit_track"),
+        ("midi_chain", "set_midi_chain"),
     ] {
         assert_eq!(caps[key]["operation"], operation, "{key}");
         assert_eq!(caps[key]["write"], "project.write", "{key}");
     }
+    assert_eq!(caps["plugin_trust"]["project_history"], false);
+    assert_eq!(caps["midi"]["permission"], "midi.write");
+    assert_eq!(caps["midi_learn"]["input"], "read_midi_events");
+    assert!(
+        caps["devices"]["trusted_desktop"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("midi_console"))
+    );
     assert_eq!(caps["parameter_macros"]["plugin_write"], "plugins.write");
     assert_eq!(caps["chain_presets"]["native_load"], false);
     assert_eq!(caps["plugin_hosts"]["native_load"], "local_confirmation");
@@ -1641,6 +1656,7 @@ impl Session {
                         | "set_tempo"
                         | "set_track"
                         | "set_key_map"
+                        | "set_midi_chain"
                         | "set_parameter"
                         | "edit_automation"
                         | "edit_curves"
@@ -1788,6 +1804,56 @@ impl Session {
             self.automation.jobs.insert(i, t);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn midi_script_edits_require_project_write_and_exclude_console_access() {
+    let (_dir, mut s) = plugin_permission_session(
+        "velto 1\ntitle \"Control\"\ntempo 120\nmeter 4/4\nbars 1\ntrack keys \"Keys\"\nend\nfinish",
+    );
+    let mut run = |permissions: &[&str], edit: Value, invoke: bool, preview: bool| {
+        let info = json!({"id":"user.chain","kind":"script","permissions":permissions});
+        let mut task = Task {
+            targets: None,
+            armed_connection: None,
+            worker: None,
+            status: json!({"base_revision":s.doc.revision,"preview":preview}),
+            cause: s.automation.action_cause("cli", &info).unwrap(),
+            info,
+            trigger: Trigger {
+                window: None,
+                sample: None,
+            },
+            catalog: 1,
+            stop_epoch: 0,
+        };
+        let mut reply = if invoke {
+            let mut args = edit;
+            let op = args.as_object_mut().unwrap().remove("op").unwrap();
+            let id = format!("velto.{}", op.as_str().unwrap());
+            json!({"edits":[],"actions":[{"id":id,"arguments":args}]})
+        } else {
+            json!({"edits":[edit],"actions":[]})
+        };
+        s.complete(&mut task, &mut reply).map(|_| task.status)
+    };
+    let chain = json!({"op":"set_midi_chain","track":"keys","processors":[
+        {"id":"shift","operation":{"kind":"transpose","semitones":12}}
+    ]});
+    let console = json!({"op":"midi_console","action":"connect","input":"in",
+        "output":"out","protocol":"mackie_control"});
+    let grants = ["project.write", "actions.invoke", "midi.write"];
+    for invoke in [false, true] {
+        assert!(run(&["actions.invoke"], chain.clone(), invoke, false).is_err());
+        assert!(run(&grants, console.clone(), invoke, false).is_err());
+        let status = run(&grants, chain.clone(), invoke, true).unwrap();
+        assert_eq!(status["edits"][0], chain);
+    }
+    run(&["project.write"], chain, false, false).unwrap();
+    assert_eq!(s.project().unwrap().tracks[0].midi_chain[0].id, "shift");
+    assert_eq!(s.undo.len(), 1);
+    assert!(!s.ports.has_connections());
 }
 
 #[test]

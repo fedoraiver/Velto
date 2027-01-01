@@ -23,6 +23,7 @@ pub(crate) fn document() -> (Document, Status) {
     let track = Track {
         mix_uid: None,
         key_maps: Default::default(),
+        midi_chain: Vec::new(),
         frozen_clips: vec![],
         versions: vec![],
         id: "keys".into(),

@@ -45,7 +45,7 @@ FIELDS = {
     "inputSchema", "path", "sha256", "edits", "timeout_ms", "shortcut", "panel", "rust",
 }
 EDIT_OPS = {"edit_note", "edit_clip", "edit_track", "set_tempo", "set_track", "set_parameter", "edit_automation",
-            "edit_mix_snapshot", "edit_modulation", "edit_vca", "edit_time_map", "edit_curves", "persist_project_id", "edit_plugin_parameter", "set_key_map", "set_instrument_parts"}
+            "edit_mix_snapshot", "edit_modulation", "edit_vca", "edit_time_map", "edit_curves", "persist_project_id", "edit_plugin_parameter", "set_key_map", "set_midi_chain", "set_instrument_parts"}
 
 
 def require(ok, message):

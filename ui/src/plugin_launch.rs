@@ -7,11 +7,16 @@ use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     time::{Duration, Instant},
 };
-use velto_protocol::plugins::{PluginDevice, PluginFormat};
+use velto_protocol::{
+    editor_timeline::{Stage, Trace},
+    plugins::{PluginDevice, PluginFormat},
+};
 
+pub(super) mod events;
 mod loading;
 #[cfg(test)]
 mod tests;
+mod timeline;
 
 pub(crate) const POLL: Duration = Duration::from_millis(200);
 const FIRST_POLL: Duration = Duration::from_millis(16);
@@ -42,6 +47,7 @@ pub(super) struct Launches {
 }
 
 struct Placement {
+    trace: Trace,
     request: Value,
     window: Option<Window>,
     state: PlacementState,
@@ -57,6 +63,8 @@ enum PlacementState {
 }
 
 struct Job {
+    traced_start: bool,
+    trace: Trace,
     file: String,
     project: String,
     revision: u64,
@@ -64,10 +72,11 @@ struct Job {
     window: Option<Window>,
     external: bool,
     generation: Option<u64>,
-    embed_ticket: Option<u64>,
+    open_ticket: Option<u64>,
     check_catalog: bool,
     step: Step,
     ticket: Option<u64>,
+    watch: Option<events::Watch>,
     due: Instant,
     backoff: Duration,
     deadline: Option<Instant>,
@@ -92,7 +101,8 @@ struct Cancel {
     project: String,
     instance: String,
     generation: u64,
-    embed_ticket: u64,
+    open_ticket: u64,
+    external: bool,
 }
 
 #[derive(Debug)]
@@ -123,8 +133,15 @@ impl Studio {
         let placement = launches.track(&cmd, &self.desktop);
         let ticket = (preview.is_some() || placement.is_some())
             .then_some(CommandTicket { placement, preview });
+        let matrix_selection = self.canvas.session_view.selection.take().as_ref() == Some(&cmd);
         let sent = remote.send_from(cmd, Some(self.notifications.command_origin), ticket);
         if sent.is_ok() {
+            if let Some(ticket) = placement {
+                launches.placement_queued(ticket);
+            }
+            if matrix_selection {
+                self.canvas.clear_note_selection();
+            }
             self.grid_history.sent();
         } else if let (Some(ticket), Err(error)) = (placement, &sent) {
             launches.reject_placement(ticket, error.clone());
@@ -194,7 +211,10 @@ impl Studio {
                     preview: None,
                 }),
             ) {
-                Ok(()) => self.grid_history.sent(),
+                Ok(()) => {
+                    launches.placement_queued(ticket);
+                    self.grid_history.sent();
+                }
                 Err(error) => launches.reject_placement(ticket, error),
             }
         } else if launches.expired(now) {
@@ -205,6 +225,8 @@ impl Studio {
             if let Err(error) = remote.plugin_status(request, Some(ticket)) {
                 launches.fail_front(&error);
                 self.fail(error);
+            } else if let Some(job) = launches.jobs.front_mut() {
+                job.queued(ticket);
             }
         } else if let Some(ticket) = launches.monitor_request(doc, now)
             && let Err(error) =
@@ -447,6 +469,10 @@ impl Launches {
         self.edits.insert(
             self.serial,
             Placement {
+                trace: timeline::intent(
+                    desktop.auto_open_plugin_editors && request["action"] == "add",
+                    Stage::AddIntent,
+                ),
                 request,
                 window: desktop
                     .auto_open_plugin_editors
@@ -480,6 +506,7 @@ impl Launches {
             return;
         }
         let Placement {
+            trace,
             request,
             mut window,
             ..
@@ -550,9 +577,10 @@ impl Launches {
                         step => step,
                     };
                     pending.ticket = None;
+                    pending.watch = None;
                 }
             }
-            self.enqueue(doc, revision, added, window, false);
+            self.enqueue(doc, revision, added, window, false, trace);
         }
     }
 
@@ -569,6 +597,7 @@ impl Launches {
             device,
             Some(Window::new(self.serial)),
             external,
+            timeline::intent(!external, Stage::OpenIntent),
         );
     }
 
@@ -579,6 +608,7 @@ impl Launches {
         device: PluginDevice,
         window: Option<Window>,
         external: bool,
+        trace: Trace,
     ) {
         let Some(project) = &doc.project else { return };
         if let Some(job) = self
@@ -589,11 +619,19 @@ impl Launches {
             if job.window.is_none() {
                 job.window = window;
                 job.external = external;
+                job.traced_start = false;
+                job.trace = trace;
+                job.trace.mark(Stage::JobQueued);
+            } else {
+                trace.mark(Stage::Cancelled);
             }
             return;
         }
         let now = Instant::now();
+        trace.mark(Stage::JobQueued);
         self.jobs.push_back(Job {
+            traced_start: false,
+            trace,
             file: doc.file.clone(),
             project: project.id.clone(),
             revision,
@@ -601,10 +639,11 @@ impl Launches {
             window,
             external,
             generation: None,
-            embed_ticket: None,
+            open_ticket: None,
             check_catalog: revision == doc.revision,
             step: Step::Inspect,
             ticket: None,
+            watch: None,
             due: now,
             backoff: Duration::ZERO,
             deadline: None,
@@ -626,10 +665,14 @@ impl Launches {
         self.serial += 1;
         job.deadline.get_or_insert(now + TIMEOUT);
         job.ticket = Some(self.serial);
-        if matches!(job.step, Step::Show { .. }) && !job.external {
-            job.embed_ticket = Some(self.serial);
+        if matches!(job.step, Step::Show { .. }) {
+            job.open_ticket = Some(self.serial);
         }
-        Some((self.serial, job.request()))
+        let request = job.request();
+        if matches!(job.step, Step::Start | Step::Show { .. }) {
+            job.watch = events::Watch::request(&request, now);
+        }
+        Some((self.serial, request))
     }
 
     fn expired(&self, now: Instant) -> bool {
@@ -673,6 +716,12 @@ impl Launches {
         if let Ok(Progress::Next(step)) = progress {
             let job = self.jobs.front_mut().unwrap();
             job.ticket = None;
+            if job.traced_start
+                && matches!(job.step, Step::Start)
+                && matches!(step, Step::Waiting { started: true } | Step::Show { .. })
+            {
+                job.trace.mark(Stage::StartAccepted);
+            }
             // Only a real phase transition starts a new budget. Repeated status
             // replies must never keep an unresponsive operation alive forever.
             if matches!(
@@ -687,19 +736,22 @@ impl Launches {
                 job.generation = Some(generation);
             }
             job.backoff = step.delay(job.step, job.backoff);
-            job.step = step;
             job.due = now + job.backoff;
+            job.update_watch(step, reply, now);
+            job.step = step;
         } else if let Err(error) = &progress {
             self.fail_front(error);
         } else if matches!(progress, Ok(Progress::Open { native: true, .. })) {
+            job.trace.mark(Stage::EditorReady);
             // Launch polling runs before Wrapper placement on the same
             // connection. Keep an overdue background host page behind it.
             self.next_check = self.next_check.max(Some(now + POLL));
             self.ready.push(self.jobs.pop_front().unwrap());
-        } else if let Some(job) = self.jobs.pop_front()
-            && matches!(progress, Ok(Progress::Done))
-        {
-            self.cancellations.extend(job.cancel());
+        } else if let Some(job) = self.jobs.pop_front() {
+            job.trace.mark(Stage::Cancelled);
+            if matches!(progress, Ok(Progress::Done)) {
+                self.cancellations.extend(job.cancel());
+            }
         }
         progress
     }
@@ -749,8 +801,12 @@ impl Job {
             Step::Show { generation } => {
                 let mut command = json!({"op":op,"action":"open",
                 "instance":id,"revision":self.revision,"generation":generation});
-                if let Some(ticket) = self.embed_ticket {
-                    command["embed_ticket"] = json!(ticket);
+                if let Some(ticket) = self.open_ticket {
+                    command[if self.external {
+                        "external_ticket"
+                    } else {
+                        "embed_ticket"
+                    }] = json!(ticket);
                 }
                 command
             }
@@ -890,11 +946,12 @@ impl Job {
             _ => {}
         }
         for host in result["hosts"].as_array().into_iter().flatten() {
-            let Some(row) = host["instances"]
+            let Some((slot, row)) = host["instances"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|row| row["instance"] == id)
+                .enumerate()
+                .find(|(_, row)| row["instance"] == id)
             else {
                 continue;
             };
@@ -919,7 +976,7 @@ impl Job {
             {
                 return Ok(Done);
             }
-            if self.embed_ticket.is_some() {
+            if self.open_ticket.is_some() {
                 // A second placement changed the revision during this open.
                 // Refresh the host cache and resume observing our original ticket.
                 return Ok(Next(Step::Opening { generation }));
@@ -929,7 +986,15 @@ impl Job {
                     instance: id.to_owned(),
                     generation,
                 },
-                (true, false) => Next(Step::Show { generation }),
+                (true, false) => {
+                    let stage = if row["state_version"].is_u64() {
+                        Stage::SavedHostReady
+                    } else {
+                        Stage::HostReady
+                    };
+                    self.trace.slot(slot).value(stage, generation);
+                    Next(Step::Show { generation })
+                }
                 (false, false) => open(generation, false),
                 (false, true) => Done,
             });

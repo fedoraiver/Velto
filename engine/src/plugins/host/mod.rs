@@ -1,6 +1,11 @@
 //! Session-owned native execution grants. Each grant is consumed by exactly
 //! one process launch and is never reconstructed from project identifiers.
-use super::{Lang, Manager};
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+use super::trust::{self, Purpose};
+use super::{
+    Lang, Manager,
+    trust::{Identity, Permit},
+};
 use crate::{
     model::{
         Project,
@@ -26,7 +31,7 @@ mod buses;
 #[path = "worker/cocoa.rs"]
 mod cocoa;
 
-/// ABI 8 also describes bridges with no Cocoa editor. A symbol check cannot
+/// ABI 9 also describes bridges with no Cocoa editor. A symbol check cannot
 /// authorize a VST3 or ARA view until the bridge can prove this capability.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub(crate) const fn macos_editor_ready() -> bool {
@@ -225,6 +230,16 @@ struct Device {
 }
 
 impl Device {
+    fn trust_identity(&self) -> Identity {
+        Identity::new(
+            self.format,
+            &self.class_id,
+            &self.module_id,
+            &self.path,
+            &self.fingerprint,
+        )
+    }
+
     fn matches_slot(&self, slot: &Insert, states: &Index) -> bool {
         slot.id == self.slot
             && slot.device.as_ref().is_some_and(|v| {
@@ -586,10 +601,10 @@ impl<T> LocalDecision<T> {
 fn launch_decision(
     trusted_desktop: bool,
     devices: &[Device],
-    prompt: impl FnOnce(&[Device]) -> bool + Send + 'static,
-) -> Result<LocalDecision<bool>, String> {
+    prompt: impl FnOnce(&[Device]) -> Option<Permit> + Send + 'static,
+) -> Result<LocalDecision<Option<Permit>>, String> {
     if trusted_desktop {
-        return Ok(LocalDecision::TrustedDesktop(true));
+        return Ok(LocalDecision::TrustedDesktop(Some(Permit::once())));
     }
     let devices = devices.to_vec();
     std::thread::Builder::new()
@@ -600,12 +615,16 @@ fn launch_decision(
 }
 
 struct Approval {
+    project_id: String,
+    generation: u64,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    warm: Option<ipc::prewarm::Pending>,
     restart: Option<u64>,
     revision: u64,
     chain: Chain,
     isolated: bool,
     instance: String,
-    decision: LocalDecision<bool>,
+    decision: LocalDecision<Option<Permit>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -880,6 +899,10 @@ impl Hosts {
         let (group, index) = self.editor_slot(instance, generation)?;
         Some(self.groups[group].worker.infos[index].editor_supported)
     }
+    pub(crate) fn editor_identity(&self, instance: &str, generation: u64) -> Option<Identity> {
+        let (group, index) = self.editor_slot(instance, generation)?;
+        Some(self.groups[group].chain.devices[index].trust_identity())
+    }
     pub(crate) fn editor_info(&self, instance: &str, generation: u64) -> Option<bool> {
         let (group, index) = self.editor_slot(instance, generation)?;
         let info = &self.groups[group].worker.infos[index];
@@ -969,7 +992,7 @@ impl Hosts {
         generation: u64,
         action: &str,
     ) -> Result<(), String> {
-        if !matches!(action, "close" | "focus") && !(cfg!(test) && action == "open") {
+        if !matches!(action, "close" | "destroy" | "focus") && !(cfg!(test) && action == "open") {
             return Err("Invalid plugin editor action".into());
         }
         let group = self
@@ -1093,23 +1116,42 @@ impl Hosts {
         id: &str,
         isolated: bool,
         restart: Option<u64>,
-        store: &Store,
         lang: Lang,
         trusted_desktop: bool,
+        settings: Option<&std::path::Path>,
     ) -> Result<(), String> {
         let chain = self.requested_chain(p, states, manager, id, isolated, restart)?;
         chain.check_available()?;
-        if restart.is_some() {
-            for state in chain.devices.iter().filter_map(|d| d.state.as_ref()) {
-                state
-                    .load(store)
-                    .map_err(|e| format!("Cannot verify the saved plugin checkpoint: {e}"))?;
+        let generation = loop {
+            let value = rand::random_range(1..1u64 << 53);
+            if !self.groups.iter().any(|g| g.generation == value)
+                && !self.failed.iter().any(|f| f.generation == value)
+            {
+                break value;
             }
-        }
+        };
+        let settings = settings.map(std::path::Path::to_owned);
         let decision = launch_decision(trusted_desktop, &chain.devices, move |devices| {
-            confirm(lang, devices, None)
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            {
+                let _ = settings;
+                confirm(lang, devices, None).then(Permit::once)
+            }
+            #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+            trust::confirm(
+                settings.as_deref(),
+                lang,
+                Purpose::Load,
+                devices
+                    .iter()
+                    .map(|d| (d.trust_identity(), d.instance.clone())),
+            )
         })?;
         self.approval = Some(Approval {
+            project_id: p.id.clone(),
+            generation,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            warm: ipc::prewarm::Pending::begin(generation),
             restart,
             revision,
             chain,
@@ -1128,7 +1170,7 @@ impl Hosts {
 
     pub(crate) fn launch(
         &mut self,
-        valid: bool,
+        current: impl Fn(u64, &str) -> bool,
         p: &Project,
         states: &Index,
         manager: &Manager,
@@ -1138,33 +1180,61 @@ impl Hosts {
         let Some(a) = self.approval.take() else {
             return;
         };
-        if !a.decision.resolve().unwrap_or(false) {
+        let Some(permit) = a.decision.resolve().ok().flatten() else {
             self.error = Some(HostError::ApprovalDenied);
             return;
-        }
+        };
         let start = || -> Result<Group, String> {
-            if !valid
-                || self.requested_chain(p, states, manager, &a.instance, a.isolated, a.restart)?
-                    != a.chain
-            {
-                return Err("Plugin request changed before launch".into());
-            }
-            let generation = loop {
-                let value = rand::random_range(1..1u64 << 53);
-                if !self.groups.iter().any(|g| g.generation == value)
-                    && !self.failed.iter().any(|f| f.generation == value)
+            let validate = || -> Result<(), String> {
+                if !current(a.revision, &a.instance)
+                    || p.id != a.project_id
+                    || self.requested_chain(
+                        p,
+                        states,
+                        manager,
+                        &a.instance,
+                        a.isolated,
+                        a.restart,
+                    )? != a.chain
                 {
-                    break value;
+                    return Err("Plugin request changed before launch".into());
                 }
+                Ok(())
             };
+            // The speculative worker receives no project data.
+            validate()?;
+            if a.restart.is_some() {
+                permit.validate()?;
+                for state in a.chain.devices.iter().filter_map(|d| d.state.as_ref()) {
+                    state
+                        .load(&store)
+                        .map_err(|e| format!("Cannot verify the saved plugin checkpoint: {e}"))?;
+                }
+            }
+            let generation = a.generation;
             let initial = self
                 .failed
                 .iter()
                 .find(|f| Some(f.generation) == a.restart)
                 .map(|f| f.initial.clone())
                 .unwrap_or_default();
-            let worker =
-                ipc::Worker::launch(generation, rate, &a.chain.devices, store, false, initial)?;
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            let worker = ipc::Worker::launch_live(
+                generation,
+                rate,
+                &a.chain.devices,
+                store,
+                initial,
+                a.warm,
+                validate,
+                permit,
+            )?;
+            #[cfg(not(all(windows, target_arch = "x86_64")))]
+            let worker = {
+                validate()?;
+                let _lease = permit.commit()?;
+                ipc::Worker::launch(generation, rate, &a.chain.devices, store, false, initial)?
+            };
             Ok(Group {
                 generation,
                 chain: a.chain,
@@ -1299,7 +1369,7 @@ fn confirm(lang: Lang, devices: &[Device], job: Option<&crate::model::ExportJob>
     let request = if job.is_some() {
         "Run this plug-in chain once for this export attempt? Native code runs with your Windows account privileges. Only approve trusted code. This is not a sandbox."
     } else {
-        "Run this plug-in chain once with your Windows account privileges? Only approve trusted code. This is not a sandbox. Editor access requires separate approval."
+        return false;
     };
     let translations: Value = serde_json::from_str(include_str!(
         "../../../../assets/locales/plugins.zh-CN.json"

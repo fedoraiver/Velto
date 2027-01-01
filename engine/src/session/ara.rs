@@ -45,7 +45,7 @@ fn region<'a>(project: &'a Project, uid: &str) -> Outcome<&'a Region> {
 }
 
 #[derive(Clone)]
-struct Target {
+pub(super) struct Target {
     path: PathBuf,
     project_id: String,
     uid: String,
@@ -55,6 +55,12 @@ struct Target {
     source: Source,
     device: native::Device,
     rate: u32,
+}
+
+impl AsRef<str> for Target {
+    fn as_ref(&self) -> &str {
+        &self.uid
+    }
 }
 
 impl Target {
@@ -166,15 +172,30 @@ impl Live {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Runtime {
+// Cancellation only needs a clip ID and ownership of the launch result.
+// Keep it independent of the media snapshot and native worker.
+pub(super) struct Runtime<T = Target, W = native::Worker> {
     generation: u64,
-    pending: Option<open::Pending>,
-    draining: Option<open::Stage>,
+    pending: Option<open::Pending<T, W>>,
+    draining: Option<open::Stage<W>>,
     live: Option<Live>,
     error: Option<String>,
     #[cfg(test)]
     prompt: Option<fn(bool) -> bool>,
+}
+
+impl<T, W> Default for Runtime<T, W> {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            pending: None,
+            draining: None,
+            live: None,
+            error: None,
+            #[cfg(test)]
+            prompt: None,
+        }
+    }
 }
 
 impl Runtime {
@@ -368,8 +389,7 @@ impl Session {
                 "Select a module and class together when opening ARA.",
             ));
         }
-        if action == "close" && self.ara.pending.as_ref().is_some_and(|p| p.uid() == uid) {
-            self.ara.cancel();
+        if self.ara.cancel_close(action, uid) {
             return self.list_ara_editors();
         }
         if self.ara.pending.is_some() {

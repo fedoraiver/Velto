@@ -5,6 +5,7 @@ pub mod curve_io;
 pub mod curves;
 pub mod devices;
 pub mod editor_surface;
+pub mod editor_timeline;
 pub mod history;
 pub mod key_map;
 pub mod keyboard;
@@ -13,6 +14,7 @@ pub mod live;
 pub mod loudness;
 pub mod manager;
 pub mod media;
+pub mod midi_chain;
 pub mod midi_learn;
 pub mod midi_ports;
 pub mod mix_snapshots;
@@ -25,7 +27,9 @@ pub mod parameters;
 pub mod plugins;
 pub mod quantize;
 pub mod routing;
+pub mod score;
 pub mod separation;
+pub mod session_view;
 pub mod source;
 pub use routing::Routing;
 pub mod settings;
@@ -463,6 +467,8 @@ pub struct Track {
     pub mix_uid: Option<String>,
     #[serde(default, skip_serializing_if = "key_map::Maps::is_empty")]
     pub key_maps: key_map::Maps,
+    #[serde(default)]
+    pub midi_chain: Vec<midi_chain::Processor>,
     /// One-based note channel for arrangement controls and Standard MIDI File exchange.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub midi_channel: Option<u8>,

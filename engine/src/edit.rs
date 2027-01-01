@@ -5,6 +5,7 @@ mod clips;
 mod curves;
 mod key_map;
 mod media;
+pub(crate) mod midi_chain;
 pub(crate) mod mix_snapshots;
 pub(crate) mod modulation;
 mod notes;

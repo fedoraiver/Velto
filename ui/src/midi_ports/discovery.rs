@@ -82,6 +82,10 @@ impl Discovery {
         for port in &catalog.ports {
             if port.direction != Direction::Input
                 || port.connected
+                || catalog
+                    .console
+                    .as_ref()
+                    .is_some_and(|c| c.input == port.id || c.input_name == port.name)
                 || self.attempted.contains(&port.id)
                 || self.paused.contains(&port.name)
             {

@@ -3,6 +3,7 @@ mod curves;
 mod incremental;
 mod key_map;
 mod media;
+mod midi_chain;
 mod mix_snapshots;
 mod modulation;
 mod parameter_macros;
@@ -403,6 +404,7 @@ fn track(
         id,
         mix_uid: None,
         key_maps: Default::default(),
+        midi_chain: Vec::new(),
         midi_channel: None,
         name: r.text()?,
         line: r.at,
@@ -442,6 +444,7 @@ fn track(
                 | "send"
                 | "insert"
                 | "key"
+                | "midi_processor"
         ) && !seen.insert(key)
         {
             return Err(format!("Duplicate track property '{key}'."));
@@ -497,6 +500,7 @@ fn track(
                 });
             }
             "key" => key_map::read(r, &mut track.key_maps.track)?,
+            "midi_processor" => midi_chain::read(r, &mut track.midi_chain)?,
             "midi_channel" => track.midi_channel = Some(r.number("MIDI channel", 1, 16)?),
             "mix_uid" => track.mix_uid = Some(r.id()?),
             "gain" => track.gain_db = r.number("Gain (dB)", -90.0, 12.0)?,

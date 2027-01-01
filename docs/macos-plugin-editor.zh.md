@@ -19,7 +19,7 @@
 | --- | --- |
 | CLAP | 必须提供非浮动的 `cocoa` 图形界面、完整的生命周期回调、范围内的尺寸，并将子视图附加到宿主的父视图。仅支持浮动界面的插件无法使用。 |
 | VST2 | 必须是带编辑器标志的原生 Mac 实例。宿主在打开时检查视图是否附加及尺寸是否有效，在主线程处理空闲回调和范围内的尺寸请求。 |
-| VST3 | 已禁用。接入宿主前，[Cocoa 桥接源码](../engine/src/plugins/host/native/editor_mac.mm)还需使用指定版本的 SDK 编译，并提供可验证的能力标识。仅凭 ABI 8 导出符号无法确认支持。 |
+| VST3 | 已禁用。接入宿主前，[Cocoa 桥接源码](../engine/src/plugins/host/native/editor_mac.mm)还需使用指定版本的 SDK 编译，并提供可验证的能力标识。仅凭 ABI 9 导出符号无法确认支持。 |
 
 从 `list_capabilities` 的 `plugin_hosts.formats` 读取宿主实现信息。CLAP 和 VST2 适配层报告 `editor_api: "cocoa_embedded"`。先检查当前代次的 `editor_supported`，再查看 `list_plugin_editors` 中的 `editor_open`、错误和尺寸。请求成功时可能仍在等待处理。启动票据和恢复的布局都不授予打开权限。脚本没有原生输入通道。此适配层不支持转发桌面撤销快捷键、通过编辑器触发音频预听或自动保存状态。
 

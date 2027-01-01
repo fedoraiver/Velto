@@ -3436,6 +3436,7 @@ dependencies = [
  "tungstenite",
  "velto-local",
  "velto-protocol",
+ "windows",
  "windows-sys 0.61.2",
  "winresource",
 ]

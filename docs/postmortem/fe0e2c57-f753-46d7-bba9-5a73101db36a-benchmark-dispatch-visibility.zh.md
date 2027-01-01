@@ -39,3 +39,9 @@ Apple 芯片平台的程序可以构建，但编译示例时出现 20 个 E0433 
 [基准示例](../../engine/examples/benchmark.rs)将电平表代码放在 `engine::audio` 下。[`LevelMeters` 和六个方法](../../engine/src/audio/graph/levels.rs)的可见性限制 `pub(in crate::audio)` 假定了引擎二进制程序的模块布局。这七处声明均位于 `audio::graph::levels`，调用方也都在 `audio` 内。提交 `e28c2667` 改用 `pub(in super::super)`，在两种布局下都维持了这一边界。
 
 在 macOS arm64 上，提交 `d1f6d29f` 通过 `cargo test --no-run -p velto-engine -p velto-ui -p velto-protocol --offline --locked` 编译了示例。九项电平检查使用合成报告、权限元数据和无窗混音器，均通过。未运行基准示例、音频处理或设备回调。
+
+## 在基准模块中核对主文件
+
+[工作进程的二进制文件保护](../../engine/src/plugins/host/worker/binaries.rs)用宿主绝对模块路径时再次出现同一错误。现在两种布局都按外层模块限定可见性。[合成映像检查](../../engine/src/plugins/host/worker/binaries/tests.rs)覆盖当前文件身份、重复槽位、字节变化和替换。检查无法确认依赖项身份，也不能证明 VST3 在初始化前完成核验。
+
+Windows x64 引擎程序与基准示例已一起编译通过。六条合成映像测试全部通过，未运行示例。

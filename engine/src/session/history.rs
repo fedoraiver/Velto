@@ -284,6 +284,10 @@ pub(super) fn describe(command: &Command) -> Option<Edit> {
             }
             SetTrack
         }
+        C::SetMidiChain { track, .. } => {
+            target(&mut e, &format!("track:{track}:midi_chain"));
+            SetMidiChain
+        }
         C::SetKeyMap {
             track, instance, ..
         } => {
@@ -499,6 +503,7 @@ pub(super) fn describe(command: &Command) -> Option<Edit> {
             }
         }
         C::ImportMidi { .. } => ImportMidi,
+        C::ImportMusicXml { .. } => ImportMusicXml,
         C::ImportMidiControls { track, beat, .. } => {
             target(&mut e, &format!("track:{track}"));
             e.start = *beat;

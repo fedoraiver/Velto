@@ -2,7 +2,7 @@
 
 English | [中文](macos-ara.zh.md)
 
-**This build disables ARA.** The [host](../engine/src/plugins/host/ara.rs) and worker share the [VST3 editor check](../engine/src/plugins/host/mod.rs). A headless ABI 8 bridge can expose the same editor symbols, so `macos_editor_ready()` returns `false`. The [Cocoa editors](macos-plugin-editor.md) for CLAP and VST2 cannot enable ARA. VST3 view integration and local consent still need verification.
+**This build disables ARA.** The [host](../engine/src/plugins/host/ara.rs) and worker share the [VST3 editor check](../engine/src/plugins/host/mod.rs). A headless ABI 9 bridge can expose the same editor symbols, so `macos_editor_ready()` returns `false`. The [Cocoa editors](macos-plugin-editor.md) for CLAP and VST2 cannot enable ARA. VST3 view integration and local consent still need verification.
 
 ## What the desktop shows
 
@@ -12,7 +12,7 @@ When available, the picker uses the current VST3 catalog. A candidate marked **A
 
 ## Prerequisites and consent
 
-The [bridge check](../engine/src/plugins/host/bridge.rs) inspects the arm64 image of `velto_vst3.dylib` beside the engine without loading it. The same image must directly export the API, ABI 8 marker, editor window and scale functions, plus `velto_vst3_ara_probe_v1`, `velto_vst3_ara_create_v1` and `velto_vst3_ara_archive_v1`. The [optional bridge build](../engine/src/plugins/host/native/CMakeLists.txt) requires the VST3 SDK and ARA 2 headers. An ordinary bridge can provide the editor symbols even if it cannot open a view.
+The [bridge check](../engine/src/plugins/host/bridge.rs) inspects the arm64 image of `velto_vst3.dylib` beside the engine without loading it. The same image must directly export the API, ABI 9 marker, editor window and scale functions, plus `velto_vst3_ara_probe_v1`, `velto_vst3_ara_create_v1` and `velto_vst3_ara_archive_v1`. The [optional bridge build](../engine/src/plugins/host/native/CMakeLists.txt) requires the VST3 SDK and ARA 2 headers. An ordinary bridge can provide the editor symbols even if it cannot open a view.
 
 Only approve trusted code. A worker runs with your macOS account privileges. A single execution approval grants access to a read-only copy of the **entire source**, including material outside the clip. Opening a view requires a separate local decision. A catalog entry, project text or ordinary insert approval grants neither permission. The [session](../engine/src/session/ara/open.rs) checks the project, revision, source and target again before publishing a new binding.
 

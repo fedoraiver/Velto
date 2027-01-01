@@ -49,6 +49,21 @@ impl Session {
         Some(self.participants.desktop_epoch)
     }
 
+    // Delayed console input and the final recording drain need the same
+    // global grant as the original verified desktop request.
+    pub(in crate::session) fn midi_edit_epoch(&self) -> Option<u64> {
+        if self.managed.is_none() {
+            return Some(0);
+        }
+        let owner = self.participant(self.desktop_connection?)?;
+        if !owner.desktop() || owner.grant.needs(&["devices", "edit"]).is_err() {
+            return None;
+        }
+        owner.grant.project(&self.doc).ok()?;
+        self.draft_epoch()?;
+        Some(self.participants.desktop_epoch)
+    }
+
     pub(in crate::session) fn desktop_media_access(&self, connection: u64) -> bool {
         self.participant(connection)
             .is_some_and(|p| p.desktop() && p.grant.needs(&["files"]).is_ok())
@@ -102,6 +117,7 @@ impl Grant {
                 TakeAction::Status | TakeAction::Cancel => self.needs(&["devices"]),
                 TakeAction::Start | TakeAction::Stop => self.needs(AUDIO_RECORDING),
             },
+            MidiConsole { .. } => self.needs(&["devices", "edit"]),
             MidiRecording(request) => match request.action {
                 RecordingAction::Status | RecordingAction::Cancel => self.needs(&["devices"]),
                 RecordingAction::Start | RecordingAction::Stop | RecordingAction::Commit => {
@@ -131,7 +147,9 @@ impl Grant {
             | ListAraEditors {}
             | ListPluginEditors {}
             | ListPluginDevices {} => self.needs(&["plugins"]),
-            SetPluginPaths { .. }
+            ListPluginTrust {}
+            | RevokePluginTrust { .. }
+            | SetPluginPaths { .. }
             | DiscoverPlugins { .. }
             | ScanPlugin { .. }
             | CancelPluginScan { .. } => self.needs(&["plugins", "files"]),
@@ -154,6 +172,9 @@ impl Grant {
             | CancelExport { .. }
             | RetryExport { .. }
             | ExportMidi { .. }
+            | PreviewMusicXml { .. }
+            | ExportMusicXml { .. }
+            | ExportScorePrint { .. }
             | PreviewCurveImport(_)
             | ExportCurve(_)
             | PreviewMediaRelink { .. }
@@ -183,6 +204,7 @@ impl Grant {
             }
             ApplyMediaRelink { .. }
             | ImportMidi { .. }
+            | ImportMusicXml { .. }
             | Consolidate { .. }
             | FreezeTrack { .. } => self.needs(&["files", "edit", "structure"]),
             ReuseResource { id, instance, .. } => {

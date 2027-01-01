@@ -2,11 +2,17 @@
   en: aa3e28499c9092ce
   zh: f51af25b6f7a0d6b
 /midi-ports/connect-and-route:
-  en: e7ba8a314a7ee192
-  zh: 4883f233c4fe14e4
+  en: 16145b21a3c6e55a
+  zh: 12e046499766f116
+/midi-ports/process-notes-before-the-instrument:
+  en: f9b110a628ed0fd1
+  zh: 0df10a58902504ea
+/midi-ports/connect-a-mackie-control-console:
+  en: 9a6b5275178cda73
+  zh: e8959d0ecd3340bf
 /midi-ports/remember-and-reconnect-inputs:
-  en: aa95e6fff2873d0d
-  zh: c0b266010dac873f
+  en: 7d947ae05c16fcb5
+  zh: 0bb05f52d7474bbb
 /midi-ports/share-selected-ports-with-other-clients:
   en: f250d2c47916657a
   zh: 0e16b8f08469140a

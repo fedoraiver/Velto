@@ -184,6 +184,24 @@ Right-click the piano roll and open **Piano roll scale**, or go to **Settings �
 
 **Clip edits and pattern edits have different scopes.** `Ripple` repeats a two-bar pattern twice. Editing a note through the piano roll or step editor targets the displayed occurrence. The engine gives the clip its own pattern when needed, so another placement such as `Coda` keeps its notes. To change all references together, edit the shared pattern in **Source** before detaching it.
 
+## Find clips in Session View
+
+Open **View → Session View**. Each track shows its active clips in their existing order. Click a track header or a clip to select it in Arrangement. A cell identifies a particular placement, even when several clips share one pattern. Empty cells do nothing. Selecting a cell never launches playback or creates a copy.
+
+Dock the matrix directly beside Arrangement with both top and bottom edges aligned. By default each track occupies one row. The rows follow Arrangement as you scroll vertically, resize tracks, reorder them or expand automation lanes. Stack the panels with matching left and right edges to see one track per column. Other layouts, including floating windows, also start in columns.
+
+Open **Direction** to set each of the three defaults independently. **Fix rows** or **Fix columns** keeps one orientation across layouts. **Automatic** resumes the saved choices. Choose **Apply** to save them on this desktop or **Cancel** to leave them unchanged. During a docking preview the matrix keeps its previous orientation.
+
+## Edit and exchange a score
+
+Open **View → Score** and choose a MIDI clip under **Score part**. Select a bar and a clef. Drag a note vertically to change its pitch on release, or select it to set its MIDI pitch, length and velocity. To add a note, choose **Insert note**, set its value and velocity, then click a line or space. The note must fit inside the clip. Each edit affects the displayed occurrence, just as in Piano roll. Undo restores the previous edit.
+
+- **Import MusicXML** accepts a local, uncompressed UTF-8 `score-partwise` file with a `.musicxml` or `.xml` extension, up to 4 MiB. Save or discard any Source draft first. Choose **Preview import** and check the parts, notes, bars, pitch range and meters. **Replace arrangement** replaces the whole arrangement in one undo step. A changed file or project requires a fresh preview. If runtime history cannot keep the old arrangement, Velto refuses the replacement. Check both the step and byte limits.
+- **Export MusicXML** writes all active MIDI parts to a new file. Exchange preserves concert pitches, lengths, velocities, meter changes and the initial tempo. Expand repeats and octave shifts before importing. Media, mix settings, later tempo changes and detailed engraving are outside this exchange.
+- **Print preview** shows one bar of a part. Choose one MIDI track or all parts. **Save print file** writes every bar of the chosen parts to a new local HTML file with vector notation. **Open print file** opens the saved file. Choose **Print / Save as PDF** there or cancel in the system dialog. Saving the file sends nothing to a printer.
+
+Relative paths start in the project folder. Both exports leave existing files untouched. In a managed session, file operations require a verified desktop with project-wide file access. Replacement also requires edit and structure permissions. You can bind `velto.session_view` and `velto.score` to show the panels. Neither action opens a file.
+
 ## Arrange, sequence and mix
 
 | Panel | Controls |

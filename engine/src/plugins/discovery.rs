@@ -82,7 +82,13 @@ fn package_binary(path: &Path) -> io::Result<PathBuf> {
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 /// Keep the deny-write/delete handle open through LoadLibraryExW in the child.
 pub(super) fn open_binary(path: &Path) -> io::Result<(PathBuf, File, String)> {
-    use std::io::{Seek, SeekFrom};
+    let (binary, mut file) = lock_binary(path)?;
+    let hash = fingerprint_binary(&binary, &mut file)?;
+    Ok((binary, file, hash))
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+pub(super) fn lock_binary(path: &Path) -> io::Result<(PathBuf, File)> {
     let binary = package_binary(path)?;
     let mut options = File::options();
     options.read(true);
@@ -90,8 +96,21 @@ pub(super) fn open_binary(path: &Path) -> io::Result<(PathBuf, File, String)> {
     {
         use std::os::windows::fs::OpenOptionsExt;
         options.share_mode(1);
+        #[cfg(target_arch = "x86_64")]
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    let mut file = options.open(&binary)?;
+    let file = options.open(&binary)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || is_link(&metadata) {
+        return Err(io::Error::other("Expected an unlinked plug-in file"));
+    }
+    Ok((binary, file))
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+/// Validate and hash the same freshly opened handle. VST2 has an extra export check.
+pub(super) fn fingerprint_binary(path: &Path, file: &mut File) -> io::Result<String> {
+    use std::io::{Seek, SeekFrom};
     let mut dos = [0; 64];
     let mut pe = [0; 26];
     let invalid = || {
@@ -114,12 +133,12 @@ pub(super) fn open_binary(path: &Path) -> io::Result<(PathBuf, File, String)> {
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case(PluginFormat::Vst2.extension()))
     {
-        vst2_exports::check(&mut file, offset, &pe)?;
+        vst2_exports::check(file, offset, &pe)?;
     }
     file.rewind()?;
     let mut hash = Sha256::new();
-    io::copy(&mut file, &mut hash)?;
-    Ok((binary, file, format!("{:x}", hash.finalize())))
+    io::copy(file, &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 fn metadata(path: &Path) -> Result<Option<Vec<PluginClass>>, String> {

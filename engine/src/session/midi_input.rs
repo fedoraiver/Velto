@@ -2,6 +2,9 @@
 #[cfg(test)]
 #[path = "midi_input/connections.rs"]
 mod connections;
+#[cfg(test)]
+#[path = "midi_input/midi_chain.rs"]
+mod midi_chain_tests;
 #[path = "midi_input/registry.rs"]
 pub(super) mod registry;
 #[cfg(test)]

@@ -75,6 +75,7 @@ fn decode(revision: u64, edits: Vec<Value>) -> Outcome<VecDeque<Command>> {
                         | "set_tempo"
                         | "set_track"
                         | "set_key_map"
+                        | "set_midi_chain"
                         | "set_instrument_parts"
                         | "set_parameter"
                         | "edit_parameter_macro"
@@ -265,6 +266,11 @@ impl Session {
                 Command::SetInstrumentParts {
                     instance, parts, ..
                 } => edit::parts::set(project, &source, &instance, &parts).map_err(invalid)?,
+                Command::SetMidiChain {
+                    track, processors, ..
+                } => {
+                    edit::midi_chain::set(project, &source, &track, &processors).map_err(invalid)?
+                }
                 Command::SetKeyMap {
                     track,
                     instance,

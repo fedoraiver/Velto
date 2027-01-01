@@ -5,7 +5,7 @@ use super::{
     capture::{self, Capture, StartError},
     relay::Relay,
     surface::{
-        self, Negotiation, Plan,
+        self, Detach, Negotiation, Plan,
         capture_policy::{Binding, Handoff, Health, cancel_input, reveal_window, show_cloaked},
     },
 };
@@ -187,6 +187,28 @@ impl Placement {
         *self = Self::Standalone;
     }
 
+    pub(super) fn close(&mut self, instance: &mut Instance) -> Result<(), String> {
+        // Only CLAP has a separate hide/show contract. Cancelled launches,
+        // partial restores and teardown must destroy the view unconditionally.
+        let reusable = matches!(instance, Instance::Clap(_))
+            && match self {
+                Self::Standalone => frame(instance).is_some_and(|window| {
+                    visibility(window, false) && frame(instance) == Some(window)
+                }),
+                Self::Attached(popup) if !popup.restoring => {
+                    popup.detach(instance, Detach::Close).is_ok()
+                }
+                _ => false,
+            };
+        if reusable && let Instance::Clap(clap) = instance {
+            *self = Self::Standalone;
+            clap.hide_editor();
+            return Ok(());
+        }
+        self.before_close(instance);
+        instance.editor("close")
+    }
+
     pub(super) fn metrics(&self, instance: &Instance) -> Option<EditorMetrics> {
         let window = frame(instance)?;
         let (width, height) = client_size(window)?;
@@ -264,7 +286,7 @@ impl Placement {
                 }
             }
             Self::Attached(popup) => {
-                let result = popup.restore(instance);
+                let result = popup.detach(instance, Detach::Restore);
                 if result.is_ok() || frame(instance) != Some(popup.frame) {
                     *self = Self::Standalone;
                 }
@@ -477,7 +499,7 @@ impl Popup {
         }
     }
 
-    fn restore(&mut self, instance: &mut Instance) -> Result<(), &'static str> {
+    fn detach(&mut self, instance: &mut Instance, mode: Detach) -> Result<(), &'static str> {
         self.restoring = true;
         self.negotiated = None;
         if !self.suspend(instance) {
@@ -485,9 +507,7 @@ impl Popup {
         }
         self.capture = None;
         let mut original = self.original;
-        if original.showCmd != SW_SHOWMAXIMIZED as u32 {
-            original.showCmd = SW_SHOWNOACTIVATE as u32;
-        }
+        original.showCmd = mode.show_command(original.showCmd);
         let style = surface::styles(self.style).0;
         // SAFETY: undo every step even after partial attachment failure. The
         // placement uses workspace coordinates, as required by SetWindowPlacement.
@@ -519,6 +539,18 @@ impl Popup {
             ok &= SetWindowPlacement(self.frame, &original) != 0;
             if frame(instance) != Some(self.frame) {
                 return Err(LOST);
+            }
+            if mode == Detach::Close {
+                // Drop the desktop owner, capture and cloak. Keep the parent
+                // invisible even if a vendor callback refuses to hide its view.
+                return (ok
+                    && IsWindowVisible(self.frame) == 0
+                    && GetWindow(self.frame, GW_OWNER).is_null()
+                    && GetWindowLongW(self.frame, GWL_STYLE) as u32 == style
+                    && capture::cloak(self.frame, false)
+                    && frame(instance) == Some(self.frame))
+                .then_some(())
+                .ok_or(RESTORE_FAILED);
             }
             ok &= match instance {
                 // sizeWindow may have changed the vendor's fixed size while docked.

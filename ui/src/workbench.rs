@@ -118,8 +118,12 @@ impl Studio {
         window: &str,
     ) -> Option<Action> {
         use extensions::ShortcutScope;
-        let dialog = self.settings.open || self.file_action.is_some() || self.panel_editor.open;
-        let blocked = titlebar::confirming_close(ctx) || self.offline.is_some();
+        let dialog = self.settings.open
+            || self.file_action.is_some()
+            || self.panel_editor.open
+            || self.score.modal_open();
+        let blocked =
+            titlebar::confirming_close(ctx) || self.offline.is_some() || self.score.modal_open();
         let protected = self.detached.floating.blocked() || self.settings.keyboard.recording();
         let keyboard_owned = self.extensions.keyboard.owns_input(window);
         let scope = if dialog {

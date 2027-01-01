@@ -129,6 +129,7 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "purge_unused_data"
                 | "set_track"
                 | "set_key_map"
+                | "set_midi_chain"
                 | "get_parameter"
                 | "set_parameter"
                 | "edit_plugin_parameter"
@@ -161,6 +162,10 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "cancel_export"
                 | "retry_export"
                 | "export_midi"
+                | "preview_music_xml"
+                | "import_music_xml"
+                | "export_music_xml"
+                | "export_score_print"
                 | "collect_project"
                 | "pack_project"
                 | "list_backups"
@@ -207,6 +212,7 @@ pub(in crate::session) fn builtin() -> Catalog {
             | "set_tempo"
             | "set_track"
             | "set_key_map"
+            | "set_midi_chain"
             | "set_parameter"
             | "edit_automation"
             | "edit_curves"
@@ -215,6 +221,7 @@ pub(in crate::session) fn builtin() -> Catalog {
             | "replace"
             | "transaction"
             | "import_midi"
+            | "import_music_xml"
             | "import_midi_controls" => ("Edit", "project.write", "single"),
             "reuse_resource"
             | "set_instrument_parts"
@@ -226,6 +233,8 @@ pub(in crate::session) fn builtin() -> Catalog {
             "revert_transaction" | "revert_commit" => ("History", "project.write", "single"),
             "undo" | "redo" => ("History", "project.write", "history"),
             "list_templates" => ("File", "templates.read", "none"),
+            "preview_music_xml" => ("File", "files.read", "none"),
+            "export_music_xml" | "export_score_print" => ("File", "files.write", "external"),
             "list_backups" => ("File", "backups.read", "none"),
             "recover_backup" => ("File", "files.write", "external"),
             "check_media" | "read_media_peaks" | "read_media_transients" => {
@@ -274,6 +283,10 @@ pub(in crate::session) fn builtin() -> Catalog {
                     grants.push("files.write");
                 }
                 grants
+            }
+            "import_music_xml" => vec![permission, "files.read"],
+            "preview_music_xml" | "export_music_xml" | "export_score_print" => {
+                vec![permission, "project.read"]
             }
             "list_plugin_devices" | "list_plugin_editors" | "list_ara_editors" => {
                 vec![permission, "plugins.read"]

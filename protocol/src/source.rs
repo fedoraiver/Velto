@@ -119,6 +119,8 @@ fn classify(command: &str, index: usize, text: &str, previous: &str) -> Kind {
         (command, index, text),
         ("velto", 2, "id")
             | ("pattern", 2, "beats")
+            | ("midi_processor", 2, "transpose" | "velocity" | "scale_cc")
+            | ("midi_processor", 4.., "bypass")
             | ("note" | "step", 3.., "id")
             | ("clip" | "frozen_clip", 4.., "repeat" | "transpose" | "uid")
             | ("clip", 4.., "version")

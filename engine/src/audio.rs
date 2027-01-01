@@ -13,6 +13,7 @@ mod graph_tests;
 pub(crate) mod live;
 pub(crate) mod loudness;
 pub(crate) mod media;
+mod midi_chain;
 mod modulation;
 pub(crate) mod realtime_export;
 mod vca;

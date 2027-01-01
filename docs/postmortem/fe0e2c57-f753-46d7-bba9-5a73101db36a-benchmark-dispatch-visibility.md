@@ -39,3 +39,9 @@ Check the location of both the definition and its caller in each target. At `8a8
 The [benchmark example](../../engine/examples/benchmark.rs) nests the meter code under `engine::audio`. A visibility restriction of `pub(in crate::audio)` on [`LevelMeters` and six methods](../../engine/src/audio/graph/levels.rs) assumed the binary's module layout. All seven declarations belong to `audio::graph::levels`, and their callers stay within `audio`. At `e28c2667`, `pub(in super::super)` restored that boundary in both layouts.
 
 At `d1f6d29f` on macOS arm64, `cargo test --no-run -p velto-engine -p velto-ui -p velto-protocol --offline --locked` compiled the example. The nine level checks passed using synthetic reports, permission metadata and a headless mixer. The benchmark, audio processing and device callbacks were not run.
+
+## Checking a main file under the benchmark module
+
+The [worker binary guard](../../engine/src/plugins/host/worker/binaries.rs) repeated this error with an absolute host path. Its visibility now uses the enclosing modules in both layouts. The [synthetic image checks](../../engine/src/plugins/host/worker/binaries/tests.rs) cover live file identity, repeated slots, changed bytes and replacement. They cannot establish the identity of dependencies or prove verification before VST3 initialization.
+
+The Windows x64 engine binary and benchmark example compiled together. All six synthetic image tests passed. The example was never run.

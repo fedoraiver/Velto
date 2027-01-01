@@ -1,5 +1,7 @@
 use super::*;
 
+mod mpe;
+
 pub(super) fn unused(c: &Curves, prefix: &str) -> String {
     (1..)
         .map(|n| format!("{prefix}{n}"))
@@ -397,6 +399,10 @@ impl Editor {
                 self.binding.load(doc, status, instance);
             }
             ui.set_min_width(255.);
+            if !edit {
+                cmd = self.mpe_menu(ui, doc, status, zh);
+                ui.separator();
+            }
             if self.binding.form(ui, doc.project.as_ref().unwrap(), zh) {
                 let (id, changes) = self.binding.changes(c);
                 cmd = self.request(doc, doc.revision, changes);

@@ -63,6 +63,8 @@ pub enum Action {
     Inspector,
     Browser,
     Curves,
+    SessionView,
+    Score,
     CurveSelect,
     CurvePencil,
     CurveErase,
@@ -114,6 +116,8 @@ pub(super) const CLOSE_LAST_FLOATING_WINDOW: &str = "velto.close_last_floating_w
 /// Only these commands may be delivered to a desktop via a UI event.
 pub const WORKSPACE_ACTIONS: &[Action] = &[
     CloseLastFloatingWindow,
+    SessionView,
+    Score,
     ToggleArrangement,
     TogglePiano,
     ToggleGhostNotes,
@@ -215,6 +219,8 @@ pub const CATALOG: &[(Action, &str, &str)] = &[
     (Inspector, "Inspector", "velto.inspector"),
     (Browser, "Browser", "velto.browser"),
     (Curves, "Curves", "velto.curves"),
+    (SessionView, "Session View", "velto.session_view"),
+    (Score, "Score", "velto.score"),
     (CurveSelect, "Select points", "curve.select"),
     (CurvePencil, "Pencil", "curve.pencil"),
     (CurveErase, "Eraser", "curve.erase"),

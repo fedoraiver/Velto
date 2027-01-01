@@ -43,6 +43,12 @@ impl Placement {
         frame(instance).is_some_and(|w| w.live() && w.show(matches!(self, Self::Standalone)))
     }
 
+    // A Cocoa approval ends on close. Never park the view for a later open.
+    pub(super) fn close(&mut self, instance: &mut Instance) -> Result<(), String> {
+        self.before_close(instance);
+        instance.editor("close")
+    }
+
     pub(super) fn before_close(&mut self, instance: &Instance) {
         if let Some(window) = frame(instance) {
             window.cancel();

@@ -89,9 +89,11 @@ unsafe extern "C" fn hide(host: *const Host) -> bool {
     true
 }
 unsafe extern "C" fn closed(host: *const Host, _: bool) {
-    unsafe {
-        hide(host);
-    }
+    // A retained GUI can be destroyed by its vendor while resize and
+    // request_hide are disabled. It must never receive another show.
+    unsafe { requests(host) }
+        .close
+        .store(true, Ordering::Release);
 }
 fn valid(w: u32, h: u32) -> bool {
     (1..=8192).contains(&w) && (1..=8192).contains(&h)

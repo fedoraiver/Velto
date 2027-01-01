@@ -2,7 +2,7 @@
 
 [English](macos-ara.md) | 中文
 
-**当前构建禁用 ARA。** [宿主](../engine/src/plugins/host/ara.rs)和子进程共用 [VST3 编辑器检查](../engine/src/plugins/host/mod.rs)。ABI 8 的无界面桥也能提供相同的编辑器符号，因此 `macos_editor_ready()` 返回 `false`。在验证 VST3 原生视图和本机授权前，CLAP 与 VST2 的 [Cocoa 编辑器](macos-plugin-editor.zh.md)即使可用，也不会开放 ARA。
+**当前构建禁用 ARA。** [宿主](../engine/src/plugins/host/ara.rs)和子进程共用 [VST3 编辑器检查](../engine/src/plugins/host/mod.rs)。ABI 9 的无界面桥也能提供相同的编辑器符号，因此 `macos_editor_ready()` 返回 `false`。在验证 VST3 原生视图和本机授权前，CLAP 与 VST2 的 [Cocoa 编辑器](macos-plugin-editor.zh.md)即使可用，也不会开放 ARA。
 
 ## 桌面界面显示的内容
 
@@ -12,7 +12,7 @@
 
 ## 前置条件与授权
 
-[桥接库检查](../engine/src/plugins/host/bridge.rs)读取引擎旁 `velto_vst3.dylib` 的 arm64 映像，检查过程中不会加载它。同一映像必须直接导出 API、ABI 8 标记、编辑器窗口与缩放函数，以及 `velto_vst3_ara_probe_v1`、`velto_vst3_ara_create_v1` 和 `velto_vst3_ara_archive_v1`。[构建可选桥接功能](../engine/src/plugins/host/native/CMakeLists.txt)需要 VST3 SDK 和 ARA 2 头文件。普通桥接库即使无法打开视图，也可能提供编辑器符号。
+[桥接库检查](../engine/src/plugins/host/bridge.rs)读取引擎旁 `velto_vst3.dylib` 的 arm64 映像，检查过程中不会加载它。同一映像必须直接导出 API、ABI 9 标记、编辑器窗口与缩放函数，以及 `velto_vst3_ara_probe_v1`、`velto_vst3_ara_create_v1` 和 `velto_vst3_ara_archive_v1`。[构建可选桥接功能](../engine/src/plugins/host/native/CMakeLists.txt)需要 VST3 SDK 和 ARA 2 头文件。普通桥接库即使无法打开视图，也可能提供编辑器符号。
 
 请仅授权受信任的代码。工作进程以你的 macOS 账户权限运行。一次运行授权允许插件读取**完整源素材**的只读副本，包括片段范围外的内容。打开视图须在本机另行确认。插件目录条目、工程文本和普通插入效果器的运行授权都不能授予上述权限。[会话](../engine/src/session/ara/open.rs)在提交新绑定前会再次检查工程、修订号、源素材和目标插件。
 

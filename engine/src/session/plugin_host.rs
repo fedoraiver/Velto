@@ -31,8 +31,15 @@ pub(super) struct NativeGrants {
 
 struct HostGrant {
     instance: String,
+    desktop: Option<u64>,
     epoch: u64,
     editor: Option<EditorOrigin>,
+}
+
+impl HostGrant {
+    fn current(&self, instance: &str, desktop: Option<u64>) -> bool {
+        self.instance == instance && self.desktop.is_none_or(|owner| Some(owner) == desktop)
+    }
 }
 
 impl NativeGrants {
@@ -78,6 +85,10 @@ fn desktop_owner<'a>(
 }
 
 impl Session {
+    pub(super) fn plugin_trust_settings(&self) -> Option<&std::path::Path> {
+        self.local_plugin_request.then(|| self.settings.path())
+    }
+
     pub(super) fn check_native_desktop(&self, command: &Command) -> Outcome<()> {
         let connection = desktop_owner(self.desktop_connection, |id| self.participant_actor(id))?;
         self.check_participant(connection, command)
@@ -187,6 +198,7 @@ impl Session {
                     .project
                     .as_ref()
                     .ok_or_else(|| invalid("No valid project"))?;
+                let settings = self.plugin_trust_settings().map(std::path::Path::to_owned);
                 self.hosts
                     .request(
                         revision,
@@ -196,19 +208,24 @@ impl Session {
                         instance,
                         isolated,
                         generation,
-                        &Store::beside(&self.path),
                         self.settings.language(),
                         trusted_desktop,
+                        settings.as_deref(),
                     )
                     .map_err(|e| ("denied", e))?;
-                self.editors.grants.starting = (epoch != 0).then(|| HostGrant {
+                self.editors.grants.starting = Some(HostGrant {
+                    desktop: trusted_desktop.then_some(self.connection).flatten(),
                     instance: instance.into(),
                     epoch,
                     editor,
                 });
             }
         }
-        Ok(self.host_status())
+        let mut result = self.host_status();
+        if matches!(action, PluginHostAction::Start | PluginHostAction::Restart) {
+            self.watch_plugin_host(instance, &mut result);
+        }
+        Ok(result)
     }
 
     pub(super) fn save_host_state(
@@ -370,27 +387,33 @@ impl Session {
             return;
         };
         if self.hosts.decided() {
-            let current = match &self.editors.grants.starting {
-                Some(grant) => self.native_write_epoch(&grant.instance, None).ok(),
-                None => self.draft_epoch(),
-            };
-            let valid = self.editors.grants.start_allowed(current)
-                && self.doc.error.is_none()
-                && self.verify_source().is_ok();
             let rate = self
                 .audio
                 .as_ref()
                 .map(|a| a.sample_rate())
                 .or(self.state.devices.settings.sample_rate)
                 .unwrap_or(48000);
-            self.hosts.launch(
-                valid,
+            // Re-read the source and current grant on both sides of checkout.
+            let mut hosts = std::mem::take(&mut self.hosts);
+            hosts.launch(
+                |revision, instance| {
+                    let grants = &self.editors.grants;
+                    self.check(revision).is_ok()
+                        && self.doc.error.is_none()
+                        && grants
+                            .starting
+                            .as_ref()
+                            .is_some_and(|g| g.current(instance, self.desktop_connection))
+                        && grants.start_allowed(self.native_write_epoch(instance, None).ok())
+                        && self.verify_source().is_ok()
+                },
                 project,
                 &self.plugins.index,
                 &self.discovery,
                 rate,
                 Store::beside(&self.path),
             );
+            self.hosts = hosts;
         }
         let changed = self.hosts.poll(project);
         self.editors
@@ -401,9 +424,13 @@ impl Session {
             && !self.hosts.busy()
         {
             if let Some(generation) = self.hosts.running_generation(&grant.instance) {
-                let current = self
-                    .native_write_epoch(&grant.instance, Some(generation))
-                    .ok();
+                let current = grant
+                    .current(&grant.instance, self.desktop_connection)
+                    .then(|| {
+                        self.native_write_epoch(&grant.instance, Some(generation))
+                            .ok()
+                    })
+                    .flatten();
                 if let Err((_, reason)) = self.editors.grants.ready(generation, current) {
                     self.hosts
                         .retire_state(generation, &self.plugins.index, reason);
@@ -458,10 +485,22 @@ mod tests {
 
     fn starting(instance: &str, epoch: u64) -> super::HostGrant {
         super::HostGrant {
+            desktop: None,
             instance: instance.into(),
             epoch,
             editor: None,
         }
+    }
+
+    #[test]
+    fn prewarm_checkout_binds_the_starting_socket_even_without_a_managed_epoch() {
+        let mut grant = starting("fx", 0);
+        assert!(grant.current("fx", None));
+        grant.desktop = Some(7);
+        assert!(grant.current("fx", Some(7)));
+        assert!(!grant.current("other", Some(7)));
+        assert!(!grant.current("fx", None));
+        assert!(!grant.current("fx", Some(8)));
     }
 
     #[test]

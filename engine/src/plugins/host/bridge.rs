@@ -13,14 +13,36 @@ use std::io::{Read, Seek, SeekFrom};
 #[path = "native/status.rs"]
 pub(super) mod status;
 
-pub(super) const ABI: u32 = 8;
+pub(super) const ABI: u32 = 9;
+pub(super) const API_BYTES: usize = 104;
+
+// Read only the fixed header before accepting a table of function pointers.
+// ABI 8 used the same sizes, including the 24-byte note record.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct ApiHeader {
+    version: u32,
+    size: u32,
+    block_size: u32,
+    status_size: u32,
+}
+
+impl ApiHeader {
+    pub(super) fn matches(self) -> bool {
+        self.version == ABI
+            && self.size as usize == API_BYTES
+            && self.block_size as usize == size_of::<super::shared::Block>()
+            && self.status_size as usize == size_of::<status::Status>()
+    }
+}
+
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub(super) const FILE_NAME: &str = "velto_vst3.dylib";
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 pub(super) const FILE_NAME: &str = "velto_vst3.dll";
 // The worker resolves these names again after loading the bridge.
 pub(super) const API: &[u8] = b"velto_vst3_api\0";
-pub(super) const MARKER: &[u8] = b"velto_vst3_abi_8\0";
+pub(super) const MARKER: &[u8] = b"velto_vst3_abi_9\0";
 pub(super) const EDITOR_SCALE: &[u8] = b"velto_vst3_editor_scale_v1\0";
 pub(super) const EDITOR_WINDOW: &[u8] = b"velto_vst3_editor_window_v2\0";
 
@@ -48,7 +70,7 @@ impl Problem {
                 "Wrong architecture for velto_vst3.dylib. Install the macOS arm64 bridge."
             }
             Incompatible => {
-                "Incompatible velto_vst3.dylib. Install the matching ABI 8 bridge beside the engine."
+                "Incompatible velto_vst3.dylib. Install the matching ABI 9 bridge beside the engine."
             }
         }
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
@@ -62,7 +84,7 @@ impl Problem {
                 "Wrong architecture for velto_vst3.dll. Install the Windows x64 bridge."
             }
             Incompatible => {
-                "Incompatible velto_vst3.dll. Install the matching ABI 8 bridge beside the engine."
+                "Incompatible velto_vst3.dll. Install the matching ABI 9 bridge beside the engine."
             }
         }
     }
@@ -289,13 +311,59 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn mpe_api_header_rejects_old_note_layout_even_with_matching_sizes() {
+        let header = ApiHeader {
+            version: 9,
+            size: 104,
+            block_size: 12072,
+            status_size: 428,
+        };
+        assert!(header.matches());
+        assert!(
+            !ApiHeader {
+                version: 8,
+                ..header
+            }
+            .matches()
+        );
+        assert!(
+            !ApiHeader {
+                version: 10,
+                ..header
+            }
+            .matches()
+        );
+        assert!(
+            !ApiHeader {
+                size: 103,
+                ..header
+            }
+            .matches()
+        );
+        assert!(
+            !ApiHeader {
+                block_size: 12071,
+                ..header
+            }
+            .matches()
+        );
+        assert!(
+            !ApiHeader {
+                status_size: 427,
+                ..header
+            }
+            .matches()
+        );
+    }
+
+    #[test]
     fn requires_exact_named_exports_for_the_current_abi() {
         assert_eq!(MARKER, format!("velto_vst3_abi_{ABI}\0").as_bytes());
         let mut bytes = fixture();
         assert_eq!(probe(&bytes), Ok(()));
-        bytes[0x48f] = b'7';
-        assert_eq!(probe(&bytes), Err(Incompatible));
         bytes[0x48f] = b'8';
+        assert_eq!(probe(&bytes), Err(Incompatible));
+        bytes[0x48f] = b'9';
         bytes[0x490] = b'0';
         assert_eq!(probe(&bytes), Err(Incompatible));
         // The marker string is still in the file but has no export.
@@ -308,9 +376,9 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn abi_8_requires_the_exact_editor_window_export() {
+    fn abi_9_requires_the_exact_editor_window_export() {
         let mut bytes = fixture();
-        // The ABI 8 table and marker alone cannot provide a frame.
+        // The ABI 9 table and marker alone cannot provide a frame.
         put(&mut bytes, 0x414, 2);
         put(&mut bytes, 0x418, 2);
         assert_eq!(probe(&bytes), Err(Incompatible));
@@ -325,7 +393,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn abi_8_requires_the_exact_editor_scale_export() {
+    fn abi_9_requires_the_exact_editor_scale_export() {
         let mut bytes = fixture();
         // The former three exports plus an unrelated string are insufficient.
         put(&mut bytes, 0x414, 3);

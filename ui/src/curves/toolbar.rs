@@ -46,13 +46,12 @@ impl Editor {
                             }
                             self.selected.clear();
                         }
-                        if ui
-                            .selectable_label(
-                                self.focus == i.id,
-                                format!("{} · {} → {}", i.id, i.source, i.target),
-                            )
-                            .clicked()
-                        {
+                        let mut title = format!("{} · {} → {}", i.id, i.source, i.target);
+                        if let Some(note) = &i.note_id {
+                            title.push_str(" · ");
+                            title.push_str(note);
+                        }
+                        if ui.selectable_label(self.focus == i.id, title).clicked() {
                             if !self.lanes.contains(&i.id) {
                                 self.lanes.push(i.id.clone());
                             }

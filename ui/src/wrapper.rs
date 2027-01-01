@@ -12,7 +12,7 @@ mod tests;
     all(windows, target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
-mod texture;
+pub(crate) mod texture;
 
 use crate::{Action, Document, Remote, Studio, plugins, tr};
 use egui::{Context, Id, Rect, Ui, UiBuilder};
