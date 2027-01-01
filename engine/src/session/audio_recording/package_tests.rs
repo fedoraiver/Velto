@@ -105,18 +105,26 @@ fn begin(s: &mut Session) -> String {
         timestamp_latency_ns: None,
         xruns: 0,
     });
-    let request = json!({"action":"start","revision":s.doc.revision,
-        "project_id":s.project().unwrap().id,"beat":1,"track":"keys","input":"input"});
-    let status = s
-        .take_command(serde_json::from_value(request).unwrap(), |s, _, window| {
-            Ok((
-                Box::new(Marker(writer::temporary(s, window.take_id)?, false)),
-                s.state.devices.input.as_ref().unwrap().xruns,
-            ))
-        })
-        .unwrap();
-    s.poll_take();
-    status["take_id"].as_str().unwrap().to_owned()
+    s.begin_marker_take()
+}
+
+impl Session {
+    // Exercise an already armed connection without routing sample data.
+    pub(in crate::session) fn begin_marker_take(&mut self) -> String {
+        let request = json!({"action":"start","revision":self.doc.revision,
+            "project_id":self.project().unwrap().id,"beat":1,"track":"keys",
+            "input":self.state.devices.settings.input});
+        let status = self
+            .take_command(serde_json::from_value(request).unwrap(), |s, _, window| {
+                Ok((
+                    Box::new(Marker(writer::temporary(s, window.take_id)?, false)),
+                    s.state.devices.input.as_ref().unwrap().xruns,
+                ))
+            })
+            .unwrap();
+        self.poll_take();
+        status["take_id"].as_str().unwrap().to_owned()
+    }
 }
 
 fn stop(s: &mut Session, id: &str) -> Outcome<Value> {
