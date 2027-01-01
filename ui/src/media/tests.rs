@@ -686,3 +686,25 @@ fn relink_requires_an_explicit_click_and_keeps_the_source_id() {
     }
     assert_eq!(doc.project.unwrap().media[0].path, "unavailable.mock");
 }
+
+#[cfg(windows)]
+#[test]
+fn picked_verbatim_disk_files_keep_identity_and_reject_non_disk_prefixes() {
+    use std::path::Path;
+    let project = r"\\?\C:\Demo\Song.veltopack";
+    let raw = r"\\?\C:\Demo\Takes\voice.wav";
+    let file = Path::new(raw);
+    assert_eq!(
+        super::picked_media_path(project, file).as_deref(),
+        Some("Takes/voice.wav")
+    );
+    assert_eq!(file.as_os_str(), raw);
+    for invalid in [
+        r"\\?\UNC\server\share\a.wav",
+        r"\\.\C:\a.wav",
+        r"\\?\Volume{abc}\a.wav",
+        r"C:\Demo\a.wav:stream",
+    ] {
+        assert_eq!(super::picked_media_path(project, Path::new(invalid)), None);
+    }
+}

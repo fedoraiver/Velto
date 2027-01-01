@@ -58,8 +58,15 @@ fn macos_editor_curves_pinch_keeps_project_beats_and_one_edit_on_release() {
     r.start(pivot);
     let change = r.frame(vec![press(pivot, false)]).unwrap();
     let edited = r.edited(&change);
-    let value = edited.source("shared").unwrap().at(3., false).unwrap();
-    assert!((value - 0.25).abs() < 1e-5);
+    // Pointer coordinates round to f32. Check the inserted knot directly:
+    // sampling a hold segment just before the new beat reads the old value.
+    let source = edited.source("shared").unwrap();
+    let inserted = source
+        .points
+        .iter()
+        .find(|point| (point.beat - 3.).abs() < 1e-5)
+        .unwrap();
+    assert!((inserted.value - 0.25).abs() < 1e-5, "{inserted:?}");
     assert!(r.frame(vec![]).is_none());
 }
 

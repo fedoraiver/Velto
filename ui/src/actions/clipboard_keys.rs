@@ -50,10 +50,17 @@ impl ClipboardKeys {
             pressed: true,
             repeat,
         };
-        let mut missing = None;
+        let mut missing = Vec::new();
         for (i, event) in input.events.iter_mut().enumerate() {
             match event {
+                Event::WindowFocused(false) => {
+                    self.control = false;
+                    self.super_key = false;
+                    self.paste_down = false;
+                    modifiers = egui::Modifiers::NONE;
+                }
                 Event::ModifiersChanged(state) => {
+                    self.control &= state.ctrl;
                     modifiers = *state;
                     self.super_key &= state.mac_cmd;
                 }
@@ -83,7 +90,7 @@ impl ClipboardKeys {
                     let local = (modifiers.ctrl && self.control)
                         || (modifiers.mac_cmd && modifiers.command && self.super_key);
                     if !*pressed && !self.paste_down && local {
-                        missing = Some((i, press(*key, *modifiers, false)));
+                        missing.push((i, press(*key, *modifiers, false)));
                     }
                     self.paste_down = *pressed;
                 }
@@ -97,7 +104,7 @@ impl ClipboardKeys {
                 _ => {}
             }
         }
-        if let Some((i, event)) = missing {
+        for (i, event) in missing.into_iter().rev() {
             input.events.insert(i, event);
         }
     }

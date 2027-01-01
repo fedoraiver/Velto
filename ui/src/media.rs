@@ -19,14 +19,19 @@ fn picked_media_path(project: &str, file: &std::path::Path) -> Option<String> {
     use std::path::Path;
 
     #[cfg(windows)]
-    let project = match Path::new(project).components().next() {
-        Some(std::path::Component::Prefix(prefix))
-            if matches!(prefix.kind(), std::path::Prefix::VerbatimDisk(_)) =>
-        {
-            &project[4..]
+    fn disk_path(path: &Path) -> Option<&Path> {
+        use std::path::{Component, Prefix};
+        match path.components().next()? {
+            Component::Prefix(prefix) if path.is_absolute() => match prefix.kind() {
+                Prefix::VerbatimDisk(_) => Some(Path::new(&path.to_str()?[4..])),
+                Prefix::Disk(_) => Some(path),
+                _ => None,
+            },
+            _ => None,
         }
-        _ => project,
-    };
+    }
+    #[cfg(windows)]
+    let (project, file) = (disk_path(Path::new(project))?, disk_path(file)?);
     let path = Path::new(project)
         .parent()
         .and_then(|base| file.strip_prefix(base).ok())
@@ -39,21 +44,45 @@ fn picked_media_path(project: &str, file: &std::path::Path) -> Option<String> {
         })
         .unwrap_or(file)
         .to_str()?;
+    if path.chars().any(char::is_control) {
+        return None;
+    }
     if cfg!(windows) {
+        let rest = if Path::new(path).is_absolute() {
+            &path[2..]
+        } else {
+            path
+        };
+        if rest.contains(':') {
+            return None;
+        }
         Some(path.replace('\\', "/"))
     } else {
         // The engine treats backslashes as separators on every platform.
-        (!path.contains('\\')).then(|| path.to_owned())
+        (!path.contains(['\\', ':']) && !path.starts_with("//")).then(|| path.to_owned())
     }
 }
 
 #[cfg(any(windows, target_os = "macos"))]
 fn browse(ui: &mut Ui, doc: &Document, path: &mut String, zh: bool) {
+    let warning = ui.next_auto_id().with("invalid_media_path");
     if ui.small_button(tr(zh, "Browse…")).clicked()
         && let Some(file) = rfd::FileDialog::new().pick_file()
-        && let Some(picked) = picked_media_path(&doc.file, &file)
     {
-        *path = picked;
+        let picked = picked_media_path(&doc.file, &file);
+        ui.data_mut(|d| d.insert_temp(warning, picked.is_none()));
+        if let Some(picked) = picked {
+            *path = picked;
+        }
+    }
+    if ui.data(|d| d.get_temp::<bool>(warning).unwrap_or(false)) {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            tr(
+                zh,
+                "Choose a local media file with a supported path. The current path is unchanged.",
+            ),
+        );
     }
 }
 

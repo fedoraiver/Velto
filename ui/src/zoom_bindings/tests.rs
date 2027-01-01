@@ -22,11 +22,11 @@ fn frame(desktop: &Desktop, kind: Kind, hover: Option<Axis>, events: Vec<Event>)
         },
         |ui| {
             prepare(ui.ctx(), desktop);
-            result = wheel(ui.ctx(), "piano", kind, hover);
+            result = wheel(ui.ctx(), "piano", kind, hover).next();
             if result.is_some() {
                 assert!(ui.input(|i| i.events.is_empty()));
                 assert_eq!(ui.input(|i| i.smooth_scroll_delta()), Vec2::ZERO);
-                assert_eq!(wheel(ui.ctx(), "piano", kind, hover), None);
+                assert_eq!(wheel(ui.ctx(), "piano", kind, hover).next(), None);
             } else {
                 assert_eq!(ui.input(|i| i.events.clone()), events);
             }
@@ -98,7 +98,7 @@ fn zoom_bindings_batch_wheel_events_and_preserve_unmatched_source_scroll() {
         |ui| {
             prepare(ui.ctx(), &d);
             let before = ui.input(|i| i.smooth_scroll_delta());
-            let result = wheel(ui.ctx(), "source", Kind::Font, None);
+            let result = wheel(ui.ctx(), "source", Kind::Font, None).next();
             assert!(matches!(result, Some(Wheel::Zoom(v)) if v.x > 1. && v.y == 1.));
             assert_eq!(ui.input(|i| i.events.clone()), [plain.clone()]);
             assert_eq!(ui.input(|i| i.smooth_scroll_delta()), before);
@@ -124,7 +124,7 @@ fn macos_editor_pinch_uses_the_modifiers_at_each_sample() {
             |ui| {
                 prepare(ui.ctx(), desktop);
                 prepare(ui.ctx(), desktop);
-                let result = wheel(ui.ctx(), "piano", Kind::Axes, None);
+                let result = wheel(ui.ctx(), "piano", Kind::Axes, None).next();
                 match (result, expected) {
                     (Some(Wheel::Zoom(actual)), Some(factors)) => {
                         assert!((actual - factors).length() < 1e-5)
@@ -163,31 +163,25 @@ fn macos_editor_pinch_uses_the_modifiers_at_each_sample() {
 }
 
 #[test]
-fn macos_editor_mixed_trackpad_motion_keeps_the_first_and_leaves_the_other() {
+fn macos_editor_mixed_trackpad_motion_preserves_order() {
     let pan = scroll(Mods::NONE, vec2(0.75, -3.5));
     let pinch = Event::Zoom(2.);
-    for (first, second, expected) in [
-        (pan.clone(), pinch.clone(), Wheel::Pan(vec2(-0.75, 3.5))),
-        (pinch, pan, Wheel::Zoom(Vec2::splat(2.))),
-    ] {
-        Context::default()
-            .run_ui(
-                RawInput {
-                    events: vec![first, second.clone()],
-                    ..Default::default()
-                },
-                |ui| {
-                    prepare(ui.ctx(), &Desktop::default());
-                    let actual = wheel(ui.ctx(), "arrangement", Kind::Axes, None);
-                    match (actual, expected) {
-                        (Some(Wheel::Zoom(a)), Wheel::Zoom(b)) => assert!((a - b).length() < 1e-5),
-                        _ => assert_eq!(actual, Some(expected)),
-                    }
-                    assert_eq!(ui.input(|i| i.events.clone()), [second.clone()]);
-                },
-            )
-            .drop_without_applying_deltas();
-    }
+    Context::default()
+        .run_ui(
+            RawInput {
+                events: vec![pan.clone(), pinch, pan],
+                ..Default::default()
+            },
+            |ui| {
+                prepare(ui.ctx(), &Desktop::default());
+                let actual: Vec<_> = wheel(ui.ctx(), "arrangement", Kind::Axes, None).collect();
+                let shift = Wheel::Pan(vec2(-0.75, 3.5));
+                assert!(matches!(actual.as_slice(), [a, Wheel::Zoom(factor), b]
+                    if *a == shift && *b == shift && (*factor - Vec2::splat(2.)).length() < 1e-5));
+                assert!(ui.input(|i| i.events.is_empty()));
+            },
+        )
+        .drop_without_applying_deltas();
 }
 
 #[test]

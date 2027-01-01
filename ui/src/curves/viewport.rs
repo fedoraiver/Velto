@@ -41,11 +41,13 @@ impl Viewport {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn navigate(
         &mut self,
         ui: &mut Ui,
         doc: &Document,
         body: Rect,
+        plot: Rect,
         selection: Option<Rect>,
         theme: &Theme,
         editing: bool,
@@ -60,11 +62,12 @@ impl Viewport {
             controls.disable();
         }
         let mut next = *self;
-        let owned = zoom::navigate(
+        let owned = zoom::navigate_with_plot(
             &mut controls,
             handoff::project_key(doc).with("viewport"),
             "curves",
             body,
+            plot,
             &mut next.time,
             &mut next.values,
             zoom::Kind::Axes,

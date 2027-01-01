@@ -198,11 +198,16 @@ fn motion(operation: Operation, kind: Kind, hover: Option<Axis>, delta: Vec2) ->
 
 const POINTS_PER_E_FOLD: f32 = 240.;
 
-pub(crate) fn wheel(ctx: &Context, panel: &str, kind: Kind, hover: Option<Axis>) -> Option<Wheel> {
+pub(crate) fn wheel(
+    ctx: &Context,
+    panel: &str,
+    kind: Kind,
+    hover: Option<Axis>,
+) -> impl Iterator<Item = Wheel> {
     let (winners, reverse, mut current) = effective(ctx, panel, kind, hover);
     let page = ctx.content_rect().size();
     ctx.input_mut(|i| {
-        let mut result = None;
+        let mut result = Vec::new();
         let mut consumed_scroll = false;
         i.events.retain(|event| {
             let (input, delta, mods) = match event {
@@ -245,13 +250,11 @@ pub(crate) fn wheel(ctx: &Context, panel: &str, kind: Kind, hover: Option<Axis>)
                 return true;
             };
             let next = motion(op, kind, hover, delta);
-            // A trackpad can finish scrolling and start a pinch in one frame.
-            // Keep the first motion even when the next event must stay queued.
-            match (&mut result, next) {
-                (slot @ None, value) => *slot = Some(value),
+            // Combine adjacent samples only. Pan and zoom do not commute.
+            match (result.last_mut(), next) {
                 (Some(Distance::Pan(a)), Distance::Pan(b)) => *a += b,
                 (Some(Distance::Zoom(a)), Distance::Zoom(b)) => *a += b,
-                _ => return true,
+                (_, distance) => result.push(distance),
             }
             consumed_scroll |= input == Input::Wheel;
             false
@@ -265,7 +268,7 @@ pub(crate) fn wheel(ctx: &Context, panel: &str, kind: Kind, hover: Option<Axis>)
             // ScrollArea also reads egui's aggregate after the raw event is gone.
             i.smooth_scroll_delta = Vec2::ZERO;
         }
-        result.map(|distance| match distance {
+        result.into_iter().map(move |distance| match distance {
             Distance::Pan(delta) => Wheel::Pan(delta),
             Distance::Zoom(delta) => {
                 let factor = |d: f32| (d / POINTS_PER_E_FOLD).clamp(-4., 4.).exp();

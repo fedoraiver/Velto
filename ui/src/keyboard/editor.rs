@@ -1447,8 +1447,7 @@ mod tests {
                 key(Key::C, false),
             ],
             vec![Event::Cut, key(Key::X, false)],
-            vec![Event::Paste("ignored".into()), key(Key::V, false)],
-            vec![key(Key::V, false)],
+            vec![key(Key::V, false), key(Key::V, false)],
         ] {
             ctx.run_ui(
                 RawInput {
