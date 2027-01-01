@@ -35,6 +35,22 @@ pub(crate) enum Kind {
     Font,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Navigation {
+    pub kind: Kind,
+    /// Extra travel on either side, in fractions of the visible span.
+    pub pan_margin: f32,
+}
+
+impl From<Kind> for Navigation {
+    fn from(kind: Kind) -> Self {
+        Self {
+            kind,
+            pan_margin: 0.,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Command {
     In,
@@ -218,11 +234,13 @@ pub(crate) fn navigate(
     body: Rect,
     x: &mut Axis,
     y: &mut Axis,
-    kind: Kind,
+    navigation: impl Into<Navigation>,
     selection: Option<Rect>,
     theme: &Theme,
 ) -> bool {
-    navigate_with_plot(ui, id, panel, body, body, x, y, kind, selection, theme)
+    navigate_with_plot(
+        ui, id, panel, body, body, x, y, navigation, selection, theme,
+    )
 }
 
 /// A panel can have several plots sharing one set of scrollbars. Keep the
@@ -236,7 +254,7 @@ pub(crate) fn navigate_with_plot(
     plot: Rect,
     x: &mut Axis,
     y: &mut Axis,
-    kind: Kind,
+    navigation: impl Into<Navigation>,
     selection: Option<Rect>,
     theme: &Theme,
 ) -> bool {
@@ -245,9 +263,11 @@ pub(crate) fn navigate_with_plot(
     if !body.is_positive() || !body.is_finite() || !ui.is_visible() || ui.is_sizing_pass() {
         return false;
     }
+    let Navigation { kind, pan_margin } = navigation.into();
     let Some(mut shown) = View::new(*x, *y, kind) else {
         return false;
     };
+    shown = shown.with_pan_margin(pan_margin);
     let mut state = ctx
         .data_mut(|d| d.remove_temp::<State>(state_id))
         .unwrap_or_default();
@@ -399,6 +419,6 @@ pub(crate) fn navigate_with_plot(
         c.paint(ui, body, view, hot, state.capture.is_some(), theme);
     }
     ctx.data_mut(|d| d.insert_temp(state_id, state));
-    [*x, *y] = view.axes;
+    [*x, *y] = view.content().axes;
     owned
 }

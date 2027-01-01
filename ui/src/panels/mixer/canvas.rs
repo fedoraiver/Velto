@@ -3,7 +3,7 @@
 use super::{
     MASTER,
     board::{Board, Metrics, Rects, ids},
-    viewport::Camera,
+    viewport::{Camera, GUTTER},
 };
 use crate::{
     patchbay::nodes::Wiring,
@@ -89,7 +89,7 @@ impl Scene<'_> {
     }
 
     fn arranged_camera(&self, board: &Board, selected: &HashSet<String>) -> Camera {
-        let bounds = |id: &str| self.metrics.bounds(board.0[id]).expand(18.);
+        let bounds = |id: &str| self.metrics.bounds(board.0[id]).expand(GUTTER);
         let all = ids(self.project)
             .map(bounds)
             .fold(Rect::NOTHING, |all, r| all.union(r));
@@ -371,6 +371,8 @@ impl Canvas {
                 ui.set_cursor_icon(CursorIcon::Crosshair);
             }
             Gesture::Pan => {
+                let bounds = rects.values().fold(Rect::NOTHING, |all, &r| all.union(r));
+                let delta = self.camera.pan_delta(scene.view, bounds, delta);
                 if released {
                     self.camera.origin -= delta;
                 } else {
