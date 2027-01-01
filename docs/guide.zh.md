@@ -336,7 +336,7 @@ CLI 语法为 `velto-cli [--port N] <操作名> [JSON对象或-]`。无参数时
 | `set_midi_chain` | `revision, track, processors` | 替换最多 16 个 MIDI 处理器。空数组清空处理链，保留原音符和录音。 |
 | `retrospective_midi` | `action, project_id?, revision?, track?, clip_uid?` | [回溯 MIDI](retrospective-midi.zh.md) 仅限直连。`status` 和 `clear` 不带其他字段。`recover` 需要工程 ID、修订号和轨道。`prepend` 还需要同一连接找回的片段 UID。每次编辑可一步撤销。 |
 | `set_retrospective_midi` | `settings` | 仅限经验证的直连桌面。设置 `enabled`、`buffer_minutes` 和 `pause_seconds`。关闭功能会清空私有输入。 |
-| `preview_music_xml` | `revision, path` | 预检不超过 4 MiB 的未压缩 UTF-8 分谱式 MusicXML。四条[乐谱命令](studio.zh.md)的路径均相对于工程目录。 |
+| `preview_music_xml` | `revision, path` | 预检不超过 4 MiB 的未压缩 UTF-8 分谱式 MusicXML。四条[乐谱命令](studio.zh.md)都接受本机绝对路径，相对路径以工程目录为起点。 |
 | `import_music_xml` | `revision, path, fingerprint` | 使用预检指纹替换整个编排，一次即可撤销。文件变化或历史容量不足都会阻止替换。 |
 | `export_music_xml` | `revision, path` | 写入新的 MusicXML 文件，不覆盖已有文件。 |
 | `export_score_print` | `revision, path, track?` | 新建 HTML 乐谱。打开和打印文件均须明确选择。 |
@@ -344,7 +344,7 @@ CLI 语法为 `velto-cli [--port N] <操作名> [JSON对象或-]`。无参数时
 | `poll_media_relink`, `cancel_media_relink` | `preview_id` | 在发起预览的连接中读取或取消预览。 |
 | `apply_media_relink` | `revision, preview_id, choices` | 按从 1 开始的编号选择候选项。省略的 ID 会跳过，共享链接须采用一致的选择。 |
 | `separation` | `action` 及对应字段 | 从经验证的桌面明确批准[音源分离](separation.zh.md)，仅导入勾选的分轨。可用 `edit_clip` 的 `muted` 将原片段静音。 |
-| `list_plugin_trust`, `revoke_plugin_trust` | 见 `describe` | 在经验证的 Windows 桌面上管理[本地信任](plugin-host.zh.md)。受管会话还需全局插件和文件权限。变更不进入工程历史。 |
+| `list_plugin_trust`, `revoke_plugin_trust` | 见 `describe` | 在经验证的 Windows x64 桌面上管理[本地信任](plugin-host.zh.md)。受管会话还需全局插件和文件权限。变更不进入工程历史。 |
 | `list_chain_presets`, `save_chain_preset`, `preview_chain_preset`, `apply_chain_preset` | 见 `describe` | 追加预设前检查[插入映射](chain-presets.zh.md)。应用确认后的选择只产生一个撤销步骤。启动插件需要另行批准。 |
 | `get_parameter` | `address, beat?` | 读取 `revision`、参数描述 `parameter`、`beat` 和 `value`。轨道、媒体片段、VCA 增益和宿主插件自动化接受从 0 开始的拍位置。读取参数宏时省略 `beat`。 |
 | `set_parameter` | `revision, address, value, record_at?` | 写入参数查询返回的可写地址。仅轨道增益和声像、VCA 增益及媒体片段增益接受 `record_at`，可录制一个点并保留基础值。 |
@@ -770,7 +770,7 @@ if (-not $bus.ok) { throw $bus.error }
 - **裁剪和切分。** 引擎根据映射确定源边界，为各段的可见区间重新计算拉伸比例。每段都保留原来的锚点 ID，包括窗口外的点。如果裁剪会丢失某段的斜率，引擎会把原边界保存为额外的锚点，分配 `warp_edge1` 这样的新 ID。拉回边缘时即可恢复映射。超出最外侧锚点后沿边缘斜率延伸，直到素材源或工程边界。滑移改变源偏移，保留局部映射。副本和模板也保留这些设置。
 - **读取和自动化。** 用 `get_parameter` 或 `set_parameter` 读写 `clip:<uid>:pitch_semitones`、`clip:<uid>:stretch_ratio` 和 `clip:<uid>:warp`。音高还支持以半音为单位的共享曲线。拉伸比例与 Warp 映射决定片段的时间范围，只能编辑基础值。Python 脚本有 `project.write` 权限时可调用 `tx.edit_clip("keys", "update", clip="keys:intro", stretch_ratio=1.5)`。
 
-用 `media_clip … muted true` 将片段静音，同时保留素材和 ARA 引用。用 `track_version id active|inactive "name" [selected clip_id]` 声明[轨道版本](track-versions.zh.md)。在非当前版本的 `clip` 或 `media_clip` 后加 `version id`。冻结行不接受版本后缀。
+用 `media_clip … muted true` 将片段静音，同时保留素材和 ARA 引用。用 `track_version id active|inactive "name" [selected clip_id]` 声明[轨道版本](track-versions.zh.md)。只有非当前版本可以指定 `selected clip_id`。在非当前版本的 `clip` 或 `media_clip` 后加 `version id`。冻结行不接受版本后缀。
 - **换算。** 有 `project.read` 权限时，`ctx.convert_time(clip="keys:intro", local_seconds=2.25)` 与其他客户端共用 `convert_time`。传入 UID，再从工程位置、`local_seconds`、绝对源秒数 `source_seconds` 或绝对源帧 `source_frame` 中选一项。可取两端边界。这里的 `source_seconds` 从源文件开头算起。响应包含上述坐标及 `source_sample_rate`。未声明帧数时，源帧和源采样率均为 null。请求中的 `sample_rate` 只控制工程帧的换算。
 
 ### 预览与提交一批修改
@@ -1034,9 +1034,9 @@ MCP 桥接程序通过标准输入输出逐行收发 JSON-RPC 消息。工具请
 
 ## 当前限制
 
-- **音频**默认使用内置合成器。使用 [Windows x64 宿主](plugin-host.zh.md)（内置 VST2 和 CLAP，VST3 需可选桥接库）时，可在**检查器 → 插件设备**中对已放置的设备选择**启动插件链…**或**单独启动…**。经验证的桌面启动或重启本机插件时不弹出 Velto 确认框。其他 GUI 和 CLI 的启动请求需本机确认。请将已加载的素材与宿主乐器分轨放置。播放、内部轨道的现场演奏和监听会按需打开所选输出设备。可通过 `status.devices` 和 `status.audio_error` 查看流的详情和错误。
+- **音频**默认使用内置合成器。使用 [Windows x64 宿主](plugin-host.zh.md)（内置 VST2 和 CLAP，VST3 需可选桥接库）时，可在**检查器 → 插件设备**中对已放置的设备选择**启动插件链…**或**单独启动…**。经验证的桌面启动或重启本机插件时不弹出 Velto 确认框。其他符合条件的本机 GUI 和 CLI 客户端须逐个确认尚未信任的插件。[已保存的信任](plugin-host.zh.md)可用于实时加载和打开编辑器。离线导出仍需单独授权。请将已加载的素材与宿主乐器分轨放置。播放、内部轨道的现场演奏和监听会按需打开所选输出设备。可通过 `status.devices` 和 `status.audio_error` 查看流的详情和错误。
 - **[MIDI 端口](midi-ports.zh.md)。** 在**设置 → MIDI 端口与学习**中刷新并连接所需端口。要为其他客户端共享指定端口，可在启动时使用 `-MidiPorts`。公开命令为 `list_midi_ports`、`connect_midi_port`、`read_midi_events` 和 `disconnect_midi_port`。
-- **[物理路由](physical-routing.zh.md)。** 选择具名设备并按顺序指定从 1 开始的通道。`bus_outputs` 按工程和轨道分配独占输出通道。应用设置后检查 `active_bus_outputs`。未分配通道保持静音。断线后请核对路由并手动重新待录。
+- **[物理路由](physical-routing.zh.md)。** 选择具名设备并按顺序指定从 1 开始的通道。`bus_outputs` 按工程和轨道分配独占输出通道。收到首次播放成功的回复后，检查 `status.devices.active_bus_outputs`。列表为空时可能省略该字段。未分配通道保持静音。断线后请核对路由并手动重新待录。
 - **[MIDI 学习](midi-ports.zh.md)**位于**设置 → MIDI 端口与学习**，可将音符和 CC 映射到动作，也可将 CC 映射到轨道增益和声像。使用 `get_settings` 和 `set_settings` 读取和替换 `desktop.midi_bindings`。映射不会授予设备访问权限。
 - **工程大小**上限为单文件 4 MiB，单行 16 KiB。工程最多包含 1,024 条轨道、20,000 个片段。音型中的源音符和编排展开后的音符各自最多 100,000 个。
 - **持久化**涵盖工程原文、引用的资源、自动备份和本机设置。会话状态保存在内存中。如上文所述，外部写入仍可能与最终的文件替换发生冲突。

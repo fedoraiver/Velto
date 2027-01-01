@@ -44,6 +44,6 @@
 
 ## 合并桌面功能后的无窗测试帧
 
-相同的释放断言也影响了 MIDI 控件、[片段矩阵](../../ui/src/session_view/tests.rs)、[五线谱](../../ui/src/score/tests.rs)、[信任面板](../../ui/src/preferences/plugin_trust.rs)、[轨道版本](../../ui/src/arrangement/track_versions/tests.rs)、[电平表](../../ui/src/panels/mixer/levels.rs)和[音符表情菜单](../../ui/src/curves/tests.rs)。无窗夹具收到帧后应立即清空纹理增量，再检查形状或处理下一次输入。[预设](../../ui/src/plugins/chain_presets/tests.rs)和分离夹具在静查阶段就做了同样的修正，修正前未运行相关帧。
+[电平表](../../ui/src/panels/mixer/levels.rs)和[音符表情菜单](../../ui/src/curves/tests.rs)也触发了同一断言。每帧结束后，先清空未使用的纹理增量，再检查形状或处理下一次输入。
 
-轨道版本用例在 `b1d9ecfe` 修正后通过。Windows 电平表组由 9 项过 8 项变为 `83d26417` 后 9 项全过，音符表情组由 22 项过 21 项变为 `42ab31db` 后 22 项全过。`7816104a` 的 Windows 桌面和引擎选测 160 项全部通过。电平表与版本用例分别单独验证。这些检查覆盖无窗输入和释放，尚未验证原生渲染与 GPU 纹理上传。
+Windows 电平表组由 9 项过 8 项变为 `83d26417` 后 9 项全过，音符表情组由 22 项过 21 项变为 `42ab31db` 后 22 项全过。`7816104a` 的 Windows 桌面和引擎选测 160 项全部通过。电平表用例单独验证。这些检查覆盖无窗输入和释放，尚未验证原生渲染与 GPU 纹理上传。

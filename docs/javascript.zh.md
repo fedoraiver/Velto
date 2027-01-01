@@ -312,9 +312,9 @@ async function prepareReviewedSource(client, revision, { id, path }, fingerprint
 
 `media` 的完整查询行必含布尔字段 `prepared`。`clips` 的完整查询行必含 `source_frames`、`output_seconds` 和 `unsupported_processing`。MIDI 片段的这三个字段均为 `null`。对于素材片段，`source_frames` 表示半开区间 `[start, end)`，未声明源帧边界时为 `null`。`output_seconds` 表示拉伸后的时长，单位为秒。使用 `fields` 时，请明确列出需要的字段。
 
-原生媒体支持[独立变调、时间伸缩和 Warp](media-stretch.zh.md)。合法媒体片段返回 `unsupported_processing: []`。请另查 `prepared`。ARA 绑定即使旁通仍有自身限制。
+原生媒体支持[独立变调、时间伸缩和 Warp](media-stretch.zh.md)。在 `client.query("clips")` 的结果中，合法媒体片段返回 `unsupported_processing: []`。请在 `client.query("media")` 返回的素材源上另查 `prepared`。ARA 绑定即使旁通仍有自身限制。
 
-查看 `tracks[].versions` 和 `midi_channel` 即可区分当前[版本](track-versions.zh.md)和轨道通道。对[音符表情曲线](note-expression.zh.md)采样时提供 `address`、`beat` 和 `note_id`。`macro:<id>` 处的[参数宏](parameter-macros.zh.md)接受 `0..1` 的基础值，不接受 `beat` 或 `record_at`。宏编辑必须单独提交事务。
+在 `client.query("tracks")` 的返回值中，通过 `items[].versions` 查找当前[版本](track-versions.zh.md)，通过 `items[].midi_channel` 读取轨道通道。采用隐式 `main` 版本时，版本列表为空。对[音符表情曲线](note-expression.zh.md)采样时提供 `address`、`beat` 和 `note_id`。`macro:<id>` 处的[参数宏](parameter-macros.zh.md)接受 `0..1` 的基础值，不接受 `beat` 或 `record_at`。宏编辑必须单独提交事务。
 
 在片段查询结果中，MIDI 片段的 `media` 和 `media_id` 为 null，素材片段的 `pattern` 为 null。`get()` 和预览返回的工程会省略相应字段。通过 `clip.media` 的 `source`、`offset_seconds` 和 `duration_seconds` 读取源区间。编辑片段实例时传入 `track` 和 `clip: uid`。例如，`slip` 接受绝对源偏移量，时间线上的位置和长度保持不变。素材源已声明帧边界时，可用 `offset_frames` 或 `duration_frames` 替换对应的秒数字段。包络点使用片段内的相对秒数和 dB。
 
@@ -356,7 +356,7 @@ const { jobs: [jobId] } = await client.consolidate(revision, {
 });
 ```
 
-对[内置乐器](guide.zh.md)调用 `client.freezeTrack(revision, { track: "keys" })`。按合并片段时的任务字段跟踪进度。成功后会将待保存改动和生成的 WAV 一并写入工程包并准备新素材。将最新修订号传给 `client.thawTrack(revision, "keys")` 可恢复乐器。素材资源及文件会保留。解冻后请保存工程包。
+在直连会话中，对[内置乐器](guide.zh.md)调用 `client.freezeTrack(revision, { track: "keys" })`。按合并片段时的任务字段跟踪进度。成功后会将待保存改动和生成的 WAV 一并写入工程包并准备新素材。将最新修订号传给 `client.thawTrack(revision, "keys")` 可恢复乐器。素材资源及文件会保留。解冻后请保存工程包。在受管会话中，需由经验证的桌面发起冻结，草稿须另行提交。
 
 ## 保存便携工程包
 
@@ -383,7 +383,7 @@ const save = () => client.packProject(revision, { ...options, preview_id: plan.p
 
 按工程和轨道 ID 读取 `status.levels`。[电平表复位](level-meters.zh.md)动作需要 `transport.write`。省略 `track` 即可复位主输出。导出时查看 `status.exports[].loudness` 和 `realtime`。等任务进入 `completed` 再使用文件。[实时导出](realtime-export.zh.md)要求活动设备、原连接和所需授权持续有效。
 
-显示信任信息前先检查 `plugin_trust.supported`。信任和撤销信任由经验证的桌面处理。脚本不能为[冻结](hosted-freeze.zh.md)请求原生宿主，不能配置[分离](separation.zh.md)，也不能读取其他连接的[重链预览](batch-relink.zh.md)或私有 MIDI 输入。
+显示信任信息前先检查 `(await client.listCapabilities()).plugin_trust.supported`。如果已安装的 TypeScript 声明缺少该字段，请读取运行时返回值。信任和撤销信任由经验证的桌面处理。脚本不能为[冻结](hosted-freeze.zh.md)请求原生宿主，不能配置[分离](separation.zh.md)，也不能读取其他连接的[重链预览](batch-relink.zh.md)或私有 MIDI 输入。
 
 调用编辑脚本时可传入 `preview: true`，在任务完成后检查 `edits` 和 `base_revision`。跨轨选择时传入 `tracks`、`clip_uids` 和 `range`，范围的 `start` 和 `end` 使用工程拍位。通过 `change_id` 在[事件](events.zh.md)中跟踪任务。动作事件的 `origin` 为动作 ID，`source` 为客户端标识。
 
