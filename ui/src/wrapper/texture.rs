@@ -13,6 +13,7 @@ use std::{sync::Arc, time::Duration};
 use velto_local::editor::{CAPACITY, Input, Mailbox};
 use velto_protocol::editor_surface::{EditorStream, EditorSurface};
 
+mod input;
 mod timeline;
 
 #[derive(Default)]
@@ -27,6 +28,7 @@ pub(super) struct Client {
     #[cfg(windows)]
     cpu_only: bool,
     requested: Option<[u32; 2]>,
+    input_frame: Option<u64>,
     pass: Option<Pass>,
 }
 
@@ -60,6 +62,7 @@ struct Pass {
 
 #[derive(Default)]
 struct Gesture {
+    clipboard: crate::actions::ClipboardKeys,
     buttons: u8,
     hover: bool,
     focused: bool,
@@ -214,7 +217,7 @@ impl Client {
 
     fn draw(&mut self, ui: &mut Ui, rect: Rect, size: [u32; 2], response: Option<&Response>) {
         self.timeline.painted = false;
-        self.pass = None;
+        let previous = self.pass.take();
         self.requested = None;
         if ui.is_sizing_pass() {
             return;
@@ -277,79 +280,28 @@ impl Client {
             );
         }
         // Events in the first upload pass were aimed at the previous image.
-        let (Some(r), Some(live)) = (response, live.filter(|live| live.presented)) else {
+        let Some(r) = response else { return };
+        let Some(live) = live.filter(|live| live.presented) else {
+            r.surrender_focus();
             return;
         };
-        let hover = r.contains_pointer();
-        let held = live.input.buttons != 0;
-        if hover && ui.input(|i| i.pointer.any_pressed()) {
-            r.request_focus();
+        // egui drains RawInput on the first pass. A discard redraws the same
+        // frame with no events. Keep its bounded batch for this widget only.
+        let frame = ui.ctx().cumulative_frame_nr();
+        if self.input_frame.replace(frame) == Some(frame) {
+            self.pass =
+                previous.filter(|p| p.id == r.id && p.layer == r.layer_id && p.rect == rect);
+        } else {
+            self.pass = Pass::collect(r, rect, &mut live.input);
         }
-        let focus = r.has_focus();
-        let mut events = Vec::new();
-        let mut budget = CAPACITY;
-        let mut overflow = false;
-        let mut collect = |event: &Event| {
-            let count = match event {
-                Event::Text(s) => s.encode_utf16().take(CAPACITY + 1).count(),
-                Event::MouseWheel { delta, .. } if delta.x != 0. && delta.y != 0. => 2,
-                _ => 1,
-            };
-            if count > budget {
-                overflow = true;
-                return;
-            }
-            budget -= count;
-            events.push(event.clone());
-        };
-        let (pointer, modifiers, time) = ui.input_mut(|input| {
-            let mut wheel = false;
-            input.events.retain(|event| {
-                let consume = match event {
-                    Event::PointerMoved(_) | Event::PointerButton { .. } | Event::PointerGone => {
-                        if hover || held || live.input.hover {
-                            collect(event);
-                        }
-                        return true;
-                    }
-                    Event::MouseWheel { .. } if hover => {
-                        wheel = true;
-                        true
-                    }
-                    Event::ModifiersChanged(_) if focus => {
-                        collect(event);
-                        return true;
-                    }
-                    Event::Text(_) | Event::Key { .. }
-                        if focus && (live.input.focused || hover) =>
-                    {
-                        true
-                    }
-                    _ => false,
-                };
-                if consume {
-                    collect(event);
-                }
-                !consume
-            });
-            if wheel {
-                input.smooth_scroll_delta = Vec2::ZERO;
-            }
-            (input.pointer.interact_pos(), input.modifiers, input.time)
-        });
-        if overflow {
+        let Some(pass) = &self.pass else {
+            r.surrender_focus();
             return;
+        };
+        // A Tab stop alone does not transfer keyboard ownership to a plug-in.
+        if r.has_focus() && (live.input.focused || input::press_position(&pass.events).is_some()) {
+            input::lock_navigation(r);
         }
-        self.pass = Some(Pass {
-            layer: r.layer_id,
-            rect,
-            id: r.id,
-            hover,
-            events,
-            pointer,
-            modifiers,
-            time,
-        });
     }
 
     pub(super) fn prepare(&mut self, surface: Option<&EditorSurface>, active: bool) {
@@ -405,6 +357,7 @@ impl Client {
         ctx: &Context,
         surface: Option<&mut EditorSurface>,
     ) -> bool {
+        self.input_frame = None;
         let Some(surface) = surface else {
             return true;
         };
@@ -442,6 +395,7 @@ impl Client {
             || egui::DragAndDrop::has_any_payload(ctx)
         {
             live.cancel();
+            ctx.memory_mut(|m| m.surrender_focus(pass.id));
             return true;
         }
         let transform = ctx
@@ -473,6 +427,7 @@ impl Client {
         if hovered {
             self.timeline.frame(live.publication);
         }
+        let pressed = input::press_position(&pass.events).is_some();
         let input = &mut live.input;
         let mut accepted = false;
         let mut send = |kind: u8, code: u16, mods: Modifiers, pos: Pos2| {
@@ -506,7 +461,7 @@ impl Client {
                     };
                     let bit = 1 << button;
                     if pressed {
-                        if !pass.hover || !inside(pos) || input.buttons & bit != 0 {
+                        if !focus || !inside(pos) || input.buttons & bit != 0 {
                             continue;
                         }
                         let double = input.last.is_some_and(|(b, p, t)| {
@@ -576,7 +531,9 @@ impl Client {
                         );
                     }
                 }
-                Event::Text(text) if focus && input.focused => {
+                Event::Text(text) | Event::Ime(egui::ImeEvent::Commit(text))
+                    if focus && input.focused =>
+                {
                     for ch in text.encode_utf16() {
                         if !send(Input::CHAR, ch, pass.modifiers, full.min) {
                             ok = false;
@@ -599,6 +556,10 @@ impl Client {
         } else if accepted {
             // Ignore pending pixels published before the batch was accepted.
             self.timeline.accept(live.publication);
+        }
+        if focus && !live.input.focused && (pressed || !ok) {
+            // A press rejected by the final geometry cannot keep the desktop's keyboard.
+            ctx.memory_mut(|m| m.surrender_focus(pass.id));
         }
         true
     }

@@ -88,13 +88,12 @@ pub(super) fn show(
     if size.x <= available.width() && size.y <= available.height() {
         register(ui, fit.anchor());
     } else {
-        // Drags on the image belong to the editor. Reserve the bars for scrolling.
+        // The editor owns both drags and wheel input. egui can keep smoothing
+        // one wheel event over several passes after the editor consumed it.
         ui.spacing_mut().scroll.floating = false;
-        let mut scroll = scroll_area::ScrollSource::default();
-        scroll.drag = scroll_area::DragScroll::Never;
         ScrollArea::both()
             .id_salt(("native-editor", id))
-            .scroll_source(scroll)
+            .scroll_source(scroll_area::ScrollSource::SCROLL_BAR)
             .content_margin(0.)
             .min_scrolled_width(0.)
             .min_scrolled_height(0.)
