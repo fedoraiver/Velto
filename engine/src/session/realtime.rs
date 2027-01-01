@@ -119,9 +119,32 @@ mod system {
     }
 }
 
-// Managed multi-project operation is Windows x64 only. Keep the standalone
-// engine's original device access on other targets.
-#[cfg(not(all(windows, target_arch = "x86_64")))]
+#[cfg(all(target_os = "macos", not(test)))]
+mod system {
+    use velto_local::user_data;
+    pub(super) type Lease = std::fs::File;
+
+    pub(super) fn available() -> bool {
+        user_data::realtime_available()
+    }
+
+    pub(super) fn acquire() -> super::Outcome<Lease> {
+        user_data::acquire_realtime().map_err(|error| {
+            if error.kind() == std::io::ErrorKind::WouldBlock {
+                ("busy", "Another engine owns the realtime devices.".into())
+            } else {
+                super::super::io_error(error)
+            }
+        })
+    }
+}
+
+// Engine fixtures must never resolve the login account's device lease.
+// The local crate exercises contention and permission checks with temporary homes.
+#[cfg(not(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", not(test))
+)))]
 mod system {
     pub(super) struct Lease;
     pub(super) fn available() -> bool {

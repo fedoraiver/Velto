@@ -1120,7 +1120,7 @@ export interface SessionManager {
   closeSession(sessionId: string): Promise<{ session_id: string; closing: true }>;
 }
 
-/** Supply the absolute path of the trusted installation's velto-manager.exe. */
+/** Supply the absolute path of the trusted installation's velto-manager (macOS) or velto-manager.exe (Windows). */
 export function createManager(options: { managerPath: string }): SessionManager;
 
 export type Workspace = "shared" | "independent";

@@ -296,6 +296,8 @@ enum Action {
 
 trait Backend {
     fn same_project(&self, a: &Path, b: &Path) -> bool;
+    #[cfg(target_os = "macos")]
+    fn case_sensitive(&self, parent: &Path) -> bool;
     fn gone(&self, entry: &Registration) -> bool;
     fn save(&self, entries: &[Registration]) -> Result<()>;
     fn launch(
@@ -482,11 +484,24 @@ impl<B: Backend> Directory<B> {
         let entry = if let Some(entry) = self.entries.iter().find(|entry| {
             // A live registration can outlast a deleted project file.
             let registered = &entry.endpoint.project;
-            (mode != OpenMode::Open
-                && registered
-                    .as_os_str()
-                    .eq_ignore_ascii_case(project.as_os_str()))
-                || self.backend.same_project(registered, &project)
+            if self.backend.same_project(registered, &project) {
+                return true;
+            }
+            if mode == OpenMode::Open {
+                return false;
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(parent) = project.parent() {
+                return registered == &project
+                    || (registered.parent() == Some(parent)
+                        && registered
+                            .as_os_str()
+                            .eq_ignore_ascii_case(project.as_os_str())
+                        && !self.backend.case_sensitive(parent));
+            }
+            registered
+                .as_os_str()
+                .eq_ignore_ascii_case(project.as_os_str())
         }) {
             if mode != OpenMode::Open {
                 return Err(Error::exists());

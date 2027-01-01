@@ -164,6 +164,10 @@ impl Engines {
 }
 
 impl Backend for Engines {
+    #[cfg(target_os = "macos")]
+    fn case_sensitive(&self, parent: &Path) -> bool {
+        velto_local::manager::case_sensitive(parent)
+    }
     fn same_project(&self, a: &Path, b: &Path) -> bool {
         velto_local::project_lock::same_project(a, b)
     }

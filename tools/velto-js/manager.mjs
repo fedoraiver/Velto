@@ -1,6 +1,5 @@
 import childProcess from "node:child_process";
-import { win32 } from "node:path";
-import { absolute, decodeReply, hideCredential, nonempty, packagePath, validCredential, validPort, VeltoError } from "./wire.mjs";
+import { macOS, paths, absolute, decodeReply, hideCredential, nonempty, packagePath, validCredential, validPort, VeltoError } from "./wire.mjs";
 
 function session(row, expectedId, claimOwner = false) {
   if (!nonempty(row?.session_id) || (expectedId !== undefined && row.session_id !== expectedId)
@@ -23,8 +22,10 @@ function session(row, expectedId, claimOwner = false) {
 
 /** Use the selected installation's engine. Never search PATH or run a shell. */
 export function createManager({ managerPath }) {
-  if (!absolute(managerPath) || win32.basename(managerPath).toLowerCase() !== "velto-manager.exe") {
-    throw new TypeError("Expected an absolute path to velto-manager.exe");
+  const executable = macOS ? "velto-manager" : "velto-manager.exe";
+  if (!absolute(managerPath) || (macOS ? paths.basename(managerPath)
+      : paths.basename(managerPath).toLowerCase()) !== executable) {
+    throw new TypeError(`Expected an absolute path to ${executable}`);
   }
 
   async function request(command) {
@@ -38,7 +39,7 @@ export function createManager({ managerPath }) {
       const fail = error => reject(new VeltoError(error.killed ? "timeout" : "transport",
         command.claim_owner ? "Owner session request failed" : error.message));
       const child = childProcess.execFile(managerPath, ["--request"], {
-        env, windowsHide: true, timeout: 30000, maxBuffer: 512 * 1024, encoding: "utf8",
+        env, windowsHide: true, timeout: macOS ? 105000 : 30000, maxBuffer: 512 * 1024, encoding: "utf8",
       }, (error, stdout) => error ? fail(error) : resolve(stdout));
       child.stdin.on("error", fail);
       child.stdin.end(input);

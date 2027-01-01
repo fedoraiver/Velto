@@ -34,11 +34,23 @@ impl OpenProject {
         self.directories.clear();
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
+    fn add_folder(&mut self, dir: &std::path::Path) -> Result<(), &'static str> {
+        let dir = dir
+            .to_str()
+            .filter(|s| !s.contains(['\r', '\n']))
+            .ok_or("Choose a folder with a single-line Unicode path.")?;
+        if !self.directories.is_empty() {
+            self.directories.push('\n');
+        }
+        self.directories.push_str(dir);
+        Ok(())
+    }
+
     fn request(&self, file: &str, path: &str, create: bool) -> Result<Value, &'static str> {
         let dirs: Vec<_> = self
             .directories
             .lines()
-            .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .collect();
@@ -91,12 +103,10 @@ impl Studio {
         #[cfg(any(windows, target_os = "macos"))]
         if ui.button(t("Add media folder")).clicked()
             && let Some(dir) = rfd::FileDialog::new().pick_folder()
-            && let Some(dir) = dir.to_str()
+            && let Err(error) = open.add_folder(&dir)
         {
-            if !open.directories.is_empty() {
-                open.directories.push('\n');
-            }
-            open.directories.push_str(dir);
+            self.fail(t(error));
+            return false;
         }
         let request = self.collection.open.request(
             self.collection.project_path(doc),
@@ -266,6 +276,25 @@ mod tests {
         let request = open.request("", &project, false).unwrap();
         assert_eq!(request["project"], raw);
         assert_eq!(request["media_dirs"], json!([network, r"D:\Media2"]));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_grants_preserve_spaces_and_reject_multiline_picker_results() {
+        let mut open = OpenProject::default();
+        open.add_folder(Path::new("/Tour/Takes ")).unwrap();
+        for invalid in ["/Tour/One\n/Other", "/Tour/One\r"] {
+            assert!(open.add_folder(Path::new(invalid)).is_err());
+        }
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            widgets::path_list_field(ui, &mut open.directories);
+        });
+        out.textures_delta.clear();
+        assert!(out.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(t) if t.galley.text() == "/Tour/Takes ")));
+        let request = open.request("", "/Tour/Song.veltopack", false).unwrap();
+        assert_eq!(request["media_dirs"], json!(["/Tour/Takes "]));
     }
 
     #[test]

@@ -133,6 +133,10 @@ fn check_parent(dir: &File) -> io::Result<()> {
 }
 
 fn storage(home: &Path, versions: bool) -> io::Result<PathBuf> {
+    resolve_storage(home, versions, true).map(|(path, _)| path)
+}
+
+fn resolve_storage(home: &Path, versions: bool, create: bool) -> io::Result<(PathBuf, File)> {
     if !home.is_absolute() || home.parent().is_none() || home.canonicalize()? != home {
         return Err(denied());
     }
@@ -146,7 +150,8 @@ fn storage(home: &Path, versions: bool) -> io::Result<PathBuf> {
         .into_iter()
         .chain(versions.then_some("Versions"))
     {
-        if let Err(e) = mkdirat(&dir, name, Mode::RWXU)
+        if create
+            && let Err(e) = mkdirat(&dir, name, Mode::RWXU)
             && e != Errno::EXIST
         {
             return Err(e.into());
@@ -160,7 +165,7 @@ fn storage(home: &Path, versions: bool) -> io::Result<PathBuf> {
         path.push(name);
     }
     verify_name(&dir, &path)?;
-    Ok(path)
+    Ok((path, dir))
 }
 
 fn verify_name(file: &File, path: &Path) -> io::Result<()> {
@@ -184,6 +189,62 @@ pub fn history_directory(direct_home: Option<&Path>) -> io::Result<PathBuf> {
         Some(home) => storage(home, true),
         None => storage(&account_home()?, true),
     }
+}
+
+// Never unlink this file. The descriptor, not its presence, owns the lease.
+// An availability query must not create account storage or reserve a device.
+fn realtime_at(home: &Path, acquire: bool) -> io::Result<Option<File>> {
+    let (path, dir) = match resolve_storage(home, false, acquire) {
+        Err(e) if !acquire && e.kind() == io::ErrorKind::NotFound && home.is_dir() => {
+            return Ok(None);
+        }
+        other => other?,
+    };
+    let name = "Realtime.v1.lock";
+    let access = if acquire {
+        OFlags::CREATE | OFlags::RDWR
+    } else {
+        OFlags::RDONLY
+    };
+    let file = match openat(
+        &dir,
+        name,
+        access | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW,
+        Mode::RUSR | Mode::WUSR,
+    ) {
+        Err(Errno::NOENT) if !acquire => {
+            verify_name(&dir, &path)?;
+            return Ok(None);
+        }
+        other => File::from(other?),
+    };
+    verify_private(&file)?;
+    if !file.metadata()?.is_file() {
+        return Err(denied());
+    }
+    let result = if acquire {
+        file.try_lock()
+    } else {
+        file.try_lock_shared()
+    };
+    result.map_err(|e| match e {
+        std::fs::TryLockError::WouldBlock => io::Error::from(io::ErrorKind::WouldBlock),
+        std::fs::TryLockError::Error(err) => err,
+    })?;
+    verify_private(&file)?;
+    verify_name(&dir, &path)?;
+    verify_name(&file, &path.join(name))?;
+    Ok(acquire.then_some(file))
+}
+
+pub fn realtime_available() -> bool {
+    account_home()
+        .and_then(|home| realtime_at(&home, false))
+        .is_ok()
+}
+
+pub fn acquire_realtime() -> io::Result<File> {
+    realtime_at(&account_home()?, true)?.ok_or_else(denied)
 }
 
 const KEY: &str = "Account.v1";

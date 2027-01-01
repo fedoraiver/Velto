@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::{
     env,
     fs::{self, DirBuilder, File, Metadata},
-    io::{self, Read, Write},
+    io::{self, Write},
     os::{
         fd::AsRawFd,
         unix::{
@@ -24,7 +24,7 @@ pub const HANDSHAKE: Duration = Duration::from_secs(4);
 const QUEUE: Duration = Duration::from_secs(25);
 pub const REPLY: Duration = Duration::from_secs(60);
 pub const REQUEST_TIMEOUT: Duration =
-    Duration::from_secs(QUEUE.as_secs() + REPLY.as_secs() + 3 * HANDSHAKE.as_secs() + 4);
+    Duration::from_secs(QUEUE.as_secs() + REPLY.as_secs() + 4 * HANDSHAKE.as_secs() + 4);
 
 fn denied() -> io::Error {
     io::ErrorKind::PermissionDenied.into()
@@ -345,11 +345,10 @@ const MAX: usize = 1024 * 1024;
 
 pub struct Channel(UnixStream);
 
-fn remaining(deadline: Instant) -> io::Result<Option<Duration>> {
+fn remaining(deadline: Instant) -> io::Result<Duration> {
     deadline
         .checked_duration_since(Instant::now())
         .filter(|d| !d.is_zero())
-        .map(Some)
         .ok_or_else(|| io::ErrorKind::TimedOut.into())
 }
 
@@ -361,7 +360,7 @@ impl Channel {
         let deadline = Instant::now() + timeout;
         for mut rest in [&(bytes.len() as u32).to_be_bytes()[..], bytes] {
             while !rest.is_empty() {
-                self.0.set_write_timeout(remaining(deadline)?)?;
+                self.0.set_write_timeout(Some(remaining(deadline)?))?;
                 let n = self.0.write(rest)?;
                 if n == 0 {
                     return Err(io::ErrorKind::WriteZero.into());
@@ -374,10 +373,42 @@ impl Channel {
 
     pub fn receive(&mut self, timeout: Duration) -> io::Result<Vec<u8>> {
         let deadline = Instant::now() + timeout;
-        let mut read = |mut rest: &mut [u8]| -> io::Result<()> {
+        let read = |mut rest: &mut [u8]| -> io::Result<()> {
             while !rest.is_empty() {
-                self.0.set_read_timeout(remaining(deadline)?)?;
-                let n = self.0.read(rest)?;
+                // Darwin may reject SO_RCVTIMEO with EINVAL after peer close,
+                // even when a complete final reply is waiting in the socket.
+                let wait = remaining(deadline)?;
+                let mut fd = libc::pollfd {
+                    fd: self.0.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                let ms = wait.as_millis().clamp(1, i32::MAX as u128) as i32;
+                // SAFETY: poll borrows one valid descriptor. recv writes at
+                // most the length of this live, exclusively borrowed slice.
+                let n = unsafe {
+                    match libc::poll(&mut fd, 1, ms) {
+                        0 => continue,
+                        -1 => -1,
+                        _ => libc::recv(
+                            fd.fd,
+                            rest.as_mut_ptr().cast(),
+                            rest.len(),
+                            libc::MSG_DONTWAIT,
+                        ),
+                    }
+                };
+                if n < 0 {
+                    let err = io::Error::last_os_error();
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) {
+                        continue;
+                    }
+                    return Err(err);
+                }
+                let n = n as usize;
                 if n == 0 {
                     return Err(io::ErrorKind::UnexpectedEof.into());
                 }
@@ -421,8 +452,11 @@ mod tests {
                 io::ErrorKind::InvalidData
             );
         }
-        sender.write_all(&[0, 0, 0, 3, 1]).unwrap();
+        sender
+            .write_all(&[0, 0, 0, 2, 6, 7, 0, 0, 0, 3, 1])
+            .unwrap();
         drop(sender);
+        assert_eq!(channel.receive(TIMEOUT).unwrap(), [6, 7]);
         assert_eq!(
             channel.receive(TIMEOUT).unwrap_err().kind(),
             io::ErrorKind::UnexpectedEof
@@ -499,4 +533,15 @@ mod tests {
         assert!(verify(pid, Program::Engine, None).is_err());
         assert!(verify(pid, Program::Desktop, None).is_err());
     }
+}
+
+/// Only fold alternate spellings of a missing registered leaf if its
+/// canonical parent does not positively report a case-sensitive volume.
+pub fn case_sensitive(parent: &Path) -> bool {
+    let Ok(path) = std::ffi::CString::new(parent.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: path is a live null-terminated string. Darwin returns 1 for
+    // case-sensitive lookup and -1 when the answer cannot be obtained.
+    unsafe { libc::pathconf(path.as_ptr(), libc::_PC_CASE_SENSITIVE) == 1 }
 }

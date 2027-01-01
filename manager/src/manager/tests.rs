@@ -16,12 +16,18 @@ struct Mock {
     busy: Cell<bool>,
     raced: Cell<bool>,
     #[cfg(target_os = "macos")]
+    sensitive: bool,
+    #[cfg(target_os = "macos")]
     activations: RefCell<Vec<(u32, u32, bool)>>,
     #[cfg(target_os = "macos")]
     unconfirmed: Cell<bool>,
 }
 
 impl Backend for Mock {
+    #[cfg(target_os = "macos")]
+    fn case_sensitive(&self, _parent: &Path) -> bool {
+        self.sensitive
+    }
     fn same_project(&self, a: &Path, b: &Path) -> bool {
         a == b || (a == score() && b == music("Hardlink.veltopack"))
     }
@@ -615,4 +621,28 @@ fn failed_desktop_handoff_keeps_the_registered_engine_and_never_creates_twice() 
         *manager.backend.activations.borrow(),
         [(1, 121, false), (1, 121, true)]
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_creation_respects_the_volume_and_existing_object_identity() {
+    let mut manager = directory();
+    manager.backend.sensitive = true;
+    manager
+        .open(score(), false, Open, None, vec![], None)
+        .unwrap();
+    for path in [score(), music("Hardlink.veltopack")] {
+        assert_eq!(
+            manager
+                .open(path, false, Create, None, vec![], None)
+                .unwrap_err()
+                .code,
+            "already_exists"
+        );
+    }
+    let created = manager
+        .open(music("SCORE.veltopack"), false, Create, None, vec![], None)
+        .unwrap();
+    assert_eq!(created["reused"], false);
+    assert_eq!(*manager.backend.launches.borrow(), [Open, Create]);
 }

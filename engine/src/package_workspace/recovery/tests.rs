@@ -375,3 +375,26 @@ fn macos_recovery_rechecks_permissions_before_inspection_and_preservation() {
     );
     assert_eq!(fs::read(path).unwrap(), original);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_legacy_permissions_leave_the_workspace_and_package_untouched() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let (_dir, path) = package_file(SAVED, "copy");
+    let original = fs::read(&path).unwrap();
+    let old = interrupt(&path, EDIT);
+    let home = path.with_added_extension("workspace");
+    let owner = home.join("owner");
+    let marker = fs::read(&owner).unwrap();
+    for (dir_mode, file_mode) in [(0o755, 0o644), (0o700, 0o644), (0o755, 0o600)] {
+        fs::set_permissions(&home, fs::Permissions::from_mode(dir_mode)).unwrap();
+        fs::set_permissions(&owner, fs::Permissions::from_mode(file_mode)).unwrap();
+        let error = Workspace::open_for_session(&path).err().unwrap();
+        assert!(error.contains("Keep the entire folder"), "{error}");
+        assert_eq!(home.metadata().unwrap().mode() & 0o777, dir_mode);
+        assert_eq!(owner.metadata().unwrap().mode() & 0o777, file_mode);
+        assert_eq!(fs::read(&owner).unwrap(), marker);
+        assert_eq!(fs::read_to_string(&old).unwrap(), EDIT);
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+}

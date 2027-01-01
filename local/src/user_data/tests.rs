@@ -87,3 +87,44 @@ fn account_storage_rejects_a_public_or_redirected_velto_directory() {
     assert!(history_directory(Some(&home)).is_err());
     assert_eq!(fs::read_dir(other.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn realtime_lease_is_nonblocking_private_and_does_not_create_on_status() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    assert!(realtime_at(&home, false).unwrap().is_none());
+    assert!(!home.join("Library").exists());
+    let lease = realtime_at(&home, true).unwrap().unwrap();
+    let root = storage(&home, false).unwrap();
+    let path = root.join("Realtime.v1.lock");
+    let id = lease.metadata().unwrap().ino();
+    assert_eq!(path.metadata().unwrap().ino(), id);
+    for acquire in [false, true] {
+        assert_eq!(
+            realtime_at(&home, acquire).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+    drop(lease);
+    assert!(realtime_at(&home, false).unwrap().is_none());
+    assert_eq!(
+        realtime_at(&home, true)
+            .unwrap()
+            .unwrap()
+            .metadata()
+            .unwrap()
+            .ino(),
+        id
+    );
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(realtime_at(&home, true).is_err());
+    fs::rename(&path, root.join("kept")).unwrap();
+    symlink("kept", &path).unwrap();
+    assert!(realtime_at(&home, false).is_err());
+    assert!(realtime_at(&home, true).is_err());
+    fs::remove_file(&path).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(realtime_at(&home, false).is_err());
+    assert!(realtime_at(&home, true).is_err());
+    assert!(!path.exists());
+}

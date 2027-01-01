@@ -69,6 +69,8 @@ fn package_path(path: &Path) -> io::Result<PathBuf> {
 fn recovery(home: &Path, reason: impl std::fmt::Display) -> String {
     let hint = if cfg!(windows) {
         " To see hidden workspaces, enable Hidden items in File Explorer."
+    } else if cfg!(target_os = "macos") {
+        " Keep the entire folder, including owner and drafts. Do not change permissions or delete it."
     } else {
         ""
     };
