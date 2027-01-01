@@ -270,6 +270,7 @@ impl Session {
             source: self.doc.source.clone(),
             id: next.revision,
             edit,
+            version_focus: None,
         }];
         versions::trim(
             &mut candidate,

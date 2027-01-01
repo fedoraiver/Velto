@@ -182,6 +182,7 @@ fn score_preview_stale_input_revision_no_clobber_and_one_undo() {
     assert_eq!(s.doc.revision, revision + 1);
     assert_eq!(s.undo.len(), 1);
     assert_eq!(s.undo[0].edit.operation, Operation::ImportMusicXml);
+    assert!(s.undo[0].version_focus.is_none());
     assert!(
         !serde_json::to_string(&s.undo[0].edit)
             .unwrap()
@@ -319,6 +320,7 @@ fn score_catalog_and_actions_use_the_same_revision_and_report_only_export_metada
     run(&mut s, import).unwrap();
     assert_eq!(s.undo.len(), 1);
     assert_eq!(s.undo[0].edit.operation, Operation::ImportMusicXml);
+    assert!(s.undo[0].version_focus.is_none());
     assert_eq!(
         run(&mut s, alias("export_score_print", args))
             .unwrap_err()
