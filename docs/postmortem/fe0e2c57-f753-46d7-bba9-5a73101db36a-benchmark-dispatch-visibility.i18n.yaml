@@ -13,3 +13,6 @@
 /tests-compile-but-the-benchmark-example-cannot-dispatch/visibility-inside-the-embedded-engine:
   en: d1c80f782d9d4f06
   zh: 8a13b539b64fe3de
+/tests-compile-but-the-benchmark-example-cannot-dispatch/apple-silicon-modules-in-the-example:
+  en: d647c9fa13c011ac
+  zh: 679af48391fa12b6

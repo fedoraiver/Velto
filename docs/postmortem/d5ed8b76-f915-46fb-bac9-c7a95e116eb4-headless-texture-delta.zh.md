@@ -21,3 +21,7 @@
 同一断言也曾中断协作面板的全部五项测试。逐帧清理纹理增量后，五项均在 159 项无头回归中通过。参见[面板测试](../../ui/src/collaboration.rs)。
 
 [Finder 重开测试](../../ui/src/start_page/finder.rs)检查恢复窗口和聚焦命令后，也在释放帧时失败。改为先清理纹理增量，再读取视口输出后，所选的 13 项启动与 Finder 测试全部在无原生窗口的条件下通过。Finder 实际投递事件和前台激活仍待验证。
+
+## 目录选择器的测试帧
+
+[目录授权字段测试](../../ui/src/workbench/project_open.rs)在绘制首个模拟帧后也丢弃了非空的纹理变更。现在会明确清空该变更。`macos_grants_preserve_spaces_and_reject_multiline_picker_results` 无需打开原生选择器即可通过。

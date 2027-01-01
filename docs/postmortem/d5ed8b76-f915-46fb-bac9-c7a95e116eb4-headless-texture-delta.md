@@ -21,3 +21,7 @@ Related cases · [The timecode border fills a tall Transport panel](fbb47d36-171
 The same assertion interrupted all five collaboration panel tests. After disposing each frame's texture delta, the five tests passed in the 159-case headless run. See [the panel tests](../../ui/src/collaboration.rs).
 
 The [Finder reopen test](../../ui/src/start_page/finder.rs) also failed when dropping the frame after checking the restore and focus commands. Clearing the texture delta before reading the viewport output fixed the failure. All 13 selected startup and Finder tests passed without a native window. Actual Finder delivery and foreground activation remain unverified.
+
+## Folder picker frames
+
+The [grant field test](../../ui/src/workbench/project_open.rs) also dropped a nonempty texture delta after drawing its first simulated frame. It now clears that delta. `macos_grants_preserve_spaces_and_reject_multiline_picker_results` passed without a native picker.
