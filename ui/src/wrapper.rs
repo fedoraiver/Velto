@@ -907,14 +907,21 @@ impl Wrapper {
         }
     }
 
-    fn flush(&mut self, ctx: &Context, revision: u64, remote: &Remote) {
+    // A discard makes even a visible editor report an invisible rectangle.
+    // Only a final layout may retire streams, send input or change placement.
+    fn dispatch_placements(
+        &mut self,
+        ctx: &Context,
+        revision: u64,
+        mut send: impl FnMut(u64, Value) -> Result<(), String>,
+    ) -> bool {
         if ctx.will_discard() {
-            return;
+            return false;
         }
         let mut areas = self.geometry.finish(ctx);
         if self.views.is_empty() {
             self.handoff = None;
-            return;
+            return false;
         }
         #[cfg(any(
             all(windows, target_arch = "x86_64"),
@@ -924,7 +931,7 @@ impl Wrapper {
         for (id, view) in &mut self.views {
             view.dispatch(id, revision, areas.remove(id), |cmd| {
                 self.serial += 1;
-                remote.wrapper(self.serial, cmd)?;
+                send(self.serial, cmd)?;
                 Ok(self.serial)
             });
             if let Some(retry) = view.retry {
@@ -934,6 +941,13 @@ impl Wrapper {
                         .max(Duration::from_millis(8)),
                 );
             }
+        }
+        true
+    }
+
+    fn flush(&mut self, ctx: &Context, revision: u64, remote: &Remote) {
+        if !self.dispatch_placements(ctx, revision, |ticket, cmd| remote.wrapper(ticket, cmd)) {
+            return;
         }
         let now = Instant::now();
         if self.views.values().any(|v| v.ara.is_none())

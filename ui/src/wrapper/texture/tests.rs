@@ -1,5 +1,5 @@
 use super::*;
-use crate::wrapper::{Mode, View, Wrapper, frame::NativeFit, geometry::Geometry, native};
+use crate::wrapper::{Mode, Wrapper, frame::NativeFit, native};
 use egui::{RawInput, TextureId, ViewportId, pos2, vec2};
 use velto_protocol::editor_surface::{EditorMetrics, Occlusion, Occlusions, ScaleStatus};
 
@@ -497,12 +497,8 @@ fn texture_real_widget_keeps_focus_for_text_then_releases_it_to_another_control(
 
 #[test]
 fn texture_private_placement_binds_the_same_widget_that_displays_the_response_to_a_click() {
-    let mut view = View {
-        open: true,
-        generation: 17,
-        mode: Mode::Native,
-        ..Default::default()
-    };
+    let mut wrapper = Wrapper::default();
+    wrapper.open("fx", 17, true);
     let ctx = Context::default();
     let metrics = EditorMetrics {
         width: 200,
@@ -518,6 +514,7 @@ fn texture_private_placement_binds_the_same_widget_that_displays_the_response_to
     let mut updates = vec![];
     let mut click = Pos2::ZERO;
     for tick in 0..6 {
+        let mut commits = 0;
         let events = match tick {
             2 => vec![Event::PointerMoved(click)],
             3 => vec![button(click, true)],
@@ -532,15 +529,16 @@ fn texture_private_placement_binds_the_same_widget_that_displays_the_response_to
                 ..Default::default()
             },
             |ui| {
-                let mut geometry = Geometry::default();
+                wrapper.geometry.begin();
+                let view = wrapper.views.get_mut("fx").unwrap();
                 let fit = NativeFit::measure(ui, metrics, 1.);
-                native::show(ui, &mut geometry, "fx", 1., fit, |ui, rect, r| {
+                native::show(ui, &mut wrapper.geometry, "fx", 1., fit, |ui, rect, r| {
                     click = rect.center();
                     view.texture.paint(ui, rect, r, [200, 100]);
                 });
-                let mut surfaces = geometry.finish(&ctx);
-                assert!(view.texture.finish(&ctx, surfaces.get_mut("fx"), true));
-                view.dispatch("fx", 8, surfaces.remove("fx"), |cmd| {
+                // Use the desktop's final-pass guard and replace only the transport.
+                let committed = wrapper.dispatch_placements(&ctx, 8, |_, cmd| {
+                    assert!(!ctx.will_discard());
                     assert_eq!(cmd["generation"], 17);
                     assert_eq!(cmd["op"], "place_plugin_editor");
                     let surface: EditorSurface =
@@ -554,10 +552,29 @@ fn texture_private_placement_binds_the_same_widget_that_displays_the_response_to
                             placement = Some(key);
                         }
                     }
-                    Ok(23)
+                    Ok(())
                 });
+                assert_eq!(committed, !ctx.will_discard());
+                if committed {
+                    commits += 1;
+                } else {
+                    assert!(!ui.is_visible());
+                    if let Some(w) = &worker {
+                        assert!(!w.closed());
+                        w.drain(|_| panic!("Discarded layout sent or cancelled input"));
+                    }
+                }
+                let view = &wrapper.views["fx"];
+                assert_eq!(view.mode, Mode::Native);
+                let live = view.texture.live.as_ref();
+                if committed {
+                    assert!(live.is_some());
+                }
+                assert_eq!(live.map(|stream| stream.key), placement);
             },
         );
+        assert_eq!(commits, 1);
+        let view = &wrapper.views["fx"];
         if let Some(key) = placement
             && worker.is_none()
         {
@@ -587,6 +604,7 @@ fn texture_private_placement_binds_the_same_widget_that_displays_the_response_to
                 "first upload cannot certify input"
             );
         } else if tick == 3 {
+            assert!(out.platform_output.num_completed_passes > 1);
             assert!(
                 !view.texture.timeline.painted,
                 "the click reached the final pass"
@@ -609,7 +627,7 @@ fn texture_private_placement_binds_the_same_widget_that_displays_the_response_to
             (4, Color32::from_rgb(7, 6, 5))
         ]
     );
-    drop(view);
+    drop(wrapper);
     assert!(worker.unwrap().closed());
 }
 
