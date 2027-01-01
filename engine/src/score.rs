@@ -1,8 +1,14 @@
 //! Local, revision-bound score exchange. Only import changes the working copy.
-use super::{Change, Outcome, Project, Session, Value, invalid, io_error, json, templates};
+use super::{
+    Change, Document, Outcome, Project, Session, Value, changes::Changes, history, invalid,
+    io_error, json, templates, versions,
+};
 use crate::{
     format, identity,
-    model::score::{ImportPreview, Part, midi_tracks},
+    model::{
+        history::{Edit, Operation},
+        score::{ImportPreview, Part, midi_tracks},
+    },
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -186,7 +192,16 @@ impl Session {
         if self.doc.source.contains("\r\n") {
             source = source.replace('\n', "\r\n");
         }
-        let parsed = format::parse(&source).map_err(invalid)?;
+        let (parsed, _) = format::parse_document(&source, &self.temporary_id).map_err(invalid)?;
+        let next = Document {
+            file: self.doc.file.clone(),
+            revision: revision + 1,
+            project: Some(parsed),
+            source,
+            error: None,
+        };
+        self.check_score_undo(&next)?;
+        let parsed = next.project.unwrap();
         let mut notes = 0;
         let (mut lowest, mut highest) = (127, 0);
         for n in parsed
@@ -215,8 +230,57 @@ impl Session {
                 lowest,
                 highest,
             },
-            source,
+            next.source,
         ))
+    }
+
+    fn check_score_undo(&self, next: &Document) -> Outcome<()> {
+        let policy = &self.drafts.policy;
+        if next.source == self.doc.source {
+            return Err(invalid(
+                "The score already matches the current arrangement.",
+            ));
+        }
+        let unavailable =
+            || invalid("Increase the runtime undo limits before replacing the arrangement.");
+        if policy.runtime_steps == Some(0) {
+            return Err(unavailable());
+        }
+        let Some(bytes) = policy.runtime_bytes else {
+            return Ok(());
+        };
+        // Reproduce the committed step, including the targets inferred from
+        // the diff. Only the newest undo entry matters after redo is cleared.
+        let edit = Changes::default().record(
+            &self.actor_id,
+            &self.doc,
+            next,
+            self.managed.is_some(),
+            Edit {
+                operation: Operation::ImportMusicXml,
+                ..Default::default()
+            },
+        );
+        let mut candidate = vec![history::Step {
+            actor_id: self.actor_id.clone(),
+            name: self
+                .transaction_name
+                .clone()
+                .unwrap_or_else(|| history::operation_name(&edit)),
+            source: self.doc.source.clone(),
+            id: next.revision,
+            edit,
+        }];
+        versions::trim(
+            &mut candidate,
+            &mut Vec::new(),
+            policy.runtime_steps,
+            Some(bytes),
+        );
+        if candidate.is_empty() {
+            return Err(unavailable());
+        }
+        Ok(())
     }
 
     pub(super) fn preview_music_xml(&self, revision: u64, path: &str) -> Outcome<Value> {

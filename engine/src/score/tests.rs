@@ -181,6 +181,12 @@ fn score_preview_stale_input_revision_no_clobber_and_one_undo() {
     .unwrap();
     assert_eq!(s.doc.revision, revision + 1);
     assert_eq!(s.undo.len(), 1);
+    assert_eq!(s.undo[0].edit.operation, Operation::ImportMusicXml);
+    assert!(
+        !serde_json::to_string(&s.undo[0].edit)
+            .unwrap()
+            .contains("part.musicxml")
+    );
     assert_eq!(s.project().unwrap().id, "unchanged");
     assert_eq!(s.project().unwrap().meter, (6, 8));
     assert!(!s.doc.source.replace("\r\n", "").contains('\n'));
@@ -190,4 +196,51 @@ fn score_preview_stale_input_revision_no_clobber_and_one_undo() {
     })
     .unwrap();
     assert_eq!(fs::read_to_string(file).unwrap(), source);
+}
+
+#[test]
+fn score_preview_and_commit_reject_unretainable_undo_without_touching_the_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("fixture.velto");
+    fs::write(&file, PROJECT).unwrap();
+    fs::write(dir.path().join("part.xml"), XML).unwrap();
+    let mut s = Session::open(file.clone(), dir.path().join("private.json"));
+    let revision = s.doc.revision;
+    let preview = || Command::PreviewMusicXml {
+        revision,
+        path: "part.xml".into(),
+    };
+    let checked = s.execute(preview()).unwrap();
+    let import = || Command::ImportMusicXml {
+        revision,
+        path: "part.xml".into(),
+        fingerprint: checked["fingerprint"].as_str().unwrap().into(),
+    };
+    let before = json!([s.doc, s.state, s.undo, s.redo]);
+    for (steps, bytes) in [
+        (Some(0), None),
+        (None, Some(0)),
+        (Some(1), Some(PROJECT.len() as u64)),
+    ] {
+        s.drafts.policy.runtime_steps = steps;
+        s.drafts.policy.runtime_bytes = bytes;
+        for command in [preview(), import()] {
+            let (code, reason) = s.execute(command).unwrap_err();
+            assert_eq!(code, "invalid");
+            assert!(reason.contains("undo limits"));
+            assert_eq!(json!([s.doc, s.state, s.undo, s.redo]), before);
+            assert_eq!(fs::read_to_string(&file).unwrap(), PROJECT);
+        }
+    }
+    s.drafts.policy.runtime_bytes = Some(8192);
+    s.execute(preview()).unwrap();
+    s.execute(import()).unwrap();
+    assert_eq!(s.undo.len(), 1);
+    assert_eq!(s.undo[0].source, PROJECT);
+    s.execute(Command::Undo {
+        revision: revision + 1,
+        transaction_id: None,
+    })
+    .unwrap();
+    assert_eq!(fs::read_to_string(file).unwrap(), PROJECT);
 }
