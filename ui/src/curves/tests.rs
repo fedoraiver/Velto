@@ -461,7 +461,7 @@ fn mpe_menu_creates_one_private_lane_and_reopens_it_without_an_edit() {
         let click = |editor: &mut Editor, doc: &Document, label: &str| {
             let mut frame = |events: Vec<Event>| {
                 let mut command = None;
-                let out = ctx.run_ui(
+                let mut out = ctx.run_ui(
                     RawInput {
                         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1250., 760.))),
                         focused: true,
@@ -474,6 +474,7 @@ fn mpe_menu_creates_one_private_lane_and_reopens_it_without_an_edit() {
                         });
                     },
                 );
+                out.textures_delta.clear();
                 let pos = out.shapes.iter().find_map(|shape| match &shape.shape {
                     Shape::Text(t) if t.galley.text() == label => {
                         Some(t.pos + t.galley.rect.center().to_vec2())
