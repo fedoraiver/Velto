@@ -127,6 +127,7 @@ impl Session {
                 priority: None,
                 request_plugin_hosts: false,
                 tail_frames: 0,
+                loudness: None,
             },
             Some(selection),
         )
