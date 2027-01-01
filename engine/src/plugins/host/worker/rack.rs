@@ -137,7 +137,7 @@ impl Rack {
         rate: u32,
         offline: bool,
         binaries: Binaries,
-        #[cfg(windows)] document: Option<super::super::ara::Opened>,
+        document: Option<super::super::ara::Opened>,
     ) -> Result<Self, String> {
         let Binaries { paths, locks } = binaries;
         let bridge = devices
@@ -156,17 +156,20 @@ impl Rack {
             bridge,
             _locks: locks,
         };
-        #[cfg(windows)]
         if let Some(opened) = document {
             let ([device], [file], [state]) = (devices, paths.as_slice(), states.as_slice()) else {
                 return Err("An ARA worker must own exactly one VST3 companion.".into());
             };
+            #[cfg(target_os = "macos")]
+            let file = rack.verified_bundle(0, device, file)?;
             let instance = rack
                 .bridge
                 .as_ref()
                 .ok_or("ARA requires VST3.")?
                 .create_ara(file, device, rate, offline, state.as_ref(), opened)
                 .map_err(|e| format!("{}: {e}", device.instance))?;
+            #[cfg(target_os = "macos")]
+            rack._locks[0].check(Path::new(&device.path))?;
             rack.instances.push(Instance::Vst3(instance));
             return Ok(rack);
         }
@@ -401,22 +404,9 @@ impl Rack {
     }
 
     pub(in super::super) fn has_document(&self) -> bool {
-        #[cfg(windows)]
-        {
-            matches!(self.instances.as_slice(), [Instance::Vst3(v)] if v.has_document())
-        }
-        #[cfg(target_os = "macos")]
-        {
-            false
-        }
+        matches!(self.instances.as_slice(), [Instance::Vst3(v)] if v.has_document())
     }
 
-    #[cfg(target_os = "macos")]
-    pub(in super::super) fn archive(&self) -> Result<Vec<u8>, String> {
-        Err("ARA hosting is unavailable on this platform.".into())
-    }
-
-    #[cfg(windows)]
     pub(in super::super) fn archive(&self) -> Result<Vec<u8>, String> {
         let [Instance::Vst3(instance)] = self.instances.as_slice() else {
             return Err("Expected a single ARA companion.".into());

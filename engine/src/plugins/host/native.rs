@@ -12,10 +12,7 @@ use std::{
     path::Path,
     ptr::null_mut,
 };
-#[cfg(windows)]
-use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
 
-#[cfg(windows)]
 mod ara;
 
 #[repr(C)]
@@ -115,7 +112,7 @@ pub(super) struct Bridge(
     Option<ReadRange>,
     EditorWindow,
     EditorScale,
-    #[cfg(windows)] Option<ara::Exports>,
+    Option<ara::Exports>,
 );
 
 impl Bridge {
@@ -163,17 +160,8 @@ impl Bridge {
             #[cfg(windows)]
             let range = symbol(dll, c"velto_vst3_read_range_v1")
                 .map(|f| std::mem::transmute::<_, ReadRange>(f));
-            #[cfg(windows)]
             let ara = ara::Exports::resolve(dll);
-            Ok(Self(
-                &*ptr,
-                mapping,
-                range,
-                window,
-                scale,
-                #[cfg(windows)]
-                ara,
-            ))
+            Ok(Self(&*ptr, mapping, range, window, scale, ara))
         }
     }
     #[cfg(windows)]
@@ -211,14 +199,7 @@ impl Bridge {
                 &mut ptr,
             )
         };
-        self.finish_create(
-            device,
-            offline,
-            code,
-            ptr,
-            #[cfg(windows)]
-            None,
-        )
+        self.finish_create(device, offline, code, ptr, None)
     }
 
     fn finish_create(
@@ -227,10 +208,9 @@ impl Bridge {
         offline: bool,
         code: i32,
         ptr: Handle,
-        #[cfg(windows)] document: Option<ara::Document>,
+        document: Option<ara::Document>,
     ) -> Result<Instance, String> {
         if code != 0 || ptr.is_null() {
-            #[cfg(windows)]
             if document.is_some() {
                 return Err(ara::error("create", code));
             }
@@ -270,7 +250,6 @@ impl Bridge {
         }
         let mut instance = Instance {
             ptr,
-            #[cfg(windows)]
             document,
             offline,
             api: self.0,
@@ -342,7 +321,6 @@ impl Source for Native {
 
 pub(super) struct Instance {
     ptr: Handle,
-    #[cfg(windows)]
     document: Option<ara::Document>,
     offline: bool,
     api: &'static Api,
@@ -540,7 +518,6 @@ impl Instance {
 
 impl Drop for Instance {
     fn drop(&mut self) {
-        #[cfg(windows)]
         if let Some(document) = &self.document {
             document.cancel();
         }

@@ -297,6 +297,9 @@ impl Session {
         if self.ara.draining.as_ref().is_some_and(Stage::running) {
             return Err(busy());
         }
+        self.ara
+            .availability()
+            .map_err(|error| ("unsupported", error.into()))?;
         self.ara.draining = None;
         let owner = Owner::capture(self, uid, action == "open_embedded")?;
         let project = self.project()?;
@@ -320,8 +323,8 @@ impl Session {
         } else {
             let (module, class) =
                 selection.ok_or_else(|| invalid("Select an ARA companion first."))?;
-            let (_, _, _, fingerprint) = candidates(self.discovery.catalog())
-                .find(|(m, c, _, _)| *m == module && *c == class)
+            let (_, _, fingerprint) = native::candidates(self.discovery.catalog(), Some(module))
+                .find(|(_, c, _)| c.cid == class)
                 .ok_or_else(|| invalid("Discover the selected VST3 candidate first."))?;
             edit::ara::new_binding(module, class, fingerprint, source.info()).map_err(invalid)?
         };
@@ -408,6 +411,7 @@ impl Session {
             pending.ask_editor(self)?;
         } else {
             let device = pending.target.device.clone();
+            let binding = pending.target.binding.clone();
             let lang = self.settings.language();
             #[cfg(test)]
             let prompt = self.ara.prompt;
@@ -418,7 +422,7 @@ impl Session {
                     if let Some(prompt) = prompt {
                         return prompt(false);
                     }
-                    device.confirm(lang)
+                    device.confirm(lang, &binding, None).unwrap_or(false)
                 })
                 .map_err(super::super::io_error)?;
             pending.stage = Stage::Permission(LocalDecision::Prompt(handle));

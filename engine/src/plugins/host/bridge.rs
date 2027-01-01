@@ -76,37 +76,40 @@ pub(super) fn path() -> Result<PathBuf, Problem> {
 
 pub(super) fn check(path: &Path) -> Result<(), Problem> {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    let input = crate::plugins::macos::regular(path);
+    {
+        macos_image(path).map(drop)
+    }
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-    let input = File::open(path);
-    let mut file = input.map_err(|e| match e.kind() {
+    {
+        inspect(&mut open_bridge(File::open(path))?)
+    }
+}
+
+fn open_bridge(input: std::io::Result<std::fs::File>) -> Result<std::fs::File, Problem> {
+    input.map_err(|e| match e.kind() {
         ErrorKind::NotFound => Missing,
         _ => Unreadable,
-    })?;
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-    {
-        inspect(&mut file)
+    })
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(super) fn macos_image(path: &Path) -> Result<crate::plugins::macos::image::Image, Problem> {
+    let mut file = open_bridge(crate::plugins::macos::regular(path))?;
+    let image =
+        crate::plugins::macos::image::Image::read(&mut file).map_err(|err| match err.kind() {
+            ErrorKind::Unsupported => Architecture,
+            ErrorKind::UnexpectedEof | ErrorKind::InvalidData => Invalid,
+            _ => Unreadable,
+        })?;
+    if !image.is_library() {
+        return Err(Invalid);
     }
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    {
-        let image =
-            crate::plugins::macos::image::Image::read(&mut file).map_err(|err| {
-                match err.kind() {
-                    ErrorKind::Unsupported => Architecture,
-                    ErrorKind::UnexpectedEof | ErrorKind::InvalidData => Invalid,
-                    _ => Unreadable,
-                }
-            })?;
-        if !image.is_library() {
-            return Err(Invalid);
+    for name in [API, MARKER, EDITOR_WINDOW, EDITOR_SCALE] {
+        if !image.function(&name[..name.len() - 1]) {
+            return Err(if name == API { Invalid } else { Incompatible });
         }
-        for name in [API, MARKER, EDITOR_WINDOW, EDITOR_SCALE] {
-            if !image.function(&name[..name.len() - 1]) {
-                return Err(if name == API { Invalid } else { Incompatible });
-            }
-        }
-        Ok(())
     }
+    Ok(image)
 }
 
 #[cfg(any(test, not(all(target_os = "macos", target_arch = "aarch64"))))]

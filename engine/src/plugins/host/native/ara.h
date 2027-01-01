@@ -44,7 +44,7 @@ using AraSink = int32_t (*)(void*, State);
 // Only the bridge exports these functions. The metadata test shares the
 // document implementation without linking the bridge entry points.
 #ifdef VELTO_ENABLE_ARA
-#define VELTO_ARA_EXPORT __declspec(dllexport)
+#define VELTO_ARA_EXPORT VELTO_EXPORT
 #else
 #define VELTO_ARA_EXPORT
 #endif

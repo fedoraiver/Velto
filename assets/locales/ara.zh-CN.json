@@ -1,4 +1,12 @@
 {
+  "ARA requires native editor support and local approval on this Mac.": "这台 Mac 需要支持原生编辑器和本机授权才能使用 ARA。",
+  "ARA requires the matching macOS arm64 VST3 bridge with ARA 2 support.": "ARA 需要匹配的 macOS arm64 版 VST3 桥接库，且该库须支持 ARA 2。",
+  "ARA hosting is unavailable on this platform.": "此平台无法运行 ARA 插件。",
+  "Discover the pinned ARA companion first.": "请先在插件目录中找到此片段绑定的 ARA 插件。",
+  "Run this ARA plug-in once for this clip? It receives a read-only copy of the entire source and runs with your macOS account privileges. Only approve trusted code. This is not a sandbox. Editor access requires separate approval.": "允许为此片段运行一次该 ARA 插件吗？插件将获得完整源素材的只读副本，并以你的 macOS 账户权限运行。插件不在沙盒中运行，请仅允许受信任的代码。打开编辑器需要另行授权。",
+  "Run this ARA plug-in once for this export attempt? It receives a read-only copy of the entire source and runs with your macOS account privileges. Only approve trusted code. This is not a sandbox.": "允许为本次导出尝试运行一次该 ARA 插件吗？插件将获得完整源素材的只读副本，并以你的 macOS 账户权限运行。插件不在沙盒中运行，请仅允许受信任的代码。",
+  "source channels": "个源声道",
+  "source frames": "帧源素材",
   "ARA editor…": "ARA 编辑器…",
   "Use a valid project and a forward clip without stretch, pitch edits or warp.": "请使用有效工程中的正向片段，并移除拉伸、音高编辑和时间扭曲。",
   "The ARA editor changed. Check the clip and try again.": "ARA 编辑器已变更，请检查片段后重试。",
