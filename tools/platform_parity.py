@@ -25,6 +25,7 @@ TARGETS = {
     "cli": "cli/src/main.rs",
     "engine": "engine/src/main.rs",
     "manager": "manager/src/main.rs",
+    "local": "local/src/lib.rs",
     "protocol": "protocol/src/lib.rs",
     "sdk/rust": "sdk/rust/src/lib.rs",
     "ui": "ui/src/main.rs",
@@ -164,6 +165,12 @@ def revision():
     return {"commit": ids[0], "tree": ids[1]}
 
 
+def batch_id(value):
+    require(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", value),
+            "Supply the same nonempty --batch from the coordinator for this comparison")
+    return value
+
+
 def check_host(lane, system, machine, rustc):
     os_name, arch, host = HOSTS[lane]
     require(system == os_name and machine.lower() == arch
@@ -232,7 +239,8 @@ def scope(rows, lane):
     }
 
 
-def run(lane, baseline, rows):
+def run(lane, baseline, rows, batch):
+    batch_id(batch)
     output = ROOT / "target" / "platform-parity" / f"{lane}.json"
     output.unlink(missing_ok=True)
     host = check_host(lane, platform.system(), platform.machine(), command("rustc", "-vV"))
@@ -240,7 +248,7 @@ def run(lane, baseline, rows):
     binaries = build(host, tests)
     results = {key: execute(binaries[key], key, names) for key, names in tests.items()}
     require(baseline == revision(), "Checkout changed during the run")
-    report = {**baseline, "lane": lane, "host": host, "build": "ok",
+    report = {**baseline, "batch": batch, "lane": lane, "host": host, "build": "ok",
               "scope": scope(rows, lane), "results": results}
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -253,7 +261,8 @@ def unique_object(pairs):
     return fields
 
 
-def compare(reports, baseline, rows):
+def compare(reports, baseline, rows, batch):
+    batch_id(batch)
     seen = set()
     for report in reports:
         require(isinstance(report, dict), "Invalid platform report")
@@ -261,7 +270,7 @@ def compare(reports, baseline, rows):
         require(isinstance(lane, str) and lane in HOSTS and lane not in seen,
                 f"Unknown or repeated lane {lane}")
         seen.add(lane)
-        for key, value in {**baseline, "host": HOSTS[lane][2], "build": "ok"}.items():
+        for key, value in {**baseline, "batch": batch, "host": HOSTS[lane][2], "build": "ok"}.items():
             require(report.get(key) == value, f"{lane}: expected {key} {value}, got {report.get(key)}")
         require(report.get("scope") == scope(rows, lane), f"{lane}: missing or changed scope")
         results = report.get("results")
@@ -278,7 +287,10 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--run", choices=HOSTS, help="Build and run the native regression selection")
     modes.add_argument("--compare", nargs=2, type=Path, metavar=("WINDOWS", "MACOS"))
+    parser.add_argument("--batch", help="Unique comparison ID shared by both hosts")
     args = parser.parse_args()
+    if args.run or args.compare:
+        batch_id(args.batch)
     rows = audit()
     for key, task, state in rows:
         label = "pending, related check only" if state == "pending" else state
@@ -292,13 +304,13 @@ def main():
         print("Static inventory only. No native results.")
         return
     baseline = revision()
-    print(f"Commit {baseline['commit']} tree {baseline['tree']}", flush=True)
+    print(f"Batch {args.batch} commit {baseline['commit']} tree {baseline['tree']}", flush=True)
     if args.run:
-        run(args.run, baseline, rows)
+        run(args.run, baseline, rows, args.batch)
     else:
         reports = [json.loads(path.read_text("utf-8"), object_pairs_hook=unique_object)
                    for path in args.compare]
-        compare(reports, baseline, rows)
+        compare(reports, baseline, rows, args.batch)
         print(f"Both builds and {len(cases.COMMON)} shared regressions matched, plus native checks.")
 
 

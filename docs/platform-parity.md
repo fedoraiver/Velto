@@ -191,22 +191,31 @@ The [Windows x64 build record](postmortem/2adf464d-293c-4943-a777-5d097607b91b-l
 ```sh
 python tools/platform_parity.py
 python tools/test_platform_parity.py
+python tools/test_editor_parity.py
 ```
 
 2. Run the first command on Windows x64 with MSVC and the second on Apple Silicon. The [runner](../tools/platform_parity.py) checks the OS, architecture and Rust host. It builds the locked workspace for that host and compiles the tests with `--no-run`. It uses only test executables reported by this Cargo invocation, lists exact unit tests and checks each result and the summary. A missing binary, zero matches, an ignored, repeated or failed test, or a changed checkout fails the run.
 
 ```sh
-python tools/platform_parity.py --run windows-x64
-python tools/platform_parity.py --run macos-arm64
+python tools/platform_parity.py --batch integration-42 --run windows-x64
+python tools/platform_parity.py --batch integration-42 --run macos-arm64
 ```
 
 3. Put both reports from this run under `target/platform-parity` in a clean checkout of the tested commit. Relative report paths start at the caller’s directory. The [CI workflow](../.github/workflows/platform-parity.yml) checks out one event SHA and transfers the two reports automatically.
 
 ```sh
-python tools/platform_parity.py --compare target/platform-parity/windows-x64.json target/platform-parity/macos-arm64.json
+python tools/platform_parity.py --batch integration-42 --compare target/platform-parity/windows-x64.json target/platform-parity/macos-arm64.json
 ```
 
-A valid pair must contain both native builds, both full commit and tree IDs matching the checkout, every common result, and each required platform-specific result. Windows adds a simulated Manager reuse check. macOS adds the private history directory check. Either result alone is insufficient. A successful comparison only covers the selected tests. Consult each report's `scope` for platform differences and unverified workflows. Native user interaction, real devices, plug-ins, DSP, playback, actual renders, installation and deployment require separate verification.
+Choose a new batch ID for every comparison and supply it on both hosts and at comparison time. The example uses `integration-42`. CI uses the run ID and attempt. Mixing attempts fails even on the same commit. Both reports must contain native builds, full commit and tree IDs matching the checkout, every common result and all required platform results. Windows also checks drive paths, folder permissions, Save As handoff and Manager reuse. macOS adds managed recovery, input order, Finder handoff, native formats and device identities, among other checks. Listing a test proves only that it exists. A single host cannot establish parity.
+
+Consult each report’s `scope` for unverified workflows. Native interaction, real devices, plug-ins, DSP, playback, actual renders, installation and deployment require separate verification.
+
+## Exchange editor fixtures in both directions
+
+The [editor checks](../tools/editor_parity_tests.py) start a separate temporary engine. Use them only in a test environment cleared for that workflow. On both hosts run `--emit` with the same `--batch` and distinct new paths. Copy each CRLF package and its adjacent `.veltopack.json` to the other machine, keeping the names. There, run `--peer` with the received package path and the same batch. Keep fixtures outside the checkout or in an ignored output directory.
+
+The metadata records the platform, commit, tree, build identity, engine and CLI digests and package digest. The check rejects same-host fixtures, mismatched batches or revisions, incomplete build evidence and changed bytes. Without `--peer` the result covers local checks only. Each receipt verifies one direction. Keep both receiving logs.
 
 ## Keep Windows changes visible
 

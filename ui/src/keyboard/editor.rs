@@ -1447,6 +1447,7 @@ mod tests {
                 key(Key::C, false),
             ],
             vec![Event::Cut, key(Key::X, false)],
+            vec![Event::Paste("ignored".into()), key(Key::V, false)],
             vec![key(Key::V, false), key(Key::V, false)],
         ] {
             ctx.run_ui(
@@ -1460,7 +1461,7 @@ mod tests {
         }
         assert_eq!(edit.b.key, "f12");
         crate::preferences::click_input(&ctx, "Use keys", |ui| edit.record(ui, false));
-        assert_eq!(edit.b.key, "ctrl+c ctrl+x ctrl+v ctrl+v");
+        assert_eq!(edit.b.key, "ctrl+c ctrl+x ctrl+v ctrl+v ctrl+v");
         assert!(edit.recording.is_none());
     }
 

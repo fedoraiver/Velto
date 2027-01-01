@@ -91,9 +91,29 @@ COMMON = {
 # Required on the named host only. These cannot substitute for any common check.
 NATIVE = {
     "windows-x64": {
+        "browse": "ui::media::tests::picked_verbatim_disk_files_keep_identity_and_reject_non_disk_prefixes",
+        "access": "ui::workbench::project_open::tests::ui_path_project_and_unchanged_grants_keep_their_request_spelling",
+        "handoff": "ui::workbench::project_open::handoff::tests::ui_path_save_as_accepts_the_canonical_drive_path_and_displays_the_friendly_name",
         "sessions": "manager::manager::tests::serial_open_reuses_one_engine_and_never_publishes_secrets",
     },
     "macos-arm64": {
+        "sessions": "manager::manager::tests::macos_creation_respects_the_volume_and_existing_object_identity",
+        "lifecycle": "local::manager::tests::frame_bounds_cover_short_reads_truncation_and_eof",
+        "access": "ui::workbench::project_open::tests::macos_grants_preserve_spaces_and_reject_multiline_picker_results",
+        "handoff": "ui::workbench::project_open::window::tests::macos_handoff_needs_a_new_focused_frame_for_the_same_ready_project",
+        "drafts": "engine::session::managed::last_client_tests::macos_interrupted_independent_workspace_reopens_only_for_the_enrolled_actor",
+        "recovery": "engine::package_workspace::recovery::tests::macos_legacy_permissions_leave_the_workspace_and_package_untouched",
+        "zoom": "ui::zoom::tests::macos_editor_mixed_motion_matches_three_frames_at_the_same_anchor",
+        "curves": "ui::curves::tests::navigation::macos_editor_curves_pinch_keeps_project_beats_and_one_edit_on_release",
+        "clipboard": "ui::keyboard::editor::tests::macos_command_recording_uses_native_clipboard_strokes_without_pasting_text",
+        "browse": "ui::media::tests::macos_editor_media_picker_keeps_external_files_distinct_from_package_members",
+        "native": "engine::scripts::rust::native::tests::native_macho_requires_a_bounded_mac_arm64_dylib",
+        "devices": "engine::audio::devices::coreaudio::tests::coreaudio_rate_switch_rechecks_identity_and_layout_before_start",
+        "input": "engine::audio::capture::microphone::tests::coreaudio_only_an_explicit_retry_can_open_after_the_prompt",
+        "ports": "engine::session::midi_ports::backend::coremidi::tests::coremidi_unreadable_name_still_makes_the_uid_ambiguous",
+        "realtime": "local::user_data::tests::realtime_lease_is_nonblocking_private_and_does_not_create_on_status",
+        "host": "engine::plugins::host::tests::macos_bridge_preflight_requires_arm64_dylib_and_each_abi_export",
+        "association": "ui::start_page::finder::tests::finder_serializes_cold_and_running_opens_without_inheriting_grants",
         "history": "engine::session::versions::macos::tests::direct_history_rejects_redirects_and_writable_parents",
     },
 }

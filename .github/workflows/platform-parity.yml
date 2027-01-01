@@ -2,6 +2,9 @@ name: Platform parity
 
 on: [push, pull_request]
 
+env:
+  PARITY_BATCH: ${{ github.run_id }}-${{ github.run_attempt }}
+
 permissions:
   contents: read
 
@@ -26,7 +29,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: python tools/test_platform_parity.py
-      - run: python tools/platform_parity.py --run ${{ matrix.lane }}
+      - run: python tools/test_editor_parity.py
+      - run: python tools/platform_parity.py --batch "${{ env.PARITY_BATCH }}" --run ${{ matrix.lane }}
       - uses: actions/upload-artifact@v4
         with:
           name: parity-${{ matrix.lane }}
@@ -57,6 +61,6 @@ jobs:
           name: parity-macos-arm64
           path: target/platform-parity
       - run: >-
-          python tools/platform_parity.py --compare
+          python tools/platform_parity.py --batch "${{ env.PARITY_BATCH }}" --compare
           target/platform-parity/windows-x64.json
           target/platform-parity/macos-arm64.json

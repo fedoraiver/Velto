@@ -10,6 +10,7 @@ from unittest.mock import patch
 import platform_parity as parity
 
 
+BATCH = "integration-2.3"
 BASE = {"commit": "a" * 40, "tree": "b" * 40}
 ROWS = [("direct", "MAC01", "shared"), ("mix", "MAC05/RT20", "pending")]
 
@@ -25,7 +26,7 @@ def log(names):
 
 def reports():
     return [
-        {**BASE, "lane": lane, "host": host, "build": "ok",
+        {**BASE, "batch": BATCH, "lane": lane, "host": host, "build": "ok",
          "scope": parity.scope(ROWS, lane),
          "results": {target: log(names) for target, names in parity.plan(lane).items()}}
         for lane, (_, _, host) in parity.HOSTS.items()
@@ -153,10 +154,10 @@ class NativeTests(unittest.TestCase):
 class ComparisonTests(unittest.TestCase):
     def test_both_reports_must_match_each_other_and_this_checkout(self):
         pair = reports()
-        parity.compare(pair[::-1], BASE, ROWS)
+        parity.compare(pair[::-1], BASE, ROWS, BATCH)
         for group in ([], pair[:1], [pair[1], pair[1]], pair + pair):
             with self.assertRaises(ValueError):
-                parity.compare(group, BASE, ROWS)
+                parity.compare(group, BASE, ROWS, BATCH)
         for field, value in [("commit", "c" * 40), ("tree", "c" * 40), ("commit", "a" * 8),
                              ("host", "x86_64-apple-darwin"), ("build", "failed"),
                              ("scope", {}), ("results", {}), ("results", None)]:
@@ -165,26 +166,44 @@ class ComparisonTests(unittest.TestCase):
                 for report in wrong[:count]:
                     report[field] = value
                 with self.subTest(field=field, count=count), self.assertRaises(ValueError):
-                    parity.compare(wrong, BASE, ROWS)
+                    parity.compare(wrong, BASE, ROWS, BATCH)
+
+    def test_batch_is_mandatory_and_cannot_be_mixed_or_replayed(self):
+        for invalid in [None, "", " ", "two words", "a" * 129]:
+            with self.assertRaises(ValueError):
+                parity.compare(reports(), BASE, ROWS, invalid)
+            with self.assertRaises(ValueError):
+                parity.run("macos-arm64", BASE, ROWS, invalid)
+        for field in ("batch", "commit", "tree", "lane", "host"):
+            pair = reports()
+            del pair[0][field]
+            with self.assertRaises(ValueError):
+                parity.compare(pair, BASE, ROWS, BATCH)
+        pair = reports()
+        with self.assertRaises(ValueError):
+            parity.compare(pair, BASE, ROWS, "new-round")
+        pair[1]["batch"] = "new-round"
+        with self.assertRaises(ValueError):
+            parity.compare(pair, BASE, ROWS, BATCH)
 
     def test_native_only_results_are_required_and_cannot_mask_missing_shared_tests(self):
         for i in (0, 1):
             pair = reports()
             lane = pair[i]["lane"]
-            selector, = parity.cases.NATIVE[lane].values()
+            selector = next(iter(parity.cases.NATIVE[lane].values()))
             target, name = selector.split("::", 1)
             results = pair[i]["results"]
             results[target] = results[target].replace(f"test {name} ... ok", "")
             with self.assertRaises(ValueError):
-                parity.compare(pair, BASE, ROWS)
+                parity.compare(pair, BASE, ROWS, BATCH)
             pair = reports()
             pair[i]["results"]["ui"] = pair[i]["results"]["ui"].replace("... ok", "... ignored", 1)
             with self.assertRaises(ValueError):
-                parity.compare(pair, BASE, ROWS)
+                parity.compare(pair, BASE, ROWS, BATCH)
             pair = reports()
             del pair[i]["results"]["cli"]
             with self.assertRaises(ValueError):
-                parity.compare(pair, BASE, ROWS)
+                parity.compare(pair, BASE, ROWS, BATCH)
 
     def test_duplicate_report_fields_fail(self):
         with self.assertRaises(ValueError):

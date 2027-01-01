@@ -191,22 +191,31 @@ MAC02 的共同起点是提交 `b18e3b20d9084111ae89d988eccbd90cf1047e7c`，文�
 ```sh
 python tools/platform_parity.py
 python tools/test_platform_parity.py
+python tools/test_editor_parity.py
 ```
 
 2. 在使用 MSVC 的 Windows x64 上运行第一条命令，在 Apple Silicon 上运行第二条。[运行脚本](../tools/platform_parity.py)检查操作系统、架构和 Rust 宿主。脚本按锁文件为该宿主构建整个工作区，并用 `--no-run` 编译测试。脚本只使用本次 Cargo 调用返回的测试可执行文件，按完整名称列出单元测试，核对每项结果和汇总。二进制缺失、零命中、测试被忽略、重复或失败、工作树发生变化，都会使本轮失败。
 
 ```sh
-python tools/platform_parity.py --run windows-x64
-python tools/platform_parity.py --run macos-arm64
+python tools/platform_parity.py --batch integration-42 --run windows-x64
+python tools/platform_parity.py --batch integration-42 --run macos-arm64
 ```
 
 3. 在检出被测提交的干净工作树中，将本轮两份报告放入 `target/platform-parity`。相对报告路径从调用者的工作目录解析。[CI 工作流](../.github/workflows/platform-parity.yml)自动检出同一事件对应的提交并传递两份报告。
 
 ```sh
-python tools/platform_parity.py --compare target/platform-parity/windows-x64.json target/platform-parity/macos-arm64.json
+python tools/platform_parity.py --batch integration-42 --compare target/platform-parity/windows-x64.json target/platform-parity/macos-arm64.json
 ```
 
-有效的成对报告必须包含两端的原生构建结果、与当前工作树一致的完整提交和文件树 ID、所有共同测试结果和各自必需的平台专属结果。Windows 额外模拟 Manager 会话复用。macOS 额外检查私有历史目录。单端结果不足以通过比对。比对成功只覆盖指定测试。各报告的 `scope` 列出平台差异和未验证工作流。原生界面操作、真实设备、插件、DSP、播放、实际渲染、安装和部署均需另行验证。
+每轮换用新的批次标识，两台机器和比对命令必须传入同一个值。示例用 `integration-42`，CI 使用运行编号和重试次数。即使提交相同，混用不同批次的结果也会失败。有效的两份报告必须包含原生构建、与当前检出版本一致的完整提交和文件树 ID、所有共同结果及各自的平台专属结果。Windows 另查盘符路径、目录授权、另存交接和 Manager 复用。macOS 另查托管恢复、输入顺序、Finder 交接、原生格式和设备身份等。仅在测试程序中找到用例不能证明执行过它，单端结果也不能证明两端一致。
+
+报告的 `scope` 说明未验工作流。原生界面、真实设备、插件、DSP、播放、实际渲染、安装和部署都需要另行验证。
+
+## 双向交换编辑器样例
+
+[编辑器检查](../tools/editor_parity_tests.py)单独启动临时引擎。仅在获准运行该流程的测试环境中使用。在两端以相同的 `--batch` 和不同的新路径分别运行 `--emit`。将每份 CRLF 工程包连同相邻的 `.veltopack.json` 复制到对端，保留文件名。在对端以相同批次运行 `--peer` 并传入收到的工程包路径。请在工作树外或被忽略的输出目录中存放样例。
+
+元数据记录平台、提交、文件树、构建标识、引擎与 CLI 摘要及工程包摘要。检查拒绝同端样例、批次或版本不一致、构建信息不全及内容变化。没有 `--peer` 时只报告本机检查。每次接收仅验证一个方向，请分别保存两端的接收记录。
 
 ## 持续跟踪 Windows 变更
 

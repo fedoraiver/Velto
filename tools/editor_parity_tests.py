@@ -1,16 +1,19 @@
 """Exercise editor requests over CLI and MCP in disposable, silent package sessions.
 
-Run on both desktops. Use --emit NAME.veltopack on one and --peer NAME.veltopack
-on the other to check a transferred archive against the local CRLF result.
+Use one --batch on both desktops. Exchange each --emit archive together
+with its .json sidecar. Each --peer run verifies only one transfer direction.
 """
 import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
 import re
+import os
+import platform
 from tempfile import TemporaryDirectory
 
-from isolated_session import package_fixture, package_members, session, working_source
+from isolated_session import BIN, EXE, package_fixture, package_members, session, working_source
+from platform_parity import HOSTS, batch_id, check_host, command, require, revision, unique_object
 
 
 SOURCE = """velto 1 id editor_fixture
@@ -137,12 +140,13 @@ def comparable(package):
     return text[header.end():], pool
 
 
-def reopen(output, clip, peer=None):
+def reopen(output, clip, data=None):
     with TemporaryDirectory() as temp:
         root = Path(temp).resolve()
         preferences(root)
         copy = root / "Relocated étude.veltopack"
-        data = (peer or output).read_bytes()
+        if data is None:
+            data = output.read_bytes()
         copy.write_bytes(data)
         if comparable(copy) != comparable(output):
             raise ValueError("The transferred editor fixture differs from the local one")
@@ -164,25 +168,107 @@ def reopen(output, clip, peer=None):
         assert copy.read_bytes() == data
 
 
+def sidecar(path):
+    return path.with_name(path.name + ".json")
+
+
+def provenance(batch):
+    batch_id(batch)
+    baseline = revision()
+    lane = "macos-arm64" if platform.system() == "Darwin" else "windows-x64"
+    host = check_host(lane, platform.system(), platform.machine(), command("rustc", "-vV"))
+    require(os.environ.get("CARGO_BUILD_TARGET", host) == host, "Expected a native build target")
+    # Tie the exact two executables used by isolated_session to this checkout.
+    build_log = command("cargo", "build", "--offline", "--locked", "--bins", "-p", "velto",
+                        "-p", "velto-engine", "--message-format=json-render-diagnostics")
+    paths = {Path(item["executable"]).resolve() for item in map(json.loads, build_log.splitlines())
+             if item["reason"] == "compiler-artifact" and item.get("executable")}
+    binaries = {}
+    build = None
+    for name in ("velto-engine", "velto-cli"):
+        exe = BIN / (name + EXE)
+        require(exe.resolve() in paths, f"Wrong Cargo executable for {name}")
+        info = json.loads(command(exe, "--build-info"), object_pairs_hook=unique_object)
+        require(build is None or info == build, "Engine and CLI build IDs differ")
+        build = info
+        binaries[name] = sha256(exe.read_bytes()).hexdigest()
+    result = {**baseline, "batch": batch, "lane": lane, "host": host, "build": build,
+              "binaries": binaries}
+    validate_build(result, baseline, lane)
+    return result
+
+
+def validate_build(record, baseline, lane):
+    require(isinstance(record, dict) and record.get("lane") == lane
+            and record.get("host") == HOSTS[lane][2], "Wrong editor fixture platform")
+    require(all(record.get(k) == baseline[k] for k in ("commit", "tree")), "Wrong editor revision")
+    build = record.get("build")
+    require(isinstance(build, dict) and isinstance(build.get("commit"), str)
+            and re.fullmatch("[a-f0-9]{7,40}", build["commit"])
+            and baseline["commit"].startswith(build["commit"])
+            and re.fullmatch(build["commit"] + r"-[0-9]{23}", str(build.get("id", "")))
+            and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", str(build.get("built_at", "")))
+            and re.sub(r"\D", "", build["built_at"]) == build["id"].split("-")[1][:14],
+            "Invalid editor build identity")
+    hashes = record.get("binaries")
+    require(isinstance(hashes, dict) and hashes.keys() == {"velto-cli", "velto-engine"}
+            and all(re.fullmatch("[a-f0-9]{64}", str(v)) for v in hashes.values()),
+            "Missing editor binary digests")
+
+
+def verified_peer(peer, local):
+    other = next(lane for lane in HOSTS if lane != local["lane"])
+    record = json.loads(sidecar(peer).read_text("utf-8"), object_pairs_hook=unique_object)
+    validate_build(record, local, other)
+    require(batch_id(record.get("batch")) == batch_id(local["batch"]), "Wrong comparison batch")
+    data = peer.read_bytes()
+    require(record.get("sha256") == sha256(data).hexdigest(), "Editor archive digest mismatch")
+    return data
+
+
+def emit(path, data, local):
+    record = {**local, "sha256": sha256(data).hexdigest()}
+    with path.open("xb") as archive:
+        archive.write(data)
+    try:
+        with sidecar(path).open("x", encoding="utf-8") as metadata:
+            json.dump(record, metadata, indent=2)
+    except OSError:
+        path.unlink()
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--emit", type=Path, help="write the CRLF fixture to a new .veltopack")
     parser.add_argument("--peer", type=Path, help="check a copy produced by --emit on the other OS")
+    parser.add_argument("--batch", required=True, help="Unique ID shared by both desktops")
     args = parser.parse_args()
+    require(__debug__, "Assertions must be enabled for editor checks")
     for path in (args.emit, args.peer):
         if path and path.suffix.lower() != ".veltopack":
             parser.error("Expected a .veltopack path")
+    local = provenance(args.batch)
+    peer = verified_peer(args.peer, local) if args.peer else None
     for newline in ("\n", "\r\n"):
         with TemporaryDirectory() as temp:
             output, clip = edit_and_pack(Path(temp).resolve(), newline)
             reopen(output, clip)
             if newline == "\r\n":
-                if args.peer:
-                    reopen(output, clip, args.peer)
-                if args.emit:
-                    with args.emit.open("xb") as archive:
-                        archive.write(output.read_bytes())
-    print("PASS: editor CLI/MCP transactions, undo, settings and portable packages")
+                if peer is not None:
+                    reopen(output, clip, peer)
+                data = output.read_bytes()
+    require(revision() == {k: local[k] for k in ("commit", "tree")}, "Checkout changed during run")
+    for name, digest in local["binaries"].items():
+        require(sha256((BIN / (name + EXE)).read_bytes()).hexdigest() == digest, "Executable changed")
+    if args.emit:
+        emit(args.emit, data, local)
+    print(json.dumps(local, sort_keys=True))
+    if peer is None:
+        print("Local editor checks only. Cross-platform transfer remains unverified.")
+    else:
+        print(f"Verified inbound CRLF archive SHA-256 {sha256(peer).hexdigest()}. "
+              "Check the reverse direction separately.")
 
 
 if __name__ == "__main__":
