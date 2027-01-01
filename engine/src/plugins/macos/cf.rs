@@ -65,7 +65,7 @@ struct Range {
     len: isize,
 }
 
-pub(in crate::plugins) struct Owned(Ref);
+pub(in super::super) struct Owned(Ref);
 
 impl Drop for Owned {
     fn drop(&mut self) {
@@ -75,7 +75,7 @@ impl Drop for Owned {
 }
 
 impl Owned {
-    pub(in crate::plugins) fn as_ptr(&self) -> Ref {
+    pub(in super::super) fn as_ptr(&self) -> Ref {
         self.0
     }
 
@@ -135,7 +135,7 @@ pub(super) fn executable(bytes: &[u8]) -> io::Result<String> {
 
 // The SDK opens a bundle by URL. Check its actual executable selection
 // against the verified file before allowing any bundle initializer to run.
-pub(in crate::plugins) fn bundle(path: &Path, binary: &Path) -> io::Result<Owned> {
+pub(in super::super) fn bundle(path: &Path, binary: &Path) -> io::Result<Owned> {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     let bytes = path.as_os_str().as_bytes();
     // SAFETY: the URLs own their representations. The output includes a
@@ -161,7 +161,7 @@ pub(in crate::plugins) fn bundle(path: &Path, binary: &Path) -> io::Result<Owned
     }
 }
 
-pub(in crate::plugins) fn confirm(message: &str, no: &str, yes: &str) -> bool {
+pub(in super::super) fn confirm(message: &str, no: &str, yes: &str) -> bool {
     let (Ok(title), Ok(message), Ok(no), Ok(yes)) = (
         Owned::string("Velto · Plug-ins"),
         Owned::string(message),
@@ -192,7 +192,7 @@ pub(in crate::plugins) fn confirm(message: &str, no: &str, yes: &str) -> bool {
 }
 
 #[cfg(not(test))]
-pub(in crate::plugins) fn pump() {
+pub(in super::super) fn pump() {
     // SAFETY: service at most one ready source on the child control thread.
     // Never enter the run loop on the engine's audio callback.
     unsafe {

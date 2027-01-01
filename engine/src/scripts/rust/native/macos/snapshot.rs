@@ -89,7 +89,7 @@ impl Drop for Directory {
     }
 }
 
-pub(in crate::scripts::rust::native) struct Snapshot<'a> {
+pub(in super::super) struct Snapshot<'a> {
     pub(super) path: PathBuf,
     directory: Directory,
     name: String,
@@ -98,7 +98,7 @@ pub(in crate::scripts::rust::native) struct Snapshot<'a> {
 }
 
 impl<'a> Snapshot<'a> {
-    pub(in crate::scripts::rust::native) fn stage(image: &'a [u8]) -> io::Result<Self> {
+    pub(in super::super) fn stage(image: &'a [u8]) -> io::Result<Self> {
         let (directory, parent) = Directory::create()?;
         let name = format!("{:032x}.dylib", rand::random::<u128>());
         let flags = OFlags::CLOEXEC | OFlags::NOFOLLOW;

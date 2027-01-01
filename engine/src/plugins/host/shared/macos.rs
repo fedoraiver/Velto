@@ -58,7 +58,7 @@ fn inherited() -> io::Result<File> {
 }
 
 impl Mapping {
-    pub(in crate::plugins::host) fn inherit(&self, command: &mut Command) -> io::Result<()> {
+    pub(in super::super) fn inherit(&self, command: &mut Command) -> io::Result<()> {
         let file = self
             .section
             .as_ref()
@@ -82,7 +82,7 @@ impl Mapping {
         Ok(())
     }
 
-    pub(in crate::plugins::host) fn open(
+    pub(in super::super) fn open(
         scope: &str,
         owner: bool,
         layout: Layout,

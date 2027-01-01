@@ -165,7 +165,7 @@ impl Component {
     }
 }
 
-pub(in crate::plugins) fn scan(
+pub(in super::super) fn scan(
     path: &Path,
     binary: &Path,
     pin: &Pin,

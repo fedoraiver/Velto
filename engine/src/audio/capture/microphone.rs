@@ -75,11 +75,11 @@ pub(super) mod system {
         }
     }
 
-    pub(in crate::audio::capture) fn authorized() -> bool {
+    pub(in super::super) fn authorized() -> bool {
         autoreleasepool(|_| status() == AUTHORIZED)
     }
 
-    pub(in crate::audio::capture) fn authorize() -> Result<(), String> {
+    pub(in super::super) fn authorize() -> Result<(), String> {
         autoreleasepool(|_| {
             let has_purpose = NSBundle::mainBundle()
                 .objectForInfoDictionaryKey(ns_string!("NSMicrophoneUsageDescription"))

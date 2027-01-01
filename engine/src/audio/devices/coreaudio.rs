@@ -5,7 +5,7 @@ use cpal::StreamInstant;
 use std::sync::atomic::Ordering::Relaxed;
 
 #[cfg(target_os = "macos")]
-pub(in crate::audio) fn verify_opened(
+pub(in super::super) fn verify_opened(
     direction: super::Direction,
     device: &cpal::Device,
     info: &StreamInfo,
@@ -33,7 +33,7 @@ fn matches_stream(current: &Endpoint, info: &StreamInfo) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub(in crate::audio) fn now() -> StreamInstant {
+pub(in super::super) fn now() -> StreamInstant {
     #[link(name = "CoreAudio", kind = "framework")]
     unsafe extern "C" {
         fn AudioGetCurrentHostTime() -> u64;
@@ -45,7 +45,7 @@ pub(in crate::audio) fn now() -> StreamInstant {
 }
 
 impl Stats {
-    pub(in crate::audio) fn accepts_buffer(&self, samples: usize, channels: usize) -> bool {
+    pub(in super::super) fn accepts_buffer(&self, samples: usize, channels: usize) -> bool {
         if channels == 0 || !samples.is_multiple_of(channels) {
             self.failed.store(true, Relaxed);
         }
@@ -55,7 +55,7 @@ impl Stats {
     // CPAL 0.18.2 puts the HAL first-frame time in timestamp.callback.
     // Its capture/playback fields shift that time by another buffer (cpal#1398).
     // Observe the callback clock separately. Never adjust the recording range.
-    pub(in crate::audio) fn capture_time(
+    pub(in super::super) fn capture_time(
         &self,
         first_frame: StreamInstant,
         observed: StreamInstant,

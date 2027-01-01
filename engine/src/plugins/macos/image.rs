@@ -88,14 +88,14 @@ fn table(file: &mut File, image: &Range<u64>, offset: u32, size: u32) -> io::Res
     Ok(data)
 }
 
-pub(in crate::plugins) struct Image {
+pub(in super::super) struct Image {
     dylib: bool,
     exports: Vec<u8>,
     code: Vec<Range<u64>>,
 }
 
 impl Image {
-    pub(in crate::plugins) fn read(file: &mut File) -> io::Result<Self> {
+    pub(in super::super) fn read(file: &mut File) -> io::Result<Self> {
         let image = slice(file)?;
         let h = table(file, &image, 0, 32)?;
         if word(&h, 0) != 0xfeed_facf || word(&h, 4) != ARM64 || word(&h, 8) != 0 {
@@ -197,13 +197,13 @@ impl Image {
         })
     }
 
-    pub(in crate::plugins) fn is_library(&self) -> bool {
+    pub(in super::super) fn is_library(&self) -> bool {
         self.dylib
     }
 
     // Follow only the requested spelling. Each edge consumes at least one
     // byte, so even a cyclic trie cannot force unbounded traversal.
-    pub(in crate::plugins) fn function(&self, name: &[u8]) -> bool {
+    pub(in super::super) fn function(&self, name: &[u8]) -> bool {
         let mut target = Vec::from(b"_".as_slice());
         target.extend_from_slice(name);
         let mut key = target.as_slice();
