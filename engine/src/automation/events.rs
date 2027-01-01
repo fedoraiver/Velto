@@ -512,6 +512,18 @@ impl Session {
         }
         // A script launched from the desktop still carries its caller's origin.
         if cause.operation == "execute_action"
+            && matches!(
+                &cmd,
+                ListPluginTrust {}
+                    | RevokePluginTrust { .. }
+                    | ControlPluginHost { .. }
+                    | ControlPluginEditor { .. }
+                    | EditAraClip { .. }
+            )
+        {
+            return Err(("denied", "Request native plug-in access directly.".into()));
+        }
+        if cause.operation == "execute_action"
             && (matches!(&cmd,QueueExports(b) if b.request_plugin_hosts)
                 || matches!(&cmd,RetryExport{job,..} if self.export.needs_hosts(*job)))
         {

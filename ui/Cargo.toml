@@ -26,6 +26,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_SystemInformation",
 ] }
 
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi_Common", "Win32_Security",
+] }
+
 [build-dependencies]
 image = { version = "0.25", default-features = false, features = ["ico", "png"] }
 winresource = { version = "0.1", default-features = false }

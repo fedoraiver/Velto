@@ -1,0 +1,12 @@
+/pausing-before-the-first-texture-read-could-strand-a-static-editor:
+  en: 7ca6df673264b9a9
+  zh: 7f609f9064881719
+/pausing-before-the-first-texture-read-could-strand-a-static-editor/trigger-and-symptoms:
+  en: 616c986f707b01a8
+  zh: 5a69e6a573ecf110
+/pausing-before-the-first-texture-read-could-strand-a-static-editor/cause-and-fix:
+  en: 04021a4bf30a3daf
+  zh: d16db07b0284a008
+/pausing-before-the-first-texture-read-could-strand-a-static-editor/checks-and-limits:
+  en: 216aaa513959402f
+  zh: e80c36a57ba14fa4

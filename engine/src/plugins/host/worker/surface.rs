@@ -1,9 +1,25 @@
 //! Placement policy, shared with the silent worker tests. No Win32 calls.
 use velto_protocol::editor_surface::{EditorStream, EditorSurface, ScaleStatus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    WINDOWINFO, WS_CLIPCHILDREN, WS_DISABLED, WS_MAXIMIZE, WS_MINIMIZE, WS_OVERLAPPEDWINDOW,
-    WS_POPUP, WS_VISIBLE,
+    SW_HIDE, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, WINDOWINFO, WS_CLIPCHILDREN, WS_DISABLED,
+    WS_MAXIMIZE, WS_MINIMIZE, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Detach {
+    Restore,
+    Close,
+}
+
+impl Detach {
+    pub(super) fn show_command(self, original: u32) -> u32 {
+        match self {
+            Self::Close => SW_HIDE as u32,
+            Self::Restore if original == SW_SHOWMAXIMIZED as u32 => original,
+            Self::Restore => SW_SHOWNOACTIVATE as u32,
+        }
+    }
+}
 
 pub(super) fn styles(style: u32) -> (u32, u32) {
     // SetWindowPlacement restores visibility and the normal/maximized state.
@@ -388,6 +404,21 @@ mod tests {
             last = Some(actual);
         }
         assert_eq!(calls, [(144, 1.25), (192, 1.25), (192, 0.75), (96, 1.0)]);
+    }
+
+    #[test]
+    fn editor_reuse_detaches_without_revealing_even_a_maximized_window() {
+        for cmd in [SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWMAXIMIZED] {
+            assert_eq!(Detach::Close.show_command(cmd as u32), SW_HIDE as u32);
+            assert_eq!(
+                Detach::Restore.show_command(cmd as u32),
+                if cmd == SW_SHOWMAXIMIZED {
+                    SW_SHOWMAXIMIZED as u32
+                } else {
+                    SW_SHOWNOACTIVATE as u32
+                }
+            );
+        }
     }
 
     #[test]

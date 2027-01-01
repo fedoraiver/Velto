@@ -7,6 +7,8 @@ mod abi;
 mod buffers;
 #[path = "ports.rs"]
 mod ports;
+#[path = "reuse.rs"]
+mod reuse;
 
 use super::{Buses, shared};
 use abi::{AudioPort, Midi, Note, NotePort};

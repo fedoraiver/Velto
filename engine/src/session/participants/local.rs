@@ -91,7 +91,9 @@ impl Grant {
             | ListAraEditors {}
             | ListPluginEditors {}
             | ListPluginDevices {} => self.needs(&["plugins"]),
-            SetPluginPaths { .. }
+            ListPluginTrust {}
+            | RevokePluginTrust { .. }
+            | SetPluginPaths { .. }
             | DiscoverPlugins { .. }
             | ScanPlugin { .. }
             | CancelPluginScan { .. } => self.needs(&["plugins", "files"]),

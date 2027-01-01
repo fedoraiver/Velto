@@ -589,6 +589,11 @@ fn private_commands_require_both_the_desktop_and_the_effective_capability() {
             vec!["devices", "edit", "files"],
         ),
         (json!({"op":"list_plugins"}), vec!["plugins"]),
+        (json!({"op":"list_plugin_trust"}), vec!["plugins", "files"]),
+        (
+            json!({"op":"revoke_plugin_trust","id":"opaque"}),
+            vec!["plugins", "files"],
+        ),
         (
             json!({"op":"discover_plugins","paths_version":"v"}),
             vec!["plugins", "files"],

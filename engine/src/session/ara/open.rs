@@ -2,7 +2,7 @@
 //! complete independently. Each reply is consumed against its original ticket.
 use super::editor::Owner;
 use super::*;
-use crate::plugins::host::LocalDecision;
+use crate::plugins::{host::LocalDecision, trust::Permit};
 use std::{
     sync::{
         Arc,
@@ -11,52 +11,78 @@ use std::{
     thread::{Builder, JoinHandle},
 };
 
-type Launched = (native::Worker, tempfile::TempDir);
+type Launched<W = native::Worker> = (W, tempfile::TempDir);
+type Prepared = (native::Prepared, tempfile::TempDir);
 
-pub(super) enum Stage {
-    Permission(LocalDecision<bool>),
-    Launch(JoinHandle<Result<Launched, String>>),
+pub(super) enum Stage<W = native::Worker> {
+    Permission(LocalDecision<Option<Permit>>),
+    Prepare(JoinHandle<Result<Prepared, String>>, Permit),
+    Launch(JoinHandle<Result<(Launched<W>, Permit), String>>),
     Handshake,
-    View(LocalDecision<Option<bool>>),
-    Ready(bool),
+    View(LocalDecision<Option<(bool, Permit)>>),
+    Ready(bool, Permit),
     Opening(bool),
 }
 
-impl Stage {
+impl<W> Stage<W> {
+    fn launch(
+        cancelled: Arc<AtomicBool>,
+        permit: Permit,
+        start: impl FnOnce(&AtomicBool) -> Result<Launched<W>, String> + Send + 'static,
+    ) -> Outcome<Self>
+    where
+        W: Send + 'static,
+    {
+        let handle = Builder::new()
+            .name("ara-launch".into())
+            .spawn(move || {
+                if cancelled.load(Ordering::Acquire) {
+                    return Err("ARA launch cancelled.".into());
+                }
+                permit.submit(|| start(&cancelled))
+            })
+            .map_err(super::super::io_error)?;
+        Ok(Self::Launch(handle))
+    }
+
     fn running(&self) -> bool {
         match self {
             Self::Permission(p) => !p.is_finished(),
             Self::View(p) => !p.is_finished(),
+            Self::Prepare(task, _) => !task.is_finished(),
             Self::Launch(task) => !task.is_finished(),
             _ => false,
         }
     }
 }
 
-pub(super) struct Pending {
-    target: Target,
+pub(super) struct Pending<T = Target, W = native::Worker> {
+    target: T,
     revision: u64,
     generation: u64,
     owner: Owner,
+    trust_settings: Option<std::path::PathBuf>,
     original: Option<AraBinding>,
     action: String,
     reopen: bool,
-    launched: Option<Launched>,
-    stage: Stage,
+    launched: Option<Launched<W>>,
+    stage: Stage<W>,
     cancelled: Arc<AtomicBool>,
 }
 
-impl Drop for Pending {
+impl<T, W> Drop for Pending<T, W> {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Release);
     }
 }
 
-impl Pending {
+impl<T: AsRef<str>, W> Pending<T, W> {
     pub(super) fn uid(&self) -> &str {
-        &self.target.uid
+        self.target.as_ref()
     }
+}
 
+impl Pending {
     fn check(&self, session: &Session) -> Outcome<()> {
         session.check(self.revision)?;
         session.check_realtime_command(&crate::api::Command::ControlPluginHost {
@@ -106,6 +132,8 @@ impl Pending {
         let binding = self.target.binding.clone();
         let uid = self.uid().to_owned();
         let desktop = self.owner.desktop.is_some();
+        let settings = self.trust_settings.clone();
+        let identity = self.target.device.trust_identity();
         #[cfg(test)]
         let prompt = session.ara.prompt;
         let handle = Builder::new()
@@ -113,10 +141,10 @@ impl Pending {
             .spawn(move || {
                 #[cfg(test)]
                 if let Some(prompt) = prompt {
-                    return prompt(true).then_some(false);
+                    return prompt(true).then(|| (false, Permit::once()));
                 }
                 super::super::plugin_editor::confirm_ara(
-                    lang, revision, &uid, generation, &binding, desktop,
+                    lang, revision, &uid, generation, &binding, desktop, settings, identity,
                 )
             })
             .map_err(super::super::io_error)?;
@@ -184,38 +212,55 @@ impl Pending {
         let stage = std::mem::replace(&mut self.stage, Stage::Handshake);
         match stage {
             Stage::Permission(decision) if decision.is_finished() => {
-                if decision.resolve().ok() != Some(true) {
-                    return Err(("denied", "ARA execution was declined.".into()));
-                }
+                let permit = decision
+                    .resolve()
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| ("denied", "ARA execution was declined.".into()))?;
                 session.verify_source()?;
                 let target = self.target.clone();
                 let generation = self.generation;
                 let cancelled = self.cancelled.clone();
-                self.stage = Stage::Launch(
+                self.stage = Stage::Prepare(
                     Builder::new()
-                        .name("ara-launch".into())
+                        .name("ara-prepare".into())
                         .spawn(move || {
                             if cancelled.load(Ordering::Acquire) {
                                 return Err("ARA launch cancelled.".into());
                             }
                             let (start, store, resources) =
                                 target.start(generation, target.rate, false)?;
-                            if cancelled.load(Ordering::Acquire) {
-                                return Err("ARA launch cancelled.".into());
-                            }
-                            let worker = native::launch(start, store, &cancelled)?;
-                            Ok((worker, resources))
+                            Ok((native::prepare(start, store, &cancelled)?, resources))
                         })
                         .map_err(super::super::io_error)?,
+                    permit,
                 );
             }
+            Stage::Prepare(handle, permit) if handle.is_finished() => {
+                let (prepared, resources) = handle
+                    .join()
+                    .map_err(|_| invalid("The ARA preparation task failed."))?
+                    .map_err(invalid)?;
+                // Recheck the owner, clip and source after snapshot I/O and
+                // consume the consent on the session thread, never on a detached task.
+                session.verify_source()?;
+                let cancelled = self.cancelled.clone();
+                self.stage = Stage::launch(cancelled, permit, move |cancelled| {
+                    let worker = prepared.launch(cancelled)?;
+                    Ok((worker, resources))
+                })?;
+            }
             Stage::Launch(handle) if handle.is_finished() => {
-                self.launched = Some(
-                    handle
-                        .join()
-                        .map_err(|_| invalid("The ARA launch task failed."))?
-                        .map_err(invalid)?,
-                );
+                // A cancelled task is drained without consuming its decision.
+                // Only this control turn can accept a successful Start.
+                let (launched, permit) = handle
+                    .join()
+                    .map_err(|_| invalid("The ARA launch task failed."))?
+                    .map_err(invalid)?;
+                self.check(session)?;
+                session.verify_source()?;
+                let _lease = permit.commit().map_err(invalid)?;
+                self.launched = Some(launched);
             }
             Stage::Handshake => {
                 session.verify_source()?;
@@ -236,11 +281,12 @@ impl Pending {
                     .ok()
                     .flatten()
                     .ok_or_else(|| ("denied", "ARA editor access was declined.".into()))?;
-                self.stage = Stage::Ready(approved);
+                self.stage = Stage::Ready(approved.0, approved.1);
             }
-            Stage::Ready(shortcuts) if self.worker(session)?.can_open() => {
+            Stage::Ready(shortcuts, permit) if self.worker(session)?.can_open() => {
                 session.verify_source()?;
                 let action = self.action.clone();
+                let _lease = permit.commit().map_err(invalid)?;
                 self.worker(session)?.editor(&action).map_err(invalid)?;
                 self.stage = Stage::Opening(shortcuts);
             }
@@ -268,7 +314,15 @@ impl Pending {
     }
 }
 
-impl Runtime {
+impl<T: AsRef<str>, W> Runtime<T, W> {
+    pub(super) fn cancel_close(&mut self, action: &str, uid: &str) -> bool {
+        if action != "close" || !self.pending.as_ref().is_some_and(|p| p.uid() == uid) {
+            return false;
+        }
+        self.cancel();
+        true
+    }
+
     pub(super) fn cancel(&mut self) {
         if let Some(mut pending) = self.pending.take() {
             if pending.reopen
@@ -397,6 +451,7 @@ impl Session {
             revision: self.doc.revision,
             generation,
             owner,
+            trust_settings: self.plugin_trust_settings().map(std::path::Path::to_owned),
             original,
             action: action.into(),
             reopen,
@@ -408,6 +463,7 @@ impl Session {
             pending.ask_editor(self)?;
         } else {
             let device = pending.target.device.clone();
+            let settings = pending.trust_settings.clone();
             let lang = self.settings.language();
             #[cfg(test)]
             let prompt = self.ara.prompt;
@@ -416,9 +472,9 @@ impl Session {
                 .spawn(move || {
                     #[cfg(test)]
                     if let Some(prompt) = prompt {
-                        return prompt(false);
+                        return prompt(false).then(Permit::once);
                     }
-                    device.confirm(lang)
+                    device.confirm(lang, settings.as_deref())
                 })
                 .map_err(super::super::io_error)?;
             pending.stage = Stage::Permission(LocalDecision::Prompt(handle));
@@ -501,4 +557,60 @@ impl Session {
         self.ara.live = Some(live);
         changed
     }
+}
+
+#[cfg(test)]
+#[test]
+fn plugin_trust_ara_close_discards_a_successful_launch_before_commit() {
+    use crate::{
+        plugins::trust::check_abandoned_remember, reload::Watcher, settings::SettingsStore,
+    };
+    use std::sync::mpsc::sync_channel;
+
+    check_abandoned_remember(|permit, settings| {
+        let session = Session::empty(
+            settings.with_extension("velto"),
+            SettingsStore::passive(settings.to_owned()),
+            Watcher::passive(),
+        );
+        let mut runtime = Runtime::<&str, ()>::default();
+        let (started, entered) = sync_channel(0);
+        let (finish, resume) = sync_channel(0);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stage = Stage::launch(cancelled.clone(), permit, move |flag| {
+            started.send(()).unwrap();
+            resume.recv().unwrap();
+            assert!(flag.load(Ordering::Acquire));
+            // A successful late reply owns only a temporary resource.
+            Ok(((), tempfile::tempdir().unwrap()))
+        })
+        .unwrap();
+        let uid = "origin:voice";
+        runtime.pending = Some(Pending {
+            target: uid,
+            revision: session.doc.revision,
+            generation: 1,
+            owner: Owner::capture(&session, uid, false).unwrap(),
+            trust_settings: Some(settings.to_owned()),
+            original: None,
+            action: "open".into(),
+            reopen: false,
+            launched: None,
+            stage,
+            cancelled: cancelled.clone(),
+        });
+        entered.recv().unwrap();
+        assert!(!runtime.cancel_close("focus", uid));
+        assert!(!runtime.cancel_close("close", "origin:other"));
+        assert!(!cancelled.load(Ordering::Acquire));
+        assert!(runtime.cancel_close("close", uid));
+        assert!(runtime.pending.is_none() && runtime.live.is_none());
+        assert!(cancelled.load(Ordering::Acquire));
+        let Some(Stage::Launch(handle)) = runtime.draining.take() else {
+            panic!("The cancelled launch must drain without advancing the session");
+        };
+        finish.send(()).unwrap();
+        drop(handle.join().unwrap().unwrap());
+        assert!(!runtime.cancel_close("close", uid));
+    });
 }

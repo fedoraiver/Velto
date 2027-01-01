@@ -17,12 +17,16 @@ fn idle_release_preserves_approvals_and_ignores_a_failed_start_without_state() {
         .resolve(&project, &Index::new(), &manager, "one", true)
         .unwrap();
     hosts.approval = Some(Approval {
+        project_id: project.id.clone(),
+        generation: rand::random_range(1..1u64 << 53),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        warm: None,
         restart: None,
         revision: 7,
         instance: "one".into(),
         isolated: true,
         chain,
-        decision: LocalDecision::TrustedDesktop(true),
+        decision: LocalDecision::TrustedDesktop(Some(Permit::once())),
     });
     assert!(hosts.needs_idle_check() && hosts.idle_release_busy());
     assert!(hosts.check_idle().unwrap_err().contains("one"));
@@ -564,10 +568,10 @@ fn trusted_desktop_start_and_restart_still_require_current_devices_and_generatio
     let chain = hosts
         .requested_chain(&p, &index, &catalog, "two", false, None)
         .unwrap();
-    let no_prompt = |_: &[Device]| -> bool { panic!("Unexpected desktop confirmation") };
+    let no_prompt = |_: &[Device]| -> Option<Permit> { panic!("Unexpected desktop confirmation") };
     let start = launch_decision(true, &chain.devices, no_prompt).unwrap();
-    assert!(matches!(start, LocalDecision::TrustedDesktop(true)));
-    assert!(start.is_finished() && start.resolve().unwrap());
+    assert!(matches!(start, LocalDecision::TrustedDesktop(Some(_))));
+    assert!(start.is_finished() && start.resolve().unwrap().is_some());
 
     let initial = chain
         .devices
@@ -605,12 +609,16 @@ fn trusted_desktop_start_and_restart_still_require_current_devices_and_generatio
     assert!(restart(6).is_err());
     let chain = restart(7).unwrap();
     let decision = launch_decision(true, &chain.devices, no_prompt).unwrap();
-    assert!(matches!(decision, LocalDecision::TrustedDesktop(true)));
-    let other = launch_decision(false, &chain.devices, |_| false).unwrap();
+    assert!(matches!(decision, LocalDecision::TrustedDesktop(Some(_))));
+    let other = launch_decision(false, &chain.devices, |_| None).unwrap();
     assert!(matches!(other, LocalDecision::Prompt(_)));
-    assert!(!other.resolve().unwrap());
+    assert!(other.resolve().unwrap().is_none());
 
     hosts.approval = Some(Approval {
+        project_id: p.id.clone(),
+        generation: rand::random_range(1..1u64 << 53),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        warm: None,
         restart: Some(7),
         revision: 5,
         instance: "two".into(),
@@ -638,18 +646,24 @@ fn denied_or_outdated_prompt_never_creates_a_worker() {
     for approved in [false, true] {
         let chain = hosts.resolve(&p, &index, &catalog, "one", false).unwrap();
         hosts.approval = Some(Approval {
+            project_id: p.id.clone(),
+            generation: rand::random_range(1..1u64 << 53),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            warm: None,
             restart: None,
             revision: 5,
             instance: "one".into(),
             isolated: false,
             chain,
-            decision: LocalDecision::Prompt(std::thread::spawn(move || approved)),
+            decision: LocalDecision::Prompt(std::thread::spawn(move || {
+                approved.then(Permit::once)
+            })),
         });
         if approved {
             catalog.catalog.modules[0].path = "replaced".into()
         }
         hosts.launch(
-            true,
+            |_, _| true,
             &p,
             &index,
             &catalog,
@@ -678,15 +692,19 @@ fn silent_host() -> (Hosts, Project, Index, tempfile::TempDir) {
     let mut hosts = Hosts::default();
     let chain = hosts.resolve(&p, &index, &catalog, "one", false).unwrap();
     hosts.approval = Some(Approval {
+        project_id: p.id.clone(),
+        generation: rand::random_range(1..1u64 << 53),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        warm: None,
         restart: None,
         revision: 5,
         instance: "one".into(),
         isolated: false,
         chain,
-        decision: LocalDecision::Prompt(std::thread::spawn(|| true)),
+        decision: LocalDecision::Prompt(std::thread::spawn(|| Some(Permit::once()))),
     });
     hosts.launch(
-        true,
+        |_, _| true,
         &p,
         &index,
         &catalog,
@@ -936,15 +954,19 @@ mod recovery {
         dir: &tempfile::TempDir,
     ) {
         hosts.approval = Some(Approval {
+            project_id: p.id.clone(),
+            generation: rand::random_range(1..1u64 << 53),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            warm: None,
             restart,
             revision: 5,
             instance: "two".into(),
             isolated: false,
             chain,
-            decision: LocalDecision::Prompt(std::thread::spawn(move || allow)),
+            decision: LocalDecision::Prompt(std::thread::spawn(move || allow.then(Permit::once))),
         });
         hosts.launch(
-            true,
+            |_, _| true,
             p,
             index,
             manager,

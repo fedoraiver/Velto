@@ -785,15 +785,25 @@ mod worker_recovery {
             .requested_chain(&project, &index, &manager, "one", false, Some(7))
             .unwrap();
         hosts.approval = Some(Approval {
+            generation: 9,
+            project_id: project.id.clone(),
+            warm: None,
             restart: Some(7),
             revision: 5,
             chain,
             isolated: false,
             instance: "one".into(),
-            decision: LocalDecision::Prompt(thread::spawn(|| false)),
+            decision: LocalDecision::Prompt(thread::spawn(|| None)),
         });
         let store = Store::beside(&dir.path().join("silent.velto"));
-        hosts.launch(true, &project, &index, &manager, 48000, store);
+        hosts.launch(
+            |revision, id| revision == 5 && id == "one",
+            &project,
+            &index,
+            &manager,
+            48000,
+            store,
+        );
         let denied = hosts.list(5);
         assert_eq!(denied["error_kind"], "approval_denied");
         assert_eq!(denied["failed"], list["failed"]);
@@ -942,15 +952,25 @@ mod worker_recovery {
             .requested_chain(&project, &index, &manager, "two", false, Some(7))
             .unwrap();
         hosts.approval = Some(Approval {
+            generation: 9,
+            project_id: project.id.clone(),
+            warm: None,
             restart: Some(7),
             revision: 5,
             chain,
             isolated: false,
             instance: "two".into(),
-            decision: LocalDecision::TrustedDesktop(true),
+            decision: LocalDecision::TrustedDesktop(Some(crate::plugins::trust::Permit::once())),
         });
         let store = Store::beside(&dir.path().join("silent.velto"));
-        hosts.launch(true, &project, &index, &manager, 48000, store);
+        hosts.launch(
+            |revision, id| revision == 5 && id == "two",
+            &project,
+            &index,
+            &manager,
+            48000,
+            store,
+        );
         let replacement = &mut hosts.groups[0].worker;
         assert_ne!(replacement.token.generation, 7);
         let stale = "one: VST3 [stage=create reason=exception flags=0x00000000] Stale.";

@@ -2,11 +2,17 @@
   en: c64125a194a9ad78
   zh: 413aeddd2951b4c2
 /hosting-vst2-vst3-and-clap-in-velto/start-and-stop-a-native-chain:
-  en: 8b18c7c4893e14a7
-  zh: 427d29b38e9064ef
+  en: 8a620a313c7fc7ae
+  zh: fdfe66597766d616
+/hosting-vst2-vst3-and-clap-in-velto/start-and-stop-a-native-chain/local-approval-and-file-identity:
+  en: 7e3fb8fa53268e51
+  zh: c7d68f393e04a86c
+/hosting-vst2-vst3-and-clap-in-velto/start-and-stop-a-native-chain/worker-startup:
+  en: 09a18a552827185c
+  zh: bd4e8516dbfe629b
 /hosting-vst2-vst3-and-clap-in-velto/place-an-open-editor-on-the-desktop:
-  en: 6c9fb4f6af5ade2d
-  zh: 7826faae2ff50178
+  en: 00652576ba64bd04
+  zh: b1cec43f0b25e6f7
 /hosting-vst2-vst3-and-clap-in-velto/check-an-instrument-s-signal:
   en: d18db71576cc6f12
   zh: bedf27a765d1041d
@@ -23,8 +29,8 @@
   en: cde252c8aab30e97
   zh: 3675bb3f30402952
 /hosting-vst2-vst3-and-clap-in-velto/use-a-clap-device:
-  en: 0be7c91a41c5964d
-  zh: c8f961510e63e764
+  en: c9d660d1a6d3c869
+  zh: 47524cfc42ff2ccb
 /hosting-vst2-vst3-and-clap-in-velto/route-auxiliary-buses-and-recover-a-failed-group:
   en: 26b020ca775267fe
   zh: 3bfdcdfbe7a0c54c
@@ -58,3 +64,6 @@
 /hosting-vst2-vst3-and-clap-in-velto/reproduce-the-control-check:
   en: ad98584334a0b41a
   zh: 9925df8d5b245f03
+/hosting-vst2-vst3-and-clap-in-velto/scope-of-the-windows-checks:
+  en: 5978b9fa3b65f06f
+  zh: 9a1348a5767eea80

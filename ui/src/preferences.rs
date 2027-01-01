@@ -2,6 +2,7 @@ mod catalog;
 mod cleanup;
 mod history;
 mod navigation;
+mod plugin_trust;
 
 pub(crate) use cleanup::SettingsCleanup;
 
@@ -180,6 +181,7 @@ const PAGES: &[(usize, &str)] = &[
 #[derive(Default)]
 pub struct Preferences {
     pub plugins: crate::plugins::Manager,
+    pub(super) plugin_trust: plugin_trust::Editor,
     sessions: crate::sessions::Sessions,
     collaboration: crate::collaboration::Collaboration,
     pub(crate) packages: crate::package_controls::PackageControls,

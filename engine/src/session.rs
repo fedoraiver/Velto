@@ -163,6 +163,7 @@ pub struct Session {
     recordings: recording::Recordings,
     connection: Option<u64>,
     trusted_plugin_request: bool,
+    local_plugin_request: bool,
     desktop_connection: Option<u64>,
     trusted_device_request: bool,
     undo: Vec<history::Step>,
@@ -243,6 +244,7 @@ impl Session {
             recordings: Default::default(),
             connection: None,
             trusted_plugin_request: false,
+            local_plugin_request: false,
             desktop_connection: None,
             trusted_device_request: false,
             undo: vec![],
@@ -644,6 +646,8 @@ impl Session {
                 command,
                 Command::DiscoverPlugins { .. }
                     | Command::ListPlugins {}
+                    | Command::ListPluginTrust {}
+                    | Command::RevokePluginTrust { .. }
                     | Command::SetPluginPaths { .. }
                     | Command::ScanPlugin { .. }
                     | Command::CancelPluginScan { .. }
@@ -681,6 +685,16 @@ impl Session {
         self.trusted_plugin_request = self.desktop_plugin_request(&command, source, challenge);
         let desktop = source == "gui" && challenge.is_some_and(|nonce| self.desktop_matches(nonce));
         let desktop_sync = desktop && matches!(&command, Command::Sync { .. });
+        // A client label cannot grant desktop access. Only direct loopback
+        // operations may consult a prior native decision, never their callers.
+        self.local_plugin_request = cfg!(all(windows, target_arch = "x86_64"))
+            && (desktop || (self.managed.is_none() && matches!(source, "gui" | "cli")))
+            && matches!(
+                &command,
+                Command::ControlPluginHost { .. }
+                    | Command::ControlPluginEditor { .. }
+                    | Command::EditAraClip { .. }
+            );
         let history_request = matches!(
             &command,
             Command::Undo { .. } | Command::Redo { .. } | Command::UndoChange { .. }
@@ -725,10 +739,14 @@ impl Session {
         self.sync_midi_selection();
         self.release_idle_realtime();
         self.trusted_plugin_request = false;
+        self.local_plugin_request = false;
         self.trusted_device_request = false;
         self.state.devices.owns_input = false;
         self.connection = None;
         if let Ok(reply) = &mut result {
+            if desktop_sync && let Some(events) = self.take_plugin_editor_events(connection) {
+                reply["plugin_editor_events"] = events;
+            }
             if desktop_sync && !self.editors.history.is_empty() {
                 reply["editor_history"] = json!(std::mem::take(&mut self.editors.history));
             }
@@ -1141,6 +1159,26 @@ impl Session {
                     self.discovery.list()
                 });
             }
+            ListPluginTrust {} | RevokePluginTrust { .. } => {
+                if !cfg!(all(windows, target_arch = "x86_64"))
+                    || client != "gui"
+                    || !self.trusted_desktop()
+                    || self.connection.is_none()
+                    || self.connection != self.desktop_connection
+                {
+                    return Err((
+                        "denied",
+                        "Use the verified Windows desktop to manage plug-in trust.".into(),
+                    ));
+                }
+                let path = self.settings.path();
+                return if let RevokePluginTrust { id } = command {
+                    crate::plugins::trust::revoke(path, &id)
+                } else {
+                    crate::plugins::trust::list(path)
+                }
+                .map_err(invalid);
+            }
             SetPluginPaths {
                 paths_version,
                 paths,
@@ -1217,14 +1255,16 @@ impl Session {
                 generation,
                 action,
                 embed_ticket,
+                external_ticket,
             } => {
+                let ticket = match (embed_ticket, external_ticket) {
+                    (Some(_), Some(_)) => return Err(invalid("Specify only one editor ticket.")),
+                    (Some(id), None) => Some(plugin_editor::OpenTicket::Embedded(id)),
+                    (None, Some(id)) => Some(plugin_editor::OpenTicket::External(id)),
+                    (None, None) => None,
+                };
                 return self.control_plugin_editor(
-                    revision,
-                    &instance,
-                    generation,
-                    action,
-                    embed_ticket,
-                    client,
+                    revision, &instance, generation, action, ticket, client,
                 );
             }
             EditPluginDevice(edit) => return self.edit_plugin_device(edit, false),
