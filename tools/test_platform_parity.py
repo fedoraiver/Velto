@@ -44,6 +44,21 @@ class InventoryTests(unittest.TestCase):
                              set(parity.cases.NATIVE[lane].values()))
             self.assertTrue(set(parity.cases.COMMON.values()) <= selected)
 
+    def test_integrated_controls_have_a_dedicated_workflow_and_keep_the_task_id(self):
+        rows = {key: task for key, task, state in parity.audit() if state != "pending"}
+        for key, task, groups in [
+            ("score", "MAC05/SC01", ((parity.cases.COMMAND, "ImportMusicXml"),
+                                   (parity.cases.ACTION, "Score"), (parity.cases.PANEL, "Score"))),
+            ("retrospective", "MAC07/DS03", ((parity.cases.COMMAND, "SetRetrospectiveMidi"),
+                                           (parity.cases.ACTION, "PrependMidi"))),
+            ("session_view", "MAC05/DS05", ((parity.cases.ACTION, "SessionView"),
+                                          (parity.cases.PANEL, "SessionView"))),
+        ]:
+            with self.subTest(key=key):
+                self.assertEqual(rows[key], task)
+                for mapping, command in groups:
+                    self.assertIn(command, mapping[key].split())
+
     def test_new_variant_reordered_fields_and_unknown_syntax(self):
         sample = '''pub enum Command {
     #[schemars(description = "This is not a variant: Foo {},")]

@@ -2,13 +2,13 @@
 
 [English](platform-parity.md) | 中文
 
-MAC02 的共同起点是提交 `b18e3b20d9084111ae89d988eccbd90cf1047e7c`，文件树为 `91ec9d85627170e6fd07c89f2b00777a18bba965`。后续每轮比对两台机器都要检出同一份完整代码。下表描述共同起点的情况。选定的单元测试通过后，工作流的证据状态仍保持不变。
+MAC02 的共同起点是提交 `b18e3b20d9084111ae89d988eccbd90cf1047e7c`，文件树为 `91ec9d85627170e6fd07c89f2b00777a18bba965`。后续每轮比对两台机器都要检出同一份完整代码。从首张表到“插件与片段编辑器”记录的是 MAC02 起点的情况。后续新增功能见“已集成工作流的检查”，当前行为请查阅[使用指南](guide.zh.md)。选定的单元测试通过后，工作流的证据状态仍保持不变。
 
 - **both** 表示两端都有历史证据，仅限表中所述范围。新一轮比对不能沿用历史结果。
 - **shared** 表示两端共用代码，仍需在相同版本上核验工作流。
 - **gap** 表示缺少平台实现或保护措施。选定测试只覆盖表中指出的环节。
 - **vendor** 表示取决于兼容的第三方软硬件。
-- **pending** 表示 Windows 侧工作尚未进入共同起点。关联检查只覆盖现有行为。
+- **pending** 表示尚未进入共同文件树的工作，关联检查只覆盖现有行为。
 
 每个检查名对应[用例清单](../tools/platform_parity_cases.py)中的一个完整 Rust 测试名。运行 `python tools/platform_parity.py` 可列出映射并检查遗漏，无需启动 Velto 或 Cargo。操作方法见[用户指南](guide.zh.md)和[工作室导览](studio.zh.md)。
 
@@ -125,62 +125,60 @@ MAC02 的共同起点是提交 `b18e3b20d9084111ae89d988eccbd90cf1047e7c`，文�
 | checkpoint | MAC10 | shared | 等待 ARA 同步保存或移除，随后恢复客户端超时。 | [临时回环对端](../protocol/src/client_tests.rs)提供合成回复。不会启动原生编辑器。 |
 | vendor | MAC08 | vendor | 重开包含 Mac 上可能缺失的处理器的工程。 | [离线身份和状态](plugin-history.zh.md)不能让 Mac 直接加载 Windows DLL。需要厂商提供兼容构建和状态格式。 |
 
+## 已集成工作流的检查
+
+每行对应一项回归。插件检查覆盖身份、授权或消息处理，尚未验证启动延迟、原生视图复用、GPU 共享及厂商插件行为。伸缩检查覆盖标记定位。导出检查覆盖请求和权限。音质与编码文件须另行验证。
+
+| 检查 | 任务 | 状态 | Windows 工作流 | 证据与边界 |
+| --- | --- | --- | --- | --- |
+| midi_chain | MAC07/MD01 | shared | MIDI 效果器链 | [处理顺序、舍入与旁通](../protocol/src/midi_chain/tests.rs)。 |
+| midi_console | MAC07/MD03 | shared | MIDI 控制台与 Mackie Control | [Mackie 控制条与数值边界的消息往返](../engine/src/session/midi_ports/console/protocol.rs)。 |
+| retrospective | MAC07/DS03 | shared | 回溯 MIDI 恢复 | [缓冲上限与拒绝注入输入](../protocol/src/retrospective.rs)。 |
+| score | MAC05/SC01 | shared | 五线谱编辑、打印与 MusicXML | [松开指针时只请求编辑一个音符实例，丢失指针时取消](../ui/src/score/tests.rs)。 |
+| physical_routes | MAC07/AU10 | shared | 物理多通道输入和输出 | [拒绝重复分配通道和未绑定设备身份的输出](../engine/src/audio/devices/tests.rs)。 |
+| transients | MAC07/AU13 | shared | 瞬态与切片位置 | [拒绝半开裁剪区间外的位置](../engine/src/session/media/transients/tests.rs)。 |
+| levels | MAC07/MT01 | shared | 通道与主输出电平表 | [复位单个电平表并保留实时均方根值](../protocol/src/levels.rs)。 |
+| vca | MAC05/RT20 | shared | VCA 编组 | [只恢复所辖行并拒绝过期编辑](../engine/src/session/changes/tests.rs)。 |
+| mix_snapshots | MAC05/RT21 | shared | 混音快照 | [召回混音时保留路由、媒体和插件声明](../engine/src/session/mix_snapshots/tests.rs)。 |
+| chain_presets | MAC08/P55 | shared | 完整插件链预设 | [默认映射为空，拒绝传入路径或信任标志](../protocol/src/chain_presets.rs)。 |
+| parameter_macros | MAC05/C16 | shared | 参数宏控制 | [不加载插件即可核对实例和绑定身份](../engine/src/format/parameter_macros/tests.rs)。 |
+| batch_relink | MAC05/PK63 | shared | 批量定位并重链缺失素材 | [在同一修订下撤权时清除过期预览](../ui/src/media/relink/tests.rs)。 |
+| track_groups | MAC05/RT23 | shared | 轨道分组编辑 | [保持相对增益，任一成员越界时拒绝编辑](../engine/src/edit/track_groups/tests.rs)。 |
+| versions | MAC05/U93 | shared | 轨道版本 | [切换版本时保留注释、CRLF 和隐藏引用](../engine/src/edit/track_versions/tests.rs)。 |
+| session_view | MAC05/DS05 | shared | 片段矩阵 | [取消固定后恢复自动方向](../protocol/src/session_view.rs)。 |
+| separation | MAC07/DS08 | vendor | UVR6 分轨分离 | [拒绝覆盖输出位置，默认保留原声](../protocol/src/separation.rs)。 |
+| prewarm | MAC08/PW33 | gap | 预热工作进程 | [复用前检查原桌面连接](../engine/src/session/plugin_host.rs)。 |
+| editor_events | MAC09/PW34 | shared | 编辑器状态事件 | [拒绝授权失效后迟到的就绪消息](../engine/src/session/plugin_host.rs)。 |
+| editor_reuse | MAC09/PW35 | gap | 复用隐藏编辑器视图 | [重新打开后拒绝旧票据的取消请求](../engine/src/session/plugin_editor/tests.rs)。 |
+| binary_identity | MAC08/PW36 | gap | 复核已加载模块 | [区分 VST2 类编号与模块指纹](../protocol/src/plugins.rs)。 |
+| texture_stream | MAC09/PW37 | gap | 共享编辑器纹理 | [拒绝全零随机数或越界尺寸](../protocol/src/editor_surface.rs)。 |
+| editor_trace | MAC09/PW38 | shared | 编辑器分阶段启动计时 | [嵌套作用域结束后恢复外层请求](../protocol/src/editor_timeline.rs)。 |
+| plugin_trust | MAC08/PW39 | gap | 记住和撤销插件信任 | [按选中记录 ID 请求撤销信任](../ui/src/preferences/plugin_trust.rs)。 |
+| stretch | MAC07/AU08 | shared | 05 · 变调、拉伸与 Warp | [变速、反向和 Warp 下的标记坐标](../engine/src/session/media/transients/tests.rs)。 |
+| hosted_freeze | MAC07/F07 | vendor | 06 · 第三方插件冻结 | [冻结宿主插件前核对四项本地权限](../engine/src/session/participants/tests.rs)。 |
+| expression | MAC05/C15 | shared | 16 · MPE 表情 | [各轴的取值范围与通道选择](../protocol/src/curves/tests.rs)。 |
+| codecs | MAC07/EX06 | shared | 82 · MP3、FLAC、Ogg 和 AAC | [格式默认值、位深和 MP3 采样率](../engine/src/api.rs)。 |
+| loudness | MAC07/EX07 | shared | 83 · LUFS 与真峰值 | [响度选项属于整个批次](../engine/src/api.rs)。 |
+| realtime_export | MAC07/EX08 | shared | 87 · 实时导出 | [断开或重连后阻止发布旧任务](../engine/src/exports/realtime.rs)。 |
+| modulation | MAC05/DS07 | shared | 94 · 模块化调制与互调 | [筛选后的通道遵循调度顺序](../engine/src/automation/context.rs)。 |
+
 ## 尚待集成的 Windows 增量
 
 | 检查 | 任务 | 状态 | Windows 工作流 | 证据与边界 |
 | --- | --- | --- | --- | --- |
-| keyboard | MAC07/MD01 | pending | MIDI 效果器链 | 在[实时输入](../protocol/src/live.rs)基础上补充处理顺序与旁通回归。 |
 | ports | MAC07/MD02 | pending | MIDI 插件输出路由 | 在[端口路由](../engine/src/session/midi_ports/mod.rs)中检查插件事件的归属与断连处理。 |
-| ports | MAC07/MD03 | pending | MIDI 控制台与 Mackie Control | 为[端口控件](../ui/src/midi_ports.rs)补模拟控制台反馈与重连测试。 |
 | learn | MAC07/MD04 | pending | 硬件控制器深度集成 | 在[映射测试](../ui/src/midi_learn/tests.rs)中加入专用控制器归属。 |
-| notes | MAC05/SC01 | pending | 五线谱编辑、打印与 MusicXML | 对照[音符身份](../ui/src/arrangement/piano.rs)检查乐谱编辑与交换。打印需另行授权。 |
 | record | MAC07/AU09 | pending | 多轨同时录音 | 在[录音归属](../ui/src/audio_recording.rs)基础上检查多轨同时启用或全部取消。 |
-| devices | MAC07/AU10 | pending | 物理多通道输入和输出 | 依据[设备元数据](../protocol/src/devices.rs)核验有序通道与总线身份。 |
 | take | MAC07/AU11 | pending | 循环录音与录音分层 | 为[录音处理](../engine/src/session/audio_recording.rs)增加每轮边界与取消测试。 |
 | media | MAC07/AU12 | pending | 录音拼接 | 在[片段实例检查](../ui/src/media/tests.rs)中加入源保留和撤销。 |
-| media | MAC07/AU13 | pending | 瞬态与切片位置 | 用预先给定的位置核验[片段坐标](../ui/src/media/tests.rs)，无需解码。 |
-| mix | MAC07/MT01 | pending | 通道与主输出电平表 | 用合成[电平报告](../ui/src/music_controls/display.rs)检查峰值复位。 |
 | mix | MAC07/MT02 | pending | 实时响度 | 用合成[显示值](../ui/src/music_controls/display.rs)检查单位和复位。 |
 | mix | MAC07/MT03 | pending | 实时频谱 | 检查频点对齐和过期的[显示数据](../ui/src/music_controls/display.rs)。 |
 | mix | MAC07/MT04 | pending | 相位与立体声分析 | 在[显示用例](../ui/src/music_controls/display.rs)中检查左右声道身份。 |
 | routing | MAC07/RT19 | pending | 独立控制室监听 | 在[路由](../protocol/src/routing.rs)检查中验证监听与混音隔离。 |
-| mix | MAC05/RT20 | pending | VCA 编组 | 为[通道条测试](../ui/src/panels/mixer/tests.rs)增加编组增益和静音场景。 |
-| mix | MAC05/RT21 | pending | 混音快照 | 在[混音台](../ui/src/panels/mixer/tests.rs)重排后按稳定 ID 检查快照调用。 |
-| insert | MAC08/P55 | pending | 完整插件链预设 | 在[放置检查](../ui/src/plugins/placement/tests.rs)中加入插件链顺序和离线状态。 |
-| parameters | MAC05/C16 | pending | 参数宏控制 | 按[参数地址](../engine/src/edit/parameter_tests.rs)检查宏绑定与撤销。 |
 | routing | MAC07/RT22 | pending | 外部硬件效果器 | 模拟返回与设备缺失，检查[路由](../protocol/src/routing.rs)。 |
-| browse | MAC05/PK63 | pending | 批量定位并重连缺失素材 | 在[重新链接](../ui/src/media.rs)测试中增加歧义匹配与取消。 |
-| arrange | MAC05/RT23 | pending | 音轨分组编辑 | 检查跨[轨道](../ui/src/arrangement/tests.rs)的分组选择和单次撤销。 |
-| arrange | MAC05/U93 | pending | 音轨版本 | 根据[稳定的片段实例 ID](../engine/src/edit/tests.rs) 检查版本切换。 |
 | exports | MAC07/EX09 | pending | 多格式同时导出 | 为[请求检查](../ui/src/exports.rs)增加各格式冲突和队列项。 |
 | freeze | MAC07/F08 | pending | 原位渲染 | 仅用[合成媒体](../ui/src/media/tests/preparation.rs)检查替换和撤销。 |
 | routing | MAC07/RT24 | pending | 空间音频与环绕声 | 用[路由元数据](../protocol/src/routing.rs)验证声道布局。 |
-| layout | MAC05/DS05 | pending | 会话视图 | 在[布局测试](../ui/src/layout.rs)中加入网格还原和选择检查。 |
-| media | MAC07/DS08 | pending | UVR6 分轨分离 | 无需模型或渲染，检查取消、清理和[媒体身份](../engine/src/session/media.rs)。 |
-
-## 尚待集成的 Windows 插件增量
-
-| 检查 | 任务 | 状态 | Windows 工作流 | 证据与边界 |
-| --- | --- | --- | --- | --- |
-| host | MAC08/PW33 | pending | 预热工作进程 | 检查预热的[工作进程](../engine/src/plugins/host/ipc.rs)不会在授权前加载处理器。 |
-| editor | MAC09/PW34 | pending | 编辑器状态事件 | 检查[启动事件](../ui/src/plugin_launch.rs)的顺序，拒绝过期的实例代次。 |
-| editor | MAC09/PW35 | pending | 复用隐藏编辑器视图 | 检查过期或明确关闭后的[重开行为](../ui/src/wrapper.rs)。 |
-| host | MAC08/PW36 | pending | 复核已加载模块 | 用静态元数据在交接时复核[文件身份](../engine/src/plugins/discovery.rs)。 |
-| relay | MAC09/PW37 | pending | 共享编辑器纹理 | 不捕获桌面，验证[显示表面](../protocol/src/editor_surface.rs)归属和回退。 |
-| editor | MAC09/PW38 | pending | 编辑器分阶段启动计时 | 用模拟[启动时间](../ui/src/plugin_launch.rs)检查冷启动和预热启动。 |
-| host | MAC08/PW39 | pending | 记住和撤销插件信任 | 在提交时检查[本地授权](../engine/src/session/plugin_editor.rs)，覆盖取消、ARA 和用户隔离。 |
-
-## 其他 Windows 音频与调制增量
-
-| 检查 | 任务 | 状态 | Windows 工作流 | 证据与边界 |
-| --- | --- | --- | --- | --- |
-| media | MAC07/AU08 | pending | 05 · 变调、拉伸与 Warp | 为[区域检查](../engine/src/edit/regions/warp.rs)补充新的映射和单位。现有编辑只覆盖基线。 |
-| freeze | MAC07/F07 | pending | 06 · 第三方插件冻结 | 用模拟回复检查缺少授权和状态变化时的[冻结请求](../ui/src/media/freeze.rs)。 |
-| notes | MAC05/C15 | pending | 16 · MPE 表情 | 按[曲线目标](../protocol/src/curves.rs)核对单音表情、身份和撤销。 |
-| exports | MAC07/EX06 | pending | 82 · MP3、FLAC、Ogg 和 AAC | 扩展[格式校验](../engine/src/audio/export_format.rs)，单列不可用的编码器。 |
-| exports | MAC07/EX07 | pending | 83 · LUFS 与真峰值 | 用合成值检查[导出请求](../ui/src/exports.rs)的单位和缺失测量值。 |
-| exports | MAC07/EX08 | pending | 87 · 实时导出 | 对[导出队列](../engine/src/exports.rs)增加模拟时钟、取消和归属用例。 |
-| parameters | MAC05/DS07 | pending | 94 · 模块化调制与互调 | 无需处理音频，核对[地址](../protocol/src/parameters.rs)、环路与共享源身份。 |
 
 ## 运行检查并解读结果
 

@@ -2,13 +2,13 @@
 
 English | [中文](platform-parity.zh.md)
 
-The starting point for MAC02 is commit `b18e3b20d9084111ae89d988eccbd90cf1047e7c`, tree `91ec9d85627170e6fd07c89f2b00777a18bba965`. Use the same complete checkout on both machines for each subsequent comparison. The tables describe this starting point. Passing a selected unit test leaves the workflow's evidence state unchanged.
+The starting point for MAC02 is commit `b18e3b20d9084111ae89d988eccbd90cf1047e7c`, tree `91ec9d85627170e6fd07c89f2b00777a18bba965`. Use the same complete checkout on both machines for each subsequent comparison. The first tables, through “Plug-ins and clip editors”, describe the MAC02 starting point. See “Checks for integrated workflows” for later additions. The [guide](guide.md) describes current behavior. Passing a selected unit test leaves the workflow's evidence state unchanged.
 
 - **both** records prior evidence on both platforms for the stated scope only. Historical results cannot satisfy a new comparison.
 - **shared** identifies shared code that still needs a matched workflow check.
 - **gap** identifies a missing platform path or protection. The selected test covers the named part of the workflow.
 - **vendor** identifies a dependency on compatible third-party software or hardware.
-- **pending** identifies Windows work outside the starting tree. The linked check covers existing behavior only.
+- **pending** identifies work outside the shared tree. Its related check covers existing behavior only.
 
 Each check key selects an exact Rust test in the [case list](../tools/platform_parity_cases.py). Run `python tools/platform_parity.py` to print the mapping and check for omissions without starting Velto or Cargo. Follow the [user guide](guide.md) and [studio tour](studio.md) for the controls.
 
@@ -125,62 +125,60 @@ Each check key selects an exact Rust test in the [case list](../tools/platform_p
 | checkpoint | MAC10 | shared | Wait for synchronous ARA save or removal, then restore the client timeout. | [Temporary loopback peer](../protocol/src/client_tests.rs) supplies synthetic replies. No native editor starts. |
 | vendor | MAC08 | vendor | Reopen a project whose processor may be unavailable on Mac. | [Offline identity and state](plugin-history.md) do not make a Windows DLL loadable on Mac. Require a compatible vendor build and state format. |
 
+## Checks for integrated workflows
+
+Each row names one regression. The plug-in checks cover identity, authorization or message handling. They leave startup latency, native view reuse, GPU sharing and vendor behavior unverified. The stretch check covers marker placement. Export checks cover requests and permissions. Audio quality and encoded output require separate verification.
+
+| Check | Task | State | Windows workflow | Evidence and limit |
+| --- | --- | --- | --- | --- |
+| midi_chain | MAC07/MD01 | shared | MIDI effect chains | [Stage order, rounding and bypass](../protocol/src/midi_chain/tests.rs). |
+| midi_console | MAC07/MD03 | shared | MIDI console and Mackie Control | [Mackie messages at the strip and value limits](../engine/src/session/midi_ports/console/protocol.rs). |
+| retrospective | MAC07/DS03 | shared | Retrospective MIDI recovery | [Buffer limits and rejection of injected input](../protocol/src/retrospective.rs). |
+| score | MAC05/SC01 | shared | Score editing, printing and MusicXML | [Request one note edit on release and cancel on pointer loss](../ui/src/score/tests.rs). |
+| physical_routes | MAC07/AU10 | shared | Physical multichannel inputs and outputs | [Reject duplicate channel assignments and unpinned outputs](../engine/src/audio/devices/tests.rs). |
+| transients | MAC07/AU13 | shared | Transient and slice positions | [Reject positions outside the half-open cut](../engine/src/session/media/transients/tests.rs). |
+| levels | MAC07/MT01 | shared | Channel and master level meters | [Reset one meter while preserving its live RMS](../protocol/src/levels.rs). |
+| vca | MAC05/RT20 | shared | VCA groups | [Restore owned rows and reject stale edits](../engine/src/session/changes/tests.rs). |
+| mix_snapshots | MAC05/RT21 | shared | Mix snapshots | [Recall a mix while preserving routing, media and plug-in declarations](../engine/src/session/mix_snapshots/tests.rs). |
+| chain_presets | MAC08/P55 | shared | Complete plug-in chain presets | [Default to empty mappings and reject supplied paths or trust](../protocol/src/chain_presets.rs). |
+| parameter_macros | MAC05/C16 | shared | Parameter macros | [Check the instance and binding identity without loading the plug-in](../engine/src/format/parameter_macros/tests.rs). |
+| batch_relink | MAC05/PK63 | shared | Locate and relink missing media in batches | [Clear a stale preview after revocation at the same revision](../ui/src/media/relink/tests.rs). |
+| track_groups | MAC05/RT23 | shared | Group track edits | [Preserve relative gains and reject overflow in any member](../engine/src/edit/track_groups/tests.rs). |
+| versions | MAC05/U93 | shared | Track versions | [Switch versions while retaining comments, CRLF and hidden references](../engine/src/edit/track_versions/tests.rs). |
+| session_view | MAC05/DS05 | shared | Session view | [Automatic orientation after removing a pin](../protocol/src/session_view.rs). |
+| separation | MAC07/DS08 | vendor | Stem separation with UVR6 | [Reject output overrides and keep the original audible by default](../protocol/src/separation.rs). |
+| prewarm | MAC08/PW33 | gap | Prewarm workers | [Check the original desktop connection before reuse](../engine/src/session/plugin_host.rs). |
+| editor_events | MAC09/PW34 | shared | Editor status events | [Reject late readiness after approval expires](../engine/src/session/plugin_host.rs). |
+| editor_reuse | MAC09/PW35 | gap | Reuse hidden editor views | [Reject cancellation with an old ticket after reopening](../engine/src/session/plugin_editor/tests.rs). |
+| binary_identity | MAC08/PW36 | gap | Recheck the loaded module | [Distinguish the VST2 class ID from the module fingerprint](../protocol/src/plugins.rs). |
+| texture_stream | MAC09/PW37 | gap | Shared editor textures | [Reject a zero nonce or out-of-bounds dimensions](../protocol/src/editor_surface.rs). |
+| editor_trace | MAC09/PW38 | shared | Measure editor startup stages | [Restore the outer request when a nested scope ends](../protocol/src/editor_timeline.rs). |
+| plugin_trust | MAC08/PW39 | gap | Remember and revoke plug-in trust | [Request revocation of the selected record by ID](../ui/src/preferences/plugin_trust.rs). |
+| stretch | MAC07/AU08 | shared | 05 · Pitch shift, stretch and warp | [Marker positions through tempo changes, reverse and Warp](../engine/src/session/media/transients/tests.rs). |
+| hosted_freeze | MAC07/F07 | vendor | 06 · Freeze third-party plug-ins | [Check all four local grants before a hosted freeze](../engine/src/session/participants/tests.rs). |
+| expression | MAC05/C15 | shared | 16 · MPE expression | [Axis ranges and channel selection](../protocol/src/curves/tests.rs). |
+| codecs | MAC07/EX06 | shared | 82 · MP3, FLAC, Ogg and AAC | [Format defaults, bit depths and MP3 sample rates](../engine/src/api.rs). |
+| loudness | MAC07/EX07 | shared | 83 · LUFS and true peak | [Loudness options apply to the batch](../engine/src/api.rs). |
+| realtime_export | MAC07/EX08 | shared | 87 · Real-time export | [Disconnect or reconnect blocks publication of the old job](../engine/src/exports/realtime.rs). |
+| modulation | MAC05/DS07 | shared | 94 · Modular modulation and cross-modulation | [Filtered channels follow the scheduler order](../engine/src/automation/context.rs). |
+
 ## Windows changes awaiting integration
 
 | Check | Task | State | Windows workflow | Evidence and limit |
 | --- | --- | --- | --- | --- |
-| keyboard | MAC07/MD01 | pending | MIDI effect chains | [Live input](../protocol/src/live.rs) needs a chain order and bypass regression. |
 | ports | MAC07/MD02 | pending | MIDI plug-in output routing | [Port routing](../engine/src/session/midi_ports/mod.rs) needs ownership and disconnect checks for plug-in events. |
-| ports | MAC07/MD03 | pending | MIDI console and Mackie Control | [Port controls](../ui/src/midi_ports.rs) need simulated surface feedback and reconnect tests. |
 | learn | MAC07/MD04 | pending | Dedicated hardware controllers | Extend [mapping tests](../ui/src/midi_learn/tests.rs) with controller-specific ownership. |
-| notes | MAC05/SC01 | pending | Score editing, printing and MusicXML | Compare [note identity](../ui/src/arrangement/piano.rs) through score edits and interchange. Printing needs separate approval. |
 | record | MAC07/AU09 | pending | Simultaneous multitrack recording | Extend [take ownership](../ui/src/audio_recording.rs) to atomic multi-track arming. |
-| devices | MAC07/AU10 | pending | Physical multichannel inputs and outputs | Verify ordered channels and bus identity against [device metadata](../protocol/src/devices.rs). |
 | take | MAC07/AU11 | pending | Loop recording and take lanes | Add pass boundaries and cancellation to [take handling](../engine/src/session/audio_recording.rs). |
 | media | MAC07/AU12 | pending | Comping recorded takes | Extend [placement checks](../ui/src/media/tests.rs) to source retention and undo. |
-| media | MAC07/AU13 | pending | Transient and slice positions | Check [clip coordinates](../ui/src/media/tests.rs) against precomputed positions without decoding. |
-| mix | MAC07/MT01 | pending | Channel and master level meters | Use synthetic [meter reports](../ui/src/music_controls/display.rs) to check peak resets. |
 | mix | MAC07/MT02 | pending | Real-time loudness | Check units and reset with synthetic [display values](../ui/src/music_controls/display.rs). |
 | mix | MAC07/MT03 | pending | Real-time spectrum | Check bin alignment and stale [display data](../ui/src/music_controls/display.rs). |
 | mix | MAC07/MT04 | pending | Phase and stereo analysis | Check left and right identity in [display fixtures](../ui/src/music_controls/display.rs). |
 | routing | MAC07/RT19 | pending | Independent control room monitoring | Extend [routing](../protocol/src/routing.rs) checks to monitor and mix separation. |
-| mix | MAC05/RT20 | pending | VCA groups | Add group gain and mute cases to [strip tests](../ui/src/panels/mixer/tests.rs). |
-| mix | MAC05/RT21 | pending | Mix snapshots | Check recall by stable ID after [mixer](../ui/src/panels/mixer/tests.rs) reordering. |
-| insert | MAC08/P55 | pending | Complete plug-in chain presets | Extend [placement checks](../ui/src/plugins/placement/tests.rs) to chain order and offline state. |
-| parameters | MAC05/C16 | pending | Parameter macros | Check macro bindings and undo against [parameter addresses](../engine/src/edit/parameter_tests.rs). |
 | routing | MAC07/RT22 | pending | External hardware effects | Check [routing](../protocol/src/routing.rs) with simulated returns and missing hardware. |
-| browse | MAC05/PK63 | pending | Locate and relink missing media in batches | Extend [relink](../ui/src/media.rs) tests to ambiguous matches and cancellation. |
-| arrange | MAC05/RT23 | pending | Group track edits | Check group selection and one undo across [lanes](../ui/src/arrangement/tests.rs). |
-| arrange | MAC05/U93 | pending | Track versions | Check version switching against [stable placement IDs](../engine/src/edit/tests.rs). |
 | exports | MAC07/EX09 | pending | Simultaneous format export | Extend [request checks](../ui/src/exports.rs) to per-format conflicts and queue entries. |
 | freeze | MAC07/F08 | pending | Render in place | Check replacement and undo with [synthetic media](../ui/src/media/tests/preparation.rs) only. |
 | routing | MAC07/RT24 | pending | Spatial and surround audio | Verify channel layouts with [routing metadata](../protocol/src/routing.rs). |
-| layout | MAC05/DS05 | pending | Session view | Add restored grid and selection checks to [layout tests](../ui/src/layout.rs). |
-| media | MAC07/DS08 | pending | Stem separation with UVR6 | Check cancel, cleanup and [media identity](../engine/src/session/media.rs) without a model or rendering. |
-
-## Windows plug-in changes awaiting integration
-
-| Check | Task | State | Windows workflow | Evidence and limit |
-| --- | --- | --- | --- | --- |
-| host | MAC08/PW33 | pending | Prewarm workers | Check that prewarming [workers](../engine/src/plugins/host/ipc.rs) cannot load a processor before approval. |
-| editor | MAC09/PW34 | pending | Editor status events | Check [launch events](../ui/src/plugin_launch.rs) for ordering and reject outdated generations. |
-| editor | MAC09/PW35 | pending | Reuse hidden editor views | Check [reopening](../ui/src/wrapper.rs) after expiration and explicit close. |
-| host | MAC08/PW36 | pending | Recheck the loaded module | Recheck [file identity](../engine/src/plugins/discovery.rs) at handoff using inert metadata. |
-| relay | MAC09/PW37 | pending | Shared editor textures | Validate [surface](../protocol/src/editor_surface.rs) ownership and fallback without capturing a desktop. |
-| editor | MAC09/PW38 | pending | Measure editor startup stages | Check synthetic [launch timing](../ui/src/plugin_launch.rs) across cold and warm starts. |
-| host | MAC08/PW39 | pending | Remember and revoke plug-in trust | Check [local approval](../engine/src/session/plugin_editor.rs) at commit, including cancellation, ARA and per-user isolation. |
-
-## Additional Windows audio and modulation work
-
-| Check | Task | State | Windows workflow | Evidence and limit |
-| --- | --- | --- | --- | --- |
-| media | MAC07/AU08 | pending | 05 · Pitch shift, stretch and warp | Extend [region checks](../engine/src/edit/regions/warp.rs) to the new mapping and units. Existing edits cover only the baseline. |
-| freeze | MAC07/F07 | pending | 06 · Freeze third-party plug-ins | Test [freeze requests](../ui/src/media/freeze.rs) with missing approvals and state changes using synthetic replies. |
-| notes | MAC05/C15 | pending | 16 · MPE expression | Check per-note expression, identity and undo against [curve targets](../protocol/src/curves.rs). |
-| exports | MAC07/EX06 | pending | 82 · MP3, FLAC, Ogg and AAC | Extend [format validation](../engine/src/audio/export_format.rs) and report unavailable encoders separately. |
-| exports | MAC07/EX07 | pending | 83 · LUFS and true peak | Check units and missing measurements in [export requests](../ui/src/exports.rs) using synthetic values. |
-| exports | MAC07/EX08 | pending | 87 · Real-time export | Add simulated clock, cancellation and ownership cases to the [export queue](../engine/src/exports.rs). |
-| parameters | MAC05/DS07 | pending | 94 · Modular modulation and cross-modulation | Verify [addresses](../protocol/src/parameters.rs), link cycles and shared source identity without processing audio. |
 
 ## Run and interpret the checks
 

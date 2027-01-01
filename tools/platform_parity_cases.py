@@ -3,6 +3,36 @@
 # Prefix each exact libtest name with its workspace directory. No integration
 # binaries, live sessions, device enumeration, native loading or rendering.
 COMMON = {
+    "batch_relink": "ui::media::relink::tests::batch_relink_same_revision_revocation_and_late_replies_clear_the_panel",
+    "binary_identity": "protocol::plugins::tests::vst2_identity_keeps_the_unsigned_id_separate_from_the_module",
+    "chain_presets": "protocol::chain_presets::tests::chain_presets_take_only_a_library_selection_and_mapping_choices",
+    "codecs": "engine::api::tests::export_catalog_exposes_defaults_and_format_limits",
+    "editor_events": "engine::session::plugin_host::tests::native_callback_rejects_expired_launch_and_late_ready_messages",
+    "editor_reuse": "engine::session::plugin_editor::tests::external_editor_cancellation_is_scoped_and_cannot_hide_a_later_reopen",
+    "editor_trace": "protocol::editor_timeline::tests::editor_timeline_scopes_are_local_and_restore_the_previous_request",
+    "expression": "protocol::curves::tests::mpe_axes_use_native_domains_and_the_default_or_explicit_channel",
+    "hosted_freeze": "engine::session::participants::tests::hosted_freeze_requires_all_four_local_capabilities",
+    "levels": "protocol::levels::tests::levels_reset_is_scoped_and_preserves_live_rms",
+    "loudness": "engine::api::tests::loudness_catalog_and_requests_keep_settings_on_the_batch_only",
+    "midi_chain": "protocol::midi_chain::tests::midi_chain_order_rounding_clamping_and_bypass_are_per_stage",
+    "midi_console": "engine::session::midi_ports::console::protocol::tests::mackie_control_round_trips_every_strip_and_wire_extreme",
+    "mix_snapshots": "engine::session::mix_snapshots::tests::edits_preserve_comments_routes_media_and_inert_plugin_declarations",
+    "modulation": "engine::session::automation::context::modulation_channel_levels_report_the_scheduler_order_after_filtering",
+    "parameter_macros": "engine::format::parameter_macros::tests::plugin_tokens_require_a_known_instance_and_a_pin_without_opening_the_adapter",
+    "physical_routes": "engine::audio::devices::tests::physical_outputs_reject_duplicate_tracks_shared_channels_and_unpinned_devices",
+    "plugin_trust": "ui::preferences::plugin_trust::tests::plugin_trust_panel_revokes_only_the_selected_opaque_record",
+    "prewarm": "engine::session::plugin_host::tests::prewarm_checkout_binds_the_starting_socket_even_without_a_managed_epoch",
+    "realtime_export": "engine::session::exports::realtime::tests::realtime_export_disconnect_before_cleanup_and_reconnect_deny_publication",
+    "retrospective": "protocol::retrospective::tests::retrospective_defaults_limits_and_closed_request_shape",
+    "score": "ui::score::tests::score_canvas_commits_one_occurrence_on_release_and_cancels_lost_pointer",
+    "separation": "protocol::separation::tests::separation_forbids_output_overrides_and_defaults_to_audible_original",
+    "session_view": "protocol::session_view::tests::session_view_overrides_and_pins_preserve_each_automatic_choice",
+    "stretch": "engine::session::media::transients::tests::transient_markers_round_trip_through_tempo_reverse_and_warp",
+    "texture_stream": "protocol::editor_surface::tests::texture_stream_requires_a_nonzero_nonce_and_a_bounded_client",
+    "track_groups": "engine::edit::track_groups::tests::both_parameter_entry_points_preserve_offsets_and_reject_a_peer_overflow",
+    "transients": "engine::session::media::transients::tests::transient_marker_rejects_the_exclusive_end_and_frames_outside_a_cut",
+    "vca": "engine::session::changes::tests::modulation_and_vca_rows_restore_only_the_owned_bytes_and_reject_stale_edits",
+    "versions": "engine::edit::track_versions::tests::track_versions_switch_preserves_tokens_comments_crlf_and_hidden_dependencies",
     "build": "ui::build_info::tests::only_unknown_and_mismatched_builds_need_a_visible_warning",
     "direct": "ui::start_page::tests::only_an_empty_command_line_opens_the_start_page",
     "history": "engine::session::version_git::tests::baseline_exact_snapshots_deduplication_and_attribution",
@@ -124,13 +154,28 @@ NATIVE = {
 
 # Keep the Windows task ID when promoting a pending row to a dedicated check.
 FOLLOW_UPS = """
-AU08 AU09 AU10 AU11 AU12 AU13 C15 C16 DS05 DS07 DS08 EX06 EX07 EX08 EX09 F07 F08
+AU08 AU09 AU10 AU11 AU12 AU13 C15 C16 DS03 DS05 DS07 DS08 EX06 EX07 EX08 EX09 F07 F08
 MD01 MD02 MD03 MD04 MT01 MT02 MT03 MT04 P55 PK63 PW33 PW34 PW35 PW36 PW37 PW38 PW39
 RT19 RT20 RT21 RT22 RT23 RT24 SC01 U93
 """.split()
 
 # Assign every declaration once. The keys are scenario IDs, not test filters.
 COMMAND = {
+    "batch_relink": "PreviewMediaRelink PollMediaRelink CancelMediaRelink ApplyMediaRelink",
+    "chain_presets": "ListChainPresets SaveChainPreset PreviewChainPreset ApplyChainPreset",
+    "levels": "ResetLevels",
+    "midi_chain": "SetMidiChain",
+    "midi_console": "MidiConsole",
+    "mix_snapshots": "EditMixSnapshot",
+    "modulation": "EditModulation",
+    "parameter_macros": "EditParameterMacro",
+    "plugin_trust": "ListPluginTrust RevokePluginTrust",
+    "retrospective": "RetrospectiveMidi SetRetrospectiveMidi",
+    "score": "PreviewMusicXml ImportMusicXml ExportMusicXml ExportScorePrint",
+    "separation": "Separation",
+    "transients": "ReadMediaTransients",
+    "vca": "EditVca",
+    "versions": "EditTrackVersion",
     "direct": "Status Sync Get",
     "history": "SavePackage ListCommits",
     "tags": "SetSnapshotTag RestoreSnapshot",
@@ -192,6 +237,9 @@ COMMAND = {
 }
 
 ACTION = {
+    "retrospective": "RecoverMidi PrependMidi",
+    "score": "Score",
+    "session_view": "SessionView",
     "start": "New Open",
     "templates": "NewFromTemplate SaveTemplate",
     "backup": "RecoverBackup",
@@ -220,6 +268,8 @@ ACTION = {
 }
 
 PANEL = {
+    "score": "Score",
+    "session_view": "SessionView",
     "transport": "Transport", "arrange": "Arrangement", "parameters": "Inspector",
     "browse": "Browser", "notes": "Piano", "mix": "Mixer", "steps": "Steps",
     "source": "Source", "catalog": "Api", "curves": "Curves", "resources": "Resources",
