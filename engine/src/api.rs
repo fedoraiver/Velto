@@ -1570,16 +1570,29 @@ mod tests {
             .find(|t| t["name"] == "queue_exports")
             .unwrap();
         let schema = &tool["inputSchema"];
-        let loudness = &schema["properties"]["loudness"];
         assert!(
             !schema["required"]
                 .as_array()
                 .unwrap()
                 .contains(&json!("loudness"))
         );
+        // The optional object and its two independent controls each use anyOf.
+        let choices = schema["properties"]["loudness"]["anyOf"]
+            .as_array()
+            .unwrap();
+        assert!(choices.iter().any(|choice| choice["type"] == "null"));
+        let loudness = choices
+            .iter()
+            .find(|choice| choice["type"] == "object")
+            .unwrap();
         assert_eq!(loudness["additionalProperties"], false);
-        assert_eq!(loudness["anyOf"].as_array().unwrap().len(), 2);
+        let controls = loudness["anyOf"].as_array().unwrap();
+        assert_eq!(controls.len(), 2);
         for (key, min) in [("target_lufs", -70.), ("true_peak_dbtp", -20.)] {
+            assert!(controls.iter().any(|control| {
+                control["required"] == json!([key])
+                    && control["properties"][key]["type"] == "number"
+            }));
             let field = &loudness["properties"][key];
             assert_eq!(field["minimum"].as_f64(), Some(min));
             assert_eq!(field["maximum"].as_f64(), Some(0.));
