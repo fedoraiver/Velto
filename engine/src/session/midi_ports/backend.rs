@@ -62,11 +62,13 @@ fn ports<D: MidiIO>(
     direction: Direction,
     address: fn(&D::Port) -> String,
 ) -> impl Iterator<Item = (D::Port, MidiPort)> {
-    let ports = device.ports().into_iter().filter_map(move |port| {
-        let name = device.port_name(&port).ok()?;
+    let ports = device.ports().into_iter().map(move |port| {
         let id = address(&port);
-        Some((port, id, name))
+        let name = device.port_name(&port).ok();
+        (port, id, name)
     });
+    #[cfg(not(target_os = "macos"))]
+    let ports = ports.filter_map(|(port, id, name)| Some((port, id, name?)));
     #[cfg(target_os = "macos")]
     let ports = coremidi::available(ports, direction, coremidi::online);
     ports.map(move |(port, id, name)| (port, endpoint(direction, id, name)))

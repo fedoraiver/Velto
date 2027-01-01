@@ -516,7 +516,7 @@ pub enum Command {
     )]
     CheckPluginExit { revision: u64 },
     #[schemars(
-        description = "Start a Windows x64 VST3, VST2 or CLAP chain, restart a failed generation with its original devices and verified state, or stop a group. Only direct requests from the authenticated desktop can start or restart without local confirmation. Poll list_plugin_hosts until busy is false. Only save_state edits the project. VST2 and CLAP require explicit capture. Supply the current generation of a running instance with can_save_state to store its verified state in one undo step if changed. Local GUI and CLI requests only."
+        description = "Start a VST3, VST2 or CLAP chain on Windows x64 or macOS arm64, restart a failed generation with its original devices and verified state, or stop a group. Only direct requests from the authenticated desktop can start or restart without local confirmation. Poll list_plugin_hosts until busy is false. Only save_state edits the project. VST2 and CLAP require explicit capture. Supply the current generation of a running instance with can_save_state to store its verified state in one undo step if changed. Local GUI and CLI requests only."
     )]
     ControlPluginHost {
         revision: u64,
@@ -558,7 +558,7 @@ pub enum Command {
     )]
     EditPluginDevice(PluginDeviceEdit),
     #[schemars(
-        description = "Refresh Windows x64 VST3, VST2 and CLAP metadata and unchanged cache entries asynchronously without loading code. The engine-launched desktop can search default folders directly. Other clients need local approval for those folders."
+        description = "Refresh Windows x64 or macOS arm64 VST3, VST2 and CLAP metadata and unchanged cache entries asynchronously without loading code. The engine-launched desktop can search default folders directly. Other clients need local approval for those folders."
     )]
     DiscoverPlugins {
         #[schemars(

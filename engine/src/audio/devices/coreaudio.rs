@@ -24,9 +24,7 @@ pub(in crate::audio) fn verify_opened(
 
 fn matches_stream(current: &Endpoint, info: &StreamInfo) -> bool {
     current.id == info.id
-        && current
-            .default_rate
-            .is_none_or(|rate| rate == info.sample_rate)
+        && current.default_rate == Some(info.sample_rate)
         && current.formats.iter().any(|f| {
             f.channels == info.channels
                 && f.sample_format == info.sample_format
@@ -180,6 +178,9 @@ mod tests {
         let mut current = aggregate(direction, 96000);
         assert!(matches_stream(&current, &info));
         assert!(!matches_stream(&aggregate(direction, 48000), &info));
+        current.default_rate = None;
+        assert!(!matches_stream(&current, &info));
+        current.default_rate = Some(info.sample_rate);
         current.id.push('0');
         assert!(!matches_stream(&current, &info));
         current.id = UID.into();

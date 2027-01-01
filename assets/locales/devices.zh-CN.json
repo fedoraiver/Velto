@@ -1,4 +1,12 @@
 {
+  "This build lacks NSMicrophoneUsageDescription. Audio input cannot open.": "此版本缺少 NSMicrophoneUsageDescription，无法打开音频输入。",
+  "Respond to the macOS microphone permission request, then arm the input again.": "请先回应 macOS 的麦克风权限请求，然后重新准备输入。",
+  "Microphone access is restricted on this Mac.": "此 Mac 限制了麦克风访问。",
+  "Allow microphone access in System Settings > Privacy & Security > Microphone, then arm the input again.": "请在“系统设置 > 隐私与安全性 > 麦克风”中允许访问，然后重新准备输入。",
+  "Cannot verify macOS microphone access.": "无法确认 macOS 麦克风权限。",
+  "Core Audio input device, rate or layout changed. Refresh devices and select again.": "Core Audio 输入设备、采样率或布局已变化。请刷新设备并重新选择。",
+  "Core Audio output device, rate or layout changed. Refresh devices and select again.": "Core Audio 输出设备、采样率或布局已变化。请刷新设备并重新选择。",
+  "Core Audio reported no default sample rate. Select a supported rate.": "Core Audio 未报告默认采样率。请选择支持的采样率。",
   "Audio devices": "音频设备",
   "Record audio": "录制音频",
   "Disarm and discard": "解除准备并丢弃录音",

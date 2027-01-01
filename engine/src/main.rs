@@ -220,13 +220,19 @@ fn run() -> Result<(), String> {
         println!("{}", model::build_info());
         return Ok(());
     }
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     if args.len() == 1
         && env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--plugin-host"))
     {
         return plugins::host::child();
     }
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     if args.len() == 1
         && env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--plugin-probe"))
     {

@@ -3198,9 +3198,14 @@ dependencies = [
 name = "velto-engine"
 version = "0.1.0"
 dependencies = [
+ "block2 0.6.2",
+ "coremidi-sys",
  "cpal",
+ "libc",
  "midir",
  "midly",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "png",
  "rand",
  "ringbuf",

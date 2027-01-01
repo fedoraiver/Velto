@@ -30,7 +30,7 @@ pub(super) fn online(direction: Direction, uid: i32) -> bool {
 }
 
 pub(super) fn available<P>(
-    candidates: impl Iterator<Item = (P, String, String)>,
+    candidates: impl Iterator<Item = (P, String, Option<String>)>,
     direction: Direction,
     online: impl Fn(Direction, i32) -> bool,
 ) -> impl Iterator<Item = (P, String, String)> {
@@ -53,6 +53,7 @@ pub(super) fn available<P>(
     candidates
         .into_iter()
         .filter_map(move |(uid, port, address, name)| {
+            let name = name?;
             (!ambiguous.contains(&uid) && !name.trim().is_empty() && online(direction, uid))
                 .then_some((port, address, name))
         })
@@ -80,7 +81,7 @@ mod tests {
                 ports
                     .iter()
                     .enumerate()
-                    .map(|(i, &(uid, name))| (i, uid.into(), name.into())),
+                    .map(|(i, &(uid, name))| (i, uid.into(), Some(name.into()))),
                 direction,
                 |direction, uid| {
                     matches!(
@@ -104,12 +105,29 @@ mod tests {
     }
 
     #[test]
+    fn coremidi_unreadable_name_still_makes_the_uid_ambiguous() {
+        for direction in [Direction::Input, Direction::Output] {
+            for names in [[None, Some("Keys")], [Some("Keys"), None]] {
+                let ports = names
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, name)| (i, "37".into(), name.map(String::from)));
+                assert!(
+                    available(ports, direction, |_, _| panic!("ambiguous endpoint"))
+                        .next()
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn coremidi_reconnect_does_not_redirect_an_approved_output_by_name() {
         let approved = endpoint(Direction::Output, "41".into(), "IAC".into());
         let lookup = |online_uid: i32, name: &str| {
             let ports = [
-                (1, "42".into(), "IAC".into()),
-                (2, "41".into(), name.into()),
+                (1, "42".into(), Some("IAC".into())),
+                (2, "41".into(), Some(name.into())),
             ];
             available(ports.into_iter(), Direction::Output, |_, uid| {
                 uid == online_uid

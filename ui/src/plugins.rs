@@ -199,7 +199,13 @@ impl Manager {
         let busy = self.catalog.busy || self.saving_paths || scanning;
         let mut request = self.folders.draw(ui, busy, zh);
         ui.horizontal_wrapped(|ui| {
-            ui.strong("VST2 + VST3 + CLAP  /  Windows x64");
+            ui.strong(if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                "VST2 + VST3 + CLAP  /  macOS arm64"
+            } else if cfg!(all(windows, target_arch = "x86_64")) {
+                "VST2 + VST3 + CLAP  /  Windows x64"
+            } else {
+                "VST2 + VST3 + CLAP"
+            });
             if ui
                 .add_enabled(
                     !busy && !self.folders.stale,
@@ -233,7 +239,11 @@ impl Manager {
         if !self.folders.available() {
             ui.weak(t("Discovery searches VST2, VST3, and CLAP paths. Folders specified at launch replace the defaults."));
         }
-        ui.weak(t("Connected clients can see results and file paths. Discovery only reads files. Scanning runs each selected module in a separate process with your Windows privileges. Only scan modules you trust."));
+        ui.weak(t(if cfg!(target_os = "macos") {
+            "Connected clients can see results and file paths. Discovery only reads files. Scanning runs each selected module in a separate process with your macOS privileges. Only scan modules you trust."
+        } else {
+            "Connected clients can see results and file paths. Discovery only reads files. Scanning runs each selected module in a separate process with your Windows privileges. Only scan modules you trust."
+        }));
         if let Some(error) = &self.catalog.error {
             ui.colored_label(ui.visuals().warn_fg_color, folder_error(error));
         }

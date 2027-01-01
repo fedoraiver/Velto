@@ -26,6 +26,14 @@ pub fn error_text(zh: bool, error: &str) -> String {
     match error {
         "Audio input disconnected. Restore the device and arm again."
         | "Audio output disconnected. Restore the device and retry."
+        | "This build lacks NSMicrophoneUsageDescription. Audio input cannot open."
+        | "Respond to the macOS microphone permission request, then arm the input again."
+        | "Microphone access is restricted on this Mac."
+        | "Allow microphone access in System Settings > Privacy & Security > Microphone, then arm the input again."
+        | "Cannot verify macOS microphone access."
+        | "Core Audio input device, rate or layout changed. Refresh devices and select again."
+        | "Core Audio output device, rate or layout changed. Refresh devices and select again."
+        | "Core Audio reported no default sample rate. Select a supported rate."
         | "MIDI port unavailable." => tr(zh, error),
         _ => error.to_owned(),
     }

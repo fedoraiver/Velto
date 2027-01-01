@@ -1270,7 +1270,7 @@ fn confirm(lang: Lang, devices: &[Device], job: Option<&crate::model::ExportJob>
     let request = if job.is_some() {
         "Run this plug-in chain once for this export attempt? Native code runs with your macOS account privileges. Only approve trusted code. This is not a sandbox."
     } else {
-        "Run this plug-in chain once with your macOS account privileges? Only approve trusted code. This is not a sandbox. Editor access requires separate approval."
+        "Run this plug-in chain once with your macOS account privileges? Only approve trusted code. This is not a sandbox. This approval does not grant editor access."
     };
     #[cfg(windows)]
     let request = if job.is_some() {

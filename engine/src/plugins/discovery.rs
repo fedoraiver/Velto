@@ -1,8 +1,10 @@
 //! Filesystem-only discovery. Never map an executable in the engine.
 use super::*;
 use sha2::{Digest, Sha256};
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+use std::fs::File;
 use std::{
-    fs::{self, File, Metadata},
+    fs::{self, Metadata},
     io::{self, Read},
     path::Path,
 };

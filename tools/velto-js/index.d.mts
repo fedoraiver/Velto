@@ -730,7 +730,7 @@ export interface Capabilities {
   plugin_hosts: {
     formats: PluginFormatMap<{ editor: boolean; auxiliary_buses: number; requires_bridge: boolean }> & {
       vst3: { auxiliary_inputs: number; auxiliary_outputs: number };
-      clap: { api: string; editor_api: "win32_embedded"; main: string; notes: string; offline: string; state: string; event_output: boolean };
+      clap: { api: string; editor_api: "win32_embedded" | "unavailable"; main: string; notes: string; offline: string; state: string; event_output: boolean };
       vst2: { auxiliary_inputs: number; auxiliary_outputs: number; requires_bridge: false };
     };
     routing: { operation: "edit_routing"; auxiliary_buses: number; auxiliary_inputs: number; auxiliary_outputs: number;
