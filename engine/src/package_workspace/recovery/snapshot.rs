@@ -178,6 +178,7 @@ impl Snapshot {
         &mut self,
         root: &Path,
         saved: &Workspace,
+        direct: bool,
     ) -> Result<Option<Vec<PathBuf>>, String> {
         let base = &saved.baseline;
         let mut temp = tempfile::tempfile_in(saved.package.parent().unwrap()).map_err(error)?;
@@ -196,6 +197,33 @@ impl Snapshot {
             }
         }
         if self.interrupted() {
+            return Ok(None);
+        }
+        // A switched manifest can already select new media before the text
+        // changes. During first save it can also leave the old owner beside
+        // the new one. Direct open has no draft prompt, so require evidence
+        // for every differing resource before isolating either state.
+        if direct {
+            let project = Path::new(PROJECT);
+            let old_pool = crate::resource_pool::PackagePool::path(None);
+            let dual = base.contains_key(&old_pool)
+                && self.files.contains_key(&old_pool)
+                && checked
+                    .as_ref()
+                    .is_some_and(|index| !index.contains_key(&old_pool));
+            let same_text = self.files.get(project).map(|entry| &entry.hash) == base.get(project);
+            if (same_text || dual || checked.is_none())
+                && base.keys().all(|key| self.files.contains_key(key))
+            {
+                for (key, file) in &self.files {
+                    if key != project && base.get(key) != Some(&file.hash) {
+                        self.proofs.push(
+                            install::Proof::check(root, &root.join(key), &file.version, &file.hash)
+                                .map_err(error)?,
+                        );
+                    }
+                }
+            }
             return Ok(None);
         }
         let Some(index) = checked else {

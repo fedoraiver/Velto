@@ -44,7 +44,7 @@ impl Workspace {
         // original tree, work only from a separate verified extraction and
         // leave all recovery material in place for an authorized owner.
         let path = package_path(path).map_err(error)?;
-        let Ok((mut workspace, recovery)) = Recovery::inspect(path) else {
+        let Ok((mut workspace, recovery)) = Recovery::inspect(path, true) else {
             return Err(reason);
         };
         if !recovery.verify()?.tree.interrupted() {
@@ -65,7 +65,7 @@ impl Workspace {
             Err(reason) => {
                 // Never infer a recoverable conflict from an error message.
                 // Reacquire both locks and check the entire tree independently.
-                let (workspace, recovery) = Recovery::inspect(path).map_err(|_| reason)?;
+                let (workspace, recovery) = Recovery::inspect(path, false).map_err(|_| reason)?;
                 Ok((workspace, Some(recovery)))
             }
         }
@@ -104,7 +104,7 @@ impl Workspace {
 }
 
 impl Recovery {
-    fn inspect(package: PathBuf) -> Result<(Workspace, Self), String> {
+    fn inspect(package: PathBuf, direct: bool) -> Result<(Workspace, Self), String> {
         let parent = storage::directory(package.parent().unwrap()).map_err(error)?;
         let home = package.with_added_extension("workspace");
         let root = home.join("files");
@@ -123,7 +123,7 @@ impl Recovery {
         let original = Version::read(&package).map_err(error)?;
         let workspace = Workspace::saved_workspace(&package)?;
         let mut tree = Snapshot::capture(&root)?;
-        let changes = tree.changes(&root, &workspace)?;
+        let changes = tree.changes(&root, &workspace, direct)?;
         let recovery = Self {
             id: format!("{:032x}", rand::random::<u128>()),
             package,

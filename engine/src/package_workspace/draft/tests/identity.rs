@@ -450,3 +450,21 @@ fn interrupted_dual_manifest_before_header_switch_preserves_both_owners() {
     assert_eq!(fs::read(&before).unwrap(), previous);
     assert_eq!(fs::read(&pending).unwrap(), b"foreign manifest");
 }
+
+#[test]
+fn interrupted_first_save_after_header_switch_keeps_the_old_index() {
+    let (_dir, shared, source, pinned) = fixture_with_history();
+    let package = shared.package.clone();
+    let original = fs::read(&package).unwrap();
+    let root = shared.root.clone();
+    transition(&shared, &source, &pinned);
+    let previous = fs::read(root.join(owner(None))).unwrap();
+    let replacement = fs::read(root.join(owner(Some(ID)))).unwrap();
+    drop(shared);
+    let direct = Workspace::open(&package).unwrap();
+    assert_eq!(text(&direct), source);
+    assert_eq!(fs::read_to_string(root.join(PROJECT)).unwrap(), pinned);
+    assert_eq!(fs::read(root.join(owner(None))).unwrap(), previous);
+    assert_eq!(fs::read(root.join(owner(Some(ID)))).unwrap(), replacement);
+    assert_eq!(fs::read(&package).unwrap(), original);
+}

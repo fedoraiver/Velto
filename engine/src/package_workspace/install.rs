@@ -119,6 +119,28 @@ impl Proof {
         member: &Version,
         hash: &[u8; 32],
     ) -> io::Result<Self> {
+        // No receipt may turn an ordinary loose file into an installation.
+        let key = path.strip_prefix(root).map_err(|_| invalid())?;
+        let name = key
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(invalid)?;
+        let recognized = if key.parent() == Some(Path::new("Media")) {
+            package::freeze_path(&format!("Media/{name}"))
+        } else if key.parent() == Some(Path::new(".velto-resources")) {
+            name == format!("{:x}.blob", sha2::digest::Output::<Sha256>::from(*hash))
+                || name
+                    .strip_prefix("pool-")
+                    .and_then(|s| s.strip_suffix(".json"))
+                    .is_some_and(|id| {
+                        id.len() == 64 && id.bytes().all(|b| matches!(b,b'0'..=b'9' | b'a'..=b'f'))
+                    })
+        } else {
+            false
+        };
+        if !recognized {
+            return Err(invalid());
+        }
         let journal = Journal::open(root, false)?;
         let key = journal.key(path, member.id, hash);
         let receipt = journal.read(&key)?;

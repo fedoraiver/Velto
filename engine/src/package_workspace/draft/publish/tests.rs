@@ -324,3 +324,82 @@ fn direct_text_and_generated_member_temps_stay_outside_the_inventory() {
         assert_eq!(fs::read(path).unwrap(), b"partial altered");
     }
 }
+
+#[test]
+fn installed_manifest_can_select_new_media_before_the_text_switches() {
+    let (_dir, shared) = fixture("copy", false);
+    let package = shared.package.clone();
+    let original = fs::read(&package).unwrap();
+    let owner = format!("{:x}", Sha256::digest("project:packaged"));
+    let key = PathBuf::from(format!(".velto-resources/pool-{owner}.json"));
+    let data = serde_json::json!({"format":2,"owner":owner,"entries":{
+        "media:incoming":{"protected":false,"versions":[
+            {"kind":"media","path":NEW,"attributes":"1"}
+        ]}
+    }})
+    .to_string();
+    let stage = Staging::new(&shared).unwrap();
+    fs::create_dir(shared.root.join(".velto-resources")).unwrap();
+    for (path, bytes) in [
+        (Path::new(NEW), b"new media".as_slice()),
+        (&key, data.as_bytes()),
+    ] {
+        Change::install(
+            &shared,
+            &stage,
+            &shared.baseline,
+            path,
+            bytes,
+            digest(bytes),
+        )
+        .unwrap();
+    }
+    let mut tmp = tempfile::tempfile_in(package.parent().unwrap()).unwrap();
+    let selected = package::write_indexed(&shared.root, &mut tmp, "copy").unwrap();
+    assert!(selected.contains_key(Path::new(NEW)));
+    let root = shared.root.clone();
+    drop((stage, shared));
+    let direct = Workspace::open(&package).unwrap();
+    assert_eq!(fs::read_to_string(direct.project()).unwrap(), SOURCE);
+    assert!(!direct.root.join(NEW).exists());
+    assert!(!direct.root.join(&key).exists());
+    assert_eq!(fs::read(root.join(NEW)).unwrap(), b"new media");
+    assert_eq!(fs::read_to_string(root.join(&key)).unwrap(), data);
+    assert_eq!(fs::read(&package).unwrap(), original);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn changed_receipt_permissions_invalidate_the_ticket_without_repair() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let (dir, shared) = fixture("copy", false);
+    let (package, member) = interrupt_after_member(shared, NEW, b"new bytes");
+    let journal = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".velto-install-")
+        })
+        .unwrap();
+    let receipt = fs::read_dir(&journal)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    for (item, mode) in [(&journal, 0o700), (&receipt, 0o600)] {
+        let (saved, ticket) = Workspace::open_for_session(&package).unwrap();
+        let mut ticket = ticket.unwrap();
+        fs::set_permissions(item, fs::Permissions::from_mode(mode | 0o040)).unwrap();
+        assert!(ticket.preserve().is_err());
+        drop((saved, ticket));
+        assert!(Workspace::open(&package).is_err());
+        assert!(Workspace::open_for_session(&package).is_err());
+        assert_eq!(item.metadata().unwrap().mode() & 0o777, mode | 0o040);
+        assert_eq!(fs::read(&member).unwrap(), b"new bytes");
+        fs::set_permissions(item, fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
