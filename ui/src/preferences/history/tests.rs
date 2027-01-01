@@ -62,6 +62,38 @@ fn history_defaults_apply_only_to_missing_limits() {
 }
 
 #[test]
+fn macos_editor_history_folder_stays_local_until_apply() {
+    let mut studio = Studio::default();
+    studio.receive_events([preferences(json!({}), "v1")]);
+    click(&mut studio, "Custom folder");
+    let folder = if cfg!(windows) {
+        r"\\?\C:\Demo\History 02"
+    } else {
+        "/Demo/History 02"
+    };
+    studio.settings.history.as_mut().unwrap().directory = folder.into();
+    let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+        studio
+            .settings
+            .history_controls(ui, &mut studio.desktop.history);
+    });
+    output.textures_delta.clear();
+    let visible = |label: &str| {
+        output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label))
+    };
+    assert!(visible(widgets::display_path(folder).as_ref()));
+    assert_eq!(visible("Browse"), cfg!(any(windows, target_os = "macos")));
+    assert!(!studio.can_save());
+    assert_eq!(studio.desktop.history, Settings::default());
+    click(&mut studio, "Apply history settings");
+    assert_eq!(studio.desktop.history.directory.as_deref(), Some(folder));
+    assert!(studio.can_save());
+}
+
+#[test]
 fn history_applies_all_limits_together_and_preserves_other_preferences() {
     let mut studio = Studio::default();
     studio.receive_events([preferences(json!({"future":true}), "v1")]);

@@ -328,6 +328,54 @@ impl Harness {
 }
 
 #[test]
+fn macos_editor_copy_drag_matches_windows_for_clips_and_notes() {
+    for piano in [false, true] {
+        let duplicate = |mods, detached| {
+            let mut h = Harness::in_window(piano, detached);
+            let (from, to) = if piano {
+                (h.point(1.2, h.middle_c()), h.point(3.2, h.middle_c()))
+            } else {
+                (h.point(4.5, 53.), h.point(9.5, 113.))
+            };
+            assert_eq!(h.button(from, true), None);
+            assert_eq!(
+                h.frame(vec![Event::ModifiersChanged(mods), Event::PointerMoved(to)]),
+                None
+            );
+            let request = h
+                .frame(vec![Event::PointerButton {
+                    pos: to,
+                    pressed: false,
+                    button: PointerButton::Primary,
+                    modifiers: mods,
+                }])
+                .unwrap();
+            assert_eq!(request["revision"], h.doc.revision);
+            assert_eq!(request["action"], "duplicate");
+            assert_eq!(h.frame(vec![]), None);
+            request
+        };
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        let cmd = Modifiers::MAC_CMD | Modifiers::COMMAND;
+        let expected = duplicate(ctrl, false);
+        assert_eq!(duplicate(ctrl, true), expected);
+        assert_eq!(duplicate(cmd, false), expected);
+        assert_eq!(duplicate(cmd, true), expected);
+        assert_eq!(expected["track"], "keys");
+        assert_eq!(expected["clip"], "a");
+        if piano {
+            assert_eq!(expected["op"], "edit_note");
+            assert_eq!(expected["note_id"], "note-1");
+            assert_eq!(expected["start"], 3.);
+        } else {
+            assert_eq!(expected["op"], "edit_clip");
+            assert_eq!(expected["target_track"], "other");
+            assert_eq!(expected["start"], 9.);
+        }
+    }
+}
+
+#[test]
 fn hidden_grid_keeps_clip_snapping_and_themed_preview_cancels_on_blur() {
     let mut h = Harness::new(false);
     h.canvas.gestures.clip_drag.show_guides = true;

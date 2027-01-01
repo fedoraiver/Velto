@@ -108,6 +108,89 @@ fn zoom_bindings_batch_wheel_events_and_preserve_unmatched_source_scroll() {
 }
 
 #[test]
+fn macos_editor_pinch_uses_the_modifiers_at_each_sample() {
+    let ctx = Context::default();
+    let mut d = Desktop::load(json!({"zoom_bindings":[
+        {"key":"ctrl+pinch","command":"view.zoom_y","when":"panel == piano"},
+        {"key":"pinch","command":"view.zoom_x"}
+    ]}))
+    .unwrap();
+    let frame = |desktop: &Desktop, events, expected: Option<Vec2>, remaining: &[Event]| {
+        ctx.run_ui(
+            RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                prepare(ui.ctx(), desktop);
+                prepare(ui.ctx(), desktop);
+                let result = wheel(ui.ctx(), "piano", Kind::Axes, None);
+                match (result, expected) {
+                    (Some(Wheel::Zoom(actual)), Some(factors)) => {
+                        assert!((actual - factors).length() < 1e-5)
+                    }
+                    (None, None) => (),
+                    _ => panic!("Unexpected pinch result {result:?}"),
+                }
+                assert_eq!(ui.input(|i| i.events.clone()), remaining);
+            },
+        )
+        .drop_without_applying_deltas();
+    };
+    let command = Event::ModifiersChanged(Mods::MAC_CMD | Mods::COMMAND);
+    let release = Event::ModifiersChanged(Mods::NONE);
+    frame(
+        &d,
+        vec![command.clone()],
+        None,
+        std::slice::from_ref(&command),
+    );
+    frame(
+        &d,
+        vec![Event::Zoom(1.25), release.clone(), Event::Zoom(0.8)],
+        Some(vec2(0.8, 1.25)),
+        std::slice::from_ref(&release),
+    );
+    frame(
+        &d,
+        vec![command.clone(), Event::Zoom(1.5), release.clone()],
+        Some(vec2(1., 1.5)),
+        &[command, release],
+    );
+    d.zoom_bindings.clear();
+    let reloaded = Desktop::load(json!(d)).unwrap();
+    frame(&reloaded, vec![Event::Zoom(1.5)], None, &[Event::Zoom(1.5)]);
+}
+
+#[test]
+fn macos_editor_mixed_trackpad_motion_keeps_the_first_and_leaves_the_other() {
+    let pan = scroll(Mods::NONE, vec2(0.75, -3.5));
+    let pinch = Event::Zoom(2.);
+    for (first, second, expected) in [
+        (pan.clone(), pinch.clone(), Wheel::Pan(vec2(-0.75, 3.5))),
+        (pinch, pan, Wheel::Zoom(Vec2::splat(2.))),
+    ] {
+        Context::default()
+            .run_ui(
+                RawInput {
+                    events: vec![first, second.clone()],
+                    ..Default::default()
+                },
+                |ui| {
+                    prepare(ui.ctx(), &Desktop::default());
+                    let actual = wheel(ui.ctx(), "arrangement", Kind::Axes, None);
+                    match (actual, expected) {
+                        (Some(Wheel::Zoom(a)), Wheel::Zoom(b)) => assert!((a - b).length() < 1e-5),
+                        _ => assert_eq!(actual, Some(expected)),
+                    }
+                    assert_eq!(ui.input(|i| i.events.clone()), [second.clone()]);
+                },
+            )
+            .drop_without_applying_deltas();
+    }
+}
+
+#[test]
 fn zoom_bindings_pan_preserves_trackpad_axes_and_leaves_font_scroll_alone() {
     let d = Desktop::default();
     let movement = scroll(Mods::NONE, vec2(1., -7.));

@@ -20,6 +20,7 @@ pub struct ClipboardKeys {
     // Only recover an omitted press during a modifier gesture begun here.
     window: String,
     control: bool,
+    super_key: bool,
     paste_down: bool,
 }
 
@@ -30,8 +31,8 @@ impl ClipboardKeys {
         }
     }
 
-    pub fn translate(&mut self, input: &mut InputState, window: &str, piano: bool) {
-        if !piano {
+    pub fn translate(&mut self, input: &mut InputState, window: &str, active: bool) {
+        if !active {
             self.cancel(window);
             return;
         }
@@ -52,7 +53,10 @@ impl ClipboardKeys {
         let mut missing = None;
         for (i, event) in input.events.iter_mut().enumerate() {
             match event {
-                Event::ModifiersChanged(state) => modifiers = *state,
+                Event::ModifiersChanged(state) => {
+                    modifiers = *state;
+                    self.super_key &= state.mac_cmd;
+                }
                 Event::Key {
                     key: Key::ControlLeft | Key::ControlRight,
                     pressed,
@@ -63,6 +67,12 @@ impl ClipboardKeys {
                     modifiers.ctrl = *pressed;
                 }
                 Event::Key {
+                    key: Key::SuperLeft | Key::SuperRight,
+                    pressed,
+                    repeat: false,
+                    ..
+                } => self.super_key = *pressed,
+                Event::Key {
                     key,
                     pressed,
                     modifiers,
@@ -70,7 +80,9 @@ impl ClipboardKeys {
                 } if *key == KEYS.paste => {
                     // With no system text egui-winit emits only the release.
                     // Never infer a press across a focus or text input change.
-                    if !*pressed && !self.paste_down && modifiers.ctrl && self.control {
+                    let local = (modifiers.ctrl && self.control)
+                        || (modifiers.mac_cmd && modifiers.command && self.super_key);
+                    if !*pressed && !self.paste_down && local {
                         missing = Some((i, press(*key, *modifiers, false)));
                     }
                     self.paste_down = *pressed;
