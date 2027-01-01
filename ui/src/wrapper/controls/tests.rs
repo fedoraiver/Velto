@@ -254,9 +254,11 @@ fn sparse_wrapper_parts_follow_the_current_output_report_without_an_input_count(
 fn restart_requires_a_verified_failed_generation() {
     let mut r = Rig::new();
     r.row = Value::Null;
-    r.group = json!({"generation":11,"instances":["fx"],"restartable":false});
+    r.group = json!({"generation":11,"instances":["fx"],"restartable":false,
+        "error":"Checkpoint restore failed"});
     assert!(r.click("Reload").is_none());
     assert!(r.click("Restart group…").is_none());
+    assert!(r.has("Checkpoint restore failed"));
     r.group["restartable"] = true.into();
     assert_eq!(
         r.command("Restart group…"),

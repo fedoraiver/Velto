@@ -21,6 +21,18 @@ fn denied() -> (&'static str, String) {
     )
 }
 
+// An inspection and a start are separate requests. These races are safe to
+// recheck only before requesting permission or reserving a worker.
+fn check_launch_slot(action: PluginHostAction, running: bool, catalog_busy: bool) -> Outcome<()> {
+    if matches!(action, PluginHostAction::Start) && running {
+        return Err(("busy", "Plugin instance already hosted".into()));
+    }
+    if catalog_busy {
+        return Err(("busy", "A plug-in discovery job is already running".into()));
+    }
+    Ok(())
+}
+
 // A worker can report gestures without a window. Bind the entire chain to
 // the grant that started it, including the interval before its first reply.
 #[derive(Default)]
@@ -185,6 +197,7 @@ impl Session {
                 }
                 let epoch = self.native_write_epoch(instance, generation)?;
                 self.verify_source()?;
+                check_launch_slot(action, self.hosts.running(instance), self.discovery.busy())?;
                 let editor = if trusted_desktop
                     && self.connection == self.desktop_connection
                     && epoch != 0
@@ -490,6 +503,25 @@ mod tests {
             epoch,
             editor: None,
         }
+    }
+
+    #[test]
+    fn launch_contention_is_busy_before_requesting_approval() {
+        use crate::api::PluginHostAction::{Restart, Start};
+
+        for action in [Start, Restart] {
+            assert_eq!(
+                super::check_launch_slot(action, false, true).unwrap_err().0,
+                "busy"
+            );
+            assert!(super::check_launch_slot(action, false, false).is_ok());
+        }
+        assert_eq!(
+            super::check_launch_slot(Start, true, false).unwrap_err(),
+            ("busy", "Plugin instance already hosted".into())
+        );
+        // Restart still needs the original generation and checkpoint checks.
+        assert!(super::check_launch_slot(Restart, true, false).is_ok());
     }
 
     #[test]

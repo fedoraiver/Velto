@@ -73,13 +73,20 @@ struct Job {
     external: bool,
     generation: Option<u64>,
     open_ticket: Option<u64>,
-    check_catalog: bool,
+    catalog: CatalogCheck,
     step: Step,
     ticket: Option<u64>,
     watch: Option<events::Watch>,
     due: Instant,
     backoff: Duration,
     deadline: Option<Instant>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CatalogCheck {
+    Placed,
+    Refresh,
+    Manual,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +101,7 @@ enum Step {
     Show { generation: u64 },
     Opening { generation: u64 },
     Preparing { generation: u64 },
+    LostEditor,
 }
 
 struct Cancel {
@@ -344,6 +352,23 @@ fn device<'a>(doc: &'a Document, id: &str) -> Option<&'a PluginDevice> {
         .find(|d| d.instance_id == id)
 }
 
+fn group_failure(device: &PluginDevice, result: &Value, group: &Value, zh: bool) -> String {
+    let mut message = crate::plugins::diagnostic::detail(
+        &result["diagnostics"],
+        &device.instance_id,
+        group["generation"].as_u64(),
+        &device.class_id,
+        device.fingerprint.as_deref(),
+        zh,
+    )
+    .unwrap_or_else(|| device.instance_id.clone());
+    if let Some(cause) = group["error"].as_str() {
+        message.push_str(" · ");
+        message.push_str(&tr(zh, cause));
+    }
+    message
+}
+
 impl Launches {
     pub(super) fn cancel_editor(&mut self, instance: &str) {
         self.discard(|j| j.device.instance_id == instance);
@@ -408,17 +433,7 @@ impl Launches {
                 if let Some(d) = device(doc, id) {
                     let key = (generation, id.to_owned());
                     if !self.reported.contains(&key) {
-                        names.push(
-                            crate::plugins::diagnostic::detail(
-                                &result["diagnostics"],
-                                id,
-                                Some(generation),
-                                &d.class_id,
-                                d.fingerprint.as_deref(),
-                                zh,
-                            )
-                            .unwrap_or_else(|| id.to_owned()),
-                        );
+                        names.push(group_failure(d, result, group, zh));
                     }
                     current.insert(key);
                 }
@@ -640,7 +655,11 @@ impl Launches {
             external,
             generation: None,
             open_ticket: None,
-            check_catalog: revision == doc.revision,
+            catalog: if revision == doc.revision {
+                CatalogCheck::Manual
+            } else {
+                CatalogCheck::Placed
+            },
             step: Step::Inspect,
             ticket: None,
             watch: None,
@@ -716,6 +735,15 @@ impl Launches {
         if let Ok(Progress::Next(step)) = progress {
             let job = self.jobs.front_mut().unwrap();
             job.ticket = None;
+            // A busy start was never admitted. Reuse a concurrent host first,
+            // then recheck the pin without initiating discovery for a placement.
+            if matches!(
+                (job.step, step),
+                (Step::Start, Step::Waiting { started: false })
+            ) && job.catalog == CatalogCheck::Placed
+            {
+                job.catalog = CatalogCheck::Refresh;
+            }
             if job.traced_start
                 && matches!(job.step, Step::Start)
                 && matches!(step, Step::Waiting { started: true } | Step::Show { .. })
@@ -777,7 +805,7 @@ impl Step {
 
     fn op(self) -> &'static str {
         match self {
-            Self::Inspect | Self::Starting => "list_plugin_hosts",
+            Self::Inspect | Self::Starting | Self::LostEditor => "list_plugin_hosts",
             Self::Catalog | Self::Discovering => "list_plugins",
             Self::Discover => "discover_plugins",
             Self::Start => "control_plugin_host",
@@ -842,7 +870,10 @@ impl Job {
             if reply["ok"] != true {
                 return Err(error(NOT_FOUND, &reply["error"]));
             }
-            if matches!(self.step, Step::Catalog) && result["discovered"] == false {
+            if matches!(self.step, Step::Catalog)
+                && result["discovered"] == false
+                && result["error"].is_null()
+            {
                 return Ok(Next(Step::Discover));
             }
             if result["discovered"] != true || result["error"].is_string() {
@@ -850,28 +881,33 @@ impl Job {
             }
             // A duplicate class may be hidden from the picker. The engine
             // rechecks the exact original module and class before launch.
-            let matched = result["modules"].as_array().into_iter().flatten().any(|m| {
-                m["error"].is_null()
-                    && m["format"] == self.device.format.key()
-                    && m["fingerprint"] == self.device.fingerprint.as_deref().unwrap_or_default()
-                    && (m["classes"]
+            let mut module_error = None;
+            for m in result["modules"].as_array().into_iter().flatten() {
+                if m["format"] != self.device.format.key()
+                    || m["fingerprint"] != self.device.fingerprint.as_deref().unwrap_or_default()
+                {
+                    continue;
+                }
+                if !m["error"].is_null() {
+                    module_error = module_error.or_else(|| m["error"].as_str());
+                    continue;
+                }
+                if m["classes"]
+                    .as_array()
+                    .is_some_and(|classes| classes.iter().any(|c| c["cid"] == self.device.class_id))
+                    || m["duplicates"]
                         .as_array()
-                        .into_iter()
-                        .flatten()
-                        .any(|c| c["cid"] == self.device.class_id)
-                        || m["duplicates"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .any(|c| c == &self.device.class_id))
-            });
-            return if matched {
-                Ok(Next(Step::Start))
-            } else {
-                Err(error(NOT_FOUND, &Value::Null))
-            };
+                        .is_some_and(|ids| ids.iter().any(|c| c == &self.device.class_id))
+                {
+                    return Ok(Next(Step::Start));
+                }
+            }
+            return Err(error(module_error.unwrap_or(NOT_FOUND), &Value::Null));
         }
         if reply["ok"] != true {
+            if self.step == Step::LostEditor {
+                return Err(error(FAILED, &reply["error"]));
+            }
             if matches!(self.step, Step::Start) && reply["code"] == "busy" {
                 return Ok(Next(Step::Waiting { started: false }));
             }
@@ -924,7 +960,9 @@ impl Job {
                     return Ok(Done);
                 }
                 if view.is_null() {
-                    return Err(error(FAILED, &Value::Null));
+                    // The small editor page omits failed groups. Read their
+                    // retained cause once, without opening a replacement.
+                    return Ok(Next(Step::LostEditor));
                 }
                 if view["generation"] != generation {
                     return Ok(Done);
@@ -944,6 +982,23 @@ impl Job {
                 return Ok(open(generation, true));
             }
             _ => {}
+        }
+        if (self.step == Step::LostEditor || result["busy"] != true)
+            && let Some(group) = result["failed"].as_array().and_then(|groups| {
+                groups.iter().find(|group| {
+                    group["generation"].is_u64()
+                        && self.generation.is_none_or(|g| group["generation"] == g)
+                        && group["instances"]
+                            .as_array()
+                            .is_some_and(|ids| ids.iter().any(|i| i == id))
+                })
+            })
+        {
+            let cause = group_failure(&self.device, result, group, zh);
+            return Err(format!("{cause} · {}", tr(zh, FAILED)));
+        }
+        if self.step == Step::LostEditor {
+            return Err(error(FAILED, &Value::Null));
         }
         for host in result["hosts"].as_array().into_iter().flatten() {
             let Some((slot, row)) = host["instances"]
@@ -1007,25 +1062,12 @@ impl Job {
         if result["busy"] != false || !result["hosts"].is_array() || !result["failed"].is_array() {
             return Err(error(FAILED, &result["error"]));
         }
-        let failed_generation = result["failed"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|g| {
-                g["instances"]
-                    .as_array()
-                    .is_some_and(|ids| ids.iter().any(|i| i == id))
-            })
-            .and_then(|g| g["generation"].as_u64());
-        if self.generation.is_some()
-            || !matches!(self.step, Step::Inspect)
-            || failed_generation.is_some()
-        {
+        if self.generation.is_some() || !matches!(self.step, Step::Inspect) {
             if self.device.format.key() == "vst3"
                 && let Some(detail) = crate::plugins::diagnostic::detail(
                     &result["diagnostics"],
                     id,
-                    self.generation.or(failed_generation),
+                    self.generation,
                     &self.device.class_id,
                     self.device.fingerprint.as_deref(),
                     zh,
@@ -1033,7 +1075,15 @@ impl Job {
             {
                 return Err(detail);
             }
-            return Err(error(FAILED, &result["error"]));
+            // A known generation cannot inherit a later group's global error.
+            return Err(error(
+                FAILED,
+                if self.generation.is_some() {
+                    &Value::Null
+                } else {
+                    &result["error"]
+                },
+            ));
         }
         let format = self.device.format.key();
         if result["available"] != true || result["formats"][format] != true {
@@ -1044,10 +1094,10 @@ impl Job {
             };
             return Err(error(reason, &result["format_diagnostics"][format]));
         }
-        Ok(Next(if self.check_catalog {
-            Step::Catalog
-        } else {
-            Step::Start
+        Ok(Next(match self.catalog {
+            CatalogCheck::Placed => Step::Start,
+            CatalogCheck::Refresh => Step::Discovering,
+            CatalogCheck::Manual => Step::Catalog,
         }))
     }
 }

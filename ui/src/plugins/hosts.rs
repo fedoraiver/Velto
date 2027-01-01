@@ -7,6 +7,28 @@ use velto_protocol::plugins::PluginFormat;
 
 mod signal;
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspector_keeps_the_group_cause_until_the_generation_is_replaced() {
+        let mut hosts = Hosts::default();
+        let mut page = json!({"error":"Other group failed","failed":[
+            {"generation":4,"instances":["fx","aux"],"error":"Restore failed"},
+            {"generation":5,"instances":["other"],"error":"Other group failed"}
+        ]});
+        hosts.observe(&page, false);
+        for id in ["fx", "aux"] {
+            assert_eq!(hosts.groups[id].cause.as_deref(), Some("Restore failed"));
+        }
+        page["failed"] = json!([]);
+        page["hosts"] = json!([{"generation":6,"instances":[{"instance":"fx"}]}]);
+        hosts.observe(&page, false);
+        assert!(hosts.groups["fx"].cause.is_none());
+    }
+}
+
 // The Inspector can be closed or waiting for approval. Keep the last complete
 // host reply independently, with one copy of each group shared by its instances.
 #[derive(Default)]
@@ -131,6 +153,7 @@ impl super::Manager {
 struct Group {
     generation: u64,
     failure: Option<&'static str>,
+    cause: Option<String>,
     restartable: bool,
     capture: bool,
     buses: Option<(usize, usize)>,
@@ -163,6 +186,7 @@ impl Hosts {
                         Group {
                             generation,
                             failure: None,
+                            cause: None,
                             restartable: false,
                             capture: false,
                             buses: None,
@@ -215,6 +239,8 @@ impl Hosts {
                             Group {
                                 generation,
                                 failure,
+                                cause: failure
+                                    .and_then(|_| host["error"].as_str().map(str::to_owned)),
                                 restartable: host["restartable"] == true,
                                 capture: row["can_save_state"] == true,
                                 signal: signal::Details::read(host, row),
@@ -294,6 +320,7 @@ impl Hosts {
         if let Some(&Group {
             generation,
             failure,
+            ref cause,
             restartable,
             capture,
             buses,
@@ -305,6 +332,9 @@ impl Hosts {
                 .push_id((revision, generation), |ui| {
                     if let Some(label) = failure {
                         ui.colored_label(ui.visuals().warn_fg_color, t(label));
+                        if let Some(cause) = cause {
+                            ui.colored_label(ui.visuals().warn_fg_color, t(cause));
+                        }
                         if restartable {
                             if available == Some(false) {
                                 ui.colored_label(ui.visuals().warn_fg_color, t(diagnostic));

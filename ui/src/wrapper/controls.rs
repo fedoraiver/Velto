@@ -153,6 +153,9 @@ impl Target<'_> {
                 ids.iter()
                     .any(|id| id.as_str() == Some(self.device.instance_id.as_str()))
             });
+        if failed && let Some(cause) = self.group["error"].as_str() {
+            ui.colored_label(ui.visuals().warn_fg_color, t(cause));
+        }
         if failed
             && ui
                 .add_enabled(
