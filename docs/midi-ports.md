@@ -12,13 +12,54 @@ With no saved inputs and no input connected, the desktop connects automatically 
 2. New inputs default to **Selected track**. Clear it to use a fixed track instead. You can check multiple tracks and outputs. Connect each output first and avoid targeting the same track twice. To monitor without forwarding, explicitly clear every destination, including **Selected track**. Click **Connect** or, for an open input, **Apply routes**. Changing routes releases the old input and opens a fresh stream.
 3. For computer keys, open **Settings → Keyboard & Mouse**, choose a layer and expand **Layer settings → Route to tracks and MIDI outputs**. Layer destinations are desktop preferences. Reconnect saved outputs each session.
 
-Monitoring and output-only routes do not open audio. A note targeting an internal track can open the audio device. There is no arrangement playback to MIDI ports. Connections, routes and incoming events leave project text, revision and undo history unchanged.
+Monitoring and output-only routes do not open audio. A note targeting an internal track can open the audio device. There is no arrangement playback to MIDI ports. Connecting and routing performance ports leaves the project text, revision and undo history unchanged.
+
+## Process notes before the instrument
+
+Select a track and open **MIDI chain** in the Inspector. Use **Add MIDI processor**, then **Earlier**, **Later**, **Bypass**, **Remove** or **Clear**. The example shows how the current order changes the instrument input. Each completed edit takes one undo step. Changing the active chain releases that track’s held notes and sustain pedal. Other tracks keep their holds.
+
+Processing runs once per source track, from top to bottom, after clip transposition and velocity automation. Live notes use the same mapping. Recordings, MIDI files, event history and physical outputs keep their original values. CC scaling applies to built-in instrument controls, including note-specific lanes. It leaves sustain, pitch bend and other controllers alone.
+
+Write one row per processor inside the track. Choose up to 16 distinct IDs on each track. Append `bypass` to skip a row without losing its position.
+
+```text
+midi_processor octave transpose 12
+midi_processor soft velocity 75 -2
+midi_processor depth scale_cc 11 50 bypass
+```
+
+- `transpose` adds −127 to 127 semitones and clamps each result to MIDI keys 0–127.
+- `velocity` scales by 0–200 percent, rounds to the nearest integer, adds an offset of −127 to 127 and clamps attacks to 1–127. Zero stays zero.
+- `scale_cc` takes CC 1, 7 or 11 and a percentage from 0 to 200. It rounds and limits each result to 0–127.
+
+Read `midi_chain` with `query` on `tracks`. Send the whole ordered array with the current revision. Use `processors: []` to clear the chain. Duplicate IDs, unsupported values and stale revisions leave the project unchanged. In a transaction supply the revision only on the outer request. Scripts need `project.write` and managed edits must cover the track.
+
+```json
+{"op":"set_midi_chain","revision":42,"track":"keys","processors":[{"id":"octave","operation":{"kind":"transpose","semitones":12}},{"id":"soft","operation":{"kind":"velocity","percent":75,"offset":-2}},{"id":"depth","operation":{"kind":"scale_cc","controller":11,"percent":50},"bypassed":true}]}
+```
+
+## Connect a Mackie Control console
+
+1. In **Settings → MIDI ports and Learn**, disconnect both intended ports from performance routing. Under **MIDI console**, select a dedicated input and feedback output. **Confirm console connection** can move motor faders. Keep the faders clear.
+2. Use Bank to move between groups of eight tracks. Touch pauses the motor for that strip. While you move the fader, the mixer and track header preview the gain. Release commits one gain edit. Returning to the initial position commits nothing. A conflicting gain change cancels the preview. Faders require touch messages.
+3. Mute and Solo presses edit the corresponding track and update the lamps. Pairing, banking and touch alone leave history unchanged. Use **Disconnect console** to free both ports.
+
+The pair lasts for this session only. On cable loss, queue overflow or feedback failure both sides stop and pending touches are discarded. Choose **Reconnect console** to confirm the same IDs again or **Release console ports** to select another pair. Until release, automatic performance routing skips the reserved input name even when its ID changes.
+
+The verified desktop can pair devices. In a direct session other clients need startup approval for both IDs. In a managed session only the verified desktop with global `devices` and `edit` rights can pair them. Scripts, actions and transaction edits cannot connect a console. Send each request separately and use the same IDs and protocol to release the pair.
+
+```json
+{"op":"midi_console","action":"connect","input":"<input-id>","output":"<output-id>","protocol":"mackie_control"}
+{"op":"midi_console","action":"disconnect","input":"<input-id>","output":"<output-id>","protocol":"mackie_control"}
+```
+
+Read `midi_ports.console` for the pair, `input_name`, `connected`, `error`, the zero-based first track index `bank`, one-based strip numbers in `touched` and preview gains in thousandths of a decibel keyed by track ID in `preview`. Clients without both port grants see no pair. Console packets stay out of performance routes, MIDI Learn, input history and [recording](midi-recording.md). Stopping a take drains its performance input through the cutoff and leaves queued console edits for the next poll.
 
 ## Remember and reconnect inputs
 
 After a successful connection or route change, the verified desktop saves the route in local settings if the input name is unique. **Reconnect automatically** is on by default for new entries. Once any entry exists, the desktop only reconnects saved inputs with this option enabled.
 
-After a restart or when you plug a device back in, the desktop looks for exactly one input with the saved name, even if its ID changed. It restores the full route, including a monitor-only choice. If a fixed track is missing or an output is disconnected, the input stays disconnected. Reconnect the output or edit the destinations and connect manually.
+After a restart or when you plug a device back in, the desktop looks for exactly one input with the saved name, even if its ID changed. Unless a console reserves that name, the desktop restores the full route, including a monitor-only choice. If a fixed track is missing or an output is disconnected, the input stays disconnected. Reconnect the output or edit the destinations and connect manually.
 
 Clear **Reconnect automatically** to keep the current connection and route without reopening the input later. **Disconnect** releases the input and turns off automatic reconnection while keeping the saved route. Connecting manually leaves that choice off until you check it again. If saving fails after a disconnect, the desktop still pauses reconnection for this session. Resolve the settings error and check the preference before restarting.
 
