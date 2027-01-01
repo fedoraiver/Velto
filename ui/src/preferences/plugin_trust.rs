@@ -111,9 +111,10 @@ mod tests {
                 "module_id":"module", "path":path, "fingerprint":"abc"
             }]}}),
         );
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             assert!(editor.draw(ui, false).is_none());
         });
+        output.textures_delta.clear();
         let shown = if cfg!(windows) {
             r"C:\Demo\Drift.vst3"
         } else {

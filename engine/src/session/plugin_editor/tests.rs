@@ -581,3 +581,24 @@ fn external_editor_schema_exposes_two_optional_nonzero_tickets_and_no_grant() {
     );
     assert!(tools.iter().all(|t| t["name"] != "grant_plugin_trust"));
 }
+
+#[test]
+fn plugin_trust_editor_identity_alone_never_issues_an_open_permit() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = view(fixture(), 8).unwrap();
+    let request = trust::Request {
+        settings: Some(dir.path().join("isolated.json")),
+        identity: Identity::new(
+            target.format,
+            &target.class_id,
+            &target.module_id,
+            "synthetic",
+            &target.fingerprint,
+        ),
+    };
+    // Even the exact identity needs an actual decision. Tests never prompt.
+    assert!(request.clone().confirm(Lang::En, &target).is_none());
+    let mut replaced = target;
+    replaced.fingerprint.push('x');
+    assert!(request.confirm(Lang::En, &replaced).is_none());
+}

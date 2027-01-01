@@ -118,10 +118,9 @@ fn editor_events_and_plugin_trust_require_a_direct_verified_desktop() {
         SettingsStore::passive(dir.path().join("settings.json")),
         Watcher::passive(),
     );
-    s.doc.project = Some(
-        crate::format::parse("velto 1\ntitle \"Test\"\ntempo 120\nmeter 4/4\nbars 1\nfinish\n")
-            .unwrap(),
-    );
+    s.doc.source = "velto 1 id demo\ntitle \"Test\"\ntempo 120\nmeter 4/4\nbars 1\ntrack fx \"Test\"\nend\nfinish\n".into();
+    std::fs::write(&s.path, &s.doc.source).unwrap();
+    s.doc.project = Some(crate::format::parse(&s.doc.source).unwrap());
     let rev = s.doc.revision;
     let pipe = s.simulated_desktop();
     pipe.send(Ok(DesktopReply::Connected(42))).unwrap();
@@ -204,13 +203,11 @@ fn editor_events_and_plugin_trust_require_a_direct_verified_desktop() {
         json!({"op":"transaction","revision":rev,"edits":[revoke]}),
         json!({"op":"preview_transaction","revision":rev,"edits":[list]}),
     ] {
-        {
-            let command = serde_json::from_value(request).unwrap();
-            assert!(!s.desktop_plugin_request(&command, "gui", Some(42)));
-            let reply: Value =
-                serde_json::from_str(&s.dispatch_socket(7, command, "gui", Some(42))).unwrap();
-            assert_eq!(reply["ok"], false, "{reply}");
-        }
+        let command = serde_json::from_value(request).unwrap();
+        assert!(!s.desktop_plugin_request(&command, "gui", Some(42)));
+        let reply: Value =
+            serde_json::from_str(&s.dispatch_socket(7, command, "gui", Some(42))).unwrap();
+        assert_eq!(reply["ok"], false, "{reply}");
     }
     assert!(s.plugin_trust_settings().is_none());
     assert_eq!((s.doc.revision, s.undo.len(), s.redo.len()), (rev, 0, 0));
