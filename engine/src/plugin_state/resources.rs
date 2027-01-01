@@ -2,7 +2,7 @@
 use sha2::{Digest, Sha256};
 use std::{
     fmt, fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
     str::FromStr,
 };
@@ -89,7 +89,7 @@ pub(crate) struct Store(PathBuf);
 pub(crate) struct Prepared<'a> {
     store: &'a Store,
     key: &'a Resource,
-    file: Option<NamedTempFile>,
+    file: Option<(NamedTempFile, crate::package_workspace::WriteGuard)>,
 }
 
 pub(crate) fn linked(meta: &fs::Metadata) -> bool {
@@ -161,10 +161,7 @@ impl Store {
             }
             None
         } else {
-            let mut temp = NamedTempFile::new_in(&self.0)?;
-            temp.write_all(bytes)?;
-            temp.as_file().sync_all()?;
-            Some(temp)
+            Some(crate::package_workspace::Staging::prepare(&path, bytes)?)
         };
         Ok(Prepared {
             store: self,
@@ -178,8 +175,9 @@ impl Prepared<'_> {
     /// Never replace an existing object, even a damaged one. Another project,
     /// template or history entry may still own it.
     pub fn publish(self) -> io::Result<()> {
-        if let Some(file) = self.file {
+        if let Some((file, guard)) = self.file {
             let path = self.store.path(self.key)?;
+            guard.verify(&path)?;
             if let Err(e) = file.persist_noclobber(path)
                 && e.error.kind() != io::ErrorKind::AlreadyExists
             {

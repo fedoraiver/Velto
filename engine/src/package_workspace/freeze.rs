@@ -2,7 +2,6 @@
 use super::*;
 use crate::media::access::{Prepared, ReadMode};
 use sha2::{Digest, Sha256};
-use std::io::Write;
 
 pub(super) struct Pending<'a> {
     path: &'a str,
@@ -124,9 +123,8 @@ impl Workspace {
             .freeze_destination(path, bytes.len() as u64)
             .map_err(|e| e.to_string())?;
         let stage = || -> io::Result<Version> {
-            let mut temp = NamedTempFile::new_in(&media)?;
-            temp.write_all(bytes)?;
-            temp.as_file().sync_all()?;
+            let (temp, staged) = Staging::prepare(&target, bytes)?;
+            staged.verify(&target)?;
             self.lease().verify()?;
             storage::verify_directory(&media, &guard)?;
             let file = temp.persist_noclobber(&target).map_err(|e| e.error)?;

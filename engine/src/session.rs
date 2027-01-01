@@ -466,9 +466,9 @@ impl Session {
         if text == self.doc.source {
             return self.verify_source().map(|()| None);
         }
-        let mut temp = NamedTempFile::new_in(self.path.parent().unwrap()).map_err(io_error)?;
-        temp.write_all(text.as_bytes()).map_err(io_error)?;
-        temp.as_file().sync_all().map_err(io_error)?;
+        let (temp, staged) =
+            crate::package_workspace::Staging::prepare(&self.path, text.as_bytes())
+                .map_err(io_error)?;
         self.check_ara_change(&project)?;
         self.check_device_change(&project, &states, &change)?;
         if matches!(change, Change::Edit) {
@@ -498,6 +498,7 @@ impl Session {
                     temp,
                     &path,
                     || {
+                        staged.verify(&path).map_err(io_error)?;
                         self.recheck_plugin_write(&change, &prepared, &states)?;
                         self.verify_source()
                     },

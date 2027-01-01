@@ -173,6 +173,7 @@ impl Workspace {
             origin: self.origin.clone(),
             baseline: index.clone(),
             _project_lock: lock,
+            _interruption: None,
             draft: Some(Draft {
                 home,
                 base: index.clone(),

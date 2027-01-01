@@ -410,3 +410,43 @@ fn ambiguous_or_damaged_resource_handoffs_are_rejected_without_cleanup() {
     assert_eq!(fs::read(&shared.package).unwrap(), outer);
     assert!(!shared.dirty());
 }
+
+#[test]
+fn interrupted_dual_manifest_before_header_switch_preserves_both_owners() {
+    let (_dir, shared, source, pinned) = fixture_with_history();
+    let package = shared.package.clone();
+    let original = fs::read(&package).unwrap();
+    let (old, states) = format::parse_document(&source, ID).unwrap();
+    let (next, target) = format::parse_document(&pinned, ID).unwrap();
+    Pool::open(shared.project(), &old, &source, &states)
+        .unwrap()
+        .preserve(
+            shared.project(),
+            &old,
+            Some((&next, &pinned, &target)),
+            None,
+            || Ok(()),
+        )
+        .unwrap();
+    let before = shared.root.join(owner(None));
+    let pending = shared.root.join(owner(Some(ID)));
+    let previous = fs::read(&before).unwrap();
+    let replacement = fs::read(&pending).unwrap();
+    assert_eq!(text(&shared), source);
+    drop(shared);
+    let direct = Workspace::open(&package).unwrap();
+    assert_eq!(text(&direct), source);
+    assert!(!direct.root.join(owner(Some(ID))).exists());
+    drop(direct);
+    let (saved, ticket) = Workspace::open_for_session(&package).unwrap();
+    assert!(ticket.unwrap().candidate().is_err());
+    assert_eq!(text(&saved), source);
+    assert_eq!(fs::read(&before).unwrap(), previous);
+    assert_eq!(fs::read(&pending).unwrap(), replacement);
+    assert_eq!(fs::read(&package).unwrap(), original);
+    drop(saved);
+    fs::write(&pending, "foreign manifest").unwrap();
+    assert!(Workspace::open_for_session(&package).is_err());
+    assert_eq!(fs::read(&before).unwrap(), previous);
+    assert_eq!(fs::read(&pending).unwrap(), b"foreign manifest");
+}

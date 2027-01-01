@@ -2,8 +2,11 @@
 //! survive an interrupted session, but never become the authority on reopen.
 mod draft;
 mod freeze;
+mod install;
 pub(crate) mod recovery;
+mod staging;
 mod storage;
+pub(crate) use staging::{Staging, WriteGuard};
 pub(crate) use storage::{
     Version as MemberVersion, creation_receipt, regular as regular_member, verify_directory,
 };
@@ -35,6 +38,7 @@ pub(crate) struct Workspace {
     origin: draft::Origin,
     _project_lock: crate::project_lock::ProjectLock,
     draft: Option<draft::Draft>,
+    _interruption: Option<Box<recovery::Recovery>>,
 }
 
 fn package_path(path: &Path) -> io::Result<PathBuf> {
@@ -81,7 +85,7 @@ fn recovery(home: &Path, reason: impl std::fmt::Display) -> String {
 }
 
 impl Workspace {
-    pub(crate) fn open(path: &Path) -> Result<Self, String> {
+    fn open_clean(path: &Path) -> Result<Self, String> {
         #[cfg(all(windows, target_arch = "x86_64"))]
         let hide = Lease::hide;
         #[cfg(not(all(windows, target_arch = "x86_64")))]
@@ -157,6 +161,7 @@ impl Workspace {
             baseline,
             _project_lock: project_lock,
             draft: None,
+            _interruption: None,
         })
     }
 
@@ -319,6 +324,7 @@ impl Workspace {
         // Delete only individually verified entries. A late arrival must
         // survive, even if it prevents an otherwise clean directory removal.
         tree.remove_links()?;
+        let _ = install::cleanup(&self.root);
         for relative in self.baseline.keys() {
             fs::remove_file(self.root.join(relative))?;
         }
@@ -341,6 +347,8 @@ impl Drop for Workspace {
             // Never recursively delete a replacement at the checkout path.
             if self.lease.as_ref().unwrap().verify().is_err() {
                 draft.home.disable_cleanup(true);
+            } else {
+                let _ = install::cleanup(&self.root);
             }
             return;
         }

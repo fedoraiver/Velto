@@ -247,17 +247,18 @@ impl Session {
     }
 
     fn rollback_freeze_text(&self, proposed: &str, bom: bool) -> Outcome<()> {
-        let mut temp = NamedTempFile::new_in(self.path.parent().unwrap()).map_err(io_error)?;
+        let mut bytes = Vec::new();
         if bom {
-            temp.write_all(b"\xef\xbb\xbf").map_err(io_error)?;
+            bytes.extend_from_slice(b"\xef\xbb\xbf");
         }
-        temp.write_all(self.doc.source.as_bytes())
-            .map_err(io_error)?;
-        temp.as_file().sync_all().map_err(io_error)?;
+        bytes.extend_from_slice(self.doc.source.as_bytes());
+        let (temp, staged) =
+            crate::package_workspace::Staging::prepare(&self.path, &bytes).map_err(io_error)?;
         reload::replace(
             temp,
             &self.path,
             || {
+                staged.verify(&self.path).map_err(io_error)?;
                 let meta = self.path.symlink_metadata().map_err(io_error)?;
                 if !meta.is_file()
                     || crate::plugin_state::resources::linked(&meta)
