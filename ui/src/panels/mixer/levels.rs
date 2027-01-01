@@ -244,7 +244,7 @@ mod tests {
             let ctx = Context::default();
             let frame = |events| {
                 let mut command = None;
-                let output = ctx.run_ui(
+                let mut output = ctx.run_ui(
                     RawInput {
                         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(240., 130.))),
                         focused: true,
@@ -260,6 +260,7 @@ mod tests {
                         };
                     },
                 );
+                output.textures_delta.clear();
                 (output, command)
             };
             let (output, _) = frame(vec![]);
