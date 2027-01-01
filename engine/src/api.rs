@@ -1750,6 +1750,15 @@ mod tests {
                         request[k] = json!({"action":"add","id":"space","name":"Space"});
                         continue;
                     }
+                    ("edit_track_version", "track") => {
+                        request[k] = json!("keys");
+                        continue;
+                    }
+                    ("edit_track_version", "action") => {
+                        request[k] = json!("create");
+                        request["name"] = json!("Alternate");
+                        continue;
+                    }
                     ("edit_plugin_parameter", "change") => {
                         request[k] = json!({"action":"move_item","id":"a","position":0});
                         continue;
