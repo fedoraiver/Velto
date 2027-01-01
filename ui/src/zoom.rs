@@ -328,7 +328,6 @@ pub(crate) fn navigate_with_plot(
             || drag.body != body
             || !drag.last.matches(shown)
             || (pressed && drag.frame != frame);
-        hot = (!drag.cancelled).then_some(drag.hit);
         let (held, up, clicked) = ui.input(|i| {
             let p = &i.pointer;
             (
@@ -350,6 +349,17 @@ pub(crate) fn navigate_with_plot(
         {
             shown = drag.moved(pos);
             goal = shown;
+        }
+        if drag.hit == Hit::Pan {
+            // Navigation owns the final delta, but only a held pan owns the cursor.
+            if held {
+                crate::cursor::pan_capture(ui, drag.button, drag.cancelled);
+            }
+            if !blocked && (!held || drag.cancelled) {
+                hot = hover.and_then(|(pos, _)| controls.as_ref()?.hit(pos, body, shown));
+            }
+        } else if !drag.cancelled {
+            hot = Some(drag.hit);
         }
         if held {
             drag.frame = frame;
@@ -396,7 +406,8 @@ pub(crate) fn navigate_with_plot(
         hit.cursor(ui);
     }
     if let Some(c) = controls {
-        c.paint(ui, body, view, hot, state.capture.is_some(), theme);
+        let pressed = state.capture.is_some_and(|drag| !drag.cancelled);
+        c.paint(ui, body, view, hot, pressed, theme);
     }
     ctx.data_mut(|d| d.insert_temp(state_id, state));
     [*x, *y] = view.axes;

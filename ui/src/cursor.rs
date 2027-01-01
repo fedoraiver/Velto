@@ -199,6 +199,23 @@ pub(crate) fn control(ui: &Ui, kind: Kind) {
     ui.data_mut(|d| d.insert_temp(id, (kind, [r, g, b])));
 }
 
+#[derive(Clone, Copy, Default)]
+struct Pan {
+    owns_middle: bool,
+    move_color: Option<[u8; 3]>,
+}
+
+// A cancelled pan still owns its button until release, but yields to hover.
+pub(crate) fn pan_capture(ui: &Ui, button: PointerButton, cancelled: bool) {
+    let [r, g, b, _] = ui.visuals().text_color().to_srgba_unmultiplied();
+    let pan = Pan {
+        owns_middle: button == PointerButton::Middle,
+        move_color: (!cancelled).then_some([r, g, b]),
+    };
+    let id = request_id(ui.ctx()).with("pan");
+    ui.data_mut(|d| d.insert_temp(id, pan));
+}
+
 fn resize_cursor(ctx: &Context, icon: CursorIcon) -> Option<(Kind, Orientation)> {
     let shape = match icon {
         CursorIcon::ResizeHorizontal | CursorIcon::ResizeEast | CursorIcon::ResizeWest => {
@@ -233,23 +250,23 @@ fn moving_window(ctx: &Context) -> bool {
 
 pub(crate) fn finish(ctx: &Context, settings: &Settings) {
     let id = request_id(ctx);
-    // A captured control can cross a canvas painted later. Consume both marks
-    // even on cancellation so neither survives into the next frame.
-    let mut request = ctx.data_mut(|d| {
+    // Consume all requests even on cancellation or viewport exit.
+    let (mut request, pan) = ctx.data_mut(|d| {
         let canvas = d.remove_temp::<(Kind, [u8; 3])>(id);
-        d.remove_temp::<(Kind, [u8; 3])>(id.with("control"))
-            .or(canvas)
+        let control = d.remove_temp::<(Kind, [u8; 3])>(id.with("control"));
+        let pan = d.remove_temp::<Pan>(id.with("pan")).unwrap_or_default();
+        (control.or(canvas), pan)
     });
     ctx.set_cursor_image(None);
     let Some(pos) = ctx.pointer_hover_pos() else {
         return;
     };
-    if (!settings.enabled && request.is_none())
+    if (!settings.enabled && request.is_none() && pan.move_color.is_none())
         || !ctx.content_rect().contains(pos)
         || ctx.input(|i| {
             crate::widgets::pointer_cancelled(i)
                 || i.viewport().minimized == Some(true)
-                || i.pointer.middle_down()
+                || (i.pointer.middle_down() && !pan.owns_middle)
         })
     {
         return;
@@ -266,6 +283,10 @@ pub(crate) fn finish(ctx: &Context, settings: &Settings) {
     });
     if editing || (icon == CursorIcon::Text && hovering_text_edit(ctx)) {
         return;
+    }
+    if let Some(color) = pan.move_color {
+        ctx.set_cursor_icon(CursorIcon::Grabbing);
+        return paint_cursor(ctx, settings, pos, Kind::Move, color, Orientation::Original);
     }
     // A widget's resize or move gesture takes priority over the canvas
     // underneath. Keep the exact platform icon for native fallback.
@@ -315,6 +336,17 @@ pub(crate) fn finish(ctx: &Context, settings: &Settings) {
             .to_srgba_unmultiplied();
         (fallback, [r, g, b])
     };
+    paint_cursor(ctx, settings, pos, kind, color, orientation);
+}
+
+fn paint_cursor(
+    ctx: &Context,
+    settings: &Settings,
+    pos: Pos2,
+    kind: Kind,
+    color: [u8; 3],
+    orientation: Orientation,
+) {
     if !settings.enabled {
         return;
     }
@@ -324,7 +356,8 @@ pub(crate) fn finish(ctx: &Context, settings: &Settings) {
     } else {
         // eframe's immediate WGPU viewports submit platform output without a winit
         // event loop. Use the same bitmap there without creating a hit target.
-        sprite.paint(&ctx.layer_painter(LayerId::new(Order::Tooltip, id)), pos);
+        let layer = LayerId::new(Order::Tooltip, request_id(ctx));
+        sprite.paint(&ctx.layer_painter(layer), pos);
         ctx.set_cursor_icon(CursorIcon::None);
     }
 }
