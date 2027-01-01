@@ -1232,3 +1232,37 @@ fn editor_attachment_refusal_keeps_the_same_host_and_allows_embedded_retry() {
     assert_eq!(worker.child.id(), pid);
     assert!(worker.map.healthy());
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cocoa_reply_needs_approval_matching_focus_and_live_metrics() {
+    use velto_protocol::editor_surface::{EditorMetrics, ScaleStatus};
+    let mut info = Info {
+        editor_supported: true,
+        ..Default::default()
+    };
+    assert!(info.valid_cocoa_editor(PluginFormat::Clap, false));
+    assert!(!info.valid_cocoa_editor(PluginFormat::Vst3, true));
+    assert!(Info::default().valid_cocoa_editor(PluginFormat::Vst3, false));
+    info.editor_open = true;
+    assert!(!info.valid_cocoa_editor(PluginFormat::Clap, true));
+    info.editor_metrics = Some(EditorMetrics {
+        width: 640,
+        height: 480,
+        dpi: 192,
+        scale: 1.,
+        scale_status: ScaleStatus::Applied,
+    });
+    assert!(!info.valid_cocoa_editor(PluginFormat::Clap, false));
+    assert!(info.valid_cocoa_editor(PluginFormat::Clap, true));
+    info.editor_focused = true;
+    assert!(!info.valid_cocoa_editor(PluginFormat::Clap, true));
+    info.text_input = true;
+    assert!(info.valid_cocoa_editor(PluginFormat::Clap, true));
+    info.keys
+        .push(crate::plugins::host::Key { epoch: 1, index: 1 });
+    assert!(!info.valid_cocoa_editor(PluginFormat::Clap, true));
+    info.keys.clear();
+    info.editor_open = false;
+    assert!(!info.valid_cocoa_editor(PluginFormat::Clap, true));
+}

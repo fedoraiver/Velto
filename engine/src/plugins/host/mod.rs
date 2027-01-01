@@ -22,6 +22,20 @@ pub(crate) mod ara;
 ))]
 mod bridge;
 mod buses;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[path = "worker/cocoa.rs"]
+mod cocoa;
+
+/// ABI 8 also describes bridges with no Cocoa editor. A symbol check cannot
+/// authorize a VST3 or ARA view until the bridge can prove this capability.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) const fn macos_editor_ready() -> bool {
+    false
+}
+#[cfg(all(target_os = "macos", target_arch = "aarch64", not(test)))]
+pub(crate) fn confirm_cocoa_editor(lang: Lang, message: &str) -> bool {
+    super::macos::alert(lang, message)
+}
 mod diagnostic;
 use diagnostic::Diagnostic;
 mod idle;

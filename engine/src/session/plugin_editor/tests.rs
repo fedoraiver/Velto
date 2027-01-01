@@ -63,6 +63,7 @@ fn native_callback_expired_editor_decisions_cannot_rearm_shortcuts_or_saving() {
             (EnableAutoSave, Grant::AutoSave),
         ] {
             editors.pending = Some(Approval {
+                reopen: None,
                 target: target.clone(),
                 action,
                 result: LocalDecision::TrustedDesktop(Some(grant)),
@@ -85,7 +86,7 @@ fn native_callback_expired_editor_decisions_cannot_rearm_shortcuts_or_saving() {
     }
 }
 
-fn wait(editors: &mut Editors) -> Option<(Target, Grant)> {
+pub(super) fn wait(editors: &mut Editors) -> Option<(Target, Grant)> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while editors
         .pending
@@ -202,6 +203,15 @@ fn trusted_desktop_opens_once_per_request_and_never_enables_auto_save() {
             editors
                 .request(&t, false, Open, Lang::En, Requester::Desktop, None)
                 .unwrap();
+            if cfg!(target_os = "macos") && format != PluginFormat::Vst3 {
+                assert!(matches!(
+                    editors.pending.as_ref().map(|p| &p.result),
+                    Some(LocalDecision::Prompt(_))
+                ));
+                assert_eq!(wait(&mut editors), None);
+                assert!(editors.failure.is_some());
+                continue;
+            }
             assert_eq!(
                 editors.finish(),
                 Some((t.clone(), Grant::Open { shortcuts: false }))
@@ -456,4 +466,43 @@ fn public_editor_command_is_not_a_grant_or_an_input_channel() {
     assert!(session.editors.pending.is_none());
     assert!(session.undo.is_empty() && session.redo.is_empty());
     assert_eq!(fs::read_to_string(path).unwrap(), source);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cocoa_desktop_ticket_cannot_replace_one_shot_local_approval() {
+    let mut t = view(fixture(), 8).unwrap();
+    let ticket = Ticket::parse(Open, Some(3), Some(4)).unwrap();
+    for format in [PluginFormat::Clap, PluginFormat::Vst2] {
+        t.format = format;
+        let mut editors = Editors::default();
+        let ask = |editors: &mut Editors| {
+            editors
+                .request(&t, false, Open, Lang::En, Requester::Desktop, ticket)
+                .unwrap();
+            assert!(editors.deferred(&t));
+            assert!(matches!(
+                editors.pending.as_ref().map(|p| &p.result),
+                Some(LocalDecision::Prompt(_))
+            ));
+        };
+        ask(&mut editors);
+        assert!(wait(&mut editors).is_none());
+        editors.prompt =
+            Some(|_, _, action, _| (action == Open).then_some(Grant::Open { shortcuts: false }));
+        ask(&mut editors);
+        editors
+            .request(&t, false, Close, Lang::En, Requester::Desktop, ticket)
+            .unwrap();
+        assert!(wait(&mut editors).is_none());
+        ask(&mut editors);
+        assert_eq!(
+            wait(&mut editors),
+            Some((t.clone(), Grant::Open { shortcuts: false }))
+        );
+        assert!(editors.finish().is_none());
+        editors.prompt = None;
+        ask(&mut editors);
+        assert!(wait(&mut editors).is_none());
+    }
 }
