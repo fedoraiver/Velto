@@ -382,6 +382,7 @@ impl Session {
         let scope = self.participants.reconciliation_scope(project);
         let result = self.actor_reconcile(&scope);
         self.participants.reconciled(&scope, result);
+        self.recheck_audio_owner();
     }
 
     fn ensure_reconciled(&mut self) -> Outcome<()> {
@@ -573,6 +574,7 @@ impl Session {
             // and all incoming follow edges immediately.
             self.forget_client_context(connection);
         }
+        self.recheck_audio_owner();
         Ok(self
             .participants
             .connections
@@ -595,6 +597,9 @@ impl Session {
         }
         self.participants.independent.remove(&connection);
         if self.participants.connections.remove(&connection).is_some() {
+            if self.input_owner == Some(connection) {
+                self.recheck_audio_owner();
+            }
             self.managed_participant_left();
         }
     }

@@ -856,6 +856,59 @@ mod tests {
     }
 
     #[test]
+    fn desktop_snapshots_distinguish_global_input_and_recording_access() {
+        let (_dir, mut s) = fixture();
+        let pipe = s.simulated_desktop();
+        pipe.send(Ok(DesktopReply::Connected(1))).unwrap();
+        s.poll_editor_bindings();
+        let initial = request(&mut s, 1, json!({"op":"get"}));
+        assert_eq!(
+            initial["result"]["status"]["devices"]["recording_allowed"],
+            true
+        );
+        let bind = json!({"op":"bind_session","session_id":"test","actor":"Producer"});
+        let actor = request(&mut s, 2, bind)["result"]["actor_id"].clone();
+        let owner = json!({"op":"set_participant","actor_id":actor,"role":"owner"});
+        assert_eq!(request(&mut s, 1, owner)["ok"], true);
+        for (scope, caps, input, recording) in [
+            (
+                json!(["a"]),
+                json!(["devices", "files", "edit"]),
+                false,
+                false,
+            ),
+            (json!([]), json!(["edit", "files"]), false, false),
+            (json!([]), json!(["devices", "edit"]), true, false),
+            (json!([]), json!(["devices", "files"]), true, false),
+            (json!([]), json!(["devices", "files", "edit"]), true, true),
+        ] {
+            let update = json!({"op":"set_participant","actor_id":"desktop","role":"owner",
+                "tracks":scope,"capabilities":caps});
+            assert_eq!(request(&mut s, 2, update)["ok"], true);
+            for (query, path) in [
+                (json!({"op":"sync"}), "/result/status/devices"),
+                (
+                    json!({"op":"get_context","fields":["transport"]}),
+                    "/result/transport/devices",
+                ),
+            ] {
+                let reply = request(&mut s, 1, query);
+                let devices = reply.pointer(path).unwrap_or_else(|| panic!("{reply}"));
+                assert_eq!(devices["input_allowed"], input);
+                assert_eq!(devices["recording_allowed"], recording);
+            }
+            let status = request(&mut s, 1, json!({"op":"audio_recording","action":"status"}));
+            if input {
+                assert_eq!(status["result"]["allowed"], recording);
+            } else {
+                assert_eq!(status["code"], "denied");
+            }
+            assert!(!s.state.devices.input_allowed && !s.state.devices.recording_allowed);
+            assert!(s.capture.is_none() && s.take.is_none());
+        }
+    }
+
+    #[test]
     fn waveform_generation_tracks_desktop_file_access_without_an_edit() {
         let (_dir, mut s) = fixture();
         let pipe = s.simulated_desktop();
