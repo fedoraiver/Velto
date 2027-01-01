@@ -70,6 +70,12 @@ impl DeltaScope<'_> {
                     && before.bars == after.bars
                     && before.sections == after.sections
                     && before.mix_snapshots == after.mix_snapshots
+                    && before.track_groups.len() == after.track_groups.len()
+                    && before
+                        .track_groups
+                        .iter()
+                        .zip(&after.track_groups)
+                        .all(|(a, b)| a.same_definition(b))
                     && serde_json::to_vec(&before.time_map).map_err(|_| denied())?
                         == serde_json::to_vec(&after.time_map).map_err(|_| denied())?
                     && before

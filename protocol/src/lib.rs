@@ -25,6 +25,7 @@ pub use routing::Routing;
 pub mod settings;
 pub mod time_map;
 pub mod time_snap;
+pub mod track_groups;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -381,6 +382,8 @@ pub struct Project {
     pub instrument_parts: Vec<plugins::InstrumentPart>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mix_snapshots: Vec<mix_snapshots::Snapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub track_groups: Vec<track_groups::TrackGroup>,
     pub tracks: Vec<Track>,
 }
 

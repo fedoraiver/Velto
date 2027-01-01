@@ -28,6 +28,7 @@ fn label(operation: Operation) -> &'static str {
         UpdateTrack => "Edit track",
         DuplicateTrack => "Duplicate track",
         DeleteTrack => "Delete track",
+        EditTrackGroup => "Edit track group",
         AddRoute => "Add routing",
         UpdateRoute => "Edit routing",
         DeleteRoute => "Delete routing",

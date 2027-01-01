@@ -41,6 +41,21 @@ impl<'a> Targets<'a> {
         use Key::*;
         let mut targets = Targets::default();
         targets.edits(project, edits)?;
+        super::dependencies::linked_targets(project, edits, |id, link| {
+            use crate::model::track_groups::Link;
+            targets.selected.insert(Track(id));
+            match link {
+                Link::Color => {}
+                Link::Gain | Link::Pan => {
+                    targets.selected.insert(Parameter(id, link.key()));
+                }
+                Link::Mute | Link::Solo => {
+                    // Either switch can clear the other, including a masked solo.
+                    targets.selected.insert(Parameter(id, "mute"));
+                    targets.selected.insert(Parameter(id, "solo"));
+                }
+            }
+        });
         targets.curve_edges(project)?;
         let mut shared_tracks = HashSet::new();
         for part in &project.instrument_parts {

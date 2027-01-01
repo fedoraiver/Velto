@@ -13,6 +13,7 @@ pub(crate) mod plugin_devices;
 mod regions;
 mod routing;
 mod time_map;
+pub(crate) mod track_groups;
 
 pub use clips::{clip, place_pattern};
 pub(crate) use curves::curve_block;
@@ -221,17 +222,26 @@ pub(crate) fn restore_source(
 
 pub fn track(project: &Project, source: &str, edit: TrackEdit) -> Result<Edit, String> {
     use TrackAction::*;
+    let changed = edit.name.is_some()
+        || edit.color.is_some()
+        || edit.sound.is_some()
+        || edit.output.is_some()
+        || edit.position.is_some();
+    if edit.action == Group {
+        if changed || edit.track.is_some() {
+            return Err("Group edits only accept the group field.".into());
+        }
+        return track_groups::edit(project, source, edit.group.ok_or("Specify a group edit.")?);
+    }
+    if edit.group.is_some() {
+        return Err("The group field requires the group action.".into());
+    }
     let mut text = Text::new(source, project);
     let existing = match (edit.action == Add, edit.track.as_deref()) {
         (true, None) => None,
         (false, Some(id)) => Some(find_track(project, id)?),
         _ => return Err("Omit track for add. Other actions require a track ID.".into()),
     };
-    let changed = edit.name.is_some()
-        || edit.color.is_some()
-        || edit.sound.is_some()
-        || edit.output.is_some()
-        || edit.position.is_some();
     if edit.action == Delete {
         if changed {
             return Err("Delete only accepts a track ID.".into());
@@ -263,6 +273,7 @@ pub fn track(project: &Project, source: &str, edit: TrackEdit) -> Result<Edit, S
             }
         }
         text.patches.push((line..end + 1, comments));
+        track_groups::remove_member(&mut text, project, &track.id);
         return Ok(text.finish(None));
     }
     if edit.action == Update && !changed {
@@ -337,6 +348,11 @@ pub fn track(project: &Project, source: &str, edit: TrackEdit) -> Result<Edit, S
         let nl = text.newline;
         format!("track {id} {}{nl}end{nl}", quoted(&name))
     };
+    if edit.action == Update
+        && let Some(value) = &edit.color
+    {
+        track_groups::color(&mut text, project, existing.unwrap(), value);
+    }
     for (key, value) in [
         ("sound", edit.sound),
         ("color", edit.color),

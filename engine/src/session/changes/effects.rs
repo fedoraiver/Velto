@@ -54,6 +54,7 @@ impl Effects {
                     devices.insert(id);
                 }
                 "curve_preset" => global = true,
+                "track_group" => structure = true,
                 "project" if id == "comment" => global = true,
                 "mix_snapshot" | "mix_track" => structure = true,
                 "project" | "media" | "section" | "instrument_part" => structure = true,
@@ -227,6 +228,11 @@ impl Effects {
                 self.reads.insert(format!("mix_snapshot:{id}"));
                 let track = words.next().unwrap();
                 self.reads.insert(format!("track:{track}:mix_uid"));
+            }
+            "track_group" => {
+                // The state and link mask precede the stable member IDs.
+                self.reads
+                    .extend(words.skip(2).map(|member| format!("track:{member}")));
             }
             "instrument_part" => {
                 self.reads

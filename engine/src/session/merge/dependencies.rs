@@ -2,7 +2,7 @@
 //! Keep source rows in order, including plugin_state, unplaced patterns, routing,
 //! time maps, curves, media and placement options absent from expanded notes.
 use super::{Digest, Fingerprint, Outcome, Sha256, Value, conflict, objects::Evidence};
-use crate::model::{Project, parameters::Parameter};
+use crate::model::{Project, parameters::Parameter, track_groups::Link};
 use std::collections::HashSet;
 
 pub(super) struct Dependencies {
@@ -44,6 +44,56 @@ impl Dependencies {
                 ))
             }
             Input::Ordinary(_) => Ok(()),
+        }
+    }
+}
+
+// The batch has already passed strict preview. Follow each requested base
+// control once per group. Recording a point never reads a peer's base value.
+pub(super) fn linked_targets<'a>(
+    project: &'a Project,
+    edits: &[Value],
+    mut visit: impl FnMut(&'a str, Link),
+) {
+    if project.track_groups.is_empty() {
+        return;
+    }
+    let mut seen = HashSet::new();
+    let mut include = |track: &str, link: Link| {
+        if let Some(group) = project.track_group(track)
+            && group.links(link)
+            && seen.insert((&group.id, link.key()))
+        {
+            for id in &group.tracks {
+                visit(id, link);
+            }
+        }
+    };
+    for edit in edits {
+        match edit["op"].as_str() {
+            Some("set_track") => {
+                if let Some(id) = edit["track"].as_str() {
+                    for key in Parameter::ALL {
+                        if !edit[key.key()].is_null() {
+                            include(id, key.into());
+                        }
+                    }
+                }
+            }
+            Some("set_parameter") if edit["record_at"].is_null() => {
+                if let Some((track, key)) = edit["address"]
+                    .as_str()
+                    .and_then(|a| Parameter::resolve(project, a))
+                {
+                    include(&track.id, key.into());
+                }
+            }
+            Some("edit_track") if edit["action"] == "update" && !edit["color"].is_null() => {
+                if let Some(id) = edit["track"].as_str() {
+                    include(id, Link::Color);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -99,6 +149,11 @@ fn targets<'a>(project: &'a Project, edits: &'a [Value]) -> Option<HashSet<&'a s
         };
         tracks.insert(id);
     }
+    linked_targets(project, edits, |id, link| {
+        if matches!(link, Link::Gain | Link::Pan) {
+            tracks.insert(id);
+        }
+    });
     Some(tracks)
 }
 

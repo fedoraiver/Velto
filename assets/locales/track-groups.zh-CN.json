@@ -1,0 +1,18 @@
+{
+  "Track edit group": "轨道编辑组",
+  "Create track group": "创建轨道组",
+  "Edit track group": "编辑轨道组",
+  "Group ID": "组 ID",
+  "Use a unique, valid track group ID.": "请输入有效且唯一的轨道组 ID。",
+  "Members": "组成员",
+  "Already grouped": "已加入其他轨道组",
+  "Choose at least two tracks.": "请至少选择两条轨道。",
+  "Linked controls": "联动控件",
+  "Color": "颜色",
+  "No linked controls": "无联动控件",
+  "Unlink all": "取消全部联动",
+  "Keep relative gain and pan.": "保持各轨道间的增益差和声像差。",
+  "Pause linking": "暂停联动",
+  "Resume linking": "恢复联动",
+  "Ungroup tracks": "解散轨道组"
+}

@@ -330,6 +330,10 @@ class Transaction:
     def edit_curves(self, changes):
         self.edit("edit_curves", changes=changes)
 
+    def edit_track_group(self, action, id, **fields):
+        """Create, update or delete a track group in the current transaction."""
+        self.edit("edit_track", action="group", group={"action": action, "id": id, **fields})
+
     def set_track(self, track, **fields):
         self.edit("set_track", track=track, **fields)
 

@@ -40,6 +40,23 @@ pub(super) struct Managed {
 }
 
 impl Managed {
+    // The group dispatch fixture installs in-memory participants directly.
+    // Do not attach a package, acquire a lease or enroll an actor.
+    #[cfg(test)]
+    pub(super) fn for_track_group_tests(project: PathBuf) -> Self {
+        Self {
+            id: "groups".into(),
+            token: String::new(),
+            project,
+            port: 0,
+            idle_since: Instant::now(),
+            desktop_closed: Arc::default(),
+            retry_at: None,
+            closing: None,
+            creation: None,
+        }
+    }
+
     fn reset_idle(&mut self) {
         self.idle_since = Instant::now();
         self.retry_at = None;

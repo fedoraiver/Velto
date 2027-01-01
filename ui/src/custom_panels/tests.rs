@@ -26,6 +26,7 @@ fn studio() -> Studio {
             project: Some(Project {
                 media: vec![],
                 time_map: Default::default(),
+                track_groups: Vec::new(),
                 instrument_parts: Vec::new(),
                 mix_snapshots: Vec::new(),
                 curves: Default::default(),

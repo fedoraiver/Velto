@@ -71,6 +71,7 @@ fn document() -> Document {
             meter: (4, 4),
             bars: CLIPS as u32 * 4,
             time_map: Default::default(),
+            track_groups: Vec::new(),
             instrument_parts: Vec::new(),
             mix_snapshots: Vec::new(),
             curves: Default::default(),

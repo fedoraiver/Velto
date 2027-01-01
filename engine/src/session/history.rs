@@ -111,10 +111,29 @@ impl Session {
                 .zip(&after.tracks)
                 .filter(|(a, b)| a.id == b.id)
             {
-                for (name, changed) in [("mute", a.mute != b.mute), ("solo", a.solo != b.solo)] {
+                for (name, changed) in [
+                    ("mute", a.mute != b.mute),
+                    ("solo", a.solo != b.solo),
+                    ("gain", a.gain_db != b.gain_db),
+                    ("pan", a.pan != b.pan),
+                ] {
                     if changed {
                         target(&mut edit, &format!("track:{}:{name}", a.id));
                     }
+                }
+            }
+        }
+        if edit.operation == UpdateTrack
+            && let Some(before) = &self.doc.project
+            && let Some(id) = edit.targets.first().and_then(|s| s.strip_prefix("track:"))
+            && let Some(group) = before.track_group(id)
+            && group.links(crate::model::track_groups::Link::Color)
+        {
+            let colors: std::collections::HashMap<_, _> =
+                before.tracks.iter().map(|t| (&t.id, t.color)).collect();
+            for track in &after.tracks {
+                if colors.get(&track.id) != Some(&track.color) {
+                    target(&mut edit, &format!("track:{}", track.id));
                 }
             }
         }
@@ -337,6 +356,18 @@ pub(super) fn describe(command: &Command) -> Option<Edit> {
                 TrackAction::Update => UpdateTrack,
                 TrackAction::Duplicate => DuplicateTrack,
                 TrackAction::Delete => DeleteTrack,
+                TrackAction::Group => {
+                    use crate::model::track_groups::GroupEdit;
+                    if let Some(
+                        GroupEdit::Create { id, .. }
+                        | GroupEdit::Update { id, .. }
+                        | GroupEdit::Delete { id },
+                    ) = &edit.group
+                    {
+                        target(&mut e, &format!("track_group:{id}"));
+                    }
+                    EditTrackGroup
+                }
             }
         }
         C::EditNetwork { network, .. } => {

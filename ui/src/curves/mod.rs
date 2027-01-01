@@ -604,6 +604,10 @@ impl Studio {
             );
             return self.track_automation(ui, doc, &t).or(command);
         }
+        if let (Some(project), Some(track)) = (&doc.project, self.state.track.as_deref()) {
+            self.canvas
+                .set_ghost_note_defaults(project.other_group_tracks(track));
+        }
         self.canvas
             .ghost_notes_toolbar(ui, doc, &self.state, zh, hints);
         let enabled = !self.desktop.workspace.disabled.contains(&Panel::Curves);

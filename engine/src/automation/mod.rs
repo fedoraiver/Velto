@@ -95,6 +95,8 @@ pub(super) fn capabilities() -> Value {
     "mix_snapshots":{"operation":"edit_mix_snapshot","actions":["save","rename","recall","delete"],
         "read":"project.read","write":"project.write","max_snapshots":crate::model::mix_snapshots::MAX_SNAPSHOTS,
         "max_tracks":crate::model::mix_snapshots::MAX_TRACKS,"max_name_bytes":crate::model::mix_snapshots::MAX_NAME_BYTES},
+    "track_groups":{"operation":"edit_track","action":"group","links":crate::model::track_groups::Link::ALL,
+        "query":"tracks","filter":"track_group","read":"project.read","write":"project.write"},
     "time_snap":{"settings":"desktop.snap_mode","modes":crate::model::time_snap::SnapMode::ALL,
         "context":["grid","snap_mode","snap","snap_bypassed"],"unit":"beats","read":"ui.read",
         "magnet_points":crate::model::time_snap::TimeSnap::MAGNET_POINTS},

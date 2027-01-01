@@ -14,6 +14,8 @@ mod playhead_drag;
 mod reorder;
 mod routing;
 mod toolbar;
+#[path = "track_groups/header_tests.rs"]
+mod track_group_headers;
 
 pub(crate) fn document() -> (Document, Status) {
     let track = Track {
@@ -74,6 +76,7 @@ pub(crate) fn document() -> (Document, Status) {
         project: Some(Project {
             media: vec![],
             time_map: Default::default(),
+            track_groups: Vec::new(),
             instrument_parts: Vec::new(),
             mix_snapshots: Vec::new(),
             curves: Default::default(),
