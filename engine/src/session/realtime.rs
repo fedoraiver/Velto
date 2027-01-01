@@ -230,6 +230,7 @@ impl Session {
 
     pub(super) fn realtime_active(&self) -> bool {
         self.state.playing
+            || self.separation.playing()
             || self.capture.is_some()
             || self.recording_active()
             || self.ports.has_connections()
@@ -356,6 +357,13 @@ impl Session {
                     | DiscoverPlugins { .. }
                     | ExecuteAction { .. }
                     | PrepareMedia { .. }
+                    | Separation(
+                        crate::model::separation::Request::Start { .. }
+                            | crate::model::separation::Request::Audition {
+                                listen: Some(_),
+                                ..
+                            }
+                    )
                     | ExportWav { .. }
                     | QueueExports(_)
                     | RetryExport { .. }

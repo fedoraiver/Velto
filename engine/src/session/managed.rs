@@ -66,8 +66,7 @@ impl Managed {
 /// The worker never publishes into a private workspace. Keep the previous
 /// project and index recoverable until the entire package has been replaced.
 pub(super) struct PackageFreeze<'a> {
-    path: &'a str,
-    bytes: &'a [u8],
+    members: Vec<(&'a str, &'a [u8])>,
     bom: bool,
     pub(super) index: crate::resource_pool::FreezeIndex,
 }
@@ -75,17 +74,23 @@ pub(super) struct PackageFreeze<'a> {
 impl<'a> PackageFreeze<'a> {
     pub(super) fn stage(
         session: &Session,
-        output: Option<&'a crate::audio::wav::FreezeOutput>,
+        outputs: &'a [crate::audio::wav::FreezeOutput],
         next: (&Project, &str, &crate::plugin_state::Index),
         recording: Option<&str>,
     ) -> Outcome<Option<Self>> {
-        let Some(output) = output else {
+        if outputs.is_empty() {
             return Ok(None);
-        };
-        let crate::audio::wav::FreezeTarget::Package(bytes) = &output.target else {
-            return Ok(None);
-        };
-        let source = &output.loaded.native;
+        }
+        let mut members = Vec::with_capacity(outputs.len());
+        for output in outputs {
+            let crate::audio::wav::FreezeTarget::Package(bytes) = &output.target else {
+                if outputs.len() == 1 {
+                    return Ok(None);
+                }
+                return Err(invalid("Expected package members."));
+            };
+            members.push((output.loaded.native.path.as_str(), bytes.as_slice()));
+        }
         let bom = std::fs::metadata(&session.path).map_err(io_error)?.len()
             == session.doc.source.len() as u64 + 3;
         let index = session
@@ -95,8 +100,7 @@ impl<'a> PackageFreeze<'a> {
             })
             .map_err(io_error)?;
         Ok(Some(Self {
-            path: &source.path,
-            bytes,
+            members,
             bom,
             index,
         }))
@@ -110,12 +114,12 @@ impl<'a> PackageFreeze<'a> {
     ) -> Outcome<()> {
         let replaced = publication.is_ok();
         let result = publication.and_then(|()| {
-            session
-                .workspace
-                .as_mut()
-                .ok_or_else(conflict)?
-                .save_freeze(self.path, self.bytes, text, self.index.stamp())
-                .map_err(|e| ("conflict", e))
+            let workspace = session.workspace.as_mut().ok_or_else(conflict)?;
+            match self.members.as_slice() {
+                [(path, bytes)] => workspace.save_freeze(path, bytes, text, self.index.stamp()),
+                members => workspace.save_freezes(members, text, self.index.stamp()),
+            }
+            .map_err(|e| ("conflict", e))
         });
         let Err((code, reason)) = result else {
             return Ok(());
@@ -149,13 +153,13 @@ impl Session {
     }
 
     pub(super) fn check_package_media(&self, project: &Project) -> Outcome<()> {
-        self.check_package_media_except(project, None)
+        self.check_package_media_except(project, &[])
     }
 
     pub(super) fn check_package_media_except(
         &self,
         project: &Project,
-        new_freeze: Option<&str>,
+        new_ids: &[&str],
     ) -> Outcome<()> {
         let Some(workspace) = self.workspace.as_ref() else {
             return Ok(());
@@ -174,9 +178,9 @@ impl Session {
             ));
         }
         // History can retain a media path even when the user immediately undoes the edit.
-        // The sole exception is the fresh ID of this engine-owned publication.
+        // Only fresh IDs of this engine-owned publication may be absent.
         if project.media.iter().any(|source| {
-            Some(source.id.as_str()) != new_freeze
+            !new_ids.contains(&source.id.as_str())
                 && !workspace.contains_media(&source.path)
                 && !self.package_links.contains(&source.path)
         }) {
@@ -232,6 +236,7 @@ impl Session {
         credentials: Option<(String, String)>,
         port: u16,
     ) {
+        self.separation.clear();
         self.lease = Some(lease);
         self.package_path = workspace.as_ref().map(|_| path.clone());
         self.workspace = workspace;

@@ -81,6 +81,7 @@ pub(crate) struct Panel {
     executable: String,
     use_selection: bool,
     authorized: bool,
+    ticket: u64,
     pending: Option<Request>,
     error: Option<String>,
     job: Option<Status>,
@@ -93,12 +94,26 @@ pub(crate) struct Panel {
 
 impl Panel {
     pub(crate) fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            ticket: self.ticket,
+            ..Self::default()
+        };
+    }
+
+    pub(crate) fn sync(&mut self, generation: Option<u64>) {
+        if self
+            .info
+            .as_ref()
+            .is_some_and(|info| Some(info.media_generation) != generation)
+        {
+            self.clear();
+        }
     }
 
     fn open(&mut self, target: Target) {
         if self.job.is_none() && self.pending.is_none() {
             *self = Self {
+                ticket: self.ticket,
                 use_selection: target.selection.is_some(),
                 target: Some(target),
                 inspect: true,
@@ -109,7 +124,18 @@ impl Panel {
         self.visible = true;
     }
 
-    pub(crate) fn receive(&mut self, reply: &Value) {
+    fn ended(&mut self, message: String) {
+        let target = self.target.take();
+        self.clear();
+        self.target = target;
+        self.error = Some(message);
+        self.visible = true;
+    }
+
+    pub(crate) fn receive(&mut self, ticket: u64, reply: &Value) {
+        if self.ticket != ticket {
+            return;
+        }
         let Some(request) = self.pending.take() else {
             return;
         };
@@ -120,9 +146,14 @@ impl Panel {
                     .unwrap_or("UVR6 handoff failed.")
                     .into(),
             );
-            if matches!(request, Request::Status { .. } | Request::Cancel { .. }) {
-                self.job = None;
-                self.info = None;
+            if matches!(
+                reply["code"].as_str(),
+                Some("separation_ended" | "denied" | "closing" | "stale_session")
+            ) || matches!(request, Request::Start { .. })
+            {
+                let message = self.error.take().unwrap();
+                self.ended(message);
+                return;
             }
             self.authorized = false;
             self.visible = true;
@@ -163,7 +194,12 @@ impl Panel {
                     self.listening = None;
                 }
                 if status.phase == Phase::Failed {
-                    self.visible = true;
+                    self.ended(
+                        status
+                            .error
+                            .unwrap_or_else(|| "UVR6 handoff failed.".into()),
+                    );
+                    return;
                 }
                 self.job = Some(status);
             }
@@ -176,18 +212,19 @@ impl Panel {
         doc: &Document,
         zh: bool,
         blocked: bool,
-    ) -> Option<Value> {
+    ) -> Option<(u64, Value)> {
+        if self.target.as_ref().is_some_and(|target| {
+            target.revision != doc.revision
+                || target.file != doc.file
+                || doc.error.is_some()
+                || !doc.project.as_ref().is_some_and(|p| p.id == target.project)
+        }) {
+            self.clear();
+        }
         if let Some(target) = ctx.data_mut(|d| d.remove_temp::<Target>(menu_id())) {
             self.open(target);
         }
         let target = self.target.clone()?;
-        if target.revision != doc.revision
-            || target.file != doc.file
-            || !doc.project.as_ref().is_some_and(|p| p.id == target.project)
-        {
-            self.clear();
-            return None;
-        }
         let enabled = !blocked && self.pending.is_none() && doc.error.is_none();
         let mut next = None;
         if self.visible {
@@ -237,8 +274,9 @@ impl Panel {
         {
             let interval = match job.phase {
                 Phase::Preparing | Phase::Checking => Some(150),
-                Phase::Waiting if self.visible && !job.exited => Some(1200),
+                Phase::Waiting => Some(1200),
                 Phase::Ready if job.playing => Some(180),
+                Phase::Ready => Some(1200),
                 _ => None,
             };
             if let Some(ms) = interval
@@ -252,11 +290,15 @@ impl Panel {
                 self.last_poll = Some(Instant::now());
             }
         }
-        let request = next?;
+        self.queue(next?)
+    }
+
+    fn queue(&mut self, request: Request) -> Option<(u64, Value)> {
         let mut value = serde_json::to_value(&request).ok()?;
         value["op"] = "separation".into();
+        self.ticket = self.ticket.wrapping_add(1);
         self.pending = Some(request);
-        Some(value)
+        Some((self.ticket, value))
     }
 
     fn setup(&mut self, ui: &mut Ui, zh: bool, target: &Target) -> Option<Request> {
@@ -276,11 +318,9 @@ impl Panel {
             self.authorized = false;
         }
         ui.horizontal_wrapped(|ui| {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if ui.button(t("Browse…")).clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("UVR6", &["exe"])
-                    .pick_file()
+                && let Some(path) = rfd::FileDialog::new().pick_file()
                 && let Some(raw) = path.to_str()
             {
                 self.executable = raw.to_owned();

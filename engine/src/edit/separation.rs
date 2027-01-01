@@ -8,6 +8,13 @@ use velto_protocol::separation::Stem;
 pub(crate) fn can_mute(project: &Project, clip: &Clip, range: BeatRange) -> bool {
     let left = !BeatRange::same_beat(range.start, clip.start);
     let right = !BeatRange::same_beat(range.end, clip.start + clip.length);
+    if clip
+        .media
+        .as_ref()
+        .is_none_or(|r| r.edits.ara.is_some() || r.edits.muted)
+    {
+        return false;
+    }
     if !left && !right {
         return true;
     }
@@ -19,8 +26,12 @@ pub(crate) fn can_mute(project: &Project, clip: &Clip, range: BeatRange) -> bool
     let edits = &region.edits;
     let start = project.seconds_at(clip.start);
     let end = start + region.output_seconds();
-    (!left || project.seconds_at(range.start) <= end - edits.fade_out_seconds)
-        && (!right || project.seconds_at(range.end) >= start + edits.fade_in_seconds)
+    let safe_cut = |beat| {
+        let time = project.seconds_at(beat);
+        time >= start + edits.fade_in_seconds && time <= end - edits.fade_out_seconds
+    };
+    (!left || safe_cut(range.start))
+        && (!right || safe_cut(range.end))
         && !project.curves.instances.iter().any(|instance| {
             ClipParameter::parse(&instance.target).is_some_and(|(uid, _)| uid == clip.uid)
         })

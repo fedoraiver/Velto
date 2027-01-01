@@ -35,7 +35,12 @@ fn fixture() -> (tempfile::TempDir, Session) {
     package::write(&root, &mut fs::File::create_new(&path).unwrap(), "copy").unwrap();
     let lease = ProjectLock::acquire(&path).unwrap();
     let workspace = Workspace::open(&path).unwrap();
-    let mut s = Session::open(workspace.project().into(), dir.path().join("prefs.json"));
+    let mut s = Session::empty(
+        workspace.project().into(),
+        crate::settings::SettingsStore::passive(dir.path().join("unused.json")),
+        crate::reload::Watcher::passive(),
+    );
+    s.external(Ok(PROJECT.into()));
     s.attach_project(path, lease, Some(workspace), None, 0);
     assert!(s.doc.error.is_none() && s.audio.is_none());
     (dir, s)
@@ -181,9 +186,18 @@ fn separation_unverified_desktop_and_replaced_source_cannot_resume() {
     assert_eq!(s.separation_request(req).unwrap_err().0, "denied");
     let source = s.project().unwrap().media[0].clone();
     s.media.install_metadata(source.clone());
+    s.settings =
+        crate::settings::SettingsStore::separation_fixture(_dir.path().join("synthetic.json"));
     s.separation.active = Some(Job {
         id: "one".into(),
         owner: 9,
+        epoch: 0,
+        executable: "UVR6".into(),
+        start: 4.,
+        region: s.project().unwrap().tracks[0].clips[0]
+            .media
+            .clone()
+            .unwrap(),
         path: s.path.clone(),
         project: s.project().unwrap().id.clone(),
         revision: s.doc.revision,
@@ -208,4 +222,117 @@ fn separation_unverified_desktop_and_replaced_source_cannot_resume() {
     s.media.install_metadata(source);
     s.poll_separation();
     assert!(s.separation.active.is_none());
+}
+
+#[test]
+fn separation_late_conflict_restores_members_project_index_and_history() {
+    let (_dir, mut s) = fixture();
+    let root = s.path.parent().unwrap().to_owned();
+    let manifest = root.join(crate::resource_pool::PackagePool::path(Some("separation")));
+    // Keep a real preexisting index and history in the rollback comparison.
+    commit(&mut s, &[marker(3)], false).unwrap();
+    let before = fs::read(s.output_base()).unwrap();
+    let text = fs::read(&s.path).unwrap();
+    let index = fs::read(&manifest).unwrap();
+    let history = json!([s.doc, s.undo, s.redo, s.package_dirty, s.media.generation()]);
+    let outputs = [marker(1), marker(2)];
+    Workspace::after_stems_published(|media| {
+        for n in [1, 2] {
+            assert_eq!(
+                fs::read(media.join(format!("import_{n:032x}.wav"))).unwrap(),
+                [n; 16]
+            );
+        }
+        fs::write(media.join("foreign.wav"), b"concurrent owner").unwrap();
+    });
+    let failure = commit(&mut s, &outputs, true).unwrap_err();
+    assert_eq!(failure.0, "conflict", "{failure:?}");
+    assert_eq!(
+        fs::read(root.join("Media/foreign.wav")).unwrap(),
+        b"concurrent owner"
+    );
+    assert_eq!(fs::read(s.output_base()).unwrap(), before);
+    assert_eq!(fs::read(&s.path).unwrap(), text);
+    assert_eq!(fs::read(&manifest).unwrap(), index);
+    assert_eq!(
+        json!([s.doc, s.undo, s.redo, s.package_dirty, s.media.generation()]),
+        history
+    );
+    for output in &outputs {
+        let source = &output.loaded.native;
+        assert!(!root.join(&source.path).exists());
+        assert!(!s.workspace.as_ref().unwrap().contains_media(&source.path));
+        assert!(!s.media.prepared(&source.id));
+    }
+    assert_eq!(
+        fs::read(root.join(format!("Media/import_{:032x}.wav", 3))).unwrap(),
+        [3; 16]
+    );
+}
+
+#[test]
+fn separation_foreign_replacement_does_not_strand_other_members() {
+    let (_dir, mut s) = fixture();
+    let root = s.path.parent().unwrap().to_owned();
+    let before = fs::read(s.output_base()).unwrap();
+    let outputs = [marker(1), marker(2)];
+    Workspace::after_stems_published(|media| {
+        let path = media.join(format!("import_{:032x}.wav", 2));
+        assert_eq!(fs::read(&path).unwrap(), [2; 16]);
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, b"foreign").unwrap();
+    });
+    assert!(commit(&mut s, &outputs, true).is_err());
+    assert!(!root.join(&outputs[0].loaded.native.path).exists());
+    assert_eq!(
+        fs::read(root.join(&outputs[1].loaded.native.path)).unwrap(),
+        b"foreign"
+    );
+    assert_eq!(fs::read(s.output_base()).unwrap(), before);
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), PROJECT);
+    assert!(
+        !root
+            .join(crate::resource_pool::PackagePool::path(Some("separation")))
+            .exists()
+    );
+    assert!(s.undo.is_empty() && s.redo.is_empty());
+}
+
+#[test]
+fn separation_catalog_and_nested_requests_keep_desktop_authority_private() {
+    let description = crate::api::describe();
+    let tool = description["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["name"] == "separation")
+        .unwrap();
+    assert!(
+        tool["description"]
+            .as_str()
+            .unwrap()
+            .contains("Verified desktop")
+    );
+    let request = json!({"op":"separation","action":"status","job":"one"});
+    assert!(matches!(
+        serde_json::from_value::<Command>(request.clone()).unwrap(),
+        Command::Separation(Request::Status { .. })
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = Session::empty(
+        dir.path().join("unused.velto"),
+        crate::settings::SettingsStore::passive(dir.path().join("unused.json")),
+        crate::reload::Watcher::passive(),
+    );
+    let rev = session.doc.revision;
+    assert!(
+        session
+            .transaction(rev, vec![request.clone()], false)
+            .is_err()
+    );
+    for client in ["gui", "client", "mcp"] {
+        let reply = session.socket_reply(1, client, None, request.clone());
+        assert_eq!(reply["code"], "denied");
+    }
+    assert!(session.separation.active.is_none() && session.undo.is_empty());
 }

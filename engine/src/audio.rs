@@ -436,6 +436,7 @@ struct Plan {
 struct Device {
     route: (usize, Option<usize>),
     plans: Output<Option<Plan>>,
+    separation: Output<Option<media::separation::Audition>>,
     live: live::Voices,
     buffer: [Stereo; BLOCK],
     last: Stereo,
@@ -491,6 +492,12 @@ impl Device {
                 );
             }
             playback.mix(rate, &mut self.buffer[..count], Some(&mut self.live));
+            media::separation::mix(
+                &mut self.separation,
+                &mut self.buffer[..count],
+                rate,
+                playback.playing,
+            );
             for (frame, &new) in block.chunks_exact_mut(channels).zip(&self.buffer) {
                 self.fade = (self.fade - 1. / (rate as f32 * 0.004)).max(0.);
                 for (i, sample) in new.into_iter().enumerate() {
@@ -523,6 +530,7 @@ impl Device {
 pub struct Audio {
     _stream: Option<cpal::Stream>,
     plans: Input<Option<Plan>>,
+    pub(crate) separation: Input<Option<media::separation::Audition>>,
     reports: Option<Output<Report>>,
     media_monitor: media::Monitor,
     pub(crate) track_meters: Option<graph::TrackMeters>,
@@ -539,10 +547,12 @@ impl Audio {
     fn pair(rate: f64) -> (Self, Device) {
         let (plans, receiver) = TripleBuffer::default().split();
         let (monitor, subscriber) = TripleBuffer::default().split();
+        let (separation, review) = TripleBuffer::default().split();
         let (live, voices) = live::queue(rate, subscriber);
         let audio = Self {
             _stream: None,
             plans,
+            separation,
             reports: None,
             media_monitor: media::Monitor::default(),
             track_meters: None,
@@ -557,6 +567,7 @@ impl Audio {
         let device = Device {
             route: (0, Some(1)),
             plans: receiver,
+            separation: review,
             live: voices,
             buffer: [[0.; 2]; BLOCK],
             last: [0.; 2],

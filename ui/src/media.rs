@@ -3,6 +3,7 @@ mod edit;
 pub(crate) mod freeze;
 mod inspector;
 mod preparation;
+pub(crate) mod separation;
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) use edit::{Editor, Target};

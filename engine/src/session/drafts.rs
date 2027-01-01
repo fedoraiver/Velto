@@ -335,6 +335,7 @@ impl Session {
         if self.take.is_some() || self.recordings.is_recording() {
             return Err(("busy", "Finish recording before replacing a draft.".into()));
         }
+        self.separation.clear();
         self.path = checkout.project().to_owned();
         self.workspace = Some(checkout);
         if !self.drafts.remote {

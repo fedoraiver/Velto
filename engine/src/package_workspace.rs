@@ -282,7 +282,7 @@ impl Workspace {
     fn write(
         &mut self,
         force: bool,
-        freeze: Option<freeze::Pending<'_>>,
+        freeze: Option<freeze::Pending>,
         expected: Option<&[u8]>,
     ) -> Result<(), String> {
         self.check_writer()?;

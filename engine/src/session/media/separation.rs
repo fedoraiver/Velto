@@ -33,6 +33,10 @@ pub(crate) struct Jobs {
 struct Job {
     id: String,
     owner: u64,
+    epoch: u64,
+    executable: String,
+    region: crate::model::media::Region,
+    start: f64,
     path: PathBuf,
     project: String,
     revision: u64,
@@ -65,22 +69,35 @@ impl Jobs {
         self.active
             .as_ref()
             .filter(|job| job.owner == owner && job.id == id)
-            .ok_or_else(|| invalid("This UVR6 handoff has ended."))
+            .ok_or_else(ended)
     }
+}
+
+fn ended() -> (&'static str, String) {
+    ("separation_ended", "This UVR6 handoff has ended.".into())
 }
 
 impl Job {
     fn current(&self, s: &Session) -> bool {
-        s.desktop_connection == Some(self.owner)
+        s.separation_epoch(self.owner) == Some(self.epoch)
+            && s.settings.uvr6_path() == Some(self.executable.as_str())
             && self.path == s.path
             && s.workspace.is_some()
             && s.doc.error.is_none()
             && s.check(self.revision).is_ok()
-            && s.doc.project.as_ref().is_some_and(|p| p.id == self.project)
             && self.generation == s.media.generation()
-            && s.media
-                .loaded(&self.source)
-                .is_some_and(|m| m.fingerprint == self.fingerprint)
+            && s.doc.project.as_ref().is_some_and(|p| {
+                p.id == self.project
+                    && Placement::find(p, &self.uid).is_ok_and(|placement| {
+                        placement.clip.start == self.start
+                            && placement.region == &self.region
+                            && placement.region.source == self.source
+                            && s.media.loaded(&self.source).is_some_and(|m| {
+                                m.fingerprint == self.fingerprint
+                                    && p.media.iter().any(|source| m.matches(source))
+                            })
+                    })
+            })
     }
 
     fn review(&self) -> Outcome<&Arc<Review>> {
@@ -110,7 +127,11 @@ impl Session {
         } else if self.state.playing
             || self.recording_active()
             || self.capture.is_some()
-            || self.audio.is_none()
+            || self
+                .audio
+                .as_ref()
+                .is_none_or(|audio| audio.stream_info().is_none())
+            || (self.managed.is_some() && !self.has_capability(job.owner, "devices"))
         {
             job.cursor.pause();
         }
@@ -122,6 +143,18 @@ impl Session {
             .filter(|c| self.trusted_desktop() && self.desktop_connection == Some(*c))
             .ok_or_else(|| ("denied", "Only the verified desktop can use UVR6.".into()))?;
         self.poll_separation();
+        let epoch = self.separation_epoch(owner).ok_or_else(ended)?;
+        if let Request::Status { job }
+        | Request::Collect { job }
+        | Request::Audition { job, .. }
+        | Request::Import { job, .. } = &request
+        {
+            self.separation.get(job, owner)?;
+            if self.verify_source().is_err() {
+                self.separation.clear();
+                return Err(ended());
+            }
+        }
         match request {
             Request::Cancel { job } => {
                 self.separation.get(&job, owner)?;
@@ -137,6 +170,7 @@ impl Session {
                     current.window = None;
                     current.state = State::Failed;
                     current.error = Some(message);
+                    return Ok(json!(current.status()));
                 }
                 self.separation.active = Some(current);
             }
@@ -158,7 +192,7 @@ impl Session {
                 let review = current.review()?;
                 if listen.is_some() {
                     if self.managed.is_some() && !self.has_capability(owner, "devices") {
-                        return Err(("denied", "Audition requires audio device access.".into()));
+                        return Err(invalid("Audition requires audio device access."));
                     }
                     if self.state.playing || self.recording_active() || self.capture.is_some() {
                         return Err(invalid(
@@ -254,6 +288,9 @@ impl Session {
                 }
                 let project = self.project()?;
                 let placement = Placement::find(project, &clip_uid).map_err(invalid)?;
+                if placement.region.edits.ara.is_some() || placement.region.edits.muted {
+                    return Err(invalid("Use an unmuted media clip without an ARA binding."));
+                }
                 let id = placement.region.source.clone();
                 if prepare && !self.media.prepared(&id) {
                     let path = project
@@ -329,6 +366,10 @@ impl Session {
                 self.separation.active = Some(Job {
                     id: format!("{:032x}", rand::random::<u128>()),
                     owner,
+                    epoch,
+                    executable: executable.clone(),
+                    region: placement.region.clone(),
+                    start: clip.start,
                     path: self.path.clone(),
                     project: project.id.clone(),
                     revision,

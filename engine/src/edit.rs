@@ -12,6 +12,7 @@ pub(crate) use key_map::set as key_map;
 pub(crate) mod plugin_devices;
 mod regions;
 mod routing;
+pub(crate) mod separation;
 mod time_map;
 pub(crate) mod track_groups;
 

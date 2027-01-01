@@ -32,6 +32,8 @@ struct Settings {
         skip_serializing_if = "crate::plugins::folders::Preferences::is_empty"
     )]
     plugin_folders: crate::plugins::folders::Preferences,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    uvr6_path: Option<String>,
     // Distinguish the last materialized list from a manual edit to desktop.keys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     keymap_snapshot: Option<String>,
@@ -339,6 +341,37 @@ impl SettingsStore {
 
     pub fn desktop(&self) -> Option<&Value> {
         self.current.other.get("desktop")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn separation_fixture(path: PathBuf) -> Self {
+        let mut store = Self::passive(path);
+        let text = json!({"language":"en","uvr6_path":"UVR6","retained":[7]}).to_string();
+        fs::write(&store.path, &text).unwrap();
+        store.load(Ok(text));
+        store
+    }
+
+    pub(crate) fn uvr6_path(&self) -> Option<&str> {
+        self.source.as_ref()?;
+        self.current.uvr6_path.as_deref()
+    }
+
+    pub(crate) fn set_uvr6_path(&mut self, path: String) -> Result<(), String> {
+        let disk = read(&self.path)?;
+        if self.source.as_ref() != Some(&disk) {
+            return Err(CONFLICT.into());
+        }
+        // Keep pending desktop cleanup and every unrelated sparse field untouched.
+        let mut raw = cleanup::parse(&disk)?;
+        raw["uvr6_path"] = Value::String(path);
+        let text = encode(&raw)?;
+        let decoded = decode(&text)?;
+        if disk != text {
+            self.replace(&disk, &text)?;
+            self.accept(text, decoded.settings);
+        }
+        Ok(())
     }
 
     pub(crate) fn plugin_folders(&self) -> &crate::plugins::folders::Preferences {
@@ -864,4 +897,24 @@ mod tests {
         let saved: Value = serde_json::from_str(&read(&path).unwrap()).unwrap();
         assert_eq!(saved, json!({"language":"en","editor":{"theme":"night"}}));
     }
+}
+
+#[test]
+fn separation_location_is_private_sparse_and_rejects_stale_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = SettingsStore::separation_fixture(dir.path().join("fixture.json"));
+    store.set_uvr6_path("changed".into()).unwrap();
+    assert_eq!(store.uvr6_path(), Some("changed"));
+    assert!(store.describe()["settings"].get("uvr6_path").is_none());
+    let raw = cleanup::parse(&read(store.path()).unwrap()).unwrap();
+    assert_eq!(
+        raw,
+        json!({"language":"en","uvr6_path":"changed","retained":[7]})
+    );
+    fs::write(store.path(), r#"{"language":"en","uvr6_path":"other"}"#).unwrap();
+    assert_eq!(store.set_uvr6_path("stale".into()).unwrap_err(), CONFLICT);
+    assert_eq!(
+        cleanup::parse(&read(store.path()).unwrap()).unwrap()["uvr6_path"],
+        "other"
+    );
 }

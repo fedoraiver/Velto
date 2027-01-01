@@ -49,6 +49,7 @@ pub enum Event {
     DraftClose(u64, Value),
     CurveTransfer(Instant, Value),
     MediaPreview(u64, Value),
+    Separation(u64, Value),
     MediaQuery(Value),
     Wrapper(u64, Value),
     MediaPeaks(Instant, Option<PeakPage>),
@@ -75,6 +76,7 @@ enum Destination {
     },
     Desktop,
     MediaPreview(u64),
+    Separation(u64),
     MediaQuery,
     Wrapper(u64),
     Placement(Arc<Placement>),
@@ -191,6 +193,11 @@ impl Remote {
         self.tx
             .try_send((request, Destination::CurveTransfer(ticket)))
             .map_err(|_| "Request queue unavailable".to_string())
+    }
+    pub fn separation(&self, ticket: u64, request: Value) -> Result<(), String> {
+        self.tx
+            .try_send((request, Destination::Separation(ticket)))
+            .map_err(|_| "Request queue unavailable".to_owned())
     }
     pub fn media_preview(&self, ticket: u64, request: Value) -> Result<(), String> {
         self.tx
@@ -527,7 +534,14 @@ fn run_connection(
                     continue;
                 }
                 let op = request["op"].as_str().unwrap_or_default().to_owned();
-                let mut response = exchange(request)?;
+                // Only the dedicated panel can attest to a visible one-copy approval.
+                let mut response = if op == "separation"
+                    && !matches!(destination, Destination::Separation(_))
+                {
+                    json!({"ok":false,"code":"denied","error":"Use the UVR6 stem separation window."})
+                } else {
+                    exchange(request)?
+                };
                 // Report even an unchanged empty catalog after discovery. Only
                 // sync carries the current desktop and foreground permissions.
                 if matches!(&destination, Destination::MidiPort) {
@@ -554,6 +568,7 @@ fn run_connection(
                         Event::DraftClose(ticket, response)
                     }
                     Destination::MediaPreview(ticket) => Event::MediaPreview(ticket, response),
+                    Destination::Separation(ticket) => Event::Separation(ticket, response),
                     Destination::MediaQuery => Event::MediaQuery(response),
                     Destination::Wrapper(ticket) => Event::Wrapper(ticket, response),
                     Destination::Placement(_) => unreachable!(),

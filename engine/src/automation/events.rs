@@ -479,6 +479,7 @@ impl Session {
             SetTransport { .. } => "set_transport",
             ExportWav { .. } => "export_wav",
             QueueExports(_) => "queue_exports",
+            Separation(crate::model::separation::Request::Import { .. }) => "separation",
             Consolidate { .. } => "consolidate",
             FreezeTrack { .. } => "freeze_track",
             ThawTrack { .. } => "thaw_track",
@@ -503,6 +504,9 @@ impl Session {
 
     pub(super) fn command_events(&mut self, cmd: Command, cause: &Cause) -> Outcome<Value> {
         use Command::*;
+        if matches!(cmd, Separation(_)) && cause.operation == "execute_action" {
+            return Err(denied());
+        }
         // Resolve permissions on the leaf, including transactions produced by
         // actions. Never refresh a script's epoch when it queues an export.
         if cause.operation == "execute_action"

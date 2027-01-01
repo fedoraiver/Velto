@@ -6,6 +6,7 @@ use crate::{
     model::{devices::TakeAction, live::RecordingAction},
 };
 
+const SEPARATION: &[&str] = &["files", "edit", "structure"];
 const AUDIO_RECORDING: &[&str] = &["devices", "files", "edit"];
 
 impl Session {
@@ -17,6 +18,18 @@ impl Session {
             p.grant.needs(&["devices"]).is_ok(),
             p.grant.needs(AUDIO_RECORDING).is_ok(),
         )
+    }
+
+    pub(in crate::session) fn separation_epoch(&self, owner: u64) -> Option<u64> {
+        if self.desktop_connection != Some(owner) {
+            return None;
+        }
+        if self.managed.is_none() {
+            return Some(0);
+        }
+        let p = self.participant(owner).filter(|p| p.desktop())?;
+        p.grant.needs(SEPARATION).ok()?;
+        Some(self.participants.desktop_epoch)
     }
 
     pub(in crate::session) fn desktop_media_access(&self, connection: u64) -> bool {
@@ -70,6 +83,7 @@ impl Grant {
                 }
             },
 
+            Separation(_) => self.needs(SEPARATION),
             EditAraClip { .. } => self.needs(&["plugins", "edit", "files"]),
             ControlPluginHost {
                 action: PluginHostAction::SaveState,
@@ -218,5 +232,56 @@ fn clear_mute_solo_requires_global_edit_access() {
         } else {
             assert!(matches!(result, Err(("denied", _))));
         }
+    }
+}
+
+#[test]
+fn separation_requires_global_desktop_grants_and_rejects_nested_requests() {
+    let text = "velto 1 id synthetic\ntitle \"Test\"\ntempo 120\nmeter 4/4\nbars 1\ntrack a \"A\"\nend\nfinish";
+    let doc = Document {
+        file: "fixture.velto".into(),
+        project: Some(crate::format::parse(text).unwrap()),
+        revision: 1,
+        source: text.into(),
+        error: None,
+    };
+    let request = json!({"op":"separation","action":"status","job":"one"});
+    let command: Command = serde_json::from_value(request.clone()).unwrap();
+    for (actor, tracks, keys, allowed) in [
+        (actors::DESKTOP_ID, vec![], SEPARATION, true),
+        ("other", vec![], SEPARATION, false),
+        (actors::DESKTOP_ID, vec!["a".to_owned()], SEPARATION, false),
+        (actors::DESKTOP_ID, vec![], &["files", "edit"][..], false),
+        (
+            actors::DESKTOP_ID,
+            vec![],
+            &["structure", "edit"][..],
+            false,
+        ),
+        (
+            actors::DESKTOP_ID,
+            vec![],
+            &["files", "structure"][..],
+            false,
+        ),
+    ] {
+        let keys = keys.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let participant = Participant {
+            actor_id: actor.into(),
+            actor: "Test".into(),
+            session_id: "session".into(),
+            client_id: "one".into(),
+            grant: Grant::new(&doc, "owner", &tracks, Some(&keys)).unwrap(),
+        };
+        assert_eq!(
+            participant.check_draft_command(&doc, &command).is_ok(),
+            allowed
+        );
+        assert!(
+            participant
+                .grant
+                .check_edits(&doc, std::slice::from_ref(&request))
+                .is_err()
+        );
     }
 }

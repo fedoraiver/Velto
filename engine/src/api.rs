@@ -276,6 +276,10 @@ pub enum Command {
     )]
     CheckMedia { revision: u64, id: Option<String> },
     #[schemars(
+        description = "Verified desktop only. Inspect or prepare one current media clip, configure a local UVR6 executable and authorize one temporary copy of the clip or a range in project beats. Poll status, collect a single two- or four-stem WAV set, audition in seconds on existing output, then import explicitly selected stems in one undo step or cancel. UVR6 owns progress and Stop. A separation_ended error requires fresh inspection and consent."
+    )]
+    Separation(crate::model::separation::Request),
+    #[schemars(
         description = "Load a read-only WAV or AIFF snapshot for this session or unload it. Supply the exact media path. External files require a startup --media-dir. Embedded freezes are verified against the open package. Optionally pin a lowercase SHA-256 fingerprint. Unload takes only revision, id and action. No project or history change. Existing exports retain their snapshots."
     )]
     PrepareMedia {
@@ -1145,6 +1149,10 @@ pub struct ClipEdit {
     pub fade_out_shape: Option<crate::model::media::FadeShape>,
     #[schemars(description = "Read the same interval backwards. Keep timeline bounds.")]
     pub reverse: Option<bool>,
+    #[schemars(
+        description = "Silence this media placement only. Retain its source, edits and ARA binding. Default false."
+    )]
+    pub muted: Option<bool>,
     #[schemars(
         description = "Independent pitch shift from -48 to 48 semitones, default 0. Keeps duration."
     )]

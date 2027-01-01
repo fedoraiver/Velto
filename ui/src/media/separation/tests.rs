@@ -181,6 +181,85 @@ fn separation_late_replies_cannot_populate_another_project() {
         job: "current".into(),
     });
     panel.clear();
-    panel.receive(&json!({"ok":true,"result":ready()}));
+    panel.receive(0, &json!({"ok":true,"result":ready()}));
     assert!(panel.job.is_none() && panel.target.is_none());
+}
+
+fn reviewing() -> Panel {
+    let mut panel = Panel::default();
+    panel.open(target());
+    panel.inspect = false;
+    panel.job = Some(ready());
+    panel.info = Some(Inspection {
+        executable: Some("UVR6".into()),
+        media_generation: 7,
+        fingerprint: Some("source".into()),
+    });
+    panel.selected.push(Stem::Vocals);
+    panel
+}
+
+fn import() -> Request {
+    Request::Import {
+        job: ready().job,
+        revision: 3,
+        stems: vec![Stem::Vocals],
+        group: false,
+        mute_original: false,
+    }
+}
+
+#[test]
+fn separation_retries_conflicts_but_releases_ended_or_revoked_reviews() {
+    for code in ["separation_ended", "denied", "closing"] {
+        let mut panel = reviewing();
+        let (ticket, _) = panel.queue(import()).unwrap();
+        panel.receive(
+            ticket,
+            &json!({"ok":false,"code":"conflict","error":"occupied"}),
+        );
+        assert_eq!(panel.selected, [Stem::Vocals]);
+        assert!(panel.job.is_some());
+        let (next, _) = panel.queue(import()).unwrap();
+        panel.receive(next, &json!({"ok":false,"code":code,"error":"ended"}));
+        assert!(panel.selected.is_empty() && panel.job.is_none() && panel.info.is_none());
+        panel.open(target());
+        assert!(panel.inspect && panel.visible && !panel.authorized);
+    }
+}
+
+#[test]
+fn separation_reload_drops_pending_results_and_ignores_old_success_and_failure() {
+    for generation in [None, Some(8)] {
+        let mut panel = reviewing();
+        let (old, _) = panel.queue(import()).unwrap();
+        panel.sync(Some(7));
+        assert!(panel.job.is_some());
+        panel.sync(generation);
+        assert!(panel.target.is_none() && panel.selected.is_empty());
+        panel.open(target());
+        let (fresh, _) = panel.queue(inspect(&target(), false)).unwrap();
+        assert_ne!(fresh, old);
+        panel.receive(old, &json!({"ok":true,"result":{"revision":4}}));
+        panel.receive(old, &json!({"ok":false,"code":"separation_ended"}));
+        assert!(panel.pending.is_some() && panel.error.is_none());
+        panel.receive(fresh, &json!({"ok":true,"result":{"media_generation":8}}));
+        assert_eq!(panel.info.unwrap().media_generation, 8);
+    }
+}
+
+#[test]
+fn separation_failed_preparation_allows_immediate_reopening() {
+    let mut panel = reviewing();
+    let mut failed = ready();
+    failed.phase = Phase::Failed;
+    let (ticket, _) = panel
+        .queue(Request::Status {
+            job: failed.job.clone(),
+        })
+        .unwrap();
+    panel.receive(ticket, &json!({"ok":true,"result":failed}));
+    assert!(panel.job.is_none() && panel.selected.is_empty());
+    panel.open(target());
+    assert!(panel.inspect && panel.error.is_none());
 }

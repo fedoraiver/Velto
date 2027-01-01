@@ -73,6 +73,7 @@ pub struct RegionEdits {
     pub fade_in_shape: FadeShape,
     pub fade_out_shape: FadeShape,
     pub reverse: bool,
+    pub muted: bool,
     pub pitch_semitones: f64,
     /// Output duration divided by the length of the source interval.
     pub stretch_ratio: f64,
@@ -95,6 +96,7 @@ impl Default for RegionEdits {
             fade_in_shape: FadeShape::Linear,
             fade_out_shape: FadeShape::Linear,
             reverse: false,
+            muted: false,
             pitch_semitones: 0.,
             stretch_ratio: 1.,
             warp: Vec::new(),

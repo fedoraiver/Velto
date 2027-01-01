@@ -80,9 +80,7 @@ pub(super) struct Folder {
 impl Drop for Folder {
     fn drop(&mut self) {
         // A replaced tree no longer belongs to this handoff.
-        if let Some(root) = &self.root
-            && verify_directory(root.path(), &self.root_guard).is_err()
-        {
+        if self.root.is_some() && self.verify().is_err() {
             let _ = self.root.take().unwrap().keep();
         }
     }
@@ -107,7 +105,8 @@ impl Folder {
         input: Input,
         cancelled: &AtomicBool,
     ) -> Result<(Self, Original), String> {
-        let base = std::env::temp_dir();
+        // macOS commonly spells the system temporary root through /var.
+        let base = std::env::temp_dir().canonicalize().map_err(error)?;
         Directories::new(vec![base.clone()]).map_err(error)?;
         let mut builder = tempfile::Builder::new();
         builder.prefix("velto-uvr6-");
