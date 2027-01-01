@@ -6,11 +6,9 @@ use std::{
     io, thread,
     time::{Duration, Instant},
 };
-use velto_local::manager::{Channel, Service};
+use velto_local::manager::{Channel, HANDSHAKE, REPLY, Service};
 
-const HANDSHAKE: Duration = Duration::from_secs(4);
 const IDLE: Duration = Duration::from_secs(30);
-const TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -108,7 +106,7 @@ pub fn exchange(request: Request) -> Result<Value> {
     // From here a lost reply means unknown completion. Never resend the request.
     let envelope = serde_json::to_vec(&Envelope { build, request }).map_err(io::Error::other)?;
     channel.send(&envelope, HANDSHAKE)?;
-    serde_json::from_slice(&channel.receive(TIMEOUT)?)
+    serde_json::from_slice(&channel.receive(REPLY)?)
         .map_err(|_| Error::new("manager_io", "Invalid Manager reply."))
 }
 

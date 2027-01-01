@@ -18,6 +18,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+// The outer process must survive discovery, an already queued launch,
+// both build handshakes and the reply. Keep the JS client in sync.
+pub const HANDSHAKE: Duration = Duration::from_secs(4);
+const QUEUE: Duration = Duration::from_secs(25);
+pub const REPLY: Duration = Duration::from_secs(60);
+pub const REQUEST_TIMEOUT: Duration =
+    Duration::from_secs(QUEUE.as_secs() + REPLY.as_secs() + 3 * HANDSHAKE.as_secs() + 4);
+
 fn denied() -> io::Error {
     io::ErrorKind::PermissionDenied.into()
 }
@@ -251,7 +259,7 @@ impl Service {
         // A second Manager client may queue behind an engine launch. The
         // calling protocol process still bounds the entire exchange.
         let wait = match self {
-            Self::Manager => Duration::from_secs(25),
+            Self::Manager => QUEUE,
             Self::Desktop(_) => Duration::from_secs(4),
         };
         if channel.receive(wait)? != b"Velto" {

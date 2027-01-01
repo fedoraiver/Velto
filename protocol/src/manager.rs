@@ -204,7 +204,11 @@ fn dispatch(
     let created = (value["create"] == true).then(|| value["project"].clone());
     let expected = value.get("expected_project_id").cloned();
     let claim = value["claim_owner"] == true;
-    let reply = envelope(invoke("--request", Some(value), Duration::from_secs(30))?)?;
+    #[cfg(target_os = "macos")]
+    let timeout = velto_local::manager::REQUEST_TIMEOUT;
+    #[cfg(not(target_os = "macos"))]
+    let timeout = Duration::from_secs(30);
+    let reply = envelope(invoke("--request", Some(value), timeout)?)?;
     let result = &reply["result"];
     if reply.get("credential").is_some()
         || result["sessions"]
@@ -458,11 +462,13 @@ mod tests {
         });
         assert!(mismatch.is_err());
         let mut flags = Vec::new();
-        let timeout = dispatch(close.clone(), |flag, input, _| {
+        let timeout = dispatch(close.clone(), |flag, input, _budget| {
             flags.push(flag.to_owned());
             if flag == "--build-info" {
                 return Ok(crate::build_info());
             }
+            #[cfg(target_os = "macos")]
+            assert_eq!(_budget, Duration::from_secs(105));
             assert_eq!(input.as_ref(), Some(&close));
             Err("timed out".into())
         });

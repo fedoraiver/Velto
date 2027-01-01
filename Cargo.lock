@@ -3256,8 +3256,10 @@ name = "velto-manager"
 version = "0.1.0"
 dependencies = [
  "rand",
+ "rustix 1.1.7",
  "serde",
  "serde_json",
+ "tempfile",
  "tungstenite",
  "velto-local",
  "velto-protocol",
@@ -3268,12 +3270,14 @@ dependencies = [
 name = "velto-protocol"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "chrono",
  "schemars",
  "serde",
  "serde_json",
  "sha2",
  "tungstenite",
+ "velto-local",
 ]
 
 [[package]]
