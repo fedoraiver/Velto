@@ -86,3 +86,21 @@ fn oversized_lines_and_dense_drafts_have_bounded_spans() {
     assert_eq!(tokens(&"end\n".repeat(MAX_TOKENS + 1)).count(), MAX_TOKENS);
     assert_eq!(tokens(&"a".repeat(LIVE_BYTES + 1)).count(), 0);
 }
+
+#[test]
+fn track_group_assistance_resolves_each_forward_member() {
+    let text = "track_group pair active gain,pan left right\ntrack left \"L\"\nend\ntrack right \"R\"\nend\nfinish";
+    for (name, line) in [("left", 2), ("right", 4)] {
+        let start = text.find(name).unwrap();
+        let hint = hover(text, start).unwrap();
+        assert_eq!(hint.declaration_line, Some(line));
+        assert!(hint.signature.starts_with("track_group "));
+        let partial = text.replacen(name, &name[..1], 1);
+        assert!(complete(&partial, start + 1).iter().any(|c| c.text == name));
+    }
+    assert!(
+        complete("track_g", 7)
+            .iter()
+            .any(|c| c.text == "track_group")
+    );
+}

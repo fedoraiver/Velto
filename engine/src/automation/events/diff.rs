@@ -116,7 +116,33 @@ fn notes(p: Option<&Project>) -> impl Iterator<Item = (&str, &crate::model::Note
 impl Runtime {
     pub(in crate::session) fn compare_project(&mut self, old: Option<&Project>, new: &Project) {
         let new = Some(new);
-        let tracks = compare(tracks(old), tracks(new), same_track);
+        fn groups(p: Option<&Project>) -> &[crate::model::track_groups::TrackGroup] {
+            p.map_or(&[], |p| &p.track_groups)
+        }
+        let mut regrouped: std::collections::HashSet<&String> = std::collections::HashSet::new();
+        if !groups(old)
+            .iter()
+            .zip(groups(new))
+            .all(|(a, b)| a.same_definition(b))
+            || groups(old).len() != groups(new).len()
+        {
+            let mut previous: HashMap<_, _> = groups(old).iter().map(|g| (&g.id, g)).collect();
+            for group in groups(new) {
+                if let Some(prior) = previous.remove(&group.id) {
+                    if prior.same_definition(group) {
+                        continue;
+                    }
+                    regrouped.extend(&prior.tracks);
+                }
+                regrouped.extend(&group.tracks);
+            }
+            for removed in previous.values() {
+                regrouped.extend(&removed.tracks);
+            }
+        }
+        let tracks = compare(tracks(old), tracks(new), |a, b| {
+            same_track(a, b) && !regrouped.contains(&a.1.id)
+        });
         let media = compare(media(old), media(new), |a, b| {
             a.path == b.path
                 && a.duration_seconds == b.duration_seconds

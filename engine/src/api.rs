@@ -183,7 +183,7 @@ pub enum Command {
         map: crate::model::key_map::KeyMap,
     },
     #[schemars(
-        description = "Set mix parameters by track ID. Enabling mute or solo clears the other on this track. Enabling both together is invalid. Gain is in dB and pan ranges from -1 to 1."
+        description = "Set mix parameters by track ID. Active group links apply gain and pan deltas and copy requested switches in one undo step. An out-of-range member rejects the edit. Enabling mute or solo clears the other on each affected track. Enabling both together is invalid. Gain is in dB and pan ranges from -1 to 1."
     )]
     SetTrack {
         revision: u64,
@@ -198,7 +198,7 @@ pub enum Command {
     )]
     GetParameter { address: String, beat: Option<f64> },
     #[schemars(
-        description = "Set a writable track, send, media clip or plugin address from query entity parameters. Use a number, integer, Boolean, enum choice, string, ordered curve [{id,x,y}], permutation of existing item IDs clip envelope [{id,seconds,gain_db,curve}] or warp [{id,seconds,source_seconds}] per descriptor. Enabling mute or solo clears the other on this track. Only track gain (dB), pan (-1 to 1) and clip gain (dB) accept record_at in project beats. Batch plugin writes for one bound instance separately. Use current generation addresses for mapped VST3 controls."
+        description = "Set a writable track, send, media clip or plugin address from query entity parameters. Use a number, integer, Boolean, enum choice, string, ordered curve [{id,x,y}], permutation of existing item IDs clip envelope [{id,seconds,gain_db,curve}] or warp [{id,seconds,source_seconds}] per descriptor. Base track values follow active edit group links. Enabling mute or solo clears the other on each affected track. Automation points stay local. Only track gain (dB), pan (-1 to 1) and clip gain (dB) accept record_at in project beats. Batch plugin writes for one bound instance separately. Use current generation addresses for mapped VST3 controls."
     )]
     SetParameter {
         revision: u64,
@@ -246,7 +246,7 @@ pub enum Command {
     )]
     ExportCurve(crate::model::curve_io::Export),
     #[schemars(
-        description = "Add, duplicate, delete or update a track. Omit track for add. Changes can rename, set color (#RRGGBB), choose a sound, route output or reorder at a zero-based position."
+        description = "Add, duplicate, delete or update a track. Use action group with only group and revision to edit a track group in one undo step with global structure access. Linked colors follow updates. Copies start ungrouped. Omit track for add. Changes can rename, set color (#RRGGBB), choose a sound, route output or reorder at a zero-based position."
     )]
     EditTrack(TrackEdit),
     #[schemars(
@@ -875,7 +875,7 @@ pub enum Command {
         selection: Option<Value>,
     },
     #[schemars(
-        description = "Page through tracks, media, clips, patterns, resources, notes, nodes, actions, parameters, automation, curve_sources, curve_instances, curve_presets or curve_points. Filter parameters by instance_id or address, automation by address, instances by target and points by source. Filter matches exact fields. For clips and notes use filter.tracks, filter.clip_uids and filter.range {start,end} for overlap in project beats. Choose columns with fields. Limit is 1 to 500."
+        description = "Page through tracks, media, clips, patterns, resources, notes, nodes, actions, parameters, automation, curve_sources, curve_instances, curve_presets or curve_points. Filter tracks by track_group to list group members in project order. Filter parameters by instance_id or address, automation by address, instances by target and points by source. Filter matches exact fields. For clips and notes use filter.tracks, filter.clip_uids and filter.range {start,end} for overlap in project beats. Choose columns with fields. Limit is 1 to 500."
     )]
     Query {
         entity: String,
@@ -976,6 +976,7 @@ pub enum TrackAction {
     Update,
     Duplicate,
     Delete,
+    Group,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -983,6 +984,10 @@ pub enum TrackAction {
 pub struct TrackEdit {
     pub revision: u64,
     pub action: TrackAction,
+    #[schemars(
+        description = "Required only for action group. Supply a stable group ID and a create, update or delete operation."
+    )]
+    pub group: Option<crate::model::track_groups::GroupEdit>,
     pub track: Option<String>,
     pub name: Option<String>,
     pub color: Option<String>,

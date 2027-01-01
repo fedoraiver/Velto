@@ -205,6 +205,13 @@ impl Grant {
         desktop: bool,
     ) -> Outcome<()> {
         use Command::*;
+        require(crate::edit::track_groups::permitted(
+            project,
+            source,
+            command,
+            self.global(),
+            |id| self.covers(id),
+        ))?;
         match command {
             EditNote(e) => {
                 require(self.covers(&e.track))?;

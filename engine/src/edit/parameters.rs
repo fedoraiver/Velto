@@ -39,7 +39,7 @@ pub(super) fn switches(
     Ok(())
 }
 
-fn write_switches(source: &mut String, line: usize, next: (bool, bool)) {
+pub(super) fn write_switches(source: &mut String, line: usize, next: (bool, bool)) {
     for (key, enabled) in [("mute", next.0), ("solo", next.1)] {
         if enabled {
             property(source, Some(line), key, "true");

@@ -1,4 +1,6 @@
-//! In-memory authorization only. No engine, file, device or plug-in is opened.
+//! In-memory authorization checks. The track group dispatch tests use a temporary document.
+#[path = "track_groups.rs"]
+mod track_groups;
 use super::*;
 
 #[path = "drafts/tests.rs"]

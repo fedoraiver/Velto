@@ -280,3 +280,25 @@ fn group_scope_follows_membership_links_and_implicit_solo_changes() {
         assert_eq!(p.tracks[2].gain_db, -6.);
     }
 }
+
+#[test]
+fn track_group_schema_exposes_the_existing_action_and_nested_fields() {
+    let catalog = crate::api::describe();
+    let tool = catalog["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "edit_track")
+        .unwrap();
+    let fields = &tool["inputSchema"]["properties"];
+    assert!(
+        fields["action"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("group"))
+    );
+    let schema = fields["group"].to_string();
+    for name in ["create", "update", "delete", "tracks", "links", "paused"] {
+        assert!(schema.contains(&format!("\"{name}\"")), "{schema}");
+    }
+}

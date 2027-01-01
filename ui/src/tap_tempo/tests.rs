@@ -13,6 +13,7 @@ fn studio() -> Studio {
                 id: "example".into(),
                 id_persisted: false,
                 time_map: Default::default(),
+                track_groups: Vec::new(),
                 instrument_parts: Vec::new(),
                 curves: Default::default(),
                 title: "Example".into(),

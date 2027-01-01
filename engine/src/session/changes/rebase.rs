@@ -48,6 +48,7 @@ fn structural(effects: &Effects) -> Option<&str> {
                 None | Some("output" | "send" | "insert" | "solo") => Some(key.as_str()),
                 _ => None,
             },
+            "track_group" => Some(key.as_str()),
             "plugin" | "instrument_part" | "instrument_key" => Some(key.as_str()),
             _ => None,
         }

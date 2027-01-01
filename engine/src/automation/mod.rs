@@ -92,6 +92,8 @@ pub(super) fn capabilities() -> Value {
     let mut caps = json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
     "query":["tracks","media","clips","patterns","resources","notes","nodes","actions","parameters","automation","curve_sources","curve_instances","curve_points","curve_presets"],"scopes":["instance","pattern"],
     "selection":selection::FIELDS,"script_preview":true,
+    "track_groups":{"operation":"edit_track","action":"group","links":crate::model::track_groups::Link::ALL,
+        "query":"tracks","filter":"track_group","read":"project.read","write":"project.write"},
     "time_snap":{"settings":"desktop.snap_mode","modes":crate::model::time_snap::SnapMode::ALL,
         "context":["grid","snap_mode","snap","snap_bypassed"],"unit":"beats","read":"ui.read",
         "magnet_points":crate::model::time_snap::TimeSnap::MAGNET_POINTS},

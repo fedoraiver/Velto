@@ -73,6 +73,7 @@ pub(crate) fn document() -> (Document, Status) {
         project: Some(Project {
             media: vec![],
             time_map: Default::default(),
+            track_groups: Vec::new(),
             instrument_parts: Vec::new(),
             curves: Default::default(),
             id: "example".into(),

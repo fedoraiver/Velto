@@ -54,6 +54,7 @@ impl Effects {
                     devices.insert(id);
                 }
                 "curve_preset" => global = true,
+                "track_group" => structure = true,
                 "project" if id == "comment" => global = true,
                 "project" | "media" | "section" | "instrument_part" => structure = true,
                 "track" => match fields.next() {
@@ -221,6 +222,11 @@ impl Effects {
                     self.reads.insert(format!("track:{track}"));
                     self.reads.insert(format!("track:{track}:insert:{slot}"));
                 }
+            }
+            "track_group" => {
+                // The state and link mask precede the stable member IDs.
+                self.reads
+                    .extend(words.skip(2).map(|member| format!("track:{member}")));
             }
             "instrument_part" => {
                 self.reads

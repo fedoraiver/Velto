@@ -14,6 +14,7 @@ mod split;
 #[cfg(test)]
 pub(crate) mod tests;
 mod timeline;
+mod track_groups;
 mod waveforms;
 
 use crate::{

@@ -50,6 +50,14 @@ pub struct TrackGroup {
 }
 
 impl TrackGroup {
+    /// Source line shifts alone do not change the group.
+    pub fn same_definition(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.tracks == other.tracks
+            && self.links == other.links
+            && self.paused == other.paused
+    }
+
     pub fn links(&self, field: Link) -> bool {
         !self.paused && self.links.contains(&field)
     }

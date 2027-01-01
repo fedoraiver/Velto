@@ -11,6 +11,7 @@ const PROJECT: &[&str] = &[
     "bars count",
     "section bar \"name\"",
     "track id \"name\"",
+    "track_group id active|paused gain,pan,color,mute,solo|none track track [more_tracks]",
     "pattern id bars | beats length",
     "tempo_point id bar:beat bpm [step|linear]",
     "meter_point id bar numerator/denominator [groups lengths] [accents lengths]",
@@ -77,6 +78,7 @@ fn reference(command: &str, field: usize) -> Option<&'static str> {
     match (command, field) {
         ("clip" | "frozen_clip", 3) => Some("pattern"),
         ("media_clip", 3) => Some("media"),
+        ("track_group", 4..) => Some("track"),
         ("output", 1) | ("send" | "instrument_part", 3) | ("plugin_device", 2) => Some("track"),
         ("instrument_part", 2) | ("instrument_key" | "plugin_state", 1) => Some("plugin_device"),
         ("curve_instance", 2) | ("curve_point", 1) => Some("curve_source"),

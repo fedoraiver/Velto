@@ -6,6 +6,7 @@ mod media;
 pub(crate) use incremental::ParseCache;
 pub(crate) use media::MediaBounds;
 mod time_map;
+mod track_groups;
 use crate::model::media::Region;
 use crate::model::parameters::{Curve, Parameter, Point};
 use crate::model::plugins::{PluginDevice, PluginFormat};
@@ -671,6 +672,7 @@ fn read(
             initial_grouping,
             ..Default::default()
         },
+        track_groups: Vec::new(),
         instrument_parts: Vec::new(),
         curves: Default::default(),
         sections: Vec::new(),
@@ -795,6 +797,7 @@ fn read(
                 project.sections.push((bar, r.text()?));
             }
             Some("pattern") => patterns.read(r, beats, &mut note_count)?,
+            Some("track_group") => track_groups::read(r, &mut project)?,
             Some("track") => {
                 if tracks.len() >= 1024 {
                     return Err("Project exceeds the limit of 1,024 tracks.".into());
@@ -982,6 +985,7 @@ fn read(
         r.at = part_lines[index];
         return Err(reason);
     }
+    track_groups::validate(r, &project)?;
     curves.resolve(r, &mut project)?;
     project.validate_ara_bindings()?;
     if let Err((line, reason)) = crate::audio::validate_routing(&project) {

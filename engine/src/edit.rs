@@ -12,6 +12,7 @@ pub(crate) mod plugin_devices;
 mod regions;
 mod routing;
 mod time_map;
+pub(crate) mod track_groups;
 
 pub use clips::{clip, place_pattern};
 pub(crate) use curves::curve_block;

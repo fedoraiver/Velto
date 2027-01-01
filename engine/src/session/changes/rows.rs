@@ -148,6 +148,7 @@ impl<'a> Rows<'a> {
                 | "plugin_state" | "instrument_part" => {
                     format!("{kind}:{}", words.next()?)
                 }
+                "track_group" => format!("track_group:{}", words.next()?),
                 "tempo_point" | "meter_point" => format!("time_point:{}", words.next()?),
                 _ => return None,
             };
