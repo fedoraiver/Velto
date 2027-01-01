@@ -101,6 +101,32 @@ pub(super) fn directory(path: &Path) -> io::Result<File> {
     open(path, true, false)
 }
 
+pub(super) fn private_temp(parent: &Path, prefix: Option<&str>) -> io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    if let Some(prefix) = prefix {
+        builder.prefix(prefix).suffix(".veltopack.workspace");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let temp = builder.tempdir_in(parent)?;
+    #[cfg(target_os = "macos")]
+    velto_local::user_data::verify_private(&directory(temp.path())?)?;
+    Ok(temp)
+}
+
+pub(super) fn create_private_dir(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    fs::create_dir(path)
+}
+
 pub(crate) fn verify_directory(path: &Path, pinned: &File) -> io::Result<()> {
     if identity(&directory(path)?)? != identity(pinned)? {
         return Err(unsafe_path());
@@ -278,9 +304,17 @@ pub(super) struct Lease {
 impl Lease {
     pub(super) fn acquire(home: &Path, package: &Path, fresh: bool) -> io::Result<Self> {
         let home_dir = directory(home)?;
+        #[cfg(target_os = "macos")]
+        velto_local::user_data::verify_private(&home_dir)?;
         let owner = home.join(OWNER);
         let mut file = if fresh {
-            File::options()
+            let mut options = File::options();
+            #[cfg(target_os = "macos")]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options
                 .read(true)
                 .write(true)
                 .create_new(true)
@@ -288,6 +322,8 @@ impl Lease {
         } else {
             open(&owner, false, true)?
         };
+        #[cfg(target_os = "macos")]
+        velto_local::user_data::verify_private(&file)?;
         file.try_lock().map_err(|_| {
             io::Error::other("The package workspace is already in use or cannot be locked.")
         })?;
@@ -373,6 +409,15 @@ impl Lease {
     }
 
     pub(super) fn verify(&self) -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            use velto_local::user_data::verify_private;
+            verify_private(self.home_dir.as_ref().unwrap())?;
+            verify_private(self.lock.as_ref().unwrap())?;
+            if let Some(tree) = &self.tree {
+                verify_private(tree)?;
+            }
+        }
         if identity(&directory(&self.home)?)? != identity(self.home_dir.as_ref().unwrap())?
             || identity(&regular(&self.home.join(OWNER))?)?
                 != identity(self.lock.as_ref().unwrap())?

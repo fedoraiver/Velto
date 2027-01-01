@@ -99,10 +99,10 @@ impl Workspace {
 
         // Unpack into a new, private directory, even on recovery. A sidecar
         // cannot vouch for its own contents or supply a trusted link target.
-        let stage = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
+        let stage = storage::private_temp(parent, None).map_err(|e| e.to_string())?;
         let (mode, baseline) = package::unpack_indexed(&path, stage.path())?;
         original.verify(&path)?;
-        let fresh = match fs::create_dir(&home) {
+        let fresh = match storage::create_private_dir(&home) {
             Ok(()) => true,
             Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
             Err(e) => {

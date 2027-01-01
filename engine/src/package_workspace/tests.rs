@@ -326,9 +326,9 @@ fn clean_interrupted_workspace_needs_an_independent_package_match() {
     let (_dir, path) = fixture();
     let home = path.with_added_extension("workspace");
     let root = home.join("files");
-    fs::create_dir(&home).unwrap();
+    storage::create_private_dir(&home).unwrap();
     let lease = Lease::acquire(&home, &path, true).unwrap();
-    fs::create_dir(&root).unwrap();
+    storage::create_private_dir(&root).unwrap();
     package::unpack(&path, &root).unwrap();
     drop(lease);
     let mut workspace =
@@ -420,4 +420,36 @@ fn only_listed_media_links_are_transient_and_targets_are_never_followed() {
     assert!(verify_tree(root, &index, "symlink").is_err());
     assert!(other.is_symlink());
     assert_eq!(fs::read(root.join(name)).unwrap(), manifest);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_private_checkouts_reject_permission_changes_without_publishing() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let (_dir, path) = fixture();
+    let original = fs::read(&path).unwrap();
+    let mut workspace = Workspace::open(&path).unwrap();
+    for desktop in [false, true] {
+        let checkout = workspace.fork_draft(desktop).unwrap();
+        for directory in [checkout.root.as_path(), checkout.root.parent().unwrap()] {
+            assert_eq!(directory.metadata().unwrap().mode() & 0o777, 0o700);
+        }
+        fs::set_permissions(&checkout.root, fs::Permissions::from_mode(0o750)).unwrap();
+        assert!(checkout.dirty());
+        fs::set_permissions(&checkout.root, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!checkout.dirty());
+    }
+    let text = edit(&workspace);
+    let home = path.with_added_extension("workspace");
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(workspace.save().is_err());
+    assert!(workspace.fork_draft(false).is_err());
+    drop(workspace);
+    assert!(Workspace::open_for_session(&path).is_err());
+    assert_eq!(
+        fs::read_to_string(home.join("files").join(PROJECT)).unwrap(),
+        text
+    );
+    assert_eq!(fs::read(path).unwrap(), original);
 }

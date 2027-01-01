@@ -336,3 +336,42 @@ fn quarantine_does_not_replace_even_an_empty_destination() {
     assert_eq!(fs::read_dir(occupied).unwrap().count(), 0);
     assert_eq!(fs::read_to_string(old).unwrap(), EDIT);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_recovery_rechecks_permissions_before_inspection_and_preservation() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let (_dir, path) = package_file(SAVED, "copy");
+    let original = fs::read(&path).unwrap();
+    let old = interrupt(&path, EDIT);
+    let home = path.with_added_extension("workspace");
+    for (item, mode) in [
+        (&home, 0o700),
+        (&home.join("owner"), 0o600),
+        (&home.join("files"), 0o700),
+    ] {
+        assert_eq!(item.metadata().unwrap().mode() & 0o777, mode);
+        let (saved, mut recovery) = inspect(&path);
+        for directory in [saved.root.as_path(), saved.root.parent().unwrap()] {
+            assert_eq!(directory.metadata().unwrap().mode() & 0o777, 0o700);
+        }
+        fs::set_permissions(item, fs::Permissions::from_mode(mode | 0o040)).unwrap();
+        assert!(recovery.candidate().is_err());
+        assert!(recovery.preserve().is_err());
+        drop((recovery, saved));
+        assert!(Workspace::open_for_session(&path).is_err());
+        assert_eq!(fs::read_to_string(&old).unwrap(), EDIT);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        fs::set_permissions(item, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let (_saved, mut recovery) = inspect(&path);
+    assert_eq!(recovery.candidate().unwrap().0, EDIT);
+    let kept = recovery.preserve().unwrap();
+    assert_eq!(kept.metadata().unwrap().mode() & 0o777, 0o700);
+    assert_eq!(
+        fs::read_to_string(kept.join("files").join(PROJECT)).unwrap(),
+        EDIT
+    );
+    assert_eq!(fs::read(path).unwrap(), original);
+}

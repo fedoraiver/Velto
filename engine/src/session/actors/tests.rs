@@ -52,6 +52,17 @@ fn credential_is_issued_once_and_never_stored_or_echoed() {
     assert_ne!(other.actor_id, first.actor_id);
     assert!(other.credential.as_ref() != Some(&secret));
     let (_, _, _, data) = snapshot(&session);
+    #[cfg(target_os = "macos")]
+    let data = {
+        let digest = digest(&secret).unwrap();
+        assert!(
+            !data
+                .windows(secret.len())
+                .any(|window| window == secret.as_bytes() || window == digest.as_bytes())
+        );
+        let mut record = data;
+        store::platform::protect(&mut record, false).unwrap()
+    };
     let serialized = String::from_utf8(data).unwrap();
     assert!(!serialized.contains(&secret));
     assert!(serialized.contains(&digest(&secret).unwrap()));

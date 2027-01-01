@@ -124,21 +124,12 @@ impl Workspace {
 
     fn fork_indexed(&self, desktop: bool, index: &Index, physical: &Index) -> Result<Self, String> {
         let _tree = self.check(physical).map_err(error)?;
-        let mut builder = tempfile::Builder::new();
-        builder
-            .prefix(".velto-draft-")
-            .suffix(".veltopack.workspace");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o700));
-        }
         let parent = std::env::temp_dir().canonicalize().map_err(error)?;
         Directories::new(vec![parent.clone()]).map_err(error)?;
-        let home = builder.tempdir_in(parent).map_err(error)?;
+        let home = storage::private_temp(&parent, Some(".velto-draft-")).map_err(error)?;
         let mut lease = Lease::acquire(home.path(), &self.package, true).map_err(error)?;
         let root = home.path().join("files");
-        fs::create_dir(&root).map_err(error)?;
+        storage::create_private_dir(&root).map_err(error)?;
         lease.pin_tree().map_err(error)?;
         fs::create_dir(root.join("Media")).map_err(error)?;
         let mut links = None;
