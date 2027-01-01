@@ -5,7 +5,6 @@ use crate::model::{EXPORT_SAMPLE_RATES, loudness::ExportLoudness};
 use std::{
     fs::File,
     io::{self, BufReader, BufWriter, Read, Seek, Write},
-    sync::atomic::Ordering,
 };
 
 pub(in super::super) mod meter;
@@ -58,11 +57,10 @@ impl<'a, F: FnMut(&[Stereo]) -> io::Result<()>> Pcm<'a, F> {
                 capture.push(chunk)?;
             }
         } else {
-            // Keep the original samples, block boundaries and progress on bypass.
+            // Keep the original samples and block boundaries on bypass.
             (self.encode)(block)?;
             self.progress
-                .written
-                .store(self.received + block.len() as u64, Ordering::Relaxed);
+                .record_encoded(self.received + block.len() as u64, self.total);
         }
         self.received += block.len() as u64;
         Ok(())
@@ -92,7 +90,7 @@ impl<'a, F: FnMut(&[Stereo]) -> io::Result<()>> Pcm<'a, F> {
             check_cancelled(self.progress)?;
             (self.encode)(&block[..n])?;
             encoded += n as u64;
-            self.progress.written.store(encoded, Ordering::Relaxed);
+            self.progress.record_encoded(encoded, self.total);
         }
         check_cancelled(self.progress)
     }

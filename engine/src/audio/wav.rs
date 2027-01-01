@@ -58,6 +58,25 @@ pub(crate) struct Progress {
 }
 
 impl Progress {
+    // The encoder can still fail while flushing its last buffered block.
+    pub(super) fn record_encoded(&self, written: u64, total: u64) {
+        if written < total {
+            self.written.store(written, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn finish_encoding(&self, total: u64, result: io::Result<()>) -> io::Result<()> {
+        result?;
+        if self.cancelled() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Export cancelled.",
+            ));
+        }
+        self.written.store(total, Ordering::Relaxed);
+        Ok(())
+    }
+
     // Cancellation and publication compete for the same transition. Once
     // publication wins, the session cannot promise that no file will appear.
     pub(crate) fn cancel(&self) -> bool {
@@ -408,5 +427,5 @@ fn render_range(
         written += frames as u64;
     }
     pcm.finish()?;
-    out.flush()
+    progress.finish_encoding(total, out.flush())
 }

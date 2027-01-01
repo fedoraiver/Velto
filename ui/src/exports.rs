@@ -7,6 +7,11 @@ use velto_protocol::{
     default_export_bit_depth,
 };
 
+pub(super) fn progress_percent(written: u64, frames: u64) -> u8 {
+    // Converting large frame counts to f32 can lose the last frame.
+    (u128::from(written.min(frames)) * 100 / u128::from(frames.max(1))) as u8
+}
+
 fn format_label(format: ExportFormat) -> &'static str {
     match format {
         ExportFormat::Wav => "WAV",
@@ -417,9 +422,10 @@ impl Dialog {
                                 format_label(job.format),
                                 t(depth_label(job.bit_depth))
                             ));
+                            let percent = progress_percent(job.written, job.frames);
                             ui.add(
-                                ProgressBar::new(job.written as f32 / job.frames.max(1) as f32)
-                                    .show_percentage()
+                                ProgressBar::new(f32::from(percent) / 100.)
+                                    .text(format!("{percent}%"))
                                     .desired_width(90.),
                             );
                             if matches!(job.state, Queued | Running)
@@ -703,6 +709,17 @@ mod tests {
             cmd["outputs"][0]["path"],
             json!(Path::new(folder).join("mix.wav"))
         );
+    }
+
+    #[test]
+    fn loudness_progress_never_rounds_incomplete_counts_to_full() {
+        assert_eq!(progress_percent(0, 0), 0);
+        assert_eq!(progress_percent(1, 4), 25);
+        assert_eq!(progress_percent(994, 1000), 99);
+        for total in [200, 1000, 1 << 30, u64::MAX] {
+            assert_eq!(progress_percent(total - 1, total), 99);
+            assert_eq!(progress_percent(total, total), 100);
+        }
     }
 
     #[test]

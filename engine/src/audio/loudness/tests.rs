@@ -2,7 +2,7 @@
 use super::*;
 use cpal::FromSample;
 use meter::{Meter, integrated_lufs};
-use std::f64::consts::TAU;
+use std::{f64::consts::TAU, sync::atomic::Ordering};
 
 const RATE: u32 = 48000;
 const TARGET: ExportLoudness = ExportLoudness {
@@ -13,6 +13,34 @@ const CEILING: ExportLoudness = ExportLoudness {
     target_lufs: None,
     true_peak_dbtp: Some(-6.),
 };
+
+#[test]
+fn loudness_final_count_requires_successful_flush_and_no_cancellation() {
+    for total in [1, 128, 129, 1 << 30] {
+        let progress = Progress::default();
+        progress.record_encoded(total - 1, total);
+        progress.record_encoded(total, total);
+        assert_eq!(progress.written.load(Ordering::Relaxed), total - 1);
+        let error = io::Error::other("Final flush failed");
+        let result = progress.finish_encoding(total, Err(error));
+        assert_eq!(result.unwrap_err().to_string(), "Final flush failed");
+        assert_eq!(progress.written.load(Ordering::Relaxed), total - 1);
+        assert!(progress.cancel());
+        assert_eq!(
+            progress.finish_encoding(total, Ok(())).unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert_eq!(progress.written.load(Ordering::Relaxed), total - 1);
+        assert!(progress.begin_publication().is_err());
+
+        let success = Progress::default();
+        success.record_encoded(total, total);
+        assert_eq!(success.written.load(Ordering::Relaxed), 0);
+        success.finish_encoding(total, Ok(())).unwrap();
+        assert_eq!(success.written.load(Ordering::Relaxed), total);
+        assert!(success.cancel());
+    }
+}
 
 fn measure(rate: u32, input: &[Stereo]) -> (Vec<f64>, f64) {
     let mut meter = Meter::new(rate);
@@ -37,6 +65,8 @@ fn process(settings: ExportLoudness, bits: u8, input: &[Stereo]) -> Vec<Stereo> 
     }
     assert_eq!(progress.written.load(Ordering::Relaxed), 0);
     pcm.finish().unwrap();
+    assert!(progress.written.load(Ordering::Relaxed) < total);
+    progress.finish_encoding(total, Ok(())).unwrap();
     assert_eq!(progress.written.load(Ordering::Relaxed), total);
     assert_eq!(output.len(), input.len());
     // Publication still belongs to the caller, even after the last frame.
@@ -159,6 +189,13 @@ fn loudness_bypass_forwards_original_pcm_bytes_and_blocks_immediately() {
     assert_eq!(progress.written.load(Ordering::Relaxed), 2);
     pcm.write_block(&input[2..]).unwrap();
     pcm.finish().unwrap();
+    assert_eq!(progress.written.load(Ordering::Relaxed), 2);
+    assert!(
+        progress
+            .finish_encoding(3, Err(io::Error::other("Flush failed")))
+            .is_err()
+    );
+    assert_eq!(progress.written.load(Ordering::Relaxed), 2);
     let original: Vec<_> = input
         .into_iter()
         .flatten()
