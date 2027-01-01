@@ -17,6 +17,7 @@ pub mod mix_snapshots;
 pub mod mouse;
 pub mod network;
 pub mod note_clipboard;
+pub mod parameter_macros;
 pub mod parameters;
 pub mod plugins;
 pub mod quantize;
@@ -397,6 +398,8 @@ pub struct Project {
     pub instrument_parts: Vec<plugins::InstrumentPart>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mix_snapshots: Vec<mix_snapshots::Snapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameter_macros: Vec<parameter_macros::ParameterMacro>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub track_groups: Vec<track_groups::TrackGroup>,
     pub tracks: Vec<Track>,

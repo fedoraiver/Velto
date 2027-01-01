@@ -92,6 +92,12 @@ pub(super) fn capabilities() -> Value {
     let mut caps = json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
     "query":["tracks","media","clips","patterns","resources","notes","nodes","actions","parameters","automation","curve_sources","curve_instances","curve_points","curve_presets"],"scopes":["instance","pattern"],
     "selection":selection::FIELDS,"script_preview":true,
+    "parameter_macros":{"operation":"edit_parameter_macro","address":"macro:<id>",
+        "actions":["add","rename","delete","bind","remap","unbind"],
+        "value":"set_parameter","range":[0,1],"automatable":false,
+        "max_macros":crate::model::parameter_macros::MAX_MACROS,
+        "max_targets":crate::model::parameter_macros::MAX_TARGETS,
+        "plugin_binding":"macro_binding_id","write":"project.write","plugin_write":"plugins.write"},
     "mix_snapshots":{"operation":"edit_mix_snapshot","actions":["save","rename","recall","delete"],
         "read":"project.read","write":"project.write","max_snapshots":crate::model::mix_snapshots::MAX_SNAPSHOTS,
         "max_tracks":crate::model::mix_snapshots::MAX_TRACKS,"max_name_bytes":crate::model::mix_snapshots::MAX_NAME_BYTES},
@@ -326,7 +332,10 @@ fn check_plugin_edits(session: &Session, info: &Value, edits: &[Value]) -> Outco
         if edits.len() > 8192 {
             return Err(invalid("Use at most 8192 edits per transaction."));
         }
-        if edits.iter().any(|e| changes_plugin_send(p, e)) {
+        if edits
+            .iter()
+            .any(|e| changes_plugin_send(p, e) || macro_requires_plugin_write(p, e))
+        {
             return Err(denied());
         }
         let protected = p
@@ -381,6 +390,28 @@ fn check_plugin_edits(session: &Session, info: &Value, edits: &[Value]) -> Outco
         }
     }
     Ok(())
+}
+
+fn macro_requires_plugin_write(p: &crate::model::Project, edit: &Value) -> bool {
+    let protected = |address: &str| {
+        address.starts_with("plugin:")
+            || (address.starts_with("send:")
+                && changes_plugin_send(p, &json!({"op":"set_parameter","address":address})))
+    };
+    let id = match edit["op"].as_str() {
+        Some("set_parameter") => edit["address"]
+            .as_str()
+            .and_then(|a| a.strip_prefix("macro:")),
+        Some("edit_parameter_macro") => {
+            if edit["change"]["address"].as_str().is_some_and(protected) {
+                return true;
+            }
+            edit["change"]["id"].as_str()
+        }
+        _ => None,
+    };
+    id.and_then(|id| p.parameter_macros.iter().find(|m| m.id == id))
+        .is_some_and(|m| m.uses_plugins() || m.targets.iter().any(|t| protected(&t.address)))
 }
 
 fn changes_plugin_send(p: &crate::model::Project, e: &Value) -> bool {
@@ -926,6 +957,13 @@ impl Session {
         {
             ctx["project"]["tracks"] = json!(p.tracks);
             ctx["project"]["mix_snapshots"] = json!(p.mix_snapshots);
+            let mut macros = p.parameter_macros.clone();
+            if !has(&info, "plugins.read") {
+                for control in &mut macros {
+                    control.targets.retain(|target| target.binding_id.is_none());
+                }
+            }
+            ctx["project"]["parameter_macros"] = json!(macros);
             ctx["project"]["curves"] = json!(p.curves);
             ctx["project"]["media"] = json!(p.media);
             if can_read_transients(&info) {
@@ -1544,6 +1582,7 @@ impl Session {
                         "edit_note"
                         | "edit_track"
                         | "edit_mix_snapshot"
+                        | "edit_parameter_macro"
                         | "edit_media"
                         | "edit_network"
                         | "edit_routing"
@@ -1908,4 +1947,54 @@ fn chain_presets_script_actions_recheck_every_grant_before_touching_the_library(
     }
     assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
     assert!(s.undo.is_empty() && s.redo.is_empty());
+}
+
+#[test]
+fn parameter_macros_require_plugin_write_for_old_new_and_indirect_routes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("macro.velto");
+    let source = format!(
+        "velto 1 id fake\ntitle \"Silent\"\ntempo 120\nmeter 4/4\nbars 1\n\
+        track a \"A\"\nsend key post b:slot 0\nend\ntrack b \"B\"\ninsert slot 0\nend\n\
+        plugin_device fx b slot vst3 0123456789ABCDEF0123456789ABCDEF - on\n\
+        parameter_macro level 0 \"Level\"\nmacro_target level track:a:gain -12 0 forward\n\
+        parameter_macro bus 0 \"Bus\"\nmacro_target bus send:a:key:gain -12 0 forward\n\
+        parameter_macro fx 0 \"Effect\"\nmacro_target fx plugin:fx:level 0 1 forward {}\nfinish",
+        "a".repeat(64)
+    );
+    std::fs::write(&path, &source).unwrap();
+    let mut session = Session::empty(
+        path,
+        crate::settings::SettingsStore::passive(dir.path().join("unused.json")),
+        crate::reload::Watcher::passive(),
+    );
+    session.external(Ok(source));
+    assert_eq!(session.doc.error, None);
+    let plain = json!({"permissions":["project.write"]});
+    let granted = json!({"permissions":["project.write","plugins.write"]});
+    let action = &session.automation.registry["velto.edit_parameter_macro"].info;
+    assert_eq!(action["permissions"], plain["permissions"]);
+    assert_eq!(action["undo"], "single");
+    check_plugin_edits(
+        &session,
+        &plain,
+        &[json!({"op":"set_parameter","address":"macro:level","value":1})],
+    )
+    .unwrap();
+    for edit in [
+        json!({"op":"set_parameter","address":"macro:fx","value":1}),
+        json!({"op":"set_parameter","address":"macro:bus","value":1}),
+        json!({"op":"edit_parameter_macro","change":{"action":"delete","id":"fx"}}),
+        json!({"op":"edit_parameter_macro","change":{"action":"unbind","id":"bus","address":"send:a:key:gain"}}),
+        json!({"op":"edit_parameter_macro","change":{"action":"bind","id":"level","address":"plugin:fx:level","min":0,"max":1,"reverse":false,"binding_id":"a".repeat(64)}}),
+        json!({"op":"edit_parameter_macro","change":{"action":"bind","id":"level","address":"send:a:key:gain","min":-12,"max":0,"reverse":false}}),
+    ] {
+        assert_eq!(
+            check_plugin_edits(&session, &plain, std::slice::from_ref(&edit))
+                .unwrap_err()
+                .0,
+            "denied"
+        );
+        check_plugin_edits(&session, &granted, &[edit]).unwrap();
+    }
 }

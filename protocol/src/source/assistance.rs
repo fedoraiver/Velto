@@ -13,6 +13,8 @@ const PROJECT: &[&str] = &[
     "track id \"name\"",
     "mix_snapshot id count \"name\"",
     "mix_track snapshot_id track_id mix_uid gain_db pan mute solo",
+    "parameter_macro id value \"name\"",
+    "macro_target macro_id address min max forward|reverse [binding_id]",
     "track_group id active|paused gain,pan,color,mute,solo|none track track [more_tracks]",
     "pattern id bars | beats length",
     "tempo_point id bar:beat bpm [step|linear]",
@@ -79,6 +81,7 @@ fn context(source: &str, offset: usize) -> Option<(usize, Vec<Token>)> {
 
 fn reference(command: &str, field: usize) -> Option<&'static str> {
     match (command, field) {
+        ("macro_target", 1) => Some("parameter_macro"),
         ("mix_track", 1) => Some("mix_snapshot"),
         ("mix_track", 2) => Some("track"),
         ("mix_track", 3) => Some("mix_uid"),

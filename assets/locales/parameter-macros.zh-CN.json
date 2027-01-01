@@ -1,0 +1,14 @@
+{
+  "Edit parameter macro": "编辑参数宏",
+  "Parameter macros": "参数宏",
+  "Macro": "宏",
+  "Add macro": "添加宏",
+  "Delete macro": "删除宏",
+  "Bind": "绑定",
+  "Unbind": "解除绑定",
+  "Apply to targets": "应用到目标",
+  "Bind track parameter": "绑定轨道参数",
+  "Add a macro to control several parameters.": "添加宏即可同时控制多个参数。",
+  "Bind a track parameter or choose Macro beside a plug-in parameter.": "绑定轨道参数，或点按插件参数旁的“宏”。",
+  "Open the bound plug-in parameters to edit this range.": "打开已绑定插件的参数列表以编辑此范围。"
+}

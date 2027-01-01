@@ -4,6 +4,7 @@ mod incremental;
 mod key_map;
 mod media;
 mod mix_snapshots;
+mod parameter_macros;
 pub(crate) use incremental::ParseCache;
 pub(crate) use media::MediaBounds;
 mod time_map;
@@ -678,6 +679,7 @@ fn read(
         track_groups: Vec::new(),
         instrument_parts: Vec::new(),
         mix_snapshots: Vec::new(),
+        parameter_macros: Vec::new(),
         curves: Default::default(),
         sections: Vec::new(),
         media: Vec::new(),
@@ -685,6 +687,7 @@ fn read(
     };
     let beats = project.meter.0;
     let mut timing = time_map::Points::default();
+    let mut macros = parameter_macros::Pending::default();
     let mut curves = curves::Pending::default();
     let mut tracks = Vec::new();
     let mut sources = HashMap::new();
@@ -697,6 +700,7 @@ fn read(
     loop {
         match r.next()? {
             Some(kind @ ("tempo_point" | "meter_point")) => timing.read(r, kind, project.bars)?,
+            Some(kind @ ("parameter_macro" | "macro_target")) => macros.read(r, kind)?,
             Some("mix_snapshot") => mix_snapshots::read(r, &mut project.mix_snapshots)?,
             Some("instrument_key") => {
                 let id = r.id()?;
@@ -992,6 +996,7 @@ fn read(
     }
     mix_snapshots::validate(&project)?;
     track_groups::validate(r, &project)?;
+    macros.resolve(r, &mut project, states)?;
     curves.resolve(r, &mut project)?;
     project.validate_ara_bindings()?;
     if let Err((line, reason)) = crate::audio::validate_routing(&project) {

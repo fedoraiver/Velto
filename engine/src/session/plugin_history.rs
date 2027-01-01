@@ -66,6 +66,9 @@ impl Session {
         next: &Index,
         change: &Change,
     ) -> Outcome<Instances> {
+        if let Change::ParameterMacros(batch) = change {
+            return self.prepare_parameter_macros(batch, next);
+        }
         let mut prepared = Instances::new();
         if matches!(change, Change::Device | Change::Undo | Change::Redo) {
             for (id, reference) in &self.plugins.index {
@@ -107,7 +110,9 @@ impl Session {
                     self.verify_source()?;
                     new.save(&store, state).map_err(io_error)?;
                 }
-                Change::Plugin { .. } => return Err(invalid("Unexpected plugin instance.")),
+                Change::ParameterMacros(_) | Change::Plugin { .. } => {
+                    return Err(invalid("Unexpected plugin instance."));
+                }
                 Change::ReusePlugin {
                     instance,
                     reference,

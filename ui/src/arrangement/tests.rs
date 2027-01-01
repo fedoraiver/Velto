@@ -79,6 +79,7 @@ pub(crate) fn document() -> (Document, Status) {
             track_groups: Vec::new(),
             instrument_parts: Vec::new(),
             mix_snapshots: Vec::new(),
+            parameter_macros: Vec::new(),
             curves: Default::default(),
             id: "example".into(),
             id_persisted: false,

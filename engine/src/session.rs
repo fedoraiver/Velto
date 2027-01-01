@@ -123,6 +123,7 @@ fn conflict() -> (&'static str, String) {
 enum Change {
     Edit,
     Device,
+    ParameterMacros(plugin_history::parameters::parameter_macros::Batch),
     ReusePlugin {
         instance: String,
         reference: crate::plugin_state::StateRef,
@@ -483,7 +484,11 @@ impl Session {
         let prepared = self.prepare_plugin_change(&states, &change)?;
         self.verify_source()?;
         let mut touched = Vec::new();
-        self.check_host_write(&change)?;
+        if let Change::ParameterMacros(batch) = &change {
+            self.check_macro_hosts(batch)?;
+        } else {
+            self.check_host_write(&change)?;
+        }
         let pending =
             managed::PackageFreeze::stage(self, freeze, (&project, &text, &states), recording)?;
         let saved_package = pending.is_some();
@@ -505,7 +510,11 @@ impl Session {
                     &path,
                     || {
                         staged.verify(&path).map_err(io_error)?;
-                        self.recheck_plugin_write(&change, &prepared, &states)?;
+                        if let Change::ParameterMacros(batch) = &change {
+                            self.recheck_parameter_macros(batch, &prepared, &states)?;
+                        } else {
+                            self.recheck_plugin_write(&change, &prepared, &states)?;
+                        }
                         self.verify_source()
                     },
                     io_error,
@@ -556,7 +565,11 @@ impl Session {
             .unwrap_or_else(|| history::operation_name(&edit));
         let previous = std::mem::replace(&mut self.doc.source, next.source);
         match change {
-            Change::Edit | Change::Device | Change::Plugin { .. } | Change::ReusePlugin { .. } => {
+            Change::Edit
+            | Change::Device
+            | Change::ParameterMacros(_)
+            | Change::Plugin { .. }
+            | Change::ReusePlugin { .. } => {
                 self.redo.clear();
                 self.media.discard_redo();
                 if self.doc.error.is_none() {
@@ -1626,6 +1639,9 @@ impl Session {
                 self.save(source, Change::Edit)?;
             }
             GetParameter { address, beat } => return self.get_parameter(&address, beat),
+            edit @ EditParameterMacro { revision, .. } => {
+                return self.parameter_macro_transaction(revision, edit, false);
+            }
             edit @ EditPluginParameter { revision, .. } => {
                 return self.plugin_transaction(revision, [edit], false);
             }
@@ -1635,6 +1651,18 @@ impl Session {
                 value,
                 record_at,
             } => {
+                if address.starts_with("macro:") {
+                    return self.parameter_macro_transaction(
+                        revision,
+                        SetParameter {
+                            revision,
+                            address,
+                            value,
+                            record_at,
+                        },
+                        false,
+                    );
+                }
                 if address.starts_with("plugin:") {
                     let edit = SetParameter {
                         revision,

@@ -33,6 +33,7 @@ mod music_controls;
 mod notifications;
 mod package_controls;
 mod panels;
+mod parameter_macros;
 mod patchbay;
 mod playhead;
 mod plugin_launch;
@@ -134,6 +135,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/notifications.zh-CN.json"),
             include_str!("../../assets/locales/history.zh-CN.json"),
             include_str!("../../assets/locales/mix-snapshots.zh-CN.json"),
+            include_str!("../../assets/locales/parameter-macros.zh-CN.json"),
             include_str!("../../assets/locales/routing.zh-CN.json"),
         ])
         .expect("Invalid locale resource")

@@ -200,6 +200,7 @@ pub fn inspector(
             }
         });
         if let Some(v)=plugins.inspector(ui,doc,project,track,zh){out=Some(v);}
+        if let Some(v)=crate::parameter_macros::show(ui,doc,track,zh){out=Some(v);}
         if let Some(v)=crate::media::freeze::inspector(ui,doc,track,zh,collection,freeze_blocked){out=Some(v);}
         ui.separator();
         if !track.frozen_clips.is_empty() {

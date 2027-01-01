@@ -9,12 +9,24 @@ struct Owners<'a> {
     shapes: BTreeMap<&'a str, bool>,
     instances: BTreeMap<&'a str, bool>,
     devices: BTreeMap<&'a str, bool>,
+    macros: BTreeMap<&'a str, bool>,
 }
 
 impl<'a> Owners<'a> {
     // A shared declaration is writable only if every user on both sides
     // is covered. Detaching a placement must not change this decision.
     fn include(&mut self, scope: &DeltaScope<'_>, project: &'a Project) {
+        for control in &project.parameter_macros {
+            let covered = (scope.grant.global() || !control.targets.is_empty())
+                && control.targets.iter().all(|target| {
+                    if target.address.starts_with("plugin:") {
+                        scope.plugins && scope.grant.global()
+                    } else {
+                        scope.grant.parameter(project, &target.address).is_ok()
+                    }
+                });
+            *self.macros.entry(&control.id).or_insert(true) &= covered;
+        }
         for track in &project.tracks {
             let covered = scope.grant.covers(&track.id);
             for clip in track.all_clips().filter(|clip| clip.media.is_none()) {
@@ -113,6 +125,8 @@ impl DeltaScope<'_> {
                     "media" => self.structure && self.files,
                     "plugin_device" | "instrument_part" => self.structure && self.plugins,
                     "plugin_state" => global && self.plugins,
+                    "parameter_macro" => owners.macros.get(id) == Some(&true),
+                    "macro_target" => self.structure && owners.macros.get(id) == Some(&true),
                     "instrument_key" => self.plugins && owners.devices.get(id) == Some(&true),
                     "curve_instance" => owners.instances.get(id) == Some(&true),
                     "curve_source" | "curve_point" => {

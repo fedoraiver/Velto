@@ -54,6 +54,10 @@ impl Effects {
                     devices.insert(id);
                 }
                 "curve_preset" => global = true,
+                "macro_target" => {
+                    structure = true;
+                    plugins |= fields.next() == Some("plugin");
+                }
                 "track_group" => structure = true,
                 "project" if id == "comment" => global = true,
                 "mix_snapshot" | "mix_track" => structure = true,
@@ -222,6 +226,17 @@ impl Effects {
                     let slot = words.next().unwrap();
                     self.reads.insert(format!("track:{track}"));
                     self.reads.insert(format!("track:{track}:insert:{slot}"));
+                }
+            }
+            "macro_target" => {
+                self.reads.insert(format!("macro:{id}"));
+                let target = words.next().unwrap();
+                if let Some((uid, _)) = crate::model::media::ClipParameter::parse(target) {
+                    self.reads.insert(format!("clip:{uid}"));
+                } else if let Some((kind, tail)) = target.split_once(':') {
+                    let owner = tail.split(':').next().unwrap();
+                    let prefix = if kind == "plugin" { "plugin" } else { "track" };
+                    self.reads.insert(format!("{prefix}:{owner}"));
                 }
             }
             "mix_track" => {

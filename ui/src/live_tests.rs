@@ -180,6 +180,7 @@ fn save_project_id_uses_the_visible_revision_and_guards_drafts() {
                 track_groups: Vec::new(),
                 instrument_parts: Vec::new(),
                 mix_snapshots: Vec::new(),
+                parameter_macros: Vec::new(),
                 curves: Default::default(),
                 id: "temporary".into(),
                 id_persisted: false,

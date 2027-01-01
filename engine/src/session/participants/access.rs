@@ -2,7 +2,12 @@
 use super::*;
 use crate::{
     api::{TrackAction, TrackEdit},
-    model::{media::ClipParameter, parameters::Parameter, routing::SendRoute},
+    model::{
+        media::ClipParameter,
+        parameter_macros::{ParameterMacro, project_definition},
+        parameters::Parameter,
+        routing::SendRoute,
+    },
 };
 
 fn readable_query(entity: &str, filter: Option<&Value>) -> bool {
@@ -10,13 +15,19 @@ fn readable_query(entity: &str, filter: Option<&Value>) -> bool {
         "tracks" | "clips" | "patterns" | "notes" | "nodes" | "automation" | "media"
         | "curve_sources" | "curve_instances" | "curve_points" | "curve_presets" => true,
         // An unfiltered parameter query can reach a live plug-in adapter.
-        "parameters" => filter.is_some_and(|f| f.get("track").is_some_and(Value::is_string)),
+        "parameters" => filter.is_some_and(|f| {
+            f.get("track").is_some_and(Value::is_string)
+                || f["address"]
+                    .as_str()
+                    .is_some_and(|a| a.starts_with("macro:"))
+        }),
         _ => false,
     }
 }
 
 fn project_parameter(project: &Project, address: &str) -> bool {
-    Parameter::resolve(project, address).is_some()
+    ParameterMacro::resolve(project, address).is_some()
+        || Parameter::resolve(project, address).is_some()
         || ClipParameter::resolve(project, address).is_some()
         || SendRoute::resolve(project, address).is_some()
 }
@@ -172,7 +183,7 @@ impl Grant {
         Ok(())
     }
 
-    fn parameter(&self, project: &Project, address: &str) -> Outcome<()> {
+    pub(super) fn parameter(&self, project: &Project, address: &str) -> Outcome<()> {
         if let Some((track, parameter)) = Parameter::resolve(project, address) {
             return require(
                 self.covers(&track.id) && (parameter != Parameter::Solo || self.global()),
@@ -270,6 +281,42 @@ impl Grant {
             }) =>
             {
                 require(self.global() && self.has("edit"))
+            }
+            EditParameterMacro { change, .. } => {
+                require(self.global() && self.has("structure"))?;
+                let plugins = change.address().is_some_and(|a| a.starts_with("plugin:"))
+                    || project
+                        .parameter_macros
+                        .iter()
+                        .any(|m| m.id == change.id() && m.uses_plugins());
+                require(!plugins || desktop && self.has("plugins"))
+            }
+            SetParameter {
+                revision,
+                address,
+                value,
+                record_at,
+            } if address.starts_with("macro:") => {
+                let control = ParameterMacro::resolve(project, address).ok_or_else(denied)?;
+                let position = value.number().ok_or_else(denied)?;
+                require(record_at.is_none() && (self.global() || !control.targets.is_empty()))?;
+                // Reuse the ordinary gate with the actual mapped switch value. This
+                // also checks linked peers and any solo cleared by a mute write.
+                for target in &control.targets {
+                    if target.address.starts_with("plugin:") {
+                        require(desktop && self.global() && self.has("plugins"))?;
+                        continue;
+                    }
+                    let field = project_definition(project, &target.address).ok_or_else(denied)?;
+                    let edit = SetParameter {
+                        revision: *revision,
+                        address: target.address.clone(),
+                        value: target.map(&field, position).map_err(invalid)?,
+                        record_at: None,
+                    };
+                    self.check_edit(project, source, &edit, desktop)?;
+                }
+                Ok(())
             }
             SetParameter { address, .. } if address.starts_with("plugin:") => {
                 require(desktop && self.global() && self.has("plugins"))

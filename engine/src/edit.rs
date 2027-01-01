@@ -7,6 +7,7 @@ mod key_map;
 mod media;
 pub(crate) mod mix_snapshots;
 mod notes;
+pub(crate) mod parameter_macros;
 pub mod parameters;
 pub(crate) mod parts;
 pub(crate) use key_map::set as key_map;

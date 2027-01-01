@@ -50,6 +50,7 @@ struct Field {
     value: ParameterValue,
     normalized_value: Option<f64>,
     declared_automatable: bool,
+    macro_binding_id: Option<String>,
     fallback: Option<String>,
     #[serde(skip)]
     automation: Option<automation::Lane>,
@@ -446,6 +447,18 @@ impl Editor {
                 let term = search.trim().to_lowercase();
                 for f in page.rows.iter().filter(|f| f.matches(&term)) {
                     ui.horizontal(|ui| {
+                        if page.edits.started.is_some()
+                            && let Some(edit) = crate::parameter_macros::plugin_target(
+                                ui,
+                                doc,
+                                &f.address,
+                                &f.definition,
+                                f.macro_binding_id.as_deref(),
+                                zh,
+                            )
+                        {
+                            cmd = Some(edit);
+                        }
                         if let Some(edit) = f.labeled_control(ui, doc, zh, &mut page.edits) {
                             cmd = Some(edit);
                         }
