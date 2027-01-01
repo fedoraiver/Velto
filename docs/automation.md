@@ -61,8 +61,9 @@ Use `--actions` to specify the manifest the engine loads at startup. Opening a p
 | Field | Meaning |
 | --- | --- |
 | `id`, `name`, `description` | Use a unique `user.` ID of at most 96 ASCII letters, digits, dots, underscores, and hyphens. Name and describe the action for users. |
-| `path`, `sha256` | For a Python handler, pin the exact UTF-8 source bytes with a lowercase SHA-256 digest. The engine runs the approved snapshot. |
-| `edits` | For a macro, provide a nonempty list of edit commands in place of the Python handler. |
+| `path`, `sha256` | Provide the file path and lowercase SHA-256 digest of the exact Python source bytes (UTF-8) or Rust binary. The engine runs a verified snapshot. |
+| `rust` | For Rust only, provide a package `id`, a three-part `version` string such as `"1.0.0"`, `abi: 1` and a `runtime`. Each Rust action must request at least one permission and list each permission only once. |
+| `edits` | For a macro, supply a nonempty list of edit commands. Omit this field entirely for Python and Rust handlers. |
 | `permissions`, `expose_to_mcp` | Request only necessary capabilities. MCP exposure defaults to false. The example requests `selection.read` and `project.write` and explicitly enables MCP. |
 | `when`, `shortcut`, `category` | Set the availability condition, default shortcut, and grouping. The example uses `notesSelected` and `Ctrl+Alt+H`. |
 | `inputSchema`, `panel` | Declare an object of named arguments. The example maps an integer slider to `amount` and accepts an integer `seed`. The engine checks required keys, declared types, enumerations, and numeric bounds. |
@@ -73,6 +74,54 @@ Changing even line endings changes the script digest. Review the updated code be
 ```powershell
 (Get-FileHash -Algorithm SHA256 -LiteralPath .\examples\actions\humanize_notes.py).Hash.ToLowerInvariant()
 ```
+
+## Check Rust action approval
+
+Use a relative `path` under the manifest directory with `/` between components. Choose a regular file of 1 byte to 64 MiB. Match `rust.runtime` to its suffix, using `wasm` for `.wasm`, `native` for `.dll` or `process` for `.exe`. Actions with the same `rust.id` must share one version, runtime, path and binary digest. For packages installed together, review the [combined manifest](packages.md).
+
+Check `rust_extensions` in `list_capabilities` for the ABI, approval method and availability of in-process native calls. In `list_actions` and `describe_action`, a Rust action has `kind: "script"`, a handler such as `rust_wasm` and public `rust` metadata. The engine omits the file path and digests. It verifies the binary again on each call, so a listed action can fail if its file changed.
+
+Approval covers every byte of the manifest, including whitespace and permissions. If a reload fails, check `error` and `catalog` in `list_actions`. Only built-in actions remain available, and the engine rejects pending results from the previous catalog. Restoring the approved manifest and files lets the next successful reload restore access. To keep intentional changes, review the files, update any changed file digests and restart with the new manifest digest. Omit `--approve-rust-extensions` if you removed all Rust actions.
+
+## Write one Rust handler for three runtimes
+
+The [example library](../examples/rust-extension/src/lib.rs) uses the [Rust SDK](../sdk/rust/src/lib.rs) to export one handler with `export_extension!(run)`. WebAssembly and Windows x64 DLL builds expose the ABI 1 entry. The [standalone program](../examples/rust-extension/src/main.rs) calls the same handler through `run_process()`. Choose one runtime per installed package.
+
+- Read arguments with `ctx.args::<T>()`. The example reads the title and selection from a permission-filtered snapshot with `project.read` and `selection.read`. If your action also needs events, request `events.read` and handle `None` for `ctx.events()?.page` even when a cursor is available.
+- To rename a track, request `project.write` and use `proposal.transaction(|tx| tx.rename_track(track_id, name))?`. Pass a stable track ID and a nonempty, single-line name. A failed group contributes no edits. Returning `Err` from the handler discards the whole proposal.
+- All successful groups in a call share one revision and a total limit of 4,096 proposed edits. The engine checks permissions and revision before committing accepted edits in one undo step.
+
+## Run a Rust action in WebAssembly
+
+1. Review the [example action](../examples/rust-extension/src/lib.rs) and its requested permissions. With the Rust target `wasm32-unknown-unknown` installed, run `cargo build --locked --release -p velto-extension-example --lib --target wasm32-unknown-unknown`. Put `velto_extension_example.wasm` beside a copy of the [manifest template](../examples/rust-extension/actions.template.json).
+2. Set `sha256` to the lowercase SHA-256 digest of the module. Review the finished manifest, then hash its exact bytes separately. Start the local engine directly with a project copy, separate settings, an unused nonzero port and `--actions <manifest> --approve-rust-extensions <manifest_sha256>`. Review and renew approval after either file changes.
+3. Call `execute_action` with `id: "user.rust_demo"` and empty `arguments` to read the title and selection. To preview a rename, pass `arguments: {"track":"keys","name":"Rust Keys"}` with a real track ID, the current `revision` and `preview: true`. Inspect the completed job’s `edits` before committing them as one undoable transaction. Pass the new `revision` returned by `transaction` to `save_package` to write the working copy to the project package.
+
+Each call gets a fresh [WebAssembly instance](../engine/src/scripts/rust/wasm.rs). ABI 1 requires wasm32 `memory`, `velto_alloc_v1` and `velto_extension_v1`. Imports (including WASI) and start functions are rejected. The module, request and reply limits are 64, 32 and 1 MiB respectively. Linear memory is capped at 128 MiB. Both allocations and the action share 50 million fuel units. The worker checks cancellation and deadlines between execution slices. Parsing and instantiation may finish before it can stop.
+
+## Run a trusted Rust DLL on Windows x64
+
+**Only use a DLL you trust with the engine and your account.** Loading it can run native initialization code. A fault can terminate the engine. Preview checks proposed edits but cannot prevent file or network access.
+
+1. Review the same [example](../examples/rust-extension/src/lib.rs) and build it with `cargo build --locked -p velto-extension-example --lib`. Place `velto_extension_example.dll` from the debug output beside a fresh copy of the [manifest template](../examples/rust-extension/actions.template.json).
+2. Set `rust.runtime` to `native`, `path` to `velto_extension_example.dll` and `sha256` to the lowercase SHA-256 of the DLL. Review the completed manifest and calculate its own SHA-256. For a [local package](packages.md), installation also requires `--allow-native`. Review the store’s generated manifest and use its digest for startup.
+3. Start the engine directly with a project copy, separate settings, an unused nonzero port and `--actions <manifest> --approve-rust-extensions <manifest_sha256>`. Use the same `user.rust_demo` read and rename preview as above.
+
+For each call, the engine rechecks the DLL digest and loads a [private copy](../engine/src/scripts/rust/native.rs) on a worker thread. The [SDK](../sdk/rust/src/lib.rs) exports the synchronous ABI 1 entry `velto_extension_v1`. Finish all work before returning and retain no buffer pointers. The DLL, request and reply limits are 64, 32 and 1 MiB respectively.
+
+Cancellation or timeout discards the result. A call already in progress can continue. The engine holds the module and worker slot until the call returns, then releases its reference and attempts to remove the copy.
+
+## Run the Rust example as a separate program on Windows x64
+
+The program runs with your account’s file and network access. Review the code before approving it. Each call starts a fresh process. Reserve standard output for the SDK’s reply and use `proposal.log` for messages.
+
+1. Build with `cargo build --locked -p velto-extension-example --bin velto-extension-process`. Place `velto-extension-process.exe` from the debug output beside a copy of the [manifest template](../examples/rust-extension/actions.template.json).
+2. Set `rust.runtime` to `process`, `path` to `velto-extension-process.exe` and `sha256` to the executable’s lowercase SHA-256. If using [local packages](packages.md), include `--allow-process` when installing and review the generated manifest.
+3. Follow the local startup and preview steps for WebAssembly. Pass the digest of the exact `--actions` manifest to `--approve-rust-extensions`. If you installed a package, use `trusted_sha256` from `check --show-manifest`. Check that `user.rust_demo` proposes one `edit_track` command before committing the rename.
+
+The [process runner](../engine/src/scripts/rust/process.rs) starts a verified copy with no arguments in a temporary working directory. The [SDK](../sdk/rust/src/wire.rs) reads one request from standard input and writes one reply to standard output. Each frame starts with a four-byte unsigned little-endian length followed by that many bytes of UTF-8 JSON. The request and reply limits are 32 MiB and 1 MiB respectively. End each stream after its frame. The engine discards standard error. A trailing newline on standard output, a descendant keeping the pipe open after the program exits, or a nonzero exit code can invalidate an otherwise complete reply.
+
+Use `get_actions_status` with the job number to check the outcome. If `cancel_action` accepts a pending job, its state becomes `cancelled`. A timeout or invalid reply produces `failed`. Neither outcome applies the proposed edits. The engine can report cancellation or timeout before the worker finishes stopping the processes and removing temporary files. Cancellation cannot undo external actions already performed by the program.
 
 ## Keyboard layers and timed MIDI
 
@@ -100,9 +149,16 @@ def run(ctx):
 
 The engine validates the entire keyboard batch before saving. The [keyboard rules](keyboard.md) apply to layer options and shortcuts. Pass a scale and physical key order in `mapping`, or multiple track IDs in `midi.targets`, when creating a layer. A press binding can include `tap_hold` with a layer ID and a threshold in milliseconds. Duplicate IDs fail. Omit the binding ID to allocate one. The completed job reports `keyboard.saved` and any `requested_layer`. Check the next `get_context` for the actual active layer. Temporary UI requests, including panel, tool and overlay changes, fail with `unavailable` without a current view for that window. Project edits work independently.
 
-For timed input, a separate action needs just `midi.write`. Call `ctx.midi.play_note(60, duration_ms=250, velocity=100, channel=1, target="selected_track", delay_ms=100)`. The engine resolves the track when it accepts the batch. Delays of 0–60,000 ms share one submission time. Alternatively supply `at_us` within the next 60 seconds on the engine's monotonic clock. Allow time for the worker to return. Durations are 1–60,000 ms. The control loop skips notes whose release time already passed.
+**Schedule a note.** A separate action needs only `midi.write`. Call `ctx.midi.play_note(60, duration_ms=250, velocity=100, channel=1, target="selected_track", delay_ms=100)`. The script can return without waiting for the note to end. The engine resolves the track when it processes the batch. Set `duration_ms` to 1–60,000 ms and choose one way to specify the start.
 
-The script returns immediately. Read `midi.notes` on the completed job for each `schedule`, `at_us` and `release_us`. A later run of the same action can call `ctx.midi.cancel(schedule)`. Stop clears pending and active timed notes. The engine reserves capacity for each release and returns `busy` when the live voice or queue budget runs out. Submit up to 64 keyboard operations, note starts or cancellations per batch. Keep these three kinds separate from one another, previews, edits and other actions. They leave project history unchanged.
+- `delay_ms` (0–60,000 ms, default 0) counts from the same instant for the whole batch, after the engine prepares the live input.
+- `at_us` is an absolute time in microseconds on the engine’s monotonic clock. Use `ctx.midi.time_us` and allow time for the worker to return and the engine to prepare input. At validation, a time in the past or more than 60 seconds ahead returns `invalid`. If any absolute start time passes during preparation, the engine rejects the entire batch with `unavailable`.
+
+**Check the schedule.** The completed job lists `schedule`, `at_us` and `release_us` in `midi.notes` in request order. The control loop dispatches timed notes across batches in deadline order. At the same microsecond, releases come first, then starts. Within each group the engine keeps acceptance order. A late start keeps its original release time. If that time has arrived, the engine skips the unstarted note. These rules apply to timed notes only. They guarantee neither sample accuracy nor ordering relative to hardware input.
+
+**Cancel a note.** Call `ctx.midi.cancel(schedule)` from a later run with the same script action ID to cancel a pending or active note. A run invoked through MCP can cancel only schedules created through MCP. The engine skips nonmatching requests. In the completed job, `midi.cancelled` counts only the schedules actually cancelled. Stop clears all pending and active timed notes.
+
+**Batch limits.** Submit up to 64 keyboard operations, note starts or cancellations per batch. Keep the three kinds separate from each other, previews, edits and other actions. They leave project history unchanged. Pending and active timed notes share the session’s 64 live voices with other live input. The engine reserves one voice and queue space for both start and release per note. Insufficient capacity returns `busy`.
 
 ## Write a Python action
 

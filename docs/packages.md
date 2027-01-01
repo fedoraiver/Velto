@@ -2,7 +2,7 @@
 
 English | [中文](packages.zh.md)
 
-Use [packages.py](../tools/packages.py) with Python 3.10 or later. A package is one [action manifest](automation.md) and its referenced Python files. You choose the package ID and version locally. Action IDs stay unchanged, so existing shortcuts, menus and panels can keep referring to them.
+Use [packages.py](../tools/packages.py) with Python 3.10 or later. A package is one [action manifest](automation.md) and any files it references. A package can contain Python handlers and macros, or actions from one Rust extension. Action IDs stay unchanged, so existing shortcuts, menus and panels can keep referring to them.
 
 **Review every handler and macro before granting access.** Only the local operator can approve a package through this tool. Projects, settings and MCP requests cannot grant trust. The manager never imports or runs package code. When invoked later, Python handlers run with your operating system account's access. Permissions limit the engine data and operations available through the SDK. A matching SHA-256 confirms the reviewed bytes, without proving who wrote them.
 
@@ -33,7 +33,7 @@ $review = python -I -S $tool inspect $file | ConvertFrom-Json
 $review | ConvertTo-Json -Depth 8
 ```
 
-`inspect` checks the manifest and each source file without creating a store. Read the source, action IDs, conditions, permissions and MCP exposure. The top-level `sha256` covers the exact manifest bytes, including the script digests. Keep that value from the review. Even a line-ending change can invalidate approval.
+`inspect` checks the manifest and each source file without creating a store. Read the source, action IDs, conditions, permissions and MCP exposure. The top-level `sha256` covers the exact manifest bytes, including the digests of referenced files. Keep that value from the review. Even a line-ending change can invalidate approval.
 
 ## Install and check
 
@@ -45,9 +45,9 @@ python -I -S $tool --root $store list
 python -I -S $tool --root $store check
 ```
 
-The first install creates the store. `list` reports installed packages, including disabled ones. `check` verifies the index, generated manifest and all installed scripts. Commands return JSON on success and report errors on stderr with a nonzero exit code.
+The first install creates the store. `list` reports installed packages, including disabled ones. `check` verifies the index, generated manifest and all installed scripts and binaries. Commands return JSON on success and report errors on stderr with a nonzero exit code.
 
-To use the store, explicitly pass its `trusted.json` to the engine with `--actions` or to the launcher with `-Actions`. In this example the path is `Join-Path $store 'trusted.json'`. The engine periodically reloads that file. A change can cancel running action jobs. Managing packages leaves the project revision, undo history and settings untouched.
+If no Rust actions are enabled, pass its `trusted.json` to the engine with `--actions` or to the launcher with `-Actions`. In this example the path is `Join-Path $store 'trusted.json'`. The engine periodically reloads that file. A change can cancel running action jobs. Managing packages leaves the project revision, undo history and settings untouched.
 
 ## Disable, upgrade, enable and remove
 
@@ -61,7 +61,7 @@ $next = python -I -S $tool inspect $file | ConvertFrom-Json
 $next | ConvertTo-Json -Depth 8
 ```
 
-Both upgrade and enable require fresh confirmation. Enable uses the installed copy. Uninstall releases the IDs and removes script copies that no other package needs. The last uninstall leaves a valid empty manifest.
+Both upgrade and enable require fresh confirmation. Enable uses the installed copy. Uninstall releases the IDs and removes file copies that no other package needs. The last uninstall leaves a valid empty manifest.
 
 ```powershell
 python -I -S $tool --root $store upgrade local.probe 1.1.0 $file --approve $next.sha256 --allow project.read
@@ -70,12 +70,33 @@ python -I -S $tool --root $store uninstall local.probe
 python -I -S $tool --root $store list
 ```
 
+## Approve Rust extensions
+
+A Rust package contains one nonempty binary of up to 64 MiB. Each action must request permissions and share the same `rust` metadata, relative path and binary `sha256`. Use ABI 1 and match the package ID and version to `rust.id` and `rust.version`. See the [WebAssembly example](automation.md) and its [manifest template](../examples/rust-extension/actions.template.json). A binary with the same digest and runtime can belong to only one package in the store, even when disabled. Separate packages can provide Python handlers or macros.
+
+For `install` and `upgrade`, review the incoming package with `inspect`. For `enable`, review the installed package with `list`. Pass the reviewed package’s top-level `sha256` to `--approve`. Confirm the requested permissions and MCP access as above. Use only the runtime flag that matches the package.
+
+- `wasm` (`.wasm`) is the community default. It allows no imports or WASI. Omit both runtime flags.
+- `native` (`.dll`) requires `--allow-native`. The DLL runs inside the engine with your account’s access and can crash the engine.
+- `process` (`.exe`) requires `--allow-process`. The separate program retains your account’s file and network access.
+
+If any Rust action is enabled, the engine requires approval to load the entire manifest, including Python actions and macros. Review **all enabled packages** together.
+
+```powershell
+python -I -S $tool --root $store check --show-manifest
+```
+
+Review the actions, permissions, MCP exposure and runtime risks. If you approve them, start the local engine directly on an unused nonzero port with `--actions <path-to-trusted.json> --approve-rust-extensions <trusted_sha256>`. Use the `manifest` path and `trusted_sha256` from this check.
+
+If the bytes of `trusted.json` change, even when disabling one package, the old digest fails verification. On reload the engine keeps only built-in actions. Review the new manifest before restarting. Use its new digest if Rust actions remain enabled. Otherwise omit the Rust approval flag.
+
 ## Limits and recovery
 
-- Choose a package ID of up to 64 characters beginning with a lowercase ASCII letter. Use lowercase letters, digits, underscores, hyphens and dots between nonempty segments. Each upgrade needs a greater numeric `major.minor.patch` version. Use at most nine digits per part without leading zeros.
-- Keep UTF-8 scripts within 256 KiB each. Use relative `.py` paths under the manifest directory with `/` separators. Use ASCII letters, digits, dots, spaces, hyphens and underscores in file and directory names. Absolute paths, links, junctions, parent references, drive prefixes and device names are rejected. Only referenced files are copied. Macros require `project.write`.
+- For Python and macro packages, choose an ID of up to 64 characters beginning with a lowercase ASCII letter. Use lowercase letters, digits, underscores, hyphens and dots between nonempty segments. Use at most nine digits per version component.
+- Rust IDs start with an ASCII letter or digit and allow ASCII letters, digits, dots, hyphens and underscores up to 96 characters total. Each version component must fit in an unsigned 32-bit integer. All packages require a numeric `major.minor.patch` version without leading zeros and a higher version for each upgrade.
+- Keep UTF-8 scripts within 256 KiB each. Use relative `.py` paths under the manifest directory. For both scripts and binaries, use `/` separators. Use ASCII letters, digits, dots, spaces, hyphens and underscores in file and directory names. Absolute paths, links, junctions, parent references, drive prefixes and device names are rejected. Only referenced files are copied. Macros require `project.write`.
 - Each incoming manifest and the generated manifest can use up to 512 KiB. The store allows 128 actions across all packages, including disabled ones, and 4 MiB of package records. Duplicate IDs, unknown permissions, mismatched hashes and changes to managed files block updates.
-- The manager locks the store, stages copies, rechecks existing files and atomically replaces the manifest or, when it stays identical, the corresponding index. A failed publication leaves the previous selection active. After an interrupted process, a cleanup warning or suspected tampering, stop using the store and rebuild in a fresh directory from reviewed sources. Anyone who can replace the entire store can change what the engine trusts.
+- The manager locks the store, stages copies, rechecks existing files and atomically replaces the manifest or, when it stays identical, the corresponding index. A failed publication leaves the previous selection active. After an interrupted process, a cleanup warning or suspected tampering, stop using the store and rebuild in a fresh directory from reviewed sources. Protect the store from replacement. The engine only checks the combined manifest against a separately approved digest when you pass `--approve-rust-extensions`.
 
 ## Verify the workflow
 
@@ -84,4 +105,5 @@ The tests use temporary files. Build both binaries to include discovery and revo
 ```powershell
 cargo build --locked -p velto-engine -p velto
 python -m unittest discover -s tools -p test_packages.py -v
+python -m unittest discover -s tools -p test_rust_packages.py -v
 ```

@@ -5,11 +5,26 @@
   en: 7832c71c0c8233d4
   zh: 0db7a961a1b92f16
 /automating-velto/choose-what-to-install:
-  en: 8c45b3149fdd3875
-  zh: 4a8408d1b1ee4226
+  en: 943fa21e3f2618ca
+  zh: 62e0b70b0bb9fa7e
+/automating-velto/check-rust-action-approval:
+  en: d6e76275af0ffca3
+  zh: 1c1713668b30010d
+/automating-velto/write-one-rust-handler-for-three-runtimes:
+  en: 6d8db9cff43448f3
+  zh: 9f641a3f91860bea
+/automating-velto/run-a-rust-action-in-webassembly:
+  en: d9b67a5fffec2e7a
+  zh: 33880eba1d8e3e00
+/automating-velto/run-a-trusted-rust-dll-on-windows-x64:
+  en: 8709c5da0d6f1bf8
+  zh: 4ebf2def89ceeba4
+/automating-velto/run-the-rust-example-as-a-separate-program-on-windows-x64:
+  en: 12f89e7a64ce1c35
+  zh: f5bec7688786f2fa
 /automating-velto/keyboard-layers-and-timed-midi:
-  en: 05a462d874be81c5
-  zh: aecd1e9b4ba6e5c8
+  en: bc21dfd6fd935dc2
+  zh: 357b7326d0a9c852
 /automating-velto/write-a-python-action:
   en: f16bc006f45b0dfb
   zh: dd41e94e939067a5

@@ -11,17 +11,17 @@
   en: 118e3a83c7584c9d
   zh: af134b4385924eb7
 /velto/local-settings:
-  en: e15b075bc603e757
-  zh: afa5cf03b2504c73
+  en: 161fca54b9e922e2
+  zh: b056c0293a16c6fb
 /velto/a-complete-velto-1-project:
-  en: a1e32f49796ce0d7
-  zh: 93200782b4439685
+  en: 6a32ca217e15e0f4
+  zh: 781f2480308daedc
 /velto/one-operation-across-three-clients:
   en: 80c1fa591b0caa58
   zh: cb73f03d067c387d
 /velto/one-operation-across-three-clients/operation-reference:
-  en: f0e9438b4c76f3ae
-  zh: 509297f61442af0d
+  en: cdf7b870416fd3e0
+  zh: 6c9566ce7ad7fd56
 /velto/one-operation-across-three-clients/check-a-source-draft:
   en: 35b2eae6a107475a
   zh: 56c5bac4c53ea032
@@ -47,8 +47,8 @@
   en: fa8f99d1c1956cd4
   zh: b90e71c9a986c678
 /velto/one-operation-across-three-clients/track-parameters-and-automation:
-  en: 1271e412c2e79506
-  zh: e09d6c3ff6c1325b
+  en: b84d1493e6f48e38
+  zh: 9a266c8d5e024482
 /velto/one-operation-across-three-clients/shared-curves:
   en: 646c1f5346c2ca26
   zh: f4a771b0034670ae
@@ -56,8 +56,8 @@
   en: c458205559fb4a57
   zh: 47a3cffb2326d291
 /velto/one-operation-across-three-clients/share-one-instrument-across-tracks:
-  en: 2886c768189445c2
-  zh: 5d292ae9682d98df
+  en: 06d8d04d29e2f191
+  zh: 8d7708156031664b
 /velto/one-operation-across-three-clients/mapped-vst3-parameters:
   en: 0666de198b4dd5ec
   zh: d51d6ce3fa49c89e
@@ -65,20 +65,20 @@
   en: 818873908fac1247
   zh: 089f2dcd3a18f658
 /velto/one-operation-across-three-clients/editing-the-arrangement-and-routing-audio:
-  en: 702f4b2aadba141b
-  zh: deb1ed276e451e6a
+  en: f52c75b9f514accb
+  zh: b8fa2b26a71952e8
 /velto/one-operation-across-three-clients/sends-sidechains-and-insert-order:
-  en: 49d5bc8327041d7f
-  zh: fe1ecbbc7a7e8bfd
+  en: c25ca4de8d84e58e
+  zh: a3c2faf18ba13adb
 /velto/one-operation-across-three-clients/media-references-and-clips:
   en: 909f746b3564a494
   zh: cb512e97340d4486
 /velto/one-operation-across-three-clients/preparing-media-for-playback-and-export:
-  en: 771b667355b8d7c6
-  zh: 7c3c4440e1fd0cdc
+  en: 84cd7d8d98a46ddb
+  zh: f9a526d54c6893eb
 /velto/one-operation-across-three-clients/reading-a-waveform:
-  en: cfbbe14bb608cc2e
-  zh: 48409c5775ac5caa
+  en: 8bb6f316bcbccb0b
+  zh: 343c519d2d3ec170
 /velto/one-operation-across-three-clients/non-destructive-media-edits:
   en: 8f75037c9413e889
   zh: 47351d2f1aa24104
@@ -107,8 +107,8 @@
   en: 000e7fd2f290b14c
   zh: 29cf81bbc6788f1f
 /velto/one-operation-across-three-clients/consolidate-media-clips:
-  en: 184262b4cbf05cf5
-  zh: 587f2da94568fc23
+  en: a2cfd21b8151acb2
+  zh: e8e6868ffa43205c
 /velto/one-operation-across-three-clients/freeze-and-thaw-an-instrument-track:
   en: 554674b568358b0e
   zh: 429d7d926bab43db

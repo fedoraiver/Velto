@@ -61,8 +61,9 @@ $task | ConvertTo-Json -Depth 6
 | 字段 | 含义 |
 | --- | --- |
 | `id`、`name`、`description` | 使用以 `user.` 开头的唯一 ID，最多 96 个字符，只允许 ASCII 字母、数字、点、下划线和连字符。请为用户提供操作名称和说明。 |
-| `path`、`sha256` | Python 处理程序必须用小写 SHA-256 摘要指定经审阅的 UTF-8 源码字节。引擎运行的是这份已批准的快照。 |
-| `edits` | 定义宏时提供非空的编辑命令列表，省略 Python 处理程序。 |
+| `path`、`sha256` | 提供文件路径，并填写 Python 源码（UTF-8）或 Rust 二进制文件原始字节的 SHA-256 小写摘要。引擎运行经核验的快照。 |
+| `rust` | 仅 Rust 动作需要填写包标识 `id`、三段式版本字符串 `version`（如 `"1.0.0"`）、`abi: 1` 和运行时 `runtime`。每个 Rust 动作至少申请一项权限，各项权限不得重复。 |
+| `edits` | 定义宏时提供非空的编辑命令列表。Python 和 Rust 处理程序必须完全省略此字段。 |
 | `permissions`、`expose_to_mcp` | 只申请需要的权限。MCP 访问默认关闭。示例申请了 `selection.read` 和 `project.write`，并明确开启 MCP 访问。 |
 | `when`、`shortcut`、`category` | 设置可用条件、默认快捷键和分组。示例使用 `notesSelected` 和 `Ctrl+Alt+H`。 |
 | `inputSchema`、`panel` | 用对象声明命名参数。示例把整数滑块绑定到 `amount`，还接受整数 `seed`。引擎检查必填项、声明的类型、枚举值和数值范围。 |
@@ -74,7 +75,55 @@ $task | ConvertTo-Json -Depth 6
 (Get-FileHash -Algorithm SHA256 -LiteralPath .\examples\actions\humanize_notes.py).Hash.ToLowerInvariant()
 ```
 
-## 键盘层与限时 MIDI
+## 检查 Rust 动作的批准状态
+
+`path` 使用清单目录下的相对路径，各级之间用 `/` 分隔。选择大小在 1 字节至 64 MiB 之间的常规文件。`rust.runtime` 必须与后缀匹配，`.wasm` 用 `wasm`，`.dll` 用 `native`，`.exe` 用 `process`。同一 `rust.id` 下的所有动作必须使用相同的版本、运行时、路径和二进制文件摘要。一起安装多个包时，请审阅[汇总清单](packages.zh.md)。
+
+在 `list_capabilities` 的 `rust_extensions` 中查看 ABI、批准方式以及能否在进程内调用原生扩展。`list_actions` 和 `describe_action` 会列出 Rust 动作的 `kind: "script"`、处理程序（如 `rust_wasm`）和公开的 `rust` 元数据。引擎不返回文件路径或摘要。每次调用都会重新核验二进制文件，因此文件变更后，即使动作仍在列表中，调用也可能失败。
+
+批准范围覆盖清单的每个字节，包括空白字符和权限声明。重载失败时，请查看 `list_actions` 中的 `error` 和 `catalog`。此时只有内置动作可用，引擎会拒绝旧目录中尚未处理的任务结果。还原已批准的清单和文件后，下次成功重载即可恢复访问。如需保留更改，请审阅文件，更新有变化的文件摘要，再用新的清单摘要重启引擎。如果已移除全部 Rust 动作，启动时请省略 `--approve-rust-extensions`。
+
+## 用一个 Rust 处理函数支持三种运行时
+
+[示例库](../examples/rust-extension/src/lib.rs)使用 [Rust SDK](../sdk/rust/src/lib.rs) 的 `export_extension!(run)` 导出同一个处理函数。WebAssembly 模块和 Windows x64 DLL 都提供 ABI 1 入口。[独立程序](../examples/rust-extension/src/main.rs)通过 `run_process()` 调用同一函数。每个安装包只选择一种运行时。
+
+- 用 `ctx.args::<T>()` 读取参数。示例凭 `project.read` 和 `selection.read` 从按权限筛选的快照中读取标题和选区。若动作还需要事件，请申请 `events.read`。即使有游标，也请处理 `ctx.events()?.page` 为 `None` 的情况。
+- 要给轨道改名，请申请 `project.write`，调用 `proposal.transaction(|tx| tx.rename_track(track_id, name))?`，传入稳定的轨道 ID 和非空的单行名称。事务组失败时，SDK 会丢弃这一组的编辑。处理函数返回 `Err` 会丢弃整份提案。
+- 一次调用中所有成功的事务组共用同一修订号，合计最多提议 4,096 项编辑。引擎核对权限和修订号后，将接受的编辑合为一步提交，可一次撤销。
+
+## 用 WebAssembly 运行 Rust 动作
+
+1. 审阅[示例动作](../examples/rust-extension/src/lib.rs)及其申请的权限。安装 Rust 的 `wasm32-unknown-unknown` 目标后，运行 `cargo build --locked --release -p velto-extension-example --lib --target wasm32-unknown-unknown`。把 `velto_extension_example.wasm` 和[清单模板](../examples/rust-extension/actions.template.json)的副本放在同一目录。
+2. 将模块的 SHA-256 摘要以小写十六进制填入 `sha256`。审阅填好的清单，再单独计算清单原始字节的 SHA-256 摘要。直接启动本机引擎，使用工程副本、独立设置和空闲的非零端口，并传入 `--actions <manifest> --approve-rust-extensions <manifest_sha256>`。任一文件变更后都需重新审阅和批准。
+3. 调用 `execute_action`，传入 `id: "user.rust_demo"` 和空对象 `arguments`，读取工程标题和选区。要预览轨道改名，传入 `arguments: {"track":"keys","name":"Rust Keys"}`，将 `keys` 换成实际轨道 ID，并提供当前 `revision` 和 `preview: true`。查看任务完成后返回的 `edits`，确认后用一次可撤销的事务提交。将 `transaction` 返回的新 `revision` 传给 `save_package`，把工作副本写入工程包。
+
+每次调用都会新建一个 [WebAssembly 实例](../engine/src/scripts/rust/wasm.rs)。ABI 1 要求导出 wasm32 的 `memory`、`velto_alloc_v1` 和 `velto_extension_v1`。引擎拒绝所有导入项（含 WASI）和自动启动函数。模块、请求和回复的大小上限依次为 64、32 和 1 MiB，线性内存上限为 128 MiB。两次内存分配和动作执行共用 5,000 万个燃料单位。工作线程在执行片段之间检查取消和超时。解析和实例化期间可能要等当前步骤结束才能停止。
+
+## 在 Windows x64 上运行受信任的 Rust DLL
+
+**只加载你愿意授予引擎权限和当前账号权限的 DLL。** 加载时就可能执行原生初始化代码。DLL 故障可能导致引擎退出。预览会检查拟议的编辑，但无法阻止 DLL 访问文件或网络。
+
+1. 审阅同一个[示例](../examples/rust-extension/src/lib.rs)，运行 `cargo build --locked -p velto-extension-example --lib`。把调试构建目录中的 `velto_extension_example.dll` 和一份新的[清单模板](../examples/rust-extension/actions.template.json)副本放在同一目录。
+2. 将 `rust.runtime` 设为 `native`，将 `path` 设为 `velto_extension_example.dll`，将 DLL 的 SHA-256 摘要以小写十六进制填入 `sha256`。审阅填好的清单，再单独计算清单的 SHA-256 摘要。通过[本地扩展包](packages.zh.md)安装时，还须传入 `--allow-native`。请审核存储目录中生成的汇总清单，并使用它的摘要启动引擎。
+3. 直接启动本机引擎，使用工程副本、独立设置和空闲的非零端口，传入 `--actions <manifest> --approve-rust-extensions <manifest_sha256>`。按上文的方式调用 `user.rust_demo`，读取工程信息并预览轨道改名。
+
+每次调用时，引擎都会重新核对 DLL 摘要，在工作线程中加载[专用副本](../engine/src/scripts/rust/native.rs)。[SDK](../sdk/rust/src/lib.rs) 导出 ABI 1 的同步入口 `velto_extension_v1`。扩展须在返回前完成全部工作，返回后不得保留缓冲区指针。DLL、请求和回复的大小上限依次为 64、32 和 1 MiB。
+
+取消或超时会丢弃结果，已经进入的原生调用仍可能继续执行。调用返回前，引擎会一直持有模块并占用工作线程名额。返回后，引擎释放模块引用并尝试删除副本。
+
+## 在 Windows x64 上以独立进程运行 Rust 示例
+
+程序拥有当前账号对文件和网络的访问权限，批准前请先审查代码。每次调用都会启动新进程。标准输出只供 SDK 发送回复，记录消息请用 `proposal.log`。
+
+1. 运行 `cargo build --locked -p velto-extension-example --bin velto-extension-process`。把调试构建目录中的 `velto-extension-process.exe` 和[清单模板](../examples/rust-extension/actions.template.json)的副本放在同一目录。
+2. 将 `rust.runtime` 设为 `process`，将 `path` 设为 `velto-extension-process.exe`，将可执行文件的 SHA-256 摘要以小写十六进制填入 `sha256`。通过[本地扩展包](packages.zh.md)安装时，请传入 `--allow-process` 并审核生成的汇总清单。
+3. 沿用 WebAssembly 的本机启动和预览步骤。将传给 `--actions` 的整份清单的原始字节摘要传给 `--approve-rust-extensions`。若已安装扩展包，请使用 `check --show-manifest` 返回的 `trusted_sha256`。确认 `user.rust_demo` 只提议一条 `edit_track` 命令后再提交改名。
+
+[进程执行器](../engine/src/scripts/rust/process.rs)会在临时工作目录中启动已核验的程序副本，不传入参数。[SDK](../sdk/rust/src/wire.rs) 从标准输入读取一条请求，向标准输出写入一条回复。每帧先用四字节小端无符号整数表示长度，再写入相应字节数的 UTF-8 JSON。请求上限为 32 MiB，回复上限为 1 MiB。每个流传完一帧就应关闭。引擎会丢弃标准错误输出。即使回复完整，标准输出末尾多写一个换行、程序退出后仍有后代进程持有管道写端，或退出码非零，都可能导致回复无效。
+
+用任务号调用 `get_actions_status` 查看结果。若 `cancel_action` 接受了取消请求，任务状态变为 `cancelled`。超时或回复无效时，状态为 `failed`。两种情况下都不会应用提议的编辑。引擎报告取消或超时时，后台线程可能还在终止进程和清理临时文件。程序已经在外部执行的操作无法通过取消来撤销。
+
+## 键盘层与定时 MIDI
 
 用 `list_actions` 和 `describe_action` 查看 SDK 使用的动作 ID 和参数模式。MCP 只列出已公开的动作。工程、已保存的布局和快捷键绑定都不能安装脚本或授予权限。请在本机受信清单中只授予各动作所需的权限。
 
@@ -83,7 +132,7 @@ $task | ConvertTo-Json -Depth 6
 | `ui.read` | 读取 `ctx.keyboard.available`、`window`、`active_layer`、`stack`、当前生效的 `midi` 默认值，以及 `layers` 中已保存的层 ID。可指定 `execute_action.window`，省略时使用焦点窗口。 |
 | `ui.write` | 调用 `ctx.keyboard.activate_layer("piano")` 替换该窗口的临时层栈。传入 `"default"` 可清空层栈。 |
 | `keyboard.write` | 调用 `create_layer` 和 `bind` 在本地偏好设置中追加层和绑定，关闭桌面端后仍可使用。 |
-| `midi.write` | 读取 `ctx.midi.time_us`，在内部轨道上调度或取消限时音符。该权限不允许访问外部设备。 |
+| `midi.write` | 读取 `ctx.midi.time_us`，在内部轨道上调度或取消定时音符。该权限不允许访问外部设备。 |
 
 以下动作需要前三项权限。它只创建一次新层，并在桌面可用时激活该层。
 
@@ -100,9 +149,16 @@ def run(ctx):
 
 引擎先校验整批键盘操作，再保存设置。层选项和快捷键遵循[键盘规则](keyboard.zh.md)。建层时可以用 `mapping` 指定音阶和物理键序，也可以用 `midi.targets` 指定多条轨道的 ID。按下触发的绑定可在 `tap_hold` 中填写层 ID 和毫秒阈值。重复 ID 会导致操作失败，省略绑定 ID 时会自动分配。已完成的任务会报告 `keyboard.saved`，若请求了切层，还会报告 `requested_layer`。可在下次 `get_context` 时确认实际激活的层。若目标窗口没有当前有效的视图，临时界面请求会返回 `unavailable`，包括面板、工具和叠加层操作。工程编辑可独立执行。
 
-限时输入请使用单独的动作，只需 `midi.write` 权限。可调用 `ctx.midi.play_note(60, duration_ms=250, velocity=100, channel=1, target="selected_track", delay_ms=100)`。引擎在接收整批请求时确定轨道。延迟可设为 0–60,000 毫秒，同批请求共用提交时刻。也可用 `at_us` 指定引擎单调时钟上未来 60 秒内的时间戳，请为脚本进程返回结果预留时间。时长为 1–60,000 毫秒。若释放时间已过，控制循环会跳过该音符。
+**安排定时音符。** 单独创建一个动作，只需授予 `midi.write` 权限。调用 `ctx.midi.play_note(60, duration_ms=250, velocity=100, channel=1, target="selected_track", delay_ms=100)` 后，脚本无需等到音符结束就能返回。引擎在处理这批请求时确定目标轨道。`duration_ms` 的范围为 1–60,000 毫秒。起音时间有两种指定方式，任选其一。
 
-脚本立即返回。可从已完成任务的 `midi.notes` 中读取各音符的 `schedule`、`at_us` 和 `release_us`。同一动作以后再次运行时可调用 `ctx.midi.cancel(schedule)`。停止操作会清理待触发和已触发的限时音符。引擎为每次释放预留容量，实时声部或队列容量不足时返回 `busy`。每批最多提交 64 项键盘操作、音符触发或取消请求。这三类请求应分别提交，并与预览、编辑和其他动作分开。它们都不会改变工程历史。
+- `delay_ms` 为延迟毫秒数，范围为 0–60,000，默认为 0。引擎准备好实时输入后，同一批音符从同一时刻开始计算延迟。
+- `at_us` 是引擎单调时钟上的绝对时间，单位为微秒。请参考 `ctx.midi.time_us`，为脚本进程返回结果和引擎准备输入留出时间。校验时，若指定时间已过或超出未来 60 秒的范围，引擎会返回 `invalid`。若准备期间错过任一 `at_us` 指定的起音时间，引擎会拒绝整批请求，返回 `unavailable`。
+
+**查看调度结果。** 已完成任务的 `midi.notes` 按请求顺序列出各音符的 `schedule`、`at_us` 和 `release_us`。控制循环将各批定时音符的事件按到期时间依次处理。同一微秒内先释放、再起音，同类事件按引擎接受请求的顺序处理。起音晚了，释放时间仍保持不变。若已到释放时间，尚未起音的音符就会被跳过。这些规则只适用于定时音符，不保证采样级精度，也不保证与硬件输入之间的先后顺序。
+
+**取消音符。** 再次运行相同 ID 的脚本动作时，可调用 `ctx.midi.cancel(schedule)` 取消尚未起音或已经起音的音符。通过 MCP 运行的动作只能取消通过 MCP 创建的调度。引擎会跳过不匹配的请求，已完成任务的 `midi.cancelled` 只统计实际取消的调度数。停止播放会清除这两类定时音符。
+
+**批量限制。** 每批最多提交 64 项键盘操作、音符起音请求或取消请求。这三类请求应分别提交，并与预览、编辑和其他动作分开。它们都不会改变工程历史。尚未起音和已经起音的定时音符与其他实时输入共用会话的 64 个实时声部。引擎为每个音符预留一个声部和起音、释放所需的队列空间。容量不足时返回 `busy`。
 
 ## 编写 Python 操作
 
