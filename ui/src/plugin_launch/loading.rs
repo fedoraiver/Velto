@@ -26,9 +26,11 @@ impl Job {
 
     fn stage(&self) -> &'static str {
         match self.step {
-            Step::Inspect | Step::Catalog | Step::Discover | Step::Discovering => {
-                "Waiting for the plug-in…"
-            }
+            Step::Inspect
+            | Step::Catalog
+            | Step::Discover
+            | Step::Discovering
+            | Step::LostEditor => "Waiting for the plug-in…",
             Step::Start | Step::Waiting { .. } | Step::Starting => "Starting plug-in host…",
             Step::Show { .. } | Step::Opening { .. } => "Opening plug-in editor…",
             Step::Preparing { .. } => "Preparing the plug-in interface…",
@@ -189,6 +191,9 @@ impl Launches {
                 job.traced_start = false;
                 job.trace = timeline::retry(job.trace, Stage::OpenIntent);
                 job.trace.mark(Stage::JobQueued);
+                // The committed placement can outlive the catalog that supplied
+                // its pin. Retry is an explicit open of that same device.
+                job.catalog = CatalogCheck::Manual;
                 job.step = Step::Inspect;
                 job.due = Instant::now();
                 self.jobs.push_back(job);
@@ -199,7 +204,7 @@ impl Launches {
             // Automatic startup is independent of the window preference. Keep
             // it even when the user closes the shell before the host is ready.
             if let Some(job) = self.jobs.iter_mut().find(|job| owns(&job.window))
-                && !job.check_catalog
+                && job.catalog != CatalogCheck::Manual
                 && job.generation.is_none()
             {
                 std::mem::take(&mut job.trace).mark(Stage::Cancelled);

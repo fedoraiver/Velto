@@ -1,6 +1,7 @@
 use super::*;
 
 mod loading;
+mod recovery;
 mod timing;
 
 const CID: &str = "0123456789ABCDEF0123456789ABCDEF";

@@ -49,6 +49,9 @@ fn drive(path: Path, fixed: bool) -> Times {
         assert!(q.next(&doc, now + ms(500)).is_none());
         let elapsed = now - base;
         let reply = match step {
+            Step::LostEditor => {
+                panic!("the editor remained available throughout the timing fixture")
+            }
             Step::Inspect | Step::Starting => {
                 times.full_host_reads += 1;
                 if path == Path::Reopen || host.is_some_and(|until| now >= until) {
