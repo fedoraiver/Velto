@@ -28,7 +28,8 @@ pub(super) struct Dialog {
     bar: u32,
     part: usize,
     preview: Option<ImportPreview>,
-    pending: Option<String>,
+    pending: Option<&'static str>,
+    ticket: Option<u64>,
     saved: Option<String>,
     failed: bool,
 }
@@ -59,12 +60,13 @@ impl Dialog {
             part: 0,
             preview: None,
             pending: None,
+            ticket: None,
             saved: None,
             failed: false,
         }
     }
 
-    pub(super) fn request(&mut self, doc: &Document) -> Option<Value> {
+    pub(super) fn request(&mut self, ctx: &Context, doc: &Document) -> Option<Value> {
         if self.pending.is_some()
             || self.saved.is_some()
             || self.path.trim().is_empty()
@@ -92,14 +94,34 @@ impl Dialog {
                 "export_score_print"
             }
         };
-        self.pending = Some(op.into());
+        self.pending = Some(op);
         self.failed = false;
         cmd["op"] = json!(op);
+        // Only the exact command that wins desktop arbitration gets a ticket.
+        crate::preview::stage(
+            ctx,
+            Id::new("score-exchange-request"),
+            &cmd,
+            crate::preview::Until::Status,
+            (),
+        );
         Some(cmd)
     }
 
-    pub(super) fn receive(&mut self, op: &str, reply: &Value) -> bool {
-        if self.pending.as_deref() != Some(op) {
+    pub(super) fn dispatched(&mut self, request: Option<&Value>, ticket: Option<u64>) {
+        if let Some(op) = self.pending
+            && self.ticket.is_none()
+        {
+            self.ticket = ticket.filter(|_| request.is_some_and(|cmd| cmd["op"] == op));
+            if self.ticket.is_none() {
+                self.pending = None;
+                self.failed = true;
+            }
+        }
+    }
+
+    pub(super) fn receive(&mut self, ticket: u64, op: &str, reply: &Value) -> bool {
+        if self.ticket != Some(ticket) || self.pending != Some(op) {
             return false;
         }
         let result = &reply["result"];
@@ -115,6 +137,7 @@ impl Dialog {
             }
         }
         self.pending = None;
+        self.ticket = None;
         self.preview = None;
         self.failed = true;
         if reply["ok"] != true {
@@ -393,7 +416,7 @@ impl Dialog {
                     .add_enabled(enabled, Button::new(tr(zh, label)))
                     .clicked()
                 {
-                    request = self.request(doc);
+                    request = self.request(ctx, doc);
                 }
             });
         });
@@ -437,4 +460,43 @@ fn local_url(raw: &str) -> Option<String> {
         }
     }
     Some(url)
+}
+
+#[test]
+fn score_print_reopened_for_another_part_only_accepts_its_own_ticket() {
+    let (doc, _) = arrangement::tests::document();
+    let ctx = Context::default();
+    let submit = |part: &str| {
+        let mut dialog = Dialog::new(Kind::Print, &doc);
+        dialog.track = Some(part.into());
+        let request = dialog.request(&ctx, &doc).unwrap();
+        let ticket = crate::preview::dispatch(&ctx, Some(&request)).unwrap();
+        dialog.dispatched(Some(&request), Some(ticket));
+        (dialog, ticket)
+    };
+    let (_, first) = submit("keys");
+    let (mut second, current) = submit("other");
+    assert_ne!(first, current);
+    let op = "export_score_print";
+    let old = json!({"ok":true,"result":{"path":"saved/Score.html",
+        "requested_path":second.path, "revision":doc.revision}});
+    second.receive(first, op, &old);
+    second.receive(first, op, &json!({"ok":false}));
+    assert!(second.saved.is_none() && second.ticket == Some(current));
+    second.receive(current, op, &json!({"ok":false}));
+    assert!(second.failed && second.saved.is_none());
+    let retry = second.request(&ctx, &doc).unwrap();
+    let retry_id = crate::preview::dispatch(&ctx, Some(&retry)).unwrap();
+    second.dispatched(Some(&retry), Some(retry_id));
+    second.receive(retry_id, op, &Value::Null);
+    assert!(second.failed && second.ticket.is_none());
+    let cancelled = second.request(&ctx, &doc).unwrap();
+    second.dispatched(None, crate::preview::dispatch(&ctx, None));
+    assert!(second.request(&ctx, &doc).is_some());
+    let accepted = crate::preview::dispatch(&ctx, Some(&cancelled)).unwrap();
+    second.dispatched(Some(&cancelled), Some(accepted));
+    second.receive(first, op, &old);
+    assert!(second.saved.is_none());
+    second.receive(accepted, op, &old);
+    assert_eq!(second.saved.as_deref(), Some("saved/Score.html"));
 }

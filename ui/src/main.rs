@@ -262,6 +262,7 @@ impl eframe::App for Application {
             .publish(&s.views[..s.views.len().min(MAX_SYNC_VIEWS)]);
         s.poll_draft_close(ui.ctx(), &self.remote, request.is_some());
         let display = preview::dispatch(ui.ctx(), request.as_ref().filter(|_| s.offline.is_none()));
+        s.score.dispatched(request.as_ref(), display);
         s.automation_dispatched(
             ui.ctx(),
             request.as_ref().filter(|_| s.offline.is_none()),
@@ -275,6 +276,7 @@ impl eframe::App for Application {
                 let saving_paths = cmd["op"] == "set_plugin_paths";
                 if let Err(e) = s.send_ui_command(&self.remote, cmd, display) {
                     if let Some(ticket) = display {
+                        s.score.receive(ticket, &operation, &Value::Null);
                         s.last_automation.rejected(ticket);
                         preview::reply(ui.ctx(), ticket, &Value::Null);
                     }
@@ -524,6 +526,7 @@ impl Studio {
                 Event::MidiRead(at, reply) => self.controller.receive(at, reply),
                 Event::DraftClose(ticket, reply) => self.draft_close.reply(ticket, reply),
                 Event::Offline(msg) => {
+                    self.score = Default::default();
                     self.detached.floating = Default::default();
                     self.recovery = Default::default();
                     self.draft_close.disconnect(&self.collection.package);
@@ -646,7 +649,9 @@ impl Studio {
                 Event::MediaQuery(reply) => self.preparation.receive(&reply),
                 Event::MediaPeaks(ticket, page) => self.canvas.waveforms.receive(ticket, page),
                 Event::Response(op, reply, origin, ticket) => {
-                    self.score.receive(&op, &reply);
+                    if let Some(id) = ticket.as_ref().and_then(|t| t.preview) {
+                        self.score.receive(id, &op, &reply);
+                    }
                     if op == "resolve_workspace_recovery" {
                         self.recovery_reply(&reply);
                     }
@@ -986,6 +991,9 @@ impl Studio {
             out = Some((cmd, main_origin));
         }
         if let Some(cmd) = self.file_dialog(ui.ctx(), &doc) {
+            out = Some((cmd, main_origin));
+        }
+        if let Some(cmd) = self.score.show_dialog(ui.ctx(), &doc, zh) {
             out = Some((cmd, main_origin));
         }
         if let Some(cmd) = self.time_map_dialog(ui.ctx(), &doc) {

@@ -154,7 +154,12 @@ impl Studio {
                 );
                 undo = ui.button(tr(zh, "Undo")).clicked();
                 for kind in [Kind::Import, Kind::Export, Kind::Print] {
-                    if ui.button(tr(zh, kind.title())).clicked() {
+                    let dirty = kind == Kind::Import && self.draft.dirty;
+                    if ui
+                        .add_enabled(!dirty, Button::new(tr(zh, kind.title())))
+                        .on_disabled_hover_text(tr(zh, "Save or discard the source draft first."))
+                        .clicked()
+                    {
                         self.score.dialog = Some(Dialog::new(kind, doc));
                         self.score.page.drag = None;
                     }
@@ -202,13 +207,6 @@ impl Studio {
                 request = Some(cmd);
             }
         });
-        if let Some(dialog) = &mut self.score.dialog {
-            let result = dialog.show(ui.ctx(), doc, zh);
-            if result.closed {
-                self.score.dialog = None;
-            }
-            return result.request;
-        }
         if undo {
             return self.execute(Action::Undo, doc, ui.ctx());
         }
@@ -221,9 +219,23 @@ impl Editor {
         self.dialog.is_some()
     }
 
-    pub(crate) fn receive(&mut self, op: &str, reply: &Value) {
+    pub(crate) fn show_dialog(&mut self, ctx: &Context, doc: &Document, zh: bool) -> Option<Value> {
+        let result = self.dialog.as_mut()?.show(ctx, doc, zh);
+        if result.closed {
+            self.dialog = None;
+        }
+        result.request
+    }
+
+    pub(crate) fn dispatched(&mut self, request: Option<&Value>, ticket: Option<u64>) {
+        if let Some(dialog) = &mut self.dialog {
+            dialog.dispatched(request, ticket);
+        }
+    }
+
+    pub(crate) fn receive(&mut self, ticket: u64, op: &str, reply: &Value) {
         if let Some(dialog) = self.dialog.as_mut()
-            && dialog.receive(op, reply)
+            && dialog.receive(ticket, op, reply)
         {
             self.dialog = None;
             self.placement = None;

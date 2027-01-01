@@ -127,26 +127,31 @@ fn score_written_duration_crosses_meter_boundary_without_mutating_other_editors(
 #[test]
 fn score_dialog_preview_is_bound_to_revision_path_and_explicit_confirmation() {
     let (mut doc, _) = arrangement::tests::document();
+    let ctx = Context::default();
     let mut dialog = Dialog::new(Kind::Import, &doc);
     dialog.path = "input.musicxml".into();
-    let preview = dialog.request(&doc).unwrap();
+    let preview = dialog.request(&ctx, &doc).unwrap();
+    let ticket = crate::preview::dispatch(&ctx, Some(&preview)).unwrap();
+    dialog.dispatched(Some(&preview), Some(ticket));
     assert_eq!(preview["op"], "preview_music_xml");
-    assert!(dialog.request(&doc).is_none());
+    assert!(dialog.request(&ctx, &doc).is_none());
     let fingerprint = "a".repeat(64);
     let reply = json!({"ok":true,"result":{"revision":3,"path":"other.xml","fingerprint":fingerprint,"title":"Demo","parts":1,"notes":2,"bars":1,"meter":[3,4],"meter_changes":0,"lowest":60,"highest":72}});
-    assert!(!dialog.receive("preview_music_xml", &reply));
-    assert!(dialog.request(&doc).is_none());
+    assert!(!dialog.receive(ticket, "preview_music_xml", &reply));
+    assert!(dialog.request(&ctx, &doc).is_none());
     let mut reply = reply;
     reply["result"]["path"] = json!("input.musicxml");
-    assert!(!dialog.receive("preview_music_xml", &reply));
-    let apply = dialog.request(&doc).unwrap();
+    assert!(!dialog.receive(ticket, "preview_music_xml", &reply));
+    let apply = dialog.request(&ctx, &doc).unwrap();
+    let ticket = crate::preview::dispatch(&ctx, Some(&apply)).unwrap();
+    dialog.dispatched(Some(&apply), Some(ticket));
     assert_eq!(
         apply,
         json!({"op":"import_music_xml","path":"input.musicxml","revision":3,"fingerprint":fingerprint})
     );
-    assert!(!dialog.receive("import_music_xml", &json!({"ok":false})));
+    assert!(!dialog.receive(ticket, "import_music_xml", &json!({"ok":false})));
     doc.revision += 1;
-    assert!(dialog.request(&doc).is_none());
+    assert!(dialog.request(&ctx, &doc).is_none());
 }
 
 #[test]
@@ -211,8 +216,64 @@ fn score_print_cancel_does_not_send_and_raw_paths_survive_a_focused_field() {
     }
     let mut editor = Editor::default();
     editor.receive(
+        1,
         "export_score_print",
         &json!({"ok":true,"result":{"revision":3,"path":raw}}),
     );
     assert!(!editor.modal_open());
+}
+
+#[test]
+fn score_modal_suppresses_custom_shortcuts_until_dismissed() {
+    let (doc, state) = arrangement::tests::document();
+    let ctx = Context::default();
+    let mut studio = Studio {
+        state,
+        ..Default::default()
+    };
+    studio.desktop.keys = vec![crate::actions::Binding {
+        key: "ctrl+j".into(),
+        command: Action::SessionView.id().into(),
+        when: "windowFocus".into(),
+        ..Default::default()
+    }];
+    let press = |studio: &mut Studio| {
+        let mut action = None;
+        let _ = ctx.run_ui(
+            RawInput {
+                focused: true,
+                events: [true, false]
+                    .into_iter()
+                    .map(|pressed| Event::Key {
+                        key: Key::J,
+                        physical_key: Some(Key::J),
+                        pressed,
+                        repeat: false,
+                        modifiers: Modifiers::CTRL,
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            |ui| {
+                studio.views.clear();
+                action = studio.shortcut(ui.ctx(), &doc, Panel::Score, "main");
+            },
+        );
+        action
+    };
+    for kind in [Kind::Print, Kind::Import, Kind::Export] {
+        studio.score.dialog = Some(Dialog::new(kind, &doc));
+        assert_eq!(press(&mut studio), None);
+        assert!(studio.extensions.pending.is_none());
+        studio.score.dialog = None;
+        assert_eq!(press(&mut studio), Some(Action::SessionView));
+    }
+    for (action, panel) in [
+        (Action::Score, Panel::Score),
+        (Action::SessionView, Panel::SessionView),
+    ] {
+        assert!(studio.execute(action, &doc, &ctx).is_none());
+        assert!(studio.desktop.workspace.active(panel));
+        assert_eq!(studio.focus, Some(panel));
+    }
 }
