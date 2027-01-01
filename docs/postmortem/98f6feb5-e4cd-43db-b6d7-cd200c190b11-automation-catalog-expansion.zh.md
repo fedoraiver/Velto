@@ -17,3 +17,7 @@
 两端分别从 `73fea3fc` 的赋值语句还原十个属性，得到的词元和顺序与原对象一致。macOS 编辑器调整代码逐字节相同。回归用例 `session::automation::combined_capabilities_keep_project_controls_and_host_permissions` 核对工程操作、写入权限以及拆分前后两部分的属性。该用例只检查 JSON，不打开设备或加载插件。
 
 在 Apple 芯片平台上，提交 `73fea3fc` 的引擎、界面和协议均通过了离线锁定测试编译与普通构建。逐名执行的 73 项检查全部通过，包含新增的能力目录回归。原先单独通过的 11 项界面和协议检查在修复后重新执行，只计一次。此版本的 Windows 验证，以及与实时导出、插件冻结、分轨改动合并后的验证仍待完成。
+
+## MIDI 与插件能力
+
+合入 MIDI 处理链、MIDI 控制台和 Windows 信任命令后，同一目录增加了多个字段。[合并后的构造函数](../../engine/src/automation/mod.rs)分别构造 MIDI、设备和键盘各段，最后应用 macOS 编辑器限制。`153e23fa` 的目录测试已在 Apple 芯片上通过，新增断言覆盖 MIDI 处理链、控制台访问、MIDI 学习、MIDI 写权限和信任历史。这里只核验能力发现，未打开设备或插件。

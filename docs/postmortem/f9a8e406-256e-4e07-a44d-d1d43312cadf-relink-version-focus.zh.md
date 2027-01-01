@@ -13,3 +13,9 @@
 ## 验证
 
 重新编译后，macOS 上的隔离[重链测试](../../engine/src/session/media/relink/tests.rs)通过。`batch_relink_shared_link_conflicts_and_unrelated_same_source_history_are_safe` 检查了修复、撤销和重做后选区字段都为空。`batch_relink_protects_inactive_ara_aliases_and_expires_on_version_switch` 验证了非当前版本的 ARA 绑定会保护同一缺失链接的两个别名，切换版本后旧预览失效。测试仅使用临时目录和标记字节。Windows、真实客户端和插件仍待验证。
+
+## MusicXML 的历史容量预检
+
+[MusicXML 导入器](../../engine/src/score.rs)也会在替换编排前构造私有历史步骤，核对序列化后的撤销容量。两条分支合并时没有文本冲突，这个构造点漏掉了 `version_focus`。将它设为 `None`，与普通导入一致。焦点只在连接期间有效，不参与序列化。
+
+在 Apple 芯片上，`153e23fa` 已编译两处[导入断言](../../engine/src/score/tests.rs)，检查提交的导入步骤不带版本焦点。macOS 隔离验证排除了这些会打开会话的测试，未实际替换文件。

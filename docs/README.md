@@ -22,6 +22,11 @@ Velto opens and creates only `.veltopack` projects. By default the Manager start
 | Reuse a curve across parameters | [Curve links](curve-links.md) · [Curve import and export](curve-io.md) | Share a source, transform individual instances and exchange shapes. |
 | Preview changes to curve points | [Quantization](quantize.md) | Use the protocol to snap time and values independently and inspect collisions. |
 | Move or recover a project | [Storage and recovery](codebase/INTEGRATIONS.md) · [User guide](guide.md) | Keep resources and media originals, create a template or recover a backup. |
+| Try another arrangement without duplicating a track | [Track versions](track-versions.md) · [Session View and score](studio.md) | Switch the active clips or inspect the same placements in another view. |
+| Recover or transform media | [Batch relink](batch-relink.md) · [Stretch and Warp](media-stretch.md) · [Separation](separation.md) | Repair missing links, change timing or import selected stems. |
+| Reuse plug-in and controller setups | [Chain presets](chain-presets.md) · [Parameter macros](parameter-macros.md) · [Note expression](note-expression.md) | Review mappings and bind controls to stable targets. |
+| Check a mix before export | [Physical routing](physical-routing.md) · [Level meters](level-meters.md) · [Modulation and VCA](modulation-vca.md) | Check channel assignments, held peaks and control paths. |
+| Print a track or mix | [Freeze](hosted-freeze.md) · [Realtime export](realtime-export.md) · [Loudness](export-loudness.md) | Choose a processing path and check the completed job before using its file. |
 | Find installed VST2, VST3 and CLAP modules | [Plugin discovery](plugin-discovery.md) | Distinguish static metadata discovery from scans that run plug-in code. |
 | Preserve offline plugin snapshots | [Plugin history](plugin-history.md) | Follow opaque state through undo, redo and copies using simulated adapters. |
 | Write a project or call an operation | [User guide](guide.md) | Look up syntax, project templates, operation arguments, and MCP setup. |

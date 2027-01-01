@@ -12,4 +12,4 @@
 
 ## 验证和边界
 
-静态检查从[解析器](../../engine/src/format.rs)追踪了这个独立字段在事件和查询中的处理。[元数据回归测试](../../engine/src/automation/context.rs) `track_queries_and_events_follow_midi_channel_only_edits` 覆盖设置、更改和清除通道。每次编辑后，选取字段应得到预期值，事件只应报告受影响的轨道。尚未运行该测试，也未验证实时订阅和 MIDI 文件导出。
+静态检查从[解析器](../../engine/src/format.rs)追踪了这个独立字段在事件和查询中的处理。[元数据回归测试](../../engine/src/automation/context.rs) `track_queries_and_events_follow_midi_channel_only_edits` 覆盖设置、更改和清除通道。每次编辑后，选取字段应得到预期值，事件只应报告受影响的轨道。在 Apple 芯片上，`c00a5762` 的这项测试通过。尚未验证实时订阅和 MIDI 文件导出。

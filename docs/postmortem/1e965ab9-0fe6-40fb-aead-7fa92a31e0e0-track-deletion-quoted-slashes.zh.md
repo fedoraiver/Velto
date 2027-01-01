@@ -12,4 +12,4 @@
 
 ## 验证和边界
 
-静态检查确认两个带引号的字段都允许斜杠。[文本回归测试](../../engine/src/edit.rs) `deleting_track_retains_only_unquoted_comments` 比较删除后的完整 CRLF 文档并重新解析结果。它覆盖转义引号、紧邻正文的注释、独立注释行和未改动的第二条轨道。尚未运行该测试，也未在完整会话中验证撤销。
+静态检查确认两个带引号的字段都允许斜杠。[文本回归测试](../../engine/src/edit.rs) `deleting_track_retains_only_unquoted_comments` 比较删除后的完整 CRLF 文档并重新解析结果。它覆盖转义引号、紧邻正文的注释、独立注释行和未改动的第二条轨道。在 Apple 芯片上，`c00a5762` 的这项测试通过。尚未在完整会话中验证撤销。

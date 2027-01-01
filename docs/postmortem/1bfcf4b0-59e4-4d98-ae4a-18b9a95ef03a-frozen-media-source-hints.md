@@ -6,4 +6,4 @@ Freezing media preserves the original placement as a `frozen_media_clip` row. Th
 
 Register the frozen row in track context and resolve its media ID in the same field as an active placement. Share [option highlighting](../../protocol/src/source.rs), including `muted`. Keep the version suffix exclusive to active placement syntax.
 
-The [text test](../../protocol/src/source/tests.rs) `frozen_media_assistance_keeps_the_source_but_disallows_a_version_suffix` checks hover, completion, keywords and the absence of a version hint. Static inspection verified the field index against the frozen row. Native editor rendering remains untested.
+The [text test](../../protocol/src/source/tests.rs) `frozen_media_assistance_keeps_the_source_but_disallows_a_version_suffix` checks hover, completion, keywords and the absence of a version hint. Static inspection verified the field index against the frozen row. The isolated test passed on Apple silicon at `c00a5762`. Native editor rendering remains untested.

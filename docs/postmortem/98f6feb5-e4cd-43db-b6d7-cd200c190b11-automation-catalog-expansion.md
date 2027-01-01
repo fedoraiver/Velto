@@ -17,3 +17,7 @@ Build the initial object through the MIDI fields. Assign the next ten properties
 On both platforms, reconstructing the ten properties from `73fea3fc` gave the same ordered tokens as the original object. The macOS editor adjustment stayed byte-identical. The regression `session::automation::combined_capabilities_keep_project_controls_and_host_permissions` checks the project operations, write permissions and properties on both sides of the split. It inspects JSON without opening devices or loading plug-ins.
 
 On Apple silicon, the locked offline test compilation and build of the engine, UI and protocol passed at `73fea3fc`. All 73 named checks passed once, including the new catalog regression. The original 11 UI and protocol results were repeated on the fixed revision and counted once. Windows verification of this revision and a combined check with the realtime export, hosted freeze and separation changes remain pending.
+
+## MIDI and plug-in capabilities
+
+Combining the MIDI processor chain, MIDI console and Windows trust commands added fields to the same catalog. In the [combined constructor](../../engine/src/automation/mod.rs), build the MIDI, device and keyboard sections separately and apply the macOS editor restrictions last. The catalog test at `153e23fa` passed on Apple silicon with additional checks for the MIDI chain, console access, MIDI Learn, MIDI write permission and trust history. This checks discovery only. No device or plug-in was opened.

@@ -23,8 +23,8 @@
   en: 80c1fa591b0caa58
   zh: cb73f03d067c387d
 /velto/one-operation-across-three-clients/operation-reference:
-  en: d5bdfdcd04bd1f75
-  zh: bcffb9f83e634822
+  en: 2e15e60ace7c2b01
+  zh: cbca7e6713d786b6
 /velto/one-operation-across-three-clients/check-a-source-draft:
   en: 35b2eae6a107475a
   zh: 56c5bac4c53ea032
@@ -47,8 +47,8 @@
   en: d65a5b89248610aa
   zh: 8c29a41b82603441
 /velto/one-operation-across-three-clients/piano-key-maps:
-  en: fa8f99d1c1956cd4
-  zh: b90e71c9a986c678
+  en: 7fd272aaddc67e5a
+  zh: 8ec799f62bb02b0a
 /velto/one-operation-across-three-clients/track-parameters-and-automation:
   en: 1271e412c2e79506
   zh: e09d6c3ff6c1325b
@@ -77,8 +77,8 @@
   en: 909f746b3564a494
   zh: cb512e97340d4486
 /velto/one-operation-across-three-clients/preparing-media-for-playback-and-export:
-  en: 771b667355b8d7c6
-  zh: 7c3c4440e1fd0cdc
+  en: 7b6ec57624cede2f
+  zh: 76655c21e7440b24
 /velto/one-operation-across-three-clients/reading-a-waveform:
   en: cfbbe14bb608cc2e
   zh: 48409c5775ac5caa
@@ -86,8 +86,8 @@
   en: 8f75037c9413e889
   zh: 47351d2f1aa24104
 /velto/one-operation-across-three-clients/pitch-stretch-and-warp:
-  en: 35adff114eba9e5b
-  zh: 663bd6adbda8ecf6
+  en: 5a3840c8ff8a537a
+  zh: 23a13c8faf0b6014
 /velto/one-operation-across-three-clients/previewing-and-committing-a-batch:
   en: 30e01b86ef09d5b6
   zh: 020c9cc29e10bcca
@@ -112,9 +112,9 @@
 /velto/one-operation-across-three-clients/consolidate-media-clips:
   en: 184262b4cbf05cf5
   zh: 587f2da94568fc23
-/velto/one-operation-across-three-clients/freeze-and-thaw-an-instrument-track:
-  en: 554674b568358b0e
-  zh: 429d7d926bab43db
+/velto/one-operation-across-three-clients/freeze-and-thaw-a-track:
+  en: 6b72ba4e0a7358df
+  zh: 010d601be111a886
 /velto/one-operation-across-three-clients/export-aligned-stems-and-manage-the-queue:
   en: 6fafb9572668a52a
   zh: 26711daf9e7a6c11
@@ -131,8 +131,8 @@
   en: 7438bb952d1bad64
   zh: ff7a08dfa17aefa5
 /velto/current-limits:
-  en: fa8860a799190e94
-  zh: ec13c010dfcda4ce
+  en: bec694a0e3199a66
+  zh: fed995649aebaf64
 /velto/tests:
   en: 28f18980ec99b825
   zh: 0b2922a8d9a53d7e

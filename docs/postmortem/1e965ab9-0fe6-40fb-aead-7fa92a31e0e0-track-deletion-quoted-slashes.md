@@ -12,4 +12,4 @@ Use the existing `code` scanner on every row in the deleted block. It skips esca
 
 ## Verification and limits
 
-Static review confirmed that both quoted fields can contain slashes. The [text regression](../../engine/src/edit.rs) `deleting_track_retains_only_unquoted_comments` compares the complete CRLF document after deletion and parses the result. It covers escaped quotes, adjacent and standalone comments, and an untouched second track. The regression and a full session undo remain unverified.
+Static review confirmed that both quoted fields can contain slashes. The [text regression](../../engine/src/edit.rs) `deleting_track_retains_only_unquoted_comments` compares the complete CRLF document after deletion and parses the result. It covers escaped quotes, adjacent and standalone comments, and an untouched second track. This regression passed on Apple silicon at `c00a5762`. Full session undo remains unverified.

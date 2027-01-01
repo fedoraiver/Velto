@@ -13,3 +13,9 @@ Set `version_focus` to `None` when recording a repair. Undo and redo transfer th
 ## Verification
 
 The isolated macOS [relink tests](../../engine/src/session/media/relink/tests.rs) passed after recompilation. `batch_relink_shared_link_conflicts_and_unrelated_same_source_history_are_safe` checked the empty focus field after repair, undo and redo. `batch_relink_protects_inactive_ara_aliases_and_expires_on_version_switch` checked that an inactive version’s ARA binding protects both aliases of a missing link and that a version switch invalidates the old preview. The tests used a temporary directory and inert markers. Windows, live clients and plug-ins remain unverified.
+
+## MusicXML history preflight
+
+The [MusicXML importer](../../engine/src/score.rs) also constructs a private history step to check the serialized undo budget before replacing the arrangement. The two branches merged without a text conflict, leaving this constructor without `version_focus`. Set it to `None` to match a normal import. The focus is transient and excluded from serialization.
+
+At `153e23fa` the Apple silicon build compiled both [import assertions](../../engine/src/score/tests.rs). They check that committed imports have no version focus. The isolated macOS run excluded these session-opening tests. It did not exercise actual file replacement.

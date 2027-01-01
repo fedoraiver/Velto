@@ -12,4 +12,4 @@ Compare the optional channel when detecting track changes. Include `midi_channel
 
 ## Verification and limits
 
-Static review traced the independent field from the [parser](../../engine/src/format.rs) through both projections. The [metadata regression](../../engine/src/automation/context.rs) `track_queries_and_events_follow_midi_channel_only_edits` checks setting, changing and clearing the channel. Each edit should select the expected field and report only the affected track. The regression, live subscriptions and MIDI file export remain unverified.
+Static review traced the independent field from the [parser](../../engine/src/format.rs) through both projections. The [metadata regression](../../engine/src/automation/context.rs) `track_queries_and_events_follow_midi_channel_only_edits` checks setting, changing and clearing the channel. Each edit should select the expected field and report only the affected track. This regression passed on Apple silicon at `c00a5762`. Live subscriptions and MIDI file export remain unverified.

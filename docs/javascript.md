@@ -312,7 +312,9 @@ The reply includes `revision`, `id`, `prepared` and optionally `frames`, `sample
 
 Full `media` rows always include the boolean `prepared`. Full `clips` rows always include `source_frames`, `output_seconds` and `unsupported_processing`. All three are `null` for MIDI. For media, `source_frames` gives the half-open interval `[start, end)` or `null` without declared frame bounds. `output_seconds` gives the duration after stretching. If you use `fields`, request the columns you need.
 
-For media, an empty `unsupported_processing` array means the basic path supports the edit. A list containing `pitch_shift`, `time_stretch` or `warp` identifies missing capabilities. Preview skips the clip and export is blocked. A prepared source or an installed plugin alone cannot establish Warp support.
+Native media supports [independent pitch, time stretch and Warp](media-stretch.md). Valid media rows return `unsupported_processing: []`. Check `prepared` separately. ARA bindings retain their own restrictions even when bypassed.
+
+Read `tracks[].versions` and `midi_channel` to distinguish the active [version](track-versions.md) and track channel. To sample a [note expression curve](note-expression.md), supply its `address`, `beat` and `note_id`. A [macro](parameter-macros.md) at `macro:<id>` takes a base value in `0..1` without `beat` or `record_at`. Keep macro edits in single-operation transactions.
 
 In clip rows `media` and `media_id` are null for MIDI and `pattern` is null for media. In `get()` and preview projects the corresponding fields are omitted. Read `clip.media.source`, `offset_seconds` and `duration_seconds` for the source interval. Pass `track` and `clip: uid` to edit a placement. For example, `slip` takes an absolute source offset and preserves the timeline span. When the source declares frame bounds, you can use `offset_frames` or `duration_frames` in place of the corresponding seconds. Envelope points use clip-local seconds and dB.
 
@@ -378,6 +380,10 @@ Use `client.collectProject` only to export an archive directory. Supply an unuse
 ## Discover actions and follow jobs
 
 `listActions()` returns the local catalog, including actions kept private from MCP. Inspect `error` for manifest failures and `describeAction(id)` for `inputSchema`, `when` and permissions. Built-ins and macros return their result directly. For a script, pass `{ arguments, selection, revision }` as the second argument using the revision from the selection query. The default invocation origin is `node`.
+
+Read `status.levels` by project and track ID. The [meter reset](level-meters.md) action needs `transport.write`. Omit `track` to reset Master. For export, inspect `status.exports[].loudness` and `realtime`. Wait for `completed` before using a file. The active device, the original connection and any requested approvals must remain valid for [realtime export](realtime-export.md).
+
+Check `plugin_trust.supported` before displaying trust information. The verified desktop handles trust and revocation. A script cannot request a native host for [freeze](hosted-freeze.md), configure [separation](separation.md), or retrieve another connection’s [relink preview](batch-relink.md) or private MIDI input.
 
 Use `preview: true` when invoking an edit script to inspect the completed job’s `edits` and `base_revision`. For cross-track selections, supply `tracks`, `clip_uids` and a `range` with `start` and `end` in project beats. To follow the job in [events](events.md), match `change_id`. An Action event uses its ID as `origin` and the client label as `source`.
 

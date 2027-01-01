@@ -22,6 +22,11 @@ Velto 只打开和新建 `.veltopack` 工程。默认由 Manager 为每个工程
 | 在多个参数间复用曲线 | [曲线链接](curve-links.zh.md) · [曲线导入导出](curve-io.zh.md) | 共享曲线源，分别变换各个实例，导入和导出曲线形状。 |
 | 预览曲线点的调整 | [量化](quantize.zh.md) | 使用协议分别吸附时间和数值，查看同拍冲突。 |
 | 迁移或恢复工程 | [存储与恢复](codebase/INTEGRATIONS.zh.md) · [用户手册](guide.zh.md) | 保留资源和媒体原件，制作模板或从备份恢复。 |
+| 在同一轨道试用不同编排 | [轨道版本](track-versions.zh.md) · [片段矩阵与五线谱](studio.zh.md) | 切换当前片段，或在其他视图中查看相同实例。 |
+| 恢复或处理媒体 | [批量重链](batch-relink.zh.md) · [伸缩和 Warp](media-stretch.zh.md) · [分离](separation.zh.md) | 修复失效链接、调整时序或导入选中的分轨。 |
+| 复用插件和控制器设置 | [插件链预设](chain-presets.zh.md) · [参数宏](parameter-macros.zh.md) · [音符表情](note-expression.zh.md) | 复核映射并将控制项绑定到稳定的目标。 |
+| 导出前检查混音 | [物理路由](physical-routing.zh.md) · [电平表](level-meters.zh.md) · [调制和 VCA](modulation-vca.zh.md) | 核对通道分配、峰值保持和控制路径。 |
+| 生成轨道或混音文件 | [冻结](hosted-freeze.zh.md) · [实时导出](realtime-export.zh.md) · [响度](export-loudness.zh.md) | 选择处理方式，在使用文件前确认任务完成。 |
 | 查找已安装的 VST2、VST3 和 CLAP 模块 | [插件发现](plugin-discovery.zh.md) | 区分静态查找元数据和运行插件代码的原生扫描。 |
 | 保留离线插件快照 | [插件历史](plugin-history.zh.md) | 以模拟适配器为例，了解撤销、重做和复制时如何保留不透明状态。 |
 | 编写工程或调用接口 | [用户手册](guide.zh.md) | 查工程语法、工程模板、操作参数和 MCP 配置。 |
