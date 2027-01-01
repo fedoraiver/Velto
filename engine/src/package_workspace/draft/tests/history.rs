@@ -80,11 +80,11 @@ fn standalone_preview_matches_force_save_and_guards_the_prepared_bytes() {
     let original = fs::read(&shared.package).unwrap();
     let before = text(&shared);
     assert_eq!(
-        shared.preview_save().unwrap(),
+        shared.preview_save(&before).unwrap(),
         (original.clone(), original.clone())
     );
     let draft = shared.fork_draft(false).unwrap();
-    assert!(draft.preview_save().is_err());
+    assert!(draft.preview_save(&before).is_err());
     assert!(
         draft
             .preview_publication(&before, &before, &Entries::new(), None)
@@ -93,7 +93,7 @@ fn standalone_preview_matches_force_save_and_guards_the_prepared_bytes() {
     assert!(draft.snapshot_delta(&original).is_err());
     let after = before.replace("Test", "Changed");
     fs::write(shared.project(), &after).unwrap();
-    let (old, new) = shared.preview_save().unwrap();
+    let (old, new) = shared.preview_save(&after).unwrap();
     assert_eq!(old, original);
     assert_eq!(fs::read(&shared.package).unwrap(), original);
     assert!(shared.dirty());
@@ -104,12 +104,35 @@ fn standalone_preview_matches_force_save_and_guards_the_prepared_bytes() {
     shared.save_previewed(&new).unwrap();
     assert_eq!(fs::read(&shared.package).unwrap(), new);
     fs::write(shared.project(), &before).unwrap();
-    assert_eq!(shared.preview_save().unwrap(), (new, original.clone()));
+    assert_eq!(
+        shared.preview_save(&before).unwrap(),
+        (new, original.clone())
+    );
     shared.save_force().unwrap();
     assert_eq!(fs::read(&shared.package).unwrap(), original);
     fs::write(shared.root.join(FREEZE), b"tampered").unwrap();
-    assert!(shared.preview_save().is_err());
+    assert!(shared.preview_save(&before).is_err());
     assert!(shared.snapshot_delta(&original).is_err());
+}
+
+#[test]
+fn direct_preview_accepts_one_bom_but_binds_the_exact_packaged_bytes() {
+    let (_dir, mut shared) = fixture("copy", false);
+    let source = SOURCE.replace("Test", "Changed").replace('\n', "\r\n");
+    let raw = format!("\u{feff}{source}");
+    fs::write(shared.project(), &raw).unwrap();
+    assert!(shared.preview_save(SOURCE).is_err());
+    assert!(shared.preview_save(&raw).is_err());
+    assert!(shared.preview_save(&source.replace("\r\n", "\n")).is_err());
+    let (original, preview) = shared.preview_save(&source).unwrap();
+    fs::write(shared.project(), &source).unwrap();
+    assert!(shared.save_previewed(&preview).is_err());
+    assert_eq!(fs::read(&shared.package).unwrap(), original);
+    fs::write(shared.project(), &raw).unwrap();
+    shared.save_previewed(&preview).unwrap();
+    let path = shared.package.clone();
+    drop(shared);
+    assert_eq!(text(&Workspace::open(&path).unwrap()), raw);
 }
 
 #[test]
@@ -145,7 +168,7 @@ fn previews_reject_stale_heads_and_invalid_overlays_without_writing() {
             .preview_publication(SOURCE, SOURCE, &empty, None)
             .is_err()
     );
-    assert!(shared.preview_save().is_err());
+    assert!(shared.preview_save(SOURCE).is_err());
     assert!(shared.snapshot_delta(&before).is_err());
 }
 

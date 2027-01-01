@@ -10,6 +10,9 @@ use std::{
 };
 
 #[cfg(test)]
+#[path = "managed/direct_save_tests.rs"]
+mod direct_save_tests;
+#[cfg(test)]
 #[path = "managed/last_client_tests.rs"]
 mod last_client_tests;
 #[cfg(target_os = "macos")]
@@ -244,17 +247,18 @@ impl Session {
     }
 
     fn rollback_freeze_text(&self, proposed: &str, bom: bool) -> Outcome<()> {
-        let mut temp = NamedTempFile::new_in(self.path.parent().unwrap()).map_err(io_error)?;
+        let mut bytes = Vec::new();
         if bom {
-            temp.write_all(b"\xef\xbb\xbf").map_err(io_error)?;
+            bytes.extend_from_slice(b"\xef\xbb\xbf");
         }
-        temp.write_all(self.doc.source.as_bytes())
-            .map_err(io_error)?;
-        temp.as_file().sync_all().map_err(io_error)?;
+        bytes.extend_from_slice(self.doc.source.as_bytes());
+        let (temp, staged) =
+            crate::package_workspace::Staging::prepare(&self.path, &bytes).map_err(io_error)?;
         reload::replace(
             temp,
             &self.path,
             || {
+                staged.verify(&self.path).map_err(io_error)?;
                 let meta = self.path.symlink_metadata().map_err(io_error)?;
                 if !meta.is_file()
                     || crate::plugin_state::resources::linked(&meta)
@@ -299,15 +303,20 @@ impl Session {
             .workspace
             .as_ref()
             .ok_or_else(|| invalid("Open a package first."))?;
+        #[cfg(test)]
+        direct_save_tests::after_source_check(&self.path);
         // Re-encoding a clean standalone project would strip an optional
         // protected history member and manufacture a content-free commit.
         let commit = if !self.project_id_persisted() {
             self.save_first_identity(message)?
         } else if !workspace.dirty() {
             workspace.verify_original().map_err(|e| ("conflict", e))?;
+            self.verify_source()?;
             Value::Null
         } else {
-            let (before, after) = workspace.preview_save().map_err(|e| ("conflict", e))?;
+            let (before, after) = workspace
+                .preview_save(&self.doc.source)
+                .map_err(|e| ("conflict", e))?;
             let pending = self.prepare_version(&before, &after, None, message)?;
             self.workspace
                 .as_mut()

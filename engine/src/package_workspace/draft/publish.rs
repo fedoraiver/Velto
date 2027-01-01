@@ -5,7 +5,7 @@ mod staging;
 mod tests;
 
 use super::*;
-use staging::{Preimage, Staging};
+use staging::Preimage;
 
 fn digest(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
@@ -37,6 +37,12 @@ impl Change {
             stage.verify()?;
             receipt.verify(&name)
         };
+        if workspace.draft.is_none()
+            && (key.starts_with("Media") || key.starts_with(".velto-resources"))
+        {
+            verify()?;
+            install::record(&workspace.root, &path, &temp, &hash).map_err(error)?;
+        }
         let (previous, published) = if let Some(hash) = base.get(key) {
             if key != Path::new(PROJECT) && key != Path::new(package::LINKS) && !manifest(key) {
                 return Err("An immutable package member cannot be replaced.".into());

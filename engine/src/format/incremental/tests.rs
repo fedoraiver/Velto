@@ -156,3 +156,100 @@ fn incremental_patterns_edit_a_repeated_chord_and_preserve_unrelated_text() {
     assert!(Arc::ptr_eq(&pulse, &block(&cache, "pulse")));
     compare(&mut cache, &source, "draft").unwrap();
 }
+
+#[test]
+fn same_revision_drafts_keep_their_own_patterns_state_and_late_meter_map() {
+    use crate::{model::Document, plugin_state::resources::Resource};
+    let draft = |name: &str, pitch: &str, meter: &str| {
+        let resource = Resource::of(name.as_bytes()).unwrap();
+        Document {
+            revision: 7,
+            file: name.into(),
+            source: SOURCE
+                .replace("velto 1", "velto 1 id shared")
+                .replace("C4+E4", pitch)
+                .replace(
+                    "finish",
+                    &format!(
+                        "plugin_state fx missing 1 {resource}\nmeter_point change 3 {meter}\nfinish"
+                    ),
+                ),
+            project: None,
+            error: None,
+        }
+    };
+    let first = draft("First", "C4+E4", "3/4");
+    let second = draft("Second", "D4+F4", "5/4");
+    assert_eq!(first.revision, second.revision);
+    let mut cache = ParseCache::default();
+    for (doc, midi, start) in [(&first, 72, 11.), (&second, 74, 13.), (&first, 72, 11.)] {
+        let (project, states) = cache.parse_document(&doc.source, "opening").unwrap();
+        let full = parse_document(&doc.source, "opening").unwrap();
+        assert_eq!(json!((&project, &states)), json!(full));
+        assert_eq!(project.id, "shared");
+        assert_eq!(project.tracks[0].clips[0].notes[0].midi, midi);
+        assert_eq!(project.tracks[0].clips[1].start, start);
+        assert_eq!(states.len(), 1);
+        assert_eq!(
+            states["fx"].component,
+            Resource::of(doc.file.as_bytes()).unwrap()
+        );
+    }
+}
+
+#[test]
+fn failed_expansion_after_shortening_then_repair_matches_the_full_parser() {
+    let mut cache = ParseCache::default();
+    let initial = SOURCE.replace("id tail", "id harmony_r2");
+    compare(&mut cache, &initial, "draft").unwrap();
+    let short = initial.replace("repeat 2", "repeat 1");
+    assert_eq!(
+        compare(&mut cache, &short, "draft").unwrap().tracks[0].clips[0]
+            .notes
+            .len(),
+        3
+    );
+    let retained = block(&cache, "motif");
+    let bad = short
+        .replace("repeat 1", "repeat 3")
+        .replace("x..x", ".x.x");
+    let error = compare(&mut cache, &bad, "draft").unwrap_err();
+    assert_eq!(
+        error,
+        "Line 7: Expanded note IDs must be unique and at most 128 bytes."
+    );
+    let diagnostic = crate::format::diagnostic(&bad).unwrap();
+    assert_eq!(diagnostic.line, 7);
+    assert_eq!(format!("Line 7: {}", diagnostic.message), error);
+    assert!(Arc::ptr_eq(&retained, &block(&cache, "motif")));
+    let repaired = bad.replace("id harmony_r2", "id tail");
+    let project = compare(&mut cache, &repaired, "draft").unwrap();
+    let notes = &project.tracks[0].clips[0].notes;
+    assert_eq!(notes.len(), 9);
+    assert_eq!(notes[8].id, "keys:a:tail_r2");
+    assert_eq!(project.tracks[0].clips[1].notes[0].start, 1.);
+    compare(&mut cache, &initial, "draft").unwrap();
+}
+
+#[test]
+fn actual_pattern_budget_reports_the_first_overflow_then_accepts_a_repair() {
+    let rows = format!("step C4 \"{}\"\n", "x".repeat(10_000)).repeat(9);
+    let boundary = format!(
+        "velto 1\ntitle \"Budget\"\ntempo 120\nmeter 4/4\nbars 4\ntrack t \"T\"\nend\npattern prefix 1\n{rows}step C4 \"{}\"\nend\npattern tail 1\nnote 1:1 C4 1\nnote 1:2 E4 1\nend\nfinish",
+        "x".repeat(9_998)
+    );
+    let mut cache = ParseCache::default();
+    compare(&mut cache, &boundary, "draft").unwrap();
+    assert_eq!(block(&cache, "prefix").pattern.notes.len(), 99_998);
+    assert_eq!(block(&cache, "tail").pattern.notes.len(), 2);
+    let extra = boundary.replacen("step C4 \"", "step C4 \"x", 1);
+    let error = compare(&mut cache, &extra, "draft").unwrap_err();
+    assert_eq!(
+        error,
+        "Line 22: Patterns contain more than 100,000 notes in total."
+    );
+    let repaired = extra.replace("note 1:2 E4 1\n", "");
+    compare(&mut cache, &repaired, "draft").unwrap();
+    assert_eq!(block(&cache, "prefix").pattern.notes.len(), 99_999);
+    assert_eq!(block(&cache, "tail").pattern.notes.len(), 1);
+}

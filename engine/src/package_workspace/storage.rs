@@ -11,7 +11,7 @@ use std::{
 
 // Above the combined package limits, including its header and indexes.
 const MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-type Id = (u64, u64);
+pub(super) type Id = (u64, u64);
 
 fn unsafe_path() -> io::Error {
     io::Error::other(
@@ -38,7 +38,7 @@ pub(super) fn identity(file: &File) -> io::Result<Id> {
 }
 
 #[cfg(unix)]
-fn identity(file: &File) -> io::Result<Id> {
+pub(super) fn identity(file: &File) -> io::Result<Id> {
     use std::os::unix::fs::MetadataExt;
     let meta = file.metadata()?;
     if meta.is_file() && meta.nlink() != 1 {
@@ -48,7 +48,7 @@ fn identity(file: &File) -> io::Result<Id> {
 }
 
 #[cfg(not(any(unix, all(windows, target_arch = "x86_64"))))]
-fn identity(_: &File) -> io::Result<Id> {
+pub(super) fn identity(_: &File) -> io::Result<Id> {
     Err(unsafe_path())
 }
 
@@ -173,7 +173,7 @@ pub(super) fn verify_member(root: &Path, key: &Path, hash: &[u8; 32]) -> io::Res
 pub(crate) struct Version {
     // Windows cannot replace an open destination with MoveFileEx. Keep
     // its volume/file ID and creation stamp, and reopen only for verification.
-    id: Id,
+    pub(super) id: Id,
     #[cfg(windows)]
     created: std::time::SystemTime,
     #[cfg(not(windows))]
