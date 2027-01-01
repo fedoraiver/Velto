@@ -27,3 +27,9 @@ ARA 集成再次遇到模块层级差异。基准示例把引擎放在 `engine` 
 ## 示例中的 Apple 芯片平台模块
 
 Apple 芯片平台的程序可以构建，但编译示例时出现 20 个 E0433 错误。麦克风、Core Audio、原生 Rust 快照和插件模块的可见范围使用了绝对路径。改用相对于外层模块的路径后，两种根模块下的可见边界一致。参见 [Core Audio](../../engine/src/audio/devices/coreaudio.rs) 和[私有快照](../../engine/src/scripts/rust/native/macos/snapshot.rs)。arm64 上离线锁定构建和 `cargo test --workspace --locked --offline --no-run` 均通过。未执行基准测试。
+
+## 跨模块的导出参数校验
+
+在 Apple 芯片平台上，提交 `d843888c` 接入导出编码器后，编译[基准示例](../../engine/examples/benchmark.rs)时报 E0603。示例将 `audio` 放在 `crate::engine` 下，却将 `session` 保留在 crate 根。在这种布局中，[校验函数](../../engine/src/audio/codecs.rs)上的 `pub(in super::super)` 只允许 `engine` 内部访问，`session` 中的[导出队列](../../engine/src/exports.rs)无法调用它。
+
+应逐个编译目标核对定义和调用方的位置。提交 `8a801398` 只将 `validate` 的可见范围扩大到当前 crate，编码器和输出特征维持原范围。Windows x64 和 macOS arm64 使用同一份锁文件，两端均以 `--offline --locked` 通过含示例的测试编译以及引擎、协议和界面的普通构建。两端各通过 9 项引擎检查和 4 项无窗界面检查，覆盖命令目录和格式约束、帧数、进度及队列元数据。未运行基准示例或音频编解码器。编码成品、实际写出时的取消行为和第三方解码兼容性仍待验证。

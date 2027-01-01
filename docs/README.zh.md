@@ -18,7 +18,7 @@ Velto 只打开和新建 `.veltopack` 工程。默认由 Manager 为每个工程
 | 监听或录制输入 | [音频设备](devices.zh.md) | 选择通道，为音轨准备输入，把录音保存为 WAV。 |
 | 连接控制器 | [MIDI 端口](midi-ports.zh.md) | 查找并连接端口，选择路由，使用 MIDI 学习功能。 |
 | 录制音符和控制消息 | [MIDI 录制](midi-recording.zh.md) | 选定要录入的片段，保存来自键盘或已连接输入端口的一次录制。 |
-| 导出混音或分轨 | [导出格式](export-formats.zh.md) | 选择 WAV 或 AIFF，确认各输出的位深与对齐方式。 |
+| 导出混音或分轨 | [导出格式](export-formats.zh.md) | 为整批文件选择立体声格式、采样率和扩展名。 |
 | 在多个参数间复用曲线 | [曲线链接](curve-links.zh.md) · [曲线导入导出](curve-io.zh.md) | 共享曲线源，分别变换各个实例，导入和导出曲线形状。 |
 | 预览曲线点的调整 | [量化](quantize.zh.md) | 使用协议分别吸附时间和数值，查看同拍冲突。 |
 | 迁移或恢复工程 | [存储与恢复](codebase/INTEGRATIONS.zh.md) · [用户手册](guide.zh.md) | 保留资源和媒体原件，制作模板或从备份恢复。 |

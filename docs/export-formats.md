@@ -2,18 +2,24 @@
 
 English | [中文](export-formats.zh.md)
 
-Open **File → Export audio** and choose **Full mix** or **Tracks and buses**. Set the format and bit depth once for the whole batch. Choose a sample rate, a beat range and unused file names, then click **Add to queue**. The [export queue](guide.md) keeps the same timing and signal path for every format.
+Open **File → Export audio** and choose **Full mix** or **Tracks and buses**. Pick one format for the batch, a sample rate, a beat range and unused file names. For WAV, AIFF or FLAC, choose a bit depth. Click **Add to queue** and follow the [export queue](guide.md).
 
 ## Choose a format
 
-| Format | `format` | `bit_depth` | File extension | Chunk limit |
+| Format | `format` | `bit_depth` | File extension | Limit or encoding setting |
 | --- | --- | --- | --- | --- |
 | [WAV](https://www.mmsp.ece.mcgill.ca/Documents/AudioFormats/WAVE/WAVE.html) | `wav` | `16` or `24` for signed PCM, `32` for IEEE float | `.wav` | 4 GiB |
 | [AIFF](https://www.mmsp.ece.mcgill.ca/Documents/AudioFormats/AIFF/Docs/AIFF-1.3.pdf) | `aiff` | `16` or `24` for signed PCM | `.aiff` or `.aif` | 2 GiB |
+| FLAC | `flac` | `16` or `24` for signed PCM | `.flac` | Fewer than 2³⁶ stereo frames |
+| MP3 | `mp3` | Omit or use `16` | `.mp3` | 192 kb/s, under 4 GiB including the Info tag |
+| Ogg Vorbis | `ogg_vorbis` | Omit or use `16` | `.ogg` | Variable bitrate, quality 0.6 |
+| AAC-LC in ADTS | `aac` | Omit or use `16` | `.aac` | Target 192 kb/s |
 
-All outputs are uncompressed stereo at 44100, 48000 or 96000 Hz. The default is 48000 Hz, 16-bit WAV. Choose 24-bit PCM for higher precision or 32-bit float WAV to keep the mixer's floating-point samples. The same master output limits apply at every bit depth. Higher bit depths and sample rates reduce the duration that fits in one file.
+All outputs are stereo. The offline default is 48000 Hz, 16-bit WAV. Choose 44100 or 48000 Hz for MP3. The other formats also support 96000 Hz. Switching from 96000 Hz to MP3 selects 48000 Hz and limits the tail to 30 seconds at that rate. [Realtime export](realtime-export.md) must match the active output rate.
 
-The dialog adds the extension if you omit it. Switching formats updates matching extensions and preserves the base names. Switching from 32-bit WAV to AIFF selects 24-bit PCM. A conflicting extension blocks submission.
+Choose FLAC for lossless compression of integer PCM or 32-bit float WAV to keep floating-point samples. For MP3, Ogg Vorbis and AAC the dialog hides bit depth. The API value `16` is a placeholder. The encoder receives floating-point samples after any [loudness adjustment](export-loudness.md). Decoded peaks can change. For sample-aligned stems prefer WAV, AIFF or FLAC. A player may keep the priming or padding frames of a lossy file.
+
+The dialog adds a missing extension and updates matching extensions without changing base names. Switching from 32-bit WAV to AIFF or FLAC selects 24-bit PCM. A conflicting extension blocks submission. AAC files use ADTS and require `.aac`. The queue rejects `.m4a`.
 
 ## Queue a batch from a client
 

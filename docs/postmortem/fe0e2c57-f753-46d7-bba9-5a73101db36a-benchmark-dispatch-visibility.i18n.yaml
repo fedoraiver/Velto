@@ -16,3 +16,6 @@
 /tests-compile-but-the-benchmark-example-cannot-dispatch/apple-silicon-modules-in-the-example:
   en: d647c9fa13c011ac
   zh: 679af48391fa12b6
+/tests-compile-but-the-benchmark-example-cannot-dispatch/export-validation-across-module-boundaries:
+  en: 1e31971f067dc719
+  zh: fe3f73b75eb11fb0

@@ -20,7 +20,7 @@
 
 ## 音频、MIDI 与文件格式
 
-- [音频图](ARCHITECTURE.zh.md)与[设备模块](../devices.zh.md)用 `cpal` 0.18.2 处理输入输出，用 `ringbuf` 构建有界队列，用 `triple_buffer` 交换播放计划和报告。引擎自带 [WAV 和 AIFF 写入器](../../engine/src/audio/export_format.rs)。
+- [音频图](ARCHITECTURE.zh.md)与[设备模块](../devices.zh.md)用 `cpal` 0.18.2 处理输入输出，用 `ringbuf` 构建有界队列，用 `triple_buffer` 交换播放计划和报告。引擎自带 [WAV 和 AIFF 写入器](../../engine/src/audio/export_format.rs)。[压缩导出编码器](../../engine/src/audio/codecs.rs)使用 `rusty_mp3`、`flacenc`、`vorbis_rs` 和 `veloce-aac`。
 - `midly` 处理 [MIDI 文件](../../engine/src/midi.rs)。`midir` 连接[已批准的端口](../midi-ports.zh.md)，在 Windows 上使用 WinRT 后端。[SVG 曲线导入](../../engine/src/session/curve_io/svg.rs)使用 `roxmltree` 和 `svgtypes`。
 - 在 Windows x64 上，引擎通过 `windows-sys` [查找 VST2、VST3 和 CLAP 模块](../plugin-discovery.zh.md)。隔离的[宿主工作进程](../plugin-host.zh.md)用 Rust 直接处理 VST2 和 CLAP。VST3 需要 C++ SDK 桥接库。
 

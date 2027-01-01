@@ -20,7 +20,7 @@ The [UI build script](../../ui/build.rs) uses `image` to resize icons and `winre
 
 ## Audio, MIDI and file formats
 
-- [Audio graph](ARCHITECTURE.md) and [devices](../devices.md) use `cpal` 0.18.2 for input and output, `ringbuf` for bounded queues and `triple_buffer` for playback plans and reports. The engine has its own [WAV and AIFF writer](../../engine/src/audio/export_format.rs).
+- [Audio graph](ARCHITECTURE.md) and [devices](../devices.md) use `cpal` 0.18.2 for input and output, `ringbuf` for bounded queues and `triple_buffer` for playback plans and reports. The engine has its own [WAV and AIFF writer](../../engine/src/audio/export_format.rs). The [compressed export encoders](../../engine/src/audio/codecs.rs) use `rusty_mp3`, `flacenc`, `vorbis_rs` and `veloce-aac`.
 - `midly` handles [MIDI files](../../engine/src/midi.rs). `midir` connects [approved ports](../midi-ports.md) with the WinRT backend on Windows. [SVG curve import](../../engine/src/session/curve_io/svg.rs) uses `roxmltree` and `svgtypes`.
 - On Windows x64 the engine uses `windows-sys` for [VST2, VST3 and CLAP discovery](../plugin-discovery.md). The isolated [worker](../plugin-host.md) handles VST2 and CLAP in Rust. VST3 requires a C++ SDK bridge.
 

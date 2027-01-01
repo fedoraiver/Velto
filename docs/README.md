@@ -18,7 +18,7 @@ Velto opens and creates only `.veltopack` projects. By default the Manager start
 | Monitor or record an input | [Audio devices](devices.md) | Select channels, arm input on a track and save a WAV take. |
 | Connect a controller | [MIDI ports](midi-ports.md) | Find and connect ports, choose routes and use MIDI Learn. |
 | Record notes and controls | [MIDI recording](midi-recording.md) | Arm placements and save a take from the keyboard or a connected input. |
-| Export a mix or stems | [Export formats](export-formats.md) | Choose WAV or AIFF and review the bit depth and alignment of each output. |
+| Export a mix or stems | [Export formats](export-formats.md) | Choose a stereo format, sample rate and file extension for the batch. |
 | Reuse a curve across parameters | [Curve links](curve-links.md) · [Curve import and export](curve-io.md) | Share a source, transform individual instances and exchange shapes. |
 | Preview changes to curve points | [Quantization](quantize.md) | Use the protocol to snap time and values independently and inspect collisions. |
 | Move or recover a project | [Storage and recovery](codebase/INTEGRATIONS.md) · [User guide](guide.md) | Keep resources and media originals, create a template or recover a backup. |

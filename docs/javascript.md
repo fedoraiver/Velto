@@ -163,7 +163,7 @@ try {
 }
 ```
 
-On an ordinary connection, `get()` always includes `build` and `midi_ports`. The latter lists locally approved ports and their connections and includes `desktop`, `auto_connect` and `remembered`. Every job in `status.exports` includes `tail_frames`. For a managed participant, `get()` includes `build`, `session_id`, `revision`, `document`, `status`, `cursor`, `draft` and `package.dirty`. Both `package.dirty` and `draft.dirty` indicate whether the workspace has unpublished changes.
+On an ordinary connection, `get()` always includes `build` and `midi_ports`. The latter lists locally approved ports and their connections and includes `desktop`, `auto_connect` and `remembered`. Every job in `status.exports` includes `tail_frames`, `format` and `bit_depth`. See [export formats](export-formats.md) for wire values and sample rates. Lossy formats report `16` regardless of bitrate. Wait for `completed` to confirm publication. For a managed participant, `get()` includes `build`, `session_id`, `revision`, `document`, `status`, `cursor`, `draft` and `package.dirty`. Both `package.dirty` and `draft.dirty` indicate whether the workspace has unpublished changes.
 
 Calls return the engine's `result`. A rejected operation throws `VeltoError` with `code`, `message` and, when supplied, `revision`. Concurrent calls run in order on one socket. The default eight-second timeout covers opening and each in-flight request separately. Only ordinary connections retain the 30-second idle read timeout after setup. A timeout, disconnect or malformed reply stops the queue. Reconnect and read the state before repeating a write whose outcome is unknown. The client never retries it automatically.
 

@@ -163,7 +163,7 @@ try {
 }
 ```
 
-普通连接的 `get()` 快照必含 `build` 和 `midi_ports`。后者列出本机已批准的端口和连接状态，并始终提供 `desktop`、`auto_connect` 和 `remembered`。`status.exports` 中的每个导出任务都包含 `tail_frames`。受管参与者的 `get()` 包含 `build`、`session_id`、`revision`、`document`、`status`、`cursor`、`draft` 和 `package.dirty`。`package.dirty` 和 `draft.dirty` 都表示工作区是否有尚未发布的修改。
+普通连接的 `get()` 快照必含 `build` 和 `midi_ports`。后者列出本机已批准的端口和连接状态，并始终提供 `desktop`、`auto_connect` 和 `remembered`。`status.exports` 中的每个导出任务都包含 `tail_frames`、`format` 和 `bit_depth`。字段取值和采样率见[导出格式](export-formats.zh.md)。有损格式无论码率如何都报告 `16`。请等到状态为 `completed` 再确认文件已发布。受管参与者的 `get()` 包含 `build`、`session_id`、`revision`、`document`、`status`、`cursor`、`draft` 和 `package.dirty`。`package.dirty` 和 `draft.dirty` 都表示工作区是否有尚未发布的修改。
 
 调用返回引擎的 `result`。操作被拒绝时会抛出 `VeltoError`，其中包含 `code`、`message`，以及引擎提供的 `revision`（如有）。并发调用在同一条连接上依次执行。建立连接和每个已发送的请求分别计时，默认超时时间均为 8 秒。建立连接后，仅普通连接保留 30 秒空闲读取超时。超时、断连或回复格式错误会停止队列。若写入结果未知，请重新连接并读取当前状态，再决定是否重试。客户端不会自动重试。
 
