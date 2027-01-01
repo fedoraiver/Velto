@@ -1,8 +1,10 @@
 //! Session-owned native execution grants. Each grant is consumed by exactly
 //! one process launch and is never reconstructed from project identifiers.
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+use super::trust::{self, Purpose};
 use super::{
     Lang, Manager,
-    trust::{self, Identity, Permit, Purpose},
+    trust::{Identity, Permit},
 };
 use crate::{
     model::{
@@ -1183,7 +1185,7 @@ impl Hosts {
             return;
         };
         let start = || -> Result<Group, String> {
-            let validate = || {
+            let validate = || -> Result<(), String> {
                 if !current(a.revision, &a.instance)
                     || p.id != a.project_id
                     || self.requested_chain(

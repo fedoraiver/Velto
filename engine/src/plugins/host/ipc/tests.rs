@@ -826,6 +826,7 @@ mod worker_recovery {
         hosts.approval = Some(Approval {
             generation: 9,
             project_id: project.id.clone(),
+            #[cfg(all(windows, target_arch = "x86_64"))]
             warm: None,
             restart: Some(7),
             revision: 5,
@@ -993,6 +994,7 @@ mod worker_recovery {
         hosts.approval = Some(Approval {
             generation: 9,
             project_id: project.id.clone(),
+            #[cfg(all(windows, target_arch = "x86_64"))]
             warm: None,
             restart: Some(7),
             revision: 5,

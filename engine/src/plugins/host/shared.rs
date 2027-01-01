@@ -15,7 +15,11 @@ use std::{
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod macos;
 pub(crate) mod metering;
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[cfg(any(
+    test,
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 pub(super) mod mpe;
 mod notes;
 pub(crate) use notes::{BATCH_NOTES, NoteDelay, NotePackets};

@@ -2,9 +2,11 @@
 //! An upload is not proof of screen presentation. Even a changed publication
 //! after a queued input could be an unrelated vendor animation.
 use super::Input;
+#[cfg(windows)]
 use crate::wrapper::Wrapper;
 use velto_protocol::editor_timeline::{Span, Stage, Trace};
 
+#[cfg(windows)]
 impl Wrapper {
     pub(crate) fn trace_open(&mut self, id: &str, generation: u64, trace: Trace) {
         if let Some(view) = self.views.get_mut(id)

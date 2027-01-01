@@ -76,6 +76,7 @@ impl Instance {
             return Err("CLAP does not accept controller streams".into());
         }
         // A hidden view may still display the old program after a state load.
+        #[cfg(windows)]
         self.frame.discard_hidden();
         let mut bytes = snapshot.component.as_slice();
         let stream = Reader {
