@@ -334,7 +334,7 @@ CLI 语法为 `velto-cli [--port N] <操作名> [JSON对象或-]`。无参数时
 | `edit_vca` | `revision, action, id, name?, tracks?, gain_db?, mute?, paused?` | 管理 VCA 组。在 `vca:<id>:gain` 录制增益点。 |
 | `reset_levels` | `project, track?` | 按稳定轨道 ID 重置[保持读数](level-meters.zh.md)，省略 `track` 则重置主输出。在受管会话中需要全局传输权限，不计入撤销历史。 |
 | `set_midi_chain` | `revision, track, processors` | 替换最多 16 个 MIDI 处理器。空数组清空处理链，保留原音符和录音。 |
-| `retrospective_midi` | `action, project_id?, revision?, track?, clip_uid?` | 仅限直连。`status` 和 `clear` 不带其他字段。`recover` 需要工程 ID、修订号和轨道。`prepend` 还需要同一连接找回的片段 UID。每次编辑可一步撤销。 |
+| `retrospective_midi` | `action, project_id?, revision?, track?, clip_uid?` | [回溯 MIDI](retrospective-midi.zh.md) 仅限直连。`status` 和 `clear` 不带其他字段。`recover` 需要工程 ID、修订号和轨道。`prepend` 还需要同一连接找回的片段 UID。每次编辑可一步撤销。 |
 | `set_retrospective_midi` | `settings` | 仅限经验证的直连桌面。设置 `enabled`、`buffer_minutes` 和 `pause_seconds`。关闭功能会清空私有输入。 |
 | `preview_music_xml` | `revision, path` | 预检不超过 4 MiB 的未压缩 UTF-8 分谱式 MusicXML。四条[乐谱命令](studio.zh.md)的路径均相对于工程目录。 |
 | `import_music_xml` | `revision, path, fingerprint` | 使用预检指纹替换整个编排，一次即可撤销。文件变化或历史容量不足都会阻止替换。 |

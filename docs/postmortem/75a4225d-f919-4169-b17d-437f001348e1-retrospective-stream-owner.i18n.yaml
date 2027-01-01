@@ -1,0 +1,12 @@
+/a-queued-midi-packet-can-outlive-its-original-permission:
+  en: 59127786942877de
+  zh: 1b3601fa8eb94756
+/a-queued-midi-packet-can-outlive-its-original-permission/trigger-and-cause:
+  en: 77db34a11fc271d4
+  zh: f097503a0645341d
+/a-queued-midi-packet-can-outlive-its-original-permission/fix:
+  en: 344955daf96bea72
+  zh: 8b21cdf3cf4db16f
+/a-queued-midi-packet-can-outlive-its-original-permission/checks-and-limits:
+  en: 039854837f799307
+  zh: 36e6011693fe819c
