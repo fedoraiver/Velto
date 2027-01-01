@@ -17,3 +17,11 @@ Static inspection traced the edge selection through `Graph::prepare_freeze`, `Ch
 The routing fixture passed on macOS arm64 using only project metadata. The test did not render a file.
 
 Related case · [An enabled plug-in prevented a freeze from committing](c2e0d433-27bd-4349-a9a8-f6bf9af28c3b-hosted-freeze-bypass.md)
+
+## Limiting after level capture
+
+Static review of `d1f6d29f` found that moving the clamp after [level capture](../../engine/src/audio/graph/levels.rs) had moved it outside the freeze guard in `Master::render`. A frozen sample of 1.25 would reach the float writer as 1.0. Turning down the track on playback could no longer recover the difference.
+
+At `9c81c224`, [`Graph::finish_output`](../../engine/src/audio/graph.rs) captures levels before limiting and skips the clamp for a freeze. Ordinary preview and export still clamp both channels. The bus outputs still read the post-fader buffers before this step.
+
+`hosted_freeze_taps_only_the_isolated_output_before_mix_and_limiting` now checks positive and negative peaks on both paths. [`levels_first_overload_survives_control_and_callback_priming`](../../engine/src/audio/graph/levels/tests.rs) checks that the meter retains 1.25 while the output reaches 1.0. The macOS integration checks cover compilation and test discovery only for these two cases. Signal processing and the contents of a rendered freeze remain unverified.

@@ -33,3 +33,9 @@ Apple 芯片平台的程序可以构建，但编译示例时出现 20 个 E0433 
 在 Apple 芯片平台上，提交 `d843888c` 接入导出编码器后，编译[基准示例](../../engine/examples/benchmark.rs)时报 E0603。示例将 `audio` 放在 `crate::engine` 下，却将 `session` 保留在 crate 根。在这种布局中，[校验函数](../../engine/src/audio/codecs.rs)上的 `pub(in super::super)` 只允许 `engine` 内部访问，`session` 中的[导出队列](../../engine/src/exports.rs)无法调用它。
 
 应逐个编译目标核对定义和调用方的位置。提交 `8a801398` 只将 `validate` 的可见范围扩大到当前 crate，编码器和输出特征维持原范围。Windows x64 和 macOS arm64 使用同一份锁文件，两端均以 `--offline --locked` 通过含示例的测试编译以及引擎、协议和界面的普通构建。两端各通过 9 项引擎检查和 4 项无窗界面检查，覆盖命令目录和格式约束、帧数、进度及队列元数据。未运行基准示例或音频编解码器。编码成品、实际写出时的取消行为和第三方解码兼容性仍待验证。
+
+## 嵌入引擎中的电平表
+
+[基准示例](../../engine/examples/benchmark.rs)将电平表代码放在 `engine::audio` 下。[`LevelMeters` 和六个方法](../../engine/src/audio/graph/levels.rs)的可见性限制 `pub(in crate::audio)` 假定了引擎二进制程序的模块布局。这七处声明均位于 `audio::graph::levels`，调用方也都在 `audio` 内。提交 `e28c2667` 改用 `pub(in super::super)`，在两种布局下都维持了这一边界。
+
+在 macOS arm64 上，提交 `d1f6d29f` 通过 `cargo test --no-run -p velto-engine -p velto-ui -p velto-protocol --offline --locked` 编译了示例。九项电平检查使用合成报告、权限元数据和无窗混音器，均通过。未运行基准示例、音频处理或设备回调。

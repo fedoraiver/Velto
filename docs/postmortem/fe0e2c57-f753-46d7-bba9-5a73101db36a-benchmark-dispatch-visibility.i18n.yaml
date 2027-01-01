@@ -19,3 +19,6 @@
 /tests-compile-but-the-benchmark-example-cannot-dispatch/export-validation-across-module-boundaries:
   en: 1e31971f067dc719
   zh: fe3f73b75eb11fb0
+/tests-compile-but-the-benchmark-example-cannot-dispatch/level-meters-in-the-embedded-engine:
+  en: 6ad19b4ccfdc4025
+  zh: 290e628167c4585e

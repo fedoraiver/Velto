@@ -33,3 +33,9 @@ The Apple silicon binary built, but compiling examples produced 20 E0433 errors.
 Compiling the [benchmark example](../../engine/examples/benchmark.rs) with the export codecs at `d843888c` failed with E0603 on Apple silicon. The example puts `audio` in `crate::engine` but keeps `session` at the crate root. In this layout, `pub(in super::super)` on [the validation function](../../engine/src/audio/codecs.rs) stops at `engine`. The [export queue](../../engine/src/exports.rs) in `session` cannot call it.
 
 Check the location of both the definition and its caller in each target. At `8a801398`, only `validate` gained crate visibility. The encoder and output trait retained their original scope. Windows x64 and macOS arm64 used the same lockfile. Each platform passed test compilation including the example and the ordinary engine, protocol and UI build with `--offline --locked`. Nine engine checks and four headless UI checks passed on each platform. They covered catalog and format constraints, frame counts, progress and queue metadata. Neither the benchmark nor the audio codecs ran. Encoded audio, cancellation during actual writes and third-party decoding remain unverified.
+
+## Level meters in the embedded engine
+
+The [benchmark example](../../engine/examples/benchmark.rs) nests the meter code under `engine::audio`. A visibility restriction of `pub(in crate::audio)` on [`LevelMeters` and six methods](../../engine/src/audio/graph/levels.rs) assumed the binary's module layout. All seven declarations belong to `audio::graph::levels`, and their callers stay within `audio`. At `e28c2667`, `pub(in super::super)` restored that boundary in both layouts.
+
+At `d1f6d29f` on macOS arm64, `cargo test --no-run -p velto-engine -p velto-ui -p velto-protocol --offline --locked` compiled the example. The nine level checks passed using synthetic reports, permission metadata and a headless mixer. The benchmark, audio processing and device callbacks were not run.
