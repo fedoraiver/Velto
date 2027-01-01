@@ -47,6 +47,7 @@ impl<'a> Owners<'a> {
 #[derive(Clone, Copy, PartialEq)]
 enum Block<'a> {
     Project,
+    Vca,
     Track(&'a str),
     Pattern(&'a str),
 }
@@ -86,6 +87,7 @@ impl DeltaScope<'_> {
             let rest = line[kind.len()..].trim_start();
             let id = word(rest);
             match kind {
+                "vca" => block = Block::Vca,
                 "track" => block = Block::Track(id),
                 "pattern" => block = Block::Pattern(id),
                 _ => {}
@@ -108,7 +110,9 @@ impl DeltaScope<'_> {
                         }
                 }
                 Block::Pattern(pattern) => owners.patterns.get(pattern).copied().unwrap_or(global),
+                Block::Vca => global && (matches!(kind, "vca" | "point") || self.structure),
                 Block::Project => match kind {
+                    "modulation" => global,
                     "" | "curve_preset" => global,
                     "media" => self.structure && self.files,
                     "plugin_device" | "instrument_part" => self.structure && self.plugins,

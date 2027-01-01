@@ -49,6 +49,7 @@ struct Motion {
 
 #[derive(Default, Clone)]
 pub(super) struct Canvas {
+    pub modulation: crate::patchbay::modulation::Editor,
     pub camera: Camera,
     pub effect_lists: Vec<Rect>,
     pub pan: bool,
@@ -60,6 +61,7 @@ pub(super) struct Canvas {
 }
 
 pub(super) struct Scene<'a> {
+    pub modulation: bool,
     pub project: &'a Project,
     pub internal: &'a HashSet<String>,
     pub view: Rect,
@@ -70,9 +72,20 @@ pub(super) struct Scene<'a> {
 
 impl Scene<'_> {
     fn rects(&self, board: &Board) -> Rects {
-        ids(self.project)
+        let mut rects: Rects = ids(self.project)
             .map(|id| (id.to_owned(), self.metrics.bounds(board.0[id])))
-            .collect()
+            .collect();
+        if self.modulation {
+            for node in &self.project.modulation.nodes {
+                let key = format!("modulator:{}", node.id);
+                let at = self.metrics.bounds(board.0[&key]).min;
+                rects.insert(
+                    key,
+                    Rect::from_min_size(at, vec2(self.metrics.size.x, 116.)),
+                );
+            }
+        }
+        rects
     }
 
     fn arranged_camera(&self, board: &Board, selected: &HashSet<String>) -> Camera {
@@ -107,7 +120,13 @@ impl Canvas {
             self.track = current.clone();
         }
         let existing = ids(project).collect::<HashSet<_>>();
-        self.selected.retain(|id| existing.contains(id.as_str()));
+        self.selected.retain(|id| {
+            existing.contains(id.as_str())
+                || (self.modulation.open
+                    && id
+                        .strip_prefix("modulator:")
+                        .is_some_and(|key| project.modulation.nodes.iter().any(|n| n.id == key)))
+        });
     }
 
     fn start(&mut self, ui: &Ui, response: &Response, snapshot: Id, gesture: Gesture) {
@@ -226,6 +245,17 @@ impl Canvas {
                 || (self.selected.is_empty() && self.track.as_deref().unwrap_or(MASTER) == key)
             {
                 selected = selected.union(r);
+            }
+        }
+        if scene.modulation {
+            for node in &scene.project.modulation.nodes {
+                let key = format!("modulator:{}", node.id);
+                let at = scene.metrics.bounds(board.0[&key]).min;
+                let r = Rect::from_min_size(at, vec2(scene.metrics.size.x, 116.));
+                all = all.union(r);
+                if self.selected.contains(&key) {
+                    selected = selected.union(r);
+                }
             }
         }
         // The insert list has a native ScrollArea. Its last painted clip

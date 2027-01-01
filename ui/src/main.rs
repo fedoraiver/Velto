@@ -135,6 +135,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/history.zh-CN.json"),
             include_str!("../../assets/locales/mix-snapshots.zh-CN.json"),
             include_str!("../../assets/locales/routing.zh-CN.json"),
+            include_str!("../../assets/locales/vca.zh-CN.json"),
         ])
         .expect("Invalid locale resource")
     });

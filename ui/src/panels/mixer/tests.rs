@@ -516,6 +516,7 @@ fn auto_arrange_keeps_large_boards_readable_until_an_explicit_uniform_fit() {
     canvas.selected.insert("track_127".into());
     let view = Rect::from_min_size(pos2(40., 30.), vec2(940., 530.));
     let scene = Scene {
+        modulation: false,
         project,
         internal: &Default::default(),
         view,

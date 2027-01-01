@@ -1,5 +1,6 @@
 //! Shared track routing. The panels provide geometry, and only finish can
 //! return an edit. Keep the drag tied to the original panel and snapshot.
+pub(crate) mod modulation;
 pub(crate) mod nodes;
 mod paint;
 pub(crate) mod routes;

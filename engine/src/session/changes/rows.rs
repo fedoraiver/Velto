@@ -45,6 +45,7 @@ impl<'a> Rows<'a> {
         let mut event_ids = HashMap::<usize, Vec<String>>::new();
         let mut track = None;
         let mut pattern = None;
+        let mut vca = None;
         let mut trivia = HashMap::<String, usize>::new();
         let mut in_comment = false;
         let mut offset = 0;
@@ -66,6 +67,7 @@ impl<'a> Rows<'a> {
                     }
                     format!("track:{id}:name")
                 }
+                "end" if vca.is_some() => format!("vca:{}:end", vca.take()?),
                 "end" => {
                     let owner = track.take();
                     if !managed {
@@ -86,10 +88,14 @@ impl<'a> Rows<'a> {
                         last.text = &source[last.offset..offset];
                         continue;
                     }
-                    let scope = match (track, pattern) {
-                        (Some(id), _) => format!("track:{id}"),
-                        (_, Some(id)) => format!("pattern:{id}"),
-                        _ => "project".into(),
+                    let scope = if let Some(id) = vca {
+                        format!("vca:{id}")
+                    } else {
+                        match (track, pattern) {
+                            (Some(id), _) => format!("track:{id}"),
+                            (_, Some(id)) => format!("pattern:{id}"),
+                            _ => "project".into(),
+                        }
                     };
                     let n = trivia.entry(scope.clone()).or_default();
                     *n += 1;
@@ -130,6 +136,16 @@ impl<'a> Rows<'a> {
                     format!("track:{}:{kind}", track?)
                 }
                 "send" | "insert" | "key" => format!("track:{}:{kind}:{}", track?, words.next()?),
+                "modulation" => "modulation:patch".into(),
+                "vca" => {
+                    let id = words.next()?;
+                    vca = Some(id);
+                    format!("vca:{id}:header")
+                }
+                "member" => format!("vca:{}:member:{}", vca?, words.next()?),
+                "point" if vca.is_some() => {
+                    format!("vca:{}:point:{}:{}", vca?, words.next()?, words.next()?)
+                }
                 "point" => format!("track:{}:point:{}:{}", track?, words.next()?, words.next()?),
                 "velto" | "title" | "tempo" | "meter" | "bars" | "finish" => {
                     format!("project:{kind}")

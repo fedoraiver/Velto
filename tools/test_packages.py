@@ -184,6 +184,17 @@ class PackageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Invalid macro"):
                 packages.actions(json.dumps({"actions": [invalid]}))
 
+    def test_modulation_and_vca_macros_require_project_write(self):
+        for edit in [{"op": "edit_modulation", "modulation": {"nodes": [], "connections": []}},
+                     {"op": "edit_vca", "action": "create", "id": "g", "name": "Kit"}]:
+            macro = {"id": "user.mixer", "name": "Mixer", "description": "Edit mixer controls",
+                     "permissions": ["project.write"], "edits": [edit]}
+            self.assertEqual(packages.actions(json.dumps({"actions": [macro]})), [macro])
+            for invalid in [dict(macro, permissions=["project.read"]),
+                            dict(macro, edits=[dict(edit, revision=1)])]:
+                with self.assertRaisesRegex(ValueError, "Invalid macro"):
+                    packages.actions(json.dumps({"actions": [invalid]}))
+
     def test_shared_script_and_macro(self):
         self.cli(*self.install, *self.approval())
         self.write(dict(self.example, id="user.other"))

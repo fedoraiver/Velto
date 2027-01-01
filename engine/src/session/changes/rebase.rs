@@ -51,6 +51,7 @@ fn structural(effects: &Effects) -> Option<&str> {
                 _ => None,
             },
             "mix_snapshot" | "mix_track" | "track_group" => Some(key.as_str()),
+            "modulation" | "vca" | "vca_member" => Some(key.as_str()),
             "plugin" | "instrument_part" | "instrument_key" => Some(key.as_str()),
             _ => None,
         }

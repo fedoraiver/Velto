@@ -975,6 +975,11 @@ impl Session {
             }
             EditTrack(e) => self.arrange(e.revision, |p, s| edit::track(p, s, e))?,
             EditMixSnapshot(e) => self.edit_mix_snapshot(e)?,
+            EditModulation {
+                revision,
+                modulation,
+            } => self.arrange(revision, |p, s| edit::modulation::replace(p, s, modulation))?,
+            EditVca(e) => self.arrange(e.revision, |p, s| edit::vca::apply(p, s, e))?,
             EditMedia(e) => self.edit_media_with_import(e)?,
             ReadMediaPeaks(query) => return self.read_media_peaks(query),
             ReadMediaTransients(query) => return self.read_media_transients(query),

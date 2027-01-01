@@ -4,10 +4,12 @@ mod incremental;
 mod key_map;
 mod media;
 mod mix_snapshots;
+mod modulation;
 pub(crate) use incremental::ParseCache;
 pub(crate) use media::MediaBounds;
 mod time_map;
 mod track_groups;
+mod vca;
 use crate::model::media::Region;
 use crate::model::parameters::{Curve, Parameter, Point};
 use crate::model::plugins::{PluginDevice, PluginFormat};
@@ -679,6 +681,8 @@ fn read(
         instrument_parts: Vec::new(),
         mix_snapshots: Vec::new(),
         curves: Default::default(),
+        modulation: Default::default(),
+        vcas: Vec::new(),
         sections: Vec::new(),
         media: Vec::new(),
         tracks: Vec::new(),
@@ -686,6 +690,7 @@ fn read(
     let beats = project.meter.0;
     let mut timing = time_map::Points::default();
     let mut curves = curves::Pending::default();
+    let mut modulation_line = None;
     let mut tracks = Vec::new();
     let mut sources = HashMap::new();
     let mut devices = HashMap::new();
@@ -802,7 +807,14 @@ fn read(
                 project.sections.push((bar, r.text()?));
             }
             Some("pattern") => patterns.read(r, beats, &mut note_count)?,
+            Some("vca") => vca::read(r, &mut project, &mut point_count)?,
             Some("track_group") => track_groups::read(r, &mut project)?,
+            Some("modulation") => {
+                if modulation_line.replace(r.at).is_some() {
+                    return Err("Use only one modulation declaration.".into());
+                }
+                modulation::read_line(r, &mut project)?;
+            }
             Some("track") => {
                 if tracks.len() >= 1024 {
                     return Err("Project exceeds the limit of 1,024 tracks.".into());
@@ -992,8 +1004,15 @@ fn read(
     }
     mix_snapshots::validate(&project)?;
     track_groups::validate(r, &project)?;
+    vca::validate(r, &project)?;
     curves.resolve(r, &mut project)?;
     project.validate_ara_bindings()?;
+    if let Some(line) = modulation_line
+        && let Err(reason) = project.modulation.plan(&project)
+    {
+        r.at = line;
+        return Err(reason);
+    }
     if let Err((line, reason)) = crate::audio::validate_routing(&project) {
         // For a single destination, highlight its line. Otherwise identify the strip.
         r.at = lines

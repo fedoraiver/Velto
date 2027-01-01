@@ -70,6 +70,19 @@ impl DeltaScope<'_> {
                     && before.bars == after.bars
                     && before.sections == after.sections
                     && before.mix_snapshots == after.mix_snapshots
+                    && before.vcas.len() == after.vcas.len()
+                    && before.vcas.iter().zip(&after.vcas).all(|(a, b)| {
+                        a.id == b.id
+                            && a.name == b.name
+                            && a.tracks == b.tracks
+                            && (grant.global()
+                                || a.gain_db == b.gain_db
+                                    && a.mute == b.mute
+                                    && a.paused == b.paused
+                                    && a.automation == b.automation)
+                    })
+                    && (before.modulation == after.modulation
+                        || grant.global() && before.modulation.same_topology(&after.modulation))
                     && before.track_groups.len() == after.track_groups.len()
                     && before
                         .track_groups
