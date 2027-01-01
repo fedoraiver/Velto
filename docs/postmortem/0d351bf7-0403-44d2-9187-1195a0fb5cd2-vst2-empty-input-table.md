@@ -12,6 +12,6 @@ The original fix supplied a stack table even for zero inputs. With variable pin 
 
 ## Regression and limits
 
-The original source and build check ran no processor. Static review of the new call site confirmed that zero inputs follow the same path as other layouts. `vst2_split_pointer_indices_cover_only_declared_planes` checks the address, alignment, table lengths and offsets across spans. `vst2_zero_input_instrument_uses_only_selected_return_slots` covers sparse returns. The Windows build, regression runs and vendor behavior remain unverified for this change.
+The original source and build check ran no processor. Static review of the new call site confirmed that zero inputs follow the same path as other layouts. `vst2_split_pointer_indices_cover_only_declared_planes` checks the address, alignment, table lengths and offsets across spans. `vst2_zero_input_instrument_uses_only_selected_return_slots` covers sparse returns. The Windows x64 build and both tests passed at `b18e3b20`. Neither test called a vendor processor.
 
 See also [VST2 layout declarations and recovery](2efaac68-6c22-4f17-b527-6b6a7f52faff-vst2-layout-identity.md).

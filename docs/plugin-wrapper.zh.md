@@ -101,6 +101,6 @@
 
 - 新开内嵌视图时，已验证的桌面端会发送 `control_plugin_editor`，其中包含 `action: open` 和非零的 `embed_ticket`。这个可选字段仅适用于 `open` 和 `close`。要在首次定位请求被接受前取消开窗，请在同一连接上用相同的实例、代次和票号发送 `close`。票号不授予任何权限。
 - 在 `place_plugin_editor` 中，可见的[显示区域](../protocol/src/editor_surface.rs)须带有与当前编辑器及客户区尺寸匹配的 `surface.stream`。桌面端通过 `surface.occlusions` 排除最多 8 个区域的新指针命中。坐标相对于主窗口客户区原点，以物理像素为单位，包含左边和上边，不含右边和下边。使用 `visible: false` 暂停视图，使用 `surface: null` 切回独立窗口。
-- 引擎和工作进程需使用相互匹配的构建版本，私有 IPC 版本为 19。[VST3 桥接库](plugin-host.zh.md)须提供 ABI 8 和全部四个必需的导出函数，包括 `velto_vst3_editor_window_v2`。
+- 引擎和工作进程需使用相互匹配的构建版本，[私有 IPC 版本](../engine/src/plugins/host/ipc.rs)须一致。[VST3 桥接库](plugin-host.zh.md)须提供 ABI 8 和全部四个必需的导出函数，包括 `velto_vst3_editor_window_v2`。
 
 本指南依据[桌面端实现](../ui/src/wrapper.rs)和[工作进程定位规则](../engine/src/plugins/host/worker/surface.rs)编写。真实插件、显示缩放、焦点行为、音频和 MIDI 仍待验证。

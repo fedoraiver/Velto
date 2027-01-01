@@ -1,15 +1,15 @@
 /hosting-vst2-vst3-and-clap-in-velto:
-  en: c64125a194a9ad78
-  zh: 413aeddd2951b4c2
+  en: 4b02b9a29b8dcfbd
+  zh: 31288915354bea1f
 /hosting-vst2-vst3-and-clap-in-velto/start-and-stop-a-native-chain:
-  en: 8b18c7c4893e14a7
-  zh: 427d29b38e9064ef
+  en: e7a4556200e67a5c
+  zh: 5bf35d5667e348bf
 /hosting-vst2-vst3-and-clap-in-velto/place-an-open-editor-on-the-desktop:
-  en: 6c9fb4f6af5ade2d
-  zh: 7826faae2ff50178
+  en: 2d9ae2c6799ec2fa
+  zh: 6bba3e3e0629e827
 /hosting-vst2-vst3-and-clap-in-velto/check-an-instrument-s-signal:
-  en: d18db71576cc6f12
-  zh: bedf27a765d1041d
+  en: 32ea7690a1ba7f92
+  zh: 72588f09ced4bdc5
 /hosting-vst2-vst3-and-clap-in-velto/use-a-vst2-device:
   en: 72809e47ee1e1441
   zh: 8a1b8293c5c6f148
@@ -17,8 +17,8 @@
   en: 950a2c952d052cc3
   zh: 11adf3229df0bb1d
 /hosting-vst2-vst3-and-clap-in-velto/use-a-vst2-device/check-the-channels-and-role:
-  en: dce9d4af077862aa
-  zh: 68a3ed6937f6e7c8
+  en: 5336832172ac2f9a
+  zh: 95c66b05f5ee19da
 /hosting-vst2-vst3-and-clap-in-velto/use-a-vst2-device/control-the-running-instance:
   en: cde252c8aab30e97
   zh: 3675bb3f30402952
@@ -26,8 +26,8 @@
   en: 0be7c91a41c5964d
   zh: c8f961510e63e764
 /hosting-vst2-vst3-and-clap-in-velto/route-auxiliary-buses-and-recover-a-failed-group:
-  en: 26b020ca775267fe
-  zh: 3bfdcdfbe7a0c54c
+  en: f4f31bfed79b5691
+  zh: 1a59f64b04d6f2fb
 /hosting-vst2-vst3-and-clap-in-velto/route-auxiliary-buses-and-recover-a-failed-group/read-routing-capabilities:
   en: d5f2920903ba306c
   zh: 0cd3927195afc419
@@ -35,14 +35,14 @@
   en: e9722b82a2dbe6bd
   zh: 29d06bf12afee24e
 /hosting-vst2-vst3-and-clap-in-velto/build-the-optional-bridge:
-  en: 0ea96ad6cd83ea55
-  zh: d309d722088bc01d
+  en: dd6d00d2f48e2c1e
+  zh: 19c7f94433e4f487
 /hosting-vst2-vst3-and-clap-in-velto/why-block-boundaries-decide-the-choice:
   en: 1658f920b0ac4b0d
   zh: 07f72e52c480d745
 /hosting-vst2-vst3-and-clap-in-velto/keep-the-native-interface-inside-the-worker:
-  en: 8760420da982f95c
-  zh: 2749026a83ac8fd3
+  en: 4cb61d14ed036937
+  zh: 7508f89d386611d6
 /hosting-vst2-vst3-and-clap-in-velto/separate-control-from-the-realtime-path:
   en: 55f20c0bbfec43a8
   zh: d4730482f9b1e56c
@@ -50,8 +50,8 @@
   en: 025f31183aeee0f4
   zh: e6cd054c53066249
 /hosting-vst2-vst3-and-clap-in-velto/align-time-routing-and-exports:
-  en: 3761d22453e959f1
-  zh: 6e4c00605cf1f29d
+  en: cf417e503a42e179
+  zh: 0f039a9012107a2b
 /hosting-vst2-vst3-and-clap-in-velto/build-and-distribution:
   en: a2dcdd2f58a9a04b
   zh: b29a7d046d0a651e

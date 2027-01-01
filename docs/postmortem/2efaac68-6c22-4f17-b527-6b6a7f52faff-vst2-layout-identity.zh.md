@@ -50,6 +50,6 @@
 
 声明可超过此前的输入和输出上限。[声道校验](../../protocol/src/plugins.rs)拒绝负数和零输出。[启动时](../../engine/src/plugins/host/vst2/mod.rs)核对请求的总线，并为全部声明的引脚缓冲区和两张指针表单独核算 64 MiB 预算。未接线的引脚也需要独立空间。[缓存中的拒绝记录](../../engine/src/plugins/diagnostics.rs)在用户显式[重新验证](../../ui/src/plugins/scan.rs)成功前仍阻止使用。不能凭新的声道数规则推定扫描成功。
 
-已静态核对原始声道数经 IPC 19 传递并参与重启检查的路径。[扫描回归](../../engine/src/plugins/tests/scan_reports.rs) `obsolete_vst2_failures_remain_failures_until_fresh_evidence` 覆盖旧的拒绝记录。[引脚测试](../../engine/src/plugins/host/vst2/pins.rs)覆盖预算边界、奇数末路和未接线缓冲区。本轮未运行这些回归，也未验证原生兼容性。
+已静态核对原始声道数经 IPC 19 传递并参与重启检查的路径。[扫描回归](../../engine/src/plugins/tests/scan_reports.rs) `obsolete_vst2_failures_remain_failures_until_fresh_evidence` 覆盖旧的拒绝记录。[引脚测试](../../engine/src/plugins/host/vst2/pins.rs)覆盖预算边界、奇数末路和未接线缓冲区。这两组回归在 Windows x64 的 `b18e3b20`（IPC 21）上通过。[回调测试](../../engine/src/plugins/host/vst2/callback.rs)还验证了从 127 路输出改为 128 路时，即使两种声明都对应 64 条总线，原先批准的配置也会失效。测试使用模拟元数据，尚未验证已安装插件的兼容性。
 
 另见[固定总线映射导致插件无法按需接出高编号端口](9cdf14b5-c071-4bf4-9223-4930d7116335-sparse-plugin-buses.zh.md)和[零输入 VST2 乐器收到空指针表](0d351bf7-0403-44d2-9187-1195a0fb5cd2-vst2-empty-input-table.zh.md)。

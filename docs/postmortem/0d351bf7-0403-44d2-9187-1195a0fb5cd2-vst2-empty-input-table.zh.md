@@ -12,6 +12,6 @@
 
 ## 回归与边界
 
-原有源码与构建检查未运行处理器。静查新调用点确认，零输入与其他布局走同一路径。`vst2_split_pointer_indices_cover_only_declared_planes` 检查各区间的地址、对齐、表长和偏移。`vst2_zero_input_instrument_uses_only_selected_return_slots` 覆盖非连续的辅助返回。本次变更的 Windows 构建、回归运行和厂商插件行为仍待验证。
+原有源码与构建检查未运行处理器。静查新调用点确认，零输入与其他布局走同一路径。`vst2_split_pointer_indices_cover_only_declared_planes` 检查各区间的地址、对齐、表长和偏移。`vst2_zero_input_instrument_uses_only_selected_return_slots` 覆盖非连续的辅助返回。在 `b18e3b20` 上，Windows x64 构建和这两项测试均通过。两项测试都未调用厂商插件的处理函数。
 
 另见 [VST2 布局声明和故障恢复](2efaac68-6c22-4f17-b527-6b6a7f52faff-vst2-layout-identity.zh.md)。
