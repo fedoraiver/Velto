@@ -70,6 +70,10 @@ impl Grant {
                 }
             },
 
+            ListChainPresets {} | PreviewChainPreset(_) | SaveChainPreset { .. } => {
+                self.needs(&["plugins", "files"])
+            }
+            ApplyChainPreset(_) => self.needs(&["plugins", "files", "edit", "structure"]),
             EditAraClip { .. } => self.needs(&["plugins", "edit", "files"]),
             ControlPluginHost {
                 action: PluginHostAction::SaveState,

@@ -34,6 +34,16 @@ pub(crate) struct Chain {
     pub parameters: Curves,
 }
 
+fn require_linear(source: &str, track: &str) -> Result<(), String> {
+    if network::read(source)?
+        .iter()
+        .any(|network| network.source == track || network.nodes.iter().any(|node| node.id == track))
+    {
+        return Err("Choose a linear track outside a mixer network.".into());
+    }
+    Ok(())
+}
+
 impl Chain {
     pub(crate) fn capture(
         project: &Project,
@@ -43,11 +53,7 @@ impl Chain {
         name: &str,
     ) -> Result<Self, String> {
         let owner = find_track(project, track)?;
-        if network::read(source)?.iter().any(|network| {
-            network.source == track || network.nodes.iter().any(|node| node.id == track)
-        }) {
-            return Err("Choose a linear track outside a mixer network.".into());
-        }
+        require_linear(source, track)?;
         let ids: HashSet<_> = owner
             .inserts
             .iter()
@@ -304,6 +310,7 @@ impl Chain {
         prefix: &str,
         comment: impl Fn(&PluginDevice) -> Option<String>,
     ) -> Result<Candidate, String> {
+        require_linear(source, &load.track)?;
         self.check_mappings(project, load)?;
         let track = find_track(project, &load.track)?;
         if track.inserts.len() + self.slots.len() > MAX_INSERTS {

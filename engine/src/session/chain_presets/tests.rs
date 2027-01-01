@@ -153,7 +153,9 @@ fn cross_project_append_remaps_slots_state_lanes_and_both_auxiliary_buses_in_one
     assert_eq!(s.doc.source, before);
     assert!(s.undo.is_empty());
     assert!(!s.path.with_file_name(".velto-resources").exists());
-    let result = s.load_chain_preset(approved.clone(), false).unwrap();
+    let result = s
+        .execute(Command::ApplyChainPreset(approved.clone()))
+        .unwrap();
     assert_eq!(s.doc.revision, base + 1);
     assert_eq!(s.undo.len(), 1);
     assert!(s.load_chain_preset(approved, false).is_err());
@@ -214,11 +216,17 @@ fn cross_project_append_remaps_slots_state_lanes_and_both_auxiliary_buses_in_one
     assert!(after.contains("send aux post room -12 // keep send\r\n"));
     assert!(!after.replace("\r\n", "").contains('\n'));
     assert_eq!(fs::read_to_string(&s.path).unwrap(), after);
-    s.execute(Command::Undo {
-        revision: s.doc.revision,
-        transaction_id: None,
-    })
-    .unwrap();
+    let receipt = s
+        .execute(Command::Undo {
+            revision: s.doc.revision,
+            transaction_id: None,
+        })
+        .unwrap();
+    assert_eq!(
+        receipt["history"]["edit"]["operation"],
+        "apply_chain_preset"
+    );
+    assert_eq!(receipt["history"]["edit"]["targets"], json!(["track:lead"]));
     assert_eq!(s.doc.source, before);
     assert!(s.plugins.index.is_empty());
     s.execute(Command::Redo {
@@ -228,6 +236,33 @@ fn cross_project_append_remaps_slots_state_lanes_and_both_auxiliary_buses_in_one
     .unwrap();
     assert_eq!(s.doc.source, after);
     assert!(!s.hosts.has_live_groups());
+    s.execute(Command::Undo {
+        revision: s.doc.revision,
+        transaction_id: None,
+    })
+    .unwrap();
+    let again = request(&s, &id);
+    let review = s
+        .execute(Command::PreviewChainPreset(again.clone()))
+        .unwrap();
+    let mut chosen = again;
+    chosen.confirmation = Some(review["confirmation"].as_str().unwrap().into());
+    let imported = s.execute(Command::ApplyChainPreset(chosen)).unwrap();
+    assert_eq!(imported["instances"], review["instances"]);
+    assert_eq!(imported["slot_ids"], review["slot_ids"]);
+    assert_ne!(imported["instances"]["fx"], new);
+    assert_ne!(imported["slot_ids"]["comp"], slot);
+    let imported_id = imported["instances"]["fx"].as_str().unwrap();
+    assert_eq!(
+        s.plugins.index[imported_id]
+            .load(&Store::beside(&s.path))
+            .unwrap(),
+        snapshot(&[0, 1, 2])
+    );
+    assert_eq!(s.undo.len(), 1);
+    assert!(s.redo.is_empty() && !s.hosts.has_live_groups());
+    assert!(!root.join("settings.json").exists());
+    assert_eq!(s.list_chain_presets().unwrap(), library);
 }
 
 #[test]
@@ -429,4 +464,132 @@ finish"#;
     assert_eq!(back.id, part.send_id());
     assert_eq!(back.gain_db, -6.);
     assert_eq!(back.target, part.track);
+}
+
+#[test]
+fn network_source_and_generated_track_reject_both_save_and_append() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let id = save(root);
+    let net = serde_json::from_value(json!({
+        "id":"rack","source":"lead","target":null,"groups":[],
+        "nodes":[{"id":"stage","name":"Stage","kind":"effect","device":{
+            "format":"clap","class_id":"org.demo.Stage","instance_id":"net_fx",
+            "bypassed":false,"fingerprint":"a".repeat(64)}}],
+        "edges":[{"id":"inlet","from":"input","to":"stage"},
+                 {"id":"outlet","from":"stage","to":"output"}]
+    }))
+    .unwrap();
+    let original = format::parse(DESTINATION).unwrap();
+    let text = crate::edit::edit_network(&original, DESTINATION, net)
+        .unwrap()
+        .source;
+    let mut s = session(root, "network", &text);
+    for track in ["lead", "stage"] {
+        let mut load = request(&s, &id);
+        load.track = track.into();
+        let reply = s.load_chain_preset(load.clone(), true).unwrap();
+        assert_eq!(
+            reply["problem"],
+            "Choose a linear track outside a mixer network."
+        );
+        assert!(reply["resolved"].is_null() && reply["confirmation"].is_null());
+        load.confirmation = Some("unavailable".into());
+        assert!(s.load_chain_preset(load, false).is_err());
+        assert!(
+            s.save_chain_preset(s.doc.revision, track, "Blocked")
+                .is_err()
+        );
+    }
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), text);
+    assert!(s.undo.is_empty() && !s.path.with_file_name(".velto-resources").exists());
+    assert_eq!(
+        s.list_chain_presets().unwrap()["presets"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn bound_archive_digest_is_rejected_even_without_an_envelope() {
+    use crate::model::media::AraBinding;
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = source(dir.path(), b"ordinary bytes");
+    let binding = AraBinding {
+        module_id: "b".repeat(64),
+        class_id: CLASS.into(),
+        fingerprint: "d".repeat(64),
+        source_id: AraBinding::source_id("mic", &"a".repeat(64)),
+        source_fingerprint: "a".repeat(64),
+        sample_rate: 48000,
+        source_frames: 480000,
+        channels: 1,
+        modification_id: "take_edit".into(),
+        archive_digest: Some(s.plugins.index["fx"].component.digest().into()),
+        bypassed: false,
+    };
+    let text = s.doc.source.replace("finish", &format!(
+        "track other \"Other\"\nmedia_clip take 1:1 mic 0 1 uid other:take ara {binding}\nend\nmedia mic \"inert.mock\" frames 480000 48000\nfinish"
+    ));
+    let s = session(dir.path(), "source", &text);
+    let error = s
+        .save_chain_preset(s.doc.revision, "voice", "Blocked")
+        .unwrap_err();
+    assert_eq!(error.1, "ARA documents cannot be used as chain state.");
+    assert!(!dir.path().join("settings.json.chains").exists());
+}
+
+#[test]
+fn failed_project_commit_keeps_history_and_allows_a_fresh_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Without curves the pool is first opened by project publication, after blob preparation.
+    let original = source(root, &[0, 1, 2]);
+    let plain = original
+        .doc
+        .source
+        .lines()
+        .filter(|line| !line.starts_with("curve_"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut origin = session(root, "source", &plain);
+    let summary = origin
+        .execute(Command::SaveChainPreset {
+            revision: origin.doc.revision,
+            track: "voice".into(),
+            name: "Plain".into(),
+        })
+        .unwrap();
+    let id = summary["preset"]["id"].as_str().unwrap();
+    let mut s = session(root, "destination", DESTINATION);
+    let revision = s.doc.revision;
+    let load = request(&s, id);
+    let checked = preview(&mut s, load.clone());
+    let index = root
+        .join("destination")
+        .join(crate::resource_pool::PackagePool::path(Some("second")));
+    fs::create_dir_all(index.parent().unwrap()).unwrap();
+    fs::write(&index, b"unreadable pool").unwrap();
+    assert!(s.execute(Command::ApplyChainPreset(checked)).is_err());
+    assert_eq!(s.doc.revision, revision);
+    assert!(s.undo.is_empty() && s.redo.is_empty() && s.plugins.index.is_empty());
+    assert_eq!(s.doc.source, DESTINATION);
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), DESTINATION);
+    assert_eq!(fs::read(&index).unwrap(), b"unreadable pool");
+    assert_eq!(
+        origin.plugins.index["fx"]
+            .load(&Store::beside(&s.path))
+            .unwrap(),
+        snapshot(&[0, 1, 2])
+    );
+    fs::remove_file(index).unwrap();
+    let checked = preview(&mut s, load);
+    s.execute(Command::ApplyChainPreset(checked)).unwrap();
+    assert_eq!(s.doc.revision, revision + 1);
+    assert_eq!(s.undo.len(), 1);
+    assert_eq!(fs::read_to_string(&origin.path).unwrap(), plain);
+    assert!(!root.join("settings.json").exists());
 }

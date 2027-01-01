@@ -94,6 +94,10 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "edit_mix_snapshot"
                 | "edit_routing"
                 | "list_plugin_devices"
+                | "list_chain_presets"
+                | "save_chain_preset"
+                | "preview_chain_preset"
+                | "apply_chain_preset"
                 | "list_plugin_editors"
                 | "list_ara_editors"
                 | "set_instrument_parts"
@@ -219,6 +223,8 @@ pub(in crate::session) fn builtin() -> Catalog {
             "consolidate" | "freeze_track" => ("Edit", "project.write", "single_on_commit"),
             "thaw_track" => ("Edit", "project.write", "single"),
             "save_template" => ("File", "templates.write", "external"),
+            "save_chain_preset" => ("File", "files.write", "external"),
+            "apply_chain_preset" => ("Edit", "project.write", "single"),
             "new_from_template" => ("File", "files.write", "external"),
             "export_wav" | "queue_exports" | "cancel_export" | "retry_export" => {
                 ("File", "exports.write", "external")
@@ -236,6 +242,23 @@ pub(in crate::session) fn builtin() -> Catalog {
             _ => ("Read", "project.read", "none"),
         };
         let permissions = match op {
+            "list_chain_presets" | "preview_chain_preset" => {
+                vec![permission, "plugins.read", "files.read", "actions.invoke"]
+            }
+            "save_chain_preset" | "apply_chain_preset" => {
+                let mut grants = vec![
+                    permission,
+                    "project.read",
+                    "plugins.read",
+                    "plugins.write",
+                    "files.read",
+                    "actions.invoke",
+                ];
+                if op == "apply_chain_preset" {
+                    grants.push("files.write");
+                }
+                grants
+            }
             "list_plugin_devices" | "list_plugin_editors" | "list_ara_editors" => {
                 vec![permission, "plugins.read"]
             }

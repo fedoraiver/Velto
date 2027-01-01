@@ -118,7 +118,7 @@ pub(crate) fn validate(project: &Project) -> Result<(), (usize, String)> {
     Ok(())
 }
 
-fn declaration(part: &InstrumentPart) -> String {
+pub(super) fn declaration(part: &InstrumentPart) -> String {
     let mixer = part
         .mixer_insert
         .map(|n| format!(" {n}"))

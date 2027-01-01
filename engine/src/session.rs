@@ -8,6 +8,8 @@ mod audio_recording;
 mod automation;
 #[path = "session/backups.rs"]
 mod backups;
+#[path = "session/chain_presets.rs"]
+mod chain_presets;
 #[path = "session/changes.rs"]
 mod changes;
 #[path = "session/client_context.rs"]
@@ -1165,6 +1167,16 @@ impl Session {
                 );
             }
             ListPluginDevices {} => return self.list_plugin_devices(),
+            ListChainPresets {} => return self.list_chain_presets(),
+            SaveChainPreset {
+                revision,
+                track,
+                name,
+            } => {
+                return self.save_chain_preset(revision, &track, &name);
+            }
+            PreviewChainPreset(load) => return self.load_chain_preset(load, true),
+            ApplyChainPreset(load) => return self.load_chain_preset(load, false),
             ListPluginEditors {} => return self.list_plugin_editors(),
             ListAraEditors {} => return self.list_ara_editors(),
             EditAraClip {

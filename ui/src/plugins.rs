@@ -1,4 +1,5 @@
 //! Window-local controls. The engine verifies the desktop and each scan target.
+mod chain_presets;
 mod devices;
 pub(crate) mod diagnostic;
 pub(crate) mod editor_keys;
@@ -37,6 +38,7 @@ pub struct Manager {
     folders: folders::Folders,
     pub(crate) saving_paths: bool,
     devices: devices::Devices,
+    chain_presets: chain_presets::Panel,
     formats: placement::Formats,
     check_formats: bool,
     wrapper_hosts: hosts::WrapperHosts,
@@ -101,6 +103,9 @@ impl Manager {
     }
 
     pub fn receive(&mut self, op: &str, reply: &Value) {
+        if self.chain_presets.receive(op, reply) {
+            return;
+        }
         if op == "cancel_plugin_scan" {
             if reply["ok"] == true {
                 self.manual_scan = None;

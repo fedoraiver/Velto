@@ -1,4 +1,5 @@
 //! Wire data and a synchronous JSON client. No filesystem, audio or GUI dependency.
+pub mod chain_presets;
 pub mod conditions;
 pub mod curve_io;
 pub mod curves;
@@ -173,8 +174,22 @@ impl Client {
                     | "save_package"
                     | "relink_media_link"
                     | "edit_ara_clip"
+                    | "list_chain_presets"
+                    | "save_chain_preset"
+                    | "preview_chain_preset"
+                    | "apply_chain_preset"
             )
-        ) || (request["op"] == "execute_action" && request["id"] == "velto.collect_project")
+        ) || (request["op"] == "execute_action"
+            && matches!(
+                request["id"].as_str(),
+                Some(
+                    "velto.collect_project"
+                        | "velto.list_chain_presets"
+                        | "velto.save_chain_preset"
+                        | "velto.preview_chain_preset"
+                        | "velto.apply_chain_preset"
+                )
+            ))
         {
             let socket = self.0.get_ref();
             let previous = socket.read_timeout().map_err(|e| e.to_string())?;

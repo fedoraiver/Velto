@@ -822,3 +822,82 @@ fn transient_pages_require_current_global_desktop_files_even_through_actions() {
         }
     }
 }
+
+#[test]
+fn chain_presets_restricted_participants_cannot_use_the_desktop_library_or_write_state() {
+    use crate::{reload::Watcher, session::managed::Managed, settings::SettingsStore};
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("project.velto");
+    let text = "velto 1 id synthetic\ntitle \"Test\"\ntempo 120\nmeter 4/4\nbars 1\ntrack a \"A\"\ninsert slot 0\nend\nplugin_device fx a slot clap org.test.Fx - on\nfinish";
+    fs::write(&path, text).unwrap();
+    let mut s = Session::empty(
+        path.clone(),
+        SettingsStore::passive(root.join("unused.json")),
+        Watcher::passive(),
+    );
+    s.doc.source = text.into();
+    s.doc.project = Some(crate::format::parse(text).unwrap());
+    s.managed = Some(Managed::for_track_group_tests(path.clone()));
+    s.desktop_connection = Some(1);
+    for (id, actor) in [
+        (1, identity(actors::DESKTOP_ID, "owner", &[])),
+        (2, identity("limited", "contributor", &["a"])),
+        (3, identity("other", "owner", &[])),
+    ] {
+        s.participants
+            .register(id, "groups", actor, &s.doc)
+            .unwrap();
+    }
+    let revision = s.doc.revision;
+    for (op, args) in [
+        ("list_chain_presets", json!({})),
+        (
+            "save_chain_preset",
+            json!({"track":"a","name":"Restricted","revision":revision}),
+        ),
+        (
+            "preview_chain_preset",
+            json!({"track":"a","preset":"a".repeat(64),"revision":revision}),
+        ),
+        (
+            "apply_chain_preset",
+            json!({"track":"a","preset":"a".repeat(64),"revision":revision,"confirmation":"stale"}),
+        ),
+    ] {
+        let direct = crate::model::command(op, args.clone()).unwrap();
+        let action = json!({"op":"execute_action","id":format!("velto.{op}"),"arguments":args});
+        for body in [direct, action] {
+            let leaf = command(body.clone());
+            s.check_participant(1, &leaf).unwrap();
+            for id in [2, 3] {
+                let err = s
+                    .dispatch_scoped(id, command(body.clone()), "client", false, false)
+                    .unwrap_err();
+                assert_eq!(err.0, "denied", "{body}");
+            }
+            for missing in ["plugins", "files", "structure", "edit"] {
+                let grant = &mut s.participants.connections.get_mut(&1).unwrap().grant;
+                grant.capabilities.remove(missing);
+                assert_eq!(
+                    s.check_participant(1, &leaf).is_err(),
+                    matches!(missing, "plugins" | "files") || op == "apply_chain_preset"
+                );
+                s.participants
+                    .connections
+                    .get_mut(&1)
+                    .unwrap()
+                    .grant
+                    .capabilities
+                    .insert(missing);
+            }
+        }
+    }
+    assert_eq!(s.doc.revision, revision);
+    assert_eq!(s.doc.source, text);
+    assert_eq!(fs::read_to_string(path).unwrap(), text);
+    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    assert!(s.undo.is_empty() && s.redo.is_empty() && s.plugins.index.is_empty());
+}

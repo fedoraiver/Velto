@@ -61,6 +61,7 @@ pub enum Operation {
     CopyPlugin,
     BypassPlugin,
     PresetPlugin,
+    ApplyChainPreset,
     AnnotatePlugin,
     PluginState,
     PersistProjectId,

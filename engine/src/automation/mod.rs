@@ -115,6 +115,8 @@ pub(super) fn capabilities() -> Value {
     "midi":{"actions":["midi.play_note","midi.cancel"],"permission":"midi.write","clock":"time_us",
         "recording":{"action":"midi.recording","script_actions":["commit"],"overlap":["merge","replace"]},
         "max_notes":timed_midi::LIMIT,"max_delay_ms":timed_midi::MAX_MS,"max_duration_ms":timed_midi::MAX_MS},
+    "chain_presets":{"operations":["list_chain_presets","save_chain_preset","preview_chain_preset","apply_chain_preset"],
+        "linear_only":true,"native_load":false,"skip_optional":crate::model::chain_presets::SKIP},
     "plugin_devices":{"formats":["vst3","clap","vst2"],"operations":["list_plugin_devices","list_plugin_editors","edit_plugin_device","set_instrument_parts"],
         "instrument_parts":{"channels":16,"output":"positive_u32","owner_output":1,"mixer_insert":"annotation","external_audio_input":false,
             "requires":["first_slot_instrument","midi_channels","available_outputs"]},
@@ -1145,6 +1147,43 @@ impl Session {
                     let target = self.automation.describe(action, t.cause.source == "mcp")?;
                     let op = target["handler"].as_str().ok_or_else(denied)?;
                     match op {
+                        "list_chain_presets"
+                        | "save_chain_preset"
+                        | "preview_chain_preset"
+                        | "apply_chain_preset"
+                            if target["kind"] == "builtin" =>
+                        {
+                            if t.status["preview"] == true
+                                || !target["permissions"]
+                                    .as_array()
+                                    .unwrap()
+                                    .iter()
+                                    .all(|p| has(&t.info, p.as_str().unwrap()))
+                            {
+                                return Err(denied());
+                            }
+                            if calls.len() != 1 || !edits.is_empty() {
+                                return Err(invalid(
+                                    "Run one chain preset action separately from edits.",
+                                ));
+                            }
+                            let mut request =
+                                crate::model::command(op, arguments.clone()).map_err(invalid)?;
+                            if op != "list_chain_presets" {
+                                if request.get("revision").is_some_and(|r| r != revision) {
+                                    return Err(super::conflict());
+                                }
+                                request["revision"] = json!(revision);
+                            }
+                            let cmd = serde_json::from_value(request)
+                                .map_err(|e| invalid(e.to_string()))?;
+                            let mut reply = self.command_events(cmd, &t.cause)?;
+                            if let Some(row) = reply.as_object_mut() {
+                                row.remove("status");
+                            }
+                            t.status["chain_presets"] = reply;
+                            return Ok(());
+                        }
                         "list_transactions" | "list_commits" | "undo" | "redo"
                         | "revert_transaction" | "revert_commit"
                             if target["kind"] == "builtin" =>
@@ -1802,4 +1841,71 @@ fn script_history_requires_an_explicit_current_target_and_never_publishes() {
         std::fs::read_to_string(&path).unwrap(),
         text.replace("tempo 120", "tempo 128")
     );
+}
+
+#[test]
+fn chain_presets_script_actions_recheck_every_grant_before_touching_the_library() {
+    use crate::{reload::Watcher, settings::SettingsStore};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut s = Session::empty(
+        root.join("project.velto"),
+        SettingsStore::passive(root.join("unused.json")),
+        Watcher::passive(),
+    );
+    for op in [
+        "list_chain_presets",
+        "preview_chain_preset",
+        "save_chain_preset",
+        "apply_chain_preset",
+    ] {
+        let id = format!("velto.{op}");
+        let target = s.automation.describe(&id, true).unwrap();
+        let mut grants = vec![
+            "actions.invoke",
+            "project.read",
+            "plugins.read",
+            "files.read",
+        ];
+        if matches!(op, "save_chain_preset" | "apply_chain_preset") {
+            grants.extend(["plugins.write", "files.write"]);
+        }
+        if op == "apply_chain_preset" {
+            grants.push("project.write");
+        }
+        assert_eq!(
+            target["permissions"].as_array().unwrap().len(),
+            grants.len()
+        );
+        for grant in &grants {
+            assert!(has(&target, grant));
+        }
+        for missing in 0..=grants.len() {
+            let mut available = grants.clone();
+            let preview = missing == grants.len();
+            if !preview {
+                available.remove(missing);
+            }
+            let info = json!({"id":"user.chain","kind":"script","permissions":available,"expose_to_mcp":false});
+            let mut task = Task {
+                targets: None,
+                armed_connection: None,
+                worker: None,
+                status: json!({"base_revision":s.doc.revision,"preview":preview}),
+                cause: s.automation.action_cause("cli", &info).unwrap(),
+                info,
+                trigger: Trigger {
+                    window: None,
+                    sample: None,
+                },
+                catalog: 1,
+                stop_epoch: 0,
+            };
+            let mut reply = json!({"edits":[],"actions":[{"id":id,"arguments":{}}]});
+            assert_eq!(s.complete(&mut task, &mut reply).unwrap_err().0, "denied");
+        }
+    }
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+    assert!(s.undo.is_empty() && s.redo.is_empty());
 }
