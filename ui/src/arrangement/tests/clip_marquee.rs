@@ -215,25 +215,34 @@ fn release_removes_the_box_but_the_clips_stay_highlighted_away_from_the_pointer(
     let mut h = arrangement();
     let from = h.row_point(3., 0.05);
     let to = h.row_point(10.5, 2.95);
+    // A long ruler or scrollbar can share the feedback color. Only the
+    // marquee covers the dragged beats and spans all three rows.
     let box_visible = |h: &Harness| {
-        h.shapes.iter().any(|s| matches!(&s.shape,Shape::Rect(r)
-        if r.fill==h.theme.feedback().gamma_multiply(0.14)
-        || (r.stroke.color==h.theme.feedback() && r.rect.width()> h.row_point(6.,0.).x - h.row_point(0.,0.).x)))
+        h.shapes.iter().any(|shape| {
+            let Shape::Rect(r) = &shape.shape else {
+                return false;
+            };
+            let covers_rows = r.rect.top() <= from.y + 1. && r.rect.bottom() >= to.y - 1.;
+            let covers_beats =
+                (r.rect.left() - from.x).abs() < 1. && (r.rect.right() - to.x).abs() < 1.;
+            covers_rows && covers_beats && (r.fill != Color32::TRANSPARENT || r.stroke.width > 0.)
+        })
     };
+    assert!(!box_visible(&h));
     assert_eq!(h.button(from, true), None);
     assert_eq!(h.frame(vec![Event::PointerMoved(to)]), None);
     assert!(box_visible(&h));
     assert_eq!(h.button(to, false), None);
+    assert!(!box_visible(&h), "release frame");
+    check_group(&h, 0.);
     for event in [
         Event::PointerMoved(h.row_point(14., 0.5)),
         Event::PointerGone,
     ] {
-        assert!(!box_visible(&h));
-        check_group(&h, 0.);
         assert_eq!(h.frame(vec![event]), None);
+        assert!(!box_visible(&h), "after pointer movement");
+        check_group(&h, 0.);
     }
-    check_group(&h, 0.);
-    assert!(!box_visible(&h));
     assert_eq!(
         h.canvas.context(&h.doc, &h.status)["clip_uids"],
         json!(["keys:Echo", "other:Mist", "third:Skip"])
