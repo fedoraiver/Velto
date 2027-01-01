@@ -901,3 +901,88 @@ fn chain_presets_restricted_participants_cannot_use_the_desktop_library_or_write
     assert_eq!(fs::read_dir(root).unwrap().count(), 1);
     assert!(s.undo.is_empty() && s.redo.is_empty() && s.plugins.index.is_empty());
 }
+
+#[test]
+fn batch_relink_desktop_grant_replacement_and_draft_switch_never_revive_a_ticket() {
+    use crate::{reload::Watcher, session::managed::Managed, settings::SettingsStore};
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("project.velto");
+    let folder = root.join("found");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("missing.wav"), b"marker").unwrap();
+    let source = "velto 1 id synthetic\ntitle \"Test\"\ntempo 120\nmeter 4/4\nbars 2\nmedia a \"missing.wav\" 1\ntrack a \"A\"\nend\nfinish";
+    fs::write(&path, source).unwrap();
+    let mut s = Session::empty(
+        path.clone(),
+        SettingsStore::passive(root.join("unused.json")),
+        Watcher::passive(),
+    );
+    s.external(Ok(source.into()));
+    s.allow_media_dirs(vec![folder.clone()]).unwrap();
+    s.managed = Some(Managed::for_track_group_tests(path.clone()));
+    s.package_path = Some(root.join("synthetic.veltopack"));
+    s.connection = Some(17);
+    s.desktop_connection = Some(17);
+    s.actor_id = actors::DESKTOP_ID.into();
+    s.participants
+        .register(
+            17,
+            "groups",
+            identity(actors::DESKTOP_ID, "owner", &[]),
+            &s.doc,
+        )
+        .unwrap();
+    let rev = s.doc.revision;
+    let start = command(json!({"op":"preview_media_relink", "revision":rev, "directory":folder}));
+    let apply = command(
+        json!({"op":"apply_media_relink", "revision":rev,"preview_id":"ticket","choices":{"a":1}}),
+    );
+    let files = grant(&s.doc, "owner", &["files"]).unwrap();
+    let full = grant(&s.doc, "owner", &["files", "edit", "structure"]).unwrap();
+    let revoked = Grant::new(&s.doc, "revoked", &[], None).unwrap();
+    assert!(files.check_local(&s.doc, &start).is_ok());
+    assert!(files.check_local(&s.doc, &apply).is_err());
+    assert!(full.check_local(&s.doc, &apply).is_ok());
+    assert!(
+        participant(&s.doc, "owner", &[])
+            .check(&s.doc, &start)
+            .is_err()
+    );
+    for switch in [false, true] {
+        let reply = s
+            .preview_media_relink(rev, folder.to_str().unwrap())
+            .unwrap();
+        let id = reply["preview_id"].as_str().unwrap();
+        assert_eq!(s.relink_preview_id(), Some(id));
+        let mut page = reply.clone();
+        while page["state"] == "searching" {
+            std::thread::yield_now();
+            page = s.poll_media_relink(id).unwrap();
+        }
+        assert_eq!(page["items"][0]["candidates"], json!([1]));
+        if switch {
+            s.use_independent(17, true);
+            assert!(s.relink_preview_id().is_none());
+            s.use_independent(17, false);
+        } else {
+            // Exercise the epoch guard even if a cancellation notification was missed.
+            s.participants.update(actors::DESKTOP_ID, &revoked);
+            assert!(s.relink_preview_id().is_none());
+            assert!(s.check_participant(17, &start).is_err());
+            s.participants.update(actors::DESKTOP_ID, &full);
+        }
+        assert!(s.relink_preview_id().is_none());
+        assert!(s.poll_media_relink(id).is_err());
+        assert!(
+            s.apply_media_relink(rev, id, BTreeMap::from([("a".into(), 1)]))
+                .is_err()
+        );
+    }
+    assert_eq!(s.doc.revision, rev);
+    assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    assert!(s.undo.is_empty() && s.redo.is_empty());
+    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+}

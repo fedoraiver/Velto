@@ -109,6 +109,9 @@ impl Grant {
             | ExportMidi { .. }
             | PreviewCurveImport(_)
             | ExportCurve(_)
+            | PreviewMediaRelink { .. }
+            | PollMediaRelink { .. }
+            | CancelMediaRelink { .. }
             | CheckMedia { .. }
             | PrepareMedia { .. }
             | ReadMediaPeaks(_)
@@ -131,9 +134,10 @@ impl Grant {
             {
                 self.needs(&["files", "edit", "structure", "plugins"])
             }
-            ImportMidi { .. } | Consolidate { .. } | FreezeTrack { .. } => {
-                self.needs(&["files", "edit", "structure"])
-            }
+            ApplyMediaRelink { .. }
+            | ImportMidi { .. }
+            | Consolidate { .. }
+            | FreezeTrack { .. } => self.needs(&["files", "edit", "structure"]),
             ReuseResource { id, instance, .. } => {
                 self.needs(&["files", "edit", "structure"])?;
                 if let Some(crate::api::ResourceInstance::Curve(curve)) = instance {

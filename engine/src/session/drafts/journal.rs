@@ -94,6 +94,8 @@ impl Session {
         if !project.id_persisted {
             return Ok(None);
         }
+        self.media_relink.omit_repairs(&mut undo, &next.source);
+        self.media_relink.omit_repairs(&mut redo, &next.source);
         versions::trim(
             &mut undo,
             &mut redo,
@@ -275,6 +277,10 @@ impl Session {
             dirty: self.package_dirty,
             temporary_id: (!shared.id_persisted).then(|| shared.id.clone()),
         };
+        self.media_relink
+            .omit_repairs(&mut history.undo, &self.doc.source);
+        self.media_relink
+            .omit_repairs(&mut history.redo, &self.doc.source);
         versions::trim(
             &mut history.undo,
             &mut history.redo,
@@ -330,6 +336,12 @@ impl Session {
         };
         let rebase = |stack: &[Step]| -> Outcome<Vec<Step>> {
             let mut result = stack.to_vec();
+            // Header pinning deduplicates equal text. Strip private repairs first
+            // so a same-text step cannot displace an unrelated text edit.
+            if pin {
+                self.media_relink
+                    .omit_repairs(&mut result, &self.doc.source);
+            }
             if pin || target.source != current.source {
                 for step in &mut result {
                     let mut old = self.parse_view(std::mem::take(&mut step.source), step.id)?;
@@ -353,6 +365,7 @@ impl Session {
     pub(super) fn install_stacks(&mut self, (undo, redo): (Vec<Step>, Vec<Step>)) {
         self.undo = undo;
         self.redo = redo;
+        self.rebind_relink_history();
         self.trim_history();
         self.sync_history();
     }

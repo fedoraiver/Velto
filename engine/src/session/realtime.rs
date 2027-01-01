@@ -359,6 +359,8 @@ impl Session {
                     | DiscoverPlugins { .. }
                     | ExecuteAction { .. }
                     | PrepareMedia { .. }
+                    | PreviewMediaRelink { .. }
+                    | ApplyMediaRelink { .. }
                     | ExportWav { .. }
                     | QueueExports(_)
                     | RetryExport { .. }

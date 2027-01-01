@@ -259,7 +259,7 @@ impl Session {
             .is_some_and(|w| w.mode() == "symlink")
         {
             self.package_links = self.link_targets().unwrap_or_default();
-            self.package_error = self.restore_media_links().err().map(|e| e.1);
+            self.media_relink.link_error = self.restore_media_links().err().map(|e| e.1);
         }
     }
 
@@ -296,7 +296,7 @@ impl Session {
         self.workspace.as_ref().map_or(Value::Null, |w| {
             json!({
                 "path":self.package_path, "media_mode":w.mode(), "dirty":self.package_dirty,
-                "managed":self.private_view(), "error":self.package_error,
+                "managed":self.private_view(), "error":self.relink_package_error(),
                 "links":self.package_links, "recovery":self.recovery_offer()
             })
         })

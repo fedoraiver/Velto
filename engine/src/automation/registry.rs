@@ -105,6 +105,10 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "edit_plugin_device"
                 | "edit_clip"
                 | "edit_media"
+                | "preview_media_relink"
+                | "poll_media_relink"
+                | "cancel_media_relink"
+                | "apply_media_relink"
                 | "check_media"
                 | "prepare_media"
                 | "read_media_peaks"
@@ -219,7 +223,11 @@ pub(in crate::session) fn builtin() -> Catalog {
             "check_media" | "read_media_peaks" | "read_media_transients" => {
                 ("File", "media.read", "none")
             }
-            "prepare_media" => ("File", "media.read", "session"),
+            "prepare_media"
+            | "preview_media_relink"
+            | "poll_media_relink"
+            | "cancel_media_relink" => ("File", "media.read", "session"),
+            "apply_media_relink" => ("Edit", "project.write", "single"),
             "consolidate" | "freeze_track" => ("Edit", "project.write", "single_on_commit"),
             "thaw_track" => ("Edit", "project.write", "single"),
             "save_template" => ("File", "templates.write", "external"),
@@ -281,7 +289,20 @@ pub(in crate::session) fn builtin() -> Catalog {
                 vec![permission, "project.read"]
             }
             "check_media" => vec![permission, "project.read", "actions.invoke"],
-            "prepare_media" | "read_media_peaks" | "read_media_transients" => {
+            "apply_media_relink" => vec![
+                permission,
+                "project.read",
+                "media.read",
+                "files.read",
+                "files.write",
+                "actions.invoke",
+            ],
+            "preview_media_relink"
+            | "poll_media_relink"
+            | "cancel_media_relink"
+            | "prepare_media"
+            | "read_media_peaks"
+            | "read_media_transients" => {
                 vec![permission, "project.read", "files.read", "actions.invoke"]
             }
             "collect_project" | "pack_project" => vec![

@@ -10,7 +10,7 @@ fn denied(message: impl Into<String>) -> io::Error {
     io::Error::new(ErrorKind::PermissionDenied, message.into())
 }
 
-pub(super) fn absolute_name(path: &Path) -> io::Result<String> {
+pub(in crate::session) fn absolute_name(path: &Path) -> io::Result<String> {
     let name = path.to_str().ok_or_else(malformed)?;
     #[cfg(windows)]
     let name = name.strip_prefix(r"\\?\").unwrap_or(name);
@@ -40,7 +40,7 @@ impl Manifest {
         Ok(())
     }
 
-    pub(super) fn load(session: &Session, pool: &Pool<'_>) -> io::Result<Option<Self>> {
+    pub(in crate::session) fn load(session: &Session, pool: &Pool<'_>) -> io::Result<Option<Self>> {
         let project = &session.path;
         if project.file_name().is_none_or(|name| name != PROJECT) {
             return Ok(None);
@@ -87,7 +87,7 @@ impl Manifest {
         Ok(Some(index))
     }
 
-    fn encode(&self) -> io::Result<Vec<u8>> {
+    pub(in crate::session) fn encode(&self) -> io::Result<Vec<u8>> {
         self.validate()?;
         self.check_sources()?;
         let bytes = serde_json::to_vec(self)?;
@@ -111,7 +111,7 @@ impl Manifest {
         out.sync_all()
     }
 
-    pub(super) fn get(&self, path: &str) -> Option<&File> {
+    pub(in crate::session) fn get(&self, path: &str) -> Option<&File> {
         self.files.iter().find(|file| file.path == path)
     }
 }
@@ -125,12 +125,12 @@ fn media_directory(project: &Path) -> io::Result<PathBuf> {
     Ok(media)
 }
 
-fn destination_link(project: &Path, file: &File) -> io::Result<PathBuf> {
+pub(in crate::session) fn destination_link(project: &Path, file: &File) -> io::Result<PathBuf> {
     let name = file.path.strip_prefix("Media/").ok_or_else(malformed)?;
     Ok(media_directory(project)?.join(name))
 }
 
-fn matches_link(path: &Path, file: &File) -> io::Result<bool> {
+pub(in crate::session) fn matches_link(path: &Path, file: &File) -> io::Result<bool> {
     let meta = match path.symlink_metadata() {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
         result => result?,
@@ -167,7 +167,7 @@ pub(super) fn check_for_collection(
     Ok(())
 }
 
-fn symlink(source: &str, path: &Path) -> io::Result<()> {
+pub(in crate::session) fn symlink(source: &str, path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     let result = std::os::windows::fs::symlink_file(source, path);
     #[cfg(unix)]

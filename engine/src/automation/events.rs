@@ -446,6 +446,7 @@ impl Session {
             EditNote(_) => "edit_note",
             EditClip(_) => "edit_clip",
             EditMedia(_) => "edit_media",
+            ApplyMediaRelink { .. } => "apply_media_relink",
             SetTrack { .. } => "set_track",
             SetKeyMap { .. } => "set_key_map",
             SetParameter { .. } => "set_parameter",

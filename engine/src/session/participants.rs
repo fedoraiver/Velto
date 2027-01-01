@@ -382,6 +382,13 @@ impl Session {
         let scope = self.participants.reconciliation_scope(project);
         let result = self.actor_reconcile(&scope);
         self.participants.reconciled(&scope, result);
+        if self.participants.reconciliation_failed
+            || !self
+                .desktop_connection
+                .is_some_and(|id| self.desktop_media_access(id))
+        {
+            self.media_relink.invalidate();
+        }
         self.recheck_audio_owner();
     }
 
@@ -471,6 +478,9 @@ impl Session {
     }
 
     pub(super) fn use_independent(&mut self, connection: u64, independent: bool) {
+        if independent != self.participants.independent.contains(&connection) {
+            self.media_relink.disconnect(connection);
+        }
         if independent {
             self.participants.independent.insert(connection);
         } else {
@@ -567,6 +577,7 @@ impl Session {
         if actor_id == actors::DESKTOP_ID {
             // Grant updates run against the published document. The running
             // windows belong to the working copy, including unpublished devices.
+            self.media_relink.invalidate();
             self.with_published_document(Self::expire_desktop_editors);
         }
         for connection in self.participants.update(actor_id, &grant) {
@@ -595,6 +606,7 @@ impl Session {
         {
             self.expire_desktop_editors();
         }
+        self.media_relink.disconnect(connection);
         self.participants.independent.remove(&connection);
         if self.participants.connections.remove(&connection).is_some() {
             if self.input_owner == Some(connection) {

@@ -22,6 +22,10 @@ use std::{
 use storage::{Lease, Version, verify_tree};
 use tempfile::NamedTempFile;
 
+pub(crate) fn pin_relink_directory(path: &Path) -> io::Result<fs::File> {
+    storage::directory(path)
+}
+
 type Index = BTreeMap<PathBuf, [u8; 32]>;
 const PROJECT: &str = "project.velto";
 
@@ -163,6 +167,15 @@ impl Workspace {
             draft: None,
             _interruption: None,
         })
+    }
+
+    // Keep transient relink staging outside the inventory, on the same volume.
+    pub(crate) fn relink_stage(&self) -> io::Result<tempfile::TempDir> {
+        self.lease().verify()?;
+        storage::private_temp(
+            self.root.parent().unwrap().parent().unwrap(),
+            Some(".velto-relink-"),
+        )
     }
 
     pub(crate) fn project(&self) -> &Path {
