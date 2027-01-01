@@ -90,6 +90,9 @@ impl Harness {
 #[test]
 fn session_view_transposes_existing_instances_and_selects_by_uid() {
     let mut h = Harness::new();
+    h.studio.canvas.select_all(&h.doc, &h.studio.state);
+    let selection = h.studio.canvas.selection_context(&h.doc, &h.studio.state);
+    assert!(!selection["note_ids"].as_array().unwrap().is_empty());
     let before = json!([h.doc, h.studio.state]);
     for fixed in [None, Some(Direction::Rows), Some(Direction::Columns)] {
         h.studio.desktop.session_view.fixed = fixed;
@@ -110,6 +113,11 @@ fn session_view_transposes_existing_instances_and_selects_by_uid() {
             Some(json!({"op":"select","track":"keys","clip":"second-placement"}))
         );
         assert_eq!(
+            h.studio.canvas.selection_context(&h.doc, &h.studio.state),
+            selection
+        );
+        assert!(h.studio.canvas.session_view.selection.is_some());
+        assert_eq!(
             h.click("Bass"),
             Some(json!({"op":"select","track":"other"}))
         );
@@ -117,6 +125,7 @@ fn session_view_transposes_existing_instances_and_selects_by_uid() {
     }
     h.doc.error = Some("Invalid external edit".into());
     assert_eq!(h.click("echo"), None);
+    assert!(h.studio.canvas.session_view.selection.is_none());
     h.doc.error = None;
     h.studio.offline = Some("Disconnected".into());
     assert_eq!(h.click("Keys"), None);

@@ -19,6 +19,7 @@ pub(crate) struct View {
     lanes: Option<Lanes>,
     rows: Vec<(usize, f32)>,
     draft: Option<Preferences>,
+    pub(crate) selection: Option<Value>,
 }
 
 #[derive(Clone, Copy)]
@@ -38,6 +39,7 @@ impl Studio {
         // Do not reuse screen coordinates from either a preview or a previous pass.
         view.lanes = None;
         view.rows.clear();
+        view.selection = None;
         view.align = !self.dock.previewing()
             && view.placement == Placement::SideBySide
             && self.desktop.session_view.direction(view.placement) == Direction::Rows;
@@ -62,9 +64,8 @@ impl Studio {
             &theme,
             self.offline.is_none() && doc.error.is_none(),
         );
-        if request.is_some() {
-            self.canvas.clear_note_selection();
-        }
+        // Another panel can win the frame or the bounded queue can reject it.
+        self.canvas.session_view.selection.clone_from(&request);
         request
     }
 }
