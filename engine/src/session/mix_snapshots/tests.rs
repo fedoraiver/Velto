@@ -227,6 +227,65 @@ fn package_reopens_with_named_snapshots_and_deletion_is_undoable() {
 }
 
 #[test]
+fn partial_recall_leaves_unsaved_linked_tracks_unchanged() {
+    let source = r#"velto 1 id demo
+title "Linked mix"
+tempo 120
+meter 4/4
+bars 2
+track_group pair active gain,pan,mute,solo b a
+track a "Twin"
+  mix_uid strip_a
+  gain -10
+  pan -0.25
+  mute true
+end
+track b "Twin"
+  gain -6.00 // keep
+  pan 0.5
+  mute true
+end
+mix_snapshot snap 1 "Only A"
+mix_track snap a strip_a -8 0 false true
+finish"#;
+    let project = format::parse(source).unwrap();
+
+    // The same controls in an ordinary edit propagate to the other strip.
+    let linked = edit::parameters::mix(
+        &project,
+        source,
+        "a",
+        Some(false),
+        Some(true),
+        Some(-8.),
+        Some(0.),
+    )
+    .unwrap();
+    let linked = format::parse(&linked.source).unwrap();
+    let peer = &linked.tracks[1];
+    assert_eq!(
+        (peer.gain_db, peer.pan, peer.mute, peer.solo),
+        (-4., 0.75, false, true)
+    );
+
+    let request: Edit = serde_json::from_value(json!({
+        "revision":1, "action":"recall", "id":"snap"
+    }))
+    .unwrap();
+    let recalled = edit::mix_snapshots::apply(&project, source, &request).unwrap();
+    let after = format::parse(&recalled.source).unwrap();
+    let saved = &after.tracks[0];
+    assert_eq!(
+        (saved.gain_db, saved.pan, saved.mute, saved.solo),
+        (-8., 0., false, true)
+    );
+    assert!(after.track_groups[0].same_definition(&project.track_groups[0]));
+    assert_eq!(saved.mix_uid, project.tracks[0].mix_uid);
+    let untouched = &source[source.find("track b ").unwrap()..];
+    assert!(recalled.source.ends_with(untouched));
+}
+
+#[test]
 fn removed_or_recreated_track_blocks_the_entire_recall() {
     let (_dir, mut s) = session();
     run(&mut s, save("old")).unwrap();
