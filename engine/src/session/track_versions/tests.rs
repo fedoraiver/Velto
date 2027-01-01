@@ -311,3 +311,39 @@ finish"#
     );
     assert!(!dir.path().join("absent.wav").exists());
 }
+
+#[test]
+fn track_versions_only_frozen_placements_have_frozen_resource_references() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.velto");
+    let text = SONG
+        .replace(
+            "  clip lead 1:1 p",
+            r#"  track_version main active "Main"
+  track_version b inactive "B"
+  media_clip print 1:1 wave 0 1
+  frozen_clip lead 1:1 p"#,
+        )
+        .replace("uid origin:last", "uid origin:last version b")
+        .replace("finish", "media wave \"absent.wav\" 1\nfinish");
+    fs::write(&path, text).unwrap();
+    let s = passive(path);
+    let references = |id: &str| {
+        let result = s
+            .list_resources(Some(json!({"id": id})), None, None)
+            .unwrap();
+        let row = &result["resources"][0];
+        assert_eq!(row["unused"], false);
+        row["references"].as_array().unwrap().clone()
+    };
+    let media = references("media:wave");
+    assert_eq!(media.len(), 1);
+    assert_eq!(media[0]["instance"], "a:print");
+    assert!(media[0].get("frozen").is_none());
+    let notes = references("pattern:p");
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0]["instance"], "a:lead");
+    assert_eq!(notes[0]["frozen"], true);
+    assert_eq!(notes[1]["instance"], "origin:last");
+    assert!(notes[1].get("frozen").is_none());
+}

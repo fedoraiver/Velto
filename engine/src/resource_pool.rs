@@ -352,7 +352,8 @@ fn definitions<'a>(
         }
     }
     for track in &project.tracks {
-        for clip in track.all_clips() {
+        let frozen = track.clips.len()..track.clips.len() + track.frozen_clips.len();
+        for (index, clip) in track.all_clips().enumerate() {
             if let Some(binding) = clip.media.as_ref().and_then(|r| r.edits.ara.as_ref())
                 && let Some(digest) = &binding.archive_digest
             {
@@ -380,7 +381,7 @@ fn definitions<'a>(
                 .ok_or_else(|| invalid("Missing clip source."))?;
             let mut reference = json!({"track":track.id,"clip":clip.id,
                 "instance":clip.uid,"line":clip.line,"start":clip.start});
-            if clip.media.is_none() && !track.frozen_clips.is_empty() {
+            if frozen.contains(&index) {
                 reference["frozen"] = json!(true);
             }
             if let Some(region) = &clip.media {

@@ -169,7 +169,7 @@ pub(crate) fn edit(
                 }
                 remove(&mut text, project, &track.clips)?;
                 let neighbor = &versions[index.checked_sub(1).unwrap_or(1)];
-                let focus = activate(&mut text, neighbor)?;
+                let focus = activate(&mut text, neighbor)?.filter(|_| persist_selection);
                 return Ok(text.finish(Some((track.id.clone(), focus))));
             }
             Activate if target.active => return Ok(text.finish(None)),
@@ -195,7 +195,7 @@ pub(crate) fn edit(
         text.replace(clip.line, &format!("{body} version {}", active.id));
     }
     let focus = if let Some(target) = next {
-        activate(&mut text, target)?
+        activate(&mut text, target)?.filter(|_| persist_selection)
     } else {
         let row = declaration(&fresh("v"), name, true, None);
         text.insert(text.end(track.line), format!("  {row}{}", text.newline));

@@ -75,7 +75,7 @@ fn frame(
         events,
         ..Default::default()
     };
-    let output = ctx.run_ui(input, |ui| {
+    let mut output = ctx.run_ui(input, |ui| {
         let title = Rect::from_min_size(pos2(20., 20.), vec2(160., 22.));
         let (name, button) = split_title(title);
         let rect = button.unwrap();
@@ -83,6 +83,7 @@ fn frame(
         let track = &doc.project.as_ref().unwrap().tracks[0];
         request = header(ui, doc, track, rect, &Theme::default(), false);
     });
+    output.textures_delta.clear();
     let labels = output
         .shapes
         .iter()

@@ -183,7 +183,7 @@ impl Session {
             let result = match command {
                 Command::EditTrack(e) => edit::track(project, &source, e).map_err(invalid)?,
                 Command::EditTrackVersion(e) => {
-                    version_focus = Some(self.prepare_version_focus(&e)?);
+                    let pending = self.prepare_version_focus(&e)?;
                     let clip = match &selected {
                         Some((track, clip)) if track == &e.track => clip.as_deref(),
                         None if self.state.track.as_ref() == Some(&e.track) => {
@@ -191,8 +191,18 @@ impl Session {
                         }
                         _ => None,
                     };
-                    edit::track_versions::edit(project, &source, e, clip, self.managed.is_none())
-                        .map_err(invalid)?
+                    let edit = edit::track_versions::edit(
+                        project,
+                        &source,
+                        e,
+                        clip,
+                        self.managed.is_none(),
+                    )
+                    .map_err(invalid)?;
+                    if edit.select.is_some() {
+                        version_focus = Some(pending);
+                    }
+                    edit
                 }
                 Command::EditMixSnapshot(e) => {
                     edit::mix_snapshots::apply(project, &source, &e).map_err(invalid)?

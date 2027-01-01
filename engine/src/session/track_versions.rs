@@ -44,7 +44,6 @@ pub(super) struct PendingFocus {
     before: Focus,
     track: String,
     previous: String,
-    duplicate: bool,
 }
 
 impl Session {
@@ -56,7 +55,7 @@ impl Session {
         &self,
         request: &TrackVersionEdit,
     ) -> Outcome<PendingFocus> {
-        use crate::model::track_versions::{MAIN, TrackVersionAction};
+        use crate::model::track_versions::MAIN;
         if self.recordings.is_recording() || self.take.is_some() {
             return Err(invalid("Finish recording before editing track versions."));
         }
@@ -71,7 +70,6 @@ impl Session {
             before: Focus::capture(self),
             track: request.track.clone(),
             previous: previous.to_owned(),
-            duplicate: request.action == TrackVersionAction::Duplicate,
         })
     }
 
@@ -100,7 +98,6 @@ impl Session {
             before,
             track,
             previous,
-            duplicate,
         } = pending;
         let client = if self.managed.is_some() {
             let Some(connection) = self.version_connection() else {
@@ -124,7 +121,8 @@ impl Session {
                     .clone()
                     .filter(|_| before.track.as_ref() == Some(&track));
                 let restored = self.version_selection(connection, &track, &previous, uid);
-                if !duplicate {
+                // A copy or a later operation in the batch may have selected a new clip.
+                if self.state.clip.is_none() {
                     self.state.clip = restored;
                 }
             }
