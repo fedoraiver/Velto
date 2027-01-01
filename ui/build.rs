@@ -14,6 +14,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     let icon = resize(&source, 256, 256, Lanczos3);
     icon.save(format!("{out}/velto.png"))?;
 
+    #[cfg(target_os = "macos")]
+    if env::var("CARGO_CFG_TARGET_OS")? == "macos" {
+        println!("cargo:rerun-if-changed=src/start_page/finder.m");
+        cc::Build::new()
+            .file("src/start_page/finder.m")
+            .flag("-fobjc-arc")
+            .compile("velto_finder");
+        println!("cargo:rustc-link-lib=framework=AppKit");
+    }
+
     if env::var("CARGO_CFG_TARGET_OS")? == "windows" {
         let mut frames = Vec::new();
         for size in [16, 20, 24, 32, 40, 48, 64, 128, 256] {

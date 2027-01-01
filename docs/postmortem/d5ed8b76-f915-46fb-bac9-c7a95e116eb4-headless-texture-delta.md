@@ -19,3 +19,5 @@ Source · [piano.rs](../../ui/src/keyboard/tests/piano.rs) · `07435dc` · `9cfb
 Related cases · [The timecode border fills a tall Transport panel](fbb47d36-171f-4e42-8c67-fe41c611dee2-timecode-stretched-frame.md)
 
 The same assertion interrupted all five collaboration panel tests. After disposing each frame's texture delta, the five tests passed in the 159-case headless run. See [the panel tests](../../ui/src/collaboration.rs).
+
+The [Finder reopen test](../../ui/src/start_page/finder.rs) also failed when dropping the frame after checking the restore and focus commands. Clearing the texture delta before reading the viewport output fixed the failure. All 13 selected startup and Finder tests passed without a native window. Actual Finder delivery and foreground activation remain unverified.

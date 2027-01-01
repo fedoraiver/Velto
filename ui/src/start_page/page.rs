@@ -45,7 +45,11 @@ pub(crate) fn run() -> eframe::Result {
 impl eframe::App for Page {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let pending = matches!(self.handoff, Handoff::Pending(..));
-        if self.handoff.poll() {
+        #[cfg(target_os = "macos")]
+        let confirmed = super::finder::poll(&mut self.handoff, ui.ctx());
+        #[cfg(windows)]
+        let confirmed = self.handoff.poll();
+        if confirmed {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
@@ -159,7 +163,7 @@ impl Page {
                                 .min_size(vec2(ui.available_width(), theme.font * 2. + 20.))
                                 .wrap();
                             if ui.add(button).clicked() {
-                                action = Some(Action::Recent(path.into()));
+                                action = Some(Action::Existing(path.into()));
                             }
                         }
                     });
@@ -237,7 +241,7 @@ mod tests {
             ]
         };
         assert_eq!(frame(pointer(true)).1, None);
-        assert_eq!(frame(pointer(false)).1, Some(Action::Recent(raw.into())));
+        assert_eq!(frame(pointer(false)).1, Some(Action::Existing(raw.into())));
         assert_eq!(page.local.recent[0], raw);
     }
 

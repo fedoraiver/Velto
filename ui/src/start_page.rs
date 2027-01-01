@@ -1,6 +1,8 @@
 //! Decide how to start before constructing a studio, connecting or opening any devices.
 use std::ffi::OsString;
 
+#[cfg(target_os = "macos")]
+pub(crate) mod finder;
 #[cfg(any(windows, target_os = "macos", test))]
 mod handoff;
 #[cfg(any(windows, target_os = "macos", test))]
