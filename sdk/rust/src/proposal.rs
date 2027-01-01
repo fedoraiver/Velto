@@ -58,7 +58,8 @@ impl Proposal<'_> {
             | "velto.loop"
             | "velto.seek"
             | "velto.select"
-            | "velto.set_transport" => "transport.write",
+            | "velto.set_transport"
+            | "velto.reset_levels" => "transport.write",
             "ui.show_panel" | "ui.set_tool" | "ui.piano_overlay" | "keyboard.activate_layer" => {
                 "ui.write"
             }
@@ -68,6 +69,11 @@ impl Proposal<'_> {
             "velto.new_from_template" => "files.write",
             "velto.edit_note"
             | "velto.edit_track"
+            | "velto.edit_mix_snapshot"
+            | "velto.edit_track_version"
+            | "velto.edit_parameter_macro"
+            | "velto.edit_modulation"
+            | "velto.edit_vca"
             | "velto.edit_media"
             | "velto.edit_network"
             | "velto.edit_routing"

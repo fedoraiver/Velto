@@ -77,6 +77,33 @@ fn unavailable_data_and_missing_grants_are_distinct() {
 }
 
 #[test]
+fn dedicated_actions_require_their_own_write_grants() {
+    for (id, required) in [
+        ("velto.edit_mix_snapshot", "project.write"),
+        ("velto.edit_track_version", "project.write"),
+        ("velto.edit_parameter_macro", "project.write"),
+        ("velto.edit_modulation", "project.write"),
+        ("velto.edit_vca", "project.write"),
+        ("velto.reset_levels", "transport.write"),
+        ("user.other", "actions.invoke"),
+    ] {
+        for grant in ["project.write", "transport.write", "actions.invoke"] {
+            let input = request(json!({"capabilities":[grant]}));
+            let context: Context = serde_json::from_slice(&input).unwrap();
+            let mut proposal = Proposal {
+                context: &context,
+                reply: Default::default(),
+            };
+            assert_eq!(
+                proposal.invoke(id, json!({})),
+                context.require(required),
+                "{id} with {grant}"
+            );
+        }
+    }
+}
+
+#[test]
 fn failed_group_discards_only_its_own_edits() {
     let envelope = response(json!({"capabilities":["project.write"]}), |_, proposal| {
         proposal.transaction(|tx| tx.rename_track("keys", "Keys"))?;

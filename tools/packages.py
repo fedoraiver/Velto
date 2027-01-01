@@ -45,7 +45,9 @@ FIELDS = {
     "inputSchema", "path", "sha256", "edits", "timeout_ms", "shortcut", "panel", "rust",
 }
 EDIT_OPS = {"edit_note", "edit_clip", "edit_track", "set_tempo", "set_track", "set_parameter", "edit_automation",
-            "edit_mix_snapshot", "edit_modulation", "edit_vca", "edit_time_map", "edit_curves", "persist_project_id", "edit_plugin_parameter", "set_key_map", "set_midi_chain", "set_instrument_parts"}
+            "edit_mix_snapshot", "edit_track_version", "edit_parameter_macro", "edit_modulation", "edit_vca",
+            "edit_time_map", "edit_curves", "persist_project_id", "edit_plugin_parameter", "set_key_map",
+            "set_midi_chain", "set_instrument_parts"}
 
 
 def require(ok, message):
@@ -277,6 +279,8 @@ def actions(source):
                     and all(isinstance(e, dict) and "revision" not in e
                             and isinstance(e.get("op"), str) and e["op"] in EDIT_OPS for e in edits),
                     f"Invalid macro or missing project.write for {name}")
+            require(len(edits) == 1 or all(e["op"] != "edit_parameter_macro" for e in edits),
+                    f"Submit one parameter macro edit separately for {name}")
     entries = manifest["actions"]
     if any("rust" in e for e in entries):
         first = entries[0]
