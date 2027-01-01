@@ -13,3 +13,7 @@
 ## 验证与限制
 
 引擎、界面和协议三个包在 macOS arm64 上通过了锁定依赖的离线测试编译。`hosted_freeze_terminal_metadata_round_trips_enabled_devices_and_reopens` 和 `hosted_freeze_terminal_metadata_rejects_revocation_and_rolls_back_conflicts` 两项测试使用临时工程包和不透明字节，均已通过。测试没有使用设备、插件、解码器或导出工作线程。
+
+## 冻结与批量响度调整一起集成时的检查
+
+检查源码时发现同一夹具还需填写一个字段。将 `loudness` 设为 `None`，与[写入器对冻结和片段合并禁用响度调整的规则](../../engine/src/audio/wav.rs)一致。组合后的离线测试编译和上述两项终态元数据测试均在 macOS arm64 上通过。此次检查仅覆盖任务描述，未执行[实时响度处理路径](c3c32edc-d293-4258-a590-ffb541316397-realtime-export-loudness.zh.md)。
