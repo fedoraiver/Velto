@@ -10,6 +10,16 @@ A headless frame may produce valid geometry and still fail on disposal. The same
 
 A headless test owns the nonempty `TexturesDelta` normally consumed by the rendering backend. Clear unused texture changes immediately after receiving a frame, then inspect retained output. Otherwise an assertion can unwind through a second panic.
 
+## Repeated failures in module tests
+
+Clear `output.textures_delta` in the helper that calls `run_ui`, including frames used only to locate a control. Keep the shapes, pointer responses and emitted commands for the assertions. A click test can fail while dropping its initial layout frame, before it sends a click.
+
+- **MIDI controls.** Four Windows tests in `ui/src/devices/console/tests.rs` and `ui/src/midi_chain/tests.rs` failed on frame disposal. After `ebbe789b`, all four passed by exact name. The separate command schema failure occurred outside these fixtures.
+- **Session View and score.** Seven Windows tests failed across `ui/src/layout/session_view.rs`, `ui/src/session_view/tests.rs` and `ui/src/score/tests.rs`. Clearing the unused updates at four sites in `da5037b1` kept the original selection, layout and modal input checks intact. All 15 UI cases passed on the second run.
+- **Transient review and plug-ins.** The reverse-direction warning test in `ui/src/arrangement/transients/tests.rs` failed on macOS. After `85003375`, all nine selected UI tests passed. The chain preset fixture in `ui/src/plugins/chain_presets/tests.rs` was corrected in `3c2d7e72` before its first run. Both tests passed. The Windows trust panel test in `ui/src/preferences/plugin_trust.rs` also passed after clearing its frame.
+- **Track versions.** At `201415de`, the header test dropped one unapplied update and only 15 of 16 cases passed on macOS. In `b1d9ecfe`, the frame helper in `ui/src/arrangement/track_versions/tests.rs` clears updates before reading shapes. After a separate test ownership fix in `ed63ba0c`, all 19 cases passed, including the header click, stale release and note selection checks.
+- **Preventive changes.** The track group and stem separation helpers cleared their unused updates before their first runs in `be468a5b` and `d7ee7003`. Both suites passed their headless checks. The initial build failures involved egui temporary data requiring `Default`. Neither suite observed a texture disposal failure.
+
 ## Checks and limits
 
 The corrected simulated input and timecode cases passed. Check that the intended named cases actually ran and that subsequent frames complete. This only tests fixture ownership, not GPU uploads.
