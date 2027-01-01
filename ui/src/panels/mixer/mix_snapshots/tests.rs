@@ -35,7 +35,7 @@ impl Harness {
 
     fn frame(&self, events: Vec<Event>) -> (FullOutput, Option<Value>) {
         let mut command = None;
-        let output = self.ctx.run_ui(
+        let mut output = self.ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800., 680.))),
                 events,
@@ -60,6 +60,7 @@ impl Harness {
                 command = mixer.toolbar(ui, &mut Canvas::default(), &mut None, |_| {});
             },
         );
+        output.textures_delta.clear();
         (output, command)
     }
 
