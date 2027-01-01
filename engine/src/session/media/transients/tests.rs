@@ -75,3 +75,49 @@ fn transient_query_requires_the_media_generation_and_defaults_to_the_first_page(
     value["path"] = json!("absent.mock");
     assert!(serde_json::from_value::<TransientQuery>(value).is_err());
 }
+
+#[test]
+fn transient_static_direction_flags_only_the_targeted_reverse_lane() {
+    let project = crate::format::parse(PROJECT).unwrap();
+    assert!(!has_reverse_automation(&project, "t:b"));
+    let text = PROJECT.replace(
+        "finish",
+        "curve_source shape 1\ncurve_point shape p 0 1 hold\n\
+        curve_instance direction shape 2 1 clip:t:a:reverse scale 0 1\nfinish",
+    );
+    let project = crate::format::parse(&text).unwrap();
+    assert!(has_reverse_automation(&project, "t:a"));
+    assert!(!has_reverse_automation(&project, "t:b"));
+    let gain = crate::format::parse(&text.replace(":reverse", ":gain_db")).unwrap();
+    assert!(!has_reverse_automation(&gain, "t:a"));
+}
+
+#[test]
+fn transient_command_rejects_stale_guards_before_unprepared_source_lookup() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = Session::empty(
+        dir.path().join("absent.velto"),
+        crate::settings::SettingsStore::passive(dir.path().join("unused.json")),
+        crate::reload::Watcher::passive(),
+    );
+    session.doc.project = Some(crate::format::parse(PROJECT).unwrap());
+    session.doc.source = PROJECT.into();
+    let revision = session.doc.revision;
+    let request = |revision: u64, generation: u64| {
+        serde_json::from_value(json!({"op":"read_media_transients", "revision":revision,
+            "media_generation":generation, "clip_uid":"t:a", "threshold_dbfs":-24,
+            "offset_frames":65536}))
+        .unwrap()
+    };
+    for cmd in [request(revision - 1, 0), request(revision, 1)] {
+        assert_eq!(session.execute(cmd).unwrap_err().0, "conflict");
+    }
+    let error = session.execute(request(revision, 0)).unwrap_err();
+    assert_eq!(error.0, "invalid");
+    assert!(error.1.contains("Prepare the media source"));
+    assert_eq!(session.media.generation(), 0);
+    assert_eq!(session.doc.revision, revision);
+    assert_eq!(session.doc.source, PROJECT);
+    assert!(session.undo.is_empty() && session.redo.is_empty());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}

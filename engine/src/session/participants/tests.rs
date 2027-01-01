@@ -788,3 +788,35 @@ fn scoped_mute_cannot_implicitly_remove_global_solo() {
         }
     }
 }
+
+#[test]
+fn transient_pages_require_current_global_desktop_files_even_through_actions() {
+    let doc = document();
+    let arguments = json!({"clip_uid":"a:one","threshold_dbfs":-24,"media_generation":7});
+    let action = crate::session::automation::Runtime::default()
+        .describe("velto.read_media_transients", true)
+        .unwrap();
+    let direct = command(json!({"op":"read_media_transients","revision":doc.revision,
+        "clip_uid":"a:one","threshold_dbfs":-24,"media_generation":7}));
+    for (actor, tracks, capabilities, allowed) in [
+        (actors::DESKTOP_ID, vec![], vec!["files"], true),
+        (actors::DESKTOP_ID, vec![], vec![], false),
+        (actors::DESKTOP_ID, vec!["a"], vec!["files"], false),
+        ("remote", vec![], vec!["files", "edit"], false),
+    ] {
+        let mut owner = identity(actor, "owner", &tracks);
+        owner.capabilities = Some(capabilities.into_iter().map(str::to_owned).collect());
+        let mut clients = Participants::default();
+        clients.register(1, "test", owner, &doc).unwrap();
+        let client = &clients.connections[&1];
+        let inner = client
+            .grant
+            .action_command(&action, Some(&arguments), doc.revision)
+            .unwrap()
+            .unwrap();
+        for request in [&direct, &inner] {
+            assert_eq!(client.check(&doc, request).is_ok(), allowed);
+            assert_eq!(client.check_draft_command(&doc, request).is_ok(), allowed);
+        }
+    }
+}

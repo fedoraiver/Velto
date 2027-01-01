@@ -1,4 +1,4 @@
-//! Read-only analysis of one prepared placement, in playback order.
+//! Read-only analysis of one prepared placement, in its static direction.
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +12,7 @@ pub struct TransientQuery {
     /// Minimum attack peak in dBFS, before gain, fades and effects.
     #[schemars(range(min = -72, max = 0))]
     pub threshold_dbfs: f32,
-    /// Native frames travelled from the cut's playback start, including in reverse.
+    /// Native frames travelled from the cut's static start, including in reverse.
     #[serde(default)]
     pub offset_frames: u64,
 }
@@ -38,7 +38,7 @@ impl TransientQuery {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TransientMarker {
-    /// Absolute native frame boundary immediately before the attack in playback order.
+    /// Absolute native frame boundary immediately before the attack in the static direction.
     pub source_frame: u64,
     pub source_seconds: f64,
     /// Output seconds from the placement start, after stretch and warp.
@@ -59,7 +59,10 @@ pub struct TransientPage {
     pub fingerprint: String,
     pub sample_rate: u32,
     pub channels: usize,
+    /// Static clip direction used for all markers and page offsets.
     pub reverse: bool,
+    /// A direction lane exists for this clip. Its changes are absent from marker positions.
+    pub reverse_automation_ignored: bool,
     /// Absolute, ascending half-open native frame interval of the entire cut.
     pub source_start_frame: u64,
     pub source_end_frame: u64,
@@ -67,7 +70,7 @@ pub struct TransientPage {
     pub end_beat: f64,
     pub duration_seconds: f64,
     pub threshold_dbfs: f32,
-    /// This page owns [offset_frames, end_offset_frames) in playback order.
+    /// This page owns [offset_frames, end_offset_frames) in the static direction.
     pub offset_frames: u64,
     pub end_offset_frames: u64,
     pub next_offset_frames: Option<u64>,

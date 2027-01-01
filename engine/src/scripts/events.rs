@@ -37,6 +37,7 @@ pub enum ReadQuery {
     Keymaps(crate::api::KeymapQuery),
     Parameter(Parameter),
     MediaPeaks(crate::model::media::PeakQuery),
+    MediaTransients(crate::model::media::TransientQuery),
     Resources(Resources),
     Events(Query),
     Time(crate::api::TimeQuery),
@@ -88,6 +89,9 @@ pub(super) fn exchange(
             }
             Some("resources/list") => {
                 ReadQuery::Resources(serde_json::from_value(rpc["params"].take())?)
+            }
+            Some("media/transients") => {
+                ReadQuery::MediaTransients(serde_json::from_value(rpc["params"].take())?)
             }
             Some("media/peaks") => {
                 ReadQuery::MediaPeaks(serde_json::from_value(rpc["params"].take())?)

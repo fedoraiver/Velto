@@ -5,6 +5,8 @@ use crate::model::media::{Region, TransientQuery};
 use std::ops::Range;
 
 #[cfg(test)]
+mod paging;
+#[cfg(test)]
 mod tests;
 
 // Compare with the preceding ~12 ms. Keep the strongest rise in a neighborhood
@@ -45,18 +47,11 @@ pub(crate) fn analyze(
     let width = TransientQuery::window_frames(rate);
     let context = context_range(page.clone(), width, length);
     let reverse = region.edits.reverse;
-    let span = if reverse {
-        bounds.end - context.end..bounds.end - context.start
-    } else {
-        bounds.start + context.start..bounds.start + context.end
-    };
+    let span = source_span(&bounds, &context, reverse);
     let mut reader = source.reader();
     let mut levels = Vec::with_capacity((span.end - span.start) as usize);
-    let mut at = span.start as usize;
-    while at < span.end as usize {
-        let next = (at + (FRAMES - at % FRAMES)).min(span.end as usize);
-        levels.extend(reader.slice(at..next)?.iter().map(magnitude));
-        at = next;
+    for block in storage_blocks(span.start as usize..span.end as usize) {
+        levels.extend(reader.slice(block)?.iter().map(magnitude));
     }
     if reverse {
         levels.reverse();
@@ -85,6 +80,25 @@ pub(crate) fn analyze(
     })
 }
 
+fn source_span(bounds: &Range<u64>, context: &Range<u64>, reverse: bool) -> Range<u64> {
+    if reverse {
+        bounds.end - context.end..bounds.end - context.start
+    } else {
+        bounds.start + context.start..bounds.start + context.end
+    }
+}
+
+fn storage_blocks(mut span: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+    std::iter::from_fn(move || {
+        if span.is_empty() {
+            return None;
+        }
+        let at = span.start;
+        span.start = at.saturating_add(FRAMES - at % FRAMES).min(span.end);
+        Some(at..span.start)
+    })
+}
+
 fn magnitude(&[left, right]: &Stereo) -> f32 {
     left.abs().max(right.abs())
 }
@@ -93,8 +107,8 @@ fn context_range(page: Range<u64>, width: u64, length: u64) -> Range<u64> {
     // Anchor to the cut, never to a request or a storage block. The earliest
     // competing rise needs its own history. No context crosses a trim.
     let start = (page.start / width).saturating_sub(2 * RADIUS as u64);
-    let end = page.end.div_ceil(width) + RADIUS as u64;
-    start * width..length.min(end * width)
+    let end = page.end.div_ceil(width).saturating_add(RADIUS as u64);
+    start * width..length.min(end.saturating_mul(width))
 }
 
 fn detect(

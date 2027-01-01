@@ -964,6 +964,7 @@ impl Session {
             EditTrack(e) => self.arrange(e.revision, |p, s| edit::track(p, s, e))?,
             EditMedia(e) => self.edit_media_with_import(e)?,
             ReadMediaPeaks(query) => return self.read_media_peaks(query),
+            ReadMediaTransients(query) => return self.read_media_transients(query),
             PrepareMedia {
                 revision,
                 id,

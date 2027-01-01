@@ -4,7 +4,7 @@ use super::{Outcome, Session, Value, invalid, json};
 use crate::audio::media::transients::{Attack, analyze};
 use crate::model::{
     BeatRange, Project,
-    media::{Source, TransientMarker, TransientPage, TransientQuery},
+    media::{ClipParameter, Source, TransientMarker, TransientPage, TransientQuery},
 };
 
 #[cfg(test)]
@@ -14,36 +14,25 @@ mod tests;
 impl Session {
     pub(in crate::session) fn read_media_transients(
         &self,
-        revision: u64,
-        media_generation: u64,
-        clip_uid: String,
-        threshold_dbfs: f32,
-        offset_frames: u64,
+        query: TransientQuery,
     ) -> Outcome<Value> {
-        self.check(revision)?;
+        self.check(query.revision)?;
         if let Some(error) = &self.doc.error {
             return Err(invalid(error));
         }
-        if media_generation != self.media.generation() {
+        if query.media_generation != self.media.generation() {
             return Err((
                 "conflict",
                 "Prepared media changed. Restart transient detection.".into(),
             ));
         }
         let project = self.project()?;
-        let placement = Placement::find(project, &clip_uid).map_err(invalid)?;
+        let placement = Placement::find(project, &query.clip_uid).map_err(invalid)?;
         let region = placement.region;
         let loaded = self
             .media
             .loaded(&region.source)
             .ok_or_else(|| invalid("Prepare the media source before detecting transients."))?;
-        let query = TransientQuery {
-            revision,
-            media_generation,
-            clip_uid,
-            threshold_dbfs,
-            offset_frames,
-        };
         let analysis = analyze(loaded, region, &query).map_err(invalid)?;
         let markers = analysis
             .attacks
@@ -54,8 +43,9 @@ impl Session {
         let end = analysis.end_offset_frames;
         let length = analysis.bounds.end - analysis.bounds.start;
         Ok(json!(TransientPage {
-            revision,
-            media_generation,
+            revision: query.revision,
+            media_generation: query.media_generation,
+            reverse_automation_ignored: has_reverse_automation(project, &query.clip_uid),
             clip_uid: query.clip_uid,
             id: region.source.clone(),
             fingerprint: loaded.fingerprint.clone(),
@@ -67,13 +57,22 @@ impl Session {
             start_beat: placement.clip.start,
             end_beat: placement.clip.start + placement.clip.length,
             duration_seconds: region.output_seconds(),
-            threshold_dbfs,
-            offset_frames,
+            threshold_dbfs: query.threshold_dbfs,
+            offset_frames: query.offset_frames,
             end_offset_frames: end,
             next_offset_frames: (end < length).then_some(end),
             markers,
         }))
     }
+}
+
+fn has_reverse_automation(project: &Project, uid: &str) -> bool {
+    let address = ClipParameter::Reverse.address(uid);
+    project
+        .curves
+        .instances
+        .iter()
+        .any(|lane| lane.target == address)
 }
 
 fn marker(
