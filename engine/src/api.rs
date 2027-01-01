@@ -390,6 +390,13 @@ pub enum Command {
         master_gain: Option<f32>,
     },
     #[schemars(
+        description = "Reset sample peak, true peak, incomplete flag and clipped frames in status.levels for one stable track ID or the master (omit track). Requires the current project ID and transport access. Preserves live RMS and peak hold. Returns revision and status without a project edit or undo step."
+    )]
+    ResetLevels {
+        project: String,
+        track: Option<String>,
+    },
+    #[schemars(
         description = "Queue the whole mix as a new stereo 48 kHz 16-bit WAV. Follow the returned job ID in status.exports. Required plugin devices need queue_exports with a separate local prompt."
     )]
     ExportWav { path: String },

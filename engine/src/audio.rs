@@ -351,6 +351,7 @@ impl Playback {
             self.priming -= n;
             out = rest;
         }
+        self.graph.start_levels();
         while self.playing && !out.is_empty() {
             let (part, rest) = out.split_at_mut(self.fragment_len(out.len()));
             self.drain.schedule(
@@ -482,6 +483,7 @@ impl Device {
         }
         if let Some(old) = self.plans.output_buffer() {
             old.playback.media_stream.retire();
+            old.playback.graph.retire_levels();
         }
         self.plans.update()
     }
@@ -560,6 +562,7 @@ impl Device {
             report
                 .modulation
                 .copy_from_slice(playback.graph.modulation());
+            playback.graph.publish_levels(report.active);
             reports.publish();
         }
     }
@@ -573,6 +576,7 @@ pub struct Audio {
     reports: Option<Output<Report>>,
     media_monitor: media::Monitor,
     pub(crate) track_meters: Option<graph::TrackMeters>,
+    levels: graph::LevelMeters,
     editor_events: Option<Arc<AtomicU64>>,
     wraps: u64,
     pub(crate) live: live::Input,
@@ -598,6 +602,7 @@ impl Audio {
             reports: None,
             media_monitor: media::Monitor::default(),
             track_meters: None,
+            levels: graph::LevelMeters::default(),
             editor_events: None,
             wraps: 0,
             live,
@@ -653,9 +658,10 @@ impl Audio {
 
     /// The command reply precedes the next device poll. Only the published
     /// plan knows which of the configured sends the current mix admitted.
-    pub(crate) fn report_published_plan(&self, state: &mut Status, warning: Option<String>) {
+    pub(crate) fn report_published_plan(&mut self, state: &mut Status, warning: Option<String>) {
         state.audio_error = warning;
         self.report_output(&mut state.devices);
+        self.levels.collect_retired(&mut state.levels);
     }
 
     fn open<T: SizedSample + FromSample<f32>>(
@@ -759,6 +765,9 @@ impl Audio {
         }
         let warning = playback.media_warning.take();
         self.track_meters = Some(playback.graph.track_meters(p));
+        playback
+            .graph
+            .attach_levels(&mut self.levels, p, self.rate as u32);
         self.media_monitor = playback.media_stream.monitor();
         self.live.reconcile(p);
         // Republish from the same playhead and pass, even when inputs are
@@ -788,6 +797,7 @@ impl Audio {
         // The returned slot is exclusively ours again.
         if let Some(old) = self.plans.input_buffer_mut() {
             old.playback.media_stream.retire();
+            old.playback.graph.retire_levels();
         }
         Ok(warning)
     }
@@ -831,6 +841,8 @@ impl Audio {
             status.modulation.extend_from_slice(&report.modulation);
             modulation::refresh(project, status, &report.passive_connections);
         }
+        self.levels
+            .refresh(&mut status.levels, project, report.active);
         self.wraps = report.wraps;
         self.wraps
     }

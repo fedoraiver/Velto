@@ -517,6 +517,7 @@ impl Session {
             Loop { .. } => "loop",
             Seek { .. } => "seek",
             SetTransport { .. } => "set_transport",
+            ResetLevels { .. } => "reset_levels",
             ExportWav { .. } => "export_wav",
             QueueExports(_) => "queue_exports",
             Separation(crate::model::separation::Request::Import { .. }) => "separation",
@@ -619,7 +620,13 @@ impl Session {
         );
         let transport = matches!(
             cmd,
-            Play {} | Stop {} | Pause {} | Loop { .. } | SetTransport { .. } | Seek { .. }
+            Play {}
+                | Stop {}
+                | Pause {}
+                | Loop { .. }
+                | SetTransport { .. }
+                | ResetLevels { .. }
+                | Seek { .. }
         );
         let select = matches!(cmd, Select { .. });
         let is_export = export.is_some();

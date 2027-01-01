@@ -331,6 +331,7 @@ impl Session {
             && let Some(mut audio) = self.audio.take()
         {
             audio.live.detach(&mut self.pending_midi);
+            audio.finish_levels(&mut self.state.levels);
             self.state.devices.output = None;
             self.state.devices.active_bus_outputs.clear();
             self.state.peaks = [0.; 2];

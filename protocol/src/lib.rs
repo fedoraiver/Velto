@@ -8,6 +8,7 @@ pub mod editor_surface;
 pub mod history;
 pub mod key_map;
 pub mod keyboard;
+pub mod levels;
 pub mod live;
 pub mod loudness;
 pub mod manager;
@@ -252,6 +253,8 @@ pub struct Status {
     /// Node outputs followed by effective targets in connection order.
     #[serde(default)]
     pub modulation: Vec<f32>,
+    /// Session records by stable ID, independent of the live peak bars.
+    pub levels: levels::Levels,
     pub export: Option<ExportStatus>,
     #[serde(default)]
     pub exports: Vec<ExportJob>,
