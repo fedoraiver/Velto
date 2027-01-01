@@ -553,6 +553,14 @@ finish"#,
     assert!(stem.nodes.master.freeze);
     assert!(stem.nodes.channels[1].outputs[0].pre);
     assert!(!stem.nodes.channels[0].outputs[0].pre);
+
+    let original = [[1.25, -1.5], [0.5, -0.25]];
+    let mut frozen = original;
+    stem.finish_output(&mut frozen);
+    assert_eq!(frozen, original);
+    let mut ordinary = original;
+    mix.finish_output(&mut ordinary);
+    assert_eq!(ordinary, [[1., -1.], [0.5, -0.25]]);
 }
 
 #[test]
@@ -849,9 +857,16 @@ impl Graph {
             let channel = &self.nodes.channels[slot];
             (channel.active && channel.fader.is_some()).then_some(&channel.post[..out.len()])
         });
-        // The scheduler has adopted exactly one result for each strip. Meter
-        // the summed bus before the output clamp hides overloads.
+        self.finish_output(out);
+    }
+
+    fn finish_output(&mut self, out: &mut [Stereo]) {
+        // Meter before limiting. A float freeze still has a fader and master
+        // stage ahead of it on playback, so preserve its full range.
         self.capture_levels(out);
+        if self.nodes.master.freeze {
+            return;
+        }
         for frame in out {
             *frame = frame.map(|sample| sample.clamp(-1., 1.));
         }

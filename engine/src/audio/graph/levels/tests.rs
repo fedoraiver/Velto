@@ -364,11 +364,14 @@ fn levels_first_overload_survives_control_and_callback_priming() {
             graph.levels = capture.take();
         }
         graph.start_levels();
-        graph.capture_levels(&[[1.25, 0.]]);
+        let mut first = [[1.25, 0.]];
+        graph.finish_output(&mut first);
+        assert_eq!(first, [[1., 0.]]);
         graph.capture_levels(&[[0.; 2]; 3]);
         graph.publish_levels(true);
         let result = output.read();
         assert_eq!(result[0].clipped_frames, 1);
+        assert_eq!(result[0].sample_peak, 1.25);
         assert_eq!(result[1].clipped_frames, 1);
         assert_eq!(result[1].sample_peak, 1.25);
         assert_eq!(result[2].clipped_frames, 0);
