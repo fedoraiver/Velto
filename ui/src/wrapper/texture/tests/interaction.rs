@@ -53,6 +53,15 @@ impl Window {
     }
 
     fn frame(&mut self, events: Vec<Event>, focused: bool) -> Option<u8> {
+        self.frame_with(events, focused, |_, _, _| {})
+    }
+
+    fn frame_with(
+        &mut self,
+        events: Vec<Event>,
+        focused: bool,
+        mut after: impl FnMut(&mut Ui, &mut crate::Studio, &crate::Document),
+    ) -> Option<u8> {
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(1300., 850.));
         let mut raw = RawInput {
             screen_rect: Some(screen),
@@ -67,6 +76,7 @@ impl Window {
         let out = self.ctx.run_ui(raw, |ui| {
             let mut work = screen;
             assert!(self.studio.wrappers(ui, &mut work, &self.doc).is_none());
+            after(ui, &mut self.studio, &self.doc);
             if !ui.ctx().will_discard() {
                 let wrapper = &mut self.studio.wrapper;
                 self.surface = wrapper.geometry.finish(ui.ctx()).remove("fx");
@@ -102,12 +112,349 @@ impl Window {
         upload
     }
 
+    fn ready() -> (Self, Mailbox, Pos2) {
+        let mut w = Self::new();
+        let size = [640, 320];
+        w.metrics(100, size);
+        for _ in 0..5 {
+            w.frame(vec![], true);
+        }
+        let s = w.surface.unwrap();
+        let peer = Mailbox::connect(s.stream.unwrap().nonce, size, std::process::id()).unwrap();
+        publish(&peer, 1);
+        assert_eq!(w.frame(vec![], true), Some(1));
+        let p = pos2((s.x as f32 + 160.) / PIXELS, (s.y as f32 + 160.) / PIXELS);
+        w.frame(vec![Event::PointerMoved(p)], true);
+        inputs(&peer);
+        (w, peer, p)
+    }
+
     fn tab(&mut self, index: usize) {
         let p = self.tabs[index];
         assert_ne!(p, Pos2::ZERO);
         self.frame(vec![Event::PointerMoved(p), button(p, true)], true);
         self.frame(vec![button(p, false)], true);
     }
+}
+
+fn key(key: Key, pressed: bool) -> Event {
+    Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+fn codes(peer: &Mailbox) -> Vec<(u8, u16)> {
+    inputs(peer).iter().map(|e| (e.kind, e.code)).collect()
+}
+
+#[test]
+fn texture_native_click_owns_navigation_and_text_until_another_widget_takes_focus() {
+    let (mut w, peer, p) = Window::ready();
+    w.studio.desktop.keys.push(crate::actions::Binding {
+        key: "f12".into(),
+        command: crate::Action::Source.id().into(),
+        priority: 10,
+        ..Default::default()
+    });
+    let shortcut = |ui: &mut Ui, studio: &mut crate::Studio, doc: &crate::Document| {
+        studio.shortcut(ui.ctx(), doc, crate::layout::Panel::Arrangement, "main")
+    };
+    w.frame_with(vec![key(Key::F12, true)], true, |ui, studio, doc| {
+        assert_eq!(shortcut(ui, studio, doc), Some(crate::Action::Source));
+    });
+    w.frame_with(vec![key(Key::F12, false)], true, |ui, studio, doc| {
+        assert_eq!(shortcut(ui, studio, doc), None);
+    });
+    assert!(inputs(&peer).is_empty());
+    w.frame(vec![button(p, true), button(p, false)], true);
+    assert_eq!(codes(&peer), [(Input::DOWN, 0), (Input::UP, 0)]);
+    let owner = w.ctx.memory(|m| m.focused()).unwrap();
+    for (k, vk) in [
+        (Key::Tab, 9),
+        (Key::ArrowUp, 38),
+        (Key::ArrowLeft, 37),
+        (Key::Escape, 27),
+        (Key::F12, 123),
+    ] {
+        w.frame_with(
+            vec![key(k, true), key(k, false)],
+            true,
+            |ui, studio, doc| {
+                assert!(!ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Key { .. }))));
+                assert_eq!(shortcut(ui, studio, doc), None);
+                assert!(studio.extensions.pending.is_none());
+            },
+        );
+        assert_eq!(codes(&peer), [(Input::KEY_DOWN, vk), (Input::KEY_UP, vk)]);
+        assert!(w.ctx.memory(|m| m.has_focus(owner)));
+    }
+    let outside = pos2(4., 4.);
+    w.frame(
+        vec![Event::PointerMoved(outside), Event::Text("a".into())],
+        true,
+    );
+    assert!(codes(&peer).contains(&(Input::CHAR, 97)));
+
+    let mut text = String::new();
+    let mut field = |ui: &mut Ui, _: &mut crate::Studio, _: &crate::Document| {
+        ui.text_edit_singleline(&mut text).request_focus();
+    };
+    w.frame_with(vec![], true, &mut field);
+    let mut cancelled = Vec::new();
+    peer.drain(|e| cancelled.push(e));
+    assert_eq!(cancelled, [None]);
+    w.frame_with(vec![Event::Text("b".into())], true, &mut field);
+    assert_eq!(text, "b");
+    assert!(inputs(&peer).is_empty());
+}
+
+#[test]
+fn texture_native_relayout_delivers_each_click_key_and_drag_release_once() {
+    let (mut w, peer, p) = Window::ready();
+    let end = p + vec2(20., -20.);
+    let mut redraw = |events| {
+        let mut passes = 0;
+        w.frame_with(events, true, |ui, _, _| {
+            passes += 1;
+            if passes == 1 {
+                ui.ctx()
+                    .request_discard("Repeat layout after collecting editor input");
+            }
+        });
+        assert!(passes > 1);
+        inputs(&peer)
+    };
+    let down = redraw(vec![button(p, true), key(Key::A, true)]);
+    assert_eq!(
+        down.iter().map(|e| e.kind).collect::<Vec<_>>(),
+        [Input::DOWN, Input::KEY_DOWN]
+    );
+    let up = redraw(vec![
+        Event::PointerMoved(end),
+        button(end, false),
+        key(Key::A, false),
+    ]);
+    assert_eq!(
+        up.iter().map(|e| e.kind).collect::<Vec<_>>(),
+        [Input::MOVE, Input::UP, Input::KEY_UP]
+    );
+    assert_eq!((up[1].x, up[1].y), (185, 135));
+    assert!(redraw(vec![]).is_empty());
+}
+
+#[test]
+fn texture_native_relayout_rechecks_a_late_cover_before_forwarding_the_press() {
+    let mut h = Harness::new();
+    let mut s = surface();
+    let p = rect().center();
+    for events in [
+        vec![],
+        vec![Event::PointerMoved(p), button(p, true), key(Key::A, true)],
+    ] {
+        let mut passes = 0;
+        h.ctx
+            .run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(320., 240.))),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    passes += 1;
+                    let r = ui.interact(rect(), h.id, egui::Sense::click_and_drag());
+                    h.client.paint(ui, rect(), &r, h.worker.size());
+                    if passes == 1 {
+                        ui.ctx()
+                            .request_discard("Recheck the final editor occlusion");
+                    } else {
+                        s.occlusions = Occlusions::EMPTY;
+                        s.occlusions
+                            .push(Occlusion {
+                                left: 40,
+                                top: 30,
+                                right: 80,
+                                bottom: 60,
+                            })
+                            .unwrap();
+                        assert!(h.client.finish(ui.ctx(), Some(&mut s), true));
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
+        assert!(passes > 1);
+    }
+    assert!(inputs(&h.worker).is_empty());
+    assert!(!h.ctx.egui_wants_keyboard_input());
+}
+
+#[test]
+fn texture_native_dense_motion_preserves_buttons_key_order_and_final_coordinates() {
+    let (mut w, peer, p) = Window::ready();
+    let mut events = vec![button(p, true)];
+    for k in [true, false] {
+        let direction = if k { 1. } else { -1. };
+        events.extend((0..=CAPACITY).map(|i| {
+            Event::PointerMoved(p + vec2(direction * 16. * i as f32 / CAPACITY as f32, 0.))
+        }));
+        events.push(key(Key::B, k));
+    }
+    events.push(button(p - vec2(16., 0.), false));
+    w.frame(events, true);
+    let batch = inputs(&peer);
+    assert_eq!(
+        batch.iter().map(|e| e.kind).collect::<Vec<_>>(),
+        [
+            Input::DOWN,
+            Input::MOVE,
+            Input::KEY_DOWN,
+            Input::MOVE,
+            Input::KEY_UP,
+            Input::UP
+        ]
+    );
+    assert_eq!((batch[1].x, batch[3].x, batch[5].x), (180, 140, 140));
+}
+
+#[test]
+fn texture_native_focus_loss_in_one_batch_cancels_and_requires_a_new_click() {
+    let (mut w, peer, p) = Window::ready();
+    w.frame(vec![button(p, true), key(Key::A, true)], true);
+    assert!(codes(&peer).contains(&(Input::KEY_DOWN, 65)));
+    w.frame(
+        vec![
+            Event::WindowFocused(false),
+            Event::WindowFocused(true),
+            button(p, false),
+            Event::Text("stale".into()),
+        ],
+        true,
+    );
+    let mut cancelled = Vec::new();
+    peer.drain(|e| cancelled.push(e));
+    assert_eq!(cancelled, [None]);
+    assert!(!w.ctx.egui_wants_keyboard_input());
+    w.frame(vec![Event::Text("late".into())], true);
+    assert!(inputs(&peer).is_empty());
+    w.frame(
+        vec![button(p, true), button(p, false), Event::Text("x".into())],
+        true,
+    );
+    assert!(codes(&peer).contains(&(Input::CHAR, 120)));
+}
+
+#[test]
+fn texture_native_fast_drag_uses_the_pressed_pixel_and_keeps_the_release_outside() {
+    let mut scene = Scene::new();
+    let peer = scene.frame(vec![]).connect();
+    publish(&peer, 1);
+    let rect = scene.frame(vec![]).rect;
+    let p = rect.center();
+    let outside = rect.right_center() + vec2(16., 0.);
+    scene.frame(vec![Event::PointerMoved(p)]);
+    inputs(&peer);
+    scene.frame(vec![
+        button(p, true),
+        Event::PointerMoved(outside),
+        button(outside, false),
+    ]);
+    let batch = inputs(&peer);
+    let drag = batch
+        .iter()
+        .filter(|e| e.kind != Input::LEAVE)
+        .map(|e| (e.kind, e.x, e.y))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        drag,
+        [
+            (Input::DOWN, 160, 90),
+            (Input::MOVE, 340, 90),
+            (Input::UP, 340, 90)
+        ]
+    );
+
+    scene.frame(vec![
+        button(outside, true),
+        Event::PointerMoved(p),
+        button(p, false),
+    ]);
+    assert!(
+        !inputs(&peer)
+            .iter()
+            .any(|e| matches!(e.kind, Input::DOWN | Input::DOUBLE | Input::UP))
+    );
+    assert!(!scene.ctx.egui_wants_keyboard_input());
+}
+
+#[test]
+fn texture_native_wheel_does_not_scroll_the_wrapper_on_later_frames() {
+    let mut scene = Scene::new();
+    scene.size = [800, 600];
+    let peer = scene.frame(vec![]).connect();
+    publish(&peer, 1);
+    scene.frame(vec![]);
+    let p = scene.viewport.min + vec2(40., 40.);
+    scene.frame(vec![Event::PointerMoved(p)]);
+    inputs(&peer);
+    scene.frame(vec![Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        delta: vec2(0., -3.),
+        modifiers: Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+    }]);
+    assert_eq!(codes(&peer), [(Input::WHEEL, (-360i16) as u16)]);
+    for _ in 0..8 {
+        assert_eq!(scene.frame(vec![]).surface.scroll_y, 0);
+    }
+    assert!(inputs(&peer).is_empty());
+}
+
+#[test]
+fn texture_native_clipboard_strokes_and_committed_text_stay_with_the_clicked_widget() {
+    let (mut w, peer, p) = Window::ready();
+    w.frame(vec![button(p, true), button(p, false)], true);
+    inputs(&peer);
+    let mut batch = vec![Event::ModifiersChanged(Modifiers::CTRL)];
+    for (event, k) in [
+        (Event::Copy, Key::C),
+        (Event::Cut, Key::X),
+        (Event::Paste("private".into()), Key::V),
+    ] {
+        batch.push(event);
+        batch.push(Event::Key {
+            key: k,
+            physical_key: Some(k),
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::CTRL,
+        });
+    }
+    batch.push(Event::ModifiersChanged(Modifiers::NONE));
+    batch.push(Event::Ime(egui::ImeEvent::Commit("é".into())));
+    w.frame_with(batch, true, |ui, _, _| {
+        assert!(!ui.input(|i| i.events.iter().any(|e| matches!(
+            e,
+            Event::Copy | Event::Cut | Event::Paste(_) | Event::Key { .. } | Event::Ime(_)
+        ))));
+    });
+    let received = inputs(&peer);
+    let mut expected = vec![(Input::MODIFIERS, 0, Input::CTRL)];
+    for vk in [67, 88, 86] {
+        expected.push((Input::KEY_DOWN, vk, Input::CTRL));
+        expected.push((Input::KEY_UP, vk, Input::CTRL));
+    }
+    expected.extend([(Input::MODIFIERS, 0, 0), (Input::CHAR, 233, 0)]);
+    assert_eq!(
+        received
+            .iter()
+            .map(|e| (e.kind, e.code, e.modifiers))
+            .collect::<Vec<_>>(),
+        expected
+    );
 }
 
 #[derive(Default)]

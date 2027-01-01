@@ -1,0 +1,12 @@
+/an-embedded-editor-loses-keyboard-and-pointer-input-during-layout:
+  en: c8481c5cbfb9cdd8
+  zh: 1999859befe1f417
+/an-embedded-editor-loses-keyboard-and-pointer-input-during-layout/symptoms-and-scope:
+  en: a33a6b18f71e029a
+  zh: aef8f8a91750d1bc
+/an-embedded-editor-loses-keyboard-and-pointer-input-during-layout/cause-and-fix:
+  en: 2a87271660a56479
+  zh: 0604803c82d40f8b
+/an-embedded-editor-loses-keyboard-and-pointer-input-during-layout/verification-and-limits:
+  en: 983ab6dcc3b580f2
+  zh: 216d69941efaeab6
