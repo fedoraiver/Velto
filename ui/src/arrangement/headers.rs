@@ -100,11 +100,20 @@ pub(super) fn automation(t: &Timeline, top: f32) -> Rect {
     )
 }
 
+fn title_rects(t: &Timeline, y: f32) -> (Rect, Option<Rect>) {
+    let [mute, _] = toggles(t, y);
+    track_versions::split_title(Rect::from_min_max(
+        pos2(mute.left(), y + 1.),
+        pos2(automation(t, y).left() - 2., mute.top()),
+    ))
+}
+
 pub(super) fn over_button(t: &Timeline, top: f32, pos: Pos2) -> bool {
     if t.row < 38. {
         return false;
     }
-    automation(t, top).contains(pos)
+    title_rects(t, top).1.is_some_and(|r| r.contains(pos))
+        || automation(t, top).contains(pos)
         || toggles(t, top).iter().any(|r| r.contains(pos))
         || instrument(t, top).is_some_and(|r| r.contains(pos))
 }
@@ -182,10 +191,12 @@ pub(super) fn show(
             1,
             track_color(track),
         );
-        let title = Rect::from_min_max(
-            pos2(mute.left(), y + 1.),
-            pos2(automation(t, y).left() - 2., mute.top()),
-        );
+        let (title, versions) = title_rects(t, y);
+        if let Some(rect) = versions
+            && let Some(cmd) = track_versions::header(&mut ui, doc, track, rect, button_theme, zh)
+        {
+            request = Some(cmd);
+        }
         let mut unit = theme.font_id(TextRole::Unit);
         unit.size = unit.size.min(mute.height() - 3.);
         let edit = id.with(("rename", &doc.file, doc.revision));

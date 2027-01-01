@@ -26,6 +26,7 @@ pub enum Operation {
     DuplicateTrack,
     DeleteTrack,
     EditTrackGroup,
+    EditTrackVersion,
     AddRoute,
     UpdateRoute,
     DeleteRoute,

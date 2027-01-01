@@ -1,5 +1,9 @@
 //! Arrangement alternatives belong to one track. Mix and routing stay on the track.
-use crate::{Clip, Track};
+use crate::{
+    Clip, Project, Track,
+    curves::{CurveChange, CurveInstance},
+    media::ClipParameter,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -79,5 +83,62 @@ impl Track {
                             && a.notes == b.notes
                     })
             })
+    }
+}
+
+impl Project {
+    /// Resolving a stored binding must not make an inactive placement editable.
+    pub(crate) fn check_version_curves(&self, changes: &[CurveChange]) -> Result<(), String> {
+        use CurveChange::*;
+        let hidden: std::collections::HashSet<_> = self
+            .tracks
+            .iter()
+            .flat_map(Track::inactive_clips)
+            .map(|c| c.uid.as_str())
+            .collect();
+        if hidden.is_empty() {
+            return Ok(());
+        }
+        let note_hidden = |note: &str| {
+            note.rsplit_once(':')
+                .is_some_and(|(uid, _)| hidden.contains(uid))
+        };
+        let clip_hidden = |target: &str| {
+            ClipParameter::parse(target).is_some_and(|(uid, _)| hidden.contains(uid))
+        };
+        let inactive = |i: &CurveInstance| {
+            i.note_id.as_deref().is_some_and(note_hidden) || clip_hidden(&i.target)
+        };
+        let hidden_instance = |id: &str| {
+            self.curves
+                .instances
+                .iter()
+                .any(|i| i.id == id && inactive(i))
+        };
+        for change in changes {
+            let blocked = match change {
+                AddInstance { instance } => inactive(instance),
+                UpdateInstance { id, target, .. } => {
+                    hidden_instance(id) || target.as_deref().is_some_and(clip_hidden)
+                }
+                BindNote { id, note_id } => {
+                    hidden_instance(id) || note_id.as_deref().is_some_and(note_hidden)
+                }
+                Brush { id, .. }
+                | Detach { id, .. }
+                | SetLink { id, .. }
+                | SetChain { id, .. }
+                | LinkedCopy { id, .. }
+                | Bake { id, .. }
+                | ApplyPreset { id, .. }
+                | DeleteInstance { id } => hidden_instance(id),
+                // A shape is shared deliberately. The grant must cover every user.
+                _ => false,
+            };
+            if blocked {
+                return Err("Activate the track version before editing its curve binding.".into());
+            }
+        }
+        Ok(())
     }
 }

@@ -14,6 +14,7 @@ mod regions;
 mod routing;
 mod time_map;
 pub(crate) mod track_groups;
+pub(crate) mod track_versions;
 
 pub use clips::{clip, place_pattern};
 pub(crate) use curves::curve_block;
@@ -384,11 +385,16 @@ pub fn track(project: &Project, source: &str, edit: TrackEdit) -> Result<Edit, S
     text.insert(at, block);
     let selected = (!moving).then(|| {
         (
-            id,
+            id.clone(),
             existing.and_then(|t| t.clips.first().map(|c| c.id.clone())),
         )
     });
-    Ok(text.finish(selected))
+    let mut result = text.finish(selected);
+    if edit.action == Duplicate {
+        result.source =
+            track_versions::duplicate_bindings(project, existing.unwrap(), &id, &result.source)?;
+    }
+    Ok(result)
 }
 
 // An empty range marks where a missing property would be inserted.

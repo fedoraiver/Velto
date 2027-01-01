@@ -15,6 +15,7 @@ mod split;
 pub(crate) mod tests;
 mod timeline;
 mod track_groups;
+mod track_versions;
 mod transients;
 mod waveforms;
 
@@ -103,6 +104,7 @@ pub struct Canvas {
     piano_focus: bool,
     opened: Option<(String, String)>,
     selection: piano::Selection,
+    version_notes: track_versions::NoteMemory,
     note_surface: Option<piano::NoteSurface>,
     piano_hover_blocked: bool,
     // An empty roll after a hover is never permission to edit the whole clip.
@@ -479,6 +481,7 @@ impl Canvas {
         {
             self.marquee = None;
         }
+        self.sync_version_notes(doc, status);
         self.selection.refresh(doc, status);
         if let Some(pos) = t.hover {
             self.piano_hover_focus = false;
@@ -676,6 +679,9 @@ impl Canvas {
                             }
                         }
                         Hit::Header(track) | Hit::Toggle(track) => {
+                            if let Some(request) = track_versions::menu(ui, doc, track, zh) {
+                                result = Some(request);
+                            }
                             let group = ui.push_id(("track-group", doc.revision, &track.id), |ui| {
                                 track_groups::menu(
                                     ui, group_editor, doc, project, track, self.marquee.as_ref(), zh,

@@ -26,6 +26,9 @@ pub(super) struct Step {
     pub source: String,
     pub id: u64,
     pub edit: Edit,
+    // Focus belongs to a live connection. It must not survive draft recovery.
+    #[serde(skip)]
+    pub version_focus: Option<super::track_versions::VersionFocus>,
 }
 
 pub(super) fn operation_name(edit: &Edit) -> String {
@@ -69,6 +72,7 @@ impl Session {
         if step.source == self.doc.source {
             return Err(invalid("The history step matches the current project."));
         }
+        let focus = step.version_focus.clone();
         let history = Receipt {
             id: step.id,
             redo,
@@ -78,6 +82,9 @@ impl Session {
             step.source.clone(),
             if redo { Change::Redo } else { Change::Undo },
         )?;
+        if let Some(focus) = focus {
+            self.restore_version_focus(&focus, redo);
+        }
         Ok(json!({"revision": self.doc.revision, "status": self.state, "history": history}))
     }
 
@@ -346,6 +353,10 @@ pub(super) fn describe(command: &Command) -> Option<Edit> {
                 Action::Recall => RecallMixSnapshot,
                 Action::Delete => DeleteMixSnapshot,
             }
+        }
+        C::EditTrackVersion(edit) => {
+            target(&mut e, &format!("track:{}", edit.track));
+            EditTrackVersion
         }
         C::EditTrack(edit) => {
             if let Some(id) = &edit.track {

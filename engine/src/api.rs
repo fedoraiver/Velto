@@ -250,6 +250,10 @@ pub enum Command {
     )]
     EditTrack(TrackEdit),
     #[schemars(
+        description = "Create or duplicate and activate a named arrangement, or activate, rename or delete a version by ID. Requires edit access to the track. Keep one to 128 versions, with one active. Finish recording and thaw the track first. One undo step per change."
+    )]
+    EditTrackVersion(crate::model::track_versions::TrackVersionEdit),
+    #[schemars(
         description = "Save, rename, recall or delete a named mix snapshot. Save captures base gain (-90 to +12 dB), pan (-1 to 1), mute and solo. Recall requires every saved track ID and mix UID to match. Requires global edit and structure access. One undo step for a changed mix or snapshot."
     )]
     EditMixSnapshot(crate::model::mix_snapshots::Edit),
@@ -927,7 +931,7 @@ pub enum Command {
     )]
     PreviewTransaction { revision: u64, edits: Vec<Value> },
     #[schemars(
-        description = "Commit ordered edit_track, edit_mix_snapshot, edit_routing, edit_media, edit_clip, edit_note, edit_time_map, set_track, set_key_map, set_instrument_parts, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. A separate batch accepts one edit_plugin_device or set_parameter and edit_plugin_parameter edits for one bound instance. Supply op in each edit and revision once at the top level."
+        description = "Commit ordered edit_track, edit_track_version, edit_mix_snapshot, edit_routing, edit_media, edit_clip, edit_note, edit_time_map, set_track, set_key_map, set_instrument_parts, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. A separate batch accepts one edit_plugin_device or set_parameter and edit_plugin_parameter edits for one bound instance. Supply op in each edit and revision once at the top level."
     )]
     Transaction {
         revision: u64,

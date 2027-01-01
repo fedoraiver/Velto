@@ -113,7 +113,7 @@ fn targets<'a>(project: &'a Project, edits: &'a [Value]) -> Option<HashSet<&'a s
             return None;
         }
         let id = match op {
-            "set_track" => edit["track"].as_str()?,
+            "set_track" | "edit_track_version" => edit["track"].as_str()?,
             "set_parameter" if edit["record_at"].is_null() => {
                 let (track, _) = Parameter::resolve(project, edit["address"].as_str()?)?;
                 &track.id

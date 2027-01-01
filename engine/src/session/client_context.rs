@@ -48,6 +48,8 @@ impl Selection {
 #[derive(Default)]
 struct ClientContext {
     selection: Selection,
+    // Project, track and version identify a remembered placement UID.
+    versions: HashMap<(String, String, String), String>,
     windows: WindowViews,
     following: Option<u64>,
 }
@@ -240,6 +242,42 @@ impl Session {
         if self.doc.revision != desktop.revision && self.state.track.is_none() {
             Selection::select_first(&mut self.state, project);
         }
+    }
+
+    pub(super) fn version_selection(
+        &mut self,
+        connection: u64,
+        track: &str,
+        previous: &str,
+        uid: Option<String>,
+    ) -> Option<String> {
+        let project = self.doc.project.as_ref()?;
+        let track = project.tracks.iter().find(|t| t.id == track)?;
+        let versions = &mut self
+            .contexts
+            .clients
+            .entry(connection)
+            .or_default()
+            .versions;
+        let key = |version: &str| (project.id.clone(), track.id.clone(), version.to_owned());
+        // A removed version or placement must not be revived by a later ID reuse.
+        versions.retain(|(project_id, owner, version), _| {
+            project_id == &project.id
+                && (owner != &track.id || track.versions.iter().any(|v| v.id == *version))
+        });
+        if track.versions.iter().any(|v| v.id == previous) {
+            if let Some(uid) = uid {
+                versions.insert(key(previous), uid);
+            } else {
+                versions.remove(&key(previous));
+            }
+        }
+        let uid = versions.get(&key(&track.active_version()?.id))?;
+        track
+            .clips
+            .iter()
+            .find(|c| c.uid == *uid)
+            .map(|c| c.id.clone())
     }
 
     pub(super) fn forget_client_context(&mut self, connection: u64) {

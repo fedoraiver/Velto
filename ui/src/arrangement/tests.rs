@@ -22,6 +22,7 @@ pub(crate) fn document() -> (Document, Status) {
         mix_uid: None,
         key_maps: Default::default(),
         frozen_clips: vec![],
+        versions: vec![],
         id: "keys".into(),
         midi_channel: None,
         name: "Keys".into(),

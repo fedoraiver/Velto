@@ -2,7 +2,7 @@
 //! moved placement can still have a different track in its origin UID.
 use super::{Clip, HashMap, Project, Text, Track, code, fresh};
 use crate::{
-    edit::{ara, clips, write_curves},
+    edit::write_curves,
     model::{
         curves::{CurveInstance, Curves, Target},
         media::ClipParameter,
@@ -161,9 +161,7 @@ pub(crate) fn duplicate_bindings(
     for line in first + 1..text.end(first) {
         let body = code(text.lines[line]);
         let mut words = body.split_whitespace();
-        let Some(kind @ ("clip" | "media_clip" | "frozen_clip" | "frozen_media_clip")) =
-            words.next()
-        else {
+        let Some(kind @ ("clip" | "media_clip" | "frozen_clip")) = words.next() else {
             continue;
         };
         let local = words.next().ok_or("Missing copied clip ID.")?;
@@ -178,18 +176,6 @@ pub(crate) fn duplicate_bindings(
             if key == "uid" {
                 uid = value.into();
             }
-        }
-        // Frozen media needs its own modification even when the ordinary
-        // duplicate has already removed the explicit placement UID.
-        if kind == "frozen_media_clip" {
-            let mut row = if uid == origin {
-                uid = format!("{new_id}:{local}");
-                clips::without_uid(body)
-            } else {
-                body.to_owned()
-            };
-            ara::fork_row(&mut row);
-            text.replace(line, &row);
         }
         if uid == origin {
             return Err("A copied placement must have a new UID.".into());

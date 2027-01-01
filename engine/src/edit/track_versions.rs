@@ -111,6 +111,7 @@ pub(crate) fn edit(
     source: &str,
     request: TrackVersionEdit,
     selected: Option<&str>,
+    persist_selection: bool,
 ) -> Result<Edit, String> {
     use TrackVersionAction::*;
     let track = find_track(project, &request.track)?;
@@ -182,7 +183,12 @@ pub(crate) fn edit(
         None
     };
 
-    let row = declaration(&active.id, &active.name, false, selected);
+    let row = declaration(
+        &active.id,
+        &active.name,
+        false,
+        selected.filter(|_| persist_selection),
+    );
     write_version(&mut text, track, active.line, &row);
     for clip in &track.clips {
         let body = code(text.lines[clip.line]);

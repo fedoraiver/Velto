@@ -43,7 +43,7 @@ fn change(
         revision: 1,
         track: "a".into(),
     };
-    edit(&project, source, request, Some("take"))
+    edit(&project, source, request, Some("take"), true)
 }
 
 fn whole_track(source: &str) -> Project {
@@ -273,19 +273,21 @@ fn track_versions_ara_copy_forks_modification_and_hidden_media_cannot_be_relinke
 
     let frozen = source
         .replace("clip lead", "frozen_clip lead")
-        .replace("media_clip take", "frozen_media_clip take")
+        .replace("x_tag version", "version b x_tag version")
         .replace(
             "  gain -8",
             "  gain -8\n  media_clip print 1:1 mic 0 1\n  \
-                 track_version main active \"Main\"\n  track_version b inactive \"B\"\n  \
-                 clip alt 5:1 riff version b",
+                 track_version main active \"Main\"\n  track_version b inactive \"B\"",
         );
     let p = whole_track(&frozen);
     let copied = &p.tracks[1];
     assert_eq!(copied.clips.len(), 1);
-    assert_eq!(copied.frozen_clips.len(), 2);
+    assert_eq!(copied.frozen_clips.len(), 1);
     assert_eq!(copied.inactive_clips().count(), 1);
-    let fork = copied.frozen_clips[1]
+    let fork = copied
+        .inactive_clips()
+        .next()
+        .unwrap()
         .media
         .as_ref()
         .unwrap()

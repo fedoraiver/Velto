@@ -460,12 +460,23 @@ impl Session {
                         continue;
                     }
                     if entity == "tracks" {
+                        let versions: Vec<_> = t
+                            .versions
+                            .iter()
+                            .map(|v| {
+                                json!({
+                                    "id":v.id,"name":v.name,"active":v.active,
+                                    "clips":if v.active { t.clips.len() } else { v.clips.len() }
+                                })
+                            })
+                            .collect();
                         emit(
-                            json!({"id":t.id,"name":t.name,"track_group":project.track_group(&t.id).map(|g| &g.id),"sound":t.sound,"color":t.color,"gain_db":t.gain_db,"pan":t.pan,"solo":t.solo,"mute":t.mute,"output":t.output,"sends":t.sends,"inserts":t.inserts,"key_maps":t.key_maps,"clips":t.clips.len(),"frozen":!t.frozen_clips.is_empty()}),
+                            json!({"id":t.id,"name":t.name,"versions":versions,"track_group":project.track_group(&t.id).map(|g| &g.id),"sound":t.sound,"color":t.color,"gain_db":t.gain_db,"pan":t.pan,"solo":t.solo,"mute":t.mute,"output":t.output,"sends":t.sends,"inserts":t.inserts,"key_maps":t.key_maps,"clips":t.clips.len(),"frozen":!t.frozen_clips.is_empty()}),
                         )?;
                         continue;
                     }
-                    let retained = (entity == "patterns").then_some(&t.frozen_clips);
+                    let retained = (entity == "patterns")
+                        .then(|| t.frozen_clips.iter().chain(t.inactive_clips()));
                     for c in t.clips.iter().chain(retained.into_iter().flatten()) {
                         if scope
                             .clip_uids

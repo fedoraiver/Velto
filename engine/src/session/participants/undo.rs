@@ -34,6 +34,7 @@ fn same_track(a: &Track, b: &Track) -> bool {
         && a.automation == b.automation
         && same_clips(&a.clips, &b.clips)
         && same_clips(&a.frozen_clips, &b.frozen_clips)
+        && a.same_versions(b)
 }
 
 fn same_media(before: &Project, after: &Project) -> bool {

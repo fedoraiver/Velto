@@ -42,9 +42,10 @@ const TRACK: &[&str] = &[
     "output track_id|@master",
     "send id pre|post target gain_db",
     "insert id latency_frames",
-    "clip id bar:beat pattern_id [repeat count] [transpose semitones] [uid value]",
+    "track_version id active|inactive \"name\" [selected clip_id]",
+    "clip id bar:beat pattern_id [repeat count] [transpose semitones] [uid value] [version id]",
     "frozen_clip id bar:beat pattern_id [options]",
-    "media_clip id bar:beat media_id offset_seconds duration_seconds [options]",
+    "media_clip id bar:beat media_id offset_seconds duration_seconds [options] [version id]",
     "end",
 ];
 const PATTERN: &[&str] = &[

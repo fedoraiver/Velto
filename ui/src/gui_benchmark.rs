@@ -19,6 +19,7 @@ fn document() -> Document {
             mix_uid: None,
             key_maps: Default::default(),
             frozen_clips: vec![],
+            versions: vec![],
             inserts: vec![],
             sends: vec![],
             midi_channel: None,

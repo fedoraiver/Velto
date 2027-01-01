@@ -556,6 +556,7 @@ impl Session {
                             | "edit_note"
                             | "edit_track"
                             | "edit_mix_snapshot"
+                            | "edit_track_version"
                             | "set_track"
                             | "set_parameter"
                             | "resolve_proposal"
