@@ -1,6 +1,6 @@
 //! Prepare a placement from its immutable AU02 load. No project path, track
 //! effects, live input or device handle crosses the handoff boundary.
-use super::{Loaded, Pool, Requirements, Samples, Stereo, decode::Layout, process::Automation};
+use super::{Loaded, Pool, Samples, Stereo, decode::Layout, process::Automation};
 use crate::{
     audio::export_format::FileSpec,
     model::{Clip, ExportFormat, Project, media::Source},
@@ -41,7 +41,6 @@ impl Pool {
         if region.edits.ara.is_some() || region.edits.muted {
             return Err("Use an unmuted media clip without an ARA binding.".into());
         }
-        Requirements::new(project).check(clip, region)?;
         let source = self
             .current
             .0
@@ -340,6 +339,41 @@ pub(crate) fn mix(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn separation_edited_clip_requires_the_current_source_before_copy() {
+        let project = crate::format::parse(
+            r#"velto 1 id edited
+title "Metadata"
+tempo 120
+meter 4/4
+bars 8
+media take "inert.mock" frames 96000 48000
+track a "Source"
+  media_clip verse 1:1 take 0 2 pitch_semitones 2 stretch_ratio 2 warp middle:1:0.75
+end
+finish"#,
+        )
+        .unwrap();
+        let clip = &project.tracks[0].clips[0];
+        let mut pool = Pool::default();
+        let mut source = Loaded::metadata(project.media[0].clone(), false);
+        let fingerprint = "a".repeat(64);
+        Arc::get_mut(&mut source).unwrap().fingerprint = fingerprint.clone();
+        pool.install(source);
+        let generation = pool.generation();
+        let prepare = |clip: &Clip, epoch, digest: &str| {
+            pool.separation_input(&project, clip, 0.25..1., epoch, digest)
+        };
+        let input = prepare(clip, generation, &fingerprint).unwrap();
+        assert_eq!(input.frames, 12000..48000);
+        assert_eq!(input.clip.media, clip.media);
+        assert!(prepare(clip, generation - 1, &fingerprint).is_err());
+        assert!(prepare(clip, generation, &"b".repeat(64)).is_err());
+        let mut muted = clip.clone();
+        muted.media.as_mut().unwrap().edits.muted = true;
+        assert!(prepare(&muted, generation, &fingerprint).is_err());
+    }
 
     #[test]
     fn separation_cursor_switch_preserves_time_and_rejects_unavailable_stems() {
