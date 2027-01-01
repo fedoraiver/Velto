@@ -2,7 +2,7 @@
 //! edit groups and shared curve sources are independent.
 use super::{Edit, Text, code, new_id, quoted};
 use crate::{
-    api::{AutomationEdit, PointAction},
+    api::{AutomationEdit, PointAction, VcaAction, VcaRequest},
     format::identifier,
     model::{
         BeatRange, Project,
@@ -86,6 +86,49 @@ pub(super) fn remove_member(text: &mut Text, project: &Project, id: &str) {
     }
 }
 
+pub(crate) fn apply(project: &Project, source: &str, request: VcaRequest) -> Result<Edit, String> {
+    let VcaRequest {
+        action,
+        id,
+        name,
+        tracks,
+        gain_db,
+        mute,
+        paused,
+        ..
+    } = request;
+    let change = match action {
+        VcaAction::Create => VcaEdit::Create {
+            id,
+            name: name.ok_or("Specify a VCA name.")?,
+            tracks: tracks.unwrap_or_default(),
+            gain_db: gain_db.unwrap_or_default(),
+            mute: mute.unwrap_or_default(),
+            paused: paused.unwrap_or_default(),
+        },
+        VcaAction::Update => VcaEdit::Update {
+            id,
+            name,
+            tracks,
+            gain_db,
+            mute,
+            paused,
+        },
+        VcaAction::Delete => {
+            if name.is_some()
+                || tracks.is_some()
+                || gain_db.is_some()
+                || mute.is_some()
+                || paused.is_some()
+            {
+                return Err("Delete only accepts the VCA ID.".into());
+            }
+            VcaEdit::Delete { id }
+        }
+    };
+    edit(project, source, change)
+}
+
 pub(crate) fn edit(project: &Project, source: &str, change: VcaEdit) -> Result<Edit, String> {
     let mut text = Text::new(source, project);
     let find = |id: &str| {
@@ -99,7 +142,11 @@ pub(crate) fn edit(project: &Project, source: &str, change: VcaEdit) -> Result<E
         VcaEdit::Delete { id } => {
             let v = find(&id)?;
             for line in v.line..=text.end(v.line) {
-                if !code(text.lines[line]).is_empty() {
+                // A network declaration is project metadata, even between members.
+                if matches!(
+                    code(text.lines[line]).split_whitespace().next(),
+                    Some("vca" | "member" | "point" | "end")
+                ) {
                     text.replace(line, "");
                 }
             }

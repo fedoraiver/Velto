@@ -448,3 +448,49 @@ fn checkpoints_survive_removal_and_cannot_be_rebound_or_claimed() {
     reject(&bypassed, &net);
     assert_eq!(apply(&bypassed, &remove(&net)), unplaced);
 }
+
+#[test]
+fn vca_dissolve_retains_interleaved_network_bytes_and_undo_restores_every_line() {
+    use crate::session::Session;
+    use serde_json::{Value, json};
+    let network = parallel();
+    let text = apply(SOURCE, &network);
+    let marker = text
+        .lines()
+        .find(|s| s.starts_with(network::PREFIX))
+        .unwrap();
+    let annotation = format!("  {marker}  ");
+    let before = text.replace(marker, &format!(
+        "vca g \"Kit\" -3 active live\n  member keys\n{annotation}\n  point gain fade 1 -2 hold\nend"
+    )).replace('\n', "\r\n");
+    let expected = text.replace(marker, &annotation).replace('\n', "\r\n");
+    let p = parse(&before);
+    let edit = crate::edit::vca::edit(
+        &p,
+        &before,
+        crate::model::vca::VcaEdit::Delete { id: "g".into() },
+    )
+    .unwrap();
+    assert_eq!(edit.source, expected);
+    assert_eq!(network::read(&expected).unwrap(), [network]);
+    assert!(parse(&expected).vcas.is_empty());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mix.velto");
+    std::fs::write(&path, &before).unwrap();
+    let mut session = Session::open(path.clone(), dir.path().join("settings.json"));
+    let mut run = |request: Value| {
+        let result: Value = serde_json::from_str(&session.dispatch_from(
+            0,
+            serde_json::from_value(request).unwrap(),
+            "client",
+        ))
+        .unwrap();
+        assert_eq!(result["ok"], true, "{result}");
+        result["result"]["revision"].clone()
+    };
+    let rev = run(json!({"op":"source"}));
+    let rev = run(json!({"op":"edit_vca","revision":rev,"action":"delete","id":"g"}));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+    run(json!({"op":"undo","revision":rev}));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}

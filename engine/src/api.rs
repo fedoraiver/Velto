@@ -194,11 +194,11 @@ pub enum Command {
         pan: Option<f32>,
     },
     #[schemars(
-        description = "Read a track, send, media clip or bound plugin address from query entity parameters. Track, clip and hosted plugin automation accept a zero-based project beat. Standard hosted addresses without a beat report normalized startup values. Approved host adapter addresses read the current controller in mapped units without a beat. No audio or project changes."
+        description = "Read a track, send, VCA, modulator, modulation connection, media clip or bound plugin address from query entity parameters. Track, clip, VCA gain and hosted plugin automation accept a zero-based project beat. Standard hosted addresses without a beat report normalized startup values. Approved host adapter addresses read the current controller in mapped units without a beat. No audio or project changes."
     )]
     GetParameter { address: String, beat: Option<f64> },
     #[schemars(
-        description = "Set a writable track, send, media clip or plugin address from query entity parameters. Use a number, integer, Boolean, enum choice, string, ordered curve [{id,x,y}], permutation of existing item IDs clip envelope [{id,seconds,gain_db,curve}] or warp [{id,seconds,source_seconds}] per descriptor. Base track values follow active edit group links. Enabling mute or solo clears the other on each affected track. Automation points stay local. Only track gain (dB), pan (-1 to 1) and clip gain (dB) accept record_at in project beats. Batch plugin writes for one bound instance separately. Use current generation addresses for mapped VST3 controls."
+        description = "Set a writable track, send, VCA, modulator, modulation connection, media clip or plugin address from query entity parameters. Use a number, integer, Boolean, enum choice, string, ordered curve [{id,x,y}], permutation of existing item IDs clip envelope [{id,seconds,gain_db,curve}] or warp [{id,seconds,source_seconds}] per descriptor. Base track values follow active edit group links. Enabling mute or solo clears the other on each affected track. Automation points stay local. Only track gain (dB), pan (-1 to 1), VCA gain (dB) and clip gain (dB) accept record_at in project beats. Batch plugin writes for one bound instance separately. Use current generation addresses for mapped VST3 controls."
     )]
     SetParameter {
         revision: u64,
@@ -217,7 +217,7 @@ pub enum Command {
         change: crate::model::parameters::ParameterChange,
     },
     #[schemars(
-        description = "Add, update or delete a track gain, pan or media clip gain point. Add requires project beat and value. Update and delete require point_id. For clips, use a beat inside the placement including its end. The outgoing curve is linear (default) or hold."
+        description = "Add, update or delete a track gain, pan, VCA gain or media clip gain point. Add requires project beat and value. Update and delete require point_id. For clips, use a beat inside the placement including its end. The outgoing curve is linear (default) or hold."
     )]
     EditAutomation(AutomationEdit),
     #[schemars(
@@ -253,6 +253,17 @@ pub enum Command {
         description = "Save, rename, recall or delete a named mix snapshot. Save captures base gain (-90 to +12 dB), pan (-1 to 1), mute and solo. Recall requires every saved track ID and mix UID to match. Requires global edit and structure access. One undo step for a changed mix or snapshot."
     )]
     EditMixSnapshot(crate::model::mix_snapshots::Edit),
+    #[schemars(
+        description = "Replace the modulation patch in one undo step. Use up to 16 LFO or envelope nodes and 48 connections to track gain, pan or modulator inputs. Depth uses the target unit. Feedback including bypassed links is invalid. Requires global edit and structure access."
+    )]
+    EditModulation {
+        revision: u64,
+        modulation: crate::model::modulation::Modulation,
+    },
+    #[schemars(
+        description = "Create, update or delete a VCA in one undo step. Supply a name on creation. Tracks replaces all members. Gain (-90 to +12 dB, default 0) and mute affect post-fader output only. Paused bypasses both. Delete accepts only the ID. Requires global edit and structure access."
+    )]
+    EditVca(VcaRequest),
     #[schemars(
         description = "Add, update or delete a send or insert. Tap pre, post or insert:bus at -90 to +12 dB. Target a track or track:insert[:bus] sidechain. Auxiliary stereo buses require host support. Select positive auxiliary addresses independently. The host checks each selected address against the actual port layout and allocates transport buffers only for connected ports. VST2 pairs adjacent pins into buses, with a mono final bus for odd pin counts. No loading. Use stable IDs and zero-based insert positions. One undo step, also available in transactions."
     )]
@@ -927,7 +938,7 @@ pub enum Command {
     )]
     PreviewTransaction { revision: u64, edits: Vec<Value> },
     #[schemars(
-        description = "Commit ordered edit_track, edit_mix_snapshot, edit_routing, edit_media, edit_clip, edit_note, edit_time_map, set_track, set_key_map, set_instrument_parts, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. A separate batch accepts one edit_plugin_device or set_parameter and edit_plugin_parameter edits for one bound instance. Supply op in each edit and revision once at the top level."
+        description = "Commit ordered edit_track, edit_mix_snapshot, edit_modulation, edit_vca, edit_routing, edit_media, edit_clip, edit_note, edit_time_map, set_track, set_key_map, set_instrument_parts, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. A separate batch accepts one edit_plugin_device or set_parameter and edit_plugin_parameter edits for one bound instance. Supply op in each edit and revision once at the top level."
     )]
     Transaction {
         revision: u64,
@@ -1518,6 +1529,28 @@ pub enum KeymapChange {
     },
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VcaAction {
+    Create,
+    Update,
+    Delete,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VcaRequest {
+    pub revision: u64,
+    pub action: VcaAction,
+    pub id: String,
+    pub name: Option<String>,
+    pub tracks: Option<Vec<String>>,
+    #[schemars(range(min = -90, max = 12))]
+    pub gain_db: Option<f64>,
+    pub mute: Option<bool>,
+    pub paused: Option<bool>,
+}
+
 pub fn describe() -> Value {
     // Each tool is exported on its own, so it cannot reference the root schema's $defs.
     let schema = SchemaSettings::default()
@@ -1611,6 +1644,10 @@ mod tests {
                 assert!(property.is_object(), "Missing {name}.{k} schema");
                 // Structured inputs need a valid variant even in a minimal request.
                 match (name, k) {
+                    ("edit_modulation", "modulation") => {
+                        request[k] = json!({"nodes":[], "connections":[]});
+                        continue;
+                    }
                     ("set_key_map", "map") => {
                         request[k] = json!({"keys":[]});
                         continue;

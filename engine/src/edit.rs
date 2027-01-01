@@ -5,6 +5,7 @@ mod curves;
 mod key_map;
 mod media;
 pub(crate) mod mix_snapshots;
+pub(crate) mod modulation;
 mod notes;
 pub mod parameters;
 pub(crate) mod parts;
@@ -14,6 +15,7 @@ mod regions;
 mod routing;
 mod time_map;
 pub(crate) mod track_groups;
+pub(crate) mod vca;
 
 pub use clips::{clip, place_pattern};
 pub(crate) use curves::curve_block;
@@ -274,6 +276,7 @@ pub fn track(project: &Project, source: &str, edit: TrackEdit) -> Result<Edit, S
         }
         text.patches.push((line..end + 1, comments));
         track_groups::remove_member(&mut text, project, &track.id);
+        vca::remove_member(&mut text, project, &track.id);
         return Ok(text.finish(None));
     }
     if edit.action == Update && !changed {

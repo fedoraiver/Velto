@@ -29,6 +29,8 @@ fn studio() -> Studio {
                 track_groups: Vec::new(),
                 instrument_parts: Vec::new(),
                 mix_snapshots: Vec::new(),
+                modulation: Default::default(),
+                vcas: Vec::new(),
                 curves: Default::default(),
                 id: "example".into(),
                 id_persisted: false,

@@ -20,7 +20,11 @@ pub(super) fn fader(ui: &mut Ui, base: f64) -> (f64, Option<f64>) {
     let id = ui.id().with("vca-fader");
     let frame = ui.ctx().cumulative_frame_nr();
     let mut drag = ui
-        .data_mut(|d| d.remove_temp::<Drag>(id))
+        .data_mut(|d| {
+            let active = d.get_temp::<Drag>(id);
+            d.remove::<Drag>(id);
+            active
+        })
         .filter(|d| frame <= d.frame + 1);
     let mut value = drag.map_or(base, |d| d.value);
     ui.spacing_mut().slider_width = 122.;

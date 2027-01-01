@@ -80,6 +80,15 @@ pub fn set(
     value: ParameterValue,
     record_at: Option<f64>,
 ) -> Result<Edit, String> {
+    if address.starts_with("vca:") {
+        return super::vca::set(project, source, revision, address, value, record_at);
+    }
+    if address.starts_with("modulator:") || address.starts_with("modulation:") {
+        if record_at.is_some() {
+            return Err("Modulation parameters do not support recording.".into());
+        }
+        return super::modulation::set(project, source, &address, value);
+    }
     if address.starts_with("clip:") {
         return super::regions::parameters::set(
             project, source, revision, address, value, record_at,
@@ -140,6 +149,9 @@ pub fn set(
 }
 
 pub fn automation(project: &Project, source: &str, edit: AutomationEdit) -> Result<Edit, String> {
+    if edit.address.starts_with("vca:") {
+        return super::vca::automation(project, source, edit);
+    }
     if edit.address.starts_with("clip:") {
         return super::regions::parameters::automation(project, source, edit);
     }

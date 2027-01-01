@@ -64,6 +64,8 @@ impl ParameterValue {
 #[serde(rename_all = "snake_case")]
 pub enum Provider {
     Track,
+    Modulation,
+    Vca,
     Vst3,
     Clap,
     Vst2,

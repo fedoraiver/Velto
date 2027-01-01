@@ -138,6 +138,27 @@ impl Source {
 }
 
 impl Modulation {
+    /// Global parameter edits may change values but cannot rewire the patch.
+    pub fn same_topology(&self, other: &Self) -> bool {
+        self.nodes.len() == other.nodes.len()
+            && self.nodes.iter().zip(&other.nodes).all(|(a, b)| {
+                a.id == b.id
+                    && match (&a.source, &b.source) {
+                        (Source::Lfo { .. }, Source::Lfo { .. }) => true,
+                        (Source::Envelope { track: a, .. }, Source::Envelope { track: b, .. }) => {
+                            a == b
+                        }
+                        _ => false,
+                    }
+            })
+            && self.connections.len() == other.connections.len()
+            && self
+                .connections
+                .iter()
+                .zip(&other.connections)
+                .all(|(a, b)| a.id == b.id && a.source == b.source && a.target == b.target)
+    }
+
     pub fn resolve(&self, project: &Project, address: &str) -> Option<Target> {
         if let Some((track, param)) = Parameter::resolve(project, address) {
             param.range()?;

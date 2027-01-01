@@ -19,6 +19,7 @@ impl Session {
             if !self.state.playing {
                 self.state.peaks = [0.; 2];
                 self.state.track_peaks.clear();
+                self.state.modulation.clear();
             }
             let mut end = self.state.loop_end;
             if end == 0. {

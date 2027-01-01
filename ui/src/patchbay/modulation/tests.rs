@@ -94,7 +94,7 @@ fn modulation_drag_commits_only_on_an_enabled_matching_snapshot() {
         let mut doc = document();
         let mut frame = |doc: &Document, events: Vec<Event>| {
             let mut request = None;
-            let _ = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960., 480.))),
                     focused: true,
@@ -117,6 +117,7 @@ fn modulation_drag_commits_only_on_an_enabled_matching_snapshot() {
                     );
                 },
             );
+            output.textures_delta.clear();
             request
         };
         assert!(frame(&doc, vec![Event::PointerMoved(from)]).is_none());

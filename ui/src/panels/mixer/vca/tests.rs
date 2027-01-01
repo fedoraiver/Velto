@@ -41,11 +41,12 @@ fn vca_fader_previews_until_release_and_drops_lost_or_stale_drags() {
     let ctx = Context::default();
     let frame = |rev: u64, events| {
         let mut result = None;
-        let _ = ctx.run_ui(input(events), |ui| {
+        let mut output = ctx.run_ui(input(events), |ui| {
             ui.push_id(rev, |ui| {
                 result = Some(controls::fader(ui, 0.));
             });
         });
+        output.textures_delta.clear();
         result.unwrap()
     };
     let start = pos2(12., 28.);
@@ -117,9 +118,10 @@ fn vca_create_uses_selected_track_and_membership_writes_only_stable_ids() {
     let mut state = Editor::default();
     let mut frame = |events| {
         let mut request = None;
-        let output = ctx.run_ui(input(events), |ui| {
+        let mut output = ctx.run_ui(input(events), |ui| {
             request = state.show(ui, &mixer);
         });
+        output.textures_delta.clear();
         (output, request)
     };
     let (output, _) = frame(vec![]);

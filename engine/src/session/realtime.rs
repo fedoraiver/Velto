@@ -313,6 +313,7 @@ impl Session {
             self.state.devices.output = None;
             self.state.peaks = [0.; 2];
             self.state.track_peaks.clear();
+            self.state.modulation.clear();
         }
     }
 

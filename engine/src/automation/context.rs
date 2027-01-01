@@ -25,23 +25,27 @@ pub(super) fn hide_plugin_details(row: &mut Value) {
 }
 
 pub(super) fn parameters(p: &Project) -> impl Iterator<Item = Value> + '_ {
-    p.tracks.iter().flat_map(|track| {
-        Parameter::ALL
-            .map(|key| key.describe(track))
-            .into_iter()
-            .chain(track.sends.iter().map(|s| s.describe(track)))
-            .chain(
-                track
-                    .clips
-                    .iter()
-                    .filter_map(move |clip| Some((clip, clip.media.as_ref()?)))
-                    .flat_map(move |(clip, region)| {
-                        ClipParameter::ALL
-                            .into_iter()
-                            .map(move |key| key.describe(track, clip, region))
-                    }),
-            )
-    })
+    p.tracks
+        .iter()
+        .flat_map(|track| {
+            Parameter::ALL
+                .map(|key| key.describe(track))
+                .into_iter()
+                .chain(track.sends.iter().map(|s| s.describe(track)))
+                .chain(
+                    track
+                        .clips
+                        .iter()
+                        .filter_map(move |clip| Some((clip, clip.media.as_ref()?)))
+                        .flat_map(move |(clip, region)| {
+                            ClipParameter::ALL
+                                .into_iter()
+                                .map(move |key| key.describe(track, clip, region))
+                        }),
+                )
+        })
+        .chain(p.modulation.parameters())
+        .chain(crate::model::vca::parameters(p))
 }
 
 fn graph(p: &Project) -> Value {
@@ -213,6 +217,20 @@ impl Session {
                 crate::model::routing::SendRoute::resolve(project, address)
             {
                 (send.describe(track), json!(send.gain_db))
+            } else if let Some(row) = crate::model::vca::parameter(project, address) {
+                let value = beat
+                    .and_then(|b| crate::model::vca::at(project, address, b))
+                    .map_or_else(|| row["value"].clone(), Value::from);
+                (row, value)
+            } else if address.starts_with("modulator:") || address.starts_with("modulation:") {
+                let row = project
+                    .modulation
+                    .parameters()
+                    .into_iter()
+                    .find(|p| p["address"] == address)
+                    .ok_or_else(|| invalid("Unknown modulation parameter."))?;
+                let value = row["value"].clone();
+                (row, value)
             } else {
                 let (track, key) = Parameter::resolve(project, address)
                     .ok_or_else(|| invalid("Unknown parameter address."))?;
@@ -400,6 +418,9 @@ impl Session {
                         row["address"] = json!(point.parameter.address(&track.id));
                         emit(row)?;
                     }
+                }
+                for row in crate::model::vca::automation(project) {
+                    emit(row)?;
                 }
             }
             "curve_sources" => {

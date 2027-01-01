@@ -284,3 +284,61 @@ fn vca_transaction_preview_conflict_undo_redo_reopen_and_member_deletion() {
     execute(&mut s, json!({"op":"undo","revision":result["revision"]}));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), committed);
 }
+
+#[test]
+fn modulation_and_vca_share_one_preview_and_preserve_track_automation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mix.velto");
+    std::fs::write(&path, SOURCE).unwrap();
+    let mut s = Session::open(path.clone(), dir.path().join("settings.json"));
+    let rev = execute(&mut s, json!({"op":"source"}))["revision"].clone();
+    let patch = json!({"nodes":[{"id":"osc","source":{"kind":"lfo","waveform":"sine","rate_hz":1,"phase":0,"amplitude":1}}],
+        "connections":[{"id":"wire","source":"osc","target":"track:b:gain","depth":2,"inverted":false,"bypass":false}]});
+    let edits = json!([
+        {"op":"edit_modulation","modulation":patch},
+        {"op":"edit_vca","action":"create","id":"g","name":"Kit","tracks":["a","b"]},
+        {"op":"set_parameter","address":"modulation:wire:depth","value":6},
+        {"op":"set_parameter","address":"modulator:osc:rate_hz","value":3},
+        {"op":"edit_automation","address":"vca:g:gain","action":"add","beat":1,"value":-6,"point_id":"mark"}
+    ]);
+    let preview = execute(
+        &mut s,
+        json!({"op":"preview_transaction","revision":rev,"edits":edits}),
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), SOURCE);
+    assert_eq!(preview["project"]["vcas"][0]["automation"][0]["id"], "mark");
+    let result = execute(
+        &mut s,
+        json!({"op":"transaction","revision":rev,"edits":edits}),
+    );
+    let source = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(preview["source"], source);
+    assert_eq!(
+        format::parse(&source).unwrap().tracks[0].automation,
+        format::parse(SOURCE).unwrap().tracks[0].automation
+    );
+    for (address, value) in [
+        ("modulation:wire:depth", 6.),
+        ("modulator:osc:rate_hz", 3.),
+        ("vca:g:gain", -6.),
+    ] {
+        let row = execute(
+            &mut s,
+            json!({"op":"get_parameter","address":address,"beat":1}),
+        );
+        assert_eq!(row["value"], value);
+        let found = execute(
+            &mut s,
+            json!({"op":"query","entity":"parameters","filter":{"address":address}}),
+        );
+        assert_eq!(found["items"][0], row["parameter"]);
+    }
+    let invalid = request(
+        &mut s,
+        json!({"op":"set_parameter","revision":result["revision"],
+        "address":"modulator:osc:rate_hz","value":1,"record_at":1}),
+    );
+    assert_eq!(invalid["ok"], false);
+    execute(&mut s, json!({"op":"undo","revision":result["revision"]}));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), SOURCE);
+}

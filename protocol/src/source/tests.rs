@@ -126,3 +126,21 @@ fn track_group_assistance_resolves_each_forward_member() {
             .any(|c| c.text == "track_group")
     );
 }
+
+#[test]
+fn modulation_and_vca_source_commands_resolve_forward_members() {
+    let text = "vca g \"Kit\" 0 active live\nmember keys\nend\ntrack keys \"Keys\"\nend\nfinish";
+    let start = text.find("keys").unwrap();
+    assert_eq!(hover(text, start).unwrap().declaration_line, Some(4));
+    for (prefix, expected) in [
+        ("vc", "vca"),
+        ("mod", "modulation"),
+        ("vca g \"Kit\" 0 active live\nme", "member"),
+    ] {
+        assert!(
+            complete(prefix, prefix.len())
+                .iter()
+                .any(|c| c.text == expected)
+        );
+    }
+}

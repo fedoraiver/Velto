@@ -7,6 +7,7 @@ mod mix_snapshots;
 mod network;
 #[cfg(test)]
 mod tests;
+mod vca;
 mod viewport;
 
 pub(crate) use board::Layouts;
@@ -170,7 +171,8 @@ impl Mixer<'_> {
         let project = self.project;
         ui.horizontal(|ui| {
             let mut command = network::editor(ui, doc, self.status, zh, self.controls.theme)
-                .or(mix_snapshots::editor(ui, doc, zh));
+                .or(mix_snapshots::editor(ui, doc, zh))
+                .or(vca::editor(ui, self));
             let short = ui.available_width() < 280.;
             if ui.add(Button::selectable(canvas.modulation.open, tr(zh, if short { "Mod" } else { "Modulation" })).small())
                 .on_hover_text(tr(zh, "Connect modulators to mixer parameters")).clicked() {

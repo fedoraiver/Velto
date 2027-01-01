@@ -92,6 +92,10 @@ pub(super) fn capabilities() -> Value {
     let mut caps = json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
     "query":["tracks","media","clips","patterns","resources","notes","nodes","actions","parameters","automation","curve_sources","curve_instances","curve_points","curve_presets"],"scopes":["instance","pattern"],
     "selection":selection::FIELDS,"script_preview":true,
+    "modulation":{"operation":"edit_modulation","read":"project.read","write":"project.write",
+        "max_nodes":crate::model::modulation::MAX_NODES,"max_connections":crate::model::modulation::MAX_CONNECTIONS},
+    "vcas":{"operation":"edit_vca","actions":["create","update","delete"],"read":"project.read",
+        "write":"project.write","max_groups":crate::model::vca::MAX_VCAS,"gain_address":"vca:<id>:gain"},
     "mix_snapshots":{"operation":"edit_mix_snapshot","actions":["save","rename","recall","delete"],
         "read":"project.read","write":"project.write","max_snapshots":crate::model::mix_snapshots::MAX_SNAPSHOTS,
         "max_tracks":crate::model::mix_snapshots::MAX_TRACKS,"max_name_bytes":crate::model::mix_snapshots::MAX_NAME_BYTES},
@@ -924,6 +928,8 @@ impl Session {
         {
             ctx["project"]["tracks"] = json!(p.tracks);
             ctx["project"]["mix_snapshots"] = json!(p.mix_snapshots);
+            ctx["project"]["modulation"] = json!(p.modulation);
+            ctx["project"]["vcas"] = json!(p.vcas);
             ctx["project"]["curves"] = json!(p.curves);
             ctx["project"]["media"] = json!(p.media);
             if can_read_transients(&info) {
@@ -1505,6 +1511,8 @@ impl Session {
                         "edit_note"
                         | "edit_track"
                         | "edit_mix_snapshot"
+                        | "edit_modulation"
+                        | "edit_vca"
                         | "edit_media"
                         | "edit_network"
                         | "edit_routing"
