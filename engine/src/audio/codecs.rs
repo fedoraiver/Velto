@@ -17,7 +17,7 @@ pub(in super::super) trait Output: Write + Seek {}
 impl<W: Write + Seek + ?Sized> Output for W {}
 
 /// Run before allocating job IDs. Only uncompressed files have a known size.
-pub(in super::super) fn validate(
+pub(crate) fn validate(
     format: ExportFormat,
     bits: u8,
     rate: u32,
