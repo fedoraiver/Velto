@@ -27,7 +27,8 @@ impl Hit {
 
     pub fn cursor(self, ui: &Ui) {
         let kind = match self {
-            Self::Pan | Self::Thumb(_) => cursor::Kind::Move,
+            Self::Pan => return,
+            Self::Thumb(_) => cursor::Kind::Move,
             Self::Edge(0, _) => cursor::Kind::Stretch,
             Self::Edge(_, _) => cursor::Kind::Velocity,
             Self::Track(_) | Self::Corner(_) => cursor::Kind::Select,

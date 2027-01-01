@@ -2,6 +2,8 @@ use super::*;
 use crate::{preferences::Desktop, theme::Appearance};
 use serde_json::json;
 
+mod pan;
+
 fn frame(
     ctx: &Context,
     settings: &Settings,
