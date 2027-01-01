@@ -13,6 +13,10 @@ use std::{
     },
 };
 pub(crate) mod metering;
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+pub(super) mod mpe;
+mod notes;
+pub(crate) use notes::{BATCH_NOTES, NoteDelay, NotePackets};
 mod ring;
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 mod timing_tests;
@@ -53,12 +57,49 @@ const _: () = assert!(SLOTS * super::Schedule::SAFE_FRAMES >= MAX_PIPELINE_BLOCK
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Note {
     pub quarter: f64,
-    pub offset: u32,
+    pub offset: u16,
+    pub slot: u8,
+    pub flags: u8,
     pub id: i32,
     pub key: u8,
     pub velocity: u8,
     pub channel: u8,
-    pub on: u8,
+    pub kind: u8,
+    pub bend: i16,
+    pub pressure: u8,
+    pub slide: u8,
+}
+
+impl Note {
+    pub(crate) const OFF: u8 = 0;
+    pub(crate) const ON: u8 = 1;
+    pub(crate) const EXPRESSION: u8 = 2;
+    pub(crate) const BEND: u8 = 1;
+    pub(crate) const PRESSURE: u8 = 2;
+    pub(crate) const SLIDE: u8 = 4;
+    pub(crate) const AXES: u8 = Self::BEND | Self::PRESSURE | Self::SLIDE;
+    // A shared instrument part cannot borrow another part's MIDI channel.
+    pub(crate) const FIXED: u8 = 8;
+
+    fn valid(self, frames: u32) -> bool {
+        u32::from(self.offset) < frames
+            && self.quarter.is_finite()
+            && self.id >= 0
+            && self.slot < 128
+            && self.key < 128
+            && self.channel < 16
+            && self.velocity < 128
+            && (-8192..=8191).contains(&self.bend)
+            && self.pressure < 128
+            && self.slide < 128
+            && self.flags & !(Self::AXES | Self::FIXED) == 0
+            && match self.kind {
+                Self::OFF => self.flags == 0,
+                Self::ON => true,
+                Self::EXPRESSION => self.flags & Self::AXES != 0,
+                _ => false,
+            }
+    }
 }
 
 #[repr(C)]
@@ -100,8 +141,23 @@ pub(crate) struct Block {
 }
 const _: () = assert!(
     size_of::<Note>() == 24
+        && align_of::<Note>() == 8
+        && offset_of!(Note, quarter) == 0
+        && offset_of!(Note, offset) == 8
+        && offset_of!(Note, slot) == 10
+        && offset_of!(Note, flags) == 11
+        && offset_of!(Note, id) == 12
+        && offset_of!(Note, key) == 16
+        && offset_of!(Note, velocity) == 17
+        && offset_of!(Note, channel) == 18
+        && offset_of!(Note, kind) == 19
+        && offset_of!(Note, bend) == 20
+        && offset_of!(Note, pressure) == 22
+        && offset_of!(Note, slide) == 23
         && size_of::<Point>() == 16
         && size_of::<Block>() == 12072
+        && align_of::<Block>() == 8
+        && offset_of!(Block, notes) == 4904
         && offset_of!(Block, samples) == 11048
 );
 
@@ -118,7 +174,7 @@ pub(crate) struct Packet {
     plan: u64,
     submitted: u64,
     // Rust-only timing for VST2 automation splits. The native bridge still
-    // receives the ABI 8 Block and a separate borrowed array of buses.
+    // receives the ABI 9 Block and a separate borrowed array of buses.
     pub(crate) ramps: [Ramp; STAGES],
     pub(crate) block: Block,
     // Local storage only. The worker reads all inputs before reusing these
@@ -177,14 +233,9 @@ impl Packet {
                     && e.id != u32::MAX
                     && (0.0..=1.0).contains(&e.value)
             })
-            && b.notes[..b.count as usize].iter().all(|e| {
-                e.offset < b.frames
-                    && e.quarter.is_finite()
-                    && e.on <= 1
-                    && e.key < 128
-                    && e.channel < 16
-                    && e.velocity < 128
-            })
+            && b.notes[..b.count as usize]
+                .iter()
+                .all(|e| e.valid(b.frames))
     }
 
     fn matches_offline(&self, request: &Self, cancelled: &AtomicBool) -> bool {

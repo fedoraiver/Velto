@@ -729,14 +729,19 @@ impl Editor {
                     if !navigating && header.clicked() {
                         self.focus_lane(&lane.i.id);
                     }
-                    header.on_hover_text(format!(
+                    let mut details = format!(
                         "{} → {}\n{} … {} {}",
                         lane.s.id,
                         lane.i.target,
                         lane.i.transform.from,
                         lane.i.transform.to,
                         lane.domain.unit
-                    ));
+                    );
+                    if let Some(note) = &lane.i.note_id {
+                        details.push('\n');
+                        details.push_str(note);
+                    }
+                    header.on_hover_text(details);
                     let lane = if !navigating
                         && let Some(request) =
                             self.interact(&response, plot, lane, doc, settings, snap)
@@ -779,7 +784,11 @@ impl Editor {
                     label_p.text(
                         label.left_center() + vec2(t.padding, gap),
                         Align2::LEFT_CENTER,
-                        format!("{} · {}", lane.i.id, lane.domain.unit),
+                        format!(
+                            "{} · {}",
+                            lane.i.note_id.as_ref().unwrap_or(&lane.i.id),
+                            lane.domain.unit
+                        ),
                         font,
                         t.muted,
                     );

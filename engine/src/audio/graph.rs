@@ -337,12 +337,9 @@ impl Channel {
                 // Other parts' notes must not reach effects on the owner's main output.
                 let notes =
                     if !worker.instrument && self.note_target.is_some_and(NoteTarget::is_part) {
-                        &[][..]
+                        Some(&[][..])
                     } else {
-                        midi.notes(worker.instrument, frames).unwrap_or_else(|| {
-                            worker.fail();
-                            &[]
-                        })
+                        midi.notes(worker.instrument, frames)
                     };
                 host_clock.unwrap().submit(
                     worker,

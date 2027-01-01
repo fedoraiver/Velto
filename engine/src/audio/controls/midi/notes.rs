@@ -1,6 +1,7 @@
 //! Resolve occurrence IDs on the control thread. Only the admitted arrangement
 //! note owns these timelines. Channel receivers and live voices never see them.
 use super::{BTreeMap, Change, Compiler, Control, Expression, Lane, Midi, Range, Timeline};
+use crate::model::curves::NoteAxis;
 use std::collections::HashMap;
 
 pub(in super::super) type Bindings<'a> = HashMap<&'a str, Box<NoteExpression>>;
@@ -13,6 +14,31 @@ pub(in super::super::super) struct NoteExpression {
 }
 
 impl NoteExpression {
+    /// Chase only on attack or re-entry. A span that starts on the block
+    /// boundary still belongs here when its change is exactly at that frame.
+    /// During a pedal tail the first unbound frame restores the neutral value.
+    pub(in super::super::super) fn mpe(
+        &self,
+        start: u64,
+        frames: usize,
+        attack: bool,
+        mut sink: impl FnMut(usize, NoteAxis, i16),
+    ) {
+        for lane in &self.lanes {
+            let axis = match lane.control {
+                Control::Bend => NoteAxis::Bend,
+                Control::Pressure => NoteAxis::Pressure,
+                Control::Cc(74) => NoteAxis::Slide,
+                _ => continue,
+            };
+            lane.visit(Some(start), frames, |span, event| {
+                if (attack && event.value.is_some()) || event.frame >= start {
+                    sink(span.start, axis, event.value.unwrap_or(axis.neutral()));
+                }
+            });
+        }
+    }
+
     pub(super) fn compile<'a>(
         c: &mut Compiler,
         midi: &Midi,

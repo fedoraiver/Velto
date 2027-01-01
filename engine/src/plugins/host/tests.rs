@@ -78,7 +78,7 @@ fn bridge_status_refreshes_without_loading_or_affecting_clap_or_vst2() {
     std::fs::write(&file, &bytes).unwrap();
     unavailable(bridge::Problem::Architecture);
     bytes[0x84] = 0x64;
-    bytes[0x48f] = b'5';
+    bytes[0x48f] = b'8';
     std::fs::write(&file, &bytes).unwrap();
     unavailable(bridge::Problem::Incompatible);
     std::fs::write(&file, bridge::tests::fixture()).unwrap();
