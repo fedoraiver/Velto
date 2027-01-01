@@ -263,6 +263,7 @@ pub enum Command {
     EditNetwork {
         revision: u64,
         #[schemars(
+            with = "crate::model::network::Network",
             description = "A complete network including pinned instrument or effect devices and stable node, edge and group IDs. Read the current network from its # velto-network line in document.source."
         )]
         network: Value,
@@ -859,7 +860,11 @@ pub enum Command {
     #[schemars(
         description = "Create a snapshot tag at a full commit ID. Pass null explicitly to delete a tag. Requires management access."
     )]
-    SetSnapshotTag { name: String, commit: Value },
+    SetSnapshotTag {
+        name: String,
+        #[schemars(extend("anyOf" = [{"type":"string"}, {"type":"null"}]))]
+        commit: Value,
+    },
     #[schemars(
         description = "Preview or restore a tagged or committed snapshot as a new commit. Finish unsaved edits first."
     )]
@@ -1639,6 +1644,59 @@ mod tests {
     }
 
     #[test]
+    fn catalog_describes_network_edits_and_requires_explicit_tag_deletion() {
+        let manifest = describe();
+        let schema = |name: &str| {
+            let tool = manifest["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap();
+            &tool["inputSchema"]
+        };
+        let edit = schema("edit_network");
+        assert!(
+            edit["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("network"))
+        );
+        let network = &edit["properties"]["network"];
+        assert_eq!(network["type"], "object");
+        assert_eq!(network["additionalProperties"], false);
+        let node = &network["properties"]["nodes"]["items"];
+        assert_eq!(node["additionalProperties"], false);
+        assert_eq!(
+            node["properties"]["kind"]["enum"],
+            json!(["instrument", "effect", "split", "merge"])
+        );
+        let device = &node["properties"]["device"];
+        let device = device.pointer("/anyOf/0").unwrap_or(device);
+        assert_eq!(device["additionalProperties"], false);
+        assert_eq!(device["properties"]["bypassed"]["type"], "boolean");
+        assert!(!network.to_string().contains("$ref"));
+
+        let tag = schema("set_snapshot_tag");
+        assert!(
+            tag["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("commit"))
+        );
+        assert_eq!(
+            tag["properties"]["commit"]["anyOf"],
+            json!([{"type":"string"},{"type":"null"}])
+        );
+        let mut request = json!({"op":"set_snapshot_tag","name":"mix"});
+        assert!(serde_json::from_value::<Command>(request.clone()).is_err());
+        for id in [json!("a".repeat(40)), Value::Null] {
+            request["commit"] = id;
+            assert!(serde_json::from_value::<Command>(request.clone()).is_ok());
+        }
+    }
+
+    #[test]
     fn every_schema_dispatches() {
         let manifest = describe();
         let tools = manifest["tools"].as_array().unwrap();
@@ -1658,6 +1716,17 @@ mod tests {
                 assert!(property.is_object(), "Missing {name}.{k} schema");
                 // Structured inputs need a valid variant even in a minimal request.
                 match (name, k) {
+                    ("edit_network", "network") => {
+                        request[k] = json!({"id":"net","source":"guitar","target":null,
+                            "nodes":[],"edges":[],"groups":[]});
+                        serde_json::from_value::<crate::model::network::Network>(
+                            request[k].clone(),
+                        )
+                        .unwrap()
+                        .validate()
+                        .unwrap();
+                        continue;
+                    }
                     ("set_key_map", "map") => {
                         request[k] = json!({"keys":[]});
                         continue;
