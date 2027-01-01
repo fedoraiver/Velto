@@ -1,9 +1,5 @@
-#ifdef __APPLE__
-#include "bridge.h"
-#include "pluginterfaces/base/funknownimpl.h"
-#include "pluginterfaces/vst/ivsteditcontroller.h"
-#else
 #include "editor.h"
+#ifdef _WIN32
 #include <ole2.h>
 static_assert(sizeof(wchar_t) == 2);
 #endif
@@ -210,9 +206,7 @@ struct Device {
     std::shared_ptr<velto_ara::Factory> araFactory;
 #endif
     IPtr<Handler> handler = owned(new Handler);
-#ifdef _WIN32
     IPtr<Editor> editor = owned(new Editor);
-#endif
     std::unique_ptr<PlugProvider> provider;
     IPtr<IComponent> component;
     IPtr<IEditController> controller;
@@ -313,9 +307,7 @@ struct Device {
 
     ~Device() {
         // Each vendor callback can throw, including while unwinding create.
-#ifdef _WIN32
         try { editor->close(); } catch (...) {}
-#endif
         try { if (active) component->setActive(false); } catch (...) {}
         try { if (attached) controller->setComponentHandler(nullptr); } catch (...) {}
     }
@@ -653,9 +645,7 @@ int32_t inspect(void* ptr, Query query, Status* status) try {
     status->processing = d.processing;
     if (query == Query::Poll) return Healthy;
     if (query == Query::View) {
-#ifdef _WIN32
         d.editor->inspect(*status);
-#endif
         if (!status->open) {
             h.muted = true;
             if (h.editing) h.fail(InvalidGesture);
@@ -692,10 +682,6 @@ int32_t inspect(void* ptr, Query query, Status* status) try {
     static_cast<Device*>(ptr)->handler->fail(Exception);
     return Exception;
 }
-#ifdef __APPLE__
-// Keep the ABI table complete without creating a view or accepting input.
-int32_t editor(void*, uint32_t) noexcept { return 13; }
-#else
 int32_t editor(void* ptr, uint32_t op) try {
     auto& d = *static_cast<Device*>(ptr);
     if (!d.handler->onOwner()) return int32_t(EditorResult::WrongOwner);
@@ -724,7 +710,6 @@ int32_t editor(void* ptr, uint32_t op) try {
     static_cast<Device*>(ptr)->handler->fail(Exception);
     return -1;
 }
-#endif
 int32_t process(void* ptr, Block* block, AuxBuffer* aux, uint32_t count) try {
     if (!ptr) return ProcessingFailed;
     auto& device = *static_cast<Device*>(ptr);
@@ -892,10 +877,6 @@ catch (...) {
 
 // Required alongside the ABI 8 table. Report the view's content-scale
 // capability separately from whether its worker-owned frame can be placed.
-#ifdef __APPLE__
-extern "C" VELTO_EXPORT int32_t velto_vst3_editor_scale_v1(void*, uint32_t, float) { return -1; }
-extern "C" VELTO_EXPORT void* velto_vst3_editor_window_v2(void*, uint32_t, uint32_t) { return nullptr; }
-#else
 extern "C" VELTO_EXPORT int32_t velto_vst3_editor_scale_v1(
     void* ptr, uint32_t dpi, float zoom) try {
     if (!ptr) return -1;
@@ -910,8 +891,6 @@ extern "C" VELTO_EXPORT void* velto_vst3_editor_window_v2(
     void* ptr, uint32_t width, uint32_t height) try {
     return ptr ? static_cast<Device*>(ptr)->editor->window(width, height) : nullptr;
 } catch (...) { return nullptr; }
-
-#endif
 
 // Optional exports alongside ABI 8.
 extern "C" VELTO_EXPORT int32_t velto_vst3_version_v1(void* ptr, char* out, uint32_t size) try {

@@ -4,7 +4,11 @@
 #include "pluginterfaces/base/funknownimpl.h"
 #include "pluginterfaces/gui/iplugview.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
+#ifdef __APPLE__
+#include <thread>
+#else
 #include <windows.h>
+#endif
 
 // Api::editor only. ABI 7 bridges predating these details returned 10 for
 // every refusal. Keep in sync with editor_result in native/status.rs.
@@ -20,34 +24,51 @@ enum class EditorResult : int32_t {
 class Editor final : public Steinberg::U::Implements<Steinberg::U::Directly<Steinberg::IPlugFrame>> {
     using View = Steinberg::IPlugView;
     using Rect = Steinberg::ViewRect;
+#ifdef __APPLE__
+    const std::thread::id owner = std::this_thread::get_id();
+    bool onOwner() const { return owner == std::this_thread::get_id(); }
+    void* cocoaFrame = nullptr;
+    void* nativeParent() const;
+#else
     const DWORD owner = GetCurrentThreadId();
+    bool onOwner() const { return owner == GetCurrentThreadId(); }
     HWND hwnd = nullptr;
+    void* nativeParent() const { return hwnd; }
+#endif
     Steinberg::IPtr<View> view;
     bool attached = false, resizing = false, opening = false, cancelled = false;
     bool frameOffered = false, frameAccepted = false;
     EditorResult resizeFailure = EditorResult::Ok;
     Shortcuts shortcuts;
     bool composing = false;
+#ifdef _WIN32
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
+#endif
     uint64_t resizeSerial = 0;
-    UINT lastDpi = 0;
+    uint32_t lastDpi = 0;
     float lastZoom = 1.f;
     int32_t scaleResult = 1;
     EditorResult createFrame(bool resizable);
     bool ownsFrame() const;
-    UINT frameDpi() const;
+    uint32_t frameDpi() const;
     bool fitClient(Rect);
     void destroyFrame();
     bool current() const { return view && !cancelled && ownsFrame(); }
     EditorResult attach();
     EditorResult size(Rect, bool fromView);
+#ifdef _WIN32
     bool eligible() const;
     bool key(const MSG&);
+#endif
 public:
     ~Editor() override { close(); }
     EditorResult open(Steinberg::Vst::IEditController*);
-    int32_t scale(UINT dpi, float zoom);
+    int32_t scale(uint32_t dpi, float zoom);
+#ifdef __APPLE__
+    void* window(uint32_t width, uint32_t height);
+#else
     HWND window(uint32_t width, uint32_t height);
+#endif
     EditorResult close();
     bool focus();
     bool readRange(const wchar_t* automationId, double minimum, double maximum, double& value) const;
