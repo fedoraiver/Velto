@@ -8,6 +8,8 @@ See [Audio devices and input monitoring](devices.md) to select channels, arm a t
 
 The engine counts input frames independently of playback, seeking and looping. It rounds each absolute boundary at the input sample rate using the project's tempo and meter changes. After the count-in, the first frame corresponds to `beat`. Punch includes its start frame and excludes its end frame. The input can remain armed after the take reaches `ready`. A driver overrun reported after the callback accepts the final block still counts toward the stream's `xruns` but leaves the completed take intact.
 
+If you stop early, the engine saves the frames processed through the control poll at the start of the request. A callback still in progress can miss that cutoff.
+
 The `audio_recording` status action returns `timing` for the current take or `null` when idle. A successful stop also returns `timing`.
 
 | Field | Meaning |
