@@ -734,13 +734,18 @@ impl Session {
             if keyboard_probe {
                 reply["desktop_midi"] = json!(keyboard);
             }
-            if desktop && (self.managed.is_none() || self.has_capability(connection, "devices")) {
+            if desktop {
+                let (input, recording) = if self.managed.is_some() {
+                    self.desktop_audio_access(connection)
+                } else {
+                    (true, true)
+                };
                 // Project writes can also return a status. Only modify the
                 // outgoing snapshot, never the grants seen by automation.
                 for path in ["/status/devices", "/transport/devices"] {
                     if let Some(Value::Object(devices)) = reply.pointer_mut(path) {
-                        devices.insert("input_allowed".into(), json!(true));
-                        devices.insert("recording_allowed".into(), json!(true));
+                        devices.insert("input_allowed".into(), json!(input));
+                        devices.insert("recording_allowed".into(), json!(recording));
                     }
                 }
             }
