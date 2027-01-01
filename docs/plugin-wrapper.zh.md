@@ -105,7 +105,7 @@
 - 独立开窗使用 `external_ticket`，两种票号至多提供一种。只有原连接、实例、代次和票号都相符，才能取消这次开窗。取消或失去授权后才返回的视图会被销毁。首次定位获接受后票号失效，包括 `surface: null`。不带票号的正常关闭可以保留符合条件的 CLAP 视图。
 - 已验证的桌面端可在启动回复中收到 `editor_watch`，在成功的 `sync` 中收到 `plugin_editor_events`。阶段 `host_ready`、`window_created` 和 `client_measured` 只会提前下一次状态读取。没有通知时桌面端继续轮询。观察编号、工程修订号、代次或票号过期时会丢弃通知。
 - 在 `place_plugin_editor` 中，可见的[显示区域](../protocol/src/editor_surface.rs)须带有与当前编辑器及客户区尺寸匹配的 `surface.stream`。桌面端通过 `surface.occlusions` 排除最多 8 个区域的新指针命中。坐标相对于主窗口客户区原点，以物理像素为单位，包含左边和上边，不含右边和下边。使用 `visible: false` 暂停视图，使用 `surface: null` 切回独立窗口。
-- 引擎和工作进程需使用相互匹配的构建版本，私有 IPC 版本为 19。[VST3 桥接库](plugin-host.zh.md)须提供 ABI 8 和全部四个必需的导出函数，包括 `velto_vst3_editor_window_v2`。
+- 引擎和工作进程需使用相互匹配的构建版本，私有 IPC 版本为 22。[VST3 桥接库](plugin-host.zh.md)须提供 ABI 9 和全部四个必需的导出函数，包括 `velto_vst3_abi_9` 和 `velto_vst3_editor_window_v2`。
 
 本指南依据[桌面端实现](../ui/src/wrapper.rs)和[工作进程定位规则](../engine/src/plugins/host/worker/surface.rs)编写。真实插件、显示缩放、焦点行为、音频和 MIDI 仍待验证。
 

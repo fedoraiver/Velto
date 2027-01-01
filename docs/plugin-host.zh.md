@@ -2,7 +2,7 @@
 
 [English](plugin-host.md) | 中文
 
-Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。可选的 VST3 桥接库使用 C ABI 8，须[按名称导出四个函数](../engine/src/plugins/host/bridge.rs)。[工作进程私有 IPC 协议第 19 版](../engine/src/plugins/host/ipc.rs)传递 VST2 声道声明、编辑器定位更新、客户区测量结果和乐器唤醒请求，在打开映射前核对共享内存大小，并支持[映射参数读取与暂存编辑](adapters.zh.md)。内置 [CLAP 宿主](../engine/src/plugins/host/clap/mod.rs)直接使用 [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。只有包含 VST3 的插件组需要桥接库。Windows x64 工作进程通过 Rust 直接托管 VST2。真实插件、音频与实际导出尚未验证。
+Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。可选的 VST3 桥接库使用 C ABI 9，须[按名称导出四个函数](../engine/src/plugins/host/bridge.rs)。[工作进程私有 IPC 协议第 22 版](../engine/src/plugins/host/ipc.rs)传递[逐音符表情](note-expression.zh.md)、VST2 声道声明、编辑器定位更新、客户区测量结果和乐器唤醒请求，在打开映射前核对共享内存大小，并支持[映射参数读取与暂存编辑](adapters.zh.md)。内置 [CLAP 宿主](../engine/src/plugins/host/clap/mod.rs)直接使用 [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。只有包含 VST3 的插件组需要桥接库。Windows x64 工作进程通过 Rust 直接托管 VST2。真实插件、音频与实际导出尚未验证。
 
 ## 启动和停止原生插件链
 
@@ -158,9 +158,9 @@ Velto 最多等待 120 秒让工作进程加载插件，打开原生编辑器另
 
 ## 构建可选桥接库
 
-[启动脚本](../tools/Velto-Bridge.ps1)和 [x64 桥接库检查](../engine/src/plugins/host/bridge.rs)都要求 ABI 8 按名称导出四个函数，即使不显示编辑器也一样。DLL 必须导出 `velto_vst3_api`、`velto_vst3_abi_8`、`velto_vst3_editor_window_v2` 和 `velto_vst3_editor_scale_v1`。[工作进程](../engine/src/plugins/host/native.rs)还会验证加载后的 API 表。桥接库必须提供缩放入口。厂商编辑器即使不支持缩放，也可以内嵌。
+[启动脚本](../tools/Velto-Bridge.ps1)和 [x64 桥接库检查](../engine/src/plugins/host/bridge.rs)都要求 ABI 9 按名称导出四个函数，即使不显示编辑器也一样。DLL 必须导出 `velto_vst3_api`、`velto_vst3_abi_9`、`velto_vst3_editor_window_v2` 和 `velto_vst3_editor_scale_v1`。[工作进程](../engine/src/plugins/host/native.rs)还会验证加载后的 API 表。桥接库必须提供缩放入口。厂商编辑器即使不支持缩放，也可以内嵌。
 
-**旧桥接库只要缺少任一必需导出，就须重新编译并部署**，即使它已标明 ABI 8。请使用当前桥接库源码，配套部署引擎和工作进程。IPC 版本不是 19 或共享内存大小不匹配时，启动握手会被拒绝。
+**请用当前源码重新编译并部署旧版桥接库**。现在每条 24 字节的音符记录都包含声部槽位、起音 ID 和表情值。只检查大小无法识别旧布局。请配套部署引擎和工作进程。工作进程在打开共享内存前会确认 IPC 版本为 22，并核对映射大小是否完全匹配。
 
 常规 Cargo 构建无需 SDK。`Start-Velto.ps1` 默认在 Cargo 构建的引擎旁查找配套的 `velto_vst3.dll` 和 `VST3-SDK-LICENSE.txt`。脚本会检查 DLL 的 x64 格式和必需的导出函数，只有工作进程会加载 DLL。两份文件通过检查后，即使没有 SDK 也能复用。构建桥接库时，启动脚本优先使用显式设置的 `$env:VST3_SDK`。未设置时，共享 SDK 的默认位置为 `$env:LOCALAPPDATA\Velto\SDKs\vst3sdk-3.8.1-build-84`。
 

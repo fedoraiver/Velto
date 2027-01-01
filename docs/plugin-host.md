@@ -2,7 +2,7 @@
 
 English | [中文](plugin-host.zh.md)
 
-Velto uses [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html) behind a small C ABI inside a Windows x64 Rust worker. The optional VST3 bridge uses C ABI 8 and requires [four named exports](../engine/src/plugins/host/bridge.rs). [Private worker IPC version 19](../engine/src/plugins/host/ipc.rs) carries VST2 channel declarations, editor placement updates, client measurements and instrument wake requests, checks the shared memory size before opening the mapping and supports [mapped parameter reads and staged edits](adapters.md). The built-in [CLAP host](../engine/src/plugins/host/clap/mod.rs) uses the [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h) directly. Only groups that include VST3 need the bridge. The Windows x64 worker hosts VST2 directly in Rust. Real plugins, audio and exports remain unverified.
+Velto uses [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html) behind a small C ABI inside a Windows x64 Rust worker. The optional VST3 bridge uses C ABI 9 and requires [four named exports](../engine/src/plugins/host/bridge.rs). [Private worker IPC version 22](../engine/src/plugins/host/ipc.rs) carries [per-note expression](note-expression.md), VST2 channel declarations, editor placement updates, client measurements and instrument wake requests, checks the shared memory size before opening the mapping and supports [mapped parameter reads and staged edits](adapters.md). The built-in [CLAP host](../engine/src/plugins/host/clap/mod.rs) uses the [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h) directly. Only groups that include VST3 need the bridge. The Windows x64 worker hosts VST2 directly in Rust. Real plugins, audio and exports remain unverified.
 
 ## Start and stop a native chain
 
@@ -158,9 +158,9 @@ For a title change alone, the host refreshes names by parameter ID and preserves
 
 ## Build the optional bridge
 
-The [launcher](../tools/Velto-Bridge.ps1) and [x64 bridge check](../engine/src/plugins/host/bridge.rs) require four named exports for ABI 8, even without a visible editor. The DLL must export `velto_vst3_api`, `velto_vst3_abi_8`, `velto_vst3_editor_window_v2` and `velto_vst3_editor_scale_v1`. The [worker](../engine/src/plugins/host/native.rs) also validates the loaded API table. The scale entry point is mandatory in the bridge. A vendor editor can lack scaling support and still run embedded.
+The [launcher](../tools/Velto-Bridge.ps1) and [x64 bridge check](../engine/src/plugins/host/bridge.rs) require four named exports for ABI 9, even without a visible editor. The DLL must export `velto_vst3_api`, `velto_vst3_abi_9`, `velto_vst3_editor_window_v2` and `velto_vst3_editor_scale_v1`. The [worker](../engine/src/plugins/host/native.rs) also validates the loaded API table. The scale entry point is mandatory in the bridge. A vendor editor can lack scaling support and still run embedded.
 
-**Rebuild and redeploy any older bridge missing an export**, even if it already reports ABI 8. Use the current bridge sources and deploy the matching engine and worker together. Startup rejects an IPC version other than 19 or a mismatched shared memory size.
+**Rebuild and redeploy older bridges** using the current sources. The 24-byte note record now carries a voice slot, an attack ID and expression values. A size check alone cannot detect the old layout. Deploy the matching engine and worker together. Before opening shared memory, the worker checks for IPC 22 and the exact mapping size.
 
 Ordinary Cargo builds require no SDK. By default, `Start-Velto.ps1` checks for a matching `velto_vst3.dll` and `VST3-SDK-LICENSE.txt` beside the Cargo-built engine. It checks the x64 image and required exports without loading the DLL. Only the worker loads it. The launcher can reuse a valid pair without the SDK. When building the bridge, the launcher uses an explicit `$env:VST3_SDK` first. If unset, the shared SDK location is `$env:LOCALAPPDATA\Velto\SDKs\vst3sdk-3.8.1-build-84`.
 
