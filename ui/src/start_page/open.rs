@@ -8,7 +8,7 @@ const MISMATCH: &str = "The Manager did not confirm a desktop for the selected p
 
 /// The shared client verifies the sibling build, session ID, endpoint, reuse
 /// flag and exclusive creation. Also require the requested desktop and package.
-fn open(
+pub(super) fn open(
     choice: Choice,
     send: impl FnOnce(Value) -> Result<Value, String>,
     same_file: impl FnOnce(&Path, &Path) -> bool,
@@ -31,6 +31,14 @@ fn open(
         .as_str()
         .filter(|s| manager::is_package_path(s))
         .ok_or(MISMATCH)?;
+    #[cfg(target_os = "macos")]
+    if !result["desktop_pid"]
+        .as_u64()
+        .is_some_and(|pid| (1..=u32::MAX as u64).contains(&pid))
+        || result["desktop_pid"] == result["pid"]
+    {
+        return Err(MISMATCH.into());
+    }
     if result["desktop"] != true || !same_file(Path::new(&selected), Path::new(actual)) {
         return Err(MISMATCH.into());
     }
@@ -116,7 +124,7 @@ mod tests {
                     assert_eq!(request, expected);
                     Ok(json!({
                         "session_id":"s_test", "pid":42, "port":50001,
-                        "build":velto_protocol::build_info(), "desktop":true,
+                        "build":velto_protocol::build_info(), "desktop":true,"desktop_pid":43,
                         "project":project(), "reused":!create
                     }))
                 },

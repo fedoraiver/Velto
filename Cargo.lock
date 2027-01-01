@@ -3289,6 +3289,7 @@ dependencies = [
 name = "velto-ui"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "eframe",
  "egui",
  "image",

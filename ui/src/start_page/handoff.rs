@@ -8,7 +8,7 @@ use std::{
 pub(super) enum Action {
     New,
     Open,
-    Recent(PathBuf),
+    Existing(PathBuf),
     Retry,
 }
 
@@ -51,7 +51,7 @@ impl Handoff {
                 };
                 Choice { path, create }
             }
-            Action::Recent(path) => Choice {
+            Action::Existing(path) => Choice {
                 path,
                 create: false,
             },
@@ -121,7 +121,7 @@ mod tests {
             for action in [
                 Action::Open,
                 Action::New,
-                Action::Recent("Other.veltopack".into()),
+                Action::Existing("Other.veltopack".into()),
                 Action::Retry,
             ] {
                 state.choose(
@@ -174,7 +174,7 @@ mod tests {
         let mut state = Handoff::default();
         for failed_start in [true, false] {
             state.choose(
-                Action::Recent("Mix.veltopack".into()),
+                Action::Existing("Mix.veltopack".into()),
                 |_| panic!(),
                 |choice| {
                     assert!(!choice.create);
