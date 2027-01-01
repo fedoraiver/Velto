@@ -392,9 +392,10 @@ async function reorder(client: VeltoClient) {
   // @ts-expect-error Discovery capabilities describe all supported formats.
   void plugin_discovery.format;
   const readOnly: false = plugin_parameters.native_window.writable;
-  const embedded: "win32_embedded" | "unavailable" = plugin_hosts.formats.clap.editor_api;
-  const captureFormat: "vst3" = plugin_editor.auto_save.formats[0];
-  void [readOnly, embedded, captureFormat, editorFormats, discoveryFormats];
+  const embedded: "win32_embedded" | "cocoa_embedded" | "unavailable" = plugin_hosts.formats.clap.editor_api;
+  const vst2Editor: typeof embedded = plugin_hosts.formats.vst2.editor_api;
+  const captureFormat: "vst3" | undefined = plugin_editor.auto_save.formats[0];
+  void [readOnly, embedded, vst2Editor, captureFormat, editorFormats, discoveryFormats];
   if (plugin_parameters.edit.version !== 1) return;
   const { revision, parameter: { edit, address } } = await client.getParameter("plugin:fx:modules.order");
   if (!edit?.actions.includes("move_item")) return;

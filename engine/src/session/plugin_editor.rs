@@ -79,6 +79,7 @@ fn target<'a>(
 }
 
 struct Approval {
+    reopen: Option<Reopen>,
     target: Target,
     action: PluginEditorAction,
     result: LocalDecision<Option<Grant>>,
@@ -236,8 +237,8 @@ impl Editors {
         // Cancel even while the dialog or the native constructor is busy.
         // The eventual reply must still be drained, never applied later.
         if let Some(p) = &mut self.pending {
-            p.cancelled |= match &p.result {
-                LocalDecision::TrustedDesktop(Some(Grant::Reopen(r))) => Some(r.epoch) != epoch,
+            p.cancelled |= match p.reopen {
+                Some(r) => Some(r.epoch) != epoch,
                 _ => !self.grants.allows(p.target.generation, epoch),
             };
         }
@@ -269,12 +270,21 @@ impl Editors {
             return Err(("busy", "An editor request is already pending.".into()));
         }
         let desktop = self.desktop.is_some();
-        let result = if let Requester::Reconnected(request) = requester {
-            if action != PluginEditorAction::Open {
-                return Err(denied());
-            }
+        let reopen = match requester {
+            Requester::Reconnected(r) if action == PluginEditorAction::Open => Some(r),
+            Requester::Reconnected(_) => return Err(denied()),
+            _ => None,
+        };
+        // Neither a valid desktop challenge nor a reconnect proof grants
+        // permission to create a Cocoa view. VST3 remains gated separately.
+        let cocoa = cfg!(target_os = "macos")
+            && matches!(target.format, PluginFormat::Clap | PluginFormat::Vst2);
+        let result = if !cocoa && let Some(request) = reopen {
             LocalDecision::TrustedDesktop(Some(Grant::Reopen(request)))
-        } else if matches!(requester, Requester::Desktop) && action == PluginEditorAction::Open {
+        } else if !cocoa
+            && matches!(requester, Requester::Desktop)
+            && action == PluginEditorAction::Open
+        {
             LocalDecision::TrustedDesktop(Some(Grant::Open {
                 shortcuts: desktop && target.format == PluginFormat::Vst3,
             }))
@@ -285,12 +295,20 @@ impl Editors {
             let prompt = self.prompt.unwrap_or(prompt);
             let handle = thread::Builder::new()
                 .name("plugin-editor-approval".into())
-                .spawn(move || prompt(lang, &display, action, desktop))
+                .spawn(move || {
+                    let grant = prompt(lang, &display, action, desktop)?;
+                    match (reopen, grant) {
+                        (Some(r), Grant::Open { .. }) => Some(Grant::Reopen(r)),
+                        (None, grant) => Some(grant),
+                        _ => None,
+                    }
+                })
                 .map_err(super::io_error)?;
             LocalDecision::Prompt(handle)
         };
         self.failure = None;
         self.pending = Some(Approval {
+            reopen,
             target,
             action,
             result,
@@ -806,7 +824,40 @@ fn ask(lang: Lang, t: &Target, key: &str) -> bool {
     }
 }
 
-#[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
+#[cfg(all(target_os = "macos", target_arch = "aarch64", not(test)))]
+fn confirm(lang: Lang, t: &Target, action: PluginEditorAction, _: bool) -> Option<Grant> {
+    if action != PluginEditorAction::Open
+        || !matches!(t.format, PluginFormat::Clap | PluginFormat::Vst2)
+    {
+        return None;
+    }
+    let key = "Open this running plug-in’s Cocoa editor once? The worker runs with your macOS account privileges. Closing the view ends this approval.";
+    let table: Value =
+        serde_json::from_str(include_str!("../../../assets/locales/plugins.zh-CN.json")).ok()?;
+    let question = if lang == Lang::Zh {
+        table[key].as_str()?
+    } else {
+        key
+    };
+    let message = format!(
+        "{question}\n\n{} · #{}\n{}\n{}\nSHA-256\n{}",
+        t.instance.escape_debug(),
+        t.generation,
+        t.module_id.escape_debug(),
+        t.class_id.escape_debug(),
+        t.fingerprint.escape_debug()
+    );
+    crate::plugins::host::confirm_cocoa_editor(lang, &message)
+        .then_some(Grant::Open { shortcuts: false })
+}
+
+#[cfg(any(
+    test,
+    not(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))
+))]
 fn confirm(_: Lang, _: &Target, _: PluginEditorAction, _: bool) -> Option<Grant> {
     None
 }

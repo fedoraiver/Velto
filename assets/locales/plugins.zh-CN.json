@@ -1,4 +1,5 @@
 {
+  "Open this running plug-in’s Cocoa editor once? The worker runs with your macOS account privileges. Closing the view ends this approval.": "是否允许打开一次此运行中插件的 Cocoa 编辑器？宿主进程使用你的 macOS 账户权限。关闭编辑器后，本次授权即失效。",
   "Run this plug-in chain once for this export attempt? Native code runs with your macOS account privileges. Only approve trusted code. This is not a sandbox.": "仅为本次导出尝试运行一次这组插件？原生代码将以你的 macOS 账户权限运行。请仅批准可信代码。独立进程并非沙箱。",
   "Run this plug-in chain once with your macOS account privileges? Only approve trusted code. This is not a sandbox. This approval does not grant editor access.": "是否以你的 macOS 账户权限运行本次插件链？请仅批准可信代码。独立进程并非沙箱。本次授权不包含编辑器访问权限。",
   "Trust this plug-in for one scan? Its code will run with your macOS account privileges in a separate process. This is not a sandbox.": "是否信任此插件并允许扫描一次？插件代码会在独立进程中以你的 macOS 账户权限运行。此进程没有沙箱保护。",

@@ -532,7 +532,7 @@ pub enum Command {
         generation: Option<u64>,
     },
     #[schemars(
-        description = "Local GUI or CLI only. Request open, focus or close on a running VST3, VST2 or CLAP instance with editor_supported using its current revision and generation. Only direct requests from the authenticated desktop can open without local confirmation. VST3 enable_auto_save always requires separate local confirmation. Automatic saving is off by default and requires an approved open view with can_auto_save. On observed focus loss or before explicit close, a verified change adds one project undo step. Use disable_auto_save to cancel or turn it off. Closing ends consent."
+        description = "Local GUI or CLI only. Request open, focus or close on a running VST3, VST2 or CLAP instance with editor_supported using its current revision and generation. Opening a Cocoa editor requires separate local confirmation each time, including on the authenticated desktop. On Windows only direct requests from the authenticated desktop can open without local confirmation. VST3 enable_auto_save always requires separate local confirmation. Automatic saving is off by default and requires an approved open view with can_auto_save. On observed focus loss or before explicit close, a verified change adds one project undo step. Use disable_auto_save to cancel or turn it off. Closing ends consent."
     )]
     ControlPluginEditor {
         revision: u64,

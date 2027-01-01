@@ -5,7 +5,8 @@
 mod abi;
 mod automation;
 mod callback;
-#[cfg(all(windows, not(test)))]
+#[cfg(not(test))]
+#[cfg_attr(target_os = "macos", path = "cocoa.rs")]
 mod gui;
 mod layout;
 mod midi;
@@ -220,7 +221,6 @@ pub(super) struct Instance {
     info: Info,
     automatable: Vec<bool>,
     history: automation::ParameterHistory,
-    #[cfg(windows)]
     frame: Option<gui::Frame>,
     active: bool,
 }
@@ -229,7 +229,6 @@ pub(super) struct Instance {
 impl Drop for Instance {
     fn drop(&mut self) {
         // The rack joins the sole processor before dropping its instances.
-        #[cfg(windows)]
         self.frame.take();
         if self.active {
             self.plugin.handle.command(Op::Mains, 0, 0);
@@ -282,12 +281,11 @@ impl Instance {
                 declared_io: Some(io),
                 audio_inputs,
                 audio_outputs,
-                editor_supported: cfg!(windows) && !offline && approved.flags & EDITOR != 0,
+                editor_supported: !offline && approved.flags & EDITOR != 0,
                 ..Info::default()
             },
             automatable: vec![],
             history: automation::ParameterHistory::default(),
-            #[cfg(windows)]
             frame: None,
             active: false,
         };
@@ -363,7 +361,6 @@ impl Instance {
         if self.plugin.host.changed.load(Ordering::Acquire) {
             return Err("VST2 configuration changed. Request a new launch.".into());
         }
-        #[cfg(windows)]
         {
             self.info.editor_open = self.frame.is_some();
             self.info.editor_focused = self.frame.as_ref().is_some_and(gui::Frame::focused);
@@ -389,6 +386,14 @@ impl Instance {
 
     pub(super) fn restore_editor_size(&mut self) -> bool {
         self.frame.as_mut().is_some_and(gui::Frame::restore_size)
+    }
+}
+
+#[cfg(not(test))]
+impl Instance {
+    #[cfg(target_os = "macos")]
+    pub(super) fn window(&self) -> Option<&super::cocoa::Window> {
+        Some(&self.frame.as_ref()?.window)
     }
 
     pub(super) fn editor(&mut self, action: &str) -> bool {

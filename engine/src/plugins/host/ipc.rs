@@ -214,6 +214,34 @@ impl Info {
             || !self.keys.is_empty()
     }
 
+    fn platform_editor_allowed(&self, format: PluginFormat, approved: bool) -> bool {
+        #[cfg(all(target_os = "macos", not(test)))]
+        {
+            self.valid_cocoa_editor(format, approved)
+        }
+        #[cfg(any(windows, test))]
+        {
+            let _ = (format, approved);
+            true
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn valid_cocoa_editor(&self, format: PluginFormat, approved: bool) -> bool {
+        if format == PluginFormat::Vst3 && !super::macos_editor_ready() {
+            return !self.reports_editor();
+        }
+        self.keys.is_empty()
+            && self.editor_focused == self.text_input
+            && if self.editor_open {
+                approved
+                    && self.editor_supported
+                    && self.editor_metrics.is_some_and(|m| m.is_valid())
+            } else {
+                !self.editor_focused && self.editor_metrics.is_none()
+            }
+    }
+
     fn valid_editor_metrics(&self, approved: bool) -> bool {
         self.editor_metrics
             .is_none_or(|m| approved && self.editor_supported && self.editor_open && m.is_valid())
@@ -755,7 +783,11 @@ impl Worker {
             || infos.len() != self.devices.len()
             || infos.iter().enumerate().any(|(i, s)| {
                 let device = &self.devices[i];
-                ((self.offline || cfg!(all(target_os = "macos", not(test)))) && s.reports_editor())
+                (self.offline && s.reports_editor())
+                    || !s.platform_editor_allowed(
+                        device.format,
+                        self.approved_views[i] || (opening == Some(i) && accepted),
+                    )
                     || !s.valid_editor_metrics(
                         self.approved_views[i] || (opening == Some(i) && accepted),
                     )
@@ -1039,10 +1071,7 @@ impl Worker {
     }
 
     pub(super) fn can_open(&self) -> bool {
-        cfg!(any(windows, test))
-            && self.map.healthy()
-            && self.deadline.is_none()
-            && self.gesture.is_none()
+        self.map.healthy() && self.deadline.is_none() && self.gesture.is_none()
     }
 
     pub(super) fn can_place_editors(&self) -> bool {
