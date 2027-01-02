@@ -24,7 +24,11 @@ use crate::{
 use std::{collections::HashMap, path::PathBuf};
 use velto_protocol::editor_timeline::{Stage, Trace};
 
+#[cfg(target_os = "macos")]
+use super::super::audio_unit;
 enum Instance {
+    #[cfg(target_os = "macos")]
+    AudioUnit(audio_unit::Instance),
     Vst2(vst2::Instance),
     Vst3(native::Instance),
     Clap(clap::Instance),
@@ -33,6 +37,8 @@ enum Instance {
 impl Instance {
     fn editor(&mut self, action: &str) -> Result<(), String> {
         let (format, accepted) = match self {
+            #[cfg(target_os = "macos")]
+            Self::AudioUnit(_) => return Err("Audio Unit native editors are unavailable.".into()),
             Self::Vst2(i) => ("VST2", i.editor(action)),
             #[cfg(windows)]
             Self::Vst3(i) => return i.editor(action),
@@ -47,6 +53,8 @@ impl Instance {
 }
 
 pub(in super::super) enum Processor {
+    #[cfg(target_os = "macos")]
+    AudioUnit(audio_unit::Processor),
     Vst2(vst2::Processor),
     Vst3(native::Processor),
     Clap(clap::Processor),
@@ -54,6 +62,8 @@ pub(in super::super) enum Processor {
 impl Processor {
     pub(in super::super) fn ready(&mut self) -> bool {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::AudioUnit(p) => p.ready(),
             Self::Vst3(p) => p.ready(),
             _ => true,
         }
@@ -65,6 +75,8 @@ impl Processor {
             Self::Vst2(p) => p.process(packet),
             Self::Vst3(p) => p.process(packet),
             Self::Clap(p) => p.process(packet),
+            #[cfg(target_os = "macos")]
+            Self::AudioUnit(p) => p.process(packet),
         };
         packet.timings.push(start.elapsed());
         ok
@@ -75,6 +87,8 @@ impl Processor {
             Self::Vst2(p) => p.stop(),
             Self::Vst3(p) => p.stop(),
             Self::Clap(p) => p.stop(),
+            #[cfg(target_os = "macos")]
+            Self::AudioUnit(p) => p.stop(),
         }
     }
 }
@@ -178,6 +192,21 @@ impl Rack {
                 Stage::CreateInstance
             });
             let instance = match device.format {
+                #[cfg(target_os = "macos")]
+                PluginFormat::Auv2 | PluginFormat::Auv3 => Instance::AudioUnit(
+                    trace
+                        .scope(|| {
+                            audio_unit::Instance::create(
+                                device,
+                                rate,
+                                stage,
+                                offline,
+                                state.as_ref(),
+                            )
+                        })
+                        .map_err(|e| format!("{}: {e}", device.instance))?,
+                ),
+                #[cfg(windows)]
                 PluginFormat::Auv2 | PluginFormat::Auv3 => {
                     return Err("Audio Units require the macOS arm64 host.".into());
                 }
@@ -268,6 +297,8 @@ impl Rack {
                         v.inspect().map_err(|e| format!("{}: {e}", self.ids[index]))
                     }
                     Instance::Clap(v) => v.inspect(),
+                    #[cfg(target_os = "macos")]
+                    Instance::AudioUnit(v) => v.inspect(),
                 }?;
                 let info = {
                     let mut info = info;
@@ -294,6 +325,8 @@ impl Rack {
                 Instance::Vst2(v) => Processor::Vst2(v.processor()),
                 Instance::Vst3(v) => Processor::Vst3(v.processor()),
                 Instance::Clap(v) => Processor::Clap(v.processor()),
+                #[cfg(target_os = "macos")]
+                Instance::AudioUnit(v) => Processor::AudioUnit(v.processor()),
             })
             .collect()
     }
@@ -418,6 +451,8 @@ impl Rack {
                 Instance::Vst2(i) => i.pump(),
                 Instance::Clap(i) => i.pump(),
                 Instance::Vst3(_) => {}
+                #[cfg(target_os = "macos")]
+                Instance::AudioUnit(_) => {}
             }
             // Owner moves, minimize and native close can occur between IPC calls.
             // A lost surface only revokes placement, never the running processor.
@@ -434,6 +469,8 @@ impl Rack {
                 .capture(mode)
                 .map_err(|e| format!("{}: {e}", self.ids[index])),
             Instance::Clap(v) => v.capture(mode),
+            #[cfg(target_os = "macos")]
+            Instance::AudioUnit(v) => v.capture(mode),
         }
     }
 
@@ -455,6 +492,8 @@ impl Rack {
                 .restore(state)
                 .map_err(|e| format!("{}: {e}", self.ids[index])),
             Instance::Clap(v) => v.restore(state),
+            #[cfg(target_os = "macos")]
+            Instance::AudioUnit(v) => v.restore(state),
         }
     }
 

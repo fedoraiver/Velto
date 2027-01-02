@@ -14,7 +14,7 @@ pub(super) fn frame(instance: &Instance) -> Option<&Window> {
     match instance {
         Instance::Clap(i) => i.window(),
         Instance::Vst2(i) => i.window(),
-        Instance::Vst3(_) => None,
+        Instance::Vst3(_) | Instance::AudioUnit(_) => None,
     }
 }
 

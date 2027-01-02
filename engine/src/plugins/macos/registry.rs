@@ -46,6 +46,10 @@ pub(in super::super) struct Registration {
 }
 
 impl Registration {
+    pub(in super::super) fn needs_async(&self) -> bool {
+        self.format == PluginFormat::Auv3 || self.desc.flags & 8 != 0
+    }
+
     pub(in super::super) fn codes(&self) -> [u32; 3] {
         [self.desc.kind, self.desc.subtype, self.desc.manufacturer]
     }

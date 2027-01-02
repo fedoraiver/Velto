@@ -211,9 +211,13 @@ pub(in super::super) fn confirm(message: &str, no: &str, yes: &str) -> bool {
 
 #[cfg(not(test))]
 pub(in super::super) fn pump() {
+    service(0.);
+}
+
+pub(in super::super) fn service(seconds: f64) {
     // SAFETY: service at most one ready source on the child control thread.
     // Never enter the run loop on the engine's audio callback.
     unsafe {
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0., 1);
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, 1);
     }
 }

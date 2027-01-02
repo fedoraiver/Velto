@@ -23,6 +23,8 @@ use std::{
 use velto_protocol::plugins::DeclaredIo;
 
 pub(crate) mod ara;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod audio_unit;
 #[cfg(any(
     test,
     all(windows, target_arch = "x86_64"),
@@ -199,6 +201,9 @@ fn check_format(format: PluginFormat) -> Result<(), &'static str> {
     ))]
     {
         match format {
+            #[cfg(target_os = "macos")]
+            PluginFormat::Auv2 | PluginFormat::Auv3 => Ok(()),
+            #[cfg(windows)]
             PluginFormat::Auv2 | PluginFormat::Auv3 => {
                 Err("Audio Units require the macOS arm64 host.")
             }
