@@ -76,6 +76,8 @@ struct Job {
     generation: Option<u64>,
     open_ticket: Option<u64>,
     catalog: CatalogCheck,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    startup: Value,
     recovery: Recovery,
     step: Step,
     ticket: Option<u64>,
@@ -311,6 +313,13 @@ impl Studio {
             }
             "control_plugin_host" if current.is_some() => plugins.receive(op, reply),
             "control_plugin_editor" | "list_plugins" | "discover_plugins" if progress.is_ok() => {
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                if matches!(progress, Ok(Progress::Next(Step::Discover)))
+                    && plugins.device_should_poll()
+                    && let Some(job) = self.plugin_launches.jobs.front_mut()
+                {
+                    job.step = Step::Discovering;
+                }
                 plugins.receive(op, reply);
             }
             _ => {}
@@ -673,6 +682,8 @@ impl Launches {
             external,
             generation: None,
             open_ticket: None,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            startup: Value::Null,
             recovery: Recovery::Retry,
             catalog: if revision == doc.revision {
                 CatalogCheck::Manual
@@ -758,6 +769,16 @@ impl Launches {
         let progress = job.advance(reply, zh);
         if let Ok(Progress::Next(step)) = progress {
             let job = self.jobs.front_mut().unwrap();
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if step == Step::Discover {
+                // Bind this ticket to the verified list that authorized the lookup.
+                let Some(request) = crate::plugins::device_startup(reply) else {
+                    let message = format!("{} · {}", job.device.instance_id, tr(zh, NOT_FOUND));
+                    self.fail_front(&message, Some(reply));
+                    return Err(message);
+                };
+                job.startup = request;
+            }
             job.ticket = None;
             // A busy start was never admitted. Reuse a concurrent host first,
             // then recheck the pin without initiating discovery for a placement.
@@ -851,6 +872,8 @@ impl Job {
         let op = self.step.op();
         let id = &self.device.instance_id;
         match self.step {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Step::Discover => self.startup.clone(),
             // An ordinary chain start could also run unrelated adjacent devices.
             Step::Start => {
                 json!({"op":op,"action":"start","instance":id,"revision":self.revision,"isolated":true})
@@ -896,8 +919,7 @@ impl Job {
                 &Value::Null,
             ));
         }
-        // After an engine restart the in-memory catalog is empty. Rebuild it
-        // only for an explicit open of a stopped device, never on project load.
+        // An explicit open can request one catalog restore. Polls only read it.
         if matches!(
             self.step,
             Step::Catalog | Step::Discover | Step::Discovering

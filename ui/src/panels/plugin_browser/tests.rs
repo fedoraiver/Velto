@@ -165,6 +165,17 @@ fn pointer(pos: Pos2, pressed: bool) -> Vec<Event> {
 }
 
 #[test]
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn empty_restored_catalog_points_to_manual_discovery() {
+    let mut browser = Browser::default();
+    browser.catalog.modules.clear();
+    let (output, request) = browser.frame(vec![]);
+    assert!(request.is_none());
+    assert!(locate(&output, "Use Settings → Plug-ins to discover processors.").is_some());
+    assert!(locate(&output, "No matching plug-ins").is_none());
+}
+
+#[test]
 fn refresh_reads_only_and_is_disabled_offline_or_for_invalid_projects() {
     let mut browser = Browser::default();
     let refresh = browser.locate("Refresh list");

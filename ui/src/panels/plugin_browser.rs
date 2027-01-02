@@ -62,7 +62,8 @@ fn draw_catalog(
             ui.weak(tr(zh, "Updating the plug-in catalog…"));
         });
     }
-    if !catalog.discovered && !catalog.busy {
+    let empty = cfg!(all(windows, target_arch = "x86_64")) && catalog.modules.is_empty();
+    if (!catalog.discovered || empty) && !catalog.busy {
         ui.weak(tr(zh, "Use Settings → Plug-ins to discover processors."));
     }
 
@@ -142,7 +143,7 @@ fn draw_catalog(
             }
         }
     }
-    if !found && catalog.discovered && !catalog.busy {
+    if !found && catalog.discovered && !empty && !catalog.busy {
         ui.weak(tr(zh, "No matching plug-ins"));
     }
     index.failures(ui, &filter, zh);

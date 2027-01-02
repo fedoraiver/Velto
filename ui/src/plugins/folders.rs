@@ -78,6 +78,9 @@ impl Folder {
 struct Snapshot {
     paths_version: String,
     search_paths: Vec<Folder>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[serde(default)]
+    check_on_startup: bool,
     #[serde(default)]
     audio_unit_registry: bool,
 }
@@ -86,6 +89,8 @@ struct Snapshot {
 pub(super) struct Folders {
     saved: Option<Snapshot>,
     draft: Vec<Folder>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    check_on_startup: bool,
     pub(super) stale: bool,
     scan_denied: bool,
 }
@@ -96,13 +101,33 @@ impl Folders {
     }
 
     pub(super) fn scan_blocked(&self) -> bool {
-        self.stale || self.scan_denied
+        self.stale
+            || self.scan_denied
+            || (cfg!(all(windows, target_arch = "x86_64"))
+                && self
+                    .saved
+                    .as_ref()
+                    .is_some_and(|s| s.paths_version.is_empty()))
     }
 
-    fn changed(&self) -> bool {
-        self.saved
-            .as_ref()
-            .is_some_and(|saved| self.draft != saved.search_paths)
+    pub(super) fn changed(&self) -> bool {
+        self.saved.as_ref().is_some_and(|saved| {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if self.check_on_startup != saved.check_on_startup {
+                return true;
+            }
+            self.draft != saved.search_paths
+        })
+    }
+
+    fn discard_edits(&mut self) {
+        if let Some(saved) = &self.saved {
+            self.draft.clone_from(&saved.search_paths);
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            {
+                self.check_on_startup = saved.check_on_startup;
+            }
+        }
     }
 
     pub(super) fn receive(&mut self, op: &str, reply: &Value) {
@@ -146,8 +171,8 @@ impl Folders {
                 .is_some_and(|saved| saved.paths_version != snapshot.paths_version);
             return;
         }
-        self.draft.clone_from(&snapshot.search_paths);
         self.saved = Some(snapshot);
+        self.discard_edits();
         self.stale = false;
     }
 
@@ -173,13 +198,18 @@ impl Folders {
     }
 
     fn save(&self, reset: bool) -> Option<Value> {
-        let saved = self.saved.as_ref().filter(|_| !self.stale)?;
+        let saved = self.saved.as_ref().filter(|_| !self.scan_blocked())?;
         let mut command = json!({"op": "set_plugin_paths", "paths_version": saved.paths_version, "discover":true});
         if reset {
             command["paths"] = json!([]);
             command["reset"] = true.into();
         } else {
             command["paths"] = json!(self.draft);
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if self.check_on_startup != saved.check_on_startup {
+                command["check_on_startup"] = self.check_on_startup.into();
+                command["discover"] = (self.draft != saved.search_paths).into();
+            }
         }
         Some(command)
     }
@@ -194,7 +224,11 @@ impl Folders {
         {
             return None;
         }
-        Some(json!({"op":"discover_plugins", "paths_version":saved.paths_version}))
+        let mut request = json!({"op":"discover_plugins", "paths_version":saved.paths_version});
+        if cfg!(all(windows, target_arch = "x86_64")) {
+            request["startup"] = true.into();
+        }
+        Some(request)
     }
 
     pub(super) fn discover(&self) -> Option<Value> {
@@ -202,7 +236,9 @@ impl Folders {
             return None;
         }
         if self.changed() {
-            self.save(false)
+            let mut request = self.save(false)?;
+            request["discover"] = true.into();
+            Some(request)
         } else {
             let mut request = json!({"op":"discover_plugins"});
             if let Some(saved) = &self.saved {
@@ -221,6 +257,11 @@ impl Folders {
         let mut request = None;
         ui.strong(t("Plug-in search folders"));
         ui.add_enabled_ui(!busy && !self.scan_blocked(), |ui| {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            ui.checkbox(
+                &mut self.check_on_startup,
+                t("Check for plug-in changes at startup"),
+            );
             let mut remove = None;
             ScrollArea::vertical()
                 .id_salt("plugin-search-folders")
@@ -271,9 +312,13 @@ impl Folders {
                 .add_enabled(!busy, Button::new(t("Discard edits and reload")))
                 .clicked()
             {
-                self.draft.clone_from(&self.saved.as_ref()?.search_paths);
+                self.discard_edits();
                 request = Some(json!({"op": "list_plugins"}));
             }
+        } else if self.changed() && self.draft == self.saved.as_ref()?.search_paths {
+            ui.weak(t(
+                "Choose Save folders to apply this setting without searching.",
+            ));
         } else if self.changed() {
             ui.weak(t("Discover plug-ins will save your folder changes first."));
         }
@@ -376,10 +421,12 @@ mod tests {
             json!({"name":"discover_plugins"}),
         ];
         let mut manager = startup_manager(&startup_page());
-        assert_eq!(
-            manager.take_status_request(&tools),
-            Some(json!({"op":"discover_plugins","paths_version":"v1"}))
-        );
+        let request = if cfg!(all(windows, target_arch = "x86_64")) {
+            json!({"op":"discover_plugins","paths_version":"v1","startup":true})
+        } else {
+            json!({"op":"discover_plugins","paths_version":"v1"})
+        };
+        assert_eq!(manager.take_status_request(&tools), Some(request));
         assert_eq!(manager.take_status_request(&tools), None);
         let mut busy = startup_page();
         busy["result"]["busy"] = true.into();
@@ -396,6 +443,16 @@ mod tests {
             "fingerprint":"ab".repeat(32),"error":null,"duplicates":[],
             "classes":[{"cid":"fixture","name":"Fixture","vendor":"Test","role":"unknown"}]
         }]);
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            let mut preview = restored.clone();
+            preview["result"]["busy"] = true.into();
+            manager.receive("list_plugins", &preview);
+            assert!(manager.catalog.busy);
+            assert_eq!(manager.catalog.modules[0].id, "mock");
+            assert!(manager.next_poll.is_some());
+            assert_eq!(manager.take_scan_request(), None);
+        }
         manager.receive("list_plugins", &restored);
         assert_eq!(manager.catalog.modules[0].classes[0].name, "Fixture");
         assert_eq!(manager.take_scan_request(), None);
@@ -405,6 +462,136 @@ mod tests {
         assert_eq!(startup_manager(&restored).take_status_request(&tools), None);
         manager.receive("set_plugin_paths", &busy);
         assert!(manager.catalog.modules.is_empty());
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn startup_preference_saves_without_refresh_and_survives_reconnect() {
+        let ctx = Context::default();
+        let mut studio = Studio {
+            doc: Some(Box::new(Document {
+                file: "mock.velto".into(),
+                revision: 1,
+                project: None,
+                source: String::new(),
+                error: None,
+            })),
+            ..Default::default()
+        };
+        studio.settings.open = true;
+        let mut page = startup_page();
+        page["result"]["discovered"] = true.into();
+        page["result"]["modules"] = json!([{
+            "id":"fx","path":"D:/Extra/fx.clap","format":"clap","source":"cache",
+            "fingerprint":"ab".repeat(32),"classes":[],"duplicates":[],"error":null
+        }]);
+        studio.settings.plugins = startup_manager(&page);
+        assert!(!studio.settings.plugins.folders.check_on_startup);
+        assert_eq!(click(&ctx, &mut studio, 0, "Plug-ins"), None);
+        let label = "Check for plug-in changes at startup";
+        assert_eq!(click(&ctx, &mut studio, 0, label), None);
+        let save = json!({"op":"set_plugin_paths","paths_version":"v1",
+            "paths":[{"format":"clap","path":"D:/Extra","enabled":true}],
+            "discover":false,"check_on_startup":true});
+        assert_eq!(
+            click(&ctx, &mut studio, 0, "Save folders"),
+            Some(save.clone())
+        );
+        let manager = &mut studio.settings.plugins;
+        manager.saving_paths = true;
+        manager.receive(
+            "set_plugin_paths",
+            &json!({"ok":false,"code":"settings","error":"Write failed"}),
+        );
+        assert!(!manager.saving_paths);
+        assert_eq!(manager.folders.save(false), Some(save.clone()));
+        assert_eq!(manager.catalog.modules[0].id, "fx");
+        manager.receive("list_plugins", &page);
+        assert_eq!(click(&ctx, &mut studio, 0, "Save folders"), Some(save));
+        page["result"]["paths_version"] = "v2".into();
+        page["result"]["check_on_startup"] = true.into();
+        studio.settings.plugins.receive("set_plugin_paths", &page);
+        assert!(!studio.settings.plugins.folders.changed());
+        assert_eq!(studio.settings.plugins.catalog.modules[0].id, "fx");
+        studio.settings.plugins = startup_manager(&page);
+        assert!(studio.settings.plugins.folders.check_on_startup);
+        assert_eq!(
+            click(&ctx, &mut studio, 0, "Discover plug-ins"),
+            Some(json!({"op":"discover_plugins","paths_version":"v2"}))
+        );
+        assert_eq!(click(&ctx, &mut studio, 0, label), None);
+        assert_eq!(
+            click(&ctx, &mut studio, 0, "Save folders"),
+            Some(json!({"op":"set_plugin_paths","paths_version":"v2",
+                "paths":[{"format":"clap","path":"D:/Extra","enabled":true}],
+                "discover":false,"check_on_startup":false}))
+        );
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn startup_draft_respects_versions_permissions_and_explicit_refresh() {
+        let mut page = startup_page();
+        page["result"]["check_on_startup"] = false.into();
+        let mut manager = startup_manager(&page);
+        let folders = &mut manager.folders;
+        let mut invalid = page.clone();
+        invalid["result"]["paths_version"] = "".into();
+        let mut unversioned = startup_manager(&invalid);
+        unversioned.folders.check_on_startup = true;
+        assert!(unversioned.folders.save(false).is_none());
+        folders.check_on_startup = true;
+        assert!(folders.startup_discovery().is_none());
+        let refresh = folders.discover().unwrap();
+        assert_eq!(refresh["check_on_startup"], true);
+        assert_eq!(refresh["discover"], true);
+        folders.add(Format::Vst3, "D:/Other".into());
+        let combined = folders.save(false).unwrap();
+        assert_eq!(combined["discover"], true);
+        assert_eq!(combined["check_on_startup"], true);
+        assert_eq!(combined["paths"][1]["path"], "D:/Other");
+        page["result"]["can_discover"] = false.into();
+        folders.receive("list_plugins", &page);
+        assert!(folders.save(false).is_none());
+        assert!(folders.discover().is_none());
+        page["result"]["can_discover"] = true.into();
+        page["result"]["paths_version"] = "v2".into();
+        folders.receive("list_plugins", &page);
+        assert!(folders.stale);
+        assert!(folders.check_on_startup);
+        assert!(folders.save(false).is_none());
+        folders.discard_edits();
+        folders.receive("list_plugins", &page);
+        assert!(!folders.check_on_startup);
+        assert!(!folders.changed());
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn empty_startup_result_is_reused_until_explicit_discovery() {
+        let tools = [
+            json!({"name":"list_plugins"}),
+            json!({"name":"discover_plugins"}),
+        ];
+        for check in [false, true] {
+            let mut page = startup_page();
+            page["result"]["check_on_startup"] = check.into();
+            let mut manager = startup_manager(&page);
+            assert_eq!(
+                manager.take_status_request(&tools),
+                Some(json!({"op":"discover_plugins","startup":true,"paths_version":"v1"}))
+            );
+            page["result"]["discovered"] = true.into();
+            manager.receive("discover_plugins", &page);
+            for mut current in [manager, startup_manager(&page)] {
+                assert_eq!(current.take_status_request(&tools), None);
+                assert_eq!(current.take_scan_request(), None);
+                assert_eq!(
+                    current.folders.discover(),
+                    Some(json!({"op":"discover_plugins","paths_version":"v1"}))
+                );
+            }
+        }
     }
 
     #[test]
