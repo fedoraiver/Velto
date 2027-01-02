@@ -22,7 +22,9 @@ On Windows at `615610bf`, each VST3 class was selected by its exact class ID and
 | `0028` | Curve 2 | 4,814 | `4813` |
 | `0082` | Kontakt 8 | 4,145 | `1295090191` |
 
-Battery 4 and Curve 2 stopped and were removed successfully. After the Kontakt 8 stop request, MCP calls timed out repeatedly for more than two minutes. In the `all0` run, MCP responded again after roughly 13:40:13 with an empty `hosts` list. The cause of the delay, the worker's exit time and removal of the Kontakt 8 device remain unconfirmed.
+The Battery 4 stop request returned `IO error 10060`. A later operation successfully removed the device. Curve 2 stopped and was removed successfully.
+
+After the Kontakt 8 stop request, MCP calls timed out repeatedly for more than two minutes. In the `all0` run, MCP responded again after roughly 13:40:13 with an empty `hosts` list. The operator then removed the Kontakt 8 device manually. The cause of the delay and the worker's exit time remain unconfirmed. Neither the Battery 4 nor the Kontakt 8 stop request returned a success confirmation.
 
 The controller regression covers the observed counts, reordering, overflow and invalid IDs near the end of the table. The pipe regression covers a full table, title refresh, format limits and rejection of oversized frames.
 
