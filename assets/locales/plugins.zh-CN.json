@@ -95,6 +95,7 @@
   "Choose an installed plug-in to replace this offline placeholder.": "请选择已安装的插件来替换此离线占位设备。",
   "An editor request is already pending. Wait for it to finish before trying again.": "编辑器正处理另一个请求，请等待完成后再试。",
   "The editor request failed. Check the plug-in in Inspector.": "编辑器请求失败，请在检查器中查看插件状态。",
+  "The saved plug-in was not found. Check the folders in Settings → Plug-ins and choose Discover plug-ins. Scan a trusted module only if needed.": "未找到工程中保存的插件。请在设置 → 插件中检查目录并点击“查找插件”。如仍需扫描，请只扫描可信的模块。",
   "The saved plug-in was not found. Check the folders and scan its factory in Settings.": "未找到工程中保存的插件。请在设置中检查插件目录并扫描插件工厂。",
   "No native editor is available. Use the parameter controls in Inspector.": "原生编辑器不可用，请使用检查器中的参数控件。",
   "Plug-in host unavailable.": "插件宿主不可用。",

@@ -58,7 +58,10 @@ fn refresh_between_lookup_and_start_rechecks_the_pin_before_admission() {
                         "instance":"fx","revision":42})
                 );
             } else {
-                assert!(outcome.unwrap_err().contains(NOT_FOUND));
+                let reason = outcome.unwrap_err();
+                assert!(reason.contains(NOT_FOUND));
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                assert!(reason.contains("Discover plug-ins"));
                 assert!(q.jobs.is_empty());
             }
         }

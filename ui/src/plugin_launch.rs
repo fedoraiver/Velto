@@ -29,6 +29,9 @@ const FAILED: &str = "Host failed. Reload the plug-in in Inspector → Plug-in d
 const EDITOR_BUSY: &str =
     "An editor request is already pending. Wait for it to finish before trying again.";
 pub(super) const EDITOR_FAILED: &str = "The editor request failed. Check the plug-in in Inspector.";
+#[cfg(all(windows, target_arch = "x86_64"))]
+const NOT_FOUND: &str = "The saved plug-in was not found. Check the folders in Settings → Plug-ins and choose Discover plug-ins. Scan a trusted module only if needed.";
+#[cfg(not(all(windows, target_arch = "x86_64")))]
 const NOT_FOUND: &str =
     "The saved plug-in was not found. Check the folders and scan its factory in Settings.";
 const NO_EDITOR: &str = "No native editor is available. Use the parameter controls in Inspector.";

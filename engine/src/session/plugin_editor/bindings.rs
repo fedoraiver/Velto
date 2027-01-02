@@ -104,7 +104,9 @@ fn audio_unit_default_scope_requires_the_verified_desktop_without_scanning() {
     ] {
         let page: Value = serde_json::from_str(&session.dispatch_socket(
             1,
-            Command::ListPlugins {},
+            Command::ListPlugins {
+                include_preview: false,
+            },
             source,
             nonce,
         ))

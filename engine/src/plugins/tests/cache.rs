@@ -232,7 +232,7 @@ fn launch_restore_requires_an_existing_profile_cache_and_never_adds_desktop_root
         ]))
         .unwrap()
     };
-    let initial = manager.desktop_list(&settings);
+    let initial = manager.desktop_list(&settings, false);
     let page = manager
         .set_paths(
             &mut settings,

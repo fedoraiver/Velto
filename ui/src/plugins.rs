@@ -133,6 +133,14 @@ impl Manager {
                 .catalog
                 .busy
                 .then(|| Instant::now() + Duration::from_secs(2));
+            // Once cached rows are visible, poll only for completion. The
+            // terminal reply is always complete, even after a reconnect.
+            if cfg!(all(windows, target_arch = "x86_64"))
+                && self.catalog.busy
+                && self.catalog.modules.is_empty()
+            {
+                return Some(json!({"op":"list_plugins","include_preview":true}));
+            }
             return Some(json!({"op":"list_plugins"}));
         }
         None

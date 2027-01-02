@@ -239,9 +239,9 @@ impl Manager {
         Ok(())
     }
 
-    pub(crate) fn desktop_list(&self, settings: &SettingsStore) -> Value {
+    pub(crate) fn desktop_list(&self, settings: &SettingsStore, include_preview: bool) -> Value {
         let (_, rows, version) = self.path_rows(settings);
-        self.catalog_with_paths(settings, rows, version)
+        self.catalog_with_paths(settings, rows, version, include_preview)
     }
 
     fn catalog_with_paths(
@@ -249,8 +249,9 @@ impl Manager {
         settings: &SettingsStore,
         rows: Vec<Value>,
         version: String,
+        include_preview: bool,
     ) -> Value {
-        let mut catalog = self.list();
+        let mut catalog = self.list_for_poll(include_preview);
         if cfg!(all(windows, target_arch = "x86_64")) {
             catalog["check_on_startup"] = json!(settings.plugin_folders().check_on_startup());
         }
@@ -328,7 +329,7 @@ impl Manager {
         if discover {
             self.start(None, Requester::Desktop, settings)?;
         }
-        Ok(self.catalog_with_paths(settings, rows, version))
+        Ok(self.catalog_with_paths(settings, rows, version, false))
     }
 }
 

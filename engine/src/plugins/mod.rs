@@ -491,9 +491,15 @@ impl Manager {
     }
 
     pub fn list(&self) -> Value {
+        self.list_for_poll(false)
+    }
+
+    pub(crate) fn list_for_poll(&self, _include_preview: bool) -> Value {
         if self.job.is_some() {
             #[cfg(all(windows, target_arch = "x86_64"))]
-            if let Some(view) = self.preview.as_ref().and_then(|p| p.catalog.as_ref()) {
+            if _include_preview
+                && let Some(view) = self.preview.as_ref().and_then(|p| p.catalog.as_ref())
+            {
                 return Self::list_catalog(view);
             }
             return json!(PluginCatalog {

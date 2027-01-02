@@ -610,7 +610,14 @@ pub enum Command {
     #[schemars(
         description = "Read the VST3, VST2, CLAP, AUv2 and AUv3 catalog without accessing files or the registry. For Audio Units, module_info identifies a registration only. A successful scan is required to run it. Poll until busy is false. Each native scan reports its outcome, last known stage, elapsed_ms, limit_ms and declared_io in channels where known. Classes with a module error are for display only. The verified desktop also receives search_paths, paths_version, audio_unit_registry and can_discover, plus check_on_startup on Windows x64."
     )]
-    ListPlugins {},
+    ListPlugins {
+        #[serde(default)]
+        #[cfg_attr(not(all(windows, target_arch = "x86_64")), schemars(skip))]
+        #[schemars(
+            description = "On Windows x64 request the cached, read-only rows while startup checks are busy. Omit when polling after receiving them. The final reply always includes the current catalog."
+        )]
+        include_preview: bool,
+    },
     #[schemars(
         description = "List local plug-in trust records for the current settings file. Requires a direct, verified Windows desktop request. Does not change the project."
     )]
@@ -1827,6 +1834,7 @@ mod tests {
     fn plugin_startup_options_are_optional_and_windows_only_in_describe() {
         let manifest = describe();
         for (name, field) in [
+            ("list_plugins", "include_preview"),
             ("discover_plugins", "startup"),
             ("set_plugin_paths", "check_on_startup"),
         ] {

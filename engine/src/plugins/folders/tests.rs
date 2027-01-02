@@ -90,7 +90,7 @@ fn plugin_folders_keep_cleared_launch_scopes_separate_after_reopen() {
     let mut manager = Manager::default();
     let root = |name: &str| (dir.path().join(name), PluginFormat::Vst2);
     manager.set_roots(vec![root("A")]);
-    let page = manager.desktop_list(&settings);
+    let page = manager.desktop_list(&settings, false);
     let version = page["paths_version"].as_str().unwrap();
     manager.check_folder_version(&settings, version).unwrap();
     manager
@@ -106,7 +106,7 @@ fn plugin_folders_keep_cleared_launch_scopes_separate_after_reopen() {
     assert!(manager.job.is_none());
     manager.set_roots(vec![root("B")]);
     for reset in [false, true] {
-        let page = manager.desktop_list(&settings);
+        let page = manager.desktop_list(&settings, false);
         manager
             .set_paths(
                 &mut settings,
@@ -125,16 +125,16 @@ fn plugin_folders_keep_cleared_launch_scopes_separate_after_reopen() {
         {
             other.set_roots(vec![root("a")]);
             assert_eq!(
-                other.desktop_list(&reopened)["search_paths"][0]["enabled"],
+                other.desktop_list(&reopened, false)["search_paths"][0]["enabled"],
                 true
             );
             other.set_roots(vec![root("A"), root("A")]);
         }
-        let rows = other.desktop_list(&reopened);
+        let rows = other.desktop_list(&reopened, false);
         assert_eq!(rows["search_paths"].as_array().unwrap().len(), 1);
         assert_eq!(rows["search_paths"][0]["enabled"], false);
         assert_eq!(
-            manager.desktop_list(&reopened)["search_paths"][0]["enabled"],
+            manager.desktop_list(&reopened, false)["search_paths"][0]["enabled"],
             reset
         );
     }
@@ -158,7 +158,7 @@ fn plugin_folders_save_reopen_search_conflict_and_reset_use_only_temporary_roots
         fs::write(root.join("fixture.clap"), b"invalid, no plugin code").unwrap();
     }
     manager.set_roots(vec![(original.clone(), PluginFormat::Clap)]);
-    let initial = manager.desktop_list(&settings);
+    let initial = manager.desktop_list(&settings, false);
     let initial_id = initial["paths_version"].as_str().unwrap();
     let paths = vec![
         folder(original.clone(), PluginFormat::Clap, false),
@@ -168,7 +168,7 @@ fn plugin_folders_save_reopen_search_conflict_and_reset_use_only_temporary_roots
         .set_paths(&mut settings, initial_id, paths, false, true, None)
         .unwrap();
     super::super::tests::finish(&mut manager);
-    let page = manager.desktop_list(&settings);
+    let page = manager.desktop_list(&settings, false);
     assert_eq!(page["modules"].as_array().unwrap().len(), 1);
     assert!(
         page["modules"][0]["path"]
@@ -193,7 +193,7 @@ fn plugin_folders_save_reopen_search_conflict_and_reset_use_only_temporary_roots
     );
     let mut reopened = SettingsStore::open(file);
     assert_eq!(
-        manager.desktop_list(&reopened)["search_paths"],
+        manager.desktop_list(&reopened, false)["search_paths"],
         page["search_paths"]
     );
     assert!(reopened.plugin_folders().for_roots(&[]).is_none());
@@ -253,7 +253,7 @@ fn startup_preference_is_versioned_without_replacing_inherited_folders_or_catalo
     let root = dir.path().join("launch");
     manager.set_roots(vec![(root.clone(), PluginFormat::Clap)]);
     manager.catalog.discovered = true;
-    let initial = manager.desktop_list(&settings);
+    let initial = manager.desktop_list(&settings, false);
     assert_eq!(initial["check_on_startup"], false);
     let original = initial["paths_version"].as_str().unwrap();
     let enabled = manager

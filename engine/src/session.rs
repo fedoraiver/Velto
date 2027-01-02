@@ -752,7 +752,7 @@ impl Session {
             && matches!(
                 command,
                 Command::DiscoverPlugins { .. }
-                    | Command::ListPlugins {}
+                    | Command::ListPlugins { .. }
                     | Command::ListPluginTrust {}
                     | Command::RevokePluginTrust { .. }
                     | Command::SetPluginPaths { .. }
@@ -1331,9 +1331,9 @@ impl Session {
                     .ports
                     .events(since, limit.unwrap_or(128), self.trusted_device_request);
             }
-            ListPlugins {} => {
+            ListPlugins { include_preview } => {
                 return Ok(if self.trusted_desktop() {
-                    let mut page = self.discovery.desktop_list(&self.settings);
+                    let mut page = self.discovery.desktop_list(&self.settings, include_preview);
                     // Reading the catalog requires fewer capabilities than refreshing it.
                     // The subsequent command still checks the live grant and folder version.
                     let allowed = self.managed.is_none()
@@ -1350,7 +1350,7 @@ impl Session {
                     page["can_discover"] = json!(crate::plugins::SUPPORTED && allowed);
                     page
                 } else {
-                    self.discovery.list()
+                    self.discovery.list_for_poll(include_preview)
                 });
             }
             ListPluginTrust {} | RevokePluginTrust { .. } => {

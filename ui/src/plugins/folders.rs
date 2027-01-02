@@ -432,10 +432,12 @@ mod tests {
         busy["result"]["busy"] = true.into();
         manager.receive("discover_plugins", &busy);
         manager.next_poll = Some(std::time::Instant::now());
-        assert_eq!(
-            manager.take_status_request(&tools),
-            Some(json!({"op":"list_plugins"}))
-        );
+        let first_poll = if cfg!(all(windows, target_arch = "x86_64")) {
+            json!({"op":"list_plugins","include_preview":true})
+        } else {
+            json!({"op":"list_plugins"})
+        };
+        assert_eq!(manager.take_status_request(&tools), Some(first_poll));
         let mut restored = startup_page();
         restored["result"]["discovered"] = true.into();
         restored["result"]["modules"] = json!([{
@@ -452,6 +454,16 @@ mod tests {
             assert_eq!(manager.catalog.modules[0].id, "mock");
             assert!(manager.next_poll.is_some());
             assert_eq!(manager.take_scan_request(), None);
+            for _ in 0..3 {
+                manager.next_poll = Some(std::time::Instant::now());
+                assert_eq!(
+                    manager.take_status_request(&tools),
+                    Some(json!({"op":"list_plugins"}))
+                );
+                manager.receive("list_plugins", &busy);
+                assert_eq!(manager.catalog.modules[0].id, "mock");
+                assert!(manager.catalog.busy);
+            }
         }
         manager.receive("list_plugins", &restored);
         assert_eq!(manager.catalog.modules[0].classes[0].name, "Fixture");

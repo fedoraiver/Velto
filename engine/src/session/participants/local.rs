@@ -142,7 +142,7 @@ impl Grant {
             ControlPluginHost { .. }
             | ControlPluginEditor { .. }
             | PlacePluginEditor { .. }
-            | ListPlugins {}
+            | ListPlugins { .. }
             | ListPluginHosts {}
             | ListAraEditors {}
             | ListPluginEditors {}

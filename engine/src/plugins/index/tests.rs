@@ -261,6 +261,28 @@ fn startup_reuses_the_manager_and_reads_only_independent_explicit_scan_results()
     assert!(m.catalog.modules.is_empty());
     m.start(None, Requester::Desktop, &settings).unwrap();
     finish(&mut m);
+    // Only the first preview fetch needs the potentially large module list.
+    let mut polling = manager();
+    let (_, receiver) = mpsc::sync_channel(1);
+    let mut view = m.catalog.clone();
+    view.busy = true;
+    polling.preview = Some(Preview {
+        receiver,
+        catalog: Some(view),
+    });
+    polling.job = Some(thread::spawn(|| (PluginCatalog::default(), false)));
+    let shown = polling.desktop_list(&settings, true);
+    assert_eq!(shown["busy"], true);
+    assert_eq!(shown["modules"].as_array().unwrap().len(), 1);
+    let progress = polling.desktop_list(&settings, false);
+    assert_eq!(progress["busy"], true);
+    assert_eq!(progress["modules"], json!([]));
+    assert_eq!(shown["paths_version"], progress["paths_version"]);
+    assert_eq!(polling.list()["modules"], json!([]));
+    assert_eq!(polling.list_for_poll(true)["modules"], shown["modules"]);
+    finish(&mut polling);
+    assert_eq!(m.list_for_poll(true), m.list());
+    assert_eq!(m.list()["modules"].as_array().unwrap().len(), 1);
     let module = &m.catalog.modules[0];
     let id = module.id.clone();
     let hash = module.fingerprint.clone().unwrap();
@@ -475,7 +497,7 @@ fn preference_toggle_keeps_the_scope_but_changes_the_next_startup_search() {
     let mut settings = SettingsStore::open(profile.clone());
     let mut m = Manager::default();
     m.set_roots(launch.clone());
-    let page = m.desktop_list(&settings);
+    let page = m.desktop_list(&settings, false);
     let paths =
         serde_json::from_value(json!([{"path":root,"format":"clap","enabled":true}])).unwrap();
     m.set_paths(
@@ -490,7 +512,7 @@ fn preference_toggle_keeps_the_scope_but_changes_the_next_startup_search() {
     m.startup(&settings, vec![]).unwrap();
     finish(&mut m);
     assert_eq!(m.catalog.modules.len(), 1);
-    let page = m.desktop_list(&settings);
+    let page = m.desktop_list(&settings, false);
     let paths =
         serde_json::from_value(json!([{"path":root,"format":"clap","enabled":true}])).unwrap();
     m.set_paths(
