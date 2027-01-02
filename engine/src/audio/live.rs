@@ -106,6 +106,7 @@ impl Voices {
         self.events.occupied_len()
     }
 
+    #[cfg(test)]
     pub(super) fn begin_block(&mut self, graph: &Graph, changed: bool, rate: f64) {
         self.begin_block_through(graph, changed, rate, self.pending_count());
     }
