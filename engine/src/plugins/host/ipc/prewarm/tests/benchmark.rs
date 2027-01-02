@@ -133,7 +133,7 @@ fn prewarm_wait_and_idle_resources() {
         assert!(worker.wait().unwrap());
         let ready = Instant::now();
         if let Some(pid) = pid {
-            assert_eq!(pid, worker.child.id());
+            assert_eq!(pid, worker.child().id());
         }
         let fallback = (checks.len() == 4).then(|| checks[2] - checks[1]);
         eprintln!(

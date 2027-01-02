@@ -16,7 +16,10 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{sync::atomic::Ordering, thread::JoinHandle};
+use std::{
+    sync::{Arc, Mutex, MutexGuard, atomic::Ordering, mpsc},
+    thread::JoinHandle,
+};
 use velto_protocol::plugins::DeclaredIo;
 
 pub(crate) mod ara;
@@ -634,6 +637,33 @@ enum HostError {
     Other(String),
 }
 
+struct PendingExit {
+    generation: u64,
+    instances: Vec<String>,
+    done: mpsc::Receiver<()>,
+}
+
+// All removals (including failed admission, retain and project close) pass
+// through Worker::drop. Keep their exit receipts with the owning session.
+#[derive(Clone, Default)]
+struct Retiring(Arc<Mutex<Vec<PendingExit>>>);
+
+impl Retiring {
+    fn pending(&self) -> MutexGuard<'_, Vec<PendingExit>> {
+        let mut exits = self.0.lock().unwrap();
+        // Disconnection alone is never proof that the child exited.
+        exits.retain(|exit| exit.done.try_recv().is_err());
+        exits
+    }
+
+    fn contains(&self, id: &str, generation: Option<u64>) -> bool {
+        self.pending().iter().any(|exit| {
+            generation.is_none_or(|n| exit.generation == n)
+                && exit.instances.iter().any(|instance| instance == id)
+        })
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Hosts {
     pending_capture: Option<(u64, Gesture)>,
@@ -641,6 +671,7 @@ pub(crate) struct Hosts {
     // Detached from discovery, editor commands and new audio plans as soon
     // as Stop is sent. Keep ownership until the child has actually exited.
     releasing: Vec<Group>,
+    retiring: Retiring,
     failed: Vec<Fallback>,
     approval: Option<Approval>,
     error: Option<HostError>,
@@ -793,13 +824,18 @@ impl Hosts {
             .into_iter()
             .map(|(id, load)| (id.to_owned(), load.row()))
             .collect();
+        let pending = self.retiring.pending();
         let failed: Vec<_> = self
             .failed
             .iter()
             .map(|f| {
+                let restartable = f.has_checkpoint()
+                    && !pending
+                        .iter()
+                        .any(|exit| exit.instances.iter().any(|id| f.chain.contains(id)));
                 json!({
                     "generation":f.generation,"track":f.chain.track,"latency_frames":f.latency,
-                    "tail_frames":f.tail_frames,"restartable":f.has_checkpoint(),"error":f.error,
+                    "tail_frames":f.tail_frames,"restartable":restartable,"error":f.error,
                     "instances":f.chain.devices.iter().map(|d|&d.instance).collect::<Vec<_>>(),
                     "fallback":if f.instrument {"silence"} else {"dry"}
                 })
@@ -811,6 +847,14 @@ impl Hosts {
             "diagnostics":self.diagnostics,"error":error,"error_kind":error_kind,"failed":failed,
             "retired_misses":self.missed,"busy":self.busy()});
         status["hosts"] = Value::Array(hosts);
+        if !pending.is_empty() {
+            status["stopping"] = Value::Array(
+                pending
+                    .iter()
+                    .map(|exit| json!({"generation": exit.generation, "instances": exit.instances}))
+                    .collect(),
+            );
+        }
         status["track_load"] = Value::Object(track_load);
         status
     }
@@ -818,14 +862,23 @@ impl Hosts {
         self.approval.is_some() || self.groups.iter().any(|g| g.worker.infos.is_empty())
     }
     pub(crate) fn busy(&self) -> bool {
+        // Forced retirements reserve only their own instances. Global busy
+        // would prevent a healthy peer from starting or opening its editor.
         self.launch_pending() || !self.releasing.is_empty()
     }
     pub(crate) fn has_live_groups(&self) -> bool {
-        !self.groups.is_empty() || !self.releasing.is_empty()
+        !self.groups.is_empty() || !self.releasing.is_empty() || !self.retiring.pending().is_empty()
+    }
+
+    pub(crate) fn stopping(&self, id: &str) -> bool {
+        self.retiring.contains(id, None)
     }
 
     pub(crate) fn clear(&mut self) {
-        *self = Self::default()
+        *self = Self {
+            retiring: self.retiring.clone(),
+            ..Self::default()
+        }
     }
     pub(crate) fn reconcile(
         &mut self,
@@ -1043,6 +1096,7 @@ impl Hosts {
         let free = |i: usize| {
             track.inserts[i].device.as_ref().is_some_and(|d| {
                 !d.bypassed
+                    && !self.stopping(&d.instance_id)
                     && !self.groups.iter().any(|g| g.chain.contains(&d.instance_id))
                     && (i == pos
                         || (!buses.contains_key(d.instance_id.as_str())
@@ -1235,6 +1289,11 @@ impl Hosts {
                 let _lease = permit.commit()?;
                 ipc::Worker::launch(generation, rate, &a.chain.devices, store, false, initial)?
             };
+            #[cfg(any(
+                all(windows, target_arch = "x86_64"),
+                all(target_os = "macos", target_arch = "aarch64")
+            ))]
+            let worker = worker.track_exits(&self.retiring);
             Ok(Group {
                 generation,
                 chain: a.chain,
@@ -1321,10 +1380,14 @@ impl Hosts {
         changed
     }
 
-    pub(crate) fn stop(&mut self, id: &str, generation: Option<u64>) -> Result<(), String> {
+    /// False means audio has detached but the OS has not confirmed exit.
+    pub(crate) fn stop(&mut self, id: &str, generation: Option<u64>) -> Result<bool, String> {
+        if self.retiring.contains(id, generation) {
+            return Ok(false);
+        }
         if generation.is_none() && self.approval.as_ref().is_some_and(|a| a.chain.contains(id)) {
             self.approval = None;
-            return Ok(());
+            return Ok(true);
         }
         if let Some(index) = self
             .failed
@@ -1340,7 +1403,7 @@ impl Hosts {
             self.diagnostics
                 .retain(|d| !d.belongs_to(&self.failed[index].chain));
             self.failed.remove(index);
-            return Ok(());
+            return Ok(!self.stopping(id));
         }
         let index = self
             .groups
@@ -1348,7 +1411,7 @@ impl Hosts {
             .position(|g| g.chain.contains(id) && generation.is_none_or(|n| n == g.generation))
             .ok_or("Unknown or stale plugin worker")?;
         self.groups.remove(index);
-        Ok(())
+        Ok(!self.stopping(id))
     }
 }
 

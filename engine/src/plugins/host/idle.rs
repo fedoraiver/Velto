@@ -121,6 +121,12 @@ impl Hosts {
     /// Session verifies the trusted caller, workspace and resources first.
     /// This check neither grants permission nor commits a save or a shutdown.
     pub(crate) fn check_idle(&mut self) -> Result<(), String> {
+        if let Some(exit) = self.retiring.pending().first() {
+            return Err(format!(
+                "{} [stage=exit] Waiting for the plugin worker to exit.",
+                exit.instances[0]
+            ));
+        }
         if let Some(group) = self.releasing.first() {
             return Err(format!(
                 "{} [stage=exit] Stop sent. Waiting for the plugin worker to exit.",

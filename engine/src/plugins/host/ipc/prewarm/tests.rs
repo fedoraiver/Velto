@@ -157,7 +157,7 @@ fn native_stdio_cannot_corrupt_cold_or_prewarmed_control_frames() {
         )
         .unwrap();
         if let Some(pid) = pid {
-            assert_eq!(worker.child.id(), pid);
+            assert_eq!(worker.child().id(), pid);
         }
         assert!(worker.wait().unwrap());
         assert!(worker.editor(0, "open").unwrap());
@@ -184,14 +184,14 @@ fn dropping_an_approval_retires_the_process_and_next_request_gets_a_fresh_scope(
     })
     .unwrap();
     assert_eq!(checks, 3);
-    assert_eq!(warm.child.id(), pid);
+    assert_eq!(warm.child().id(), pid);
     assert!(warm.wait().unwrap());
     assert_eq!(warm.token.generation, 17);
     assert_eq!(warm.token.seq, 1);
     assert!(!GATE.load(Ordering::Acquire));
     let mut cold = launch(None, || Ok(())).unwrap();
     assert!(cold.wait().unwrap());
-    assert_ne!(cold.child.id(), pid);
+    assert_ne!(cold.child().id(), pid);
     assert_ne!(cold.token.scope, warm.token.scope);
 }
 

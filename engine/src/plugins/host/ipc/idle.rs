@@ -204,7 +204,7 @@ impl Hosts {
     ) -> bool {
         let before = self.releasing.len();
         self.releasing.retain_mut(|group| {
-            let Ok(Some(status)) = check(&mut group.worker.child) else {
+            let Ok(Some(status)) = check(group.worker.child.as_mut().unwrap()) else {
                 return true;
             };
             if !status.success() {

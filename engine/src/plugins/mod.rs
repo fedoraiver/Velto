@@ -18,6 +18,11 @@ mod native_ipc;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod probe;
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod reaper;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use macos as platform;
 mod device_diagnostics;
