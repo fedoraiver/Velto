@@ -108,6 +108,41 @@ fn started() -> (Runtime, Fake) {
 }
 
 #[test]
+fn vst3_status_accepts_large_controllers_without_truncating_or_renumbering() {
+    for count in [4145, 4814, 8192] {
+        let mut source = Fake {
+            params: (0..count).map(|i| parameter(10_000 + i)).collect(),
+            ..Fake::default()
+        };
+        let mut runtime = Runtime::default();
+        runtime.initialize(&mut source).unwrap();
+        let (_, table) = runtime.inspect(&mut source).unwrap();
+        assert_eq!(table.len(), count as usize);
+        let last = 10_000 + count - 1;
+        assert_eq!(table.last().unwrap().id, last);
+        assert_eq!(runtime.indices[&last], count as i32 - 1);
+
+        source.params.reverse();
+        source.params[0].title = "Renamed".into();
+        source.current.flags = PARAM_TITLES;
+        let (_, update) = runtime.inspect(&mut source).unwrap();
+        assert_eq!(update.len(), count as usize);
+        assert_eq!(update[0].id, last);
+        assert_eq!(runtime.indices[&last], 0);
+    }
+    for (count, last) in [(8193, 8192), (4814, 0), (4814, u32::MAX)] {
+        let mut source = Fake {
+            params: (0..count - 1).chain([last]).map(parameter).collect(),
+            ..Fake::default()
+        };
+        let mut runtime = Runtime::default();
+        let error = runtime.initialize(&mut source).unwrap_err();
+        assert!(error.contains("stage=create reason=parameter_metadata"));
+        assert!(runtime.indices.is_empty());
+    }
+}
+
+#[test]
 fn vst3_status_titles_preserve_startup_values_and_reindex_by_id() {
     let (mut runtime, mut source) = started();
     source.current.flags = PARAM_TITLES | IO_TITLES | VALUES;

@@ -3,6 +3,8 @@
 use super::super::Param;
 use std::collections::BTreeMap;
 
+pub const MAX_PARAMETERS: usize = 8192;
+
 const RELOAD: u32 = 1;
 const IO: u32 = 1 << 1;
 const VALUES: u32 = 1 << 2;
@@ -235,7 +237,7 @@ impl Runtime {
         let mut params = source
             .parameters()
             .map_err(|code| fault(stage, code, flags))?;
-        if params.len() > 4096 || (!initial && self.parameters.len() != params.len()) {
+        if params.len() > MAX_PARAMETERS || (!initial && self.parameters.len() != params.len()) {
             return Err(invalid());
         }
         let mut indices = BTreeMap::new();

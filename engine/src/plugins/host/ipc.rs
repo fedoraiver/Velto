@@ -19,6 +19,16 @@ use velto_protocol::editor_timeline::{Stage, Trace};
 
 const VERSION: u32 = 22;
 const LIMIT: usize = 1024 * 1024;
+// A full VST3 table can contain 8192 titles of 128 UTF-16 units, each
+// requiring up to six JSON bytes. This budget covers the entire group.
+fn reply_limit(devices: &[Device]) -> usize {
+    if devices.iter().any(|d| d.format == PluginFormat::Vst3) {
+        8 * LIMIT
+    } else {
+        LIMIT
+    }
+}
+
 // Module initialization and construction of the native view can each start
 // an entire sampler. Keep the normal control deadline for a responsive rack.
 const LOAD: Duration = crate::model::plugins::PLUGIN_LOAD_TIMEOUT;
@@ -288,6 +298,28 @@ impl Info {
             .check(&device.instance, self.audio_inputs, self.audio_outputs)
     }
 
+    fn check_parameters(&mut self, format: PluginFormat) -> Result<(), String> {
+        let limit = match format {
+            PluginFormat::Vst3 => super::bridge::status::MAX_PARAMETERS,
+            PluginFormat::Clap | PluginFormat::Vst2 => 4096,
+        };
+        if self.parameters.len() > limit {
+            return Err(format!("Plugin parameter count exceeds {limit}"));
+        }
+        self.parameters.sort_unstable_by_key(|p| p.id);
+        if self.parameters.windows(2).any(|p| p[0].id == p[1].id)
+            || self.parameters.iter().any(|p| {
+                p.id == u32::MAX
+                    || (p.automatable && !p.declared_automatable)
+                    || !(0.0..=1.0).contains(&p.value)
+                    || (format == PluginFormat::Vst3 && p.title.len() > 512)
+            })
+        {
+            return Err("Invalid plugin parameter metadata".into());
+        }
+        Ok(())
+    }
+
     // A metadata notification can refresh display names, never stable IDs,
     // automation permissions, granularity or the initial parameter values.
     fn check_titles(&self, format: PluginFormat, next: &mut Self) -> Result<(), String> {
@@ -334,20 +366,48 @@ impl Info {
 }
 
 fn write_frame(w: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
-    let data = serde_json::to_vec(value)?;
-    if data.len() > LIMIT {
-        return Err(io::Error::other("Plugin control message too large"));
+    write_bounded_frame(w, value, LIMIT)
+}
+
+fn write_bounded_frame(w: &mut impl Write, value: &impl Serialize, limit: usize) -> io::Result<()> {
+    // Stop encoding oversized groups before allocating the entire payload.
+    // Nothing reaches the pipe until the complete frame fits.
+    struct Frame {
+        data: Vec<u8>,
+        limit: usize,
     }
+    impl Write for Frame {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if bytes.len() > self.limit - self.data.len() {
+                return Err(io::Error::other("Plugin control message too large"));
+            }
+            self.data.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut frame = Frame {
+        data: Vec::new(),
+        limit,
+    };
+    serde_json::to_writer(&mut frame, value)?;
+    let data = frame.data;
     w.write_all(&(data.len() as u32).to_le_bytes())?;
     w.write_all(&data)?;
     w.flush()
 }
 
 fn read_frame<T: DeserializeOwned>(r: &mut impl Read) -> io::Result<T> {
+    read_bounded_frame(r, LIMIT)
+}
+
+fn read_bounded_frame<T: DeserializeOwned>(r: &mut impl Read, limit: usize) -> io::Result<T> {
     let mut size = [0; 4];
     r.read_exact(&mut size)?;
     let size = u32::from_le_bytes(size) as usize;
-    if !(1..=LIMIT).contains(&size) {
+    if !(1..=limit).contains(&size) {
         return Err(io::Error::other("Invalid plugin frame length"));
     }
     let mut bytes = vec![0; size];
@@ -454,6 +514,7 @@ fn transfer(
         }
     }
     let mut document = false;
+    let mut response_limit = LIMIT;
     for (token, call) in incoming {
         *pending = token;
         write_frame(&mut w, &(&*pending, &call))?;
@@ -465,6 +526,7 @@ fn transfer(
         } = &call
         {
             document = matches!(mode, ara::Mode::Ara(_));
+            response_limit = reply_limit(devices);
             for (index, device) in devices.iter().enumerate() {
                 if let Some(reference) = &device.state {
                     let trace = Trace::current().slot(index);
@@ -497,7 +559,7 @@ fn transfer(
             }
             break;
         }
-        let mut response: Wire = read_frame(&mut r)?;
+        let mut response: Wire = read_bounded_frame(&mut r, response_limit)?;
         if response.0 != *pending {
             return Err(io::Error::other("Unexpected plugin response token"));
         }
@@ -875,6 +937,8 @@ impl Worker {
                         e
                     }
                 })?;
+            } else {
+                info.check_parameters(device.format)?;
             }
         }
         if mapped.is_some()
@@ -911,21 +975,6 @@ impl Worker {
             })
         {
             return Err("Invalid or changed plugin chain configuration".into());
-        }
-        if self.infos.is_empty() {
-            for info in &mut infos {
-                info.parameters.sort_unstable_by_key(|p| p.id);
-                if info.parameters.len() > 4096
-                    || info.parameters.windows(2).any(|p| p[0].id == p[1].id)
-                    || info.parameters.iter().any(|p| {
-                        p.id == u32::MAX
-                            || (p.automatable && !p.declared_automatable)
-                            || !(0.0..=1.0).contains(&p.value)
-                    })
-                {
-                    return Err("Invalid plugin parameter metadata".into());
-                }
-            }
         }
         if let Some(index) = gesture
             .as_ref()
@@ -1399,6 +1448,7 @@ fn serve() -> io::Result<()> {
     else {
         return Err(io::Error::other("Missing plugin start"));
     };
+    let response_limit = reply_limit(&devices);
     let layout = match check_transport(token.version, mapping_bytes, &devices) {
         Ok(layout) => layout,
         Err(error) => return write_frame(&mut output, &(token, Reply::Err(error))),
@@ -1691,7 +1741,7 @@ fn serve() -> io::Result<()> {
                     && reply
                         .as_ref()
                         .is_ok_and(|r| r.infos.first().is_some_and(Info::open_instrument));
-                write_frame(&mut output, &(&token, &reply))?;
+                write_bounded_frame(&mut output, &(&token, &reply), response_limit)?;
                 if let Ok(Response {
                     ara: Some(ara::Reply::Saved { bytes, .. }),
                     ..

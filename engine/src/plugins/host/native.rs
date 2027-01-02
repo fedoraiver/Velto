@@ -280,7 +280,7 @@ impl Source for Native {
     fn parameters(&mut self) -> Result<Vec<Param>, i32> {
         // SAFETY: the caller owns the controller and excludes processing.
         let count = unsafe { (self.1.parameter)(self.0, -1, null_mut()) };
-        if !(0..=4096).contains(&count) {
+        if !(0..=status::MAX_PARAMETERS as i32).contains(&count) {
             return Err(if count == -2 { 5 } else { 12 });
         }
         let mut parameters = Vec::with_capacity(count as usize);

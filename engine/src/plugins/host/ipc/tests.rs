@@ -1292,6 +1292,62 @@ fn scoped_status_diagnostics_retain_the_affected_instance_and_clear_on_retry() {
 }
 
 #[test]
+fn scoped_status_large_vst3_tables_cross_the_pipe_whole_with_bounded_replies() {
+    use crate::plugins::host::Param;
+    let mut fx = device("fx");
+    let limit = reply_limit(std::slice::from_ref(&fx));
+    let mut info = Info {
+        parameters: (0..8192)
+            .rev()
+            .map(|id| Param {
+                id,
+                value: 0.25,
+                steps: 0,
+                automatable: true,
+                declared_automatable: true,
+                // Each code unit needs six bytes in JSON.
+                title: "\u{1}".repeat(128),
+            })
+            .collect(),
+        ..Info::default()
+    };
+    let mut wire = Vec::new();
+    write_bounded_frame(&mut wire, &info, limit).unwrap();
+    assert!(wire.len() > LIMIT && wire.len() <= 8 * 1024 * 1024 + 4);
+    let mut request = wire.as_slice();
+    assert!(read_frame::<Info>(&mut request).is_err());
+    assert_eq!(request.len(), wire.len() - 4);
+    let mut decoded: Info = read_bounded_frame(&mut wire.as_slice(), limit).unwrap();
+    decoded.check_parameters(PluginFormat::Vst3).unwrap();
+    assert_eq!(decoded.parameters.len(), 8192);
+    assert_eq!(decoded.parameters[8191].id, 8191);
+    assert_eq!(decoded.parameters[8191].title, info.parameters[0].title);
+    decoded.check_titles(PluginFormat::Vst3, &mut info).unwrap();
+    for format in [PluginFormat::Vst2, PluginFormat::Clap] {
+        fx.format = format;
+        assert_eq!(reply_limit(std::slice::from_ref(&fx)), LIMIT);
+        assert!(info.check_parameters(format).is_err());
+    }
+    let mut extra = info.parameters[0].clone();
+    extra.id = 8192;
+    info.parameters.push(extra);
+    assert!(info.check_parameters(PluginFormat::Vst3).is_err());
+
+    wire.clear();
+    assert!(write_bounded_frame(&mut wire, &[&decoded, &decoded], limit).is_err());
+    assert!(wire.is_empty());
+    let header = (limit as u32 + 1).to_le_bytes();
+    let mut oversized = header.as_slice().chain(io::repeat(0));
+    assert_eq!(
+        read_bounded_frame::<Info>(&mut oversized, limit)
+            .err()
+            .unwrap()
+            .to_string(),
+        "Invalid plugin frame length"
+    );
+}
+
+#[test]
 fn scoped_status_titles_refresh_without_changing_ids_or_startup_values() {
     use crate::plugins::host::Param;
     let parameter = |id| Param {
