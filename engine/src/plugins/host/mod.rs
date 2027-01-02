@@ -1152,12 +1152,18 @@ impl Hosts {
             if !requested.valid(end - start) {
                 return Err("Invalid auxiliary port selection for this plugin chain.".into());
             }
-            let hash = d
-                .fingerprint
-                .as_ref()
-                .ok_or("Pin the exact plugin binary fingerprint first")?;
-            let module = pinned_module(manager, d.format, &d.class_id, hash)
-                .ok_or("Discover the pinned plugin processor first")?;
+            let hash = d.fingerprint.as_ref().ok_or(if d.format.is_audio_unit() {
+                "Pin the exact Audio Unit registration fingerprint first"
+            } else {
+                "Pin the exact plugin binary fingerprint first"
+            })?;
+            let module = pinned_module(manager, d.format, &d.class_id, hash).ok_or(
+                if d.format.is_audio_unit() {
+                    "Discover and successfully scan the pinned Audio Unit on macOS arm64 first"
+                } else {
+                    "Discover the pinned plugin processor first"
+                },
+            )?;
             let device = Device {
                 format: d.format,
                 buses: requested,

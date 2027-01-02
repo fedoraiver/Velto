@@ -190,12 +190,7 @@ fn translate(lang: Lang, key: &str) -> String {
     key.to_owned()
 }
 
-fn au_notice(lang: Lang, discovery: bool) -> String {
-    let key = if discovery {
-        "Default discovery also reads the macOS Audio Unit registry and shares registration metadata."
-    } else {
-        "Audio Unit fingerprints cover registration metadata only. The executable may change without changing this fingerprint."
-    };
+fn au_notice(lang: Lang, key: &str) -> String {
     if lang == Lang::Zh {
         let translations: Value = serde_json::from_str(include_str!(
             "../../../assets/locales/audio-units.zh-CN.json"
@@ -207,7 +202,10 @@ fn au_notice(lang: Lang, discovery: bool) -> String {
 }
 
 pub(super) fn registration_notice(lang: Lang) -> String {
-    au_notice(lang, false)
+    au_notice(
+        lang,
+        "The Audio Unit identifier refers to a macOS registration, not a file path. SHA-256 covers registration metadata only. Executable code can change without changing the fingerprint.",
+    )
 }
 
 pub(super) fn alert(lang: Lang, message: &str) -> bool {
@@ -215,37 +213,50 @@ pub(super) fn alert(lang: Lang, message: &str) -> bool {
 }
 
 pub(super) fn confirm(lang: Lang, module: Option<&PluginModule>) -> bool {
-    let mut message = translate(
-        lang,
-        if module.is_some() {
-            "Trust this plug-in for one scan? Its code will run with your macOS account privileges in a separate process. This is not a sandbox."
-        } else {
-            "Allow Velto to read the user and system VST2, VST3 and CLAP folders and CLAP_PATH and share discovery results with connected clients for this session? This will not run plug-in code."
-        },
-    );
-    if module.is_none_or(|m| m.format.is_audio_unit()) {
-        message.push_str("\n\n");
-        message.push_str(&au_notice(lang, module.is_none()));
-    }
-    if let Some(module) = module {
-        if module.format.is_audio_unit()
-            && let Some(c) = module.classes.first()
-        {
-            message.push_str(&format!(
-                "\n\n{} — {}",
-                c.vendor.escape_debug(),
-                c.name.escape_debug()
-            ));
-        }
-        let Some(hash) = &module.fingerprint else {
-            return false;
+    prompt(lang, module).is_some_and(|message| alert(lang, &message))
+}
+
+fn prompt(lang: Lang, module: Option<&PluginModule>) -> Option<String> {
+    let Some(module) = module else {
+        let discovery = translate(
+            lang,
+            "Allow Velto to read the user and system VST2, VST3 and CLAP folders and CLAP_PATH and share discovery results with connected clients for this session? This will not run plug-in code.",
+        );
+        let registry = au_notice(
+            lang,
+            "Default discovery also reads and shares AUv2 and AUv3 registration metadata from macOS. Audio Unit identifiers are registry entries, not file paths.",
+        );
+        return Some(format!("{discovery}\n\n{registry}"));
+    };
+    let hash = module.fingerprint.as_ref()?;
+    let mut message = if module.format.is_audio_unit() {
+        let [class] = module.classes.as_slice() else {
+            return None;
         };
-        message.push_str(&format!(
-            "\n\n{}\n\nSHA-256\n{hash}",
-            module.path.escape_debug()
-        ));
-    }
-    alert(lang, &message)
+        if registry::key(Path::new(&module.path)) != Some((module.format, class.cid.as_str())) {
+            return None;
+        }
+        let consent = au_notice(
+            lang,
+            "Allow one scan of this Audio Unit? Validation runs plug-in code in a separate process with your macOS account privileges. This process is not a sandbox.",
+        );
+        let notice = registration_notice(lang);
+        format!(
+            "{consent}\n\n{notice}\n\n{} — {}",
+            class.vendor.escape_debug(),
+            class.name.escape_debug()
+        )
+    } else {
+        translate(
+            lang,
+            "Trust this plug-in for one scan? Its code will run with your macOS account privileges in a separate process. This is not a sandbox.",
+        )
+    };
+    message.push_str(&format!(
+        "\n\n{}\n\nSHA-256\n{hash}",
+        module.path.escape_debug()
+    ));
+    Some(message)
 }
 
 const OWNER: &str = "VELTO_PLUGIN_OWNER_PID";

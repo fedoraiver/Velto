@@ -321,6 +321,34 @@ mod tests {
     }
 
     #[test]
+    fn audio_unit_prompts_explain_registration_and_execution_without_ui() {
+        let mut m = module(&row());
+        for lang in [Lang::En, Lang::Zh] {
+            let discovery = super::super::prompt(lang, None).unwrap();
+            assert!(discovery.contains("AUv2") && discovery.contains("AUv3"));
+            let scan = super::super::prompt(lang, Some(&m)).unwrap();
+            assert!(scan.contains("Example") && scan.contains("Keys") && scan.contains(&m.path));
+            assert!(scan.contains(m.fingerprint.as_ref().unwrap()));
+            assert!(scan.contains("SHA-256") && scan.contains("macOS"));
+            assert_eq!(
+                scan.chars()
+                    .any(|c| (0x4e00..=0x9fff).contains(&(c as u32))),
+                lang == Lang::Zh
+            );
+            assert_eq!(scan.contains("runs plug-in code"), lang == Lang::En);
+            assert_eq!(
+                scan.contains("registration metadata only"),
+                lang == Lang::En
+            );
+            assert_eq!(scan.contains("not a file path"), lang == Lang::En);
+        }
+        m.format = PluginFormat::Auv3;
+        assert!(super::super::prompt(Lang::En, Some(&m)).is_none());
+        m.fingerprint = None;
+        assert!(super::super::prompt(Lang::Zh, Some(&m)).is_none());
+    }
+
+    #[test]
     fn validation_must_match_the_single_discovered_class() {
         let r = row();
         let mut m = module(&r);

@@ -1,4 +1,5 @@
 {
-  "Default discovery also reads the macOS Audio Unit registry and shares registration metadata.": "默认发现还将读取 macOS 音频单元注册表并共享注册信息。",
-  "Audio Unit fingerprints cover registration metadata only. The executable may change without changing this fingerprint.": "音频单元指纹仅涵盖注册信息。可执行文件发生变化时，指纹可能保持不变。"
+  "Default discovery also reads and shares AUv2 and AUv3 registration metadata from macOS. Audio Unit identifiers are registry entries, not file paths.": "默认发现还会读取并共享 macOS 中 AUv2 和 AUv3 的注册元数据。音频单元标识代表注册项，不是文件路径。",
+  "The Audio Unit identifier refers to a macOS registration, not a file path. SHA-256 covers registration metadata only. Executable code can change without changing the fingerprint.": "音频单元标识代表 macOS 注册项，不是文件路径。SHA-256 指纹仅涵盖注册元数据。即使指纹不变，可执行代码也可能已更改。",
+  "Allow one scan of this Audio Unit? Validation runs plug-in code in a separate process with your macOS account privileges. This process is not a sandbox.": "是否允许扫描此音频单元一次？验证时会在独立进程中以你的 macOS 账户权限运行插件代码。此进程没有沙箱保护。"
 }

@@ -1494,3 +1494,50 @@ fn clap_and_vst3_never_share_identity_curves_or_grants() {
     assert!(hosts.resolve(&p, &index, &manager, "two", true).is_err());
     assert!(!hosts.busy() && hosts.groups.is_empty());
 }
+
+#[test]
+fn audio_unit_launch_requires_successful_validation_of_the_exact_pin() {
+    use velto_protocol::plugins::{PluginRole, PluginScan, ScanOutcome};
+    let mut manager = Manager::default();
+    let cid = "61756D756162436476656E64";
+    let hash = "a".repeat(64);
+    let mut module = PluginModule {
+        format: PluginFormat::Auv2,
+        id: "module".into(),
+        path: format!("/AudioComponents/auv2/{cid}"),
+        fingerprint: Some(hash.clone()),
+        source: PluginSource::ModuleInfo,
+        classes: vec![PluginClass {
+            plugin_id: String::new(),
+            cid: cid.into(),
+            name: "Keys".into(),
+            vendor: String::new(),
+            role: PluginRole::Instrument,
+        }],
+        duplicates: vec![],
+        error: None,
+        scan: None,
+    };
+    manager.catalog.discovered = true;
+    for outcome in [
+        None,
+        Some(ScanOutcome::Failed),
+        Some(ScanOutcome::Timeout),
+        Some(ScanOutcome::Success),
+    ] {
+        module.scan = outcome.map(|outcome| PluginScan {
+            outcome,
+            stage: None,
+            elapsed_ms: None,
+            limit_ms: None,
+            declared_io: None,
+        });
+        manager.catalog.modules = vec![module.clone()];
+        assert_eq!(
+            pinned_module(&manager, PluginFormat::Auv2, cid, &hash).is_some(),
+            outcome == Some(ScanOutcome::Success)
+        );
+        assert!(pinned_module(&manager, PluginFormat::Auv3, cid, &hash).is_none());
+        assert!(pinned_module(&manager, PluginFormat::Auv2, cid, &"b".repeat(64)).is_none());
+    }
+}

@@ -230,6 +230,9 @@ impl Info {
     }
 
     fn platform_editor_allowed(&self, format: PluginFormat, approved: bool) -> bool {
+        if format.is_audio_unit() {
+            return !self.reports_editor();
+        }
         #[cfg(all(target_os = "macos", not(test)))]
         {
             self.valid_cocoa_editor(format, approved)
@@ -264,6 +267,13 @@ impl Info {
     }
 
     fn check_layout(&self, device: &Device) -> Result<(), String> {
+        if device.format.is_audio_unit()
+            && (self.audio_inputs > 256
+                || self.audio_outputs > 256
+                || (self.instrument && device.position != 0))
+        {
+            return Err("Invalid Audio Unit bus count or instrument placement".into());
+        }
         if device.format == PluginFormat::Vst2 {
             if self.instrument && device.position != 0 {
                 return Err("A VST2 instrument must occupy the first insert".into());
@@ -321,6 +331,8 @@ impl Info {
                     || (p.automatable && !p.declared_automatable)
                     || !(0.0..=1.0).contains(&p.value)
                     || (format == PluginFormat::Vst3 && p.title.len() > 512)
+                    || (format.is_audio_unit()
+                        && (p.title.len() > 256 || p.title.chars().any(char::is_control)))
             })
         {
             return Err("Invalid plugin parameter metadata".into());
