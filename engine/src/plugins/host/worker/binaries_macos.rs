@@ -20,6 +20,11 @@ impl<'a> Binaries<'a> {
         let mut images = Vec::with_capacity(devices.len());
         for device in devices {
             let bundle = Path::new(&device.path);
+            if device.format.is_audio_unit()
+                && macos::registry::key(bundle) != Some((device.format, device.class_id.as_str()))
+            {
+                return Err("Mismatched Audio Unit registration and class".into());
+            }
             if discovery::module_format(bundle)? != device.format
                 || discovery::module_id(&device.path) != device.module_id
             {
@@ -27,7 +32,12 @@ impl<'a> Binaries<'a> {
             }
             let (path, file, digest) = discovery::open_binary(bundle).map_err(|e| e.to_string())?;
             if digest != device.fingerprint {
-                return Err("Plugin binary changed after approval".into());
+                return Err(if device.format.is_audio_unit() {
+                    "Audio Unit registration changed after approval"
+                } else {
+                    "Plugin binary changed after approval"
+                }
+                .into());
             }
             images.push(Binary {
                 path,

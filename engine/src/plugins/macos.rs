@@ -10,6 +10,7 @@ use std::{
 
 pub(super) mod cf;
 pub(super) mod image;
+pub(super) mod registry;
 
 pub(crate) fn default_search_paths() -> Vec<Root> {
     search_paths(std::env::home_dir(), std::env::var_os("CLAP_PATH"))
@@ -79,20 +80,37 @@ fn executable(path: &Path) -> io::Result<PathBuf> {
 }
 
 pub(super) struct Pin {
-    file: File,
-    identity: fs::Metadata,
-    binary: PathBuf,
+    evidence: Evidence,
     pub(super) vst2_entry: Option<&'static std::ffi::CStr>,
+}
+
+enum Evidence {
+    Registration(String),
+    Bundle {
+        file: File,
+        identity: fs::Metadata,
+        binary: PathBuf,
+    },
 }
 
 impl Pin {
     // An open POSIX descriptor alone cannot pin a pathname. Re-resolve
     // the declaration and compare both identities at the loader boundary.
     pub(super) fn check(&self, path: &Path) -> Result<(), String> {
+        let (file, identity, binary) = match &self.evidence {
+            Evidence::Registration(expected) => {
+                return registry::resolve(path, expected).map(|_| ());
+            }
+            Evidence::Bundle {
+                file,
+                identity,
+                binary,
+            } => (file, identity, binary),
+        };
         let valid = || -> io::Result<bool> {
-            Ok(executable(path)? == self.binary
-                && same_file(&self.identity, &self.file.metadata()?)
-                && same_file(&self.identity, &regular(&self.binary)?.metadata()?))
+            Ok(executable(path)? == *binary
+                && same_file(identity, &file.metadata()?)
+                && same_file(identity, &regular(binary)?.metadata()?))
         };
         if valid().unwrap_or(false) {
             Ok(())
@@ -103,6 +121,16 @@ impl Pin {
 }
 
 pub(super) fn open_binary(path: &Path) -> io::Result<(PathBuf, Pin, String)> {
+    if registry::key(path).is_some() {
+        let hash = registry::lookup(path)
+            .map_err(io::Error::other)?
+            .fingerprint();
+        let pin = Pin {
+            evidence: Evidence::Registration(hash.clone()),
+            vst2_entry: None,
+        };
+        return Ok((path.to_owned(), pin, hash));
+    }
     let binary = executable(path)?;
     let mut file = regular(&binary)?;
     let before = file.metadata()?;
@@ -129,10 +157,12 @@ pub(super) fn open_binary(path: &Path) -> io::Result<(PathBuf, Pin, String)> {
     Ok((
         binary.clone(),
         Pin {
-            file,
-            identity: after,
+            evidence: Evidence::Bundle {
+                file,
+                identity: after,
+                binary,
+            },
             vst2_entry,
-            binary,
         },
         format!("{:x}", hash.finalize()),
     ))
@@ -160,29 +190,73 @@ fn translate(lang: Lang, key: &str) -> String {
     key.to_owned()
 }
 
+fn au_notice(lang: Lang, key: &str) -> String {
+    if lang == Lang::Zh {
+        let translations: Value = serde_json::from_str(include_str!(
+            "../../../assets/locales/audio-units.zh-CN.json"
+        ))
+        .unwrap();
+        return translations[key].as_str().unwrap_or(key).to_owned();
+    }
+    key.to_owned()
+}
+
+pub(super) fn registration_notice(lang: Lang) -> String {
+    au_notice(
+        lang,
+        "The Audio Unit identifier refers to a macOS registration, not a file path. SHA-256 covers registration metadata only. Executable code can change without changing the fingerprint.",
+    )
+}
+
 pub(super) fn alert(lang: Lang, message: &str) -> bool {
     cf::confirm(message, &translate(lang, "No"), &translate(lang, "Yes"))
 }
 
 pub(super) fn confirm(lang: Lang, module: Option<&PluginModule>) -> bool {
-    let mut message = translate(
-        lang,
-        if module.is_some() {
-            "Trust this plug-in for one scan? Its code will run with your macOS account privileges in a separate process. This is not a sandbox."
-        } else {
-            "Allow Velto to read the user and system VST2, VST3 and CLAP folders and CLAP_PATH and share discovery results with connected clients for this session? This will not run plug-in code."
-        },
-    );
-    if let Some(module) = module {
-        let Some(hash) = &module.fingerprint else {
-            return false;
+    prompt(lang, module).is_some_and(|message| alert(lang, &message))
+}
+
+fn prompt(lang: Lang, module: Option<&PluginModule>) -> Option<String> {
+    let Some(module) = module else {
+        let discovery = translate(
+            lang,
+            "Allow Velto to read the user and system VST2, VST3 and CLAP folders and CLAP_PATH and share discovery results with connected clients for this session? This will not run plug-in code.",
+        );
+        let registry = au_notice(
+            lang,
+            "Default discovery also reads and shares AUv2 and AUv3 registration metadata from macOS. Audio Unit identifiers are registry entries, not file paths.",
+        );
+        return Some(format!("{discovery}\n\n{registry}"));
+    };
+    let hash = module.fingerprint.as_ref()?;
+    let mut message = if module.format.is_audio_unit() {
+        let [class] = module.classes.as_slice() else {
+            return None;
         };
-        message.push_str(&format!(
-            "\n\n{}\n\nSHA-256\n{hash}",
-            module.path.escape_debug()
-        ));
-    }
-    alert(lang, &message)
+        if registry::key(Path::new(&module.path)) != Some((module.format, class.cid.as_str())) {
+            return None;
+        }
+        let consent = au_notice(
+            lang,
+            "Allow one scan of this Audio Unit? Validation runs plug-in code in a separate process with your macOS account privileges. This process is not a sandbox.",
+        );
+        let notice = registration_notice(lang);
+        format!(
+            "{consent}\n\n{notice}\n\n{} — {}",
+            class.vendor.escape_debug(),
+            class.name.escape_debug()
+        )
+    } else {
+        translate(
+            lang,
+            "Trust this plug-in for one scan? Its code will run with your macOS account privileges in a separate process. This is not a sandbox.",
+        )
+    };
+    message.push_str(&format!(
+        "\n\n{}\n\nSHA-256\n{hash}",
+        module.path.escape_debug()
+    ));
+    Some(message)
 }
 
 const OWNER: &str = "VELTO_PLUGIN_OWNER_PID";

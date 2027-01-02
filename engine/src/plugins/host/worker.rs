@@ -439,7 +439,9 @@ impl Rack {
                 (Some(io), io.vst2_buses().unwrap())
             }
             PluginFormat::Vst3 => (None, (if instrument { 0 } else { 3 }, 2)),
-            PluginFormat::Clap => (None, (u32::from(!instrument), 1)),
+            PluginFormat::Auv2 | PluginFormat::Auv3 | PluginFormat::Clap => {
+                (None, (u32::from(!instrument), 1))
+            }
         };
         Info {
             instrument,
@@ -509,6 +511,7 @@ impl Rack {
                                 PluginFormat::Vst2 => device.class_id == "FEED0042",
                                 PluginFormat::Clap => device.class_id == "org.example.editor",
                                 PluginFormat::Vst3 => true,
+                                PluginFormat::Auv2 | PluginFormat::Auv3 => false,
                             },
                         plugin_version: (device.format == PluginFormat::Vst3)
                             .then(|| "1.2.3".into()),

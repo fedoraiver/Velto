@@ -10,7 +10,7 @@ use std::{
 };
 use velto_protocol::plugins::PluginRole;
 
-const MAX_MODULES: usize = 8192;
+pub(super) const MAX_MODULES: usize = 8192;
 const MAX_METADATA: u64 = 4 * 1024 * 1024;
 const LINK_ERROR: &str = "Linked paths are not scanned";
 
@@ -42,6 +42,10 @@ fn extension(format: PluginFormat) -> &'static str {
 }
 
 pub(super) fn module_format(path: &Path) -> Result<PluginFormat, String> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if let Some((format, _)) = macos::registry::key(path) {
+        return Ok(format);
+    }
     [PluginFormat::Vst3, PluginFormat::Clap, PluginFormat::Vst2]
         .into_iter()
         .find(|&format| {
@@ -349,6 +353,7 @@ pub(super) fn discover(roots: &[Root], cache: &Cache) -> PluginCatalog {
     let mut paths: Vec<_> = roots
         .iter()
         .rev()
+        .filter(|(_, format)| !format.is_audio_unit())
         .map(|(path, format)| (path.clone(), *format, true))
         .collect();
     let mut remaining = 100_000;

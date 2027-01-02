@@ -224,3 +224,18 @@ fn plugin_folders_save_reopen_search_conflict_and_reset_use_only_temporary_roots
         .unwrap();
     assert_eq!(reset["search_paths"], initial["search_paths"]);
 }
+
+#[test]
+fn audio_unit_bundles_are_never_file_search_roots() {
+    for format in [PluginFormat::Auv2, PluginFormat::Auv3] {
+        let row = Folder {
+            format,
+            path: format!("/example/Keys.{}", format.extension()),
+            enabled: true,
+        };
+        assert!(matches!(
+            Selection::checked(vec![row], &[]),
+            Err(("invalid", _))
+        ));
+    }
+}

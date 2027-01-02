@@ -48,6 +48,7 @@ fn bridge_status_refreshes_without_loading_or_affecting_clap_or_vst2() {
     let list = || {
         hosts.list_with_formats(42, |format| match format {
             PluginFormat::Vst2 | PluginFormat::Clap => Ok(()),
+            PluginFormat::Auv2 | PluginFormat::Auv3 => Err("unavailable"),
             PluginFormat::Vst3 => bridge::check(&file).map_err(bridge::Problem::message),
         })
     };
@@ -62,7 +63,7 @@ fn bridge_status_refreshes_without_loading_or_affecting_clap_or_vst2() {
         assert_eq!(status["available"], true);
         assert_eq!(
             status["formats"],
-            json!({"clap":true,"vst3":false,"vst2":true})
+            json!({"clap":true,"vst3":false,"vst2":true,"auv2":false,"auv3":false})
         );
         assert_eq!(status["format_diagnostics"]["vst3"], problem.message());
         assert!(status["format_diagnostics"]["clap"].is_null());
@@ -86,7 +87,7 @@ fn bridge_status_refreshes_without_loading_or_affecting_clap_or_vst2() {
     let status = list();
     assert_eq!(
         status["formats"],
-        json!({"clap":true,"vst3":true,"vst2":true})
+        json!({"clap":true,"vst3":true,"vst2":true,"auv2":false,"auv3":false})
     );
     assert!(status["format_diagnostics"]["vst3"].is_null());
     assert_eq!(status["revision"], 42);
@@ -133,11 +134,12 @@ fn macos_bridge_preflight_requires_arm64_dylib_and_each_abi_export() {
     }
     let status = Hosts::default().list_with_formats(42, |format| match format {
         PluginFormat::Vst2 | PluginFormat::Clap => Ok(()),
+        PluginFormat::Auv2 | PluginFormat::Auv3 => Err("unavailable"),
         PluginFormat::Vst3 => bridge::check(&file).map_err(bridge::Problem::message),
     });
     assert_eq!(
         status["formats"],
-        json!({"clap":true,"vst3":false,"vst2":true})
+        json!({"clap":true,"vst3":false,"vst2":true,"auv2":false,"auv3":false})
     );
 }
 
@@ -1491,4 +1493,51 @@ fn clap_and_vst3_never_share_identity_curves_or_grants() {
         .make_ascii_lowercase();
     assert!(hosts.resolve(&p, &index, &manager, "two", true).is_err());
     assert!(!hosts.busy() && hosts.groups.is_empty());
+}
+
+#[test]
+fn audio_unit_launch_requires_successful_validation_of_the_exact_pin() {
+    use velto_protocol::plugins::{PluginRole, PluginScan, ScanOutcome};
+    let mut manager = Manager::default();
+    let cid = "61756D756162436476656E64";
+    let hash = "a".repeat(64);
+    let mut module = PluginModule {
+        format: PluginFormat::Auv2,
+        id: "module".into(),
+        path: format!("/AudioComponents/auv2/{cid}"),
+        fingerprint: Some(hash.clone()),
+        source: PluginSource::ModuleInfo,
+        classes: vec![PluginClass {
+            plugin_id: String::new(),
+            cid: cid.into(),
+            name: "Keys".into(),
+            vendor: String::new(),
+            role: PluginRole::Instrument,
+        }],
+        duplicates: vec![],
+        error: None,
+        scan: None,
+    };
+    manager.catalog.discovered = true;
+    for outcome in [
+        None,
+        Some(ScanOutcome::Failed),
+        Some(ScanOutcome::Timeout),
+        Some(ScanOutcome::Success),
+    ] {
+        module.scan = outcome.map(|outcome| PluginScan {
+            outcome,
+            stage: None,
+            elapsed_ms: None,
+            limit_ms: None,
+            declared_io: None,
+        });
+        manager.catalog.modules = vec![module.clone()];
+        assert_eq!(
+            pinned_module(&manager, PluginFormat::Auv2, cid, &hash).is_some(),
+            outcome == Some(ScanOutcome::Success)
+        );
+        assert!(pinned_module(&manager, PluginFormat::Auv3, cid, &hash).is_none());
+        assert!(pinned_module(&manager, PluginFormat::Auv2, cid, &"b".repeat(64)).is_none());
+    }
 }
