@@ -16,4 +16,10 @@
 
 ## 验证与待验项
 
-静态核对确认了启动日志中的原始拒绝路径。未选定目标时，处理器会跳过音符、表情和 MIDI 事件的生成，参数事件仍单独处理。[端口测试](../../engine/src/plugins/host/clap/tests.rs)覆盖首级和后续级的效果器、主输入与侧链各自的采样值、无效声明及角色冲突。[描述符测试](../../engine/src/plugins/clap.rs)检查 ID 精确匹配和版本。尚待编译、运行测试，并在不播放音频的情况下重新批准和验证加载。
+静态核对确认了启动日志中的原始拒绝路径。未选定目标时，处理器会跳过音符、表情和 MIDI 事件的生成，参数事件仍单独处理。[端口测试](../../engine/src/plugins/host/clap/tests.rs)覆盖首级和后续级的效果器、主输入与侧链各自的采样值、无效声明及角色冲突。[描述符测试](../../engine/src/plugins/clap.rs)检查 ID 精确匹配和版本。
+
+Windows 集成验证使用 Rust 构建版本 `2da244ff`，官方桥接库版本为 `6b370eee`，CLAP 运行不依赖该桥接库。MCP 按锁定的指纹和类 ID 放置了全部 32 个 CLAP 设备。每次原生启动均通过本机 CLI 单独获得一次性批准。MCP 复查确认 32 个实例均在运行，随后全部成功停止并移除。
+
+30 个效果器均报告 `instrument: false` 和 `audio_inputs > 0`。Pro-L 2 和 Pro-Q 4 各报告两条输入总线和一条输出总线。[两个乐器](a8d52455-5468-4f79-9c86-62f89d686c8d-clap-instrument-inputs.zh.md)都保留了乐器角色。本轮未测试播放或编辑器，尚未验证已安装效果器实际处理音频时的路由和事件传递。
+
+在 macOS 的 `2da244ff` 版本上，`cargo test --no-run` 成功编译了两个二进制目标的测试，工作区构建也通过。13 项 `clap_ports_` 测试、1 项 `clap_instance_role_` 测试和 1 项 `descriptor_role_` 测试全部通过。macOS 验证未加载真实 CLAP 插件。
