@@ -6,6 +6,7 @@ static_assert(sizeof(wchar_t) == 2);
 #endif
 #include "bus_plan.h"
 #include "capture.h"
+#include "editor_queue.h"
 #ifdef VELTO_ENABLE_ARA
 #include "ara_host.h"
 #endif
@@ -47,11 +48,11 @@ static_assert(std::atomic<uint32_t>::is_always_lock_free && std::atomic<int32_t>
 // never enter the parameter queue or the shared processing buffers.
 struct Handler final : U::Implements<U::Directly<IComponentHandler>> {
     struct Point { ParamID id; ParamValue value; };
-    Point queue[128]{};
-    std::atomic<uint32_t> head{}, tail{};
+    velto_vst3::EditorQueue queue;
     std::atomic<uint32_t> flags{};
     std::atomic<int32_t> fault{};
-    ParameterChanges changes{160};
+    static constexpr int32 maxQueues = velto_vst3::EditorQueue::capacity + 32;
+    ParameterChanges changes{maxQueues};
     const std::thread::id owner = std::this_thread::get_id();
     bool muted{true}, tracking{}, editing{}, changed{}, pending{};
     Point latest{};
@@ -74,10 +75,10 @@ struct Handler final : U::Implements<U::Directly<IComponentHandler>> {
     }
 
     Handler() {
-        // 128 editor gestures plus at most 32 project lanes. Reserve every
-        // possible sample offset before the processing thread starts.
+        // Reserve all offsets for 128 distinct editor parameters and up to
+        // 32 project lanes before the processing thread starts.
         int32 index{};
-        for (uint32_t i = 0; i < 160; ++i) {
+        for (int32 i = 0; i < maxQueues; ++i) {
             auto q = changes.addParameterData(i, index);
             for (int32 frame = 0; frame < 128; ++frame) q->addPoint(frame, 0., index);
         }
@@ -105,14 +106,11 @@ struct Handler final : U::Implements<U::Directly<IComponentHandler>> {
     tresult PLUGIN_API performEdit(ParamID id, ParamValue value) override {
         if (!onOwner()) return kResultFalse;
         if (muted) return kResultOk;
-        auto pos = head.load();
         if (id == kNoParamId || !(value >= 0 && value <= 1)) return reject(InvalidValue);
         if (tracking && (!editing || latest.id != id)) return reject(InvalidGesture);
-        if (pos - tail.load() >= 128) return reject(QueueOverflow);
+        if (!queue.publish(id, value)) return reject(QueueOverflow);
         latest.value = value;
         changed = true;
-        queue[pos % 128] = {id, value};
-        head.store(pos + 1);
         return kResultOk;
     }
     tresult PLUGIN_API restartComponent(int32 requested) override {
@@ -121,10 +119,10 @@ struct Handler final : U::Implements<U::Directly<IComponentHandler>> {
         return onOwner() ? kResultOk : kResultFalse;
     }
     IParamValueQueue* queueFor(ParamID id, int32& index) {
-        if (changes.getParameterCount() < 160) return changes.addParameterData(id, index);
+        if (changes.getParameterCount() < maxQueues) return changes.addParameterData(id, index);
         // The SDK can grow its vector for a new ID. At capacity only
         // existing queues may receive more points in this fragment.
-        for (int32 i = 0; i < 160; ++i) {
+        for (int32 i = 0; i < maxQueues; ++i) {
             auto* q = changes.getParameterData(i);
             if (q && q->getParameterId() == id) return q;
         }
@@ -133,15 +131,12 @@ struct Handler final : U::Implements<U::Directly<IComponentHandler>> {
     }
     IParameterChanges* drain(const Block& b, uint32_t stage) {
         changes.clearQueue();
-        auto pos = tail.load();
-        auto end = head.load();
-        for (; pos != end; ++pos) {
-            const auto point = queue[pos % 128];
+        const auto add = [&](ParamID id, ParamValue value) {
             int32 index{};
-            auto q = queueFor(point.id, index);
-            if (!q || q->addPoint(0, point.value, index) != kResultOk) return nullptr;
-        }
-        tail.store(pos);
+            auto q = queueFor(id, index);
+            return q && q->addPoint(0, value, index) == kResultOk;
+        };
+        if (!queue.drain(add)) return nullptr;
         // The SDK replaces a duplicate offset. Scheduled values win over
         // transient editor gestures for the same ID at the fragment start.
         for (uint32_t i = 0; i < b.points; ++i) {
@@ -851,7 +846,7 @@ int32_t restore(void* ptr, State main, State ui) try {
         return -1;
     }
     if (!d.checkConfiguration()) return -1;
-    h.tail.store(h.head.load());
+    h.queue.clear();
     return 0;
 } catch (...) {
     static_cast<Device*>(ptr)->handler->fail(Exception);
