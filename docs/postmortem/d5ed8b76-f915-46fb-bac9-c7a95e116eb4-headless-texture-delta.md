@@ -47,3 +47,5 @@ After rebuilding, we listed the three `mix_snapshots` cases and ran each by exac
 The same assertion affected the [level meters](../../ui/src/panels/mixer/levels.rs) and [note expression menu](../../ui/src/curves/tests.rs). Clear each frame's unused texture updates before inspecting shapes or handling the next input.
 
 The Windows meter selection went from eight of nine to nine of nine after `83d26417`, and note expression from 21 of 22 to 22 of 22 after `42ab31db`. At `7816104a` the Windows desktop and engine selection passed all 160 checks. The meter cases belonged to separate runs. These checks cover headless input and disposal. Native rendering and GPU texture uploads remain unverified.
+
+On macOS at `7174a281`, [the network picker test](../../ui/src/panels/mixer/network/tests.rs) dropped one unapplied update. Its draw helper now clears every frame's delta before returning the shapes and selection. Formatting passed. The headless rerun is pending. The [Inspector request timing failure](c06b73b6-f083-46aa-ad09-7a40b8d1d069-plugin-format-priority.md) had a separate cause.

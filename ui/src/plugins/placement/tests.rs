@@ -453,30 +453,38 @@ fn inspector_catalog_uses_slot_rules_and_reviews_unknown_roles_and_replacements(
         doc.project.as_mut().unwrap().tracks[0].inserts = vec![insert("slot", "Delay")];
         let project = doc.project.as_ref().unwrap();
         let track = &project.tracks[0];
-        let click = |manager: &mut Manager, label: &str| {
-            let mut draw = |events| {
-                frame(&ctx, events, |ui| {
-                    manager.inspector(ui, &doc, project, track, false)
-                })
-            };
-            draw(vec![]);
-            let pos = locate(&draw(vec![]).0, label);
-            assert_eq!(draw(pointer(pos, true)).1, None);
-            draw(pointer(pos, false)).1
+        let draw = |manager: &mut Manager, events| {
+            frame(&ctx, events, |ui| {
+                manager.inspector(ui, &doc, project, track, false)
+            })
         };
+        let click = |manager: &mut Manager, label: &str| {
+            assert_eq!(draw(manager, vec![]).1, None);
+            let (view, request) = draw(manager, vec![]);
+            assert_eq!(request, None);
+            let pos = locate(&view, label);
+            assert_eq!(draw(manager, pointer(pos, true)).1, None);
+            draw(manager, pointer(pos, false)).1
+        };
+        // Slot zero schedules a parts summary even with the Inspector collapsed.
+        assert_eq!(draw(&mut manager, vec![]).1, None);
         assert_eq!(
-            click(&mut manager, "Plug-in devices"),
+            manager.take_status_request(&[]),
             Some(json!({"op":"list_plugin_devices"}))
         );
+        assert_eq!(draw(&mut manager, vec![]).1, None);
+        assert_eq!(manager.take_status_request(&[]), None);
         manager.receive(
             "list_plugin_devices",
             &json!({"ok":true,"result":{
-                "project_id":project.id,"revision":doc.revision,"devices":[{
+                "project_id":project.id,"revision":doc.revision,"parts":[],"devices":[{
                     "instance_id":"dev_slot","track":"keys","slot":"slot","position":0,
                     "format":"clap","class_id":"Delay","fingerprint":"a".repeat(64)
                 }]
             }}),
         );
+        assert_eq!(click(&mut manager, "Plug-in devices"), None);
+        assert_eq!(manager.take_status_request(&[]), None);
         assert_eq!(click(&mut manager, menu), None);
         let mut request = click(&mut manager, row);
         if let Some(confirm) = confirm {
