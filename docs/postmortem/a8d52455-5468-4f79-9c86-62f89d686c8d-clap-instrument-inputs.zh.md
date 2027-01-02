@@ -20,4 +20,8 @@ Windows 探针核对锁定的 Surge XT 模块后成功退出，期间未激活�
 
 静态检查确认处理器从准备好的切片读取原生输入数量。[端口测试](../../engine/src/plugins/host/clap/tests.rs)复现了实测布局，检查独立声道缓冲区、稀疏返回、连续两个处理块的静音，以及对主输入、无效声明和输入接线的拒绝。[预算测试](../../engine/src/plugins/host/clap/buffers.rs)检查在分配内存前是否已计入首个静音端口。
 
-尚待构建宿主、运行 Rust 测试并批准加载。保持音频停止，核对精确类 ID、`instrument: true`、`audio_inputs: 0` 和 `audio_outputs: 3`，随后停止并移除实例。尚未在实机验证音频行为。
+Windows 集成验证使用 Rust 构建版本 `2da244ff` 和官方桥接库版本 `6b370eee`。CLAP 运行不依赖该桥接库。MCP 按锁定的指纹和类 ID 放置了全部 32 个 CLAP 设备。每次原生启动均通过本机 CLI 单独获得一次性批准。MCP 复查确认 32 个实例均在运行，随后全部成功停止并移除。
+
+Surge XT（`case0239`）报告 `instrument: true`、`audio_inputs: 0` 和 `audio_outputs: 3`，其原生立体声输入未向工程路由开放。Vital 报告 `instrument: true`、`audio_inputs: 0` 和 `audio_outputs: 1`。30 个效果器均报告 `instrument: false` 和 `audio_inputs > 0`。本轮仅验证加载和端口布局，尚未验证播放和编辑器行为。
+
+在 macOS 的 `2da244ff` 版本上，`cargo test --no-run` 成功编译了两个二进制目标的测试，工作区构建也通过。13 项 `clap_ports_` 测试、1 项 `clap_instance_role_` 测试和 1 项 `descriptor_role_` 测试全部通过。模拟的 Surge XT 布局保留了一个原生输入、零个可路由输入和三个输出，连续两个处理块的输入声道缓冲区均独立清零。macOS 验证未加载真实 CLAP 插件。

@@ -16,4 +16,10 @@ The worker checks the selected [factory and instance descriptors](../../engine/s
 
 ## Verification and remaining work
 
-Static review traced the original rejection in the launch log and confirmed that an absent target skips note, expression and MIDI generation while parameter events remain independent. The [port tests](../../engine/src/plugins/host/clap/tests.rs) cover effects in the first and later stages, distinct main and sidechain samples, invalid declarations and conflicting roles. The [descriptor test](../../engine/src/plugins/clap.rs) checks exact ID and version matching. Compilation, test execution and a repeat of the approved launches without playback remain pending.
+Static review traced the original rejection in the launch log and confirmed that an absent target skips note, expression and MIDI generation while parameter events remain independent. The [port tests](../../engine/src/plugins/host/clap/tests.rs) cover effects in the first and later stages, distinct main and sidechain samples, invalid declarations and conflicting roles. The [descriptor test](../../engine/src/plugins/clap.rs) checks exact ID and version matching.
+
+The Windows integration run used Rust build `2da244ff`. The official bridge build was `6b370eee`, though CLAP runs independently of that bridge. MCP placed all 32 CLAP devices by pinned fingerprint and class ID. Each native launch received one-time local approval through the CLI. MCP confirmed that all 32 instances were running. All were then stopped and removed successfully.
+
+All 30 effects reported `instrument: false` and `audio_inputs > 0`. Pro-L 2 and Pro-Q 4 each reported two input buses and one output bus. The [two instruments](a8d52455-5468-4f79-9c86-62f89d686c8d-clap-instrument-inputs.md) retained their instrument role. The run did not exercise playback or editors, so audio routing and event delivery in the installed effects remain unverified.
+
+On macOS at `2da244ff`, `cargo test --no-run` compiled the tests for both binary targets and the workspace build passed. All 13 `clap_ports_` tests, one `clap_instance_role_` test and one `descriptor_role_` test passed. The macOS run did not load any installed CLAP plug-ins.
