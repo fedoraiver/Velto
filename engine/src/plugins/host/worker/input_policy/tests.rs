@@ -236,6 +236,51 @@ fn texture_relay_studio_capture_keeps_the_gesture_on_the_pressed_child() {
 }
 
 #[test]
+fn texture_relay_child_capture_spans_pumps_only_while_queues_are_isolated() {
+    use super::super::super::surface::{capture_style, isolated};
+    let mut d = Dispatch::default();
+    let mut ui = Sim::new(1);
+    let style = capture_style(0);
+    ui.active = isolated(false, style);
+    ui.callback = Some(|ui, msg| match msg {
+        WM_LBUTTONDOWN => ui.capture = window(1),
+        WM_LBUTTONUP => ui.capture = null_mut(),
+        _ => {}
+    });
+    let [down, up] = click(10);
+    assert!(ui.run(&mut d, &[down]));
+    assert_eq!(ui.capture, window(1));
+    assert!(!ui.run(&mut d, &[]));
+    let drag = Input {
+        y: -10,
+        ..event(Input::MOVE, 0, 10)
+    };
+    assert!(ui.run(&mut d, &[drag]));
+    assert!(!ui.run(&mut d, &[Input { y: -10, ..up }]));
+    assert!(ui.capture.is_null());
+    assert!(!ui.reset && ui.released.is_empty());
+    assert_eq!(
+        ui.sent,
+        [
+            (1, WM_LBUTTONDOWN, 1, packed([5, 2])),
+            (1, WM_MOUSEMOVE, 1, packed([5, -20])),
+            (1, WM_LBUTTONUP, 0, packed([5, -20])),
+        ]
+    );
+
+    assert!(ui.run(&mut d, &[down]));
+    ui.sent.clear();
+    ui.active = isolated(true, style);
+    assert!(!ui.run(&mut d, &[drag, up]));
+    assert!(ui.reset);
+    assert_eq!(ui.released, [1]);
+    assert_eq!(
+        ui.messages(),
+        [(1, WM_CANCELMODE, 0), (1, WM_MOUSELEAVE, 0)]
+    );
+}
+
+#[test]
 fn texture_relay_drag_stays_with_press_and_ignores_duplicate_edges() {
     let mut d = Dispatch::default();
     let mut ui = Sim::new(1);

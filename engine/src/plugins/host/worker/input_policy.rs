@@ -92,9 +92,8 @@ impl Dispatch {
             return false;
         }
         let capture = ui.capture();
-        // Ownership can attach the two input queues. While winit holds
-        // capture for the verified foreground studio, the worker can see
-        // the source of the gesture here. Never target or release it.
+        // The worker leaves winit's capture on its own queue. Even if a
+        // third party joins the queues, never target or release the studio.
         if capture.is_null() || capture == owner {
             // Once a child took native capture, losing it cancels the drag
             // even if capture went back to the studio.
