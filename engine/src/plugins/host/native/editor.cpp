@@ -56,8 +56,7 @@ bool Editor::fitClient(Rect rect) {
     RECT bounds{0, 0, rect.right, rect.bottom};
     return AdjustWindowRectExForDpi(&bounds, GetWindowLongW(hwnd, GWL_STYLE), FALSE,
                                      GetWindowLongW(hwnd, GWL_EXSTYLE), frameDpi()) &&
-           SetWindowPos(hwnd, nullptr, 0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top,
-                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE) &&
+           frameSize.set(hwnd, bounds.right - bounds.left, bounds.bottom - bounds.top) &&
            ownsFrame() && GetClientRect(hwnd, &client) &&
            client.right == rect.right && client.bottom == rect.bottom;
 }
@@ -77,6 +76,10 @@ LRESULT CALLBACK Editor::dispatch(HWND window, UINT msg, WPARAM w, LPARAM l) {
         case WM_CLOSE:
             self->close();
             return 0;
+        case WM_GETMINMAXINFO:
+            if (l && self->frameSize.allowRequestedSize(*reinterpret_cast<MINMAXINFO*>(l)))
+                return 0;
+            break;
         case WM_WINDOWPOSCHANGING:
             // The worker decides whether to show or embed the measured
             // frame. A nested vendor call must not reveal it during setup.
