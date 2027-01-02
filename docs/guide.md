@@ -124,7 +124,7 @@ Read `shared_snapshot` to compare the saved document without switching views. If
 
 After the managed desktop closes normally and the last participant disconnects, Velto [checks the session](collaboration.md) and releases the project's plug-in hosts and engine as soon as it is safe. Other projects and the Manager stay available. A direct connection to a standalone engine keeps its existing lifetime.
 
-Before closing, the managed desktop can call `check_plugin_exit` with the current `revision`. The session stays available when `other_clients` is true. If `blocker` contains a reason, keep Studio open and [check the plug-in state](plugin-host.md). This check does not stop workers or write to the project.
+Before closing, the managed desktop can call `check_plugin_exit` with the current `revision`. The session stays available when `other_clients` is true. A clear check returns null for both `blocker` and `blocker_kind`. Otherwise, `blocker` explains what needs attention. Use `blocker_kind` to distinguish work in progress (`work`), a [plug-in state check](plugin-host.md) that failed (`plugin_state`) and a problem verifying access or the project (`verification`). The check leaves MIDI ports, workers and project files untouched. The engine checks again after the last client leaves.
 
 ## Local settings
 

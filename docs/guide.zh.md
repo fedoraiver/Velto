@@ -124,7 +124,7 @@ target/debug/velto-gui --port 47351
 
 受管桌面正常关闭且最后一位参与者断开后，Velto 会[检查会话](collaboration.zh.md)，确认安全便释放该工程的插件宿主和引擎。其他工程和 Manager 仍可使用。独立引擎的直连方式沿用原有生命周期。
 
-关闭前，受管桌面可用 `check_plugin_exit` 和当前 `revision` 检查是否有插件阻止退出。`other_clients` 为真时会话继续运行。`blocker` 非空时，请保留窗口，按[插件宿主指南](plugin-host.zh.md)核实状态。检查不会停止宿主或写入工程。
+关闭前，受管桌面可用 `check_plugin_exit` 和当前 `revision` 检查是否可以退出。`other_clients` 为真时会话继续运行。检查通过时，`blocker` 和 `blocker_kind` 都为 null。否则，`blocker` 说明需要处理的问题，`blocker_kind` 标明类别，包括工作尚未结束（`work`）、[插件状态核验](plugin-host.zh.md)失败（`plugin_state`）或无法核实权限或工程（`verification`）。预检不会断开 MIDI 端口、停止宿主或写入工程。最后一个客户端离开后，引擎会重新检查。
 
 ## 本机设置
 

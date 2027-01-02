@@ -14,6 +14,8 @@ With no saved inputs and no input connected, the desktop connects automatically 
 
 Monitoring and output-only routes do not open audio. A note targeting an internal track can open the audio device. There is no arrangement playback to MIDI ports. Connecting and routing performance ports leaves the project text, revision and undo history unchanged.
 
+You can leave idle MIDI inputs and outputs connected when closing Studio. After a normal desktop exit, the managed engine releases idle connections once the last client has left and the project can close safely. Your saved routes and automatic reconnection settings stay in place. Checking or canceling a close leaves the connections open. Other clients can keep using ports shared at startup.
+
 ## Process notes before the instrument
 
 Select a track and open **MIDI chain** in the Inspector. Use **Add MIDI processor**, then **Earlier**, **Later**, **Bypass**, **Remove** or **Clear**. The example shows how the current order changes the instrument input. Each completed edit takes one undo step. Changing the active chain releases that track's held notes and sustain pedal. Other tracks keep their holds.

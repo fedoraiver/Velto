@@ -117,12 +117,56 @@ impl DraftClose {
     }
 }
 
+const PROTECT_PLUGINS: &str = "The engine may stay open to protect plug-in state.";
+
+const SAVE_SOUNDS: &str = "To keep recent sounds, stay open and save each changed plug-in state in Inspector, then save the project. Closing Studio does not save plug-in changes.";
+
+#[derive(Clone, Copy)]
+enum ExitBlock {
+    Work,
+    PluginState,
+    Verification,
+}
+
+impl ExitBlock {
+    fn show(self, ui: &mut egui::Ui, zh: bool, reason: Option<&str>) {
+        let t = |key| tr(zh, key);
+        ui.label(t(match self {
+            Self::Work => "The project engine may keep running after you close Studio.",
+            Self::PluginState => PROTECT_PLUGINS,
+            Self::Verification => "Velto could not confirm that the project can close safely.",
+        }));
+        if let Some(reason) = reason {
+            let (prefix, detail) = reason
+                .split_once("] ")
+                .filter(|(prefix, _)| prefix.contains(" [stage="))
+                .map_or(("", reason), |(prefix, detail)| {
+                    (&reason[..prefix.len() + 2], detail)
+                });
+            let message = t(detail);
+            let color = ui.visuals().warn_fg_color;
+            if zh && message == detail {
+                ui.colored_label(
+                    color,
+                    t("Operation failed. Hover here for the engine details."),
+                )
+                .on_hover_text(reason);
+            } else {
+                ui.colored_label(color, format!("{prefix}{message}"));
+            }
+        }
+        if matches!(self, Self::PluginState) {
+            ui.label(t(SAVE_SOUNDS));
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Decision {
     Asking,
     Send { choice: Choice, project: Id },
     Probe { project: Id },
-    Warning { project: Id },
+    Warning { project: Id, kind: ExitBlock },
     Approved { project: Id, frame: u64 },
 }
 
@@ -195,7 +239,7 @@ impl Studio {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
         let t = |key| tr(self.settings.zh, key);
-        if let Some(phase @ (Decision::Probe { project } | Decision::Warning { project })) =
+        if let Some(phase @ (Decision::Probe { project } | Decision::Warning { project, .. })) =
             decision
         {
             if project != current || offline {
@@ -220,27 +264,21 @@ impl Studio {
             let mut retry = false;
             let modal = widgets::modal(ctx, id.with((current, warning))).show(ctx, |ui| {
                 ui.set_max_width((ctx.content_rect().width() - 32.).clamp(1., 460.));
-                if !widgets::modal_title(ui, &t("Close project?")) { return; }
-                if warning {
-                    ui.label(t("The engine may stay open to protect plug-in state."));
-                    if let Some(reason) = state.error.as_deref() {
-                        let detail = match reason.split_once("] ") {
-                            Some((prefix, detail)) if prefix.contains(" [stage=") => {
-                                format!("{prefix}] {}", t(detail))
-                            }
-                            _ => t(reason),
-                        };
-                        ui.colored_label(ui.visuals().warn_fg_color, detail);
-                    }
-                    ui.label(t("To keep recent sounds, stay open and save each changed plug-in state in Inspector, then save the project. Closing Studio does not save plug-in changes."));
+                if !widgets::modal_title(ui, &t("Close project?")) {
+                    return;
+                }
+                if let Decision::Warning { kind, .. } = phase {
+                    kind.show(ui, self.settings.zh, state.error.as_deref());
                 } else {
-                    ui.label(t("Checking plug-in states before closing…"));
+                    ui.label(t("Checking whether the project can close…"));
                 }
                 ui.horizontal_wrapped(|ui| {
                     stay = ui.button(t("Stay open")).clicked();
                     if warning {
                         retry = ui.button(t("Check again")).clicked();
-                        leave = ui.button(t("Close Studio and let the engine recheck")).clicked();
+                        leave = ui
+                            .button(t("Close Studio and let the engine recheck"))
+                            .clicked();
                     }
                 });
             });
@@ -419,7 +457,7 @@ impl Studio {
         let local = self.draft.local_source();
         let dirty = self.collection.package["dirty"] == true;
         let decision = match decision {
-            Decision::Probe { project } | Decision::Warning { project } => {
+            Decision::Probe { project } | Decision::Warning { project, .. } => {
                 if project != self.close_view(path, doc.revision) {
                     self.draft_close.fail(DRAFT_CHANGED);
                     return;
@@ -468,7 +506,15 @@ impl Studio {
                 Err(error) => {
                     state.fail(error);
                     if choice == Choice::Probe {
-                        ctx.data_mut(|d| d.insert_temp(id, Decision::Warning { project }));
+                        ctx.data_mut(|d| {
+                            d.insert_temp(
+                                id,
+                                Decision::Warning {
+                                    project,
+                                    kind: ExitBlock::Verification,
+                                },
+                            )
+                        });
                     }
                 }
             }
@@ -485,6 +531,7 @@ impl Studio {
                 && result["revision"] == doc.revision
                 && result["other_clients"].is_boolean()
                 && result.get("blocker").is_some_and(Value::is_null)
+                && result.get("blocker_kind").is_none_or(Value::is_null)
                 && pending.path == path
                 && pending.source == source_id(local)
             {
@@ -496,7 +543,12 @@ impl Studio {
                         .or_else(|| reply["error"].as_str())
                         .unwrap_or(DRAFT_CHANGED),
                 );
-                ctx.data_mut(|d| d.insert_temp(id, Decision::Warning { project }));
+                let kind = match result["blocker_kind"].as_str() {
+                    Some("work") => ExitBlock::Work,
+                    Some("plugin_state") => ExitBlock::PluginState,
+                    _ => ExitBlock::Verification,
+                };
+                ctx.data_mut(|d| d.insert_temp(id, Decision::Warning { project, kind }));
                 ctx.request_repaint();
             }
             return;

@@ -536,6 +536,89 @@ fn plugin_exit_unsafe_instance_stays_open_and_retry_is_read_only() {
 }
 
 #[test]
+fn plugin_exit_work_and_verification_messages_do_not_suggest_saving_sounds() {
+    let mut w = managed_close();
+    w.studio.settings.zh = true;
+    let plugin_warning = tr(true, PROTECT_PLUGINS);
+    let save_hint = tr(true, SAVE_SOUNDS);
+    for (kind, reason) in [
+        ("work", "Wait for pending MIDI input to be processed."),
+        (
+            "work",
+            "Wait for scheduled MIDI notes or release live notes first.",
+        ),
+        ("work", "Finish or cancel the MIDI recording first."),
+        ("work", "Finish or cancel the ARA editor request first."),
+        ("work", "Wait for plugin discovery or scanning to finish."),
+        (
+            "verification",
+            "Plugin access is required to verify the running instances.",
+        ),
+        ("", "Disconnect active MIDI ports first."),
+    ] {
+        let mut result = json!({"revision":7,"other_clients":false,"blocker":reason});
+        if !kind.is_empty() {
+            result["blocker_kind"] = json!(kind);
+        }
+        w.reply(json!({"ok":true,"result":result}));
+        assert!(!has(&w.frame(false, vec![]), Close));
+        w.frame(false, vec![]);
+        let out = w.frame(false, vec![]);
+        let labels = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_ne!(tr(true, reason), reason);
+        assert!(labels.contains(&tr(true, reason).as_str()), "{labels:?}");
+        assert!(
+            !labels
+                .iter()
+                .any(|s| *s == plugin_warning || *s == save_hint || s.contains(reason))
+        );
+        w.click(&tr(true, "Check again"));
+    }
+    assert!(
+        w.requests
+            .iter()
+            .all(|(_, cmd)| *cmd == json!({"op":"check_plugin_exit","revision":7}))
+    );
+    w.reply(json!({"ok":true,"result":{"revision":7,"other_clients":false,
+        "blocker_kind":"plugin_state","blocker":"fx [stage=exit] The plugin state changed. Save the current sound before closing."}}));
+    assert!(!has(&w.frame(false, vec![]), Close));
+    w.frame(false, vec![]);
+    let out = w.frame(false, vec![]);
+    assert!(
+        out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == plugin_warning))
+    );
+    let detail = format!(
+        "fx [stage=exit] {}",
+        tr(
+            true,
+            "The plugin state changed. Save the current sound before closing."
+        )
+    );
+    assert!(
+        out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == detail))
+    );
+    assert!(
+        out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == save_hint))
+    );
+    w.click(&tr(true, "Stay open"));
+    assert!(!pending(&w.ctx));
+    assert!(!has(&w.frame(false, vec![]), Close));
+}
+
+#[test]
 fn plugin_exit_stale_or_missing_confirmation_cannot_approve_closing() {
     for changed in [true, false] {
         let mut w = managed_close();
