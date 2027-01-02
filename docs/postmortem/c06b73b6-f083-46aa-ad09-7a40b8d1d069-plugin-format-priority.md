@@ -20,8 +20,12 @@ The Windows catalog reported Arturia's Analog Lab V as an instrument in both for
 
 For new choices only, compare the complete vendor, product name, known role and module filename without its extension across the full catalog before filtering. Require one candidate per format and unique valid class IDs. Respect manual links and reject contradictory replacement IDs. Keep this grouping separate from verified replacement advice. Show **Choose in Browser** only if the Browser would select the verified candidate. Never use these display matches to resolve an existing instance.
 
+## Different module filenames
+
+Of five Windows pairs with different filenames, Ample Ethno U, Ample Guitar M, ValhallaFreqEcho and ValhallaSpaceModulator already matched the complete replacement UID. Ample Guitar SC used `AGSC.vst3` and `Ample Guitar SC.dll`. Its VST3 ID `ABCDEF019182FAEB4170736441677363` contains the VST2 code `41677363` after a fixed marker and a nonzero four-byte manufacturer code. The picker accepts this layout for a unique pair with matching metadata. A shared suffix, an abbreviation or an architecture tag alone cannot link processors. A conflicting embedded code blocks inference even for matching filenames.
+
 ## Verification
 
 The original simulations passed for all six orders, reset, replacement UIDs, manual links, search and placement. The Ample screenshot's actual class IDs were unavailable.
 
-The updated [product tests](../../ui/src/plugins/placement/products/tests.rs) use the reported Analog Lab V IDs with synthetic fingerprints, simulated Ample entries and conflicting identities. [Browser](../../ui/src/panels/plugin_browser/tests.rs), [placement](../../ui/src/plugins/placement/tests.rs) and [network](../../ui/src/panels/mixer/network/tests.rs) tests check visible labels and the selected format, class and fingerprint. The format and GUI path checks passed. The updated Rust tests, builds and live picker checks on Windows and macOS remain pending integration. This change did not scan or load plug-ins.
+The updated [product tests](../../ui/src/plugins/placement/products/tests.rs) use the reported IDs with synthetic fingerprints and cover conflicting identities. A read-only comparison against the five catalog pairs confirmed four replacement UIDs and one embedded code. [Browser](../../ui/src/panels/plugin_browser/tests.rs), [placement](../../ui/src/plugins/placement/tests.rs) and [network](../../ui/src/panels/mixer/network/tests.rs) tests check visible labels and the selected format, class and fingerprint. The format and GUI path checks passed. The updated Rust tests, builds and live picker checks on Windows and macOS remain pending integration. This change did not scan or load plug-ins.
