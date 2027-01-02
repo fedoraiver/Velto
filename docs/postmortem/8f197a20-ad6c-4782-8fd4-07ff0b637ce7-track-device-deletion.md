@@ -26,3 +26,5 @@ At `bd04a3b6`, both platforms passed the same sequence. The track was deleted wi
 These checks verify project edits and persistence. Successful native loading and audio processing remain unverified.
 
 Related cases cover [quoted slashes in deleted tracks](1e965ab9-0fe6-40fb-aead-7fa92a31e0e0-track-deletion-quoted-slashes.md) and [network declarations inside a VCA](dbf5354b-1d28-48cf-beaa-77d2b5c625ff-vca-network-marker.md).
+
+Compiling the test targets on macOS also exposed E0433 in the benchmark example. That example nests the edit module inside another module. The binding removal helper now names its enclosing edit module through two parent modules so both entry points keep the same visibility. Check the example with Cargo without running the benchmark.

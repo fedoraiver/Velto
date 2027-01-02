@@ -29,7 +29,7 @@ pub(super) fn remove(text: &mut Text, project: &Project, clips: &[Clip]) -> Resu
     remove_instances(text, project, removed, "version")
 }
 
-pub(in crate::edit) fn remove_track_bindings(
+pub(in super::super) fn remove_track_bindings(
     text: &mut Text,
     project: &Project,
     track: &Track,
