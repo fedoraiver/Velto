@@ -16,4 +16,6 @@ The project and catalog retain their original paths and fingerprints. The [worke
 
 At integration commit `fea694e1`, [velto_vst3_loader_path_test](../../engine/src/plugins/host/native/loader_path_test.cpp) exited with code 0 on Windows x64 in MSVC Release. It checked path rules, mismatched IDs, both spellings of the locked test executable and lookup of an already loaded DLL by its extended path.
 
-With the same Rust engine from `615610bf` and the rebuilt bridge, the RC-20 rerun (`case0136`) completed in 14.72 seconds. That time includes MCP placement, CLI approval, loading, a delayed MCP status check, stopping and removal. The original-path check succeeded without moving the plug-in. The run did not establish the vendor's internal comparison logic or compatibility with other plug-ins.
+With the same Rust engine from `615610bf` and the rebuilt bridge, the first RC-20 rerun (`case0136`) completed in 14.72 seconds without opening the editor. That time includes MCP placement, CLI approval, loading, a delayed MCP status check, stopping and removal. The original-path check passed without moving the plug-in. Stop returned without error.
+
+In a second run with the same bridge, MCP reported `opened` for the RC-20 editor. The host was still running 10 seconds later. The stop request returned an I/O timeout. Subsequent device removal succeeded. The cause of the stop timeout, the vendor's internal path comparison and compatibility with other plug-ins remain unverified.
