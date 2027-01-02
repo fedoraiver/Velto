@@ -1,5 +1,6 @@
 #include "editor.h"
 #include <algorithm>
+#include <chrono>
 
 using namespace Steinberg;
 
@@ -206,8 +207,14 @@ bool Editor::key(const MSG& msg) {
 }
 
 void Editor::pump(const uint32_t& pendingGestures) {
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::milliseconds(4);
     MSG msg;
-    for (int i = 0; i < 256 && !pendingGestures && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE); ++i) {
+    for (int i = 0; i < 256 && !pendingGestures; ++i) {
+        // Give control requests a turn after a slow callback. Check before
+        // removing the next message, including after a consumed shortcut.
+        if (i && Clock::now() >= deadline) break;
+        if (!PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) break;
         if (msg.hwnd && (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) &&
             GetClassLongPtrW(msg.hwnd, GCLP_WNDPROC) == reinterpret_cast<ULONG_PTR>(dispatch)) {
             auto frame = reinterpret_cast<Editor*>(GetWindowLongPtrW(msg.hwnd, GWLP_USERDATA));
