@@ -285,11 +285,10 @@ fn ara_archive_rebases_only_reachable_verified_bytes_and_preserves_failed_public
     let other = format!(".velto-resources/{:x}.blob", Sha256::digest(SECOND));
     extra.insert(other.into(), SECOND.to_vec());
     assert!(rebase(&extra).is_err());
-    assert!(
-        shared
-            .publish_draft(&latest, &candidate, &valid, None, &original)
-            .is_err()
-    );
+    let (_, _, plan) = shared
+        .preview_publication(&latest, &candidate, &valid, None)
+        .unwrap();
+    assert!(shared.publish_draft(&plan, &original).is_err());
     assert_eq!(fs::read(&shared.package).unwrap(), original);
     assert!(!shared.root.join(&blob).exists());
     assert_eq!(ara_archive::load(draft.project(), &digest).unwrap(), FIRST);

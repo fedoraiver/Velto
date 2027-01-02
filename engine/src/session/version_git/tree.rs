@@ -4,9 +4,11 @@ use super::{git, oid, runner, utf8};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
-    io::{self, BufRead, BufReader, Read, Write},
+    collections::{BTreeMap, btree_map::Entry},
+    fmt::Write as _,
+    io::{self, BufRead, BufReader, BufWriter, Read, Write},
     path::Path,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 const INVALID: &str = "Invalid or incomplete Git project snapshot.";
@@ -84,46 +86,80 @@ pub(super) fn parts(bytes: &[u8]) -> Result<Vec<Part<'_>>, String> {
 
 pub(super) type Cache = BTreeMap<[u8; 32], String>;
 
-pub(super) fn store(repo: &Path, parts: &[Part<'_>], known: &mut Cache) -> Result<String, String> {
-    let missing: BTreeMap<_, _> = parts
-        .iter()
-        .filter(|p| !known.contains_key(&p.hash))
-        .map(|p| (p.hash, p.bytes))
-        .collect();
-    if !missing.is_empty() {
-        // Import only length-delimited blob data. No branch commands, filters,
-        // worktree, or per-file process launches, even for a large media pool.
-        let result = runner::run(
-            repo,
-            &["fast-import", "--quiet", "--done"],
-            |stdin| {
-                for (i, body) in missing.values().enumerate() {
-                    let mark = i + 1;
-                    writeln!(stdin, "blob\nmark :{mark}\ndata {}", body.len())?;
-                    stdin.write_all(body)?;
-                    writeln!(stdin, "\nget-mark :{mark}")?;
+#[cfg(test)]
+thread_local! {
+    pub(super) static INTERRUPT_IMPORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) struct Commit<'a> {
+    pub(super) parts: &'a [Part<'a>],
+    pub(super) author: &'a str,
+    pub(super) committer: &'a str,
+    pub(super) body: &'a str,
+}
+
+/// Import the baseline (if needed) and candidate together. The temporary
+/// branch is reset to unborn before Git writes refs. Only the caller's
+/// compare-and-swap transactions may update the publication refs.
+pub(super) fn store(
+    repo: &Path,
+    parent: Option<&str>,
+    commits: &[Commit<'_>],
+    mut known: Cache,
+) -> Result<String, String> {
+    let time = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| "Invalid Git timestamp.")?
+        .as_secs();
+    let branch = format!("refs/velto-import/{:032x}", rand::random::<u128>());
+    #[cfg(test)]
+    let interrupt = INTERRUPT_IMPORT.take();
+    let result = runner::run(
+        repo,
+        &["fast-import", "--quiet", "--done"],
+        |input| {
+            let mut stdin = BufWriter::new(input);
+            // Reserve the first marks for commits. Reuse verified object IDs
+            // from the parent and marks for identical bytes in this batch.
+            let mut mark = commits.len();
+            for (i, commit) in commits.iter().enumerate() {
+                for part in commit.parts {
+                    if let Entry::Vacant(slot) = known.entry(part.hash) {
+                        mark += 1;
+                        writeln!(stdin, "blob\nmark :{mark}\ndata {}", part.bytes.len())?;
+                        stdin.write_all(part.bytes)?;
+                        writeln!(stdin)?;
+                        slot.insert(format!(":{mark}"));
+                    }
                 }
-                stdin.write_all(b"done\n")
-            },
-            runner::output,
-        )?;
-        let marks = utf8(&result)?;
-        if marks.lines().count() != missing.len() {
-            return Err(INVALID.into());
-        }
-        for (key, id) in missing.keys().zip(marks.lines()) {
-            known.insert(*key, oid(id)?.to_owned());
-        }
-    }
-    let mut entries = String::new();
-    for part in parts {
-        entries.push_str(&format!(
-            "100644 blob {}\t{}\0",
-            known[&part.hash], part.name
-        ));
-    }
-    let tree = git(repo, &["mktree", "-z"], entries.as_bytes())?;
-    Ok(oid(utf8(&tree)?.trim_end())?.into())
+                writeln!(stdin, "commit {branch}\nmark :{}", i + 1)?;
+                writeln!(stdin, "author {} {time} +0000", commit.author)?;
+                writeln!(stdin, "committer {} {time} +0000", commit.committer)?;
+                writeln!(stdin, "data {}", commit.body.len())?;
+                stdin.write_all(commit.body.as_bytes())?;
+                writeln!(stdin)?;
+                if i == 0
+                    && let Some(id) = parent
+                {
+                    writeln!(stdin, "from {id}")?;
+                }
+                // Each image is complete. Never inherit a removed member.
+                writeln!(stdin, "deleteall")?;
+                for part in commit.parts {
+                    writeln!(stdin, "M 100644 {} {}", known[&part.hash], part.name)?;
+                }
+                writeln!(stdin)?;
+            }
+            #[cfg(test)]
+            if interrupt {
+                return stdin.flush();
+            }
+            writeln!(stdin, "reset {branch}\n\nget-mark :{}\ndone", commits.len())?;
+            stdin.flush()
+        },
+        runner::output,
+    )?;
+    Ok(oid(utf8(&result)?.trim_end())?.into())
 }
 
 struct Blob {
@@ -181,10 +217,40 @@ fn list(repo: &Path, commit: &str) -> Result<Vec<Blob>, String> {
     Ok(blobs)
 }
 
+fn terminator(reader: &mut impl Read) -> Result<(), String> {
+    let mut lf = [0];
+    reader.read_exact(&mut lf).map_err(|_| INVALID)?;
+    if lf == [b'\n'] {
+        Ok(())
+    } else {
+        Err(INVALID.into())
+    }
+}
+
+fn read_blobs(
+    mut reader: impl BufRead,
+    blobs: &[Blob],
+    mut consume: impl FnMut(&mut dyn Read) -> io::Result<u64>,
+) -> Result<(), String> {
+    for blob in blobs {
+        if object_size(&mut reader, &blob.id, "blob")? != blob.size as u64
+            || consume(&mut reader.by_ref().take(blob.size as u64)).map_err(|_| INVALID)?
+                != blob.size as u64
+        {
+            return Err(INVALID.into());
+        }
+        terminator(&mut reader)?;
+    }
+    if !reader.fill_buf().map_err(|_| INVALID)?.is_empty() {
+        return Err(INVALID.into());
+    }
+    Ok(())
+}
+
 fn visit(
     repo: &Path,
     blobs: &[Blob],
-    mut consume: impl FnMut(&mut dyn Read) -> io::Result<u64>,
+    consume: impl FnMut(&mut dyn Read) -> io::Result<u64>,
 ) -> Result<(), String> {
     runner::run(
         repo,
@@ -195,31 +261,100 @@ fn visit(
             }
             Ok(())
         },
-        |stdout| {
-            let mut reader = BufReader::new(stdout);
-            for blob in blobs {
-                let mut header = String::new();
-                reader
-                    .by_ref()
-                    .take(96)
-                    .read_line(&mut header)
-                    .map_err(|_| INVALID)?;
-                if header != format!("{} blob {}\n", blob.id, blob.size)
-                    || consume(&mut reader.by_ref().take(blob.size as u64)).map_err(|_| INVALID)?
-                        != blob.size as u64
-                {
-                    return Err(INVALID.into());
-                }
-                let mut lf = [0];
-                reader.read_exact(&mut lf).map_err(|_| INVALID)?;
-                if lf != [b'\n'] {
-                    return Err(INVALID.into());
-                }
-            }
-            if !reader.fill_buf().map_err(|_| INVALID)?.is_empty() {
-                return Err(INVALID.into());
+        |stdout| read_blobs(BufReader::new(stdout), blobs, consume),
+    )
+}
+
+fn object_size(reader: &mut impl BufRead, id: &str, kind: &str) -> Result<u64, String> {
+    let mut header = String::new();
+    reader
+        .take(96)
+        .read_line(&mut header)
+        .map_err(|_| INVALID)?;
+    let size = header
+        .strip_prefix(&format!("{id} {kind} "))
+        .and_then(|size| size.strip_suffix('\n'))
+        .ok_or(INVALID)?;
+    let value = size.parse::<u64>().map_err(|_| INVALID)?;
+    if value.to_string() != size {
+        return Err(INVALID.into());
+    }
+    Ok(value)
+}
+
+/// The previous package specifies the entire flat tree, including the names,
+/// modes and lengths. Ask one Git process for the commit, tree and all blobs.
+/// No names or object sizes from the repository control allocation.
+pub(super) fn verify_tip(repo: &Path, id: &str, parts: &[Part<'_>]) -> Result<Cache, String> {
+    let (send, requests) = std::sync::mpsc::channel::<String>();
+    runner::run(
+        repo,
+        &["cat-file", "--batch"],
+        move |stdin| {
+            writeln!(stdin, "{id}")?;
+            for request in requests {
+                writeln!(stdin, "{request}")?;
             }
             Ok(())
+        },
+        move |stdout| {
+            let mut reader = BufReader::new(stdout);
+            let size = object_size(&mut reader, id, "commit")?;
+            let mut first = [0; 46]; // tree <40 hex digits> LF
+            let rest = size.checked_sub(first.len() as u64).ok_or(INVALID)?;
+            reader.read_exact(&mut first).map_err(|_| INVALID)?;
+            let tree = utf8(&first)?
+                .strip_prefix("tree ")
+                .and_then(|s| s.strip_suffix('\n'))
+                .ok_or(INVALID)?;
+            if io::copy(&mut reader.by_ref().take(rest), &mut io::sink()).map_err(|_| INVALID)?
+                != rest
+            {
+                return Err(INVALID.into());
+            }
+            terminator(&mut reader)?;
+            send.send(oid(tree)?.to_owned()).map_err(|_| INVALID)?;
+            let size = object_size(&mut reader, tree, "tree")?;
+            let mut ordered: Vec<_> = parts.iter().collect();
+            ordered.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+            // Each entry is "100644 <name> NUL" followed by a raw object ID.
+            let expected: usize = ordered.iter().map(|p| 7 + p.name.len() + 1 + 20).sum();
+            if size != expected as u64 {
+                return Err(super::CONFLICT.into());
+            }
+            let mut blobs = Vec::with_capacity(parts.len());
+            for part in &ordered {
+                let name = format!("100644 {}\0", part.name);
+                let mut row = vec![0; name.len() + 20];
+                reader.read_exact(&mut row).map_err(|_| INVALID)?;
+                let raw = row.strip_prefix(name.as_bytes()).ok_or(super::CONFLICT)?;
+                let mut hash = String::with_capacity(40);
+                for byte in raw {
+                    write!(hash, "{byte:02x}").unwrap();
+                }
+                send.send(oid(&hash)?.to_owned()).map_err(|_| INVALID)?;
+                blobs.push(Blob {
+                    name: part.name.clone(),
+                    id: hash,
+                    size: part.bytes.len(),
+                });
+            }
+            drop(send);
+            terminator(&mut reader)?;
+            let mut hashes = Vec::<[u8; 32]>::with_capacity(parts.len());
+            read_blobs(reader, &blobs, |body| {
+                let mut hash = Sha256::new();
+                let size = io::copy(body, &mut hash)?;
+                hashes.push(hash.finalize().into());
+                Ok(size)
+            })?;
+            if !hashes.iter().eq(ordered.iter().map(|p| &p.hash)) {
+                return Err(super::CONFLICT.into());
+            }
+            Ok(hashes
+                .into_iter()
+                .zip(blobs.into_iter().map(|b| b.id))
+                .collect())
         },
     )
 }

@@ -42,12 +42,10 @@ fn text(workspace: &Workspace) -> String {
 }
 
 fn publish(shared: &mut Workspace, before: &str, after: &str, entries: &Entries) {
-    let (_, preview) = shared
+    let (_, preview, plan) = shared
         .preview_publication(before, after, entries, None)
         .unwrap();
-    shared
-        .publish_draft(before, after, entries, None, &preview)
-        .unwrap();
+    shared.publish_draft(&plan, &preview).unwrap();
     assert_eq!(fs::read(&shared.package).unwrap(), preview);
 }
 
@@ -83,11 +81,11 @@ fn sparse_forks_share_only_verified_media_and_clean_up_independently() {
     assert!(a.dirty());
     assert!(a.draft_entries().unwrap().is_empty());
     assert!(a.save_force().is_err());
-    let saved = fs::read(&shared.package).unwrap();
-    assert!(
-        a.publish_draft(&original, &original, &Entries::new(), None, &saved)
-            .is_err()
-    );
+    let empty = Entries::new();
+    let (_, saved, plan) = shared
+        .preview_publication(&original, &original, &empty, None)
+        .unwrap();
+    assert!(a.publish_draft(&plan, &saved).is_err());
     assert!(a.fork_draft(false).is_err());
     assert_eq!(text(&shared), original);
     assert_eq!(text(&b), original);
@@ -231,14 +229,12 @@ fn relinking_preserves_the_original_fingerprint_and_never_opens_the_target() {
     fs::write(draft.root.join(package::LINKS), links.to_string()).unwrap();
     let delta = draft.draft_entries().unwrap();
     assert_eq!(delta.len(), 1);
-    let (old, moved) = shared
+    let (old, moved, plan) = shared
         .preview_publication(&source, &source, &delta, None)
         .unwrap();
     assert!(shared.snapshot_delta(&old).unwrap().1.is_empty());
     assert!(shared.snapshot_delta(&moved).is_err());
-    shared
-        .publish_draft(&source, &source, &delta, None, &moved)
-        .unwrap();
+    shared.publish_draft(&plan, &moved).unwrap();
     assert_eq!(fs::read(&package).unwrap(), moved);
     assert!(!draft.can_rebase_resources(&shared));
     links["files"][0]["fingerprint"] = "2".repeat(64).into();
@@ -263,7 +259,7 @@ fn reject_forged_members_hard_links_and_changed_originals() {
     assert!(a.draft_entries().is_err());
     assert!(a.read_media_member(NEW, None).is_err());
     let original = fs::read(&shared.package).unwrap();
-    let (_, preview) = shared
+    let (_, preview, plan) = shared
         .preview_publication(SOURCE, &source, &entries, None)
         .unwrap();
     for name in [
@@ -277,42 +273,34 @@ fn reject_forged_members_hard_links_and_changed_originals() {
         let forged = Entries::from([(PathBuf::from(name), MARKER.to_vec())]);
         assert!(
             shared
-                .publish_draft(SOURCE, SOURCE, &forged, None, &original)
+                .preview_publication(SOURCE, SOURCE, &forged, None)
                 .is_err()
         );
     }
     assert!(
         shared
-            .publish_draft("stale", &source, &entries, None, &preview)
+            .preview_publication("stale", &source, &entries, None)
             .is_err()
     );
     assert!(
         shared
-            .publish_draft(SOURCE, SOURCE, &entries, None, &original)
+            .preview_publication(SOURCE, SOURCE, &entries, None)
             .is_err()
     );
     assert!(
         shared
-            .publish_draft(SOURCE, "invalid", &entries, None, &preview)
+            .preview_publication(SOURCE, "invalid", &entries, None)
             .is_err()
     );
     assert_eq!(fs::read(&shared.package).unwrap(), original);
     fs::write(shared.project(), b"external change").unwrap();
-    assert!(
-        shared
-            .publish_draft(SOURCE, &source, &entries, None, &preview)
-            .is_err()
-    );
+    assert!(shared.publish_draft(&plan, &preview).is_err());
     assert_eq!(fs::read(shared.project()).unwrap(), b"external change");
     fs::write(shared.project(), SOURCE).unwrap();
     let mut replacement = NamedTempFile::new_in(dir.path()).unwrap();
     replacement.write_all(&original).unwrap();
     replacement.persist(&shared.package).unwrap();
-    assert!(
-        shared
-            .publish_draft(SOURCE, &source, &entries, None, &preview)
-            .is_err()
-    );
+    assert!(shared.publish_draft(&plan, &preview).is_err());
     assert!(!shared.root.join(NEW).exists());
     assert_eq!(text(&shared), SOURCE);
     assert_eq!(text(&a), source);
