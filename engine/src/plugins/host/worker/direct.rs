@@ -1,7 +1,7 @@
 //! JUCE verifies a hit with WindowFromPoint. Only an uncloaked, correctly
 //! clipped client can satisfy that check and receive the real input sequence.
 use super::*;
-use surface::Viewport;
+use surface::{Order, Viewport};
 use velto_local::editor::Mailbox;
 use velto_protocol::editor_surface::EditorStream;
 use windows_sys::Win32::{
@@ -13,6 +13,7 @@ pub(super) struct Direct {
     child: HWND,
     stream: Option<(EditorStream, Mailbox)>,
     region: Option<(EditorSurface, Viewport)>,
+    behind_since: Option<Instant>,
 }
 
 fn belongs(root: HWND, window: HWND) -> bool {
@@ -51,6 +52,7 @@ impl Direct {
                         child,
                         stream: None,
                         region: None,
+                        behind_since: None,
                     });
                 }
                 child = GetWindow(child, GW_HWNDNEXT);
@@ -65,6 +67,7 @@ impl Direct {
         root: HWND,
         handoff: &mut Handoff,
     ) -> bool {
+        self.behind_since = None;
         if let Some((key, channel)) = &self.stream
             && channel.closed()
         {
@@ -146,22 +149,14 @@ fn positioned(root: HWND, view: Viewport, size: (i32, i32)) -> bool {
     })
 }
 
-fn above(studio: Studio, root: HWND) -> bool {
-    // SAFETY: a Studio click can bring it above its unowned editor. Avoid
-    // raising already visible editors over each other every pump.
-    unsafe {
-        let mut prev = studio.hwnd;
-        for _ in 0..256 {
-            prev = GetWindow(prev, GW_HWNDPREV);
-            if prev.is_null() || GetWindowLongW(prev, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 {
-                return false;
-            }
-            if prev == root {
-                return true;
-            }
-        }
-    }
-    false
+fn order(studio: Studio, root: HWND) -> Order {
+    // SAFETY: read the desktop stack without changing any other window.
+    surface::order(
+        studio.hwnd,
+        root,
+        |w| unsafe { GetWindow(w, GW_HWNDPREV) },
+        |w| info(w).map(|i| i.dwExStyle),
+    )
 }
 
 impl Popup {
@@ -256,33 +251,57 @@ impl Popup {
             {
                 return false;
             }
+            if !self.permitted(plan) || !positioned(root, view, size) {
+                return self.suspend(instance);
+            }
         }
-        // SAFETY: only the verified, clipped worker frame can be raised,
-        // without activation or topmost status. Never raise over another app.
-        unsafe {
-            if IsWindowVisible(root) == 0 || !above(self.studio, root) {
-                if !self.permitted(plan) {
+        // SAFETY: show the clipped frame in place before ordering it.
+        if unsafe { IsWindowVisible(root) == 0 } {
+            if !visibility(root, true) || frame(instance) != Some(root) {
+                return false;
+            }
+            if !self.permitted(plan) || !positioned(root, view, size) {
+                return self.suspend(instance);
+            }
+        }
+        const FLAGS: u32 = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        let above = match order(self.studio, root) {
+            Order::Above => true,
+            Order::Retry => false,
+            Order::After(anchor) => {
+                if !foreground(self.studio, root) {
                     return self.suspend(instance);
                 }
-                if SetWindowPos(
-                    root,
-                    HWND_TOP,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
-                ) == 0
-                    || frame(instance) != Some(root)
-                    || IsWindowVisible(root) == 0
-                {
+                // SAFETY: change only our own verified frame. The anchor is
+                // a relative position, never a target for window operations.
+                let moved = unsafe { SetWindowPos(root, anchor, 0, 0, 0, 0, FLAGS) };
+                if frame(instance) != Some(root) {
                     return false;
+                }
+                // A predecessor can change bands concurrently. Undo any
+                // accidental promotion before allowing input or restoring.
+                unsafe {
+                    if GetWindowLongW(root, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 {
+                        SetWindowPos(root, HWND_NOTOPMOST, 0, 0, 0, 0, FLAGS | SWP_HIDEWINDOW);
+                        return false;
+                    }
                 }
                 if !self.permitted(plan) || !positioned(root, view, size) {
                     return self.suspend(instance);
                 }
+                moved != 0 && order(self.studio, root) == Order::Above
             }
+        };
+        let direct = self.direct.as_mut().unwrap();
+        if above {
+            direct.behind_since = None;
+            return true;
         }
-        true
+        // A transient stack change can race activation. Bound retries so a
+        // permanently covered editor cannot report success indefinitely.
+        let since = direct.behind_since.get_or_insert_with(Instant::now);
+        since.elapsed() < std::time::Duration::from_secs(1)
+            && visibility(root, false)
+            && frame(instance) == Some(root)
     }
 }

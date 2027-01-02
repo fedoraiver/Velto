@@ -1,9 +1,10 @@
 //! Placement policy, shared with the silent worker tests. No Win32 calls.
 use velto_protocol::editor_surface::{EditorStream, EditorSurface, ScaleStatus};
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    SW_HIDE, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, WINDOWINFO, WS_CLIPCHILDREN, WS_DISABLED,
-    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_MAXIMIZE, WS_MINIMIZE,
-    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    HWND_TOP, SW_HIDE, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, WINDOWINFO, WS_CLIPCHILDREN,
+    WS_DISABLED, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZE,
+    WS_MINIMIZE, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,6 +44,50 @@ pub(super) fn isolated(owned: bool, extended: u32) -> bool {
 /// never activates it or joins its input queue to the studio.
 pub(super) fn direct_style(extended: u32) -> u32 {
     capture_style(extended) & !WS_EX_NOACTIVATE
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Order {
+    Above,
+    After(HWND),
+    Retry,
+}
+
+/// Prefer the normal window immediately above Studio. HWND_TOP can silently
+/// leave a background worker below it. Never anchor to a topmost window.
+pub(super) fn order(
+    studio: HWND,
+    root: HWND,
+    previous: impl Fn(HWND) -> HWND,
+    extended: impl Fn(HWND) -> Option<u32>,
+) -> Order {
+    let anchor = previous(studio);
+    let mut window = anchor;
+    for _ in 0..256 {
+        if window == root {
+            return Order::Above;
+        }
+        if window.is_null() || extended(window).is_some_and(|style| style & WS_EX_TOPMOST != 0) {
+            break;
+        }
+        if window == studio {
+            return Order::Retry;
+        }
+        window = previous(window);
+    }
+    // The stack can change while walking it. Recheck the exact predecessor
+    // and its band before using it as an insertion point.
+    if previous(studio) != anchor {
+        return Order::Retry;
+    }
+    if anchor.is_null() {
+        return Order::After(HWND_TOP);
+    }
+    match extended(anchor) {
+        None => Order::Retry,
+        Some(style) if style & WS_EX_TOPMOST != 0 => Order::After(HWND_TOP),
+        Some(_) => Order::After(anchor),
+    }
 }
 
 pub(super) fn juce(class: &[u16]) -> bool {
@@ -366,6 +411,40 @@ mod tests {
             stream: None,
             scale: 1.5,
         }
+    }
+
+    #[test]
+    fn direct_order_uses_the_studio_predecessor_and_checks_the_result() {
+        use std::ptr::null_mut;
+        let studio = 1usize as HWND;
+        let root = 2usize as HWND;
+        let other = 3usize as HWND;
+        let ordinary = |_: HWND| Some(0);
+        let stack = |w| if w == studio { other } else { null_mut() };
+        assert_eq!(order(studio, root, stack, ordinary), Order::After(other));
+        // A successful call with unchanged order is still a miss.
+        assert_ne!(order(studio, root, stack, ordinary), Order::Above);
+        assert_eq!(order(studio, root, |_| root, ordinary), Order::Above);
+        let existing = |w| if w == studio { other } else { root };
+        assert_eq!(order(studio, root, existing, ordinary), Order::Above);
+        assert_eq!(
+            order(studio, root, |_| null_mut(), ordinary),
+            Order::After(HWND_TOP)
+        );
+        assert_eq!(
+            order(studio, root, stack, |_| Some(WS_EX_TOPMOST)),
+            Order::After(HWND_TOP)
+        );
+        assert_eq!(order(studio, root, stack, |_| None), Order::Retry);
+        let calls = std::cell::Cell::new(0);
+        let changing = |w| {
+            if w == studio && calls.replace(1) == 0 {
+                other
+            } else {
+                null_mut()
+            }
+        };
+        assert_eq!(order(studio, root, changing, ordinary), Order::Retry);
     }
 
     #[test]

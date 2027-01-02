@@ -7,6 +7,9 @@
 /match-juce-controls-to-the-visible-win32-window/cause-and-fix:
   en: d302ad6bdfb70c73
   zh: 99c86fd1eefa7338
+/match-juce-controls-to-the-visible-win32-window/a-visible-frame-can-still-be-behind-studio:
+  en: 85c2a1d5847ec4d7
+  zh: b76f48b307534f16
 /match-juce-controls-to-the-visible-win32-window/verification:
-  en: 82fcc5687e90ccbd
-  zh: 942fe57b0855fadf
+  en: d2f13bc98a3d7e96
+  zh: 3df804f4c58cc54a
