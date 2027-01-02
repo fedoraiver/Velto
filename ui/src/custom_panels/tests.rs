@@ -526,6 +526,58 @@ fn live_catalog_controls_clicks_shortcuts_and_restored_permissions() {
 }
 
 #[test]
+fn silence_tools_menu_uses_effective_hints_and_requires_a_current_track() {
+    for (track, action, expected) in [
+        (None, Action::StopTrackSounds, None),
+        (
+            Some("keys"),
+            Action::StopTrackSounds,
+            Some(json!({"op":"stop_sounds","track":"keys"})),
+        ),
+        (None, Action::StopSounds, Some(json!({"op":"stop_sounds"}))),
+    ] {
+        let ctx = Context::default();
+        let mut s = track_studio();
+        s.state.track = track.map(str::to_owned);
+        s.desktop.titlebar = serde_json::from_value(json!({"compact_menu":false})).unwrap();
+        assert!(click(&ctx, &mut s, "Tools").is_none());
+        locate(&ctx, &mut s, "ctrl+period");
+        assert_ne!(tr(true, action.name()), action.name());
+        assert_eq!(click(&ctx, &mut s, action.name()), expected);
+        assert!(s.extensions.pending.is_none());
+    }
+}
+
+#[test]
+fn silence_current_track_rechecks_the_target_and_never_falls_back_to_all_tracks() {
+    let ctx = Context::default();
+    let mut s = track_studio();
+    sample(&mut s);
+    let action = Action::StopTrackSounds;
+    let control = &mut s.desktop.panels.items.get_mut(&1).unwrap().controls[3];
+    control.width = 220;
+    control.kind = button(action.id(), "ctrl+k ctrl+j", json!({}));
+    for track in [None, Some("removed"), Some("keys")] {
+        s.state.track = track.map(str::to_owned);
+        let expected = (track == Some("keys")).then(|| json!({"op":"stop_sounds","track":"keys"}));
+        assert_eq!(click(&ctx, &mut s, action.name()), expected);
+        let doc = s.doc.take().unwrap();
+        assert_eq!(s.execute(action, &doc, &ctx), expected);
+        let view = s.views.iter().find(|v| v["window"] == "main").unwrap();
+        let shortcuts = s.desktop.panel_shortcuts(&s.extensions.registry, view);
+        assert_eq!(shortcuts.len(), usize::from(expected.is_some()));
+        s.doc = Some(doc);
+    }
+    let doc = s.doc.take().unwrap();
+    let missing = crate::Status::default();
+    assert_eq!(s.execute_at(action, &doc, &ctx, Some(&missing)), None);
+    s.offline = Some("Disconnected".into());
+    for a in [Action::StopSounds, action] {
+        assert_eq!(s.execute(a, &doc, &ctx), None);
+    }
+}
+
+#[test]
 fn wrapper_buttons_require_the_live_catalog_and_keep_instance_arguments() {
     let mut s = studio();
     let panel = sample(&mut s);

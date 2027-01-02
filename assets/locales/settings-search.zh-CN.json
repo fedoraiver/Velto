@@ -146,6 +146,8 @@
   "search.velto.close_last_floating_window": "close last active floating window dismiss 关闭浮窗 关闭窗口 关闭浮动窗口 关闭最近聚焦的浮动窗口 gbfc gbck gbfdck",
   "search.velto.play": "play pause playback 播放 暂停 bf zt",
   "search.velto.stop": "stop playback 停止 tz",
+  "search.velto.stop_sounds": "silence all sounds stop tails 立即消音 全部消音 尾音 ljxy qbxy wy",
+  "search.velto.stop_track_sounds": "silence current track stop tails 当前轨道消音 单轨消音 尾音 dqgdxy dgxy wy",
   "search.velto.undo": "undo 撤销 撤回 cx ch",
   "search.velto.redo": "redo 重做 恢复 cz",
   "search.velto.tap_tempo": "tempo bpm tap 点击测速 敲击速度 djcs",

@@ -49,7 +49,9 @@ impl Item {
         };
         let spacing = ui.spacing();
         match self {
-            Self::Action(Play | Stop, _) => Control::new(t, "").icon(Icon::Play).size(ui).x,
+            Self::Action(Play | Stop | StopSounds, _) => {
+                Control::new(t, "").icon(Icon::Play).size(ui).x
+            }
             Self::Action(_, name) | Self::Script { name, .. } => button(name),
             Self::Tap => button(&tr(zh, "TAP")),
             Self::Tempo => {
@@ -83,6 +85,7 @@ impl Studio {
         let mut items = vec![
             Item::Action(Play, tr(zh, Play.name())),
             Item::Action(Stop, tr(zh, Stop.name())),
+            Item::Action(StopSounds, tr(zh, StopSounds.name())),
         ];
         if let Some(p) = &doc.project {
             items.push(Item::Tap);
@@ -306,6 +309,7 @@ impl Studio {
                             Icon::Play
                         }),
                         Stop => button.icon(Icon::Stop),
+                        StopSounds => button.icon(Icon::Silence),
                         _ => button,
                     };
                 }
@@ -321,6 +325,9 @@ impl Studio {
                 let enabled = match a {
                     Undo | Redo => self.history_available(*a),
                     Play | Stop | Loop | Click => online && doc.project.is_some(),
+                    StopSounds | StopTrackSounds => {
+                        self.silence_blocker(*a, doc, &self.state).is_none()
+                    }
                     TapTempo => editable && self.extensions.available(a.id(), view),
                     PersistProjectId => online && self.can_persist_project_id(doc),
                     AddTrack => editable,
@@ -329,6 +336,12 @@ impl Studio {
                 };
                 let r = ui.add_enabled(enabled, button);
                 let mut hint = self.extensions.hints.tooltip(a.id(), name);
+                if *a == StopSounds {
+                    hint.push('\n');
+                    hint.push_str(&t(
+                        "End sounding notes and effect tails without moving the playhead.",
+                    ));
+                }
                 if *a == Loop {
                     *open_range |= r.secondary_clicked();
                     hint.push_str(&format!("\n{}", t("Right-click to set the loop range")));

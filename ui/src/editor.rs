@@ -432,6 +432,25 @@ mod tests {
         assert!(p.request().is_err());
     }
     #[test]
+    fn silence_palette_keeps_track_optional_and_preserves_an_explicit_target() {
+        let (doc, state) = crate::arrangement::tests::document();
+        let tool = json!({"name":"stop_sounds","inputSchema":{
+            "type":"object","properties":{"track":{"type":"string"}}
+        }});
+        let mut palette = Palette {
+            args: template(&tool, &doc, &state).to_string(),
+            tools: vec![tool],
+            ..Default::default()
+        };
+        assert_eq!(palette.request().unwrap(), json!({"op":"stop_sounds"}));
+        palette.args = json!({"track":"other"}).to_string();
+        assert_eq!(
+            palette.request().unwrap(),
+            json!({"op":"stop_sounds","track":"other"})
+        );
+    }
+
+    #[test]
     fn remote_changes_keep_unsaved_text_bound_to_its_base_version() {
         let mut draft = Draft {
             base: 2,

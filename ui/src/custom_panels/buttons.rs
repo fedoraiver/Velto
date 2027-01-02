@@ -152,6 +152,9 @@ impl Control {
             }
         }
         if let Some(action) = local_action(id) {
+            if action == Action::StopTrackSounds && !actions::can_silence_track(view) {
+                return Err("Select a track");
+            }
             if !arguments.as_object().is_some_and(|obj| obj.is_empty()) {
                 return Err("Invalid action arguments");
             }

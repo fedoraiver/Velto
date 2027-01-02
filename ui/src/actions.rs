@@ -19,6 +19,19 @@ pub(crate) fn reset_loop_range() -> Value {
     json!({"op":"set_transport","loop_start":0,"loop_end":0})
 }
 
+pub(crate) fn has_current_track(doc: &Document, state: &Status) -> bool {
+    let (Some(project), Some(id)) = (&doc.project, &state.track) else {
+        return false;
+    };
+    project.tracks.iter().any(|t| &t.id == id)
+}
+
+pub(crate) fn can_silence_track(view: &Value) -> bool {
+    // Mouse binding resolution projects only condition keys. Dispatch always
+    // checks the actual track ID against the current document again.
+    view["trackSelected"] == true && view["canSilenceTrack"] != false
+}
+
 pub(crate) fn clear_mute_solo(doc: &Document) -> Option<Value> {
     let project = doc.project.as_ref()?;
     if doc.error.is_some() || !project.tracks.iter().any(|t| t.mute || t.solo) {
@@ -274,6 +287,7 @@ pub fn context(
         "notesSelected":if panel == "piano" { !canvas.note_targets(doc,s).is_empty() } else { canvas.selected_note(doc,s).is_some() },
         "clipSelected":selection.focused_track.is_some(),
         "canDeselectClip":selection.can_deselect(),
+        "canSilenceTrack":selection.focused_track.is_some() || has_current_track(doc, s),
         "trackSelected":s.track.is_some(),"playing":s.playing,"hasProject":doc.project.is_some(),"tool":tool,
         "grid":desktop.grid,"snap_mode":mode,"snap":snap,"snap_bypassed":bypass})
 }

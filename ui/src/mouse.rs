@@ -485,6 +485,7 @@ impl Studio {
                             | Action::SplitClip
                             | Action::ToggleMute
                             | Action::ToggleSolo
+                            | Action::StopTrackSounds
                             | Action::OctaveUp
                             | Action::OctaveDown
                             | Action::Up

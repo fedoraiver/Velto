@@ -55,6 +55,12 @@
       "when": "windowFocus && !textInputFocus && !terminalFocus"
     },
     {
+      "id": "velto.stop_sounds",
+      "key": "ctrl+period",
+      "command": "velto.stop_sounds",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
       "id": "velto.loop",
       "key": "l",
       "command": "velto.loop",
