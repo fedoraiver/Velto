@@ -374,7 +374,8 @@ Read `result.tools` from `describe` for the current catalog, English description
 | `transaction` | `revision, edits, name?` | Apply the batch as one undoable edit. The optional string `name` identifies the step in history. |
 | `undo`, `redo` | `revision, transaction_id?` | Reverse or reapply one step. Managed clients other than the verified desktop must specify the matching `status.undo_id` or `status.redo_id`. Returns `revision`, `status` and `history`. |
 | `select` | `track, clip?` | Selects a track and optionally a clip on it by ID. Omitting `clip` clears the clip selection. |
-| `play`, `pause`, `stop` | None | `play` starts at the current position or restarts from the beginning if the playhead is at the end. `pause` holds the position. `stop` stops playback and returns to the start. |
+| `play`, `pause`, `stop` | None | `play` starts at the current position or starts over if the playhead is at the end. `pause` holds the playhead and arrangement while sounding notes finish their duration and release. Resuming does not retrigger them. `stop` cuts the sound and returns to the start. |
+| `stop_sounds` | `track?` | Cut current sounds across all tracks or on one track. Transport state, position and future attacks stay intact. Omit `track` for all tracks. Unknown IDs and null are rejected. Scripts use `transport.write` with `ctx.actions.stop_sounds()` or `ctx.actions.stop_sounds("track3")`. |
 | `seek` | `beat` | Moves to an absolute beat offset from 0 through the project length in beats, inclusive. Fractional beats are allowed. |
 | `loop` | `enabled` | Enable or disable the current loop region. The default region covers the project. |
 | `set_transport` | `metronome?, loop_start?, loop_end?, master_gain?` | Supply at least one value. Set the metronome on or off, the loop boundaries in beats, or the master gain from −90 to +12 dB. Set `loop_end` to 0 to follow the project end. |

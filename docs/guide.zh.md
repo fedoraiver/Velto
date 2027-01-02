@@ -374,7 +374,8 @@ CLI 语法为 `velto-cli [--port N] <operation> [JSON|-]`。无参数时默认�
 | `transaction` | `revision, edits, name?` | 整批应用为一个可撤销的步骤。可用字符串 `name` 为历史中的这一步命名。 |
 | `undo`、`redo` | `revision, transaction_id?` | 撤销或重做一步。除经验证的桌面端外，受管客户端必须指定对应的 `status.undo_id` 或 `status.redo_id`。返回 `revision`、`status` 和 `history`。 |
 | `select` | `track, clip?` | 按 ID 选择轨道，也可同时选中该轨道上的片段。省略 `clip` 会清空片段选区 |
-| `play`、`pause`、`stop` | 无 | `play` 从当前位置播放，已到工程末尾时从头播放。`pause` 暂停并保留位置。`stop` 停止并回到开头 |
+| `play`、`pause`、`stop` | 无 | `play` 从当前位置开始，位于工程末尾时从头开始。`pause` 冻结播放头和编排，已触发的音符继续到时值结束，再自然释放。续播不会重触发这些音符。`stop` 终止声音并回到开头。 |
+| `stop_sounds` | `track?` | 立即消除所有轨道或指定轨道的当前声音，保留走带状态、位置和后续起音。省略 `track` 表示全部。未知 ID 或 null 会被拒绝。脚本使用 `transport.write` 和 `ctx.actions.stop_sounds()` 或 `ctx.actions.stop_sounds("track3")`。 |
 | `seek` | `beat` | 移动到从工程起点算起的绝对拍位。范围从 0 到工程总拍数，含两端，支持分数拍 |
 | `loop` | `enabled` | 开关当前区间的循环播放。默认区间覆盖整份工程 |
 | `set_transport` | `metronome?, loop_start?, loop_end?, master_gain?` | 至少提供一项。开关节拍器，以拍为单位设置循环边界，或调整主总线增益（−90 至 +12 dB）。`loop_end` 设为 0 时，循环终点跟随工程末尾 |
