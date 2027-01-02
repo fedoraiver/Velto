@@ -1,3 +1,4 @@
+use super::super::FramePixels;
 use super::*;
 use crate::plugins::host::{EditorActivity::*, pointer::Pointer};
 use std::time::{Duration, Instant};
@@ -25,6 +26,7 @@ const STUDIO: usize = 100;
 
 struct Sim {
     first: usize,
+    pixels: FramePixels,
     active: bool,
     capture: HWND,
     gone: HWND,
@@ -41,6 +43,7 @@ impl Sim {
     fn new(first: usize) -> Self {
         Self {
             first,
+            pixels: FramePixels::new((100, 60), (100, 60)).unwrap(),
             active: true,
             capture: null_mut(),
             gone: null_mut(),
@@ -101,14 +104,14 @@ impl Windows for Sim {
 
     fn hit(&self, ev: Input) -> Option<HWND> {
         assert!((0..100).contains(&ev.x));
-        Some(window(self.first + usize::from(ev.x >= 50)))
+        let [x, _] = self.pixels.point(ev.x, ev.y);
+        Some(window(self.first + usize::from(x >= 50)))
     }
 
     fn point(&self, target: HWND, ev: Input) -> Option<[i32; 2]> {
         assert!(self.usable(target));
-        let x = i32::from(ev.x);
-        let y = i32::from(ev.y);
-        Some(if matches!(ev.kind, Input::WHEEL | Input::HORIZONTAL) {
+        let [x, y] = self.pixels.point(ev.x, ev.y);
+        Some(if wheel(ev) {
             [x - 300, y + 200]
         } else {
             let origin = if target == window(self.first) { 5 } else { 50 };
@@ -635,6 +638,41 @@ fn texture_relay_two_instances_on_one_thread_cannot_share_keyboard_focus() {
     first.sent.clear();
     assert!(!first.run(&mut a, &[text, event(Input::KEY_UP, 65, 0)]));
     assert!(first.sent.is_empty());
+}
+
+#[test]
+fn texture_relay_virtualized_hits_drags_and_wheels_use_the_same_frame_units() {
+    let pixels = FramePixels::new((1920, 1329), (1280, 886)).unwrap();
+    assert_eq!(pixels.point(220, 870), [147, 580]);
+    assert_eq!(pixels.point(1919, 1328), [1279, 885]);
+    assert_eq!(pixels.point(-1, -2), [-1, -1]);
+    let mut d = Dispatch::default();
+    let mut ui = Sim::new(1);
+    ui.pixels = FramePixels::new((100, 60), (67, 40)).unwrap();
+    assert!(ui.run(
+        &mut d,
+        &[
+            event(Input::DOWN, 0, 72),
+            event(Input::MOVE, 0, -15),
+            event(Input::UP, 0, 90),
+            event(Input::WHEEL, 120, 72),
+            event(Input::HORIZONTAL, 120, 72),
+            event(Input::KEY_DOWN, 65, 0),
+            event(Input::KEY_UP, 65, 0),
+        ]
+    ));
+    assert_eq!(
+        ui.sent,
+        [
+            (1, WM_LBUTTONDOWN, 1, packed([43, -2])),
+            (1, WM_MOUSEMOVE, 1, packed([-15, -2])),
+            (1, WM_LBUTTONUP, 0, packed([55, -2])),
+            (1, WM_MOUSEWHEEL, 120 << 16, packed([-252, 208])),
+            (1, WM_MOUSEHWHEEL, 120 << 16, packed([-252, 208])),
+            (1, WM_KEYDOWN, 65, key_data(65, false, false)),
+            (1, WM_KEYUP, 65, key_data(65, true, true)),
+        ]
+    );
 }
 
 #[test]

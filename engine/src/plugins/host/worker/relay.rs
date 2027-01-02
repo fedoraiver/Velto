@@ -4,16 +4,16 @@ mod input_policy;
 
 use super::{
     capture::{self, Capture},
-    placement::Studio,
+    placement::{FrameSpace, Studio},
 };
-use input_policy::{Dispatch, Windows, live_frame};
-use std::ptr::null_mut;
+use input_policy::{Dispatch, Windows, live_frame, wheel};
+use std::{cell::Cell, ptr::null_mut};
 use velto_local::editor::Input;
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
     Graphics::Gdi::{ClientToScreen, ScreenToClient},
     System::Threading::GetCurrentThreadId,
-    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
 #[derive(Default)]
@@ -24,36 +24,79 @@ impl Relay {
         self.0.cancel(&mut Native {
             frame,
             source: None,
+            mapping_failed: Cell::new(false),
         });
     }
 
-    pub(super) fn pump(&mut self, frame: HWND, studio: Studio, capture: &Capture) -> bool {
+    pub(super) fn pump(&mut self, frame: HWND, studio: Studio, capture: &Capture) -> Option<bool> {
         let channel = &capture.channel;
-        self.0.pump(
-            &mut Native {
-                frame,
-                source: Some((studio, capture)),
-            },
+        let mut ui = Native {
+            frame,
+            source: Some((studio, capture)),
+            mapping_failed: Cell::new(false),
+        };
+        let interacted = self.0.pump(
+            &mut ui,
             channel.size(),
             |apply| channel.drain(apply),
             || channel.cancel(),
-        )
+        );
+        (!ui.mapping_failed.get()).then_some(interacted)
     }
 }
 
 struct Native<'a> {
     frame: HWND,
     source: Option<(Studio, &'a Capture)>,
+    mapping_failed: Cell<bool>,
+}
+
+struct ScreenPoint {
+    point: POINT,
+    space: FrameSpace,
 }
 
 impl Native<'_> {
-    fn screen(&self, event: Input) -> Option<POINT> {
-        let mut point = POINT {
-            x: event.x.into(),
-            y: event.y.into(),
+    fn screen(&self, event: Input) -> Option<ScreenPoint> {
+        if !self.usable(self.frame) {
+            return None;
+        }
+        let [width, height] = self.source?.1.channel.size();
+        let Some(space) = FrameSpace::enter(self.frame, (width as i32, height as i32)) else {
+            self.mapping_failed.set(true);
+            return None;
         };
-        // SAFETY: the input is relative to the full, verified frame client.
-        (unsafe { ClientToScreen(self.frame, &mut point) } != 0).then_some(point)
+        let [x, y] = space.pixels.point(event.x, event.y);
+        let mut point = POINT { x, y };
+        // SAFETY: the point and frame origin now use the same units.
+        if unsafe { ClientToScreen(self.frame, &mut point) } == 0 {
+            self.mapping_failed.set(space.virtualized());
+            return None;
+        }
+        Some(ScreenPoint { point, space })
+    }
+
+    fn location(&self, screen: &ScreenPoint, target: HWND, client: bool) -> Option<POINT> {
+        if !self.usable(target) {
+            return None;
+        }
+        let mut point = screen.point;
+        let virtualized = screen.space.virtualized();
+        // SAFETY: use only same-thread descendants of the checked frame.
+        // A mixed-awareness child cannot consume its parent's logical point.
+        unsafe {
+            if (virtualized
+                && AreDpiAwarenessContextsEqual(
+                    GetWindowDpiAwarenessContext(target),
+                    DPI_AWARENESS_CONTEXT_UNAWARE,
+                ) == 0)
+                || (client && ScreenToClient(target, &mut point) == 0)
+            {
+                self.mapping_failed.set(virtualized);
+                return None;
+            }
+        }
+        Some(point)
     }
 }
 
@@ -116,12 +159,9 @@ impl Windows for Native<'_> {
         let screen = self.screen(event)?;
         let mut target = self.frame;
         for _ in 0..32 {
-            let mut point = screen;
+            let point = self.location(&screen, target, true)?;
             // SAFETY: descend one level of our visible hierarchy at a time.
             let child = unsafe {
-                if !self.usable(target) || ScreenToClient(target, &mut point) == 0 {
-                    return None;
-                }
                 ChildWindowFromPointEx(
                     target,
                     point,
@@ -137,14 +177,10 @@ impl Windows for Native<'_> {
     }
 
     fn point(&self, target: HWND, event: Input) -> Option<[i32; 2]> {
-        let mut point = self.screen(event)?;
-        // SAFETY: wheel messages keep screen coordinates. Other messages
+        let screen = self.screen(event)?;
+        // Wheel messages keep screen coordinates. Other messages
         // need the receiving child's origin, including after a capture transfer.
-        if !matches!(event.kind, Input::WHEEL | Input::HORIZONTAL)
-            && unsafe { ScreenToClient(target, &mut point) } == 0
-        {
-            return None;
-        }
+        let point = self.location(&screen, target, !wheel(event))?;
         Some([point.x, point.y])
     }
 

@@ -1,11 +1,14 @@
 //! JUCE verifies a hit with WindowFromPoint. Only an uncloaked, correctly
 //! clipped client can satisfy that check and receive the real input sequence.
 use super::*;
-use surface::{Order, Viewport};
+use surface::{FramePixels, Order, Viewport};
 use velto_local::editor::Mailbox;
 use velto_protocol::editor_surface::EditorStream;
 use windows_sys::Win32::{
-    Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn},
+    Graphics::Gdi::{
+        CombineRgn, CreateRectRgn, DeleteObject, GetWindowRgn, HRGN, NULLREGION, RGN_DIFF,
+        SetWindowRgn,
+    },
     UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture},
 };
 
@@ -107,31 +110,77 @@ impl Direct {
         true
     }
 
-    fn clip(&mut self, root: HWND, surface: EditorSurface, view: Viewport) -> bool {
-        let (left, top, right, bottom) = view.bounds;
-        // SAFETY: assemble every subtraction while hidden. Windows owns
-        // only the final region, and only after SetWindowRgn succeeds.
-        unsafe {
-            let region = CreateRectRgn(left, top, right, bottom);
-            if region.is_null() {
-                return false;
-            }
-            let complete = surface.client_occlusions(view.bounds).all(|(l, t, r, b)| {
-                let hole = CreateRectRgn(l, t, r, b);
-                if hole.is_null() {
-                    return false;
-                }
-                let result = CombineRgn(region, region, hole, RGN_DIFF);
-                DeleteObject(hole);
-                result != RGN_ERROR
-            });
-            if !complete || SetWindowRgn(root, region, 1) == 0 {
-                DeleteObject(region);
-                return false;
-            }
-            self.region = Some((surface, view));
+    fn clip(
+        &mut self,
+        root: HWND,
+        surface: EditorSurface,
+        view: Viewport,
+        size: (i32, i32),
+    ) -> bool {
+        // Measure after the hidden move. A monitor transition can change the
+        // relationship between the physical viewport and the window region.
+        let Some(pixels) = FrameSpace::enter(root, size).map(|space| space.pixels) else {
+            return false;
+        };
+        let Some(region) = Region::build(surface, view, pixels) else {
+            return false;
+        };
+        // SAFETY: Windows owns the region only after a successful transfer.
+        if unsafe { SetWindowRgn(root, region.0, 1) } == 0 {
+            return false;
         }
-        true
+        std::mem::forget(region);
+        self.region = Some((surface, view));
+        // Read back in physical pixels while still hidden. Reject even one
+        // pixel outside the viewport or inside a Studio overlay.
+        let Some(physical) = FramePixels::new(size, size) else {
+            return false;
+        };
+        pixels == physical
+            || Region::build(surface, view, physical)
+                .is_some_and(|allowed| allowed.contains_window(root))
+    }
+}
+
+struct Region(HRGN);
+
+impl Region {
+    fn rect((left, top, right, bottom): (i32, i32, i32, i32)) -> Option<Self> {
+        // SAFETY: all coordinates are bounded by the verified client.
+        let handle = unsafe { CreateRectRgn(left, top, right, bottom) };
+        (!handle.is_null()).then(|| Self(handle))
+    }
+
+    fn build(surface: EditorSurface, view: Viewport, pixels: FramePixels) -> Option<Self> {
+        let region = Self::rect(pixels.region(view.bounds, false))?;
+        // Scroll and clip in the original physical space before rounding.
+        for bounds in surface.client_occlusions(view.bounds) {
+            let hole = Self::rect(pixels.region(bounds, true))?;
+            // SAFETY: both regions are live and owned locally.
+            if unsafe { CombineRgn(region.0, region.0, hole.0, RGN_DIFF) } == RGN_ERROR {
+                return None;
+            }
+        }
+        Some(region)
+    }
+
+    fn contains_window(&self, root: HWND) -> bool {
+        let Some(actual) = Self::rect((0, 0, 0, 0)) else {
+            return false;
+        };
+        // SAFETY: GetWindowRgn copies into a private region. Subtract the
+        // permitted pixels from that copy without mutating the window.
+        unsafe {
+            GetWindowRgn(root, actual.0) != RGN_ERROR
+                && CombineRgn(actual.0, actual.0, self.0, RGN_DIFF) == NULLREGION
+        }
+    }
+}
+
+impl Drop for Region {
+    fn drop(&mut self) {
+        // SAFETY: successfully transferred regions are no longer held here.
+        unsafe { DeleteObject(self.0) };
     }
 }
 
@@ -246,7 +295,11 @@ impl Popup {
                 return self.suspend(instance);
             }
             if !positioned(root, view, size)
-                || !self.direct.as_mut().unwrap().clip(root, self.surface, view)
+                || !self
+                    .direct
+                    .as_mut()
+                    .unwrap()
+                    .clip(root, self.surface, view, size)
                 || frame(instance) != Some(root)
             {
                 return false;
