@@ -106,6 +106,7 @@ impl Group {
 
     fn prepare_release(&mut self, drain: Instant, hold: bool) -> Result<(), String> {
         self.idle_candidate()?;
+        self.worker.end_startup();
         // A heartbeat can be in flight on every scheduled attempt. Accept
         // its status but leave gestures and focus loss for Session to handle.
         if self.worker.deadline.is_some() {

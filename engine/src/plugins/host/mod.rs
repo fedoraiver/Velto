@@ -1004,9 +1004,14 @@ impl Hosts {
             }
         }
     }
-    pub(crate) fn can_open_editor(&self, instance: &str, generation: u64) -> bool {
+    pub(crate) fn can_open_editor(&mut self, instance: &str, generation: u64) -> bool {
         self.editor_slot(instance, generation)
-            .is_some_and(|(g, _)| self.groups[g].worker.can_open())
+            .is_some_and(|(g, _)| {
+                // A pending editor request must not queue behind a longer startup heartbeat.
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                self.groups[g].worker.end_startup();
+                self.groups[g].worker.can_open()
+            })
     }
 
     pub(crate) fn opening_editor(&self, instance: &str, generation: u64) -> bool {
