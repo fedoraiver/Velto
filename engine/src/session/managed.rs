@@ -1007,10 +1007,8 @@ mod tests {
         s.poll_editor_bindings();
         let list = json!({"op":"list_plugins"});
         let page = request(&mut s, 1, list.clone());
-        assert_eq!(
-            page["result"]["can_discover"],
-            cfg!(all(windows, target_arch = "x86_64"))
-        );
+        assert_eq!(page["result"]["can_discover"], crate::plugins::SUPPORTED);
+        assert_eq!(page["result"]["audio_unit_registry"], false);
         let version = page["result"]["paths_version"].as_str().unwrap();
         let bound = request(
             &mut s,

@@ -133,7 +133,7 @@ pub(super) fn capabilities() -> Value {
         "max_notes":timed_midi::LIMIT,"max_delay_ms":timed_midi::MAX_MS,"max_duration_ms":timed_midi::MAX_MS});
     caps["chain_presets"] = json!({"operations":["list_chain_presets","save_chain_preset","preview_chain_preset","apply_chain_preset"],
         "linear_only":true,"native_load":false,"skip_optional":crate::model::chain_presets::SKIP});
-    caps["plugin_devices"] = json!({"formats":["vst3","clap","vst2"],"operations":["list_plugin_devices","list_plugin_editors","edit_plugin_device","set_instrument_parts"],
+    caps["plugin_devices"] = json!({"formats":["vst3","clap","vst2","auv2","auv3"],"operations":["list_plugin_devices","list_plugin_editors","edit_plugin_device","set_instrument_parts"],
         "instrument_parts":{"channels":16,"output":"positive_u32","owner_output":1,"mixer_insert":"annotation","external_audio_input":false,
             "requires":["first_slot_instrument","midi_channels","available_outputs"]},
         "read":["project.read","plugins.read"],"write":["project.write","plugins.write"],
@@ -173,6 +173,25 @@ pub(super) fn capabilities() -> Value {
         "types":["number","integer","boolean","enum","string","curve","array"],
         "edit":{"operation":"edit_plugin_parameter","version":crate::model::parameters::ParameterChange::VERSION},
         "max_edits":super::plugin_history::parameters::MAX_EDITS});
+    for key in ["auv2", "auv3"] {
+        caps["plugin_hosts"]["formats"][key] = json!({
+            "platform":"macos_arm64","supported":mac,"requires_bridge":false,
+            "requires_successful_scan":true,"editor":false,"ara":false,"dynamic_buses":true,
+            "bus_layout":"audio_unit_buses","native_audio_channels_per_bus":[1,2],
+            "main":"stereo_f32","state":"component_v1","event_output":false
+        });
+        caps["plugin_parameters"][format!("{key}_automation")] = json!({
+            "address":format!("plugin:<instance_id>:{key}_<param_id>"),
+            "operation":"edit_curves","unit":"normalized","base":"host_start","max_id":u32::MAX - 1
+        });
+    }
+    if mac {
+        caps["plugin_discovery"]["formats"] = json!(["vst3", "clap", "vst2", "auv2", "auv3"]);
+        caps["plugin_discovery"]["audio_units"] = json!({
+            "source":"macos_registry","default_roots_only":true,
+            "fingerprint":"registration_metadata_sha256","directory_scan":false
+        });
+    }
     caps["piano_overlay"] = json!({"action":"ui.piano_overlay","permission":"ui.write","max_marks":crate::model::MAX_PIANO_MARKS});
     caps["limits"] = json!({"page":500,"edits":8192,"events":events::HISTORY,"event_reads":scripts::events::MAX_READS,
         "script_event_page":scripts::events::MAX_PAGE,"concurrent_jobs":4,"export_jobs":crate::model::MAX_EXPORT_JOBS,"concurrent_exports":1,"live_voices":crate::audio::live::POLYPHONY});
@@ -260,7 +279,9 @@ fn plugin_capabilities_list_formats_without_a_single_format_hint() {
     let caps = capabilities();
     let cocoa = cfg!(all(target_os = "macos", target_arch = "aarch64"));
     for key in ["plugin_editor", "plugin_discovery"] {
-        let expected = if cocoa && key == "plugin_editor" {
+        let expected = if cocoa && key == "plugin_discovery" {
+            json!(["vst3", "clap", "vst2", "auv2", "auv3"])
+        } else if cocoa && key == "plugin_editor" {
             json!(["clap", "vst2"])
         } else {
             json!(["vst3", "clap", "vst2"])
@@ -272,6 +293,31 @@ fn plugin_capabilities_list_formats_without_a_single_format_hint() {
         caps["plugin_editor"]["auto_save"]["formats"],
         if cocoa { json!([]) } else { json!(["vst3"]) }
     );
+}
+
+#[test]
+fn audio_unit_capabilities_separate_offline_edits_from_platform_hosting() {
+    let caps = capabilities();
+    let mac = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    for key in ["auv2", "auv3"] {
+        let has = |section: &str| {
+            caps[section]["formats"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(key))
+        };
+        assert!(has("plugin_devices"));
+        assert!(!has("plugin_editor"));
+        assert_eq!(has("plugin_discovery"), mac);
+        let host = &caps["plugin_hosts"]["formats"][key];
+        assert_eq!(host["supported"], mac);
+        assert_eq!(host["editor"], false);
+        assert_eq!(host["requires_successful_scan"], true);
+        assert_eq!(
+            caps["plugin_parameters"][format!("{key}_automation")]["address"],
+            format!("plugin:<instance_id>:{key}_<param_id>")
+        );
+    }
 }
 
 #[test]

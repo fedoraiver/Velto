@@ -209,6 +209,8 @@ impl Manager {
     fn catalog_with_paths(&self, rows: Vec<Value>, version: String) -> Value {
         let mut catalog = self.list();
         catalog["search_paths"] = Value::Array(rows);
+        catalog["audio_unit_registry"] =
+            json!(cfg!(all(target_os = "macos", target_arch = "aarch64")) && self.roots.is_empty());
         catalog["paths_version"] = Value::String(version);
         catalog
     }

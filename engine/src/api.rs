@@ -249,7 +249,7 @@ pub enum Command {
         changes: Vec<crate::model::curves::CurveChange>,
     },
     #[schemars(
-        description = "Read a native curve value and its domain at a project beat. Use track:ID:gain or pan, midi:ID:CHANNEL:cc:NUMBER, midi:ID:CHANNEL:pitch_bend or channel_pressure, plugin:INSTANCE:vst3_PARAMID, plugin:INSTANCE:vst2_INDEX (zero-based decimal) or plugin:INSTANCE:clap_PARAMID (normalized), or mock:ID:PARAMETER (%). For track:ID:velocity supply an occurrence note_id instead of beat. For note-specific MIDI or mock expression supply both note_id and beat. No playback."
+        description = "Read a native curve value and its domain at a project beat. Use track:ID:gain or pan, midi:ID:CHANNEL:cc:NUMBER, midi:ID:CHANNEL:pitch_bend or channel_pressure, plugin:INSTANCE:vst3_PARAMID, plugin:INSTANCE:vst2_INDEX (zero-based decimal), plugin:INSTANCE:clap_PARAMID, plugin:INSTANCE:auv2_PARAMID or plugin:INSTANCE:auv3_PARAMID (normalized, decimal IDs below 4294967295), or mock:ID:PARAMETER (%). For track:ID:velocity supply an occurrence note_id instead of beat. For note-specific MIDI or mock expression supply both note_id and beat. No playback."
     )]
     SampleCurve(CurveQuery),
     #[schemars(
@@ -608,7 +608,7 @@ pub enum Command {
         limit: Option<usize>,
     },
     #[schemars(
-        description = "Read the VST3, VST2 and CLAP catalog without accessing plug-in files. Poll until busy is false. Each native scan reports its outcome, last known stage, elapsed_ms, limit_ms and declared_io in channels where known. Classes with a module error are for display only. The verified desktop also receives search_paths, paths_version and can_discover."
+        description = "Read the VST3, VST2, CLAP, AUv2 and AUv3 catalog without accessing files or the registry. For Audio Units, module_info identifies a registration only. A successful scan is required to run it. Poll until busy is false. Each native scan reports its outcome, last known stage, elapsed_ms, limit_ms and declared_io in channels where known. Classes with a module error are for display only. The verified desktop also receives search_paths, paths_version, audio_unit_registry and can_discover."
     )]
     ListPlugins {},
     #[schemars(
@@ -632,7 +632,7 @@ pub enum Command {
         discover: bool,
     },
     #[schemars(
-        description = "List ordered offline VST3, VST2 and CLAP devices and unplaced states with preset and preset_version, plus retained preset resource rows with current users, slot references and protection. Never scans, grants access or runs plugin code."
+        description = "List ordered offline VST3, VST2, CLAP, AUv2 and AUv3 devices and unplaced states with preset and preset_version, plus retained preset resource rows with current users, slot references and protection. Never scans, grants access or runs plugin code."
     )]
     ListPluginDevices {},
     #[schemars(
@@ -688,7 +688,7 @@ pub enum Command {
         parts: Vec<velto_protocol::plugins::InstrumentPart>,
     },
     #[schemars(
-        description = "Read VST3, VST2 and CLAP formats, audio_inputs and audio_outputs in buses (including main), declared_io in channels for VST2, editor_supported, state_history, can_save_state, state_version, can_auto_save, auto_save and auto_save_error, native and pipeline latency, tail_frames (4294967295 means infinite), parameter IDs and startup values, misses and failed generations. VST3 diagnostics include instance, track, generation, class_id, fingerprint, stage, reason, raw flags and message. A diagnostic does not authorize a restart. Each running instrument's signal shows selected_track routing, transport, nominal note spans in project beats, mixer paths and peaks. Compare queued_arrangement_note_ons, queued_live_note_ons, misses and late_output_frames within one host generation. Queue totals do not confirm plug-in output. No loading, file scan or editor access."
+        description = "Read availability for VST3, VST2, CLAP, AUv2 and AUv3 formats, audio_inputs and audio_outputs in buses (including main), declared_io in channels for VST2, editor_supported, state_history, can_save_state, state_version, can_auto_save, auto_save and auto_save_error, native and pipeline latency, tail_frames (4294967295 means infinite), parameter IDs and startup values, misses and failed generations. VST3 diagnostics include instance, track, generation, class_id, fingerprint, stage, reason, raw flags and message. A diagnostic does not authorize a restart. Each running instrument's signal shows selected_track routing, transport, nominal note spans in project beats, mixer paths and peaks. Compare queued_arrangement_note_ons, queued_live_note_ons, misses and late_output_frames within one host generation. Queue totals do not confirm plug-in output. No loading, file scan or editor access."
     )]
     ListPluginHosts {},
     #[schemars(
@@ -696,7 +696,7 @@ pub enum Command {
     )]
     CheckPluginExit { revision: u64 },
     #[schemars(
-        description = "Start a VST3, VST2 or CLAP chain on Windows x64 or macOS arm64, restart a failed generation with its original devices and verified state, or stop a group. Direct verified desktop requests retain default trust. Other eligible local starts and restarts require native consent or, on Windows, matching remembered trust. Poll list_plugin_hosts until busy is false. Only save_state edits the project. VST2 and CLAP require explicit capture. Supply the current generation of a running instance with can_save_state to store its verified state in one undo step if changed. Local GUI and CLI requests only."
+        description = "Start a VST3, VST2 or CLAP chain on Windows x64 or macOS arm64, or a successfully scanned AUv2 or AUv3 on macOS arm64. Restart a failed generation with its original devices and verified state, or stop a group. Direct verified desktop requests retain default trust. Other eligible local starts and restarts require native consent or, on Windows, matching remembered trust. Poll list_plugin_hosts until busy is false. Only save_state edits the project. VST2, CLAP and Audio Units require explicit capture. Audio Units use version 1 component state only. Supply the current generation of a running instance with can_save_state to store its verified state in one undo step if changed. Local GUI and CLI requests only."
     )]
     ControlPluginHost {
         revision: u64,
@@ -740,11 +740,11 @@ pub enum Command {
         surface: Option<velto_protocol::editor_surface::EditorSurface>,
     },
     #[schemars(
-        description = "Edit one offline VST3, VST2 or CLAP device in a single undo step. Add, place, move, copy, replace, delete, bypass, recall a preset or annotate. New placements and replacements include a display comment when the catalog matches the pinned class. Use annotate to add or refresh that comment on an existing instance. No loading or GUI approval. Use a separate transaction for this operation."
+        description = "Edit one offline VST3, VST2, CLAP, AUv2 or AUv3 device in a single undo step. Add, place, move, copy, replace, delete, bypass, recall a preset or annotate. New placements and replacements include a display comment when the catalog matches the pinned class. Use annotate to add or refresh that comment on an existing instance. No loading or GUI approval. Use a separate transaction for this operation."
     )]
     EditPluginDevice(PluginDeviceEdit),
     #[schemars(
-        description = "Refresh Windows x64 or macOS arm64 VST3, VST2 and CLAP metadata and unchanged cache entries asynchronously without loading code. The engine-launched desktop can search default folders directly. Other clients need local approval for those folders."
+        description = "Refresh Windows x64 or macOS arm64 VST3, VST2 and CLAP metadata and unchanged cache entries asynchronously without loading code. On macOS arm64, default discovery also reads AUv2 and AUv3 registration metadata. Explicit launch directories exclude Audio Units. The verified desktop can discover directly. Other clients need local approval for the default scope."
     )]
     DiscoverPlugins {
         #[schemars(
@@ -753,12 +753,14 @@ pub enum Command {
         paths_version: Option<String>,
     },
     #[schemars(
-        description = "Inspect one discovered VST3, VST2 or CLAP module in a separate process. The verified desktop can scan directly. Other local requests require fresh confirmation. The limit is 30 seconds, or 60 for an explicit retry after timeout. Keep scan_id for cancellation and poll list_plugins for results."
+        description = "Inspect one discovered VST3, VST2, CLAP, AUv2 or AUv3 module in a separate process. Scanning executes code. An Audio Unit fingerprint covers registration metadata only. The verified desktop can scan directly. Other local requests require fresh confirmation. The limit is 30 seconds, or 60 for an explicit retry after timeout. Keep scan_id for cancellation and poll list_plugins for results."
     )]
     ScanPlugin {
         #[schemars(description = "Module ID from list_plugins.")]
         id: String,
-        #[schemars(description = "Exact binary SHA-256 from list_plugins.")]
+        #[schemars(
+            description = "Exact fingerprint from list_plugins. For Audio Units this is the SHA-256 of registration metadata."
+        )]
         fingerprint: String,
     },
     #[schemars(
@@ -1625,15 +1627,15 @@ pub struct PluginDeviceEdit {
     #[schemars(description = "Zero-based destination among all inserts. Defaults to the end.")]
     pub position: Option<usize>,
     #[schemars(
-        description = "Processor format for add, place or replace. Choose vst3 (default), vst2 or clap."
+        description = "Processor format for add, place or replace. Choose vst3 (default), vst2, clap, auv2 or auv3."
     )]
     pub format: Option<crate::model::plugins::PluginFormat>,
     #[schemars(
-        description = "Processor ID for add, place or replace. Use the VST3 class ID (32 hex digits), nonzero VST2 uniqueID (8 hex digits) or exact case-sensitive CLAP descriptor ID from list_plugins."
+        description = "Processor ID for add, place or replace. Use the VST3 class ID (32 hex digits), nonzero VST2 uniqueID (8 hex digits), exact case-sensitive CLAP descriptor ID or Audio Unit type, subtype and manufacturer (three nonzero 8-digit hex fields, 24 digits total) from list_plugins."
     )]
     pub class_id: Option<String>,
     #[schemars(
-        description = "Optional SHA-256 module fingerprint for add, place or replace. An unpinned device remains offline. A new pin cannot select a VST2 layout known to be unsupported."
+        description = "Optional SHA-256 module fingerprint for add, place or replace. For Audio Units the digest covers registration metadata only. An unpinned device remains offline. A new pin cannot select a VST2 layout known to be unsupported."
     )]
     pub fingerprint: Option<String>,
     #[schemars(description = "Required Boolean for bypass.")]

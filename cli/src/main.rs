@@ -137,3 +137,28 @@ fn forward(port: u16, request: Value, source: &'static str) -> Value {
         .and_then(|mut client| client.request(request))
         .unwrap_or_else(|error| json!({"ok":false,"code":"transport","error":error}))
 }
+
+#[test]
+fn audio_unit_requests_preserve_identity_and_scan_scope_without_connecting() {
+    for format in ["auv2", "auv3"] {
+        let cid = "61756d756162636441424344";
+        let pin = "ab".repeat(32);
+        for (op, args) in [
+            (
+                "edit_plugin_device",
+                json!({"revision":1,"action":"add","track":"keys","format":format,"class_id":cid,"fingerprint":pin}),
+            ),
+            ("scan_plugin", json!({"id":"module","fingerprint":pin})),
+            ("discover_plugins", json!({})),
+            (
+                "sample_curve",
+                json!({"address":format!("plugin:keys:{format}_42"),"beat":0}),
+            ),
+        ] {
+            let parsed = arguments([args.to_string()].into_iter()).unwrap();
+            let mut expected = args;
+            expected["op"] = json!(op);
+            assert_eq!(cli_command(op, parsed).unwrap(), expected);
+        }
+    }
+}

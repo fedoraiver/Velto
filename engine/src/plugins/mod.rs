@@ -49,7 +49,7 @@ pub(crate) use platform::default_search_paths;
 pub(crate) use probe::probe_child;
 #[cfg(all(windows, target_arch = "x86_64"))]
 use windows as platform;
-const SUPPORTED: bool = cfg!(any(
+pub(crate) const SUPPORTED: bool = cfg!(any(
     all(windows, target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
 ));
