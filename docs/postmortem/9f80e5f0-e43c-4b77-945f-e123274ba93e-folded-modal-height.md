@@ -20,6 +20,6 @@ Static review found the same title helper in both dialogs and in [preference res
 
 The [Chinese close prompt test](../../ui/src/titlebar/close/tests.rs) compares the dialog bounds with the painted title plus its border. It clicks eight points below the fill and checks that the prompt closes, no request is sent and the project stays marked as unsaved.
 
-The [recovery tests](../../ui/src/draft_recovery/tests.rs) check the fill, hit area, modal layer, dragging and expansion with animations on and off. A separate case checks that clicking × closes the viewport without resolving the recovery offer. This review did not verify test results or live window behavior.
+The [recovery tests](../../ui/src/draft_recovery/tests.rs) check the fill, hit area, modal layer, dragging and expansion with animations on and off. A separate case checks that clicking × closes the viewport without resolving the recovery offer. All three focused tests passed on Windows with simulated egui input. These checks did not use a live desktop.
 
 Related problems include [title colors on inactive windows](eec6b4da-b7ce-49d4-aa52-4269a417b17c-window-title-fill.md) and [excess width after folding](1e6cc819-1071-404e-b71d-a2d2d06acc83-folded-wrapper-width.md).

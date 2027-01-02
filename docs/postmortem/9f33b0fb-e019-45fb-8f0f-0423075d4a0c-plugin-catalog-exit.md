@@ -20,4 +20,4 @@ See also [how the engine identifies the last client](2adf464d-293c-4943-a777-5d0
 
 Static review of `74c91b45` confirmed that the desktop probe can return clear while engine release remains blocked. The [last-client tests](../../engine/src/session/managed/last_client_tests.rs) cover an empty search folder, a missing module that fails before native loading, pending MIDI notes and a second client. A silent worker case checks that a changed plug-in still prevents exit after discovery finishes.
 
-This review did not run the tests or exercise a real window, native scanner or recording device. The catalog cases poll the worker directly. They do not exercise the full control loop or combine discovery with recording or an unretained draft.
+The discovery, failed scan and unsaved plug-in tests passed on Windows. Further tests exercise a client connected through completion, a simulated MIDI recording and an unretained independent edit. The tests poll the worker directly. They do not run the full control loop, a native scanner or a recording device.
