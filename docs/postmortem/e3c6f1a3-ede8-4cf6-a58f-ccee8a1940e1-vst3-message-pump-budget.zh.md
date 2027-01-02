@@ -14,6 +14,10 @@ Windows 桥接层每轮用 `std::chrono::steady_clock` 计时，预算为 4 毫�
 
 ## 验证与限制
 
-在包含 `6c9c59c7` 的正式桥接库上，原有四项 Windows x64 Release CMake 测试均以代码 0 退出。新增的 [Windows 回归测试](../../engine/src/plugins/host/native/editor_pump_test.cpp)通过 [CMake 目标](../../engine/src/plugins/host/native/CMakeLists.txt) `velto_editor_pump_test` 链接桥接库。它向仅接收消息的窗口投递消息并调用 `Api::pump`。前两次回调各休眠 12 毫秒，必须分轮执行，每次返回后下一条消息仍须在队列中。其余 257 条消息必须按顺序各收到一次，每轮至多 256 条。机器繁忙时每轮可以少处理一些。新增测试的执行和真实插件的重复验证仍待完成。
+在包含 `6c9c59c7` 的正式桥接库上，原有四项 Windows x64 Release CMake 测试均以代码 0 退出。加入 `cf5937e9` 后，包括新增 [CMake 目标](../../engine/src/plugins/host/native/CMakeLists.txt) `velto_editor_pump_test` 在内的五项测试均以代码 0 退出。
+
+[Windows 回归测试](../../engine/src/plugins/host/native/editor_pump_test.cpp)向仅接收消息的窗口投递消息并调用正式桥接库的 `Api::pump`。前两次回调各休眠 12 毫秒，必须分轮执行，每次返回后下一条消息仍须在队列中。其余 257 条消息必须按顺序各收到一次，每轮至多 256 条。机器繁忙时每轮可以少处理一些。
+
+在 Windows 上使用 Rust 宿主 `edb42715` 和桥接库 `6c9c59c7` 实测 Analog Lab V VST3，五轮（`normal1Z` 至 `normal5Z`）均在未打开编辑器的情况下成功加载。每轮的 `generation` 均不同，末次检查均通过，时间在 10.06 至 10.11 秒之间。五轮均成功停止并移除。结果仅覆盖实测时的机器负载。
 
 时间预算不能打断单次回调。在 `repeat3Z` 和 `repeat4Z` 中，单次派发分别持续了 2,047 毫秒和 2,000 毫秒仍未返回。这两种情况仍可能超过控制请求时限。创建视图时的延迟另见[原生编辑器打开较慢导致正常的插件宿主退出](5d57643b-0145-4279-8e64-e39b873bccb8-slow-plugin-editor.zh.md)。

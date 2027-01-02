@@ -14,6 +14,10 @@ The Windows bridge starts a four-millisecond budget using `std::chrono::steady_c
 
 ## Verification and limits
 
-All four existing Windows x64 Release CMake checks exited with code 0 against a production bridge containing `6c9c59c7`. The new [Windows regression](../../engine/src/plugins/host/native/editor_pump_test.cpp) links the bridge through the [CMake target](../../engine/src/plugins/host/native/CMakeLists.txt) `velto_editor_pump_test`. It posts messages to a message-only window and calls `Api::pump`. The first two callbacks each sleep for 12 ms. Each must get its own turn with the next message still queued. The remaining 257 messages must arrive exactly once in order, with at most 256 per turn. A busy machine may dispatch fewer. Execution of this new test and repeat runs with the plug-in are pending.
+All four existing Windows x64 Release CMake checks exited with code 0 against a production bridge containing `6c9c59c7`. After adding `cf5937e9`, all five checks exited with code 0, including the new [CMake target](../../engine/src/plugins/host/native/CMakeLists.txt) `velto_editor_pump_test`.
+
+The [Windows regression](../../engine/src/plugins/host/native/editor_pump_test.cpp) posts messages to a message-only window and calls the production bridge's `Api::pump`. The first two callbacks each sleep for 12 ms. Each must get its own turn with the next message still queued. The remaining 257 messages must arrive exactly once in order, with at most 256 per turn. A busy machine may dispatch fewer.
+
+On Windows with Rust host `edb42715` and bridge `6c9c59c7`, all five Analog Lab V VST3 runs (`normal1Z` through `normal5Z`) loaded without opening an editor. Each run had a distinct `generation` and passed its final check between 10.06 and 10.11 seconds. All five stops and removals succeeded. These runs cover only the observed machine load.
 
 The budget cannot interrupt a single callback. In `repeat3Z` and `repeat4Z`, a single dispatch was still running after 2,047 ms and 2,000 ms respectively. These cases can still exceed the control deadline. For delays while creating a view, see [A slow native editor takes down a healthy plug-in host](5d57643b-0145-4279-8e64-e39b873bccb8-slow-plugin-editor.md).
