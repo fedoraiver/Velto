@@ -66,6 +66,7 @@ impl FramePixels {
         hole: bool,
         guard: i32,
     ) -> (i32, i32, i32, i32) {
+        let guard = guard.clamp(0, 16384);
         let edge = |p: i32, physical: i32, logical: i32, up: bool| {
             let scaled = i64::from(p.clamp(0, physical)) * i64::from(logical);
             let bias = if up { physical - 1 } else { 0 };

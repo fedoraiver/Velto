@@ -134,6 +134,12 @@ impl Live {
                     self.publication += 1;
                     return;
                 }
+                gpu::Update::Restart if self.channel.native_requested() => {
+                    // A failed GPU offer must not restart a live HWND or erase
+                    // its last good private image. Let this producer use BGRA.
+                    self.channel.retire_texture();
+                    self.reader = None;
+                }
                 gpu::Update::Restart => {
                     // A static editor might never produce another frame on
                     // this stream. Obtain a fresh CPU-only first frame.
@@ -188,19 +194,44 @@ impl Live {
 impl Client {
     #[cfg(windows)]
     pub(super) fn direct(&self) -> bool {
-        self.live.as_ref().is_some_and(|live| {
-            live.channel.texture_slot() == velto_local::editor::shared::Slot::Native
-        })
+        self.live
+            .as_ref()
+            .is_some_and(|live| live.channel.native_requested())
     }
 
     #[cfg(windows)]
-    pub(super) fn permit_native(&mut self, confirmed: bool) {
-        let painted = std::mem::take(&mut self.native_client);
-        if let Some(live) = &self.live
-            && self.direct()
-        {
-            live.channel.permit_native(confirmed && painted);
+    pub(super) fn permit_native(&mut self, confirmed: bool, moving: bool) {
+        let interactive = std::mem::take(&mut self.native_client);
+        if let Some(live) = &self.live {
+            live.channel.present_layout(velto_plugin_view::Layout {
+                confirmed,
+                interactive,
+                moving,
+                image: live.has_frame(),
+            });
         }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn snapshot(&self) -> Option<(egui::TextureId, [u32; 2])> {
+        self.native
+            .as_ref()
+            .map(|tex| (tex.id, tex.size))
+            .or_else(|| {
+                self.image
+                    .as_ref()
+                    .map(|tex| (tex.id(), tex.size().map(|n| n as u32)))
+            })
+    }
+
+    #[cfg(windows)]
+    pub(super) fn retire_for_fold(&mut self) {
+        // Keep only the last private image until the fold animation ends.
+        self.live = None;
+        self.pass = None;
+        self.requested = None;
+        self.native_client = false;
+        self.timeline.retire();
     }
 
     pub(super) fn reset_input(&mut self) {
@@ -216,6 +247,15 @@ impl Client {
     }
 
     pub(super) fn image_size(&self) -> Option<[u32; 2]> {
+        #[cfg(windows)]
+        if let Some(live) = &self.live
+            && self.direct()
+            && !live.has_frame()
+        {
+            // Do not wait for new pixels before showing a resized native source.
+            // Its first capture depends on the actual window becoming visible.
+            return None;
+        }
         #[cfg(windows)]
         if let Some(tex) = &self.native {
             return Some(tex.size);
@@ -265,19 +305,6 @@ impl Client {
             .filter(|live| live.channel.size() == size);
         ui.ctx().request_repaint_after(Duration::from_millis(16));
         if let Some(live) = live.as_deref_mut() {
-            #[cfg(windows)]
-            if live.channel.texture_slot() == velto_local::editor::shared::Slot::Native {
-                // Real Win32 input goes to the visible child. Never replay
-                // egui events, including those aimed at a previous texture.
-                live.reader = None;
-                self.native = None;
-                self.image = None;
-                if let Some(r) = response {
-                    r.surrender_focus();
-                    self.native_client = r.enabled();
-                }
-                return;
-            }
             live.update(
                 ui.ctx(),
                 &mut self.image,
@@ -314,6 +341,16 @@ impl Client {
                 Rect::from_center_size(rect.center(), Vec2::splat(18.)),
                 egui::Spinner::new(),
             );
+        }
+        #[cfg(windows)]
+        if live.as_ref().is_some_and(|l| l.channel.native_requested()) {
+            // The worker owns all client input, even while its real HWND is
+            // hidden. Neither pass can retain a gesture for later replay.
+            if let Some(r) = response {
+                r.surrender_focus();
+                self.native_client = r.enabled();
+            }
+            return;
         }
         // Events in the first upload pass were aimed at the previous image.
         let Some(r) = response else { return };
@@ -420,8 +457,8 @@ impl Client {
         };
         surface.stream = Some(live.key);
         #[cfg(windows)]
-        if live.channel.texture_slot() == velto_local::editor::shared::Slot::Native {
-            live.presented = true;
+        if live.channel.native_requested() {
+            live.presented = live.channel.native_visible() || live.has_frame();
             live.cancel();
             return true;
         }

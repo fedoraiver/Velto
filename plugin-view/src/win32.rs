@@ -1,5 +1,9 @@
 //! Capture only a top-level window selected on its owning UI thread.
 //! The MTA, frame pool and D3D11 device are private to each capture.
+#[path = "region.rs"]
+mod region;
+pub use region::Region;
+
 use std::sync::{
     Arc,
     atomic::{
@@ -181,6 +185,16 @@ pub enum Interaction {
 }
 
 impl Source {
+    /// Menus may outlive a switch to another desktop application.
+    pub fn foreground(self) -> bool {
+        let root = self.handle as windows_sys::Win32::Foundation::HWND;
+        // SAFETY: both are read-only queries on borrowed handles.
+        unsafe {
+            let active = GetForegroundWindow();
+            self.valid() && !active.is_null() && GetAncestor(active, GA_ROOTOWNER) == root
+        }
+    }
+
     /// Inspect only the calling UI thread. No text, keystrokes or foreign
     /// window titles are queried, including when checking the IME.
     pub fn interaction(self) -> Option<Interaction> {

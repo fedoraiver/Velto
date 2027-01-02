@@ -293,6 +293,10 @@ impl Mailbox {
     }
 
     pub fn send(&self, event: Input) -> bool {
+        #[cfg(windows)]
+        if self.native_requested() {
+            return false;
+        }
         let h = self.header();
         if self.section.desktop.is_none() || self.closed() || h.reset.load(Acquire) != 0 {
             return false;

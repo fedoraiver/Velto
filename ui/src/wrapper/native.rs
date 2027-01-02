@@ -8,6 +8,14 @@ use serde::Deserialize;
 use serde_json::Value;
 use velto_protocol::editor_surface::{EditorMetrics, ScaleStatus};
 
+pub(super) fn display_scale(ui: &Ui) -> f32 {
+    ui.input(|i| {
+        i.viewport()
+            .native_pixels_per_point
+            .unwrap_or(i.pixels_per_point())
+    })
+}
+
 pub(super) fn metrics(row: &Value) -> Option<EditorMetrics> {
     if row["editor_open"] != true {
         return None;
@@ -15,6 +23,21 @@ pub(super) fn metrics(row: &Value) -> Option<EditorMetrics> {
     EditorMetrics::deserialize(&row["editor_metrics"])
         .ok()
         .filter(EditorMetrics::is_valid)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn can_zoom(
+    metrics: Option<EditorMetrics>,
+    scale: f32,
+    dpi: u32,
+    presented: Option<[u32; 2]>,
+) -> bool {
+    metrics.is_some_and(|m| {
+        m.scale_status == ScaleStatus::Applied
+            && m.scale == scale
+            && m.dpi == dpi
+            && presented == Some([m.width, m.height])
+    })
 }
 
 pub(super) fn hint(metrics: Option<EditorMetrics>, scale: f32) -> Option<&'static str> {
@@ -109,6 +132,31 @@ pub(super) fn show(
 mod tests {
     use super::*;
     use egui::{Context, Pos2, RawInput, Rect, ViewportId, vec2};
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn wrapper_zoom_requires_matching_applied_metrics_and_presented_dimensions() {
+        let row = serde_json::json!({"editor_open": true, "editor_metrics": {
+            "width": 1200, "height": 720, "dpi": 144, "scale": 1.25, "scale_status": "applied"
+        }});
+        let client = metrics(&row);
+        let presented = Some([1200, 720]);
+        assert!(can_zoom(client, 1.25, 144, presented));
+        assert!(!can_zoom(None, 1.25, 144, presented));
+        assert!(!can_zoom(client, 1., 144, presented));
+        assert!(!can_zoom(client, 1.25, 96, presented));
+        for size in [None, Some([1200, 719]), Some([1199, 720])] {
+            assert!(!can_zoom(client, 1.25, 144, size));
+        }
+        let mut view = crate::wrapper::View::default();
+        assert!(view.zoom_enabled(None, 1., 96));
+        view.mode = crate::wrapper::Mode::Native;
+        assert!(!view.zoom_enabled(Some(&row), 1.25, 144));
+        view.open = true;
+        assert!(!view.zoom_enabled(Some(&row), 1.25, 144));
+        view.fallback("Placement failed");
+        assert!(!view.zoom_enabled(Some(&row), 1.25, 144));
+    }
 
     #[test]
     fn oversized_native_client_leaves_scrollbars_outside_the_popup() {

@@ -29,11 +29,7 @@ impl NativeFit {
         let mut fit = Self {
             metrics,
             pixels_per_point: ui.ctx().pixels_per_point(),
-            display_scale: ui.input(|i| {
-                i.viewport()
-                    .native_pixels_per_point
-                    .unwrap_or(i.pixels_per_point())
-            }),
+            display_scale: crate::wrapper::native::display_scale(ui),
             zoom,
             chrome: window_frame(ui.ctx()).total_margin().sum() + vec2(0., header),
             preview: None,
@@ -197,18 +193,22 @@ impl Sizing {
         Corner::start(ctx, before, at, self.reference_pixels(measured))
     }
 
-    pub(super) fn preview(&self, ui: &Ui, before: Rect) -> Option<u16> {
-        let measured = self.last?;
-        let outer =
-            ui.available_rect_before_wrap().size() + window_frame(ui.ctx()).total_margin().sum();
-        let corner = self
-            .corner
-            .or_else(|| self.start_corner(ui.ctx(), before, outer));
-        if let Some(corner) = corner {
-            let percent = measured.percent(outer, corner.reference);
-            Preview::drag(corner, percent).publish(ui);
-            return Some(percent);
+    pub(super) fn preview(&self, ui: &Ui, before: Rect, zoom_enabled: bool) -> Option<u16> {
+        if zoom_enabled {
+            let measured = self.last?;
+            let outer = ui.available_rect_before_wrap().size()
+                + window_frame(ui.ctx()).total_margin().sum();
+            if let Some(corner) = self
+                .corner
+                .or_else(|| self.start_corner(ui.ctx(), before, outer))
+            {
+                let percent = measured.percent(outer, corner.reference);
+                Preview::drag(corner, percent).publish(ui);
+                return Some(percent);
+            }
         }
+        // The controls can disappear while a committed zoom awaits its
+        // matching stream. Keep that read-only handoff separate from input.
         if let Some(release) = self.released {
             release.publish(ui);
         }
@@ -221,8 +221,11 @@ impl Sizing {
         p: &mut Placement,
         changed_from: Option<Rect>,
         fit: Option<NativeFit>,
+        zoom_enabled: bool,
     ) {
-        let drag = fit.and_then(|f| f.preview).filter(Preview::dragging);
+        let drag = fit
+            .and_then(|f| f.preview)
+            .filter(|p| zoom_enabled && p.dragging());
         if let Some(corner) = self.corner.or(drag.map(|d| d.corner)) {
             let (down, released, cancelled) = ctx.input(|i| {
                 (
@@ -253,7 +256,8 @@ impl Sizing {
         if let Some(before) = changed_from {
             // The window can report a size change after its body was laid out.
             // Capture the original corner before the next pass moves it away.
-            if fit.is_some()
+            if zoom_enabled
+                && fit.is_some()
                 && let Some(corner) = self.start_corner(ctx, before, p.rect.size())
                 && !ctx.input(crate::widgets::pointer_cancelled)
             {

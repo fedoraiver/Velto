@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use velto_protocol::editor_surface::EditorMetrics;
 
 mod chrome;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod edges;
 mod sizing;
 use chrome::Action;
 pub(super) use sizing::NativeFit;
@@ -120,6 +122,9 @@ struct Opened {
     instance: String,
     title: String,
     fold: Fold,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    image: Option<(egui::TextureId, [u32; 2])>,
+    zoom_enabled: bool,
 }
 
 /// The title belongs to the open instance, independently of native sizing,
@@ -215,6 +220,33 @@ impl Frames {
         self.sizing.remove(instance);
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(super) fn refresh_images(
+        &mut self,
+        snapshot: impl Fn(&str) -> Option<(egui::TextureId, [u32; 2])>,
+    ) {
+        for w in &mut self.opened {
+            w.image = snapshot(&w.instance);
+        }
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(super) fn folding(&self, id: &str) -> bool {
+        self.opened
+            .iter()
+            .any(|w| w.instance == id && w.fold.hides_body() && w.fold.fraction < 1.)
+    }
+
+    // Window hit targets and the title are created before the editor body.
+    // Resolve each view against this pass's host snapshot, including docked tabs.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(super) fn refresh_zoom(&mut self, layout: &Layout, enabled: impl Fn(&str, f32) -> bool) {
+        for w in &mut self.opened {
+            let percent = layout.windows.get(&w.instance).map_or(100, |p| p.zoom);
+            w.zoom_enabled = enabled(&w.instance, f32::from(percent) / 100.);
+        }
+    }
+
     pub(crate) fn open(&mut self, instance: &str, title: &str) {
         if let Some(w) = self.opened.iter_mut().find(|w| w.instance == instance) {
             title.clone_into(&mut w.title);
@@ -223,6 +255,9 @@ impl Frames {
                 instance: instance.into(),
                 title: title.into(),
                 fold: Fold::default(),
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                image: None,
+                zoom_enabled: !cfg!(all(windows, target_arch = "x86_64")),
             });
         } else {
             return;
@@ -345,7 +380,7 @@ impl Frames {
                     let preview = if hidden {
                         None
                     } else {
-                        sizing.preview(ui, previous)
+                        sizing.preview(ui, previous, w.zoom_enabled)
                     };
                     chrome::contents(ui, w, p, zh, preview, tabs, &mut |ui, id, zoom| {
                         fit = body(ui, id, zoom);
@@ -353,11 +388,17 @@ impl Frames {
                 });
                 if matches!(action, Action::None) && p.dock.is_none() && transition.is_none() {
                     if !hidden {
-                        sizing.update(ui.ctx(), p, (p.rect != saved).then_some(previous), fit);
+                        sizing.update(
+                            ui.ctx(),
+                            p,
+                            (p.rect != saved).then_some(previous),
+                            fit,
+                            w.zoom_enabled,
+                        );
                     } else if p.rect != saved {
                         // Clear the opening anchor without reporting a resize, even
                         // when the workspace is smaller than the saved window.
-                        sizing.update(ui.ctx(), p, Some(saved), None);
+                        sizing.update(ui.ctx(), p, Some(saved), None, false);
                     }
                 }
                 action
@@ -509,6 +550,13 @@ fn floating(
     }
     let mut rect = transition.unwrap_or_else(|| p.fit(work));
     let hidden = w.fold.hides_body();
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let edges_only = !w.zoom_enabled && !hidden && transition.is_none();
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if edges_only && let Some(resized) = edges::drag(ctx, layer, rect, work) {
+        p.rect = resized;
+        rect = resized;
+    }
     if hidden {
         // Constrain the visible window, leaving the saved editor size alone.
         // Even a larger-than-workspace editor can move by its folded title.
@@ -531,7 +579,8 @@ fn floating(
     let changed = |r: Rect| r.min.distance(rect.min) > pixel || r.max.distance(rect.max) > pixel;
     let correcting = !hidden
         && (transition.is_some() || ctx.memory(|m| m.area_rect(layer.id)).is_none_or(changed));
-    if hidden || correcting {
+    // Even a single resizable axis gives egui corner targets and a grip.
+    if hidden || correcting || !w.zoom_enabled {
         window = window
             .resizable(false)
             .min_size(rect.size())
@@ -564,6 +613,10 @@ fn floating(
         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     }
     let actual = result.response.rect;
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if edges_only {
+        edges::register(ctx, layer, actual, work);
+    }
     if !correcting && actual.is_finite() && actual.is_positive() && changed(actual) {
         if hidden && result.response.dragged() {
             p.rect = Rect::from_min_size(actual.min, p.rect.size());

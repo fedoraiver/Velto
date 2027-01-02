@@ -10,18 +10,7 @@ use windows_sys::Win32::{
 
 thread_local! {
     static FRAME: Cell<HWND> = const { Cell::new(null_mut()) };
-    static RELAY: Cell<Pointer> = Cell::default();
     static NATIVE: Cell<Pointer> = Cell::default();
-}
-
-/// Synchronous child messages bypass WH_MOUSE. Only the selected instrument
-/// frame may renew the existing bounded activity signal.
-pub(super) fn relay(frame: HWND, down: bool) {
-    if !frame.is_null() && FRAME.get() == frame {
-        let mut pointer = RELAY.get();
-        pointer.button(Instant::now(), true, down);
-        RELAY.set(pointer);
-    }
 }
 
 fn belongs_to(frame: HWND, window: HWND) -> bool {
@@ -71,7 +60,6 @@ impl Observer {
             return;
         }
         NATIVE.set(Pointer::default());
-        RELAY.set(Pointer::default());
         // SAFETY: observe only this worker's own window thread. Failure
         // disables preview for this view and never blocks vendor input.
         unsafe {
@@ -88,11 +76,6 @@ impl Observer {
 
     pub(super) fn poll(&self) -> EditorActivity {
         let now = Instant::now();
-        // Native messages for other windows on this thread must neither
-        // shorten a relayed hold nor extend its independent 30-second cap.
-        let mut relay = RELAY.get();
-        let relayed = relay.poll(now, true);
-        RELAY.set(relay);
         let mut pointer = NATIVE.get();
         let captured = pointer.held() && {
             let mut gui = GUITHREADINFO {
@@ -107,7 +90,7 @@ impl Observer {
         };
         let activity = pointer.poll(now, captured);
         NATIVE.set(pointer);
-        activity.max(relayed)
+        activity
     }
 }
 

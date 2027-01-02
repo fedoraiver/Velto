@@ -1,5 +1,5 @@
-//! Synchronous editor input. The native worker and silent tests run this
-//! same state machine. Only the Windows adapter can access the desktop.
+//! Legacy synthetic input fixtures, compiled only for regression tests.
+//! The Windows worker uses real input and never dispatches this protocol.
 use super::super::surface::accepts;
 use std::{cell::Cell, ptr::null_mut};
 use velto_local::editor::{Input, Mailbox, shared::Slot};

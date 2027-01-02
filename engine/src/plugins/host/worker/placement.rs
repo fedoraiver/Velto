@@ -289,7 +289,11 @@ impl Placement {
     pub(super) fn hidden(&self) -> bool {
         // SAFETY: visibility queries also fail closed for destroyed windows.
         self.hidden_if(|p| {
-            p.restoring || !p.surface.visible || unsafe { IsWindowVisible(p.frame) == 0 }
+            p.restoring
+                || !p.surface.visible
+                || p.cloaked
+                || !p.direct.interactive(p.surface.stream)
+                || unsafe { IsWindowVisible(p.frame) == 0 }
         })
     }
 

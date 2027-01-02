@@ -47,6 +47,7 @@ impl FrameWatch {
 
 /// The transport carries semantic events only. A captured pointer may
 /// leave the client, but a new gesture must begin inside its own editor.
+#[cfg(any(test, target_os = "macos"))]
 pub fn accepts(
     event: velto_local::editor::Input,
     [w, h]: [u32; 2],

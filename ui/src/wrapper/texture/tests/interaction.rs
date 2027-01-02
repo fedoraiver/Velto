@@ -121,6 +121,8 @@ impl Window {
         }
         let s = w.surface.unwrap();
         let peer = Mailbox::connect(s.stream.unwrap().nonce, size, std::process::id()).unwrap();
+        #[cfg(windows)]
+        assert!(peer.request_native());
         publish(&peer, 1);
         assert_eq!(w.frame(vec![], true), Some(1));
         let p = pos2((s.x as f32 + 160.) / PIXELS, (s.y as f32 + 160.) / PIXELS);
@@ -153,7 +155,7 @@ fn codes(peer: &Mailbox) -> Vec<(u8, u16)> {
 
 #[cfg(windows)]
 #[test]
-fn texture_native_shared_gpu_frame_routes_drag_and_keys_with_no_cpu_upload() {
+fn hybrid_shared_gpu_frame_never_routes_drag_or_keys_even_with_no_cpu_upload() {
     let mut scene = Scene::new();
     scene.pixels = 1.5;
     let first = scene.frame(vec![]);
@@ -161,6 +163,7 @@ fn texture_native_shared_gpu_frame_routes_drag_and_keys_with_no_cpu_upload() {
     let client = &mut scene.wrapper.views.get_mut("fx").unwrap().texture;
     let live = client.live.as_mut().unwrap();
     assert!(live.channel.offer_texture(1));
+    assert!(peer.request_native());
     assert!(peer.accept_texture(1));
     assert!(peer.publish_texture());
     assert!(live.channel.begin_texture_read());
@@ -186,31 +189,17 @@ fn texture_native_shared_gpu_frame_routes_drag_and_keys_with_no_cpu_upload() {
     scene.frame(vec![button(p, true)]);
     let end = p - vec2(0., 20.);
     scene.frame(vec![Event::PointerMoved(end), button(end, false)]);
-    let drag = inputs(&peer);
-    assert_eq!(
-        drag.iter().map(|e| (e.kind, e.x, e.y)).collect::<Vec<_>>(),
-        [
-            (Input::DOWN, 120, 90),
-            (Input::MOVE, 120, 60),
-            (Input::UP, 120, 60)
-        ]
-    );
+    assert!(inputs(&peer).is_empty());
     scene.frame(vec![
         key(Key::A, true),
         Event::Text("a".into()),
         key(Key::A, false),
     ]);
-    assert_eq!(
-        codes(&peer),
-        [
-            (Input::KEY_DOWN, 65),
-            (Input::CHAR, 97),
-            (Input::KEY_UP, 65)
-        ]
-    );
+    assert!(codes(&peer).is_empty());
     assert_eq!(peer.sequence(), 0);
 }
 
+#[cfg(not(windows))]
 #[test]
 fn texture_native_click_owns_navigation_and_text_until_another_widget_takes_focus() {
     let (mut w, peer, p) = Window::ready();
@@ -272,6 +261,7 @@ fn texture_native_click_owns_navigation_and_text_until_another_widget_takes_focu
     assert!(inputs(&peer).is_empty());
 }
 
+#[cfg(not(windows))]
 #[test]
 fn texture_native_relayout_delivers_each_click_key_and_drag_release_once() {
     let (mut w, peer, p) = Window::ready();
@@ -352,6 +342,7 @@ fn texture_native_relayout_rechecks_a_late_cover_before_forwarding_the_press() {
     assert!(!h.ctx.egui_wants_keyboard_input());
 }
 
+#[cfg(not(windows))]
 #[test]
 fn texture_native_dense_motion_preserves_buttons_key_order_and_final_coordinates() {
     let (mut w, peer, p) = Window::ready();
@@ -380,6 +371,7 @@ fn texture_native_dense_motion_preserves_buttons_key_order_and_final_coordinates
     assert_eq!((batch[1].x, batch[3].x, batch[5].x), (180, 140, 140));
 }
 
+#[cfg(not(windows))]
 #[test]
 fn texture_native_focus_loss_in_one_batch_cancels_and_requires_a_new_click() {
     let (mut w, peer, p) = Window::ready();
@@ -473,6 +465,7 @@ fn texture_native_wheel_does_not_scroll_the_wrapper_on_later_frames() {
     assert!(inputs(&peer).is_empty());
 }
 
+#[cfg(not(windows))]
 #[test]
 fn texture_native_clipboard_strokes_and_committed_text_stay_with_the_clicked_widget() {
     let (mut w, peer, p) = Window::ready();
@@ -602,6 +595,7 @@ fn editor_launch_first_frame_to_interactive_benchmark() {
     );
 }
 
+#[cfg(not(windows))]
 #[test]
 fn texture_floating_controls_change_the_next_frame_at_open_zoom_and_tab_return() {
     let mut w = Window::new();
@@ -685,5 +679,126 @@ fn texture_floating_controls_change_the_next_frame_at_open_zoom_and_tab_return()
         controls.pump(&worker);
         assert!(controls.lit);
         previous = Some(worker);
+    }
+}
+
+// Full Studio passes with an actual window-owner binding. These exercise the
+// Windows replacement for the synthetic texture input tests on other platforms.
+#[cfg(windows)]
+mod hybrid {
+    use super::*;
+
+    #[test]
+    fn preview_never_takes_navigation_or_clipboard_from_studio() {
+        let (mut w, peer, p) = Window::ready();
+        w.frame(vec![button(p, true), button(p, false)], true);
+        w.frame_with(
+            vec![key(Key::F12, true), Event::Copy, Event::Paste("abc".into())],
+            true,
+            |ui, _, _| {
+                if ui.input(|i| i.key_pressed(Key::F12)) {
+                    assert!(ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Paste(_)))));
+                }
+            },
+        );
+        assert!(!w.ctx.egui_wants_keyboard_input());
+        assert!(inputs(&peer).is_empty());
+    }
+
+    #[test]
+    fn relayout_during_a_preview_never_replays_a_click() {
+        let (mut w, peer, p) = Window::ready();
+        let mut passes = 0;
+        w.frame_with(
+            vec![button(p, true), key(Key::A, true)],
+            true,
+            |ui, _, _| {
+                passes += 1;
+                if passes == 1 {
+                    ui.ctx().request_discard("Recalculate bounds");
+                }
+            },
+        );
+        assert!(passes >= 2);
+        w.frame(vec![key(Key::A, false), button(p, false)], true);
+        assert!(inputs(&peer).is_empty());
+    }
+
+    #[test]
+    fn dense_motion_cannot_fill_the_queue_behind_a_preview() {
+        let (mut w, peer, p) = Window::ready();
+        let mut events = vec![button(p, true)];
+        for k in 0..512 {
+            events.push(Event::PointerMoved(p + vec2((k % 20) as f32, 1.)));
+        }
+        events.push(button(p, false));
+        w.frame(events, true);
+        peer.drain(|_| panic!("no input or overflow cancellation expected"));
+    }
+
+    #[test]
+    fn changing_focus_during_preview_does_not_send_stale_text() {
+        let (mut w, peer, p) = Window::ready();
+        w.frame(vec![button(p, true)], true);
+        w.frame(
+            vec![Event::WindowFocused(false), Event::Text("old".into())],
+            false,
+        );
+        w.frame(vec![Event::WindowFocused(true), button(p, false)], true);
+        assert!(!w.ctx.egui_wants_keyboard_input());
+        assert!(inputs(&peer).is_empty());
+    }
+
+    #[test]
+    fn unbound_image_never_acquires_window_input() {
+        let mut w = Window::new();
+        let size = [640, 320];
+        w.metrics(100, size);
+        for _ in 0..5 {
+            w.frame(vec![], true);
+        }
+        let s = w.surface.unwrap();
+        let peer = Mailbox::connect(s.stream.unwrap().nonce, size, std::process::id()).unwrap();
+        publish(&peer, 1);
+        assert!(!peer.request_native());
+        let p = pos2((s.x as f32 + 160.) / PIXELS, (s.y as f32 + 160.) / PIXELS);
+        for _ in 0..3 {
+            w.frame(
+                vec![
+                    Event::PointerMoved(p),
+                    button(p, true),
+                    button(p, false),
+                    key(Key::B, true),
+                ],
+                true,
+            );
+        }
+        assert!(!peer.native_permitted() && inputs(&peer).is_empty());
+    }
+
+    #[test]
+    fn resizing_and_switching_tabs_require_a_new_native_binding() {
+        let (mut w, peer, _) = Window::ready();
+        let size = [960, 480];
+        w.metrics(150, size);
+        for _ in 0..5 {
+            w.frame(vec![], true);
+        }
+        assert!(peer.closed());
+        let key = w.surface.unwrap().stream.unwrap();
+        let next = Mailbox::connect(key.nonce, size, std::process::id()).unwrap();
+        assert!(next.request_native() && !next.native_permitted());
+        publish(&next, 43);
+        assert_eq!(w.frame(vec![], true), Some(43));
+        w.tab(0);
+        assert!(next.closed() && w.surface.is_none());
+        w.tab(1);
+        for _ in 0..5 {
+            w.frame(vec![], true);
+        }
+        let reopened = w.surface.unwrap().stream.unwrap();
+        assert_ne!(key.nonce, reopened.nonce);
+        let next = Mailbox::connect(reopened.nonce, size, std::process::id()).unwrap();
+        assert!(next.request_native() && !next.native_permitted());
     }
 }

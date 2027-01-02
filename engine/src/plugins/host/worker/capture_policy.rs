@@ -10,7 +10,7 @@ const STALL: Duration = Duration::from_secs(3);
 
 /// DWMWA_CLOAKED on a never-shown HWND cannot establish whether the first
 /// composition will be cloaked. Require a successful set before showing and
-/// the application bit on the visible window before binding WGC.
+/// the application bit on the visible window before removing the clip.
 pub fn show_cloaked(
     armed: bool,
     show: impl FnOnce() -> bool,
@@ -21,6 +21,7 @@ pub fn show_cloaked(
 
 /// Sending cancellation messages can itself destroy the frame. Neither a
 /// stale target nor a replacement may receive the next placement operation.
+#[cfg(test)]
 pub fn cancel_input(live: impl Fn() -> bool, cancel: impl FnOnce()) -> bool {
     if !live() {
         return false;
@@ -84,6 +85,7 @@ impl Watch {
         }
     }
 
+    #[cfg(test)]
     pub fn interact(&mut self, now: Instant, published: u64) -> bool {
         self.frames.responsive(now, published, true)
     }

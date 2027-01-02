@@ -402,7 +402,7 @@ impl Rack {
             if placement.hidden() {
                 return Err("The hidden plugin editor cannot receive focus.".into());
             }
-            // Keyboard focus stays in the texture widget, never the cloaked frame.
+            // Embedded views manage focus locally. A preview cannot receive it.
             if placement.attached().is_some() {
                 return Ok(true);
             }

@@ -1,5 +1,7 @@
 //! Placement policy, shared with the silent worker tests. No Win32 calls.
-use velto_protocol::editor_surface::{EditorStream, EditorSurface};
+#[cfg(test)]
+use velto_protocol::editor_surface::EditorStream;
+use velto_protocol::editor_surface::EditorSurface;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     HWND_TOP, SW_HIDE, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, WINDOWINFO, WS_CLIPCHILDREN,
@@ -36,6 +38,7 @@ pub(super) fn capture_style(extended: u32) -> u32 {
     (extended & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
 }
 
+#[cfg(test)]
 pub(super) fn isolated(owned: bool, extended: u32) -> bool {
     !owned && extended == capture_style(extended)
 }
@@ -169,6 +172,7 @@ pub(super) fn plan(surface: EditorSurface, same_frame: bool, owner: Option<&WIND
 
 /// A temporary hide can resume the same stream. Once the desktop has
 /// closed it, remember the spent key without pinning the worker's mapping.
+#[cfg(test)]
 pub(super) fn suspend_capture<C>(
     capture: &mut Option<C>,
     handoff: &mut capture_policy::Handoff,
@@ -202,10 +206,12 @@ impl Drop for CapturePermit {
 
 #[path = "transport.rs"]
 mod transport;
-pub(super) use transport::{FrameWatch, accepts};
+pub(super) use transport::FrameWatch;
+#[cfg(test)]
+use transport::accepts;
 
-// The test worker omits the native rack. Exercise its actual dispatcher
-// against simulated child windows next to the transport admission tests.
+// Historical relay fixtures exercise the transport without compiling
+// any Win32 message synthesis into the worker.
 #[cfg(test)]
 #[path = "input_policy.rs"]
 mod input_policy;

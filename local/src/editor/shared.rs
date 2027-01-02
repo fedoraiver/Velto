@@ -232,6 +232,14 @@ mod tests {
             ..steady
         });
         assert!(worker.can_composite());
+        assert!(!ui.send(crate::editor::Input {
+            kind: crate::editor::Input::DOWN,
+            code: 0,
+            x: 0,
+            y: 0,
+            modifiers: 0
+        }));
+        worker.drain(|_| panic!("read-only previews must never send input"));
         assert!(ui.finish_texture_read());
         assert!(!worker.native_permitted());
         assert!(!worker.presented_native(true));

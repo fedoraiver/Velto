@@ -65,11 +65,11 @@ pub(super) struct Capture {
 
 impl Capture {
     pub fn start(
+        permit: CapturePermit,
         frame: *mut std::ffi::c_void,
         channel: Arc<Mailbox>,
         nonce: [u8; 16],
     ) -> Option<Self> {
-        let permit = CapturePermit::acquire()?;
         let source = Source::current(frame as usize)?;
         let state = Arc::<State>::default();
         let task = state.clone();

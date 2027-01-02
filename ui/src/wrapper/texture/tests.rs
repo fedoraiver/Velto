@@ -75,6 +75,89 @@ fn native_child_needs_the_exact_confirmed_layout_and_never_relays_egui_events() 
 
 #[cfg(windows)]
 #[test]
+fn hybrid_preview_keeps_fresh_images_but_never_routes_input_or_reuses_an_old_grant() {
+    let ctx = Context::default();
+    let size = [200, 100];
+    let live = Live::create(size, 1.).unwrap();
+    let key = live.key;
+    let worker = Mailbox::connect(key.nonce, size, std::process::id()).unwrap();
+    assert!(worker.request_native());
+    let mut client = Client {
+        live: Some(live),
+        ..Default::default()
+    };
+    let mut area = surface();
+    let pointer = rect().center();
+    for (tick, (moving, confirmed, grant)) in [
+        (false, true, true),
+        (true, true, false),
+        (true, true, false),
+        (false, false, false),
+        (false, true, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let red = 11 + tick as u8;
+        publish(&worker, red);
+        let out = ctx.run_ui(
+            RawInput {
+                focused: true,
+                events: vec![
+                    Event::PointerMoved(pointer),
+                    button(pointer, true),
+                    Event::Text("a".into()),
+                    button(pointer, false),
+                ],
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(420., 320.))),
+                ..Default::default()
+            },
+            |ui| {
+                let r = ui.interact(rect(), Id::new("hybrid"), egui::Sense::click_and_drag());
+                if tick == 2 {
+                    client.preview(ui, rect(), size);
+                } else {
+                    client.paint(ui, rect(), &r, size);
+                }
+                if !ctx.will_discard() {
+                    assert!(client.finish(&ctx, Some(&mut area), true));
+                    client.permit_native(confirmed, moving);
+                }
+            },
+        );
+        assert_eq!(area.stream, Some(key));
+        assert_eq!(worker.native_permitted(), grant);
+        assert_eq!(worker.can_composite(), !grant);
+        assert_eq!(worker.presented_native(true), grant);
+        assert_eq!(
+            client.live.as_ref().unwrap().channel.native_visible(),
+            grant
+        );
+        assert!(inputs(&worker).is_empty());
+        assert!(client.pass.is_none());
+        let (id, dims) = client.snapshot().unwrap();
+        assert_eq!(dims, size);
+        let delta = out.textures_delta.set[&id].last().unwrap();
+        let egui::ImageData::Color(image) = &delta.image;
+        assert_eq!(image.pixels[0].r(), red);
+        assert!(
+            out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == id))
+        );
+        out.drop_without_applying_deltas();
+    }
+    let image = client.snapshot();
+    client.retire_for_fold();
+    assert_eq!(client.snapshot(), image);
+    assert!(worker.closed());
+    assert!(!worker.native_visible() && !worker.can_composite());
+    client.reset_input();
+    assert!(client.snapshot().is_none());
+}
+
+#[cfg(windows)]
+#[test]
 fn shared_texture_failure_rebinds_cpu_before_the_next_click_even_at_the_same_size() {
     use velto_local::editor::shared::Slot;
 

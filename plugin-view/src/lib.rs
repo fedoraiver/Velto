@@ -104,9 +104,65 @@ impl Layout {
     }
 }
 
+/// Per stream, wait briefly for capture threads from a previous size to
+/// release their resources. Never wait on a driver or spin on a busy pool.
+/// A successful acquisition authorizes just one capture task for this stream.
+#[derive(Default)]
+pub struct CaptureAttempts {
+    next: Option<std::time::Instant>,
+    exhausted: bool,
+    retries: u8,
+}
+
+impl CaptureAttempts {
+    pub fn acquire<T>(
+        &mut self,
+        now: std::time::Instant,
+        take: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        if self.exhausted || self.next.is_some_and(|next| next > now) {
+            return None;
+        }
+        let permit = take();
+        if permit.is_some() || self.retries == 16 {
+            self.exhausted = true;
+        } else {
+            self.next = Some(now + std::time::Duration::from_millis(250));
+            self.retries += 1;
+        }
+        permit
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn transient_budget_pressure_retries_without_restarting_a_task() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let mut a = CaptureAttempts::default();
+        assert!(a.acquire(now, || None::<()>).is_none());
+        assert!(a.acquire::<()>(now, || panic!()).is_none());
+        assert_eq!(
+            a.acquire(now + Duration::from_millis(250), || Some(7)),
+            Some(7)
+        );
+        assert!(
+            a.acquire::<()>(now + Duration::from_secs(5), || panic!())
+                .is_none()
+        );
+        let mut a = CaptureAttempts::default();
+        let mut attempts = 0;
+        for i in 0..100 {
+            a.acquire(now + Duration::from_millis(250 * i), || {
+                attempts += 1;
+                None::<()>
+            });
+        }
+        assert_eq!(attempts, 17);
+    }
+
     #[test]
     fn preview_releases_only_the_newly_confirmed_window() {
         let p = Presentation::default();

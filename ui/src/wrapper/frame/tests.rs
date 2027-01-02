@@ -5,6 +5,8 @@ use egui::{
 use velto_protocol::editor_surface::ScaleStatus;
 
 mod fold;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod zoom;
 
 struct Rig {
     ctx: Context,
@@ -17,6 +19,8 @@ struct Rig {
     dialog: bool,
     zh: bool,
     metrics: Option<EditorMetrics>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    waiting_for_native: bool,
     time: Option<f64>,
     pixels: f32,
     registered: Vec<String>,
@@ -36,6 +40,8 @@ impl Rig {
             dialog: false,
             zh: false,
             metrics: None,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            waiting_for_native: false,
             time: None,
             pixels: 1.,
             registered: Vec::new(),
@@ -61,6 +67,22 @@ impl Rig {
             self.registered.clear();
             let mut geometry = crate::wrapper::geometry::Geometry::default();
             let mut work = ui.new_child(UiBuilder::new().max_rect(self.work));
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            self.frames.refresh_zoom(&self.layout, |_, scale| {
+                if self.metrics.is_none() && !self.waiting_for_native {
+                    return true; // Parameter view.
+                }
+                let presented = self
+                    .metrics
+                    .filter(|_| !self.waiting_for_native)
+                    .map(|m| [m.width, m.height]);
+                crate::wrapper::native::can_zoom(
+                    self.metrics,
+                    scale,
+                    (96. * self.pixels).round() as u32,
+                    presented,
+                )
+            });
             self.closed.extend(self.frames.show(
                 &mut work,
                 &mut self.layout,
@@ -433,7 +455,7 @@ fn native_fit_uses_client_pixels_and_measured_controls_on_each_open() {
             let mut sizing = Sizing::default();
             let p = layout.windows.get_mut("a").unwrap();
             p.zoom = 125;
-            sizing.update(&ctx, p, None, Some(fit));
+            sizing.update(&ctx, p, None, Some(fit), true);
             assert_eq!(layout.windows["a"].rect.size(), fit.size());
             let small = Rect::from_min_size(pos2(100., 20.), vec2(360., 240.));
             assert_eq!(layout.windows["a"].fit(small), small);
@@ -441,11 +463,17 @@ fn native_fit_uses_client_pixels_and_measured_controls_on_each_open() {
             let p = layout.windows.get_mut("a").unwrap();
             let previous = p.rect;
             p.rect = manual;
-            sizing.update(&ctx, p, Some(previous), Some(fit));
+            sizing.update(&ctx, p, Some(previous), Some(fit), true);
             assert_eq!(layout.windows["a"].rect, manual);
             // Closing drops the measurement, while the placement survives.
             let mut sizing = Sizing::default();
-            sizing.update(&ctx, layout.windows.get_mut("a").unwrap(), None, Some(fit));
+            sizing.update(
+                &ctx,
+                layout.windows.get_mut("a").unwrap(),
+                None,
+                Some(fit),
+                true,
+            );
             assert_eq!(layout.windows["a"].rect.min, manual.min);
             assert_eq!(layout.windows["a"].rect.size(), fit.size());
         })
@@ -708,6 +736,10 @@ fn wrapper_sizing_corner_previews_continuously_and_commits_only_on_release() {
         }),
     ] {
         r.metrics = metrics;
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            r.waiting_for_native = metrics.is_none();
+        }
         r.settle();
         assert_eq!(r.layout.windows["fx"], chosen);
         assert_eq!(r.seen["fx"], (body, scale));

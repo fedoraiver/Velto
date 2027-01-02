@@ -113,7 +113,14 @@ pub(super) fn folded_size(ui: &Ui, title: &str) -> Vec2 {
     vec2(width, header_height(ui)) + window_frame(ui.ctx()).total_margin().sum()
 }
 
-fn title_menus(ui: &mut Ui, p: &mut Placement, zh: bool, preview: Option<u16>, width: f32) {
+fn title_menus(
+    ui: &mut Ui,
+    p: &mut Placement,
+    zh: bool,
+    preview: Option<u16>,
+    width: f32,
+    zoom_enabled: bool,
+) {
     let show_zoom = width >= 150. || preview.is_some();
     let menu = if width < 260. {
         "…".into()
@@ -143,13 +150,13 @@ fn title_menus(ui: &mut Ui, p: &mut Placement, zh: bool, preview: Option<u16>, w
                 ui.ctx().request_repaint();
             }
         }
-        if !show_zoom {
+        if zoom_enabled && !show_zoom {
             ui.menu_button(tr(zh, "Zoom"), |ui| zoom_menu(ui, p));
         }
     })
     .response
     .on_hover_text(tr(zh, "Layout"));
-    if show_zoom {
+    if zoom_enabled && show_zoom {
         ui.menu_button(format!("{}%", preview.unwrap_or(p.zoom)), |ui| {
             zoom_menu(ui, p)
         })
@@ -182,7 +189,7 @@ fn title_bar(
         .on_hover_text(tr(zh, "Close wrapper"))
         .clicked();
     if !folded {
-        title_menus(ui, p, zh, preview, width);
+        title_menus(ui, p, zh, preview, width, w.zoom_enabled);
     }
     let mut action = if close { Action::Close } else { Action::None };
     ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
@@ -262,6 +269,26 @@ pub(super) fn contents(
     );
     bar.shrink_clip_rect(header);
     let action = title_bar(&mut bar, w, p, zh, preview, group);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if w.fold.hides_body()
+        && let Some((image, [width, height])) = w.image
+    {
+        let body = Rect::from_min_max(
+            egui::pos2(rect.left(), header.bottom() + BODY_GAP),
+            rect.max,
+        );
+        if body.is_positive() {
+            let size = vec2(width as f32, height as f32);
+            let dest =
+                Rect::from_center_size(body.center(), size * (body.size() / size).min_elem());
+            ui.painter().with_clip_rect(body).image(
+                image,
+                dest,
+                Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                egui::Color32::WHITE,
+            );
+        }
+    }
     if !matches!(action, Action::None) || w.fold.hides_body() {
         return action;
     }

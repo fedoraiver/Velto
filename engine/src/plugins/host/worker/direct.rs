@@ -1,24 +1,20 @@
 //! Place the worker-owned root without inspecting the vendor's window
 //! classes. During composition the same frame can keep producing WGC frames.
 use super::*;
+#[path = "relay.rs"]
+mod relay;
 use std::sync::Arc;
 use surface::{FramePixels, Order, Viewport};
 use velto_local::editor::Mailbox;
+use velto_plugin_view::win32::Region;
 use velto_plugin_view::win32::{Interaction, Source};
 use velto_protocol::editor_surface::EditorStream;
-use windows_sys::Win32::{
-    Graphics::Gdi::{
-        CombineRgn, CreateRectRgn, DeleteObject, GetWindowRgn, HRGN, NULLREGION, RGN_DIFF,
-        SetWindowRgn,
-    },
-    UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture},
-};
 
 #[derive(Default)]
 pub(super) struct Direct {
     stream: Option<(EditorStream, Arc<Mailbox>)>,
     capture: Option<Capture>,
-    capture_attempted: bool,
+    attempts: velto_plugin_view::CaptureAttempts,
     region: Option<AppliedRegion>,
     behind_since: Option<Instant>,
 }
@@ -30,15 +26,6 @@ struct AppliedRegion {
     origin: (i32, i32),
 }
 
-fn belongs(root: HWND, window: HWND) -> bool {
-    // SAFETY: only query borrowed handles. Never follow an owned dialog.
-    unsafe {
-        !window.is_null()
-            && GetWindowThreadProcessId(window, null_mut()) == GetCurrentThreadId()
-            && GetAncestor(window, GA_ROOT) == root
-    }
-}
-
 fn foreground(studio: Studio, root: HWND) -> bool {
     // SAFETY: neither foreground nor capture is acquired during placement.
     let active = unsafe { GetForegroundWindow() };
@@ -48,16 +35,23 @@ fn foreground(studio: Studio, root: HWND) -> bool {
 impl Direct {
     pub(super) fn retire(&mut self) {
         self.capture = None;
-        self.capture_attempted = false;
+        self.attempts = Default::default();
         self.stream = None;
     }
 
+    pub(super) fn interactive(&self, expected: Option<EditorStream>) -> bool {
+        self.stream
+            .as_ref()
+            .is_some_and(|(key, c)| Some(*key) == expected && c.native_visible())
+    }
+
     fn update_capture(&mut self, root: HWND) {
-        if !self.capture_attempted
-            && let Some((key, channel)) = &self.stream
+        if let Some((key, channel)) = &self.stream
+            && let Some(permit) = self
+                .attempts
+                .acquire(Instant::now(), surface::CapturePermit::acquire)
         {
-            self.capture_attempted = true;
-            self.capture = Capture::start(root, channel.clone(), key.nonce);
+            self.capture = Capture::start(permit, root, channel.clone(), key.nonce);
         }
         if let Some(capture) = &mut self.capture
             && capture.resume() == Health::Failed
@@ -87,30 +81,16 @@ impl Direct {
         if frame(instance) != Some(root) {
             return false;
         }
-        // SAFETY: cancel only this instance's same-thread capture. The
-        // callback can release or transfer it, or destroy the entire view.
-        unsafe {
-            let target = GetCapture();
-            if belongs(root, target) {
-                SendMessageW(target, WM_CANCELMODE, 0, 0);
-                if frame(instance) != Some(root) {
-                    return false;
-                }
-                if GetCapture() == target && belongs(root, target) {
-                    ReleaseCapture();
-                }
-            }
+        if !relay::cancel(instance, root) {
+            return false;
         }
         frame(instance) == Some(root) && visibility(root, false) && frame(instance) == Some(root)
     }
 
     pub(super) fn clear_region(&mut self, root: HWND) -> bool {
         if self.region.is_some() {
-            // SAFETY: the original frame was verified to have no window region.
-            unsafe {
-                if SetWindowRgn(root, null_mut(), 1) == 0 {
-                    return false;
-                }
+            if !Source::current(root as usize).is_some_and(Source::clear_region) {
+                return false;
             }
             self.region = None;
         }
@@ -130,20 +110,19 @@ impl Direct {
         let pixels = FrameSpace::enter(root, size)?.pixels;
         let view = pixels.rebase(requested, origin)?;
         let physical = FramePixels::new(size, size)?;
+        let source = Source::current(root as usize)?;
+        let region = |pixels, guard| {
+            Region::build(view, pixels, guard, surface.client_occlusions(view.bounds))
+        };
         let allowed = if pixels == physical {
             None
         } else {
-            Some(Region::build(surface, view, physical, 0)?)
+            Some(region(physical, 0)?)
         };
         // Windows can round the offset and extent separately. Only a proven
         // overshoot merits one tighter attempt, still hidden and revalidated.
         for guard in [0, 1] {
-            let region = Region::build(surface, view, pixels, guard)?;
-            // SAFETY: Windows owns the region only after a successful transfer.
-            if unsafe { SetWindowRgn(root, region.0, 1) } == 0 {
-                return None;
-            }
-            std::mem::forget(region);
+            region(pixels, guard)?.apply(source)?;
             // Retain the cleanup obligation even if readback fails.
             self.region = Some(AppliedRegion {
                 surface,
@@ -157,61 +136,13 @@ impl Direct {
                 return None;
             }
             if let Some(allowed) = &allowed
-                && !allowed.contains_window(root)?
+                && !allowed.contains_window(source)?
             {
                 continue;
             }
             return Some(origin);
         }
         None
-    }
-}
-
-struct Region(HRGN);
-
-impl Region {
-    fn rect((left, top, right, bottom): (i32, i32, i32, i32)) -> Option<Self> {
-        // SAFETY: all coordinates are bounded by the verified client.
-        let handle = unsafe { CreateRectRgn(left, top, right, bottom) };
-        (!handle.is_null()).then(|| Self(handle))
-    }
-
-    fn build(
-        surface: EditorSurface,
-        view: Viewport,
-        pixels: FramePixels,
-        guard: i32,
-    ) -> Option<Self> {
-        let region = Self::rect(pixels.region(view.bounds, false, guard))?;
-        // Scroll and clip in the original physical space before rounding.
-        for bounds in surface.client_occlusions(view.bounds) {
-            let hole = Self::rect(pixels.region(bounds, true, guard))?;
-            // SAFETY: both regions are live and owned locally.
-            if unsafe { CombineRgn(region.0, region.0, hole.0, RGN_DIFF) } == RGN_ERROR {
-                return None;
-            }
-        }
-        Some(region)
-    }
-
-    fn contains_window(&self, root: HWND) -> Option<bool> {
-        let actual = Self::rect((0, 0, 0, 0))?;
-        // SAFETY: GetWindowRgn copies into a private region. Subtract the
-        // permitted pixels from that copy without mutating the window.
-        unsafe {
-            if GetWindowRgn(root, actual.0) == RGN_ERROR {
-                return None;
-            }
-            let result = CombineRgn(actual.0, actual.0, self.0, RGN_DIFF);
-            (result != RGN_ERROR).then_some(result == NULLREGION)
-        }
-    }
-}
-
-impl Drop for Region {
-    fn drop(&mut self) {
-        // SAFETY: successfully transferred regions are no longer held here.
-        unsafe { DeleteObject(self.0) };
     }
 }
 
@@ -289,7 +220,7 @@ impl Popup {
         let Some(source) = Source::current(root as usize) else {
             return false;
         };
-        let interaction = source.interaction();
+
         // A quantized origin must remain exactly where the verified clip was
         // applied. Repeating the original move every pump would cancel drags.
         let cached = self.direct.region.filter(|r| {
@@ -306,13 +237,14 @@ impl Popup {
                 .stream
                 .as_ref()
                 .is_some_and(|(_, c)| c.native_permitted())
-            && matches!(interaction, Some(Interaction::Popup))
+            && matches!(source.interaction(), Some(Interaction::Popup))
+            && source.foreground()
             && unsafe { IsWindowVisible(root) != 0 }
         {
             return true;
         }
         if !self.permitted(plan) {
-            return self.preview(instance, interaction);
+            return self.preview(instance, source.interaction());
         }
         if self.cloaked && !self.suspend(instance) {
             return false;
@@ -410,6 +342,7 @@ impl Popup {
         }
         let since = self.direct.behind_since.get_or_insert_with(Instant::now);
         since.elapsed() < std::time::Duration::from_secs(1)
+            && relay::cancel(instance, root)
             && visibility(root, false)
             && frame(instance) == Some(root)
     }

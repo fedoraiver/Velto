@@ -65,8 +65,8 @@ impl Geometry {
         if self.slots.is_empty() {
             return HashMap::new();
         }
-        // The editor image is part of the egui layer. Dragging another panel
-        // must not interrupt capture. Occlusions only suppress input.
+        // Subtract the real overlays from the native hit region. The
+        // preview stays in this layer and inherits the compositor's order.
         let blocked = ctx.viewport_id() != ViewportId::ROOT
             || ctx
                 .input(|i| i.viewport().visible() == Some(false) || i.viewport().close_requested())
