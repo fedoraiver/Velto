@@ -227,6 +227,14 @@ impl Session {
             }) {
                 continue;
             }
+            // Cover copies, replacements, chain presets and network edits. History
+            // replay can restore an existing project exactly on every platform.
+            if matches!(change, Change::Device) && !device.format.can_add() {
+                return Err((
+                    "unsupported",
+                    "Audio Units require the macOS arm64 host.".into(),
+                ));
+            }
             if matches!(change, Change::Device)
                 && device.format == PluginFormat::Vst2
                 && let Some(hash) = &device.fingerprint
@@ -403,6 +411,12 @@ impl Session {
         preview: bool,
     ) -> Outcome<Value> {
         self.check_plugin_revision(e.revision)?;
+        if e.format.is_some_and(|format| !format.can_add()) {
+            return Err((
+                "unsupported",
+                "Audio Units require the macOS arm64 host.".into(),
+            ));
+        }
         if e.action == crate::api::PluginDeviceAction::Copy
             && let Some(id) = e.instance.as_deref()
             && self.plugins.active.contains_key(id)
@@ -533,6 +547,7 @@ mod tests {
         check_component_state("vst2", "FFFFFFFF", "vst2_FFFFFFFF");
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]
     fn audio_unit_snapshots_survive_offline_placement_undo_and_reopen() {
         check_component_state(
@@ -545,6 +560,51 @@ mod tests {
             "61756D756162636441424344",
             "auv3_61756D756162636441424344",
         );
+    }
+
+    #[test]
+    fn audio_unit_edits_follow_the_host_platform_and_preserve_existing_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("offline.velto");
+        let cid = "61756D756162636441424344";
+        for key in ["auv2", "auv3"] {
+            let line = format!("plugin_device rack t slot {key} {cid} - bypass");
+            let text = format!(
+                "velto 1\ntitle \"Offline\"\ntempo 120\nmeter 4/4\nbars 2\ntrack t \"Track\"\ninsert slot 0\nend\n{line}\nfinish\n"
+            );
+            fs::write(&path, &text).unwrap();
+            let mut s = Session::open(path.clone(), dir.path().join("settings.json"));
+            let rev = s.doc.revision;
+            assert_eq!(
+                s.list_plugin_devices().unwrap()["devices"][0]["class_id"],
+                cid
+            );
+            let add=serde_json::from_value(json!({"op":"edit_plugin_device","action":"add","format":key,"class_id":cid,"track":"t","revision":rev})).unwrap();
+            let copy = serde_json::from_value(
+                json!({"op":"edit_plugin_device","action":"copy","instance":"rack","revision":rev}),
+            )
+            .unwrap();
+            if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                s.execute(add).unwrap();
+                s.execute(Command::Undo {
+                    transaction_id: None,
+                    revision: s.doc.revision,
+                })
+                .unwrap();
+            } else {
+                for cmd in [add, copy] {
+                    assert_eq!(s.execute(cmd).unwrap_err().0, "unsupported");
+                    assert_eq!(s.doc.revision, rev);
+                }
+            }
+            s.execute(Command::SetTempo {
+                revision: s.doc.revision,
+                tempo: 125.,
+            })
+            .unwrap();
+            assert!(fs::read_to_string(&path).unwrap().contains(&line));
+            assert!(s.audio.is_none());
+        }
     }
 
     fn check_component_state(key: &str, cid: &str, plugin: &str) {
@@ -601,7 +661,11 @@ mod tests {
             ("auv2", "61756D756162636441424345"),
             ("auv3", "61756D756162636441424345"),
         ] {
-            assert_eq!(s.execute(place(format, class)).unwrap_err().0, "invalid");
+            let allowed = PluginFormat::from_key(format).unwrap().can_add();
+            assert_eq!(
+                s.execute(place(format, class)).unwrap_err().0,
+                if allowed { "invalid" } else { "unsupported" }
+            );
             assert_eq!(s.doc.revision, revision);
         }
         if let Some(other) = match key {

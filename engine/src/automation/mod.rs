@@ -133,7 +133,7 @@ pub(super) fn capabilities() -> Value {
         "max_notes":timed_midi::LIMIT,"max_delay_ms":timed_midi::MAX_MS,"max_duration_ms":timed_midi::MAX_MS});
     caps["chain_presets"] = json!({"operations":["list_chain_presets","save_chain_preset","preview_chain_preset","apply_chain_preset"],
         "linear_only":true,"native_load":false,"skip_optional":crate::model::chain_presets::SKIP});
-    caps["plugin_devices"] = json!({"formats":["vst3","clap","vst2","auv2","auv3"],"operations":["list_plugin_devices","list_plugin_editors","edit_plugin_device","set_instrument_parts"],
+    caps["plugin_devices"] = json!({"formats":["vst3","clap","vst2"],"operations":["list_plugin_devices","list_plugin_editors","edit_plugin_device","set_instrument_parts"],
         "instrument_parts":{"channels":16,"output":"positive_u32","owner_output":1,"mixer_insert":"annotation","external_audio_input":false,
             "requires":["first_slot_instrument","midi_channels","available_outputs"]},
         "read":["project.read","plugins.read"],"write":["project.write","plugins.write"],
@@ -173,19 +173,20 @@ pub(super) fn capabilities() -> Value {
         "types":["number","integer","boolean","enum","string","curve","array"],
         "edit":{"operation":"edit_plugin_parameter","version":crate::model::parameters::ParameterChange::VERSION},
         "max_edits":super::plugin_history::parameters::MAX_EDITS});
-    for key in ["auv2", "auv3"] {
-        caps["plugin_hosts"]["formats"][key] = json!({
-            "platform":"macos_arm64","supported":mac,"requires_bridge":false,
-            "requires_successful_scan":true,"editor":false,"ara":false,"dynamic_buses":true,
-            "bus_layout":"audio_unit_buses","native_audio_channels_per_bus":[1,2],
-            "main":"stereo_f32","state":"component_v1","event_output":false
-        });
-        caps["plugin_parameters"][format!("{key}_automation")] = json!({
-            "address":format!("plugin:<instance_id>:{key}_<param_id>"),
-            "operation":"edit_curves","unit":"normalized","base":"host_start","max_id":u32::MAX - 1
-        });
-    }
     if mac {
+        caps["plugin_devices"]["formats"] = json!(["vst3", "clap", "vst2", "auv2", "auv3"]);
+        for key in ["auv2", "auv3"] {
+            caps["plugin_hosts"]["formats"][key] = json!({
+                "platform":"macos_arm64","supported":mac,"requires_bridge":false,
+                "requires_successful_scan":true,"editor":false,"ara":false,"dynamic_buses":true,
+                "bus_layout":"audio_unit_buses","native_audio_channels_per_bus":[1,2],
+                "main":"stereo_f32","state":"component_v1","event_output":false
+            });
+            caps["plugin_parameters"][format!("{key}_automation")] = json!({
+                "address":format!("plugin:<instance_id>:{key}_<param_id>"),
+                "operation":"edit_curves","unit":"normalized","base":"host_start","max_id":u32::MAX - 1
+            });
+        }
         caps["plugin_discovery"]["formats"] = json!(["vst3", "clap", "vst2", "auv2", "auv3"]);
         caps["plugin_discovery"]["audio_units"] = json!({
             "source":"macos_registry","default_roots_only":true,
@@ -306,11 +307,16 @@ fn audio_unit_capabilities_separate_offline_edits_from_platform_hosting() {
                 .unwrap()
                 .contains(&json!(key))
         };
-        assert!(has("plugin_devices"));
+        assert_eq!(has("plugin_devices"), mac);
         assert!(!has("plugin_editor"));
         assert_eq!(has("plugin_discovery"), mac);
         let host = &caps["plugin_hosts"]["formats"][key];
-        assert_eq!(host["supported"], mac);
+        if !mac {
+            assert!(host.is_null());
+            assert!(caps["plugin_parameters"][format!("{key}_automation")].is_null());
+            continue;
+        }
+        assert_eq!(host["supported"], true);
         assert_eq!(host["editor"], false);
         assert_eq!(host["requires_successful_scan"], true);
         assert_eq!(

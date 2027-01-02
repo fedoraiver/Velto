@@ -19,7 +19,9 @@ pub enum PluginFormat {
     Vst3,
     Clap,
     Vst2,
+    #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), schemars(skip))]
     Auv2,
+    #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), schemars(skip))]
     Auv3,
 }
 
@@ -57,6 +59,12 @@ impl PluginFormat {
     /// Audio Units are discovered through the system registry, never by extension.
     pub const fn is_audio_unit(self) -> bool {
         matches!(self, Self::Auv2 | Self::Auv3)
+    }
+
+    /// Existing projects retain all identities on every platform. New Audio
+    /// Unit instances require a Mac, including offline placeholders.
+    pub const fn can_add(self) -> bool {
+        !self.is_audio_unit() || cfg!(all(target_os = "macos", target_arch = "aarch64"))
     }
 
     /// Project declarations only. The host verifies the instrument, note input

@@ -306,7 +306,8 @@ impl Manager {
 
     pub(crate) fn network_role(&self, device: &PluginDevice, instrument: bool) -> bool {
         use velto_protocol::plugins::{PluginRole, ScanOutcome};
-        if self.busy()
+        if !device.format.can_add()
+            || self.busy()
             || !self.catalog.discovered
             || self.catalog.error.is_some()
             || device.fingerprint.is_none()
@@ -567,6 +568,12 @@ impl Manager {
                         "Unknown or stale plug-in module. Discover again.".to_owned(),
                     )
                 })?;
+            if !self.catalog.modules[index].format.can_add() {
+                return Err((
+                    "unsupported",
+                    "Audio Units require the macOS arm64 host.".into(),
+                ));
+            }
             Some((index, hash))
         } else {
             None

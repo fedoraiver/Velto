@@ -1145,6 +1145,9 @@ impl Hosts {
         for position in start..end {
             let slot = &track.inserts[position];
             let d = slot.device.as_ref().unwrap();
+            if !d.format.can_add() {
+                return Err("Audio Units require the macOS arm64 host.".into());
+            }
             let requested = buses
                 .get(d.instance_id.as_str())
                 .cloned()

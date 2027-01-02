@@ -620,7 +620,7 @@ pub enum Command {
     )]
     RevokePluginTrust { id: String },
     #[schemars(
-        description = "Replace the verified desktop's local plug-in folders using paths_version from list_plugins. An empty list disables every folder. Use reset with an empty list to restore defaults. Optionally start static discovery. No project history or permission grant to other clients."
+        description = "Replace the verified desktop's local plug-in folders using paths_version from list_plugins. Use only VST3, VST2 and CLAP folders. An empty list disables every folder. The macOS Audio Unit registry is independent of folders. Use reset with an empty list to restore defaults. Optionally start static discovery. No project history or permission grant to other clients."
     )]
     SetPluginPaths {
         paths_version: String,
@@ -740,7 +740,7 @@ pub enum Command {
         surface: Option<velto_protocol::editor_surface::EditorSurface>,
     },
     #[schemars(
-        description = "Edit one offline VST3, VST2, CLAP, AUv2 or AUv3 device in a single undo step. Add, place, move, copy, replace, delete, bypass, recall a preset or annotate. New placements and replacements include a display comment when the catalog matches the pinned class. Use annotate to add or refresh that comment on an existing instance. No loading or GUI approval. Use a separate transaction for this operation."
+        description = "Edit one offline device in a single undo step. Creating or placing an AUv2 or AUv3 device requires macOS arm64. Other systems preserve existing Audio Units offline. Add, place, move, copy, replace, delete, bypass, recall a preset or annotate. New placements and replacements include a display comment when the catalog matches the pinned class. Use annotate to add or refresh that comment on an existing instance. No loading or GUI approval. Use a separate transaction for this operation."
     )]
     EditPluginDevice(PluginDeviceEdit),
     #[schemars(
@@ -753,7 +753,7 @@ pub enum Command {
         paths_version: Option<String>,
     },
     #[schemars(
-        description = "Inspect one discovered VST3, VST2, CLAP, AUv2 or AUv3 module in a separate process. Scanning executes code. An Audio Unit fingerprint covers registration metadata only. The verified desktop can scan directly. Other local requests require fresh confirmation. The limit is 30 seconds, or 60 for an explicit retry after timeout. Keep scan_id for cancellation and poll list_plugins for results."
+        description = "Inspect one discovered module in a separate process. AUv2 and AUv3 require macOS arm64. Scanning executes code. An Audio Unit fingerprint covers registration metadata only. The verified desktop can scan directly. Other local requests require fresh confirmation. The limit is 30 seconds, or 60 for an explicit retry after timeout. Keep scan_id for cancellation and poll list_plugins for results."
     )]
     ScanPlugin {
         #[schemars(description = "Module ID from list_plugins.")]
@@ -1627,7 +1627,7 @@ pub struct PluginDeviceEdit {
     #[schemars(description = "Zero-based destination among all inserts. Defaults to the end.")]
     pub position: Option<usize>,
     #[schemars(
-        description = "Processor format for add, place or replace. Choose vst3 (default), vst2, clap, auv2 or auv3."
+        description = "Processor format for add, place or replace. Choose vst3 (default), vst2 or clap. Only macOS arm64 accepts auv2 and auv3."
     )]
     pub format: Option<crate::model::plugins::PluginFormat>,
     #[schemars(
@@ -1811,6 +1811,30 @@ pub fn describe() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_unit_placement_schema_follows_platform_and_folder_schema_never_offers_it() {
+        let manifest = describe();
+        let schema = |name: &str| {
+            manifest["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap()["inputSchema"]["properties"]
+                .clone()
+        };
+        let folders =
+            schema("set_plugin_paths")["paths"]["items"]["properties"]["format"]["enum"].clone();
+        assert_eq!(folders, json!(["vst3", "clap", "vst2"]));
+        let formats = schema("edit_plugin_device")["format"].to_string();
+        for key in ["auv2", "auv3"] {
+            assert_eq!(
+                formats.contains(&format!("\"{key}\"")),
+                cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            );
+        }
+    }
 
     #[test]
     fn realtime_export_schema_and_request_types() {

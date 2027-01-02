@@ -13,9 +13,14 @@ type Result<T> = std::result::Result<T, (&'static str, String)>;
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Folder {
+    #[schemars(schema_with = "file_format_schema")]
     format: PluginFormat,
     path: String,
     enabled: bool,
+}
+
+fn file_format_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type":"string", "enum":["vst3","clap","vst2"]})
 }
 
 type Key = (String, PluginFormat);
