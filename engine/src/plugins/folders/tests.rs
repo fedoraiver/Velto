@@ -94,7 +94,7 @@ fn plugin_folders_keep_cleared_launch_scopes_separate_after_reopen() {
     let version = page["paths_version"].as_str().unwrap();
     manager.check_folder_version(&settings, version).unwrap();
     manager
-        .set_paths(&mut settings, version, vec![], false, false)
+        .set_paths(&mut settings, version, vec![], false, false, None)
         .unwrap();
     assert_eq!(
         manager
@@ -114,6 +114,7 @@ fn plugin_folders_keep_cleared_launch_scopes_separate_after_reopen() {
                 vec![],
                 reset,
                 false,
+                None,
             )
             .unwrap();
         let reopened = SettingsStore::open(file.clone());
@@ -164,7 +165,7 @@ fn plugin_folders_save_reopen_search_conflict_and_reset_use_only_temporary_roots
         folder(custom.clone(), PluginFormat::Clap, true),
     ];
     manager
-        .set_paths(&mut settings, initial_id, paths, false, true)
+        .set_paths(&mut settings, initial_id, paths, false, true, None)
         .unwrap();
     super::super::tests::finish(&mut manager);
     let page = manager.desktop_list(&settings);
@@ -185,7 +186,7 @@ fn plugin_folders_save_reopen_search_conflict_and_reset_use_only_temporary_roots
     );
     assert_eq!(
         manager
-            .set_paths(&mut settings, initial_id, vec![], false, false)
+            .set_paths(&mut settings, initial_id, vec![], false, false, None)
             .unwrap_err()
             .0,
         "conflict"
@@ -209,6 +210,7 @@ fn plugin_folders_save_reopen_search_conflict_and_reset_use_only_temporary_roots
             vec![],
             false,
             false,
+            None,
         )
         .unwrap();
     assert_eq!(empty["search_paths"].as_array().unwrap().len(), 1);
@@ -220,6 +222,7 @@ fn plugin_folders_save_reopen_search_conflict_and_reset_use_only_temporary_roots
             vec![],
             true,
             false,
+            None,
         )
         .unwrap();
     assert_eq!(reset["search_paths"], initial["search_paths"]);
@@ -238,4 +241,84 @@ fn audio_unit_bundles_are_never_file_search_roots() {
             Err(("invalid", _))
         ));
     }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn startup_preference_is_versioned_without_replacing_inherited_folders_or_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    let mut settings = SettingsStore::open(file.clone());
+    let mut manager = Manager::default();
+    let root = dir.path().join("launch");
+    manager.set_roots(vec![(root.clone(), PluginFormat::Clap)]);
+    manager.catalog.discovered = true;
+    let initial = manager.desktop_list(&settings);
+    assert_eq!(initial["check_on_startup"], false);
+    let original = initial["paths_version"].as_str().unwrap();
+    let enabled = manager
+        .set_paths(
+            &mut settings,
+            original,
+            vec![folder(root, PluginFormat::Clap, true)],
+            false,
+            false,
+            Some(true),
+        )
+        .unwrap();
+    assert_ne!(enabled["paths_version"], original);
+    assert_eq!(enabled["check_on_startup"], true);
+    assert_eq!(enabled["search_paths"], initial["search_paths"]);
+    assert_eq!(enabled["discovered"], true);
+    assert!(!manager.busy());
+    assert!(manager.list().get("check_on_startup").is_none());
+    assert!(
+        settings.describe()["settings"]
+            .get("plugin_folders")
+            .is_none()
+    );
+    assert_eq!(
+        manager
+            .set_paths(&mut settings, original, vec![], false, false, Some(false))
+            .unwrap_err()
+            .0,
+        "conflict"
+    );
+    let mut reopened = SettingsStore::open(file.clone());
+    assert!(reopened.plugin_folders().check_on_startup());
+    assert!(
+        reopened
+            .plugin_folders()
+            .for_roots(&manager.roots)
+            .is_none()
+    );
+    let cleared = manager
+        .set_paths(
+            &mut reopened,
+            enabled["paths_version"].as_str().unwrap(),
+            vec![],
+            false,
+            false,
+            None,
+        )
+        .unwrap();
+    assert_eq!(cleared["check_on_startup"], true);
+    assert_eq!(cleared["discovered"], false);
+    assert_eq!(cleared["search_paths"][0]["enabled"], false);
+    let reset = manager
+        .set_paths(
+            &mut reopened,
+            cleared["paths_version"].as_str().unwrap(),
+            vec![],
+            true,
+            false,
+            Some(false),
+        )
+        .unwrap();
+    assert_eq!(reset["paths_version"], original);
+    assert!(
+        !SettingsStore::open(file)
+            .plugin_folders()
+            .check_on_startup()
+    );
 }

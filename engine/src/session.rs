@@ -321,7 +321,31 @@ impl Session {
     fn read(&self) -> Result<String, String> {
         reload::read_text(&self.path, String::new())
     }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn startup_plugin_references(
+        &self,
+    ) -> Vec<(crate::model::plugins::PluginFormat, String, String)> {
+        self.doc
+            .project
+            .iter()
+            .flat_map(Project::plugin_devices)
+            .filter_map(|(_, _, _, device)| {
+                Some((
+                    device.format,
+                    device.class_id.clone(),
+                    device.fingerprint.clone()?,
+                ))
+            })
+            .collect()
+    }
+
     pub(crate) fn restore_launch_folders(&mut self) {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if self.settings.check_plugin_startup().is_ok() {
+            self.discovery
+                .restore_launch_folders(&self.settings, self.startup_plugin_references());
+        }
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
         self.discovery.restore_launch_folders(&self.settings);
     }
     pub fn poll(&mut self) {
@@ -1318,6 +1342,7 @@ impl Session {
                                 id,
                                 &Command::DiscoverPlugins {
                                     paths_version: None,
+                                    startup: false,
                                 },
                             )
                             .is_ok()
@@ -1353,6 +1378,7 @@ impl Session {
                 paths,
                 reset,
                 discover,
+                check_on_startup,
             } => {
                 if !self.trusted_desktop() {
                     return Err((
@@ -1366,6 +1392,7 @@ impl Session {
                     paths,
                     reset,
                     discover,
+                    check_on_startup,
                 );
             }
             ListPluginDevices {} => return self.list_plugin_devices(),
@@ -1459,9 +1486,36 @@ impl Session {
                     .ok_or(("denied", "A direct connection is required.".to_owned()))?;
                 return self.discovery.cancel_scan(connection, &scan_id);
             }
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            DiscoverPlugins {
+                startup: true,
+                paths_version,
+            } if client == "gui"
+                && self.trusted_desktop()
+                && self.connection.is_some()
+                && self.connection == self.desktop_connection =>
+            {
+                let version = paths_version
+                    .ok_or_else(|| invalid("Startup discovery requires paths_version."))?;
+                self.discovery
+                    .check_folder_version(&self.settings, &version)?;
+                self.settings
+                    .check_plugin_startup()
+                    .map_err(|e| ("conflict", e))?;
+                return self
+                    .discovery
+                    .startup(&self.settings, self.startup_plugin_references());
+            }
+            DiscoverPlugins { startup: true, .. } => {
+                return Err((
+                    "forbidden",
+                    "Only the verified Windows desktop can request startup discovery.".into(),
+                ));
+            }
             DiscoverPlugins { .. } | ScanPlugin { .. } => {
                 if let DiscoverPlugins {
                     paths_version: Some(version),
+                    ..
                 } = &command
                 {
                     if !self.trusted_desktop() {

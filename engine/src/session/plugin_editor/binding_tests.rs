@@ -16,6 +16,7 @@ fn only_the_socket_identified_by_the_child_can_request_plugin_access() {
     let replies = session.simulated_desktop();
     let discover = Command::DiscoverPlugins {
         paths_version: None,
+        startup: false,
     };
     assert!(!session.desktop_plugin_request(&discover, "gui", Some(1)));
     replies.send(Ok(DesktopReply::Connected(1))).unwrap();
@@ -46,6 +47,10 @@ fn only_the_socket_identified_by_the_child_can_request_plugin_access() {
     let page: Value =
         serde_json::from_str(&session.dispatch_socket(1, list, "gui", Some(1))).unwrap();
     let version = page["result"]["paths_version"].as_str().unwrap();
+    assert_eq!(
+        page["result"].get("check_on_startup").cloned(),
+        cfg!(all(windows, target_arch = "x86_64")).then_some(json!(false))
+    );
     assert_eq!(page["result"]["can_discover"], crate::plugins::SUPPORTED);
     assert_eq!(
         page["result"]["audio_unit_registry"],
@@ -59,13 +64,11 @@ fn only_the_socket_identified_by_the_child_can_request_plugin_access() {
         ("gui", None),
         ("gui", Some(3)),
     ] {
-        let denied: Value = serde_json::from_str(&session.dispatch_socket(
-            1,
-            command(write.clone()),
-            client,
-            nonce,
-        ))
-        .unwrap();
+        let mut change = write.clone();
+        change["check_on_startup"] = json!(true);
+        let denied: Value =
+            serde_json::from_str(&session.dispatch_socket(1, command(change), client, nonce))
+                .unwrap();
         assert_eq!(denied["code"], "denied");
         let page: Value = serde_json::from_str(&session.dispatch_socket(
             1,
@@ -76,10 +79,34 @@ fn only_the_socket_identified_by_the_child_can_request_plugin_access() {
         .unwrap();
         assert!(page["result"].get("search_paths").is_none());
         assert!(page["result"].get("can_discover").is_none());
+        assert!(page["result"].get("check_on_startup").is_none());
+        for startup in [
+            json!({"op":"discover_plugins","startup":true}),
+            json!({"op":"discover_plugins","startup":true,"paths_version":version}),
+        ] {
+            let denied: Value =
+                serde_json::from_str(&session.dispatch_socket(1, command(startup), client, nonce))
+                    .unwrap();
+            assert_eq!(denied["code"], "forbidden");
+        }
+        assert!(!session.discovery.busy());
     }
     #[cfg(all(windows, target_arch = "x86_64"))]
     {
         let before = session.doc.revision;
+        for (request, code) in [
+            (json!({"op":"discover_plugins","startup":true}), "invalid"),
+            (
+                json!({"op":"discover_plugins","startup":true,"paths_version":"stale"}),
+                "conflict",
+            ),
+        ] {
+            let reply: Value =
+                serde_json::from_str(&session.dispatch_socket(1, command(request), "gui", Some(1)))
+                    .unwrap();
+            assert_eq!(reply["code"], code);
+            assert!(!session.discovery.busy());
+        }
         let saved: Value =
             serde_json::from_str(&session.dispatch_socket(1, command(write), "gui", Some(1)))
                 .unwrap();
@@ -107,6 +134,102 @@ fn only_the_socket_identified_by_the_child_can_request_plugin_access() {
     replies.send(Err(())).unwrap();
     session.poll_editor_bindings();
     assert!(!session.desktop_plugin_request(&discover, "gui", Some(2)));
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn startup_uses_pinned_project_devices_and_rechecks_settings_before_search() {
+    use crate::model::plugins::PluginFormat;
+    use serde_json::{Value, json};
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.velto");
+    let pin = "a".repeat(64);
+    let source = format!(
+        r#"velto 1
+title "Test"
+tempo 120
+meter 4/4
+bars 1
+track keys "Keys"
+  insert first 0
+  insert other 0
+end
+plugin_device fx keys first clap "org.Example.Case" {pin} bypass
+plugin_device unpinned keys other vst2 DEADBEEF - on
+finish"#
+    );
+    fs::write(&path, &source).unwrap();
+    let file = dir.path().join("settings.json");
+    let mut session = Session::open(path, file.clone());
+    session
+        .execute(Command::SetTempo {
+            revision: session.doc.revision,
+            tempo: 125.,
+        })
+        .unwrap();
+    session
+        .execute(Command::Undo {
+            revision: session.doc.revision,
+            transaction_id: None,
+        })
+        .unwrap();
+    assert_eq!(session.redo.len(), 1);
+    assert_eq!(
+        session.startup_plugin_references(),
+        vec![(PluginFormat::Clap, "org.Example.Case".into(), pin)]
+    );
+    let root = dir.path().join("plugins");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("unlisted.clap"), b"fixture").unwrap();
+    session
+        .discovery
+        .set_roots(vec![(root.clone(), PluginFormat::Clap)]);
+    let pipe = session.simulated_desktop();
+    pipe.send(Ok(DesktopReply::Connected(1))).unwrap();
+    session.poll_editor_bindings();
+    let gui = |session: &mut Session, request: Value| -> Value {
+        let command = serde_json::from_value(request).unwrap();
+        serde_json::from_str(&session.dispatch_socket(1, command, "gui", Some(1))).unwrap()
+    };
+    let before = (session.doc.revision, session.undo.len(), session.redo.len());
+    let before_source = session.doc.source.clone();
+    let page = gui(&mut session, json!({"op":"list_plugins"}));
+    let version = &page["result"]["paths_version"];
+    let startup = json!({"op":"discover_plugins","startup":true,"paths_version":version});
+    let original = fs::read(&file).unwrap();
+    fs::write(
+        &file,
+        r#"{"language":"en","plugin_folders":{"check_on_startup":true}}"#,
+    )
+    .unwrap();
+    assert_eq!(gui(&mut session, startup.clone())["code"], "conflict");
+    assert!(!session.discovery.busy());
+    fs::write(&file, original).unwrap();
+    let result = gui(&mut session, startup.clone());
+    assert_eq!(result["ok"], true, "{result}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while session.discovery.busy() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+        session.discovery.poll();
+    }
+    assert_eq!(session.discovery.list()["modules"], json!([]));
+    let change = json!({
+        "op":"set_plugin_paths","paths_version":version,
+        "paths":[{"path":root,"format":"clap","enabled":true}],
+        "check_on_startup":true,"discover":false
+    });
+    let saved = gui(&mut session, change);
+    assert_eq!(saved["result"]["check_on_startup"], true, "{saved}");
+    assert!(!session.discovery.busy());
+    assert_eq!(gui(&mut session, startup)["code"], "conflict");
+    assert_eq!(session.doc.source, before_source);
+    assert_eq!(
+        before,
+        (session.doc.revision, session.undo.len(), session.redo.len())
+    );
 }
 
 struct Fixture {

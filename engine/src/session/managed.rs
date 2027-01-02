@@ -1026,6 +1026,12 @@ mod tests {
         assert_eq!(current["result"]["can_discover"], false);
         let refresh = json!({"op":"discover_plugins","paths_version":version});
         assert_eq!(request(&mut s, 1, refresh)["code"], "denied");
+        let startup = json!({"op":"discover_plugins","startup":true,"paths_version":version});
+        assert_eq!(request(&mut s, 1, startup)["code"], "denied");
+        let update = json!({
+            "op":"set_plugin_paths","paths_version":version,"paths":[],"check_on_startup":true
+        });
+        assert_eq!(request(&mut s, 1, update)["code"], "denied");
         assert!(!s.discovery.busy());
     }
 
