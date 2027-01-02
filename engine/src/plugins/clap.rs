@@ -217,16 +217,46 @@ impl Module {
         }
         Ok(instance)
     }
+}
 
-    pub(super) unsafe fn matches(&self, descriptor: *const c_void, id: &str) -> bool {
-        // SAFETY: the newly created instance owns this descriptor.
-        unsafe {
-            descriptor
-                .cast::<Descriptor>()
-                .as_ref()
-                .is_some_and(|d| d.version[0] == 1 && string(d.id).is_ok_and(|value| value == id))
+// SAFETY: the newly created instance owns this descriptor and its features.
+pub(super) unsafe fn instance_role(descriptor: *const c_void, id: &str) -> Option<PluginRole> {
+    unsafe {
+        let d = descriptor.cast::<Descriptor>().as_ref()?;
+        if d.version[0] != 1 || string(d.id).ok()? != id {
+            return None;
         }
+        Some(descriptor_role(d.features))
     }
+}
+
+#[test]
+fn clap_instance_role_requires_the_exact_descriptor_and_supported_version() {
+    use std::ptr::null;
+    let features = [c"instrument".as_ptr(), null()];
+    let mut descriptor = Descriptor {
+        version: [1, 2, 11],
+        id: c"org.example.keys".as_ptr(),
+        name: null(),
+        vendor: null(),
+        url: null(),
+        manual_url: null(),
+        support_url: null(),
+        plugin_version: null(),
+        description: null(),
+        features: features.as_ptr(),
+    };
+    let role = |d: &Descriptor, id| {
+        // SAFETY: the descriptor and terminated feature array live throughout the call.
+        unsafe { instance_role((&raw const *d).cast(), id) }
+    };
+    assert_eq!(
+        role(&descriptor, "org.example.keys"),
+        Some(PluginRole::Instrument)
+    );
+    assert_eq!(role(&descriptor, "org.example.Keys"), None);
+    descriptor.version[0] = 2;
+    assert_eq!(role(&descriptor, "org.example.keys"), None);
 }
 
 #[test]

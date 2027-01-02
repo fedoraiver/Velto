@@ -12,7 +12,10 @@ mod reuse;
 mod state;
 
 use super::{Buses, Info, Param, shared::FRAMES};
-use crate::{plugin_state::Snapshot, plugins::clap::Module};
+use crate::{
+    plugin_state::Snapshot,
+    plugins::clap::{Module, instance_role},
+};
 use abi::*;
 use buffers::Buffers;
 use ports::NoteTarget;
@@ -25,6 +28,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+use velto_protocol::plugins::PluginRole;
 #[cfg(windows)]
 use {reuse::Editor, std::time::Instant};
 
@@ -146,6 +150,15 @@ impl Instance {
         state: Option<&Snapshot>,
         buses: Buses,
     ) -> Result<Self, String> {
+        // Re-read the pinned factory's declaration. A placement hint alone
+        // cannot decide whether this processor may receive track notes.
+        let factory_role = module
+            .scan()?
+            .classes
+            .into_iter()
+            .find(|class| class.cid == id)
+            .ok_or("Missing selected CLAP descriptor")?
+            .role;
         let requests = Box::<Requests>::default();
         let host = Box::new(Host {
             version: [1, 2, 11],
@@ -188,10 +201,11 @@ impl Instance {
                 || plugin.extension.is_none()
                 || plugin.callback.is_none()
                 || plugin.reset.is_none()
-                || !module.matches(plugin.descriptor, id)
             {
                 return Err("Invalid CLAP instance or mismatched descriptor".into());
             }
+            let role = instance_role(plugin.descriptor, id)
+                .ok_or("Invalid CLAP instance or mismatched descriptor")?;
             let init = velto_protocol::editor_timeline::span(
                 velto_protocol::editor_timeline::Stage::VendorInit,
             );
@@ -215,7 +229,7 @@ impl Instance {
                 instance.restore(snapshot)?;
                 restore.finish(true);
             }
-            instance.check_ports(buses)?;
+            instance.check_ports(buses, factory_role, role)?;
             if !offline {
                 instance.gui = instance
                     .extension::<gui::Api>(c"clap.gui")
@@ -231,7 +245,12 @@ impl Instance {
         }
     }
 
-    fn check_ports(&mut self, buses: Buses) -> Result<(), String> {
+    fn check_ports(
+        &mut self,
+        buses: Buses,
+        factory_role: PluginRole,
+        role: PluginRole,
+    ) -> Result<(), String> {
         self.requests.ports_fixed.store(true, Ordering::Release);
         // SAFETY: only on the main thread while inactive. The plugin writes
         // fixed-size port records, all borrowed strings stay inside this call.
@@ -245,9 +264,9 @@ impl Instance {
                 .ok_or("Missing CLAP audio port descriptor callback")?;
             let inputs = count(self.handle, true);
             let outputs = count(self.handle, false);
-            let instrument = inputs == 0;
-            if instrument && self.stage != 0 {
-                return Err("A CLAP instrument must be the first processor".into());
+            let instrument = ports::is_instrument(inputs, factory_role, role, self.stage)?;
+            if instrument && inputs != 0 {
+                return Err("CLAP instruments with audio inputs are unsupported".into());
             }
             let notes = if let Some(api) = self.extension::<Ports<NotePort>>(c"clap.note-ports") {
                 let count = api.count.ok_or("Missing CLAP note port count")?;
