@@ -12,7 +12,7 @@
 
 ## 验证
 
-隔离夹具中，旧策略使 `texture_relay_studio_capture_keeps_the_gesture_on_the_pressed_child` 失败。修复后夹具 15 项全部通过。`texture_floating_controls_change_the_next_frame_at_open_zoom_and_tab_return` 在分数 DPI 下检查模拟按钮、旋钮、滚轮、松手、失焦和下一帧像素。集成版本的 13 个回传用例和 13 个纹理用例均通过。未验证实际鼠标捕获、原生子控件、输入法或用户插件。
+隔离夹具中，旧策略使 `texture_relay_studio_capture_keeps_the_gesture_on_the_pressed_child` 失败。修复后夹具 15 项全部通过。`texture_floating_controls_change_the_next_frame_at_open_zoom_and_tab_return` 在分数 DPI 下检查模拟按钮、旋钮、滚轮、松手、失焦和下一帧像素。集成版本的 13 个回传用例和 13 个纹理用例均通过。最初这轮测试未验证实际鼠标捕获、原生子控件、输入法或用户插件。
 
 ## 按下后子窗口接管捕获
 
@@ -22,4 +22,8 @@
 
 嵌入期间让隐藏的框架窗口保持无所有者，并使用不激活的工具窗口样式。独立复核 Studio 原始句柄、进程、类名、标题和前台状态。窗口新增所有者、失去遮蔽、流失效或子窗口不属于该编辑器，都要拒绝投递。切换到外部窗口时，先还原扩展样式，再应用保存的位置并显示窗口。[桌面断连](../../engine/src/plugins/host/placement.rs)时，即使标签页已隐藏，也会请求还原。[宿主退出](../../engine/src/plugins/host/worker/rack.rs)时，先取消输入，再由实例销毁各自的窗口。
 
-[窗口定位测试](../../engine/src/plugins/host/worker/surface.rs) `editor_surface_capture_source_must_remain_unowned_and_out_of_the_shell` 检查扩展样式，并检查采集窗口必须没有所有者。[转发测试](../../engine/src/plugins/host/worker/input_policy/tests.rs) `texture_relay_child_capture_spans_pumps_only_while_queues_are_isolated` 模拟子窗口在按下时捕获鼠标、跨多轮消息循环拖动、松开，以及所有权变化时取消手势。静态检查已通过。上述测试和实机复测仍待集成验证。需检查两条线程的捕获状态、PAN 读数、下一帧、键盘输入、外部窗口激活、断连和退出。如果控件读取全局坐标，还需单独核查观察到的屏幕光标偏差（−199，14）像素。
+[窗口定位测试](../../engine/src/plugins/host/worker/surface.rs) `editor_surface_capture_source_must_remain_unowned_and_out_of_the_shell` 检查扩展样式，并检查采集窗口必须没有所有者。[转发测试](../../engine/src/plugins/host/worker/input_policy/tests.rs) `texture_relay_child_capture_spans_pumps_only_while_queues_are_isolated` 模拟子窗口在按下时捕获鼠标、跨多轮消息循环拖动、松开，以及所有权变化时取消手势。
+
+在 Windows 的 `3d75f746` 版本上，两个测试目标均通过 `test --no-run` 编译。259 项测试全部通过，包括上述子窗口捕获测试和 `direct_region_tracks_scroll_negative_monitor_and_clipped_menu_edges`。
+
+隔离输入队列后，另行使用 Ample Guitar M VST2 在实机上复测 CPU 路径。Studio 一直持有鼠标捕获，直到物理松开。工作进程的子窗口收到了 `WM_LBUTTONDOWN`、`WM_MOUSEMOVE` 和 `WM_LBUTTONUP`，并释放了自己的捕获。拖动期间光标偏差为（−199，14）像素，PAN 仍为 0。采集线程心跳正常，但三秒健康检查触发独立窗口恢复时，仍只发布过一帧。手动调整窗口位置的对照实验见 [JUCE 命中与窗口顺序](4529212c-1a57-4d32-8301-8ab311257b1e-juce-window-hit.zh.md)。集成版本的自动 Z 序调整、断连和退出仍待实机验证。
