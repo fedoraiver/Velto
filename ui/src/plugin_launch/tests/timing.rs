@@ -49,7 +49,7 @@ fn drive(path: Path, fixed: bool) -> Times {
         assert!(q.next(&doc, now + ms(500)).is_none());
         let elapsed = now - base;
         let reply = match step {
-            Step::LostEditor => {
+            Step::LostEditor | Step::CheckRestart | Step::Restart { .. } | Step::Restarting => {
                 panic!("the editor remained available throughout the timing fixture")
             }
             Step::Inspect | Step::Starting => {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::wrapper::loading::Action;
 
 fn catalog(pin: &str) -> Value {
     json!({"ok":true,"result":{"discovered":true,"busy":false,"modules":[
@@ -100,8 +101,6 @@ fn concurrent_start_reuses_the_verified_generation_but_denial_stops_the_job() {
 
 #[test]
 fn retry_after_placement_can_rebuild_an_empty_catalog_without_placing_again() {
-    use crate::wrapper::loading::Action;
-
     let (mut q, doc) = placed(&Desktop::default());
     let window = q.jobs[0].window.as_ref().unwrap().ticket;
     answer(&mut q, &doc, "list_plugin_hosts", &hosts(false)).unwrap();
@@ -204,5 +203,230 @@ fn missing_editor_reads_the_original_generation_once_and_never_reopens() {
         assert!(!message.contains("Unrelated failure"));
         assert!(q.jobs.is_empty());
         assert_eq!(q.cancellation(&doc).unwrap()["generation"], 9);
+    }
+}
+
+fn crashed() -> Value {
+    let mut page = hosts(false);
+    page["result"]["failed"] = json!([{
+        "generation":9,"track":"keys","instances":["fx"],"restartable":true,
+        "error":"Plugin control transfer failed: The pipe is being closed (232)"
+    }]);
+    page
+}
+
+fn failed_window() -> (Launches, Document, u64) {
+    let (mut q, doc) = placed(&Desktop::default());
+    let window = q.jobs[0].window.as_ref().unwrap().ticket;
+    let message = answer(&mut q, &doc, "list_plugin_hosts", &crashed()).unwrap_err();
+    assert!(message.contains("pipe is being closed"));
+    assert!(q.jobs.is_empty());
+    (q, doc, window)
+}
+
+#[test]
+fn failed_editor_retry_requires_a_separate_restart_and_never_opens_the_replacement() {
+    let (mut q, doc) = placed(&Desktop::default());
+    let window = q.jobs[0].window.as_ref().unwrap().ticket;
+    answer(&mut q, &doc, "list_plugin_hosts", &running(false)).unwrap();
+    answer(&mut q, &doc, "control_plugin_editor", &editor_ack(true)).unwrap();
+    let mut view = editors(false, false);
+    view["result"]["editors"]["fx"]["error"] = json!("Editor failed");
+    assert!(answer(&mut q, &doc, "list_plugin_editors", &view).is_err());
+    assert_eq!(q.cancellation(&doc).unwrap()["generation"], 9);
+    q.cancellations.pop_front();
+    q.act(window, Action::Retry, &doc);
+    assert!(answer(&mut q, &doc, "list_plugin_hosts", &crashed()).is_err());
+    q.act(window, Action::Retry, &doc);
+    q.act(window, Action::Restart(8), &doc);
+    assert!(q.jobs.is_empty());
+    q.act(window, Action::Restart(9), &doc);
+    q.act(window, Action::Restart(9), &doc);
+    answer(&mut q, &doc, "list_plugin_hosts", &crashed()).unwrap();
+    let (ticket, request) = take(&mut q, &doc);
+    assert_eq!(
+        request,
+        json!({"op":"control_plugin_host","action":"restart",
+        "revision":42,"instance":"fx","generation":9})
+    );
+    let mut pending = crashed();
+    pending["result"]["busy"] = json!(true);
+    q.receive(ticket, "control_plugin_host", &pending, false)
+        .unwrap();
+    assert!(matches!(
+        q.receive(ticket, "control_plugin_host", &pending, false),
+        Ok(Progress::Ignored)
+    ));
+    answer(&mut q, &doc, "list_plugin_hosts", &pending).unwrap();
+    let mut replacement = running(false);
+    replacement["result"]["hosts"][0]["generation"] = json!(10);
+    replacement["result"]["hosts"][0]["track"] = json!("keys");
+    replacement["result"]["hosts"][0]["instances"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    assert!(matches!(
+        answer(&mut q, &doc, "list_plugin_hosts", &replacement),
+        Ok(Progress::Running)
+    ));
+    q.act(window, Action::Restart(9), &doc);
+    assert!(q.jobs.is_empty() && q.failed.is_empty() && q.ready.is_empty());
+    assert!(q.edits.is_empty() && q.cancellations.is_empty());
+}
+
+#[test]
+fn restart_rechecks_the_failed_group_and_never_falls_back_to_start_or_open() {
+    for change in [
+        "group",
+        "checkpoint",
+        "track",
+        "generation",
+        "running",
+        "removed",
+        "format",
+        "busy",
+        "stopping",
+        "revision",
+        "duplicate",
+    ] {
+        let (mut q, doc, window) = failed_window();
+        q.act(window, Action::Restart(9), &doc);
+        let mut page = crashed();
+        let result = &mut page["result"];
+        match change {
+            "group" => result["failed"][0]["instances"] = json!(["fx", "aux"]),
+            "checkpoint" => result["failed"][0]["restartable"] = json!(false),
+            "track" => result["failed"][0]["track"] = json!("other"),
+            "generation" => result["failed"][0]["generation"] = json!(10),
+            "running" => result["hosts"] = running(false)["result"]["hosts"].clone(),
+            "removed" => result["failed"] = json!([]),
+            "format" => result["formats"]["vst3"] = json!(false),
+            "busy" => result["busy"] = json!(true),
+            "stopping" => result["stopping"] = json!([{"generation":8,"instances":["fx"]}]),
+            "revision" => result["revision"] = json!(43),
+            "duplicate" => result["failed"] = json!([result["failed"][0], result["failed"][0]]),
+            _ => unreachable!(),
+        }
+        let _ = answer(&mut q, &doc, "list_plugin_hosts", &page);
+        assert!(q.jobs.is_empty() && q.ready.is_empty(), "{change}");
+    }
+}
+
+#[test]
+fn restart_cannot_outlive_a_close_project_change_or_denied_request() {
+    for change in [
+        "close", "project", "pin", "bypass", "revision", "denied", "busy", "timeout",
+    ] {
+        let (mut q, mut doc, window) = failed_window();
+        q.act(window, Action::Restart(9), &doc);
+        answer(&mut q, &doc, "list_plugin_hosts", &crashed()).unwrap();
+        match change {
+            "close" => q.act(window, Action::Close, &doc),
+            "project" => doc.project.as_mut().unwrap().id = "another".into(),
+            "pin" | "bypass" => {
+                let device = doc.project.as_mut().unwrap().tracks[0].inserts[0]
+                    .device
+                    .as_mut()
+                    .unwrap();
+                if change == "pin" {
+                    device.fingerprint = Some("b".repeat(64));
+                } else {
+                    device.bypassed = true;
+                }
+            }
+            "revision" => doc.revision += 1,
+            "denied" | "busy" | "timeout" => {
+                let (ticket, request) = take(&mut q, &doc);
+                assert_eq!(request["action"], "restart");
+                if change == "timeout" {
+                    q.jobs[0].deadline = Some(Instant::now());
+                }
+                let reply = json!({"ok":false,"code":change,"error":"Restart refused"});
+                assert!(
+                    q.receive(ticket, "control_plugin_host", &reply, false)
+                        .is_err()
+                );
+                q.act(window, Action::Restart(9), &doc);
+                assert!(matches!(
+                    q.receive(ticket, "control_plugin_host", &hosts(true), false),
+                    Ok(Progress::Ignored)
+                ));
+            }
+            _ => unreachable!(),
+        }
+        assert!(q.next(&doc, Instant::now() + POLL).is_none(), "{change}");
+        assert!(q.ready.is_empty());
+    }
+}
+
+#[test]
+fn inspection_and_background_monitor_cannot_authorize_a_restart() {
+    for change in ["busy", "stopping", "shared", "no checkpoint"] {
+        let (mut q, doc) = placed(&Desktop::default());
+        let window = q.jobs[0].window.as_ref().unwrap().ticket;
+        let mut page = crashed();
+        match change {
+            "busy" => page["result"]["busy"] = json!(true),
+            "stopping" => page["result"]["stopping"] = json!([{"generation":9,"instances":["fx"]}]),
+            "shared" => page["result"]["failed"][0]["instances"] = json!(["other", "fx"]),
+            _ => page["result"]["failed"][0]["restartable"] = json!(false),
+        }
+        assert!(answer(&mut q, &doc, "list_plugin_hosts", &page).is_err());
+        assert!(q.new_failures(&doc, &crashed(), false).is_some());
+        q.act(window, Action::Restart(9), &doc);
+        assert!(q.jobs.is_empty(), "{change}");
+        q.act(window, Action::Retry, &doc);
+        if matches!(change, "busy" | "stopping") {
+            assert!(answer(&mut q, &doc, "list_plugin_hosts", &crashed()).is_err());
+            assert!(matches!(
+                q.failed[0].0.recovery,
+                Recovery::Restart { generation: 9, .. }
+            ));
+        } else {
+            let Recovery::Inspector(help) = q.failed[0].0.recovery else {
+                panic!("{change}")
+            };
+            assert!(help.contains(if change == "shared" {
+                "Restart group…"
+            } else {
+                "Stop group"
+            }));
+        }
+        assert!(q.jobs.is_empty());
+    }
+}
+
+#[test]
+fn pending_restart_is_not_replayed_after_a_late_refusal_or_an_adjacent_placement() {
+    for placement in [false, true] {
+        let (mut q, doc, window) = failed_window();
+        q.act(window, Action::Restart(9), &doc);
+        answer(&mut q, &doc, "list_plugin_hosts", &crashed()).unwrap();
+        let (ticket, restart) = take(&mut q, &doc);
+        assert_eq!(restart["action"], "restart");
+        if placement {
+            let mut request = edit();
+            request["revision"] = json!(42);
+            q.panel_request(Some(Panel::Browser), Some(&request));
+            let edit = q.track(&request, &Desktop::default()).unwrap();
+            let mut reply = success();
+            reply["result"]["revision"] = json!(43);
+            reply["result"]["instance_id"] = json!("second");
+            q.edited(edit, Some(&doc), &reply);
+            assert!(q.jobs.iter().all(|j| j.device.instance_id != "fx"));
+            q.snapshot(&document(43, "fx"));
+            assert!(matches!(
+                q.receive(ticket, "control_plugin_host", &hosts(true), false),
+                Ok(Progress::Ignored)
+            ));
+        } else {
+            q.receive(ticket, "control_plugin_host", &hosts(true), false)
+                .unwrap();
+            let mut refused = crashed();
+            refused["result"]["error_kind"] = json!("approval_denied");
+            let error = answer(&mut q, &doc, "list_plugin_hosts", &refused).unwrap_err();
+            assert!(error.contains("permission was not granted"));
+        }
+        assert!(q.jobs.is_empty() && q.ready.is_empty());
     }
 }

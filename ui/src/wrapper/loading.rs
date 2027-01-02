@@ -79,10 +79,11 @@ impl Wrapper {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Action {
     Close,
     Retry,
+    Restart(u64),
 }
 
 pub(crate) enum Status<'a> {
@@ -90,6 +91,11 @@ pub(crate) enum Status<'a> {
     Rejected(&'a str),
     Unconfirmed,
     Failed(&'a str),
+    Recovery {
+        detail: &'a str,
+        guidance: &'static str,
+        action: Option<Action>,
+    },
 }
 
 pub(crate) struct Window {
@@ -407,6 +413,25 @@ impl<'a> Feedback<'a> {
             }
             Status::Rejected(reason) => ("Could not place the plug-in.", reason, "Retry placement"),
             Status::Failed(reason) => ("Could not open the plug-in.", reason, "Retry"),
+            Status::Recovery {
+                detail,
+                guidance,
+                action,
+            } => {
+                ui.add(Label::new(detail).truncate()).on_hover_text(detail);
+                ui.colored_label(ui.visuals().warn_fg_color, t(guidance));
+                let action = action?;
+                let label = match action {
+                    Action::Restart(_) => "Restart plug-in…",
+                    Action::Retry => "Check status",
+                    Action::Close => return None,
+                };
+                // A press on Retry cannot release on a new restart decision.
+                return ui
+                    .push_id(&action, |ui| ui.button(t(label)).clicked())
+                    .inner
+                    .then_some(action);
+            }
             Status::Unconfirmed => (
                 "Placement has not been confirmed.",
                 "",

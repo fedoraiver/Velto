@@ -10,6 +10,17 @@ impl Job {
             && self.file == doc.file
             && doc.project.as_ref().is_some_and(|p| p.id == self.project)
             && device(doc, &self.device.instance_id) == Some(&self.device)
+            && self.same_track(doc)
+    }
+
+    fn same_track(&self, doc: &Document) -> bool {
+        let Recovery::Restart { track, .. } = &self.recovery else {
+            return true;
+        };
+        doc.project.as_ref().is_some_and(|p| {
+            p.plugin_devices()
+                .any(|(t, _, _, d)| t.id == *track && *d == self.device)
+        })
     }
 
     pub(super) fn cancel(&self) -> Option<Cancel> {
@@ -32,6 +43,8 @@ impl Job {
             | Step::Discovering
             | Step::LostEditor => "Waiting for the plug-in…",
             Step::Start | Step::Waiting { .. } | Step::Starting => "Starting plug-in host…",
+            Step::CheckRestart => "Checking the failed host…",
+            Step::Restart { .. } | Step::Restarting => "Restarting plug-in host…",
             Step::Show { .. } | Step::Opening { .. } => "Opening plug-in editor…",
             Step::Preparing { .. } => "Preparing the plug-in interface…",
         }
@@ -142,7 +155,7 @@ impl Launches {
         Some((self.serial, request))
     }
 
-    pub(super) fn fail_front(&mut self, error: &str) {
+    pub(super) fn fail_front(&mut self, error: &str, reply: Option<&Value>) {
         if let Some(mut job) = self.jobs.pop_front()
             && job.window.is_some()
         {
@@ -151,6 +164,8 @@ impl Launches {
             job.open_ticket = None;
             job.ticket = None;
             job.deadline = None;
+            job.watch = None;
+            job.record_failure(reply);
             self.failed.push((job, error.to_owned()));
         }
     }
@@ -159,6 +174,7 @@ impl Launches {
         let owns = |window: &Option<Window>| window.as_ref().is_some_and(|w| w.ticket == ticket);
         if let Some((&id, edit)) = self.edits.iter_mut().find(|(_, e)| owns(&e.window)) {
             match action {
+                Action::Restart(_) => {}
                 Action::Close
                     if matches!(
                         edit.state,
@@ -186,15 +202,35 @@ impl Launches {
             return;
         }
         if let Some(index) = self.failed.iter().position(|(job, _)| owns(&job.window)) {
+            let job = &self.failed[index].0;
+            let step = match (&job.recovery, action) {
+                (_, Action::Close) => {
+                    self.failed.remove(index);
+                    return;
+                }
+                (Recovery::Restart { generation, .. }, Action::Restart(target))
+                    if *generation == target =>
+                {
+                    Step::CheckRestart
+                }
+                (Recovery::Check(_), Action::Retry) => Step::CheckRestart,
+                (Recovery::Retry, Action::Retry) => Step::Inspect,
+                _ => return,
+            };
             let (mut job, _) = self.failed.remove(index);
-            if action == Action::Retry && job.matches(doc) {
+            if job.matches(doc) {
                 job.traced_start = false;
-                job.trace = timeline::retry(job.trace, Stage::OpenIntent);
-                job.trace.mark(Stage::JobQueued);
+                if step == Step::Inspect {
+                    job.trace = timeline::retry(job.trace, Stage::OpenIntent);
+                    job.trace.mark(Stage::JobQueued);
+                } else {
+                    job.trace = Trace::default();
+                    job.deadline = Some(Instant::now() + TIMEOUT);
+                }
                 // The committed placement can outlive the catalog that supplied
                 // its pin. Retry is an explicit open of that same device.
                 job.catalog = CatalogCheck::Manual;
-                job.step = Step::Inspect;
+                job.step = step;
                 job.due = Instant::now();
                 self.jobs.push_back(job);
             }
@@ -230,8 +266,31 @@ impl Launches {
             }
         }
         for (job, error) in &mut self.failed {
+            let status = match &job.recovery {
+                Recovery::Retry => Status::Failed(error),
+                Recovery::Restart { generation, .. } if job.matches(doc) => Status::Recovery {
+                    detail: error,
+                    guidance: "Restarting can discard unsaved plug-in changes.",
+                    action: Some(Action::Restart(*generation)),
+                },
+                Recovery::Check(guidance) => Status::Recovery {
+                    detail: error,
+                    guidance,
+                    action: Some(Action::Retry),
+                },
+                Recovery::Inspector(guidance) => Status::Recovery {
+                    detail: error,
+                    guidance,
+                    action: None,
+                },
+                Recovery::Restart { .. } => Status::Recovery {
+                    detail: error,
+                    guidance: recovery::INSPECT,
+                    action: None,
+                },
+            };
             if let Some(window) = &mut job.window
-                && let Some(action) = feedback.device(window, &job.device, Status::Failed(error))
+                && let Some(action) = feedback.device(window, &job.device, status)
             {
                 actions.push((window.ticket, action));
             }

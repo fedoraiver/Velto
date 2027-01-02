@@ -28,7 +28,11 @@ Close the loading window to cancel just that opening request. The project edit a
 | --- | --- |
 | **Retry placement** | After a rejected addition or replacement, resubmit that edit against its original revision. |
 | **Check before retrying** | If confirmation is missing, Velto checks the project and revision before resubmitting. If either has changed, inspect the track before trying again. |
-| **Retry** | For a device already placed, check its host again. Velto reuses a matching running instance or checks the saved plug-in against the catalog before starting it. Retry never places a second copy. If the host failed, open **Plug-in devices** in **Inspector** for recovery options. |
+| **Retry** | Check the placed device again. Velto can retry the editor on the same running host or verify a stopped device against the catalog before starting it. A failed host requires a separate choice. |
+| **Check status** | If the host is busy or still stopping, wait and check again. This only reads the host status. |
+| **Restart plug-in…** | For a failed host with one device and a verified checkpoint, request a restart of that specific group. Unsaved changes can be lost. Once the device is running, open the editor again. |
+
+For a shared host, review the affected devices in **Inspector → Plug-in devices** before choosing **Restart group…**. Without a verified checkpoint, **Stop group** clears the fallback for every member. Then start the devices you need. See [host recovery](plugin-host.md).
 
 ## Choose a view
 

@@ -1,5 +1,6 @@
 //! One-shot, window-local intents. Project snapshots can invalidate an intent,
 //! but only a matching placement reply or an explicit double-click creates one.
+use self::recovery::Recovery;
 use crate::{Desktop, Document, Panel, Remote, Studio, tr, wrapper::loading::Window};
 use egui::{Context, Id};
 use serde_json::{Value, json};
@@ -14,6 +15,7 @@ use velto_protocol::{
 
 pub(super) mod events;
 mod loading;
+mod recovery;
 #[cfg(test)]
 mod tests;
 mod timeline;
@@ -74,6 +76,7 @@ struct Job {
     generation: Option<u64>,
     open_ticket: Option<u64>,
     catalog: CatalogCheck,
+    recovery: Recovery,
     step: Step,
     ticket: Option<u64>,
     watch: Option<events::Watch>,
@@ -102,6 +105,9 @@ enum Step {
     Opening { generation: u64 },
     Preparing { generation: u64 },
     LostEditor,
+    CheckRestart,
+    Restart { generation: u64 },
+    Restarting,
 }
 
 struct Cancel {
@@ -118,6 +124,7 @@ enum Progress {
     Ignored,
     Next(Step),
     Done,
+    Running,
     Focus {
         instance: String,
         generation: u64,
@@ -227,11 +234,11 @@ impl Studio {
             }
         } else if launches.expired(now) {
             let error = tr(self.settings.zh, TIMED_OUT);
-            launches.fail_front(&error);
+            launches.fail_front(&error, None);
             self.fail(error);
         } else if let Some((ticket, request)) = launches.next(doc, now) {
             if let Err(error) = remote.plugin_status(request, Some(ticket)) {
-                launches.fail_front(&error);
+                launches.fail_front(&error, None);
                 self.fail(error);
             } else if let Some(job) = launches.jobs.front_mut() {
                 job.queued(ticket);
@@ -309,6 +316,14 @@ impl Studio {
             _ => {}
         }
         match progress {
+            Ok(Progress::Running) if current.is_some() => {
+                self.notice = tr(
+                    self.settings.zh,
+                    "The plug-in is running. Open its editor again.",
+                );
+                self.error = false;
+                self.notifications.post(&self.notice, false, None);
+            }
             Ok(Progress::Focus {
                 instance,
                 generation,
@@ -565,6 +580,9 @@ impl Launches {
             if let Some(window) = &mut window {
                 window.remember_track(doc, &request);
             }
+            // A restart decision belongs to one revision, including while its
+            // status check or command is in flight. Never clear and reuse its ticket.
+            self.discard(|j| j.revision == doc.revision && j.recovery != Recovery::Retry);
             // Only our own adjacent successful placement may carry an earlier
             // intent forward. The following snapshot must still match its
             // file, project and full device identity. Discard old read tickets.
@@ -655,6 +673,7 @@ impl Launches {
             external,
             generation: None,
             open_ticket: None,
+            recovery: Recovery::Retry,
             catalog: if revision == doc.revision {
                 CatalogCheck::Manual
             } else {
@@ -679,6 +698,11 @@ impl Launches {
     fn next(&mut self, doc: &Document, now: Instant) -> Option<(u64, Value)> {
         let job = self.jobs.front_mut()?;
         if job.revision != doc.revision || job.ticket.is_some() || now < job.due {
+            return None;
+        }
+        if job.step.recovering() && !job.matches(doc) {
+            job.trace.mark(Stage::Cancelled);
+            self.jobs.pop_front();
             return None;
         }
         self.serial += 1;
@@ -728,7 +752,7 @@ impl Launches {
         };
         if self.expired(now) {
             let error = tr(zh, TIMED_OUT);
-            self.fail_front(&error);
+            self.fail_front(&error, None);
             return Err(error);
         }
         let progress = job.advance(reply, zh);
@@ -755,6 +779,7 @@ impl Launches {
             if matches!(
                 (job.step, step),
                 (Step::Start, Step::Waiting { started: true })
+                    | (Step::Restart { .. }, Step::Restarting)
                     | (Step::Show { .. }, Step::Opening { .. })
                     | (Step::Opening { .. }, Step::Preparing { .. })
             ) {
@@ -768,7 +793,7 @@ impl Launches {
             job.update_watch(step, reply, now);
             job.step = step;
         } else if let Err(error) = &progress {
-            self.fail_front(error);
+            self.fail_front(error, Some(reply));
         } else if matches!(progress, Ok(Progress::Open { native: true, .. })) {
             job.trace.mark(Stage::EditorReady);
             // Launch polling runs before Wrapper placement on the same
@@ -793,7 +818,7 @@ impl Step {
             Self::Waiting { .. } | Self::Opening { .. } | Self::Preparing { .. } => {
                 (FIRST_POLL, Duration::from_millis(100))
             }
-            Self::Discovering => (Duration::from_millis(64), POLL),
+            Self::Discovering | Self::Restarting => (Duration::from_millis(64), POLL),
             _ => return Duration::ZERO,
         };
         if self == previous {
@@ -805,10 +830,14 @@ impl Step {
 
     fn op(self) -> &'static str {
         match self {
-            Self::Inspect | Self::Starting | Self::LostEditor => "list_plugin_hosts",
+            Self::Inspect
+            | Self::Starting
+            | Self::LostEditor
+            | Self::CheckRestart
+            | Self::Restarting => "list_plugin_hosts",
             Self::Catalog | Self::Discovering => "list_plugins",
             Self::Discover => "discover_plugins",
-            Self::Start => "control_plugin_host",
+            Self::Start | Self::Restart { .. } => "control_plugin_host",
             Self::Show { .. } => "control_plugin_editor",
             Self::Waiting { .. } | Self::Opening { .. } | Self::Preparing { .. } => {
                 "list_plugin_editors"
@@ -825,6 +854,9 @@ impl Job {
             // An ordinary chain start could also run unrelated adjacent devices.
             Step::Start => {
                 json!({"op":op,"action":"start","instance":id,"revision":self.revision,"isolated":true})
+            }
+            Step::Restart { generation } => {
+                json!({"op":op,"action":"restart","instance":id,"revision":self.revision,"generation":generation})
             }
             Step::Show { generation } => {
                 let mut command = json!({"op":op,"action":"open",
@@ -905,7 +937,13 @@ impl Job {
             return Err(error(module_error.unwrap_or(NOT_FOUND), &Value::Null));
         }
         if reply["ok"] != true {
-            if self.step == Step::LostEditor {
+            if matches!(self.step, Step::Restart { .. }) {
+                return Err(error("Could not restart the plug-in.", &reply["error"]));
+            }
+            if matches!(
+                self.step,
+                Step::LostEditor | Step::CheckRestart | Step::Restarting
+            ) {
                 return Err(error(FAILED, &reply["error"]));
             }
             if matches!(self.step, Step::Start) && reply["code"] == "busy" {
@@ -929,6 +967,8 @@ impl Job {
             return Ok(Done);
         }
         match self.step {
+            Step::Restart { .. } => return Ok(Next(Step::Restarting)),
+            Step::Restarting if result["busy"] == true => return Ok(Next(self.step)),
             Step::Waiting { started } => {
                 // Busy is only a wake-up signal. Always re-read the host to
                 // verify the instance, fingerprint, generation and capability.
@@ -983,19 +1023,40 @@ impl Job {
             }
             _ => {}
         }
-        if (self.step == Step::LostEditor || result["busy"] != true)
-            && let Some(group) = result["failed"].as_array().and_then(|groups| {
-                groups.iter().find(|group| {
-                    group["generation"].is_u64()
-                        && self.generation.is_none_or(|g| group["generation"] == g)
-                        && group["instances"]
-                            .as_array()
-                            .is_some_and(|ids| ids.iter().any(|i| i == id))
-                })
-            })
+        if self.step == Step::CheckRestart
+            && let Recovery::Restart { generation, .. } = self.recovery
+            && self.recovery == self.host_recovery(result)
         {
+            return Ok(Next(Step::Restart { generation }));
+        }
+        if let Some(group) = self.failed_group(result) {
             let cause = group_failure(&self.device, result, group, zh);
-            return Err(format!("{cause} · {}", tr(zh, FAILED)));
+            if self.step == Step::Restarting && result["error_kind"] == "approval_denied" {
+                return Err(format!(
+                    "{} · {cause}",
+                    tr(zh, "Local plugin permission was not granted")
+                ));
+            }
+            let hint = match self.host_recovery(result) {
+                Recovery::Restart { .. } | Recovery::Check(_) if self.window.is_some() => {
+                    if self.step == Step::Restarting {
+                        "Could not restart the plug-in."
+                    } else {
+                        "Could not open the plug-in."
+                    }
+                }
+                _ => FAILED,
+            };
+            return Err(format!("{cause} · {}", tr(zh, hint)));
+        }
+        if self.stopping(result) {
+            return Err(error(recovery::WAIT, &Value::Null));
+        }
+        if self.step == Step::CheckRestart {
+            return Err(error(
+                "The host changed. Check its status before restarting.",
+                &Value::Null,
+            ));
         }
         if self.step == Step::LostEditor {
             return Err(error(FAILED, &Value::Null));
@@ -1025,6 +1086,18 @@ impl Job {
             ) else {
                 return Ok(Done);
             };
+            // Restart acknowledges a request, with no replacement generation
+            // bound to it. A status page can inform the user, never open it.
+            if self.step == Step::Restarting {
+                if result["busy"] == false
+                    && Some(generation) != self.generation
+                    && let Recovery::Restart { track, .. } = &self.recovery
+                    && host["track"] == *track
+                {
+                    return Ok(Progress::Running);
+                }
+                return Ok(Done);
+            }
             if self
                 .generation
                 .is_some_and(|expected| expected != generation)
