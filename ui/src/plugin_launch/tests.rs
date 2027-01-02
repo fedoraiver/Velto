@@ -79,6 +79,14 @@ fn take(launches: &mut Launches, doc: &Document) -> (u64, Value) {
     launches.next(doc, Instant::now() + POLL).unwrap()
 }
 
+fn cold_catalog() -> Value {
+    json!({"ok":true,"result":{
+        "discovered":false,"busy":false,"modules":[],"can_discover":true,
+        "paths_version":"v1","check_on_startup":false,
+        "search_paths":[{"format":"vst3","path":"D:/VST","enabled":true,"source":"default"}]
+    }})
+}
+
 #[test]
 fn only_direct_catalog_placements_with_their_own_committed_reply_qualify() {
     let desktop = Desktop::default();
@@ -570,14 +578,17 @@ fn check_cold_catalog(format: PluginFormat, cid: &str, other: &str) {
             ("list_plugins", true),
         ] {
             let (ticket, cmd) = take(&mut q, &doc);
-            assert_eq!(cmd, json!({"op":operation}));
-            q.receive(
-                ticket,
-                operation,
-                &json!({"ok":true,"result":{"discovered":false,"busy":busy,"modules":[]}}),
-                false,
-            )
-            .unwrap();
+            if cfg!(all(windows, target_arch = "x86_64")) && operation == "discover_plugins" {
+                assert_eq!(
+                    cmd,
+                    json!({"op":operation,"startup":true,"paths_version":"v1"})
+                );
+            } else {
+                assert_eq!(cmd, json!({"op":operation}));
+            }
+            let mut page = cold_catalog();
+            page["result"]["busy"] = busy.into();
+            q.receive(ticket, operation, &page, false).unwrap();
         }
         let (ticket, cmd) = take(&mut q, &doc);
         assert_eq!(cmd, json!({"op":"list_plugins"}));

@@ -110,8 +110,7 @@ fn retry_after_placement_can_rebuild_an_empty_catalog_without_placing_again() {
     assert!(q.jobs.is_empty());
     q.act(window, Action::Retry, &doc);
     answer(&mut q, &doc, "list_plugin_hosts", &hosts(false)).unwrap();
-    let cold = json!({"ok":true,"result":{"discovered":false,"busy":false,"modules":[]}});
-    answer(&mut q, &doc, "list_plugins", &cold).unwrap();
+    answer(&mut q, &doc, "list_plugins", &cold_catalog()).unwrap();
     let busy = json!({"ok":true,"result":{"busy":true}});
     answer(&mut q, &doc, "discover_plugins", &busy).unwrap();
     answer(&mut q, &doc, "list_plugins", &catalog("a")).unwrap();
@@ -119,6 +118,93 @@ fn retry_after_placement_can_rebuild_an_empty_catalog_without_placing_again() {
     assert_eq!(start["op"], "control_plugin_host");
     assert_eq!(start["instance"], "fx");
     assert!(q.edits.is_empty());
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn device_and_initial_list_share_one_startup_request() {
+    let tools = [
+        json!({"name":"list_plugins"}),
+        json!({"name":"discover_plugins"}),
+    ];
+    for initial_sent in [false, true] {
+        let doc = document(42, "fx");
+        let mut studio = Studio::default();
+        let manager = &mut studio.settings.plugins;
+        assert_eq!(
+            manager.take_status_request(&tools),
+            Some(json!({"op":"list_plugins"}))
+        );
+        let startup = json!({"op":"discover_plugins","startup":true,"paths_version":"v1"});
+        if initial_sent {
+            manager.receive("list_plugins", &cold_catalog());
+            assert_eq!(manager.take_status_request(&tools), Some(startup.clone()));
+        }
+        let q = &mut studio.plugin_launches;
+        q.manual(&doc, device(&doc, "fx").unwrap().clone(), false);
+        answer(q, &doc, "list_plugin_hosts", &hosts(false)).unwrap();
+        let (ticket, cmd) = take(q, &doc);
+        assert_eq!(cmd, json!({"op":"list_plugins"}));
+        studio.plugin_launch_reply(ticket, "list_plugins", &cold_catalog());
+        let (_, cmd) = take(&mut studio.plugin_launches, &doc);
+        if initial_sent {
+            assert_eq!(cmd, json!({"op":"list_plugins"}));
+        } else {
+            assert_eq!(cmd, startup);
+        }
+        assert_eq!(studio.settings.plugins.take_status_request(&tools), None);
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn device_lookup_never_falls_back_to_discovery_or_scan() {
+    let doc = document(42, "fx");
+    let begin = || {
+        let mut q = Launches::default();
+        q.manual(&doc, device(&doc, "fx").unwrap().clone(), false);
+        answer(&mut q, &doc, "list_plugin_hosts", &hosts(false)).unwrap();
+        q
+    };
+    for (key, value) in [
+        ("can_discover", Value::Null),
+        ("can_discover", json!(false)),
+        ("paths_version", json!("")),
+        ("search_paths", json!([])),
+        (
+            "search_paths",
+            json!([{"format":"clap","path":"D:/FX","enabled":false,"source":"custom"}]),
+        ),
+        ("discovered", json!(true)),
+        ("modules", json!([{}])),
+    ] {
+        let mut q = begin();
+        let mut page = cold_catalog();
+        page["result"][key] = value;
+        assert!(
+            answer(&mut q, &doc, "list_plugins", &page).is_err(),
+            "{page}"
+        );
+        assert!(q.jobs.is_empty());
+    }
+    for reply in [
+        json!({"ok":false,"code":"conflict","error":"Folders changed"}),
+        json!({"ok":false,"code":"denied","error":"Permission revoked"}),
+        cold_catalog(),
+    ] {
+        let mut q = begin();
+        answer(&mut q, &doc, "list_plugins", &cold_catalog()).unwrap();
+        let (ticket, cmd) = take(&mut q, &doc);
+        assert_eq!(
+            cmd,
+            json!({"op":"discover_plugins","startup":true,"paths_version":"v1"})
+        );
+        assert!(
+            q.receive(ticket, "discover_plugins", &reply, false)
+                .is_err()
+        );
+        assert!(q.jobs.is_empty());
+    }
 }
 
 #[test]

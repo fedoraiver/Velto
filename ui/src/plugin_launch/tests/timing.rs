@@ -60,7 +60,7 @@ fn drive(path: Path, fixed: bool) -> Times {
                     hosts(host.is_some())
                 }
             }
-            Step::Catalog => json!({"ok":true,"result":{"discovered":false}}),
+            Step::Catalog => cold_catalog(),
             Step::Discover => {
                 assert_eq!(path, Path::Cold);
                 assert!(catalog.replace(now + ms(55)).is_none());

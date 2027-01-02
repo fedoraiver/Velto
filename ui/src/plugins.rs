@@ -29,7 +29,27 @@ enum Startup {
     Initial,
     WaitingForList,
     Restore,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    Restoring,
     Done,
+}
+
+fn needs_startup(result: &Value) -> bool {
+    result["can_discover"] == true
+        && result["busy"] == false
+        && result["discovered"] == false
+        && result["error"].is_null()
+        && result["modules"].as_array().is_some_and(Vec::is_empty)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn device_startup(reply: &Value) -> Option<Value> {
+    if !needs_startup(&reply["result"]) {
+        return None;
+    }
+    let mut folders = folders::Folders::default();
+    folders.receive("list_plugins", reply);
+    folders.startup_discovery()
 }
 
 #[derive(Default)]
@@ -77,6 +97,16 @@ impl Manager {
         placement::settings(ui, desktop, &self.catalog, zh);
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn device_should_poll(&mut self) -> bool {
+        // Let only one queue send startup. During a folder edit, read once
+        // more without restoring against a version the desktop may replace.
+        std::mem::replace(&mut self.startup, Startup::Done) == Startup::Restoring
+            || self.saving_paths
+            || self.folders.stale
+            || self.folders.changed()
+    }
+
     fn catalog_request(&mut self, tools: &[Value]) -> Option<Value> {
         if self.batch.active() {
             return None;
@@ -84,7 +114,12 @@ impl Manager {
         if self.startup == Startup::Restore {
             self.startup = Startup::Done;
             if !self.saving_paths && tools.iter().any(|t| t["name"] == "discover_plugins") {
-                return self.folders.startup_discovery();
+                let request = self.folders.startup_discovery()?;
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                {
+                    self.startup = Startup::Restoring;
+                }
+                return Some(request);
             }
         }
         if (self.startup == Startup::Initial
@@ -151,21 +186,22 @@ impl Manager {
                 serde_json::from_value::<PluginCatalog>(reply["result"].clone())
             {
                 catalog.modules.retain(|module| module.format.can_add());
-                if first
-                    && op == "list_plugins"
-                    && reply["result"]["can_discover"] == true
-                    && !catalog.busy
-                    && !catalog.discovered
-                    && catalog.error.is_none()
-                    && catalog.modules.is_empty()
-                {
+                if first && op == "list_plugins" && needs_startup(&reply["result"]) {
                     self.startup = Startup::Restore;
                 }
                 if catalog.busy && op != "set_plugin_paths" {
                     if op == "scan_plugin" && !self.batch.active() {
                         self.manual_scan = reply["result"]["scan_id"].as_str().map(str::to_owned);
                     }
-                    if !self.catalog.busy || self.catalog.error.is_some() {
+                    // A background check may publish restored entries before
+                    // it finishes. Keep them read-only and continue polling.
+                    if cfg!(all(windows, target_arch = "x86_64"))
+                        && op == "list_plugins"
+                        && self.catalog.modules.is_empty()
+                        && !catalog.modules.is_empty()
+                    {
+                        self.catalog = Arc::new(catalog);
+                    } else if !self.catalog.busy || self.catalog.error.is_some() {
                         let current = Arc::make_mut(&mut self.catalog);
                         current.busy = true;
                         current.error = None;
@@ -290,7 +326,15 @@ impl Manager {
             });
             scan::overview(ui, modules, zh);
             if modules.is_empty() {
-                ui.label(t("No plug-in modules found"));
+                if cfg!(all(windows, target_arch = "x86_64"))
+                    && !busy
+                    && !self.folders.scan_blocked()
+                    && self.catalog.error.is_none()
+                {
+                    ui.label(t("Choose Discover plug-ins to search the enabled folders."));
+                } else {
+                    ui.label(t("No plug-in modules found"));
+                }
             }
         }
         let filter = self.query.trim().to_lowercase();
