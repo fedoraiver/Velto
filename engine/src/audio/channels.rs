@@ -1,5 +1,9 @@
 //! Resolve physical channels once, before a stream or playback plan is published.
-use super::{BLOCK, Stereo, devices::Direction, graph::Delay};
+use super::{
+    BLOCK, Stereo,
+    devices::Direction,
+    graph::{Delay, Fade},
+};
 use crate::model::{
     Project, Routing,
     devices::{AudioSettings, BusOutput, StreamInfo},
@@ -65,6 +69,7 @@ struct BusSend {
     slot: usize,
     layout: Layout,
     delay: Delay,
+    fade: Fade,
     frames: [Stereo; BLOCK],
 }
 
@@ -119,6 +124,7 @@ impl BusOutputs {
                 slot: slot(index).ok_or("Missing physical output strip.")?,
                 layout: Layout::new(info.channels, &bus.channels)?,
                 delay: Delay::new(delay),
+                fade: Fade::default(),
                 frames: [[0.; 2]; BLOCK],
             });
         }
@@ -135,6 +141,15 @@ impl BusOutputs {
 
     pub(super) fn begin_block(&mut self) {
         self.cursor = 0;
+    }
+
+    pub(super) fn stop_sounds(&mut self, slot: Option<usize>, rate: f64) {
+        for send in &mut self.sends {
+            if slot.is_none_or(|slot| slot == send.slot) {
+                send.delay.clear();
+                send.fade.stop(rate);
+            }
+        }
     }
 
     pub(super) fn skip(&mut self, frames: usize) {
@@ -156,6 +171,9 @@ impl BusOutputs {
                 target.fill([0.; 2]);
             }
             send.delay.apply(target);
+            for sample in target {
+                *sample = send.fade.apply(*sample);
+            }
         }
     }
 

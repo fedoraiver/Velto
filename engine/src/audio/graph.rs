@@ -16,12 +16,15 @@ mod levels;
 mod metering;
 mod parts;
 mod schedule;
+mod transport;
 pub(super) use hosted::Clock;
 use hosted::{LocalSource, Midi as HostMidi};
 pub(super) use levels::LevelMeters;
 pub(crate) use metering::{TrackMeters, annotate_track_load};
 use parts::NoteTarget;
 use schedule::Schedule;
+pub(super) use transport::Fade;
+use transport::{NoteWindow, Shift};
 
 pub(super) const BLOCK: usize = 128;
 pub(super) type Stereo = [f32; 2];
@@ -62,47 +65,53 @@ impl Instrument {
         });
     }
 
-    fn render(&self, start: u64, rate: f64, out: &mut [Stereo], receiver: &Receiver) -> bool {
+    fn render(
+        &self,
+        window: NoteWindow<'_>,
+        rate: f64,
+        out: &mut [Stereo],
+        receiver: &Receiver,
+    ) -> bool {
         let controls = receiver.block(self.channel.unwrap_or(1));
         let mut scratch = None;
-        let end = start + out.len() as u64;
         let mut active = false;
-        for voice in &self.voices {
-            // A helper may miss any number of blocks, seeks or loop wraps.
-            // Non-overlapping notes in each voice are sorted by end frame.
-            let first = voice.notes.partition_point(|n| n.note.end <= start);
-            for ScheduledNote {
-                note, expression, ..
-            } in &voice.notes[first..]
-            {
-                if note.start >= end {
-                    break;
-                }
+        for (id, voice) in self.voices.iter().enumerate() {
+            for span in window.spans(id, voice, out.len()) {
+                let ScheduledNote {
+                    note, expression, ..
+                } = span.scheduled;
                 if !active {
                     out.fill([0.; 2]);
                     active = true;
                 }
-                let first = note.start.saturating_sub(start) as usize;
-                let last = (note.end.min(end) - start) as usize;
+                let first = span.first;
+                let last = span.last;
                 let controls = if let Some(binding) = expression {
                     let block = scratch.get_or_insert_with(|| [Expression::default(); BLOCK]);
+                    let until = if window.paused { first + 1 } else { last };
                     binding.prepare(
-                        start + first as u64,
-                        controls.map(|channel| &channel[first..last]),
-                        &mut block[first..last],
+                        window.start + first as u64,
+                        controls.map(|channel| &channel[first..until]),
+                        &mut block[first..until],
                     );
+                    if window.paused {
+                        let value = block[first];
+                        block[first..last].fill(value);
+                    }
                     Some(&*block)
                 } else {
                     controls
                 };
                 for (offset, frame) in out[first..last].iter_mut().enumerate() {
-                    let at = start + (first + offset) as u64;
+                    let at = window.start + (first + offset) as u64;
                     let expression =
                         controls.map_or(Expression::default(), |block| block[first + offset]);
-                    let pitch_age = expression.pitch_time(at) - note.pitch_origin;
-                    let value = note.sample(at, pitch_age, rate)
+                    let pitch_age =
+                        expression.pitch_time(at) - note.pitch_origin + span.shift.pitch;
+                    let age_frame = at + span.shift.elapsed;
+                    let value = note.sample(age_frame, pitch_age, rate)
                         * note.gain
-                        * expression.gain(at - note.start, rate);
+                        * expression.gain(age_frame - note.start, rate);
                     frame[0] += value;
                     frame[1] += value;
                 }
@@ -115,6 +124,7 @@ impl Instrument {
 pub(super) struct Channel {
     pub(super) note_target: Option<NoteTarget>,
     instrument: Arc<Instrument>,
+    shifts: Box<[Shift]>,
     controls: Receiver,
     host_midi: Option<Box<HostMidi>>,
     buffer: Box<Bus>,
@@ -140,6 +150,7 @@ pub(super) struct Channel {
 pub(super) struct Delay {
     frames: Box<[Stereo]>,
     next: usize,
+    invalid: usize,
 }
 
 impl Delay {
@@ -147,7 +158,14 @@ impl Delay {
         Self {
             frames: vec![[0.; 2]; frames].into_boxed_slice(),
             next: 0,
+            invalid: 0,
         }
+    }
+
+    // Invalidate the ring in constant time. Every stale frame is overwritten
+    // once before the corresponding position can be read again.
+    pub(super) fn clear(&mut self) {
+        self.invalid = self.frames.len();
     }
 
     fn push(&mut self, input: Stereo) -> Stereo {
@@ -159,7 +177,12 @@ impl Delay {
         if self.next == self.frames.len() {
             self.next = 0;
         }
-        output
+        if self.invalid == 0 {
+            output
+        } else {
+            self.invalid -= 1;
+            [0.; 2]
+        }
     }
 
     pub(super) fn apply(&mut self, buffer: &mut [Stereo]) {
@@ -188,6 +211,7 @@ struct Output {
     pre: bool,
     gain: f32,
     delay: Delay,
+    fade: Fade,
 }
 
 fn bus_slot(buses: &[u32], address: usize) -> usize {
@@ -252,6 +276,7 @@ impl Channel {
                     pre: send.is_some_and(|s| s.tap == Tap::Pre),
                     gain: send.map_or(1., |s| 10f32.powf(s.gain_db / 20.)),
                     delay: Delay::new(e.delay_frames),
+                    fade: Fade::default(),
                 }
             })
             .collect();
@@ -263,6 +288,7 @@ impl Channel {
                 channel: t.midi_channel,
                 ..Default::default()
             }),
+            shifts: Box::default(),
             host_midi: None,
             buffer: Box::new([[0.; 2]; BLOCK]),
             post: Box::new([[0.; 2]; BLOCK]),
@@ -301,13 +327,22 @@ impl Channel {
         (&mut self.buffer[..frames], self.controls.block(channel))
     }
 
-    fn source(&mut self, start: Option<u64>, rate: f64, frames: usize) {
-        self.controls.prepare(&self.instrument.midi, start, frames);
+    fn source(&mut self, start: Option<u64>, paused: Option<u64>, rate: f64, frames: usize) {
+        if let Some(at) = paused {
+            self.controls.hold(&self.instrument.midi, at, frames);
+        } else {
+            self.controls.prepare(&self.instrument.midi, start, frames);
+        }
         for insert in &mut self.inserts {
             for bus in insert.keys.iter_mut().chain(insert.returns.iter_mut()) {
                 bus[..frames].fill([0.; 2]);
             }
         }
+        let window = start.or(paused).map(|start| NoteWindow {
+            start,
+            paused: paused.is_some(),
+            shifts: &self.shifts,
+        });
         let mut source = LocalSource::SynthAndMedia;
         if let Some(midi) = &mut self.host_midi {
             source = midi.source;
@@ -315,14 +350,19 @@ impl Channel {
                 self.active = false;
                 return;
             }
-            midi.begin(start, frames, &self.instrument);
+            midi.schedule(window, frames, &self.instrument);
         }
-        self.active = start.is_some_and(|start| {
+        self.active = window.is_some_and(|window| {
             let input = &mut self.buffer[..frames];
             let active = source == LocalSource::SynthAndMedia
-                && self.instrument.render(start, rate, input, &self.controls);
-            self.instrument.media.mix(start, input, active)
+                && self.instrument.render(window, rate, input, &self.controls);
+            start.map_or(active, |at| self.instrument.media.mix(at, input, active))
         });
+        if let Some(at) = paused {
+            for shift in &mut self.shifts {
+                shift.advance(at, frames);
+            }
+        }
     }
 
     fn process(&mut self, frames: usize, clock: Option<StripClock>, host_clock: Option<&Clock>) {
@@ -359,6 +399,9 @@ impl Channel {
                     &mut slot.returns,
                     &mut slot.latency,
                 );
+                if worker.instrument && self.note_target.is_some_and(NoteTarget::is_part) {
+                    midi.silence_parts(main, &mut slot.returns);
+                }
                 continue;
             }
             // An empty slot has a separate aligned key inlet and no effect.
@@ -413,11 +456,12 @@ impl Channel {
     // Only the receiving strip advances its incoming edge delays. Inactive
     // delayed strips were made active by process() to drain their tails.
     fn route(&mut self, edge: usize, target: Option<&mut Channel>, master: &mut [Stereo]) {
-        if !self.active {
+        let output = &mut self.outputs[edge];
+        if !self.active && !output.fade.active() {
+            output.fade = Fade::default();
             return;
         }
         let frames = master.len();
-        let output = &mut self.outputs[edge];
         let input = match output.aux_return {
             Some((slot, index)) => &self.inserts[slot].returns[index][..frames],
             None if output.pre => &self.buffer[..frames],
@@ -431,7 +475,8 @@ impl Channel {
             },
         };
         for (frame, &input) in dest.iter_mut().zip(input) {
-            let sample = output.delay.push(input);
+            let sample = output.delay.push(if self.active { input } else { [0.; 2] });
+            let sample = output.fade.apply(sample);
             for i in 0..2 {
                 frame[i] += (sample[i] * output.gain).clamp(-1e30, 1e30);
             }
@@ -448,7 +493,7 @@ struct Master {
 }
 
 impl Master {
-    fn render(&mut self, start: Option<u64>, rate: f64, out: &mut [Stereo]) {
+    fn render(&mut self, start: Option<u64>, paused: bool, rate: f64, out: &mut [Stereo]) {
         if self.freeze {
             // A floating-point freeze is an intermediate strip signal. Its
             // fader and the master limiter still follow it during playback.
@@ -460,7 +505,11 @@ impl Master {
                 .as_ref()
                 .zip(start)
                 .map_or(0., |(c, frame)| c.sample(frame + i as u64, rate));
-            let click = self.click_delay.push([click; 2])[0];
+            let click = if paused {
+                0.
+            } else {
+                self.click_delay.push([click; 2])[0]
+            };
             *frame = frame.map(|value| (value + click) * self.gain);
         }
     }
@@ -470,6 +519,8 @@ impl Master {
 struct Nodes {
     modulation: Runtime,
     clock: Option<StripClock>,
+    paused: Option<u64>,
+    next_input: Option<u64>,
     host_clock: Option<Arc<Clock>>,
     ara: Option<(usize, ara::Renderer)>,
     channels: Vec<Channel>,
@@ -683,7 +734,16 @@ impl Graph {
             let t = &p.tracks[index];
             let source = routing.sources[index];
             let mut controls = compiler.track(index, &routing)?;
-            let target = NoteTarget::resolve(slots[index], controls.part, &owners);
+            let mut target = NoteTarget::resolve(slots[index], controls.part, &owners);
+            if let (Some(part), Some(target)) = (controls.part, target.as_mut())
+                && part.output > 1
+            {
+                let owner = order[target.slot];
+                target.return_slot = routing.timing[owner].inserts[0]
+                    .output_buses
+                    .binary_search(&(part.output - 1))
+                    .ok();
+            }
             if source {
                 routes.insert(live::TrackId::new(&t.id), slots[index]);
             }
@@ -751,6 +811,9 @@ impl Graph {
                     .push(note, channel, expression);
             }
         }
+        for node in &mut channels {
+            node.shifts = vec![Shift::default(); node.instrument.voices.len()].into_boxed_slice();
+        }
         let master = Master {
             freeze: false,
             gain: 10f32.powf(state.master_gain / 20.),
@@ -773,6 +836,8 @@ impl Graph {
                 modulation,
                 clock: (state.playing && frame < loop_end)
                     .then(|| StripClock::new(frame, loop_end, state.looping.then_some(loop_start))),
+                paused: None,
+                next_input: None,
                 host_clock: None,
                 ara: None,
                 channels,
@@ -870,7 +935,9 @@ impl Graph {
     }
 
     pub(super) fn rewind(&mut self) {
+        self.nodes.next_input = None;
         for node in &mut self.nodes.channels {
+            node.shifts.fill(Shift::default());
             if let Some(midi) = &mut node.host_midi {
                 midi.rewind = true
             }

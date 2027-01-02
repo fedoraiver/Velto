@@ -100,6 +100,7 @@ trait Work<T> {
 #[derive(Clone, Copy, Default)]
 struct Fragment {
     start: Option<u64>,
+    paused: Option<u64>,
     rate: f64,
     frames: usize,
     clock: Option<StripClock>,
@@ -110,7 +111,7 @@ impl Fragment {
     fn run(self, channel: &mut Channel, stage: usize, host: Option<&Clock>) {
         let started = (self.measured_track == Some(channel.track)).then(std::time::Instant::now);
         if stage == SOURCES {
-            channel.source(self.start, self.rate, self.frames);
+            channel.source(self.start, self.paused, self.rate, self.frames);
         } else {
             channel.process(self.frames, self.clock, host);
         }
@@ -165,6 +166,11 @@ impl Channel {
         Self {
             note_target: self.note_target,
             instrument: self.instrument.clone(),
+            shifts: if controls {
+                self.shifts.clone()
+            } else {
+                Box::default()
+            },
             controls: if controls {
                 self.instrument.midi.receiver()
             } else {
@@ -209,7 +215,11 @@ impl Work<Box<Batch>> for Dispatch<'_> {
             let node = &mut self.nodes.channels[*i];
             if self.offline {
                 std::mem::swap(node, job);
-            } else if self.stage != SOURCES {
+            } else if self.stage == SOURCES {
+                // The plan's Arc stays immutable. A late helper may still be
+                // reading the snapshot from a previous loop or pause.
+                job.shifts.copy_from_slice(&node.shifts);
+            } else {
                 job.active = node.active;
                 if job.active {
                     let frames = self.fragment.frames;
@@ -356,11 +366,18 @@ impl Schedule {
         out.fill([0.; 2]);
         let frames = out.len();
         let measured = self.sampler.select(frames);
+        let paused = nodes.paused;
+        let clock = if paused.is_some() {
+            nodes.clock.map(StripClock::paused)
+        } else {
+            nodes.clock
+        };
         let fragment = Fragment {
             start,
+            paused,
             rate,
             frames,
-            clock: nodes.clock,
+            clock,
             measured_track: measured.map(|slot| nodes.channels[slot].track),
         };
         let Some(sources) = self.stages.first() else {
@@ -386,7 +403,9 @@ impl Schedule {
         );
         // Only the owner exchanges packets, after all speculative source
         // results are final and before live input, source delay and inserts.
-        if let Some((slot, renderer)) = &mut dispatch.nodes.ara {
+        if paused.is_none()
+            && let Some((slot, renderer)) = &mut dispatch.nodes.ara
+        {
             let clock = dispatch.nodes.host_clock.as_deref().unwrap();
             let channel = &mut dispatch.nodes.channels[*slot];
             renderer.mix(clock, start, channel.input(frames));
@@ -428,9 +447,12 @@ impl Schedule {
             peak[0] = peak[0].max(node.peak[0]);
             peak[1] = peak[1].max(node.peak[1]);
         }
-        nodes.master.render(start, rate, out);
-        if let Some(clock) = &mut nodes.clock {
-            clock.advance(frames);
+        nodes.master.render(start, paused.is_some(), rate, out);
+        if paused.is_none() {
+            nodes.next_input = start.map(|at| at + frames as u64);
+            if let Some(clock) = &mut nodes.clock {
+                clock.advance(frames);
+            }
         }
     }
 }

@@ -1,5 +1,6 @@
 //! Compile project identity and event admission on the owner thread. Each
 //! fragment reuses the same note storage, including live releases at offset 0.
+use super::NoteWindow;
 use super::{Bus, Delay, Endpoint, Stereo, StripClock};
 use super::{Channel, Graph, Instrument, MAX_VOICES, Note, Plan, Project, Status, live};
 use crate::model::curves::NoteAxis;
@@ -490,6 +491,13 @@ pub(super) enum LocalSource {
     Silent,
 }
 
+#[derive(Clone, Copy)]
+struct StoppedPart {
+    output: Option<usize>,
+    latency: usize,
+    until_attack: Option<usize>,
+}
+
 pub(super) struct Midi {
     pub(super) source: LocalSource,
     overflow: bool,
@@ -500,6 +508,7 @@ pub(super) struct Midi {
     next_frame: Option<u64>,
     next_id: i32,
     fixed_channels: bool,
+    stopped_parts: [Option<StoppedPart>; 16],
     live: u64,
 }
 
@@ -515,6 +524,7 @@ impl Midi {
             next_frame: None,
             next_id: 0,
             fixed_channels: false,
+            stopped_parts: [None; 16],
             live: 0,
         }
     }
@@ -545,6 +555,10 @@ impl Midi {
         }
     }
     fn hold(&mut self, id: usize, channel: u8, n: &Note, offset: u16) {
+        if let Some(part) = &mut self.stopped_parts[usize::from(channel)] {
+            let due = part.latency + usize::from(offset);
+            part.until_attack = Some(part.until_attack.map_or(due, |earlier| earlier.min(due)));
+        }
         let event = Event {
             key: n.midi,
             velocity: n.velocity,
@@ -612,9 +626,68 @@ impl Midi {
             }
         });
     }
-    pub(super) fn begin(&mut self, start: Option<u64>, frames: usize, source: &Instrument) {
+    pub(super) fn stop_sounds(&mut self) {
+        self.events.clear();
+        self.held.fill(None);
+        self.live = 0;
+        self.overflow = false;
+        self.stopped_parts.fill(None);
+        if let Some(delay) = &mut self.delay {
+            delay.clear();
+        }
+    }
+
+    // A shared processor cannot be reset without interrupting its siblings.
+    // Each logical part has its own MIDI channel and dedicated output. Keep
+    // that return closed until a new attack can reach it, including PDC.
+    pub(super) fn stop_part(&mut self, channel: u8, output: Option<usize>, latency: usize) {
+        self.stopped_parts[usize::from(channel)] = Some(StoppedPart {
+            output,
+            latency,
+            until_attack: None,
+        });
+    }
+
+    pub(super) fn silence_parts(&mut self, main: &mut [Stereo], returns: &mut [Bus]) {
+        for slot in &mut self.stopped_parts {
+            let Some(part) = slot else { continue };
+            let frames = main.len();
+            let count = part.until_attack.unwrap_or(frames).min(frames);
+            match part.output {
+                None => main[..count].fill([0.; 2]),
+                Some(i) => returns[i][..count].fill([0.; 2]),
+            }
+            if let Some(remaining) = &mut part.until_attack {
+                *remaining -= count;
+                if *remaining == 0 {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn begin(&mut self, start: Option<u64>, frames: usize, source: &Instrument) {
+        self.schedule(
+            start.map(|start| NoteWindow {
+                start,
+                paused: false,
+                shifts: &[],
+            }),
+            frames,
+            source,
+        );
+    }
+
+    pub(super) fn schedule(
+        &mut self,
+        window: Option<NoteWindow<'_>>,
+        frames: usize,
+        source: &Instrument,
+    ) {
         self.events.clear();
         self.live = 0;
+        let start = window.map(|w| w.start);
         // A jump can land inside a later unison in the same slot. Release
         // the previous occurrence before chasing any new expression.
         if self.rewind || start != self.next_frame {
@@ -623,39 +696,46 @@ impl Midi {
             }
             self.rewind = false;
         }
-        self.next_frame = start.map(|frame| frame + frames as u64);
-        let (Some(start), Some(end)) = (start, self.next_frame) else {
+        self.next_frame = window.map(|w| w.start + if w.paused { 0 } else { frames as u64 });
+        let Some(window) = window else {
             return;
         };
         for (id, voice) in source.voices.iter().enumerate() {
-            let first = voice.notes.partition_point(|n| n.note.end <= start);
-            let notes = &voice.notes[first..];
-            if notes.first().is_none_or(|n| n.note.start >= start) {
+            let mut spans = window.spans(id, voice, frames).peekable();
+            if spans
+                .peek()
+                .is_none_or(|s| s.scheduled.note.start >= window.start)
+            {
                 self.release(id, 0)
             }
-            for scheduled in notes {
+            for span in spans {
+                let scheduled = span.scheduled;
                 let n = &scheduled.note;
-                if n.start >= end || self.overflow {
+                if self.overflow {
                     break;
                 }
                 let attack = self.held[id].is_none();
-                let from = n.start.max(start);
-                let offset = (from - start) as usize;
+                let offset = span.first;
                 if attack {
+                    if window.paused {
+                        continue;
+                    }
                     self.hold(id, scheduled.channel, n, offset as u16);
                 }
-                if let Some(binding) = &scheduled.expression {
+                if !window.paused
+                    && let Some(binding) = &scheduled.expression
+                {
                     self.expression(
                         id,
                         binding,
-                        from,
+                        window.start + offset as u64,
                         offset,
-                        (n.end.min(end) - from) as usize,
+                        span.last - offset,
                         attack,
                     );
                 }
-                if n.end < end {
-                    self.release(id, (n.end - start) as u16)
+                if span.last < frames {
+                    self.release(id, span.last as u16)
                 }
             }
         }

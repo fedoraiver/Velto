@@ -336,6 +336,14 @@ pub(in super::super) struct Receiver {
 }
 
 impl Receiver {
+    pub(in super::super) fn hold(&mut self, midi: &Midi, frame: u64, frames: usize) {
+        self.prepare(midi, Some(frame), 1);
+        for block in self.blocks.iter_mut().flatten() {
+            let value = block[0];
+            block[..frames].fill(value);
+        }
+    }
+
     pub(in super::super) fn block(&self, channel: u8) -> Option<&[Expression; BLOCK]> {
         self.blocks[channel as usize - 1].as_deref()
     }

@@ -142,3 +142,22 @@ fn physical_buses_align_with_master_across_blocks_without_exposing_sidechain_onl
     assert_eq!(frames[..6], [0.; 6]);
     assert_eq!(frames[6..], [0., 0., -0.25, 0., 0., 0.125]);
 }
+
+#[test]
+fn stop_sounds_clears_only_the_selected_physical_delay_and_keeps_future_input() {
+    let (project, settings, info) = fixture();
+    let mut buses =
+        BusOutputs::prepare(&project, &settings, &info, &[Some(3), Some(3)], Some).unwrap();
+    let data = [[0.5, -0.25]; 8];
+    buses.begin_block();
+    buses.capture(8, |_| Some(&data));
+    buses.stop_sounds(Some(0), 1_000.);
+    buses.begin_block();
+    buses.capture(8, |_| None);
+    assert_eq!(buses.sends[0].frames[0], [0.25, -0.125]);
+    assert_eq!(buses.sends[0].frames[1..8], [[0.; 2]; 7]);
+    assert_eq!(buses.sends[1].frames[..3], data[..3]);
+    buses.begin_block();
+    buses.capture(8, |_| Some(&data));
+    assert_eq!(buses.sends[0].frames[3..8], data[..5]);
+}
