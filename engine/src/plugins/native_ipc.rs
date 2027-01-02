@@ -45,6 +45,7 @@ pub(super) fn spawn(
     input: &impl AsRawHandle,
     output: &impl AsRawHandle,
 ) -> io::Result<Child> {
+    super::reaper::ready()?;
     let mut child = command
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::piped())
@@ -65,9 +66,7 @@ pub(super) fn spawn(
     })();
     if let Err(error) = handoff {
         // Only the child owns any successful remote duplicates.
-        if child.kill().is_ok() {
-            let _ = child.wait();
-        }
+        super::reaper::retire(child, || {});
         return Err(error);
     }
     Ok(child)

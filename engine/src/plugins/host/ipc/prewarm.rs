@@ -118,10 +118,10 @@ impl Empty {
 
 impl Drop for Empty {
     fn drop(&mut self) {
-        if let Some(mut process) = self.process.take() {
+        if let Some(process) = self.process.take() {
             drop(process.input);
-            let _ = process.child.kill();
-            let _ = process.child.wait();
+            let reservation = self.reservation.take();
+            crate::plugins::reaper::retire(process.child, move || drop(reservation));
         }
     }
 }

@@ -790,6 +790,104 @@ mod worker_recovery {
     }
 
     #[test]
+    fn delayed_exit_keeps_the_whole_group_visible_without_blocking_a_peer() {
+        let (project, manager) = fixture();
+        let index = Index::new();
+        let dir = tempfile::tempdir().unwrap();
+        let mut hosts = Hosts::default();
+        for (generation, id, isolated) in [(7, "one", true), (8, "two", false)] {
+            let chain = hosts
+                .resolve(&project, &index, &manager, id, isolated)
+                .unwrap();
+            let mut g = group(generation, chain, &dir);
+            g.worker = g.worker.track_exits(&hosts.retiring);
+            hosts.groups.push(g);
+        }
+        let (defer, receipt) = mpsc::channel();
+        let stalled = &mut hosts.groups[1].worker;
+        let map = stalled.map.clone();
+        stalled.defer_exit = Some(defer);
+        stalled.send(Call::Stall, DEADLINE).unwrap();
+        let start = Instant::now();
+        assert!(!hosts.stop("two", Some(8)).unwrap());
+        assert!(start.elapsed() < DEADLINE);
+        assert!(!map.healthy() && !hosts.busy());
+        assert!(!hosts.stop("three", Some(8)).unwrap());
+        assert!(hosts.stop("two", Some(7)).is_err());
+        let status = hosts.list(5);
+        assert_eq!(status["hosts"][0]["generation"], 7);
+        assert_eq!(
+            status["stopping"],
+            serde_json::json!([
+                {"generation": 8, "instances": ["two", "three"]}
+            ])
+        );
+        hosts.groups[0].worker.verify().unwrap();
+        assert!(hosts.check_idle().unwrap_err().contains("stage=exit"));
+        hosts.clear();
+        assert!(hosts.has_live_groups() && hosts.needs_idle_check());
+        assert!(
+            hosts
+                .resolve(&project, &index, &manager, "three", true)
+                .is_err()
+        );
+        let adjacent = hosts
+            .resolve(&project, &index, &manager, "one", false)
+            .unwrap();
+        assert_eq!(adjacent.devices.len(), 1);
+        receipt
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .send(())
+            .unwrap();
+        assert!(!hosts.has_live_groups());
+        assert!(
+            hosts
+                .resolve(&project, &index, &manager, "three", true)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn delayed_exit_keeps_the_original_failure_and_defers_restart() {
+        let (project, manager) = fixture();
+        let index = Index::new();
+        let dir = tempfile::tempdir().unwrap();
+        let mut hosts = Hosts::default();
+        let chain = hosts
+            .resolve(&project, &index, &manager, "one", true)
+            .unwrap();
+        let mut g = group(7, chain, &dir);
+        g.worker = g.worker.track_exits(&hosts.retiring);
+        let (defer, receipt) = mpsc::channel();
+        g.worker.defer_exit = Some(defer);
+        g.worker.send(Call::Stall, Duration::ZERO).unwrap();
+        hosts.groups.push(g);
+        assert!(hosts.poll(&project));
+        let failed = &hosts.list(5)["failed"][0];
+        assert!(
+            failed["error"]
+                .as_str()
+                .unwrap()
+                .contains("control timeout")
+        );
+        assert_eq!(failed["restartable"], false);
+        let retry = |hosts: &Hosts| {
+            hosts.requested_chain(&project, &index, &manager, "one", false, Some(7))
+        };
+        assert!(retry(&hosts).is_err());
+        receipt
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .send(())
+            .unwrap();
+        assert!(retry(&hosts).is_ok());
+        let recovered = &hosts.list(5)["failed"][0];
+        assert_eq!(recovered["restartable"], true);
+        assert_eq!(recovered["error"], failed["error"]);
+    }
+
+    #[test]
     fn exit_and_timeout_keep_separate_causes_and_require_new_consent() {
         let (project, manager) = fixture();
         let index = Index::new();
@@ -805,7 +903,7 @@ mod worker_recovery {
         let exit = (exited.token.clone(), Call::Exit);
         assert!(exited.tx.try_send(exit).is_ok());
         let end = Instant::now() + Duration::from_secs(10);
-        while exited.child.try_wait().unwrap().is_none() {
+        while exited.child.as_mut().unwrap().try_wait().unwrap().is_none() {
             assert!(Instant::now() < end);
             thread::sleep(Duration::from_millis(5));
         }
@@ -1437,7 +1535,7 @@ fn scoped_status_optional_probe_never_weakens_saved_state_verification() {
 #[test]
 fn editor_attachment_refusal_keeps_the_same_host_and_allows_embedded_retry() {
     let (_dir, mut worker) = start();
-    let pid = worker.child.id();
+    let pid = worker.child().id();
     assert!(worker.editor(0, "reject_next_open").unwrap());
     worker.begin_open(0, true).unwrap();
     assert!(!worker.wait().unwrap());
@@ -1454,7 +1552,7 @@ fn editor_attachment_refusal_keeps_the_same_host_and_allows_embedded_retry() {
     assert!(worker.editor(0, "close").unwrap());
     worker.begin_open(0, true).unwrap();
     assert!(worker.wait().unwrap());
-    assert_eq!(worker.child.id(), pid);
+    assert_eq!(worker.child().id(), pid);
     assert!(worker.map.healthy());
 }
 

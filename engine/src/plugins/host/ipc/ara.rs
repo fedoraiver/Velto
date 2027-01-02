@@ -269,9 +269,9 @@ impl Worker {
         // From spawn onward Worker::drop owns termination and reaping on
         // every error, including failed duplication and cancellation.
         #[cfg(windows)]
-        let transfer = snapshot.handoff(&worker.child)?;
+        let transfer = snapshot.handoff(worker.child())?;
         #[cfg(target_os = "macos")]
-        let transfer = transfer.for_child(&worker.child);
+        let transfer = transfer.for_child(worker.child());
         if cancelled.load(Ordering::Acquire) {
             return Err("ARA launch cancelled.".into());
         }

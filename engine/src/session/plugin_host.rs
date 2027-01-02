@@ -173,8 +173,11 @@ impl Session {
                 self.save_host_state(instance, generation, SaveMode::Manual)?;
             }
             PluginHostAction::Stop => {
-                self.hosts.stop(instance, generation).map_err(invalid)?;
+                let stopped = self.hosts.stop(instance, generation).map_err(invalid)?;
                 self.update_audio();
+                if !stopped {
+                    return Err(("busy", "Waiting for the plugin worker to exit".into()));
+                }
             }
             PluginHostAction::Start | PluginHostAction::Restart => {
                 let trusted_desktop = client == "gui" && self.trusted_desktop();
@@ -191,6 +194,9 @@ impl Session {
                 }
                 if self.doc.error.is_some() {
                     return Err(invalid("Fix the project before starting a plugin host"));
+                }
+                if self.hosts.stopping(instance) {
+                    return Err(("busy", "Waiting for the plugin worker to exit".into()));
                 }
                 if self.hosts.busy() {
                     return Err(("busy", "A plugin start is already pending".into()));

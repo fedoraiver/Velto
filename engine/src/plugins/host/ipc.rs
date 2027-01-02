@@ -625,7 +625,10 @@ fn transfer(
 }
 
 pub(super) struct Worker {
-    child: Child,
+    child: Option<Child>,
+    retiring: super::Retiring,
+    #[cfg(test)]
+    defer_exit: Option<mpsc::Sender<mpsc::Sender<()>>>,
     tx: mpsc::SyncSender<(Token, Call)>,
     rx: mpsc::Receiver<Wire>,
     token: Token,
@@ -650,6 +653,15 @@ pub(super) struct Worker {
 }
 
 impl Worker {
+    pub(super) fn track_exits(mut self, retiring: &super::Retiring) -> Self {
+        self.retiring = retiring.clone();
+        self
+    }
+
+    fn child(&self) -> &Child {
+        self.child.as_ref().unwrap()
+    }
+
     #[cfg(test)]
     pub(super) fn start(
         generation: u64,
@@ -789,6 +801,7 @@ impl Worker {
             crate::plugins::macos::prepare_child(&mut cmd);
             map.inherit(&mut cmd).map_err(|e| e.to_string())?;
             crate::audio::media::ara::Inheritance::install(&mut cmd, source);
+            crate::plugins::reaper::ready().map_err(|e| e.to_string())?;
             let mut child = cmd
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -802,7 +815,10 @@ impl Worker {
         let (tx, incoming) = mpsc::sync_channel(1);
         let (outgoing, rx) = mpsc::channel();
         let worker = Self {
-            child,
+            child: Some(child),
+            retiring: super::Retiring::default(),
+            #[cfg(test)]
+            defer_exit: None,
             tx,
             rx,
             token,
@@ -1217,7 +1233,13 @@ impl Worker {
                     .into());
                 }
             }
-        } else if let Some(status) = self.child.try_wait().map_err(|e| e.to_string())? {
+        } else if let Some(status) = self
+            .child
+            .as_mut()
+            .unwrap()
+            .try_wait()
+            .map_err(|e| e.to_string())?
+        {
             return Err(format!("Plugin worker exited unexpectedly: {status}"));
         } else if self.gesture.is_none() && Instant::now() >= self.next {
             self.send(Call::Idle(self.bindings.clone()), DEADLINE)?
@@ -1336,27 +1358,50 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.map.active.store(false, Ordering::Release);
-        if self.stopping {
-            // Managed release has already sent Stop and owns the exit wait.
+        let mut child = self.child.take().unwrap();
+        if matches!(child.try_wait(), Ok(Some(_))) {
             return;
         }
-        if self.deadline.is_some()
+        if !self.stopping
+            && self.deadline.is_some()
             && !self.infos.is_empty()
             && let Ok(reply) = self.rx.recv_timeout(Duration::from_millis(30))
         {
             let _ = self.accept(reply);
         }
-        if self.deadline.is_none() && self.tx.try_send((self.token.clone(), Call::Stop)).is_ok() {
+        // A managed release already sent Stop. Project close can still
+        // drop the group before the next managed exit poll.
+        if self.stopping
+            || (self.deadline.is_none()
+                && self.tx.try_send((self.token.clone(), Call::Stop)).is_ok())
+        {
             let end = Instant::now() + Duration::from_millis(150);
             while Instant::now() < end {
-                if matches!(self.child.try_wait(), Ok(Some(_))) {
+                if matches!(child.try_wait(), Ok(Some(_))) {
                     return;
                 }
                 thread::sleep(Duration::from_millis(3));
             }
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let (finished, done) = mpsc::channel();
+        #[cfg(test)]
+        let defer = self.defer_exit.take();
+        crate::plugins::reaper::retire(child, move || {
+            // A silent test may delay the receipt only after actual exit.
+            #[cfg(test)]
+            if let Some(defer) = defer {
+                let _ = defer.send(finished);
+                return;
+            }
+            let _ = finished.send(());
+        });
+        if done.recv_timeout(Duration::from_millis(100)).is_err() {
+            self.retiring.pending().push(super::PendingExit {
+                generation: self.token.generation,
+                instances: self.devices.iter().map(|d| d.instance.clone()).collect(),
+                done,
+            });
+        }
     }
 }
 
