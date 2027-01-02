@@ -15,6 +15,7 @@ struct Rig {
     seen: BTreeMap<String, (Id, f32)>,
     closed: Vec<String>,
     dialog: bool,
+    zh: bool,
     metrics: Option<EditorMetrics>,
     time: Option<f64>,
     pixels: f32,
@@ -33,6 +34,7 @@ impl Rig {
             seen: BTreeMap::new(),
             closed: Vec::new(),
             dialog: false,
+            zh: false,
             metrics: None,
             time: None,
             pixels: 1.,
@@ -62,7 +64,7 @@ impl Rig {
             self.closed.extend(self.frames.show(
                 &mut work,
                 &mut self.layout,
-                false,
+                self.zh,
                 |ui, id, zoom| {
                     assert_eq!(ui.ctx().viewport_id(), ViewportId::ROOT);
                     assert!(self.seen.insert(id.to_owned(), (ui.id(), zoom)).is_none());

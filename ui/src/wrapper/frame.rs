@@ -405,7 +405,7 @@ impl Frames {
             w.fold.collapsed = !w.fold.collapsed;
             if duration <= 0. {
                 ui.ctx()
-                    .request_discard("Apply the plug-in title height immediately");
+                    .request_discard("Apply the plug-in title size immediately");
             }
             ui.ctx().request_repaint();
         }
@@ -510,15 +510,11 @@ fn floating(
     let mut rect = transition.unwrap_or_else(|| p.fit(work));
     let hidden = w.fold.hides_body();
     if hidden {
-        let title = chrome::header_height(ui) + window_frame(ctx).total_margin().sum().y;
-        // Constrain the visible height, so even an editor taller than the
-        // workspace can be moved vertically while only its title is shown.
-        let height = egui::lerp(rect.height()..=title.min(rect.height()), w.fold.fraction);
-        rect = constrain(
-            Rect::from_min_size(p.rect.min, vec2(rect.width(), height)),
-            Vec2::ZERO,
-            work,
-        );
+        // Constrain the visible window, leaving the saved editor size alone.
+        // Even a larger-than-workspace editor can move by its folded title.
+        let title = chrome::folded_size(ui, &w.title).min(rect.size());
+        let size = egui::lerp(rect.size()..=title, w.fold.fraction);
+        rect = constrain(Rect::from_min_size(p.rect.min, size), Vec2::ZERO, work);
     }
     let mut window = egui::Window::new(w.title.as_str())
         .id(layer.id)
@@ -542,7 +538,7 @@ fn floating(
             .max_size(rect.size());
     }
     if hidden {
-        // The title remains draggable even as the bottom edge moves.
+        // The title remains draggable throughout the animation.
         window = window.current_pos(rect.min);
     } else if correcting {
         // Override stale area state for one pass only, then allow edge resizing.

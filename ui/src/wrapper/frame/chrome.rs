@@ -44,7 +44,7 @@ fn zoom_menu(ui: &mut Ui, p: &mut Placement) {
     }
 }
 
-fn fold_button(ui: &mut Ui, w: &Opened, zh: bool) -> bool {
+fn fold_button(ui: &mut Ui, w: &Opened, zh: bool, size: Vec2) -> bool {
     let label = tr(
         zh,
         if w.fold.collapsed {
@@ -53,7 +53,7 @@ fn fold_button(ui: &mut Ui, w: &Opened, zh: bool) -> bool {
             "Collapse wrapper"
         },
     );
-    let (_, rect) = ui.allocate_space(button_size(ui));
+    let (_, rect) = ui.allocate_space(size);
     let id = Id::new(("wrapper-fold", &w.instance));
     let response = ui
         .interact(rect, id, Sense::click_and_drag())
@@ -85,7 +85,8 @@ fn fold_button(ui: &mut Ui, w: &Opened, zh: bool) -> bool {
         );
     }
     let mut icon = response.clone();
-    icon.rect = Rect::from_center_size(rect.center(), Vec2::splat(ui.spacing().icon_width));
+    let side = ui.spacing().icon_width.min(size.x);
+    icon.rect = Rect::from_center_size(rect.center(), Vec2::splat(side));
     egui::collapsing_header::paint_default_icon(ui, 1. - w.fold.fraction, &icon);
     response.clicked()
         && !cancelled
@@ -99,30 +100,33 @@ fn button_size(ui: &Ui) -> Vec2 {
     Vec2::splat(ui.spacing().interact_size.y.max(24.))
 }
 
-fn title_bar(
-    ui: &mut Ui,
-    w: &Opened,
-    p: &mut Placement,
-    zh: bool,
-    preview: Option<u16>,
-    group: &[&Opened],
-) -> Action {
-    let compact = ui.available_width() < 260.;
-    let show_zoom = ui.available_width() >= 150. || preview.is_some();
-    let menu = if compact {
+const TITLE_GAP: f32 = 4.;
+
+fn floating_inset(ui: &Ui) -> f32 {
+    let margin = window_frame(ui.ctx()).total_margin().sum().x / 2.;
+    (ui.style().interaction.resize_grab_radius_corner - margin).max(4.)
+}
+
+pub(super) fn folded_size(ui: &Ui, title: &str) -> Vec2 {
+    let label = egui::WidgetText::from(title).heading().into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        f32::INFINITY,
+        egui::FontSelection::Default,
+    );
+    // Leave a drag target between the two buttons even for a one-letter name.
+    let button = button_size(ui).x;
+    let width = label.size().x.ceil().max(button) + 2. * (floating_inset(ui) + button + TITLE_GAP);
+    vec2(width, header_height(ui)) + window_frame(ui.ctx()).total_margin().sum()
+}
+
+fn title_menus(ui: &mut Ui, p: &mut Placement, zh: bool, preview: Option<u16>, width: f32) {
+    let show_zoom = width >= 150. || preview.is_some();
+    let menu = if width < 260. {
         "…".into()
     } else {
         tr(zh, "Layout")
     };
-    ui.spacing_mut().item_spacing.x = 4.;
-    let size = button_size(ui);
-    let slot = Rect::from_center_size(
-        ui.available_rect_before_wrap().right_center() - vec2(size.x / 2., 0.),
-        size,
-    );
-    let close = crate::widgets::close_button_at(ui, slot)
-        .on_hover_text(tr(zh, "Close wrapper"))
-        .clicked();
     ui.menu_button(menu, |ui| {
         for (dock, label) in [
             (None, "Float in workspace"),
@@ -159,9 +163,37 @@ fn title_bar(
         .response
         .on_hover_text(tr(zh, "Zoom"));
     }
+}
+
+fn title_bar(
+    ui: &mut Ui,
+    w: &Opened,
+    p: &mut Placement,
+    zh: bool,
+    preview: Option<u16>,
+    group: &[&Opened],
+) -> Action {
+    let folded = p.dock.is_none() && w.fold.hides_body();
+    let width = ui.available_width();
+    let mut size = button_size(ui);
+    ui.spacing_mut().item_spacing.x = TITLE_GAP;
+    if folded {
+        // On very narrow workspaces keep the two buttons and drag area separate.
+        size.x = size.x.min(width / 3.);
+    }
+    let slot = Rect::from_center_size(
+        ui.available_rect_before_wrap().right_center() - vec2(size.x / 2., 0.),
+        size,
+    );
+    let close = crate::widgets::close_button_at(ui, slot)
+        .on_hover_text(tr(zh, "Close wrapper"))
+        .clicked();
+    if !folded {
+        title_menus(ui, p, zh, preview, width);
+    }
     let mut action = if close { Action::Close } else { Action::None };
     ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-        if fold_button(ui, w, zh) {
+        if fold_button(ui, w, zh, size) {
             action = Action::Toggle;
         }
         if w.fold.hides_body() && group.len() > 1 {
@@ -170,16 +202,19 @@ fn title_bar(
             }
             return;
         }
-        if p.pinned && p.dock.is_none() {
+        if !folded && p.pinned && p.dock.is_none() {
             ui.colored_label(ui.visuals().selection.stroke.color, "◆")
                 .on_hover_text(tr(zh, "Always on top"));
         }
-        ui.add(
-            Label::new(RichText::new(&w.title).strong())
-                .selectable(false)
-                .truncate(),
-        )
-        .on_hover_text(format!("{}\n{}", w.title, w.instance));
+        let title = RichText::new(&w.title);
+        let title = if folded {
+            ui.shrink_clip_rect(ui.available_rect_before_wrap());
+            title.heading()
+        } else {
+            title.strong()
+        };
+        ui.add(Label::new(title).selectable(false).truncate())
+            .on_hover_text(format!("{}\n{}", w.title, w.instance));
     });
     action
 }
@@ -224,8 +259,7 @@ pub(super) fn contents(
     ui.painter()
         .rect_filled(header, 3, ui.visuals().faint_bg_color);
     let inset = if p.dock.is_none() {
-        let margin = window_frame(ui.ctx()).total_margin().sum().x / 2.;
-        (ui.style().interaction.resize_grab_radius_corner - margin).max(4.)
+        floating_inset(ui).min(header.width() / 4.)
     } else {
         4.
     };
