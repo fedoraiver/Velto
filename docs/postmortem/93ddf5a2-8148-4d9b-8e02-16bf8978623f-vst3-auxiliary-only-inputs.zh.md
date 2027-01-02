@@ -18,4 +18,4 @@
 
 源码核对确认，原日志中的声明会触发主总线检查，新方案对这种布局会跳过轨道输入复制。独立的[总线方案测试](../../engine/src/plugins/host/native/bus_plan_test.cpp)新增了 `instrumentWithAuxiliaryInputsOnly`，检查报告的输入总线数、启用状态、静音和额外的单声道辅助输入，并确认缺少事件输入、缺少主输出、显式请求侧链或总线角色改变时会拒绝该配置。
 
-Windows 桥接库构建、`velto_vst3_bus_plan_test`、重新启动 Surge XT 和音频播放仍待验证。
+使用原桥接库时，Analog Lab V 也在 0 号输入处失败。它和 Surge XT 一样，有一条立体声辅助输入和一条事件输入，但只声明了一条音频输出。在 Windows x64 上以 Release 配置构建 `8560eec6` 的桥接库成功，`velto_vst3_bus_plan_test` 以退出码 0 结束，两款 VST3 乐器均按默认路由成功加载。Analog Lab V 的编辑器成功打开。Surge XT 的编辑器在挂接后调整隐藏窗口尺寸时失败，属于独立问题。音频播放仍待验证。

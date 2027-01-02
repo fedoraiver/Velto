@@ -18,4 +18,4 @@ For the distinction between SDK indices and packet slots, see [Fixed bus maps re
 
 Source review confirmed that the original trace reaches the main bus check and that the new plan skips track input copying for this layout. The standalone [bus plan test](../../engine/src/plugins/host/native/bus_plan_test.cpp) includes `instrumentWithAuxiliaryInputsOnly`. It checks the reported input count, activation, silence, an additional mono auxiliary input, and rejection of missing event input, missing main output, explicit sidechains and changed bus roles.
 
-The Windows bridge build, `velto_vst3_bus_plan_test`, a fresh Surge XT launch and audio playback remain unverified.
+With the original bridge, Analog Lab V also failed at input 0. Its stereo auxiliary input and event input matched Surge XT's, but it declared one audio output. On Windows x64 Release at `8560eec6`, the bridge built, `velto_vst3_bus_plan_test` exited with code 0 and both VST3 instruments loaded with default routing. The Analog Lab V editor opened. The Surge XT editor failed separately when sizing its hidden frame after attachment. Audio playback remains unverified.
