@@ -391,7 +391,7 @@ fn check_plugin_edits(session: &Session, info: &Value, edits: &[Value]) -> Outco
         }
         if edits
             .iter()
-            .any(|e| changes_plugin_send(p, e) || macro_requires_plugin_write(p, e))
+            .any(|e| changes_plugin_routing(p, e) || macro_requires_plugin_write(p, e))
         {
             return Err(denied());
         }
@@ -453,7 +453,7 @@ fn macro_requires_plugin_write(p: &crate::model::Project, edit: &Value) -> bool 
     let protected = |address: &str| {
         address.starts_with("plugin:")
             || (address.starts_with("send:")
-                && changes_plugin_send(p, &json!({"op":"set_parameter","address":address})))
+                && changes_plugin_routing(p, &json!({"op":"set_parameter","address":address})))
     };
     let id = match edit["op"].as_str() {
         Some("set_parameter") => edit["address"]
@@ -471,7 +471,7 @@ fn macro_requires_plugin_write(p: &crate::model::Project, edit: &Value) -> bool 
         .is_some_and(|m| m.uses_plugins() || m.targets.iter().any(|t| protected(&t.address)))
 }
 
-fn changes_plugin_send(p: &crate::model::Project, e: &Value) -> bool {
+fn changes_plugin_routing(p: &crate::model::Project, e: &Value) -> bool {
     use crate::model::routing::{SendRoute, Tap};
     let inlet = |target: &str| {
         let Some((track, slot)) = target.split_once(':') else {
@@ -490,10 +490,11 @@ fn changes_plugin_send(p: &crate::model::Project, e: &Value) -> bool {
             .is_some_and(|(_, s)| protected(s));
     }
     if e["op"] == "edit_track" && matches!(e["action"].as_str(), Some("delete" | "duplicate")) {
-        return p
-            .tracks
-            .iter()
-            .any(|t| e["track"] == t.id && t.sends.iter().any(protected));
+        return p.tracks.iter().any(|t| {
+            e["track"] == t.id
+                && (t.sends.iter().any(protected)
+                    || e["action"] == "delete" && t.inserts.iter().any(|s| s.device.is_some()))
+        });
     }
     e["op"] == "edit_routing"
         && e["kind"] == "send"
@@ -570,6 +571,7 @@ fn native_bus_edits_and_gain_require_plugin_write() {
     let plain = json!({"permissions":["project.write"]});
     let granted = json!({"permissions":["project.write","plugins.write"]});
     for edit in [
+        json!({"op":"edit_track","track":"b","action":"delete"}),
         json!({"op":"edit_routing","track":"a","action":"delete","kind":"send","id":"key"}),
         json!({"op":"edit_routing","track":"a","action":"add","kind":"send","target":"b:slot:64"}),
         json!({"op":"edit_routing","track":"b","action":"add","kind":"send","tap":"slot:128","target":"a"}),

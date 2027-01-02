@@ -171,6 +171,10 @@ impl Session {
             }
             return Err(invalid("Edit one plugin device separately."));
         }
+        let change = self.track_change(queue.iter().filter_map(|command| match command {
+            Command::EditTrack(edit) => Some(edit),
+            _ => None,
+        }));
         let reserved = self.pattern_ids()?;
         let count = queue.len();
         let mut source = self.doc.source.clone();
@@ -316,11 +320,14 @@ impl Session {
                 _ => return Err(invalid("Unsupported transaction operation.")),
             };
             source = result.source;
-            let parsed = self
+            let (parsed, states) = self
                 .parse_cache
                 .parse_document(&source, &self.temporary_id)
-                .map_err(invalid)?
-                .0;
+                .map_err(invalid)?;
+            if preview && queue.is_empty() && matches!(change, Change::DeleteTrackDevices(_)) {
+                self.check_device_write(&parsed, &source, &states, &change)?;
+                self.prepare_plugin_change(&states, &change)?;
+            }
             if result.select.is_some() {
                 selected = result.select;
             }
@@ -412,7 +419,7 @@ impl Session {
                 "source":source,"project":staged,"status":self.state}),
             );
         }
-        let version = self.save_with_publication(source, Change::Edit, recording, outputs)?;
+        let version = self.save_with_publication(source, change, recording, outputs)?;
         if let Some((track, clip)) = selected {
             self.state.track = Some(track);
             self.state.clip = clip;

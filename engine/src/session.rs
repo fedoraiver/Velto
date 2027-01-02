@@ -150,6 +150,7 @@ fn reset_levels(
 
 enum Change {
     Edit,
+    DeleteTrackDevices(std::collections::HashSet<String>),
     Device,
     ParameterMacros(plugin_history::parameters::parameter_macros::Batch),
     ReusePlugin {
@@ -530,7 +531,7 @@ impl Session {
                 .map_err(io_error)?;
         self.check_ara_change(&project)?;
         self.check_device_write(&project, &text, &states, &change)?;
-        if matches!(change, Change::Edit) {
+        if matches!(change, Change::Edit | Change::DeleteTrackDevices(_)) {
             self.hosts.check_buses(&project).map_err(invalid)?;
         }
         let prepared = self.prepare_plugin_change(&states, &change)?;
@@ -618,6 +619,7 @@ impl Session {
         let previous = std::mem::replace(&mut self.doc.source, next.source);
         match change {
             Change::Edit
+            | Change::DeleteTrackDevices(_)
             | Change::Device
             | Change::ParameterMacros(_)
             | Change::Plugin { .. }
@@ -664,12 +666,20 @@ impl Session {
         revision: u64,
         apply: impl FnOnce(&Project, &str) -> Result<edit::Edit, String>,
     ) -> Outcome<()> {
+        self.arrange_as(revision, Change::Edit, apply)
+    }
+    fn arrange_as(
+        &mut self,
+        revision: u64,
+        change: Change,
+        apply: impl FnOnce(&Project, &str) -> Result<edit::Edit, String>,
+    ) -> Outcome<()> {
         self.check(revision)?;
         if let Some(e) = &self.doc.error {
             return Err(invalid(e));
         }
         let edit = apply(self.project()?, &self.doc.source).map_err(invalid)?;
-        self.save(edit.source, Change::Edit)?;
+        self.save(edit.source, change)?;
         if let Some((track, clip)) = edit.select {
             self.state.track = Some(track);
             self.state.clip = clip;
@@ -1085,7 +1095,10 @@ impl Session {
             UnsubscribeEvents { subscription } => {
                 return self.automation.unsubscribe(subscription, client == "mcp");
             }
-            EditTrack(e) => self.arrange(e.revision, |p, s| edit::track(p, s, e))?,
+            EditTrack(e) => {
+                let change = self.track_change(std::iter::once(&e));
+                self.arrange_as(e.revision, change, |p, s| edit::track(p, s, e))?;
+            }
             EditTrackVersion(e) => self.edit_track_version(e)?,
             EditMixSnapshot(e) => self.edit_mix_snapshot(e)?,
             EditModulation {
