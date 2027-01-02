@@ -2,7 +2,7 @@
 //! a module path, executable adapter, native load permission or editor grant.
 use super::{Change, Index, Outcome, Session, edit, format, invalid, parameters::Binding};
 use crate::{
-    api::PluginDeviceEdit,
+    api::{PluginDeviceEdit, TrackAction, TrackEdit},
     model::{
         Project,
         history::Operation,
@@ -87,6 +87,34 @@ fn exact_freeze_edit(
 }
 
 impl Session {
+    // Only a typed track deletion can remove these instances. A source write
+    // with the same resulting text still goes through the ordinary edit guard.
+    pub(in crate::session) fn track_change<'a>(
+        &self,
+        edits: impl Iterator<Item = &'a TrackEdit>,
+    ) -> Change {
+        let deleted: HashSet<_> = edits
+            .filter(|e| e.action == TrackAction::Delete)
+            .filter_map(|e| e.track.as_deref())
+            .collect();
+        if deleted.is_empty() {
+            return Change::Edit;
+        }
+        let devices: HashSet<_> = self
+            .doc
+            .project
+            .iter()
+            .flat_map(Project::plugin_devices)
+            .filter(|(track, ..)| deleted.contains(track.id.as_str()))
+            .map(|(_, _, _, device)| device.instance_id.clone())
+            .collect();
+        if devices.is_empty() {
+            Change::Edit
+        } else {
+            Change::DeleteTrackDevices(devices)
+        }
+    }
+
     pub(in crate::session) fn check_device_write(
         &self,
         project: &Project,
@@ -115,15 +143,20 @@ impl Session {
                 }
                 return Ok(());
             }
-            if matches!(change, Change::Edit)
+            if matches!(change, Change::Edit | Change::DeleteTrackDevices(_))
                 && [current, project]
                     .into_iter()
                     .any(|p| p.plugin_devices().any(|(t, ..)| !t.frozen_clips.is_empty()))
-                && edit::device_switches(&self.doc.source) != edit::device_switches(text)
             {
-                return Err(invalid(
-                    "Use edit_plugin_device to change a plugin device or its state.",
-                ));
+                let mut switches = edit::device_switches(&self.doc.source);
+                if let Change::DeleteTrackDevices(removed) = change {
+                    switches.retain(|id, _| !removed.contains(*id));
+                }
+                if switches != edit::device_switches(text) {
+                    return Err(invalid(
+                        "Use edit_plugin_device to change a plugin device or its state.",
+                    ));
+                }
             }
         }
         self.check_device_change(project, states, change)
@@ -160,14 +193,28 @@ impl Session {
         if self.doc.error.is_some() {
             return Ok(());
         }
-        let before = locations(self.project()?);
+        let mut before = locations(self.project()?);
         let after = locations(project);
-        if matches!(change, Change::Edit)
-            && (before != after
-                || before
-                    .keys()
-                    .any(|id| self.plugins.index.get(*id) != states.get(*id)))
-        {
+        let unexpected = match change {
+            Change::Edit => {
+                before != after
+                    || before
+                        .keys()
+                        .any(|id| self.plugins.index.get(*id) != states.get(*id))
+            }
+            Change::DeleteTrackDevices(removed) => {
+                before.retain(|id, _| !removed.contains(*id));
+                before != after
+                    || !self
+                        .plugins
+                        .index
+                        .iter()
+                        .filter(|(id, _)| !removed.contains(*id))
+                        .eq(states.iter())
+            }
+            _ => false,
+        };
+        if unexpected {
             return Err(invalid(
                 "Use edit_plugin_device to change a plugin device or its state.",
             ));

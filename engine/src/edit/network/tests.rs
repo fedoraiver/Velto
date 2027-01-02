@@ -450,6 +450,32 @@ fn checkpoints_survive_removal_and_cannot_be_rebound_or_claimed() {
 }
 
 #[test]
+fn deleting_track_preserves_an_interleaved_network_owned_by_another_track() {
+    let graph = parallel();
+    let text = apply(SOURCE, &graph);
+    let marker = text
+        .lines()
+        .find(|s| s.starts_with(network::PREFIX))
+        .unwrap();
+    let source = text.replace(marker, &format!(
+        "track spare \"Spare\"\n  {marker}  \n  insert slot 0\nend\nplugin_device fx spare slot vst2 deadbeef - on"
+    ));
+    let request = serde_json::json!({"revision":1,"action":"delete","track":"spare"});
+    let result = crate::edit::track(
+        &parse(&source),
+        &source,
+        serde_json::from_value(request).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        result.source,
+        text.replace(marker, &format!("  {marker}  "))
+    );
+    assert_eq!(network::read(&result.source).unwrap(), [graph]);
+    parse(&result.source);
+}
+
+#[test]
 fn vca_dissolve_retains_interleaved_network_bytes_and_undo_restores_every_line() {
     use crate::session::Session;
     use serde_json::{Value, json};

@@ -19,22 +19,49 @@ fn owner(instance: &CurveInstance) -> Option<&str> {
 
 pub(super) fn remove(text: &mut Text, project: &Project, clips: &[Clip]) -> Result<(), String> {
     let uids: HashSet<_> = clips.iter().map(|clip| clip.uid.as_str()).collect();
-    let instances = &project.curves.instances;
-    let removed: HashSet<_> = instances
+    let removed = project
+        .curves
+        .instances
         .iter()
         .filter(|i| owner(i).is_some_and(|uid| uids.contains(uid)))
         .map(|i| i.id.as_str())
         .collect();
+    remove_instances(text, project, removed, "version")
+}
+
+pub(in crate::edit) fn remove_track_bindings(
+    text: &mut Text,
+    project: &Project,
+    track: &Track,
+) -> Result<(), String> {
+    let mut removed = HashSet::new();
+    for instance in &project.curves.instances {
+        // Plugin targets use instance IDs and moved clips keep their original UIDs.
+        if project.curve_target(&instance.target)?.track() == track.id {
+            removed.insert(instance.id.as_str());
+        }
+    }
+    remove_instances(text, project, removed, "track")
+}
+
+fn remove_instances(
+    text: &mut Text,
+    project: &Project,
+    removed: HashSet<&str>,
+    owner: &str,
+) -> Result<(), String> {
     if removed.is_empty() {
         return Ok(());
     }
-    if instances.iter().any(|i| {
+    if project.curves.instances.iter().any(|i| {
         !removed.contains(i.id.as_str())
             && i.link
                 .as_ref()
                 .is_some_and(|link| removed.contains(link.driver.as_str()))
     }) {
-        return Err("Unlink curves that depend on this version before deleting it.".into());
+        return Err(format!(
+            "Unlink curves that depend on this {owner} before deleting it."
+        ));
     }
     // Leave reusable shapes, patterns, media and archive resources alone.
     for line in 1..text.lines.len() {

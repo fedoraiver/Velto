@@ -868,6 +868,167 @@ fn parts_edit() -> Value {
 }
 
 #[test]
+fn deleting_track_with_an_unloaded_vst3_needs_no_device_command() {
+    let (_dir, mut s) = fixture();
+    let initial = s.doc.source.clone();
+    let added = s
+        .doc
+        .source
+        .replace("finish", "track track8 \"Track 8\"\r\nend\r\nfinish");
+    request(&mut s, 2, json!({"op":"apply","source":added}));
+    device(
+        &mut s,
+        json!({"action":"add","track":"track8","new_instance":"unloaded","format":"vst3",
+            "class_id":CLASS,"fingerprint":"b".repeat(64)}),
+    );
+    let placed = s.doc.source.clone();
+    assert_eq!(
+        s.list_plugin_devices().unwrap()["devices"][0]["load_authorized"],
+        false
+    );
+    request(
+        &mut s,
+        2,
+        json!({"op":"edit_track","action":"delete","track":"track8"}),
+    );
+    assert_eq!(s.doc.source, initial);
+    request(&mut s, 1, json!({"op":"undo"}));
+    assert_eq!(s.doc.source, placed);
+    assert_eq!(
+        s.list_plugin_devices().unwrap()["devices"][0]["load_authorized"],
+        false
+    );
+}
+
+#[test]
+fn deleting_track_removes_its_offline_devices_in_one_reversible_edit() {
+    let (dir, mut s) = parts_fixture();
+    device(
+        &mut s,
+        json!({"action":"add","track":"keys","new_instance":"missing","format":"clap",
+            "class_id":"org.example.Missing","fingerprint":"a".repeat(64)}),
+    );
+    device(
+        &mut s,
+        json!({"action":"copy","instance":"rack_a","new_instance":"other","track":"bass"}),
+    );
+    let mut owner = parts_edit();
+    owner["parts"].as_array_mut().unwrap().pop();
+    request(&mut s, 1, owner);
+    let source = s.doc.source.replace(
+        "finish",
+        "instrument_key rack_a 60 name \"C//4\"// keys\r\n\
+         instrument_key other 60 name \"Bass\"\r\n\
+         curve_source shape 1\r\ncurve_point shape p 0 0 linear\r\n\
+         curve_instance wet shape 0 1 plugin:rack_a:vst3_7 mix 0 1// wet\r\n\
+         curve_instance dry shape 0 1 plugin:other:vst3_7 level 0 1\r\nfinish",
+    );
+    request(&mut s, 1, json!({"op":"apply","source":source}));
+    let before = history(&s);
+    let delete = json!({"op":"edit_track","action":"delete","track":"keys"});
+    let preview = request(
+        &mut s,
+        2,
+        json!({"op":"preview_transaction","edits":[delete]}),
+    );
+    assert_eq!(history(&s), before);
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), before.1);
+    // A raw source write must not inherit the device removal permission.
+    assert!(
+        s.execute(Command::Apply {
+            revision: before.0,
+            source: preview["source"].as_str().unwrap().into(),
+        })
+        .is_err()
+    );
+    request(&mut s, 1, delete);
+    assert_eq!(s.doc.revision, before.0 + 1);
+    assert_eq!(s.undo.len(), before.2.len() + 1);
+    let after = s.doc.source.clone();
+    assert_eq!(preview["source"], after);
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), after);
+    assert!(!after.contains("plugin_device rack_a ") && !after.contains("missing"));
+    assert!(!after.contains("plugin_state rack_a ") && !after.contains("instrument_key rack_a "));
+    assert!(after.contains("plugin_device other bass rack_a "));
+    assert!(after.contains("// opaque\r\n"));
+    assert!(after.contains("// keys\r\n") && after.contains("// wet\r\n"));
+    assert!(after.contains("instrument_key other 60 name \"Bass\"\r\n"));
+    assert!(after.contains("curve_instance dry shape 0 1 plugin:other:vst3_7 level 0 1\r\n"));
+    assert!(!after.replace("\r\n", "").contains('\n'));
+    assert_eq!(s.state.track.as_deref(), Some("bass"));
+    request(&mut s, 2, json!({"op":"undo"}));
+    assert_eq!(s.doc.source, before.1);
+    assert_eq!(s.plugin_snapshot(s.doc.revision, RACK).unwrap(), rack());
+    assert_eq!(
+        s.list_plugin_devices().unwrap()["devices"][1]["load_authorized"],
+        false
+    );
+    request(&mut s, 1, json!({"op":"redo"}));
+    assert_eq!(s.doc.source, after);
+    let path = s.path.clone();
+    drop(s);
+    let s = Session::open(path, dir.path().join("prefs/settings.json"));
+    assert_eq!(s.doc.error, None);
+    assert_eq!(s.doc.source, after);
+    let page = s.list_plugin_devices().unwrap();
+    assert_eq!(page["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(page["devices"][0]["instance_id"], "other");
+    assert_eq!(page["unplaced"].as_array().unwrap().len(), 1);
+    assert_eq!(page["unplaced"][0]["instance_id"], EQ.instance);
+    assert_eq!(
+        s.plugin_snapshot(
+            s.doc.revision,
+            Target {
+                instance: "other",
+                ..RACK
+            }
+        )
+        .unwrap(),
+        rack()
+    );
+}
+
+#[test]
+fn deleting_track_checks_snapshots_and_incoming_routes_before_publication() {
+    let (_dir, mut s) = parts_fixture();
+    request(
+        &mut s,
+        1,
+        json!({"op":"edit_routing","track":"bass","kind":"send","action":"add",
+            "id":"side","target":"keys:rack_a:2"}),
+    );
+    let delete = json!({"op":"edit_track","action":"delete","track":"keys"});
+    let before = history(&s);
+    let mut direct = delete.clone();
+    direct["revision"] = before.0.into();
+    let error = s
+        .execute(serde_json::from_value(direct).unwrap())
+        .unwrap_err();
+    assert!(error.1.contains("Reroute incoming tracks"), "{error:?}");
+    let edits = json!([
+        {"op":"edit_routing","track":"bass","kind":"send","id":"side","action":"delete"},
+        delete
+    ]);
+    let fault = bind(&mut s, RACK);
+    fault.set(Fault::Drift);
+    for op in ["preview_transaction", "transaction"] {
+        let cmd = json!({"op":op,"revision":before.0,"edits":edits});
+        let error = s.execute(serde_json::from_value(cmd).unwrap()).unwrap_err();
+        assert_eq!(error.0, "conflict");
+        assert_eq!(history(&s), before);
+        assert_eq!(fs::read_to_string(&s.path).unwrap(), before.1);
+    }
+    fault.set(Fault::None);
+    request(&mut s, 1, json!({"op":"transaction","edits":edits}));
+    assert_eq!(s.doc.revision, before.0 + 1);
+    assert!(!s.plugins.active.contains_key(RACK.instance));
+    assert!(!s.plugins.index.contains_key(RACK.instance));
+    request(&mut s, 2, json!({"op":"undo"}));
+    assert_eq!(s.doc.source, before.1);
+    assert!(!s.plugins.active.contains_key(RACK.instance));
+}
+
+#[test]
 fn instrument_parts_share_one_state_and_undo_managed_returns() {
     let (dir, mut s) = parts_fixture();
     let initial = s.doc.source.clone();
@@ -986,6 +1147,8 @@ fn instrument_parts_reject_ambiguous_or_stale_edits_without_publishing() {
     request(&mut s, 1, edit);
     let before = history(&s);
     for bad in [
+        json!({"op":"edit_track","action":"delete","track":"keys","revision":s.doc.revision}),
+        json!({"op":"edit_track","action":"delete","track":"bass","revision":s.doc.revision}),
         json!({"op":"edit_plugin_device","action":"delete","instance":"rack_a","revision":s.doc.revision}),
         json!({"op":"edit_routing","kind":"send","track":"keys","id":"part_b","action":"delete","revision":s.doc.revision}),
         json!({"op":"edit_routing","kind":"send","track":"keys","id":"part_b","action":"update","target":"lead","revision":s.doc.revision}),

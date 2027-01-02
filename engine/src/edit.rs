@@ -300,12 +300,19 @@ pub fn track(project: &Project, source: &str, edit: TrackEdit) -> Result<Edit, S
         let mut comments = String::new();
         for row in &text.lines[line..=end] {
             let body = row.trim_start();
+            // Network declarations are project-wide even inside a track block.
+            if body.starts_with(crate::model::network::PREFIX) {
+                comments.push_str(row);
+                continue;
+            }
             let tail = body[code(body).len()..].trim_start();
             if tail.starts_with("//") {
                 comments.push_str(tail);
             }
         }
         text.patches.push((line..end + 1, comments));
+        text.remove_track_devices(track)?;
+        track_versions::remove_track_bindings(&mut text, project, track)?;
         track_groups::remove_member(&mut text, project, &track.id);
         vca::remove_member(&mut text, project, &track.id);
         return Ok(text.finish(None));
@@ -480,6 +487,43 @@ pub fn property(source: &mut String, track_line: Option<usize>, key: &str, value
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleting_track_matches_instance_ids_and_protects_external_curve_links() {
+        let pin = "a".repeat(64);
+        let header = "velto 1 id song\ntitle \"Song\"\ntempo 120\nmeter 4/4\nbars 1\n";
+        let kept = r#"track b "B"
+  insert slot 8
+end
+plugin_device fx2 b slot clap "Other // class" - on
+curve_source shape 1
+curve_point shape p 0 0 linear
+curve_instance level shape 0 1 track:b:gain gain_map -6 0
+finish"#;
+        let source = format!(
+            r#"{header}// velto-plugin my notes
+// velto-plugin {{"instance":"fx","format":"clap","class_id":"A // B","fingerprint":"{pin}","name":"Test","vendor":"Example","role":"effect"}}
+plugin_device fx a slot clap "A // B" {pin} bypass// device
+track a "A"
+  insert slot 0// slot
+end
+curve_instance mix shape 0 1 plugin:fx:clap_2 mix_map 0 1
+{kept}"#
+        )
+        .replace('\n', "\r\n");
+        let delete = |source: &str| {
+            let project = crate::format::parse(source).unwrap();
+            let request = serde_json::json!({"revision":1,"action":"delete","track":"a"});
+            track(&project, source, serde_json::from_value(request).unwrap())
+        };
+        let linked = source.replace("gain_map -6 0", "gain_map -6 0 link value mix");
+        assert!(delete(&linked).err().unwrap().contains("Unlink"));
+        let expected = format!("{header}// velto-plugin my notes\n// device\n// slot\n{kept}");
+        let result = delete(&source).unwrap();
+        assert_eq!(result.source, expected.replace('\n', "\r\n"));
+        crate::format::parse(&result.source).unwrap();
+    }
+
     #[test]
     fn deleting_track_retains_only_unquoted_comments() {
         let header = "velto 1 id song\ntitle \"Song\"\ntempo 120\nmeter 4/4\nbars 1\n";

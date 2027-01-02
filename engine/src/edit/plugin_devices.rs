@@ -11,6 +11,41 @@ use crate::{
 };
 
 impl Text<'_> {
+    // Insert IDs are local to a track. Declarations elsewhere in the document
+    // belong to the resolved instance, even when the processor never loaded.
+    pub(super) fn remove_track_devices(&mut self, track: &Track) -> Result<(), String> {
+        let instances: std::collections::HashSet<_> = track
+            .inserts
+            .iter()
+            .filter_map(|slot| slot.device.as_ref())
+            .map(|device| device.instance_id.as_str())
+            .collect();
+        if instances.is_empty() {
+            return Ok(());
+        }
+        for line in 1..self.lines.len() {
+            let mut fields = code(self.lines[line]).split_whitespace();
+            let kind = fields.next();
+            let instance = match kind {
+                Some("plugin_device" | "plugin_state" | "instrument_key") => fields.next(),
+                Some("instrument_part") => fields.nth(1),
+                _ => continue,
+            };
+            let Some(id) = instance.filter(|id| instances.contains(*id)) else {
+                continue;
+            };
+            if kind == Some("plugin_device") {
+                self.device_comment(line, id, None);
+            } else if kind == Some("instrument_part") && fields.next() != Some(track.id.as_str()) {
+                return Err(format!(
+                    "Detach the other parts of instrument '{id}' before deleting its owner track."
+                ));
+            }
+            self.replace(line, "");
+        }
+        Ok(())
+    }
+
     fn row(&self, kind: &str, id: &str) -> Option<usize> {
         self.lines.iter().position(|line| {
             let mut fields = code(line).split_whitespace();

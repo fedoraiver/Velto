@@ -204,6 +204,48 @@ fn cancelling_close_after_keep_preserves_the_draft_and_undo_on_reopen() {
 }
 
 #[test]
+fn deleting_track_with_an_offline_insert_keeps_undo_after_reopening_the_draft() {
+    let source = identity::independent(
+        "velto 1\ntitle \"Offline\"\ntempo 120\nmeter 4/4\nbars 1\n\
+         track keys \"Keys\"\nend\ntrack spare \"Spare\"\ninsert slot 0\nend\n\
+         plugin_device fx spare slot vst3 0123456789ABCDEF0123456789ABCDEF - on\nfinish\n",
+    );
+    let (_dir, mut s) = package(&source, Some("delete"));
+    let path = s.output_base().to_owned();
+    let pipe = desktop(&mut s);
+    gui(
+        &mut s,
+        json!({"op":"edit_track","revision":null,"track":"spare","action":"delete"}),
+    );
+    let after = gui(&mut s, json!({"op":"get"}));
+    assert_eq!(
+        after["document"]["project"]["tracks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    gui(&mut s, json!({"op":"keep_draft","revision":null}));
+    close(&mut s, pipe);
+    drop(s);
+
+    let mut reopened = open(&path, Some("reopened"));
+    let _pipe = desktop(&mut reopened);
+    let restored = gui(&mut reopened, json!({"op":"get"}));
+    assert_eq!(restored["document"]["source"], after["document"]["source"]);
+    gui(&mut reopened, json!({"op":"undo","revision":null}));
+    assert_eq!(
+        gui(&mut reopened, json!({"op":"get"}))["document"]["source"],
+        source
+    );
+    gui(&mut reopened, json!({"op":"redo","revision":null}));
+    assert_eq!(
+        gui(&mut reopened, json!({"op":"get"}))["document"]["source"],
+        after["document"]["source"]
+    );
+}
+
+#[test]
 fn an_unretained_independent_edit_survives_its_last_socket() {
     // Without a persistent project ID the independent workspace has no journal.
     let (_dir, mut s) = package(files::EMPTY, Some("temporary"));

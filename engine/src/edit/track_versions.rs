@@ -4,6 +4,7 @@ mod bindings;
 mod tests;
 
 pub(crate) use bindings::duplicate_bindings;
+pub(super) use bindings::remove_track_bindings;
 
 use super::{Edit, Text, clips, code, find_track, quoted};
 use crate::model::{

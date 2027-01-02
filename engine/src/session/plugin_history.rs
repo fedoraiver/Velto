@@ -70,7 +70,10 @@ impl Session {
             return self.prepare_parameter_macros(batch, next);
         }
         let mut prepared = Instances::new();
-        if matches!(change, Change::Device | Change::Undo | Change::Redo) {
+        if matches!(
+            change,
+            Change::Device | Change::DeleteTrackDevices(_) | Change::Undo | Change::Redo
+        ) {
             for (id, reference) in &self.plugins.index {
                 if !next.contains_key(id) {
                     self.checked_snapshot(id, reference)?;
@@ -85,7 +88,7 @@ impl Session {
             }
             match change {
                 Change::Edit if self.doc.error.is_some() => continue,
-                Change::Edit => {
+                Change::Edit | Change::DeleteTrackDevices(_) => {
                     return Err(invalid(
                         "Use a trusted adapter to add or change plugin state.",
                     ));
