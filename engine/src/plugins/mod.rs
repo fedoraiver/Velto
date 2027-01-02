@@ -426,6 +426,11 @@ impl Manager {
     }
 
     #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn has_launch_roots(&self) -> bool {
+        !self.roots.is_empty()
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
     pub(crate) fn startup(
         &mut self,
         settings: &SettingsStore,

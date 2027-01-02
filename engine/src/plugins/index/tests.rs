@@ -407,6 +407,65 @@ fn redirected_ancestors_are_never_followed_by_restore_or_incremental_discovery()
 }
 
 #[test]
+fn incomplete_search_or_pin_check_preserves_the_last_readable_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("modules");
+    let contents = package(&root, "Used.vst3");
+    fs::write(contents.join("moduleinfo.json"), metadata("Used")).unwrap();
+    let sibling = root.join("Other.vst3");
+    stub(&sibling);
+    let (scope, cache) = fixture(&root, &[PluginFormat::Vst3]);
+    let initial = scope.refresh(&cache, vec![]);
+    let hash = initial.modules[1].fingerprint.clone().unwrap();
+    let saved = fs::read(scope.path(&cache)).unwrap();
+
+    // The configured root disappears for one refresh.
+    let offline = dir.path().join("offline");
+    fs::rename(&root, &offline).unwrap();
+    let partial = restore(&scope, &cache, true);
+    assert!(partial.modules.iter().any(|m| m.error.is_some()));
+    assert_eq!(fs::read(scope.path(&cache)).unwrap(), saved);
+    fs::rename(&offline, &root).unwrap();
+    assert_eq!(restore(&scope, &cache, false).modules.len(), 2);
+
+    // A project recheck must not persist a filtered-out sibling.
+    let hidden = root.join("temporarily-absent");
+    fs::rename(&sibling, &hidden).unwrap();
+    let binary = contents.join("x86_64-win").join("Used.vst3");
+    let mut data = fs::read(&binary).unwrap();
+    data.push(42);
+    fs::write(&binary, data).unwrap();
+    let pin = (PluginFormat::Vst3, CID.into(), hash.clone());
+    let current = scope.restore(&cache, vec![pin], false, mpsc::sync_channel(1).0);
+    assert_eq!(current.modules.len(), 1);
+    assert_ne!(
+        current.modules[0].fingerprint.as_deref(),
+        Some(hash.as_str())
+    );
+    assert_eq!(fs::read(scope.path(&cache)).unwrap(), saved);
+    fs::rename(&hidden, &sibling).unwrap();
+    assert_eq!(restore(&scope, &cache, false).modules.len(), 2);
+
+    // An independently locked binary reports a diagnostic for this pass.
+    use std::os::windows::fs::OpenOptionsExt;
+    let lock = File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&sibling)
+        .unwrap();
+    let partial = scope.refresh(&cache, vec![]);
+    assert!(partial.modules.iter().any(|m| m.error.is_some()));
+    assert_eq!(fs::read(scope.path(&cache)).unwrap(), saved);
+    drop(lock);
+    let complete = restore(&scope, &cache, true);
+    assert!(complete.modules.iter().all(|m| m.fingerprint.is_some()));
+    assert_ne!(fs::read(scope.path(&cache)).unwrap(), saved);
+    fs::remove_file(&sibling).unwrap();
+    assert_eq!(restore(&scope, &cache, true).modules.len(), 1);
+    assert_eq!(scope.load(&cache).unwrap().len(), 1);
+}
+
+#[test]
 fn preference_toggle_keeps_the_scope_but_changes_the_next_startup_search() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("modules");

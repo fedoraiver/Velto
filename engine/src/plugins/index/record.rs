@@ -152,6 +152,14 @@ impl Record {
         }
     }
 
+    pub(super) fn unreadable(&self) -> bool {
+        self.stamp.is_none()
+            && self
+                .image
+                .as_ref()
+                .is_some_and(|i| i.fingerprint.is_none() && i.error.is_some())
+    }
+
     pub(super) fn same_image(&self, other: &Self) -> bool {
         self.stamp.is_some()
             && self.stamp == other.stamp

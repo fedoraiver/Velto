@@ -341,7 +341,7 @@ impl Session {
 
     pub(crate) fn restore_launch_folders(&mut self) {
         #[cfg(all(windows, target_arch = "x86_64"))]
-        if self.settings.check_plugin_startup().is_ok() {
+        if self.discovery.has_launch_roots() && self.settings.check_plugin_startup().is_ok() {
             self.discovery
                 .restore_launch_folders(&self.settings, self.startup_plugin_references());
         }

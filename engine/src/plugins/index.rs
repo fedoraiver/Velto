@@ -212,7 +212,11 @@ impl Scope {
         let mut verify = Vec::new();
         let mut budget = 16_384;
         let mut parents = files::Pins::default();
+        let saved_count = records.len();
         records.retain(|record| record.in_scope(&roots, &mut parents));
+        // An inaccessible sibling must disappear from the live view. Only
+        // a complete walk can confirm its removal from the saved index.
+        let mut can_update = saved_count == records.len();
         drop(parents);
         let mut scans = files::Pins::default();
         for (index, record) in records.iter().enumerate() {
@@ -249,6 +253,7 @@ impl Scope {
         for (index, slot) in verify.into_iter().rev() {
             let record = &mut records[index];
             let current = Record::inspect(Path::new(&record.path), record.format, None);
+            can_update &= !current.unreadable();
             changed |= !record.same_image(&current);
             *record = current;
             budget += catalog.modules[slot].classes.len();
@@ -267,7 +272,7 @@ impl Scope {
         if check {
             return self.refresh(cache, records);
         }
-        if changed {
+        if changed && can_update {
             // A cache write failure must not invalidate the live results.
             let _ = self.save(cache, records);
         }
@@ -279,8 +284,13 @@ impl Scope {
             .roots
             .iter()
             .filter(|root| {
-                !self.defaults.contains(*root)
-                    || files::parents(&root.0).is_ok_and(|_pins| root.0.symlink_metadata().is_ok())
+                if !self.defaults.contains(*root) {
+                    return true;
+                }
+                // A default folder may legitimately not exist. Let the
+                // walker report other failures and protect the last index.
+                let metadata = files::parents(&root.0).and_then(|_pins| root.0.symlink_metadata());
+                !matches!(metadata, Err(e) if e.kind() == io::ErrorKind::NotFound)
             })
             .cloned()
             .collect();
@@ -290,7 +300,7 @@ impl Scope {
             .collect();
         let mut records = Vec::new();
         let mut scans = files::Pins::default();
-        let catalog = discovery::walk(&roots, |path, format| {
+        let (catalog, complete) = discovery::walk(&roots, |path, format| {
             let previous = by_path.remove(&(path.to_owned(), format));
             let record = Record::inspect(path, format, previous);
             let module = record.module(cache, &mut scans);
@@ -298,7 +308,12 @@ impl Scope {
             module
         });
         if catalog.error.is_none() {
-            let _ = self.save(cache, records);
+            let usable = complete && !records.iter().any(Record::unreadable);
+            if usable
+                || matches!(files::read(&self.path(cache)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+            {
+                let _ = self.save(cache, records);
+            }
         }
         catalog
     }

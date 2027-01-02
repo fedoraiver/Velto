@@ -359,13 +359,16 @@ fn linked_entry(path: &Path, format: PluginFormat, is_root: bool) -> Option<Plug
 
 #[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
 pub(super) fn discover(roots: &[Root], cache: &Cache) -> PluginCatalog {
-    walk(roots, |path, format| inspect(path, format, Some(cache)))
+    walk(roots, |path, format| inspect(path, format, Some(cache))).0
 }
 
 pub(super) fn walk(
     roots: &[Root],
     mut candidate: impl FnMut(&Path, PluginFormat) -> Option<PluginModule>,
-) -> PluginCatalog {
+) -> (PluginCatalog, bool) {
+    // Local diagnostics are useful to this caller, but a partial walk
+    // cannot establish which entries disappeared from the saved catalog.
+    let mut complete = true;
     #[cfg(all(test, windows, target_arch = "x86_64"))]
     index::tests::walked();
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -418,6 +421,7 @@ pub(super) fn walk(
                 continue;
             }
             Err(e) => {
+                complete = false;
                 result.modules.push(PluginModule {
                     error: Some(e.to_string()),
                     ..entry(&path, format)
@@ -467,16 +471,19 @@ pub(super) fn walk(
                         }
                     }
                 }
-                Err(e) => result.modules.push(PluginModule {
-                    error: Some(e.to_string()),
-                    ..entry(&path, format)
-                }),
+                Err(e) => {
+                    complete = false;
+                    result.modules.push(PluginModule {
+                        error: Some(e.to_string()),
+                        ..entry(&path, format)
+                    });
+                }
             }
             children.sort();
             paths.extend(children.into_iter().rev().map(|p| (p, format, false)));
         }
     }
-    result
+    (result, complete)
 }
 
 #[cfg(test)]
