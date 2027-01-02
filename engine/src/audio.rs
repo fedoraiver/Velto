@@ -15,6 +15,7 @@ pub(crate) mod loudness;
 pub(crate) mod media;
 mod midi_chain;
 mod modulation;
+mod performance;
 pub(crate) mod realtime_export;
 mod vca;
 pub(crate) mod wav;
@@ -170,7 +171,7 @@ impl Playback {
         sources: media::Input<'_>,
     ) -> Result<Self, String> {
         Self::compiled(
-            p, state, rate, routing, range_end, sources, None, None, None,
+            p, state, rate, routing, range_end, sources, None, None, None, false,
         )
     }
 
@@ -184,6 +185,7 @@ impl Playback {
         hosted: Option<&crate::plugins::host::Plan>,
         worker: Option<&crate::plugins::host::ara::Worker>,
         output: Option<&StreamInfo>,
+        skip_chase: bool,
     ) -> Result<Self, String> {
         let length = p.frame_at(p.beats(), rate).max(1);
         let mut frame = p.frame_at(state.beat, rate).min(length);
@@ -237,6 +239,9 @@ impl Playback {
             hosted,
             offline,
         )?;
+        if skip_chase {
+            graph.skip_chase(frame);
+        }
         if let Some((info, alignment)) = physical {
             graph.outputs = channels::BusOutputs::prepare(
                 p,
@@ -334,7 +339,7 @@ impl Playback {
 
     fn mix(&mut self, rate: f64, mut out: &mut [Stereo], mut live: Option<&mut live::Voices>) {
         self.graph.begin_block(out.len(), rate);
-        while self.priming != 0 && !out.is_empty() {
+        while self.playing && self.priming != 0 && !out.is_empty() {
             let n = self.priming.min(out.len()).min(BLOCK);
             // Advance only the clip renderer until its first sample is due.
             // Then prime routed delays with all sources on the same frame.
@@ -413,6 +418,8 @@ struct Report {
     wraps: u64,
     playing: bool,
     active: bool,
+    transport: u64,
+    cuts: u64,
     live_events: u64,
     editor_events: u64,
     peaks: Stereo,
@@ -434,6 +441,8 @@ fn idle_output_waits_for_the_last_live_event_and_its_tail() {
         wraps: 0,
         playing: false,
         active: false,
+        transport: 0,
+        cuts: 0,
         live_events: 0,
         editor_events: 0,
         peaks: [0.; 2],
@@ -455,6 +464,7 @@ fn idle_output_waits_for_the_last_live_event_and_its_tail() {
 }
 
 struct Plan {
+    control: performance::Control,
     playback: Playback,
     reports: Input<Report>,
     editor_events: Option<Arc<AtomicU64>>,
@@ -463,6 +473,7 @@ struct Plan {
 /// The device swaps plans only before a block. Crossfade hot edits and seeks
 /// from the previous rendered frame without retaining or dropping the old graph.
 struct Device {
+    performance: performance::Receiver,
     route: (usize, Option<usize>),
     realtime_export: realtime_export::Callback,
     plans: Output<Option<Plan>>,
@@ -511,6 +522,7 @@ impl Device {
             self.peaks = self.peaks.map(|x| x * release);
             let changed = self.adopt_plan();
             let Some(Plan {
+                control,
                 playback,
                 reports,
                 editor_events,
@@ -523,8 +535,13 @@ impl Device {
                 self.from = self.last;
                 self.fade = if self.last == [0.; 2] { 0. } else { 1. };
             }
-            self.live
-                .begin_block(&playback.graph, changed || monitor_changed, rate);
+            self.performance.begin(
+                control,
+                playback,
+                &mut self.live,
+                changed || monitor_changed,
+                rate,
+            );
             if let Some(issued) = editor_events {
                 playback.drain.observe(
                     issued.load(Ordering::Acquire),
@@ -533,7 +550,11 @@ impl Device {
                     playback.host_tail,
                 );
             }
-            let priming = playback.priming.min(count);
+            let priming = if playback.playing {
+                playback.priming.min(count)
+            } else {
+                0
+            };
             playback.mix(rate, &mut self.buffer[..count], Some(&mut self.live));
             media::separation::mix(
                 &mut self.separation,
@@ -552,6 +573,7 @@ impl Device {
             }
             playback.graph.outputs.write(block, channels, priming);
             let report = reports.input_buffer_mut();
+            self.performance.acknowledge(control, report);
             report.frame = playback.frame;
             report.wraps = playback.wraps;
             report.playing = playback.playing;
@@ -570,6 +592,8 @@ impl Device {
 }
 
 pub struct Audio {
+    performance: performance::Sender,
+    skip_chase: bool,
     _stream: Option<cpal::Stream>,
     pub(crate) realtime_export: realtime_export::Port,
     plans: Input<Option<Plan>>,
@@ -595,7 +619,10 @@ impl Audio {
         let (monitor, subscriber) = TripleBuffer::default().split();
         let (separation, review) = TripleBuffer::default().split();
         let (live, voices) = live::queue(rate, subscriber);
+        let (performance, commands) = performance::pair();
         let audio = Self {
+            performance,
+            skip_chase: false,
             _stream: None,
             realtime_export: port,
             plans,
@@ -614,6 +641,7 @@ impl Audio {
             rate,
         };
         let device = Device {
+            performance: commands,
             route: (0, Some(1)),
             realtime_export: callback,
             plans: receiver,
@@ -752,7 +780,12 @@ impl Audio {
             plan.as_ref(),
             ara,
             self.info.as_ref(),
+            self.skip_chase,
         )?;
+        self.skip_chase = false;
+        let control = self
+            .performance
+            .bind(p, plan.as_ref().is_some_and(|p| !p.endpoints.is_empty()));
         // Scope the notification and its acknowledgement to this published
         // plan. An old worker cannot keep a replacement graph awake.
         self.editor_events = (playback.graph.has_ara()
@@ -779,6 +812,8 @@ impl Audio {
             wraps: playback.wraps,
             playing: playback.playing,
             active: playback.playing,
+            transport: 0,
+            cuts: 0,
             live_events: 0,
             editor_events: 0,
             peaks: [0.; 2],
@@ -790,6 +825,7 @@ impl Audio {
         self.active_bus_outputs = playback.graph.outputs.report(&state.devices.settings);
         self.realtime_export.invalidate();
         self.plans.write(Some(Plan {
+            control,
             playback,
             reports,
             editor_events: self.editor_events.clone(),
@@ -814,9 +850,10 @@ impl Audio {
             .editor_events
             .as_ref()
             .map_or(0, |v| v.load(Ordering::Relaxed));
-        self.reports
-            .as_mut()
-            .is_some_and(|reader| reader.read().draining(self.live.published, editor_events))
+        self.reports.as_mut().is_some_and(|reader| {
+            let report = reader.read();
+            self.performance.pending(report) || report.draining(self.live.published, editor_events)
+        })
     }
 
     pub fn refresh(&mut self, status: &mut Status, project: &Project) -> u64 {
@@ -825,12 +862,14 @@ impl Audio {
         };
         let report = reader.read();
         // Opening a live stream at rest must not round a seek to a device frame.
-        if status.playing || report.playing {
-            status.beat = project
-                .beat_at_frame(report.frame, self.rate)
-                .min(project.beats());
+        if let Some(transition) = self.performance.acknowledge(report) {
+            if transition || status.playing || report.playing {
+                status.beat = project
+                    .beat_at_frame(report.frame, self.rate)
+                    .min(project.beats());
+            }
+            status.playing = report.playing;
         }
-        status.playing = report.playing;
         if let Some(error) = self.media_monitor.error() {
             status.audio_error = Some(error);
         }

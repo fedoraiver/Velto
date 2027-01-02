@@ -189,6 +189,7 @@ pub struct Session {
     plugins: plugin_history::Plugins,
     read_error: Option<String>,
     state: Status,
+    paused_timeline: bool,
     audio: Option<Audio>,
     provider: Box<dyn crate::audio::devices::Provider>,
     capture: Option<crate::audio::capture::Capture>,
@@ -277,6 +278,7 @@ impl Session {
             read_error: None,
             plugins: Default::default(),
             state: Status::default(),
+            paused_timeline: false,
             audio: None,
             provider: Box::new(crate::audio::devices::System::default()),
             capture: None,
@@ -1936,28 +1938,49 @@ impl Session {
                     project,
                 )?;
                 self.state.audio_error = None;
-                if audio.at_end(project, self.state.beat) {
+                let was_paused = std::mem::take(&mut self.paused_timeline);
+                let restart = audio.at_end(project, self.state.beat);
+                if restart {
                     self.state.beat = 0.0;
                 }
                 self.state.playing = true;
-                self.update_audio();
                 if resuming {
+                    if restart || !was_paused || !audio.resume_timeline() {
+                        if !restart && was_paused {
+                            // The idle device may have been released after the last tail.
+                            audio.resume_without_chase();
+                        }
+                        self.update_audio();
+                    }
                     self.recording_transition(false);
                 }
             }
-            Pause {} | Stop {} => {
-                self.state.playing = false;
-                if matches!(command, Stop {}) {
-                    self.stop_timed();
-                    self.state.beat = 0.0;
+            Pause {} => {
+                if self.state.playing {
+                    self.state.playing = false;
+                    self.paused_timeline = true;
+                    if let Some(audio) = &mut self.audio {
+                        audio.pause_timeline();
+                    }
+                    self.recording_transition(false);
                 }
+            }
+            Stop {} => {
+                self.cut_sounds(None, true)?;
+                self.state.playing = false;
+                self.paused_timeline = false;
+                self.state.beat = 0.0;
                 self.update_audio();
-                self.recording_transition(matches!(command, Stop {}));
+                self.recording_transition(true);
+            }
+            StopSounds { track } => {
+                self.cut_sounds(track.as_deref(), false)?;
             }
             Seek { beat } => {
                 if !(0.0..=self.project()?.beats()).contains(&beat) {
                     return Err(invalid("Beat is outside the project."));
                 }
+                self.paused_timeline = false;
                 self.state.beat = beat;
                 self.update_audio();
                 self.recording_transition(false);

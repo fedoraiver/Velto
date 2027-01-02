@@ -271,6 +271,7 @@ pub(crate) fn write_hosted(
         hosted.as_ref(),
         clip_worker.as_ref(),
         None,
+        false,
     )?;
     drop(project);
     drop(states);

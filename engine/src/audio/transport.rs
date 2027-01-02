@@ -2,6 +2,29 @@
 use super::{Outcome, Session, invalid};
 
 impl Session {
+    pub(super) fn cut_sounds(&mut self, track: Option<&str>, stop: bool) -> Outcome<()> {
+        if let Some(id) = track
+            && !self.project()?.tracks.iter().any(|t| t.id == id)
+        {
+            return Err(invalid("Unknown track."));
+        }
+        if self
+            .audio
+            .as_ref()
+            .is_some_and(|audio| !audio.can_stop_sounds())
+        {
+            return Err(("busy", "The sound control queue is full.".into()));
+        }
+        if stop {
+            self.stop_timed();
+        }
+        self.silence_live(track);
+        if let Some(audio) = &mut self.audio {
+            audio.stop_sounds(track);
+        }
+        Ok(())
+    }
+
     pub(super) fn clamp_region(&mut self, beats: f64) {
         let state = &mut self.state;
         if state.loop_start >= beats {

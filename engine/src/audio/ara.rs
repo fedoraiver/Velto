@@ -71,6 +71,10 @@ pub(super) struct Renderer {
 }
 
 impl Renderer {
+    pub(super) fn stop_sounds(&mut self) {
+        self.endpoint.stop_sounds();
+    }
+
     pub(super) fn prepare(
         p: &Project,
         routing: &Routing,
