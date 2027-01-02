@@ -1,0 +1,19 @@
+# Align high-DPI VST3 controls with their visible positions
+
+English | [中文](fef92d5a-322a-4c0e-8c6d-18e78c335614-vst3-view-dpi.zh.md)
+
+## Trigger and evidence
+
+On Windows at 144 DPI, Analog Lab V VST3 opened and the pointer reached the [visible JUCE child](4529212c-1a57-4d32-8301-8ab311257b1e-juce-window-hit.md). Dragging the visible Brightness knob did nothing in both Native and External. The problem reproduced on a fresh instance before any save. In a 1280 × 886 client, the visible center at (147, 580) had no hover feedback. At (98, 682) the value appeared and dragging changed it from 0.223 to 0.391. The offset matched a 1.5× scale around the lower left of the client.
+
+## Cause and fix
+
+Both frame and child reported 144 DPI. The view returned `kNoInterface` for [VST3 content scaling](https://github.com/steinbergmedia/vst3_pluginterfaces/blob/4f547e8e102b47de4a8b8aaf343c73b700786372/gui/iplugviewcontentscalesupport.h). Hosting it in a per-monitor-aware window left its drawing and hit testing in different units. The experiment kept view creation unchanged and scoped [Windows DPI virtualization](https://learn.microsoft.com/en-us/windows/win32/hidpi/high-dpi-improvements-for-desktop-applications) to attachment. Frame and child then reported 96 DPI and the worker measured 1920 × 1329 physical pixels after restoring its context.
+
+In `e3d61cd7`, [attachment](../../engine/src/plugins/host/native/attachment.cpp) checks the actual hidden frame above 96 DPI. Only an explicit missing interface with a null result selects Windows scaling. The host destroys the provisional frame before creating its replacement and before offering the frame to the view. Scoped restoration covers failure, synchronous resizing and teardown. Scale refusals and query errors keep the existing [zoom negotiation](8148f051-07ed-4212-a1a9-1b42e6683647-native-wrapper-zoom.md). The host leaves user zoom, process DPI and system settings alone.
+
+## Verification and limits
+
+The Windows run passed five native build and regression checks. The in-memory [editor tests](../../engine/src/plugins/host/native/editor_test.cpp) exercise 96 and 144 DPI, interface errors, post-attachment scale retry, replacement and attachment failure, and caller context restoration. With the production bridge, a physical drag at the visible center changed Brightness from 0.223 to 0.439 in Native and then to 0.655 in External. Returning to Native and reopening retained the same host and control position.
+
+A virtualized `PrintWindow` image showed black padding. Verify the visible screen and point ownership separately. Follow up on [physical clipping and texture input](cb87cd96-1b94-4547-be9d-c42a3619b36a-virtualized-editor-region.md). Mixed-DPI monitor changes, other views that scale themselves without this interface, and bitmap sharpness remain unverified.
