@@ -7,7 +7,7 @@
 #ifdef __APPLE__
 #include <thread>
 #else
-#include <windows.h>
+#include "frame_size.h"
 #endif
 
 // Api::editor only. ABI 7 bridges predating these details returned 10 for
@@ -33,6 +33,7 @@ class Editor final : public Steinberg::U::Implements<Steinberg::U::Directly<Stei
     const DWORD owner = GetCurrentThreadId();
     bool onOwner() const { return owner == GetCurrentThreadId(); }
     HWND hwnd = nullptr;
+    velto_vst3::FrameSize frameSize;
     void* nativeParent() const { return hwnd; }
 #endif
     Steinberg::IPtr<View> view;
