@@ -23,6 +23,8 @@ fn native(field: &Field) -> Option<f64> {
         PluginFormat::Vst3 => Provider::Vst3,
         PluginFormat::Vst2 => Provider::Vst2,
         PluginFormat::Clap => Provider::Clap,
+        PluginFormat::Auv2 => Provider::Auv2,
+        PluginFormat::Auv3 => Provider::Auv3,
     };
     let d = &field.definition;
     let value = field.value.number()?;
@@ -77,13 +79,16 @@ fn device<'a>(doc: &'a Document, instance: &str) -> Option<&'a PluginDevice> {
 }
 
 fn matches_device(field: &Field, device: &PluginDevice) -> bool {
-    field.class_id == device.class_id
+    device.format.can_add()
+        && field.class_id == device.class_id
         && (device.fingerprint.is_none() || device.fingerprint == field.fingerprint)
         && matches!(
             (field.definition.provider, device.format),
             (Provider::Vst3, PluginFormat::Vst3)
                 | (Provider::Vst2, PluginFormat::Vst2)
                 | (Provider::Clap, PluginFormat::Clap)
+                | (Provider::Auv2, PluginFormat::Auv2)
+                | (Provider::Auv3, PluginFormat::Auv3)
         )
 }
 

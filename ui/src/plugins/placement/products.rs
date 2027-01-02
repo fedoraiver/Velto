@@ -17,9 +17,15 @@ pub(crate) fn format_priority_changed(desktop: &crate::Desktop) -> bool {
     format_order(desktop) != PRIORITY
 }
 
-pub(super) const PRIORITY: [PluginFormat; 3] =
-    [PluginFormat::Vst3, PluginFormat::Clap, PluginFormat::Vst2];
-pub(in crate::plugins) fn format_order(desktop: &crate::Desktop) -> [PluginFormat; 3] {
+pub(in crate::plugins) type Order = [PluginFormat; 5];
+pub(super) const PRIORITY: Order = [
+    PluginFormat::Vst3,
+    PluginFormat::Clap,
+    PluginFormat::Vst2,
+    PluginFormat::Auv3,
+    PluginFormat::Auv2,
+];
+pub(in crate::plugins) fn format_order(desktop: &crate::Desktop) -> Order {
     let Some(order) = desktop
         .extra
         .get("plugin_format_order")
@@ -28,17 +34,23 @@ pub(in crate::plugins) fn format_order(desktop: &crate::Desktop) -> [PluginForma
         return PRIORITY;
     };
     let mut result = PRIORITY;
-    if order.len() != result.len() {
+    // Older preferences describe the three file formats. Append the registry
+    // formats in default order without rewriting settings on load.
+    if !matches!(order.len(), 3 | 5) {
         return PRIORITY;
     }
     for (i, entry) in order.iter().enumerate() {
         let Some(format) = entry.as_str().and_then(PluginFormat::from_key) else {
             return PRIORITY;
         };
-        if result[..i].contains(&format) {
+        if (order.len() == 3 && format.is_audio_unit()) || result[..i].contains(&format) {
             return PRIORITY;
         }
         result[i] = format;
+    }
+    if !PluginFormat::Auv2.can_add() {
+        // A preference copied from a Mac retains the relative file-format order.
+        result.sort_by_key(|format| format.is_audio_unit());
     }
     result
 }
@@ -142,13 +154,18 @@ fn mappings(value: Option<&Value>) -> impl Iterator<Item = Mapping> + '_ {
 fn positions(
     catalog: &PluginCatalog,
 ) -> impl Iterator<Item = (Position, &PluginModule, &PluginClass)> {
-    catalog.modules.iter().enumerate().flat_map(|(i, module)| {
-        module
-            .classes
-            .iter()
-            .enumerate()
-            .map(move |(j, class)| ((i, j), module, class))
-    })
+    catalog
+        .modules
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.format.can_add())
+        .flat_map(|(i, module)| {
+            module
+                .classes
+                .iter()
+                .enumerate()
+                .map(move |(j, class)| ((i, j), module, class))
+        })
 }
 
 fn unique_ids(catalog: &PluginCatalog) -> HashMap<Key, Option<Position>> {
@@ -195,8 +212,10 @@ fn matching_modules(
     claimed: &HashMap<Key, usize>,
 ) -> Vec<Vec<Position>> {
     let mut sets = HashMap::new();
-    for (pos, _, class) in positions(catalog) {
-        if class.role != PluginRole::Unknown
+    for (pos, module, class) in positions(catalog) {
+        // Registration IDs have no filename. Only explicit links may group Audio Units.
+        if !module.format.is_audio_unit()
+            && class.role != PluginRole::Unknown
             && !class.vendor.trim().is_empty()
             && !class.name.trim().is_empty()
         {
@@ -468,7 +487,7 @@ impl Version<'_> {
     pub(crate) fn details(&self, zh: bool) -> String {
         let report = self.module.scan.map_or_else(
             || scan::channels(None, zh),
-            |result| scan::summary(result, zh),
+            |result| scan::summary(result, self.module.format, zh),
         );
         let mut text = format!(
             "{}\n{report}\n{}",
@@ -486,7 +505,11 @@ impl Version<'_> {
     }
 
     pub(crate) fn show_guidance(&self, ui: &mut Ui, zh: bool) {
-        if self.problem.is_some() && (self.module.error.is_some() || self.alternative.is_some()) {
+        if self.problem.is_some()
+            && (self.module.error.is_some()
+                || self.module.needs_audio_unit_scan()
+                || self.alternative.is_some())
+        {
             ui.weak(scan::channels(self.module.scan, zh));
             if let Some(hint) = scan::guidance(self.module, zh) {
                 ui.weak(hint);
@@ -518,6 +541,11 @@ impl Index {
         let problem = module
             .error
             .as_deref()
+            .or_else(|| {
+                module
+                    .needs_audio_unit_scan()
+                    .then_some(crate::plugins::AU_SCAN)
+            })
             .or_else(|| {
                 let valid = self
                     .classes

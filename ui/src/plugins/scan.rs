@@ -26,7 +26,8 @@ pub(crate) fn is_scan_ticket(ticket: u64) -> bool {
 }
 
 pub(super) fn scannable(m: &PluginModule) -> bool {
-    !m.id.trim().is_empty()
+    m.format.can_add()
+        && !m.id.trim().is_empty()
         && m.fingerprint
             .as_ref()
             .is_some_and(|hash| !hash.trim().is_empty())
@@ -35,7 +36,7 @@ pub(super) fn scannable(m: &PluginModule) -> bool {
 pub(super) fn pending(m: &PluginModule) -> bool {
     scannable(m)
         && matches!(m.source, PluginSource::File | PluginSource::ModuleInfo)
-        && m.classes.is_empty()
+        && (m.format.is_audio_unit() || m.classes.is_empty())
         && m.duplicates.is_empty()
 }
 
@@ -83,6 +84,9 @@ pub(super) fn reason(m: &PluginModule, error: &str, zh: bool) -> String {
 }
 
 pub(super) fn guidance(m: &PluginModule, zh: bool) -> Option<String> {
+    if m.needs_audio_unit_scan() {
+        return Some(tr(zh, super::AU_SCAN));
+    }
     historical_reason(m)?;
     Some(tr(
         zh,
@@ -102,7 +106,7 @@ pub(super) fn channels(scan: Option<PluginScan>, zh: bool) -> String {
     format!("{} {io}", tr(zh, "Declared channels (in / out)"))
 }
 
-pub(super) fn summary(scan: PluginScan, zh: bool) -> String {
+pub(super) fn summary(scan: PluginScan, format: PluginFormat, zh: bool) -> String {
     let t = |s| tr(zh, s);
     let outcome = t(match scan.outcome {
         ScanOutcome::Success => "Scan succeeded",
@@ -113,6 +117,7 @@ pub(super) fn summary(scan: PluginScan, zh: bool) -> String {
     });
     let stage = t(match scan.stage {
         Some(ScanStage::Starting) => "Starting scanner",
+        Some(ScanStage::Verifying) if format.is_audio_unit() => "Checking Audio Unit registration",
         Some(ScanStage::Verifying) => "Checking binary",
         Some(ScanStage::Loading) => "Loading module",
         Some(ScanStage::Initializing) => "Initializing module",
@@ -154,7 +159,7 @@ pub(super) fn preflight(ui: &mut Ui, version: Version<'_>, zh: bool) {
 
 pub(super) fn assessment(ui: &mut Ui, m: &PluginModule, index: Option<&Index>, i: usize, zh: bool) {
     if let Some(detail) = m.scan {
-        ui.label(summary(detail, zh));
+        ui.label(summary(detail, m.format, zh));
     } else if m.format == PluginFormat::Vst2 && !pending(m) {
         ui.label(channels(None, zh));
     }
@@ -405,7 +410,7 @@ impl Batch {
                         let target = &self.targets[*index];
                         ui.label(crate::widgets::display_path(&target.path));
                         if let Some(scan) = target.scan {
-                            ui.weak(summary(scan, zh));
+                            ui.weak(summary(scan, target.format, zh));
                         }
                         ui.colored_label(ui.visuals().warn_fg_color, t(error));
                     }

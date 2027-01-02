@@ -358,3 +358,34 @@ fn module_order_is_a_local_draft_until_apply_and_keeps_stable_ids() {
         }
     }
 }
+
+#[test]
+fn audio_unit_parameters_require_a_matching_provider_address_and_device() {
+    for (format, other) in [(PluginFormat::Auv2, "auv3"), (PluginFormat::Auv3, "auv2")] {
+        let cid = "61756D756162636441424344";
+        let mut doc = document();
+        doc.project.as_mut().unwrap().tracks[0].inserts[0].device =
+            Some(PluginDevice::new(format, "fx".into(), cid, None, false).unwrap());
+        for (provider, key) in [
+            (format.key(), format.key()),
+            (other, format.key()),
+            (other, other),
+        ] {
+            let mut e = Editor::default();
+            e.sync(&doc);
+            e.page("fx");
+            let mut page = reply(1);
+            let address = format!("plugin:fx:{key}_42");
+            page["result"]["items"][0] = json!({"instance_id":"fx","address":address,"key":format!("{key}_42"),"class_id":cid,"generation":7,"provider":provider,"source":42,"type":"number","min":0,"max":1,"unit":"normalized","value":0.25,"readable":true,"writable":false,"undoable":false,"automatable":true,"declared_automatable":true,"realtime":true});
+            e.receive_for_test(page);
+            let rows = e.automation_parameters(&doc, "fx");
+            if format.can_add() && provider == format.key() {
+                assert_eq!(rows, vec![(address.clone(), address.clone(), 0.25)]);
+                assert!(e.automation_target(&doc, &address, false).is_some());
+                assert!(e.automation_target(&doc, &address, true).is_none());
+            } else {
+                assert!(rows.is_empty());
+            }
+        }
+    }
+}

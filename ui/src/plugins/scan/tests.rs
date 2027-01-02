@@ -84,7 +84,7 @@ fn timeout_retries_exclude_layout_limits_crashes_and_successes() {
 #[test]
 fn diagnostics_show_measured_channels_and_explicit_unknowns_for_old_records() {
     let mut scan: PluginScan = serde_json::from_value(json!({"outcome":"timeout"})).unwrap();
-    let old = summary(scan, false);
+    let old = summary(scan, PluginFormat::Vst2, false);
     assert_eq!(old.matches("Unknown").count(), 3);
     assert!(!old.contains("ms"));
     scan.outcome = ScanOutcome::UnsupportedLayout;
@@ -95,7 +95,7 @@ fn diagnostics_show_measured_channels_and_explicit_unknowns_for_old_records() {
         inputs: 4,
         outputs: 6,
     });
-    let current = summary(scan, false);
+    let current = summary(scan, PluginFormat::Vst2, false);
     for key in [
         "Unsupported layout",
         "Checking layout",
@@ -105,7 +105,7 @@ fn diagnostics_show_measured_channels_and_explicit_unknowns_for_old_records() {
     ] {
         assert!(current.contains(key), "{current}");
     }
-    assert!(!summary(scan, true).contains("Unsupported layout"));
+    assert!(!summary(scan, PluginFormat::Vst2, true).contains("Unsupported layout"));
 }
 
 #[test]
@@ -117,9 +117,9 @@ fn vst2_teardown_stages_remain_distinct_on_timeout() {
         ("exiting", "Waiting for scanner exit"),
     ] {
         let scan = serde_json::from_value(json!({"outcome":"timeout", "stage":stage})).unwrap();
-        let english = summary(scan, false);
+        let english = summary(scan, PluginFormat::Vst2, false);
         assert!(english.contains("Scan timed out") && english.contains(label));
-        assert!(!summary(scan, true).contains(label));
+        assert!(!summary(scan, PluginFormat::Vst2, true).contains(label));
     }
 }
 
@@ -540,4 +540,93 @@ fn busy_rejection_queue_failure_and_stale_tickets_never_adopt_a_job() {
     other.scan_reply(ticket, "list_plugins", &page((0..3).map(module).collect()));
     assert!(matches!(other.batch.phase, Phase::Stopped(_)));
     assert_eq!(other.batch.finished, 0);
+}
+
+#[test]
+fn audio_unit_metadata_needs_an_explicit_scan_and_a_successful_result() {
+    let cid = "61756D756162636441424344";
+    for format in [PluginFormat::Auv2, PluginFormat::Auv3] {
+        let mut entry = module(0);
+        entry["format"] = json!(format);
+        entry["path"] = json!(format!("/AudioComponents/{}/{cid}", format.key()));
+        entry["source"] = json!("module_info");
+        entry["classes"] = json!([{"name":"Keys","vendor":"Lab","cid":cid,"role":"instrument"}]);
+        let mut catalog = page(vec![entry.clone()]);
+        catalog["result"]["can_discover"] = json!(true);
+        let mut manager = Manager::default();
+        manager.receive("list_plugins", &catalog);
+        if !format.can_add() {
+            assert!(manager.catalog.modules.is_empty());
+            continue;
+        }
+        let target = manager.catalog.modules[0].clone();
+        assert!(pending(&target) && target.needs_audio_unit_scan());
+        assert_eq!(action(&target), "Scan");
+        assert!(
+            guidance(&target, false)
+                .unwrap()
+                .contains("Settings → Plug-ins")
+        );
+        assert_ne!(guidance(&target, false), guidance(&target, true));
+        assert!(manager.take_scan_request().is_none());
+        manager.batch = Batch {
+            targets: vec![target.clone()],
+            phase: Phase::Ready,
+            ..Default::default()
+        };
+        let (_, request) = manager.take_scan_request().unwrap();
+        assert_eq!(
+            request,
+            json!({"op":"scan_plugin","id":target.id,"fingerprint":target.fingerprint})
+        );
+        for (source, outcome, required) in [
+            ("cache", "timeout", true),
+            ("factory", "failed", true),
+            ("factory", "success", false),
+            ("cache", "success", false),
+        ] {
+            entry["source"] = json!(source);
+            entry["scan"] = json!({"outcome":outcome,"stage":"verifying"});
+            let row: PluginModule = serde_json::from_value(entry.clone()).unwrap();
+            assert_eq!(row.needs_audio_unit_scan(), required);
+            assert!(!pending(&row));
+            assert!(
+                summary(row.scan.unwrap(), format, false)
+                    .contains("Checking Audio Unit registration")
+            );
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn audio_unit_scan_button_requires_desktop_access_and_pins_the_registration() {
+    let ctx = egui::Context::default();
+    let mut studio = Studio {
+        doc: Some(Box::new(Document {
+            file: "mock.velto".into(),
+            revision: 1,
+            project: None,
+            source: String::new(),
+            error: None,
+        })),
+        ..Default::default()
+    };
+    studio.settings.open = true;
+    let cid = "61756D756162636441424344";
+    let mut catalog = page(vec![
+        json!({"id":"keys","fingerprint":"a".repeat(64),"format":"auv3","source":"module_info",
+        "path":format!("/AudioComponents/auv3/{cid}"),"duplicates":[],
+        "classes":[{"cid":cid,"name":"Keys","vendor":"Lab","role":"instrument"}]}),
+    ]);
+    catalog["result"]["can_discover"] = json!(false);
+    studio.settings.plugins.receive("list_plugins", &catalog);
+    assert_eq!(click(&ctx, &mut studio, 0, "Plug-ins"), None);
+    assert_eq!(click(&ctx, &mut studio, 0, "Scan"), None);
+    catalog["result"]["can_discover"] = json!(true);
+    studio.settings.plugins.receive("list_plugins", &catalog);
+    assert_eq!(
+        click(&ctx, &mut studio, 0, "Scan"),
+        Some(json!({"op":"scan_plugin","id":"keys","fingerprint":"a".repeat(64)}))
+    );
 }

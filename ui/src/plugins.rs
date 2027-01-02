@@ -11,6 +11,7 @@ pub(crate) mod parts;
 pub(crate) mod placement;
 pub(crate) use placement::{format_priority, format_priority_changed};
 mod scan;
+pub(crate) const AU_SCAN: &str = "In Settings → Plug-ins, discover the Audio Unit and choose Scan. A successful scan is required before startup.";
 use crate::tr;
 use egui::{Button, CollapsingHeader, TextEdit, Ui};
 pub(crate) use folders::folder_error;
@@ -146,7 +147,10 @@ impl Manager {
         // refreshes and failed scans must never restart it.
         let first = std::mem::replace(&mut self.startup, Startup::Done) == Startup::WaitingForList;
         if reply["ok"] == true {
-            if let Ok(catalog) = serde_json::from_value::<PluginCatalog>(reply["result"].clone()) {
+            if let Ok(mut catalog) =
+                serde_json::from_value::<PluginCatalog>(reply["result"].clone())
+            {
+                catalog.modules.retain(|module| module.format.can_add());
                 if first
                     && op == "list_plugins"
                     && reply["result"]["can_discover"] == true
@@ -205,7 +209,7 @@ impl Manager {
         let mut request = self.folders.draw(ui, busy, zh);
         ui.horizontal_wrapped(|ui| {
             ui.strong(if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-                "VST2 + VST3 + CLAP  /  macOS arm64"
+                "VST2 + VST3 + CLAP + AUv2 + AUv3  /  macOS arm64"
             } else if cfg!(all(windows, target_arch = "x86_64")) {
                 "VST2 + VST3 + CLAP  /  Windows x64"
             } else {
@@ -213,7 +217,7 @@ impl Manager {
             });
             if ui
                 .add_enabled(
-                    !busy && !self.folders.stale,
+                    !busy && !self.folders.scan_blocked(),
                     Button::new(t("Discover plug-ins")),
                 )
                 .clicked()
@@ -245,7 +249,7 @@ impl Manager {
             ui.weak(t("Discovery searches VST2, VST3, and CLAP paths. Folders specified at launch replace the defaults."));
         }
         ui.weak(t(if cfg!(target_os = "macos") {
-            "Connected clients can see results and file paths. Discovery only reads files. Scanning runs each selected module in a separate process with your macOS privileges. Only scan modules you trust."
+            "Connected clients can see file paths and registration metadata. Default discovery includes AUv2 and AUv3 unless launch folders are specified. Scanning executes code with your macOS privileges in a separate process. Only scan plug-ins you trust."
         } else {
             "Connected clients can see results and file paths. Discovery only reads files. Scanning runs each selected module in a separate process with your Windows privileges. Only scan modules you trust."
         }));
@@ -340,7 +344,12 @@ fn row(
     zh: bool,
 ) -> bool {
     let t = |s: &str| tr(zh, s);
-    let title = m.path.rsplit(['\\', '/']).next().unwrap_or_default();
+    let title = m
+        .classes
+        .first()
+        .filter(|_| m.format.is_audio_unit())
+        .map(|c| c.name.as_str())
+        .unwrap_or_else(|| m.path.rsplit(['\\', '/']).next().unwrap_or_default());
     let label = match m.source {
         PluginSource::File => "File",
         PluginSource::ModuleInfo => "Metadata",
@@ -369,6 +378,9 @@ fn row(
                 ui.weak(t("No processors found"));
             }
         });
+        if m.format.is_audio_unit() {
+            ui.weak(t("The AudioComponents identifier is a macOS registration. SHA-256 covers the version, description and name only. It cannot verify executable code. Scanning runs code."));
+        }
         scan::assessment(ui, m, index, i, zh);
         let names = m
             .classes

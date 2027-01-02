@@ -712,7 +712,13 @@ fn grouped_slot_and_inspector_choose_only_the_preferred_available_format() {
         for mode in ["default", "prefer_clap", "filter"] {
             let ctx = Context::default();
             let order = if mode == "prefer_clap" {
-                [PluginFormat::Clap, PluginFormat::Vst3, PluginFormat::Vst2]
+                [
+                    PluginFormat::Clap,
+                    PluginFormat::Vst3,
+                    PluginFormat::Vst2,
+                    PluginFormat::Auv3,
+                    PluginFormat::Auv2,
+                ]
             } else {
                 products::PRIORITY
             };

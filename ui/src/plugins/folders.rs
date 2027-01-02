@@ -26,6 +26,8 @@ fn format_label(format: Format) -> &'static str {
         Format::Vst2 => "VST (VST2)",
         Format::Clap => "CLAP",
         Format::Vst3 => "VST3",
+        Format::Auv2 => "AUv2",
+        Format::Auv3 => "AUv3",
     }
 }
 
@@ -76,6 +78,8 @@ impl Folder {
 struct Snapshot {
     paths_version: String,
     search_paths: Vec<Folder>,
+    #[serde(default)]
+    audio_unit_registry: bool,
 }
 
 #[derive(Default)]
@@ -126,6 +130,14 @@ impl Folders {
             }
             return;
         };
+        if snapshot
+            .search_paths
+            .iter()
+            .any(|row| row.format.is_audio_unit())
+        {
+            self.stale = true;
+            return;
+        }
         // A poll must never rebase unsaved edits onto another desktop's version.
         if !write && self.changed() {
             self.stale |= self
@@ -141,6 +153,9 @@ impl Folders {
 
     #[cfg(any(windows, test))]
     fn add(&mut self, format: Format, path: String) {
+        if format.is_audio_unit() {
+            return;
+        }
         if let Some(row) = self
             .draft
             .iter_mut()
@@ -171,10 +186,11 @@ impl Folders {
 
     pub(super) fn startup_discovery(&self) -> Option<Value> {
         let saved = self.saved.as_ref()?;
-        if self.stale
+        if self.scan_blocked()
             || self.changed()
             || saved.paths_version.is_empty()
-            || !saved.search_paths.iter().any(|row| row.enabled)
+            || (!(Format::Auv2.can_add() && saved.audio_unit_registry)
+                && !saved.search_paths.iter().any(|row| row.enabled))
         {
             return None;
         }
@@ -182,7 +198,7 @@ impl Folders {
     }
 
     pub(super) fn discover(&self) -> Option<Value> {
-        if self.stale {
+        if self.scan_blocked() {
             return None;
         }
         if self.changed() {
@@ -204,7 +220,7 @@ impl Folders {
         let t = |s: &str| tr(zh, s);
         let mut request = None;
         ui.strong(t("Plug-in search folders"));
-        ui.add_enabled_ui(!busy && !self.stale, |ui| {
+        ui.add_enabled_ui(!busy && !self.scan_blocked(), |ui| {
             let mut remove = None;
             ScrollArea::vertical()
                 .id_salt("plugin-search-folders")
@@ -338,6 +354,19 @@ mod tests {
         assert_eq!(manager.take_status_request(&tools), None);
         manager.receive("list_plugins", page);
         manager
+    }
+
+    #[test]
+    fn audio_unit_registry_is_independent_of_folders_and_never_starts_a_scan() {
+        let mut reply = startup_page();
+        reply["result"]["search_paths"] = json!([]);
+        reply["result"]["audio_unit_registry"] = json!(true);
+        let mut manager = startup_manager(&reply);
+        let request = manager.take_status_request(&[json!({"name":"discover_plugins"})]);
+        assert_eq!(request.is_some(), Format::Auv3.can_add());
+        assert!(manager.take_scan_request().is_none());
+        manager.folders.add(Format::Auv3, "/example.appex".into());
+        assert!(manager.folders.draft.is_empty());
     }
 
     #[test]

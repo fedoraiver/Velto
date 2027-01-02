@@ -98,18 +98,25 @@ fn placeholder(
     zh: bool,
 ) -> Option<Value> {
     let t = |key| tr(zh, key);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.selectable_value(format, PluginFormat::Vst3, "VST3");
         ui.selectable_value(format, PluginFormat::Vst2, "VST2");
         ui.selectable_value(format, PluginFormat::Clap, "CLAP");
+        if PluginFormat::Auv2.can_add() {
+            ui.selectable_value(format, PluginFormat::Auv2, "AUv2");
+            ui.selectable_value(format, PluginFormat::Auv3, "AUv3");
+        }
     });
     let hint = match format {
         PluginFormat::Vst3 => "Offline class ID (32 hex digits)",
         PluginFormat::Vst2 => "VST2 class ID (8 hex digits, nonzero)",
         PluginFormat::Clap => "CLAP descriptor ID",
+        PluginFormat::Auv2 | PluginFormat::Auv3 => {
+            "Audio Unit type, subtype and manufacturer (24 hex digits)"
+        }
     };
     ui.add(egui::TextEdit::singleline(class_id).hint_text(t(hint)));
-    let valid = format.valid_id(class_id);
+    let valid = format.can_add() && format.valid_id(class_id);
     if ui
         .add_enabled(valid, Button::new(t("Use placeholder")))
         .clicked()
@@ -276,6 +283,9 @@ impl Manager {
         ui.add_enabled_ui(track.inserts.len() < MAX_INSERTS, |ui| {
             egui::containers::menu::MenuButton::new(t("Add plug-in")).config(egui::containers::menu::MenuConfig::default().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)).ui(ui, |ui| {
                 for row in page["unplaced"].as_array().into_iter().flatten() {
+                    if row["format"].as_str().and_then(PluginFormat::from_key).is_some_and(|format| !format.can_add()) {
+                        continue;
+                    }
                     if let (Some(id), Some(cid)) = (row["instance_id"].as_str(),row["class_id"].as_str())
                         && ui.button(format!("{} · {id}",t("Place state"))).clicked()
                     {
@@ -328,11 +338,17 @@ impl Manager {
                 let title = RichText::new(format!("{}. {name} · {format}", i + 1)).strong();
                 let response = ui.add(Label::new(title).selectable(false).sense(Sense::click()))
                     .on_hover_text(format!("{id}\n{cid}\n{fingerprint}"));
+                let plugin_format = row["format"].as_str().and_then(PluginFormat::from_key);
+                if plugin_format.is_some_and(|format| !format.can_add()) {
+                    ui.weak(t("Audio Units are available only on macOS arm64. This device is preserved offline."));
+                    return;
+                }
                 placement::open_editor(&response, doc, track, id);
                 // A pinned discovery match says nothing about why a host has
                 // not started. Show its current preflight or approval status below.
                 let label = match row["status"].as_str() {
                     _ if row["bound"] == true => Some("Bound offline"),
+                    Some("scan_required") => Some(super::AU_SCAN),
                     Some("missing") => Some("Missing processor"),
                     Some("unauthorized") if row["fingerprint"].is_string() => None,
                     Some("unauthorized") => Some("Missing module fingerprint"),
@@ -346,13 +362,13 @@ impl Manager {
                     request = Some(cmd);
                 }
                 let view = &page["editors"][id];
-                let plugin_format = row["format"].as_str().and_then(PluginFormat::from_key);
                 let no_editor = match plugin_format {
+                    Some(PluginFormat::Auv2 | PluginFormat::Auv3) => Some("Audio Units use the generic parameter controls. Native editors are unavailable."),
                     Some(PluginFormat::Clap) => Some("CLAP native editor unavailable"),
                     Some(PluginFormat::Vst2) if state.hosts.running(id) => Some("VST2 native editor unavailable"),
                     _ => None,
                 };
-                if view.is_null() && let Some(label) = no_editor {
+                if (view.is_null() || plugin_format.is_some_and(PluginFormat::is_audio_unit)) && let Some(label) = no_editor {
                     ui.weak(t(label));
                 } else if let Some(cmd) = super::native::buttons(ui, view, id, rev, zh) {
                     request = Some(cmd);

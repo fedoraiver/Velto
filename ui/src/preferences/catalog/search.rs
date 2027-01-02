@@ -52,6 +52,9 @@ impl Index {
         if aliases == key {
             aliases.clear();
         }
+        if id == "plugin_format_order" && velto_protocol::plugins::PluginFormat::Auv2.can_add() {
+            aliases.push_str(" au auv2 auv3 audio unit");
+        }
         let localized = tr(true, label);
         let path = [group, page, target]
             .map(|part| {

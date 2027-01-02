@@ -6,29 +6,43 @@ use serde_json::json;
 #[cfg(test)]
 mod tests;
 
-fn order_label(order: [PluginFormat; 3]) -> String {
-    order
-        .map(PluginFormat::key)
-        .join(" → ")
-        .to_ascii_uppercase()
+fn label(format: PluginFormat) -> &'static str {
+    match format {
+        PluginFormat::Auv2 => "AUv2",
+        PluginFormat::Auv3 => "AUv3",
+        PluginFormat::Clap => "CLAP",
+        PluginFormat::Vst2 => "VST2",
+        PluginFormat::Vst3 => "VST3",
+    }
 }
 
 pub(crate) fn format_priority(ui: &mut Ui, desktop: &mut crate::Desktop, zh: bool) {
     let current = format_order(desktop);
+    let count = if PluginFormat::Auv2.can_add() { 5 } else { 3 };
     ui.horizontal_wrapped(|ui| {
         let name = ui.label(tr(zh, "Format priority"));
         let mut selected = current;
-        let combo =
-            ComboBox::from_id_salt("plugin-format-order").selected_text(order_label(current));
-        dropdown(ui, combo, |ui| {
-            let default = format!("{} ({})", order_label(PRIORITY), tr(zh, "Default"));
-            ui.selectable_value(&mut selected, PRIORITY, default);
-            let [a, b, c] = PRIORITY;
-            for order in [[a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]] {
-                ui.selectable_value(&mut selected, order, order_label(order));
-            }
-        })
-        .labelled_by(name.id);
+        for (rank, format) in current.into_iter().take(count).enumerate() {
+            let combo = ComboBox::from_id_salt(("plugin-format-order", rank))
+                .width(88.)
+                .selected_text(format!("{} · {}", rank + 1, label(format)));
+            dropdown(ui, combo, |ui| {
+                for (from, candidate) in current.into_iter().take(count).enumerate() {
+                    if ui
+                        .selectable_label(format == candidate, label(candidate))
+                        .clicked()
+                    {
+                        if from < rank {
+                            selected[from..=rank].rotate_left(1);
+                        } else {
+                            selected[rank..=from].rotate_right(1);
+                        }
+                        ui.close();
+                    }
+                }
+            })
+            .labelled_by(name.id);
+        }
         let reset = ui
             .add(Control::new(&desktop.theme, &tr(zh, "Reset order")))
             .clicked();
@@ -36,7 +50,7 @@ pub(crate) fn format_priority(ui: &mut Ui, desktop: &mut crate::Desktop, zh: boo
             let order = if reset { PRIORITY } else { selected };
             desktop
                 .extra
-                .insert("plugin_format_order".into(), json!(order));
+                .insert("plugin_format_order".into(), json!(order[..count]));
         }
     });
     ui.weak(tr(
@@ -111,9 +125,9 @@ fn saved(ui: &mut Ui, row: &Value, zh: bool) -> bool {
         .filter(Mapping::valid)
     {
         ui.strong(format!("{} · {}", mapping.name, mapping.vendor));
-        for format in PRIORITY {
+        for format in PRIORITY.into_iter().filter(|format| format.can_add()) {
             if let Some(cid) = mapping.ids.get(&format) {
-                ui.label(format!("{} · {cid}", format.key().to_ascii_uppercase()));
+                ui.label(format!("{} · {cid}", label(format)));
             }
         }
     } else {
@@ -174,7 +188,7 @@ fn select_ids(
         let mut on = ui
             .data(|data| data.get_temp::<bool>(id))
             .unwrap_or_default();
-        let label = format!("{} · {}", format.key().to_ascii_uppercase(), class.cid);
+        let label = format!("{} · {}", label(format), class.cid);
         if ui
             .push_id(id, |ui| ui.checkbox(&mut on, label))
             .inner

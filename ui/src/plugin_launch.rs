@@ -890,17 +890,28 @@ impl Job {
             }
             message
         };
+        if !self.device.format.can_add() {
+            return Err(error(
+                "Audio Units are available only on macOS arm64. This device is preserved offline.",
+                &Value::Null,
+            ));
+        }
         // After an engine restart the in-memory catalog is empty. Rebuild it
         // only for an explicit open of a stopped device, never on project load.
         if matches!(
             self.step,
             Step::Catalog | Step::Discover | Step::Discovering
         ) {
+            let missing = if self.device.format.is_audio_unit() {
+                crate::plugins::AU_SCAN
+            } else {
+                NOT_FOUND
+            };
             if reply["code"] == "busy" || (reply["ok"] == true && result["busy"] == true) {
                 return Ok(Next(Step::Discovering));
             }
             if reply["ok"] != true {
-                return Err(error(NOT_FOUND, &reply["error"]));
+                return Err(error(missing, &reply["error"]));
             }
             if matches!(self.step, Step::Catalog)
                 && result["discovered"] == false
@@ -909,7 +920,7 @@ impl Job {
                 return Ok(Next(Step::Discover));
             }
             if result["discovered"] != true || result["error"].is_string() {
-                return Err(error(NOT_FOUND, &result["error"]));
+                return Err(error(missing, &result["error"]));
             }
             // A duplicate class may be hidden from the picker. The engine
             // rechecks the exact original module and class before launch.
@@ -919,6 +930,13 @@ impl Job {
                     || m["fingerprint"] != self.device.fingerprint.as_deref().unwrap_or_default()
                 {
                     continue;
+                }
+                if self.device.format.is_audio_unit()
+                    && (!matches!(m["source"].as_str(), Some("factory" | "cache"))
+                        || m["scan"]["outcome"] != "success"
+                        || !m["error"].is_null())
+                {
+                    return Err(error(crate::plugins::AU_SCAN, &m["error"]));
                 }
                 if !m["error"].is_null() {
                     module_error = module_error.or_else(|| m["error"].as_str());
@@ -934,7 +952,7 @@ impl Job {
                     return Ok(Next(Step::Start));
                 }
             }
-            return Err(error(module_error.unwrap_or(NOT_FOUND), &Value::Null));
+            return Err(error(module_error.unwrap_or(missing), &Value::Null));
         }
         if reply["ok"] != true {
             if matches!(self.step, Step::Restart { .. }) {
@@ -1109,23 +1127,25 @@ impl Job {
                 // Refresh the host cache and resume observing our original ticket.
                 return Ok(Next(Step::Opening { generation }));
             }
-            return Ok(match (supported, focus) {
-                (true, true) => Progress::Focus {
-                    instance: id.to_owned(),
-                    generation,
+            return Ok(
+                match (supported && !self.device.format.is_audio_unit(), focus) {
+                    (true, true) => Progress::Focus {
+                        instance: id.to_owned(),
+                        generation,
+                    },
+                    (true, false) => {
+                        let stage = if row["state_version"].is_u64() {
+                            Stage::SavedHostReady
+                        } else {
+                            Stage::HostReady
+                        };
+                        self.trace.slot(slot).value(stage, generation);
+                        Next(Step::Show { generation })
+                    }
+                    (false, false) => open(generation, false),
+                    (false, true) => Done,
                 },
-                (true, false) => {
-                    let stage = if row["state_version"].is_u64() {
-                        Stage::SavedHostReady
-                    } else {
-                        Stage::HostReady
-                    };
-                    self.trace.slot(slot).value(stage, generation);
-                    Next(Step::Show { generation })
-                }
-                (false, false) => open(generation, false),
-                (false, true) => Done,
-            });
+            );
         }
         if result["busy"] == true {
             return Ok(Next(Step::Waiting {
@@ -1160,7 +1180,9 @@ impl Job {
         }
         let format = self.device.format.key();
         if result["available"] != true || result["formats"][format] != true {
-            let reason = if format == "vst3" {
+            let reason = if self.device.format.is_audio_unit() {
+                "Audio Units require the macOS arm64 host."
+            } else if format == "vst3" {
                 "VST3 host unavailable. Check the Windows x64 bridge."
             } else {
                 "Plug-in host unavailable."
@@ -1168,6 +1190,7 @@ impl Job {
             return Err(error(reason, &result["format_diagnostics"][format]));
         }
         Ok(Next(match self.catalog {
+            CatalogCheck::Placed if self.device.format.is_audio_unit() => Step::Catalog,
             CatalogCheck::Placed => Step::Start,
             CatalogCheck::Refresh => Step::Discovering,
             CatalogCheck::Manual => Step::Catalog,
