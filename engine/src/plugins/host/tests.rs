@@ -11,7 +11,7 @@ fn idle_release_preserves_approvals_and_ignores_a_failed_start_without_state() {
     let store = Store::beside(&dir.path().join("silent.velto"));
     let index = Index::new();
     assert!(!hosts.needs_idle_check());
-    assert!(hosts.check_idle().is_ok());
+    assert!(hosts.check_idle_state().is_ok());
     assert!(hosts.release_idle(&project, &index, &store));
     let chain = hosts
         .resolve(&project, &Index::new(), &manager, "one", true)
@@ -29,7 +29,7 @@ fn idle_release_preserves_approvals_and_ignores_a_failed_start_without_state() {
         decision: LocalDecision::TrustedDesktop(Some(Permit::once())),
     });
     assert!(hosts.needs_idle_check() && hosts.idle_release_busy());
-    assert!(hosts.check_idle().unwrap_err().contains("one"));
+    assert!(hosts.check_idle_state().unwrap_err().contains("one"));
     assert!(!hosts.release_idle(&project, &index, &store));
     assert!(hosts.decided());
     hosts.stop("one", None).unwrap();

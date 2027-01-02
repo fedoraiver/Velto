@@ -118,21 +118,37 @@ impl Hosts {
         Ok(())
     }
 
-    /// Session verifies the trusted caller, workspace and resources first.
-    /// This check neither grants permission nor commits a save or a shutdown.
-    pub(crate) fn check_idle(&mut self) -> Result<(), String> {
+    /// Stopped workers have no state left to save. Their exit receipts are
+    /// still required, independently of the checks on other live groups.
+    pub(crate) fn pending_exit_reason(&self) -> Option<String> {
         if let Some(exit) = self.retiring.pending().first() {
-            return Err(format!(
+            return Some(format!(
                 "{} [stage=exit] Waiting for the plugin worker to exit.",
                 exit.instances[0]
             ));
         }
-        if let Some(group) = self.releasing.first() {
-            return Err(format!(
+        self.releasing.first().map(|group| {
+            format!(
                 "{} [stage=exit] Stop sent. Waiting for the plugin worker to exit.",
                 group.chain.devices[0].instance
-            ));
-        }
+            )
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulate_pending_exit(&self, instance: &str) -> std::sync::mpsc::Sender<()> {
+        let (receipt, done) = std::sync::mpsc::channel();
+        self.retiring.pending().push(super::PendingExit {
+            generation: 1,
+            instances: vec![instance.into()],
+            done,
+        });
+        receipt
+    }
+
+    /// Session verifies the trusted caller, workspace and resources first.
+    /// This check neither grants permission nor commits a save or a shutdown.
+    pub(crate) fn check_idle_state(&mut self) -> Result<(), String> {
         if let Some(approval) = &self.approval {
             return Err(format!(
                 "{} [stage=approval] Waiting for plugin launch approval.",

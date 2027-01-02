@@ -102,6 +102,32 @@ fn probe(s: &mut Session) -> Value {
 }
 
 #[test]
+fn plugin_exit_waits_for_the_worker_receipt_without_suggesting_a_state_save() {
+    let (_dir, mut s) = managed();
+    let pipe = desktop(&mut s);
+    let _fake = midi_pair(&mut s, true);
+    let done = s.hosts.simulate_pending_exit("old");
+    let result = probe(&mut s);
+    assert_eq!(result["blocker_kind"], "work");
+    assert_eq!(
+        result["blocker"],
+        "old [stage=exit] Waiting for the plugin worker to exit."
+    );
+    fs::write(&s.path, "unobserved edit").unwrap();
+    assert_eq!(probe(&mut s)["blocker_kind"], "verification");
+    fs::write(&s.path, &s.doc.source).unwrap();
+    close(&mut s, pipe);
+    assert!(!s.managed_exit());
+    assert!(s.ports.has_connections());
+    done.send(()).unwrap();
+    let pipe = desktop(&mut s);
+    assert!(probe(&mut s)["blocker_kind"].is_null());
+    close(&mut s, pipe);
+    assert!(s.managed_exit());
+    assert!(!s.ports.has_connections());
+}
+
+#[test]
 fn idle_midi_probe_and_cancellation_preserve_the_route_and_reconnect_preference() {
     let (_dir, mut s) = managed();
     let path = s.output_base().to_owned();
@@ -482,6 +508,8 @@ mod hosts {
         assert!(result["blocker"].is_null());
         assert!(result["blocker_kind"].is_null());
         s.disconnect(2);
+        // A different worker's pending exit must not hide this unsaved state.
+        let _done = s.hosts.simulate_pending_exit("old");
         let result = gui(&mut s, request);
         assert_eq!(result["blocker_kind"], "plugin_state");
         assert!(
@@ -494,6 +522,27 @@ mod hosts {
         assert!(s.ports.has_connections());
         assert_eq!(s.doc.revision, rev);
         assert!(s.undo.is_empty() && s.redo.is_empty());
+    }
+
+    #[test]
+    fn plugin_exit_after_stop_reports_work_until_the_silent_worker_exits() {
+        let (_dir, mut s, pipe) = hosted();
+        let _fake = midi_pair(&mut s, true);
+        close(&mut s, pipe);
+        // Stop moves the group out of service. No poll has observed its exit yet.
+        assert!(!s.managed_exit());
+        assert!(!s.hosts.contains("fx", 7));
+        let pipe = desktop(&mut s);
+        let result = probe(&mut s);
+        assert_eq!(result["blocker_kind"], "work");
+        assert_eq!(
+            result["blocker"],
+            "fx [stage=exit] Stop sent. Waiting for the plugin worker to exit."
+        );
+        assert!(s.ports.has_connections());
+        close(&mut s, pipe);
+        expect_release(&mut s);
+        assert!(!s.ports.has_connections());
     }
 
     fn expect_release(s: &mut Session) {
