@@ -15,8 +15,15 @@ use windows_sys::Win32::{
 pub(super) struct Direct {
     child: HWND,
     stream: Option<(EditorStream, Mailbox)>,
-    region: Option<(EditorSurface, Viewport)>,
+    region: Option<AppliedRegion>,
     behind_since: Option<Instant>,
+}
+
+#[derive(Clone, Copy)]
+struct AppliedRegion {
+    surface: EditorSurface,
+    requested: Viewport,
+    origin: (i32, i32),
 }
 
 fn belongs(root: HWND, window: HWND) -> bool {
@@ -112,33 +119,51 @@ impl Direct {
 
     fn clip(
         &mut self,
+        instance: &Instance,
         root: HWND,
         surface: EditorSurface,
-        view: Viewport,
+        requested: Viewport,
         size: (i32, i32),
-    ) -> bool {
-        // Measure after the hidden move. A monitor transition can change the
-        // relationship between the physical viewport and the window region.
-        let Some(pixels) = FrameSpace::enter(root, size).map(|space| space.pixels) else {
-            return false;
+    ) -> Option<(i32, i32)> {
+        // Measure after the hidden move, including any DPI quantization.
+        let origin = client_origin(root, size)?;
+        let pixels = FrameSpace::enter(root, size)?.pixels;
+        let view = pixels.rebase(requested, origin)?;
+        let physical = FramePixels::new(size, size)?;
+        let allowed = if pixels == physical {
+            None
+        } else {
+            Some(Region::build(surface, view, physical, 0)?)
         };
-        let Some(region) = Region::build(surface, view, pixels) else {
-            return false;
-        };
-        // SAFETY: Windows owns the region only after a successful transfer.
-        if unsafe { SetWindowRgn(root, region.0, 1) } == 0 {
-            return false;
+        // Windows can round the offset and extent separately. Only a proven
+        // overshoot merits one tighter attempt, still hidden and revalidated.
+        for guard in [0, 1] {
+            let region = Region::build(surface, view, pixels, guard)?;
+            // SAFETY: Windows owns the region only after a successful transfer.
+            if unsafe { SetWindowRgn(root, region.0, 1) } == 0 {
+                return None;
+            }
+            std::mem::forget(region);
+            // Retain the cleanup obligation even if readback fails.
+            self.region = Some(AppliedRegion {
+                surface,
+                requested,
+                origin,
+            });
+            if frame(instance) != Some(root)
+                || client_origin(root, size) != Some(origin)
+                || unsafe { IsWindowVisible(root) != 0 }
+            {
+                return None;
+            }
+            if let Some(allowed) = &allowed
+                && !allowed.contains_window(root)?
+            {
+                continue;
+            }
+            return Some(origin);
         }
-        std::mem::forget(region);
-        self.region = Some((surface, view));
-        // Read back in physical pixels while still hidden. Reject even one
-        // pixel outside the viewport or inside a Studio overlay.
-        let Some(physical) = FramePixels::new(size, size) else {
-            return false;
-        };
-        pixels == physical
-            || Region::build(surface, view, physical)
-                .is_some_and(|allowed| allowed.contains_window(root))
+        None
     }
 }
 
@@ -151,11 +176,16 @@ impl Region {
         (!handle.is_null()).then(|| Self(handle))
     }
 
-    fn build(surface: EditorSurface, view: Viewport, pixels: FramePixels) -> Option<Self> {
-        let region = Self::rect(pixels.region(view.bounds, false))?;
+    fn build(
+        surface: EditorSurface,
+        view: Viewport,
+        pixels: FramePixels,
+        guard: i32,
+    ) -> Option<Self> {
+        let region = Self::rect(pixels.region(view.bounds, false, guard))?;
         // Scroll and clip in the original physical space before rounding.
         for bounds in surface.client_occlusions(view.bounds) {
-            let hole = Self::rect(pixels.region(bounds, true))?;
+            let hole = Self::rect(pixels.region(bounds, true, guard))?;
             // SAFETY: both regions are live and owned locally.
             if unsafe { CombineRgn(region.0, region.0, hole.0, RGN_DIFF) } == RGN_ERROR {
                 return None;
@@ -164,15 +194,16 @@ impl Region {
         Some(region)
     }
 
-    fn contains_window(&self, root: HWND) -> bool {
-        let Some(actual) = Self::rect((0, 0, 0, 0)) else {
-            return false;
-        };
+    fn contains_window(&self, root: HWND) -> Option<bool> {
+        let actual = Self::rect((0, 0, 0, 0))?;
         // SAFETY: GetWindowRgn copies into a private region. Subtract the
         // permitted pixels from that copy without mutating the window.
         unsafe {
-            GetWindowRgn(root, actual.0) != RGN_ERROR
-                && CombineRgn(actual.0, actual.0, self.0, RGN_DIFF) == NULLREGION
+            if GetWindowRgn(root, actual.0) == RGN_ERROR {
+                return None;
+            }
+            let result = CombineRgn(actual.0, actual.0, self.0, RGN_DIFF);
+            (result != RGN_ERROR).then_some(result == NULLREGION)
         }
     }
 }
@@ -188,14 +219,12 @@ fn same_rect(a: RECT, b: RECT) -> bool {
     (a.left, a.top, a.right, a.bottom) == (b.left, b.top, b.right, b.bottom)
 }
 
-fn positioned(root: HWND, view: Viewport, size: (i32, i32)) -> bool {
-    info(root).is_some_and(|details| {
-        let r = details.rcClient;
-        same_rect(details.rcWindow, r)
-            && (r.left, r.top) == view.origin
-            && (r.right.checked_sub(r.left), r.bottom.checked_sub(r.top))
-                == (Some(size.0), Some(size.1))
-    })
+fn client_origin(root: HWND, size: (i32, i32)) -> Option<(i32, i32)> {
+    let details = info(root)?;
+    let r = details.rcClient;
+    (same_rect(details.rcWindow, r)
+        && (r.right.checked_sub(r.left)?, r.bottom.checked_sub(r.top)?) == size)
+        .then_some((r.left, r.top))
 }
 
 fn order(studio: Studio, root: HWND) -> Order {
@@ -266,11 +295,19 @@ impl Popup {
         if !belongs(root, direct.child) || !surface::juce(class(direct.child, &mut [0; 64])) {
             return false;
         }
-        let changed = direct.region != Some((self.surface, view));
+        // A quantized origin must remain exactly where the verified clip was
+        // applied. Repeating the original move every pump would cancel drags.
+        let cached = direct.region.filter(|r| {
+            r.surface == self.surface
+                && r.requested == view
+                && client_origin(root, size) == Some(r.origin)
+        });
         if !self.permitted(plan) {
             return self.suspend(instance);
         }
-        if changed || !positioned(root, view, size) {
+        let origin = if let Some(cached) = cached {
+            cached.origin
+        } else {
             if !self.suspend(instance) {
                 return false;
             }
@@ -294,26 +331,25 @@ impl Popup {
             if client_size(root) != Some(size) {
                 return self.suspend(instance);
             }
-            if !positioned(root, view, size)
-                || !self
-                    .direct
+            let Some(origin) =
+                self.direct
                     .as_mut()
                     .unwrap()
-                    .clip(root, self.surface, view, size)
-                || frame(instance) != Some(root)
-            {
+                    .clip(instance, root, self.surface, view, size)
+            else {
                 return false;
-            }
-            if !self.permitted(plan) || !positioned(root, view, size) {
+            };
+            if !self.permitted(plan) || client_origin(root, size) != Some(origin) {
                 return self.suspend(instance);
             }
-        }
+            origin
+        };
         // SAFETY: show the clipped frame in place before ordering it.
         if unsafe { IsWindowVisible(root) == 0 } {
             if !visibility(root, true) || frame(instance) != Some(root) {
                 return false;
             }
-            if !self.permitted(plan) || !positioned(root, view, size) {
+            if !self.permitted(plan) || client_origin(root, size) != Some(origin) {
                 return self.suspend(instance);
             }
         }
@@ -339,7 +375,7 @@ impl Popup {
                         return false;
                     }
                 }
-                if !self.permitted(plan) || !positioned(root, view, size) {
+                if !self.permitted(plan) || client_origin(root, size) != Some(origin) {
                     return self.suspend(instance);
                 }
                 moved != 0 && order(self.studio, root) == Order::Above

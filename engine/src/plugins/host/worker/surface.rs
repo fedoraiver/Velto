@@ -154,17 +154,37 @@ impl FramePixels {
         ]
     }
 
+    /// Windows can quantize a virtualized popup's origin by one physical
+    /// pixel. Keep the authorized screen edges fixed relative to the actual
+    /// origin. A negative first edge still anchors all the occlusion offsets.
+    pub(super) fn rebase(self, view: Viewport, actual: (i32, i32)) -> Option<Viewport> {
+        let dx = view.origin.0.checked_sub(actual.0)?;
+        let dy = view.origin.1.checked_sub(actual.1)?;
+        if dx.unsigned_abs() > u32::from(self.physical.0 != self.logical.0)
+            || dy.unsigned_abs() > u32::from(self.physical.1 != self.logical.1)
+        {
+            return None;
+        }
+        let (l, t, r, b) = view.bounds;
+        Some(Viewport {
+            origin: actual,
+            bounds: (l + dx, t + dy, r + dx, b + dy),
+        })
+    }
+
     /// Keep only whole logical pixels inside the viewport. Remove every
     /// logical pixel touched by a hole, including fractions at either edge.
     pub(super) fn region(
         self,
         (l, t, r, b): (i32, i32, i32, i32),
         hole: bool,
+        guard: i32,
     ) -> (i32, i32, i32, i32) {
         let edge = |p: i32, physical: i32, logical: i32, up: bool| {
-            let scaled = i64::from(p) * i64::from(logical);
+            let scaled = i64::from(p.clamp(0, physical)) * i64::from(logical);
             let bias = if up { physical - 1 } else { 0 };
-            ((scaled + i64::from(bias)) / i64::from(physical)) as i32
+            let rounded = ((scaled + i64::from(bias)) / i64::from(physical)) as i32;
+            (rounded + if up { guard } else { -guard }).clamp(0, logical)
         };
         let x = |p, up| edge(p, self.physical.0, self.logical.0, up);
         let y = |p, up| edge(p, self.physical.1, self.logical.1, up);
@@ -508,16 +528,106 @@ mod tests {
         let size = (1920, 1329);
         let pixels = FramePixels::new(size, (1280, 886)).unwrap();
         let viewport = (0, 0, 1872, 1085);
-        assert_eq!(pixels.region(viewport, false), (0, 0, 1248, 723));
-        assert_eq!(pixels.region((1, 2, 1871, 1085), false), (1, 2, 1247, 723));
-        assert_eq!(pixels.region((1, 2, 1871, 1085), true), (0, 1, 1248, 724));
-        assert_eq!(pixels.region((1, 1, 2, 2), false), (1, 1, 1, 1));
-        assert_eq!(pixels.region((1, 1, 2, 2), true), (0, 0, 2, 2));
+        assert_eq!(pixels.region(viewport, false, 0), (0, 0, 1248, 723));
+        assert_eq!(
+            pixels.region((1, 2, 1871, 1085), false, 0),
+            (1, 2, 1247, 723)
+        );
+        assert_eq!(
+            pixels.region((1, 2, 1871, 1085), true, 0),
+            (0, 1, 1248, 724)
+        );
+        assert_eq!(pixels.region((1, 1, 2, 2), false, 0), (1, 1, 1, 1));
+        assert_eq!(pixels.region((1, 1, 2, 2), true, 0), (0, 0, 2, 2));
         let native = FramePixels::new(size, size).unwrap();
-        assert_eq!(native.region(viewport, false), viewport);
-        assert_eq!(native.region(viewport, true), viewport);
+        assert_eq!(native.region(viewport, false, 0), viewport);
+        assert_eq!(native.region(viewport, true, 0), viewport);
         assert!(FramePixels::new(size, (0, 886)).is_none());
         assert!(FramePixels::new((1280, 885), (1280, 886)).is_none());
+    }
+
+    #[test]
+    fn direct_region_quantized_scroll_stays_within_studio_at_144_dpi() {
+        let size = (1920, 1329);
+        let pixels = FramePixels::new(size, (1280, 886)).unwrap();
+        let mut s = EditorSurface {
+            x: 9,
+            y: 150,
+            width: 1872,
+            height: 1085,
+            ..surface()
+        };
+        let mut studio = WINDOWINFO::default();
+        studio.dwStyle = WS_VISIBLE;
+        studio.rcClient = RECT {
+            left: 20,
+            top: 20,
+            right: 1930,
+            bottom: 1320,
+        };
+        // Model the observed independent rounding of origin and extent.
+        let scale = |p| (3 * p + 1) / 2;
+        let mut retried = false;
+        for sx in 0..=48 {
+            s.scroll_x = sx;
+            for sy in 0..=244 {
+                s.scroll_y = sy;
+                let requested = viewport(s, plan(s, true, Some(&studio)), size).unwrap();
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        let actual = (29 - sx as i32 + dx, 170 - sy as i32 + dy);
+                        let view = pixels.rebase(requested, actual).unwrap();
+                        let safe = |guard| {
+                            let (l, t, r, b) = pixels.region(view.bounds, false, guard);
+                            let x = actual.0 + scale(l);
+                            let y = actual.1 + scale(t);
+                            x >= 29
+                                && y >= 170
+                                && x + scale(r - l) <= 1901
+                                && y + scale(b - t) <= 1255
+                                && r > l
+                                && b > t
+                        };
+                        if !safe(0) {
+                            retried = true;
+                            assert!(safe(1));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(retried);
+    }
+
+    #[test]
+    fn direct_region_rebases_holes_before_clamping_and_bounds_origin_error() {
+        use velto_protocol::editor_surface::Occlusion;
+        let mut s = surface();
+        s.occlusions
+            .push(Occlusion {
+                left: 110,
+                top: 85,
+                right: 120,
+                bottom: 95,
+            })
+            .unwrap();
+        let request = Viewport {
+            origin: (-8, -42),
+            bounds: (0, 0, 600, 500),
+        };
+        let pixels = FramePixels::new((1920, 1329), (1280, 886)).unwrap();
+        let view = pixels.rebase(request, (-7, -43)).unwrap();
+        assert_eq!(view.bounds, (-1, 1, 599, 501));
+        let hole = s.client_occlusions(view.bounds).next().unwrap();
+        assert_eq!(hole, (9, 11, 19, 21));
+        assert_eq!(pixels.region(hole, true, 1), (5, 6, 14, 15));
+        assert_eq!(pixels.region(view.bounds, false, 1), (1, 2, 398, 333));
+        assert!(pixels.rebase(request, (-6, -42)).is_none());
+        assert!(pixels.rebase(request, (-8, -44)).is_none());
+        assert!(pixels.rebase(request, (i32::MAX, -42)).is_none());
+        let exact = FramePixels::new((600, 500), (600, 500)).unwrap();
+        assert!(exact.rebase(request, (-7, -42)).is_none());
+        assert_eq!(exact.rebase(request, request.origin), Some(request));
     }
 
     #[test]
@@ -551,10 +661,10 @@ mod tests {
             [(490, 285, 800, 520)]
         );
         let pixels = FramePixels::new((1920, 520), (1280, 347)).unwrap();
-        assert_eq!(pixels.region(view.bounds, false), (267, 167, 533, 347));
+        assert_eq!(pixels.region(view.bounds, false, 0), (267, 167, 533, 347));
         assert_eq!(
             s.client_occlusions(view.bounds)
-                .map(|hole| pixels.region(hole, true))
+                .map(|hole| pixels.region(hole, true, 0))
                 .collect::<Vec<_>>(),
             [(326, 190, 534, 347)]
         );
