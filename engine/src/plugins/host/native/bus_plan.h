@@ -117,7 +117,7 @@ struct Side {
         buses = std::make_unique<Bus[]>(count);
         arrangements = std::make_unique<SpeakerArrangement[]>(count);
         buffers = std::make_unique<AudioBusBuffers[]>(count);
-        // Zero-initialized slot zero selects the main bus.
+        // Reserve slot zero until discovery confirms a main bus.
         for (uint32_t i = 0; i < selection.count; ++i) ids[i + 1] = selection.ids[i];
         for (uint32_t i = 0; i < active; ++i) buses[ids[i]].enabled = true;
     }
@@ -130,20 +130,30 @@ struct Side {
         int32_t speakers = 0;
         for (auto bits = layout; bits; bits &= bits - 1) ++speakers;
         if (speakers != info.channelCount) return InvalidDeclaration;
-        if (!index && info.busType != Steinberg::Vst::kMain) return UnsupportedLayout;
         auto& bus = buses[index];
         const bool control = (info.flags & BusInfo::kIsControlVoltage) != 0;
         if (!budget) {
             return bus.type == info.busType && bus.control == control &&
                 bus.channels == info.channelCount && bus.layout == layout ? Ok : UnsupportedLayout;
         }
+        if (bus.channels) return InvalidDeclaration;
+        if (!index && info.busType != Steinberg::Vst::kMain) {
+            // An instrument may declare only auxiliary audio inputs. Keep
+            // their SDK slots, but never feed the track into a sidechain.
+            if (info.direction != Steinberg::Vst::kInput || info.busType != Steinberg::Vst::kAux ||
+                !eventCount) return UnsupportedLayout;
+            if (active > 1) return InvalidInput;
+            active = 0;
+            bus.enabled = false;
+        }
+        // A main bus cannot follow an auxiliary bus.
+        if (!active && info.busType != Steinberg::Vst::kAux) return UnsupportedLayout;
         int32_t width = info.channelCount;
         if (bus.enabled) {
             if (control) return UnsupportedLayout;
             layout = Steinberg::Vst::SpeakerArr::kStereo;
             width = 2;
         }
-        if (bus.channels) return InvalidDeclaration;
         if (!budget->take(width, channelBytes)) return InsufficientStorage;
         bus.type = info.busType;
         bus.control = control;
@@ -317,6 +327,12 @@ struct Plan {
         if (auto error = layout(component, processor)) return error;
         if (auto error = input.activate(component, Steinberg::Vst::kInput)) return error;
         return output.activate(component, Steinberg::Vst::kOutput);
+    }
+
+    // Host bus addresses require a main input at zero. The SDK still gets
+    // the complete input array, including an instrument's inactive inputs.
+    uint32_t routableInputs() const {
+        return input.active ? input.count : 0;
     }
 
     int32_t midiChannels() const {
