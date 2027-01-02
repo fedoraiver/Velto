@@ -167,6 +167,8 @@ fn sparse_buses_follow_connections_across_formats() {
         (PluginFormat::Vst2, "DEADBEEF"),
         (PluginFormat::Vst3, "0123456789ABCDEF0123456789ABCDEF"),
         (PluginFormat::Clap, "org.example.Rack"),
+        (PluginFormat::Auv2, "61756D756162636441424344"),
+        (PluginFormat::Auv3, "61756D756162636441424344"),
     ] {
         let mut p = project();
         p.tracks[1].inserts[0].device =

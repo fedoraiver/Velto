@@ -46,8 +46,11 @@ fn vst2_curve_keys_use_canonical_zero_based_decimal_indices() {
     for id in ["", "01", "+1", "-1", "a", "1:2", "2147483647", "4294967295"] {
         assert!(Target::parse(&format!("plugin:rack:vst2_{id}")).is_none());
     }
-    for prefix in ["vst3", "clap"] {
+    for prefix in ["vst3", "clap", "auv2", "auv3"] {
         assert!(Target::parse(&format!("plugin:rack:{prefix}_4294967294")).is_some());
+        for id in ["+1", "01", "4294967295", "4294967296"] {
+            assert!(Target::parse(&format!("plugin:rack:{prefix}_{id}")).is_none());
+        }
     }
 }
 
