@@ -1,0 +1,12 @@
+/preserve-native-interaction-while-compositing-windows-editor-previews:
+  en: fac6d4fae0afb466
+  zh: d6f6ba25131bfa2d
+/preserve-native-interaction-while-compositing-windows-editor-previews/requirement-change-and-failure-mode:
+  en: 8b9b50e064644be3
+  zh: 53a4c51f270b3192
+/preserve-native-interaction-while-compositing-windows-editor-previews/design-and-recovery:
+  en: 905b892239282dbc
+  zh: 9b1494a77491a94d
+/preserve-native-interaction-while-compositing-windows-editor-previews/verification-and-limits:
+  en: dc7ffa74080d50b7
+  zh: 0c0c3c862100055b

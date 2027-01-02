@@ -62,21 +62,21 @@ Velto 最多等待 120 秒让工作进程加载插件，打开原生编辑器另
 
 先核对 `project_id` 和 `revision`，再将 `editors[instance].generation` 与 `list_plugin_hosts` 返回的运行代次比对。缺少对应条目时，无法确认编辑器是否已经关闭。`pending` 和 `error` 表示编辑器操作的状态。要确认定位完成，请等待后续报告同时显示 `editor_open: true`、`placement_pending: false` 和 `placement_error: null`。桌面端会丢弃过期回复，并在请求聚焦前再次核对当前可见的目标区域。[引擎](../engine/src/plugins/host/placement.rs)为每个实例保留一条可替换的待处理定位请求，丢弃过期移动，并在已验证连接断开时请求恢复独立窗口。定位不会授予编辑器访问权，也不会改变工程历史。
 
-[工作进程的界面线程](../engine/src/plugins/host/worker/placement.rs)核对工作室进程、窗口类及标题。工作进程保留 VST2、VST3 或 CLAP 编辑器的外框和子窗口。使用纹理显示时，它用 DWM 隐藏外框，并通过 [Windows Graphics Capture](../engine/src/plugins/host/worker/capture.rs) 只采集该外框。公开接口无法通过屏幕坐标、进程 ID 或窗口句柄指定采集来源。内嵌失败时，工作进程会尝试恢复独立窗口，保持处理器运行。若工作进程控制通道中断，则按宿主组故障处理。
+在 Windows x64 上，[工作进程的界面线程](../engine/src/plugins/host/worker/placement.rs)核对工作室进程、窗口类和标题。[工作进程](../engine/src/plugins/host/worker/direct.rs)定位自己的 VST2、VST3 或 CLAP 外框，保留插件的子窗口层级。Windows 将鼠标、滚轮、按键和文本输入直接送到原生编辑器。Velto 不检测 JUCE，也不从纹理转发 Win32 输入。[macOS arm64 的插件容器](macos-plugin-editor.zh.md)仍为 CLAP 和 VST2 使用采集到的 Cocoa 视图画面和有界输入队列。
 
-当同线程的 JUCE 子窗口覆盖整个客户区时，[工作进程](../engine/src/plugins/host/worker/direct.rs)直接显示现有外框，由 Windows 投递真实鼠标和键盘事件。桌面端通过私有邮箱只准许显示已确认的准确视口，并在移动视图或改变遮挡前撤销许可。工作进程从窗口区域中扣除上层界面，保持工作室与编辑器的输入队列相互独立。当两者都不在前台时，工作进程隐藏外框。此路径不启动采集线程，也不转发输入。
+布局完成后，桌面端[核准视口的确切范围](../plugin-view/src/lib.rs)。移动或滚动视图、改变遮挡区域前，桌面端会撤销许可。工作进程将外框裁剪到客户区的可见部分，扣除最多 8 个遮挡区域，并核对前台窗口和窗口层叠顺序。工作室和编辑器各用独立的输入队列。定位失败时，工作进程会尝试恢复独立窗口，保持处理器运行。若工作进程控制通道中断，则按宿主组故障处理。
 
-桌面端为每次开窗及每种完整客户区尺寸创建[专用共享内存](../local/src/editor.rs)。可见区域的 `surface.stream` 包含 16 字节的随机 `nonce`、`width` 和 `height`。宽和高各为 1 至 16,384 像素。单帧最多 16,777,216 像素，桌面端所有帧槽合计最多 256 MiB。桌面端在创建映射前预留像素数据所需的字节数，关闭自己的映射句柄后归还额度。该上限不涵盖工作进程的映射、纹理或驱动分配的内存。请使用版本匹配的桌面端和工作进程。私有帧头标识像素布局和更新格式。
+桌面端在确定完整客户区尺寸后，为可见的内嵌视图创建[专用共享内存](../local/src/editor.rs)。完整客户区尺寸或请求倍率变化时，桌面端会更换这块共享内存。可见区域的 `surface.stream` 包含 16 字节的随机 `nonce`、`width` 和 `height`。宽和高各为 1 至 16,384 像素。单帧最多 16,777,216 像素，桌面端所有帧槽合计最多 256 MiB。桌面端在创建映射前预留像素数据所需的字节数，关闭自己的映射句柄后归还额度。该上限不涵盖工作进程的映射、纹理或驱动分配的内存。请使用版本匹配的桌面端和工作进程。私有帧头标识像素布局和更新格式。
 
-在 CPU 路径上，[采集线程](../engine/src/plugins/host/worker/capture.rs)读回 D3D11 的 BGRA 像素。[共享内存](../local/src/editor/transfer.rs)保留一张完整图像。[桌面端](../ui/src/wrapper/texture.rs)首次上传整张图像，之后更新包围所有未读变化的矩形区域。像素完全相同时无需更新纹理。即使像素相同，新采集的有效帧也计入流的健康检查。仅靠空轮询无法确认首帧已到达或输入已有回应。图像的移动、裁剪和图层合成均在桌面端完成。
+拖动或改变布局时，桌面端可以显示**只读预览**。[后台线程](../engine/src/plugins/host/worker/capture.rs)通过 [Windows Graphics Capture](../plugin-view/src/win32.rs) 只采集工作进程已核验的外框。客户端无法通过屏幕坐标、进程 ID 或窗口句柄指定采集来源。工作室位于前台且编辑器空闲时，DWM 隐藏外框后仍可继续采集。若采集失败，Velto 可保留最后一张画面或省略预览。即使没有采集到画面，只要定位得到确认，原生窗口就能恢复显示。
 
-适配器匹配时，Windows Graphics Capture 可将共享 D3D11 纹理发布到 [DX12 桌面端](../ui/src/wrapper/texture/gpu.rs)，桌面端将其复制到自己的图像。最多 32 个 GPU 槽位共用 256 MiB 预算。槽位占用达到 250 毫秒后回退到 CPU 传输。只有尚未读取的帧可以回收。退役后若没有 CPU 帧，桌面端会先绑定新的 CPU 流，再接受输入。适配器不兼容或渲染器不可用时使用 CPU 传输。
+适配器匹配时，[DX12 桌面端](../ui/src/wrapper/texture/gpu.rs)可将共享 D3D11 纹理复制到自己的图像。最多 32 个 GPU 槽位共用 256 MiB 预算。若无法共享，或槽位持续占用 250 毫秒，采集可回退到 CPU 传输。只有未读帧可以回收。[共享内存](../local/src/editor/transfer.rs)保留一张完整的 BGRA 图像。[桌面端](../ui/src/wrapper/texture.rs)首次上传整张图像，之后只更新包围全部未读变化的矩形区域。
 
-[插件容器](../ui/src/wrapper.rs)先释放所有视图中过期的流，再分配替代流。确认关窗时，旧流立即失效，即使同一插件实例随即重开也一样。新流显示自己的画面后才能接收输入。工作室最小化时，若流仍打开，工作进程可以暂停该流并在之后恢复。每个工作进程最多允许 32 个[采集线程](../engine/src/plugins/host/worker/surface.rs)，包括仍在释放资源的线程。
+[插件容器](../ui/src/wrapper.rs)先释放所有视图中过期的流，再分配替代流。确认关窗时，旧流立即失效，即使同一插件实例随即重开也一样。保留的旧画面无法授权新流接收输入。工作室最小化时，若流仍打开，工作进程可以暂停该流并在之后恢复。每个工作进程最多允许 32 个[采集线程](../engine/src/plugins/host/worker/surface.rs)，包括仍在释放资源的线程。
 
-使用纹理时，桌面端在布局完成后检查命中图层、裁剪、滚动和焦点。[输入转发模块](../engine/src/plugins/host/worker/relay.rs)核对前台工作室窗口，只向已验证的外框及其同线程子窗口发送按键、指针、滚轮和文本等本地窗口消息。失焦或 128 个事件的队列溢出会取消待处理输入。这些事件不会注入系统输入队列。
+对于已获准打开的视图，`editor_metrics` 可报告裁剪前完整客户区的 `width` 和 `height`、`dpi`、请求的 `scale` 和 `scale_status`。宽和高各为 1 至 16,384 物理像素。在 Windows 上，[工作进程](../engine/src/plugins/host/worker/scale.rs)根据桌面 DPI 和容器倍率向 VST3 和 CLAP 请求缩放。只有插件接受请求，且实测宽高均符合预期比例时，状态才为 `applied`，允许像素取整误差。若有效倍率变化后客户区尺寸不变，就无法确认缩放生效。VST2 自行控制尺寸。
 
-对于已获准打开的视图，`editor_metrics` 可报告裁剪前完整客户区的 `width` 和 `height`、`dpi`、请求的 `scale` 和 `scale_status`。宽和高各为 1 至 16,384 物理像素。状态值为 `unrequested`、`applied`、`unsupported` 或 `error`。即使不支持缩放或缩放失败，编辑器也可保持内嵌。容器倍率或桌面 DPI 变化时，工作进程会请求 VST3 和 CLAP 缩放内容。VST2 自行确定尺寸。[插件容器](plugin-wrapper.zh.md)根据实测尺寸安排布局和滚动区域。
+在 Windows x64 上，只有 `scale_status` 为 `applied`、DPI 和倍率与当前视图相符、已接受的流与实测客户区尺寸匹配时，[插件容器](plugin-wrapper.zh.md)才可启用**内嵌**视图的缩放菜单和边角缩放。桌面端还需确认原生窗口已显示或已收到匹配的画面。状态为 `unrequested`、`unsupported` 或 `error` 时，编辑器仍可按实测尺寸保持内嵌。拖动边缘调整视口和滚动视口都不依赖内容缩放。
 
 ## 检查乐器信号
 
@@ -293,6 +293,6 @@ python -B -m unittest discover -s tools -p vst_contract_tests.py -v
 
 ## Windows 检查范围
 
-Windows x64 构建包含引擎、桌面、本地传输、协议及[嵌套基准示例](../engine/examples/benchmark.rs)。示例仅编译。隔离测试通过了 48 条合成状态引擎检查、4 条本地邮箱检查、2 条追踪协议检查和 26 条桌面检查。范围包括[工作进程领取](postmortem/f8ca4df1-5e41-4e98-b1e3-a37905559b10-worker-checkout.zh.md)、[ARA 迟到取消](postmortem/9fed7934-9834-475b-b854-aba404a546fc-ara-trust-cancellation.zh.md)及[桌面访问信任名单](postmortem/4339c307-08ea-4a58-b750-e8dd5bd27450-desktop-plugin-confirmations.zh.md)。
+此前的一次 Windows x64 构建包含引擎、桌面、本地传输、协议及[嵌套基准示例](../engine/examples/benchmark.rs)。该次检查只编译了示例，未测量编辑器性能。隔离测试通过了 48 条合成状态引擎检查、4 条本地邮箱检查、2 条追踪协议检查和 26 条桌面检查。范围包括[工作进程领取](postmortem/f8ca4df1-5e41-4e98-b1e3-a37905559b10-worker-checkout.zh.md)、[ARA 迟到取消](postmortem/9fed7934-9834-475b-b854-aba404a546fc-ara-trust-cancellation.zh.md)及[桌面访问信任名单](postmortem/4339c307-08ea-4a58-b750-e8dd5bd27450-desktop-plugin-confirmations.zh.md)。
 
 检查使用临时设置与模拟决定。原生弹窗、真实账户存储、第三方代码、设备输入输出、实时播放、导出和进程启动性能仍未验证。
