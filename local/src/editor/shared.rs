@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
 pub(super) struct Control {
     state: AtomicU32,
     adapter: AtomicU64,
+    #[cfg(windows)]
+    view: velto_plugin_view::Presentation,
 }
 
 // A freshly zeroed section needs no renderer or capability exchange.
@@ -81,8 +83,56 @@ impl Mailbox {
         }
     }
 
+    /// Bind before any frame publication. Only the worker claims a stream.
+    #[cfg(windows)]
+    pub fn request_native(&self) -> bool {
+        self.section.desktop.is_none()
+            && !self.closed()
+            && self.sequence() == 0
+            && matches!(self.texture_slot(), Slot::Offered | Slot::Cpu)
+            && self.header().shared.view.bind()
+    }
+
+    #[cfg(windows)]
+    pub fn native_requested(&self) -> bool {
+        !self.closed() && self.header().shared.view.bound()
+    }
+
+    #[cfg(windows)]
+    pub fn present_layout(&self, layout: velto_plugin_view::Layout) {
+        if self.section.desktop.is_some() && !self.closed() {
+            self.header()
+                .shared
+                .view
+                .layout(layout.native(), layout.image);
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn native_permitted(&self) -> bool {
+        !self.closed() && self.header().shared.view.permitted()
+    }
+
+    #[cfg(windows)]
+    pub fn can_composite(&self) -> bool {
+        !self.closed() && self.header().shared.view.can_composite()
+    }
+
+    #[cfg(windows)]
+    pub fn presented_native(&self, visible: bool) -> bool {
+        self.section.desktop.is_none()
+            && !self.closed()
+            && self.header().shared.view.presented(visible)
+    }
+
+    #[cfg(windows)]
+    pub fn native_visible(&self) -> bool {
+        !self.closed() && self.header().shared.view.mode() == velto_plugin_view::Mode::Native
+    }
+
     /// Only the verified worker can choose native presentation, before any
     /// GPU transfer. It starts hidden until the desktop confirms placement.
+    #[cfg(not(windows))]
     pub fn request_native(&self) -> bool {
         self.sequence() == 0
             && (self.advance(false, CPU, NATIVE_HIDDEN)
@@ -91,6 +141,7 @@ impl Mailbox {
 
     /// Revoke the old rectangle before sending a replacement, even when
     /// the old and new placements share the same private mapping.
+    #[cfg(not(windows))]
     pub fn permit_native(&self, visible: bool) {
         if visible {
             self.advance(true, NATIVE_HIDDEN, NATIVE_VISIBLE);
@@ -99,6 +150,7 @@ impl Mailbox {
         }
     }
 
+    #[cfg(not(windows))]
     pub fn native_permitted(&self) -> bool {
         !self.closed() && self.header().shared.state.load(Acquire) == NATIVE_VISIBLE
     }
@@ -150,6 +202,51 @@ mod tests {
         (ui, worker)
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn native_layout_and_gpu_fence_are_independent_and_role_checked() {
+        use velto_plugin_view::Layout;
+        let (ui, worker) = pair();
+        let steady = Layout {
+            confirmed: true,
+            interactive: true,
+            moving: false,
+            image: true,
+        };
+        assert!(ui.offer_texture(17));
+        assert!(!ui.request_native());
+        ui.present_layout(steady);
+        assert!(worker.request_native());
+        assert!(ui.native_requested());
+        worker.present_layout(steady);
+        assert!(!worker.native_permitted());
+        assert!(worker.accept_texture(17));
+        ui.present_layout(steady);
+        assert!(!ui.presented_native(true));
+        assert!(worker.presented_native(true));
+        assert!(worker.publish_texture());
+        assert!(ui.native_visible());
+        assert!(ui.begin_texture_read());
+        ui.present_layout(Layout {
+            moving: true,
+            ..steady
+        });
+        assert!(worker.can_composite());
+        assert!(ui.finish_texture_read());
+        assert!(!worker.native_permitted());
+        assert!(!worker.presented_native(true));
+        assert!(worker.publish_texture());
+        ui.present_layout(steady);
+        assert!(!ui.native_visible());
+        assert!(worker.presented_native(true));
+        ui.retire_texture();
+        assert!(ui.native_visible());
+        drop(ui);
+        assert!(!worker.native_permitted() && !worker.can_composite());
+        assert!(!worker.presented_native(true));
+    }
+
+    #[cfg(not(windows))]
     #[test]
     fn native_window_needs_both_peers_and_never_claims_a_published_texture() {
         for gpu in [false, true] {

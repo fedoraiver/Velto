@@ -19,29 +19,17 @@ use std::{
     time::{Duration, Instant},
 };
 use velto_local::editor::Mailbox;
-use velto_protocol::editor_surface::EditorStream;
+use velto_plugin_view::win32::Source;
 use windows::{
-    Foundation::TypedEventHandler,
-    Graphics::{
-        Capture::*,
-        DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
-        SizeInt32,
-    },
+    Graphics::{Capture::*, SizeInt32},
     Win32::{
-        Foundation::{E_FAIL, HMODULE, HWND},
-        Graphics::{Direct3D::D3D_DRIVER_TYPE_HARDWARE, Direct3D11::*, Dxgi::IDXGIDevice},
-        System::WinRT::{
-            Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
-            Graphics::Capture::IGraphicsCaptureItemInterop,
-            *,
-        },
+        Foundation::E_FAIL,
+        Graphics::{Direct3D11::*, Dxgi::IDXGIDevice},
+        System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess,
     },
-    core::{Error, Interface, Result, factory},
+    core::{Error, Interface, Result},
 };
-use windows_sys::Win32::{
-    Graphics::Dwm::*, System::Threading::GetCurrentThreadId,
-    UI::WindowsAndMessaging::GetWindowThreadProcessId,
-};
+use windows_sys::Win32::Graphics::Dwm::*;
 
 pub(super) fn cloak(hwnd: *mut std::ffi::c_void, on: bool) -> bool {
     let value = i32::from(on);
@@ -65,20 +53,12 @@ struct State {
     // that spans a complete suspend/resume must not publish its old staging data.
     epoch: AtomicU64,
     observed: AtomicU64,
-    failed: AtomicBool,
+    failed: Arc<AtomicBool>,
     pulse: AtomicU64,
     published: AtomicU64,
 }
 
-pub(super) enum StartError {
-    Missing,
-    Busy,
-    Spawn,
-}
-
 pub(super) struct Capture {
-    pub key: EditorStream,
-    pub channel: Arc<Mailbox>,
     state: Arc<State>,
     watch: Watch,
 }
@@ -86,41 +66,28 @@ pub(super) struct Capture {
 impl Capture {
     pub fn start(
         frame: *mut std::ffi::c_void,
-        pid: u32,
-        key: EditorStream,
-    ) -> std::result::Result<Self, StartError> {
-        let permit = CapturePermit::acquire().ok_or(StartError::Busy)?;
-        let channel = Arc::new(
-            Mailbox::connect(key.nonce, [key.width, key.height], pid).ok_or(StartError::Missing)?,
-        );
+        channel: Arc<Mailbox>,
+        nonce: [u8; 16],
+    ) -> Option<Self> {
+        let permit = CapturePermit::acquire()?;
+        let source = Source::current(frame as usize)?;
         let state = Arc::<State>::default();
-        let writer = channel.clone();
         let task = state.clone();
-        let hwnd = frame as usize;
-        // SAFETY: start runs on the approved frame's owning thread.
-        let owner = unsafe { GetCurrentThreadId() };
         thread::Builder::new()
             .name("editor-capture".into())
             .spawn(move || {
                 let _permit = permit;
-                let result = std::panic::catch_unwind(|| {
-                    // SAFETY: a fresh capture-only thread owns all WinRT objects.
-                    unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.ok()?;
-                    // SAFETY: balanced even if setup or readback unwinds.
-                    let _apartment = on_drop(|| unsafe { RoUninitialize() });
-                    stream(HWND(hwnd as _), owner, key.nonce, &writer, &task).ok()
-                });
+                let result =
+                    std::panic::catch_unwind(|| stream(source, nonce, &channel, &task).ok());
                 if !matches!(result, Ok(Some(()))) {
                     task.failed.store(true, Release);
                 }
                 // The thread can own the last view of a retired mailbox.
                 // Keep its permit through unmapping and handle closure.
-                drop(writer);
+                drop(channel);
             })
-            .map_err(|_| StartError::Spawn)?;
-        Ok(Self {
-            key,
-            channel,
+            .ok()?;
+        Some(Self {
             state,
             watch: Watch::default(),
         })
@@ -128,10 +95,7 @@ impl Capture {
 
     pub fn pause(&mut self) {
         self.watch = Watch::default();
-        if self.state.epoch.fetch_or(1, Release) & 1 == 0 {
-            self.channel.retire_texture();
-            self.channel.cancel();
-        }
+        self.state.epoch.fetch_or(1, Release);
     }
 
     pub fn resume(&mut self) -> Health {
@@ -139,7 +103,7 @@ impl Capture {
         if epoch & 1 != 0 {
             epoch = self.state.epoch.fetch_add(1, Release).wrapping_add(1);
         }
-        // A pre-pause publication cannot by itself re-enable input. Require
+        // A pre-pause publication cannot establish capture health. Require
         // a healthy poll in this epoch, even for a previously static editor.
         let published = self.published_in(epoch);
         self.watch.check(
@@ -157,18 +121,6 @@ impl Capture {
             0
         }
     }
-
-    pub fn input_publications(&self) -> u64 {
-        if self.state.failed.load(Acquire) {
-            return 0;
-        }
-        self.published_in(self.state.epoch.load(Acquire))
-    }
-
-    pub fn interact(&mut self) -> bool {
-        self.watch
-            .interact(Instant::now(), self.state.published.load(Acquire))
-    }
 }
 
 impl Drop for Capture {
@@ -178,181 +130,107 @@ impl Drop for Capture {
     }
 }
 
-fn ours(hwnd: HWND, owner: u32) -> bool {
-    let mut pid = 0;
-    // SAFETY: no foreign HWND, desktop or monitor is ever selected.
-    unsafe {
-        GetWindowThreadProcessId(hwnd.0, &mut pid) == owner
-            && pid == std::process::id()
-            && cloaked(hwnd.0) == Some(true)
-    }
-}
-
 fn fail() -> Error {
     Error::from(E_FAIL)
 }
 
-fn stream(
-    hwnd: HWND,
-    owner: u32,
-    nonce: [u8; 16],
-    channel: &Mailbox,
-    state: &Arc<State>,
-) -> Result<()> {
+fn stream(source: Source, nonce: [u8; 16], channel: &Mailbox, state: &Arc<State>) -> Result<()> {
     let live = || !state.stop.load(Acquire) && !channel.closed();
-    if !live() || !GraphicsCaptureSession::IsSupported()? || !ours(hwnd, owner) {
-        return Err(fail());
-    }
-    let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
-    // SAFETY: the HWND was selected by the worker from the approved instance,
-    // not supplied by the desktop. Recheck after binding the capture item.
-    let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd)? };
-    if !live() || !ours(hwnd, owner) {
-        return Err(fail());
-    }
-    let gone = state.clone();
-    let token = item.Closed(&TypedEventHandler::new(move |_, _| {
-        gone.failed.store(true, Release);
-        Ok(())
-    }))?;
-    let _closed = on_drop(|| {
-        let _ = item.RemoveClosed(token);
-    });
-    let [width, height] = channel.size();
-    let size = SizeInt32 {
-        Width: width as i32,
-        Height: height as i32,
-    };
-    let (mut device, mut context) = (None, None);
-    // SAFETY: D3D owns the returned device and context on success.
-    unsafe {
-        D3D11CreateDevice(
-            None,
-            D3D_DRIVER_TYPE_HARDWARE,
-            HMODULE::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            None,
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            Some(&mut context),
-        )?
-    };
-    let device = device.ok_or_else(fail)?;
-    let context = context.ok_or_else(fail)?;
-    let dxgi: IDXGIDevice = device.cast()?;
-    // SAFETY: wrap our own live DXGI device.
-    let capture_device: IDirect3DDevice =
-        unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)? }.cast()?;
-    let _device = on_drop(|| {
-        let _ = capture_device.Close();
-    });
-    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-        &capture_device,
-        DirectXPixelFormat::B8G8R8A8UIntNormalized,
-        2,
-        size,
-    )?;
-    let _pool = on_drop(|| {
-        let _ = pool.Close();
-    });
-    let session = pool.CreateCaptureSession(&item)?;
-    let _session = on_drop(|| {
-        let _ = session.Close();
-    });
-    session.SetIsCursorCaptureEnabled(false)?;
-    if !live() || state.failed.load(Acquire) || !ours(hwnd, owner) {
-        return Err(fail());
-    }
-    session.StartCapture()?;
-    let mut staging = None;
-    let mut writer = shared::Writer::open(channel, nonce, &device, &dxgi);
-    let mut delivery = Delivery::default();
-    let mut epoch = state.epoch.load(Acquire);
-    let started = Instant::now();
-    let mut last_check = started;
-    let mut published = false;
-    while live() && !state.failed.load(Acquire) {
-        let start = Instant::now();
-        let observed_epoch = state.epoch.load(Acquire);
-        if observed_epoch != epoch {
-            epoch = observed_epoch;
-            delivery.suspend();
-        }
-        if epoch & 1 != 0 {
-            thread::sleep(Duration::from_millis(30));
-            continue;
-        }
-        if !ours(hwnd, owner) {
-            return Err(fail());
-        }
-        if start.duration_since(last_check) >= Duration::from_millis(500) {
-            // SAFETY: the capture thread owns the device. A removed device
-            // can stop producing frames without ever failing another Map.
-            unsafe { device.GetDeviceRemovedReason()? };
-            last_check = start;
-        }
-        // Pull at a bounded cadence even if a notification was missed. A
-        // successful null result is normal on a static editor.
-        let read = match shared::poll(&mut writer, channel, start) {
-            shared::Poll::Busy => Read::Empty,
-            shared::Poll::Reclaimed(last) => {
-                stage(&device, &context, &last, &mut staging)?;
-                Read::Copied
-            }
-            shared::Poll::Next => match latest(|| next_frame(&pool, &state.failed))? {
-                Some(frame) => copy(
-                    &frame.raw,
-                    size,
-                    &device,
-                    &context,
-                    writer.as_ref(),
-                    &mut staging,
-                )?,
-                None => Read::Empty,
-            },
-        };
-        if !live() || state.failed.load(Acquire) {
-            break;
-        }
-        if delivery.deliver(read, || {
-            if let Some(gpu) = writer.as_ref() {
-                if gpu.valid(&context)
-                    && current(channel, state, epoch)
-                    && channel.publish_texture()
-                {
-                    return Ok(Some(0));
+    source.capture(
+        channel.size(),
+        live,
+        &state.failed,
+        |device, context, dxgi, pool, size| {
+            let mut staging = None;
+            let mut writer = shared::Writer::open(channel, nonce, device, dxgi);
+            let mut delivery = Delivery::default();
+            let mut epoch = state.epoch.load(Acquire);
+            let started = Instant::now();
+            let mut last_check = started;
+            let mut published = false;
+            while live() && !state.failed.load(Acquire) {
+                let start = Instant::now();
+                let observed_epoch = state.epoch.load(Acquire);
+                if observed_epoch != epoch {
+                    epoch = observed_epoch;
+                    delivery.suspend();
                 }
-                // A zero sample is inconclusive. Validate the complete frame
-                // using the ordinary mailbox before discarding any pixels.
-                channel.retire_texture();
-                if current(channel, state, epoch) {
-                    stage(&device, &context, &gpu.texture, &mut staging)?;
-                } else {
-                    writer = None;
-                    return Ok(None);
+                if epoch & 1 != 0 {
+                    thread::sleep(Duration::from_millis(30));
+                    continue;
                 }
-                writer = None;
+                if !source.valid() {
+                    return Err(fail());
+                }
+                if start.duration_since(last_check) >= Duration::from_millis(500) {
+                    // SAFETY: the capture thread owns the device. A removed device
+                    // can stop producing frames without ever failing another Map.
+                    unsafe { device.GetDeviceRemovedReason()? };
+                    last_check = start;
+                }
+                // Pull at a bounded cadence even if a notification was missed. A
+                // successful null result is normal on a static editor.
+                let read = match shared::poll(&mut writer, channel, start) {
+                    shared::Poll::Busy => Read::Empty,
+                    shared::Poll::Reclaimed(last) => {
+                        stage(device, context, &last, &mut staging)?;
+                        Read::Copied
+                    }
+                    shared::Poll::Next => match latest(|| next_frame(pool, &state.failed))? {
+                        Some(frame) => copy(
+                            &frame.raw,
+                            size,
+                            device,
+                            context,
+                            writer.as_ref(),
+                            &mut staging,
+                        )?,
+                        None => Read::Empty,
+                    },
+                };
+                if !live() || !source.valid() || state.failed.load(Acquire) {
+                    break;
+                }
+                if delivery.deliver(read, || {
+                    if let Some(gpu) = writer.as_ref() {
+                        if gpu.valid(context)
+                            && current(channel, state, epoch)
+                            && channel.publish_texture()
+                        {
+                            return Ok(Some(0));
+                        }
+                        // A zero sample is inconclusive. Validate the complete frame
+                        // using the ordinary mailbox before discarding any pixels.
+                        channel.retire_texture();
+                        if current(channel, state, epoch) {
+                            stage(device, context, &gpu.texture, &mut staging)?;
+                        } else {
+                            writer = None;
+                            return Ok(None);
+                        }
+                        writer = None;
+                    }
+                    publish(
+                        context,
+                        staging.as_ref().ok_or_else(fail)?,
+                        channel,
+                        state,
+                        epoch,
+                    )
+                })? {
+                    state.published.fetch_add(1, Release);
+                    published = true;
+                }
+                if delivery.healthy() {
+                    state.pulse.fetch_add(1, Release);
+                    state.observed.store(epoch, Release);
+                }
+                let interval = delivery.interval(start.duration_since(started), published);
+                thread::sleep(interval.saturating_sub(start.elapsed()));
             }
-            publish(
-                &context,
-                staging.as_ref().ok_or_else(fail)?,
-                channel,
-                state,
-                epoch,
-            )
-        })? {
-            state.published.fetch_add(1, Release);
-            published = true;
-        }
-        if delivery.healthy() {
-            state.pulse.fetch_add(1, Release);
-            state.observed.store(epoch, Release);
-        }
-        let interval = delivery.interval(start.duration_since(started), published);
-        thread::sleep(interval.saturating_sub(start.elapsed()));
-    }
-    Ok(())
+            Ok(())
+        },
+    )
 }
 
 struct Frame<'a> {

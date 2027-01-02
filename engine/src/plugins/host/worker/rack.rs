@@ -7,9 +7,6 @@ mod capture;
 #[cfg_attr(target_os = "macos", path = "cocoa_placement.rs")]
 mod placement;
 #[cfg(windows)]
-#[path = "relay.rs"]
-mod relay;
-#[cfg(windows)]
 #[path = "surface.rs"]
 mod surface;
 

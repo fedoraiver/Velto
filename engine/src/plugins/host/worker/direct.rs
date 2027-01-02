@@ -1,8 +1,10 @@
-//! JUCE verifies a hit with WindowFromPoint. Only an uncloaked, correctly
-//! clipped client can satisfy that check and receive the real input sequence.
+//! Place the worker-owned root without inspecting the vendor's window
+//! classes. During composition the same frame can keep producing WGC frames.
 use super::*;
+use std::sync::Arc;
 use surface::{FramePixels, Order, Viewport};
 use velto_local::editor::Mailbox;
+use velto_plugin_view::win32::{Interaction, Source};
 use velto_protocol::editor_surface::EditorStream;
 use windows_sys::Win32::{
     Graphics::Gdi::{
@@ -12,9 +14,11 @@ use windows_sys::Win32::{
     UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture},
 };
 
+#[derive(Default)]
 pub(super) struct Direct {
-    child: HWND,
-    stream: Option<(EditorStream, Mailbox)>,
+    stream: Option<(EditorStream, Arc<Mailbox>)>,
+    capture: Option<Capture>,
+    capture_attempted: bool,
     region: Option<AppliedRegion>,
     behind_since: Option<Instant>,
 }
@@ -42,33 +46,25 @@ fn foreground(studio: Studio, root: HWND) -> bool {
 }
 
 impl Direct {
-    pub(super) fn detect(root: HWND) -> Option<Self> {
-        let client = info(root)?.rcClient;
-        // SAFETY: inspect only immediate children. The parent can still be
-        // hidden during open_embedded, so check the child's own visible bit.
-        unsafe {
-            let mut child = GetWindow(root, GW_CHILD);
-            for _ in 0..32 {
-                if child.is_null() {
-                    break;
-                }
-                if belongs(root, child)
-                    && surface::juce(class(child, &mut [0; 64]))
-                    && let Some(details) = info(child)
-                    && details.dwStyle & (WS_VISIBLE | WS_CHILD) == WS_VISIBLE | WS_CHILD
-                    && same_rect(details.rcWindow, client)
-                {
-                    return Some(Self {
-                        child,
-                        stream: None,
-                        region: None,
-                        behind_since: None,
-                    });
-                }
-                child = GetWindow(child, GW_HWNDNEXT);
-            }
+    pub(super) fn retire(&mut self) {
+        self.capture = None;
+        self.capture_attempted = false;
+        self.stream = None;
+    }
+
+    fn update_capture(&mut self, root: HWND) {
+        if !self.capture_attempted
+            && let Some((key, channel)) = &self.stream
+        {
+            self.capture_attempted = true;
+            self.capture = Capture::start(root, channel.clone(), key.nonce);
         }
-        None
+        if let Some(capture) = &mut self.capture
+            && capture.resume() == Health::Failed
+        {
+            // WGC is optional. Keep the native editor and last valid image.
+            self.capture = None;
+        }
     }
 
     pub(super) fn suspend(
@@ -78,11 +74,15 @@ impl Direct {
         handoff: &mut Handoff,
     ) -> bool {
         self.behind_since = None;
-        if let Some((key, channel)) = &self.stream
-            && channel.closed()
-        {
-            handoff.missing(*key);
-            self.stream = None;
+        if let Some((key, channel)) = &self.stream {
+            channel.presented_native(false);
+            if channel.closed() {
+                handoff.missing(*key);
+                self.retire();
+            }
+        }
+        if let Some(c) = &mut self.capture {
+            c.pause();
         }
         if frame(instance) != Some(root) {
             return false;
@@ -239,13 +239,9 @@ fn order(studio: Studio, root: HWND) -> Order {
 
 impl Popup {
     fn permitted(&self, plan: Plan) -> bool {
-        self.direct
-            .as_ref()
-            .and_then(|d| d.stream.as_ref())
-            .is_some_and(|(key, channel)| {
-                Some(*key) == self.surface.stream && channel.native_permitted()
-            })
-            && foreground(self.studio, self.frame)
+        self.direct.stream.as_ref().is_some_and(|(key, channel)| {
+            Some(*key) == self.surface.stream && channel.native_permitted()
+        }) && foreground(self.studio, self.frame)
             && self.verified()
             && surface::plan(self.surface, true, info(self.studio.hwnd).as_ref()) == plan
     }
@@ -258,9 +254,7 @@ impl Popup {
     ) -> bool {
         let root = self.frame;
         let size = (key.width as i32, key.height as i32);
-        let Some(direct) = &mut self.direct else {
-            return false;
-        };
+        let direct = &mut self.direct;
         let current = direct.stream.as_ref().map(|(k, c)| (*k, c.closed()));
         match self.handoff.select(
             Instant::now(),
@@ -271,10 +265,10 @@ impl Popup {
             Binding::Restore => return false,
             Binding::Wait => return self.suspend(instance),
             Binding::Start => {
-                if !direct.suspend(instance, root, &mut self.handoff) {
+                if !self.suspend(instance) {
                     return false;
                 }
-                direct.stream = None;
+                self.direct.retire();
                 let Some(channel) =
                     Mailbox::connect(key.nonce, [key.width, key.height], self.studio.pid)
                 else {
@@ -284,7 +278,7 @@ impl Popup {
                 if !channel.request_native() {
                     return channel.closed();
                 }
-                direct.stream = Some((key, channel));
+                self.direct.stream = Some((key, Arc::new(channel)));
             }
             Binding::Use => {}
         }
@@ -292,18 +286,36 @@ impl Popup {
         let Some(view) = surface::viewport(self.surface, plan, size) else {
             return self.suspend(instance);
         };
-        if !belongs(root, direct.child) || !surface::juce(class(direct.child, &mut [0; 64])) {
+        let Some(source) = Source::current(root as usize) else {
             return false;
-        }
+        };
+        let interaction = source.interaction();
         // A quantized origin must remain exactly where the verified clip was
         // applied. Repeating the original move every pump would cancel drags.
-        let cached = direct.region.filter(|r| {
+        let cached = self.direct.region.filter(|r| {
             r.surface == self.surface
                 && r.requested == view
                 && client_origin(root, size) == Some(r.origin)
         });
+        // Never reposition or cancel a real drag, vendor menu or IME session
+        // during a stable placement. A revoked layout always takes precedence.
+        if cached.is_some()
+            && !self.cloaked
+            && self
+                .direct
+                .stream
+                .as_ref()
+                .is_some_and(|(_, c)| c.native_permitted())
+            && matches!(interaction, Some(Interaction::Popup))
+            && unsafe { IsWindowVisible(root) != 0 }
+        {
+            return true;
+        }
         if !self.permitted(plan) {
-            return self.suspend(instance);
+            return self.preview(instance, interaction);
+        }
+        if self.cloaked && !self.suspend(instance) {
+            return false;
         }
         let origin = if let Some(cached) = cached {
             cached.origin
@@ -331,12 +343,7 @@ impl Popup {
             if client_size(root) != Some(size) {
                 return self.suspend(instance);
             }
-            let Some(origin) =
-                self.direct
-                    .as_mut()
-                    .unwrap()
-                    .clip(instance, root, self.surface, view, size)
-            else {
+            let Some(origin) = self.direct.clip(instance, root, self.surface, view, size) else {
                 return false;
             };
             if !self.permitted(plan) || client_origin(root, size) != Some(origin) {
@@ -381,16 +388,65 @@ impl Popup {
                 moved != 0 && order(self.studio, root) == Order::Above
             }
         };
-        let direct = self.direct.as_mut().unwrap();
         if above {
-            direct.behind_since = None;
+            self.direct.behind_since = None;
+            if !self.permitted(plan)
+                || client_origin(root, size) != Some(origin)
+                || !self
+                    .direct
+                    .stream
+                    .as_ref()
+                    .is_some_and(|(_, c)| c.presented_native(true))
+            {
+                return self.suspend(instance);
+            }
+            self.direct.update_capture(root);
             return true;
         }
         // A transient stack change can race activation. Bound retries so a
         // permanently covered editor cannot report success indefinitely.
-        let since = direct.behind_since.get_or_insert_with(Instant::now);
+        if let Some((_, channel)) = &self.direct.stream {
+            channel.presented_native(false);
+        }
+        let since = self.direct.behind_since.get_or_insert_with(Instant::now);
         since.elapsed() < std::time::Duration::from_secs(1)
             && visibility(root, false)
             && frame(instance) == Some(root)
+    }
+
+    fn preview(&mut self, instance: &Instance, interaction: Option<Interaction>) -> bool {
+        let root = self.frame;
+        let Some((_, channel)) = &self.direct.stream else {
+            return false;
+        };
+        // Never expose an unclipped frame, even for a single repaint. A
+        // missing image, background application or popup uses a hidden source.
+        if !channel.can_composite()
+            || self.direct.capture.is_none()
+            || !matches!(interaction, Some(Interaction::Idle))
+            || unsafe { GetForegroundWindow() } != self.studio.hwnd
+        {
+            return self.suspend(instance);
+        }
+        channel.presented_native(false);
+        if !self.cloaked {
+            if !capture::cloak(root, true) {
+                return self.suspend(instance);
+            }
+            self.cloaked = true;
+        }
+        if !show_cloaked(
+            self.cloaked,
+            || visibility(root, true),
+            || capture::cloaked(root),
+        ) || frame(instance) != Some(root)
+            || !self.direct.clear_region(root)
+            || frame(instance) != Some(root)
+            || capture::cloaked(root) != Some(true)
+        {
+            return self.suspend(instance);
+        }
+        self.direct.update_capture(root);
+        true
     }
 }

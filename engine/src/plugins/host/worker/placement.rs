@@ -4,11 +4,10 @@
 mod direct;
 use super::{
     Instance,
-    capture::{self, Capture, StartError},
-    relay::Relay,
+    capture::{self, Capture},
     surface::{
         self, Detach, Negotiation, Plan,
-        capture_policy::{Binding, Handoff, Health, cancel_input, reveal_window, show_cloaked},
+        capture_policy::{Binding, Handoff, Health, reveal_window, show_cloaked},
     },
 };
 use direct::Direct;
@@ -66,19 +65,6 @@ fn studio(window: HWND, pid: u32) -> bool {
 pub(super) struct Studio {
     pub(super) hwnd: HWND,
     pid: u32,
-}
-
-impl Studio {
-    pub(super) fn verifies(self, frame: HWND) -> bool {
-        // SAFETY: read only the original studio and this worker's own root.
-        studio(self.hwnd, self.pid)
-            && unsafe {
-                surface::isolated(
-                    !GetWindow(frame, GW_OWNER).is_null(),
-                    GetWindowLongW(frame, GWL_EXSTYLE) as u32,
-                )
-            }
-    }
 }
 
 fn find_studio(pid: u32) -> Option<Studio> {
@@ -228,10 +214,8 @@ pub(super) struct Popup {
     extended: u32,
     client: (u32, u32),
     negotiated: Option<Negotiation>,
-    capture: Option<Capture>,
-    direct: Option<Direct>,
+    direct: Direct,
     cloaked: bool,
-    relay: Relay,
     handoff: Handoff,
     restoring: bool,
 }
@@ -296,7 +280,8 @@ impl Placement {
             height: height as u32,
             dpi: negotiated.map_or_else(|| unsafe { GetDpiForWindow(window) }, |n| n.dpi),
             scale: negotiated.map_or(1., |n| n.zoom),
-            scale_status: negotiated.map_or(ScaleStatus::Unrequested, |n| n.status),
+            scale_status: negotiated
+                .map_or(ScaleStatus::Unrequested, |n| n.status((width, height))),
         };
         metrics.is_valid().then_some(metrics)
     }
@@ -447,10 +432,8 @@ impl Popup {
             extended: details.dwExStyle,
             client: (client.right as u32, client.bottom as u32),
             negotiated: None,
-            capture: None,
-            direct: Direct::detect(frame),
+            direct: Direct::default(),
             cloaked: false,
-            relay: Relay::default(),
             handoff: Handoff::default(),
             restoring: false,
         })
@@ -464,15 +447,7 @@ impl Popup {
         {
             return false;
         }
-        let extended = if self.direct.is_some() {
-            surface::direct_style(self.extended)
-        } else {
-            self.cloaked = capture::cloak(self.frame, true);
-            if !self.cloaked {
-                return false;
-            }
-            surface::capture_style(self.extended)
-        };
+        let extended = surface::direct_style(self.extended);
         // SAFETY: the worker replaces only the non-client chrome on its own
         // top-level window. The vendor's original child hierarchy stays intact.
         unsafe {
@@ -493,24 +468,20 @@ impl Popup {
     }
 
     fn suspend(&mut self, instance: &Instance) -> bool {
-        if let Some(direct) = &mut self.direct {
-            return direct.suspend(instance, self.frame, &mut self.handoff);
+        if !self.direct.suspend(instance, self.frame, &mut self.handoff) {
+            return false;
         }
-        surface::suspend_capture(&mut self.capture, &mut self.handoff, |c| {
-            c.pause();
-            (c.key, c.channel.closed())
-        });
-        let window = self.frame;
-        cancel_input(
-            || frame(instance) == Some(window),
-            || self.relay.cancel(window),
-        )
+        // Remove an animation cloak only after hiding the actual window.
+        if self.cloaked {
+            if !capture::cloak(self.frame, false) {
+                return false;
+            }
+            self.cloaked = false;
+        }
+        frame(instance) == Some(self.frame)
     }
 
     fn verified(&self) -> bool {
-        if self.direct.is_none() {
-            return self.studio.verifies(self.frame);
-        }
         // SAFETY: refresh has checked this worker's own root window.
         studio(self.studio.hwnd, self.studio.pid)
             && unsafe {
@@ -531,6 +502,12 @@ impl Popup {
             self.negotiated,
             dpi,
             self.surface.scale,
+            || {
+                (
+                    unsafe { GetDpiForWindow(self.frame) },
+                    client_size(self.frame),
+                )
+            },
             |dpi, zoom| match instance {
                 Instance::Vst2(_) => ScaleStatus::Unsupported,
                 Instance::Vst3(i) => i.scale_editor(dpi, zoom),
@@ -545,66 +522,7 @@ impl Popup {
         let Some(key) = self.surface.stream.filter(|s| s.valid()) else {
             return false;
         };
-        if self.direct.is_some() {
-            return self.show_direct(instance, plan, key);
-        }
-        // Never reposition the source under the desktop or park it off-screen.
-        // The visible wrapper moves and clips entirely within the egui layer.
-        if !show_cloaked(
-            self.cloaked,
-            || visibility(self.frame, true),
-            || capture::cloaked(self.frame),
-        ) || frame(instance) != Some(self.frame)
-        {
-            return false;
-        }
-        let size_matches = client_size(self.frame) == Some((key.width as i32, key.height as i32));
-        let current = self.capture.as_ref().map(|c| (c.key, c.channel.closed()));
-        match self
-            .handoff
-            .select(Instant::now(), key, size_matches, current)
-        {
-            Binding::Restore => return false,
-            Binding::Wait => return self.suspend(instance),
-            Binding::Start => {
-                if !self.suspend(instance) {
-                    return false;
-                }
-                // Signal retirement before trying to acquire another permit.
-                self.capture = None;
-                match Capture::start(self.frame, self.studio.pid, key) {
-                    Ok(capture) => self.capture = Some(capture),
-                    Err(StartError::Missing) => {
-                        self.handoff.missing(key);
-                        return true;
-                    }
-                    Err(StartError::Busy) => return true,
-                    Err(StartError::Spawn) => return false,
-                }
-            }
-            Binding::Use => {}
-        }
-        let Some(capture) = &mut self.capture else {
-            return false;
-        };
-        let health = capture.resume();
-        // A desktop resize can race setup or a driver failure. Retirement of
-        // this mapping takes precedence over errors from its capture thread.
-        if capture.channel.closed() {
-            return self.suspend(instance);
-        }
-        match health {
-            Health::Starting => true,
-            Health::Failed => false,
-            Health::Ready => {
-                self.handoff.ready();
-                // A failed DPI conversion cancels the batch and restores the
-                // independent window through the normal placement failure path.
-                self.relay
-                    .pump(self.frame, self.studio, capture)
-                    .is_some_and(|sent| !sent || capture.interact())
-            }
-        }
+        self.show_direct(instance, plan, key)
     }
 
     fn detach(&mut self, instance: &mut Instance, mode: Detach) -> Result<(), &'static str> {
@@ -613,7 +531,7 @@ impl Popup {
         if !self.suspend(instance) {
             return Err(LOST);
         }
-        self.capture = None;
+        self.direct.retire();
         let mut original = self.original;
         original.showCmd = mode.show_command(original.showCmd);
         let style = surface::styles(self.style).0;
@@ -624,11 +542,9 @@ impl Popup {
             if frame(instance) != Some(self.frame) {
                 return Err(LOST);
             }
-            if let Some(direct) = &mut self.direct {
-                ok &= direct.clear_region(self.frame);
-                if frame(instance) != Some(self.frame) {
-                    return Err(LOST);
-                }
+            ok &= self.direct.clear_region(self.frame);
+            if frame(instance) != Some(self.frame) {
+                return Err(LOST);
             }
             // Restore the original shell and activation flags while hidden,
             // before interpreting the saved placement in workspace coordinates.

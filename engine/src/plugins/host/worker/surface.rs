@@ -1,5 +1,5 @@
 //! Placement policy, shared with the silent worker tests. No Win32 calls.
-use velto_protocol::editor_surface::{EditorStream, EditorSurface, ScaleStatus};
+use velto_protocol::editor_surface::{EditorStream, EditorSurface};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     HWND_TOP, SW_HIDE, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, WINDOWINFO, WS_CLIPCHILDREN,
@@ -90,17 +90,6 @@ pub(super) fn order(
     }
 }
 
-pub(super) fn juce(class: &[u16]) -> bool {
-    let Some((prefix, suffix)) = class.split_at_checked(5) else {
-        return false;
-    };
-    prefix.iter().copied().eq("JUCE_".encode_utf16())
-        && !suffix.is_empty()
-        && suffix
-            .iter()
-            .all(|&c| u8::try_from(c).is_ok_and(|c| c.is_ascii_hexdigit()))
-}
-
 pub(super) fn studio(expected: u32, actual: u32, class: &[u16], title: &[u16]) -> bool {
     // winit's default class is shared by the studio and detached viewports.
     expected != 0
@@ -122,76 +111,7 @@ pub(super) enum Plan {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Viewport {
-    pub origin: (i32, i32),
-    pub bounds: (i32, i32, i32, i32),
-}
-
-/// Scroll and desktop placement stay in physical pixels. Only the final
-/// window region and relayed pointer positions use the HWND's own units.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct FramePixels {
-    physical: (i32, i32),
-    logical: (i32, i32),
-}
-
-impl FramePixels {
-    pub(super) fn new(physical: (i32, i32), logical: (i32, i32)) -> Option<Self> {
-        (logical.0 > 0 && logical.1 > 0 && logical.0 <= physical.0 && logical.1 <= physical.1)
-            .then_some(Self { physical, logical })
-    }
-
-    /// Map physical pixel centers. Captured drags can leave any client edge.
-    pub(super) fn point(self, x: i16, y: i16) -> [i32; 2] {
-        let axis = |p: i16, physical: i32, logical: i32| {
-            let center = (2 * i64::from(p) + 1) * i64::from(logical);
-            center.div_euclid(2 * i64::from(physical)) as i32
-        };
-        [
-            axis(x, self.physical.0, self.logical.0),
-            axis(y, self.physical.1, self.logical.1),
-        ]
-    }
-
-    /// Windows can quantize a virtualized popup's origin by one physical
-    /// pixel. Keep the authorized screen edges fixed relative to the actual
-    /// origin. A negative first edge still anchors all the occlusion offsets.
-    pub(super) fn rebase(self, view: Viewport, actual: (i32, i32)) -> Option<Viewport> {
-        let dx = view.origin.0.checked_sub(actual.0)?;
-        let dy = view.origin.1.checked_sub(actual.1)?;
-        if dx.unsigned_abs() > u32::from(self.physical.0 != self.logical.0)
-            || dy.unsigned_abs() > u32::from(self.physical.1 != self.logical.1)
-        {
-            return None;
-        }
-        let (l, t, r, b) = view.bounds;
-        Some(Viewport {
-            origin: actual,
-            bounds: (l + dx, t + dy, r + dx, b + dy),
-        })
-    }
-
-    /// Keep only whole logical pixels inside the viewport. Remove every
-    /// logical pixel touched by a hole, including fractions at either edge.
-    pub(super) fn region(
-        self,
-        (l, t, r, b): (i32, i32, i32, i32),
-        hole: bool,
-        guard: i32,
-    ) -> (i32, i32, i32, i32) {
-        let edge = |p: i32, physical: i32, logical: i32, up: bool| {
-            let scaled = i64::from(p.clamp(0, physical)) * i64::from(logical);
-            let bias = if up { physical - 1 } else { 0 };
-            let rounded = ((scaled + i64::from(bias)) / i64::from(physical)) as i32;
-            (rounded + if up { guard } else { -guard }).clamp(0, logical)
-        };
-        let x = |p, up| edge(p, self.physical.0, self.logical.0, up);
-        let y = |p, up| edge(p, self.physical.1, self.logical.1, up);
-        let (left, top) = (x(l, !hole), y(t, !hole));
-        (left, top, x(r, hole).max(left), y(b, hole).max(top))
-    }
-}
+pub(super) use velto_plugin_view::{FramePixels, Viewport};
 
 /// A viewport beyond the client is empty, never a request to shift content.
 pub(super) fn viewport(surface: EditorSurface, plan: Plan, client: (i32, i32)) -> Option<Viewport> {
@@ -290,32 +210,9 @@ pub(super) use transport::{FrameWatch, accepts};
 #[path = "input_policy.rs"]
 mod input_policy;
 
-/// Cache refusals too. A move or scroll must not retry a plug-in callback
-/// on every UI pump. Hiding a tab keeps the last visible request intact.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Negotiation {
-    pub dpi: u32,
-    pub zoom: f32,
-    pub status: ScaleStatus,
-}
-
-impl Negotiation {
-    pub(super) fn update(
-        previous: Option<Self>,
-        dpi: u32,
-        zoom: f32,
-        apply: impl FnOnce(u32, f32) -> ScaleStatus,
-    ) -> Self {
-        if let Some(p) = previous.filter(|p| p.dpi == dpi && p.zoom == zoom) {
-            return p;
-        }
-        Self {
-            dpi,
-            zoom,
-            status: apply(dpi, zoom),
-        }
-    }
-}
+#[path = "scale.rs"]
+mod scale;
+pub(super) use scale::Negotiation;
 
 #[cfg(test)]
 mod tests {
@@ -512,12 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn direct_hit_testing_is_specific_to_juce_and_requires_a_tool_window() {
-        let matches = |s: &str| juce(&s.encode_utf16().collect::<Vec<_>>());
-        assert!(matches("JUCE_1a2d4ccf7ad"));
-        for name in ["", "JUCE", "JUCE_", "JUCE_123_popup", "OTHER_1a2d4ccf7ad"] {
-            assert!(!matches(name));
-        }
+    fn direct_window_uses_an_activatable_tool_window() {
         let flags = direct_style(WS_EX_APPWINDOW | WS_EX_NOACTIVATE);
         assert_eq!(flags, WS_EX_TOOLWINDOW);
         assert!(!isolated(false, flags));
@@ -676,26 +568,39 @@ mod tests {
 
     #[test]
     fn scale_negotiation_retries_only_on_zoom_or_dpi_change() {
-        use ScaleStatus::*;
+        use velto_protocol::editor_surface::ScaleStatus::*;
         let mut calls = Vec::new();
         let mut last = None;
-        for (dpi, zoom, expected) in [
-            (144, 1.25, Applied),
-            (144, 1.25, Applied),
-            (192, 1.25, Unsupported),
-            (192, 1.25, Unsupported),
-            (192, 0.75, Error),
-            (192, 0.75, Error),
-            (96, 1.0, Applied),
+        let mut measured = (1200, 900);
+        for (dpi, zoom, response, size) in [
+            (144, 1., Applied, (1200, 900)),
+            (144, 1., Applied, (1200, 900)),
+            (144, 1.25, Applied, (1500, 1125)),
+            (144, 1.25, Applied, (1500, 1125)),
+            (192, 1.25, Unsupported, (1500, 1125)),
+            (192, 1.25, Unsupported, (1500, 1125)),
+            (192, 0.75, Error, (1500, 1125)),
+            (192, 0.75, Error, (1500, 1125)),
+            (96, 1., Applied, (800, 600)),
         ] {
-            let actual = Negotiation::update(last, dpi, zoom, |d, z| {
-                calls.push((d, z));
-                expected
-            });
-            assert_eq!(actual.status, expected);
+            let actual = Negotiation::update(
+                last,
+                dpi,
+                zoom,
+                || (144, Some(measured)),
+                |d, z| {
+                    calls.push((d, z));
+                    response
+                },
+            );
+            measured = size;
+            assert_eq!(actual.status(measured), response);
             last = Some(actual);
         }
-        assert_eq!(calls, [(144, 1.25), (192, 1.25), (192, 0.75), (96, 1.0)]);
+        assert_eq!(
+            calls,
+            [(144, 1.), (144, 1.25), (192, 1.25), (192, 0.75), (96, 1.)]
+        );
     }
 
     #[test]
