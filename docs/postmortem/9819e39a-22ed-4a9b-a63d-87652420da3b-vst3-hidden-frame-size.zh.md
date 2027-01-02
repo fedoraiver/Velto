@@ -16,4 +16,4 @@
 
 Windows 日志中的 4 次尝试均遇到了同一高度上限。[隐藏窗口回归测试](../../engine/src/plugins/host/native/editor_frame_test.cpp)显式设置该上限，检查常规调整时高度受限、客户区恢复全部 3 像素、宽度超限和再次常规调整时恢复原限制。[挂接测试](../../engine/src/plugins/host/native/editor_test.cpp)使用模拟窗口覆盖失败和清理流程。
 
-新桥接库构建、`velto_editor_frame_test`、`velto_editor_test` 及重新打开 Surge XT 编辑器仍待验证。挂接后的尺寸问题见 [Wrapper 打开时的客户区尺寸不正确](849dd341-9616-4ee2-840d-37d14e6305a9-wrapper-client-size.zh.md)。
+使用 `6b370eee` 的 Windows x64 Release 桥接库时，`velto_editor_frame_test`、`velto_editor_test` 和 `velto_vst3_bus_plan_test` 的退出码均为 0。Surge XT 的 VST3 编辑器成功打开。MCP 回读到完整的 3423 × 2133 像素客户区、`dpi=144` 和 `editor_open=true`。10 秒后复核时，宿主仍正常运行。本次未验证更长的会话或其他显示缩放比例。挂接后的尺寸问题见 [Wrapper 打开时的客户区尺寸不正确](849dd341-9616-4ee2-840d-37d14e6305a9-wrapper-client-size.zh.md)。
