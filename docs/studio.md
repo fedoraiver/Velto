@@ -258,7 +258,7 @@ After you pause typing, click the first reported error to select its location. F
 
 ## Add or replace an instrument or effect
 
-Open **Settings → Plug-ins → Plug-in search folders**. Check the folders you want. On Windows, choose **Add folder**, select VST (VST2), VST3 or CLAP and pick a folder. **Save folders** saves the list and refreshes the catalog. On restart, the authorized desktop checks the enabled folders in the background and reuses matching scan results. **Discover plug-ins** saves pending changes and [discovers processors](plugin-discovery.md). Clearing every checkbox disables folder searches. The macOS registry remains separate.
+Open **Settings → Plug-ins → Plug-in search folders**. Check the folders you want. On Windows, choose **Add folder**, select VST (VST2), VST3 or CLAP and pick a folder. **Save folders** applies folder changes and refreshes the catalog. Windows x64 restores the saved list on startup. To check for changes in the background, turn on **Check for plug-in changes at startup** and choose **Save folders**. The default is off. Saving this setting alone does not start a search. **Discover plug-ins** saves pending changes and [discovers processors](plugin-discovery.md). Clearing every checkbox disables folder searches. The macOS registry remains separate.
 
 On macOS arm64, use **Discover plug-ins** without explicit launch folders to find [Audio Units](audio-units.md). In **Pending scan**, check the registration and choose **Scan** only if you trust the plug-in. Scanning runs code. Once the scan succeeds, place the instrument or effect and use its generic parameter controls. Windows keeps existing Audio Units offline.
 

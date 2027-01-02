@@ -8,10 +8,19 @@ For [AUv2 and AUv3](audio-units.md), use default discovery on macOS arm64. A reg
 
 **Every native scan runs code with your Windows account privileges.** On the verified desktop launched by the engine, discovery and scans proceed without another prompt. Check every module before starting a batch. Each scan runs in a separate process that limits the impact of crashes and timeouts but can access files and the network. A VST2 scan creates and closes one instance to identify the processor. VST3 and CLAP scans enumerate factories. None of these scans starts audio processing.
 
-1. On the desktop that the engine launched, open **Plug-ins** in **Settings**. Check the enabled folders. You can add a folder for a specific format, disable a row, remove a custom folder or restore the starting list. On connection, an authorized desktop requests one background search if the catalog is empty, idle, free of errors and has never been searched. At least one folder must be enabled, and the folder list must be current with no unsaved changes. **Save folders**, **Restore defaults** and **Discover plug-ins** refresh the enabled folders. These searches read files and matching cache entries without running plug-in code. Clients with catalog access can see local paths.
+1. On the desktop launched by the engine, open **Settings → Plug-ins**. Check the enabled folders. You can add a folder for a specific format, disable a row, remove a custom folder or restore the starting list. Choose **Discover plug-ins** to build or refresh the catalog. Discovery reads files and matching scan records without running plug-in code. Clients with catalog access can see local paths.
 2. Search by name, vendor, path or class ID. Expand a module to check its full path, SHA-256 fingerprint and processor class IDs. **Refresh list** reads the current results without touching plug-in files.
 3. For a trusted VST2 DLL, CLAP file or VST3 module without metadata, choose **Scan**. Use **Rescan** to repeat a native scan, including a cached failure. To scan several modules, filter the list and review the pending modules first. After replacing or removing files, choose **Discover plug-ins** again.
 4. Open **Plug-ins** in **Browser** to [add an instrument or effect](studio.md). Double-click a processor to target the selected track. For an unknown type, choose how to use it.
+
+## Choose what happens at startup
+
+On Windows x64, **Check for plug-in changes at startup** is off by default. Select it under **Settings → Plug-ins** and choose **Save folders** to enable it. Saving just the checkbox leaves the current results in place. Changing folders and saving, restoring defaults or choosing **Discover plug-ins** requests a full static refresh.
+
+- **Off.** Studio restores the saved list for the enabled folders without walking them. It gives priority to checking modules that match a saved project device by format, class ID and fingerprint. An unrelated entry can be out of date until you refresh. If this is your first start or an upgrade without a matching index, choose **Discover plug-ins** once. Valid scan records still apply.
+- **On.** Studio also checks for new, changed and removed files in the background. The first check builds the index. Later checks reuse unchanged metadata when file identity and change information are reliable. They inspect new or changed files and recheck uncertain ones.
+
+Reconnecting to the same engine reuses its results, even an empty list. A native scan still requires an explicit request. Restoring a list never grants permission to run a plug-in. The host checks the pinned identity and file fingerprint again before loading it.
 
 ## Choose a format for a new device
 
@@ -77,13 +86,13 @@ The GUI, [CLI and MCP](guide.md) share the operations in `describe`. Check `list
 
 | Operation | Arguments | Result |
 | --- | --- | --- |
-| `discover_plugins` | Optional `paths_version` | Start a static refresh without loading modules. The verified desktop sends the displayed folder version when searching from Settings. A mismatch returns `conflict` before discovery. |
+| `discover_plugins` | Optional `paths_version`, `startup` | A full static refresh by default. Only the verified Windows x64 desktop can send `startup: true`. It must include the displayed `paths_version`. The engine applies the saved startup preference. A stale version returns `conflict`. |
 | `scan_plugin` | `id`, `fingerprint` from the same entry | Request one native scan. Save the `scan_id` returned only in the acceptance reply. The engine and child recheck the binary before loading. |
 | `cancel_plugin_scan` | `scan_id` | Request cancellation on the same direct local GUI or CLI connection. Poll `list_plugins` until idle even after `cancelled: true`. |
 | `list_plugins` | None | Poll until `busy` is false. Check `discovered`, the job-level `error` and each entry in `modules`. |
-| `set_plugin_paths` | `paths_version`, `paths`, optional `reset`, `discover` | Only the verified desktop can replace local folder preferences. Return the updated catalog and folder list. |
+| `set_plugin_paths` | `paths_version`, `paths`, optional `reset`, `discover`, `check_on_startup` | Only the verified desktop can replace local folder preferences. On Windows x64, omit `check_on_startup` to keep the current setting. Return the updated catalog and folder list. |
 
-Only the verified desktop receives `search_paths`, `paths_version` and `can_discover` from `list_plugins`. In a managed session, only the verified desktop can list or refresh the catalog. It needs project-wide `plugins` to list entries and project-wide `files` as well to search, change folders, scan or cancel. The engine checks access again on each request.
+Only the verified desktop receives `search_paths`, `paths_version` and `can_discover` from `list_plugins`. On Windows x64 it also receives `check_on_startup`. The preference applies across folder lists in this settings file and contributes to `paths_version`. In a managed session, only the verified desktop can list or refresh the catalog. It needs project-wide `plugins` to list entries and project-wide `files` as well to search, change folders, scan or cancel. The engine checks access again on each request.
 
 Send the current version and the complete list of up to 256 `{format, path, enabled}` rows. Omit the read-only `source` (`default`, `launch` or `custom`). Use absolute local folders below a drive root. Duplicate format and path pairs are invalid. `paths: []` disables all folders, including after restart. Add `reset: true` to that empty list to restore the defaults or launch list. `discover: true` starts a static refresh after saving. On `busy`, wait for the job. On `conflict`, reload the list and reconcile changes before retrying.
 
@@ -93,7 +102,7 @@ Access depends on the request.
 - A separately started GUI or the CLI can prompt locally for access to the default folders for this session. Each native scan from either requires fresh confirmation. A search from the verified desktop leaves this permission unchanged. For other clients, saved choices can only narrow the original search. Only a desktop search includes enabled custom folders.
 - MCP and ordinary remote clients can list results and refresh folders authorized at launch or through the session prompt. Supplying `paths_version` returns `forbidden` even for approved folders. Without that field, unauthorized searches and all native scans return `denied`. The Node client reads results with `listPlugins()`. Scripts with `plugins.read` receive an immutable `ctx.plugins` snapshot.
 
-While a job runs, catalog replies have `busy: true` and an empty `modules` array. A second job returns `busy`. Unsupported platforms return `unsupported` and unknown or stale scan arguments on an authorized request return `invalid`. Acceptance can precede local confirmation. If permission is refused, check the job-level `error`.
+While `busy: true`, keep polling. Windows startup can show a read-only preview in `modules` while checking files. Other jobs return an empty list while busy. Another startup request reuses the current job. Other concurrent jobs return `busy`. Unsupported platforms return `unsupported` and unknown or stale scan arguments on an authorized request return `invalid`. Acceptance can precede local confirmation. If permission is refused, check the job-level `error`.
 
 Another connection, even after reconnecting, receives `denied` if it tries to cancel an active scan. MCP and ordinary remote clients cannot cancel scans. On the initiating connection, `cancelled: false` means there was no active scan, the ID did not match, cancellation was already requested or the result was already committing. A scan ID cannot cancel static discovery or a later scan of the same file.
 
@@ -124,6 +133,6 @@ A failed scan can retain the VST2 identity reported before the layout check or c
 
 The engine caches native results and failures for all three formats beside the active settings file. The cache version is independent of the Velto build. Keep the same settings path across updates. A refresh checks the format, canonical path ID and binary fingerprint separately for each module. Replacing one binary leaves the other cache entries usable. A file without usable class information may need a manual scan.
 
-Without a desktop, the engine only restores the catalog automatically when you supply explicit plug-in folders and the settings profile already has a cache directory. This search respects disabled rows and excludes desktop-only custom folders.
+The Windows index stores static metadata separately from native scan records. Its scope includes the settings path, launch folders and enabled search roots with their formats. Without a desktop, automatic restoration on Windows requires explicit launch folders and excludes desktop-only custom folders.
 
 If a factory marks its classes as discardable, Velto lists them only on request and never caches the results. To clear cached results, close the engine and remove its cache directory.

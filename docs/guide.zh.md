@@ -268,9 +268,9 @@ CLI 语法为 `velto-cli [--port N] <operation> [JSON|-]`。无参数时默认�
 | `get_settings` | 无 | 读取本机配置 `settings`、`settings_version`、实际路径 `settings_file` 和诊断 `settings_error` |
 | `get_keymaps` | `id?, preset?, binding?, command?, key?, keep_switches?, flatten?` | 列出、校验、预览或导出[键鼠预设](keymaps.zh.md) |
 | `set_keymap` | `settings_version, change` | 保存、克隆、重命名键鼠预设，切换时可指定 `scope`。用 `replace` 或 `replace_mouse` 分别替换绑定，用 `reset` 还原本地修改 |
-| `list_plugins` | 无 | 读取[文件查找](plugin-discovery.zh.md)和 [Audio Unit 注册](audio-units.zh.md)结果。经验证的桌面还会收到 `search_paths`、`paths_version`、`can_discover` 和 `audio_unit_registry`。 |
-| `set_plugin_paths` | `paths_version, paths, reset?, discover?` | 仅限经验证的桌面。以 `{format,path,enabled}` 条目替换列表。目录不适用于 Audio Unit。传入 `[]` 禁用所有目录，传入 `[]` 并设置 `reset: true` 恢复默认目录。用 `discover: true` 在保存后立即查找。 |
-| `discover_plugins` | 可选 `paths_version` | 刷新 Windows x64 或 macOS arm64 上 VST2、VST3 和 CLAP 文件的元数据和缓存结果。macOS arm64 默认还会读取 AUv2 和 AUv3 的注册元数据。启动时指定 `--vst2-dir`、`--vst3-dir` 或 `--clap-dir` 中任一项后，只查找文件形式的插件。经验证的桌面端可直接查找默认目录，也可传入 `paths_version`，在查找前拒绝已变更的设置。其他客户端查找默认目录须取得本机批准，且必须省略 `paths_version`，否则返回 `forbidden`。 |
+| `list_plugins` | 无 | 读取[文件查找](plugin-discovery.zh.md)和 [Audio Unit 注册](audio-units.zh.md)结果。经验证的桌面还会收到 `search_paths`、`paths_version`、`can_discover` 和 `audio_unit_registry`。在 Windows x64 上，经验证的桌面还会收到 `check_on_startup`。 |
+| `set_plugin_paths` | `paths_version, paths, reset?, discover?, check_on_startup?` | 仅限经验证的桌面。以 `{format,path,enabled}` 条目替换列表。目录不适用于 Audio Unit。传入 `[]` 禁用所有目录，传入 `[]` 并设置 `reset: true` 恢复默认目录。用 `discover: true` 在保存后立即查找。在 Windows x64 上，省略 `check_on_startup` 可保留当前偏好。 |
+| `discover_plugins` | 可选 `paths_version`、`startup` | 刷新 Windows x64 或 macOS arm64 上 VST2、VST3 和 CLAP 文件的元数据和缓存结果。macOS arm64 默认还会读取 AUv2 和 AUv3 的注册元数据。启动时指定 `--vst2-dir`、`--vst3-dir` 或 `--clap-dir` 中任一项后，只查找文件形式的插件。经验证的桌面端可直接查找默认目录，也可传入 `paths_version`，在查找前拒绝已变更的设置。其他客户端查找默认目录须取得本机批准，且必须省略 `paths_version`，否则返回 `forbidden`。仅经验证的 Windows x64 桌面端可发送 `startup: true` 以恢复列表并应用启动偏好，此时必须附带 `paths_version`。 |
 | `scan_plugin` | `id, fingerprint` | 在原生子进程中扫描一个模块。Audio Unit 的指纹只涵盖注册元数据。即使 `module_info` 已列出处理器类，仍须成功扫描才能启动。VST2 扫描会创建并关闭一个插件实例。经验证的桌面免去 Velto 确认框，其他 GUI 和 CLI 请求需本机确认，MCP 和普通客户端会收到 `denied` |
 | `list_plugin_devices` | 无 | 列出已放置的离线设备、未放置的快照和保留的预设。 |
 | `list_plugin_editors` | 无 | 读取工程标识 `project_id`、修订号 `revision`、宿主忙碌状态 `busy` 和[各实例的编辑器状态](plugin-host.zh.md)，无需加载插件或列出预设。 |
@@ -593,7 +593,7 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 
 ### 查找和打开插件
 
-在 Windows x64 上，通过**设置 → 插件**检查[搜索目录和扫描结果](plugin-discovery.zh.md)。在轨道头选择乐器，或在混音台对应的通道条上选择效果器。只启动可信的插件。使用默认绑定时，双击已放置插件的槽位即可打开[插件容器](plugin-wrapper.zh.md)。若启动失败，请在**检查器 → 插件设备**中核对实例，并参阅[宿主分组与诊断](plugin-host.zh.md)。内嵌视图将编辑器画面作为纹理合成。采集或交互失败时，请选择**独立窗口**。
+在 Windows x64 上，通过**设置 → 插件**检查[搜索目录和扫描结果](plugin-discovery.zh.md)。Windows 默认恢复已保存的插件列表。点击**查找插件**可建立或手动刷新列表。若要增量检查，请勾选**启动时检查插件变化**并点击**保存目录**。在轨道头选择乐器，或在混音台对应的通道条上选择效果器。只启动可信的插件。使用默认绑定时，双击已放置插件的槽位即可打开[插件容器](plugin-wrapper.zh.md)。若启动失败，请在**检查器 → 插件设备**中核对实例，并参阅[宿主分组与诊断](plugin-host.zh.md)。内嵌编辑器使用原生输入，过渡期间可短暂显示只读纹理。采集或交互失败时，请选择**独立窗口**。
 
 ### 多条轨道共用一个乐器
 
