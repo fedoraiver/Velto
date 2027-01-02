@@ -36,6 +36,8 @@ mod diagnostics;
 mod discovery;
 pub(crate) mod folders;
 pub(crate) mod host;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod index;
 pub(crate) mod trust;
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 mod vst2_exports;
@@ -173,10 +175,21 @@ impl Cache {
     }
 
     fn apply(&self, module: &mut PluginModule) {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        self.apply_with(module, index::files::read);
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        self.apply_with(module, |path| File::open(path));
+    }
+
+    fn apply_with(
+        &self,
+        module: &mut PluginModule,
+        open: impl FnOnce(&Path) -> std::io::Result<File>,
+    ) {
         let Some(hash) = &module.fingerprint else {
             return;
         };
-        let Ok(file) = File::open(self.0.join(&module.id)) else {
+        let Ok(file) = open(&self.0.join(&module.id)) else {
             return;
         };
         let Some(entry) = Cached::read(file, module) else {
@@ -199,6 +212,9 @@ impl Cache {
     }
 
     fn save(&self, entry: &Cached) -> std::io::Result<()> {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let _pins = index::files::cache_directory(&self.0)?;
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
         std::fs::create_dir_all(&self.0)?;
         let path = self.0.join(&entry.module_id);
         if entry.report.result.as_ref().is_ok_and(|s| s.discardable) {
@@ -272,6 +288,8 @@ pub(crate) struct Manager {
     catalog: PluginCatalog,
     default_folders_approved: bool,
     job: Option<JoinHandle<(PluginCatalog, bool)>>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    preview: Option<index::Preview>,
     #[cfg(test)]
     mock_probe: Option<fn(&Path, &str) -> Result<Scan, String>>,
     active_scan: Option<ActiveScan>,
@@ -407,8 +425,31 @@ impl Manager {
         self.roots = roots;
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn startup(
+        &mut self,
+        settings: &SettingsStore,
+        referenced: Vec<(PluginFormat, String, String)>,
+    ) -> Result<Value, (&'static str, String)> {
+        self.restore_index(settings, referenced, true)
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn restore_launch_folders(
+        &mut self,
+        settings: &SettingsStore,
+        referenced: Vec<(PluginFormat, String, String)>,
+    ) {
+        if !self.roots.is_empty()
+            && let Err((_, error)) = self.restore_index(settings, referenced, false)
+        {
+            self.catalog.error = Some(error);
+        }
+    }
+
     /// A headless launch authorizes only its explicit roots. Never prompt or
     /// include the desktop's custom folders when restoring this catalog.
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
     pub(crate) fn restore_launch_folders(&mut self, settings: &SettingsStore) {
         if SUPPORTED
             && !self.roots.is_empty()
@@ -420,7 +461,15 @@ impl Manager {
     }
 
     pub fn poll(&mut self) {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if let Some(preview) = &mut self.preview {
+            preview.poll();
+        }
         if self.job.as_ref().is_some_and(|job| job.is_finished()) {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            {
+                self.preview = None;
+            }
             let cancelled = self
                 .active_scan
                 .take()
@@ -438,14 +487,22 @@ impl Manager {
 
     pub fn list(&self) -> Value {
         if self.job.is_some() {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if let Some(view) = self.preview.as_ref().and_then(|p| p.catalog.as_ref()) {
+                return Self::list_catalog(view);
+            }
             return json!(PluginCatalog {
                 busy: true,
                 discovered: self.catalog.discovered,
                 ..Default::default()
             });
         }
+        Self::list_catalog(&self.catalog)
+    }
+
+    fn list_catalog(catalog: &PluginCatalog) -> Value {
         // Keep originals intact so removing a winner restores the next copy.
-        let mut view = self.catalog.clone();
+        let mut view = catalog.clone();
         let mut seen = HashSet::new();
         for source in [
             PluginSource::Factory,
@@ -588,6 +645,8 @@ impl Manager {
             PluginCatalog::default()
         };
         let cache = Cache::for_settings(settings);
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let profile = settings.path().to_owned();
         let lang = settings.language();
         #[cfg(test)]
         let mock_probe = self.mock_probe;
@@ -653,18 +712,32 @@ impl Manager {
                         )
                         .err();
                     } else {
-                        let defaults = roots.is_empty();
-                        let mut roots = if defaults { default_roots() } else { roots };
-                        if defaults {
-                            roots.retain(|(path, _)| path.symlink_metadata().is_ok());
+                        #[cfg(all(windows, target_arch = "x86_64"))]
+                        {
+                            let scope = index::Scope::new(
+                                &profile,
+                                roots,
+                                selection,
+                                desktop,
+                                default_roots,
+                            );
+                            catalog = scope.refresh(&cache, Vec::new());
                         }
-                        if let Some(selection) = selection {
-                            selection.apply(&mut roots, desktop);
-                        }
-                        catalog = discovery::discover(&roots, &cache);
-                        #[cfg(all(target_os = "macos", target_arch = "aarch64", not(test)))]
-                        if defaults && catalog.error.is_none() {
-                            macos::registry::discover(&mut catalog, &cache);
+                        #[cfg(not(all(windows, target_arch = "x86_64")))]
+                        {
+                            let defaults = roots.is_empty();
+                            let mut roots = if defaults { default_roots() } else { roots };
+                            if defaults {
+                                roots.retain(|(path, _)| path.symlink_metadata().is_ok());
+                            }
+                            if let Some(selection) = selection {
+                                selection.apply(&mut roots, desktop);
+                            }
+                            catalog = discovery::discover(&roots, &cache);
+                            #[cfg(all(target_os = "macos", target_arch = "aarch64", not(test)))]
+                            if defaults && catalog.error.is_none() {
+                                macos::registry::discover(&mut catalog, &cache);
+                            }
                         }
                         approved_defaults = consent && catalog.discovered;
                     }
@@ -691,6 +764,12 @@ fn scan_controlled(
     let identity_matches = discovery::module_id(&module.path) == module.id
         && discovery::module_format(path) == Ok(module.format)
         && module.fingerprint.as_ref() == Some(&fingerprint);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let pins = identity_matches
+        .then(|| index::files::pin_module(path).ok())
+        .flatten();
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let identity_matches = pins.is_some();
     let Some((_, _lock, current)) = identity_matches
         .then(|| discovery::open_binary(path).ok())
         .flatten()

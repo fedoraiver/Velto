@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CID: &str = "00112233445566778899AABBCCDDEEFF";
+pub(super) const CID: &str = "00112233445566778899AABBCCDDEEFF";
 
 fn scan_one(
     module: &mut PluginModule,
@@ -26,7 +26,7 @@ fn scan_one(
 }
 
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-fn stub(path: &Path) {
+pub(super) fn stub(path: &Path) {
     let mut bytes = [0u8; 96];
     bytes[..2].copy_from_slice(b"MZ");
     bytes[60] = 64;
@@ -215,7 +215,7 @@ fn stub(path: &Path) {
     macos::tests::bundle(path);
 }
 
-fn vst2_stub(root: &Path, name: &str) {
+pub(super) fn vst2_stub(root: &Path, name: &str) {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     stub(&root.join(format!("{name}.vst")));
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
@@ -230,7 +230,7 @@ fn payload(path: &Path) -> PathBuf {
     }
 }
 
-fn package(root: &Path, name: &str) -> PathBuf {
+pub(super) fn package(root: &Path, name: &str) -> PathBuf {
     let contents = root.join(name).join("Contents");
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     stub(&root.join(name));
@@ -239,7 +239,7 @@ fn package(root: &Path, name: &str) -> PathBuf {
     contents
 }
 
-fn metadata(name: &str) -> String {
+pub(super) fn metadata(name: &str) -> String {
     let mut doc = json!({"Factory Info":{"Vendor":"Fixture"},"Classes":[
         {"Name":"Controller","Category":"Component Controller Class"},
         {"Name":name, "Category":PROCESSOR,"CID":CID.to_lowercase()}
