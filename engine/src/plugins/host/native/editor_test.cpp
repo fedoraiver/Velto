@@ -143,6 +143,60 @@ struct Vendor final : U::Implements<U::Directly<IEditController, IPlugView, IPlu
 };
 }
 
+static void captureVerifierLifetime() {
+    struct Probe {
+        int* destroyed{};
+        int value{};
+        ~Probe() { ++*destroyed; }
+    };
+    int created = 0, destroyed = 0, restored = 0;
+    Probe* queued = nullptr;
+    auto initialize = [&](Probe& probe) {
+        ++created;
+        probe.destroyed = &destroyed;
+        queued = &probe;
+        return true;
+    };
+    {
+        velto_vst3::CaptureVerifier<Probe> owner;
+        int requested = 0;
+        const auto restore = [&](Probe& probe, bool reused) {
+            assert(reused == (restored != 0));
+            assert(&probe == queued);
+            ++restored;
+            // Simulate a provider returning old bytes on the final call.
+            if (requested != 128) probe.value = requested;
+            return probe.value == requested;
+        };
+        for (; requested < 128; ++requested) {
+            assert(owner.verify(true, initialize, restore));
+            // Dispatch work queued by initialize after capture returns.
+            assert(!destroyed && queued->value == requested);
+        }
+        assert(created == 1 && restored == 128);
+        assert(!owner.verify(false, initialize, restore));
+        assert(restored == 128);
+        assert(!owner.verify(true, initialize, restore));
+        requested = 127;
+        assert(!owner.verify(true, initialize, restore));
+        assert(created == 1 && restored == 129 && !destroyed);
+    }
+    assert(destroyed == 1);
+    {
+        velto_vst3::CaptureVerifier<Probe> owner;
+        const auto unexpected = [](Probe&, bool) { assert(false); return false; };
+        const auto fail = [&](Probe& probe) {
+            initialize(probe);
+            assert(!owner.verify(false, initialize, unexpected));
+            return false;
+        };
+        assert(!owner.verify(false, fail, unexpected));
+        assert(!owner.verify(false, initialize, unexpected));
+        assert(created == 2 && destroyed == 1);
+    }
+    assert(destroyed == 2);
+}
+
 static void captureNotifications() {
     uint32_t queued = 2;
     bool first = true, second = true;
@@ -170,6 +224,7 @@ static void captureNotifications() {
 }
 
 int main() {
+    captureVerifierLifetime();
     captureNotifications();
     using Result = EditorResult;
     auto editor = owned(new Editor);
