@@ -259,13 +259,15 @@ impl Panel {
         if self.visible {
             let mut open = true;
             let mut later = false;
-            Window::new(tr(zh, "UVR6 stem separation"))
-                .id(Id::new("uvr6-handoff"))
-                .open(&mut open)
-                .default_width(430.)
-                .collapsible(false)
-                .vscroll(true)
-                .show(ctx, |ui| {
+            crate::detached::show_window(
+                ctx,
+                Window::new(tr(zh, "UVR6 stem separation"))
+                    .id(Id::new("uvr6-handoff"))
+                    .default_width(430.)
+                    .vscroll(true),
+                egui::Frame::window(&ctx.global_style()),
+                &mut open,
+                |ui| {
                     ui.strong(&target.uid);
                     if let Some(message) = &self.error {
                         ui.colored_label(ui.visuals().error_fg_color, tr(zh, message));
@@ -279,7 +281,8 @@ impl Panel {
                             self.inspect = true;
                         }
                     });
-                });
+                },
+            );
             self.visible = open && !later;
         }
         if !enabled {

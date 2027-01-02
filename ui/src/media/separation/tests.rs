@@ -265,12 +265,10 @@ fn separation_failed_preparation_allows_immediate_reopening() {
     assert!(panel.inspect && panel.error.is_none());
 }
 
-#[test]
-fn separation_menu_consumes_only_current_active_placements_once() {
-    let (doc, _) = crate::media::tests::document();
+fn current_clip(doc: &Document) -> Target {
     let project = doc.project.as_ref().unwrap();
     let clip = &project.tracks[0].clips[0];
-    let current = Target {
+    Target {
         file: doc.file.clone(),
         project: project.id.clone(),
         revision: doc.revision,
@@ -280,7 +278,100 @@ fn separation_menu_consumes_only_current_active_placements_once() {
             end: clip.start + clip.length,
         },
         selection: None,
+    }
+}
+
+#[test]
+fn separation_title_folds_and_closes_without_submitting_the_form() {
+    let (doc, _) = crate::media::tests::document();
+    let mut panel = Panel {
+        target: Some(current_clip(&doc)),
+        visible: true,
+        ticket: 17,
+        info: Some(Inspection {
+            executable: None,
+            media_generation: 7,
+            fingerprint: None,
+        }),
+        ..Default::default()
     };
+    let ctx = Context::default();
+    ctx.global_style_mut(|s| s.animation_time = 0.);
+    let id = Id::new("uvr6-handoff");
+    let rect = || ctx.memory(|m| m.area_rect(id)).unwrap();
+    let frame = |panel: &mut Panel, events| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200., 800.))),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            assert!(panel.draw(ui.ctx(), &doc, false, false).is_none());
+            let other = Id::new("foreground");
+            crate::detached::show_window(
+                &ctx,
+                Window::new("Other")
+                    .id(other)
+                    .fixed_pos(egui::pos2(880., 40.)),
+                egui::Frame::window(ui.style()),
+                &mut true,
+                |ui| ui.label("Foreground"),
+            );
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, other));
+        });
+        out.textures_delta.clear();
+        assert_eq!(panel.ticket, 17);
+        assert!(panel.pending.is_none());
+        out
+    };
+    let click = |panel: &mut Panel, pos| {
+        for pressed in [true, false] {
+            frame(
+                panel,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: PointerButton::Primary,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        frame(panel, vec![]);
+        frame(panel, vec![])
+    };
+    let title = || ctx.read_response(id.with("__title_click")).unwrap().rect;
+    let body = |out: &egui::FullOutput| {
+        out.shapes.iter().any(
+            |s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == "Local UVR6 application"),
+        )
+    };
+    for _ in 0..4 {
+        frame(&mut panel, vec![]);
+    }
+    let full = rect();
+    for folded in [true, false, true] {
+        let pos = title().left_center() - vec2(ctx.global_style().spacing.icon_width / 2., 0.);
+        let out = click(&mut panel, pos);
+        assert!(panel.visible && panel.info.is_some());
+        assert_eq!(body(&out), !folded);
+        assert_eq!(rect().width() < full.width(), folded);
+        assert_eq!(rect().height() < full.height(), folded);
+        let fill = ctx.global_style().visuals.widgets.open.weak_bg_fill;
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+            Shape::Rect(bg) if bg.fill == fill && bg.rect.contains(title().center()))));
+    }
+    click(&mut panel, rect().right_top() + vec2(-22., 16.));
+    assert!(!panel.visible && panel.target.is_none());
+}
+
+#[test]
+fn separation_menu_consumes_only_current_active_placements_once() {
+    let (doc, _) = crate::media::tests::document();
+    let current = current_clip(&doc);
+    let clip = &doc.project.as_ref().unwrap().tracks[0].clips[0];
     let ctx = Context::default();
     assert!(take_target(&ctx, &doc).is_none());
     for stale in [

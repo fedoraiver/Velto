@@ -12,6 +12,8 @@ egui uses the theme's open-widget fill for the active title. Inactive windows us
 
 [Standard windows](../../ui/src/detached/window.rs) now set the title frame's fill explicitly. The [shared painter](../../ui/src/widgets.rs) uses the same `widgets.open.weak_bg_fill` for custom titles, including the transition from the loading window to the editor. The [theme](../../ui/src/theme/style.rs) supplies the blue in the default palette. Changing the palette still changes the title. Only a fully folded window rounds the bottom of the title bar.
 
+The [UVR6 stem separation window](../../ui/src/media/separation.rs) disabled folding and bypassed the inactive title fill. It now uses the shared title bar with its original ID and request handling. Check every window constructor when auditing coverage. The [separation test](../../ui/src/media/separation/tests.rs) keeps a second window in front and checks for unintended requests while folding, restoring and closing the form.
+
 ## Verification
 
 The [theme tests](../../ui/src/theme/hover_tests.rs) check two windows at once. The [recovery](../../ui/src/draft_recovery/tests.rs) and [wrapper](../../ui/src/wrapper/frame/tests/fold.rs) tests inspect the painted fill after folding. These checks use egui shapes and simulated input. They do not sample a physical display or run a third-party editor.
