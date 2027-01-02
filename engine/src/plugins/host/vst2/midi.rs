@@ -8,6 +8,7 @@ pub(super) struct MidiBuffer {
     list: Events,
     messages: [Midi; MAX_EVENTS],
     members: Members,
+    silence: bool,
 }
 
 impl MidiBuffer {
@@ -20,7 +21,14 @@ impl MidiBuffer {
             },
             messages: [Midi::default(); MAX_EVENTS],
             members: Members::default(),
+            silence: false,
         })
+    }
+
+    pub(super) fn stop_sounds(&mut self) {
+        // Deliver these with the first replacing call after reactivation.
+        // effProcessEvents alone need not consume the borrowed messages.
+        self.silence = true;
     }
 
     pub(super) fn send(
@@ -41,8 +49,15 @@ impl MidiBuffer {
             };
             self.list.count += 1;
         };
-        if reset {
+        if reset || self.silence {
             self.members.reset(|data| push(0, data));
+        }
+        if std::mem::take(&mut self.silence) {
+            for channel in 0..16 {
+                for controller in STOP_CONTROLLERS {
+                    push(0, [0xb0 | channel, controller, 0]);
+                }
+            }
         }
         if notes.first().is_some_and(|n| usize::from(n.offset) < first)
             || !self.members.send(notes, |offset, data| {
@@ -74,8 +89,7 @@ mod tests {
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    #[test]
-    fn mpe_vst2_split_rebases_every_message_and_reset_keeps_the_attack_identity() {
+    fn accepting_handle() -> Handle {
         unsafe extern "C" fn accept(
             _: *mut Effect,
             _: i32,
@@ -86,10 +100,58 @@ mod tests {
         ) -> isize {
             1
         }
-        let handle = Handle {
+        Handle {
             raw: std::ptr::null_mut(),
             dispatch: accept,
+        }
+    }
+
+    #[test]
+    fn stop_sounds_vst2_clears_pedals_and_members_before_the_same_key_restarts() {
+        let handle = accepting_handle();
+        let mut events = MidiBuffer::new();
+        let attack = Note {
+            kind: Note::ON,
+            flags: Note::BEND,
+            bend: 4096,
+            key: 64,
+            velocity: 100,
+            id: 1,
+            ..Default::default()
         };
+        assert!(events.send(handle, &[attack], 0, false));
+        events.stop_sounds();
+        events.stop_sounds();
+        let fresh = Note { id: 2, ..attack };
+        assert!(events.send(handle, &[fresh], 0, false));
+        let messages = &events.messages[..events.list.count as usize];
+        assert_eq!(messages.len(), 2 + 16 * 5 + 2);
+        assert!(messages.iter().all(|m| m.delta == 0));
+        assert_eq!(messages[0].data, [0x81, 64, 0, 0]);
+        assert_eq!(messages[1].data, [0xe1, 0, 64, 0]);
+        for (channel, control) in messages[2..82].chunks_exact(5).enumerate() {
+            for (event, cc) in control.iter().zip([64, 66, 69, 123, 120]) {
+                assert_eq!(event.data, [0xb0 | channel as u8, cc, 0, 0]);
+            }
+        }
+        assert_eq!(messages[82].data, [0xe1, 0, 96, 0]);
+        assert_eq!(messages[83].data, [0x91, 64, 100, 0]);
+        let off = Note {
+            kind: Note::OFF,
+            flags: 0,
+            velocity: 0,
+            ..attack
+        };
+        assert!(events.send(handle, &[off], 0, false));
+        assert_eq!(events.list.count, 0);
+        assert!(events.send(handle, &[Note { id: 2, ..off }], 0, false));
+        assert_eq!(events.list.count, 2);
+        assert_eq!(events.messages[0].data, [0x81, 64, 0, 0]);
+    }
+
+    #[test]
+    fn mpe_vst2_split_rebases_every_message_and_reset_keeps_the_attack_identity() {
+        let handle = accepting_handle();
         let mut events = MidiBuffer::new();
         let attack = Note {
             id: 50_000,

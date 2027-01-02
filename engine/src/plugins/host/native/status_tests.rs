@@ -108,6 +108,50 @@ fn started() -> (Runtime, Fake) {
 }
 
 #[test]
+fn stop_sounds_reactivates_vst3_once_and_preserves_the_parameter_baseline() {
+    let (mut runtime, mut source) = started();
+    source.params[0].value = 0.85;
+    source.during = IO | VALUES;
+    source.echo_once = true;
+    assert!(runtime.reactivate(&mut source));
+    assert_eq!(
+        source.operations,
+        [
+            Query::Poll,
+            Query::Negotiate,
+            Query::Poll,
+            Query::Recheck,
+            Query::Poll,
+        ]
+    );
+    assert_eq!(source.params[0].value, 0.85);
+    assert_eq!(runtime.parameters[0].value, 0.25);
+    assert!(runtime.inspect(&mut source).unwrap().1.is_empty());
+}
+
+#[test]
+fn stop_sounds_rejects_vst3_reactivation_while_processing_or_after_timing_drift() {
+    for processing in [0, 1] {
+        let (mut runtime, mut source) = started();
+        source.current.processing = processing;
+        source.actual.latency += 1;
+        assert!(!runtime.reactivate(&mut source));
+        assert_eq!(
+            source.operations.contains(&Query::Negotiate),
+            processing == 0
+        );
+        assert_eq!(source.operations.last(), Some(&Query::Reject));
+        let error = runtime.inspect(&mut source).err().unwrap();
+        assert!(error.contains("stage=stop_sounds"));
+        assert!(error.contains(if processing == 0 {
+            "latency_changed"
+        } else {
+            "recheck_failed"
+        }));
+    }
+}
+
+#[test]
 fn vst3_status_accepts_large_controllers_without_truncating_or_renumbering() {
     for count in [4145, 4814, 8192] {
         let mut source = Fake {

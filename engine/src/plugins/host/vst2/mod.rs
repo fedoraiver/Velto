@@ -397,6 +397,22 @@ impl Instance {
     pub(super) fn processor(&self) -> Processor {
         Processor::new(self)
     }
+
+    // Mains changes can allocate or call the editor. Keep both on the
+    // instance owner, after effStopProcess and before the next start.
+    pub(super) fn reactivate(&mut self) -> bool {
+        if !self.active || self.plugin.check_configuration().is_err() {
+            return false;
+        }
+        self.plugin.handle.command(Op::Mains, 0, 0);
+        self.active = false;
+        if self.plugin.host.changed.load(Ordering::Acquire) {
+            return false;
+        }
+        self.plugin.handle.command(Op::Mains, 0, 1);
+        self.active = true;
+        self.plugin.check_configuration().is_ok()
+    }
 }
 
 #[cfg(all(windows, not(test)))]

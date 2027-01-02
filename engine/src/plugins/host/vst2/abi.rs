@@ -127,8 +127,10 @@ pub(super) struct Midi {
     pub reserved: [u8; 2],
 }
 
-// A discontinuity can require old releases in addition to a full new packet.
-pub(super) const MAX_EVENTS: usize = mpe::MESSAGES;
+// Sustain, sostenuto, hold 2, all notes off, then all sound off. Reserve
+// room for every channel on top of the full release and attack budget.
+pub(super) const STOP_CONTROLLERS: [u8; 5] = [64, 66, 69, 123, 120];
+pub(super) const MAX_EVENTS: usize = mpe::MESSAGES + 16 * STOP_CONTROLLERS.len();
 #[repr(C)]
 pub(super) struct Events {
     pub count: i32,

@@ -79,6 +79,9 @@ pub(super) struct Shared {
     inputs: Counters,
     outputs: Counters,
     pub(super) plan: AtomicU64,
+    // Last plan that requested a processor reset. A later ordinary plan
+    // publication must not cancel an unobserved request.
+    pub(super) stop_sounds: AtomicU64,
     pub(super) fault: AtomicU32,
     pub(super) editor: super::super::pointer::Signal,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -148,6 +151,13 @@ pub(super) struct Ring<'a> {
 }
 
 impl Ring<'_> {
+    // Consumer only. A concurrent producer can still publish one stale
+    // reply after this snapshot. The plan check rejects it on the next read.
+    pub(super) fn discard(&self) {
+        let write = self.counters.write.load(Acquire);
+        self.counters.read.store(write, Release);
+    }
+
     fn slot(&self, index: u32) -> *mut MaybeUninit<u8> {
         let offset = self.slots.offset + (index as usize % SLOTS) * self.slots.stride;
         // SAFETY: Slots::append checked every slot through the end of the

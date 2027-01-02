@@ -17,7 +17,7 @@ use std::{
 };
 use velto_protocol::editor_timeline::{Stage, Trace};
 
-const VERSION: u32 = 22;
+const VERSION: u32 = 23;
 const LIMIT: usize = 1024 * 1024;
 // A full VST3 table can contain 8192 titles of 128 UTF-16 units, each
 // requiring up to six JSON bytes. This budget covers the entire group.
@@ -1694,7 +1694,7 @@ fn serve() -> io::Result<()> {
     let mut processors = rack.processors();
     // Only the worker may defer consuming blocks during state I/O. The
     // engine callback sees the same bounded, nonblocking queues as before.
-    let exclusive = std::sync::Mutex::new(());
+    let exclusive = std::sync::Mutex::new(super::worker::ProcessingGate::default());
     thread::scope(|scope| {
         #[cfg(test)]
         let _ = scope;
@@ -1702,29 +1702,40 @@ fn serve() -> io::Result<()> {
         {
             let running = map.clone();
             let gate = &exclusive;
+            let has_vst = devices
+                .iter()
+                .any(|d| matches!(d.format, PluginFormat::Vst2 | PluginFormat::Vst3));
             scope.spawn(move || {
                 while running.healthy() {
-                    if !gate.try_lock().is_ok_and(|_guard| {
+                    if !gate.try_lock().is_ok_and(|mut guard| {
                         // Every pending change must reach its processing-thread
                         // stop, even while another slot is still waiting.
                         let mut ready = true;
                         for p in &mut processors {
                             ready &= p.ready();
                         }
-                        ready
-                            && running.consume(generation, &mut packet, |packet| {
-                                let b = &packet.block;
-                                b.changes[..b.points as usize]
-                                    .iter()
-                                    .all(|p| usize::from(p.stage) < processors.len())
-                                    && processors.iter_mut().enumerate().all(|(i, p)| {
-                                        let ok = p.process(packet);
-                                        if !ok {
-                                            running.processor_failed(i);
-                                        }
-                                        ok
-                                    })
+                        if !ready
+                            || !guard.can_consume(&running, has_vst, || {
+                                for p in &mut processors {
+                                    p.stop_sounds();
+                                }
                             })
+                        {
+                            return false;
+                        }
+                        running.consume(generation, &mut packet, |packet| {
+                            let b = &packet.block;
+                            b.changes[..b.points as usize]
+                                .iter()
+                                .all(|p| usize::from(p.stage) < processors.len())
+                                && processors.iter_mut().enumerate().all(|(i, p)| {
+                                    let ok = p.process(packet);
+                                    if !ok {
+                                        running.processor_failed(i);
+                                    }
+                                    ok
+                                })
+                        })
                     }) {
                         thread::sleep(Duration::from_micros(150));
                     }
@@ -1757,7 +1768,9 @@ fn serve() -> io::Result<()> {
                     .map_err(|_| "Plugin processor failed".to_string())
                     .and_then(|_guard| {
                         #[cfg(not(test))]
-                        rack.service();
+                        let mut guard = _guard;
+                        #[cfg(not(test))]
+                        rack.service(&mut guard, &map);
                         rack.inspect()
                     });
                 let reply = inspected.and_then(|mut infos| {
@@ -1918,8 +1931,8 @@ fn serve() -> io::Result<()> {
                     });
                     rack.pump(&mut placement_failures);
                     #[cfg(not(test))]
-                    if let Ok(_guard) = exclusive.try_lock() {
-                        rack.service();
+                    if let Ok(mut guard) = exclusive.try_lock() {
+                        rack.service(&mut guard, &map);
                     }
                     #[cfg(all(windows, not(test)))]
                     if instrument_open {

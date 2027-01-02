@@ -14,6 +14,32 @@ fn notes(count: usize, offset: u16) -> Vec<Note> {
 }
 
 #[test]
+fn stop_sounds_discards_delayed_events_and_keeps_the_next_attack_on_time() {
+    let mut delay = NoteDelay::new(5);
+    let capacities = (delay.pending.capacity(), delay.due.capacity());
+    let mut old = notes(NOTES, 0);
+    old.extend(notes(NOTES, 7));
+    assert_eq!(delay.advance(&old, 8).unwrap().len(), NOTES);
+    assert_eq!(delay.pending.len(), NOTES);
+    delay.clear();
+    delay.clear();
+    assert!(delay.due.is_empty());
+    assert_eq!(delay.position, 8);
+
+    let attack = Note {
+        kind: Note::ON,
+        id: 700,
+        offset: 1,
+        ..Default::default()
+    };
+    assert!(delay.advance(&[attack], 5).unwrap().is_empty());
+    let due = delay.advance(&[], 2).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!((due[0].id, due[0].offset), (700, 1));
+    assert_eq!(capacities, (delay.pending.capacity(), delay.due.capacity()));
+}
+
+#[test]
 fn mpe_packets_keep_whole_frames_at_256_and_257_events() {
     let mut events = notes(NOTES, 0);
     let mut packets = NotePackets::new(&events, FRAMES).unwrap();

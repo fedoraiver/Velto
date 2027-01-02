@@ -188,6 +188,13 @@ impl Processor {
         true
     }
 
+    pub(in super::super) fn stop_sounds(&mut self) {
+        self.stop();
+        if let Some(midi) = &mut self.midi {
+            midi.stop_sounds();
+        }
+    }
+
     pub(in super::super) fn stop(&mut self) {
         if self.running {
             self.handle.command(Op::Stop, 0, 0);

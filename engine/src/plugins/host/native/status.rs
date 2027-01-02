@@ -229,7 +229,7 @@ impl Runtime {
     pub fn initialize(&mut self, source: &mut impl Source) -> Result<(), String> {
         let s = checked("create", source.query(Query::Poll), 0)?;
         self.refresh(source, "create", s.flags, true)?;
-        self.review(source, "create")
+        self.review(source, "create", false)
     }
 
     pub fn mapped_index(&self, id: u32) -> Option<i32> {
@@ -285,16 +285,28 @@ impl Runtime {
 
     // The processing thread stops itself before packet consumption. Never
     // wait for it while holding the worker gate. The next pump resumes here.
-    fn review(&mut self, source: &mut impl Source, stage: &str) -> Result<(), String> {
+    fn review(
+        &mut self,
+        source: &mut impl Source,
+        stage: &str,
+        reactivate: bool,
+    ) -> Result<(), String> {
         let mut flags = 0;
         let mut before = checked(stage, source.query(Query::Poll), flags)?;
+        if reactivate && before.processing != 0 {
+            return Err(fault(stage, 10, before.flags));
+        }
+        let mut negotiated = false;
         // A negotiation may synchronously request another change. Allow one
         // more readback, without looping on a controller that never settles.
         for _ in 0..2 {
-            if before.flags == 0 || (before.processing != 0 && before.flags & CONFIG != 0) {
+            if (before.flags == 0 && (!reactivate || negotiated))
+                || (before.processing != 0 && before.flags & CONFIG != 0)
+            {
                 return Ok(());
             }
-            let action = if before.flags & IO != 0 && flags & IO == 0 {
+            let action = if !negotiated && (reactivate || before.flags & IO != 0) {
+                negotiated = true;
                 Query::Negotiate
             } else if before.flags & CONFIG != 0 {
                 Query::Recheck
@@ -335,8 +347,20 @@ impl Runtime {
     }
 
     pub fn service(&mut self, source: &mut impl Source) {
+        self.update(source, "inspect", false);
+    }
+
+    // ABI 9 Negotiate cycles setActive on the owner after the null block
+    // stopped processing. Preserve controller state and recheck the same
+    // buses and timing, including changes reported during reactivation.
+    pub fn reactivate(&mut self, source: &mut impl Source) -> bool {
+        self.update(source, "stop_sounds", true);
+        self.failure.is_none()
+    }
+
+    fn update(&mut self, source: &mut impl Source, stage: &str, reactivate: bool) {
         if self.failure.is_none()
-            && let Err(error) = self.review(source, "inspect")
+            && let Err(error) = self.review(source, stage, reactivate)
         {
             source.query(Query::Reject);
             self.failure = Some(error);

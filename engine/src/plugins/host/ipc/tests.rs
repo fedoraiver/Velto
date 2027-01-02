@@ -381,7 +381,9 @@ fn stereo_bus_metadata_rejects_old_or_mismatched_transport() {
     let bytes = transport_layout(devices).unwrap().bytes();
     assert_ne!(bytes, base);
     assert!(check_transport(VERSION, bytes, devices).is_ok());
-    assert_eq!(VERSION, 22);
+    assert_eq!(VERSION, 23);
+    // IPC 22 has no independent processor reset request in the header.
+    assert!(check_transport(22, bytes, devices).is_err());
     // IPC 21 had the same mapping size but a different interpretation of Note.
     assert!(check_transport(21, bytes, devices).is_err());
     assert!(check_transport(VERSION + 1, bytes, devices).is_err());

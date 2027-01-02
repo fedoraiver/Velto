@@ -460,6 +460,14 @@ impl Mapping {
         all(windows, target_arch = "x86_64"),
         all(target_os = "macos", target_arch = "aarch64")
     ))]
+    pub(super) fn stop_request(&self) -> u64 {
+        self.data().stop_sounds.load(Acquire)
+    }
+
+    #[cfg(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     pub(super) fn failed_processor(&self) -> Option<usize> {
         let index = self.data().fault.load(Acquire).checked_sub(2)? as usize;
         (index < STAGES).then_some(index)
@@ -485,12 +493,9 @@ impl Mapping {
         })
     }
 
-    #[cfg(all(
-        not(test),
-        any(
-            all(windows, target_arch = "x86_64"),
-            all(target_os = "macos", target_arch = "aarch64")
-        )
+    #[cfg(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
     ))]
     pub(super) fn consume(
         &self,
@@ -501,6 +506,7 @@ impl Mapping {
         if !self.inputs().pop(packet) {
             return false;
         }
+        #[cfg(not(test))]
         packet.timings.begin(packet.submitted, self.tick_rate);
         if packet.plan != self.data().plan.load(Acquire) {
             return true;
@@ -509,10 +515,17 @@ impl Mapping {
             self.fail();
             return true;
         }
+        #[cfg(not(test))]
         let frames = packet.block.frames;
-        if !run(packet) || !self.outputs().push(packet) {
+        if !run(packet) {
+            self.fail();
+        } else if packet.plan != self.data().plan.load(Acquire) {
+            // A stop or plan replacement raced the processor call.
+            return true;
+        } else if !self.outputs().push(packet) {
             self.fail();
         } else {
+            #[cfg(not(test))]
             self.data()
                 .processing
                 .record(generation, frames, packet.timings.values());
@@ -549,6 +562,24 @@ pub(crate) struct Endpoint {
 }
 
 impl Endpoint {
+    /// Invalidate this group's pipeline even if no further audio is submitted.
+    /// Only the live callback publishes plans. The independent reset request
+    /// also survives a graph swap before the worker next gets to run.
+    pub(crate) fn stop_sounds(&mut self) {
+        self.pending = false;
+        self.late = 0;
+        self.position = 0;
+        self.plan = self.map.serial.fetch_add(1, Relaxed);
+        let shared = self.map.data();
+        // Keep zero until the first exchange. The Windows startup watchdog
+        // uses this to distinguish audio work from an idle editor.
+        if shared.plan.load(Acquire) != 0 {
+            shared.plan.store(self.plan, Release);
+        }
+        shared.stop_sounds.store(self.plan, Release);
+        self.map.outputs().discard();
+    }
+
     // Only private audio planes. Each worker's shared rings are charged
     // separately, once per generation, regardless of the number of inserts.
     pub(crate) fn buffer_bytes(&self) -> usize {

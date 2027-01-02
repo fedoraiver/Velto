@@ -9,6 +9,43 @@ use crate::plugin_state::{Snapshot, StateRef};
 #[path = "worker/surface.rs"]
 mod surface;
 
+/// Protected by the worker's existing processing gate. The engine only
+/// publishes a request in shared memory and never takes this lock.
+#[derive(Default)]
+pub(super) struct ProcessingGate {
+    handled: u64,
+    reactivate: bool,
+}
+
+impl ProcessingGate {
+    pub(super) fn can_consume(
+        &mut self,
+        map: &super::shared::Mapping,
+        has_vst: bool,
+        stop_processors: impl FnOnce(),
+    ) -> bool {
+        // Acquire the producer's write *before* sampling its reset request.
+        // If the queue was empty, a racing first attack must wait for the
+        // next poll instead of slipping into an unreset rack.
+        let pending = map.pending_input();
+        let request = map.stop_request();
+        if self.handled != request {
+            self.handled = request;
+            if !self.reactivate {
+                stop_processors();
+                self.reactivate = has_vst;
+            }
+        }
+        pending && !self.reactivate && map.healthy()
+    }
+
+    // The owner holds the gate until all reactivations have succeeded or
+    // the mapping has been faulted. No packet is popped during this handoff.
+    pub(super) fn take_reactivation(&mut self) -> bool {
+        std::mem::take(&mut self.reactivate)
+    }
+}
+
 /// Control-thread state only. No plugin bytes or resource paths enter a Block.
 pub(super) struct Binding {
     instance: String,
@@ -121,7 +158,7 @@ impl Binding {
         &self,
         rack: &mut Rack,
         request: super::mapped::Request,
-        exclusive: &std::sync::Mutex<()>,
+        exclusive: &std::sync::Mutex<ProcessingGate>,
     ) -> Result<super::mapped::Reply, String> {
         let index = request.index;
         if self.instance != request.instance
