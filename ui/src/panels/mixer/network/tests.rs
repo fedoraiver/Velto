@@ -271,6 +271,65 @@ fn press(pos: Pos2, pressed: bool) -> Vec<Event> {
 }
 
 #[test]
+fn network_picker_shows_one_product_and_pins_the_first_scanned_format() {
+    let (_, snap, mut draft) = fixture();
+    let ctx = Context::default();
+    let mut manager = crate::plugins::Manager::default();
+    let module = |format: PluginFormat, cid: &str, pin: &str, scan: Value| {
+        json!({"format":format,"id":format.key(),"path":format!("Room.{}",format.extension()),
+            "source":"cache","scan":scan,"fingerprint":pin.repeat(64),"duplicates":[],
+            "classes":[{"cid":cid,"name":"Room","vendor":"Test","role":"effect"}]})
+    };
+    let scanned = json!({"outcome":"success"});
+    manager.receive(
+        "list_plugins",
+        &json!({"ok":true,"result":{"busy":false,"discovered":true,
+        "modules":[module(PluginFormat::Vst2, "41424344", "b", scanned.clone()),
+            module(PluginFormat::Clap, "org.example.room", "a", scanned),
+            module(PluginFormat::Vst3, &"1".repeat(32), "c", Value::Null)]}}),
+    );
+    manager.receive(
+        "list_plugin_hosts",
+        &json!({"ok":true,"result":{"revision":3,"hosts":[],"failed":[],
+        "available":true,"formats":{"clap":true,"vst3":true,"vst2":true}}}),
+    );
+    manager.publish_catalog(&ctx, true);
+    let mut query = "vst3".to_owned();
+    let mut draw = |events| {
+        let mut selected = None;
+        let output = ctx.run_ui(
+            RawInput {
+                events,
+                focused: true,
+                ..Default::default()
+            },
+            |ui| {
+                selected =
+                    catalog::picker(ui, false, &mut query, &mut draft, &snap, &Insert::Loose);
+            },
+        );
+        (output, selected)
+    };
+    let (view, _) = draw(vec![]);
+    let rows: Vec<_> = view
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text().contains("Room") => Some(t),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].galley.text(), "Effect · Room · Test");
+    let pos = rows[0].pos + rows[0].galley.rect.center().to_vec2();
+    assert!(draw(press(pos, true)).1.is_none());
+    let device = draw(press(pos, false)).1.unwrap().device.unwrap();
+    assert_eq!(device.format, PluginFormat::Clap);
+    assert_eq!(device.class_id, "org.example.room");
+    assert_eq!(device.fingerprint, Some("a".repeat(64)));
+}
+
+#[test]
 fn review_requires_an_explicit_apply_and_keeps_the_draft_after_dispatch() {
     let (mut doc, snap, mut draft) = fixture();
     draft

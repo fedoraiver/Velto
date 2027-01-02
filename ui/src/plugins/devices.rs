@@ -81,6 +81,23 @@ fn choose(
         return placement::place(ui, doc, track, target, payload, zh);
     }
     ui.separator();
+    ui.collapsing(t("Offline placeholder"), |ui| {
+        placeholder(ui, doc.revision, track, replace, class_id, format, zh)
+    })
+    .body_returned
+    .flatten()
+}
+
+fn placeholder(
+    ui: &mut Ui,
+    revision: u64,
+    track: &Track,
+    replace: Option<&str>,
+    class_id: &mut String,
+    format: &mut PluginFormat,
+    zh: bool,
+) -> Option<Value> {
+    let t = |key| tr(zh, key);
     ui.horizontal(|ui| {
         ui.selectable_value(format, PluginFormat::Vst3, "VST3");
         ui.selectable_value(format, PluginFormat::Vst2, "VST2");
@@ -100,10 +117,10 @@ fn choose(
         ui.close();
         let mut args = json!({"format":format,"class_id":class_id});
         if let Some(id) = replace {
-            return Some(edit(doc.revision, "replace", Some(id), args));
+            return Some(edit(revision, "replace", Some(id), args));
         }
         args["track"] = json!(track.id);
-        return Some(edit(doc.revision, "add", None, args));
+        return Some(edit(revision, "add", None, args));
     }
     None
 }
@@ -666,6 +683,10 @@ mod tests {
         ctx.global_style_mut(|style| style.animation_time = 0.);
         let mut manager = placed(&ctx);
         assert_eq!(click_label(&ctx, &mut manager, "Add plug-in"), None);
+        for format in ["VST2", "VST3", "CLAP"] {
+            assert!(find(&ctx, &mut manager, format).is_none());
+        }
+        assert_eq!(click_label(&ctx, &mut manager, "Offline placeholder"), None);
         assert_eq!(click_label(&ctx, &mut manager, "VST2"), None);
         let id = find(&ctx, &mut manager, "VST2 class ID (8 hex digits, nonzero)").unwrap();
         assert!(frame(&ctx, &mut manager, pointer(id, true)).1.is_none());

@@ -168,8 +168,7 @@ fn unique_ids(catalog: &PluginCatalog) -> HashMap<Key, Option<Position>> {
 
 // Some VST3 processors declare a VST2 replacement UID: "VST", all four
 // uniqueID bytes and nine lower-case ASCII name bytes, zero-padded. Require
-// the complete UID AND matching metadata. Never infer a link from a prefix,
-// name, path, or arbitrary CLAP descriptor containing one of these strings.
+// the complete UID AND matching metadata for a verified replacement.
 fn replacement_uid(class: &PluginClass) -> Option<String> {
     use std::fmt::Write;
     if !PluginFormat::Vst2.valid_id(&class.cid)
@@ -187,10 +186,69 @@ fn replacement_uid(class: &PluginClass) -> Option<String> {
     Some(uid)
 }
 
+// Some vendors use independent class IDs in every format. Only combine their
+// picker rows when the entire catalog gives one unambiguous set of modules.
+// Never use this evidence to suggest a replacement for a failed scan.
+fn matching_modules(
+    catalog: &PluginCatalog,
+    ids: &HashMap<Key, Option<Position>>,
+    claimed: &HashMap<Key, usize>,
+) -> Vec<Vec<Position>> {
+    let mut sets = HashMap::new();
+    for (pos, _, class) in positions(catalog) {
+        if class.role != PluginRole::Unknown
+            && !class.vendor.trim().is_empty()
+            && !class.name.trim().is_empty()
+        {
+            sets.entry((&class.vendor, &class.name, class.role))
+                .or_insert_with(Vec::new)
+                .push(pos);
+        }
+    }
+    sets.into_values()
+        .filter(|members| {
+            if !(2..=PRIORITY.len()).contains(&members.len()) {
+                return false;
+            }
+            let mut formats = HashMap::new();
+            let mut stem = None;
+            for &(i, j) in members {
+                let module = &catalog.modules[i];
+                let class = &module.classes[j];
+                let key = (module.format, class.cid.clone());
+                if !module.format.valid_id(&class.cid)
+                    || ids.get(&key) != Some(&Some((i, j)))
+                    || claimed.contains_key(&key)
+                    || formats.insert(module.format, class).is_some()
+                {
+                    return false;
+                }
+                let file = module.path.rsplit(['/', '\\']).next().unwrap_or_default();
+                let Some((name, _)) = file.rsplit_once('.') else {
+                    return false;
+                };
+                if name.trim().is_empty() || *stem.get_or_insert(name) != name {
+                    return false;
+                }
+            }
+            // An explicit but contradictory replacement ID outweighs matching metadata.
+            if let (Some(v2), Some(v3)) = (
+                formats.get(&PluginFormat::Vst2),
+                formats.get(&PluginFormat::Vst3),
+            ) && v3.cid.starts_with("565354")
+            {
+                return replacement_uid(v2).as_ref() == Some(&v3.cid);
+            }
+            true
+        })
+        .collect()
+}
+
 #[derive(Default)]
 pub(super) struct Products {
     groups: Vec<Vec<Position>>,
     alternatives: HashMap<Position, Position>,
+    duplicate_names: HashSet<Position>,
 }
 
 impl Products {
@@ -254,6 +312,13 @@ impl Products {
                 }
             }
         }
+        let priority = |&pos: &Position| {
+            let row = index.version(pos);
+            (
+                row.problem.is_some(),
+                index.priority.iter().position(|&f| f == row.module.format),
+            )
+        };
         let mut grouped = HashMap::new();
         for mapping in links {
             let mut members = Vec::new();
@@ -273,13 +338,7 @@ impl Products {
             if !valid || members.len() < 2 {
                 continue;
             }
-            members.sort_by_key(|&pos| {
-                let row = index.version(pos);
-                (
-                    row.problem.is_some(),
-                    index.priority.iter().position(|&f| f == row.module.format),
-                )
-            });
+            members.sort_by_key(priority);
             // Resolve against the complete, verified group before filtering
             // the list. A hint is never used to build a placement payload.
             let best = members[0];
@@ -296,6 +355,23 @@ impl Products {
             }
             groups.push(members);
         }
+        for mut members in matching_modules(catalog, &ids, &claimed) {
+            // An unclaimed automatic VST2/VST3 pair can gain a CLAP choice.
+            let group = members.iter().find_map(|pos| grouped.get(pos).copied());
+            let i = group.unwrap_or(groups.len());
+            members.sort_by_key(priority);
+            for &pos in &members {
+                grouped.insert(pos, i);
+            }
+            if group.is_some() {
+                groups[i] = members;
+            } else {
+                groups.push(members);
+            }
+        }
+        // "Choose in Browser" must lead to the verified version even when a
+        // higher-priority, independently identified format joined the row.
+        alternatives.retain(|pos, best| groups[grouped[pos]][0] == *best);
         let mut ordered = Vec::new();
         for (pos, _, _) in positions(catalog) {
             if let Some(&i) = grouped.get(&pos) {
@@ -306,9 +382,20 @@ impl Products {
                 ordered.push(vec![pos]);
             }
         }
+        let mut names = HashMap::new();
+        let mut duplicate_names = HashSet::new();
+        for members in &ordered {
+            let (i, j) = members[0];
+            let class = &catalog.modules[i].classes[j];
+            if let Some(first) = names.insert((class.role, &class.name), members) {
+                duplicate_names.extend(first);
+                duplicate_names.extend(members);
+            }
+        }
         Self {
             groups: ordered,
             alternatives,
+            duplicate_names,
         }
     }
 }
@@ -318,12 +405,25 @@ pub(crate) struct Version<'a> {
     pub(crate) module: &'a PluginModule,
     pub(crate) class: &'a PluginClass,
     pub(crate) problem: Option<&'a str>,
+    duplicate_name: bool,
     preflight_passed: bool,
     alternative: Option<(&'a PluginModule, &'a PluginClass)>,
 }
 
 impl Version<'_> {
-    pub(crate) fn reason(&self, zh: bool) -> Option<String> {
+    pub(crate) fn choice_label(&self, show_vendor: bool) -> String {
+        let class = self.class;
+        let mut label = class.name.clone();
+        if (show_vendor || self.duplicate_name) && !class.vendor.is_empty() {
+            label.push_str(&format!(" · {}", class.vendor));
+        }
+        if self.duplicate_name {
+            label.push_str(&format!(" · {}", class.cid));
+        }
+        label
+    }
+
+    fn reason(&self, zh: bool) -> Option<String> {
         self.problem
             .map(|error| scan::reason(self.module, error, zh))
     }
@@ -428,6 +528,7 @@ impl Index {
             module,
             class,
             problem,
+            duplicate_name: self.products.duplicate_names.contains(&(i, j)),
             preflight_passed,
             alternative,
         }
@@ -504,11 +605,7 @@ impl Index {
                     .max_height(120.)
                     .show(ui, |ui| {
                         for (module, problem) in failures {
-                            ui.label(format!(
-                                "{} · {}",
-                                module.format.key().to_ascii_uppercase(),
-                                crate::widgets::UiPath::new(&module.path)
-                            ));
+                            ui.label(crate::widgets::display_path(&module.path));
                             ui.weak(tr(zh, "Processor identity unknown"));
                             ui.weak(scan::channels(module.scan, zh));
                             ui.weak(tr(zh, "Host preflight unavailable"));

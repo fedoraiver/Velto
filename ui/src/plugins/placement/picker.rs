@@ -224,8 +224,7 @@ pub(in crate::plugins) fn choose<'a>(
             }
             for &(target, version) in &rows[range] {
                 let (module, class) = (version.module, version.class);
-                let format = module.format.key().to_ascii_uppercase();
-                let mut label = format!("{format} · {} · {}", class.name, class.vendor);
+                let mut label = version.choice_label(true);
                 if class.role == PluginRole::Unknown {
                     let role = if inspector {
                         match target {
@@ -237,8 +236,8 @@ pub(in crate::plugins) fn choose<'a>(
                     };
                     label.push_str(&format!(" · {}", tr(zh, role)));
                 }
-                if let Some(reason) = version.reason(zh) {
-                    label = format!("! {label} · {reason}");
+                if version.problem.is_some() {
+                    label = format!("! {label} · {}", tr(zh, "Unavailable"));
                 }
                 let hint = format!(
                     "{label}\n{}\n{}\n{}",

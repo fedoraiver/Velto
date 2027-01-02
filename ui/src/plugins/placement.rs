@@ -431,11 +431,9 @@ impl Review {
         if !widgets::modal_title(ui, Label::new(RichText::new(title).strong())) {
             return Ok(None);
         }
-        ui.weak(format!(
-            "{}  ·  {}",
-            self.payload.format.key().to_ascii_uppercase(),
-            plan.class.vendor
-        ));
+        if !plan.class.vendor.is_empty() {
+            ui.weak(&plan.class.vendor);
+        }
         if matches!(plan.class.role, PluginRole::Unknown) {
             ui.label(t("The plug-in type is unknown. Confirm how to use it."));
         }

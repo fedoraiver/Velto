@@ -6,7 +6,6 @@ use crate::{
 };
 use egui::{CollapsingHeader, PointerButton, Popup, Response, TextEdit, Ui};
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use velto_protocol::{Document, Status, plugins::PluginRole};
 
 #[cfg(test)]
@@ -84,15 +83,6 @@ fn draw_catalog(
     });
     let can_place = ready && catalog.discovered && !catalog.busy && catalog.error.is_none();
     let class_rows = index.rows(&filter);
-    let mut labels = HashMap::new();
-    for version in &class_rows {
-        let key = (
-            version.class.role,
-            &version.class.name,
-            version.module.format,
-        );
-        *labels.entry(key).or_insert(0) += 1;
-    }
     let mut found = false;
     for (role, heading) in [
         (PluginRole::Instrument, "Instruments"),
@@ -113,8 +103,7 @@ fn draw_catalog(
             let draggable = role != PluginRole::Unknown;
             let enabled =
                 can_place && version.problem.is_none() && (draggable || selected_track.is_some());
-            let duplicate_label = labels[&(role, &class.name, module.format)] > 1;
-            let row = row(ui, theme, version, doc, zh, enabled, duplicate_label);
+            let row = row(ui, theme, version, doc, zh, enabled);
             version.show_guidance(ui, zh);
             let Some(project) = valid_project.filter(|_| enabled) else {
                 continue;
@@ -167,18 +156,13 @@ fn row(
     doc: &Document,
     zh: bool,
     enabled: bool,
-    duplicate_label: bool,
 ) -> Response {
     let (module, class) = (version.module, version.class);
     let draggable = class.role != PluginRole::Unknown;
-    let format = module.format.key().to_ascii_uppercase();
-    let mut label = format!("{} · {format}", class.name);
-    if duplicate_label {
-        label.push_str(&format!(" · {} · {}", class.vendor, class.cid));
+    let mut label = version.choice_label(false);
+    if version.problem.is_some() {
+        label = format!("! {label} · {}", tr(zh, "Unavailable"));
     }
-    let title = version
-        .reason(zh)
-        .map(|reason| format!("! {label} · {reason}"));
     let id = ui.id().with((
         &doc.file,
         doc.project.as_ref().map(|project| &project.id),
@@ -188,9 +172,7 @@ fn row(
         &module.fingerprint,
         &class.cid,
     ));
-    let control = Control::new(theme, title.as_deref().unwrap_or(&label))
-        .id(id)
-        .row(false);
+    let control = Control::new(theme, &label).id(id).row(false);
     let response = ui.add_enabled(
         enabled,
         if draggable {
@@ -202,7 +184,7 @@ fn row(
     let hint = || {
         format!(
             "{}\n{}\n{}\n{}\n{}",
-            title.as_deref().unwrap_or(&label),
+            label,
             class.vendor,
             class.cid,
             UiPath::new(&module.path),

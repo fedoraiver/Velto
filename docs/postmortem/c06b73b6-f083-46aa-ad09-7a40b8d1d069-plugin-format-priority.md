@@ -6,12 +6,22 @@ English | [中文](c06b73b6-f083-46aa-ad09-7a40b8d1d069-plugin-format-priority.z
 
 The picker asked for a format on each product row. A separate pair of rows for Ample Guitar SC had matching display names in the screenshot. Names did not establish whether their class IDs identified the same product.
 
+The revised requirement also hides the selected format when adding or replacing a plug-in. The [Browser](../../ui/src/panels/plugin_browser.rs), [slot and Inspector picker](../../ui/src/plugins/placement/picker.rs) and [module network](../../ui/src/panels/mixer/network/catalog.rs) now use the same product label. Ambiguous names show vendor and class ID. [Offline placeholders](../../ui/src/plugins/devices.rs) expose format selection only on expansion. Settings and placed devices retain exact format details.
+
 ## Product identity and focus
 
 [Product grouping](../../ui/src/plugins/placement/products.rs) keeps the complete VST2 replacement UID, vendor, name and role checks. Ambiguous identities need an explicit mapping. Settings keeps diagnostics per format and stores the preferred order. Each picker uses the highest eligible candidate for a new choice. A query can match another member. A drag retains its original fingerprint and fails if the candidate becomes invalid.
 
 During integration, clicking a result could move focus out of the search field before the second press. [Mouse dispatch](../../ui/src/mouse.rs) now identifies the catalog search field specifically so double-click can finish without treating every text input as a picker.
 
+## Duplicate rows with independent class IDs
+
+The Windows catalog reported Arturia's Analog Lab V as an instrument in both formats. The VST2 class was `416C6176`. The VST3 class was `4172747541564953416C617650726F63`. The old automatic rule required a complete replacement UID starting with `565354`, so these modules appeared separately without a manual link. It also had no automatic match for CLAP.
+
+For new choices only, compare the complete vendor, product name, known role and module filename without its extension across the full catalog before filtering. Require one candidate per format and unique valid class IDs. Respect manual links and reject contradictory replacement IDs. Keep this grouping separate from verified replacement advice. Show **Choose in Browser** only if the Browser would select the verified candidate. Never use these display matches to resolve an existing instance.
+
 ## Verification
 
-The `plugin_format_order_input_` tests exercise all six orders and reset. `verified_pairs_have_one_row_and_unverified_names_require_explicit_links` checks automatic and explicit grouping. The Browser and placement tests cover search, fallback and the emitted choice. These simulations passed. The real catalog and class IDs from the screenshot were unavailable for verification. No scan or plug-in load was performed.
+The original simulations passed for all six orders, reset, replacement UIDs, manual links, search and placement. The Ample screenshot's actual class IDs were unavailable.
+
+The updated [product tests](../../ui/src/plugins/placement/products/tests.rs) use the reported Analog Lab V IDs with synthetic fingerprints, simulated Ample entries and conflicting identities. [Browser](../../ui/src/panels/plugin_browser/tests.rs), [placement](../../ui/src/plugins/placement/tests.rs) and [network](../../ui/src/panels/mixer/network/tests.rs) tests check visible labels and the selected format, class and fingerprint. The format and GUI path checks passed. The updated Rust tests, builds and live picker checks on Windows and macOS remain pending integration. This change did not scan or load plug-ins.
