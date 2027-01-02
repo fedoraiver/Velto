@@ -18,4 +18,15 @@ The polling loop also accepted a zero exit status before checking the clock. It 
 
 Static inspection confirmed the marker order and the host's error check. The [host regression](../../engine/src/plugins/host/tests.rs) uses both channel counts and timings, including a complete reply followed by a timeout or crash, an early reply, a missing terminator and a timely success. The [interface test](../../ui/src/plugins/scan/tests.rs) checks the four stage labels in both languages.
 
-Compilation, test execution and native verification are pending. With authorization, rescan each pinned DLL and record the [new stage and timing](../plugin-discovery.md). If a scan stalls, capture the scanner thread's stack during that stage. Only after a successful scan should a separate authorized launch verify the processor. Neither the source inspection nor the old cache establishes a vendor fault or a fix for the underlying stall.
+On Windows at `2da244ff`, MCP listed both cached `timeout` results. The CLI requested a separate [rescan](../plugin-discovery.md) for each DLL. Each request received local approval. Both scans reached `complete` and returned one class each.
+
+| Module | Elapsed (ms) | Retry limit (ms) |
+| --- | ---: | ---: |
+| `FL Studio VSTi.dll` | 40,472 | 60,000 |
+| `FL Studio VSTi (Multi).dll` | 6,174 | 60,000 |
+
+MCP placed each device using the exact class ID and fingerprint from its original record. Both native loads succeeded with one-time approval through the CLI. MCP confirmed both running instances. Both hosts stopped and both devices were removed successfully. The run did not test audio or editors.
+
+On macOS at the same revision, the offline build with locked dependencies succeeded, and tests compiled for both binaries. Both teardown tests and all eight [scan report tests](../../engine/src/plugins/tests/scan_reports.rs) passed. The macOS run used no real plug-ins.
+
+Only the standard DLL exceeded the initial 30-second limit on retry. The reason for each original timeout remains unknown. If a scan stalls again, capture the scanner thread's stack and the last reported stage before the deadline.
