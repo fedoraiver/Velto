@@ -3,12 +3,34 @@
 use super::abi::{AudioPort, Expression, Header, Midi, Note, NotePort};
 use crate::plugins::host::shared;
 use std::ffi::CStr;
+use velto_protocol::plugins::PluginRole;
 
 const MAIN: u32 = 1;
 const CLAP: u32 = 1;
 const MIDI: u32 = 2;
 const MPE: u32 = 4;
 pub(super) const DIALECTS: u32 = CLAP | MIDI | MPE;
+
+pub(super) fn is_instrument(
+    inputs: u32,
+    factory: PluginRole,
+    instance: PluginRole,
+    stage: usize,
+) -> Result<bool, String> {
+    use PluginRole::{Effect, Instrument};
+    let roles = [factory, instance];
+    if inputs == 0 && roles.contains(&Effect) {
+        return Err("CLAP effect requires a main audio input".into());
+    }
+    if inputs != 0 && roles.contains(&Instrument) && factory != instance {
+        return Err("CLAP factory and instance disagree on instrument role".into());
+    }
+    let instrument = inputs == 0 || roles == [Instrument, Instrument];
+    if instrument && stage != 0 {
+        return Err("A CLAP instrument must be the first processor".into());
+    }
+    Ok(instrument)
+}
 
 pub(super) fn direction(input: bool) -> &'static str {
     if input { "input" } else { "output" }
@@ -131,9 +153,6 @@ impl NoteTarget {
         if outputs != 0 {
             return Err("CLAP note outputs are unsupported".into());
         }
-        if !instrument && inputs != 0 {
-            return Err("CLAP effects with note inputs are unsupported".into());
-        }
         // MIDI event port indices are unsigned 16-bit. Native note indices
         // are signed and cannot use the upper half of that range.
         if inputs > u32::from(u16::MAX) + 1 {
@@ -147,7 +166,9 @@ impl NoteTarget {
                 return Err(format!("Invalid CLAP note input at index {index}"));
             }
             ids.push(port.id);
-            if target.is_some() {
+            // Effects may advertise note inputs. Validate every declaration,
+            // but only an instrument receives track notes or expression.
+            if !instrument || target.is_some() {
                 continue;
             }
             let midi = port.supported & (MIDI | MPE) != 0;

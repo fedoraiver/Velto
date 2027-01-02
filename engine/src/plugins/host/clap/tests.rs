@@ -13,7 +13,8 @@ mod reuse;
 use super::{Buses, shared};
 use abi::{AudioPort, Midi, Note, NotePort};
 use buffers::Buffers;
-use ports::{DIALECTS, NoteTarget};
+use ports::{DIALECTS, NoteTarget, is_instrument};
+use velto_protocol::plugins::PluginRole::{Effect, Instrument, Unknown};
 
 fn audio(index: u32, channels: u32) -> AudioPort {
     AudioPort {
@@ -209,6 +210,74 @@ fn note_port(id: u32, supported: u32, preferred: u32) -> NotePort {
 }
 
 #[test]
+fn clap_ports_effect_validates_note_inputs_without_selecting_a_target() {
+    for stage in [0, 1] {
+        let instrument = is_instrument(2, Effect, Effect, stage).unwrap();
+        assert!(!instrument);
+        let mut visited = Vec::new();
+        let target = NoteTarget::select(instrument, 3, 0, |index| {
+            visited.push(index);
+            Ok(note_port(index, 1 << index, 1 << index))
+        });
+        assert_eq!(target, Ok(None));
+        assert_eq!(visited, [0, 1, 2]);
+    }
+    let buses = Buses {
+        inputs: vec![1],
+        outputs: vec![],
+    };
+    let mut buffers = Buffers::new(2, 1, buses, |input, index| {
+        audio(index, 2).validate(input, index, c"stereo")
+    })
+    .unwrap();
+    let main = [[1., 2.]; shared::FRAMES];
+    let sidechain = [[3., 4.]; shared::FRAMES];
+    let (inputs, _) = buffers.prepare(1, &main, &[sidechain]).unwrap();
+    // SAFETY: prepare returned two stereo ports backed by distinct live planes.
+    unsafe {
+        assert_eq!(**inputs[0].data32, 1.);
+        assert_eq!(**inputs[1].data32, 3.);
+    }
+}
+
+#[test]
+fn clap_ports_unrouted_effect_notes_still_require_valid_declarations() {
+    assert_eq!(
+        NoteTarget::select(false, 1, 0, |_| Ok(note_port(0, 8, 8))),
+        Ok(None)
+    );
+    for (id, dialect) in [(0, 1), (u32::MAX, 1), (1, 0)] {
+        assert!(
+            NoteTarget::select(false, 2, 0, |i| {
+                Ok(if i == 0 {
+                    note_port(0, 1, 1)
+                } else {
+                    note_port(id, dialect, 1)
+                })
+            })
+            .is_err()
+        );
+    }
+    assert!(NoteTarget::select(false, 1, 0, |_| Err("unreadable".into())).is_err());
+    for (inputs, outputs) in [(1, 1), (65537, 0)] {
+        assert!(NoteTarget::select(false, inputs, outputs, |_| unreachable!()).is_err());
+    }
+}
+
+#[test]
+fn clap_ports_do_not_infer_an_instrument_from_an_effect_or_conflicting_roles() {
+    assert_eq!(is_instrument(0, Unknown, Unknown, 0), Ok(true));
+    assert_eq!(is_instrument(1, Unknown, Unknown, 0), Ok(false));
+    assert!(is_instrument(0, Instrument, Instrument, 1).is_err());
+    for role in [Effect, Unknown] {
+        assert!(is_instrument(1, Instrument, role, 0).is_err());
+        assert!(is_instrument(1, role, Instrument, 0).is_err());
+        assert!(is_instrument(0, Effect, role, 0).is_err());
+        assert!(is_instrument(0, role, Effect, 0).is_err());
+    }
+}
+
+#[test]
 fn clap_ports_choose_a_supported_note_dialect_and_check_remaining_inputs() {
     assert_eq!(DIALECTS, 7);
     for (supported, preferred, target) in [
@@ -235,7 +304,6 @@ fn clap_ports_choose_a_supported_note_dialect_and_check_remaining_inputs() {
     for (id, supported) in [(u32::MAX, 1), (1, 0), (1, 8)] {
         assert!(NoteTarget::select(true, 1, 0, |_| Ok(note_port(id, supported, 1))).is_err());
     }
-    assert!(NoteTarget::select(false, 1, 0, |_| unreachable!()).is_err());
     assert_eq!(
         NoteTarget::select(false, 0, 0, |_| unreachable!()),
         Ok(None)
