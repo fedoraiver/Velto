@@ -147,14 +147,17 @@ pub(super) fn fingerprint_binary(path: &Path, file: &mut File) -> io::Result<Str
     Ok(format!("{:x}", hash.finalize()))
 }
 
-fn metadata(path: &Path) -> Result<Option<Vec<PluginClass>>, String> {
+fn metadata(path: &Path) -> io::Result<Option<Vec<PluginClass>>> {
     let contents = path.join("Contents");
     let resources = contents.join("Resources");
     let read = |directory: &Path| -> io::Result<Vec<u8>> {
         checked(directory)?;
         let file = directory.join("moduleinfo.json");
         if checked(&file)?.len() > MAX_METADATA {
-            return Err(io::Error::other("moduleinfo.json exceeds 4 MiB"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "moduleinfo.json exceeds 4 MiB",
+            ));
         }
         let mut bytes = Vec::new();
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -168,15 +171,22 @@ fn metadata(path: &Path) -> Result<Option<Vec<PluginClass>>, String> {
         let input = File::open(file)?;
         input.take(MAX_METADATA + 1).read_to_end(&mut bytes)?;
         if bytes.len() > MAX_METADATA as usize {
-            return Err(io::Error::other("moduleinfo.json exceeds 4 MiB"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "moduleinfo.json exceeds 4 MiB",
+            ));
         }
         Ok(bytes)
     };
     for directory in [resources, contents] {
         match read(&directory) {
-            Ok(bytes) => return parse(bytes).map(Some),
+            Ok(bytes) => {
+                return parse(bytes)
+                    .map(Some)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e));
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(e),
         }
     }
     Ok(None)
@@ -287,12 +297,15 @@ fn entry(path: &Path, format: PluginFormat) -> PluginModule {
     }
 }
 
+// The second result distinguishes complete inspection (including invalid data)
+// from an I/O failure that must not be cached as a stable rejection.
 pub(super) fn inspect(
     path: &Path,
     format: PluginFormat,
     cache: Option<&Cache>,
-) -> Option<PluginModule> {
+) -> (Option<PluginModule>, bool) {
     let mut module = entry(path, format);
+    let mut complete = true;
     match open_binary(path) {
         Ok((binary, _, fingerprint)) => {
             module.fingerprint = Some(fingerprint);
@@ -319,7 +332,10 @@ pub(super) fn inspect(
                         module.classes = classes;
                     }
                     Ok(None) => (),
-                    Err(e) => module.error = Some(e),
+                    Err(e) => {
+                        complete = e.kind() == io::ErrorKind::InvalidData;
+                        module.error = Some(e.to_string());
+                    }
                 }
             }
         }
@@ -333,11 +349,17 @@ pub(super) fn inspect(
                     io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
                 ) =>
         {
-            return None;
+            return (None, true);
         }
-        Err(e) => module.error = Some(format!("Cannot inspect plug-in module: {e}")),
+        Err(e) => {
+            complete = matches!(
+                e.kind(),
+                io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+            );
+            module.error = Some(format!("Cannot inspect plug-in module: {e}"));
+        }
     }
-    Some(module)
+    (Some(module), complete)
 }
 
 // A linked support directory is neither a module nor a directory to descend into.
@@ -359,7 +381,7 @@ fn linked_entry(path: &Path, format: PluginFormat, is_root: bool) -> Option<Plug
 
 #[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
 pub(super) fn discover(roots: &[Root], cache: &Cache) -> PluginCatalog {
-    walk(roots, |path, format| inspect(path, format, Some(cache))).0
+    walk(roots, |path, format| inspect(path, format, Some(cache)).0).0
 }
 
 pub(super) fn walk(

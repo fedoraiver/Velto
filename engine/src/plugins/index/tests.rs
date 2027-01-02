@@ -477,14 +477,88 @@ fn incomplete_search_or_pin_check_preserves_the_last_readable_index() {
         .unwrap();
     let partial = scope.refresh(&cache, vec![]);
     assert!(partial.modules.iter().any(|m| m.error.is_some()));
-    assert_eq!(fs::read(scope.path(&cache)).unwrap(), saved);
+    // The sibling is retained while the readable package change is saved.
     drop(lock);
+    let after_lock = restore(&scope, &cache, false);
+    assert_eq!(after_lock.modules.len(), 2);
+    assert_eq!(
+        after_lock.modules[0].fingerprint,
+        initial.modules[0].fingerprint
+    );
+    assert_eq!(
+        after_lock.modules[1].fingerprint,
+        current.modules[0].fingerprint
+    );
     let complete = restore(&scope, &cache, true);
     assert!(complete.modules.iter().all(|m| m.fingerprint.is_some()));
     assert_ne!(fs::read(scope.path(&cache)).unwrap(), saved);
     fs::remove_file(&sibling).unwrap();
     assert_eq!(restore(&scope, &cache, true).modules.len(), 1);
     assert_eq!(scope.load(&cache).unwrap().len(), 1);
+}
+
+#[test]
+fn locked_package_metadata_cannot_erase_classes_or_block_other_updates() {
+    use std::os::windows::fs::OpenOptionsExt;
+    for preferred in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("modules");
+        let contents = package(&root, "A.vst3");
+        let info = if preferred {
+            fs::create_dir(contents.join("Resources")).unwrap();
+            contents.join("Resources").join("moduleinfo.json")
+        } else {
+            contents.join("moduleinfo.json")
+        };
+        fs::write(&info, metadata("Original")).unwrap();
+        let (scope, cache) = fixture(&root, &[PluginFormat::Vst3]);
+        let first = scope.refresh(&cache, vec![]);
+        let hash = first.modules[0].fingerprint.clone().unwrap();
+        let pin = (PluginFormat::Vst3, CID.to_owned(), hash.clone());
+        let saved = fs::read(scope.path(&cache)).unwrap();
+        let lock = File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&info)
+            .unwrap();
+        for check in [false, true] {
+            let view = scope.restore(&cache, vec![pin.clone()], check, mpsc::sync_channel(1).0);
+            assert_eq!(view.modules[0].fingerprint.as_ref(), Some(&hash));
+            assert!(view.modules[0].error.is_some() && view.modules[0].classes.is_empty());
+            assert_eq!(fs::read(scope.path(&cache)).unwrap(), saved);
+        }
+        stub(&root.join("B.vst3"));
+        fs::create_dir(root.join("Broken.vst3")).unwrap();
+        let partial = scope.refresh(&cache, vec![]);
+        assert!(partial.modules[0].error.is_some());
+        drop(lock);
+        let restored = measure(&[], || restore(&scope, &cache, false));
+        assert_eq!(restored.modules[0].classes[0].name, "Original");
+        assert!(
+            restored
+                .modules
+                .iter()
+                .any(|m| m.path.ends_with("B.vst3") && m.fingerprint.is_some())
+        );
+        assert!(
+            restored
+                .modules
+                .iter()
+                .all(|m| !m.path.ends_with("Broken.vst3"))
+        );
+
+        // A completed read of invalid JSON is a real update, not a lock.
+        fs::write(&info, b"{").unwrap();
+        let invalid = restore(&scope, &cache, true);
+        assert!(invalid.modules[0].error.is_some());
+        let warm = restore(&scope, &cache, false);
+        assert!(warm.modules[0].error.is_some() && warm.modules[0].classes.is_empty());
+        fs::write(&info, metadata("Restored")).unwrap();
+        assert_eq!(
+            restore(&scope, &cache, true).modules[0].classes[0].name,
+            "Restored"
+        );
+    }
 }
 
 #[test]

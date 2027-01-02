@@ -125,8 +125,9 @@ impl Record {
         }
         let (image, stamp) = match pins {
             Ok(pins) => {
-                let module = discovery::inspect(path, format, None);
-                let stamp = before.filter(|stamp| pins.stamp(path).as_ref() == Some(stamp));
+                let (module, complete) = discovery::inspect(path, format, None);
+                let stamp =
+                    before.filter(|stamp| complete && pins.stamp(path).as_ref() == Some(stamp));
                 let image = module.map(|m| Image {
                     fingerprint: m.fingerprint,
                     info: (m.source == PluginSource::ModuleInfo).then_some(m.classes),
@@ -153,11 +154,8 @@ impl Record {
     }
 
     pub(super) fn unreadable(&self) -> bool {
-        self.stamp.is_none()
-            && self
-                .image
-                .as_ref()
-                .is_some_and(|i| i.fingerprint.is_none() && i.error.is_some())
+        // A package can have a verified binary but inaccessible moduleinfo.
+        self.stamp.is_none() && self.image.as_ref().is_some_and(|i| i.error.is_some())
     }
 
     pub(super) fn same_image(&self, other: &Self) -> bool {

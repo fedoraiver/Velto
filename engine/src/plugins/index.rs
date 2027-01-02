@@ -307,14 +307,35 @@ impl Scope {
             records.push(record);
             module
         });
-        if catalog.error.is_none() {
-            let usable = complete && !records.iter().any(Record::unreadable);
-            if usable
-                || matches!(files::read(&self.path(cache)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        if catalog.error.is_some() {
+            return catalog;
+        }
+        if !complete || records.iter().any(Record::unreadable) {
+            // A failed walk can hide a whole subtree. When the walk itself
+            // succeeded, preserve only affected records so a broken package
+            // cannot prevent healthy additions and removals from persisting.
+            if let Some(saved) = self.load(cache) {
+                if !complete {
+                    return catalog;
+                }
+                let mut saved: HashMap<_, _> = saved
+                    .into_iter()
+                    .map(|record| ((record.path.clone(), record.format), record))
+                    .collect();
+                for record in records.iter_mut().filter(|record| record.unreadable()) {
+                    if let Some(last) = saved.remove(&(record.path.clone(), record.format)) {
+                        *record = last;
+                    }
+                }
+                if !record::valid_snapshot(&records) {
+                    return catalog;
+                }
+            } else if !matches!(files::read(&self.path(cache)), Err(e) if e.kind() == io::ErrorKind::NotFound)
             {
-                let _ = self.save(cache, records);
+                return catalog;
             }
         }
+        let _ = self.save(cache, records);
         catalog
     }
 }
