@@ -281,6 +281,49 @@ const SECOND: usize = RATE as usize;
 const RELEASE: usize = 2 * SECOND;
 const ECHO: usize = SECOND / 50;
 
+// A struck pair of slightly detuned strings and a faster-decaying partial.
+// Four cross-coupled delay lines spread the reflections over time.
+struct Piano {
+    attack: usize,
+    frequency: f64,
+    level: f64,
+    lines: [Vec<f32>; 4],
+}
+
+impl Piano {
+    fn new() -> Self {
+        Self {
+            attack: 0,
+            frequency: 0.,
+            level: 0.,
+            lines: [1493, 1601, 1747, 1867].map(|n| vec![0.; n]),
+        }
+    }
+
+    fn strike(&mut self, frame: usize, e: &Event) {
+        self.attack = frame;
+        self.frequency = 440. * 2_f64.powf((f64::from(e.key) - 69.) / 12.);
+        self.level = f64::from(e.velocity) / 127.;
+    }
+
+    fn sample(&mut self, frame: usize, envelope: f32) -> Stereo {
+        let t = (frame - self.attack) as f64 / RATE;
+        let phase = std::f64::consts::TAU * self.frequency * t;
+        let strings = (phase.sin() + 0.45 * (phase * 1.001).sin()) * (-0.75 * t).exp();
+        let partial = 0.35 * (phase * 2.003).sin() * (-3. * t).exp();
+        let hammer = self.level * (1. - (-700. * t).exp());
+        let dry = (hammer * (strings + partial)) as f32 * envelope;
+        let [a, b, c, d] = self.lines.each_ref().map(|line| line[frame % line.len()]);
+        // Normalized Hadamard mixing with a loop gain of 0.78.
+        let mixed = [a + b + c + d, a - b + c - d, a + b - c - d, a - b - c + d];
+        for (line, feedback) in self.lines.iter_mut().zip(mixed) {
+            let index = frame % line.len();
+            line[index] = dry + 0.39 * feedback;
+        }
+        [dry, 0.25 * mixed[0]]
+    }
+}
+
 struct SimulatedInstrument {
     graph: Graph,
     slot: usize,
@@ -289,6 +332,7 @@ struct SimulatedInstrument {
     held: Option<i32>,
     release: usize,
     delay: [f32; ECHO],
+    piano: Option<Piano>,
 }
 
 impl SimulatedInstrument {
@@ -363,10 +407,18 @@ finish"#,
             held: None,
             release: 0,
             delay: [0.; ECHO],
+            piano: None,
         }
     }
 
-    // Capture the dry envelope on the left and its feedback delay on the
+    fn piano() -> Self {
+        Self {
+            piano: Some(Piano::new()),
+            ..Self::new()
+        }
+    }
+
+    // Capture the dry signal on the left and the effect output on the
     // right. Only the graph's outgoing events can start or release a voice.
     fn render(&mut self, mut start: Option<u64>, frames: usize) -> Vec<Stereo> {
         let mut out = vec![[0.; 2]; frames];
@@ -386,7 +438,10 @@ finish"#,
                     self.events.push((at, e.kind, e.id));
                     match e.kind {
                         Event::ON => {
-                            assert_eq!(self.held.replace(e.id), None, "stacked attack at {at}")
+                            assert_eq!(self.held.replace(e.id), None, "stacked attack at {at}");
+                            if let Some(piano) = &mut self.piano {
+                                piano.strike(at, e);
+                            }
                         }
                         Event::OFF => {
                             assert_eq!(self.held.take(), Some(e.id));
@@ -395,17 +450,21 @@ finish"#,
                         _ => panic!("Unexpected expression at {at}"),
                     }
                 }
-                let dry = if self.held.is_some() {
+                let envelope = if self.held.is_some() {
                     1.
                 } else {
                     let level = self.release as f32 / (RELEASE + 1) as f32;
                     self.release = self.release.saturating_sub(1);
                     level
                 };
-                let tap = &mut self.delay[at % ECHO];
-                let wet = dry + 0.5 * *tap;
-                *tap = if wet < 1e-6 { 0. } else { wet };
-                *sample = [dry, *tap];
+                *sample = if let Some(piano) = &mut self.piano {
+                    piano.sample(at, envelope)
+                } else {
+                    let tap = &mut self.delay[at % ECHO];
+                    let wet = envelope + 0.5 * *tap;
+                    *tap = if wet < 1e-6 { 0. } else { wet };
+                    [envelope, *tap]
+                };
             }
             assert!(events.next().is_none());
             midi.silence_parts(block, &mut []);
@@ -487,4 +546,56 @@ fn hosted_three_second_note_keeps_real_release_and_feedback_across_pause_resume_
         assert_eq!(stopped.events[1], (off, Event::OFF, stopped.events[0].2));
         stopped.resume_until_next_attack();
     }
+}
+
+#[test]
+fn paused_piano_and_reverb_match_continuous_samples_when_resuming_during_release() {
+    let resume = 3 * SECOND + SECOND / 2;
+    let end = 5 * SECOND + SECOND / 2;
+    let mut continuous = SimulatedInstrument::piano();
+    let reference = continuous.render(Some(0), end);
+    let mut paused = SimulatedInstrument::piano();
+    let mut actual = paused.render(Some(0), SECOND);
+    assert_eq!(paused.graph.pause(SECOND as u64), 2 * SECOND);
+    actual.extend(paused.render(None, resume - SECOND));
+    let id = paused.events[0].2;
+    assert_eq!(
+        paused.events,
+        [(0, Event::ON, id), (3 * SECOND, Event::OFF, id)]
+    );
+    assert_eq!(paused.release, RELEASE - SECOND / 2);
+    assert_eq!(
+        paused.graph.nodes.clock.unwrap().at(0, 0),
+        Some(SECOND as u64)
+    );
+    paused.graph.resume();
+    actual.extend(paused.render(Some(SECOND as u64), end - resume));
+    assert_eq!(
+        paused.graph.nodes.clock.unwrap().at(0, 0),
+        Some((3 * SECOND) as u64)
+    );
+    assert_eq!(paused.events.len(), 2, "resume must not attack again");
+    assert_eq!(paused.events, continuous.events);
+    assert_eq!(actual.len(), reference.len());
+    for (frame, (out, expected)) in actual.iter().zip(&reference).enumerate() {
+        assert_eq!(
+            out, expected,
+            "dry piano or reverb changed at audio frame {frame}"
+        );
+    }
+
+    // Verify that this comparison covered a decaying strike, the release,
+    // and a reverberant tail after the strings have fallen silent.
+    let energy = |start: usize, channel: usize| {
+        actual[start..start + SECOND / 4]
+            .iter()
+            .map(|s| s[channel].powi(2))
+            .sum::<f32>()
+    };
+    assert!(energy(0, 0) > energy(2 * SECOND, 0));
+    assert!(energy(2 * SECOND, 0) > energy(resume, 0));
+    assert!(energy(resume, 0) > 0.);
+    assert_eq!(energy(5 * SECOND, 0), 0.);
+    assert!(energy(5 * SECOND, 1) > energy(5 * SECOND + SECOND / 4, 1));
+    assert!(energy(5 * SECOND + SECOND / 4, 1) > 0.);
 }
