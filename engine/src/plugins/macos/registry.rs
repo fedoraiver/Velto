@@ -4,9 +4,9 @@ use super::{cf, *};
 use std::{ffi::c_void, ptr::null_mut};
 use velto_protocol::plugins::{PluginRole, ScanStage};
 
-pub(in crate::plugins) type Component = *mut c_void;
-pub(in crate::plugins) const INSTRUMENT: u32 = u32::from_be_bytes(*b"aumu");
-pub(in crate::plugins) const MUSIC_EFFECT: u32 = u32::from_be_bytes(*b"aumf");
+pub(in super::super) type Component = *mut c_void;
+pub(in super::super) const INSTRUMENT: u32 = u32::from_be_bytes(*b"aumu");
+pub(in super::super) const MUSIC_EFFECT: u32 = u32::from_be_bytes(*b"aumf");
 const EFFECT: u32 = u32::from_be_bytes(*b"aufx");
 const TYPES: [u32; 3] = [INSTRUMENT, EFFECT, MUSIC_EFFECT];
 const V3: u32 = 4;
@@ -37,20 +37,20 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-pub(in crate::plugins) struct Registration {
-    pub(in crate::plugins) component: Component,
-    pub(in crate::plugins) format: PluginFormat,
-    pub(in crate::plugins) version: u32,
+pub(in super::super) struct Registration {
+    pub(in super::super) component: Component,
+    pub(in super::super) format: PluginFormat,
+    pub(in super::super) version: u32,
     desc: Description,
     name: String,
 }
 
 impl Registration {
-    pub(in crate::plugins) fn codes(&self) -> [u32; 3] {
+    pub(in super::super) fn codes(&self) -> [u32; 3] {
         [self.desc.kind, self.desc.subtype, self.desc.manufacturer]
     }
 
-    pub(in crate::plugins) fn cid(&self) -> String {
+    pub(in super::super) fn cid(&self) -> String {
         let [a, b, c] = self.codes();
         format!("{a:08X}{b:08X}{c:08X}")
     }
@@ -127,7 +127,7 @@ impl Registration {
     }
 }
 
-pub(in crate::plugins) fn key(path: &Path) -> Option<(PluginFormat, &str)> {
+pub(in super::super) fn key(path: &Path) -> Option<(PluginFormat, &str)> {
     let (version, cid) = path
         .to_str()?
         .strip_prefix("/AudioComponents/")?
@@ -180,7 +180,7 @@ pub(super) fn lookup(path: &Path) -> Result<Registration, String> {
         .ok_or_else(|| CHANGED.into())
 }
 
-pub(in crate::plugins) fn resolve(path: &Path, hash: &str) -> Result<Registration, String> {
+pub(in super::super) fn resolve(path: &Path, hash: &str) -> Result<Registration, String> {
     let row = lookup(path)?;
     if row.fingerprint() != hash {
         return Err(CHANGED.into());
@@ -204,7 +204,7 @@ fn module(row: &Registration) -> PluginModule {
 }
 
 #[cfg(not(test))]
-pub(in crate::plugins) fn discover(catalog: &mut PluginCatalog, cache: &Cache) {
+pub(in super::super) fn discover(catalog: &mut PluginCatalog, cache: &Cache) {
     let mut rows = std::collections::BTreeMap::new();
     for kind in TYPES {
         let query = Description {
@@ -234,7 +234,7 @@ pub(in crate::plugins) fn discover(catalog: &mut PluginCatalog, cache: &Cache) {
     }
 }
 
-pub(in crate::plugins) fn scan(path: &Path, hash: &str) -> Result<Scan, String> {
+pub(in super::super) fn scan(path: &Path, hash: &str) -> Result<Scan, String> {
     let row = resolve(path, hash)?;
     probe::stage(ScanStage::CheckingLayout);
     let mut result = 0;

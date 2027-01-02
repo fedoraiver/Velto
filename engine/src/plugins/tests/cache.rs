@@ -7,6 +7,7 @@ fn fake_scan(module: &mut PluginModule, cache: &Cache, name: &str) {
         PluginFormat::Vst2 => "ABCD0001",
         PluginFormat::Vst3 => CID,
         PluginFormat::Clap => "org.example.MixedCase",
+        PluginFormat::Auv2 | PluginFormat::Auv3 => "61756D756162436476656E64",
     };
     let hash = module.fingerprint.clone().unwrap();
     scan_one(module, cache, hash, |_, _| {
