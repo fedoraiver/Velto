@@ -99,9 +99,9 @@ impl Preferences {
         let t = |s| tr(zh, s);
         let id = Id::new(("settings-reset", scope));
         let dialog = widgets::modal(ctx, id).show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() - 48.).clamp(1., 450.));
-            let title = RichText::new(t(scope.title())).heading();
-            if !widgets::modal_title(ui, Label::new(title)) {
+            ui.set_max_width((ctx.content_rect().width() - 48.).clamp(1., 450.));
+            let title = t(scope.title());
+            if !widgets::modal_title(ui, &title) {
                 return false;
             }
             ScrollArea::vertical().max_height((ctx.content_rect().height() - 150.).max(40.)).show(ui, |ui| {

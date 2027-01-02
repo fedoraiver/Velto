@@ -544,8 +544,17 @@ fn wrapper_sizing_expands_from_the_moved_placeholder_without_intermediate_slots(
     assert!(actual(&r).max.distance(from.max) < 2.);
     assert!(r.registered.is_empty());
     r.time = Some(4.1);
-    r.frame(vec![]);
+    let opening = r.frame(vec![]);
     let middle = actual(&r);
+    let fill = r.ctx.global_style().visuals.widgets.open.weak_bg_fill;
+    assert!(
+        opening
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Rect(bg)
+                if bg.fill == fill && bg.rect.contains(middle.center_top() + vec2(0., 12.))
+            ))
+    );
     assert!(middle.center().distance(from.center()) < 2.);
     assert!(middle.width() > from.width() && middle.width() < target.width());
     assert_eq!(r.layout.windows["fx"].rect, target);

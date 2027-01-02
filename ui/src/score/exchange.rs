@@ -366,9 +366,9 @@ impl Dialog {
         };
         let id = Id::new(("score-exchange", self.kind));
         let modal = widgets::modal(ctx, id).show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() - 48.).clamp(1., 616.));
-            let title = RichText::new(tr(zh, self.kind.title())).heading();
-            if !widgets::modal_title(ui, Label::new(title)) {
+            ui.set_max_width((ctx.content_rect().width() - 48.).clamp(1., 616.));
+            let title = tr(zh, self.kind.title());
+            if !widgets::modal_title(ui, &title) {
                 return;
             }
             if let Some(path) = &self.saved {

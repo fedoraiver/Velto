@@ -268,6 +268,24 @@ fn labels(
     doc: &Document,
     events: Vec<Event>,
 ) -> Vec<(String, Pos2)> {
+    draw_windows(ctx, studio, doc, events)
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => {
+                Some((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn draw_windows(
+    ctx: &Context,
+    studio: &mut Studio,
+    doc: &Document,
+    events: Vec<Event>,
+) -> egui::FullOutput {
     let mut output = ctx.run_ui(
         RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(920., 680.))),
@@ -282,15 +300,6 @@ fn labels(
     );
     output.textures_delta.clear();
     output
-        .shapes
-        .iter()
-        .filter_map(|s| match &s.shape {
-            egui::Shape::Text(t) => {
-                Some((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5))
-            }
-            _ => None,
-        })
-        .collect()
 }
 
 #[test]
@@ -356,12 +365,7 @@ fn button(pos: Pos2, pressed: bool) -> Vec<Event> {
     ]
 }
 
-#[test]
-fn first_paint_drag_and_close_keep_the_same_ticket_across_placement() {
-    let ctx = Context::default();
-    let mut studio = Studio::default();
-    studio.desktop.theme.base.interface_animations = false;
-    let original_layout = studio.desktop.wrapper_layout.clone();
+fn publish_glass(ctx: &Context, studio: &mut Studio) {
     studio.settings.plugins.receive(
         "list_plugins",
         &json!({"ok":true,"result":{
@@ -369,7 +373,16 @@ fn first_paint_drag_and_close_keep_the_same_ticket_across_placement() {
         "fingerprint":"a".repeat(64),"source":"file","path":"Fixture.vst3","duplicates":[],
         "classes":[{"cid":CID,"name":"Glass","vendor":"Fixture","role":"instrument"}]}]}}),
     );
-    studio.settings.plugins.publish_catalog(&ctx, true);
+    studio.settings.plugins.publish_catalog(ctx, true);
+}
+
+#[test]
+fn first_paint_drag_and_close_keep_the_same_ticket_across_placement() {
+    let ctx = Context::default();
+    let mut studio = Studio::default();
+    studio.desktop.theme.base.interface_animations = false;
+    let original_layout = studio.desktop.wrapper_layout.clone();
+    publish_glass(&ctx, &mut studio);
     let doc = document(41, "old");
     let q = &mut studio.plugin_launches;
     q.panel_request(Some(Panel::Arrangement), Some(&edit()));
@@ -500,9 +513,19 @@ fn measured_status_hands_off_once_after_the_last_loading_frame() {
 
 #[test]
 fn loading_title_can_fold_without_cancelling_or_replaying_placement() {
+    // A missing catalog can leave only the full-length processor ID.
+    for named in [true, false] {
+        check_loading_fold(named);
+    }
+}
+
+fn check_loading_fold(named: bool) {
     let ctx = Context::default();
     ctx.global_style_mut(|s| s.animation_time = 0.);
     let mut studio = Studio::default();
+    if named {
+        publish_glass(&ctx, &mut studio);
+    }
     let doc = document(41, "old");
     let q = &mut studio.plugin_launches;
     q.panel_request(Some(Panel::Arrangement), Some(&edit()));
@@ -522,6 +545,20 @@ fn loading_title_can_fold_without_cancelling_or_replaying_placement() {
             !folded
         );
         assert_eq!(rect().height() < full.height(), folded);
+        if named {
+            assert!(labels.iter().any(|s| s == "Glass · Keys"));
+            assert_eq!(rect().width() < full.width(), folded);
+        }
+        assert!(rect().width() <= full.width());
+        let out = draw_windows(&ctx, &mut studio, &doc, vec![]);
+        let fill = ctx.global_style().visuals.widgets.open.weak_bg_fill;
+        let slot = ctx.read_response(id.with("fold")).unwrap().rect;
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(bg)
+            if bg.fill == fill && bg.rect.contains(slot.center()) && bg.rect.width() >= rect().width() - 4.
+        )));
+        if !folded {
+            assert_eq!(rect().size(), full.size());
+        }
         assert_eq!(rect().min, full.min);
         assert!(studio.plugin_launches.edits.contains_key(&ticket));
         assert!(studio.plugin_launches.cancellation(&doc).is_none());

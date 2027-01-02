@@ -72,6 +72,12 @@ fn wrapper_fold_title_hover_drag_cancel_and_close_are_independent() {
     assert!(r.floating_rect().width() < MIN_SIZE.x);
     let folded = r.settle();
     assert!(triangle(&folded).x > 0. && triangle(&folded).y < 0.);
+    let fill = r.ctx.global_style().visuals.widgets.open.weak_bg_fill;
+    for out in [&expanded, &folded] {
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+            Shape::Rect(bg) if bg.fill == fill && bg.rect.contains(slot.center())
+        )));
+    }
     assert!(has_label(&folded, "Echo · Keys"));
     for label in ["100%", "Layout", "…"] {
         assert!(!has_label(&folded, label));
@@ -351,7 +357,10 @@ fn wrapper_fold_docked_tabs_release_space_and_restore_the_shared_splitter() {
         let original = r.remaining;
         let second = r.seen["Second"];
         r.toggle("Second");
-        r.settle();
+        let folded = r.settle();
+        for label in ["100%", "Layout", "…"] {
+            assert!(!has_label(&folded, label));
+        }
         assert!(r.seen.is_empty());
         assert_eq!(r.remaining.width(), r.work.width());
         assert!((1. ..60.).contains(&(r.work.height() - r.remaining.height())));

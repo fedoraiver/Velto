@@ -18,6 +18,12 @@ The [title bar](../../ui/src/wrapper/frame/chrome.rs) measures one line in the c
 
 Both dimensions follow the fold animation, or change immediately when animations are off. Dragging the folded window updates the saved origin. Keeping the [measured editor size](849dd341-9616-4ee2-840d-37d14e6305a9-wrapper-client-size.md) separate lets expansion restore the same view and controls. [Title button feedback and cancellation](2c1cda1f-b60d-4eea-a29b-d290e3960c2b-window-title-button-hover.md) remain separate from dragging.
 
+## Loading windows and confirmation dialogs
+
+[Loading windows](../../ui/src/wrapper/loading.rs) always used their full width. Callers of [modal dialogs](../../ui/src/widgets/modal.rs) set a minimum width before drawing the title. Both now fold to the width of the heading and its two buttons. Dialog callers set a maximum and the expanded form takes that width. Short titles take less space. Long processor IDs truncate. Folding leaves the loading request pending and the modal backdrop still blocks clicks.
+
+See also [Different title colors on plug-in windows and Settings](eec6b4da-b7ce-49d4-aa52-4269a417b17c-window-title-fill.md).
+
 ## Verification
 
-The [fold tests](../../ui/src/wrapper/frame/tests/fold.rs) place another window's triangle under the old title strip and click it after folding. They also cover changes to the title and font, narrow workspaces, closing, animation and restoration after dragging. Source review, targeted formatting and whitespace checks passed. The simulations and a live plug-in window remain unverified in this worktree.
+The [fold tests](../../ui/src/wrapper/frame/tests/fold.rs) place another window's triangle under the old title strip and click it after folding. They also cover changes to the title and font, narrow workspaces, closing, animation and restoration after dragging. The Windows headless tests passed, including all eight folding cases, [loading requests](../../ui/src/plugin_launch/tests/loading.rs) and [modal input blocking](../../ui/src/draft_recovery/tests.rs). No live third-party editor was tested.

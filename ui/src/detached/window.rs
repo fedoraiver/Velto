@@ -21,7 +21,9 @@ pub(crate) fn show_window<R>(
     let width = style.spacing.interact_size.y.max(24.);
     // A panel may use tighter content padding. Its title still uses the
     // same margins and button height as Settings.
-    let mut title = frame.inner_margin(style.spacing.window_margin);
+    let mut title = frame
+        .inner_margin(style.spacing.window_margin)
+        .fill(style.visuals.widgets.open.weak_bg_fill);
     title.inner_margin.right = (corner + width + style.spacing.item_spacing.x).ceil() as i8;
     let mut opacity = 1.;
     let shown = window

@@ -38,6 +38,43 @@ pub(crate) fn close_button_at(ui: &mut egui::Ui, rect: egui::Rect) -> egui::Resp
     controls::close(ui, id, rect, "Close window")
 }
 
+/// Match the heading and the two button slots of a collapsed window.
+pub(crate) fn compact_title_width(ctx: &egui::Context, title: &str, side: f32, gap: f32) -> f32 {
+    let style = ctx.global_style();
+    let font = egui::TextStyle::Heading.resolve(&style);
+    let text = ctx.fonts_mut(|f| f.layout_no_wrap(title.to_owned(), font, egui::Color32::WHITE));
+    text.size().x.ceil().max(side) + 2. * (side + gap)
+}
+
+/// Paint up to the inside of the frame, leaving the border and body intact.
+pub(crate) fn paint_title_bar(ui: &egui::Ui, row: egui::Rect, frame: egui::Frame, folded: bool) {
+    let mut corners = frame.corner_radius;
+    let mut margin = frame.inner_margin;
+    if !folded {
+        corners.sw = 0;
+        corners.se = 0;
+        margin.bottom = 0;
+    }
+    ui.painter().rect_filled(
+        row + margin,
+        corners,
+        ui.visuals().widgets.open.weak_bg_fill,
+    );
+}
+
+pub(crate) fn title_label(ui: &mut egui::Ui, rect: egui::Rect, title: &str) {
+    let mut label = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
+        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+    ));
+    label.shrink_clip_rect(rect);
+    label.add(
+        egui::Label::new(egui::RichText::new(title).heading())
+            .selectable(false)
+            .sense(egui::Sense::hover())
+            .truncate(),
+    );
+}
+
 /// Keep fold clicks distinct from drag handles, including a release just
 /// outside the button. Callers own the state and the expanded geometry.
 pub(crate) fn fold_button(

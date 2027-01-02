@@ -90,8 +90,8 @@ impl Draft {
         } else {
             "Edit track group"
         };
-        ui.set_width(360_f32.min((ui.ctx().content_rect().width() - 48.).max(180.)));
-        if !widgets::modal_title(ui, Label::new(RichText::new(t(title)).strong())) {
+        ui.set_max_width(360_f32.min((ui.ctx().content_rect().width() - 48.).max(180.)));
+        if !widgets::modal_title(ui, &t(title)) {
             return None;
         }
         ui.horizontal(|ui| {

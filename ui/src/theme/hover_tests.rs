@@ -286,6 +286,45 @@ fn labels(out: &FullOutput, label: &str) -> Vec<Pos2> {
 }
 
 #[test]
+fn window_titles_keep_the_settings_fill_when_another_window_is_active() {
+    let ctx = Context::default();
+    let theme = Theme {
+        interface_animations: false,
+        ..Theme::default()
+    };
+    theme.apply(&ctx);
+    let ids = [Id::new("back"), Id::new("front")];
+    let draw = || {
+        frame(&ctx, vec![], |ui| {
+            for (i, id) in ids.into_iter().enumerate() {
+                crate::detached::show_window(
+                    &ctx,
+                    Window::new("Title")
+                        .id(id)
+                        .fixed_pos(pos2(20. + 400. * i as f32, 20.))
+                        .fade_in(false),
+                    Frame::window(ui.style()),
+                    &mut true,
+                    |ui| ui.set_min_size(vec2(240., 100.)),
+                );
+            }
+            ui.response()
+        })
+        .1
+    };
+    draw();
+    let out = draw();
+    let blue = ctx.global_style().visuals.widgets.open.weak_bg_fill;
+    assert_ne!(blue, ctx.global_style().visuals.window_fill);
+    for id in ids {
+        let pos = title(&ctx, id).center();
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+            Shape::Rect(r) if r.rect.contains(pos) && r.fill == blue && r.rect.height() < 60.
+        )));
+    }
+}
+
+#[test]
 fn window_title_buttons_in_messages_highlight_toggle_close_and_allow_dragging() {
     let ctx = Context::default();
     let mut theme = Theme {

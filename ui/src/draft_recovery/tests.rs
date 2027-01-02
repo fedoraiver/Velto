@@ -276,7 +276,14 @@ fn folded_recovery_retains_the_modal_layer_and_does_not_confirm_the_hidden_body(
             "duration {duration} {:?} vs {expanded:?}",
             rect()
         );
-        assert!(find(&prompt(&ctx, &mut studio), RESTORE).is_none());
+        assert!(rect().width() < expanded.width());
+        let folded = prompt(&ctx, &mut studio);
+        assert!(find(&folded, RESTORE).is_none());
+        let heading = find(&folded, "Recover an earlier workspace?").unwrap();
+        let fill = ctx.global_style().visuals.widgets.open.weak_bg_fill;
+        assert!(folded.shapes.iter().any(|s| matches!(&s.shape,
+            Shape::Rect(r) if r.fill == fill && r.rect.contains(heading)
+        )));
         assert_eq!(ctx.memory(|m| m.top_modal_layer()), Some(layer));
         for pressed in [true, false] {
             assert!(

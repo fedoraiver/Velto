@@ -108,15 +108,8 @@ fn floating_inset(ui: &Ui) -> f32 {
 }
 
 pub(super) fn folded_size(ui: &Ui, title: &str) -> Vec2 {
-    let label = egui::WidgetText::from(title).heading().into_galley(
-        ui,
-        Some(egui::TextWrapMode::Truncate),
-        f32::INFINITY,
-        egui::FontSelection::Default,
-    );
-    // Leave a drag target between the two buttons even for a one-letter name.
-    let button = button_size(ui).x;
-    let width = label.size().x.ceil().max(button) + 2. * (floating_inset(ui) + button + TITLE_GAP);
+    let width = crate::widgets::compact_title_width(ui.ctx(), title, button_size(ui).x, TITLE_GAP)
+        + 2. * floating_inset(ui);
     vec2(width, header_height(ui)) + window_frame(ui.ctx()).total_margin().sum()
 }
 
@@ -173,7 +166,7 @@ fn title_bar(
     preview: Option<u16>,
     group: &[&Opened],
 ) -> Action {
-    let folded = p.dock.is_none() && w.fold.hides_body();
+    let folded = w.fold.hides_body();
     let width = ui.available_width();
     let mut size = button_size(ui);
     ui.spacing_mut().item_spacing.x = TITLE_GAP;
@@ -196,7 +189,7 @@ fn title_bar(
         if fold_button(ui, w, zh, size) {
             action = Action::Toggle;
         }
-        if w.fold.hides_body() && group.len() > 1 {
+        if folded && group.len() > 1 {
             if let Action::Select(id) = tabs(ui, group, w, false) {
                 action = Action::Select(id);
             }
@@ -206,13 +199,10 @@ fn title_bar(
             ui.colored_label(ui.visuals().selection.stroke.color, "◆")
                 .on_hover_text(tr(zh, "Always on top"));
         }
-        let title = RichText::new(&w.title);
-        let title = if folded {
+        if folded {
             ui.shrink_clip_rect(ui.available_rect_before_wrap());
-            title.heading()
-        } else {
-            title.strong()
-        };
+        }
+        let title = RichText::new(&w.title).heading();
         ui.add(Label::new(title).selectable(false).truncate())
             .on_hover_text(format!("{}\n{}", w.title, w.instance));
     });
@@ -227,14 +217,11 @@ pub(super) const BODY_GAP: f32 = 4.;
 
 pub(super) fn opening(ui: &mut Ui, title: &str) {
     let rect = ui.available_rect_before_wrap();
+    let mut header = rect;
+    header.max.y = (rect.top() + header_height(ui)).min(rect.bottom());
+    crate::widgets::paint_title_bar(ui, header, window_frame(ui.ctx()), false);
     ui.shrink_clip_rect(rect);
-    ui.painter().text(
-        rect.center_top() + vec2(0., header_height(ui) / 2.),
-        egui::Align2::CENTER_CENTER,
-        title,
-        egui::TextStyle::Button.resolve(ui.style()),
-        ui.visuals().text_color(),
-    );
+    crate::widgets::title_label(ui, header, title);
     ui.put(
         Rect::from_center_size(rect.center(), Vec2::splat(20.)),
         egui::Spinner::new(),
@@ -256,8 +243,12 @@ pub(super) fn contents(
     }
     let mut header = rect;
     header.max.y = (rect.top() + header_height(ui)).min(rect.bottom());
-    ui.painter()
-        .rect_filled(header, 3, ui.visuals().faint_bg_color);
+    let frame = if p.dock.is_none() {
+        window_frame(ui.ctx())
+    } else {
+        egui::Frame::NONE
+    };
+    crate::widgets::paint_title_bar(ui, header, frame, w.fold.fraction == 1.);
     let inset = if p.dock.is_none() {
         floating_inset(ui).min(header.width() / 4.)
     } else {

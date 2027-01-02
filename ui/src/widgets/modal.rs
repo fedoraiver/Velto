@@ -1,6 +1,5 @@
 use egui::{
-    Align2, Area, Context, CursorIcon, Id, Label, Modal, Order, PointerButton, Pos2, Sense, Ui,
-    UiKind,
+    Align2, Area, Context, CursorIcon, Id, Modal, Order, PointerButton, Pos2, Sense, Ui, UiKind,
 };
 
 /// Keep egui's modal layer and full-viewport backdrop. Only the title may move
@@ -56,7 +55,7 @@ struct Fold {
 
 /// Return false while the dialog body must not acquire input. The real modal
 /// area and its backdrop stay active even when only the title is visible.
-pub(crate) fn modal_title(ui: &mut Ui, title: Label) -> bool {
+pub(crate) fn modal_title(ui: &mut Ui, title: &str) -> bool {
     let layer = ui.layer_id().id;
     let key = layer.with("modal-fold-state");
     let pass = ui.ctx().cumulative_pass_nr();
@@ -72,19 +71,31 @@ pub(crate) fn modal_title(ui: &mut Ui, title: Label) -> bool {
         .max(24.)
         .min(ui.available_width() / 3.)
         .max(1.);
+    // Callers supply a maximum so the expanded form does not set a permanent
+    // minimum width before we know whether the title is all that remains.
+    let expanded = ui.available_width();
+    let fold = layer.with("modal-fold");
+    let openness = ui.ctx().animate_bool_with_time(
+        fold.with("open"),
+        !state.closed,
+        ui.style().animation_time,
+    );
+    if openness < 1. {
+        let compact =
+            super::compact_title_width(ui.ctx(), title, side, ui.spacing().item_spacing.x)
+                .min(expanded);
+        ui.set_width(egui::lerp(compact..=expanded, openness));
+    } else {
+        ui.set_width(expanded);
+    }
     let (_, row) = ui.allocate_space(egui::vec2(ui.available_width(), side));
+    super::paint_title_bar(ui, row, egui::Frame::popup(ui.style()), openness == 0.);
     let left = egui::Rect::from_min_size(row.min, egui::Vec2::splat(side));
     let right = egui::Rect::from_min_size(row.right_top() - egui::vec2(side, 0.), left.size());
     let rect = egui::Rect::from_min_max(left.right_top(), right.left_bottom());
     let id = layer.with("modal-title");
     let handle = ui.interact(rect, id, Sense::CLICK | Sense::DRAG);
-    let mut label = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    label.shrink_clip_rect(rect);
-    label.add(title.selectable(false).sense(Sense::hover()).truncate());
+    super::title_label(ui, rect, title);
     if handle.dragged_by(PointerButton::Primary) {
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
     } else {
@@ -94,7 +105,12 @@ pub(crate) fn modal_title(ui: &mut Ui, title: Label) -> bool {
         ui.close();
         return false;
     }
-    let openness = super::fold_button(ui, layer.with("modal-fold"), left, &mut state.closed);
+    let was_closed = state.closed;
+    let openness = super::fold_button(ui, fold, left, &mut state.closed);
+    if was_closed != state.closed {
+        ui.ctx()
+            .request_discard("Resize the modal around its title");
+    }
     if openness == 1. && !state.closed {
         if let Some(rect) = ui.ctx().memory(|m| m.area_rect(layer)) {
             state.height =

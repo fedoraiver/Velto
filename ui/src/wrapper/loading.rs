@@ -4,7 +4,7 @@ use super::{
     Context, Document, Id, Mode, Rect, Ui, UiBuilder, Value, Wrapper, native, plugins, tr,
 };
 use crate::Desktop;
-use egui::{Align, Area, Label, Layout, Order, PointerButton, Pos2, RichText, Sense, Vec2, vec2};
+use egui::{Align, Area, Label, Layout, Order, PointerButton, Pos2, Sense, Vec2, vec2};
 use velto_protocol::plugins::{PluginDevice, PluginFormat};
 
 const SIZE: Vec2 = Vec2::new(320., 140.);
@@ -288,12 +288,27 @@ impl<'a> Feedback<'a> {
     ) -> Option<Action> {
         let ctx = self.ctx;
         let mut rect = window.position(ctx, self.work, dock, self.index);
+        let style = ctx.global_style();
         let openness = ctx.animate_bool_with_time(
             window.id().with("body"),
             !window.folded,
-            ctx.global_style().animation_time,
+            style.animation_time,
         );
-        let height = ctx.global_style().spacing.interact_size.y.max(24.) + 16.;
+        let side = style.spacing.interact_size.y.max(24.);
+        let height = side + 16.;
+        if openness < 1. {
+            // Five points of frame and four of button inset on either side.
+            let compact = crate::widgets::compact_title_width(
+                ctx,
+                &window.title,
+                side,
+                style.spacing.item_spacing.x,
+            ) + 18.;
+            rect.set_width(egui::lerp(
+                compact.min(rect.width())..=rect.width(),
+                openness,
+            ));
+        }
         rect.set_height(egui::lerp(
             height.min(rect.height())..=rect.height(),
             openness,
@@ -323,8 +338,7 @@ impl<'a> Feedback<'a> {
                 let mut header = rect.shrink(5.);
                 header.max.y =
                     (header.min.y + ui.spacing().interact_size.y.max(24.) + 6.).min(header.max.y);
-                ui.painter()
-                    .rect_filled(header, 3, ui.visuals().faint_bg_color);
+                crate::widgets::paint_title_bar(ui, header, frame.inner_margin(4), openness == 0.);
                 let mut bar = ui.new_child(
                     UiBuilder::new()
                         .max_rect(header.shrink2(vec2(4., 0.)))
@@ -354,15 +368,7 @@ impl<'a> Feedback<'a> {
                     ctx.request_repaint();
                 }
                 title.min.x = fold.right();
-                let mut label = ui.new_child(UiBuilder::new().max_rect(title));
-                label.shrink_clip_rect(title);
-                label.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(
-                        Label::new(RichText::new(&window.title).strong())
-                            .selectable(false)
-                            .truncate(),
-                    );
-                });
+                crate::widgets::title_label(ui, title, &window.title);
                 let handle = ui
                     .interact(
                         title,

@@ -1,5 +1,5 @@
 use crate::{Remote, Studio, remote::DRAFT_CHANGED, tr, widgets};
-use egui::{Button, Context, Id, Label, RichText, ViewportCommand};
+use egui::{Button, Context, Id, ViewportCommand};
 use serde_json::{Value, json};
 
 #[cfg(test)]
@@ -219,8 +219,8 @@ impl Studio {
             let mut leave = false;
             let mut retry = false;
             let modal = widgets::modal(ctx, id.with((current, warning))).show(ctx, |ui| {
-                ui.set_width((ctx.content_rect().width() - 32.).clamp(1., 460.));
-                if !widgets::modal_title(ui, Label::new(RichText::new(t("Close project?")).heading())) { return; }
+                ui.set_max_width((ctx.content_rect().width() - 32.).clamp(1., 460.));
+                if !widgets::modal_title(ui, &t("Close project?")) { return; }
                 if warning {
                     ui.label(t("The engine may stay open to protect plug-in state."));
                     if let Some(reason) = state.error.as_deref() {
@@ -262,8 +262,8 @@ impl Studio {
         let mut close_only = false;
         // A press on one draft must not become a click on a newer draft.
         let modal = widgets::modal(ctx, id.with(current)).show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() - 32.).clamp(1., 440.));
-            if !widgets::modal_title(ui, Label::new(RichText::new(t("Close project?")).heading())) { return; }
+            ui.set_max_width((ctx.content_rect().width() - 32.).clamp(1., 440.));
+            if !widgets::modal_title(ui, &t("Close project?")) { return; }
             ui.label(crate::widgets::display_path(path));
             state.feedback(ui, offline, self.settings.zh);
             if self.collection.package["managed"] == false {

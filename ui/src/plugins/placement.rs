@@ -7,7 +7,7 @@ pub(crate) use products::{format_priority, format_priority_changed};
 mod tests;
 
 use crate::{tr, widgets};
-use egui::{Context, Id, Label, RichText, Ui};
+use egui::{Context, Id, Ui};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -428,7 +428,7 @@ impl Review {
         };
         let plan = check(index, doc, &self.track, target, &self.payload).map_err(t)?;
         let title = format!("{}  ·  {}", plan.track.name, plan.class.name);
-        if !widgets::modal_title(ui, Label::new(RichText::new(title).strong())) {
+        if !widgets::modal_title(ui, &title) {
             return Ok(None);
         }
         if !plan.class.vendor.is_empty() {
@@ -493,12 +493,12 @@ pub(crate) fn dialog(ctx: &Context, doc: &Document, zh: bool) -> Option<Value> {
         return None;
     };
     let modal = widgets::modal(ctx, id).show(ctx, |ui| {
-        ui.set_width((ctx.content_rect().width() - 36.).clamp(160., 345.));
+        ui.set_max_width((ctx.content_rect().width() - 36.).clamp(160., 345.));
         match prompt.and_then(|review| review.confirm(ui, &index, doc, zh)) {
             Ok(cmd) => cmd,
             Err(reason) => {
-                let title = RichText::new(tr(zh, "Plug-in placement")).strong();
-                if widgets::modal_title(ui, Label::new(title)) {
+                let title = tr(zh, "Plug-in placement");
+                if widgets::modal_title(ui, &title) {
                     ui.colored_label(ui.visuals().warn_fg_color, reason);
                     if ui.button(tr(zh, "Cancel")).clicked() {
                         ui.close();

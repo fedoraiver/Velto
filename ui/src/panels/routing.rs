@@ -191,8 +191,8 @@ pub(super) fn channel(
     let ctx = ui.ctx();
     let modal = crate::widgets::modal(ctx, id).show(ctx, |ui| {
         let room = ctx.content_rect().size();
-        ui.set_width((room.x - 40.).clamp(80., 360.));
-        if !crate::widgets::modal_title(ui, Label::new(RichText::new(title).strong())) {
+        ui.set_max_width((room.x - 40.).clamp(80., 360.));
+        if !crate::widgets::modal_title(ui, &title) {
             return None;
         }
         let name = format!("{} · {}", track.name, track.id);

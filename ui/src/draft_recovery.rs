@@ -1,6 +1,6 @@
 //! The engine offers recovery only to an authorized caller. Never infer it from dirty state.
 use crate::{Origin, Studio, tr, widgets};
-use egui::{Button, Context, Id, Label, RichText, ScrollArea, ViewportCommand, ViewportId};
+use egui::{Button, Context, Id, ScrollArea, ViewportCommand, ViewportId};
 use serde_json::{Value, json};
 
 #[cfg(test)]
@@ -76,9 +76,9 @@ impl Studio {
         let action = widgets::modal(ctx, modal)
             .show(ctx, |ui| {
                 let room = ctx.content_rect().size();
-                ui.set_width((room.x - 40.).clamp(160., 460.));
-                let title = RichText::new(t("Recover an earlier workspace?")).heading();
-                if !widgets::modal_title(ui, Label::new(title)) {
+                ui.set_max_width((room.x - 40.).clamp(160., 460.));
+                let title = t("Recover an earlier workspace?");
+                if !widgets::modal_title(ui, &title) {
                     // The title closes the parent modal area, not the inner
                     // content frame. A fold or a backdrop press must not exit.
                     if ui.will_parent_close() {
