@@ -2,6 +2,8 @@
 
 English | [中文](plugin-host.zh.md)
 
+For [AUv2 and AUv3 on macOS arm64](audio-units.md), use the same host controls after a successful registration scan. The worker checks the registration fingerprint again before loading. This fingerprint covers only metadata. Use generic parameters and explicit state capture. Audio Units have no native editor or ARA integration in Velto.
+
 On Windows x64, Velto hosts plug-ins in a separate Rust worker. Only groups that include VST3 need the optional bridge. The bridge exposes [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html) through C ABI 9 and requires [four named exports](../engine/src/plugins/host/bridge.rs). [Private worker IPC version 23](../engine/src/plugins/host/ipc.rs) carries [per-note expression](note-expression.md), VST2 channel declarations, editor placement updates, client measurements and instrument wake requests. It also supports [mapped parameter reads and staged edits](adapters.md). The worker checks the shared memory size before opening the mapping. The built-in [CLAP host](../engine/src/plugins/host/clap/mod.rs) uses the [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h) directly. The worker hosts VST2 directly in Rust. Real plug-ins, audio and exports remain unverified.
 
 See [CLAP binding generation](clap-bindings.md) to regenerate and check the Rust declarations against the pinned official headers.

@@ -240,7 +240,7 @@ In **Mixer**, drag a box from empty space, then drag a selected title to move se
 
 Choose **Add bus** (under **…** when narrow). Drag the round output of **Low Kick** to the bus's round input to change its main output. Drag the square **+** on **Soft Hats** to the same input for a parallel send, or to a diamond insert input for a sidechain. Both sends keep the main output and start at 0 dB post-fader. Click a send cable to adjust it. Release over blank space to cancel a connection. Velto blocks feedback paths. Each accepted wiring change takes one undo step.
 
-If a diamond offers several inputs, choose the insert and bus. VST2, VST3 and CLAP use bus 0 for the main path. On a four-input VST2 device, sidechain 1 feeds channels 3 and 4. For more than four auxiliary buses, **Bus number** starts at the last one. Set the number, then click the matching entry to connect it. The same selector works for auxiliary outputs in **Sends and inserts**.
+If a diamond offers several inputs, choose the insert and bus. VST2, VST3, CLAP and Audio Units use bus 0 for the main path. On a four-input VST2 device, sidechain 1 feeds channels 3 and 4. For more than four auxiliary buses, **Bus number** starts at the last one. Set the number, then click the matching entry to connect it. The same selector works for auxiliary outputs in **Sends and inserts**.
 
 The canvas omits shared instruments from sidechain targets. Empty inserts offer only input 1. **Offline input** reserves a connection. For a stopped device, the selector can use a successful VST2 scan matching the format, fingerprint and class ID. With an unknown layout, Velto keeps existing routes and offers no new auxiliary buses. Start the [plug-in](plugin-host.md) to check its layout. Changing the set of connected buses stops the affected group. Start it again to use the new wiring.
 
@@ -258,11 +258,13 @@ After you pause typing, click the first reported error to select its location. F
 
 ## Add or replace an instrument or effect
 
-Open **Settings → Plug-ins → Plug-in search folders**. Check the folders you want or choose **Add folder**, select VST (VST2), VST3 or CLAP and pick a folder. **Save folders** saves the list and refreshes the catalog. On restart, the authorized desktop checks the enabled folders in the background and reuses matching scan results. **Discover plug-ins** saves pending changes and [discovers processors](plugin-discovery.md). Clearing every checkbox keeps the search empty until you enable folders or restore defaults.
+Open **Settings → Plug-ins → Plug-in search folders**. Check the folders you want. On Windows, choose **Add folder**, select VST (VST2), VST3 or CLAP and pick a folder. **Save folders** saves the list and refreshes the catalog. On restart, the authorized desktop checks the enabled folders in the background and reuses matching scan results. **Discover plug-ins** saves pending changes and [discovers processors](plugin-discovery.md). Clearing every checkbox disables folder searches. The macOS registry remains separate.
+
+On macOS arm64, use **Discover plug-ins** without explicit launch folders to find [Audio Units](audio-units.md). In **Pending scan**, check the registration and choose **Scan** only if you trust the plug-in. Scanning runs code. Once the scan succeeds, place the instrument or effect and use its generic parameter controls. Windows keeps existing Audio Units offline.
 
 Expand **Browser → Plug-ins** and search by name, vendor, format, path or class ID. **Refresh list** reads the current catalog. If the project or list changes during placement, check the track and choose the plug-in again.
 
-The Browser, track and mixer slots, Inspector and module network show each [grouped product](plugin-discovery.md) once without a format label. Under **Settings → Plug-ins → Format priority**, choose which available format to use first. The default is VST3, then CLAP, then VST2. Search can match another format in the same group without overriding this order. A shared name alone leaves the entries separate.
+The Browser, track and mixer slots, Inspector and module network show each [grouped product](plugin-discovery.md) once without a format label. Under **Settings → Plug-ins → Format priority**, choose which available format to use first. The default is VST3, CLAP, VST2, followed on macOS arm64 by AUv3 and AUv2. Choose the format for a numbered position to move it there. Earlier three-format preferences keep their order. Search can match another format in the same group without overriding this order. A shared name alone leaves the entries separate.
 
 To link matching versions yourself, open **Settings → Plug-ins → Group plug-in formats**. Check the product, vendor and role, select one class per format for at least two formats, then click **Link selected formats**. **Remove mapping** removes a manual link. Grouping changes new choices only. Existing devices retain their format.
 
@@ -277,7 +279,7 @@ Before confirming a replacement from the catalog in Browser, a track header, Mix
 
 Drag the loading window by its title to position the floating wrapper. Closing it cancels only the opening request. Placement and background startup can still finish. In a floating **Native** view, drag a corner to change the requested zoom or an edge to resize the viewport. VST2 controls its own editor size. The editor image shares the wrapper layer. You can move Settings over one corner and keep the rest visible. For vendor popups or input that needs native focus, choose **External**.
 
-**Presets → Save plug-in state** is available only for a running plug-in with `can_save_state: true`. Use it for VST2 and CLAP edits and for VST3 edits that the plug-in does not report. Check that the new state appears in [project history](plugin-history.md) before stopping the host. Save the package separately.
+**Presets → Save plug-in state** is available only for a running plug-in with `can_save_state: true`. Use it for VST2, CLAP and Audio Unit edits and for VST3 edits that the plug-in does not report. Check that the new state appears in [project history](plugin-history.md) before stopping the host. Save the package separately.
 
 In **Inspector → Plug-in devices**, choose **Add plug-in**. For catalog entries, an instrument goes first on an eligible source track and a new effect goes last. If an instrument already occupies the first slot, review the proposed replacement. For an unknown type, choose **Use as instrument** or **Use as effect**. To create an entry without starting a plug-in, expand **Offline placeholder**, select the format, enter the class ID and choose **Use placeholder**.
 
