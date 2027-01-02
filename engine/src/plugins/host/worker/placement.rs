@@ -383,6 +383,7 @@ impl Placement {
             Plan::Restore => {}
             Plan::Hide => {
                 popup.handoff.hide();
+                popup.direct.stop_capture();
                 if popup.suspend(instance) {
                     return Ok(());
                 }

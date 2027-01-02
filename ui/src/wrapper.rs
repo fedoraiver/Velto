@@ -87,6 +87,8 @@ struct Request {
 
 #[derive(Default)]
 struct View {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    preview_pressed: bool,
     ara: Option<Box<ara::Panel>>,
     #[cfg(any(
         all(windows, target_arch = "x86_64"),
@@ -327,8 +329,17 @@ impl View {
             .visible_target()
             .zip(area.as_ref().filter(|s| s.visible))
             .is_some_and(|(old, new)| old != new);
-        // A drag payload can paint over the editor without a separate area.
-        let drag_over = egui::DragAndDrop::has_any_payload(ctx)
+        // A payload and the pointer-down bit can both survive PointerGone.
+        // Do not resume that gesture on re-entry without a fresh press.
+        let cancelled = ctx.input(|i| {
+            let cancelled = crate::widgets::pointer_cancelled(i);
+            self.preview_pressed = !cancelled
+                && i.pointer.primary_down()
+                && (self.preview_pressed || i.pointer.primary_pressed());
+            cancelled
+        });
+        let drag_over = self.preview_pressed
+            && egui::DragAndDrop::has_any_payload(ctx)
             && ctx
                 .pointer_interact_pos()
                 .zip(area.as_ref())
@@ -339,8 +350,8 @@ impl View {
                     )
                 });
         let preview = self.native_active()
-            && (gesture || changed || drag_over)
-            && ctx.input(|i| !crate::widgets::pointer_cancelled(i));
+            && !cancelled
+            && (changed || (self.preview_pressed && gesture) || drag_over);
         if preview {
             ctx.request_repaint_after(Duration::from_millis(16));
         }

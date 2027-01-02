@@ -94,7 +94,7 @@ pub(super) fn offer(raw: &ID3D12Device, nonce: [u8; 16], channel: &Mailbox) -> O
             return None;
         }
         Some(Reader {
-            handle: Some(handle),
+            _handle: handle,
             resource,
             view: None,
             lease,

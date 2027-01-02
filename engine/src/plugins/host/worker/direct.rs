@@ -45,7 +45,7 @@ impl Direct {
             .is_some_and(|(key, c)| Some(*key) == expected && c.native_visible())
     }
 
-    fn stop_capture(&mut self) {
+    pub(super) fn stop_capture(&mut self) {
         self.attempts = Default::default();
         if let Some(capture) = &self.capture {
             capture.stop();
@@ -73,6 +73,11 @@ impl Direct {
             }
             if !capture.finished() {
                 return;
+            }
+            // A brief gap between gestures can be visible only to the
+            // producer. Re-arm after that gap, never after a driver fault.
+            if capture.expired() {
+                self.attempts = Default::default();
             }
             self.capture = None;
         }
@@ -394,7 +399,7 @@ impl Popup {
         let Some((_, channel)) = &self.direct.stream else {
             return false;
         };
-        // Never expose an unclipped frame, even for a single repaint. A
+        // Never expose an unclipped frame, even for a single repaint.
         // A demand may precede the first usable image on this stream. The
         // desktop must still be foreground and the owned source must be idle.
         if !channel.preview_requested()

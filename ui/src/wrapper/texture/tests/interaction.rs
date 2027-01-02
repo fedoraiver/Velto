@@ -762,6 +762,10 @@ mod hybrid {
         let (mut w, peer, _) = without_preview();
         let s = w.surface.unwrap();
         let inside = pos2((s.x as f32 + 20.) / PIXELS, (s.y as f32 + 20.) / PIXELS);
+        w.frame(
+            vec![Event::PointerMoved(Pos2::ZERO), button(Pos2::ZERO, true)],
+            true,
+        );
         for (p, expected) in [(Pos2::ZERO, false), (inside, true), (Pos2::ZERO, false)] {
             w.frame_with(vec![Event::PointerMoved(p)], true, |ui, _, _| {
                 egui::DragAndDrop::set_payload(ui.ctx(), 1_u32);
@@ -769,6 +773,30 @@ mod hybrid {
             assert_eq!(peer.preview_requested(), expected);
         }
         egui::DragAndDrop::clear_payload(&w.ctx);
+    }
+
+    #[test]
+    fn cancelled_drag_cannot_renew_capture_on_pointer_reentry() {
+        let (mut w, peer, _) = without_preview();
+        let s = w.surface.unwrap();
+        let p = pos2((s.x as f32 + 30.) / PIXELS, (s.y as f32 + 30.) / PIXELS);
+        w.frame(vec![Event::PointerMoved(p), button(p, true)], true);
+        egui::DragAndDrop::set_payload(&w.ctx, 1_u32);
+        w.frame(vec![Event::PointerMoved(p)], true);
+        assert!(peer.preview_requested());
+        w.frame(vec![Event::PointerGone], true);
+        assert!(!peer.preview_requested());
+        for _ in 0..40 {
+            w.frame(vec![Event::PointerMoved(p)], true);
+            assert!(egui::DragAndDrop::has_any_payload(&w.ctx));
+            assert!(!peer.preview_requested() && peer.native_visible());
+        }
+        w.frame(vec![button(p, false)], true);
+        egui::DragAndDrop::set_payload(&w.ctx, 1_u32);
+        w.frame(vec![Event::PointerMoved(p)], true);
+        assert!(!peer.preview_requested());
+        w.frame(vec![button(p, true)], true);
+        assert!(peer.preview_requested());
     }
 
     #[test]

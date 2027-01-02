@@ -104,7 +104,7 @@ impl Mailbox {
                 .header()
                 .shared
                 .demand
-                .active(velto_plugin_view::win32::tick_ms())
+                .active(velto_plugin_view::win32::tick_ms)
     }
 
     /// Bind before any frame publication. Only the worker claims a stream.

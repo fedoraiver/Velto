@@ -10,16 +10,28 @@ use windows::{
 pub(super) use super::super::super::texture_policy::compatible;
 use super::super::super::texture_policy::waiting;
 
-pub(super) struct Writer {
+pub(super) struct Writer<'a> {
+    channel: &'a Mailbox,
+    pending: std::cell::Cell<bool>,
     pub texture: ID3D11Texture2D,
     sample: ID3D11Texture2D,
     center: D3D11_BOX,
     busy: Option<Instant>,
 }
 
-impl Writer {
+impl Drop for Writer<'_> {
+    fn drop(&mut self) {
+        // Flush submits work, but only the ordered staging Map proves that
+        // the write finished. Never reopen an indeterminate shared resource.
+        if self.pending.get() {
+            self.channel.retire_texture();
+        }
+    }
+}
+
+impl<'a> Writer<'a> {
     pub fn open(
-        channel: &Mailbox,
+        channel: &'a Mailbox,
         nonce: [u8; 16],
         device: &ID3D11Device,
         dxgi: &IDXGIDevice,
@@ -38,7 +50,7 @@ impl Writer {
     }
 
     fn connect(
-        channel: &Mailbox,
+        channel: &'a Mailbox,
         nonce: [u8; 16],
         device: &ID3D11Device,
         dxgi: &IDXGIDevice,
@@ -78,6 +90,8 @@ impl Writer {
             desc.MiscFlags = 0;
             device.CreateTexture2D(&desc, None, Some(&mut sample))?;
             Ok(Self {
+                channel,
+                pending: std::cell::Cell::new(false),
                 texture,
                 sample: sample.ok_or_else(fail)?,
                 center: D3D11_BOX {
@@ -97,6 +111,7 @@ impl Writer {
         // SAFETY: both resources match the approved BGRA extent. The desktop
         // cannot start reading until valid() completes and we publish.
         unsafe {
+            self.pending.set(true);
             context.CopyResource(&self.texture, source);
             context.CopySubresourceRegion(
                 &self.sample,
@@ -124,6 +139,7 @@ impl Writer {
             {
                 return false;
             }
+            self.pending.set(false);
             let _mapping = on_drop(|| context.Unmap(&self.sample, 0));
             !map.pData.is_null()
                 && map.RowPitch >= 4
@@ -154,7 +170,7 @@ pub(super) fn poll(writer: &mut Option<Writer>, channel: &Mailbox, now: Instant)
     }
     let old = writer.take().unwrap();
     if channel.reclaim_texture() {
-        return Poll::Reclaimed(old.texture);
+        return Poll::Reclaimed(old.texture.clone());
     }
     channel.retire_texture();
     Poll::Next

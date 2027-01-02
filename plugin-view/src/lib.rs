@@ -122,27 +122,31 @@ impl PreviewDemand {
         self.0.store(until, std::sync::atomic::Ordering::Release);
     }
 
-    pub fn active(&self, now_ms: u64) -> bool {
-        matches!(
-            self.0.load(Acquire).checked_sub(now_ms),
-            Some(1..=Self::LEASE_MS)
-        )
+    pub fn active(&self, clock_ms: impl FnOnce() -> u64) -> bool {
+        // Sample time after loading the deadline. A renewal between an
+        // earlier clock read and this load can appear longer than a lease.
+        let until = self.0.load(Acquire);
+        matches!(until.checked_sub(clock_ms()), Some(1..=Self::LEASE_MS))
     }
 }
 
 #[test]
 fn preview_demand_must_be_renewed_and_can_be_revoked_immediately() {
     let p = PreviewDemand::default();
-    assert!(!p.active(0));
+    assert!(!p.active(|| 0));
     p.request(true, 20);
-    assert!(p.active(519));
+    assert!(p.active(|| 519));
     p.request(true, 500);
-    assert!(p.active(999));
-    assert!(!p.active(1000));
+    assert!(p.active(|| 999));
+    assert!(!p.active(|| 1000));
     p.request(true, 2000);
-    assert!(!p.active(1000));
+    assert!(!p.active(|| 1000));
+    assert!(p.active(|| {
+        p.request(true, 2001);
+        2000
+    }));
     p.request(false, 2001);
-    assert!(!p.active(2001));
+    assert!(!p.active(|| 2001));
 }
 
 /// Per demand interval, wait briefly for capture threads from a previous size to

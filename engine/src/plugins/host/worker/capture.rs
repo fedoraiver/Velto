@@ -49,6 +49,7 @@ pub(super) fn cloaked(hwnd: *mut std::ffi::c_void) -> Option<bool> {
 #[derive(Default)]
 struct State {
     stop: AtomicBool,
+    expired: AtomicBool,
     // Only the UI thread writes the epoch. Odd values mean suspended. A map
     // that spans a complete suspend/resume must not publish its old staging data.
     epoch: AtomicU64,
@@ -105,6 +106,10 @@ impl Capture {
         self.state.stop.load(Acquire)
     }
 
+    pub fn expired(&self) -> bool {
+        self.state.expired.load(Acquire)
+    }
+
     pub fn finished(&self) -> bool {
         self.thread.is_finished()
     }
@@ -155,6 +160,7 @@ fn stream(source: Source, nonce: [u8; 16], channel: &Mailbox, state: &Arc<State>
         // Expiry is checked here as well as on the owner pump so a stalled
         // client or an unresponsive plug-in cannot keep WGC active.
         if !channel.preview_requested() {
+            state.expired.store(true, Release);
             state.stop.store(true, Release);
         }
         !state.stop.load(Acquire)
@@ -212,12 +218,19 @@ fn stream(source: Source, nonce: [u8; 16], channel: &Mailbox, state: &Arc<State>
                         None => Read::Empty,
                     },
                 };
+                // Return the frame lease, then finish any queued GPU write
+                // even if cancellation raced the copy. A failed Map cannot
+                // leave this resource available to the next capture device.
+                let valid = if matches!(read, Read::Copied) {
+                    writer.as_ref().is_some_and(|gpu| gpu.valid(context))
+                } else {
+                    false
+                };
                 if !live() || !source.valid() || state.failed.load(Acquire) {
                     break;
                 }
                 if delivery.deliver(read, || {
                     if let Some(gpu) = writer.as_ref() {
-                        let valid = gpu.valid(context);
                         if !current(channel, state, epoch) {
                             return Ok(None);
                         }

@@ -76,7 +76,8 @@ pub(crate) fn install_gpu(cc: &eframe::CreationContext<'_>) {
 }
 
 pub(super) struct Reader {
-    handle: Option<OwnedHandle>,
+    // Keep the name alive across capture sessions on this same stream.
+    _handle: OwnedHandle,
     resource: ID3D12Resource,
     view: Option<wgpu::TextureView>,
     lease: Lease,
@@ -129,8 +130,6 @@ impl Reader {
             if !channel.begin_texture_read() {
                 return Update::Idle;
             }
-            // A ready frame proves the worker has its own COM reference.
-            self.handle = None;
             let device = bridge.render.device.clone();
             let submit = timing.submission(0);
             if !checked(&device, || bridge.copy(self, channel, image)) {
