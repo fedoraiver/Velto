@@ -20,4 +20,10 @@ The first [audio exchange](../../engine/src/plugins/host/shared.rs), an explicit
 
 ## Verification and limits
 
-Seven [silent Windows regressions](../../engine/src/plugins/host/ipc/tests/startup.rs) hold fixture replies locally to check the three- and eight-second boundaries, repeated heartbeats, stale replies, explicit controls, audio exchange, shutdown, pipe closure, processing failure and early exit. Source and formatting checks passed. Compilation, test execution and repeated Windows runs with the change remain pending. Check both recovery before the cutoff and retirement when the worker stays unresponsive. The trace does not establish when the two long callbacks would have returned.
+On Windows x64 at `eadceb68`, `test --no-run` succeeded with the original build setup. All 99 selected tests passed (42 engine and 57 GUI). Six of the seven [Windows heartbeat tests](../../engine/src/plugins/host/ipc/tests/startup.rs) passed. They held fixture replies locally to check timing boundaries, repeated heartbeats, stale replies, explicit controls, shutdown, pipe closure, processing failure and early exit. The run listed but did not execute `startup_heartbeat_is_limited_to_live_vst3_before_audio_or_editor_work` because it calls `endpoint.exchange` and audio exchange was outside the test scope.
+
+On macOS at `eadceb68`, the workspace build and `test --no-run` for the engine and GUI binaries succeeded. All 29 selected tests of shared code passed. The seven Windows-specific tests were absent from the macOS test list.
+
+On Windows x64 at `90949271`, the workspace build succeeded with the original build setup. In each of five runs with Analog Lab V VST3 and no editor open, the worker was still running at the last check, 10.12 to 10.20 seconds after admission. One stop confirmed exit in its first reply. The other four initially reported `Waiting for the plugin worker to exit`. Device removal succeeded in all five runs. The final MCP host status and device list showed no remaining workers or test devices.
+
+No callback was deliberately delayed. The five runs do not establish whether any heartbeat needed the extra time. The original traces also do not establish when the two long callbacks would have returned.
