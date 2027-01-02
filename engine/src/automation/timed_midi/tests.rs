@@ -132,3 +132,35 @@ fn coincident_release_precedes_attack_and_cancel_only_removes_its_schedule() {
     s.poll_timed(3_000);
     assert!(!s.has_timed_midi() && !s.live_input().has_notes());
 }
+
+#[test]
+fn silence_retires_only_started_schedules_on_the_requested_track() {
+    let (_dir, mut s) = fixture();
+    let epoch = s.automation.timed.stop_epoch;
+    let mut pad = play(61, 1_000);
+    pad["arguments"]["target"] = json!("pad");
+    let calls = [play(60, 1_000), pad, play(60, 1_500), play(62, 2_500)];
+    let reply = submit(&mut s, "client", &calls, [0; 3]).unwrap();
+    s.poll_timed(1_000);
+    assert_eq!(held_in_order(&mut s), [60, 61]);
+    s.silence_live(Some("keys"));
+    assert_eq!(held_in_order(&mut s), [61]);
+    let cancel = json!({"id":"midi.cancel","arguments":{"schedule":reply["notes"][0]["schedule"]}});
+    assert_eq!(
+        submit(&mut s, "client", &[cancel], [1_001; 3]).unwrap()["cancelled"],
+        0
+    );
+
+    s.poll_timed(1_500);
+    assert_eq!(held_in_order(&mut s), [61, 60]);
+    s.poll_timed(2_000);
+    assert_eq!(held_in_order(&mut s), [60]);
+    s.silence_live(None);
+    assert!(held_in_order(&mut s).is_empty());
+    assert!(s.has_timed_midi() && s.live_input().has_notes());
+    assert_eq!(s.automation.timed.stop_epoch, epoch);
+    s.poll_timed(2_500);
+    assert_eq!(held_in_order(&mut s), [62]);
+    s.poll_timed(3_500);
+    assert!(!s.has_timed_midi() && !s.live_input().has_notes());
+}

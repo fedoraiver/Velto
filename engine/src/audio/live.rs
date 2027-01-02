@@ -11,7 +11,8 @@ use ringbuf::{
 mod input;
 pub(crate) use crate::model::live::MAX_VOICES as POLYPHONY;
 use input::Held;
-const CAPACITY: usize = POLYPHONY * 4;
+// Leave room to silence each slot individually after its normal key-up.
+const CAPACITY: usize = POLYPHONY * 5;
 
 // Project identifiers are bounded ASCII without NUL. Copy the ID into
 // the event so a newer plan can resolve it even after a track reorder.
@@ -42,7 +43,16 @@ struct Voice {
 enum Event {
     Start(usize, Voice),
     Stop { slots: u64, cancel: bool },
+    Silence { slots: u64 },
     Adjust { slots: u64, controls: Overrides },
+}
+
+// A released slot can still be sounding until the consumer replaces it or
+// finishes its envelope. Keep the last destination past the end of the hold.
+#[derive(Clone, Copy, Default)]
+struct LastStart {
+    track: Option<TrackId>,
+    position: Option<u64>,
 }
 
 #[derive(Default)]
@@ -51,7 +61,7 @@ pub(crate) struct Input {
     chains: super::midi_chain::Live,
     pub(super) published: u64,
     reserved: usize,
-    start_positions: Vec<Option<u64>>,
+    starts: Vec<LastStart>,
     events: Option<HeapProd<Event>>,
     rate: f64,
 }
@@ -74,7 +84,7 @@ pub(super) fn queue(
             chains: Default::default(),
             published: 0,
             reserved: 0,
-            start_positions: vec![None; POLYPHONY],
+            starts: vec![LastStart::default(); POLYPHONY],
             events: Some(events),
             rate,
         },
@@ -92,7 +102,23 @@ impl Voices {
         self.monitor.output_buffer().is_some() || self.slots.iter().any(Option::is_some)
     }
 
+    pub(super) fn pending_count(&self) -> usize {
+        self.events.occupied_len()
+    }
+
     pub(super) fn begin_block(&mut self, graph: &Graph, changed: bool, rate: f64) {
+        self.begin_block_through(graph, changed, rate, self.pending_count());
+    }
+
+    // The device snapshots the queue before reading graph commands. It may
+    // extend that snapshot through a matching cut, never through a later key.
+    pub(super) fn begin_block_through(
+        &mut self,
+        graph: &Graph,
+        changed: bool,
+        rate: f64,
+        count: usize,
+    ) {
         if (self.monitor.update() || changed)
             && let Some(monitor) = self.monitor.output_buffer_mut()
         {
@@ -104,7 +130,7 @@ impl Voices {
             }
         }
         // Limit work even if a producer keeps adding events while we drain.
-        for _ in 0..self.events.occupied_len() {
+        for _ in 0..count.min(CAPACITY) {
             let Some(event) = self.events.try_pop() else {
                 break;
             };
@@ -124,6 +150,7 @@ impl Voices {
                         voice.note.end = voice.age + (0.012 * rate).round().max(1.) as u64;
                     }
                 }),
+                Event::Silence { slots } => self.for_slots(slots, |slot| *slot = None),
                 Event::Adjust { slots, controls } => self.for_slots(slots, |slot| {
                     if let Some(voice) = slot {
                         voice.controls = controls;

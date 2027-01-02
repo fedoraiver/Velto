@@ -40,6 +40,13 @@ impl Session {
             .map_or(&mut self.pending_midi, |audio| &mut audio.live)
     }
 
+    // Internal sound only. Physical outputs keep their original owners and
+    // still receive the matching key-up through the ordinary input path.
+    pub(super) fn silence_live(&mut self, track: Option<&str>) {
+        self.forget_active_timed(track);
+        self.live_input().silence(track);
+    }
+
     pub(super) fn ensure_input(&mut self) -> Outcome<()> {
         self.ensure_live_output(true)
     }

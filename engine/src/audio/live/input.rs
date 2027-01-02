@@ -1,6 +1,6 @@
 //! Control-thread ownership and admission. One entry represents one resolved
 //! track. The device receives only prepared voices and bounded slot masks.
-use super::{Event, Input, Note, Overrides, POLYPHONY, Project, Sound, TrackId, Voice};
+use super::{Event, Input, LastStart, Note, Overrides, POLYPHONY, Project, Sound, TrackId, Voice};
 use crate::audio::midi_chain::controller;
 use crate::model::live::{MidiAction, MidiInput};
 use crate::model::midi_chain;
@@ -40,6 +40,10 @@ impl Held {
         } else {
             self.input.controller
         }
+    }
+
+    fn is_note_or_pedal(&self) -> bool {
+        self.slots != 0 || self.controller() == Some(64)
     }
 
     fn same_control(&self, other: &Self) -> bool {
@@ -162,17 +166,25 @@ impl Input {
         }
     }
 
-    // Delayed notes reserve one voice and a start/stop pair each. A held
-    // chord or controller needs one remaining stop for every resolved track.
+    // Each delayed note reserves a start/stop pair. Each hold reserves a stop
+    // per track. A slot may also need a hard cut after its stop, even if the
+    // consumer has not drained anything. Budget that cut for future starts too.
     fn admit(&self, notes: usize, entries: usize) -> Result<(), &'static str> {
         if self.len() + self.reserved + notes > POLYPHONY {
             return Err("Live voice limit reached.");
         }
         let stops = self.held.iter().filter(|h| h.input.held()).count();
+        let cuts = self
+            .starts
+            .iter()
+            .filter(|start| start.track.is_some())
+            .count()
+            + self.reserved
+            + notes;
         if self
             .events
             .as_ref()
-            .is_some_and(|events| events.vacant_len() < stops + self.reserved * 2 + entries)
+            .is_some_and(|events| events.vacant_len() < stops + self.reserved * 2 + entries + cuts)
         {
             return Err("Live input queue full.");
         }
@@ -229,8 +241,11 @@ impl Input {
         let pending = self.events.as_ref().map_or(0, |q| q.occupied_len() as u64);
         let mut queued = 0;
         if notes != 0 && pending != 0 {
-            for (slot, position) in self.start_positions.iter().enumerate() {
-                if position.is_some_and(|n| self.published.wrapping_sub(n) < pending) {
+            for (slot, start) in self.starts.iter().enumerate() {
+                if start
+                    .position
+                    .is_some_and(|n| self.published.wrapping_sub(n) < pending)
+                {
                     queued |= 1u64 << slot;
                 }
             }
@@ -248,13 +263,15 @@ impl Input {
             };
             let state = self.state(&entry);
             let chain = self.chains.track(track);
+            let track = TrackId::new(track);
             for &pitch in input.pitches() {
                 // Prefer a spare slot. At capacity only a released slot may be reused.
                 let busy = used | queued;
                 let free = if busy == u64::MAX { !used } else { !busy };
                 let slot = free.trailing_zeros() as usize;
-                if let Some(position) = self.start_positions.get_mut(slot) {
-                    *position = Some(self.published.wrapping_add(batch.len() as u64 + 1));
+                if let Some(start) = self.starts.get_mut(slot) {
+                    start.track = Some(track);
+                    start.position = Some(self.published.wrapping_add(batch.len() as u64 + 1));
                 }
                 used |= 1 << slot;
                 entry.slots |= 1 << slot;
@@ -263,7 +280,7 @@ impl Input {
                 batch.push(Event::Start(
                     slot,
                     Voice {
-                        track: TrackId::new(track),
+                        track,
                         route: None,
                         note,
                         age: 0,
@@ -350,9 +367,9 @@ impl Input {
             false
         });
         if slots != 0 {
-            for (slot, position) in self.start_positions.iter_mut().enumerate() {
+            for (slot, start) in self.starts.iter_mut().enumerate() {
                 if slots & (1 << slot) != 0 {
-                    *position = None;
+                    start.position = None;
                 }
             }
             self.publish(&[Event::Stop {
@@ -361,6 +378,25 @@ impl Input {
             }]);
         }
         released
+    }
+
+    pub(crate) fn silence(&mut self, track: Option<&str>) {
+        self.held.retain(|h| {
+            !h.is_note_or_pedal() || track.is_some_and(|id| h.input.target.as_deref() != Some(id))
+        });
+        // Publish the cut in the same FIFO as attacks. A later note can take
+        // the very same slot before the next block without being silenced.
+        let target = track.map(TrackId::new);
+        let mut slots = 0;
+        for (slot, start) in self.starts.iter_mut().enumerate() {
+            if start.track.is_some() && (target.is_none() || start.track == target) {
+                *start = LastStart::default();
+                slots |= 1 << slot;
+            }
+        }
+        if slots != 0 {
+            self.publish(&[Event::Silence { slots }]);
+        }
     }
 
     pub(crate) fn reconcile(&mut self, project: &Project) {
@@ -374,7 +410,7 @@ impl Input {
                 // controller stack for new attacks under the new mapping.
                 switched
                     || !project.tracks.iter().any(|t| t.id == id)
-                    || (changed.contains(id) && (h.slots != 0 || h.controller() == Some(64)))
+                    || (changed.contains(id) && h.is_note_or_pedal())
             });
         }
     }
@@ -496,6 +532,91 @@ mod tests {
         assert_eq!(input.release(|_| true), 1);
         voices.begin_block(&Default::default(), false, 48000.);
         assert_eq!(voices.slots[0].unwrap().note.end, 128 + 576);
+    }
+
+    #[test]
+    fn silence_cuts_released_voices_at_the_snapshot_and_preserves_later_attacks() {
+        let (_, monitor) = triple_buffer::TripleBuffer::default().split();
+        let (mut input, mut voices) = super::super::queue(48000., monitor);
+        let bass = [("bass".into(), Sound::Sine)];
+        let pad = [("pad".into(), Sound::Sine)];
+        let graph = Default::default();
+        input.press(1, &note(41), &bass).unwrap();
+        input.press(1, &note(42), &pad).unwrap();
+        input.press(2, &note(43), &bass).unwrap();
+        voices.begin_block(&graph, false, 48000.);
+        for voice in voices.slots.iter_mut().flatten() {
+            voice.fresh = false;
+            voice.age = 128;
+        }
+        assert_eq!(input.lift(1, &note(41)), 1);
+        assert_eq!(input.release(|h| h.connection == 2), 1);
+        voices.begin_block(&graph, false, 48000.);
+        for slot in [0, 2] {
+            assert_eq!(voices.slots[slot].unwrap().note.end, 128 + 576);
+        }
+        assert_eq!(voices.pending_count(), 0);
+        input.silence(Some("bass"));
+        let cutoff = input.published;
+        input.press(1, &note(44), &bass).unwrap();
+        let count = cutoff.wrapping_sub(voices.received) as usize;
+        voices.begin_block_through(&graph, false, 48000., count);
+        assert_eq!(voices.received, cutoff);
+        assert_eq!(voices.pending_count(), 1);
+        assert!(voices.slots[0].is_none() && voices.slots[2].is_none());
+        assert_eq!(voices.slots[1].unwrap().note.midi, 42);
+        voices.begin_block(&graph, false, 48000.);
+        assert_eq!(voices.slots[0].unwrap().note.midi, 44);
+
+        // A cut and a replacement in a single block must also respect FIFO order.
+        input.silence(None);
+        input.press(2, &note(45), &pad).unwrap();
+        voices.begin_block(&graph, false, 48000.);
+        assert_eq!(voices.slots.iter().flatten().count(), 1);
+        assert_eq!(voices.slots[0].unwrap().note.midi, 45);
+        assert_eq!(voices.received, input.published);
+    }
+
+    #[test]
+    fn full_queue_reserves_individual_tail_cuts_and_a_future_timed_note() {
+        let (_, monitor) = triple_buffer::TripleBuffer::default().split();
+        let (mut input, mut voices) = super::super::queue(48000., monitor);
+        input.reserve(1).unwrap();
+        for pitch in 0..POLYPHONY as u8 - 1 {
+            let target = [(format!("track-{pitch}"), Sound::Sine)];
+            input.press(1, &note(pitch), &target).unwrap();
+            assert_eq!(input.lift(1, &note(pitch)), 1);
+        }
+        let target = [("bass".into(), Sound::Sine)];
+        let program = MidiInput {
+            action: MidiAction::ProgramChange,
+            program: Some(1),
+            note: None,
+            velocity: None,
+            ..note(80)
+        };
+        for _ in 0..super::super::CAPACITY {
+            if input.press(1, &program, &target).is_err() {
+                break;
+            }
+        }
+        assert_eq!(
+            input.press(1, &program, &target),
+            Err("Live input queue full.")
+        );
+        for pitch in 0..POLYPHONY - 1 {
+            let id = format!("track-{pitch}");
+            input.silence(Some(&id));
+            input.silence(Some(&id));
+        }
+        input.unreserve();
+        input.press(0, &note(81), &target).unwrap();
+        assert_eq!(input.lift(0, &note(81)), 1);
+        input.silence(None);
+        assert_eq!(input.events.as_ref().unwrap().vacant_len(), 0);
+        voices.begin_block(&Default::default(), false, 48000.);
+        assert_eq!(voices.received, input.published);
+        assert!(!voices.active());
     }
 
     #[test]

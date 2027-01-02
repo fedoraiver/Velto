@@ -431,6 +431,92 @@ fn pedal_defers_only_its_own_route_and_overlapping_pedals_release_independently(
 }
 
 #[test]
+fn silence_scopes_chords_and_pedals_by_track_across_connections() {
+    let (_dir, mut s) = fixture();
+    let revision = s.doc.revision;
+    let chord = performance("chord", "chord", json!({"notes":[60,64],"velocity":92}));
+    ok(&mut s, 1, performance("sustain", "pedal", json!({})));
+    ok(
+        &mut s,
+        2,
+        performance("cc", "pedal", json!({"controller":64,"value":127})),
+    );
+    ok(
+        &mut s,
+        1,
+        performance("cc", "volume", json!({"controller":7,"value":80})),
+    );
+    ok(
+        &mut s,
+        2,
+        performance("pitch_bend", "bend", json!({"value":123})),
+    );
+    for owner in [1, 2] {
+        ok(&mut s, owner, chord.clone());
+    }
+    assert_eq!(ok(&mut s, 1, release("chord"))["released"], 4);
+    assert_eq!(count(&s), 8);
+    s.silence_live(Some("keys"));
+    assert_eq!(count(&s), 4);
+    let repeat = ok(&mut s, 2, chord);
+    assert_eq!(repeat["repeated"], true);
+    assert_eq!(repeat["targets"], json!(["pad"]));
+    assert_eq!(ok(&mut s, 2, release("chord"))["released"], 2);
+    assert_eq!(count(&s), 4);
+
+    // Only the original pad routes can still defer releases.
+    for owner in [1, 2] {
+        ok(&mut s, owner, press("new"));
+        assert_eq!(ok(&mut s, owner, release("new"))["released"], 1);
+        assert_eq!(count(&s), 4);
+    }
+    assert_eq!(ok(&mut s, 1, release("pedal"))["released"], 1);
+    assert_eq!(count(&s), 2);
+    s.silence_live(None);
+    assert_eq!(count(&s), 0);
+    assert_eq!(s.live_input().controls().count(), 4);
+    assert_eq!(ok(&mut s, 2, release("bend"))["released"], 2);
+    let panic = json!({"op":"midi_input","action":"panic","source":"keyboard"});
+    assert_eq!(ok(&mut s, 1, panic)["released"], 2);
+    assert_eq!(s.live_input().controls().count(), 0);
+    assert_eq!(s.doc.revision, revision);
+    assert!(s.undo.is_empty() && s.redo.is_empty());
+}
+
+#[test]
+fn silence_clears_pending_pedal_layers_without_opening_an_output() {
+    let (_dir, mut s) = fixture();
+    s.audio = None;
+    ok(&mut s, 1, performance("sustain", "hold", json!({})));
+    ok(
+        &mut s,
+        1,
+        performance("cc", "latch", json!({"controller":64,"value":127})),
+    );
+    ok(
+        &mut s,
+        1,
+        performance(
+            "cc",
+            "momentary",
+            json!({"controller":64,"value":127,"release_value":0}),
+        ),
+    );
+    ok(
+        &mut s,
+        1,
+        performance("program_change", "program", json!({"program":3})),
+    );
+    s.silence_live(Some("keys"));
+    assert_eq!(s.pending_midi.controls().count(), 5);
+    s.silence_live(None);
+    assert_eq!(ok(&mut s, 1, release("momentary"))["released"], 0);
+    assert_eq!(s.pending_midi.controls().count(), 2);
+    assert!(s.pending_midi.controls().all(|m| m.program == Some(3)));
+    assert!(s.audio.is_none());
+}
+
+#[test]
 fn full_queue_rejects_chords_and_control_fanout_without_partial_changes() {
     let (_dir, mut s) = fixture();
     let chord = performance("chord", "a", json!({"notes":[60,64,67],"velocity":100}));
