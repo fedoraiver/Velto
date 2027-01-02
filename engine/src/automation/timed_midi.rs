@@ -169,6 +169,15 @@ impl Session {
         }
     }
 
+    // The live queue cuts the active voices. Retire their scheduled releases
+    // without cancelling later attacks or consuming their reservations.
+    pub(in crate::session) fn forget_active_timed(&mut self, track: Option<&str>) {
+        self.automation
+            .timed
+            .notes
+            .retain(|n| !n.active || track.is_some_and(|id| n.track != id));
+    }
+
     pub(in crate::session) fn poll_timed(&mut self, now: u64) {
         if self.automation.timed.notes.is_empty() {
             return;
