@@ -43,11 +43,16 @@ struct Component {
     handle: Handle,
     _library: Library,
     host: Arc<Host>,
+    report_unload: bool,
 }
 
 impl Drop for Component {
     fn drop(&mut self) {
         self.handle.command(Op::Close, 0, 0);
+        // The loader reference drops after this method, while the host is still alive.
+        if self.report_unload {
+            probe::stage(ScanStage::Unloading);
+        }
     }
 }
 
@@ -95,6 +100,7 @@ impl Component {
                 handle,
                 _library: library,
                 host,
+                report_unload: false,
             };
             handle.command(Op::Open, 0, 0);
             handle.send(Op::SampleRate, 0, 0, null_mut(), rate as f32);
@@ -171,7 +177,7 @@ pub(in super::super) fn scan(
     binary: &Path,
     pin: &Pin,
 ) -> Result<Vec<PluginClass>, String> {
-    let plugin = Component::open(binary, pin, 48_000, Buses::default(), true, |_| {
+    let mut plugin = Component::open(binary, pin, 48_000, Buses::default(), true, |_| {
         probe::stage(ScanStage::Initializing);
         Ok(())
     })?;
@@ -209,7 +215,12 @@ pub(in super::super) fn scan(
     if class.cid != plugin.id() {
         return Err("VST2 uniqueID changed during scan".into());
     }
-    probe::stage(ScanStage::Unloading);
+    // Only a fully enumerated probe reports teardown. Preserve the original
+    // failure stage on early returns and never write progress from a worker.
+    plugin.report_unload = true;
+    probe::stage(ScanStage::Closing);
+    drop(plugin);
+    probe::stage(ScanStage::Finalizing);
     Ok(vec![class])
 }
 

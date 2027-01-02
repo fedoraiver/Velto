@@ -104,11 +104,13 @@ GUI、[CLI 和 MCP](guide.zh.md) 共用 `describe` 列出的操作。通过 `lis
 | `scan` 中的字段 | 含义 |
 | --- | --- |
 | `outcome` | `success`（成功）、`timeout`（超时）、`crash`（异常退出）、`unsupported_layout`（布局不受支持）或 `failed`（失败）。即使枚举成功，也可能未找到处理器。 |
-| `stage` | 最后观测到的阶段，取值为 `starting`、`verifying`、`loading`、`initializing`、`factory`、`enumerating`、`checking_layout`、`unloading` 或 `complete`。仅凭阶段无法确定失败原因。 |
+| `stage` | 最后观测到的阶段，取值为 `starting`、`verifying`、`loading`、`initializing`、`factory`、`enumerating`、`checking_layout`、`closing`、`unloading`、`finalizing`、`exiting` 或 `complete`。仅凭阶段无法确定失败原因。 |
 | `elapsed_ms`、`limit_ms` | 本次扫描的实际耗时和时限，单位为毫秒。 |
 | `declared_io` | VST2 报告的原始声道数，`inputs` 为输入，`outputs` 为输出。零表示确实报告了零个声道。 |
 
 旧缓存可能记录了超时，却没有记录阶段。缺失的阶段、耗时、时限和声道声明均为 `null`（未知）。只有在获得授权后重新扫描，才可能取得缺失的原生扫描信息。
+
+VST2 扫描完成类检查后，`closing` 表示扫描进程正在关闭实例。关闭调用返回后记录 `unloading`，释放模块后记录 `finalizing`。`exiting` 表示引擎已收到一行回复，仍需在时限内确认扫描进程正常退出。即使回复完整，超时或崩溃的扫描也不会算作成功。旧版 VST2 扫描用 `unloading` 表示这段流程中的所有步骤。
 
 VST2 的输入声道数可以为零，输出声道数必须为正。负数无效。各方向的相邻引脚两两配对，末尾落单的引脚计作一条单声道总线。扫描成功后可离线估算布局，启动时[工作进程](plugin-host.zh.md)仍会核对实际总线、乐器角色、MIDI 支持和缓冲区预算。
 

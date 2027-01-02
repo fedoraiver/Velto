@@ -30,8 +30,13 @@ fn vst2_report(inputs: i32, outputs: i32, synth: bool) -> Report {
             discardable: false,
         }),
     };
+    let teardown = if result.is_ok() {
+        "VELTO_PROGRESS {\"Stage\":\"finalizing\"}\n"
+    } else {
+        ""
+    };
     let frame = format!(
-        "VELTO_PROGRESS {progress}\nVELTO_PLUGIN {}\n",
+        "VELTO_PROGRESS {progress}\n{teardown}VELTO_PLUGIN {}\n",
         serde_json::to_string(&result).unwrap()
     );
     decode(

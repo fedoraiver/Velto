@@ -109,6 +109,21 @@ fn diagnostics_show_measured_channels_and_explicit_unknowns_for_old_records() {
 }
 
 #[test]
+fn vst2_teardown_stages_remain_distinct_on_timeout() {
+    for (stage, label) in [
+        ("closing", "Closing instance"),
+        ("unloading", "Unloading module"),
+        ("finalizing", "Preparing scan reply"),
+        ("exiting", "Waiting for scanner exit"),
+    ] {
+        let scan = serde_json::from_value(json!({"outcome":"timeout", "stage":stage})).unwrap();
+        let english = summary(scan, false);
+        assert!(english.contains("Scan timed out") && english.contains(label));
+        assert!(!summary(scan, true).contains(label));
+    }
+}
+
+#[test]
 fn cancel_during_submission_waits_for_its_own_id_and_drains_without_failure() {
     let mut manager = manager();
     let (ticket, _) = manager.take_scan_request().unwrap();

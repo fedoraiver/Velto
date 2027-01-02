@@ -246,7 +246,10 @@ pub enum ScanStage {
     Factory,
     Enumerating,
     CheckingLayout,
+    Closing,
     Unloading,
+    Finalizing,
+    Exiting,
     Complete,
 }
 

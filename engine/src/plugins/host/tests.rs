@@ -349,6 +349,92 @@ fn diagnostic_vst2_identity_cannot_resolve_a_host_pin() {
 }
 
 #[test]
+fn vst2_teardown_requires_a_complete_reply_and_timely_normal_exit() {
+    use crate::plugins::{
+        Scan,
+        diagnostics::{ProbeExit, Progress, deadline, decode},
+        install,
+    };
+    use std::time::Duration;
+    use velto_protocol::plugins::{
+        DeclaredIo, PluginRole,
+        ScanOutcome::{Crash, Failed, Success, Timeout},
+        ScanStage::{Closing, Complete, Exiting, Finalizing, Unloading},
+    };
+
+    let limit = Duration::from_secs(30);
+    for (outputs, elapsed_ms) in [(32, 30_096), (2, 33_457)] {
+        let (mut project, mut manager) = fixture();
+        place_vst2(&mut project, &mut manager, 0);
+        let mut class = manager.catalog.modules.last().unwrap().classes[0].clone();
+        class.role = PluginRole::Instrument;
+        let io = DeclaredIo { inputs: 0, outputs };
+        let declaration = serde_json::to_string(&Progress::Declaration(io, class.clone())).unwrap();
+        let result = Ok::<_, String>(Scan {
+            classes: vec![class],
+            discardable: false,
+        });
+        let progress = |stage| {
+            let frame = serde_json::to_string(&Progress::Stage(stage)).unwrap();
+            format!("VELTO_PROGRESS {frame}\n")
+        };
+        let closing = format!("VELTO_PROGRESS {declaration}\n{}", progress(Closing));
+        let unloading = format!("{closing}{}", progress(Unloading));
+        let finalizing = format!("{unloading}{}", progress(Finalizing));
+        let line = format!("VELTO_PLUGIN {}\n", serde_json::to_string(&result).unwrap());
+        let reply = format!("{finalizing}{line}");
+        let late = Duration::from_millis(elapsed_ms);
+        let early = Duration::from_millis(123);
+        let normal = |elapsed| ProbeExit::exited(Default::default(), elapsed, limit);
+        let mut check = |bytes: &str, exit, elapsed, outcome, stage| {
+            let report = decode(PluginFormat::Vst2, bytes.as_bytes(), exit, elapsed, limit);
+            let module = manager.catalog.modules.last_mut().unwrap();
+            install(module, report, PluginSource::Factory);
+            let scan = module.scan.unwrap();
+            assert_eq!(scan.outcome, outcome);
+            assert_eq!(scan.stage, Some(stage));
+            assert_eq!(scan.declared_io, Some(io));
+            assert_eq!(module.classes[0].cid, "FEED0042");
+            let retry = if outcome == Timeout { 60 } else { 30 };
+            assert_eq!(deadline(module).as_secs(), retry);
+            let resolved = Hosts::default().resolve(&project, &Index::new(), &manager, "one", true);
+            if outcome == Success {
+                assert!(resolved.is_ok());
+            } else {
+                assert_eq!(
+                    resolved.err().as_deref(),
+                    Some("Discover the pinned plugin processor first")
+                );
+            }
+        };
+        for (bytes, stage) in [
+            (&closing, Closing),
+            (&unloading, Unloading),
+            (&finalizing, Finalizing),
+            (&reply, Exiting),
+        ] {
+            check(bytes, ProbeExit::Timeout, late, Timeout, stage);
+            check(
+                bytes,
+                ProbeExit::Crash("status 3".into()),
+                early,
+                Crash,
+                stage,
+            );
+        }
+        for elapsed in [limit, late] {
+            check(&reply, normal(elapsed), elapsed, Timeout, Exiting);
+        }
+        for bytes in [finalizing.as_str(), reply.trim_end()] {
+            check(bytes, normal(early), early, Failed, Finalizing);
+        }
+        let premature = format!("{unloading}{}{line}", progress(Exiting));
+        check(&premature, normal(early), early, Failed, Unloading);
+        check(&reply, normal(early), early, Success, Complete);
+    }
+}
+
+#[test]
 fn vst2_sidechains_and_output_seventeen_are_isolated_and_reject_foreign_state() {
     let mut p = routed_project();
     let (_, mut manager) = fixture();
