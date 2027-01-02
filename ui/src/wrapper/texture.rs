@@ -27,6 +27,8 @@ pub(super) struct Client {
     native: Option<gpu::Image>,
     #[cfg(windows)]
     cpu_only: bool,
+    #[cfg(windows)]
+    native_client: bool,
     requested: Option<[u32; 2]>,
     input_frame: Option<u64>,
     pass: Option<Pass>,
@@ -184,6 +186,23 @@ impl Live {
 }
 
 impl Client {
+    #[cfg(windows)]
+    pub(super) fn direct(&self) -> bool {
+        self.live.as_ref().is_some_and(|live| {
+            live.channel.texture_slot() == velto_local::editor::shared::Slot::Native
+        })
+    }
+
+    #[cfg(windows)]
+    pub(super) fn permit_native(&mut self, confirmed: bool) {
+        let painted = std::mem::take(&mut self.native_client);
+        if let Some(live) = &self.live
+            && self.direct()
+        {
+            live.channel.permit_native(confirmed && painted);
+        }
+    }
+
     pub(super) fn reset_input(&mut self) {
         // Leaving Native also revokes the old writer. Reopening the same
         // instance at the same size must wait for its own first frame.
@@ -217,6 +236,10 @@ impl Client {
 
     fn draw(&mut self, ui: &mut Ui, rect: Rect, size: [u32; 2], response: Option<&Response>) {
         self.timeline.painted = false;
+        #[cfg(windows)]
+        {
+            self.native_client = false;
+        }
         let previous = self.pass.take();
         self.requested = None;
         if ui.is_sizing_pass() {
@@ -240,7 +263,21 @@ impl Client {
             .live
             .as_mut()
             .filter(|live| live.channel.size() == size);
+        ui.ctx().request_repaint_after(Duration::from_millis(16));
         if let Some(live) = live.as_deref_mut() {
+            #[cfg(windows)]
+            if live.channel.texture_slot() == velto_local::editor::shared::Slot::Native {
+                // Real Win32 input goes to the visible child. Never replay
+                // egui events, including those aimed at a previous texture.
+                live.reader = None;
+                self.native = None;
+                self.image = None;
+                if let Some(r) = response {
+                    r.surrender_focus();
+                    self.native_client = r.enabled();
+                }
+                return;
+            }
             live.update(
                 ui.ctx(),
                 &mut self.image,
@@ -250,7 +287,6 @@ impl Client {
             );
             self.timeline.painted = response.is_some() && live.has_frame();
         }
-        ui.ctx().request_repaint_after(Duration::from_millis(16));
         let image = self
             .image
             .as_ref()
@@ -383,6 +419,12 @@ impl Client {
             return false;
         };
         surface.stream = Some(live.key);
+        #[cfg(windows)]
+        if live.channel.texture_slot() == velto_local::editor::shared::Slot::Native {
+            live.presented = true;
+            live.cancel();
+            return true;
+        }
         live.presented = live.has_frame();
         let Some(pass) = pass else {
             live.cancel();

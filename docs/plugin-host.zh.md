@@ -57,7 +57,9 @@ Velto 最多等待 120 秒让工作进程加载插件，打开原生编辑器另
 
 先核对 `project_id` 和 `revision`，再将 `editors[instance].generation` 与 `list_plugin_hosts` 返回的运行代次比对。缺少对应条目时，无法确认编辑器是否已经关闭。`pending` 和 `error` 表示编辑器操作的状态。要确认定位完成，请等待后续报告同时显示 `editor_open: true`、`placement_pending: false` 和 `placement_error: null`。桌面端会丢弃过期回复，并在请求聚焦前再次核对当前可见的目标区域。[引擎](../engine/src/plugins/host/placement.rs)为每个实例保留一条可替换的待处理定位请求，丢弃过期移动，并在已验证连接断开时请求恢复独立窗口。定位不会授予编辑器访问权，也不会改变工程历史。
 
-[工作进程的界面线程](../engine/src/plugins/host/worker/placement.rs)核对工作室进程、窗口类及标题。工作进程保留 VST2、VST3 或 CLAP 编辑器的外框和子窗口，用 DWM 隐藏外框，并通过 [Windows Graphics Capture](../engine/src/plugins/host/worker/capture.rs) 只采集该外框。公开接口无法通过屏幕坐标、进程 ID 或窗口句柄指定采集来源。内嵌失败时，工作进程会尝试恢复独立窗口，保持处理器运行。若工作进程控制通道中断，则按宿主组故障处理。
+[工作进程的界面线程](../engine/src/plugins/host/worker/placement.rs)核对工作室进程、窗口类及标题。工作进程保留 VST2、VST3 或 CLAP 编辑器的外框和子窗口。使用纹理显示时，它用 DWM 隐藏外框，并通过 [Windows Graphics Capture](../engine/src/plugins/host/worker/capture.rs) 只采集该外框。公开接口无法通过屏幕坐标、进程 ID 或窗口句柄指定采集来源。内嵌失败时，工作进程会尝试恢复独立窗口，保持处理器运行。若工作进程控制通道中断，则按宿主组故障处理。
+
+当同线程的 JUCE 子窗口覆盖整个客户区时，[工作进程](../engine/src/plugins/host/worker/direct.rs)直接显示现有外框，由 Windows 投递真实鼠标和键盘事件。桌面端通过私有邮箱只准许显示已确认的准确视口，并在移动视图或改变遮挡前撤销许可。工作进程从窗口区域中扣除上层界面，保持工作室与编辑器的输入队列相互独立。当两者都不在前台时，工作进程隐藏外框。此路径不启动采集线程，也不转发输入。
 
 桌面端为每次开窗及每种完整客户区尺寸创建[专用共享内存](../local/src/editor.rs)。可见区域的 `surface.stream` 包含 16 字节的随机 `nonce`、`width` 和 `height`。宽和高各为 1 至 16,384 像素。单帧最多 16,777,216 像素，桌面端所有帧槽合计最多 256 MiB。桌面端在创建映射前预留像素数据所需的字节数，关闭自己的映射句柄后归还额度。该上限不涵盖工作进程的映射、纹理或驱动分配的内存。请使用版本匹配的桌面端和工作进程。私有帧头标识像素布局和更新格式。
 
@@ -67,7 +69,7 @@ Velto 最多等待 120 秒让工作进程加载插件，打开原生编辑器另
 
 [插件容器](../ui/src/wrapper.rs)先释放所有视图中过期的流，再分配替代流。确认关窗时，旧流立即失效，即使同一插件实例随即重开也一样。新流显示自己的画面后才能接收输入。工作室最小化时，若流仍打开，工作进程可以暂停该流并在之后恢复。每个工作进程最多允许 32 个[采集线程](../engine/src/plugins/host/worker/surface.rs)，包括仍在释放资源的线程。
 
-布局完成后，桌面端检查命中图层、裁剪、滚动和焦点。[输入转发模块](../engine/src/plugins/host/worker/relay.rs)核对前台工作室窗口，只向已验证的外框及其同线程子窗口发送按键、指针、滚轮和文本等本地窗口消息。失焦或 128 个事件的队列溢出会取消待处理输入。这些事件不会注入系统输入队列。
+使用纹理时，桌面端在布局完成后检查命中图层、裁剪、滚动和焦点。[输入转发模块](../engine/src/plugins/host/worker/relay.rs)核对前台工作室窗口，只向已验证的外框及其同线程子窗口发送按键、指针、滚轮和文本等本地窗口消息。失焦或 128 个事件的队列溢出会取消待处理输入。这些事件不会注入系统输入队列。
 
 对于已获准打开的视图，`editor_metrics` 可报告裁剪前完整客户区的 `width` 和 `height`、`dpi`、请求的 `scale` 和 `scale_status`。宽和高各为 1 至 16,384 物理像素。状态值为 `unrequested`、`applied`、`unsupported` 或 `error`。即使不支持缩放或缩放失败，编辑器也可保持内嵌。容器倍率或桌面 DPI 变化时，工作进程会请求 VST3 和 CLAP 缩放内容。VST2 自行确定尺寸。[插件容器](plugin-wrapper.zh.md)根据实测尺寸安排布局和滚动区域。
 

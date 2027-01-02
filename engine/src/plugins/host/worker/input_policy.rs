@@ -17,7 +17,7 @@ pub(super) fn live_frame(channel: &Mailbox, published: u64) -> bool {
         && match channel.texture_slot() {
             Slot::Cpu => channel.sequence() != 0,
             Slot::Writable | Slot::Ready | Slot::Reading => true,
-            Slot::Offered => false,
+            Slot::Offered | Slot::Native => false,
         }
 }
 

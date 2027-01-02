@@ -18,7 +18,7 @@ If the worker is running but its native editor will not open, check the instance
 
 On the next frame the studio can draw, look for a small window in the current theme, normally 320 × 140 points. Its title identifies the plug-in and track when available. The message follows the request as it waits for placement or the plug-in, starts the host, opens the editor and prepares the interface. Drag the floating title to choose where the wrapper opens. For a docked instance, progress appears at the saved edge without resizing the other tabs.
 
-For a new embedded view, the loading window stays until Velto has measured the matching editor. The floating wrapper expands around the window's last center in about 200 ms, allowing for the title, wrapped toolbar and workspace edges. Turn off **Interface animations** to go straight to the final size. The worker keeps its source window out of sight. The image appears when the first matching frame arrives.
+For a new embedded view, the loading window stays until Velto has measured the matching editor. The floating wrapper expands around the window's last center in about 200 ms, allowing for the title, wrapped toolbar and workspace edges. Turn off **Interface animations** to go straight to the final size. For textures, the worker keeps its source window out of sight. The image appears when the first matching frame arrives.
 
 The first upload cannot receive a click. On a later pass Velto checks focus, the top layer, visible bounds, occlusions and drag state. A notification or a retained image cannot enable input. On Windows the [host](plugin-host.md) can transfer a shared texture or fall back to a new CPU stream. A new stream waits for its own first image.
 
@@ -34,7 +34,7 @@ Close the loading window to cancel just that opening request. The project edit a
 
 | View | When to use it |
 | --- | --- |
-| **Native** | Show the live editor image as a texture inside the wrapper. The running device must report `editor_supported: true`. |
+| **Native** | Show the live editor inside the wrapper. The running device must report `editor_supported: true`. |
 | **External** | Use the worker's separate frame when the editor does not fit or positioning fails. This still requires a supported editor. A CLAP plug-in offering only a floating GUI cannot use this path. |
 | **Parameters** | Browse the fields Velto can read. This is the initial view when the host reports no supported editor. Switching here normally hides an open native view. Closing the separate editor also returns the wrapper to this page. |
 
@@ -52,7 +52,9 @@ Drag a corner of a floating **Native** view to scale the current image proportio
 
 The percentage menu offers zoom levels from 50% to 200% in steps of 25 percentage points. **Parameters** scales its text and controls within this wrapper. In **Native**, the percentage shows the requested zoom. Velto combines it with the display scale for VST3 and CLAP. VST2 controls its own size. A scaling error or an unsupported zoom other than 100% produces a hint. The editor can stay embedded at its actual size. Use the horizontal or vertical scrollbar to reach clipped controls.
 
-Drag the title to move the image with its frame. Dragging Settings elsewhere leaves the editor in place. Panels, menus and custom controls above it cover only their own area. Click a visible control to give that editor keyboard focus. The editor then receives text, arrow keys, Tab and Escape until focus moves elsewhere. A drag that starts in the editor can continue outside the viewport until release. Use the scrollbars to move the viewport. The wheel over the editor goes to the plug-in. Switching apps or losing focus cancels the gesture.
+Drag the title to move the view. Panels, menus and custom controls above it cover only their own area. Click a visible control to give that editor keyboard focus. The editor then receives text, arrow keys, Tab and Escape until focus moves elsewhere. A drag that starts in the editor can continue outside the viewport until release. Use the scrollbars to move the viewport. The wheel over the editor goes to the plug-in. Switching apps or losing focus cancels the gesture.
+
+Some JUCE editors check which window is under the cursor. Velto displays their actual controls directly below the toolbar. They can disappear briefly during a Studio drag or layout change and return when the visible area is confirmed. Switching to another application hides these controls until you return.
 
 Only the main studio supports embedding. Inactive tabs, minimization, modal dialogs, unmeasured popups or more than eight intersecting upper layers can suspend capture and input. The device stays running. Select its tab again or dismiss the obstruction to resume.
 

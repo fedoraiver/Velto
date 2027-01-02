@@ -1,5 +1,7 @@
 //! The studio authorizes the placement. It must never become the Win32
 //! owner or parent of a worker window, or a target for writes.
+#[path = "direct.rs"]
+mod direct;
 use super::{
     Instance,
     capture::{self, Capture, StartError},
@@ -9,6 +11,7 @@ use super::{
         capture_policy::{Binding, Handoff, Health, cancel_input, reveal_window, show_cloaked},
     },
 };
+use direct::Direct;
 use std::{
     ptr::{from_mut, null_mut},
     time::Instant,
@@ -177,6 +180,7 @@ pub(super) struct Popup {
     client: (u32, u32),
     negotiated: Option<Negotiation>,
     capture: Option<Capture>,
+    direct: Option<Direct>,
     cloaked: bool,
     relay: Relay,
     handoff: Handoff,
@@ -330,7 +334,7 @@ impl Placement {
             return Ok(());
         }
         let same = frame(instance) == Some(popup.frame);
-        let owner = (same && popup.studio.verifies(popup.frame))
+        let owner = (same && popup.verified())
             .then(|| info(popup.studio.hwnd))
             .flatten();
         match surface::plan(popup.surface, same, owner.as_ref()) {
@@ -345,8 +349,8 @@ impl Placement {
                     return Ok(());
                 }
             }
-            Plan::Show { .. } => {
-                if popup.show(instance) {
+            plan @ Plan::Show { .. } => {
+                if popup.show(instance, plan) {
                     return Ok(());
                 }
             }
@@ -395,6 +399,7 @@ impl Popup {
             client: (client.right as u32, client.bottom as u32),
             negotiated: None,
             capture: None,
+            direct: Direct::detect(frame),
             cloaked: false,
             relay: Relay::default(),
             handoff: Handoff::default(),
@@ -404,19 +409,25 @@ impl Popup {
 
     fn attach(&mut self, instance: &Instance) -> bool {
         let (_, popup) = surface::styles(self.style);
+        if !visibility(self.frame, false)
+            || frame(instance) != Some(self.frame)
+            || !studio(self.studio.hwnd, self.studio.pid)
+        {
+            return false;
+        }
+        let extended = if self.direct.is_some() {
+            surface::direct_style(self.extended)
+        } else {
+            self.cloaked = capture::cloak(self.frame, true);
+            if !self.cloaked {
+                return false;
+            }
+            surface::capture_style(self.extended)
+        };
         // SAFETY: the worker replaces only the non-client chrome on its own
         // top-level window. The vendor's original child hierarchy stays intact.
         unsafe {
-            self.cloaked = visibility(self.frame, false)
-                && frame(instance) == Some(self.frame)
-                && studio(self.studio.hwnd, self.studio.pid)
-                && capture::cloak(self.frame, true);
-            self.cloaked
-                && set(
-                    self.frame,
-                    GWL_EXSTYLE,
-                    surface::capture_style(self.extended) as isize,
-                )
+            set(self.frame, GWL_EXSTYLE, extended as isize)
                 && frame(instance) == Some(self.frame)
                 && set(self.frame, GWL_STYLE, popup as isize)
                 && frame(instance) == Some(self.frame)
@@ -433,6 +444,9 @@ impl Popup {
     }
 
     fn suspend(&mut self, instance: &Instance) -> bool {
+        if let Some(direct) = &mut self.direct {
+            return direct.suspend(instance, self.frame, &mut self.handoff);
+        }
         surface::suspend_capture(&mut self.capture, &mut self.handoff, |c| {
             c.pause();
             (c.key, c.channel.closed())
@@ -444,7 +458,21 @@ impl Popup {
         )
     }
 
-    fn show(&mut self, instance: &mut Instance) -> bool {
+    fn verified(&self) -> bool {
+        if self.direct.is_none() {
+            return self.studio.verifies(self.frame);
+        }
+        // SAFETY: refresh has checked this worker's own root window.
+        studio(self.studio.hwnd, self.studio.pid)
+            && unsafe {
+                let flags = GetWindowLongW(self.frame, GWL_EXSTYLE) as u32;
+                GetWindow(self.frame, GW_OWNER).is_null()
+                    && flags & WS_EX_TOPMOST == 0
+                    && flags == surface::direct_style(flags)
+            }
+    }
+
+    fn show(&mut self, instance: &mut Instance, plan: Plan) -> bool {
         // SAFETY: refresh verified the desktop and the worker's own popup.
         let dpi = unsafe { GetDpiForWindow(self.studio.hwnd) };
         if dpi == 0 {
@@ -468,6 +496,9 @@ impl Popup {
         let Some(key) = self.surface.stream.filter(|s| s.valid()) else {
             return false;
         };
+        if self.direct.is_some() {
+            return self.show_direct(instance, plan, key);
+        }
         // Never reposition the source under the desktop or park it off-screen.
         // The visible wrapper moves and clips entirely within the egui layer.
         if !show_cloaked(
@@ -539,6 +570,12 @@ impl Popup {
             let mut ok = visibility(self.frame, false);
             if frame(instance) != Some(self.frame) {
                 return Err(LOST);
+            }
+            if let Some(direct) = &mut self.direct {
+                ok &= direct.clear_region(self.frame);
+                if frame(instance) != Some(self.frame) {
+                    return Err(LOST);
+                }
             }
             // Restore the original shell and activation flags while hidden,
             // before interpreting the saved placement in workspace coordinates.
