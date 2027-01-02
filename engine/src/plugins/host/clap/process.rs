@@ -194,6 +194,14 @@ impl Processor {
         true
     }
 
+    pub(in super::super) fn stop_sounds(&mut self) {
+        // SAFETY: reset is required at creation. The rack is still active
+        // and this is its sole processing thread, between process calls.
+        unsafe { ((*self.handle).reset.unwrap())(self.handle) };
+        self.members = mpe::Members::default();
+        self.next = 0;
+    }
+
     pub(in super::super) fn stop(&mut self) {
         if self.running {
             // SAFETY: runs exactly once after a successful start, before join.

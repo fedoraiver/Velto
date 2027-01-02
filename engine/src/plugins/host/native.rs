@@ -459,6 +459,10 @@ impl Instance {
         self.runtime.service(&mut Native(self.ptr, self.api));
     }
 
+    pub(super) fn reactivate(&mut self) -> bool {
+        self.runtime.reactivate(&mut Native(self.ptr, self.api))
+    }
+
     pub(super) fn inspect(&mut self) -> Result<Info, String> {
         let (s, parameters) = self.runtime.inspect(&mut Native(self.ptr, self.api))?;
         Ok(Info {
@@ -533,8 +537,8 @@ impl Processor {
     }
 
     pub(super) fn stop(&mut self) {
-        // SAFETY: the null-block sentinel ends processing on its owning
-        // thread. Main-thread release follows the join.
+        // SAFETY: the null-block sentinel stops processing on its owning
+        // thread. Reactivation and release stay on the controller owner.
         unsafe {
             (self.1.process)(self.0, null_mut(), null_mut(), 0);
         }

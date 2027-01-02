@@ -77,6 +77,16 @@ impl Processor {
             Self::Clap(p) => p.stop(),
         }
     }
+
+    pub(in super::super) fn stop_sounds(&mut self) {
+        match self {
+            Self::Vst2(p) => p.stop_sounds(),
+            // ABI 9 stops processing on the worker. A failed stop latches
+            // a bridge fault checked before the owner can reactivate it.
+            Self::Vst3(p) => p.stop(),
+            Self::Clap(p) => p.stop_sounds(),
+        }
+    }
 }
 
 pub(in super::super) struct Rack {
@@ -246,10 +256,25 @@ impl Rack {
     }
 
     // Only called on the control thread while the processor gate is held.
-    pub(in super::super) fn service(&mut self) {
-        for instance in &mut self.instances {
-            if let Instance::Vst3(v) = instance {
-                v.service();
+    pub(in super::super) fn service(
+        &mut self,
+        gate: &mut super::ProcessingGate,
+        map: &super::super::shared::Mapping,
+    ) {
+        let reactivate = gate.take_reactivation();
+        for (index, instance) in self.instances.iter_mut().enumerate() {
+            let ok = match instance {
+                Instance::Vst2(v) if reactivate => v.reactivate(),
+                Instance::Vst3(v) if reactivate => v.reactivate(),
+                Instance::Vst3(v) => {
+                    v.service();
+                    true
+                }
+                _ => true,
+            };
+            if !ok {
+                map.processor_failed(index);
+                return;
             }
         }
     }

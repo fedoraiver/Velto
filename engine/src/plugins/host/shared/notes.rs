@@ -62,6 +62,11 @@ impl NoteDelay {
         }
     }
 
+    pub(crate) fn clear(&mut self) {
+        self.pending.clear();
+        self.due.clear();
+    }
+
     pub(crate) fn advance(&mut self, events: &[Note], frames: usize) -> Option<&[Note]> {
         NotePackets::new(events, frames)?;
         let start = self.position;
