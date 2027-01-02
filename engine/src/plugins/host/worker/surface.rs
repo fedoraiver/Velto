@@ -2,7 +2,8 @@
 use velto_protocol::editor_surface::{EditorStream, EditorSurface, ScaleStatus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     SW_HIDE, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, WINDOWINFO, WS_CLIPCHILDREN, WS_DISABLED,
-    WS_MAXIMIZE, WS_MINIMIZE, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_MAXIMIZE, WS_MINIMIZE,
+    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,16 @@ pub(super) fn styles(style: u32) -> (u32, u32) {
     let original = style & !(WS_VISIBLE | WS_MAXIMIZE | WS_MINIMIZE);
     let popup = (original & !WS_OVERLAPPEDWINDOW) | WS_POPUP | WS_CLIPCHILDREN;
     (original, popup)
+}
+
+/// A cross-thread Win32 owner would share the studio's mouse capture with
+/// the plug-in. Keep the unowned source out of activation and shell UI.
+pub(super) fn capture_style(extended: u32) -> u32 {
+    (extended & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+}
+
+pub(super) fn isolated(owned: bool, extended: u32) -> bool {
+    !owned && extended == capture_style(extended)
 }
 
 pub(super) fn studio(expected: u32, actual: u32, class: &[u16], title: &[u16]) -> bool {
@@ -360,6 +371,24 @@ mod tests {
             assert_eq!(popup, WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
             assert_eq!(popup & WS_CHILD, 0);
         }
+    }
+
+    #[test]
+    fn editor_surface_capture_source_must_remain_unowned_and_out_of_the_shell() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_ACCEPTFILES;
+        let original = WS_EX_ACCEPTFILES | WS_EX_APPWINDOW;
+        let capture = capture_style(original);
+        assert_eq!(
+            capture,
+            WS_EX_ACCEPTFILES | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+        );
+        assert!(isolated(false, capture));
+        assert!(!isolated(true, capture)); // Even the verified studio joins input queues.
+        assert!(!isolated(false, original));
+        assert!(!isolated(false, capture | WS_EX_APPWINDOW));
+        assert!(!isolated(false, capture & !WS_EX_NOACTIVATE));
+        assert!(!isolated(false, capture & !WS_EX_TOOLWINDOW));
+        assert_eq!(capture_style(capture), capture);
     }
 
     #[test]

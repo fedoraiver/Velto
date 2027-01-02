@@ -1,5 +1,5 @@
-//! Only the worker UI thread borrows these handles. The studio is an owner,
-//! never a parent of a plug-in child or a target for writes.
+//! The studio authorizes the placement. It must never become the Win32
+//! owner or parent of a worker window, or a target for writes.
 use super::{
     Instance,
     capture::{self, Capture, StartError},
@@ -59,7 +59,26 @@ fn studio(window: HWND, pid: u32) -> bool {
     surface::studio(pid, actual, class(window, &mut [0; 64]), &title)
 }
 
-fn find_studio(pid: u32) -> Option<HWND> {
+#[derive(Clone, Copy)]
+pub(super) struct Studio {
+    pub(super) hwnd: HWND,
+    pid: u32,
+}
+
+impl Studio {
+    pub(super) fn verifies(self, frame: HWND) -> bool {
+        // SAFETY: read only the original studio and this worker's own root.
+        studio(self.hwnd, self.pid)
+            && unsafe {
+                surface::isolated(
+                    !GetWindow(frame, GW_OWNER).is_null(),
+                    GetWindowLongW(frame, GWL_EXSTYLE) as u32,
+                )
+            }
+    }
+}
+
+fn find_studio(pid: u32) -> Option<Studio> {
     struct Search {
         pid: u32,
         window: HWND,
@@ -81,7 +100,10 @@ fn find_studio(pid: u32) -> Option<HWND> {
     };
     // SAFETY: the callback cannot outlive search.
     let ok = unsafe { EnumWindows(Some(visit), from_mut(&mut search) as LPARAM) };
-    (ok != 0 && !search.window.is_null()).then_some(search.window)
+    (ok != 0 && !search.window.is_null()).then_some(Studio {
+        hwnd: search.window,
+        pid,
+    })
 }
 
 pub(super) fn frame(instance: &Instance) -> Option<HWND> {
@@ -114,8 +136,7 @@ fn client_size(window: HWND) -> Option<(i32, i32)> {
 }
 
 fn set(window: HWND, index: i32, value: isize) -> bool {
-    // SAFETY: only applied to the instance's checked, worker-owned top-level
-    // frame. For a top-level window GWLP_HWNDPARENT changes its owner.
+    // SAFETY: only change styles on the instance's checked, worker-owned frame.
     unsafe {
         SetLastError(0);
         SetWindowLongPtrW(window, index, value) != 0 || GetLastError() == 0
@@ -123,8 +144,7 @@ fn set(window: HWND, index: i32, value: isize) -> bool {
 }
 
 fn visibility(window: HWND, visible: bool) -> bool {
-    // SAFETY: only called for a live worker frame. Keep Windows' owned-popup
-    // Z order without activating the editor or lifting the studio.
+    // SAFETY: keep the worker frame's Z order without activating it.
     let flag = if visible {
         SWP_SHOWWINDOW
     } else {
@@ -149,11 +169,11 @@ pub(super) type Placement = super::super::Frame<Popup>;
 
 pub(super) struct Popup {
     frame: HWND,
-    owner: HWND,
-    pid: u32,
+    studio: Studio,
     surface: EditorSurface,
     original: WINDOWPLACEMENT,
     style: u32,
+    extended: u32,
     client: (u32, u32),
     negotiated: Option<Negotiation>,
     capture: Option<Capture>,
@@ -241,7 +261,10 @@ impl Placement {
         pid: u32,
         surface: Option<EditorSurface>,
     ) -> Result<(), &'static str> {
-        if pid == 0 || pid == std::process::id() || self.attached().is_some_and(|p| p.pid != pid) {
+        if pid == 0
+            || pid == std::process::id()
+            || self.attached().is_some_and(|p| p.studio.pid != pid)
+        {
             return Err("Invalid editor desktop process.");
         }
         let Some(surface) = surface else {
@@ -307,12 +330,9 @@ impl Placement {
             return Ok(());
         }
         let same = frame(instance) == Some(popup.frame);
-        // SAFETY: GW_OWNER is read on our own top-level popup.
-        let owner = (same
-            && unsafe { GetWindow(popup.frame, GW_OWNER) } == popup.owner
-            && studio(popup.owner, popup.pid))
-        .then(|| info(popup.owner))
-        .flatten();
+        let owner = (same && popup.studio.verifies(popup.frame))
+            .then(|| info(popup.studio.hwnd))
+            .flatten();
         match surface::plan(popup.surface, same, owner.as_ref()) {
             Plan::Forget => {
                 *self = Self::Standalone;
@@ -343,7 +363,7 @@ impl Popup {
         surface: EditorSurface,
     ) -> Result<Self, &'static str> {
         let frame = frame(instance).ok_or(UNAVAILABLE)?;
-        let owner = find_studio(pid).ok_or(UNAVAILABLE)?;
+        let studio = find_studio(pid).ok_or(UNAVAILABLE)?;
         let mut original = WINDOWPLACEMENT {
             length: size_of::<WINDOWPLACEMENT>() as u32,
             ..Default::default()
@@ -367,11 +387,11 @@ impl Popup {
         }
         Ok(Self {
             frame,
-            owner,
-            pid,
+            studio,
             surface,
             original,
             style: details.dwStyle,
+            extended: details.dwExStyle,
             client: (client.right as u32, client.bottom as u32),
             negotiated: None,
             capture: None,
@@ -389,10 +409,14 @@ impl Popup {
         unsafe {
             self.cloaked = visibility(self.frame, false)
                 && frame(instance) == Some(self.frame)
-                && studio(self.owner, self.pid)
+                && studio(self.studio.hwnd, self.studio.pid)
                 && capture::cloak(self.frame, true);
             self.cloaked
-                && set(self.frame, GWLP_HWNDPARENT, self.owner as isize)
+                && set(
+                    self.frame,
+                    GWL_EXSTYLE,
+                    surface::capture_style(self.extended) as isize,
+                )
                 && frame(instance) == Some(self.frame)
                 && set(self.frame, GWL_STYLE, popup as isize)
                 && frame(instance) == Some(self.frame)
@@ -422,7 +446,7 @@ impl Popup {
 
     fn show(&mut self, instance: &mut Instance) -> bool {
         // SAFETY: refresh verified the desktop and the worker's own popup.
-        let dpi = unsafe { GetDpiForWindow(self.owner) };
+        let dpi = unsafe { GetDpiForWindow(self.studio.hwnd) };
         if dpi == 0 {
             return false;
         }
@@ -468,7 +492,7 @@ impl Popup {
                 }
                 // Signal retirement before trying to acquire another permit.
                 self.capture = None;
-                match Capture::start(self.frame, self.pid, key) {
+                match Capture::start(self.frame, self.studio.pid, key) {
                     Ok(capture) => self.capture = Some(capture),
                     Err(StartError::Missing) => {
                         self.handoff.missing(key);
@@ -494,7 +518,7 @@ impl Popup {
             Health::Failed => false,
             Health::Ready => {
                 self.handoff.ready();
-                !self.relay.pump(self.frame, self.owner, capture) || capture.interact()
+                !self.relay.pump(self.frame, self.studio, capture) || capture.interact()
             }
         }
     }
@@ -516,7 +540,9 @@ impl Popup {
             if frame(instance) != Some(self.frame) {
                 return Err(LOST);
             }
-            ok &= set(self.frame, GWLP_HWNDPARENT, 0);
+            // Restore the original shell and activation flags while hidden,
+            // before interpreting the saved placement in workspace coordinates.
+            ok &= set(self.frame, GWL_EXSTYLE, self.extended as isize);
             if frame(instance) != Some(self.frame) {
                 return Err(LOST);
             }
@@ -541,11 +567,12 @@ impl Popup {
                 return Err(LOST);
             }
             if mode == Detach::Close {
-                // Drop the desktop owner, capture and cloak. Keep the parent
+                // Drop capture and cloak. Keep the parent
                 // invisible even if a vendor callback refuses to hide its view.
                 return (ok
                     && IsWindowVisible(self.frame) == 0
                     && GetWindow(self.frame, GW_OWNER).is_null()
+                    && GetWindowLongW(self.frame, GWL_EXSTYLE) as u32 == self.extended
                     && GetWindowLongW(self.frame, GWL_STYLE) as u32 == style
                     && capture::cloak(self.frame, false)
                     && frame(instance) == Some(self.frame))
@@ -577,6 +604,7 @@ impl Popup {
                     IsWindowVisible(self.frame) != 0
                         && IsIconic(self.frame) == 0
                         && GetWindow(self.frame, GW_OWNER).is_null()
+                        && GetWindowLongW(self.frame, GWL_EXSTYLE) as u32 == self.extended
                         && surface::styles(GetWindowLongW(self.frame, GWL_STYLE) as u32).0 == style
                         && (!self.cloaked || capture::cloaked(self.frame) == Some(false))
                         && client_size(self.frame).is_some()

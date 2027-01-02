@@ -2,7 +2,10 @@
 #[path = "input_policy.rs"]
 mod input_policy;
 
-use super::capture::Capture;
+use super::{
+    capture::{self, Capture},
+    placement::Studio,
+};
 use input_policy::{Dispatch, Windows, live_frame};
 use std::ptr::null_mut;
 use velto_local::editor::Input;
@@ -20,18 +23,16 @@ impl Relay {
     pub(super) fn cancel(&mut self, frame: HWND) {
         self.0.cancel(&mut Native {
             frame,
-            owner: null_mut(),
-            capture: None,
+            source: None,
         });
     }
 
-    pub(super) fn pump(&mut self, frame: HWND, owner: HWND, capture: &Capture) -> bool {
+    pub(super) fn pump(&mut self, frame: HWND, studio: Studio, capture: &Capture) -> bool {
         let channel = &capture.channel;
         self.0.pump(
             &mut Native {
                 frame,
-                owner,
-                capture: Some(capture),
+                source: Some((studio, capture)),
             },
             channel.size(),
             |apply| channel.drain(apply),
@@ -42,8 +43,7 @@ impl Relay {
 
 struct Native<'a> {
     frame: HWND,
-    owner: HWND,
-    capture: Option<&'a Capture>,
+    source: Option<(Studio, &'a Capture)>,
 }
 
 impl Native<'_> {
@@ -59,26 +59,27 @@ impl Native<'_> {
 
 impl Windows for Native<'_> {
     fn active_owner(&self) -> Option<HWND> {
-        let capture = self.capture?;
+        let (studio, capture) = self.source?;
+        let owner = studio.hwnd;
         let channel = &capture.channel;
         let mut client = RECT::default();
         // SAFETY: placement verified the studio PID, class and caption. Check
         // again after callbacks that can activate a dialog or resize the view
         // while the remaining events still refer to the old client pixels.
         (live_frame(channel, capture.input_publications())
-            && !self.owner.is_null()
             && self.usable(self.frame)
+            && studio.verifies(self.frame)
+            && capture::cloaked(self.frame) == Some(true)
             && unsafe {
-                GetForegroundWindow() == self.owner
-                    && GetWindow(self.frame, GW_OWNER) == self.owner
-                    && IsWindowVisible(self.owner) != 0
-                    && IsWindowEnabled(self.owner) != 0
-                    && IsIconic(self.owner) == 0
+                GetForegroundWindow() == owner
+                    && IsWindowVisible(owner) != 0
+                    && IsWindowEnabled(owner) != 0
+                    && IsIconic(owner) == 0
                     && IsIconic(self.frame) == 0
                     && GetClientRect(self.frame, &mut client) != 0
                     && [client.right as u32, client.bottom as u32] == channel.size()
             })
-        .then_some(self.owner)
+        .then_some(owner)
     }
 
     fn owns(&self, target: HWND) -> bool {
