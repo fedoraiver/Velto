@@ -18,6 +18,26 @@ The [managed save](../../engine/src/session/drafts/publish.rs) also built a spar
 
 ## Verification and limits
 
-Static inspection counts three Git launches before replacement on a first changed save or a normal subsequent save and one afterwards with retention disabled. [History tests](../../engine/src/session/version_git/tests.rs) bound the preparation count and cover interrupted imports, existing refs, malformed trees, changed HEAD, packed refs, repeat saves and recovery. [Workspace tests](../../engine/src/package_workspace/draft/tests/history.rs) check one candidate checkout, changed media, mismatched history, retry and rejection of stale or unrelated previews.
+[History tests](../../engine/src/session/version_git/tests.rs) limit Git preparation to three launches for a first save and an ordinary subsequent save. They also cover interrupted imports, existing refs, malformed trees, changed HEAD, packed refs, repeat saves and recovery. [Workspace tests](../../engine/src/package_workspace/draft/tests/history.rs) check one candidate checkout, changed media, mismatched history, retry and rejection of stale or unrelated previews.
 
-The counts describe the code paths. Compilation, test execution and new Windows timings remain unverified. Repeat the same track edit on a project copy, record the first save separately, and time replacement and confirmation independently. Check the saved contents and Git parent after reopening.
+**Windows desktop.** In a separate integration comparison, each debug build used its own isolated copy of Sketch. Each of five trials added a track with **+ Track** and saved with Ctrl+S. Both intervals start at the S key press. The package timestamp change indicates replacement. The asterisk disappearing from the window title indicates that the desktop has cleared the unsaved state.
+
+| Interval (ms) | Sample | `a1cf89c4` | `bd04a3b6` |
+| --- | --- | ---: | ---: |
+| S to observed package replacement | First save | 1,728.6 | 712.5 |
+| S to observed package replacement | Median of the next four | 1,561.8 | 457.85 |
+| S to observed package replacement | Median of all five | 1,569.2 | 493.1 |
+| S to asterisk disappearing | First save | 1,984.2 | 871.0 |
+| S to asterisk disappearing | Median of the next four | 1,813.7 | 601.0 |
+| S to asterisk disappearing | Median of all five | 1,884.1 | 626.0 |
+
+The original build launched nine Git processes on the first save and eight on each later save. The integrated build launched four each time, three before replacement and one afterwards. Static discovery overlapped the two runs differently, so these observations cannot isolate the effect of the code change under controlled load.
+
+**Native arm64 macOS.** Each build used five independent three-track packages. After adding a track, the client measured the `save_package` round trip over a real stdio MCP connection. These timings exclude keyboard input and desktop updates.
+
+| Median round trip (ms) | `a1cf89c4` | `bd04a3b6` |
+| --- | ---: | ---: |
+| Five first saves | 162.758 | 107.597 |
+| Eight subsequent saves | 110.611 | 74.000 |
+
+On `bd04a3b6`, all 107 targeted engine tests passed without audio output. The run covered 13 Git history tests, 8 retention tests, 45 package draft tests, 40 session draft tests and 1 direct save test. All six temporary history repositories from the MCP run passed `git fsck --full --strict`. Parent links across 22 commits and the digests of package bytes reconstructed from three parts also matched. Save latency for large media packages and during interruption recovery remains unmeasured.
