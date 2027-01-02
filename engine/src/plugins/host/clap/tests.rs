@@ -13,7 +13,7 @@ mod reuse;
 use super::{Buses, shared};
 use abi::{AudioPort, Midi, Note, NotePort};
 use buffers::Buffers;
-use ports::{DIALECTS, NoteTarget, is_instrument};
+use ports::{AudioInputs, DIALECTS, NoteTarget};
 use velto_protocol::plugins::PluginRole::{Effect, Instrument, Unknown};
 
 fn audio(index: u32, channels: u32) -> AudioPort {
@@ -50,13 +50,18 @@ fn clap_ports_validate_declared_types_main_flags_and_ids_in_each_direction() {
     assert!(invalid.validate(false, 7, c"").is_err());
 
     // Unwired declarations are still checked, even after the last tap.
-    let error = Buffers::new(1, 64, Buses::default(), |input, index| {
-        let mut port = audio(index, 1);
-        if index == 63 {
-            port.id = audio(1, 1).id;
-        }
-        port.validate(input, index, c"")
-    })
+    let error = Buffers::new(
+        AudioInputs::Effect(1),
+        64,
+        Buses::default(),
+        |input, index| {
+            let mut port = audio(index, 1);
+            if index == 63 {
+                port.id = audio(1, 1).id;
+            }
+            port.validate(input, index, c"")
+        },
+    )
     .err()
     .unwrap();
     assert!(error.contains("Duplicate CLAP output"));
@@ -65,10 +70,12 @@ fn clap_ports_validate_declared_types_main_flags_and_ids_in_each_direction() {
 #[test]
 fn clap_ports_reject_invalid_wiring_counts_and_budgets_before_large_allocations() {
     for (inputs, outputs, reason) in [
-        (1, 0, "main audio output"),
-        (u32::MAX, 1, "overflow"),
-        (0, u32::MAX, "64 MiB"),
-        (80_000, 80_000, "64 MiB"),
+        (AudioInputs::Effect(1), 0, "main audio output"),
+        (AudioInputs::Effect(u32::MAX), 1, "overflow"),
+        (AudioInputs::Instrument(0), u32::MAX, "64 MiB"),
+        (AudioInputs::Instrument(u32::MAX), 1, "overflow"),
+        (AudioInputs::Instrument(80_000), 80_000, "64 MiB"),
+        (AudioInputs::Effect(80_000), 80_000, "64 MiB"),
     ] {
         let error = Buffers::new(inputs, outputs, Buses::default(), |_, _| unreachable!())
             .err()
@@ -76,9 +83,12 @@ fn clap_ports_reject_invalid_wiring_counts_and_budgets_before_large_allocations(
         assert!(error.contains(reason), "{error}");
     }
     // The mono lower bound fits, but the actual stereo planes do not.
-    let error = Buffers::new(40_000, 40_000, Buses::default(), |input, index| {
-        audio(index, 2).validate(input, index, c"")
-    })
+    let error = Buffers::new(
+        AudioInputs::Effect(40_000),
+        40_000,
+        Buses::default(),
+        |input, index| audio(index, 2).validate(input, index, c""),
+    )
     .err()
     .unwrap();
     assert!(error.contains("64 MiB"));
@@ -89,9 +99,12 @@ fn clap_ports_reject_invalid_wiring_counts_and_budgets_before_large_allocations(
         (vec![3], vec![], "input 3 is unavailable"),
         (vec![], vec![u32::MAX], "output 4294967295 is unavailable"),
     ] {
-        let error = Buffers::new(3, 3, Buses { inputs, outputs }, |input, index| {
-            audio(index, 1).validate(input, index, c"")
-        })
+        let error = Buffers::new(
+            AudioInputs::Effect(3),
+            3,
+            Buses { inputs, outputs },
+            |input, index| audio(index, 1).validate(input, index, c""),
+        )
         .err()
         .unwrap();
         assert!(error.contains(reason), "{error}");
@@ -104,7 +117,7 @@ fn clap_ports_sparse_mono_and_stereo_share_only_the_packet_slots() {
         inputs: vec![1, 257, 512],
         outputs: vec![33, 1024],
     };
-    let mut buffers = Buffers::new(513, 1025, buses, |input, index| {
+    let mut buffers = Buffers::new(AudioInputs::Effect(513), 1025, buses, |input, index| {
         let mono = matches!((input, index), (true, 257) | (false, 0 | 33));
         audio(index, if mono { 1 } else { 2 }).validate(input, index, c"")
     })
@@ -160,11 +173,16 @@ fn clap_ports_sparse_mono_and_stereo_share_only_the_packet_slots() {
 }
 
 #[test]
-fn clap_ports_instrument_has_no_audio_input_and_always_has_a_main_output() {
-    let mut buffers = Buffers::new(0, 2, Buses::default(), |input, index| {
-        assert!(!input);
-        audio(index, 2).validate(input, index, c"stereo")
-    })
+fn clap_ports_zero_input_instrument_always_has_a_main_output() {
+    let mut buffers = Buffers::new(
+        AudioInputs::Instrument(0),
+        2,
+        Buses::default(),
+        |input, index| {
+            assert!(!input);
+            audio(index, 2).validate(input, index, c"stereo")
+        },
+    )
     .unwrap();
     let mut main = [[1.; 2]; shared::FRAMES];
     let (inputs, outputs) = buffers.prepare(shared::FRAMES, &main, &[]).unwrap();
@@ -175,12 +193,115 @@ fn clap_ports_instrument_has_no_audio_input_and_always_has_a_main_output() {
 }
 
 #[test]
+fn clap_ports_instrument_keeps_a_paired_non_main_input_silent() {
+    let layout = AudioInputs::classify(1, Instrument, Instrument, 0).unwrap();
+    assert_eq!(layout, AudioInputs::Instrument(1));
+    let target = NoteTarget::select(layout.is_instrument(), 1, 0, |_| Ok(note_port(32, 7, 1)));
+    assert_eq!(target, Ok(Some(NoteTarget::Clap(0))));
+    assert_eq!(layout.routed(), 0);
+    let buses = Buses {
+        inputs: vec![],
+        outputs: vec![2],
+    };
+    let mut buffers = Buffers::new(layout, 3, buses, |input, index| {
+        let mut port = audio(index, 2);
+        // Surge XT pairs input zero with the main output for optional
+        // in-place processing. The host keeps their storage separate.
+        if input {
+            port.id = 32768;
+            port.flags = 0;
+            port.pair = 1;
+        } else {
+            port.id = index + 1;
+            if index == 0 {
+                port.pair = 32768;
+            }
+        }
+        port.validate(input, index, c"stereo")
+    })
+    .unwrap();
+    let mut main = [[1., 2.]; shared::FRAMES];
+    let mut aux = [[[3., 4.]; shared::FRAMES]];
+    for _ in 0..2 {
+        let (inputs, outputs) = buffers.prepare(shared::FRAMES, &main, &aux).unwrap();
+        assert_eq!((inputs.len(), outputs.len()), (1, 3));
+        assert_eq!(inputs[0].channels, 2);
+        // SAFETY: each stereo port has two owned planes of FRAMES samples.
+        // Dirty the private input planes to check the next block's reset.
+        unsafe {
+            let left = *inputs[0].data32;
+            let right = *inputs[0].data32.add(1);
+            assert_ne!(left, right);
+            assert_eq!(*left, 0.);
+            assert_eq!(*right.add(shared::FRAMES - 1), 0.);
+            *left = 9.;
+            *right.add(shared::FRAMES - 1) = 10.;
+            **outputs[0].data32 = 5.;
+            **outputs[2].data32 = 6.;
+            assert_eq!(*left, 9.);
+        }
+        assert!(buffers.write(shared::FRAMES, &mut main, &mut aux));
+        assert_eq!(main[0], [5., 0.]);
+        assert_eq!(aux[0][0], [6., 0.]);
+    }
+}
+
+#[test]
+fn clap_ports_silent_instrument_inputs_still_enforce_wiring_flags_and_types() {
+    assert!(AudioInputs::classify(1, Instrument, Instrument, 1).is_err());
+    let layout = AudioInputs::Instrument(2);
+    let buses = Buses {
+        inputs: vec![1],
+        outputs: vec![],
+    };
+    assert!(Buffers::new(layout, 1, buses, |_, _| unreachable!()).is_err());
+    let error = Buffers::new(
+        AudioInputs::Instrument(1),
+        1,
+        Buses::default(),
+        |input, index| audio(index, 2).validate(input, index, c"stereo"),
+    )
+    .err()
+    .unwrap();
+    assert!(error.contains("main audio input"));
+    for (flags, channels, id) in [(1, 1, 42), (0, 3, 42), (0, 1, 100_000)] {
+        assert!(
+            Buffers::new(layout, 1, Buses::default(), |input, index| {
+                let mut port = audio(index, 1);
+                if input && index == 0 {
+                    port.flags = 0;
+                } else if input {
+                    port.flags = flags;
+                    port.channels = channels;
+                    port.id = id;
+                }
+                port.validate(input, index, c"")
+            })
+            .is_err()
+        );
+    }
+    // Both a routed effect input and an instrument output require a main port.
+    for layout in [AudioInputs::Effect(1), AudioInputs::Instrument(1)] {
+        assert!(
+            Buffers::new(layout, 1, Buses::default(), |input, index| {
+                let mut port = audio(index, 2);
+                if input || layout.is_instrument() {
+                    port.flags = 0;
+                }
+                port.validate(input, index, c"")
+            })
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn clap_ports_output_only_slots_never_feed_unwired_inputs() {
     let buses = Buses {
         inputs: vec![],
         outputs: vec![1, 65],
     };
-    let mut buffers = Buffers::new(2, 66, buses, |input, index| {
+    let mut buffers = Buffers::new(AudioInputs::Effect(2), 66, buses, |input, index| {
         audio(index, 1).validate(input, index, c"mono")
     })
     .unwrap();
@@ -212,10 +333,11 @@ fn note_port(id: u32, supported: u32, preferred: u32) -> NotePort {
 #[test]
 fn clap_ports_effect_validates_note_inputs_without_selecting_a_target() {
     for stage in [0, 1] {
-        let instrument = is_instrument(2, Effect, Effect, stage).unwrap();
-        assert!(!instrument);
+        let layout = AudioInputs::classify(2, Effect, Effect, stage).unwrap();
+        assert_eq!(layout, AudioInputs::Effect(2));
+        assert_eq!(layout.routed(), 2);
         let mut visited = Vec::new();
-        let target = NoteTarget::select(instrument, 3, 0, |index| {
+        let target = NoteTarget::select(layout.is_instrument(), 3, 0, |index| {
             visited.push(index);
             Ok(note_port(index, 1 << index, 1 << index))
         });
@@ -226,7 +348,7 @@ fn clap_ports_effect_validates_note_inputs_without_selecting_a_target() {
         inputs: vec![1],
         outputs: vec![],
     };
-    let mut buffers = Buffers::new(2, 1, buses, |input, index| {
+    let mut buffers = Buffers::new(AudioInputs::Effect(2), 1, buses, |input, index| {
         audio(index, 2).validate(input, index, c"stereo")
     })
     .unwrap();
@@ -266,14 +388,20 @@ fn clap_ports_unrouted_effect_notes_still_require_valid_declarations() {
 
 #[test]
 fn clap_ports_do_not_infer_an_instrument_from_an_effect_or_conflicting_roles() {
-    assert_eq!(is_instrument(0, Unknown, Unknown, 0), Ok(true));
-    assert_eq!(is_instrument(1, Unknown, Unknown, 0), Ok(false));
-    assert!(is_instrument(0, Instrument, Instrument, 1).is_err());
+    assert_eq!(
+        AudioInputs::classify(0, Unknown, Unknown, 0),
+        Ok(AudioInputs::Instrument(0))
+    );
+    assert_eq!(
+        AudioInputs::classify(1, Unknown, Unknown, 0),
+        Ok(AudioInputs::Effect(1))
+    );
+    assert!(AudioInputs::classify(0, Instrument, Instrument, 1).is_err());
     for role in [Effect, Unknown] {
-        assert!(is_instrument(1, Instrument, role, 0).is_err());
-        assert!(is_instrument(1, role, Instrument, 0).is_err());
-        assert!(is_instrument(0, Effect, role, 0).is_err());
-        assert!(is_instrument(0, role, Effect, 0).is_err());
+        assert!(AudioInputs::classify(1, Instrument, role, 0).is_err());
+        assert!(AudioInputs::classify(1, role, Instrument, 0).is_err());
+        assert!(AudioInputs::classify(0, Effect, role, 0).is_err());
+        assert!(AudioInputs::classify(0, role, Effect, 0).is_err());
     }
 }
 

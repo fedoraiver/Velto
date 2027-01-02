@@ -11,25 +11,53 @@ const MIDI: u32 = 2;
 const MPE: u32 = 4;
 pub(super) const DIALECTS: u32 = CLAP | MIDI | MPE;
 
-pub(super) fn is_instrument(
-    inputs: u32,
-    factory: PluginRole,
-    instance: PluginRole,
-    stage: usize,
-) -> Result<bool, String> {
-    use PluginRole::{Effect, Instrument};
-    let roles = [factory, instance];
-    if inputs == 0 && roles.contains(&Effect) {
-        return Err("CLAP effect requires a main audio input".into());
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AudioInputs {
+    Instrument(u32),
+    Effect(u32),
+}
+
+impl AudioInputs {
+    pub(super) fn classify(
+        inputs: u32,
+        factory: PluginRole,
+        instance: PluginRole,
+        stage: usize,
+    ) -> Result<Self, String> {
+        use PluginRole::{Effect, Instrument};
+        let roles = [factory, instance];
+        if inputs == 0 && roles.contains(&Effect) {
+            return Err("CLAP effect requires a main audio input".into());
+        }
+        if inputs != 0 && roles.contains(&Instrument) && factory != instance {
+            return Err("CLAP factory and instance disagree on instrument role".into());
+        }
+        if inputs != 0 && roles != [Instrument, Instrument] {
+            return Ok(Self::Effect(inputs));
+        }
+        if stage != 0 {
+            return Err("A CLAP instrument must be the first processor".into());
+        }
+        Ok(Self::Instrument(inputs))
     }
-    if inputs != 0 && roles.contains(&Instrument) && factory != instance {
-        return Err("CLAP factory and instance disagree on instrument role".into());
+
+    pub(super) fn native(self) -> u32 {
+        match self {
+            Self::Instrument(n) | Self::Effect(n) => n,
+        }
     }
-    let instrument = inputs == 0 || roles == [Instrument, Instrument];
-    if instrument && stage != 0 {
-        return Err("A CLAP instrument must be the first processor".into());
+
+    pub(super) fn is_instrument(self) -> bool {
+        matches!(self, Self::Instrument(_))
     }
-    Ok(instrument)
+
+    // CLAP requires every native buffer even when the project has no input bus.
+    pub(super) fn routed(self) -> u32 {
+        match self {
+            Self::Instrument(_) => 0,
+            Self::Effect(n) => n,
+        }
+    }
 }
 
 pub(super) fn direction(input: bool) -> &'static str {
@@ -55,6 +83,7 @@ pub(super) fn unique(ids: &mut [u32], kind: &str) -> Result<(), String> {
 pub(super) struct Declaration {
     pub id: u32,
     pub channels: usize,
+    pub main: bool,
 }
 
 impl AudioPort {
@@ -68,10 +97,14 @@ impl AudioPort {
         if self.id == u32::MAX {
             return Err(format!("Invalid CLAP {side} port ID at index {index}"));
         }
-        if (self.flags & MAIN != 0) != (index == 0) {
+        let main = self.flags & MAIN != 0;
+        if main && index != 0 {
             return Err(format!(
-                "Invalid CLAP {side} port {index}. Only port 0 must be marked main"
+                "Invalid CLAP {side} port {index}. Only port 0 can be main"
             ));
+        }
+        if !input && index == 0 && !main {
+            return Err("CLAP output port 0 must be marked main".into());
         }
         let channels = self.channels;
         if !matches!(channels, 1 | 2)
@@ -84,6 +117,7 @@ impl AudioPort {
         Ok(Declaration {
             id: self.id,
             channels: channels as usize,
+            main,
         })
     }
 }
