@@ -108,6 +108,12 @@ impl Selection {
         let mut enabled = Vec::new();
         let mut custom = Vec::new();
         for row in rows {
+            if row.format.is_audio_unit() {
+                return Err((
+                    "invalid",
+                    "Audio Units use the macOS registry, not search folders.".into(),
+                ));
+            }
             let path = Path::new(&row.path);
             let id = key(path, row.format);
             if !seen.insert(id.clone()) {

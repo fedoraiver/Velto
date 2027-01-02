@@ -67,6 +67,24 @@ struct Range {
 
 pub(in super::super) struct Owned(Ref);
 
+// SAFETY: value is a live, borrowed CF object or null.
+pub(in super::super) unsafe fn text(value: Ref, limit: usize) -> Option<String> {
+    unsafe {
+        if value.is_null() || CFGetTypeID(value) != CFStringGetTypeID() {
+            return None;
+        }
+        let len = CFStringGetLength(value);
+        if !(1..=limit as isize).contains(&len) {
+            return None;
+        }
+        let mut buf = vec![0; len as usize];
+        CFStringGetCharacters(value, Range { start: 0, len }, buf.as_mut_ptr());
+        String::from_utf16(&buf)
+            .ok()
+            .filter(|s| s.len() <= limit && !s.chars().any(char::is_control))
+    }
+}
+
 impl Drop for Owned {
     fn drop(&mut self) {
         // SAFETY: every instance holds a non-null Create or Copy reference.
@@ -79,7 +97,7 @@ impl Owned {
         self.0
     }
 
-    fn new(value: Ref) -> io::Result<Self> {
+    pub(in super::super) fn new(value: Ref) -> io::Result<Self> {
         if value.is_null() {
             Err(io::Error::other("Cannot read plug-in bundle"))
         } else {
@@ -87,7 +105,7 @@ impl Owned {
         }
     }
 
-    fn string(s: &str) -> io::Result<Self> {
+    pub(in super::super) fn string(s: &str) -> io::Result<Self> {
         // SAFETY: the UTF-8 input is borrowed only until the copy completes.
         Self::new(unsafe { CFStringCreateWithBytes(null(), s.as_ptr(), s.len() as isize, UTF8, 0) })
     }

@@ -22,7 +22,10 @@ const LIMIT: usize = 1024 * 1024;
 // A full VST3 table can contain 8192 titles of 128 UTF-16 units, each
 // requiring up to six JSON bytes. This budget covers the entire group.
 fn reply_limit(devices: &[Device]) -> usize {
-    if devices.iter().any(|d| d.format == PluginFormat::Vst3) {
+    if devices
+        .iter()
+        .any(|d| d.format == PluginFormat::Vst3 || d.format.is_audio_unit())
+    {
         8 * LIMIT
     } else {
         LIMIT
@@ -240,7 +243,8 @@ impl Info {
 
     #[cfg(target_os = "macos")]
     fn valid_cocoa_editor(&self, format: PluginFormat, approved: bool) -> bool {
-        if format == PluginFormat::Vst3 && !super::macos_editor_ready() {
+        if format.is_audio_unit() || (format == PluginFormat::Vst3 && !super::macos_editor_ready())
+        {
             return !self.reports_editor();
         }
         self.keys.is_empty()
@@ -303,7 +307,9 @@ impl Info {
     fn check_parameters(&mut self, format: PluginFormat) -> Result<(), String> {
         let limit = match format {
             PluginFormat::Vst3 => super::bridge::status::MAX_PARAMETERS,
-            PluginFormat::Clap | PluginFormat::Vst2 => 4096,
+            PluginFormat::Auv2 | PluginFormat::Auv3 | PluginFormat::Clap | PluginFormat::Vst2 => {
+                4096
+            }
         };
         if self.parameters.len() > limit {
             return Err(format!("Plugin parameter count exceeds {limit}"));

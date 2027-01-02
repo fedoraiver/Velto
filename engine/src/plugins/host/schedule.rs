@@ -236,7 +236,10 @@ impl Schedule {
             stages.push(Stage {
                 discrete: matches!(
                     device.format,
-                    super::PluginFormat::Vst2 | super::PluginFormat::Clap
+                    super::PluginFormat::Vst2
+                        | super::PluginFormat::Clap
+                        | super::PluginFormat::Auv2
+                        | super::PluginFormat::Auv3
                 ),
                 latency,
                 lanes: automation,

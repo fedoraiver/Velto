@@ -109,7 +109,8 @@ impl<'a> Binaries<'a> {
             let trace = Trace::current().slot(index);
             let verify = trace.span(Stage::BinaryVerify);
             let requested = Path::new(&device.path);
-            if !requested.is_absolute()
+            if device.format.is_audio_unit()
+                || !requested.is_absolute()
                 || !requested
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case(device.format.extension()))

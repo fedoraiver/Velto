@@ -178,6 +178,9 @@ impl Rack {
                 Stage::CreateInstance
             });
             let instance = match device.format {
+                PluginFormat::Auv2 | PluginFormat::Auv3 => {
+                    return Err("Audio Units require the macOS arm64 host.".into());
+                }
                 PluginFormat::Vst2 => Instance::Vst2(
                     trace
                         .scope(|| {

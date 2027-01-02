@@ -1,0 +1,4 @@
+{
+  "Default discovery also reads the macOS Audio Unit registry and shares registration metadata.": "默认发现还将读取 macOS 音频单元注册表并共享注册信息。",
+  "Audio Unit fingerprints cover registration metadata only. The executable may change without changing this fingerprint.": "音频单元指纹仅涵盖注册信息。可执行文件发生变化时，指纹可能保持不变。"
+}

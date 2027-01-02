@@ -199,6 +199,9 @@ fn check_format(format: PluginFormat) -> Result<(), &'static str> {
     ))]
     {
         match format {
+            PluginFormat::Auv2 | PluginFormat::Auv3 => {
+                Err("Audio Units require the macOS arm64 host.")
+            }
             PluginFormat::Vst2 | PluginFormat::Clap => Ok(()),
             PluginFormat::Vst3 => bridge::path()
                 .and_then(|path| bridge::check(&path))
@@ -278,6 +281,9 @@ fn pinned_module<'a>(
     manager.catalog.modules.iter().find(|m| {
         m.error.is_none()
             && m.format == format
+            && (!format.is_audio_unit()
+                || m.scan
+                    .is_some_and(|s| s.outcome == velto_protocol::plugins::ScanOutcome::Success))
             && m.fingerprint.as_deref() == Some(fingerprint)
             && m.classes.iter().any(|c| c.cid == class_id)
     })
@@ -413,7 +419,13 @@ impl Chain {
     }
 
     fn check_available(&self) -> Result<(), String> {
-        for format in [PluginFormat::Vst3, PluginFormat::Clap, PluginFormat::Vst2] {
+        for format in [
+            PluginFormat::Vst3,
+            PluginFormat::Clap,
+            PluginFormat::Vst2,
+            PluginFormat::Auv2,
+            PluginFormat::Auv3,
+        ] {
             if self.devices.iter().any(|d| d.format == format) {
                 check_format(format)?;
             }
@@ -700,6 +712,8 @@ impl Hosts {
                             PluginFormat::Vst2 => Provider::Vst2,
                             PluginFormat::Vst3 => Provider::Vst3,
                             PluginFormat::Clap => Provider::Clap,
+                            PluginFormat::Auv2 => Provider::Auv2,
+                            PluginFormat::Auv3 => Provider::Auv3,
                         },
                         source: json!(param.id),
                         kind: Kind::Scalar,
@@ -772,6 +786,8 @@ impl Hosts {
         let vst3 = check(PluginFormat::Vst3).err();
         let clap = check(PluginFormat::Clap).err();
         let vst2 = check(PluginFormat::Vst2).err();
+        let auv2 = check(PluginFormat::Auv2).err();
+        let auv3 = check(PluginFormat::Auv3).err();
         let (error_kind, error) = match &self.error {
             Some(HostError::ApprovalDenied) => (
                 Some("approval_denied"),
@@ -841,9 +857,9 @@ impl Hosts {
                 })
             })
             .collect();
-        let mut status = json!({"revision":revision,"available":!hosts.is_empty() || vst3.is_none() || clap.is_none() || vst2.is_none(),
-            "formats":{"vst3":vst3.is_none(), "clap":clap.is_none(), "vst2":vst2.is_none()},
-            "format_diagnostics":{"vst3":vst3, "clap":clap, "vst2":vst2},
+        let mut status = json!({"revision":revision,"available":!hosts.is_empty() || vst3.is_none() || clap.is_none() || vst2.is_none() || auv2.is_none() || auv3.is_none(),
+            "formats":{"vst3":vst3.is_none(), "clap":clap.is_none(), "vst2":vst2.is_none(), "auv2":auv2.is_none(), "auv3":auv3.is_none()},
+            "format_diagnostics":{"vst3":vst3, "clap":clap, "vst2":vst2, "auv2":auv2, "auv3":auv3},
             "diagnostics":self.diagnostics,"error":error,"error_kind":error_kind,"failed":failed,
             "retired_misses":self.missed,"busy":self.busy()});
         status["hosts"] = Value::Array(hosts);
@@ -1454,6 +1470,11 @@ fn confirm(lang: Lang, devices: &[Device], job: Option<&crate::model::ExportJob>
             "\n\n#{}.{} / r{} / {} Hz\n{:?}\n→ {:?}",
             job.id, job.attempt, job.revision, job.sample_rate, job.project, job.path
         ));
+    }
+    #[cfg(target_os = "macos")]
+    if devices.iter().any(|d| d.format.is_audio_unit()) {
+        message.push_str("\n\n");
+        message.push_str(&super::macos::registration_notice(lang));
     }
     for d in devices {
         let path = d

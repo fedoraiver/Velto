@@ -48,6 +48,7 @@ fn bridge_status_refreshes_without_loading_or_affecting_clap_or_vst2() {
     let list = || {
         hosts.list_with_formats(42, |format| match format {
             PluginFormat::Vst2 | PluginFormat::Clap => Ok(()),
+            PluginFormat::Auv2 | PluginFormat::Auv3 => Err("unavailable"),
             PluginFormat::Vst3 => bridge::check(&file).map_err(bridge::Problem::message),
         })
     };
@@ -62,7 +63,7 @@ fn bridge_status_refreshes_without_loading_or_affecting_clap_or_vst2() {
         assert_eq!(status["available"], true);
         assert_eq!(
             status["formats"],
-            json!({"clap":true,"vst3":false,"vst2":true})
+            json!({"clap":true,"vst3":false,"vst2":true,"auv2":false,"auv3":false})
         );
         assert_eq!(status["format_diagnostics"]["vst3"], problem.message());
         assert!(status["format_diagnostics"]["clap"].is_null());
@@ -86,7 +87,7 @@ fn bridge_status_refreshes_without_loading_or_affecting_clap_or_vst2() {
     let status = list();
     assert_eq!(
         status["formats"],
-        json!({"clap":true,"vst3":true,"vst2":true})
+        json!({"clap":true,"vst3":true,"vst2":true,"auv2":false,"auv3":false})
     );
     assert!(status["format_diagnostics"]["vst3"].is_null());
     assert_eq!(status["revision"], 42);
@@ -133,11 +134,12 @@ fn macos_bridge_preflight_requires_arm64_dylib_and_each_abi_export() {
     }
     let status = Hosts::default().list_with_formats(42, |format| match format {
         PluginFormat::Vst2 | PluginFormat::Clap => Ok(()),
+        PluginFormat::Auv2 | PluginFormat::Auv3 => Err("unavailable"),
         PluginFormat::Vst3 => bridge::check(&file).map_err(bridge::Problem::message),
     });
     assert_eq!(
         status["formats"],
-        json!({"clap":true,"vst3":false,"vst2":true})
+        json!({"clap":true,"vst3":false,"vst2":true,"auv2":false,"auv3":false})
     );
 }
 
