@@ -108,6 +108,120 @@ fn started() -> (Runtime, Fake) {
 }
 
 #[test]
+fn vst3_status_accepts_large_controllers_without_truncating_or_renumbering() {
+    for count in [4145, 4814, 8192] {
+        let mut source = Fake {
+            params: (0..count).map(|i| parameter(10_000 + i)).collect(),
+            ..Fake::default()
+        };
+        let mut runtime = Runtime::default();
+        runtime.initialize(&mut source).unwrap();
+        let (_, table) = runtime.inspect(&mut source).unwrap();
+        assert_eq!(table.len(), count as usize);
+        let last = 10_000 + count - 1;
+        assert_eq!(table.last().unwrap().id, last);
+        assert_eq!(runtime.indices[&last], count as i32 - 1);
+
+        source.params.reverse();
+        source.params[0].title = "Renamed".into();
+        source.current.flags = PARAM_TITLES;
+        let (_, update) = runtime.inspect(&mut source).unwrap();
+        assert_eq!(update.len(), count as usize);
+        assert_eq!(update[0].id, last);
+        assert_eq!(runtime.indices[&last], 0);
+    }
+    for (count, last) in [(8193, 8192), (4814, 0), (4814, u32::MAX)] {
+        let mut source = Fake {
+            params: (0..count - 1).chain([last]).map(parameter).collect(),
+            ..Fake::default()
+        };
+        let mut runtime = Runtime::default();
+        let error = runtime.initialize(&mut source).unwrap_err();
+        assert!(error.contains("stage=create reason=parameter_metadata"));
+        assert!(runtime.indices.is_empty());
+    }
+}
+
+#[test]
+fn vst3_status_keeps_out_of_range_startup_ids_private_across_updates_and_restore() {
+    let mut source = Fake {
+        params: (0..1103).map(parameter).collect(),
+        ..Fake::default()
+    };
+    source.params.swap(25, 26);
+    source.params[26].value = -0.010101010091602802;
+    let mut runtime = Runtime::default();
+    runtime.initialize(&mut source).unwrap();
+    let (_, table) = runtime.inspect(&mut source).unwrap();
+    assert_eq!(table.len(), 1102);
+    assert!(table.iter().all(|p| p.id != 25));
+    assert_eq!(runtime.mapped_index(25), None);
+    assert_eq!(runtime.mapped_index(27), Some(27));
+    assert_eq!(runtime.mapped_index(28), Some(28));
+
+    // A restored preset can reorder the native rows without a notification.
+    source.params[26].value = 0.5;
+    source.params.swap(26, 28);
+    runtime.after_restore(&mut source).unwrap();
+    assert_eq!(runtime.mapped_index(28), Some(26));
+    assert_eq!(runtime.mapped_index(25), None);
+    assert!(runtime.inspect(&mut source).unwrap().1.is_empty());
+
+    source.current.flags = PARAM_TITLES | VALUES;
+    source.params[26].title = "New".into();
+    source.params[26].value = 1.;
+    source.params[28].value = -0.5;
+    let (_, update) = runtime.inspect(&mut source).unwrap();
+    assert_eq!(update.len(), 1102);
+    assert!(update.iter().all(|p| p.id != 25));
+    let renamed = update.iter().find(|p| p.id == 28).unwrap();
+    assert_eq!(renamed.title, "New");
+    assert_eq!(renamed.value, 0.25);
+}
+
+#[test]
+fn vst3_status_rechecks_private_rows_and_rejects_new_invalid_values() {
+    for value in [f64::NAN, f64::NEG_INFINITY, f64::INFINITY] {
+        let mut source = Fake::default();
+        source.params[0].value = value;
+        assert!(Runtime::default().initialize(&mut source).is_err());
+    }
+    for restore in [true, false] {
+        for case in 0..8 {
+            let mut source = Fake::default();
+            source.params[0].value = 1.25;
+            let mut runtime = Runtime::default();
+            runtime.initialize(&mut source).unwrap();
+            assert_eq!(runtime.inspect(&mut source).unwrap().1.len(), 1);
+            assert_eq!(runtime.mapped_index(11), None);
+            match case {
+                0 => source.params[0].id = 12,
+                1 => source.params[0].id = 13,
+                2 => source.params[0].steps = 1,
+                3 => source.params[0].automatable = false,
+                4 => source.params[0].declared_automatable = false,
+                5 => source.params[0].value = f64::NAN,
+                6 => source.params[1].value = -0.01,
+                _ => {
+                    source.params.remove(0);
+                }
+            }
+            let stage = if restore { "restore" } else { "inspect" };
+            let error = if restore {
+                runtime.after_restore(&mut source).unwrap_err()
+            } else {
+                source.current.flags = VALUES;
+                runtime.inspect(&mut source).err().unwrap()
+            };
+            assert!(error.contains(&format!("stage={stage} reason=parameter_metadata")));
+            assert!(source.operations.contains(&Query::Reject));
+            assert_eq!(runtime.inspect(&mut source).err().unwrap(), error);
+            assert_eq!(runtime.mapped_index(12), None);
+        }
+    }
+}
+
+#[test]
 fn vst3_status_titles_preserve_startup_values_and_reindex_by_id() {
     let (mut runtime, mut source) = started();
     source.current.flags = PARAM_TITLES | IO_TITLES | VALUES;

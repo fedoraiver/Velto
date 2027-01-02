@@ -280,7 +280,7 @@ impl Source for Native {
     fn parameters(&mut self) -> Result<Vec<Param>, i32> {
         // SAFETY: the caller owns the controller and excludes processing.
         let count = unsafe { (self.1.parameter)(self.0, -1, null_mut()) };
-        if !(0..=4096).contains(&count) {
+        if !(0..=status::MAX_PARAMETERS as i32).contains(&count) {
             return Err(if count == -2 { 5 } else { 12 });
         }
         let mut parameters = Vec::with_capacity(count as usize);
@@ -370,11 +370,10 @@ impl Instance {
         Ok(value)
     }
     pub(super) fn mapped_value(&self, version: &str, id: u32) -> Result<f64, String> {
-        let index = *self
+        let index = self
             .runtime
-            .indices
-            .get(&id)
-            .ok_or("Unknown VST3 ParamID")?;
+            .mapped_index(id)
+            .ok_or("Unavailable VST3 ParamID")?;
         let mut p = Parameter {
             value: 0.,
             id: 0,
@@ -400,11 +399,10 @@ impl Instance {
         let points = edits
             .iter()
             .map(|&(id, value)| {
-                let index = *self
+                let index = self
                     .runtime
-                    .indices
-                    .get(&id)
-                    .ok_or("Unknown VST3 ParamID")? as u32;
+                    .mapped_index(id)
+                    .ok_or("Unavailable VST3 ParamID")? as u32;
                 Ok::<_, String>(MappedParameter { id, index, value })
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -438,7 +436,7 @@ impl Instance {
             _ => Err(self.state_error("capture", "State capture or detached readback failed")),
         }
     }
-    pub(super) fn restore(&self, state: &Snapshot) -> Result<(), String> {
+    pub(super) fn restore(&mut self, state: &Snapshot) -> Result<(), String> {
         // SAFETY: the control owner excludes processing and lends both spans.
         if unsafe {
             (self.api.restore)(
@@ -450,7 +448,7 @@ impl Instance {
         {
             return Err(self.state_error("restore", "State restoration or readback failed"));
         }
-        Ok(())
+        self.runtime.after_restore(&mut Native(self.ptr, self.api))
     }
     fn state_error(&self, stage: &str, detail: &str) -> String {
         self.runtime
