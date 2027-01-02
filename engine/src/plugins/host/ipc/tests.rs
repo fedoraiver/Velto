@@ -5,7 +5,7 @@ use velto_protocol::plugins::DeclaredIo;
 
 mod launch;
 
-fn device(id: &str) -> Device {
+pub(super) fn device(id: &str) -> Device {
     Device {
         format: crate::model::plugins::PluginFormat::Vst3,
         buses: Default::default(),
@@ -18,6 +18,21 @@ fn device(id: &str) -> Device {
         fingerprint: "a".repeat(64),
         state: None,
     }
+}
+
+#[cfg(windows)]
+pub(super) fn native_stdio_noise() -> io::Result<()> {
+    unsafe extern "C" {
+        fn _write(fd: i32, bytes: *const u8, len: u32) -> i32;
+    }
+    // A DLL may use either the process standard handle or the C runtime.
+    // Replay the four bytes observed in place of the reply length.
+    let bytes = b"## E";
+    io::stdout().write_all(bytes)?;
+    io::stdout().flush()?;
+    // SAFETY: descriptor 1 is stdout and the buffer lives through the call.
+    assert_eq!(unsafe { _write(1, bytes.as_ptr(), 4) }, 4);
+    Ok(())
 }
 
 #[test]
@@ -1058,6 +1073,16 @@ mod worker_recovery {
         assert_eq!(worker.token.seq, 1);
         assert!(worker.gesture.is_none() && !worker.approved_views.contains(&true));
     }
+}
+
+#[test]
+fn invalid_length_stops_at_the_header_even_if_a_valid_frame_follows() {
+    let mut bytes = b"## E".to_vec();
+    write_frame(&mut bytes, &Call::Stop).unwrap();
+    let mut input = bytes.as_slice();
+    let error = read_frame::<Call>(&mut input).err().unwrap();
+    assert_eq!(error.to_string(), "Invalid plugin frame length");
+    assert_eq!(input, &bytes[4..]);
 }
 
 #[test]

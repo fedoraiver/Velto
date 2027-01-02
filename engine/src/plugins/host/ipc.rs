@@ -438,7 +438,15 @@ fn transfer(
     outgoing: &mpsc::Sender<Wire>,
     pending: &mut Token,
 ) -> io::Result<()> {
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
+    {
+        let mut marker = [0; 4];
+        r.read_exact(&mut marker)?;
+        if marker != *b"VTH1" {
+            return Err(io::Error::other("Invalid fixture marker"));
+        }
+    }
+    #[cfg(all(test, target_os = "macos"))]
     {
         // The test harness writes a banner before invoking the child fixture.
         let mut marker = [0; 4];
@@ -490,7 +498,7 @@ fn transfer(
             // There is no wire reply. The silent child still writes the Rust
             // harness summary after serve() returns. Closing its reader now
             // would turn a successful shutdown into a broken-pipe panic.
-            #[cfg(test)]
+            #[cfg(all(test, target_os = "macos"))]
             {
                 drop(w);
                 io::copy(&mut r, &mut io::sink())?;
@@ -701,9 +709,9 @@ impl Worker {
         };
         let trace = Trace::current();
         #[cfg(windows)]
-        let mut child = empty.into_child();
+        let (child, input, output) = empty.into_parts();
         #[cfg(target_os = "macos")]
-        let mut child = {
+        let (child, input, output) = {
             use std::process::{Command, Stdio};
             let mut cmd = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
             #[cfg(not(test))]
@@ -719,14 +727,16 @@ impl Worker {
             crate::plugins::macos::prepare_child(&mut cmd);
             map.inherit(&mut cmd).map_err(|e| e.to_string())?;
             crate::audio::media::ara::Inheritance::install(&mut cmd, source);
-            cmd.stdin(Stdio::piped())
+            let mut child = cmd
+                .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .spawn()
-                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            let input = child.stdin.take().unwrap();
+            let output = child.stdout.take().unwrap();
+            (child, input, output)
         };
-        let input = child.stdin.take().unwrap();
-        let output = child.stdout.take().unwrap();
         let (tx, incoming) = mpsc::sync_channel(1);
         let (outgoing, rx) = mpsc::channel();
         let worker = Self {
@@ -1380,8 +1390,12 @@ fn read_startup(
 }
 
 fn serve() -> io::Result<()> {
-    let mut input = io::stdin();
-    let mut output = io::stdout();
+    #[cfg(windows)]
+    let (mut input, mut output) = crate::plugins::native_ipc::receive(
+        windows_sys::Win32::Storage::FileSystem::FILE_TYPE_PIPE,
+    )?;
+    #[cfg(target_os = "macos")]
+    let (mut input, mut output) = (io::stdin(), io::stdout());
     #[cfg(test)]
     {
         output.write_all(b"VTH1")?;
@@ -1691,6 +1705,10 @@ fn serve() -> io::Result<()> {
                     && reply
                         .as_ref()
                         .is_ok_and(|r| r.infos.first().is_some_and(Info::open_instrument));
+                #[cfg(all(windows, test))]
+                if devices[0].instance == "noisy" {
+                    tests::native_stdio_noise()?;
+                }
                 write_frame(&mut output, &(&token, &reply))?;
                 if let Ok(Response {
                     ara: Some(ara::Reply::Saved { bytes, .. }),

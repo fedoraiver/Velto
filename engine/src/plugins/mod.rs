@@ -11,6 +11,8 @@ mod clap;
 mod library;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod macos;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod native_ipc;
 #[cfg(any(
     all(windows, target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
