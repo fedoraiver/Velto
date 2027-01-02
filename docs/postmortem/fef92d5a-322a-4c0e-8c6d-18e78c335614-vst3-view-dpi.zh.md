@@ -17,3 +17,7 @@ Windows 在 144 DPI 下能打开 Analog Lab V VST3，鼠标也能命中[可见�
 Windows 的五项原生构建和回归检查均通过。内存中的[编辑器测试](../../engine/src/plugins/host/native/editor_test.cpp)覆盖 96 和 144 DPI、接口错误、挂接后重试缩放、替换和挂接失败，以及调用线程上下文恢复。使用正式桥接库，在可见圆心用真实鼠标拖动，Brightness 在 Native 中从 0.223 变为 0.439，切到 External 后继续变为 0.655。返回 Native 并关闭重开后，宿主和控件位置均保留。
 
 虚拟化后的 `PrintWindow` 图像出现黑边。应分别核验实际屏幕和各点命中的窗口。后续问题见[物理裁剪和纹理输入](cb87cd96-1b94-4547-be9d-c42a3619b36a-virtualized-editor-region.zh.md)。尚未验证不同 DPI 显示器之间的移动、缺少该接口但自行缩放的其他视图，以及位图清晰度。
+
+### 后续独立复验发现的限制
+
+Windows 上的 `81d200e3` 使用与 `24adf2bf` 同源码的正式桥接库。在全新隔离工程中，第 8 轨的 Analog Lab V VST3 已加载，MCP 报告 `editor_open=true`，`WindowFromPoint` 命中 JUCE。首次滚动前，用 `GetDC(NULL)` 和 `BitBlt` 从实屏采样 1800 × 1050 区域，即使加上 `CAPTUREBLT` 也只能看到 Studio 底色。此前能成功拖动旋钮的旧桥接库也复现了空白画面。新实例直接打开 External 时一片纯白。隔离试验桥的三个独立工作进程分别全程使用 PMv2 144 DPI、在 `createView` 后切换到 96 DPI、从 `createView` 开始使用 96 DPI。每次两个可见 JUCE 层的尺寸都符合预期，直接打开 External 却均为白屏。画面显示仍不稳定，现有证据无法将空白归因于 DPI、参数队列、驱动或插件内部实现。
