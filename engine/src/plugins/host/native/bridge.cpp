@@ -156,7 +156,13 @@ struct Handler final : U::Implements<U::Directly<IComponentHandler>> {
 
 struct StateStream final : MemoryStream {
     static constexpr int64 limit = 64 * 1024 * 1024;
-    bool failed{};
+    bool failed{}, consumed{};
+    tresult PLUGIN_API read(void* data, int32 bytes, int32* received) override {
+        const auto before = cursor;
+        const auto result = MemoryStream::read(data, bytes, received);
+        consumed |= result == kResultOk && cursor > before;
+        return result;
+    }
     tresult PLUGIN_API write(void* data, int32 bytes, int32* written) override {
         if (bytes < 0 || cursor < 0 || cursor > limit - bytes) {
             failed = true;
@@ -233,6 +239,10 @@ struct Device {
     int32 mode{kRealtime};
     vst3_bus::Plan buses;
     std::thread::id worker{};
+#ifdef _WIN32
+    // Released with the rack, before this device's provider, module and STA.
+    velto_vst3::CaptureVerifier<Device> captureVerifier;
+#endif
 
     // The Rust gate serializes ready, process, stop and owner queries.
     bool onWorker() {
@@ -321,7 +331,8 @@ struct Device {
         return true;
     }
 
-    bool restore(State main, State ui, const Handler::Point* points = nullptr, uint32_t count = 0) {
+    bool restore(State main, State ui, const Handler::Point* points = nullptr, uint32_t count = 0,
+                 bool reusedVerifier = false) {
         if (!main.data) return !ui.data;
         // Feed private copies to the plugin. Readback compares against the
         // original input bytes even if the callee wrote into its stream.
@@ -330,6 +341,8 @@ struct Device {
             return false;
         if (input.seek(0, IBStream::kIBSeekSet, nullptr) != kResultOk ||
             component->setState(&input) != kResultOk || input.failed) return false;
+        // An unchanged readback alone could come from the previous capture.
+        if (reusedVerifier && main.size && !input.consumed) return false;
         if (controller) {
             if (input.seek(0, IBStream::kIBSeekSet, nullptr) != kResultOk ||
                 controller->setComponentState(&input) != kResultOk || input.failed) return false;
@@ -341,12 +354,38 @@ struct Device {
                 return false;
             if (state.seek(0, IBStream::kIBSeekSet, nullptr) != kResultOk ||
                 controller->setState(&state) != kResultOk || state.failed) return false;
+            if (reusedVerifier && ui.size && !state.consumed) return false;
             StateStream readback;
             if (controller->getState(&readback) != kResultOk || !equal(readback, ui)) return false;
         }
         StateStream readback;
         return matches(points, count)
             && component->getState(&readback) == kResultOk && equal(readback, main);
+    }
+
+    bool initializeVerifier(Device& probe, const Device* live) {
+        probe.provider = std::make_unique<PlugProvider>(module->getFactory(), provider->getClassInfo());
+        if (!probe.provider->initialize()) return false;
+        probe.component = probe.provider->getComponentPtr();
+        probe.controller = probe.provider->getControllerPtr();
+        if (!probe.component || probe.component == component ||
+            (controller && probe.controller == controller)) return false;
+        if (live && (probe.component == live->component || probe.controller == live->controller))
+            return false;
+#ifdef VELTO_ENABLE_ARA
+        if (document) {
+            // A verifier is a second companion instance. Restore its own
+            // document before the first component/controller state call.
+            velto_ara::Bytes archive;
+            if (document->save(archive)) return false;
+            probe.araFactory = araFactory;
+            probe.mode = this->mode;
+            probe.processor = U::cast<IAudioProcessor>(probe.component);
+            if (!probe.processor || probe.processor == processor ||
+                probe.bindAra(document->clip(), {archive.data(), uint32_t(archive.size())})) return false;
+        }
+#endif
+        return true;
     }
 
     // Serialize only on the worker's owning thread. The detached provider
@@ -376,37 +415,31 @@ struct Device {
         };
         const auto a = bytes(main), b = code == kResultOk ? bytes(ui) : State{};
         if (mode != 2) {
-            auto storage = std::make_unique<Device>();
-            auto& probe = *storage;
-            probe.provider = std::make_unique<PlugProvider>(module->getFactory(), provider->getClassInfo());
-            if (!probe.provider->initialize()) return -1;
-            probe.component = probe.provider->getComponentPtr();
-            probe.controller = probe.provider->getControllerPtr();
-            if (!probe.component || probe.component == component ||
-                (controller && probe.controller == controller)) return -1;
-            if (live && (probe.component == live->component || probe.controller == live->controller))
-                return -1;
-#ifdef VELTO_ENABLE_ARA
-            if (document) {
-                // A verifier is a second companion instance. Restore its own
-                // document before the first component/controller state call.
-                velto_ara::Bytes archive;
-                if (document->save(archive)) return -1;
-                probe.araFactory = araFactory;
-                probe.mode = this->mode;
-                probe.processor = U::cast<IAudioProcessor>(probe.component);
-                if (!probe.processor || probe.processor == processor ||
-                    probe.bindAra(document->clip(), {archive.data(), uint32_t(archive.size())})) return -1;
-            }
-#endif
             if (mode == 1) {
                 points = &handler->latest;
                 count = 1;
             }
-            if (!matches(points, count) || !probe.restore(a, b, points, count)) return -1;
+            if (!matches(points, count)) return -1;
+            velto_vst3::CaptureVerifier<Device> isolated;
+            auto* verifier = &isolated;
+#ifdef _WIN32
+            // Mapped staging and ARA need a fresh processor or document.
+            bool ordinary = !live;
 #ifdef VELTO_ENABLE_ARA
-            if (probe.document && probe.document->failed()) return -1;
+            ordinary = ordinary && !document;
 #endif
+            if (ordinary) verifier = &captureVerifier;
+#endif
+            const auto initialize = [&](Device& probe) { return initializeVerifier(probe, live); };
+            const auto verify = [&](Device& probe, bool reused) {
+                if (!probe.restore(a, b, points, count, reused)) return false;
+#ifdef VELTO_ENABLE_ARA
+                if (probe.document && probe.document->failed()) return false;
+#endif
+                return true;
+            };
+            if (!verifier->verify(b.data != nullptr, initialize, verify) || !matches(points, count))
+                return -1;
         }
 #ifdef VELTO_ENABLE_ARA
         if (document && document->failed()) return -1;
