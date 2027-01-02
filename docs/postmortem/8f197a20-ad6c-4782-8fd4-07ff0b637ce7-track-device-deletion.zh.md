@@ -16,6 +16,13 @@
 
 ## 验证与边界
 
-静态检查确认了两处拒绝编辑的路径。[会话回归测试](../../engine/src/session/plugin_history/tests.rs)覆盖未加载的 VST3、预览、状态偏移、侧链、共享快照、撤销、重做和重新打开工程。[草稿回归测试](../../engine/src/session/managed/last_client_tests.rs)检查重新打开保留的草稿后能否撤销。[文本测试](../../engine/src/edit.rs)和[网络测试](../../engine/src/edit/network/tests.rs)比较完整文档。尚待编译、运行这些测试，并在修复后重新验证两端原生插件启动失败时的删轨操作。
+macOS 在 `7174a281` 上通过了全部 8 项删轨引擎检查。[会话回归测试](../../engine/src/session/plugin_history/tests.rs)覆盖未加载的 VST3、预览、状态偏移、侧链、共享快照、撤销、重做和重新打开工程。[草稿回归测试](../../engine/src/session/managed/last_client_tests.rs)检查重新打开保留的草稿后能否撤销。[文本测试](../../engine/src/edit.rs)和[网络测试](../../engine/src/edit/network/tests.rs)比较完整文档。
+
+在 `bd04a3b6` 上，两端都通过了同一组操作。测试时没有预先移除设备，直接删轨后撤销一次，再重做。每步都保存，随后仅复制各步保存的 `.veltopack` 工程包，分别独立打开。三份工程中的设备数依次为 0、1、0。
+
+- **Windows。** 在工程副本中使用旧版 VST3 桥接程序加载 Analog Lab V，复现了总线配置被拒的错误。首次保存写入了工程 ID。使用稳定的工程 ID 重新比对后，确认一次撤销就能逐字恢复删轨前的源码。
+- **macOS。** 此前启动宿主时权限被拒。实测通过 MCP 使用 Splice INSTRUMENT 的静态身份放置设备，全程未加载插件。
+
+这些检查验证了工程编辑和保存重开。原生插件能否成功加载并处理音频仍未验证。
 
 相关案例包括[删除轨道时引号内的斜杠](1e965ab9-0fe6-40fb-aead-7fa92a31e0e0-track-deletion-quoted-slashes.zh.md)和 [VCA 内穿插的网络声明](dbf5354b-1d28-48cf-beaa-77d2b5c625ff-vca-network-marker.zh.md)。
