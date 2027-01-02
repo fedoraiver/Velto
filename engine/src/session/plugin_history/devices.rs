@@ -227,6 +227,14 @@ impl Session {
             }) {
                 continue;
             }
+            // Cover copies, replacements, chain presets and network edits. History
+            // replay can restore an existing project exactly on every platform.
+            if matches!(change, Change::Device) && !device.format.can_add() {
+                return Err((
+                    "unsupported",
+                    "Audio Units require the macOS arm64 host.".into(),
+                ));
+            }
             if matches!(change, Change::Device)
                 && device.format == PluginFormat::Vst2
                 && let Some(hash) = &device.fingerprint
@@ -285,7 +293,7 @@ impl Session {
                 "format":device.format,"class_id":device.class_id,"fingerprint":device.fingerprint,
                 "bypassed":device.bypassed,"plugin_id":state.map(|s|s.plugin.clone()).unwrap_or_else(||device.plugin_id()),
                 "state_version":state.map(|s|s.version),"preset":resource,"preset_version":version,
-                "status":processor.status,
+                "status":if device.format.can_add() { processor.status } else { "macos_only" },
                 "diagnostics":processor.diagnostics(device, state, target.as_ref(), expected),
                 "bound":self.plugins.active.contains_key(id), "load_authorized":running, "gui_authorized":false})
         }).collect()
@@ -315,6 +323,7 @@ impl Session {
                     .and_then(|a| a.parameters()).and_then(|a|a.binding().ok());
                 let class_id = match format {
                     PluginFormat::Vst2 => state.plugin.strip_prefix("vst2_"),
+                    PluginFormat::Auv2 | PluginFormat::Auv3 => state.plugin.split_once('_').map(|(_, cid)| cid),
                     PluginFormat::Vst3 => binding.as_ref().map(|b|b.class_id.as_str())
                         .or_else(|| state.plugin.strip_prefix("vst3_")),
                     PluginFormat::Clap => None,
@@ -402,6 +411,12 @@ impl Session {
         preview: bool,
     ) -> Outcome<Value> {
         self.check_plugin_revision(e.revision)?;
+        if e.format.is_some_and(|format| !format.can_add()) {
+            return Err((
+                "unsupported",
+                "Audio Units require the macOS arm64 host.".into(),
+            ));
+        }
         if e.action == crate::api::PluginDeviceAction::Copy
             && let Some(id) = e.instance.as_deref()
             && self.plugins.active.contains_key(id)
@@ -529,6 +544,70 @@ mod tests {
 
     #[test]
     fn vst2_snapshots_keep_their_identity_through_placement_capture_and_undo() {
+        check_component_state("vst2", "FFFFFFFF", "vst2_FFFFFFFF");
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn audio_unit_snapshots_survive_offline_placement_undo_and_reopen() {
+        check_component_state(
+            "auv2",
+            "61756D756162636441424344",
+            "auv2_61756D756162636441424344",
+        );
+        check_component_state(
+            "auv3",
+            "61756D756162636441424344",
+            "auv3_61756D756162636441424344",
+        );
+    }
+
+    #[test]
+    fn audio_unit_edits_follow_the_host_platform_and_preserve_existing_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("offline.velto");
+        let cid = "61756D756162636441424344";
+        for key in ["auv2", "auv3"] {
+            let line = format!("plugin_device rack t slot {key} {cid} - bypass");
+            let text = format!(
+                "velto 1\ntitle \"Offline\"\ntempo 120\nmeter 4/4\nbars 2\ntrack t \"Track\"\ninsert slot 0\nend\n{line}\nfinish\n"
+            );
+            fs::write(&path, &text).unwrap();
+            let mut s = Session::open(path.clone(), dir.path().join("settings.json"));
+            let rev = s.doc.revision;
+            assert_eq!(
+                s.list_plugin_devices().unwrap()["devices"][0]["class_id"],
+                cid
+            );
+            let add=serde_json::from_value(json!({"op":"edit_plugin_device","action":"add","format":key,"class_id":cid,"track":"t","revision":rev})).unwrap();
+            let copy = serde_json::from_value(
+                json!({"op":"edit_plugin_device","action":"copy","instance":"rack","revision":rev}),
+            )
+            .unwrap();
+            if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                s.execute(add).unwrap();
+                s.execute(Command::Undo {
+                    transaction_id: None,
+                    revision: s.doc.revision,
+                })
+                .unwrap();
+            } else {
+                for cmd in [add, copy] {
+                    assert_eq!(s.execute(cmd).unwrap_err().0, "unsupported");
+                    assert_eq!(s.doc.revision, rev);
+                }
+            }
+            s.execute(Command::SetTempo {
+                revision: s.doc.revision,
+                tempo: 125.,
+            })
+            .unwrap();
+            assert!(fs::read_to_string(&path).unwrap().contains(&line));
+            assert!(s.audio.is_none());
+        }
+    }
+
+    fn check_component_state(key: &str, cid: &str, plugin: &str) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("silent.velto");
         let settings = dir.path().join("settings.json");
@@ -537,7 +616,7 @@ mod tests {
         let mut s = Session::open(path.clone(), settings.clone());
         let target = Target {
             instance: "rack",
-            plugin: "vst2_FFFFFFFF",
+            plugin,
             version: 1,
         };
         let initial = Snapshot {
@@ -547,13 +626,13 @@ mod tests {
         s.insert_plugin_state(s.doc.revision, target, initial.clone())
             .unwrap();
         let unplaced = s.list_plugin_devices().unwrap()["unplaced"][0].clone();
-        assert_eq!(unplaced["format"], "vst2");
-        assert_eq!(unplaced["class_id"], "FFFFFFFF");
+        assert_eq!(unplaced["format"], key);
+        assert_eq!(unplaced["class_id"], cid);
         assert_eq!(unplaced["plugin_id"], target.plugin);
         assert_eq!(unplaced["bound"], false);
         assert!(unplaced["fingerprint"].is_null());
         let binding = Binding {
-            class_id: "FFFFFFFF".into(),
+            class_id: cid.into(),
             plugin_id: target.plugin.into(),
             state_version: 1,
             plugin_version: "1".into(),
@@ -579,15 +658,27 @@ mod tests {
             ("vst2", "FFFFFFFE"),
             ("vst3", "0123456789ABCDEF0123456789ABCDEF"),
             ("clap", "FFFFFFFF"),
+            ("auv2", "61756D756162636441424345"),
+            ("auv3", "61756D756162636441424345"),
         ] {
-            assert_eq!(s.execute(place(format, class)).unwrap_err().0, "invalid");
+            let allowed = PluginFormat::from_key(format).unwrap().can_add();
+            assert_eq!(
+                s.execute(place(format, class)).unwrap_err().0,
+                if allowed { "invalid" } else { "unsupported" }
+            );
             assert_eq!(s.doc.revision, revision);
         }
-        s.execute(place("vst2", "ffffffff")).unwrap();
-        assert_eq!(
-            s.execute(place("vst2", "ffffffff")).unwrap_err().0,
-            "conflict"
-        );
+        if let Some(other) = match key {
+            "auv2" => Some("auv3"),
+            "auv3" => Some("auv2"),
+            _ => None,
+        } {
+            assert_eq!(s.execute(place(other, cid)).unwrap_err().0, "invalid");
+            assert_eq!(s.doc.revision, revision);
+        }
+        let lower = cid.to_ascii_lowercase();
+        s.execute(place(key, &lower)).unwrap();
+        assert_eq!(s.execute(place(key, &lower)).unwrap_err().0, "conflict");
         assert_eq!(
             s.check_device_binding("rack", &binding).unwrap_err().0,
             "denied"
@@ -637,6 +728,8 @@ mod tests {
         let s = Session::open(path, settings);
         assert_eq!(s.plugin_snapshot(s.doc.revision, target).unwrap(), updated);
         let row = &s.list_plugin_devices().unwrap()["devices"][0];
+        assert_eq!(row["format"], key);
+        assert_eq!(row["class_id"], cid);
         assert_eq!(row["plugin_id"], target.plugin);
         assert_eq!(row["state_version"], 1);
         assert_eq!(row["load_authorized"], false);

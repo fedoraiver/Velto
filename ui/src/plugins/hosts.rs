@@ -295,6 +295,9 @@ impl Hosts {
                 }
                 Some(PluginFormat::Vst3) => "VST3 host unavailable. Check the Windows x64 bridge.",
                 Some(PluginFormat::Vst2) => "VST2 host unavailable.",
+                Some(PluginFormat::Auv2 | PluginFormat::Auv3) => {
+                    "Audio Units require the macOS arm64 host."
+                }
                 Some(PluginFormat::Clap) => {
                     "Native plug-in hosting requires Windows x64 or macOS arm64."
                 }

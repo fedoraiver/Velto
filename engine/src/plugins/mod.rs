@@ -49,7 +49,7 @@ pub(crate) use platform::default_search_paths;
 pub(crate) use probe::probe_child;
 #[cfg(all(windows, target_arch = "x86_64"))]
 use windows as platform;
-const SUPPORTED: bool = cfg!(any(
+pub(crate) const SUPPORTED: bool = cfg!(any(
     all(windows, target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
 ));
@@ -191,6 +191,7 @@ impl Cache {
         }
         if entry.report.result.as_ref().is_ok_and(|s| s.discardable)
             || !entry.report.valid(module.format)
+            || !matches_registration(module, &entry.report)
         {
             return;
         }
@@ -213,10 +214,30 @@ impl Cache {
     }
 }
 
+fn matches_registration(module: &PluginModule, report: &Report) -> bool {
+    if !module.format.is_audio_unit() {
+        return true;
+    }
+    report.result.as_ref().map_or(true, |scan| {
+        let [found] = scan.classes.as_slice() else {
+            return false;
+        };
+        !scan.discardable
+            && module.path == format!("/AudioComponents/{}/{}", module.format.key(), found.cid)
+            && module.classes.first().is_some_and(|c| {
+                c.cid == found.cid
+                    && c.role == found.role
+                    && c.name == found.name
+                    && c.vendor == found.vendor
+            })
+    })
+}
+
 fn install(module: &mut PluginModule, report: Report, source: PluginSource) {
-    let keep_metadata = module.format == PluginFormat::Vst3
-        && source == PluginSource::Factory
-        && (module.source == PluginSource::ModuleInfo || module.error.is_some());
+    let keep_metadata = module.format.is_audio_unit()
+        || module.format == PluginFormat::Vst3
+            && source == PluginSource::Factory
+            && (module.source == PluginSource::ModuleInfo || module.error.is_some());
     module.source = source;
     module.scan = (source != PluginSource::File).then(|| report.diagnostic(module.format));
     match report.result {
@@ -285,7 +306,8 @@ impl Manager {
 
     pub(crate) fn network_role(&self, device: &PluginDevice, instrument: bool) -> bool {
         use velto_protocol::plugins::{PluginRole, ScanOutcome};
-        if self.busy()
+        if !device.format.can_add()
+            || self.busy()
             || !self.catalog.discovered
             || self.catalog.error.is_some()
             || device.fingerprint.is_none()
@@ -313,6 +335,7 @@ impl Manager {
             }
             for class in module.classes.iter().filter(|c| matches_id(&c.cid)) {
                 if found
+                    || module.needs_audio_unit_scan()
                     || module.error.is_some()
                     || module.fingerprint != device.fingerprint
                     || class.role != role
@@ -546,6 +569,12 @@ impl Manager {
                         "Unknown or stale plug-in module. Discover again.".to_owned(),
                     )
                 })?;
+            if !self.catalog.modules[index].format.can_add() {
+                return Err((
+                    "unsupported",
+                    "Audio Units require the macOS arm64 host.".into(),
+                ));
+            }
             Some((index, hash))
         } else {
             None
@@ -633,6 +662,10 @@ impl Manager {
                             selection.apply(&mut roots, desktop);
                         }
                         catalog = discovery::discover(&roots, &cache);
+                        #[cfg(all(target_os = "macos", target_arch = "aarch64", not(test)))]
+                        if defaults && catalog.error.is_none() {
+                            macos::registry::discover(&mut catalog, &cache);
+                        }
                         approved_defaults = consent && catalog.discovered;
                     }
                     (catalog, approved_defaults)
@@ -671,7 +704,10 @@ fn scan_controlled(
     if cancel.requested() {
         return Ok(());
     }
-    let report = probe(path, &current);
+    let mut report = probe(path, &current);
+    if !matches_registration(module, &report) {
+        report.fail("Audio Unit scan returned the wrong registration");
+    }
     if !cancel.commit() {
         return Ok(());
     }

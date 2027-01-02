@@ -218,6 +218,8 @@ mod tests {
             (PluginFormat::Vst3, "abcdef0123456789abcdef0123456789"),
             (PluginFormat::Vst2, "abcdef01"),
             (PluginFormat::Clap, "org.Example"),
+            (PluginFormat::Auv2, "61756d756162636441424344"),
+            (PluginFormat::Auv3, "61756d756162636441424344"),
         ] {
             let (catalog, device) = fixture(format, cid);
             let label = catalog.device_comment(&device).unwrap();

@@ -760,7 +760,7 @@ fn read(
                 let id = r.id()?;
                 let slot = (r.id()?, r.id()?);
                 let format = PluginFormat::from_key(r.word("plugin format")?)
-                    .ok_or("Expected vst3, vst2 or clap.")?;
+                    .ok_or("Expected vst3, vst2, clap, auv2 or auv3.")?;
                 let class = if format == PluginFormat::Clap && r.rest.starts_with('"') {
                     r.text()?
                 } else {
@@ -805,6 +805,20 @@ fn read(
                         );
                     }
                     state.plugin = PluginFormat::Vst2.plugin_id(class);
+                } else if let Some((key, class)) = state.plugin.split_once('_')
+                    && let Some(format) = PluginFormat::from_key(key)
+                    && format.is_audio_unit()
+                {
+                    if !format.valid_id(class) {
+                        return Err("Expected an Audio Unit type, subtype and manufacturer (8 hex digits each, all nonzero).".into());
+                    }
+                    if state.version != 1 || state.controller.is_some() {
+                        return Err(
+                            "Audio Unit state requires version 1 and a component stream only."
+                                .into(),
+                        );
+                    }
+                    state.plugin = format.plugin_id(class);
                 }
                 if states.insert(id.clone(), state).is_some() {
                     return Err(format!("Duplicate plugin instance ID '{id}'."));
@@ -1186,6 +1200,49 @@ finish"#;
     }
 
     #[test]
+    fn audio_unit_state_and_curves_keep_their_format_offline() {
+        let blob = format!("sha256:1:{}", "a".repeat(64));
+        let cid = "61756d756162636441424344";
+        for (key, other) in [("auv2", "auv3"), ("auv3", "auv2")] {
+            let unplaced = SOURCE.replace(
+                "finish",
+                &format!("plugin_state fx {key}_{cid} 1 {blob}\nfinish"),
+            );
+            let (_, states) = parse_with_states(&unplaced).unwrap();
+            assert_eq!(
+                states["fx"].plugin,
+                format!("{key}_61756D756162636441424344")
+            );
+            for bad in [
+                unplaced.replace(cid, "000000006162636441424344"),
+                unplaced.replace(cid, "1234"),
+                unplaced.replace(" 1 sha256", " 2 sha256"),
+                unplaced.replace(&blob, &format!("{blob} {blob}")),
+            ] {
+                assert!(parse(&bad).is_err());
+            }
+            let address = format!("plugin:fx:{key}_42");
+            let source = unplaced
+                .replace("    gain", "    insert slot 0\n    gain")
+                .replace(
+                    "finish",
+                    &format!(
+                        "plugin_device fx keys slot {key} {cid} - bypass\n\
+                    curve_source shape 1\ncurve_point shape p 0 0.5 linear\n\
+                    curve_instance lane shape 0 1 {address} m 0 1\nfinish"
+                    ),
+                );
+            let project = parse(&source).unwrap();
+            let device = project.plugin_devices().next().unwrap().3;
+            assert_eq!(device.plugin_id(), states["fx"].plugin);
+            assert!(device.bypassed);
+            assert_eq!(project.curve_target(&address).unwrap().track(), "keys");
+            assert!(parse(&source.replace(&address, &format!("plugin:fx:{other}_42"))).is_err());
+            assert!(parse(&source.replace(&format!("{key}_"), &format!("{other}_"))).is_err());
+        }
+    }
+
+    #[test]
     fn vst2_curves_resolve_only_on_the_matching_format_and_instance() {
         let source = SOURCE
             .replace("    gain", "    insert slot 0\n    gain")
@@ -1221,6 +1278,13 @@ track bass "Bass"
 end
 plugin_device rack keys instrument clap org.example.Rack - on
 finish"#;
+        for key in ["auv2", "auv3"] {
+            let au = source.replace(
+                "clap org.example.Rack",
+                &format!("{key} 61756D756162636441424344"),
+            );
+            assert_eq!(parse(&au).unwrap().instrument_parts[1].output, u32::MAX);
+        }
         let project = parse(source).unwrap();
         assert_eq!(project.instrument_parts[1].output, u32::MAX);
         let route = project.routing().unwrap();

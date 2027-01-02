@@ -481,7 +481,13 @@ fn analog_lab_uses_the_preferred_available_pin_even_when_searching_the_other_for
     for (priority, expected) in [
         (PRIORITY, 1),
         (
-            [PluginFormat::Vst2, PluginFormat::Clap, PluginFormat::Vst3],
+            [
+                PluginFormat::Vst2,
+                PluginFormat::Clap,
+                PluginFormat::Vst3,
+                PluginFormat::Auv3,
+                PluginFormat::Auv2,
+            ],
             0,
         ),
     ] {
@@ -581,7 +587,13 @@ fn matching_clap_can_join_an_automatic_pair_but_cannot_become_a_verified_replace
             .unwrap()
             .contains(REPLACEMENT)
     );
-    let preferred = build([PluginFormat::Clap, PluginFormat::Vst3, PluginFormat::Vst2]);
+    let preferred = build([
+        PluginFormat::Clap,
+        PluginFormat::Vst3,
+        PluginFormat::Vst2,
+        PluginFormat::Auv3,
+        PluginFormat::Auv2,
+    ]);
     assert_eq!(preferred.rows("")[0].class.cid, CLAP);
     assert!(preferred.version((0, 0)).suggestion(false).is_none());
     catalog.modules[0].duplicates.push(V2.into());
@@ -604,7 +616,13 @@ fn reprioritizing_a_published_catalog_updates_new_choices_only() {
         index(&ctx).unwrap()
     };
     let before = publish(PRIORITY);
-    let after = publish([PluginFormat::Vst2, PluginFormat::Clap, PluginFormat::Vst3]);
+    let after = publish([
+        PluginFormat::Vst2,
+        PluginFormat::Clap,
+        PluginFormat::Vst3,
+        PluginFormat::Auv3,
+        PluginFormat::Auv2,
+    ]);
     assert_eq!(before.rows("")[0].module.format, PluginFormat::Vst3);
     assert_eq!(after.rows("")[0].module.format, PluginFormat::Vst2);
     assert_eq!(
@@ -615,4 +633,44 @@ fn reprioritizing_a_published_catalog_updates_new_choices_only() {
             .fingerprint,
         Some("c".repeat(64))
     );
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn audio_unit_metadata_never_breaks_filename_groups_or_supplies_a_drag_payload() {
+    let mut c = catalog();
+    for m in &mut c.modules {
+        m.path = format!("Organ.{}", m.format.extension());
+    }
+    let cid = "61756D756162636441424344";
+    c.modules.push(serde_json::from_value(json!({"format":"auv3","id":"unit","path":format!("/AudioComponents/auv3/{cid}"),"source":"module_info",
+        "fingerprint":"d".repeat(64),"duplicates":[],"classes":[{"cid":cid,"vendor":"Lab","name":"Organ 2","role":"instrument"}]})).unwrap());
+    let pending = Index::new(Arc::new(c.clone()));
+    assert_eq!(pending.rows("").len(), 2);
+    assert!(pending.version((3, 0)).payload(1, "p").is_none());
+    assert!(
+        pending
+            .find(PluginFormat::Auv3, cid, &"d".repeat(64))
+            .is_none()
+    );
+    let mut links = mappings_json();
+    links[0]["ids"]["auv3"] = json!(cid.to_ascii_lowercase());
+    let mut order = PRIORITY;
+    order.rotate_right(2);
+    let build = |c| Index::with_options(Arc::new(c), Some(&links), &Formats::default(), order);
+    assert_eq!(
+        build(c.clone()).rows("")[0].module.format,
+        PluginFormat::Vst3
+    );
+    c.modules[3].source = velto_protocol::plugins::PluginSource::Cache;
+    c.modules[3].scan = Some(serde_json::from_value(json!({"outcome":"success"})).unwrap());
+    let ready = build(c);
+    let rows = ready.rows("");
+    assert_eq!(rows.len(), 1);
+    let payload = rows[0].payload(1, "p").unwrap();
+    assert_eq!(
+        (payload.format, payload.class_id.as_str()),
+        (PluginFormat::Auv3, cid)
+    );
+    assert_eq!(payload.fingerprint, "d".repeat(64));
 }

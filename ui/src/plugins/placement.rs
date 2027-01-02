@@ -71,7 +71,7 @@ pub(crate) struct Index {
     products: products::Products,
     mappings: Option<Value>,
     formats: Formats,
-    priority: [PluginFormat; 3],
+    priority: products::Order,
 }
 
 impl Index {
@@ -84,11 +84,13 @@ impl Index {
         catalog: Arc<PluginCatalog>,
         mappings: Option<&Value>,
         formats: &Formats,
-        priority: [PluginFormat; 3],
+        priority: products::Order,
     ) -> Self {
         let mut classes = HashMap::new();
         for (i, module) in catalog.modules.iter().enumerate() {
-            if module.error.is_some()
+            if !module.format.can_add()
+                || module.error.is_some()
+                || module.needs_audio_unit_scan()
                 || !module.fingerprint.as_ref().is_some_and(|hash| {
                     hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
                 })
@@ -148,7 +150,7 @@ pub(super) fn publish_with_options(
     catalog: Option<&Arc<PluginCatalog>>,
     mappings: Option<&Value>,
     formats: &Formats,
-    priority: [PluginFormat; 3],
+    priority: products::Order,
 ) {
     let id = Id::new("plugin-catalog");
     match (index(ctx), catalog) {

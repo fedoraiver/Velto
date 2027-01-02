@@ -81,6 +81,53 @@ fn native_callback_authorizes_the_exact_history_command_before_dispatch() {
     }
 }
 
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn audio_unit_default_scope_requires_the_verified_desktop_without_scanning() {
+    use serde_json::Value;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("empty.velto");
+    std::fs::write(
+        &path,
+        "velto 1\ntitle \"Test\"\ntempo 120\nmeter 4/4\nbars 1\nfinish\n",
+    )
+    .unwrap();
+    let mut session = Session::open(path, dir.path().join("settings.json"));
+    let pipe = session.simulated_desktop();
+    pipe.send(Ok(DesktopReply::Connected(41))).unwrap();
+    session.poll_editor_bindings();
+    for (source, nonce) in [
+        ("cli", Some(41)),
+        ("gui", None),
+        ("gui", Some(42)),
+        ("gui", Some(41)),
+    ] {
+        let page: Value = serde_json::from_str(&session.dispatch_socket(
+            1,
+            Command::ListPlugins {},
+            source,
+            nonce,
+        ))
+        .unwrap();
+        let result = &page["result"];
+        if source == "gui" && nonce == Some(41) {
+            assert_eq!(result["can_discover"], true);
+            assert_eq!(result["audio_unit_registry"], true);
+            assert!(
+                result["search_paths"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|r| matches!(r["format"].as_str(), Some("vst3" | "vst2" | "clap")))
+            );
+        } else {
+            assert!(result.get("can_discover").is_none());
+            assert!(result.get("audio_unit_registry").is_none());
+        }
+        assert!(!session.discovery.busy());
+    }
+}
+
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 #[path = "binding_tests.rs"]
 mod tests;

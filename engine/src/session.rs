@@ -1322,8 +1322,7 @@ impl Session {
                             )
                             .is_ok()
                         });
-                    page["can_discover"] =
-                        json!(cfg!(all(windows, target_arch = "x86_64")) && allowed);
+                    page["can_discover"] = json!(crate::plugins::SUPPORTED && allowed);
                     page
                 } else {
                     self.discovery.list()

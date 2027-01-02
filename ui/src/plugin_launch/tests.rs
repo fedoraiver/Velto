@@ -909,3 +909,45 @@ fn scoped_status_reports_only_the_matching_worker_and_device_in_both_languages()
     recovery["result"]["diagnostics"] = reply["result"]["diagnostics"].clone();
     assert!(q.jobs.front().unwrap().advance(&recovery, false).is_ok());
 }
+
+#[test]
+fn audio_unit_cold_launch_never_runs_registration_metadata_or_opens_a_native_editor() {
+    let cid = "61756D756162636441424344";
+    for format in [PluginFormat::Auv2, PluginFormat::Auv3] {
+        for (source, outcome, ok) in [
+            ("module_info", None, false),
+            ("cache", Some("failed"), false),
+            ("cache", Some("success"), true),
+            ("factory", Some("success"), true),
+        ] {
+            let mut q = Launches::default();
+            let mut doc = document(42, "fx");
+            doc.project.as_mut().unwrap().tracks[0].inserts[0].device = Some(
+                PluginDevice::new(format, "fx".into(), cid, Some(&"a".repeat(64)), false).unwrap(),
+            );
+            q.snapshot(&doc);
+            q.manual(&doc, device(&doc, "fx").unwrap().clone(), false);
+            let (ticket, _) = take(&mut q, &doc);
+            let mut status = hosts(false);
+            status["result"]["formats"][format.key()] = json!(true);
+            let result = q.receive(ticket, "list_plugin_hosts", &status, false);
+            if !format.can_add() {
+                assert!(result.unwrap_err().contains("macOS arm64"));
+                continue;
+            }
+            result.unwrap();
+            let (ticket, cmd) = take(&mut q, &doc);
+            assert_eq!(cmd["op"], "list_plugins");
+            let page = json!({"ok":true,"result":{"discovered":true,"busy":false,"modules":[
+                {"format":format,"fingerprint":"a".repeat(64),"source":source,"scan":outcome.map(|s|json!({"outcome":s})),"classes":[{"cid":cid}]}]}});
+            let result = q.receive(ticket, "list_plugins", &page, false);
+            if ok {
+                assert!(matches!(result, Ok(Progress::Next(Step::Start))));
+                assert_eq!(take(&mut q, &doc).1["op"], "control_plugin_host");
+            } else {
+                assert!(result.unwrap_err().contains("Settings → Plug-ins"));
+                assert!(q.jobs.is_empty());
+            }
+        }
+    }
+}

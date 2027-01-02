@@ -1593,3 +1593,45 @@ fn cocoa_reply_needs_approval_matching_focus_and_live_metrics() {
     info.editor_open = false;
     assert!(!info.valid_cocoa_editor(PluginFormat::Clap, true));
 }
+
+#[test]
+fn audio_unit_status_refuses_editors_bad_layouts_and_foreign_state() {
+    for format in [PluginFormat::Auv2, PluginFormat::Auv3] {
+        let mut d = device("keys");
+        d.format = format;
+        d.class_id = "61756D756162436476656E64".into();
+        let mut info = Info {
+            instrument: true,
+            audio_outputs: 1,
+            ..Default::default()
+        };
+        assert!(info.check_layout(&d).is_ok());
+        info.editor_supported = true;
+        assert!(!info.platform_editor_allowed(format, true));
+        info.editor_supported = false;
+        assert!(info.platform_editor_allowed(format, false));
+        d.position = 1;
+        assert!(info.check_layout(&d).is_err());
+        d.position = 0;
+        info.audio_outputs = 257;
+        assert!(info.check_layout(&d).is_err());
+        let mut state = StateRef::capture(
+            &d.plugin_id(),
+            1,
+            &Snapshot {
+                component: vec![1],
+                controller: None,
+            },
+        )
+        .unwrap();
+        assert!(d.state_matches(&state));
+        state.controller = Some(state.component.clone());
+        assert!(!d.state_matches(&state));
+        state.controller = None;
+        state.version = 2;
+        assert!(!d.state_matches(&state));
+        state.version = 1;
+        state.plugin = PluginFormat::Vst3.plugin_id(&d.class_id);
+        assert!(!d.state_matches(&state));
+    }
+}

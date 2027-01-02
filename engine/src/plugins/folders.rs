@@ -13,9 +13,14 @@ type Result<T> = std::result::Result<T, (&'static str, String)>;
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Folder {
+    #[schemars(schema_with = "file_format_schema")]
     format: PluginFormat,
     path: String,
     enabled: bool,
+}
+
+fn file_format_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type":"string", "enum":["vst3","clap","vst2"]})
 }
 
 type Key = (String, PluginFormat);
@@ -108,6 +113,12 @@ impl Selection {
         let mut enabled = Vec::new();
         let mut custom = Vec::new();
         for row in rows {
+            if row.format.is_audio_unit() {
+                return Err((
+                    "invalid",
+                    "Audio Units use the macOS registry, not search folders.".into(),
+                ));
+            }
             let path = Path::new(&row.path);
             let id = key(path, row.format);
             if !seen.insert(id.clone()) {
@@ -203,6 +214,8 @@ impl Manager {
     fn catalog_with_paths(&self, rows: Vec<Value>, version: String) -> Value {
         let mut catalog = self.list();
         catalog["search_paths"] = Value::Array(rows);
+        catalog["audio_unit_registry"] =
+            json!(cfg!(all(target_os = "macos", target_arch = "aarch64")) && self.roots.is_empty());
         catalog["paths_version"] = Value::String(version);
         catalog
     }

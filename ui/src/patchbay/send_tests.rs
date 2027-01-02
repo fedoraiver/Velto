@@ -291,6 +291,7 @@ fn device(id: &str, format: PluginFormat) -> Insert {
         PluginFormat::Vst3 => "ABCDEF00112233445566778899ABCDEF",
         PluginFormat::Vst2 => "DEADBEEF",
         PluginFormat::Clap => "org.example.FX",
+        PluginFormat::Auv2 | PluginFormat::Auv3 => "617566786162636441424344",
     };
     Insert {
         id: id.into(),

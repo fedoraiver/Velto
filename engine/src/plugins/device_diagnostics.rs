@@ -76,7 +76,7 @@ impl Manager {
         for module in &self.catalog.modules {
             let pinned = hash.is_some() && module.fingerprint.as_deref() == hash;
             let outcome = module.scan.map(|s| s.outcome);
-            let scanned = outcome == Some(ScanOutcome::Success);
+            let scanned = outcome == Some(ScanOutcome::Success) && !module.needs_audio_unit_scan();
             if module.format != format {
                 if pinned && scanned && module.error.is_none() {
                     pin = pin.merge(Pin::FormatMismatch);
@@ -124,6 +124,12 @@ impl Manager {
                     class_without_pin = true;
                 }
             }
+        }
+        if format.is_audio_unit() && hash.is_some() && pin != Pin::ScanMatch {
+            status = match pin {
+                Pin::MetadataMatch | Pin::ScanFailed | Pin::Unverified => "scan_required",
+                _ => status,
+            };
         }
         let class_fingerprint = match pin {
             Pin::Unpinned => "unpinned",

@@ -199,6 +199,10 @@ fn inspect(input: impl Read) -> Result<Scan, String> {
     _lock.check(&path)?;
     stage(ScanStage::Loading);
     let result = match format {
+        #[cfg(target_os = "macos")]
+        PluginFormat::Auv2 | PluginFormat::Auv3 => macos::registry::scan(&path, &hash),
+        #[cfg(windows)]
+        PluginFormat::Auv2 | PluginFormat::Auv3 => Err("Audio Units require macOS arm64".into()),
         PluginFormat::Vst3 => factory::enumerate(&path, &binary),
         PluginFormat::Clap => {
             let module = super::clap::Module::open_with_progress(&path, &binary, stage)?;

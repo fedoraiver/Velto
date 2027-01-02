@@ -69,6 +69,8 @@ pub enum Provider {
     Vst3,
     Clap,
     Vst2,
+    Auv2,
+    Auv3,
     VendorApi,
     MidiCc,
     Macro,

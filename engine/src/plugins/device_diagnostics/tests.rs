@@ -162,3 +162,25 @@ fn device_evidence_compares_only_observed_and_declared_product_versions() {
         assert!(evidence["running"].is_null());
     }
 }
+
+#[test]
+fn audio_unit_registration_is_not_ready_for_host_controls_before_validation() {
+    let cid = "61756D756162636441424344";
+    let hash = "a".repeat(64);
+    let mut manager = Manager::default();
+    manager.catalog.discovered = true;
+    for format in [PluginFormat::Auv2, PluginFormat::Auv3] {
+        let mut row = module(format, cid, &hash);
+        let inspect = |m: &Manager| m.processor_status(format, cid, Some(&hash)).status;
+        row.source = PluginSource::ModuleInfo;
+        manager.catalog.modules = vec![row.clone()];
+        assert_eq!(inspect(&manager), "scan_required");
+        row.source = PluginSource::Factory;
+        manager.catalog.modules = vec![row.clone()];
+        assert_eq!(inspect(&manager), "unauthorized");
+        row.error = Some("Failed".into());
+        row.scan.as_mut().unwrap().outcome = ScanOutcome::Failed;
+        manager.catalog.modules = vec![row];
+        assert_eq!(inspect(&manager), "scan_required");
+    }
+}

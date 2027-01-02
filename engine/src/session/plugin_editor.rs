@@ -49,6 +49,7 @@ impl Target {
         device.format == self.format
             && device.instance_id == self.instance
             && match self.format {
+                PluginFormat::Auv2 | PluginFormat::Auv3 => false,
                 PluginFormat::Clap => device.class_id == self.class_id,
                 PluginFormat::Vst2 | PluginFormat::Vst3 => {
                     device.class_id.eq_ignore_ascii_case(&self.class_id)
@@ -62,7 +63,7 @@ impl Target {
 }
 
 fn view(row: EditorView<'_>, revision: u64) -> Option<Target> {
-    row.supported.then(|| Target {
+    (row.supported && !row.format.is_audio_unit()).then(|| Target {
         format: row.format,
         revision,
         instance: row.instance.into(),

@@ -46,9 +46,10 @@ fn only_the_socket_identified_by_the_child_can_request_plugin_access() {
     let page: Value =
         serde_json::from_str(&session.dispatch_socket(1, list, "gui", Some(1))).unwrap();
     let version = page["result"]["paths_version"].as_str().unwrap();
+    assert_eq!(page["result"]["can_discover"], crate::plugins::SUPPORTED);
     assert_eq!(
-        page["result"]["can_discover"],
-        cfg!(all(windows, target_arch = "x86_64"))
+        page["result"]["audio_unit_registry"],
+        cfg!(all(target_os = "macos", target_arch = "aarch64"))
     );
     assert!(!session.discovery.busy());
     let write = json!({"op":"set_plugin_paths","paths_version":version,"paths":[]});

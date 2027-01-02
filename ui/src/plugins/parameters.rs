@@ -631,10 +631,13 @@ impl Editor {
                 d.instance_id == id
                     && match d.format {
                         PluginFormat::Clap => binding.provider == Provider::Clap,
+                        PluginFormat::Auv2 => binding.provider == Provider::Auv2,
+                        PluginFormat::Auv3 => binding.provider == Provider::Auv3,
                         PluginFormat::Vst2 => binding.provider == Provider::Vst2,
-                        PluginFormat::Vst3 => {
-                            !matches!(binding.provider, Provider::Clap | Provider::Vst2)
-                        }
+                        PluginFormat::Vst3 => !matches!(
+                            binding.provider,
+                            Provider::Clap | Provider::Vst2 | Provider::Auv2 | Provider::Auv3
+                        ),
                     }
                     && d.class_id == binding.class_id
             })
