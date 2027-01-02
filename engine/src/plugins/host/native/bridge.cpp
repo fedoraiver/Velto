@@ -1,5 +1,6 @@
 #include "editor.h"
 #ifdef _WIN32
+#include "loader_path.h"
 #include <ole2.h>
 static_assert(sizeof(wchar_t) == 2);
 #endif
@@ -422,6 +423,9 @@ struct Device {
         static HostApplication host;
         PluginContextFactory::instance().setPluginContext(&host);
         std::string error;
+#ifdef _WIN32
+        path = vst3_loader::forModule(path);
+#endif
         module = Module::create(path, error);
         if (!module) return 1;
         auto& factory = module->getFactory();
