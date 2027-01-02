@@ -34,6 +34,8 @@ fn reply_limit(devices: &[Device]) -> usize {
 const LOAD: Duration = crate::model::plugins::PLUGIN_LOAD_TIMEOUT;
 const DEADLINE: Duration = Duration::from_secs(2);
 const PING: Duration = Duration::from_millis(100);
+const STARTUP_HEARTBEATS: Duration = Duration::from_secs(3);
+const STARTUP_LIMIT: Duration = Duration::from_secs(8);
 
 mod ara;
 mod idle;
@@ -642,6 +644,9 @@ pub(super) struct Worker {
     devices: Vec<Device>,
     offline: bool,
     deadline: Option<Instant>,
+    // Armed once by live rack admission. Only periodic heartbeats leave it
+    // armed. The ordinary deadline still bounds every synchronous drain.
+    startup: Option<Instant>,
     fault_requested: bool,
     pub(super) control_error: Option<String>,
     preparing_release: bool,
@@ -832,6 +837,7 @@ impl Worker {
             devices: devices.to_vec(),
             offline,
             deadline: None,
+            startup: None,
             fault_requested: false,
             control_error: None,
             preparing_release: false,
@@ -871,7 +877,28 @@ impl Worker {
         });
     }
 
+    #[cfg(windows)]
+    pub(super) fn admitted(&mut self, now: Instant) {
+        if !self.offline
+            && self.token.seq == 1
+            && self.deadline.is_none()
+            && !self.infos.is_empty()
+            && self.devices.iter().all(|d| d.format == PluginFormat::Vst3)
+        {
+            self.startup.get_or_insert(now);
+        }
+    }
+
+    pub(super) fn end_startup(&mut self) {
+        self.startup = None;
+    }
+
     fn send(&mut self, call: Call, timeout: Duration) -> Result<(), String> {
+        self.end_startup();
+        self.enqueue(call, timeout)
+    }
+
+    fn enqueue(&mut self, call: Call, timeout: Duration) -> Result<(), String> {
         if self.deadline.is_some() {
             return Err("Plugin control channel busy".into());
         }
@@ -895,8 +922,19 @@ impl Worker {
     }
 
     fn accept(&mut self, wire: Wire) -> Result<bool, String> {
+        self.accept_before(wire, self.deadline)
+    }
+
+    fn accept_before(
+        &mut self,
+        (token, result): Wire,
+        end: Option<Instant>,
+    ) -> Result<bool, String> {
         let opening = self.opening.take();
-        let accepted = self.accept_reply(wire, opening)?;
+        if token != self.token || end.is_none_or(|d| Instant::now() >= d) {
+            return Err("Expired or stale plugin reply".into());
+        }
+        let accepted = self.accept_reply(result, opening)?;
         if let Some(index) = opening {
             let open = self.infos[index].editor_open;
             if open && !accepted {
@@ -909,14 +947,7 @@ impl Worker {
         Ok(accepted)
     }
 
-    fn accept_reply(
-        &mut self,
-        (token, result): Wire,
-        opening: Option<usize>,
-    ) -> Result<bool, String> {
-        if token != self.token || self.deadline.is_none_or(|d| Instant::now() >= d) {
-            return Err("Expired or stale plugin reply".into());
-        }
+    fn accept_reply(&mut self, result: Reply, opening: Option<usize>) -> Result<bool, String> {
         let Response {
             ara,
             capture_error,
@@ -1057,6 +1088,7 @@ impl Worker {
     }
 
     fn receive(&mut self) -> Result<Wire, String> {
+        self.end_startup();
         let duration = self
             .deadline
             .unwrap()
@@ -1200,8 +1232,39 @@ impl Worker {
             .map_err(|e| processing_report(&self.devices, index, e))
     }
 
+    fn check_exit(&mut self) -> Result<(), String> {
+        if let Some(status) = self
+            .child
+            .as_mut()
+            .unwrap()
+            .try_wait()
+            .map_err(|e| e.to_string())?
+        {
+            return Err(format!("Plugin worker exited unexpectedly: {status}"));
+        }
+        Ok(())
+    }
+
+    fn heartbeat(&mut self, now: Instant) -> Result<(), String> {
+        // A single Windows STA callback can outlast a normal heartbeat.
+        // Never move the admission anchor when another heartbeat succeeds.
+        if self
+            .startup
+            .is_some_and(|start| now >= start + STARTUP_HEARTBEATS)
+        {
+            self.end_startup();
+        }
+        self.enqueue(Call::Idle(self.bindings.clone()), DEADLINE)
+    }
+
+    fn poll_deadline(&self) -> Option<Instant> {
+        self.deadline
+            .map(|end| self.startup.map_or(end, |start| start + STARTUP_LIMIT))
+    }
+
     pub(super) fn poll(&mut self) -> Result<(), String> {
         if !self.map.healthy() {
+            self.end_startup();
             if let Some(reason) = self.control_error.take() {
                 return Err(reason);
             }
@@ -1210,15 +1273,23 @@ impl Worker {
             }
             return Err("Plugin worker stopped or lost synchronization".into());
         }
-        if let Some(end) = self.deadline {
+        #[cfg(windows)]
+        if self.startup.is_some() && self.map.audio_started() {
+            self.end_startup();
+        }
+        if let Some(end) = self.poll_deadline() {
             match self.rx.try_recv() {
                 Ok(reply) => {
                     let late_release = self.preparing_release;
-                    if self.accept(reply)? && late_release {
+                    if self.accept_before(reply, Some(end))? && late_release {
                         self.send(Call::Idle(self.bindings.clone()), DEADLINE)?;
                     }
                 }
-                Err(mpsc::TryRecvError::Empty) if Instant::now() < end => {}
+                Err(mpsc::TryRecvError::Empty) if Instant::now() < end => {
+                    if self.startup.is_some() {
+                        self.check_exit()?;
+                    }
+                }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     return Err("Plugin control pipe closed or returned an invalid response".into());
                 }
@@ -1233,16 +1304,12 @@ impl Worker {
                     .into());
                 }
             }
-        } else if let Some(status) = self
-            .child
-            .as_mut()
-            .unwrap()
-            .try_wait()
-            .map_err(|e| e.to_string())?
-        {
-            return Err(format!("Plugin worker exited unexpectedly: {status}"));
-        } else if self.gesture.is_none() && Instant::now() >= self.next {
-            self.send(Call::Idle(self.bindings.clone()), DEADLINE)?
+        } else {
+            self.check_exit()?;
+            let now = Instant::now();
+            if self.gesture.is_none() && now >= self.next {
+                self.heartbeat(now)?;
+            }
         }
         Ok(())
     }

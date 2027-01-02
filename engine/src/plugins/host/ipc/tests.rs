@@ -4,6 +4,8 @@ use crate::plugins::host::{Chain, Group, Hosts};
 use velto_protocol::plugins::DeclaredIo;
 
 mod launch;
+#[cfg(windows)]
+mod startup;
 
 pub(super) fn device(id: &str) -> Device {
     Device {

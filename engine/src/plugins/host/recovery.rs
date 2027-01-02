@@ -106,6 +106,9 @@ impl Hosts {
                 self.failed.push(failed);
             }
             self.error = Some(super::HostError::Startup(e));
+        } else {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            self.groups[i].worker.admitted(std::time::Instant::now());
         }
     }
 }

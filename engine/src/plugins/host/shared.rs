@@ -429,6 +429,12 @@ impl Mapping {
         self.active.load(Acquire) && self.data().fault.load(Acquire) == 0
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(super) fn audio_started(&self) -> bool {
+        // Plans start at one. Only the first actual exchange publishes a plan.
+        self.data().plan.load(Acquire) != 0
+    }
+
     pub(super) fn editor_signal(&self) -> &super::pointer::Signal {
         &self.data().editor
     }
