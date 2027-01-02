@@ -164,19 +164,44 @@ impl View {
         self.open && self.mode == Mode::Native && !self.dismissing()
     }
 
-    fn waiting_for_stream(&self) -> bool {
-        if !self.native_active() {
-            return false;
-        }
-        let Some(surface) = self
-            .pending
+    fn visible_target(&self) -> Option<&EditorSurface> {
+        self.pending
             .as_ref()
             .map(|(_, p)| p)
             .or(self.queued.as_ref())
             .or(self.applied.as_ref())
             .and_then(|p| p.surface.as_ref())
             .filter(|s| s.visible)
-        else {
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn zoom_enabled(&self, row: Option<&Value>, scale: f32, dpi: u32) -> bool {
+        if !self.native_active() {
+            return self.mode == Mode::Parameters && !self.dismissing();
+        }
+        // Moving the viewport can leave a placement in flight. The last
+        // accepted stream still identifies the client throughout that drag.
+        let accepted = self
+            .applied
+            .as_ref()
+            .and_then(|p| p.surface.as_ref())
+            .filter(|s| s.visible && s.scale == scale)
+            .and_then(|s| s.stream);
+        let presented = self
+            .visible_target()
+            .filter(|s| s.scale == scale)
+            .and_then(|s| s.stream)
+            .filter(|&stream| accepted == Some(stream))
+            .map(|s| [s.width, s.height])
+            .filter(|&size| self.texture.presented(size, scale));
+        native::can_zoom(row.and_then(native::metrics), scale, dpi, presented)
+    }
+
+    fn waiting_for_stream(&self) -> bool {
+        if !self.native_active() {
+            return false;
+        }
+        let Some(surface) = self.visible_target() else {
             return false;
         };
         let Some(stream) = surface.stream else {
@@ -1159,6 +1184,29 @@ impl Studio {
                 .max_rect(*work),
         );
         let activation = wrapper.frames.activation().map(str::to_owned);
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            let dpi = (native::display_scale(ui) * 96.).round() as u32;
+            wrapper
+                .frames
+                .refresh_zoom(&self.desktop.wrapper_layout, |id, scale| {
+                    let Some(view) = wrapper.views.get(id) else {
+                        return false;
+                    };
+                    let row = if view.ara.is_some() {
+                        self.ara
+                            .current(doc)
+                            .map(|s| s.row(id))
+                            .filter(|r| r["generation"] == view.generation)
+                    } else {
+                        manager
+                            .wrapper_host(doc.revision, id)
+                            .filter(|(group, _)| group["generation"] == view.generation)
+                            .map(|(_, row)| row)
+                    };
+                    view.zoom_enabled(row, scale, dpi)
+                });
+        }
         let closed = wrapper.frames.show(
             &mut region,
             &mut self.desktop.wrapper_layout,
@@ -1184,7 +1232,13 @@ impl Studio {
                     ui.disable()
                 }
                 if view.ara.is_some() {
+                    #[cfg(all(windows, target_arch = "x86_64"))]
+                    let previous = view.mode;
                     view.ara_controls(ui, &mut self.ara, doc, id, zh);
+                    #[cfg(all(windows, target_arch = "x86_64"))]
+                    if previous != view.mode {
+                        ui.ctx().request_discard("Refresh wrapper zoom controls");
+                    }
                     let row = self.ara.current(doc)?.row(id);
                     if row["generation"] != view.generation {
                         return None;
@@ -1232,6 +1286,8 @@ impl Studio {
                             });
                         }
                         view.set_mode(mode);
+                        #[cfg(all(windows, target_arch = "x86_64"))]
+                        ui.ctx().request_discard("Refresh wrapper zoom controls");
                         if mode == Mode::Native {
                             view.failure = None;
                             view.forget_placement();

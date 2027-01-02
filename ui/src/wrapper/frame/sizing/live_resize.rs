@@ -52,6 +52,7 @@ fn corner_texture_follows_each_move_and_keeps_capture_at_the_real_client_size() 
             &mut p,
             None,
             Some(NativeFit::measure(ui, ORIGINAL, 1.)),
+            true,
         );
         previous = p.rect;
     })
@@ -80,7 +81,7 @@ fn corner_texture_follows_each_move_and_keeps_capture_at_the_real_client_size() 
             let inner = Rect::from_min_size(pos2(70., 65.), body_size + vec2(0., header + tools));
             let outer = inner.size() + window_frame(&ctx).total_margin().sum();
             let frame = ui.new_child(UiBuilder::new().max_rect(inner));
-            let title = sizing.preview(&frame, previous);
+            let title = sizing.preview(&frame, previous, true);
             let mut content = inner;
             content.min.y += header;
             let mut child = ui.new_child(UiBuilder::new().max_rect(content));
@@ -93,7 +94,7 @@ fn corner_texture_follows_each_move_and_keeps_capture_at_the_real_client_size() 
             // A toolbar wrap can trigger a sizing pass. As in Studio, only
             // the final pass may publish an editor surface or accept input.
             if ctx.will_discard() {
-                sizing.update(&ctx, &mut p, Some(previous), Some(fit));
+                sizing.update(&ctx, &mut p, Some(previous), Some(fit), true);
                 return;
             }
             native::show(&mut child, &mut geometry, "fx", 1., fit, |_, rect, r| {
@@ -111,7 +112,7 @@ fn corner_texture_follows_each_move_and_keeps_capture_at_the_real_client_size() 
             assert!(surface.width.abs_diff(((width * 1.5) as u32).min(1200)) <= 1);
             assert!(surface.height.abs_diff(((height * 1.5) as u32).min(720)) <= 1);
             p.rect = Rect::from_min_size(previous.min, outer);
-            sizing.update(&ctx, &mut p, Some(previous), Some(fit));
+            sizing.update(&ctx, &mut p, Some(previous), Some(fit), true);
             assert_eq!(p.zoom, 100);
             assert_eq!(fit.preview.unwrap().percent, zoom);
             assert_eq!(title, Some(zoom));
@@ -127,7 +128,7 @@ fn corner_texture_follows_each_move_and_keeps_capture_at_the_real_client_size() 
             UiBuilder::new().max_rect(Rect::from_min_size(Pos2::ZERO, vec2(930., 560.))),
         );
         let fit = NativeFit::measure(&child, ORIGINAL, 1.).with_texture(true, Some([1200, 720]));
-        sizing.update(&ctx, &mut p, None, Some(fit));
+        sizing.update(&ctx, &mut p, None, Some(fit), true);
     })
     .drop_without_applying_deltas();
     assert_eq!(p.zoom, 116);
@@ -268,7 +269,7 @@ fn corner_texture_cancel_restores_the_viewport_without_committing_the_zoom() {
         ctx.run_ui(input(vec![event, button(p.rect.max, false)]), |ui| {
             let mut fit = NativeFit::measure(ui, ORIGINAL, 1.);
             fit.preview = Some(Preview::drag(corner, 112));
-            sizing.update(&ctx, &mut p, Some(original.rect), Some(fit));
+            sizing.update(&ctx, &mut p, Some(original.rect), Some(fit), true);
         })
         .drop_without_applying_deltas();
         assert_eq!(p, original);
