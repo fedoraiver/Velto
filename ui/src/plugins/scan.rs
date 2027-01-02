@@ -119,7 +119,10 @@ pub(super) fn summary(scan: PluginScan, zh: bool) -> String {
         Some(ScanStage::Factory) => "Getting factory",
         Some(ScanStage::Enumerating) => "Reading classes",
         Some(ScanStage::CheckingLayout) => "Checking layout",
+        Some(ScanStage::Closing) => "Closing instance",
         Some(ScanStage::Unloading) => "Unloading module",
+        Some(ScanStage::Finalizing) => "Preparing scan reply",
+        Some(ScanStage::Exiting) => "Waiting for scanner exit",
         Some(ScanStage::Complete) => "Complete",
         None => "Unknown",
     });

@@ -49,6 +49,23 @@ pub(super) enum ProbeExit {
     Failed(String),
 }
 
+impl ProbeExit {
+    pub(super) fn exited(
+        status: std::process::ExitStatus,
+        elapsed: Duration,
+        limit: Duration,
+    ) -> Self {
+        // Polling can observe a successful exit for the first time after the deadline.
+        if !status.success() {
+            Self::Crash(status.to_string())
+        } else if elapsed >= limit {
+            Self::Timeout
+        } else {
+            Self::Normal
+        }
+    }
+}
+
 pub(super) const MAX_REPLY: u64 = 4 * 1024 * 1024;
 
 /// Consume only bounded, framed metadata. Arbitrary native output may include
@@ -64,12 +81,15 @@ pub(super) fn decode(
     let mut declared_io = None;
     let mut identity = None;
     let mut reply = None;
-    for line in bytes.split(|&b| b == b'\n') {
+    for line in bytes.split_inclusive(|&b| b == b'\n') {
         if let Some(frame) = line.strip_prefix(b"VELTO_PROGRESS ")
+            && let Some(frame) = frame.strip_suffix(b"\n")
             && frame.len() <= 4096
             && let Ok(event) = serde_json::from_slice::<Progress>(frame)
         {
             match event {
+                // Only the parent can observe a final reply and successful exit.
+                Progress::Stage(ScanStage::Exiting | ScanStage::Complete) => (),
                 Progress::Stage(s) => stage = s,
                 Progress::Declaration(io, class)
                     if format == PluginFormat::Vst2 && valid(format, &class) =>
@@ -81,7 +101,12 @@ pub(super) fn decode(
                 _ => (),
             }
         } else if let Some(result) = line.strip_prefix(b"VELTO_PLUGIN ") {
-            reply = Some(result);
+            reply = result.strip_suffix(b"\n");
+            // A terminated line after VST2 teardown locates a stalled exit.
+            // Only a timely normal exit below permits interpreting its contents.
+            if format == PluginFormat::Vst2 && stage == ScanStage::Finalizing && reply.is_some() {
+                stage = ScanStage::Exiting;
+            }
         }
     }
     const INVALID: &str = "Invalid Plug-in scanner response";
@@ -93,11 +118,13 @@ pub(super) fn decode(
             let result = reply
                 .filter(|_| bytes.len() as u64 <= MAX_REPLY)
                 .and_then(|line| serde_json::from_slice::<Result<Scan, String>>(line).ok())
+                .filter(|result| {
+                    result.is_err()
+                        || format != PluginFormat::Vst2
+                        || (declared_io.is_some() && stage == ScanStage::Exiting)
+                })
                 .unwrap_or_else(|| Err(INVALID.into()));
             let outcome = match &result {
-                Ok(_) if format == PluginFormat::Vst2 && declared_io.is_none() => {
-                    ScanOutcome::Failed
-                }
                 Ok(_) => {
                     identity = None;
                     ScanOutcome::Success

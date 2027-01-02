@@ -102,11 +102,13 @@ Only native results include `scan`. A timeout or crash affects the scanned entry
 | Field in `scan` | Meaning |
 | --- | --- |
 | `outcome` | `success`, `timeout`, `crash` (unexpected exit), `unsupported_layout` or `failed`. A successful enumeration can still return no processors. |
-| `stage` | Last observed stage, one of `starting`, `verifying`, `loading`, `initializing`, `factory`, `enumerating`, `checking_layout`, `unloading` or `complete`. The stage alone cannot identify the cause of a failure. |
+| `stage` | Last observed stage, one of `starting`, `verifying`, `loading`, `initializing`, `factory`, `enumerating`, `checking_layout`, `closing`, `unloading`, `finalizing`, `exiting` or `complete`. The stage alone cannot identify the cause of a failure. |
 | `elapsed_ms`, `limit_ms` | Measured scan time and the limit for that attempt, in milliseconds. |
 | `declared_io` | Raw VST2 channel counts in `inputs` and `outputs` when reported. Zero is a measured count. |
 
 Older cache records can identify a timeout without recording a stage. Missing stages, times, limits and channel declarations are `null` (unknown). Only a new authorized scan can supply missing native observations.
+
+After a VST2 scan finishes checking the class, `closing` means the scanner is closing the instance. It reports `unloading` after close returns and `finalizing` after releasing the module. At `exiting`, the engine has seen a reply line but still needs a normal exit before the deadline. Even a complete reply cannot turn a timeout or crash into a success. Older VST2 scans reported `unloading` for this whole sequence.
 
 For VST2, input counts may be zero and output counts must be positive. Negative counts are invalid. Pair adjacent pins in each direction, counting a lone last pin as one mono bus. A successful scan provides an offline layout estimate. The [worker](plugin-host.md) still checks the actual buses, instrument role, MIDI support and buffer budget at launch.
 

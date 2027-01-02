@@ -83,8 +83,7 @@ fn launch(
             return Err(error);
         }
         match child.try_wait() {
-            Ok(Some(exit)) if exit.success() => break ProbeExit::Normal,
-            Ok(Some(exit)) => break ProbeExit::Crash(exit.to_string()),
+            Ok(Some(exit)) => break ProbeExit::exited(exit, start.elapsed(), limit),
             Ok(None) if !cancel.requested() && start.elapsed() < limit => {
                 thread::sleep(Duration::from_millis(15))
             }
