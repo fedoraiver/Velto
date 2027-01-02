@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["protocol", "local", "manager", "engine", "ui", "cli", "sdk/rust", "examples/rust-extension"]
+members = ["plugin-view", "protocol", "local", "manager", "engine", "ui", "cli", "sdk/rust", "examples/rust-extension"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,6 +8,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+velto-plugin-view = { path = "plugin-view" }
 velto-protocol = { path = "protocol" }
 velto-local = { path = "local" }
 serde = { version = "1", features = ["derive"] }

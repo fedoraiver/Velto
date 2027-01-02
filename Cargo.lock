@@ -3355,6 +3355,7 @@ dependencies = [
  "tungstenite",
  "veloce-aac",
  "velto-local",
+ "velto-plugin-view",
  "velto-protocol",
  "vorbis_rs",
  "wasmi",
@@ -3389,6 +3390,7 @@ dependencies = [
  "rustix 1.1.7",
  "sha2",
  "tempfile",
+ "velto-plugin-view",
  "windows-sys 0.61.2",
 ]
 
@@ -3404,6 +3406,14 @@ dependencies = [
  "tungstenite",
  "velto-local",
  "velto-protocol",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "velto-plugin-view"
+version = "0.1.0"
+dependencies = [
+ "windows",
  "windows-sys 0.61.2",
 ]
 
@@ -3435,6 +3445,7 @@ dependencies = [
  "serde_json",
  "tungstenite",
  "velto-local",
+ "velto-plugin-view",
  "velto-protocol",
  "windows",
  "windows-sys 0.61.2",
