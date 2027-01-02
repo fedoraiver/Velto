@@ -1,5 +1,5 @@
 //! Placement policy, shared with the silent worker tests. No Win32 calls.
-use velto_protocol::editor_surface::{EditorStream, EditorSurface, ScaleStatus};
+use velto_protocol::editor_surface::{EditorStream, EditorSurface};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     HWND_TOP, SW_HIDE, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, WINDOWINFO, WS_CLIPCHILDREN,
@@ -290,32 +290,9 @@ pub(super) use transport::{FrameWatch, accepts};
 #[path = "input_policy.rs"]
 mod input_policy;
 
-/// Cache refusals too. A move or scroll must not retry a plug-in callback
-/// on every UI pump. Hiding a tab keeps the last visible request intact.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Negotiation {
-    pub dpi: u32,
-    pub zoom: f32,
-    pub status: ScaleStatus,
-}
-
-impl Negotiation {
-    pub(super) fn update(
-        previous: Option<Self>,
-        dpi: u32,
-        zoom: f32,
-        apply: impl FnOnce(u32, f32) -> ScaleStatus,
-    ) -> Self {
-        if let Some(p) = previous.filter(|p| p.dpi == dpi && p.zoom == zoom) {
-            return p;
-        }
-        Self {
-            dpi,
-            zoom,
-            status: apply(dpi, zoom),
-        }
-    }
-}
+#[path = "scale.rs"]
+mod scale;
+pub(super) use scale::Negotiation;
 
 #[cfg(test)]
 mod tests {
@@ -676,26 +653,39 @@ mod tests {
 
     #[test]
     fn scale_negotiation_retries_only_on_zoom_or_dpi_change() {
-        use ScaleStatus::*;
+        use velto_protocol::editor_surface::ScaleStatus::*;
         let mut calls = Vec::new();
         let mut last = None;
-        for (dpi, zoom, expected) in [
-            (144, 1.25, Applied),
-            (144, 1.25, Applied),
-            (192, 1.25, Unsupported),
-            (192, 1.25, Unsupported),
-            (192, 0.75, Error),
-            (192, 0.75, Error),
-            (96, 1.0, Applied),
+        let mut measured = (1200, 900);
+        for (dpi, zoom, response, size) in [
+            (144, 1., Applied, (1200, 900)),
+            (144, 1., Applied, (1200, 900)),
+            (144, 1.25, Applied, (1500, 1125)),
+            (144, 1.25, Applied, (1500, 1125)),
+            (192, 1.25, Unsupported, (1500, 1125)),
+            (192, 1.25, Unsupported, (1500, 1125)),
+            (192, 0.75, Error, (1500, 1125)),
+            (192, 0.75, Error, (1500, 1125)),
+            (96, 1., Applied, (800, 600)),
         ] {
-            let actual = Negotiation::update(last, dpi, zoom, |d, z| {
-                calls.push((d, z));
-                expected
-            });
-            assert_eq!(actual.status, expected);
+            let actual = Negotiation::update(
+                last,
+                dpi,
+                zoom,
+                || (144, Some(measured)),
+                |d, z| {
+                    calls.push((d, z));
+                    response
+                },
+            );
+            measured = size;
+            assert_eq!(actual.status(measured), response);
             last = Some(actual);
         }
-        assert_eq!(calls, [(144, 1.25), (192, 1.25), (192, 0.75), (96, 1.0)]);
+        assert_eq!(
+            calls,
+            [(144, 1.), (144, 1.25), (192, 1.25), (192, 0.75), (96, 1.)]
+        );
     }
 
     #[test]
