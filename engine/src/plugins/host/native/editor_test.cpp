@@ -16,11 +16,18 @@ struct Frame {
     ViewRect client{};
     int created{}, destroyed{}, fits{};
     bool failFit{};
+    UINT dpi = 144;
+    DPI_AWARENESS_CONTEXT creation{};
+    bool failReplacement{};
 } frame;
 }
 
 EditorResult Editor::createFrame(bool) {
     assert(!frame.owner);
+    frame.creation = GetThreadDpiAwarenessContext();
+    if (frame.failReplacement &&
+        AreDpiAwarenessContextsEqual(frame.creation, DPI_AWARENESS_CONTEXT_UNAWARE))
+        return EditorResult::WindowCreation;
     frame.owner = this;
     ++frame.created;
     hwnd = reinterpret_cast<HWND>(&frame);
@@ -30,7 +37,10 @@ EditorResult Editor::createFrame(bool) {
 bool Editor::ownsFrame() const {
     return frame.owner == this && hwnd == reinterpret_cast<HWND>(&frame);
 }
-UINT Editor::frameDpi() const { return 144; }
+UINT Editor::frameDpi() const {
+    return AreDpiAwarenessContextsEqual(frame.creation, DPI_AWARENESS_CONTEXT_UNAWARE)
+        ? 96u : frame.dpi;
+}
 bool Editor::fitClient(Rect r) {
     assert(ownsFrame() && !r.left && !r.top);
     assert(r.right > 0 && r.right <= 16384 && r.bottom > 0 && r.bottom <= 16384);
@@ -49,7 +59,16 @@ void Editor::destroyFrame() {
 }
 
 namespace {
-struct Vendor final : U::Implements<U::Directly<IEditController, IPlugView, IPlugViewContentScaleSupport>> {
+using VendorBase = U::Implements<U::Directly<IEditController, IPlugView, IPlugViewContentScaleSupport>>;
+struct Vendor final : VendorBase {
+    tresult scaleQuery = kResultOk;
+    tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override {
+        if (scaleQuery != kResultOk && FUnknownPrivate::iidEqual(iid, IPlugViewContentScaleSupport::iid)) {
+            *obj = nullptr;
+            return scaleQuery;
+        }
+        return VendorBase::queryInterface(iid, obj);
+    }
     enum class Resize { Never, SetFrame, Scale, Attach };
     Resize resize = Resize::Never;
     IPtr<IPlugFrame> parent;
@@ -88,6 +107,7 @@ struct Vendor final : U::Implements<U::Directly<IEditController, IPlugView, IPlu
         return resize == Resize::Scale ? parent->resizeView(this, &request) : kResultOk;
     }
     tresult PLUGIN_API attached(void* window, FIDString type) override {
+        assert(AreDpiAwarenessContextsEqual(frame.creation, GetThreadDpiAwarenessContext()));
         assert(window == &frame && !std::strcmp(type, kPlatformTypeHWND));
         assert(!mounted && (parent || setResult != kResultOk));
         ++attempts;
@@ -141,6 +161,43 @@ struct Vendor final : U::Implements<U::Directly<IEditController, IPlugView, IPlu
     tresult PLUGIN_API setParamNormalized(ParamID, ParamValue) override { assert(false); return kResultFalse; }
     tresult PLUGIN_API setComponentHandler(IComponentHandler*) override { assert(false); return kResultFalse; }
 };
+
+static void frameAwareness(Editor& editor) {
+    using Result = EditorResult;
+    const auto caller = GetThreadDpiAwarenessContext();
+    auto unchanged = [caller] {
+        assert(AreDpiAwarenessContextsEqual(caller, GetThreadDpiAwarenessContext()));
+    };
+    for (auto query : {kNoInterface, kNotImplemented, kInvalidArgument, kResultOk}) {
+        auto v = owned(new Vendor);
+        v->scaleQuery = query;
+        v->requireParent = true;
+        assert(editor.open(v) == Result::Ok);
+        const auto expected = query == kNoInterface ? DPI_AWARENESS_CONTEXT_UNAWARE : caller;
+        assert(AreDpiAwarenessContextsEqual(frame.creation, expected));
+        assert(v->scales == (query == kResultOk ? 2 : 0));
+        assert(editor.scale(144, 1.f) == (query == kResultOk ? 0 : query == kInvalidArgument ? -1 : 1));
+        unchanged();
+        assert(editor.close() == Result::Ok && !v->parent && !frame.owner);
+        unchanged();
+    }
+    auto v = owned(new Vendor);
+    v->scaleQuery = kNoInterface;
+    frame.failReplacement = true;
+    assert(editor.open(v) == Result::WindowCreation && !v->frames && !frame.owner);
+    unchanged();
+    frame.failReplacement = false;
+    v->attachResult = kResultFalse;
+    assert(editor.open(v) == Result::Attach && !v->parent && !frame.owner);
+    unchanged();
+    v->attachResult = kResultOk;
+    frame.dpi = 96;
+    assert(editor.open(v) == Result::Ok);
+    assert(AreDpiAwarenessContextsEqual(frame.creation, caller));
+    assert(editor.close() == Result::Ok && !frame.owner);
+    frame.dpi = 144;
+    unchanged();
+}
 }
 
 static void captureVerifierLifetime() {
@@ -229,6 +286,9 @@ int main() {
     using Result = EditorResult;
     auto editor = owned(new Editor);
     assert(editor->open(nullptr) == Result::NoController);
+    const auto previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    assert(previous);
+    frameAwareness(*editor.get());
     {
         auto v = owned(new Vendor);
         v->failBefore = true;
@@ -320,4 +380,5 @@ int main() {
         assert(editor->close() == Result::Ok && v->frames == v->cleared);
     }
     assert(frame.created == frame.destroyed && !frame.owner);
+    assert(SetThreadDpiAwarenessContext(previous));
 }
