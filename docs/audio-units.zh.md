@@ -2,19 +2,21 @@
 
 [English](audio-units.md) | 中文
 
-Velto 可在搭载 Apple 芯片的 Mac 上托管 AUv2 和 AUv3。通过 macOS 系统注册项选择乐器（`aumu`）、效果器（`aufx`）或音乐效果器（`aumf`）。Windows 可离线保留这些工程条目。请求启动前，请检查 `list_plugin_hosts` 中的 `formats.auv2` 和 `formats.auv3`。
+Velto 可在搭载 Apple 芯片的 Mac 上托管 AUv2 和 AUv3。通过 macOS 系统注册项选择乐器（`aumu`）、效果器（`aufx`）或音乐效果器（`aumf`）。在 Windows 上编辑并保存工程时，已有条目会离线保留。只有 macOS arm64 支持 Audio Unit 的查找、扫描、新建、放置、格式优先级和托管。请求启动前，请检查 `list_plugin_hosts` 中的 `formats.auv2` 和 `formats.auv3`。
 
 ## 发现、验证和运行
+
+在[工作室](studio.zh.md)打开**设置 → 插件**，选择**查找插件**。在**待扫描**中核对注册项，选择**扫描**。等待扫描成功后再启动插件。下文说明如何通过 API 完成同一流程。
 
 **只扫描和启动你信任的音频单元。** 验证和托管时，插件代码可能以你的 macOS 账户权限运行。独立工作进程可以隔离故障，但不提供沙箱保护。由引擎启动的桌面端使用已验证的连接。其他符合条件的本地 GUI 和 CLI 请求每次扫描和启动都需要授权。保存工程或缓存扫描结果不会授予权限。
 
 1. 使用默认搜索范围请求 `discover_plugins`。此操作读取 [Apple 注册元数据](https://developer.apple.com/documentation/audiotoolbox/audio-components)，不会打开实例。若在启动时显式指定目录，发现范围仅限于文件形式的插件。音频单元不支持添加搜索目录。
-2. 轮询 `list_plugins`，直到 `busy` 为 false。核对格式、名称、厂商、`cid` 和 `fingerprint`。`path` 字段存放注册标识，例如 `/AudioComponents/auv3/61756D756162436476656E64`，不能将它作为文件打开。
+2. 轮询 `list_plugins`，直到 `busy` 为 false。核对格式、名称、厂商、`cid` 和 `fingerprint`。`source: "module_info"` 表示该类仍需验证。`path` 字段存放注册标识，例如 `/AudioComponents/auv3/61756D756162436476656E64`，不能将它作为文件打开。
 3. 将模块的 `id` 和 `fingerprint` 传给 `scan_plugin`。[探测进程](../engine/src/plugins/probe.rs)会请求 macOS 验证该注册项。确认 `scan.outcome` 为 `success` 且模块没有错误。匹配的成功缓存也有效。超时后可以主动重试，时限从 30 秒延长至 60 秒。
 4. 使用 `edit_plugin_device` 放置该类。传入当前修订号，将 `action` 设为 `add`，指定目标轨道、格式、取自 `cid` 的 `class_id` 和指纹。乐器应放在源轨道的首个插槽。通过 `list_plugin_devices` 获取实例 ID 和新的修订号。
 5. 对于已停止的实例，使用该修订号、实例 ID 和操作 `start` 请求 `control_plugin_host`。将 `isolated` 设为 true 可仅启动此设备。轮询 `list_plugin_hosts` 直到空闲，并核对运行代次。启动和停止不改变工程历史。导出需要单独授权。
 
-[注册指纹](../engine/src/plugins/macos/registry.rs)对域标记、格式、类型、子类型、厂商、标志位、组件版本和名称计算 SHA-256。**指纹仅涵盖元数据。** 即使指纹不变，可执行代码也可能已更改。信任插件前，请独立核实安装来源。若注册项消失、变更或无法唯一确定，请重新发现并验证。类 ID 由三个非零的八位十六进制字段组成，依次表示类型、子类型和厂商。即使这些字段相同，格式仍能区分两个版本。
+[注册指纹](../engine/src/plugins/macos/registry.rs)对域标记、格式、类型、子类型、厂商、标志位、组件版本和名称计算 SHA-256。**指纹仅涵盖元数据。** 即使指纹不变，可执行代码也可能已更改。信任插件前，请独立核实安装来源。若注册项消失、变更或无法唯一确定，请重新发现并验证。类 ID 由三个非零的八位十六进制字段组成，依次表示类型、子类型和厂商。即使这些字段相同，格式仍能区分两个版本。注册标识为 `/AudioComponents/auv2/<CID>` 或 `/AudioComponents/auv3/<CID>`，请勿将其作为搜索目录传入。
 
 ## 音频、MIDI 和自动化
 

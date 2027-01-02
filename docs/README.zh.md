@@ -28,6 +28,7 @@ Velto 只打开和新建 `.veltopack` 工程。默认情况下，管理器会为
 | 导出前检查混音 | [物理路由](physical-routing.zh.md) · [电平表](level-meters.zh.md) · [调制和 VCA](modulation-vca.zh.md) | 核对通道分配、峰值保持和控制路径。 |
 | 生成轨道或混音文件 | [冻结](hosted-freeze.zh.md) · [实时导出](realtime-export.zh.md) · [响度](export-loudness.zh.md) | 选择处理方式，在使用文件前确认任务完成。 |
 | 查找已安装的 VST2、VST3 和 CLAP 模块 | [插件发现](plugin-discovery.zh.md) | 区分静态查找元数据和运行插件代码的原生扫描。 |
+| 在搭载 Apple 芯片的 Mac 上查找和托管 Audio Unit | [AUv2 和 AUv3](audio-units.zh.md) | 验证注册项，放置设备并自动化参数。 |
 | 保留离线插件快照 | [插件历史](plugin-history.zh.md) | 以模拟适配器为例，了解撤销、重做和复制时如何保留不透明状态。 |
 | 编写工程或调用接口 | [用户手册](guide.zh.md) | 查工程语法、工程模板、操作参数和 MCP 配置。 |
 | 用快捷键或 AI 执行脚本 | [脚本与自动化](automation.zh.md) | 授权本地脚本、读取选区并一次撤销整批编辑。 |

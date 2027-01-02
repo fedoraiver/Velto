@@ -2,6 +2,8 @@
 
 English | [中文](plugin-discovery.zh.md)
 
+For [AUv2 and AUv3](audio-units.md), use default discovery on macOS arm64. A registration can show a processor name while still awaiting a scan. Explicit launch folders exclude Audio Units. Windows keeps existing instances offline and offers no Audio Unit search or placement.
+
 ## Find a processor
 
 **Every native scan runs code with your Windows account privileges.** On the verified desktop launched by the engine, discovery and scans proceed without another prompt. Check every module before starting a batch. Each scan runs in a separate process that limits the impact of crashes and timeouts but can access files and the network. A VST2 scan creates and closes one instance to identify the processor. VST3 and CLAP scans enumerate factories. None of these scans starts audio processing.

@@ -75,7 +75,7 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 同一账户一次只允许一个引擎占用实时设备。首次请求输入时，请阅读麦克风用途说明。系统批准后需再次手动启用输入。若设备、有效采样率或通道布局无法确认，请刷新后重新选择。CoreMIDI 端口按方向和唯一标识匹配，重名端口不会自动接替原路由。
 
-原生 Rust 扩展要求经审核并明确授权的 macOS arm64 `.dylib`，在引擎进程内运行。插件使用单独的工作进程。请选择原生 Mac 插件包，Windows DLL 无法使用。CLAP 和 VST2 的[原生编辑器](macos-plugin-editor.zh.md)每次打开都需单独确认。当前构建禁用 VST3 编辑器和 [ARA 文档](macos-ara.zh.md)。对已有 ARA 绑定，仍可旁通或确认移除。
+原生 Rust 扩展要求经审核并明确授权的 macOS arm64 `.dylib`，在引擎进程内运行。插件使用单独的工作进程。请选择原生 Mac 插件包或[已注册的 AUv2 和 AUv3 插件](audio-units.zh.md)。Windows DLL 无法使用。CLAP 和 VST2 的[原生编辑器](macos-plugin-editor.zh.md)每次打开都需单独确认。当前构建禁用 VST3 编辑器和 [ARA 文档](macos-ara.zh.md)。对已有 ARA 绑定，仍可旁通或确认移除。
 
 ## 在 Apple Silicon Mac 上直连引擎
 
@@ -214,9 +214,9 @@ finish
 | 插入位 | `insert input 64` 在推子前名为 `input` 的位置预留 64 帧延迟。插入位按文本顺序执行，先于两种发送取信号的位置。空插入位不加载效果器。 |
 | 模块网络 | 每个[网络](mixer-network.zh.md)占一行，以 `# velto-network` 开头，后接一个空格和一个紧凑的 JSON 对象。使用 `edit_network` 让声明与轨道、插入位、设备和路由保持一致。 |
 | 片段 | 在轨道内写 `clip ID 小节:拍 音型ID [repeat 次数] [transpose 半音数] [uid 原轨道ID:原片段ID]`。次数为 1–256，包含首次播放。移调为 −127 至 127 半音。片段不能超过工程末尾，移调后音高必须仍在 MIDI 范围内。 |
-| 离线插件状态 | 顶层 `plugin_state instance plugin version component [controller]` 保留[不透明状态引用](plugin-history.zh.md)。工程包保存相应的二进制数据。此操作不会运行插件。 |
+| 离线插件状态 | 顶层 `plugin_state instance plugin version component [controller]` 保留[不透明状态引用](plugin-history.zh.md)。工程包保存相应的二进制数据。Audio Unit 使用 `auv2_<CID>` 或 `auv3_<CID>`，状态版本为 1，只包含组件数据流。此操作不会运行插件。 |
 | 素材引用 | 在工程顶层声明 `media id "path" [duration_seconds]` 或 `media id "path" frames count sample_rate`。 |
-| 离线设备 | `plugin_device instance track slot format class_id fingerprint on` 在插入位上放置[设备](plugin-history.zh.md)。格式选择 `vst2`（非零唯一 ID，8 个十六进制字符）、`vst3`（32 个十六进制字符）或 `clap`（区分大小写的描述符 ID，用双引号括起）。指纹填 `-` 表示不固定模块，将 `on` 换为 `bypass` 可旁通设备。声明正上方的 `// velto-plugin` 注释可携带显示名称、厂商和用途。Velto 在实例、格式、类和指纹均匹配时才显示该名称。加载仍按原设备身份进行。 |
+| 离线设备 | `plugin_device instance track slot format class_id fingerprint on` 在插入位上放置[设备](plugin-history.zh.md)。格式选择 `vst2`（非零唯一 ID，8 个十六进制字符）、`vst3`（32 个十六进制字符）或 `clap`（区分大小写的描述符 ID，用双引号括起）。在 macOS arm64 上还可以添加 `auv2` 或 `auv3`。类 ID 按类型、子类型、厂商的顺序拼接，每段为 8 位非零十六进制数。输入不区分大小写，统一规范为大写。Windows 离线保留已有的 Audio Unit。指纹填 `-` 表示不固定模块，将 `on` 换为 `bypass` 可旁通设备。声明正上方的 `// velto-plugin` 注释可携带显示名称、厂商和用途。Velto 在实例、格式、类和指纹均匹配时才显示该名称。加载仍按原设备身份进行。 |
 | 共享乐器 | `instrument_part id instance track midi_channel output "name" [mixer_insert]` 将线性 MIDI 轨道关联到首个插入位的乐器。OUT 1 使用设备轨道。所有声部轨道（包括设备轨道）都不能含有媒体片段或冻结片段。每个编号大于 1 的输出都需要一条从设备轨道到对应声部轨道的发送，来源为该乐器的辅助总线 `output - 1`，ID 为 `part_<part_id>`。同一总线到该声部轨道只能有这一条发送。 |
 | 媒体片段 | 在轨道内写 `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip] [options]`。可先引用后声明素材。 |
 | 文件尾 | 至少有一条轨道。最后一条命令为 `finish`。 |
@@ -266,16 +266,16 @@ CLI 语法为 `velto-cli [--port N] <operation> [JSON|-]`。无参数时默认�
 | `get_settings` | 无 | 读取本机配置 `settings`、`settings_version`、实际路径 `settings_file` 和诊断 `settings_error` |
 | `get_keymaps` | `id?, preset?, binding?, command?, key?, keep_switches?, flatten?` | 列出、校验、预览或导出[键鼠预设](keymaps.zh.md) |
 | `set_keymap` | `settings_version, change` | 保存、克隆、重命名键鼠预设，切换时可指定 `scope`。用 `replace` 或 `replace_mouse` 分别替换绑定，用 `reset` 还原本地修改 |
-| `list_plugins` | 无 | 读取 [VST2、VST3 和 CLAP 查找](plugin-discovery.zh.md)结果。经验证的桌面还会收到 `search_paths` 和 `paths_version`。 |
-| `set_plugin_paths` | `paths_version, paths, reset?, discover?` | 仅限经验证的桌面。以 `{format,path,enabled}` 条目替换列表。传入 `[]` 禁用所有目录，传入 `[]` 并设置 `reset: true` 恢复默认目录。用 `discover: true` 在保存后立即查找。 |
-| `discover_plugins` | 可选 `paths_version` | 刷新 Windows x64 或 macOS arm64 上 VST2、VST3 和 CLAP 文件的元数据和缓存结果。用 `--vst2-dir`、`--vst3-dir` 和 `--clap-dir` 可将查找范围限制在指定目录。经验证的桌面端可直接查找默认目录，也可传入 `paths_version`，在查找前拒绝已变更的设置。其他客户端查找默认目录须取得本机批准，且必须省略 `paths_version`，否则返回 `forbidden`。 |
-| `scan_plugin` | `id, fingerprint` | 在原生子进程中扫描一个模块。VST2 扫描会创建并关闭一个插件实例。经验证的桌面免去 Velto 确认框，其他 GUI 和 CLI 请求需本机确认，MCP 和普通客户端会收到 `denied` |
+| `list_plugins` | 无 | 读取[文件查找](plugin-discovery.zh.md)和 [Audio Unit 注册](audio-units.zh.md)结果。经验证的桌面还会收到 `search_paths`、`paths_version`、`can_discover` 和 `audio_unit_registry`。 |
+| `set_plugin_paths` | `paths_version, paths, reset?, discover?` | 仅限经验证的桌面。以 `{format,path,enabled}` 条目替换列表。目录不适用于 Audio Unit。传入 `[]` 禁用所有目录，传入 `[]` 并设置 `reset: true` 恢复默认目录。用 `discover: true` 在保存后立即查找。 |
+| `discover_plugins` | 可选 `paths_version` | 刷新 Windows x64 或 macOS arm64 上 VST2、VST3 和 CLAP 文件的元数据和缓存结果。macOS arm64 默认还会读取 AUv2 和 AUv3 的注册元数据。启动时指定 `--vst2-dir`、`--vst3-dir` 或 `--clap-dir` 中任一项后，只查找文件形式的插件。经验证的桌面端可直接查找默认目录，也可传入 `paths_version`，在查找前拒绝已变更的设置。其他客户端查找默认目录须取得本机批准，且必须省略 `paths_version`，否则返回 `forbidden`。 |
+| `scan_plugin` | `id, fingerprint` | 在原生子进程中扫描一个模块。Audio Unit 的指纹只涵盖注册元数据。即使 `module_info` 已列出处理器类，仍须成功扫描才能启动。VST2 扫描会创建并关闭一个插件实例。经验证的桌面免去 Velto 确认框，其他 GUI 和 CLI 请求需本机确认，MCP 和普通客户端会收到 `denied` |
 | `list_plugin_devices` | 无 | 列出已放置的离线设备、未放置的快照和保留的预设。 |
 | `list_plugin_editors` | 无 | 读取工程标识 `project_id`、修订号 `revision`、宿主忙碌状态 `busy` 和[各实例的编辑器状态](plugin-host.zh.md)，无需加载插件或列出预设。 |
-| `list_plugin_hosts` | 无 | 查看 [VST2、VST3 和 CLAP 工作进程](plugin-host.zh.md)。核对各格式的可用性、`format_diagnostics`、启动状态、以帧计的延迟和 `error_kind`。若能取得某一代工作进程失败的原始原因，`failed[].error` 会给出该原因。每个实例的 `state_history` 表示[手势历史支持情况](plugin-history.zh.md)，另有 `can_save_state` 和 `state_version`。 |
-| `control_plugin_host` | `revision`、`instance`、`action` | 仅限本机 GUI 或 CLI。用 `start` 启动（可选 `isolated: true`）、`stop` 停止（可选 `generation` 核对代次），或用 `restart` 加上故障代次 `generation` 重新启动。若 `stop` 在等待进程退出时返回 `busy`，请轮询 `list_plugin_hosts`，直到该代次从 `stopping` 中消失。只有经验证的桌面可免去启动时的本机确认。若 VST2、VST3 或 CLAP 实例报告 `can_save_state: true`，可用 `save_state` 并传入当前 `generation`。新增或更改快照只记一步撤销。 |
+| `list_plugin_hosts` | 无 | 查看[插件工作进程](plugin-host.zh.md)，在 macOS arm64 上也包括 AUv2 和 AUv3。核对各格式的可用性、`format_diagnostics`、启动状态、以帧计的延迟和 `error_kind`。若能取得某一代工作进程失败的原始原因，`failed[].error` 会给出该原因。每个实例的 `state_history` 表示[手势历史支持情况](plugin-history.zh.md)，另有 `can_save_state` 和 `state_version`。 |
+| `control_plugin_host` | `revision`、`instance`、`action` | 仅限本机 GUI 或 CLI。用 `start` 启动（可选 `isolated: true`）、`stop` 停止（可选 `generation` 核对代次），或用 `restart` 加上故障代次 `generation` 重新启动。若 `stop` 在等待进程退出时返回 `busy`，请轮询 `list_plugin_hosts`，直到该代次从 `stopping` 中消失。只有经验证的桌面可免去启动时的本机确认。若运行中的实例报告 `can_save_state: true`，可用 `save_state` 并传入当前 `generation`。新增或更改快照只记一步撤销。 |
 | `control_plugin_editor` | `revision, instance, generation, action` | 仅限本机 GUI 或 CLI。对已运行宿主的[原生窗口](plugin-history.zh.md)请求 `open`、`focus` 或 `close`。查看 `editor_supported` 确认是否支持 VST2、VST3 或[嵌入式 CLAP Win32 视图](plugin-host.zh.md)。在 Windows 上，经验证的桌面端打开编辑器时不弹出 Velto 确认框。在 macOS 上，每次打开 CLAP 或 VST2 编辑器都要单独确认，VST3 编辑器不可用。启用 VST3 的 `enable_auto_save` 仍需本机确认。仅在 `can_auto_save: true` 时可启用。失焦或从 Velto 关闭时检测到的变化合为一步撤销。用 `disable_auto_save` 取消请求或关闭自动保存。 |
-| `edit_plugin_device` | `revision, action, instance?, new_instance?, track?, position?, format?, class_id?, fingerprint?, bypassed?, preset?` | [添加、放置、移动、复制、替换、删除、旁通设备或调用预设](plugin-history.zh.md)。对旧工程可传入 `action: "annotate"` 和 `instance` 补全显示注释。目录中须有与固定指纹匹配且无歧义的条目。重复提交相同注释不会改写文本。每个事务仅包含一项设备编辑。 |
+| `edit_plugin_device` | `revision, action, instance?, new_instance?, track?, position?, format?, class_id?, fingerprint?, bypassed?, preset?` | [添加、放置、移动、复制、替换、删除、旁通设备或调用预设](plugin-history.zh.md)。只有 macOS arm64 能新建 Audio Unit 实例或占位设备。对旧工程可传入 `action: "annotate"` 和 `instance` 补全显示注释。目录中须有与固定指纹匹配且无歧义的条目。重复提交相同注释不会改写文本。每个事务仅包含一项设备编辑。 |
 | `set_instrument_parts` | `revision, instance, parts` | 替换一个共享乐器的声部映射及返回发送。传入空列表解除全部声部关联。 |
 | `list_audio_devices` | 无 | 列出设备 ID、默认采样率和支持的格式。在直连会话中，获准的 CLI 和 MCP 请求看到的是缓存的 ASIO 条目。 |
 | `configure_audio` | `settings` | 替换本地偏好 `settings.audio`。更改会停止活动的流 |
@@ -558,6 +558,8 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 
 对已放置的 [VST2、VST3 或 CLAP 设备](plugin-host.zh.md)，在曲线编辑器中选择**插件参数**，再选择实例。VST2 需输入从零开始的参数索引，VST3 和 CLAP 则用十进制参数 ID。例如，VST2 的 `plugin:fx:vst2_42`、VST3 的 `plugin:fx:vst3_42` 或 CLAP 的 `plugin:fx:clap_42` 指向实例 `fx` 的 42 号参数，归一化取值为 0 到 1。宿主停止时仍可使用 `edit_curves` 和 `sample_curve`。宿主获批后，用 `query` 查询 `parameters`，查找可自动化的参数 ID。曲线无法启动插件。
 
+在 macOS arm64 上，可在同一编辑器中选择 [Audio Unit](audio-units.zh.md)。十进制参数 ID 42 对应 `plugin:fx:auv2_42` 或 `plugin:fx:auv3_42`。ID 范围为 0 到 4294967294，不能有前导零。数值归一化到 0–1。格式必须与实例一致。
+
 - **曲线源与点。** 指定源 ID 和正数长度，长度上限为 131072 拍。每个点依次写源 ID、点 ID、局部拍、0 到 1 的值和出段形状。第一个点位于第 0 拍，源内的拍位置和点 ID 分别唯一。最后一个点之后保持末值。可用 `linear`、`hold` 或 `bezier x1 y1 x2 y2`。两个控制柄都用源内的绝对坐标，拍位置在该段内依次排列，值在 0 到 1 之间。可用 `incoming y` 设置左极限，用 `step y` 保留切分处的开关值。
 - **实例。** 依次指定实例 ID、源 ID、工程起始拍、正数时长、目标地址、变换 ID，以及源取值为 0 和 1 时对应的两个不同的原生值。实例 ID 和变换 ID 在工程内分别唯一。每个工程最多有 4096 个实例。同一目标的实例可以首尾相接，交界拍归后一个实例。时间映射负责将工程拍换算成秒。
 - **目标。** 可用 `track:keys:gain`（−90 到 +12 dB）或 `track:keys:pan`（−1 到 1）。在 `midi:keys:1:cc:11` 中，将 1 换成 1 至 16 的通道号，将 11 换成 0 至 127 的控制器编号。CC 与 `midi:keys:1:channel_pressure` 的取值为 0 至 127。CC64 在下一点之前保持当前值。`midi:keys:1:pitch_bend` 的值为 −8192 到 8191，中心为零。`track:keys:velocity` 在音符起点取值，范围为 1 至 127，音符原有力度保持不变。MIDI 映射端点必须为整数。采样值取最近整数，正好居中时向远离零的方向取整。`mock:keys:reverb` 保存 0 到 100 的百分数，不加载插件。
@@ -707,7 +709,7 @@ if (-not $bus.ok) { throw $bus.error }
 
 - **标识与编辑。** 同一轨道内，同类对象的 ID 必须唯一。`add` 时省略 `id` 可自动分配。`update` 时提供 ID 和待改字段。`delete` 时除轨道和类型外只需提供 ID。移除目标前先断开接入的路由。脚本编辑需要 `project.write`。
 - **发送电平。** `target` 可填轨道 ID 或 `track:insert[:bus]`。默认为 `post` 和 0 dB。通过 `gain_db` 调整 −90 至 +12 dB 的电平，也可以用 `set_parameter` 写入 `send:keys:room:gain`。通过 `query` 发现参数，用 `get_parameter` 读取基础值。发送增益不接受 `record_at`。
-- **插件总线。** VST2、VST3 和 CLAP 均以 0 号总线为主通路。在工程文本中，辅助总线编号和乐器 OUT 编号均写成 1 到 4294967295 的十进制整数，不带正负号或前导零。这是语法允许的范围，实际布局和资源由[宿主](plugin-host.zh.md)在启动时核对。空插入位只接受侧链 1。使用辅助输出须先放置设备。离线接线不会加载插件。
+- **插件总线。** VST2、VST3、CLAP 和 Audio Unit 均以 0 号总线为主通路。在工程文本中，辅助总线编号和乐器 OUT 编号均写成 1 到 4294967295 的十进制整数，不带正负号或前导零。这是语法允许的范围，实际布局和资源由[宿主](plugin-host.zh.md)在启动时核对。空插入位只接受侧链 1。使用辅助输出须先放置设备。离线接线不会加载插件。
 - **选择总线。** `send key pre bus:input 0` 送到侧链 1。将 `target` 设为 `bus:input:2` 可送到侧链 2。发送来源可选**辅助输出**，或将 `tap` 设为 `insert:bus`。例如，`send snare drums:31 room -6` 从插入位 `drums` 的辅助输出 31 取出信号，跳过后续插入位和推子，以 −6 dB 送到 `room`。中间各路无需创建发送。可在路由图的相应连接上核对 `input_bus` 和 `output_bus`。脚本更改插件侧链、辅助发送及其电平需要 `project.write` 和 `plugins.write`。更改已连接的总线集合后，请重新启动受影响的插件组。
 - **对齐。** 插入位的 `position` 从 0 起算，默认追加到末尾。每个插入位可预留 0 至 16,384 帧，默认为 0。在各总线、侧链汇合点和主总线上，引擎会延迟较短的分支，使其与最晚到达的输入对齐。调用 `get_context` 并指定 `fields:["graph"]`，可查看顺序、启用的连接、补偿帧数和总延迟帧数。脚本读取该计划需要 `graph.read`。
 - **并行调度。** 调用 `get_context` 并指定 `fields:["graph"]`。`graph.channel_levels` 中的每个数组列出一层可独立执行的通道节点 ID。例如，两条轨道接入同一条总线时可以同在第一层。即使其中一条只给侧链提供信号，总线也要在两条轨道之后执行。引擎自动决定并行处理的工作量。`graph.order` 保留叠加各路输入的稳定顺序。读取计划不会修改工程或历史。
@@ -924,7 +926,7 @@ $preview.result.source
 - **替换编排**调用 `import_midi`，要求至少一个完整音符。每个含音符或控制事件的轨道与通道组合生成独立轨道及覆盖全曲的片段，播放头回到第 0 拍。两种导入都支持按四分音符划分时钟的格式 0 或 1 文件，支持变速和小节边界上的变拍。上限包括 4 MiB、500,000 条消息、100,000 个音符、20,000 个控制事件和 16,384 个时间图变化点。忽略音色切换和设备消息。
 - **导出 MIDI** 使用格式 1，每个四分音符 480 个时钟，包含静音轨道。导入的音符沿用 `midi_channel`，未指定时按轨道顺序分配通道，跳过通道 10。每个控制事件使用自身地址中的通道。同一时钟位置先松开音符，再发送控制消息，最后按下音符。CC11 不影响起音力度，只有力度曲线会改变导出的音符力度。速度渐变转成阶跃。连续控制段每个四分音符采样 32 次，最多采样 500,000 次、写出 20,000 个控制事件。MIDI 保存离散消息，再次导入时生成保持型曲线点，原有曲线链接和手柄不保留。
 - **导出音频**默认写入立体声 16 位 WAV。每批选择一种格式，可选 [WAV、AIFF、FLAC、MP3、Ogg Vorbis 或 AAC](export-formats.zh.md)。可选的[响度控制](export-loudness.zh.md)按文件分别生效。离线导出无需播放设备，忽略试听用的节拍器和循环。[实时导出](realtime-export.zh.md)需要当前输出和原连接。队列完成前请保持引擎运行。
-- **带插件导出。** 若可听路径需要 VST2、VST3 或 CLAP，请勾选**为每个导出文件单独请求插件授权**，或在本机 CLI 发送带 `request_plugin_hosts: true` 的 `queue_exports`。每个文件的每条插件链都要单独批准，重试时也一样。未请求授权时会拒绝整批导出，`export_wav` 也会被拒绝。导出不复用实时进程或编辑器手势。在**尾音（帧）**中填写帧数或传入 `tail_frames`，即可为每个文件统一追加尾音。默认追加零帧，最多为所选采样率下的 30 秒。所需源轨道含未准备的媒体时无法导出。
+- **带插件导出。** 若可听路径需要 VST2、VST3、CLAP 或 Audio Unit，请勾选**为每个导出文件单独请求插件授权**，或在本机 CLI 发送带 `request_plugin_hosts: true` 的 `queue_exports`。每个文件的每条插件链都要单独批准，重试时也一样。未请求授权时会拒绝整批导出，`export_wav` 也会被拒绝。导出不复用实时进程或编辑器手势。在**尾音（帧）**中填写帧数或传入 `tail_frames`，即可为每个文件统一追加尾音。默认追加零帧，最多为所选采样率下的 30 秒。所需源轨道含未准备的媒体时无法导出。
 
 ### 合并媒体片段
 

@@ -2,6 +2,8 @@
 
 [English](plugin-host.md) | 中文
 
+在 macOS arm64 上，[AUv2 和 AUv3](audio-units.zh.md) 的注册项扫描成功后可使用同一套宿主控件。工作进程在加载前会再次核对注册指纹，该指纹仅涵盖元数据。请使用通用参数控件并手动保存状态。Velto 尚未为 Audio Unit 提供原生编辑器或 ARA 集成。
+
 在 Windows x64 上，Velto 使用独立的 Rust 工作进程托管插件。只有包含 VST3 的插件组才需要额外的桥接库。桥接库通过 C ABI 9 提供 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html) 的接口，须[按名称导出四个函数](../engine/src/plugins/host/bridge.rs)。[工作进程私有 IPC 协议第 23 版](../engine/src/plugins/host/ipc.rs)传递[逐音符表情](note-expression.zh.md)、VST2 声道声明、编辑器定位更新、客户区测量结果和乐器唤醒请求。该协议还支持[映射参数读取与暂存编辑](adapters.zh.md)。工作进程在打开映射前核对共享内存大小。内置 [CLAP 宿主](../engine/src/plugins/host/clap/mod.rs)直接使用 [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。工作进程通过 Rust 直接托管 VST2。真实插件、音频与实际导出尚未验证。
 
 [CLAP 绑定生成说明](clap-bindings.zh.md)介绍如何使用固定版本的官方头文件重新生成并检查 Rust 声明。
