@@ -494,7 +494,7 @@ impl Popup {
             Health::Failed => false,
             Health::Ready => {
                 self.handoff.ready();
-                !self.relay.pump(self.frame, self.owner, &capture.channel) || capture.interact()
+                !self.relay.pump(self.frame, self.owner, capture) || capture.interact()
             }
         }
     }

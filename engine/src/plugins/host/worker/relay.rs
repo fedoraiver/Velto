@@ -2,9 +2,10 @@
 #[path = "input_policy.rs"]
 mod input_policy;
 
-use input_policy::{Dispatch, Windows};
+use super::capture::Capture;
+use input_policy::{Dispatch, Windows, live_frame};
 use std::ptr::null_mut;
-use velto_local::editor::{Input, Mailbox};
+use velto_local::editor::Input;
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
     Graphics::Gdi::{ClientToScreen, ScreenToClient},
@@ -20,16 +21,17 @@ impl Relay {
         self.0.cancel(&mut Native {
             frame,
             owner: null_mut(),
-            channel: None,
+            capture: None,
         });
     }
 
-    pub(super) fn pump(&mut self, frame: HWND, owner: HWND, channel: &Mailbox) -> bool {
+    pub(super) fn pump(&mut self, frame: HWND, owner: HWND, capture: &Capture) -> bool {
+        let channel = &capture.channel;
         self.0.pump(
             &mut Native {
                 frame,
                 owner,
-                channel: Some(channel),
+                capture: Some(capture),
             },
             channel.size(),
             |apply| channel.drain(apply),
@@ -41,7 +43,7 @@ impl Relay {
 struct Native<'a> {
     frame: HWND,
     owner: HWND,
-    channel: Option<&'a Mailbox>,
+    capture: Option<&'a Capture>,
 }
 
 impl Native<'_> {
@@ -57,13 +59,13 @@ impl Native<'_> {
 
 impl Windows for Native<'_> {
     fn active_owner(&self) -> Option<HWND> {
-        let channel = self.channel?;
+        let capture = self.capture?;
+        let channel = &capture.channel;
         let mut client = RECT::default();
         // SAFETY: placement verified the studio PID, class and caption. Check
         // again after callbacks that can activate a dialog or resize the view
         // while the remaining events still refer to the old client pixels.
-        (!channel.closed()
-            && channel.sequence() != 0
+        (live_frame(channel, capture.input_publications())
             && !self.owner.is_null()
             && self.usable(self.frame)
             && unsafe {

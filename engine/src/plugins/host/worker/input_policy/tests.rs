@@ -137,6 +137,83 @@ impl Windows for Sim {
 }
 
 #[test]
+fn texture_relay_shared_gpu_frame_accepts_drag_and_keys_until_retirement() {
+    let size = [100, 60];
+    let (nonce, desktop) = Mailbox::create(size).unwrap();
+    let worker = Mailbox::connect(nonce, size, std::process::id()).unwrap();
+    let mut ui = Sim::new(1);
+    let mut dispatch = Dispatch::default();
+    let mut pump = |ui: &mut Sim, published| {
+        ui.active = live_frame(&worker, published);
+        dispatch.pump(ui, size, |apply| worker.drain(apply), || worker.cancel())
+    };
+    assert!(desktop.offer_texture(1));
+    assert!(worker.accept_texture(1));
+    // Writable also describes a slot that has never carried a frame.
+    assert!(desktop.send(click(10)[0]));
+    assert!(!pump(&mut ui, 0));
+    assert!(ui.sent.is_empty());
+    assert!(worker.publish_texture());
+    assert!(desktop.begin_texture_read());
+    assert!(desktop.finish_texture_read());
+    assert_eq!(worker.sequence(), 0);
+
+    ui.capture = window(STUDIO);
+    let [down, up] = click(10);
+    assert!(desktop.send(down));
+    assert!(pump(&mut ui, 1));
+    assert!(worker.publish_texture());
+    assert!(desktop.send(Input {
+        y: -6,
+        ..event(Input::MOVE, 0, 10)
+    }));
+    assert!(pump(&mut ui, 2));
+    assert!(desktop.begin_texture_read());
+    ui.capture = null_mut();
+    for input in [up, event(Input::KEY_DOWN, 65, 0), event(Input::CHAR, 97, 0)] {
+        assert!(desktop.send(input));
+    }
+    assert!(pump(&mut ui, 2));
+    assert_eq!(ui.sent[1].3, packed([5, -16]));
+    assert_eq!(
+        ui.messages(),
+        [
+            (1, WM_LBUTTONDOWN, 1),
+            (1, WM_MOUSEMOVE, 1),
+            (1, WM_LBUTTONUP, 0),
+            (1, WM_KEYDOWN, 65),
+            (1, WM_CHAR, 97),
+        ]
+    );
+    ui.sent.clear();
+    assert!(desktop.send(click(80)[0]));
+    worker.retire_texture();
+    assert!(!pump(&mut ui, 2));
+    assert_eq!(ui.messages(), [(1, WM_MOUSELEAVE, 0), (1, WM_KEYUP, 65)]);
+
+    // CPU fallback can resume only after a full publication and a new click.
+    assert!(worker.publish(&[1; 100 * 60 * 4], 400));
+    ui.sent.clear();
+    assert!(desktop.send(event(Input::CHAR, 97, 0)));
+    assert!(!pump(&mut ui, 3));
+    assert!(ui.sent.is_empty());
+    assert!(desktop.send(click(80)[0]));
+    assert!(pump(&mut ui, 3));
+    desktop.cancel();
+    assert!(!pump(&mut ui, 3));
+    assert_eq!(
+        ui.messages(),
+        [
+            (2, WM_LBUTTONDOWN, 1),
+            (2, WM_CANCELMODE, 0),
+            (2, WM_MOUSELEAVE, 0)
+        ]
+    );
+    drop(desktop);
+    assert!(!live_frame(&worker, 3));
+}
+
+#[test]
 fn texture_relay_studio_capture_keeps_the_gesture_on_the_pressed_child() {
     let mut d = Dispatch::default();
     let mut ui = Sim::new(1);

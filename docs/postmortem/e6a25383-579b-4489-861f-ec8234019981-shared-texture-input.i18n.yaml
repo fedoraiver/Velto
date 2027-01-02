@@ -1,0 +1,12 @@
+/a-shared-gpu-image-could-display-while-the-worker-discarded-all-input:
+  en: c6af9ecde6bffaa1
+  zh: 84efe9d918256c0c
+/a-shared-gpu-image-could-display-while-the-worker-discarded-all-input/trigger-and-symptoms:
+  en: b1f72573fc7d7b5d
+  zh: 6f096897b8ab8d92
+/a-shared-gpu-image-could-display-while-the-worker-discarded-all-input/cause-and-fix:
+  en: ba4bab5f7b1fa615
+  zh: be2eb302b0ab0b82
+/a-shared-gpu-image-could-display-while-the-worker-discarded-all-input/checks-and-limits:
+  en: 22766531fa3ebadb
+  zh: 7ec82587e9c426c7

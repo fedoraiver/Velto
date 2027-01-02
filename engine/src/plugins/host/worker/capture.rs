@@ -141,17 +141,28 @@ impl Capture {
         }
         // A pre-pause publication cannot by itself re-enable input. Require
         // a healthy poll in this epoch, even for a previously static editor.
-        let published = if self.state.observed.load(Acquire) == epoch {
-            self.state.published.load(Acquire)
-        } else {
-            0
-        };
+        let published = self.published_in(epoch);
         self.watch.check(
             Instant::now(),
             self.state.pulse.load(Acquire),
             published,
             self.state.failed.load(Acquire),
         )
+    }
+
+    fn published_in(&self, epoch: u64) -> u64 {
+        if epoch & 1 == 0 && self.state.observed.load(Acquire) == epoch {
+            self.state.published.load(Acquire)
+        } else {
+            0
+        }
+    }
+
+    pub fn input_publications(&self) -> u64 {
+        if self.state.failed.load(Acquire) {
+            return 0;
+        }
+        self.published_in(self.state.epoch.load(Acquire))
     }
 
     pub fn interact(&mut self) -> bool {

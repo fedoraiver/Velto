@@ -2,11 +2,24 @@
 //! same state machine. Only the Windows adapter can access the desktop.
 use super::super::surface::accepts;
 use std::{cell::Cell, ptr::null_mut};
-use velto_local::editor::Input;
+use velto_local::editor::{Input, Mailbox, shared::Slot};
 use windows_sys::Win32::{
     Foundation::HWND,
     UI::{Controls::WM_MOUSELEAVE, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
+
+/// The worker counts completed captures on both paths. The mailbox sequence
+/// only tracks CPU pixels. A writable GPU slot alone proves no publication,
+/// and a retired slot must wait for CPU pixels or a replacement stream.
+pub(super) fn live_frame(channel: &Mailbox, published: u64) -> bool {
+    published != 0
+        && !channel.closed()
+        && match channel.texture_slot() {
+            Slot::Cpu => channel.sequence() != 0,
+            Slot::Writable | Slot::Ready | Slot::Reading => true,
+            Slot::Offered => false,
+        }
+}
 
 pub(super) trait Windows {
     fn active_owner(&self) -> Option<HWND>;

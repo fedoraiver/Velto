@@ -151,6 +151,66 @@ fn codes(peer: &Mailbox) -> Vec<(u8, u16)> {
     inputs(peer).iter().map(|e| (e.kind, e.code)).collect()
 }
 
+#[cfg(windows)]
+#[test]
+fn texture_native_shared_gpu_frame_routes_drag_and_keys_with_no_cpu_upload() {
+    let mut scene = Scene::new();
+    scene.pixels = 1.5;
+    let first = scene.frame(vec![]);
+    let peer = first.connect();
+    let client = &mut scene.wrapper.views.get_mut("fx").unwrap().texture;
+    let live = client.live.as_mut().unwrap();
+    assert!(live.channel.offer_texture(1));
+    assert!(peer.accept_texture(1));
+    assert!(peer.publish_texture());
+    assert!(live.channel.begin_texture_read());
+    // Stand in for the private DX12 image and its completed copy. Keep the
+    // actual widget, final layout checks and mailbox on the GPU path.
+    client.image = Some(scene.ctx.load_texture(
+        "Simulated shared editor",
+        egui::ColorImage::filled([320, 180], Color32::GRAY),
+        TextureOptions::LINEAR,
+    ));
+    live.gpu_frame = true;
+    live.publication = 1;
+    assert!(live.channel.finish_texture_read());
+    let p = first.rect.min + vec2(80., 60.);
+    scene.frame(vec![
+        Event::PointerMoved(p),
+        button(p, true),
+        button(p, false),
+    ]);
+    assert!(inputs(&peer).is_empty());
+    scene.frame(vec![Event::PointerMoved(p)]);
+    inputs(&peer);
+    scene.frame(vec![button(p, true)]);
+    let end = p - vec2(0., 20.);
+    scene.frame(vec![Event::PointerMoved(end), button(end, false)]);
+    let drag = inputs(&peer);
+    assert_eq!(
+        drag.iter().map(|e| (e.kind, e.x, e.y)).collect::<Vec<_>>(),
+        [
+            (Input::DOWN, 120, 90),
+            (Input::MOVE, 120, 60),
+            (Input::UP, 120, 60)
+        ]
+    );
+    scene.frame(vec![
+        key(Key::A, true),
+        Event::Text("a".into()),
+        key(Key::A, false),
+    ]);
+    assert_eq!(
+        codes(&peer),
+        [
+            (Input::KEY_DOWN, 65),
+            (Input::CHAR, 97),
+            (Input::KEY_UP, 65)
+        ]
+    );
+    assert_eq!(peer.sequence(), 0);
+}
+
 #[test]
 fn texture_native_click_owns_navigation_and_text_until_another_widget_takes_focus() {
     let (mut w, peer, p) = Window::ready();
