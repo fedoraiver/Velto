@@ -24,6 +24,10 @@ Windows 插件目录中，Arturia 的 Analog Lab V 在两种格式下均为乐�
 
 Windows 目录中，五组文件名不同的产品里，Ample Ethno U、Ample Guitar M、ValhallaFreqEcho 和 ValhallaSpaceModulator 均已匹配完整替换 UID。Ample Guitar SC 的文件名为 `AGSC.vst3` 和 `Ample Guitar SC.dll`。其 VST3 类 ID `ABCDEF019182FAEB4170736441677363` 在固定标记和非零的四字节厂商代码之后嵌入了 VST2 代码 `41677363`。当元数据一致且只有一对候选时，选择器接受这种结构。仅凭相同尾码、缩写或架构标记无法关联处理器。嵌入的代码有冲突时，即使文件主名一致也不推断分组。
 
+## 检查器请求时机
+
+macOS 上的 `7174a281` 编译通过，但[检查器放置测试](../../ui/src/plugins/placement/tests.rs)预期展开**插件设备**时才发出请求。第 0 插槽有 CLAP 效果器时，折叠的[检查器](../../ui/src/plugins/devices.rs)已经为声部摘要排入了 `list_plugin_devices` 请求。测试现在通过 `take_status_request` 取出该请求，核对下一空闲帧没有重复请求，回填响应后再展开面板，确认未重发请求。[模块网络选择器的帧释放失败](d5ed8b76-f915-46fb-bac9-c7a95e116eb4-headless-texture-delta.zh.md)另有原因。格式检查通过，两项复测待完成。
+
 ## 验证
 
 原有模拟测试均通过，覆盖六种顺序、重置、替换 UID、手动关联、搜索和放置。当时未取得 Ample 截图中的实际类 ID。

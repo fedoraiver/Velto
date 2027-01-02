@@ -24,6 +24,10 @@ For new choices only, compare the complete vendor, product name, known role and 
 
 Of five Windows pairs with different filenames, Ample Ethno U, Ample Guitar M, ValhallaFreqEcho and ValhallaSpaceModulator already matched the complete replacement UID. Ample Guitar SC used `AGSC.vst3` and `Ample Guitar SC.dll`. Its VST3 ID `ABCDEF019182FAEB4170736441677363` contains the VST2 code `41677363` after a fixed marker and a nonzero four-byte manufacturer code. The picker accepts this layout for a unique pair with matching metadata. A shared suffix, an abbreviation or an architecture tag alone cannot link processors. A conflicting embedded code blocks inference even for matching filenames.
 
+## Inspector request timing
+
+The macOS build at `7174a281` compiled, but the [Inspector placement test](../../ui/src/plugins/placement/tests.rs) expected a request on opening **Plug-in devices**. With a CLAP effect in slot zero, the collapsed [Inspector](../../ui/src/plugins/devices.rs) had already queued `list_plugin_devices` for the parts summary. The test now consumes that request through `take_status_request`, checks that the next idle frame sends no duplicate, delivers the reply and opens the panel without another request. The [network picker frame failure](d5ed8b76-f915-46fb-bac9-c7a95e116eb4-headless-texture-delta.md) was independent. Formatting passed and both reruns are pending.
+
 ## Verification
 
 The original simulations passed for all six orders, reset, replacement UIDs, manual links, search and placement. The Ample screenshot's actual class IDs were unavailable.

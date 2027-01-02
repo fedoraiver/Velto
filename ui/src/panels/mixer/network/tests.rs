@@ -297,7 +297,7 @@ fn network_picker_shows_one_product_and_pins_the_first_scanned_format() {
     let mut query = "vst3".to_owned();
     let mut draw = |events| {
         let mut selected = None;
-        let output = ctx.run_ui(
+        let mut output = ctx.run_ui(
             RawInput {
                 events,
                 focused: true,
@@ -308,6 +308,7 @@ fn network_picker_shows_one_product_and_pins_the_first_scanned_format() {
                     catalog::picker(ui, false, &mut query, &mut draft, &snap, &Insert::Loose);
             },
         );
+        output.textures_delta.clear();
         (output, selected)
     };
     let (view, _) = draw(vec![]);
