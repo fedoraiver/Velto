@@ -26,10 +26,22 @@ Windows 目录中，五组文件名不同的产品里，Ample Ethno U、Ample Gu
 
 ## 检查器请求时机
 
-macOS 上的 `7174a281` 编译通过，但[检查器放置测试](../../ui/src/plugins/placement/tests.rs)预期展开**插件设备**时才发出请求。第 0 插槽有 CLAP 效果器时，折叠的[检查器](../../ui/src/plugins/devices.rs)已经为声部摘要排入了 `list_plugin_devices` 请求。测试现在通过 `take_status_request` 取出该请求，核对下一空闲帧没有重复请求，回填响应后再展开面板，确认未重发请求。[模块网络选择器的帧释放失败](d5ed8b76-f915-46fb-bac9-c7a95e116eb4-headless-texture-delta.zh.md)另有原因。格式检查通过，两项复测待完成。
+macOS 上的 `7174a281` 编译通过，但[检查器放置测试](../../ui/src/plugins/placement/tests.rs)预期展开**插件设备**时才发出请求。第 0 插槽有 CLAP 效果器时，折叠的[检查器](../../ui/src/plugins/devices.rs)已经为声部摘要排入了 `list_plugin_devices` 请求。测试现在通过 `take_status_request` 取出该请求，核对下一空闲帧没有重复请求，回填响应后再展开面板，确认未重发请求。[模块网络选择器的帧释放失败](d5ed8b76-f915-46fb-bac9-c7a95e116eb4-headless-texture-delta.zh.md)另有原因。
 
 ## 验证
 
 原有模拟测试均通过，覆盖六种顺序、重置、替换 UID、手动关联、搜索和放置。当时未取得 Ample 截图中的实际类 ID。
 
-更新后的[产品测试](../../ui/src/plugins/placement/products/tests.rs)使用目录报告的类 ID 和模拟指纹，覆盖身份冲突。只读比对这五组目录条目，确认四组匹配完整替换 UID，一组匹配嵌入的代码。[浏览器](../../ui/src/panels/plugin_browser/tests.rs)、[放置](../../ui/src/plugins/placement/tests.rs)和[模块网络](../../ui/src/panels/mixer/network/tests.rs)测试检查可见标签及选中的格式、类和指纹。代码格式和界面路径检查通过。更新后的 Rust 测试、构建以及 Windows 和 macOS 的选择器实测留待集成时完成。本次修改未扫描或加载插件。
+更新后的[产品测试](../../ui/src/plugins/placement/products/tests.rs)使用目录报告的类 ID 和模拟指纹，覆盖身份冲突。只读比对这五组目录条目，确认四组匹配完整替换 UID，一组匹配嵌入的代码。[浏览器](../../ui/src/panels/plugin_browser/tests.rs)、[放置](../../ui/src/plugins/placement/tests.rs)和[模块网络](../../ui/src/panels/mixer/network/tests.rs)测试检查可见标签及选中的格式、类和指纹。代码格式和界面路径检查通过。
+
+在 `d74074f9` 上，Windows 的 45 项和 macOS 的 44 项定向测试全部通过。两端均运行了修正后的 `network_picker_shows_one_product_and_pins_the_first_scanned_format` 和 `inspector_catalog_uses_slot_rules_and_reviews_unknown_roles_and_replacements` 测试。
+
+在 Windows 桌面端实测 `4aa20df3` 时，**浏览器 → 插件**中的以下搜索结果均未显示格式标签。
+
+| 搜索词 | 行数 | 产品 |
+| --- | --- | --- |
+| `Analog` | 1 | Analog Lab V |
+| `AGSC` | 1 | Ample Guitar SC |
+| `Ample` | 3 | Ample Ethno U、Ample Guitar M、Ample Guitar SC 各一行 |
+
+Windows 实测未更改用户偏好。尚未在真机上逐一切换全部六种格式优先顺序，也未在 macOS 桌面端实测选择器。
