@@ -14,6 +14,18 @@ Share an 8,192-row limit across all three VST3 checks. Validate every ID and kee
 
 Replaying the observed counts against both bounds reproduced all three count rejections and put them inside the new limit. A synthetic JSON array with 8,192 rows, long numeric fields and fully escaped titles used 7,315,457 bytes. Targeted Rust formatting and whitespace checks passed.
 
-The [controller regression](../../engine/src/plugins/host/native/status_tests.rs) covers the observed counts, the boundary, reordering, overflow and invalid IDs near the end of a table. The [pipe regression](../../engine/src/plugins/host/ipc/tests.rs) covers a full table, title refresh, format limits and rejection of oversized frames. Compilation, test execution and renewed admission with the actual modules remain for integration. The count probe could not check their individual rows past the old limit.
+On Windows at `615610bf`, each VST3 class was selected by its exact class ID and started separately. All three hosts loaded and remained active at a later check. The MCP admission results matched the controller counts and included the following final rows.
+
+| Case | VST3 class | Parameter rows | Last ParamID |
+| --- | --- | ---: | ---: |
+| `0013` | Battery 4 | 4,145 | `1295090191` |
+| `0028` | Curve 2 | 4,814 | `4813` |
+| `0082` | Kontakt 8 | 4,145 | `1295090191` |
+
+Battery 4 and Curve 2 stopped and were removed successfully. After the Kontakt 8 stop request, MCP calls timed out repeatedly for more than two minutes. In the `all0` run, MCP responded again after roughly 13:40:13 with an empty `hosts` list. The cause of the delay, the worker's exit time and removal of the Kontakt 8 device remain unconfirmed.
+
+The controller regression covers the observed counts, reordering, overflow and invalid IDs near the end of the table. The pipe regression covers a full table, title refresh, format limits and rejection of oversized frames.
+
+On macOS at the same revision, the offline workspace build and engine compilation succeeded. All 21 selected tests passed. They included 11 [controller tests](../../engine/src/plugins/host/native/status_tests.rs) matching `vst3_status_` and four [control pipe tests](../../engine/src/plugins/host/ipc/tests.rs) matching `scoped_status_`. The other six covered invalid frame lengths and snapshot bytes (two), `stereo_bus_metadata` (three) and a diagnostic that omits private frame contents (one). The run did not exercise the macOS native bridge or real plug-ins on macOS. Audio output and state restoration with the actual plug-ins remain unverified.
 
 Related case · [An out-of-range VST3 startup value blocks a whole controller](3db6b79c-f796-45da-ad16-46d73ab345fd-vst3-out-of-range-startup.md)

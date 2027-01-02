@@ -14,6 +14,10 @@ On a title or value notification, validate every row by ID before replacing the 
 
 ## Verification and limits
 
-The recorded value fails the original range check. On a synthetic table matching the observed count and failing row, 1,102 rows have valid startup readings. The [regressions](../../engine/src/plugins/host/native/status_tests.rs) cover both sides of the range, nonfinite readings, reordering, later valid readings, capability drift, restore failure and refusal of mapped access. Targeted Rust formatting and whitespace checks passed. Compilation, regression execution, live FM8 admission and a save and restore cycle remain for integration.
+The recorded value fails the original range check. On a synthetic table matching the observed count and failing row, 1,102 rows have valid startup readings. The [regressions](../../engine/src/plugins/host/native/status_tests.rs) cover both sides of the range, nonfinite readings, reordering, later valid readings, capability drift, restore failure and refusal of mapped access. Targeted Rust formatting and whitespace checks passed.
+
+On Windows at `615610bf`, case `0035` started FM8 by its exact VST3 class ID. MCP reported 1,102 parameter rows with `1835623536` as the last ParamID. ParamID `25` was absent. The host was still running at a later check. FM8 then stopped and was removed successfully.
+
+On macOS at the same revision, the offline workspace build and engine compilation succeeded. All 21 selected tests passed, including 11 `vst3_status_` tests and four [`scoped_status_` tests](../../engine/src/plugins/host/ipc/tests.rs). The run did not exercise the macOS native bridge or real plug-ins on macOS. FM8 audio output and a live save and restore cycle remain unverified.
 
 Related case · [Large VST3 controllers fail before the first parameter read](685fef95-5991-4c2a-9460-a3e2d08f5a5c-large-vst3-controllers.md)
