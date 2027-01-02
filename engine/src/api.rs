@@ -692,7 +692,7 @@ pub enum Command {
     )]
     ListPluginHosts {},
     #[schemars(
-        description = "Check whether work or running plug-ins could prevent shutdown after this managed desktop closes. Only the verified desktop may ask. Returns revision, other_clients, blocker and blocker_kind. Both blocker fields are null when clear or when other clients remain. Otherwise blocker explains the reason and blocker_kind is work, verification or plugin_state. With other clients no state is sampled. This read-only check grants no release permission. Last-client shutdown rechecks state before releasing idle MIDI connections."
+        description = "Check whether work or running plug-ins need attention before this managed desktop closes. Only the verified desktop may ask. Returns revision, other_clients, blocker and blocker_kind. Both blocker fields are null when clear or when other clients remain. Otherwise blocker explains the reason and blocker_kind is work, verification or plugin_state. With other clients no state is sampled. Plug-in discovery and scanning can finish after the desktop closes. This read-only check grants no release permission. After the last client leaves, the engine waits for any scan or discovery job to finish and rechecks state before releasing idle MIDI connections."
     )]
     CheckPluginExit { revision: u64 },
     #[schemars(

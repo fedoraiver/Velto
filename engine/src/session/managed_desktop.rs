@@ -31,7 +31,9 @@ impl Session {
 
     /// Only this path can ask the hosts to verify their state and shut down.
     pub(super) fn managed_release_blocked(&self) -> bool {
-        self.managed_desktop_open() || self.managed_work_blocker(Check::LastClient).is_some()
+        // Catalog jobs can outlive the desktop. Wait for the engine to join
+        // the worker before rechecking the remaining work and host state.
+        self.managed_desktop_open() || self.discovery.busy() || self.last_client_blocker().is_some()
     }
 
     /// Sleep can keep the desktop attached. Inspect control-thread state only.
@@ -64,7 +66,7 @@ impl Session {
             "A script task is running. Wait for completion or cancel the task."
         } else if check != Check::Idle && self.backups.busy() {
             "Wait for the automatic backup to finish."
-        } else if check != Check::Discard && self.discovery.busy() {
+        } else if matches!(check, Check::Exit | Check::Idle) && self.discovery.busy() {
             "Wait for plugin discovery or scanning to finish."
         } else if self.editor_request_pending()
             || match check {

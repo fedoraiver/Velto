@@ -101,6 +101,102 @@ fn probe(s: &mut Session) -> Value {
     gui(s, json!({"op":"check_plugin_exit","revision":null}))
 }
 
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod catalog {
+    use super::*;
+    use std::time::{Duration, Instant};
+    use velto_protocol::plugins::{PluginCatalog, PluginFormat, PluginModule, PluginSource};
+
+    pub(super) fn discover(s: &mut Session, dir: &TempDir) {
+        let root = dir.path().join("plugins");
+        fs::create_dir(&root).unwrap();
+        s.discovery.set_roots(vec![(root, PluginFormat::Clap)]);
+        let page = gui(s, json!({"op":"list_plugins"}));
+        let job = gui(
+            s,
+            json!({"op":"discover_plugins","paths_version":page["paths_version"]}),
+        );
+        assert_eq!(job["busy"], true);
+    }
+
+    // Joining the worker in poll clears busy, even if the job finished earlier.
+    pub(super) fn finish(s: &mut Session) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while s.discovery.busy() {
+            assert!(Instant::now() < deadline, "Catalog job did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+            s.discovery.poll();
+        }
+    }
+
+    #[test]
+    fn plugin_exit_discovery_outlives_the_desktop_and_only_managed_engines_exit() {
+        for id in [Some("test"), None] {
+            let (dir, mut s) = package(&identity::independent(files::EMPTY), id);
+            let pipe = desktop(&mut s);
+            let rev = s.doc.revision;
+            discover(&mut s, &dir);
+            if id.is_some() {
+                assert_eq!(
+                    probe(&mut s),
+                    json!({"revision":rev,"other_clients":false,"blocker":null,"blocker_kind":null})
+                );
+            }
+            close(&mut s, pipe);
+            assert!(s.discovery.busy());
+            assert!(s.managed_idle_blocked());
+            assert!(s.managed_busy().unwrap().contains("discovery"));
+            assert!(!s.managed_exit());
+            finish(&mut s);
+            assert!(s.discovery.catalog().discovered);
+            assert!(s.discovery.catalog().error.is_none());
+            assert_eq!(s.managed_exit(), id.is_some());
+            assert_eq!(s.doc.revision, rev);
+            assert!(s.undo.is_empty() && s.redo.is_empty());
+        }
+    }
+
+    #[test]
+    fn plugin_exit_rechecks_after_a_failed_scan_without_another_request() {
+        let (dir, mut s) = managed();
+        let pipe = desktop(&mut s);
+        // A missing module fails validation before any native code can load.
+        let module = PluginModule {
+            format: PluginFormat::Clap,
+            id: "a".repeat(64),
+            path: dir.path().join("missing.clap").to_str().unwrap().into(),
+            fingerprint: Some("b".repeat(64)),
+            source: PluginSource::File,
+            classes: vec![],
+            duplicates: vec![],
+            error: None,
+            scan: None,
+        };
+        let request = json!({"op":"scan_plugin","id":module.id,"fingerprint":module.fingerprint});
+        s.discovery.set_test_catalog(PluginCatalog {
+            discovered: true,
+            modules: vec![module],
+            ..Default::default()
+        });
+        assert_eq!(gui(&mut s, request)["busy"], true);
+        s.pending_midi.reserve(1).unwrap();
+        let result = probe(&mut s);
+        assert_eq!(result["blocker_kind"], "work");
+        assert!(result["blocker"].as_str().unwrap().contains("MIDI notes"));
+        s.pending_midi.unreserve();
+        assert!(probe(&mut s)["blocker"].is_null());
+        close(&mut s, pipe);
+        assert!(!s.managed_exit());
+        finish(&mut s);
+        assert!(s.discovery.catalog().error.is_some());
+        assert!(s.discovery.catalog().modules[0].error.is_some());
+        assert!(s.managed_exit());
+    }
+}
+
 #[test]
 fn plugin_exit_waits_for_the_worker_receipt_without_suggesting_a_state_save() {
     let (_dir, mut s) = managed();
@@ -473,7 +569,7 @@ mod hosts {
 
     #[test]
     fn plugin_exit_probe_is_desktop_only_and_never_commits_or_stops() {
-        let (_dir, mut s, pipe) = hosted();
+        let (dir, mut s, pipe) = hosted();
         let _fake = midi_pair(&mut s, true);
         let rev = s.doc.revision;
         let request = json!({"op":"check_plugin_exit","revision":rev});
@@ -502,6 +598,7 @@ mod hosts {
         for action in ["open", "silent_controller", "close"] {
             s.hosts.silent_input(0, action);
         }
+        catalog::discover(&mut s, &dir);
         bind(&mut s, 2, None);
         let result = gui(&mut s, request.clone());
         assert_eq!(result["other_clients"], true);
@@ -517,6 +614,8 @@ mod hosts {
             "{result}"
         );
         close(&mut s, pipe);
+        assert!(!s.managed_exit());
+        catalog::finish(&mut s);
         assert!(!s.managed_exit());
         assert!(s.hosts.contains("fx", 7));
         assert!(s.ports.has_connections());
