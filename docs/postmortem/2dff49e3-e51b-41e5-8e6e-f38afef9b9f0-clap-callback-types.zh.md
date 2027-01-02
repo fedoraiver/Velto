@@ -13,3 +13,5 @@
 [共享绑定](../../engine/src/plugins/clap_ffi/mod.rs)保留了指针类型，允许回调为空。[工作进程](../../engine/src/plugins/host/clap/mod.rs)在调用前检查所需的回调。[状态适配代码](../../engine/src/plugins/host/clap/state.rs)只在有长度限制的复制操作中把流缓冲区转换为字节指针。[升级 CLAP](../clap-bindings.zh.md) 时，应同时保留[回调类型检查](../../tools/clap/check.rs)和自动生成的布局断言。
 
 使用固定版本的头文件生成绑定时，除枚举的符号差异外，Windows x64 和 macOS arm64 的结果一致。在 Windows 的临时副本里重新生成，结果逐字节一致。校验程序分别拒绝了修改过的头文件和过期的绑定。分别修改结构体布局和 `reset` 的调用约定后，元数据编译分别报出 `E0080` 和 `E0308`。本次静态核验未覆盖产品构建、macOS 原生编译或运行时行为。
+
+在 `0a72cebb` 上，Windows x64 和 macOS arm64 都编译了集成测试。除 CLAP 空闲复位测试外，两端各通过 29 项 CLAP 检查，覆盖端口元数据、音符和表情消息、编辑器复用、产品身份和备用控制界面。macOS 生产构建的依赖清单包含生成的声明和 Cocoa 适配层。这些检查只在内存中运行，未加载厂商插件、打开原生编辑器或播放音频。
