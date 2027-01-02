@@ -608,7 +608,7 @@ pub enum Command {
         limit: Option<usize>,
     },
     #[schemars(
-        description = "Read the VST3, VST2, CLAP, AUv2 and AUv3 catalog without accessing files or the registry. For Audio Units, module_info identifies a registration only. A successful scan is required to run it. Poll until busy is false. Each native scan reports its outcome, last known stage, elapsed_ms, limit_ms and declared_io in channels where known. Classes with a module error are for display only. The verified desktop also receives search_paths, paths_version, audio_unit_registry and can_discover."
+        description = "Read the VST3, VST2, CLAP, AUv2 and AUv3 catalog without accessing files or the registry. For Audio Units, module_info identifies a registration only. A successful scan is required to run it. Poll until busy is false. Each native scan reports its outcome, last known stage, elapsed_ms, limit_ms and declared_io in channels where known. Classes with a module error are for display only. The verified desktop also receives search_paths, paths_version, audio_unit_registry and can_discover, plus check_on_startup on Windows x64."
     )]
     ListPlugins {},
     #[schemars(
@@ -630,6 +630,11 @@ pub enum Command {
         reset: bool,
         #[serde(default)]
         discover: bool,
+        #[cfg_attr(not(all(windows, target_arch = "x86_64")), schemars(skip))]
+        #[schemars(
+            description = "Windows x64 only. Check for plug-in changes at startup. Defaults to off. Omit to preserve the preference. Send the current paths and discover=false to change only this preference."
+        )]
+        check_on_startup: Option<bool>,
     },
     #[schemars(
         description = "List ordered offline VST3, VST2, CLAP, AUv2 and AUv3 devices and unplaced states with preset and preset_version, plus retained preset resource rows with current users, slot references and protection. Audio Units report macos_only outside macOS arm64 and scan_required for unvalidated registrations. Never scans, grants access or runs plugin code."
@@ -748,9 +753,15 @@ pub enum Command {
     )]
     DiscoverPlugins {
         #[schemars(
-            description = "Optional version from the verified desktop's list_plugins. Reject a changed search list before reading any folders."
+            description = "Version from the verified desktop's list_plugins. Required for startup. Reject changed folders or startup preference before discovery."
         )]
         paths_version: Option<String>,
+        #[serde(default)]
+        #[cfg_attr(not(all(windows, target_arch = "x86_64")), schemars(skip))]
+        #[schemars(
+            description = "Verified Windows x64 desktop only. Restore the local catalog and prioritize project references. Check for other changes only when check_on_startup is enabled. Omit or use false for a full refresh. Neither mode runs plug-in code."
+        )]
+        startup: bool,
     },
     #[schemars(
         description = "Inspect one discovered module in a separate process. AUv2 and AUv3 require macOS arm64. Scanning executes code. An Audio Unit fingerprint covers registration metadata only. The verified desktop can scan directly. Other local requests require fresh confirmation. The limit is 30 seconds, or 60 for an explicit retry after timeout. Keep scan_id for cancellation and poll list_plugins for results."
@@ -1811,6 +1822,46 @@ pub fn describe() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_startup_options_are_optional_and_windows_only_in_describe() {
+        let manifest = describe();
+        for (name, field) in [
+            ("discover_plugins", "startup"),
+            ("set_plugin_paths", "check_on_startup"),
+        ] {
+            let tools = manifest["tools"].as_array().unwrap();
+            let schema = &tools.iter().find(|tool| tool["name"] == name).unwrap()["inputSchema"];
+            assert_eq!(
+                schema["properties"].get(field).is_some(),
+                cfg!(all(windows, target_arch = "x86_64"))
+            );
+            assert!(
+                !schema["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(field))
+            );
+        }
+        assert!(matches!(
+            serde_json::from_value::<Command>(json!({"op":"discover_plugins"})).unwrap(),
+            Command::DiscoverPlugins {
+                startup: false,
+                paths_version: None
+            }
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Command>(json!({
+                "op":"set_plugin_paths","paths_version":"v","paths":[]
+            }))
+            .unwrap(),
+            Command::SetPluginPaths {
+                check_on_startup: None,
+                discover: false,
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn audio_unit_placement_schema_follows_platform_and_folder_schema_never_offers_it() {

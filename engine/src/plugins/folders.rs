@@ -69,6 +69,8 @@ fn valid_path(path: &Path) -> bool {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Preferences {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    check_on_startup: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     standard: Option<Selection>,
     // A special launch list must never silently become the ordinary search list.
@@ -80,7 +82,34 @@ pub(crate) struct Preferences {
 
 impl Preferences {
     pub(crate) fn is_empty(&self) -> bool {
-        self.standard.is_none() && self.launch.is_none() && self.scopes.is_empty()
+        !self.check_on_startup
+            && self.standard.is_none()
+            && self.launch.is_none()
+            && self.scopes.is_empty()
+    }
+
+    pub(crate) fn check_on_startup(&self) -> bool {
+        self.check_on_startup
+    }
+
+    fn set_selection(&mut self, roots: &[Root], selection: Option<Selection>) {
+        if roots.is_empty() {
+            self.standard = selection;
+            return;
+        }
+        if self
+            .launch
+            .as_ref()
+            .is_some_and(|(id, _)| *id == digest(roots))
+        {
+            self.launch = None;
+        }
+        let id = launch_key(roots);
+        if let Some(selection) = selection {
+            self.scopes.insert(id, selection);
+        } else {
+            self.scopes.remove(&id);
+        }
     }
 
     pub(super) fn for_roots(&self, roots: &[Root]) -> Option<&Selection> {
@@ -188,7 +217,11 @@ impl Manager {
                 }
             }
         }
-        let version = digest(&rows);
+        let version = if cfg!(all(windows, target_arch = "x86_64")) {
+            digest((&rows, settings.plugin_folders().check_on_startup()))
+        } else {
+            digest(&rows)
+        };
         (base, rows, version)
     }
 
@@ -208,11 +241,19 @@ impl Manager {
 
     pub(crate) fn desktop_list(&self, settings: &SettingsStore) -> Value {
         let (_, rows, version) = self.path_rows(settings);
-        self.catalog_with_paths(rows, version)
+        self.catalog_with_paths(settings, rows, version)
     }
 
-    fn catalog_with_paths(&self, rows: Vec<Value>, version: String) -> Value {
+    fn catalog_with_paths(
+        &self,
+        settings: &SettingsStore,
+        rows: Vec<Value>,
+        version: String,
+    ) -> Value {
         let mut catalog = self.list();
+        if cfg!(all(windows, target_arch = "x86_64")) {
+            catalog["check_on_startup"] = json!(settings.plugin_folders().check_on_startup());
+        }
         catalog["search_paths"] = Value::Array(rows);
         catalog["audio_unit_registry"] =
             json!(cfg!(all(target_os = "macos", target_arch = "aarch64")) && self.roots.is_empty());
@@ -227,7 +268,14 @@ impl Manager {
         paths: Vec<Folder>,
         reset: bool,
         discover: bool,
+        check_on_startup: Option<bool>,
     ) -> Result<Value> {
+        if check_on_startup.is_some() && !cfg!(all(windows, target_arch = "x86_64")) {
+            return Err((
+                "unsupported",
+                "Startup plug-in checks require Windows x64.".into(),
+            ));
+        }
         if !super::SUPPORTED {
             return Err((
                 "unsupported",
@@ -237,7 +285,7 @@ impl Manager {
         if self.job.is_some() {
             return Err(("busy", "Wait for plug-in discovery to finish.".into()));
         }
-        let (base, _, current) = self.path_rows(settings);
+        let (base, previous_rows, current) = self.path_rows(settings);
         if version != current {
             return Err((
                 "conflict",
@@ -250,39 +298,37 @@ impl Manager {
                 "Use an empty list to restore default plug-in folders.".into(),
             ));
         }
+        // Toggling the preference must not freeze inherited defaults into an allow-list.
+        let preference_only = check_on_startup.is_some()
+            && !reset
+            && paths.len() == previous_rows.len()
+            && paths.iter().zip(&previous_rows).all(|(path, row)| {
+                row["path"] == path.path.as_str()
+                    && row["format"] == path.format.key()
+                    && row["enabled"] == path.enabled
+            });
         let selection = (!reset)
             .then(|| Selection::checked(paths, &base))
             .transpose()?;
         let mut prefs = settings.plugin_folders().clone();
-        if self.roots.is_empty() {
-            prefs.standard = selection;
-        } else {
-            if prefs
-                .launch
-                .as_ref()
-                .is_some_and(|(id, _)| *id == digest(&self.roots))
-            {
-                prefs.launch = None;
-            }
-            let id = launch_key(&self.roots);
-            if let Some(selection) = selection {
-                prefs.scopes.insert(id, selection);
-            } else {
-                prefs.scopes.remove(&id);
-            }
+        if let Some(check) = check_on_startup {
+            prefs.check_on_startup = check;
+        }
+        if !preference_only {
+            prefs.set_selection(&self.roots, selection);
         }
         settings
             .set_plugin_folders(prefs)
             .map_err(|e| ("settings", e))?;
         let (_, rows, version) = self.path_rows(settings);
-        if version != current {
+        if rows != previous_rows {
             // Old scan targets may now be disabled. Keep their files for later searches.
             self.catalog = Default::default();
         }
         if discover {
             self.start(None, Requester::Desktop, settings)?;
         }
-        Ok(self.catalog_with_paths(rows, version))
+        Ok(self.catalog_with_paths(settings, rows, version))
     }
 }
 

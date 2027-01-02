@@ -389,6 +389,16 @@ impl SettingsStore {
         &self.current.plugin_folders
     }
 
+    // A watcher notification can arrive after the desktop requests startup.
+    // Never use retained preferences after a failed load or a concurrent edit.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn check_plugin_startup(&self) -> Result<(), String> {
+        if self.source.as_ref() != Some(&read(&self.path)?) {
+            return Err(CONFLICT.into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn set_plugin_folders(
         &mut self,
         folders: crate::plugins::folders::Preferences,
