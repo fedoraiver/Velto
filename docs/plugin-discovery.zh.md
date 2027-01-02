@@ -15,6 +15,8 @@
 
 ## 选择启动时的行为
 
+首次连接时，经验证的桌面端须有查找权限、至少一个已启用的目录以及没有未保存修改的最新目录列表。只有插件列表为空、没有任务或错误且从未恢复或查找过时，桌面端才会请求恢复列表。
+
 在 Windows x64 上，**启动时检查插件变化**默认关闭。要启用它，请在**设置 → 插件**中勾选该项，然后点击**保存目录**。仅保存开关会保留当前列表。更改并保存目录、恢复默认设置或点击**查找插件**会触发一次完整的静态查找。
 
 - **关闭时**，Studio 会恢复已启用目录的保存列表，不遍历目录。引擎优先核对格式、类 ID 和指纹均与工程设备匹配的模块。其他条目在刷新前可能过时。首次使用或升级后没有匹配的索引时，请先点一次**查找插件**。已有的有效扫描记录仍可复用。
@@ -89,7 +91,7 @@ GUI、[CLI 和 MCP](guide.zh.md) 共用 `describe` 列出的操作。通过 `lis
 | `discover_plugins` | 可选 `paths_version`、`startup` | 默认执行完整静态查找。只有经验证的 Windows x64 桌面端可以提交 `startup: true`，且须附带当前显示的 `paths_version`。引擎按保存的启动偏好处理请求。版本过期时返回 `conflict`。 |
 | `scan_plugin` | 同一条目的 `id` 和 `fingerprint` | 请求执行一次原生扫描。请保存 `scan_id`，只有受理请求时的响应会返回它。引擎和子进程都会在加载前复核二进制文件。 |
 | `cancel_plugin_scan` | `scan_id` | 请用本机 GUI 或 CLI 发起扫描时直连引擎的同一条连接请求取消。即使收到 `cancelled: true`，也要轮询 `list_plugins` 直至空闲。 |
-| `list_plugins` | 无 | 轮询直至 `busy` 为 false。检查 `discovered`、任务级别的 `error` 以及 `modules` 中的每个条目。 |
+| `list_plugins` | Windows x64 可选 `include_preview` | 轮询直至 `busy` 为 false。检查 `discovered`、任务级别的 `error` 以及 `modules` 中的每个条目。 |
 | `set_plugin_paths` | `paths_version`、`paths`，可选 `reset`、`discover`、`check_on_startup` | 仅经验证的桌面端可替换本机目录偏好。在 Windows x64 上，省略 `check_on_startup` 可保留当前设置。返回更新后的插件和目录列表。 |
 
 只有经验证的桌面端才能从 `list_plugins` 收到 `search_paths`、`paths_version` 和 `can_discover`。在 Windows x64 上还会收到 `check_on_startup`。此偏好适用于同一设置文件的所有目录列表，并参与计算 `paths_version`。在受管会话中，只有经验证的桌面端可以读取或刷新列表。桌面端读取列表需要全工程的 `plugins` 能力，查找、更改目录、扫描或取消扫描还需要全工程的 `files` 能力。引擎会在每次请求时重新核对权限。
@@ -102,7 +104,7 @@ GUI、[CLI 和 MCP](guide.zh.md) 共用 `describe` 列出的操作。通过 `lis
 - 单独启动的 GUI 或 CLI 可在本机弹窗请求本次会话的默认目录访问权限。两者每次原生扫描都需要重新确认。已验证的桌面端直接查找插件不会改变会话授权。对于其他客户端，保存的选择只能缩小原有查找范围。只有桌面端发起的查找才会包含已启用的自定义目录。
 - MCP 和普通远程客户端可读取列表，刷新启动时指定或通过会话弹窗授权的目录。即使已获目录访问许可，传入 `paths_version` 也会返回 `forbidden`。省略该字段时，未经授权的查找和所有原生扫描均返回 `denied`。Node 客户端可用 `listPlugins()` 读取结果。获得 `plugins.read` 权限的脚本会收到只读快照 `ctx.plugins`。
 
-收到 `busy: true` 时请继续轮询。Windows 启动检查文件期间，`modules` 可提供只读的列表预览。其他任务运行期间返回空列表。重复的启动请求会复用当前任务，其他并发任务会返回 `busy`。不支持的平台返回 `unsupported`，已获授权的请求若使用未知或过期的扫描参数则返回 `invalid`。引擎可能先受理请求，再由用户在本机确认。若用户拒绝授权，请查看任务级别的 `error`。
+收到 `busy: true` 时请继续轮询。Windows x64 启动检查期间，可在 `list_plugins` 请求中加入 `include_preview: true`，通过 `modules` 获取只读预览。收到预览后请省略该选项，避免重复传输相同的条目。普通轮询在任务进行时返回空列表，完成后返回完整结果。重复的启动请求会复用当前任务，其他并发任务会返回 `busy`。不支持的平台返回 `unsupported`，已获授权的请求若使用未知或过期的扫描参数则返回 `invalid`。引擎可能先受理请求，再由用户在本机确认。若用户拒绝授权，请查看任务级别的 `error`。
 
 其他连接尝试取消正在进行的扫描时会收到 `denied`，重连后的连接也一样。MCP 和普通远程客户端无法取消扫描。发起扫描的连接收到 `cancelled: false` 时，表示当前没有原生扫描、ID 不匹配、已请求取消或结果已开始提交。扫描 ID 不能用于取消静态查找或同一文件的后续扫描。
 

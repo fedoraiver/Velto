@@ -15,6 +15,8 @@ For [AUv2 and AUv3](audio-units.md), use default discovery on macOS arm64. A reg
 
 ## Choose what happens at startup
 
+On a new connection, the verified desktop needs discovery permission, at least one enabled folder and a current folder list with no unsaved edits. It requests restoration only if the catalog is empty, idle, free of errors and has never been populated or checked.
+
 On Windows x64, **Check for plug-in changes at startup** is off by default. Select it under **Settings → Plug-ins** and choose **Save folders** to enable it. Saving just the checkbox leaves the current results in place. Changing folders and saving, restoring defaults or choosing **Discover plug-ins** requests a full static refresh.
 
 - **Off.** Studio restores the saved list for the enabled folders without walking them. It gives priority to checking modules that match a saved project device by format, class ID and fingerprint. An unrelated entry can be out of date until you refresh. If this is your first start or an upgrade without a matching index, choose **Discover plug-ins** once. Valid scan records still apply.
@@ -89,7 +91,7 @@ The GUI, [CLI and MCP](guide.md) share the operations in `describe`. Check `list
 | `discover_plugins` | Optional `paths_version`, `startup` | A full static refresh by default. Only the verified Windows x64 desktop can send `startup: true`. It must include the displayed `paths_version`. The engine applies the saved startup preference. A stale version returns `conflict`. |
 | `scan_plugin` | `id`, `fingerprint` from the same entry | Request one native scan. Save the `scan_id` returned only in the acceptance reply. The engine and child recheck the binary before loading. |
 | `cancel_plugin_scan` | `scan_id` | Request cancellation on the same direct local GUI or CLI connection. Poll `list_plugins` until idle even after `cancelled: true`. |
-| `list_plugins` | None | Poll until `busy` is false. Check `discovered`, the job-level `error` and each entry in `modules`. |
+| `list_plugins` | Optional `include_preview` on Windows x64 | Poll until `busy` is false. Check `discovered`, the job-level `error` and each entry in `modules`. |
 | `set_plugin_paths` | `paths_version`, `paths`, optional `reset`, `discover`, `check_on_startup` | Only the verified desktop can replace local folder preferences. On Windows x64, omit `check_on_startup` to keep the current setting. Return the updated catalog and folder list. |
 
 Only the verified desktop receives `search_paths`, `paths_version` and `can_discover` from `list_plugins`. On Windows x64 it also receives `check_on_startup`. The preference applies across folder lists in this settings file and contributes to `paths_version`. In a managed session, only the verified desktop can list or refresh the catalog. It needs project-wide `plugins` to list entries and project-wide `files` as well to search, change folders, scan or cancel. The engine checks access again on each request.
@@ -102,7 +104,7 @@ Access depends on the request.
 - A separately started GUI or the CLI can prompt locally for access to the default folders for this session. Each native scan from either requires fresh confirmation. A search from the verified desktop leaves this permission unchanged. For other clients, saved choices can only narrow the original search. Only a desktop search includes enabled custom folders.
 - MCP and ordinary remote clients can list results and refresh folders authorized at launch or through the session prompt. Supplying `paths_version` returns `forbidden` even for approved folders. Without that field, unauthorized searches and all native scans return `denied`. The Node client reads results with `listPlugins()`. Scripts with `plugins.read` receive an immutable `ctx.plugins` snapshot.
 
-While `busy: true`, keep polling. Windows startup can show a read-only preview in `modules` while checking files. Other jobs return an empty list while busy. Another startup request reuses the current job. Other concurrent jobs return `busy`. Unsupported platforms return `unsupported` and unknown or stale scan arguments on an authorized request return `invalid`. Acceptance can precede local confirmation. If permission is refused, check the job-level `error`.
+While `busy: true`, keep polling. On Windows x64, send `include_preview: true` with `list_plugins` to see read-only rows in `modules` during a startup check. After receiving them, omit the option to avoid transferring the same rows again. Ordinary polls return an empty list while busy and the full result on completion. Another startup request reuses the current job. Other concurrent jobs return `busy`. Unsupported platforms return `unsupported` and unknown or stale scan arguments on an authorized request return `invalid`. Acceptance can precede local confirmation. If permission is refused, check the job-level `error`.
 
 Another connection, even after reconnecting, receives `denied` if it tries to cancel an active scan. MCP and ordinary remote clients cannot cancel scans. On the initiating connection, `cancelled: false` means there was no active scan, the ID did not match, cancellation was already requested or the result was already committing. A scan ID cannot cancel static discovery or a later scan of the same file.
 

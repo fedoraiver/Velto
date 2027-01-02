@@ -268,7 +268,7 @@ CLI 语法为 `velto-cli [--port N] <operation> [JSON|-]`。无参数时默认�
 | `get_settings` | 无 | 读取本机配置 `settings`、`settings_version`、实际路径 `settings_file` 和诊断 `settings_error` |
 | `get_keymaps` | `id?, preset?, binding?, command?, key?, keep_switches?, flatten?` | 列出、校验、预览或导出[键鼠预设](keymaps.zh.md) |
 | `set_keymap` | `settings_version, change` | 保存、克隆、重命名键鼠预设，切换时可指定 `scope`。用 `replace` 或 `replace_mouse` 分别替换绑定，用 `reset` 还原本地修改 |
-| `list_plugins` | 无 | 读取[文件查找](plugin-discovery.zh.md)和 [Audio Unit 注册](audio-units.zh.md)结果。经验证的桌面还会收到 `search_paths`、`paths_version`、`can_discover` 和 `audio_unit_registry`。在 Windows x64 上，经验证的桌面还会收到 `check_on_startup`。 |
+| `list_plugins` | Windows x64 可选 `include_preview` | 读取[文件查找](plugin-discovery.zh.md)和 [Audio Unit 注册](audio-units.zh.md)结果。经验证的桌面还会收到 `search_paths`、`paths_version`、`can_discover` 和 `audio_unit_registry`。在 Windows x64 上，经验证的桌面还会收到 `check_on_startup`。 |
 | `set_plugin_paths` | `paths_version, paths, reset?, discover?, check_on_startup?` | 仅限经验证的桌面。以 `{format,path,enabled}` 条目替换列表。目录不适用于 Audio Unit。传入 `[]` 禁用所有目录，传入 `[]` 并设置 `reset: true` 恢复默认目录。用 `discover: true` 在保存后立即查找。在 Windows x64 上，省略 `check_on_startup` 可保留当前偏好。 |
 | `discover_plugins` | 可选 `paths_version`、`startup` | 刷新 Windows x64 或 macOS arm64 上 VST2、VST3 和 CLAP 文件的元数据和缓存结果。macOS arm64 默认还会读取 AUv2 和 AUv3 的注册元数据。启动时指定 `--vst2-dir`、`--vst3-dir` 或 `--clap-dir` 中任一项后，只查找文件形式的插件。经验证的桌面端可直接查找默认目录，也可传入 `paths_version`，在查找前拒绝已变更的设置。其他客户端查找默认目录须取得本机批准，且必须省略 `paths_version`，否则返回 `forbidden`。仅经验证的 Windows x64 桌面端可发送 `startup: true` 以恢复列表并应用启动偏好，此时必须附带 `paths_version`。 |
 | `scan_plugin` | `id, fingerprint` | 在原生子进程中扫描一个模块。Audio Unit 的指纹只涵盖注册元数据。即使 `module_info` 已列出处理器类，仍须成功扫描才能启动。VST2 扫描会创建并关闭一个插件实例。经验证的桌面免去 Velto 确认框，其他 GUI 和 CLI 请求需本机确认，MCP 和普通客户端会收到 `denied` |
