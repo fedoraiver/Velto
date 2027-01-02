@@ -256,6 +256,18 @@ fn cancellation_in_flight_does_not_affect_the_next_instance_or_project() {
 }
 
 fn frame(ctx: &Context, studio: &mut Studio, doc: &Document, events: Vec<Event>) -> Vec<String> {
+    labels(ctx, studio, doc, events)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect()
+}
+
+fn labels(
+    ctx: &Context,
+    studio: &mut Studio,
+    doc: &Document,
+    events: Vec<Event>,
+) -> Vec<(String, Pos2)> {
     let mut output = ctx.run_ui(
         RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(920., 680.))),
@@ -273,10 +285,63 @@ fn frame(ctx: &Context, studio: &mut Studio, doc: &Document, events: Vec<Event>)
         .shapes
         .iter()
         .filter_map(|s| match &s.shape {
-            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            egui::Shape::Text(t) => {
+                Some((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5))
+            }
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn stopping_host_requires_a_status_check_then_an_explicit_restart_click() {
+    let ctx = Context::default();
+    ctx.global_style_mut(|s| s.animation_time = 0.);
+    let (launches, doc) = placed(&Desktop::default());
+    let mut studio = Studio {
+        plugin_launches: launches,
+        ..Default::default()
+    };
+    let mut page = hosts(false);
+    page["result"]["failed"] =
+        json!([{"generation":9,"track":"keys","instances":["fx"],"restartable":false}]);
+    page["result"]["stopping"] = json!([{"generation":9,"instances":["fx"]}]);
+    let click = |studio: &mut Studio, label: &str| {
+        frame(&ctx, studio, &doc, vec![]);
+        let items = labels(&ctx, studio, &doc, vec![]);
+        let pos = items
+            .iter()
+            .find(|(text, _)| text == label)
+            .unwrap_or_else(|| panic!("{items:?}"))
+            .1;
+        for pressed in [true, false] {
+            frame(&ctx, studio, &doc, button(pos, pressed));
+        }
+    };
+    for label in ["Check status", "Restart plug-in…"] {
+        let q = &mut studio.plugin_launches;
+        let (ticket, request) = take(q, &doc);
+        assert_eq!(request, json!({"op":"list_plugin_hosts"}));
+        assert!(
+            q.receive(ticket, "list_plugin_hosts", &page, false)
+                .is_err()
+        );
+        assert!(q.jobs.is_empty());
+        click(&mut studio, label);
+        page["result"]["stopping"] = json!([{"generation":7,"instances":["other"]}]);
+        page["result"]["failed"][0]["restartable"] = json!(true);
+    }
+    let q = &mut studio.plugin_launches;
+    let (ticket, check) = take(q, &doc);
+    assert_eq!(check, json!({"op":"list_plugin_hosts"}));
+    q.receive(ticket, "list_plugin_hosts", &page, false)
+        .unwrap();
+    let (_, restart) = take(q, &doc);
+    assert_eq!(
+        restart,
+        json!({"op":"control_plugin_host","action":"restart",
+        "revision":42,"instance":"fx","generation":9})
+    );
 }
 
 fn button(pos: Pos2, pressed: bool) -> Vec<Event> {
