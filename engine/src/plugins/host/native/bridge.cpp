@@ -595,7 +595,7 @@ struct Device {
 #ifdef VELTO_ENABLE_ARA
         // ARA generates the clip. Supply a silent main bus even when the
         // caller has left the dry clip in the packet. No auxiliary inputs.
-        if (document && data.numInputs) {
+        if (document && buses.routableInputs()) {
             auto& input = data.inputs[0];
             for (int32 ch = 0; ch < input.numChannels; ++ch)
                 std::fill_n(input.channelBuffers32[ch], b.frames, 0.f);
@@ -678,8 +678,8 @@ int32_t inspect(void* ptr, Query query, Status* status) try {
     if (const auto fault = h.fault.load()) return fault;
     status->latency = d.latency;
     status->tail = d.tail;
-    status->instrument = d.buses.input.count == 0;
-    status->audio_inputs = d.buses.input.count;
+    status->audio_inputs = d.buses.routableInputs();
+    status->instrument = status->audio_inputs == 0;
     status->audio_outputs = d.buses.output.count;
     status->processing = d.processing;
     if (query == Query::Poll) return Healthy;

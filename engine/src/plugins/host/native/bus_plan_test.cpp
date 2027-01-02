@@ -212,6 +212,7 @@ void negotiationAndRecheck() {
     Declarations info;
     assert(plan.prepare(66, 258, 2, 1, request) == Ok && plan.slotCount() == 2);
     assert(plan.layout(info, info, true) == Ok && plan.midiChannels() == 8);
+    assert(plan.routableInputs() == 66);
     const auto remaining = plan.budget.remaining;
     assert(plan.configure(info, info, setup) == Ok && info.activations == 327);
     assert(plan.layout(info, info) == Ok && plan.budget.remaining == remaining);
@@ -255,6 +256,97 @@ void negotiationAndRecheck() {
     assert(plan.validTarget({kEvent, 0, 7}) && !plan.validTarget({kEvent, 0, 8}));
 }
 
+// The first audio input can be a sidechain even when there is no main input.
+struct InstrumentBuses {
+    int32_t inputs = 1, eventInputs = 1, mainInput = -1;
+    bool mainOutput = true;
+    int activations{};
+
+    int32_t getBusCount(MediaType media, BusDirection direction) const {
+        if (media == kEvent) return direction == kInput ? eventInputs : 0;
+        return direction == kInput ? inputs : 3;
+    }
+
+    Steinberg::tresult getBusInfo(MediaType media, BusDirection direction, int32_t index,
+                                 BusInfo& info) const {
+        info.mediaType = media;
+        info.direction = direction;
+        const bool main = direction == kInput ? index == mainInput : mainOutput && !index;
+        info.busType = media == kEvent || main ? kMain : kAux;
+        info.channelCount = media == kEvent ? 16 : direction == kInput && index ? 1 : 2;
+        return Steinberg::kResultOk;
+    }
+
+    Steinberg::tresult getBusArrangement(BusDirection direction, int32_t index,
+                                        SpeakerArrangement& layout) const {
+        layout = direction == kInput && index ? SpeakerArr::kMono : SpeakerArr::kStereo;
+        return Steinberg::kResultOk;
+    }
+
+    Steinberg::tresult setBusArrangements(SpeakerArrangement* in, int32_t count,
+                                         SpeakerArrangement* out, int32_t outputs) {
+        assert(count == inputs && outputs == 3 && in[0] == SpeakerArr::kStereo);
+        if (inputs == 2) assert(in[1] == SpeakerArr::kMono);
+        for (int i = 0; i < outputs; ++i) assert(out[i] == SpeakerArr::kStereo);
+        return Steinberg::kResultOk;
+    }
+
+    Steinberg::tresult setupProcessing(ProcessSetup&) { return Steinberg::kResultOk; }
+
+    Steinberg::tresult activateBus(MediaType media, BusDirection direction, int32_t index, bool enabled) {
+        assert(enabled == (media == kEvent || (direction == kOutput && !index)));
+        ++activations;
+        return Steinberg::kResultOk;
+    }
+};
+
+void instrumentWithAuxiliaryInputsOnly() {
+    const ProcessSetup setup{kRealtime, kSample32, 128, 48000.};
+    for (int inputs : {1, 2}) {
+        InstrumentBuses info;
+        info.inputs = inputs;
+        Plan plan;
+        assert(plan.prepare(inputs, 3, 1, 0, {}) == Ok);
+        assert(plan.layout(info, info, true) == Ok);
+        assert(plan.input.count == uint32_t(inputs) && !plan.input.active && !plan.routableInputs());
+        assert(plan.midiChannels() == 16 && plan.validPacket(nullptr, 0));
+        assert(plan.allocateChannels() == Ok);
+        assert(plan.configure(info, info, setup) == Ok && info.activations == inputs + 4);
+        assert(plan.layout(info, info) == Ok);
+
+        Block block{};
+        block.frames = 1;
+        block.samples[0][0] = 1;
+        plan.readInputs(block, nullptr);
+        assert(plan.input.planes[0][0] == 0);
+        plan.input.planes[0][0] = 2;
+        auto* in = plan.input.bind(true, block.frames);
+        assert(in[0].numChannels == 2 && in[0].silenceFlags == 3 && in[0].channelBuffers32[0][0] == 0);
+        if (inputs == 2) assert(in[1].numChannels == 1 && in[1].silenceFlags == 1);
+
+        info.mainInput = 0;
+        assert(plan.layout(info, info) == UnsupportedLayout && !plan.input.active);
+    }
+
+    auto discover = [](InstrumentBuses info, Request request = {}) {
+        Plan plan;
+        assert(plan.prepare(info.inputs, 3, info.eventInputs, 0, request) == Ok);
+        return plan.layout(info, info, true);
+    };
+    InstrumentBuses info;
+    info.eventInputs = 0;
+    assert(discover(info) == UnsupportedLayout);
+    info.eventInputs = 1;
+    info.mainOutput = false;
+    assert(discover(info) == UnsupportedLayout);
+    info.mainOutput = true;
+    info.inputs = 2;
+    const uint32_t id = 1;
+    assert(discover(info, {{&id, 1}, {}}) == InvalidInput);
+    info.mainInput = 1;
+    assert(discover(info) == UnsupportedLayout);
+}
+
 void metadataAndPlaneBudget() {
     Budget budget;
     assert(!budget.take(SIZE_MAX, sizeof(Route)) && budget.remaining == Budget::limit);
@@ -279,5 +371,6 @@ int main() {
     sparseBusSelection();
     declarationAndSelectionErrors();
     negotiationAndRecheck();
+    instrumentWithAuxiliaryInputsOnly();
     metadataAndPlaneBudget();
 }
